@@ -57,7 +57,7 @@ packages/                      共享 Node 包（职责见 docs/runtime/）
   netease-token/               网易订阅 token
   music-platform/              音乐平台请求配方，不持久保存原生账号、歌曲仓库或图片
   novel-rules/                 小说规则
-scripts/                       Schema 生成 storage/、iOS 工程与内核准备 ios/ 及 prepare-ios-*.py、QuickJS 构建 quickjs/、Windows 构建与检查 windows/、跨端 debug CLI debug.mjs
+scripts/                       Schema 生成 storage/、iOS 工程与内核准备 ios/、跨端构建工具 shared/、QuickJS 构建 quickjs/、Windows 构建与检查 windows/、跨端 debug CLI debug.mjs
 docs/                          common/（共同契约：film、music、novel、pages）、ios/、windows/、runtime/；索引 docs/README.md
 LICENSES/                      第三方许可与 NOTICE.md
 build/                         各平台最新构建产物，不入 Git
@@ -71,12 +71,12 @@ tmp/                           日志、构建暂存与任务工作记录 tmp/wo
 ### iOS
 
 ```sh
-python3 -I -B scripts/generate-ios-project.py         # 生成 apps/ios/Meowfilm.xcodeproj
-python3 -I -B scripts/prepare-ios-runtime.py          # Node 24 + npm ci：准备内嵌运行器构建输入
-python3 -I -B scripts/prepare-ios-audio-kernel.py --target ios-arm64 # 锁定独立音乐内核；原生校验入口选择对应 Mac/模拟器目标
-python3 -I -B scripts/prepare-ios-video-kernel.py --target ios-arm64 # 锁定源码准备视频内核；原生校验入口选择对应 Mac/模拟器目标
-python3 -I -B scripts/prepare-ios-aether-kernel.py --target ios-arm64 # 锁定可选 Aether 内核及动态依赖；不代表编译或播放验收
-python3 -I -B scripts/check-source-scope.py           # 源码、依赖与工程成员检查
+python3 -I -B scripts/ios/generate-ios-project.py         # 生成 apps/ios/Meowfilm.xcodeproj
+python3 -I -B scripts/ios/prepare-ios-runtime.py          # Node 24 + npm ci：准备内嵌运行器构建输入
+python3 -I -B scripts/ios/prepare-ios-audio-kernel.py --target ios-arm64 # 锁定独立音乐内核；原生校验入口选择对应 Mac/模拟器目标
+python3 -I -B scripts/ios/prepare-ios-video-kernel.py --target ios-arm64 # 锁定源码准备视频内核；原生校验入口选择对应 Mac/模拟器目标
+python3 -I -B scripts/ios/prepare-ios-aether-kernel.py --target ios-arm64 # 锁定可选 Aether 内核及动态依赖；不代表编译或播放验收
+python3 -I -B scripts/ios/check-source-scope.py           # 源码、依赖与工程成员检查
 bash scripts/verify-native.sh                         # macOS：源码边界、原生编译、链接与 Simulator 签名校验
 ./build-ios.sh                                        # macOS：构建并替换 build/ios/
 ```
@@ -95,7 +95,7 @@ npm run verify                             # 依赖锁、包边界、原生 JS �
 node scripts/windows/verify-projects.mjs   # Windows 项目边界检查
 ```
 
-- 需要 .NET SDK 10 或更高、Node.js、npm 与 Git；脚本宿主 Node addon 另需 Python、Perl、NASM 与 MSVC x64 环境（`cl`／`nmake` 在 PATH）。Node 版本以 `scripts/script-host-native.json` 的 `build.node` 为准，构建时 PATH 上的 `node.exe` 须符合 `scripts/windows/node-runtime.json` 锁定的版本与哈希；打包细节见 [Windows 运行器打包](docs/windows/runtime-packaging.md)。
+- 需要 .NET SDK 10 或更高、Node.js、npm 与 Git；脚本宿主 Node addon 另需 Python、Perl、NASM 与 MSVC x64 环境（`cl`／`nmake` 在 PATH）。Node 版本以 `scripts/script-host-native.json` 的 `build.node` 为准，构建优先使用 `MEOWFILM_BUILD_NODE`，未设置时使用开发工具根中的锁定版本或 PATH 上的 `node.exe`，所选文件必须通过 `scripts/windows/node-runtime.json` 的哈希校验；npm 由该 Node 的同目录安装提供。打包细节见 [Windows 运行器打包](docs/windows/runtime-packaging.md)。
 
 ## 架构
 
@@ -142,7 +142,7 @@ node scripts/windows/verify-projects.mjs   # Windows 项目边界检查
 
 - **禁止残缺版测试与替身验证**：不编写或使用单元测试、UI／业务回归测试、Mock／替身夹具、仅服务于测试的生产代码钩子、外部盲扫控件树／模拟键鼠自动化，也不用一次性探针或编译／静态检查冒充运行验收（红线清单见 [`AGENTS_DEBUG.md`](AGENTS_DEBUG.md)）。
 - **统一用 `--debug` 模式实跑验收**：功能、界面交互、状态流转与故障排查通过正常构建产物的 `--debug` 模式完成（操作见 [`AGENTS_DEBUG.md`](AGENTS_DEBUG.md)，协议见 [`docs/common/debug-mode.md`](docs/common/debug-mode.md)）。调试会话目录可保留不脱敏原文用于排查，仅限本机，不纳入版本控制或外部共享。
-- 目录、依赖、打包与边界的机械检查保留在 `scripts`（如 `scripts/verify-boundaries.mjs`、`scripts/verify-dependency-lock.mjs`、`scripts/check-source-scope.py`、`scripts/windows/verify-app-structure.mjs`、`scripts/windows/verify-projects.mjs`）。构建与启动只检查实际输入、依赖边界、身份、权限与交付完整性；不增加文件／导入批准表、固定数量、源码清单快照、关键字扫描禁令或例外白名单；新增拒绝条件须说明保护的实际消费边界。
+- 目录、依赖、打包与边界的机械检查保留在 `scripts`（如 `scripts/verify-boundaries.mjs`、`scripts/shared/verify-dependency-lock.mjs`、`scripts/ios/check-source-scope.py`、`scripts/windows/verify-app-structure.mjs`、`scripts/windows/verify-projects.mjs`）。构建与启动只检查实际输入、依赖边界、身份、权限与交付完整性；不增加文件／导入批准表、固定数量、源码清单快照、关键字扫描禁令或例外白名单；新增拒绝条件须说明保护的实际消费边界。
 - 外部脚本由 `scripts/accept-sources.mjs` 按实际声明动作验收，见 [`docs/runtime/source-acceptance.md`](docs/runtime/source-acceptance.md)。
 
 ## 文档组织

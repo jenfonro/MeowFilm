@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Prepare locked sources and an isolated dynamic Apple audio decoder framework."""
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -19,45 +18,25 @@ if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
 from ios_prepare_common import (
+    cache_root,
     digest,
     download_with_proxy,
     file_lock,
     identity,
     inventory,
     run,
+    tree_hash,
     verify_inventory,
     write_json,
 )
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 CACHE = ROOT / '.cache/ios-audio-kernel'
-SHARED = Path.home() / 'Developer/cache/ffmpeg'
+SHARED = cache_root() / 'ffmpeg'
 PACKAGE = ROOT / 'native/AudioKernel/.cache'
-LOCK_PATH = ROOT / 'scripts/ios-audio-kernel.json'
+LOCK_PATH = ROOT / 'scripts/ios/ios-audio-kernel.json'
 ADAPTER = ROOT / 'native/AudioKernel/Sources/CMeowAudioKernel'
 FRAMEWORK = 'CMeowAudioKernel'
-
-
-def source_tree_hash(directory):
-    """Same path-NUL-bytes-NUL depth-first order as the Windows source lock."""
-    value = hashlib.sha256()
-    def visit(folder):
-        for path in sorted(folder.iterdir(), key=lambda path: path.name):
-            if path.is_symlink():
-                raise ValueError('linked source input')
-            if path.is_dir():
-                visit(path)
-            elif path.is_file():
-                value.update(path.relative_to(directory).as_posix().encode())
-                value.update(b'\0')
-                with path.open('rb') as stream:
-                    for block in iter(lambda: stream.read(1024 * 1024), b''):
-                        value.update(block)
-                value.update(b'\0')
-            else:
-                raise ValueError('non-regular source input')
-    visit(directory)
-    return value.hexdigest()
 
 
 def shared_lock(name):
@@ -84,7 +63,6 @@ def archive_for(source):
                     partial,
                     proxy_timeout=60,
                     direct_timeout=60,
-                    use_proxy_only_on_darwin=True,
                 )
                 if digest(partial) != source['sha256']:
                     raise ValueError('audio source archive hash mismatch')
@@ -97,7 +75,7 @@ def archive_for(source):
 
 
 def verify_source(directory, lock):
-    if directory.is_symlink() or source_tree_hash(directory) != lock['source']['treeSha256']:
+    if directory.is_symlink() or tree_hash(directory) != lock['source']['treeSha256']:
         raise ValueError('official audio source tree mismatch')
     if (directory / 'RELEASE').read_text().strip() != lock['source']['version']:
         raise ValueError('audio release mismatch')
@@ -188,7 +166,7 @@ def verify_libraries(prefix, receipt, lock, tools, target):
             raise ValueError('audio archive architecture mismatch')
 
 
-def build_ffmpeg(name, target, tools, source, sources, lock):
+def build_ffmpeg(name, target, tools, source, sources, lock, jobs):
     inputs = ffmpeg_inputs(target, tools, sources, lock)
     fingerprint = identity(inputs)
     shared = SHARED / 'artifacts' / ('apple-audio-' + fingerprint)
@@ -226,7 +204,7 @@ def build_ffmpeg(name, target, tools, source, sources, lock):
             names = next(value[len(argument):] for value in lock['configure'] if value.startswith(argument)).split(',')
             if {item for item in enabled if item.endswith(suffix)} != {item.upper() + suffix for item in names}:
                 raise ValueError('audio FFmpeg codec/format set mismatch')
-        run(['make', '-j2'], cwd=build, log=log)
+        run(['make', '-j' + str(jobs)], cwd=build, log=log)
         run(['make', 'install'], cwd=build, log=log)
         shared.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='publish-audio-', dir=shared.parent) as temporary:
@@ -292,9 +270,9 @@ def verify_framework(path, target, tools, lock, architectures=None):
             raise ValueError('unexpected native framework dynamic dependency')
 
 
-def build_target(name, target, lock, source, sources):
+def build_target(name, target, lock, source, sources, jobs):
     tools = toolchain(target)
-    prefix, ffmpeg = build_ffmpeg(name, target, tools, source, sources, lock)
+    prefix, ffmpeg = build_ffmpeg(name, target, tools, source, sources, lock, jobs)
     inputs = {'ffmpeg': ffmpeg['fingerprint'], 'adapter': adapter_inputs(), 'toolchain': tools, 'target': target,
               'lockSHA256': digest(LOCK_PATH), 'prepareSHA256': digest(Path(__file__))}
     receipt_path = CACHE / 'build' / name / 'framework-receipt.json'
@@ -442,6 +420,7 @@ def main():
     parser.add_argument('--sources-only', '--source-only', action='store_true')
     parser.add_argument('--target', action='append', default=[])
     parser.add_argument('--verify', action='store_true')
+    parser.add_argument('--jobs', type=int, default=os.cpu_count())
     args = parser.parse_args()
     lock = read_lock()
     if any(name not in lock['targets'] for name in args.target):
@@ -464,7 +443,7 @@ def main():
                 return
             for name in dict.fromkeys(args.target):
                 print(json.dumps({'phase': 'building', 'target': name}), flush=True)
-                build_target(name, lock['targets'][name], lock, source, sources)
+                build_target(name, lock['targets'][name], lock, source, sources, args.jobs)
             receipt = package_artifacts(lock, sources)
         print(json.dumps({'status': 'complete', 'targets': sorted(receipt['targets']), 'receipt': str(PACKAGE / 'prepare-receipt.json')}))
 

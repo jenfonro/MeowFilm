@@ -162,7 +162,7 @@ helper ABI 见[书源仓库](../runtime/source-library.md)；本页只说明端�
 | `apps/ios/Navigation/MeowfilmCoordinator.swift`、`MeowfilmPrimaryPage.swift`、`MeowfilmRootContainerViewController.swift`、`MeowfilmSettingsViewController.swift` | A1/A9/A10：入口、路由、Web 呈现、阅读 dock 生命周期 |
 | `apps/ios/Presentation/MeowfilmDockView.swift`、`MeowfilmPrimaryShellViewController.swift`、`MeowfilmSidebarView.swift` | A1：现有原生容器、小说底栏／发现书源选择 |
 | `apps/ios/runtime/entries/aggregate.mjs` | A4：正式 source 装配传入 dataRoot |
-| `scripts/generate-ios-project.py`、`scripts/check-source-scope.py` | A1/A5/A9：product 装配、明确源码边界、App 全局 ATS HTTP 配置 |
+| `scripts/ios/generate-ios-project.py`、`scripts/ios/check-source-scope.py` | A1/A5/A9：product 装配、明确源码边界、App 全局 ATS HTTP 配置 |
 | `docs/ios/music.md`、`novel.md` | A1/A4–A10：版本、端侧行为与验证边界 |
 
 生成的 `apps/ios/Meowfilm.xcodeproj/project.pbxproj`、共享 schemes、

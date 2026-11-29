@@ -1,15 +1,11 @@
 import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
-import { isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
+import { join, posix, relative, resolve, sep } from 'node:path';
 import { sourceReferences } from './module-policy.mjs';
+import { inside } from './build-utils.mjs';
 
 export const REQUIRED_RUNTIME_FILES = Object.freeze([
   'bootstrap.mjs', 'entry.mjs',
 ]);
-
-function inside(base, target) {
-  const path = relative(base, target);
-  return path === '' || (path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path));
-}
 
 function discoverSource(root, source, required) {
   root = realpathSync(resolve(root));

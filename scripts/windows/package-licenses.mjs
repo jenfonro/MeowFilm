@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { tmpRoot } from './working-paths.mjs';
+import { tmpRoot } from '../shared/build-utils.mjs';
 
 const MANIFEST = 'licenses-manifest.json';
 const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;

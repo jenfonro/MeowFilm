@@ -18,13 +18,13 @@ _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
-from ios_prepare_common import download_with_proxy, sha256
+from ios_prepare_common import cache_root, download_with_proxy, file_lock, sha256
 
-ROOT = Path(__file__).resolve().parents[1]
-POLICY = ROOT / "scripts/ios-node-mobile.json"
+ROOT = Path(__file__).resolve().parents[2]
+POLICY = ROOT / "scripts/ios/ios-node-mobile.json"
 NATIVE_POLICY = ROOT / "scripts/script-host-native.json"
 NODE_MOBILE = ROOT / ".cache/nodejs-mobile"
-SHARED_DOWNLOADS = (Path("E:/Developer") if os.name == "nt" else Path.home() / "Developer") / "cache/downloads"
+SHARED_DOWNLOADS = cache_root() / "downloads"
 FRAMEWORK = "NodeMobile.xcframework"
 
 
@@ -237,8 +237,9 @@ def main():
         print(json.dumps(node_mobile_inputs(pinned, selected)))
         return
     subprocess.run([options.node, str(ROOT / "scripts/verify-native-javascript.mjs")], check=True, cwd=ROOT)
-    subprocess.run([options.node, str(ROOT / "scripts/quickjs/build-ios.mjs"),
-                    "--sdk", selected["sdk"], "--arch", selected["arch"]], check=True, cwd=ROOT)
+    with file_lock(ROOT / "tmp/build/ios-runtime-native.lock"):
+        subprocess.run([options.node, str(ROOT / "scripts/ios/build-ios.mjs"),
+                        "--sdk", selected["sdk"], "--arch", selected["arch"]], check=True, cwd=ROOT)
     framework = NODE_MOBILE / "ios" / FRAMEWORK
     runtime = payload(options.node, selected)
     print(json.dumps({"nodeMobile": pinned["version"], "framework": str(framework.relative_to(ROOT)),

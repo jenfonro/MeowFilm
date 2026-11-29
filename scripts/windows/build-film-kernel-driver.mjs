@@ -3,8 +3,8 @@ import { existsSync } from 'node:fs';
 import { copyFile, mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { dependencyCacheRoot } from '../dependency-download.mjs';
-import { root, source, cache, support, sha256, fileHash, inventory, treeHash, prepareFilmKernel } from './prepare-film-kernel.mjs';
+import { cacheRoot, toolsRoot, sha256, fileHash, fileInventory, treeHash } from '../shared/build-utils.mjs';
+import { root, source, cache, support, prepareFilmKernel } from './prepare-film-kernel.mjs';
 
 const native = path => path.replaceAll('\\', '/');
 const json = async path => JSON.parse(await readFile(path, 'utf8'));
@@ -68,7 +68,7 @@ async function binaryInputs(tool, executables, search) {
 }
 
 async function tools(python, pkgConfig, lock) {
-  const home = 'E:/Developer/tools';
+  const home = toolsRoot();
   const llvm = `${home}/llvm-mingw-20261104-ucrt-x86_64`;
   const bin = `${llvm}/bin`;
   const result = { python: native(python), llvm };
@@ -109,7 +109,6 @@ async function tools(python, pkgConfig, lock) {
   if (!versions.python.startsWith('Python 3.14.')) throw new Error('Use the prepared Python 3.14 installation');
   if (!versions.nasm.includes(lock.tools.nasm)) throw new Error(`NASM ${lock.tools.nasm} required`);
   if (!versions.make.includes('GNU Make')) throw new Error('GNU make is required');
-  if (!process.version.startsWith('v24.')) throw new Error('Node 24 is required');
   if (!text(result.cc, ['-dumpmachine']).includes('x86_64-w64-windows-gnu') &&
       !text(result.cc, ['-dumpmachine']).includes('x86_64-w64-mingw32')) throw new Error('Not the x64 LLVM-MinGW compiler');
   const installations = { [llvm]: await toolTree(llvm) };
@@ -188,7 +187,7 @@ const packages = ['libavformat', 'libavcodec', 'libavutil', 'libavfilter',
 const basePackages = ['libplacebo', 'libass', 'libunibreak', 'dav1d', 'libxml-2.0', 'zlib', 'bzip2', 'liblzma'];
 
 async function checkPrefix(prefix, build, kind) {
-  const files = await inventory(prefix);
+  const files = await fileInventory(prefix);
   if (Object.keys(files).some(path => /\.(dll|exe)$/i.test(path))) throw new Error('Dependencies must be static-only');
   for (const name of kind === 'base' ? basePackages : packages)
     if (!files[`lib/pkgconfig/${name}.pc`]) throw new Error(`Missing dependency package: ${name}`);
@@ -310,7 +309,8 @@ async function build(python, configuration, jobs, pkgConfig, baseOnly) {
   for (const name of (await readdir(join(root, 'scripts/windows'))).sort())
     if (/^(prepare-film-kernel\.mjs|build-film-kernel[.-])/.test(name))
       recipes[`scripts/windows/${name}`] = await fileHash(join(root, 'scripts/windows', name));
-  recipes['scripts/dependency-download.mjs'] = await fileHash(join(root, 'scripts/dependency-download.mjs'));
+  recipes['scripts/shared/dependency-download.mjs'] = await fileHash(join(root, 'scripts/shared/dependency-download.mjs'));
+  recipes['scripts/shared/build-utils.mjs'] = await fileHash(join(root, 'scripts/shared/build-utils.mjs'));
   const commonInputs = {
     target: prepared.lock.target, configuration,
     configurationRecipe: sha256(mesonNativeFile.toString()),
@@ -326,7 +326,7 @@ async function build(python, configuration, jobs, pkgConfig, baseOnly) {
   };
   async function ensureDependencies(kind, inputs, basePrefix) {
     const identity = sha256(JSON.stringify(inputs));
-    const prefix = native(join(dependencyCacheRoot(), 'windows-film-kernel', identity, 'prefix'));
+    const prefix = native(join(cacheRoot(), 'windows-film-kernel', identity, 'prefix'));
     // Meson regeneration paths retain both the build and source components.
     // Keep the private path short; the shared receipt still binds the full hash.
     const privateBuild = native(join(cache, 'dependencies', identity.slice(0, 16)));
@@ -354,7 +354,7 @@ async function build(python, configuration, jobs, pkgConfig, baseOnly) {
     if (await fileHash(join(root, path)) !== hash) throw new Error(`Build recipe changed during dependency build: ${path}`);
   for (const [path, hash] of Object.entries(prepared.lock.inputs))
     if (await fileHash(join(root, path)) !== hash) throw new Error(`Source patch input changed during dependency build: ${path}`);
-  const nativeInputs = await inventory(source);
+  const nativeInputs = await fileInventory(source);
   const identity = sha256(JSON.stringify({ dependencies, nativeInputs, recipes }));
   const output = join(cache, 'output');
   const dll = join(output, 'meowfilm_film_kernel.dll');
@@ -383,7 +383,7 @@ async function build(python, configuration, jobs, pkgConfig, baseOnly) {
   run(tool.cmake, ['--build', directory, '--parallel', String(jobs)], { env });
   const built = join(directory, 'bin/meowfilm_film_kernel.dll');
   const pe = inspectDll(tool, built);
-  if (!same(nativeInputs, await inventory(source))) throw new Error('Native inputs changed during build');
+  if (!same(nativeInputs, await fileInventory(source))) throw new Error('Native inputs changed during build');
   for (const [path, hash] of Object.entries(recipes))
     if (await fileHash(join(root, path)) !== hash) throw new Error(`Build recipe changed during native build: ${path}`);
   const dllSha256 = await fileHash(built);

@@ -6,7 +6,6 @@ from pathlib import Path, PurePosixPath
 import subprocess
 import sys
 import tarfile
-import time
 
 
 @contextlib.contextmanager
@@ -14,21 +13,26 @@ def locked(path):
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a+b") as handle:
         if os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
             import msvcrt
-            if os.fstat(handle.fileno()).st_size == 0:
-                handle.write(b"\0")
-                handle.flush()
-            waiting = False
-            while True:
-                handle.seek(0)
-                try:
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-                    break
-                except OSError:
-                    if not waiting:
-                        print("Waiting for film-kernel build lock", file=sys.stderr, flush=True)
-                        waiting = True
-                    time.sleep(0.5)
+
+            class OVERLAPPED(ctypes.Structure):
+                _fields_ = [("Internal", ctypes.c_size_t), ("InternalHigh", ctypes.c_size_t),
+                            ("Offset", wintypes.DWORD), ("OffsetHigh", wintypes.DWORD),
+                            ("hEvent", wintypes.HANDLE)]
+
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.LockFileEx.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD,
+                                           wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(OVERLAPPED)]
+            kernel32.LockFileEx.restype = wintypes.BOOL
+            kernel32.UnlockFileEx.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD,
+                                             wintypes.DWORD, ctypes.POINTER(OVERLAPPED)]
+            kernel32.UnlockFileEx.restype = wintypes.BOOL
+            overlapped = OVERLAPPED()
+            descriptor = msvcrt.get_osfhandle(handle.fileno())
+            if not kernel32.LockFileEx(descriptor, 2, 0, 1, 0, ctypes.byref(overlapped)):
+                raise ctypes.WinError(ctypes.get_last_error())
         else:
             import fcntl
             fcntl.flock(handle, fcntl.LOCK_EX)
@@ -36,8 +40,8 @@ def locked(path):
             yield
         finally:
             if os.name == "nt":
-                handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                if not kernel32.UnlockFileEx(descriptor, 0, 1, 0, ctypes.byref(overlapped)):
+                    raise ctypes.WinError(ctypes.get_last_error())
             else:
                 fcntl.flock(handle, fcntl.LOCK_UN)
 

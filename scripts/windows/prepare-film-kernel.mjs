@@ -1,109 +1,20 @@
-import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { cp, link, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
-import { dirname, join, relative, resolve } from 'node:path';
+import { cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { dependencyCacheRoot } from '../dependency-download.mjs';
+import { downloadDependency } from '../shared/dependency-download.mjs';
+import { cacheRoot, sha256, fileHash, treeHash, applyUnifiedPatch } from '../shared/build-utils.mjs';
 
 export const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 export const source = join(root, 'apps/windows/native/FilmKernel');
 export const cache = join(root, '.cache/windows-film-kernel');
 export const support = join(root, 'scripts/windows/build-film-kernel-support.py');
-export const sha256 = value => createHash('sha256').update(value).digest('hex');
-export const fileHash = async path => sha256(await readFile(path));
-
-export async function inventory(directory) {
-  const result = {};
-  async function visit(folder) {
-    for (const entry of (await readdir(folder, { withFileTypes: true })).sort((a, b) =>
-      a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
-      const path = join(folder, entry.name);
-      if (entry.isSymbolicLink()) throw new Error(`Links are not allowed in locked inputs: ${path}`);
-      if (entry.isDirectory()) await visit(path);
-      else if (entry.isFile()) result[relative(directory, path).replaceAll('\\', '/')] = await fileHash(path);
-      else throw new Error(`Special file in locked inputs: ${path}`);
-    }
-  }
-  await visit(directory);
-  return Object.fromEntries(Object.entries(result).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
-}
-
-export async function treeHash(directory) {
-  const hash = createHash('sha256');
-  for (const name of Object.keys(await inventory(directory)))
-    hash.update(name).update('\0').update(await readFile(join(directory, name))).update('\0');
-  return hash.digest('hex');
-}
-
-// Exact, ordered unified hunks only. No external patch tool, fuzz or line-ending conversion.
-export function applySourcePatch(files, patch) {
-  const lines = patch.split('\n'), outputs = new Map();
-  let index = 0;
-  while (index < lines.length && lines[index]) {
-    const old = /^--- a\/(.+)$/.exec(lines[index++]);
-    const next = /^\+\+\+ b\/(.+)$/.exec(lines[index++]);
-    if (!old || !next || old[1] !== next[1] || !files.has(old[1]))
-      throw new Error('Invalid locked film-kernel source patch');
-    const path = old[1], input = files.get(path).split('\n'), output = [];
-    let cursor = 0, hunks = 0;
-    while (index < lines.length && lines[index].startsWith('@@')) {
-      hunks++;
-      const hunk = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(lines[index++]);
-      if (!hunk) throw new Error('Invalid locked source patch hunk');
-      const start = Number(hunk[1]) - 1;
-      if (start < cursor || start > input.length) throw new Error('Out-of-order source patch');
-      output.push(...input.slice(cursor, start)); cursor = start;
-      let removed = 0, added = 0;
-      while (index < lines.length && /^[ +\-]/.test(lines[index]) && !lines[index].startsWith('--- a/')) {
-        const line = lines[index++], value = line.slice(1);
-        if (line[0] !== '+') {
-          if (input[cursor++] !== value) throw new Error(`Locked source context mismatch: ${path}`);
-          removed++;
-        }
-        if (line[0] !== '-') { output.push(value); added++; }
-      }
-      if (removed !== Number(hunk[2] ?? 1) || added !== Number(hunk[4] ?? 1))
-        throw new Error('Incomplete source patch');
-    }
-    if (!hunks || outputs.has(path)) throw new Error('Missing or duplicate source patch');
-    output.push(...input.slice(cursor)); outputs.set(path, output.join('\n'));
-  }
-  if (!outputs.size || lines.slice(index).some(line => line !== ''))
-    throw new Error('Empty or trailing source patch data');
-  return outputs;
-}
-
 async function download(item, name) {
-  const directory = join(dependencyCacheRoot(), name === 'ffmpeg' ? 'ffmpeg/downloads' : 'windows-film-kernel/downloads');
-  const archive = join(directory, `${item.sha256}.tar.gz`);
-  if (existsSync(archive)) {
-    if (await fileHash(archive) !== item.sha256) throw new Error(`Archive changed: ${archive}`);
-    return archive;
-  }
-  await mkdir(directory, { recursive: true });
-  const temporary = await mkdtemp(join(directory, '.download-'));
-  try {
-    const output = join(temporary, 'archive');
-    let downloaded = false;
-    for (const proxy of ['http://127.0.0.1:7890', '']) {
-      try {
-        execFileSync('curl', ['--fail', '--location', '--silent', '--show-error',
-          '--connect-timeout', '5', '--max-time', '600', '--proxy', proxy, '--noproxy', '',
-          '--output', output, item.url], { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
-        downloaded = true; break;
-      } catch (error) {
-        if (!proxy) throw error;
-      }
-    }
-    if (!downloaded || await fileHash(output) !== item.sha256)
-      throw new Error(`Locked archive hash mismatch: ${name}`);
-    try { await link(output, archive); }
-    catch (error) {
-      if (error.code !== 'EEXIST' || await fileHash(archive) !== item.sha256) throw error;
-    }
-  } finally { await rm(temporary, { recursive: true, force: true }); }
-  return archive;
+  return downloadDependency(item, {
+    directory: join(cacheRoot(), name === 'ffmpeg' ? 'ffmpeg/downloads' : 'windows-film-kernel/downloads'),
+    suffix: '.tar.gz',
+  });
 }
 
 export async function prepareFilmKernel(python) {
@@ -134,7 +45,7 @@ export async function prepareFilmKernel(python) {
           if (await fileHash(join(destination, path)) !== hashes.upstream) throw new Error(`Upstream file changed: ${path}`);
           files.set(path, await readFile(join(destination, path), 'utf8'));
         }
-        const outputs = applySourcePatch(files, await readFile(join(root, patch.path), 'utf8'));
+        const outputs = applyUnifiedPatch(files, await readFile(join(root, patch.path), 'utf8'));
         if (outputs.size !== files.size) throw new Error('Patch file inventory mismatch');
         for (const [path, text] of outputs) {
           if (sha256(text) !== patch.files[path].patched) throw new Error(`Patched file mismatch: ${path}`);

@@ -6,7 +6,7 @@
     "commit": "bf1b838f2ab88b4f8fd83443325c782ea0e0f7fa",
     "url": "https://ffmpeg.org/releases/ffmpeg-9.0.1.tar.xz",
     "sha256": "cf38e0e28c7e5605942c4a77755349b0145804a397af37eb1fb4c77cb237f635",
-    "treeSha256": "7cdc17943e6f819c958c951747509388ef969c59f83671f9f35dedb5be2439ad",
+    "treeSha256": "97628a74f0638610d7430dcba9a145e702a2e6824e520a15b3d0ee26cd184fbf",
     "signature": {
       "url": "https://ffmpeg.org/releases/ffmpeg-9.0.1.tar.xz.asc",
       "sha256": "b613a00005232a1245ace7080088781ac23a916119d3e5b0d6c042368eee0177",

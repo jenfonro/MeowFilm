@@ -1,5 +1,5 @@
 . (Join-Path $PSScriptRoot 'environment.ps1')
-$Run = New-WindowsDirectory (Join-Path $WindowsTestResults 'windows-restore')
+$Run = New-WindowsDirectory (Join-Path $WindowsTmpRoot 'windows-restore')
 $Results = @()
 Push-Location $WindowsAppRoot
 try {

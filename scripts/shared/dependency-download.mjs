@@ -1,12 +1,19 @@
 import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { copyFile, link, lstat, mkdir, mkdtemp, rm } from 'node:fs/promises';
-import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
+import { Client, fetch, ProxyAgent } from 'undici';
+import { cacheRoot } from './build-utils.mjs';
 
-export function dependencyCacheRoot(platform = process.platform, home = homedir()) {
-  return platform === 'win32' ? 'E:/Developer/cache' : join(home, 'Developer/cache');
+function failedToConnectToProxy(error, failedConnections) {
+  const seen = new Set();
+  while (error && typeof error === 'object' && !seen.has(error)) {
+    if (failedConnections.has(error)) return true;
+    seen.add(error);
+    error = error.cause;
+  }
+  return false;
 }
 
 async function verify(path, expected) {
@@ -39,7 +46,7 @@ async function publish(path, expected, write) {
 }
 
 export async function downloadDependency({ url, sha256 }, {
-  directory = join(dependencyCacheRoot(), 'downloads'), suffix = '', snapshot,
+  directory = join(cacheRoot(), 'downloads'), suffix = '', snapshot,
 } = {}) {
   if (!/^[a-f0-9]{64}$/.test(sha256)) throw new Error('Invalid dependency archive SHA-256');
   // Existing private inputs remain usable without depending on shared cache retention.
@@ -47,12 +54,36 @@ export async function downloadDependency({ url, sha256 }, {
   const archive = join(directory, sha256 + suffix);
   if (!await cached(archive, sha256)) {
     await publish(archive, sha256, async file => {
-      const response = await fetch(url);
-      if (!response.ok) {
-        await response.body?.cancel();
-        throw new Error(`Dependency download failed: HTTP ${response.status} ${url}`);
+      const failedConnections = new WeakSet();
+      const proxy = new ProxyAgent({
+        uri: process.platform === 'win32' ? 'http://127.0.0.1:7890' : 'http://10.0.0.1:7890',
+        proxyTls: { timeout: 5000 },
+        clientFactory(origin, { connect }) {
+          return new Client(origin, {
+            connect(options, callback) {
+              connect(options, (error, socket) => {
+                if (error && typeof error === 'object') failedConnections.add(error);
+                callback(error, socket);
+              });
+            },
+          });
+        },
+      });
+      try {
+        let response;
+        try { response = await fetch(url, { dispatcher: proxy }); }
+        catch (error) {
+          if (!failedToConnectToProxy(error, failedConnections)) throw error;
+          response = await fetch(url);
+        }
+        if (!response.ok) {
+          await response.body?.cancel();
+          throw new Error(`Dependency download failed: HTTP ${response.status} ${url}`);
+        }
+        await pipeline(response.body, createWriteStream(file, { flags: 'wx' }));
+      } finally {
+        await proxy.close();
       }
-      await pipeline(response.body, createWriteStream(file, { flags: 'wx' }));
     });
   }
   if (snapshot) {

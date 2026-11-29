@@ -1,14 +1,25 @@
 import { resolve } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { packagePlatformRuntime, parsePlatformArgs } from '../package-runtime-platform.mjs';
+import { packagePlatformRuntime, parsePlatformArgs } from '../shared/package-runtime-platform.mjs';
+import { hostNativeCarrier } from '../shared/host-native-carrier.mjs';
+import { check } from '../shared/package-runtime.mjs';
 
 /**
  * Offline Windows wrapper over the shared platform packager.
- * Adds only the Windows bootstrap and thin entry; never installs Node or copies node.exe.
+ * Adds the bootstrap, thin entry and reviewed Node runtime to the same manifest.
  */
 export async function packageWindowsRuntime({
-  root = fileURLToPath(new URL('../../', import.meta.url)), product, output,
+  root = fileURLToPath(new URL('../../', import.meta.url)), product, output, node,
 } = {}) {
+  const policy = JSON.parse(readFileSync(resolve(root, 'scripts/script-host-native.json'), 'utf8'));
+  const runtime = JSON.parse(readFileSync(resolve(root, 'scripts/windows/node-runtime.json'), 'utf8'));
+  const digest = path => createHash('sha256').update(readFileSync(path)).digest('hex');
+  const nodePath = resolve(node);
+  check(digest(nodePath) === runtime.sha256, 'NODE_HASH_MISMATCH', 'Node executable differs from the locked runtime');
+  check(digest(resolve(root, 'LICENSES/node-LICENSE.txt')) === runtime.licenseSha256,
+    'NODE_LICENSE_MISMATCH', 'Node license differs from the locked runtime');
   return packagePlatformRuntime({
     root,
     product,
@@ -17,19 +28,24 @@ export async function packageWindowsRuntime({
     manifestPlatform: 'win32',
     label: 'Windows',
     errorPrefix: 'WINDOWS',
-    validateTrustedNative(manifest, check) {
-      check((manifest.trustedNative ?? []).every(native => native.platform === 'win32' && native.arch === 'x64'),
-        'NATIVE_TARGET_MISMATCH', 'Windows runtime requires the win-x64 native build');
-    },
+    nativeCarrier: hostNativeCarrier({ platform: 'win32', arch: 'x64' }),
+    manifestFields: { node: { ...runtime, version: policy.build.node,
+      source: `https://nodejs.org/dist/v${policy.build.node}/win-x64/node.exe` } },
+    extraFiles: [
+      { source: nodePath, path: 'node.exe', sha256: runtime.sha256 },
+      { source: 'LICENSES/node-LICENSE.txt', path: 'node-LICENSE.txt', documentation: true,
+        sha256: runtime.licenseSha256 },
+    ],
   });
 }
 
 async function main(args) {
   const options = parsePlatformArgs(
     args,
-    ['--product', '--output'],
-    'Usage: node scripts/windows/package-runtime.mjs --product aggregate --output <new absolute directory>',
+    ['--product', '--output', '--node'],
+    'Usage: node scripts/windows/package-runtime.mjs --product aggregate --output <new absolute directory> --node <node.exe>',
   );
+  check(options.node, 'CLI_USAGE', '--node is required');
   const manifest = await packageWindowsRuntime(options);
   console.log(JSON.stringify({
     status: manifest.status, product: manifest.product, transport: manifest.transport,

@@ -3,7 +3,7 @@ import {
   mkdirSync, openSync, readFileSync, readdirSync, realpathSync, writeSync,
 } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { join, posix, resolve } from 'node:path';
+import { isAbsolute, join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { check, compare, packageRuntime, safeRelative } from './package-runtime.mjs';
 import { discoverRuntimeSource, relocateRuntimeSource } from './runtime-source.mjs';
@@ -59,27 +59,26 @@ export function parsePlatformArgs(args, allowedFlags, usage) {
 }
 
 /**
- * Shared offline platform runtime packager used by both iOS and Windows wrappers.
+ * Shared offline platform runtime packager used by platform wrappers.
  * The common packager owns dependency resolution, lock validation, licenses and the new output directory;
  * this wrapper appends platform bootstrap/entry files, relocates their imports, and re-audits inventory/hashes.
  */
 export async function packagePlatformRuntime({
-  root = fileURLToPath(new URL('../', import.meta.url)),
+  root = fileURLToPath(new URL('../../', import.meta.url)),
   product,
   output,
   platform,
   manifestPlatform,
   label,
   errorPrefix,
-  target,
-  extraLicenses = [],
-  validateTrustedNative,
+  nativeCarrier,
+  extraFiles = [],
+  manifestFields = {},
 } = {}) {
   const sourceDir = `apps/${platform}/runtime`;
   const outputDir = `app/${platform}`;
   const manifest = await packageRuntime({
-    root, product, output, profile: 'common-native', platform,
-    ...(target ? { target } : {}),
+    root, product, output, profile: 'common-native', platform, nativeCarrier,
   });
   root = realpathSync(root);
   output = resolve(output);
@@ -128,11 +127,10 @@ export async function packagePlatformRuntime({
     check(stat.isFile() && opened.dev === stat.dev && opened.ino === stat.ino
       && readFileSync(fd).equals(originalManifest),
     'MANIFEST_CHANGED', `Shared runtime manifest changed before ${label} packaging`);
-    validateTrustedNative?.(manifest, check);
     manifest.entry = `${outputDir}/entries/${product}.mjs`;
     manifest.platform = manifestPlatform;
     manifest.transport = TRANSPORT;
-    if (target) manifest.target = target;
+    Object.assign(manifest, manifestFields);
     manifest.status = 'building';
     // Self-hashing a manifest is undefined; every OTHER emitted file is hashed.
     manifest.fileHashExcludes = [MANIFEST];
@@ -182,10 +180,12 @@ export async function packagePlatformRuntime({
       appendFile(relocatedPath, bytes);
       manifest.relocations.push({ source, path: relocatedPath, imports });
     }
-    for (const name of extraLicenses) {
-      const source = `LICENSES/${name}`, bytes = readStable(root, source);
-      manifest.inputs.push({ path: source, sha256: digest(bytes) });
-      appendFile(`licenses/${name}`, bytes, true);
+    for (const { source, path, documentation, sha256 } of extraFiles) {
+      const bytes = isAbsolute(source) ? readFileSync(source) : readStable(root, source);
+      if (sha256 !== undefined) check(digest(bytes) === sha256, 'SOURCE_CHANGED',
+        `Extra runtime input differs from its reviewed identity: ${path}`);
+      if (!isAbsolute(source)) manifest.inputs.push({ path: source, sha256: digest(bytes) });
+      appendFile(path, bytes, documentation);
     }
     // Every relative static import must target a file actually in this payload.
     const paths = new Set(manifest.files.map(file => file.path));

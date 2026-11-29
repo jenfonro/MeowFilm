@@ -1,7 +1,8 @@
 import { readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { inside } from '../shared/build-utils.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const DEFAULT_PROPERTIES = Object.freeze({
@@ -9,10 +10,6 @@ const DEFAULT_PROPERTIES = Object.freeze({
   TargetLatestRuntimePatch: 'true',
 });
 function fail(message) { throw new Error(`Windows project boundary: ${message}`); }
-function inside(base, path) {
-  const delta = relative(base, path);
-  return delta !== '..' && !delta.startsWith('..' + sep) && !isAbsolute(delta);
-}
 function evaluateProject(project, properties) {
   return JSON.parse(execFileSync('dotnet', ['msbuild', project, '-nologo',
     '-getProperty:MSBuildProjectName,AssemblyName,UseWinUI', '-getItem:ProjectReference',

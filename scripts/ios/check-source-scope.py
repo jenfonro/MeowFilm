@@ -116,7 +116,7 @@ def aether_membership(root):
         failures.append("Aether package must not resolve remote or secondary packages")
     declarations = {item["name"]: item for item in manifest["targets"]}
     binary = {name for name, item in declarations.items() if item["type"] == "binary"}
-    lock = json.loads((root / "scripts/ios-aether-kernel.json").read_text())
+    lock = json.loads((root / "scripts/ios/ios-aether-kernel.json").read_text())
     if binary != set(lock["libraries"]) | {"Dovi"}:
         failures.append("Aether binary closure differs from the lock")
     for name, path in (("AetherEngine", ".cache/AetherEngine"),
@@ -326,7 +326,7 @@ def check(root):
 
 
 if __name__ == "__main__":
-    failures = check(Path(__file__).resolve().parents[1])
+    failures = check(Path(__file__).resolve().parents[2])
     if failures:
         print("\n".join(failures), file=sys.stderr)
         sys.exit(1)

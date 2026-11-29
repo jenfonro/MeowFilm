@@ -15,9 +15,9 @@ _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
-from ios_prepare_common import digest, download_with_proxy, file_lock
+from ios_prepare_common import cache_root, digest, download_with_proxy, file_lock, temp_root
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 LOCK_PATH = ROOT / "native/SQLite/sqlite.json"
 TARGETS = {
     "macos": ("macosx", ("x86_64", "arm64"), "15.0", None),
@@ -35,7 +35,7 @@ def source(lock, cache):
     directory.mkdir(parents=True, exist_ok=True)
     files = {"sqlite3.c": lock["sourceSha256"], "sqlite3.h": lock["headerSha256"]}
     if not all((directory / name).is_file() for name in files):
-        temporary = Path.home() / "Developer/temp"
+        temporary = temp_root()
         temporary.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="sqlite-download-", dir=temporary) as work:
             archive = Path(work) / "sqlite.zip"
@@ -143,7 +143,7 @@ def main():
     parser.add_argument("--target", choices=TARGETS, action="append", required=True)
     args = parser.parse_args()
     lock = json.loads(LOCK_PATH.read_text())
-    cache = Path.home() / "Developer/cache/sqlite"
+    cache = cache_root() / "sqlite"
     cache.mkdir(parents=True, exist_ok=True)
     output = ROOT / "native/SQLite/.cache/Artifacts"
     output.mkdir(parents=True, exist_ok=True)

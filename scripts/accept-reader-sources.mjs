@@ -7,8 +7,9 @@ import {
 } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
-  classifyJsonResponseBody, createReportWriter, inside, loadAcceptanceHttp, preparePayloadRuntime, probeMedia,
+  classifyJsonResponseBody, createReportWriter, loadAcceptanceHttp, preparePayloadRuntime, probeMedia,
 } from './accept-common.mjs';
+import { inside } from './shared/build-utils.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const defaultOutput = join(root, 'tmp/test-results/script-sources/acceptance.json');

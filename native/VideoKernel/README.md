@@ -11,10 +11,10 @@
 ## 锁定准备
 
 ```sh
-python3 -I -B scripts/prepare-ios-video-kernel.py --target ios-arm64
-python3 -I -B scripts/prepare-ios-video-kernel.py --target ios-simulator-arm64
-python3 -I -B scripts/prepare-ios-video-kernel.py --target macos-arm64
-python3 -I -B scripts/prepare-ios-video-kernel.py --target ios-arm64 --verify
+python3 -I -B scripts/ios/prepare-ios-video-kernel.py --target ios-arm64
+python3 -I -B scripts/ios/prepare-ios-video-kernel.py --target ios-simulator-arm64
+python3 -I -B scripts/ios/prepare-ios-video-kernel.py --target macos-arm64
+python3 -I -B scripts/ios/prepare-ios-video-kernel.py --target ios-arm64 --verify
 ```
 
-`--target` 可重复指定。脚本验证固定 FFmpeg 8.1.2 源码与 `patches/ffmpeg-native-output.patch`，构建对应目标的静态 XCFrameworks 并输出到 `native/VideoKernel/.cache/Artifacts/`。共用下载与已验证产物按[依赖缓存](../../docs/common/dependency-cache.md)复用。来源与许可记录见 [Provenance](Provenance/README.md) 与仓库根 `LICENSES/`。
+`--target` 可重复指定。脚本验证固定 FFmpeg 8.1.2 源码与 `patches/ffmpeg-native-output.patch`，在开发根的 `cache/ffmpeg/sources/<inventorySHA256>/ffmpeg/` 共享已打补丁并核验清单的源码，构建对应目标的静态 XCFrameworks 并输出到 `native/VideoKernel/.cache/Artifacts/`。命中共享成品时不准备源码；共用下载与已验证产物按[依赖缓存](../../docs/common/dependency-cache.md)复用。来源与许可记录见 [Provenance](Provenance/README.md) 与仓库根 `LICENSES/`。
