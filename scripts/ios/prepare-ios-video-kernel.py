@@ -100,7 +100,6 @@ def prepare_sources(lock):
                     staged = Path(temporary) / "source"
                     extracted = staged / name
                     extracted.mkdir(parents=True)
-                    expected = {}
                     for relative, data, executable in source_members(name, source):
                         original_hash = hashlib.sha256(data).hexdigest()
                         if name == "ffmpeg" and relative in lock["patch"]["files"]:
@@ -110,15 +109,10 @@ def prepare_sources(lock):
                         target.parent.mkdir(parents=True, exist_ok=True)
                         target.write_bytes(data)
                         target.chmod(0o755 if executable else 0o644)
-                        expected[relative] = original_hash
                     if name == "ffmpeg":
                         run(["patch", "-f", "-F", "0", "-p1", "-i", str(patch)], cwd=extracted,
                             log=CACHE / "source-prepare.log")
-                        for file, hashes in lock["patch"]["files"].items():
-                            expected[file] = hashes["patched"]
                     files = verify_source(extracted, name, source, lock)
-                    if files != expected:
-                        raise ValueError("unexpected files in " + name + " source cache")
                     write_json(staged / "source-receipt.json", {
                         name: {"revision": source["revision"], "archiveSHA256": source.get("sha256"),
                                "inventorySHA256": source["inventorySHA256"], "files": files},

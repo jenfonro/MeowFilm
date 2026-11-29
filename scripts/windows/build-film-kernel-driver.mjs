@@ -68,8 +68,8 @@ async function binaryInputs(tool, executables, search) {
 }
 
 async function tools(python, pkgConfig, lock) {
-  const tools = toolsRoot();
-  const llvm = `${tools}/llvm-mingw-20261104-ucrt-x86_64`;
+  const home = toolsRoot();
+  const llvm = `${home}/llvm-mingw-20261104-ucrt-x86_64`;
   const bin = `${llvm}/bin`;
   const result = { python: native(python), llvm };
   for (const [key, executable] of Object.entries({
@@ -77,8 +77,8 @@ async function tools(python, pkgConfig, lock) {
     ar: 'llvm-ar.exe', ranlib: 'llvm-ranlib.exe', nm: 'llvm-nm.exe',
     strip: 'llvm-strip.exe', windres: 'x86_64-w64-mingw32-windres.exe', readobj: 'llvm-readobj.exe',
   })) result[key] = find(`${bin}/${executable}`);
-  result.cmake = find(`${tools}/cmake-4.4.5-windows-x86_64/bin/cmake.exe`, 'cmake.exe');
-  result.ninja = find(`${tools}/ninja/ninja.exe`, 'ninja.exe');
+  result.cmake = find(`${home}/cmake-4.4.5-windows-x86_64/bin/cmake.exe`, 'cmake.exe');
+  result.ninja = find(`${home}/ninja/ninja.exe`, 'ninja.exe');
   result.make = find('make.exe', 'mingw32-make.exe');
   result.nasm = find('nasm.exe');
   result.git = find('git.exe');
@@ -87,7 +87,7 @@ async function tools(python, pkgConfig, lock) {
   if (result.pkgconfig.endsWith('.pl')) throw new Error('Pass the official pkg-config.bat entry point or native pkgconf.exe to CMake');
   result.pkgPerl = result.pkgconfig.endsWith('.bat') ? find('perl.exe') : '';
   result.perl = result.pkgPerl;
-  result.meson = find(`${tools}/meson-${lock.tools.meson}/meson.py`, 'meson.exe');
+  result.meson = find(`${home}/meson-${lock.tools.meson}/meson.py`, 'meson.exe');
   result.mesonPython = result.meson.endsWith('.py');
   const mesonCommand = result.mesonPython ? result.python : result.meson;
   const mesonArgs = result.mesonPython ? ['-B', result.meson] : [];

@@ -44,25 +44,30 @@ export function inside(base, target) {
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 }
 
-export async function fileInventory(directory) {
-  const result = {};
+async function orderedFilePaths(directory) {
+  const result = [];
   async function visit(folder) {
-    for (const entry of (await readdir(folder, { withFileTypes: true })).sort((a, b) =>
-      a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
+    for (const entry of await readdir(folder, { withFileTypes: true })) {
       const path = join(folder, entry.name);
       if (entry.isSymbolicLink()) throw new Error(`Links are not allowed in locked inputs: ${path}`);
       if (entry.isDirectory()) await visit(path);
-      else if (entry.isFile()) result[relative(directory, path).replaceAll('\\', '/')] = await fileHash(path);
+      else if (entry.isFile()) result.push(relative(directory, path).replaceAll('\\', '/'));
       else throw new Error(`Special file in locked inputs: ${path}`);
     }
   }
   await visit(directory);
-  return Object.fromEntries(Object.entries(result).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
+  return result.sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
+}
+
+export async function fileInventory(directory) {
+  const result = {};
+  for (const path of await orderedFilePaths(directory)) result[path] = await fileHash(join(directory, path));
+  return result;
 }
 
 export async function treeHash(directory) {
   const hash = createHash('sha256');
-  for (const name of Object.keys(await fileInventory(directory)))
+  for (const name of await orderedFilePaths(directory))
     hash.update(name).update('\0').update(await readFile(join(directory, name))).update('\0');
   return hash.digest('hex');
 }

@@ -71,23 +71,28 @@ def write_json(path, value):
     temporary.replace(path)
 
 
-def inventory(directory):
+def ordered_files(directory):
     directory = Path(directory)
     if directory.is_symlink() or not directory.is_dir():
         raise ValueError("missing or linked artifact directory")
-    result = {}
+    result = []
     for path in directory.rglob("*"):
         if path.is_symlink() or not (path.is_file() or path.is_dir()):
             raise ValueError("non-regular artifact entry")
         if path.is_file():
-            result[path.relative_to(directory).as_posix()] = digest(path)
-    return result
+            result.append(path.relative_to(directory).as_posix())
+    return sorted(result)
+
+
+def inventory(directory):
+    directory = Path(directory)
+    return {name: digest(directory / name) for name in ordered_files(directory)}
 
 
 def tree_hash(directory):
     directory = Path(directory)
     value = hashlib.sha256()
-    for name in sorted(inventory(directory)):
+    for name in ordered_files(directory):
         value.update(name.encode())
         value.update(b"\0")
         with (directory / name).open("rb") as stream:

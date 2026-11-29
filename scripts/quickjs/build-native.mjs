@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { availableParallelism, homedir } from 'node:os';
 import { createRequire } from 'node:module';
@@ -8,7 +7,7 @@ import {
 import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { downloadDependency } from '../shared/dependency-download.mjs';
-import { cacheRoot, applyUnifiedPatch } from '../shared/build-utils.mjs';
+import { cacheRoot, sha256, applyUnifiedPatch } from '../shared/build-utils.mjs';
 import { lockedNodeHeaders, nativeSourceInputs } from './native-inputs.mjs';
 import { validateNativePolicy } from './native-policy.mjs';
 
@@ -18,20 +17,19 @@ const policyPath = 'scripts/script-host-native.json';
 const policyBytes = await readFile(resolve(root, policyPath));
 export const policy = JSON.parse(policyBytes.toString('utf8'));
 export const loadedBuildInputs = [
-  { path: policyPath, sha256: createHash('sha256').update(policyBytes).digest('hex') },
+  { path: policyPath, sha256: sha256(policyBytes) },
   { path: 'scripts/quickjs/build-native.mjs',
-    sha256: createHash('sha256').update(await readFile(fileURLToPath(import.meta.url))).digest('hex') },
+    sha256: sha256(await readFile(fileURLToPath(import.meta.url))) },
   { path: 'scripts/shared/dependency-download.mjs',
-    sha256: createHash('sha256').update(await readFile(new URL('../shared/dependency-download.mjs', import.meta.url))).digest('hex') },
+    sha256: sha256(await readFile(new URL('../shared/dependency-download.mjs', import.meta.url))) },
   { path: 'scripts/shared/build-utils.mjs',
-    sha256: createHash('sha256').update(await readFile(new URL('../shared/build-utils.mjs', import.meta.url))).digest('hex') },
+    sha256: sha256(await readFile(new URL('../shared/build-utils.mjs', import.meta.url))) },
   { path: 'scripts/quickjs/native-inputs.mjs',
-    sha256: createHash('sha256').update(await readFile(fileURLToPath(new URL('./native-inputs.mjs', import.meta.url)))).digest('hex') },
+    sha256: sha256(await readFile(fileURLToPath(new URL('./native-inputs.mjs', import.meta.url)))) },
   { path: 'scripts/quickjs/native-policy.mjs',
-    sha256: createHash('sha256').update(await readFile(fileURLToPath(new URL('./native-policy.mjs', import.meta.url)))).digest('hex') },
+    sha256: sha256(await readFile(fileURLToPath(new URL('./native-policy.mjs', import.meta.url)))) },
 ];
 const cache = resolve(root, policy.build.cache);
-const sha256 = data => createHash('sha256').update(data).digest('hex');
 const pathOf = path => relative(root, resolve(root, path)).split(sep).join('/');
 const fileHash = async path => sha256(await readFile(resolve(root, path)));
 const exists = async path => access(path).then(() => true, () => false);
