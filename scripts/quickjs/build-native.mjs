@@ -7,7 +7,8 @@ import {
 } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { dependencyCacheRoot, downloadDependency } from '../dependency-download.mjs';
+import { downloadDependency } from '../shared/dependency-download.mjs';
+import { cacheRoot, applyUnifiedPatch } from '../shared/build-utils.mjs';
 import { lockedNodeHeaders, nativeSourceInputs } from './native-inputs.mjs';
 import { validateNativePolicy } from './native-policy.mjs';
 
@@ -20,8 +21,10 @@ export const loadedBuildInputs = [
   { path: policyPath, sha256: createHash('sha256').update(policyBytes).digest('hex') },
   { path: 'scripts/quickjs/build-native.mjs',
     sha256: createHash('sha256').update(await readFile(fileURLToPath(import.meta.url))).digest('hex') },
-  { path: 'scripts/dependency-download.mjs',
-    sha256: createHash('sha256').update(await readFile(new URL('../dependency-download.mjs', import.meta.url))).digest('hex') },
+  { path: 'scripts/shared/dependency-download.mjs',
+    sha256: createHash('sha256').update(await readFile(new URL('../shared/dependency-download.mjs', import.meta.url))).digest('hex') },
+  { path: 'scripts/shared/build-utils.mjs',
+    sha256: createHash('sha256').update(await readFile(new URL('../shared/build-utils.mjs', import.meta.url))).digest('hex') },
   { path: 'scripts/quickjs/native-inputs.mjs',
     sha256: createHash('sha256').update(await readFile(fileURLToPath(new URL('./native-inputs.mjs', import.meta.url)))).digest('hex') },
   { path: 'scripts/quickjs/native-policy.mjs',
@@ -110,35 +113,15 @@ export async function hashInputs(paths) {
 }
 async function applyPatch(source, patch) {
   if (await fileHash(patch.path) !== patch.sha256) throw new Error(`Patch hash mismatch: ${patch.path}`);
-  // A small strict unified-diff reader avoids requiring Git or a platform patch utility.
-  const lines = (await readFile(resolve(root, patch.path), 'utf8')).split('\n');
-  let index = 0;
-  while (index < lines.length) {
-    if (!lines[index].startsWith('--- a/')) { index++; continue; }
-    const name = lines[index++].slice(6);
-    if (lines[index++] !== `+++ b/${name}` || name.includes('..') || name.startsWith('/')) {
-      throw new Error('Invalid native patch file');
-    }
-    const path = resolve(root, source.sourcePath, name);
-    const original = (await readFile(path, 'utf8')).split('\n');
-    const output = [];
-    let cursor = 0;
-    while (index < lines.length && lines[index].startsWith('@@')) {
-      const header = /^@@ -(\d+)(?:,\d+)? \+\d+(?:,\d+)? @@/.exec(lines[index++]);
-      if (!header) throw new Error(`Invalid native patch hunk: ${name}`);
-      const start = Number(header[1]) - 1;
-      output.push(...original.slice(cursor, start)); cursor = start;
-      while (index < lines.length && !lines[index].startsWith('@@') && !lines[index].startsWith('--- a/')) {
-        const line = lines[index++];
-        if (!line || line.startsWith('\\')) continue;
-        if (line[0] === ' ' || line[0] === '-') {
-          if (original[cursor++] !== line.slice(1)) throw new Error(`Native patch context mismatch: ${name}:${cursor}`);
-        }
-        if (line[0] === ' ' || line[0] === '+') output.push(line.slice(1));
-      }
-    }
-    output.push(...original.slice(cursor)); await writeFile(path, output.join('\n'));
+  const patchText = await readFile(resolve(root, patch.path), 'utf8');
+  const inputs = new Map();
+  for (const match of patchText.matchAll(/^--- a\/(.+)$/gm)) {
+    const name = match[1];
+    if (name.includes('..') || name.startsWith('/')) throw new Error('Invalid native patch file');
+    inputs.set(name, await readFile(resolve(root, source.sourcePath, name), 'utf8'));
   }
+  for (const [name, text] of applyUnifiedPatch(inputs, patchText))
+    await writeFile(resolve(root, source.sourcePath, name), text);
 }
 export async function verifySourceInventory(source, paths) {
   const remaining = new Set(paths);
@@ -277,7 +260,7 @@ export function nodeGypCache(gypPackage) {
   gyp.parseArgv([process.execPath, 'node-gyp']);
   const directory = gyp.opts.devdir
     ? resolve(root, gyp.opts.devdir.replace(/^~/, homedir()))
-    : resolve(dependencyCacheRoot(), 'node-gyp');
+    : resolve(cacheRoot(), 'node-gyp');
   // node-gyp lets environment options override CLI arguments. Remove only devdir
   // aliases in its child environment so the resolved absolute --devdir wins in every cwd.
   const environment = Object.fromEntries(Object.keys(process.env)
@@ -375,6 +358,7 @@ async function buildNative() {
     process.platform === 'win32' ? ['build_generated', 'libcrypto.lib'] : ['-j', parallel, 'build_generated', 'libcrypto.a'], opensslBuild);
   const library = resolve(opensslBuild, process.platform === 'win32' ? 'libcrypto.lib' : 'libcrypto.a');
   const packageRoot = resolve(root, 'packages/script-host');
+  await rm(resolve(packageRoot, 'build'), { recursive: true, force: true });
   // Windows node-gyp's normal cache uses <arch>/node.lib. --nodedir instead
   // means a Node source build and incorrectly selects Release/node.lib.
   const headerArguments = process.platform === 'win32' ? [] : [`--nodedir=${headers.root}`];

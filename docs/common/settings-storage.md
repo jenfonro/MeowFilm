@@ -15,7 +15,7 @@ iOS 原生客户端、Windows 原生客户端及同一 App 内的 Node 运行器
   - `packages/storage/schema/data/{core,runtime,shared,music,windows,ios}/`
   - `packages/storage/schema/cache/{core,runtime,shared,windows,ios}/`
   严禁将双端表混装到同一份产物中，也严禁在 `cache` 库建立指向 `data` 库的跨库外键。
-- 唯一生成与静态校验入口为 `scripts/storage/generate-schema.py`（支持 `--check` 门禁，在内存 SQLite 中验证可执行性、外键合法性、核心表 `storage_identity` / `owner_revisions`、全表 `STRICT`、100% `snake_case` 命名、时间点列为 `INTEGER`、全部外键子列被非部分索引前缀覆盖、零冗余前导重复显式索引与零跨角色／跨平台表污染）。
+- 唯一生成与静态校验入口为 `scripts/storage/generate-schema.py`（支持 `--check` 门禁，在内存 SQLite 中验证可执行性、外键合法性、核心表 `storage_identity` / `owner_revisions`、全表 `STRICT`、`snake_case` 命名、全部外键子列被非部分索引前缀覆盖和零冗余前导重复显式索引）。表归属从各源文件所在目录层推导：外键不得指向目标顺序中更上层的表，`windows_`／`ios_` 表前缀与对应平台目录层双向一致。门禁拒绝 `shape_mask`／`null_mask` 列、`*_extensions` 列或表、`ALTER`／`DROP`／`PRAGMA user_version`，以及缺少 `_ms` 的 `_at`／`_until`／`_time` 时间点列；`*_at_ms`／`*_until_ms` 必须为 `INTEGER`。日历日与时长列不按时间点列处理。
 - 固定输出六份独立产物（并同步两份 iOS 镜像）：
   - `packages/storage/generated/schema-data-standalone.sql`（44 表 / 8 索引）、`schema-cache-standalone.sql`（5 表 / 2 索引）（`core + runtime`）：独立 Node 运行器与验收工具使用。
   - `packages/storage/generated/schema-data-windows.sql`（124 表 / 45 索引）、`schema-cache-windows.sql`（29 表 / 22 索引）（`core + runtime + shared + music + windows`）：Windows 原生客户端嵌入资源与 Windows Node 运行器校验使用，不得包含任何 `ios_*` 表。

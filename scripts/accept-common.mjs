@@ -1,13 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, realpath, rename, writeFile } from 'node:fs/promises';
 import { registerHooks } from 'node:module';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-
-export function inside(base, target) {
-  const delta = relative(base, target);
-  return delta !== '..' && !delta.startsWith(`..${sep}`) && !isAbsolute(delta);
-}
+import { inside } from './shared/build-utils.mjs';
 
 export function createReportWriter(output, report) {
   let writing = Promise.resolve();

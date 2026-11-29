@@ -4,14 +4,16 @@ Windows 包装使用当前 `common-native` 通用运行器；仅 `--product aggr
 
 ## 构建与包装
 
-1. `scripts/windows/bootstrap.ps1` 按根锁准备依赖。`ensure-runtime-native.mjs` 检查本机 ABI/架构、源码、SDK、根锁、构建回执及产物；已有结果有效则复用，否则调用 `scripts/quickjs/build-native.mjs` 正常增量构建。
-2. `scripts/package-runtime.mjs` 使用 `common-native`，离线复制公共 entry/bootstrap/client/contracts/modules 和锁定运行依赖、受信原生 addon、source SDK 及来源信息。
-3. `scripts/windows/package-runtime.mjs` 增加 Windows bootstrap 与薄 entry，重定位入口导入，并重新核对文件库存、输入及哈希。共享业务保持原字节，不创建 Windows modules 副本。
-4. 根 `build-windows.ps1` 通过 `scripts/windows/build.ps1` 编译原生 App、包装运行器、加入锁定 Node 和许可，在构建锁保护下替换唯一 `build/windows/`。失败不替换上一份有效输出。
+1. `scripts/windows/bootstrap.ps1` 以 `package-lock.json` 的 SHA-256 与 `node_modules/.meowfilm-lock.sha256` 比对，缺失或不同才执行 `npm ci` 并在成功后更新锁戳。`ensure-runtime-native.mjs` 检查本机 ABI/架构、源码、SDK、根锁、构建回执及产物；已有结果有效则复用，否则调用 `scripts/quickjs/build-native.mjs`，清除原生 addon 的旧中间产物后重建。
+2. `scripts/shared/package-runtime.mjs` 使用 `common-native`，离线复制公共 entry/bootstrap/client/contracts/modules 和锁定运行依赖、受信原生 addon、source SDK 及来源信息。
+3. `scripts/windows/package-runtime.mjs` 增加 Windows bootstrap 与薄 entry，重定位入口导入，并重新核对文件库存、输入及哈希；`--node` 指定的锁定 Node 与 `node-LICENSE.txt` 由该打包器复制到运行器，文件哈希和 `node` 身份在打包完成前一并写入 manifest。共享业务保持原字节，不创建 Windows modules 副本。
+4. 根 `build-windows.ps1` 通过 `scripts/windows/build.ps1` 编译原生 App、包装运行器，在按副本的 OS 阻塞排他锁保护下替换唯一 `build/windows/`；同一副本的后续构建等待前一构建结束。打包器之外不再改写 runtime manifest，失败不替换上一份有效输出。
 
 App 工程把 WinUI 构建已解析的内容输出及应用 PRI 索引加入 `ResolvedFileToPublish`，保留各模块的资源路径。发布目录校验同时使用已求值的工程依赖图、`.deps.json` 和本次 `dotnet publish` 输出的 `ResolvedFileToPublish`。Windows App SDK 经 MSBuild target 带入的原生 DLL、编译 XAML 和资源即使不出现在 `.deps.json` 中，也按实际发布清单核对；缺失的清单文件和未声明的顶层 DLL 仍阻断交付。
 
 构建机需要使用 `scripts/script-host-native.json` 中 `build.node` 锁定的 Node 版本，以及 npm、Git、.NET SDK 10+、Python、Perl、NASM、CMake 3.20+ 和 MSVC x64 工具链。原生宿主构建应在 Visual Studio x64 Developer PowerShell / Command Prompt 中运行，使 `cl`、`nmake` 与 SDK 路径有效；不是只安装 .NET 即可。源码依赖首次按 `scripts/script-host-native.json` 下载并校验，下载归档与 node-gyp 头文件采用[构建依赖缓存](../common/dependency-cache.md)的共享路径；`tmp/build/runtime-native` 仍保存本副本源码与编译状态，不按测试轮次复制缓存。
+
+Windows 构建设置了 `MEOWFILM_BUILD_NODE` 时只使用该文件；未设置时依次采用 `<开发根>/tools/node-v<build.node>-win-x64/node.exe`（若存在）、PATH 上的 `node.exe`。选中的文件必须匹配 `scripts/windows/node-runtime.json` 的 SHA-256，路径不存在或哈希错误会直接报错。npm 从所选 Node 同目录的 `node_modules/npm/bin/npm-cli.js` 执行，构建 Node 安装须带有 npm（官方 zip 或 MSI 均可），全局 PATH 可以保留其他版本。开发根由 `MEOWFILM_DEVELOPER_ROOT` 指定，未设置时为 `E:/Developer`。
 
 目标机只需完整 `build/windows/`，launcher 使用包内 `runtime/node.exe`，不查询 PATH 或借系统 Node。默认输出自带 .NET；`-FrameworkDependent` 版本另需匹配的 .NET Runtime。自包含配置使用 `includedFrameworks`，依赖系统运行时的配置使用 SDK 生成的 `framework` 或 `frameworks`；各项声明实际名称和版本，允许新增 framework，交付文件仍按实际发布闭包核对。构建回执的 `runtimeVersion` 按 `Microsoft.NETCore.App` 身份读取，不依赖声明顺序。不能只复制 exe，也不需要目标机安装编译工具。
 
@@ -21,7 +23,7 @@ App 工程把 WinUI 构建已解析的内容输出及应用 PRI 索引加入 `Re
 .\build-windows.ps1 -Installer
 ```
 
-该入口生成同一份完整应用及 `build/windows-installer/meowfilm-setup.exe`，安装包只支持 Release、自包含、win-x64；不接受 `-Configuration Debug` 或 `-FrameworkDependent`。构建机另外需要 [Inno Setup 6](https://jrsoftware.org/isinfo.php)：可将 `ISCC.exe` 放在 PATH，或安装到 Program Files／当前用户 `LocalAppData\Programs` 下的标准 `Inno Setup 6` 目录。普通应用构建不依赖 Inno Setup。安装器使用 Inno Setup 的原生安装／卸载引擎，保留其版权信息。
+该入口生成同一份完整应用及 `build/windows-installer/meowfilm-setup.exe`，安装包只支持 Release、自包含、win-x64；不接受 `-Configuration Debug` 或 `-FrameworkDependent`。构建机另外需要 [Inno Setup 6](https://jrsoftware.org/isinfo.php)：依次查找 `<开发根>/tools/InnoSetup6/ISCC.exe`、PATH、Program Files／当前用户 `LocalAppData\Programs` 下的标准 `Inno Setup 6` 目录。普通应用构建不依赖 Inno Setup。安装器使用 Inno Setup 的原生安装／卸载引擎，保留其版权信息。
 
 安装包包含应用、.NET Runtime、Node、脚本运行器、原生库及许可；目标电脑无需安装构建工具。默认无需管理员权限，安装到 `%LOCALAPPDATA%\Programs\meowfilm`，创建开始菜单入口，可选择创建桌面快捷方式，并登记到 Windows“已安装的应用”。重复安装沿用产品身份及原安装位置，按原安装清单删除过时文件；遇到不属于原安装的同名目标文件时停止，需选择其他安装目录。升级前须关闭 meowfilm，不强制终止运行中的应用。
 

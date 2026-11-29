@@ -3,15 +3,15 @@ import { isBuiltin } from 'node:module';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
-import { windowsRoot } from './windows/working-paths.mjs';
-import { discoverWorkspaces } from './verify-dependency-lock.mjs';
+import { repositoryRoot, inside } from './shared/build-utils.mjs';
+import { discoverWorkspaces } from './shared/verify-dependency-lock.mjs';
 import {
   packageNameFromSpecifier, publicPackageImport, sourceReferences, workspaceMap,
-} from './module-policy.mjs';
+} from './shared/module-policy.mjs';
 
 const portablePackage = '@meowfilm/source-runtime';
 
-export function verifyBoundaries(root = windowsRoot) {
+export function verifyBoundaries(root = repositoryRoot) {
   const workspaces = discoverWorkspaces(root, JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')));
   const names = new Set([...workspaces.values()].map(manifest => manifest.name));
   const packages = workspaceMap(root, workspaces);
@@ -59,20 +59,32 @@ export function verifyBoundaries(root = windowsRoot) {
     }
   }
   const shared = join(root, 'apps/runtime');
-  if (existsSync(shared)) {
-    if (lstatSync(shared).isSymbolicLink()) errors.push('apps/runtime: linked source');
-    else for (const file of walk(shared).filter(path => /\.[cm]?js$/.test(path))) {
+  const runtimes = [{ directory: shared, shared: true }];
+  for (const entry of readdirSync(join(root, 'apps'), { withFileTypes: true })) {
+    if (entry.name === 'runtime') continue;
+    const directory = join(root, 'apps', entry.name, 'runtime');
+    if (entry.isDirectory() && existsSync(directory)) runtimes.push({ directory, shared: false });
+  }
+  for (const runtime of runtimes) {
+    if (!existsSync(runtime.directory)) continue;
+    if (lstatSync(runtime.directory).isSymbolicLink()) {
+      errors.push(`${relative(root, runtime.directory)}: linked source`);
+      continue;
+    }
+    for (const file of walk(runtime.directory).filter(path => /\.[cm]?js$/.test(path))) {
       const references = sourceReferences(readFileSync(file, 'utf8'));
       if (references.unresolvedImports.length) {
         errors.push(`${relative(root, file)}: module specifiers must be statically resolvable`);
       }
       for (const { specifier: target, kind } of references.imports) {
         if (target.startsWith('.')) {
-          const path = relative(shared, resolve(dirname(file), target));
-          if (path === '..' || path.startsWith('..' + sep) || isAbsolute(path))
-            errors.push(`${relative(root, file)}: shared runtime depends on platform source: ${target}`);
+          const path = resolve(dirname(file), target);
+          if (!inside(runtime.directory, path) && (runtime.shared || !inside(shared, path)))
+            errors.push(`${relative(root, file)}: escapes runtime source boundary: ${target}`);
+          if (!existsSync(path) || !lstatSync(path).isFile() || lstatSync(path).isSymbolicLink())
+            errors.push(`${relative(root, file)}: missing/non-regular relative import: ${target}`);
         } else if (!isBuiltin(target) && !publicPackageImport(root, packages, target, { kind })) {
-          errors.push(`${relative(root, file)}: shared runtime platform/private import: ${target}`);
+          errors.push(`${relative(root, file)}: runtime private/undeclared import: ${target}`);
         }
       }
     }

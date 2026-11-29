@@ -18,7 +18,7 @@ export function sqliteBuildInputs(root, target) {
     if (!lstatSync(current).isFile()) fail();
     return readFileSync(current);
   };
-  const lockPath = 'native/SQLite/sqlite.json', script = 'scripts/prepare-ios-sqlite.py';
+  const lockPath = 'native/SQLite/sqlite.json', script = 'scripts/ios/prepare-ios-sqlite.py';
   const lockBytes = read(lockPath), lock = JSON.parse(lockBytes);
   const selected = target.sdk === 'iphoneos' ? 'ios-arm64'
     : target.sdk === 'iphonesimulator' ? 'ios-simulator' : target.sdk === 'macosx' ? 'macos' : null;
@@ -35,7 +35,7 @@ export function sqliteBuildInputs(root, target) {
       || !/^(?:ios|macos)-(?:arm64|x86_64)(?:_(?:arm64|x86_64))?(?:-simulator)?$/.test(receipt.xcframeworkIdentifier)) fail();
   const framework = `${base}/MeowSQLite.framework`;
   const packaged = `native/SQLite/.cache/Artifacts/MeowSQLite.xcframework/${receipt.xcframeworkIdentifier}/MeowSQLite.framework`;
-  const paths = [lockPath, script, 'scripts/quickjs/sqlite-inputs.mjs', receiptPath,
+  const paths = [lockPath, script, 'scripts/ios/sqlite-inputs.mjs', receiptPath,
     ...files.map(file => `${framework}/${file}`), ...files.map(file => `${packaged}/${file}`)];
   const inputs = paths.map(path => ({ path, sha256: hash(read(path)) }));
   for (const file of files) {

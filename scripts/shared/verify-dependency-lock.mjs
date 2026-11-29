@@ -125,7 +125,7 @@ function checkIntegrity(location, integrity) {
  * Bundled entries inherit the enclosing tarball's integrity, not a made-up digest.
  * Cryptographic artifact verification and dependency resolution remain npm ci's job.
  */
-export function verifyDependencyLock(projectRoot = fileURLToPath(new URL('../', import.meta.url))) {
+export function verifyDependencyLock(projectRoot = fileURLToPath(new URL('../../', import.meta.url))) {
   const root = realpathSync(resolve(projectRoot));
   requireValid(!existsSync(join(root, 'npm-shrinkwrap.json')),
     'npm-shrinkwrap.json would override the root package-lock.json');
@@ -201,7 +201,7 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     const args = process.argv.slice(2);
     const paths = args.filter(arg => arg !== '--json');
     requireValid(paths.length <= 1 && !paths.some(arg => arg.startsWith('--')),
-      'usage: node scripts/verify-dependency-lock.mjs [project-root] [--json]');
+      'usage: node scripts/shared/verify-dependency-lock.mjs [project-root] [--json]');
     const report = verifyDependencyLock(paths[0]);
     console.log(args.includes('--json') ? JSON.stringify(report, null, 2)
       : `Dependency lock verified offline: ${report.registry.length} registry packages, ${report.workspaceLinks} workspace links, ${report.bundled.length} bundled packages.`);

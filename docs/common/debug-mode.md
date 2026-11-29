@@ -586,6 +586,6 @@ Control HTTP 监听就绪后以「写临时文件 + 原子替换」写入 `<debu
    - 本契约生效后，禁止新增任何回归测试、测试夹具、Mock 替身或仅服务于旧测试的生产代码钩子。
    - 不再为既有旧测试做适配、维护或以旧测试结果作为验收依据。
 2. **保留的非测试完整性检查**：
-   - 构建与依赖边界校验继续保留：`scripts/windows/verify-app-structure.mjs`、`scripts/windows/verify-projects.mjs`、`scripts/verify-boundaries.mjs`、`scripts/verify-dependency-lock.mjs`、`scripts/check-source-scope.py`、`scripts/package-runtime.mjs`、`scripts/accept-sources.mjs`、`scripts/accept-reader-sources.mjs`。
+   - 构建与依赖边界校验继续保留：`scripts/windows/verify-app-structure.mjs`、`scripts/windows/verify-projects.mjs`、`scripts/verify-boundaries.mjs`、`scripts/shared/verify-dependency-lock.mjs`、`scripts/ios/check-source-scope.py`、`scripts/shared/package-runtime.mjs`、`scripts/accept-sources.mjs`、`scripts/accept-reader-sources.mjs`。
 3. **历史测试与夹具已全仓清理**：
    - 全部历史回归测试代码、夹具、旧测试脚本与纯测试生产代码钩子已从仓库移除，仅保留第 2 项所列非测试完整性与构建/打包边界检查。

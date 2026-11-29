@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { iosTargetPolicy } from './native-inputs.mjs';
+import { iosTargetPolicy } from '../quickjs/native-inputs.mjs';
 
 const nativePolicy = JSON.parse(readFileSync(new URL('../script-host-native.json', import.meta.url), 'utf8'));
 

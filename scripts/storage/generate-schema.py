@@ -9,44 +9,19 @@ SCHEMA_ROOT = ROOT / "packages/storage/schema"
 GENERATED_ROOT = ROOT / "packages/storage/generated"
 
 SNAKE_CASE_RE = re.compile(r"^[a-z][a-z0-9_]*$")
-TIMESTAMP_COL_RE = re.compile(r"(?:_at|_at_ms|_until|_until_ms|_time)$")
+BARE_TIME_COL_RE = re.compile(r"(?:_at|_until|_time)$")
+TIME_POINT_COL_RE = re.compile(r"_(?:at|until)_ms$")
 
 TARGETS = {
     "data-standalone": {
         "role": "data",
         "layers": ("data/core", "data/runtime"),
         "outputs": (GENERATED_ROOT / "schema-data-standalone.sql",),
-        "forbidden_prefixes": (
-            "windows_",
-            "ios_",
-            "cached_",
-            "metadata_cache_",
-            "music_songs",
-            "music_play_contexts",
-            "music_library_",
-            "music_collections",
-            "music_queue_",
-            "music_history_",
-            "music_catalog_source",
-            "music_appearance",
-            "music_playback_",
-            "music_source_exclusions",
-            "music_search_",
-            "music_feedback_",
-            "cat_scripts",
-            "film_favorites",
-            "film_favorite_",
-            "film_source_",
-            "film_video_",
-            "novel_",
-            "playback_volume",
-        ),
     },
     "data-windows": {
         "role": "data",
         "layers": ("data/core", "data/runtime", "data/shared", "data/music", "data/windows"),
         "outputs": (GENERATED_ROOT / "schema-data-windows.sql",),
-        "forbidden_prefixes": ("ios_", "cached_", "metadata_cache_"),
     },
     "data-ios": {
         "role": "data",
@@ -55,19 +30,16 @@ TARGETS = {
             GENERATED_ROOT / "schema-data-ios.sql",
             ROOT / "native/MeowKit/Sources/MeowStorage/Resources/storage-data-schema.sql",
         ),
-        "forbidden_prefixes": ("windows_", "cached_", "metadata_cache_"),
     },
     "cache-standalone": {
         "role": "cache",
         "layers": ("cache/core", "cache/runtime"),
         "outputs": (GENERATED_ROOT / "schema-cache-standalone.sql",),
-        "forbidden_prefixes": ("windows_", "ios_", "cached_", "music_", "film_", "novel_", "cat_", "source_", "pan_"),
     },
     "cache-windows": {
         "role": "cache",
         "layers": ("cache/core", "cache/runtime", "cache/shared", "cache/windows"),
         "outputs": (GENERATED_ROOT / "schema-cache-windows.sql",),
-        "forbidden_prefixes": ("ios_",),
     },
     "cache-ios": {
         "role": "cache",
@@ -76,13 +48,12 @@ TARGETS = {
             GENERATED_ROOT / "schema-cache-ios.sql",
             ROOT / "native/MeowKit/Sources/MeowStorage/Resources/storage-cache-schema.sql",
         ),
-        "forbidden_prefixes": ("windows_",),
     },
 }
 
 
-def collect_sql(layers: tuple[str, ...]) -> str:
-    parts: list[str] = []
+def collect_sql(layers: tuple[str, ...]) -> list[tuple[str, Path, str]]:
+    modules: list[tuple[str, Path, str]] = []
     for layer in layers:
         layer_dir = SCHEMA_ROOT / layer
         if not layer_dir.is_dir():
@@ -91,9 +62,8 @@ def collect_sql(layers: tuple[str, ...]) -> str:
         if not files:
             raise SystemExit(f"empty schema layer directory: {layer_dir.relative_to(ROOT)}")
         for path in files:
-            rel = path.relative_to(SCHEMA_ROOT).as_posix()
-            parts.append(f"-- module: {rel}\n{path.read_text(encoding='utf-8').rstrip()}")
-    return "\n\n".join(parts) + "\n"
+            modules.append((layer, path, path.read_text(encoding="utf-8").rstrip()))
+    return modules
 
 
 def index_column_lists(conn: sqlite3.Connection, table_name: str) -> list[list[str]]:
@@ -124,11 +94,20 @@ def index_column_lists(conn: sqlite3.Connection, table_name: str) -> list[list[s
     return covered
 
 
-def validate_sql(target_name: str, sql: str, forbidden_prefixes: tuple[str, ...]) -> dict[str, int]:
+def validate_sql(target_name: str, layers: tuple[str, ...], modules: list[tuple[str, Path, str]]) -> dict[str, int]:
     conn = sqlite3.connect(":memory:")
     try:
         conn.execute("PRAGMA foreign_keys = ON")
-        conn.executescript(sql)
+        table_layers: dict[str, str] = {}
+        layer_order = {layer: index for index, layer in enumerate(layers)}
+        for layer, path, sql in modules:
+            if re.search(r"(?im)^\s*(?:ALTER|DROP)\b", sql) or re.search(r"(?i)PRAGMA\s+user_version", sql):
+                raise SystemExit(f"[{target_name}] schema module contains migration DDL or user_version: {path.relative_to(SCHEMA_ROOT)}")
+            before = {row[0] for row in conn.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")}
+            conn.executescript(sql)
+            after = {row[0] for row in conn.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")}
+            for name in after - before:
+                table_layers[name] = layer
         fk_errors = conn.execute("PRAGMA foreign_key_check").fetchall()
         if fk_errors:
             raise SystemExit(f"[{target_name}] foreign_key_check failed: {fk_errors}")
@@ -147,9 +126,12 @@ def validate_sql(target_name: str, sql: str, forbidden_prefixes: tuple[str, ...]
         for name, ddl in tables:
             if not SNAKE_CASE_RE.match(name):
                 raise SystemExit(f"[{target_name}] non-snake_case table name: {name}")
-            for prefix in forbidden_prefixes:
-                if name.startswith(prefix):
-                    raise SystemExit(f"[{target_name}] forbidden cross-role/cross-platform table: {name}")
+            if name.endswith("_extensions"):
+                raise SystemExit(f"[{target_name}] extension table is not allowed: {name}")
+            table_layer = table_layers[name]
+            for platform in ("windows", "ios"):
+                if name.startswith(f"{platform}_") != (Path(table_layer).name == platform):
+                    raise SystemExit(f"[{target_name}] platform table name does not match schema layer: {name} ({table_layer})")
             if not re.search(r"\bSTRICT\b", ddl or "", re.I):
                 raise SystemExit(f"[{target_name}] table is not STRICT: {name}")
 
@@ -163,7 +145,11 @@ def validate_sql(target_name: str, sql: str, forbidden_prefixes: tuple[str, ...]
                 col, col_type = row[1], (row[2] or "").upper()
                 if not SNAKE_CASE_RE.match(col):
                     raise SystemExit(f"[{target_name}] non-snake_case column name: {name}.{col}")
-                if TIMESTAMP_COL_RE.search(col) and col_type != "INTEGER":
+                if col in ("shape_mask", "null_mask") or col.endswith("_extensions"):
+                    raise SystemExit(f"[{target_name}] mask or extension column is not allowed: {name}.{col}")
+                if BARE_TIME_COL_RE.search(col):
+                    raise SystemExit(f"[{target_name}] timestamp column must end in _ms: {name}.{col}")
+                if TIME_POINT_COL_RE.search(col) and col_type != "INTEGER":
                     raise SystemExit(f"[{target_name}] non-INTEGER timestamp column: {name}.{col} ({col_type})")
 
             fk_groups: dict[int, tuple[str, list[tuple[int, str]]]] = {}
@@ -171,6 +157,8 @@ def validate_sql(target_name: str, sql: str, forbidden_prefixes: tuple[str, ...]
                 fk_id, seq, ref_table, from_col = fk[0], fk[1], fk[2], fk[3]
                 if ref_table not in table_names:
                     raise SystemExit(f"[{target_name}] broken foreign key {name} -> {ref_table}")
+                if layer_order[table_layers[ref_table]] > layer_order[table_layer]:
+                    raise SystemExit(f"[{target_name}] foreign key refers to a higher schema layer: {name} ({table_layer}) -> {ref_table} ({table_layers[ref_table]})")
                 if fk_id not in fk_groups:
                     fk_groups[fk_id] = (ref_table, [])
                 fk_groups[fk_id][1].append((seq, from_col))
@@ -230,7 +218,7 @@ def validate_sql(target_name: str, sql: str, forbidden_prefixes: tuple[str, ...]
         indexes = conn.execute(
             "SELECT count(*) FROM sqlite_schema WHERE type = 'index' AND name NOT LIKE 'sqlite_%'"
         ).fetchone()[0]
-        return {"tables": len(tables), "indexes": indexes, "bytes": len(sql.encode("utf-8"))}
+        return {"tables": len(tables), "indexes": indexes}
     finally:
         conn.close()
 
@@ -247,11 +235,14 @@ def main() -> None:
 
     stats = {}
     for target_name, config in TARGETS.items():
-        sql = collect_sql(config["layers"])
-        stats[target_name] = validate_sql(target_name, sql, config["forbidden_prefixes"])
+        modules = collect_sql(config["layers"])
+        sql = "\n\n".join(
+            f"-- module: {path.relative_to(SCHEMA_ROOT).as_posix()}\n{text}"
+            for _, path, text in modules
+        ) + "\n"
+        stats[target_name] = validate_sql(target_name, config["layers"], modules)
+        stats[target_name]["bytes"] = len(sql.encode("utf-8"))
         for output in config["outputs"]:
-            if not output.parent.is_dir() and "native/MeowKit" in output.as_posix() and not (ROOT / "native/MeowKit").is_dir():
-                continue
             if args.check:
                 if not output.is_file() or output.read_text(encoding="utf-8") != sql:
                     raise SystemExit(f"generated storage schema differs: {output.relative_to(ROOT)}")

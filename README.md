@@ -13,7 +13,7 @@
 .\build-windows.ps1 -Installer # 同时生成 build\windows-installer\meowfilm-setup.exe
 ```
 
-Windows 默认生成 Release、win-x64 自包含版本；可选参数 `-Configuration Debug`、`-FrameworkDependent`。需要 PATH 上的 .NET SDK（10 或更高）、Node.js、npm、Git、CMake 3.20+ 与 Windows C 编译器。`-Installer` 另外需要 Inno Setup 6，且只接受 Release 自包含构建。日志与暂存文件位于 `tmp/`。
+Windows 默认生成 Release、win-x64 自包含版本；可选参数 `-Configuration Debug`、`-FrameworkDependent`。需要 .NET SDK（10 或更高）、Git、CMake 3.20+ 与 Windows C 编译器；Node 按 `MEOWFILM_BUILD_NODE`、开发工具根、PATH 的顺序定位并校验锁定哈希，npm 使用所选 Node 的同目录安装，详见[Windows 运行器打包](docs/windows/runtime-packaging.md)。`-Installer` 另外需要 Inno Setup 6，且只接受 Release 自包含构建。日志与暂存文件位于 `tmp/`。
 
 Windows 安装包默认安装到当前用户的 `%LOCALAPPDATA%\Programs\meowfilm`，提供开始菜单、可选桌面快捷方式和系统卸载入口。卸载时可选择保留或删除账号、设置、来源及缓存等用户数据，默认保留；静默卸载保留数据。安装、重复安装及卸载前须退出 meowfilm。详细行为见 [Windows 打包说明](docs/windows/runtime-packaging.md)。
 
@@ -25,7 +25,7 @@ Windows 安装包默认安装到当前用户的 `%LOCALAPPDATA%\Programs\meowfil
 
 ```sh
 npm run verify
-python3 -I -B scripts/check-source-scope.py
+python3 -I -B scripts/ios/check-source-scope.py
 bash scripts/verify-native.sh
 ```
 
@@ -51,7 +51,7 @@ Windows 上运行 Python 脚本时将 `python3` 换为 `python -X utf8`。iOS �
 ```sh
 npm ci --ignore-scripts
 npm run build:runtime
-node scripts/package-runtime.mjs --product aggregate --profile common-native --output /absolute/new/payload
+node scripts/shared/package-runtime.mjs --product aggregate --profile common-native --output /absolute/new/payload
 ```
 
 构建缓存沿用 `tmp/build/runtime-native` 和 node-gyp 默认位置；打包只复制已验证的原生产物及依赖，不下载、不安装或修锁。该命令不构建平台 App。

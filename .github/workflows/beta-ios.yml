@@ -40,4 +40,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: python3 -I -B scripts/publish-beta-ios.py build/ios
+        run: python3 -I -B scripts/ios/publish-beta-ios.py build/ios

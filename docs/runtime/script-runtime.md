@@ -111,7 +111,7 @@ Cat 真实 Buffer/流/密钥对象按 Node 语义工作，资源按请求或实�
 
 ## 构建、发布与验证边界
 
-公共构建输入见 `scripts/script-host-native.json`，桌面构建入口为 `scripts/quickjs/build-native.mjs`；公共打包 `scripts/package-runtime.mjs` 仅支持 `common-native`，manifest 的 entry 为 `app/entry.mjs`、status 为 complete 时表示打包完成。闭包含公共装配、实际导入的 workspace 包、规则 SDK、Cat 依赖和精确受信原生载体。Windows wrapper 在公共产物上增加私密启动包装；iOS wrapper 增加受信启动及签名 framework 装配，目标明确区分 device／simulator。旧 profile 不提供兼容后端。平台构建和完整性边界分别见[Windows 打包说明](../windows/runtime-packaging.md)及[iOS 发布说明](../ios/release.md)。
+公共构建输入见 `scripts/script-host-native.json`，桌面构建入口为 `scripts/quickjs/build-native.mjs`；公共打包 `scripts/shared/package-runtime.mjs` 仅支持 `common-native`，manifest 的 entry 为 `app/entry.mjs`、status 为 complete 时表示打包完成。闭包含公共装配、实际导入的 workspace 包、规则 SDK、Cat 依赖和精确受信原生载体。Windows wrapper 在公共产物上增加私密启动包装；iOS wrapper 增加受信启动及签名 framework 装配，目标明确区分 device／simulator。旧 profile 不提供兼容后端。平台构建和完整性边界分别见[Windows 打包说明](../windows/runtime-packaging.md)及[iOS 发布说明](../ios/release.md)。
 
 平台包装从实际入口收集静态可解析的 helper 依赖，按源路径映射到产物路径；公开 workspace 导入按 exports 和根锁解析，Node 内建模块由 Node 自身识别，不维护逐文件导入批准表或固定文件数量。未引用的普通说明／数据文件不阻断构建，也不会自动成为载荷；实际引用缺失、私有／跨端越界、符号链接和非受信 native 输入仍拒绝。交付清单继续记录全部文件 bytes/hash，并标出实际法律／说明材料的 `documentation` 角色；完整字节/哈希与许可交付核验留在构建与打包阶段，运行期启动仅校验实际入口与 ABI／构建身份，不在每次启动时重复全量扫描或逐文件哈希校验。
 

@@ -77,13 +77,13 @@ export function validateNativePolicy(policy) {
     && policy.ios.framework === 'MeowScriptHost.framework/MeowScriptHost'
     && policy.ios.cache === '.cache/ios-native'
     && typeof policy.ios.minimumOS === 'string' && policy.ios.minimumOS.length > 0
-    && policy.ios.nodeMobilePolicy === 'scripts/ios-node-mobile.json'
+    && policy.ios.nodeMobilePolicy === 'scripts/ios/ios-node-mobile.json'
     && Array.isArray(policy.ios.exports) && policy.ios.exports.length > 0,
   'INVALID_NATIVE_POLICY', 'Native policy must pin valid iOS target settings');
   return { sources, nodeHeaders };
 }
 
-/** Validate scripts/ios-node-mobile.json structure without duplicating pinned versions/hashes. */
+/** Validate scripts/ios/ios-node-mobile.json structure without duplicating pinned versions/hashes. */
 export function validateNodeMobilePolicy(mobile) {
   check(isObject(mobile) && mobile.schemaVersion === 1
     && typeof mobile.version === 'string' && semver.test(mobile.version)

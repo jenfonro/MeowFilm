@@ -5,11 +5,11 @@
 ## 构建与验证
 
 ```sh
-python3 -I -B scripts/prepare-ios-audio-kernel.py --sources-only
+python3 -I -B scripts/ios/prepare-ios-audio-kernel.py --sources-only
 # 以下仅在具备对应 SDK 的 Mac 上执行，目标必须显式选择；可重复 --target。
-python3 -I -B scripts/prepare-ios-audio-kernel.py --target ios-arm64
-python3 -I -B scripts/prepare-ios-audio-kernel.py --target macos-arm64 --target ios-simulator-arm64
-python3 -I -B scripts/prepare-ios-audio-kernel.py --verify --target ios-arm64
+python3 -I -B scripts/ios/prepare-ios-audio-kernel.py --target ios-arm64
+python3 -I -B scripts/ios/prepare-ios-audio-kernel.py --target macos-arm64 --target ios-simulator-arm64
+python3 -I -B scripts/ios/prepare-ios-audio-kernel.py --verify --target ios-arm64
 ```
 
 可选 slice：`macos-arm64`、`macos-x86_64`、`ios-simulator-arm64`、`ios-simulator-x86_64`、`ios-arm64`。同 SDK 的已有、匹配当前配方的架构合并为一个 framework slice。不自动下载 SDK 或安装工具。
@@ -38,6 +38,6 @@ ABI 见 `Sources/CMeowAudioKernel/include/MeowAudioKernel.h`。回调存储保�
 
 ## 验证边界
 
-实际 SDK 编译、Mach-O／导出、App 嵌入／签名及两版 FFmpeg 共存通过 `scripts/prepare-ios-audio-kernel.py --verify` 与 `scripts/verify-native.sh` 核对；实际音频播放、路由与听感通过 `--debug` 模式在真实设备上验收，详见[独立音乐核心](../../docs/ios/music-audio-core.md)。
+实际 SDK 编译、Mach-O／导出、App 嵌入／签名及两版 FFmpeg 共存通过 `scripts/ios/prepare-ios-audio-kernel.py --verify` 与 `scripts/verify-native.sh` 核对；实际音频播放、路由与听感通过 `--debug` 模式在真实设备上验收，详见[独立音乐核心](../../docs/ios/music-audio-core.md)。
 
 许可来源和适用发行义务见[来源与许可](Provenance/README.md)。

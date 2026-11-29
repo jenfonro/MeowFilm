@@ -18,12 +18,12 @@ _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
-from ios_prepare_common import digest, download_with_proxy, file_lock as guard, identity
+from ios_prepare_common import cache_root, digest, download_with_proxy, file_lock as guard, identity
 
-ROOT = Path(__file__).resolve().parents[1]
-LOCK_PATH = ROOT / "scripts/ios-aether-kernel.json"
+ROOT = Path(__file__).resolve().parents[2]
+LOCK_PATH = ROOT / "scripts/ios/ios-aether-kernel.json"
 PACKAGE = ROOT / "native/AetherKernel"
-SHARED = Path.home() / "Developer/cache/aether-engine"
+SHARED = cache_root() / "aether-engine"
 CPU = {0x1000007: "x86_64", 0x100000C: "arm64"}
 SLICES = {
     "ios-arm64": (2, {"arm64"}, "16.0"),

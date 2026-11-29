@@ -9,28 +9,38 @@ if [ "$(uname -s)" != Darwin ]; then
   exit 2
 fi
 
-tmp="$(python3 -I -B scripts/repository-paths.py tmp)"
-build="$(python3 -I -B scripts/repository-paths.py build)"
+tmp="$(python3 -I -B scripts/ios/ios_prepare_common.py tmp)"
+build="$(python3 -I -B scripts/ios/ios_prepare_common.py build)"
 mkdir -p "$tmp"
-lock="$tmp/build-ios.lock"
-if ! mkdir "$lock" 2>/dev/null; then
-  echo "Another iOS build is using this checkout: $lock" >&2
-  exit 75
-fi
+exec 9>>"$tmp/build-ios.lock"
+python3 -I -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)'
+results="$tmp/build-ios"
+mkdir -p "$results"
+logged() {
+  local name="$1"; shift
+  local log="$results/$name.log" result
+  if "$@" >"$log" 2>&1; then
+    printf '[%s] ok\n' "$name"
+  else
+    result=$?
+    printf '[%s] failed (exit %s) %s\n' "$name" "$result" "$log" >&2
+    awk 'tolower($0) ~ /error|fatal|failed/ {print; if (++count == 20) exit}' "$log" >&2
+    return "$result"
+  fi
+}
 staging="$tmp/build-ios-$$"
 previous=""
 cleanup() {
   rm -rf "$staging"
   if [ -n "$previous" ]; then rm -rf "$previous"; fi
-  rmdir "$lock"
 }
 trap cleanup EXIT
 mkdir "$staging"
 
-python3 -I -B scripts/prepare-ios-audio-kernel.py --target ios-arm64
-python3 -I -B scripts/prepare-ios-video-kernel.py --target ios-arm64
-python3 -I -B scripts/prepare-ios-aether-kernel.py --target ios-arm64
-python3 -I -B scripts/prepare-ios-runtime.py --sdk iphoneos --arch arm64
+logged audio-kernel python3 -I -B scripts/ios/prepare-ios-audio-kernel.py --target ios-arm64
+logged video-kernel python3 -I -B scripts/ios/prepare-ios-video-kernel.py --target ios-arm64
+logged aether-kernel python3 -I -B scripts/ios/prepare-ios-aether-kernel.py --target ios-arm64
+logged runtime-inputs python3 -I -B scripts/ios/prepare-ios-runtime.py --sdk iphoneos --arch arm64
 
 settings=(
   -project apps/ios/Meowfilm.xcodeproj
@@ -43,7 +53,7 @@ settings=(
   CODE_SIGN_IDENTITY= DEVELOPMENT_TEAM=
 )
 xcodebuild -version > "$staging/toolchain.txt"
-xcodebuild "${settings[@]}" -jobs 2 build 2>&1 | tee "$tmp/build-ios.log"
+logged app-build xcodebuild "${settings[@]}" build
 app="$(xcodebuild "${settings[@]}" -showBuildSettings |
   awk -F' = ' '/^[[:space:]]+TARGET_BUILD_DIR = /{directory=$2}
     /^[[:space:]]+FULL_PRODUCT_NAME = /{name=$2}
@@ -52,8 +62,8 @@ if [ -z "$app" ]; then
   echo "Unable to locate the built app." >&2
   exit 4
 fi
-python3 -I -B scripts/prepare-ios-aether-kernel.py --target ios-arm64 --verify-app "$app"
-python3 -I -B scripts/package-beta-ios.py "$app" "$staging"
+logged aether-linkage python3 -I -B scripts/ios/prepare-ios-aether-kernel.py --target ios-arm64 --verify-app "$app"
+logged package python3 -I -B scripts/ios/package-beta-ios.py "$app" "$staging"
 
 mkdir -p "$(dirname "$build")"
 if [ -e "$build" ]; then

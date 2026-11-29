@@ -13,13 +13,13 @@
 ## 锁定准备
 
 ```sh
-python3 -I -B scripts/prepare-ios-aether-kernel.py --target ios-arm64
-python3 -I -B scripts/prepare-ios-aether-kernel.py --target ios-simulator-x86_64
-python3 -I -B scripts/prepare-ios-aether-kernel.py --target macos-x86_64
-python3 -I -B scripts/prepare-ios-aether-kernel.py --target ios-arm64 --verify
+python3 -I -B scripts/ios/prepare-ios-aether-kernel.py --target ios-arm64
+python3 -I -B scripts/ios/prepare-ios-aether-kernel.py --target ios-simulator-x86_64
+python3 -I -B scripts/ios/prepare-ios-aether-kernel.py --target macos-x86_64
+python3 -I -B scripts/ios/prepare-ios-aether-kernel.py --target ios-arm64 --verify
 ```
 
-目标可重复指定。`scripts/ios-aether-kernel.json` 固定 AetherEngine 7.68.0
+目标可重复指定。`scripts/ios/ios-aether-kernel.json` 固定 AetherEngine 7.68.0
 源码、FFmpegBuild 3.15.0 与 LibDovi 2.2.0 归档、上游许可、实际编译闭包
 和本地补丁身份。没有浮动 SwiftPM 依赖，不编译 SMB、CLI、示例或可选
 TrueHD/FEL traits。准备不是 Swift 编译或真实播放验收。
@@ -90,7 +90,7 @@ two-level dylib、install name 和完整动态依赖闭包。Dovi 为静态 arch
 ## 实际 App 门禁
 
 ```sh
-python3 -I -B scripts/prepare-ios-aether-kernel.py \
+python3 -I -B scripts/ios/prepare-ios-aether-kernel.py \
   --target ios-arm64 --verify-app /absolute/path/Meowfilm.app
 ```
 

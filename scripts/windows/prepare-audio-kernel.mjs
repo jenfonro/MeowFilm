@@ -1,36 +1,16 @@
-import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm } from 'node:fs/promises';
-import { dirname, join, relative, resolve } from 'node:path';
+import { lstat, mkdir, mkdtemp, readFile, rename, rm } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { dependencyCacheRoot, downloadDependency } from '../dependency-download.mjs';
+import { downloadDependency } from '../shared/dependency-download.mjs';
+import { cacheRoot, fileHash, treeHash } from '../shared/build-utils.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 export const audioSource = join(root, 'apps/windows/native/AudioKernel');
 export const audioCache = join(root, '.cache/windows-audio-kernel');
-export const hash = bytes => createHash('sha256').update(bytes).digest('hex');
-export const fileHash = async path => hash(await readFile(path));
-
 async function exists(path) {
   try { await lstat(path); return true; }
   catch (error) { if (error.code === 'ENOENT') return false; throw error; }
-}
-
-export async function treeHash(directory) {
-  const digest = createHash('sha256');
-  async function visit(folder) {
-    for (const entry of (await readdir(folder, { withFileTypes: true })).sort((a, b) =>
-      a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
-      const path = join(folder, entry.name);
-      if (entry.isSymbolicLink()) throw new Error('Audio source cache cannot contain links');
-      if (entry.isDirectory()) await visit(path);
-      else if (entry.isFile()) digest.update(relative(directory, path).replaceAll('\\', '/'))
-        .update('\0').update(await readFile(path)).update('\0');
-      else throw new Error('Invalid audio source cache entry');
-    }
-  }
-  await visit(directory);
-  return digest.digest('hex');
 }
 
 export async function readAudioLock() {
@@ -64,7 +44,7 @@ async function verifySource(source, lock) {
 export async function prepareAudioKernel() {
   const lock = await readAudioLock();
   const archive = await downloadDependency(lock.source, {
-    directory: join(dependencyCacheRoot(), 'ffmpeg/downloads'), suffix: '.tar.xz',
+    directory: join(cacheRoot(), 'ffmpeg/downloads'), suffix: '.tar.xz',
   });
   const source = join(audioCache, 'sources', lock.source.sha256);
   if (!await exists(source)) {
@@ -84,8 +64,8 @@ export async function prepareAudioKernel() {
   await verifySource(source, lock);
   const prepared = { archive: lock.source.sha256, tree: lock.source.treeSha256 };
   return {
-    lock, source, cache: audioCache, shared: join(dependencyCacheRoot(), 'ffmpeg/audio-kernel'),
-    prepared, downloadRecipe: await fileHash(new URL('../dependency-download.mjs', import.meta.url)),
+    lock, source, cache: audioCache, shared: join(cacheRoot(), 'ffmpeg/audio-kernel'),
+    prepared, downloadRecipe: await fileHash(new URL('../shared/dependency-download.mjs', import.meta.url)),
   };
 }
 
@@ -94,7 +74,6 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     throw new Error('Audio-kernel preparation requires Windows x64');
   prepareAudioKernel().then(result => console.log(JSON.stringify(result))).catch(error => {
     console.error(error);
-    // The caller may retry without its process-local proxy only for a failed connection.
-    process.exitCode = error.name === 'TypeError' && error.message === 'fetch failed' ? 75 : 1;
+    process.exitCode = 1;
   });
 }

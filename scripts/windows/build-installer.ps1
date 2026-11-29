@@ -1,4 +1,6 @@
 function Resolve-WindowsInstallerCompiler {
+    $Path = Join-Path $WindowsToolsRoot 'InnoSetup6\ISCC.exe'
+    if (Test-Path -LiteralPath $Path -PathType Leaf) { return $Path }
     $Command = Get-Command 'ISCC.exe' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($Command) { return $Command.Source }
     foreach ($Directory in @(${env:ProgramFiles(x86)}, $env:ProgramFiles, (Join-Path $env:LOCALAPPDATA 'Programs'))) {

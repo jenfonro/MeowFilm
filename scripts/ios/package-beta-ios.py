@@ -69,7 +69,7 @@ def strip_signatures(app):
 
 
 def main(app_source, directory):
-    root = Path(__file__).resolve().parents[1]
+    root = Path(__file__).resolve().parents[2]
     directory = Path(directory).resolve(strict=True)
     if not directory.is_relative_to((root / "tmp").resolve()):
         raise ValueError("Packaging staging must be under tmp/")

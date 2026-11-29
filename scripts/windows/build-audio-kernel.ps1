@@ -1,12 +1,10 @@
-param([ValidateSet('Debug','Release')][string]$Configuration = 'Release')
+param(
+    [ValidateSet('Debug','Release')][string]$Configuration = 'Release',
+    [ValidateRange(1,256)][int]$Jobs = [Environment]::ProcessorCount
+)
 $ErrorActionPreference = 'Stop'
-. (Join-Path $PSScriptRoot 'paths.ps1')
+. (Join-Path $PSScriptRoot 'environment.ps1')
 
-function Tool([string]$Name) {
-    $Command = Get-Command $Name -ErrorAction SilentlyContinue
-    if (-not $Command) { throw "Audio-kernel build requires $Name on PATH." }
-    return $Command.Source
-}
 function Run([string]$Executable, [string[]]$Arguments) {
     $Saved = $ErrorActionPreference
     try { $ErrorActionPreference = 'Continue'; & $Executable @Arguments; $Code = $LASTEXITCODE }
@@ -24,41 +22,27 @@ function Save([string]$Path, [string]$Value) {
         [IO.File]::WriteAllText($Path, $Value, [Text.UTF8Encoding]::new($false))
     }
 }
-function Prepare([string]$Node) {
-    $Names = @('HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','NO_PROXY')
-    $Prior = @{}
-    foreach ($Name in $Names) { $Prior[$Name] = [Environment]::GetEnvironmentVariable($Name, 'Process') }
+function Prepare {
     $Saved = $ErrorActionPreference
     try {
         $ErrorActionPreference = 'Continue'
-        $env:HTTP_PROXY = 'http://127.0.0.1:7890'; $env:HTTPS_PROXY = $env:HTTP_PROXY
-        $env:ALL_PROXY = $env:HTTP_PROXY; $env:NO_PROXY = ''
-        $Result = & $Node --use-env-proxy (Join-Path $PSScriptRoot 'prepare-audio-kernel.mjs')
+        $Result = & $WindowsNode (Join-Path $PSScriptRoot 'prepare-audio-kernel.mjs')
         $Code = $LASTEXITCODE
-        if ($Code -eq 75) {
-            Write-Host 'Audio dependency proxy unavailable; trying a direct download.'
-            foreach ($Name in $Names) { [Environment]::SetEnvironmentVariable($Name, $null, 'Process') }
-            $Result = & $Node (Join-Path $PSScriptRoot 'prepare-audio-kernel.mjs')
-            $Code = $LASTEXITCODE
-        }
         if ($Code -ne 0) { exit $Code }
         return ($Result | ConvertFrom-Json)
-    } finally {
-        $ErrorActionPreference = $Saved
-        foreach ($Name in $Names) { [Environment]::SetEnvironmentVariable($Name, $Prior[$Name], 'Process') }
-    }
+    } finally { $ErrorActionPreference = $Saved }
 }
 
-$Node = Tool 'node.exe'; $Gcc = Tool 'gcc.exe'; $Nasm = Tool 'nasm.exe'; $Objdump = Tool 'objdump.exe'
-$Git = Tool 'git.exe'
+$Gcc = Resolve-WindowsTool 'gcc.exe'; $Nasm = Resolve-WindowsTool 'nasm.exe'; $Objdump = Resolve-WindowsTool 'objdump.exe'
+$Git = $WindowsGit
 $Make = Get-Command gmake.exe,mingw32-make.exe -ErrorAction SilentlyContinue | Select-Object -First 1
 if (-not $Make) { throw 'Audio FFmpeg requires the installed MinGW GNU make.' }
 $Bash = Join-Path (Split-Path (Split-Path $Git)) 'bin\bash.exe'
 if (-not (Test-Path -LiteralPath $Bash)) { throw 'Audio FFmpeg requires the installed Git Bash.' }
-$Prepared = Prepare $Node
+$Prepared = Prepare
 $Lock = $Prepared.lock; $Cache = $Prepared.cache
 $null = Assert-WindowsPath -Owner $WindowsRoot -Path $Cache
-$null = Assert-WindowsPath -Owner 'E:\Developer\cache' -Path $Prepared.shared
+$null = Assert-WindowsPath -Owner $WindowsCacheRoot -Path $Prepared.shared
 $Triple = Text $Gcc @('-dumpmachine'); $Version = Text $Gcc @('-dumpfullversion')
 if ($Triple -cne $Lock.toolchain.target -or $Version -cne $Lock.toolchain.gccVersion) {
     throw 'Audio FFmpeg requires the locked GCC 13.2.0 x86_64-w64-mingw32 toolchain.'
@@ -99,16 +83,7 @@ $Identity = Hash $InputPath
 $Shared = Join-Path $Prepared.shared $Identity
 [IO.Directory]::CreateDirectory($Prepared.shared) | Out-Null
 $LockPath = $Shared + '.lock'
-$Claim = $null; $Deadline = [DateTime]::UtcNow.AddMinutes(30)
-while ($null -eq $Claim) {
-    try { $Claim = [IO.File]::Open($LockPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None) }
-    catch [IO.IOException] {
-        if (-not (Test-Path -LiteralPath $LockPath) -or [DateTime]::UtcNow -ge $Deadline) { throw }
-        Start-Sleep -Seconds 2
-    }
-}
-$ClaimText = [Text.Encoding]::UTF8.GetBytes("pid=$PID`nworkspace=$WindowsRoot`n")
-$Claim.Write($ClaimText, 0, $ClaimText.Length); $Claim.Flush()
+$Claim = Enter-WindowsLock $LockPath
 $StageCreated = $false
 
 try {
@@ -120,7 +95,6 @@ try {
         [IO.Directory]::CreateDirectory($Build) | Out-Null
         $Flags = Join-Path $Build 'configure-flags.txt'
         Save $Flags (($Lock.configure -join "`n") + "`n")
-        $Jobs = [Math]::Max(1, [Math]::Min(2, [Environment]::ProcessorCount))
         Run $Bash @((Join-Path $PSScriptRoot 'build-audio-kernel-ffmpeg.sh'),$Prepared.source,$Build,$Prefix,
             $Gcc,$Make.Source,$Nasm,$Flags,$Identity,"$Jobs")
         if (Test-Path -LiteralPath $Stage) { throw 'Audio artifact staging directory is already occupied.' }
@@ -244,6 +218,5 @@ public static class MeowAudioNativeAudit {
         if ($StageCreated -and (Test-Path -LiteralPath $Stage)) { Remove-Item -LiteralPath $Stage -Recurse }
     } finally {
         $Claim.Dispose()
-        Remove-Item -LiteralPath $LockPath
     }
 }

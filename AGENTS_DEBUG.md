@@ -20,9 +20,9 @@
 - **静态与构建完整性门禁**（只检查依赖锁、模块边界、源码范围、编译、链接与签名，不跑业务回归或夹具）：
   - `npm run verify`（依赖锁、包边界、原生 JS 来源、Windows 应用结构）
   - `node scripts/windows/verify-projects.mjs`（Windows 项目单向依赖边界）
-  - `python3 -I -B scripts/check-source-scope.py`（iOS 工程与 SwiftPM 源码边界）
+  - `python3 -I -B scripts/ios/check-source-scope.py`（iOS 工程与 SwiftPM 源码边界）
   - `bash scripts/verify-native.sh`（macOS：源码边界、原生编译、Aether 链接与 Simulator ad-hoc 签名校验）
-  - `scripts/prepare-ios-*-kernel.py --verify`、`scripts/check-simulator-signing.py`
+  - `scripts/ios/prepare-ios-*-kernel.py --verify`、`scripts/ios/check-simulator-signing.py`
 - **外部第三方脚本联网动态验收**：`scripts/accept-sources.mjs`、`scripts/accept-reader-sources.mjs`（针对用户提供的真实外部脚本，不打包进产品）。
 - **唯一业务、界面与底层故障验证入口**：正常构建产物 + `--debug` 模式 + `scripts/debug.mjs` / `/debug/v1/*`。
 
@@ -36,9 +36,9 @@
 
 ### iOS：增删源码或改 JS / 内核必须同步工程与构建输入
 
-- 增删 `apps/ios/` 下的 Swift 文件或资源后，必须重跑 `python3 -I -B scripts/generate-ios-project.py`，否则新文件不会进入 `apps/ios/Meowfilm.xcodeproj`。
-- 改动 `apps/runtime/`、`apps/ios/runtime/` 或 `packages/*` 后，必须重跑 `python3 -I -B scripts/prepare-ios-runtime.py`（模拟器传 `--sdk iphonesimulator --arch arm64`，真机传 `--sdk iphoneos --arch arm64`），再重新编译安装，否则 `.app` 内嵌的仍是旧运行器。
-- 改动音视频或 Aether 内核源码/补丁后，必须先运行对应的 `scripts/prepare-ios-{audio,video,aether}-kernel.py`。
+- 增删 `apps/ios/` 下的 Swift 文件或资源后，必须重跑 `python3 -I -B scripts/ios/generate-ios-project.py`，否则新文件不会进入 `apps/ios/Meowfilm.xcodeproj`。
+- 改动 `apps/runtime/`、`apps/ios/runtime/` 或 `packages/*` 后，必须重跑 `python3 -I -B scripts/ios/prepare-ios-runtime.py`（模拟器传 `--sdk iphonesimulator --arch arm64`，真机传 `--sdk iphoneos --arch arm64`），再重新编译安装，否则 `.app` 内嵌的仍是旧运行器。
+- 改动音视频或 Aether 内核源码/补丁后，必须先运行对应的 `scripts/ios/prepare-ios-{audio,video,aether}-kernel.py`。
 
 ## 三、启动与连接（不盲猜端口、不弹黑框、不污染用户数据）
 

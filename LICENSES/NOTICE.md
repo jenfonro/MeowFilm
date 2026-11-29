@@ -378,7 +378,7 @@ The bundled `runtime/node.exe` is distributed under `node-LICENSE.txt`.
   not as a standalone executable. No Node core source fork is included.
 - License and bundled third-party declarations: `nodejs-mobile-LICENSE.txt`,
   copied from that tag's `LICENSE`; archive and license SHA-256 are pinned in
-  `scripts/ios-node-mobile.json` and checked during build preparation.
+  `scripts/ios/ios-node-mobile.json` and checked during build preparation.
 - This component and its license are not distributed by the Windows packager.
 
 ## Undici Web values — MIT, iOS only
@@ -731,8 +731,8 @@ The source and generated managed pins can be rebuilt together.
 `native/AudioKernel` uses the same unmodified FFmpeg 9.0.1 official archive,
 tag, commit, archive hash and release-signature provenance recorded in the
 audio entry above. The independent Apple recipe is pinned in
-`scripts/ios-audio-kernel.json` and built by
-`scripts/prepare-ios-audio-kernel.py`; it does not use the Windows bindings,
+`scripts/ios/ios-audio-kernel.json` and built by
+`scripts/ios/prepare-ios-audio-kernel.py`; it does not use the Windows bindings,
 DLL recipe, NAudio or the video kernel's FFmpeg source.
 
 The LGPL 2.1-or-later audio closure contains libavutil, libswresample,
@@ -772,7 +772,7 @@ identify the texts, not a removal of upstream's “or later” grant.
   under GPL-3.0-only (`GPL-3.0-only.txt`) linking static FFmpeg 8.1.2
   (`avformat`, `avcodec`, `avutil`, `swresample`, `swscale`), built with
   `--enable-gpl --disable-nonfree --enable-version3` (GPLv3 or later).
-  The exact recipe and source adaptations are in `scripts/ios-video-kernel.json`
+  The exact recipe and source adaptations are in `scripts/ios/ios-video-kernel.json`
   and `native/VideoKernel/patches/ffmpeg-native-output.patch`.
 - This software is based in part on the work of the Independent JPEG Group.
   The upstream IJG notices and the unchanged-source statement are reproduced
@@ -823,7 +823,7 @@ DRM additional permission. `AetherEngine-EXCEPTION.txt` preserves that permissio
 the existing `LGPL-3.0-only.txt` and incorporated `GPL-3.0-only.txt` supply the
 license bodies without a second copy. The permission does not waive source
 obligations or grant an exception for dependencies owned by other authors.
-Reviewed local source changes are recorded in `scripts/ios-aether-kernel.json`.
+Reviewed local source changes are recorded in `scripts/ios/ios-aether-kernel.json`.
 The `runtime-host.patch` keeps application lifecycle, audio activation and
 system media commands with the host, forwards explicit native PiP transport
 intent, waits for real reader/output teardown, and disables upstream diagnostic

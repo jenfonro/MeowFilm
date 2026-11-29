@@ -7,17 +7,16 @@ import { dirname, isAbsolute, join, matchesGlob, parse, posix, relative, resolve
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { isBuiltin } from 'node:module';
-import { iosTarget, iosArtifacts, checkIOSMachO, checkIOSSymbols } from './quickjs/ios-target.mjs';
 import { packageNameFromSpecifier, sourceReferences, publicPackageImport,
   workspaceMap } from './module-policy.mjs';
 import { discoverRuntimeSource, runtimeOutputPath } from './runtime-source.mjs';
 import { discoverWorkspaces } from './verify-dependency-lock.mjs';
-import { nativeSourceInputs } from './quickjs/native-inputs.mjs';
+import { nativeSourceInputs } from '../quickjs/native-inputs.mjs';
 import {
-  NATIVE_POLICY_PATH, NATIVE_ARTIFACT_PATH, NATIVE_RECEIPT_PATH, SOURCE_SDK_PATH,
-  isSha256, validateNativePolicy, validateNodeMobilePolicy,
-} from './quickjs/native-policy.mjs';
-import { sqliteBuildInputs } from './quickjs/sqlite-inputs.mjs';
+  NATIVE_POLICY_PATH, isSha256, validateNativePolicy,
+} from '../quickjs/native-policy.mjs';
+import { hostNativeCarrier } from './host-native-carrier.mjs';
+import { inside } from './build-utils.mjs';
 
 const PRODUCTS = Object.freeze({
   aggregate: ['music', 'cat', 'source', 'pan', 'tmdb', 'douban', 'film', 'netease', 'music-platform'],
@@ -25,9 +24,6 @@ const PRODUCTS = Object.freeze({
 const MANIFEST = 'runtime-manifest.json';
 const SHARED_SOURCE = 'apps/runtime';
 const NATIVE_POLICY = NATIVE_POLICY_PATH;
-const NATIVE_ARTIFACT = NATIVE_ARTIFACT_PATH;
-const NATIVE_RECEIPT = NATIVE_RECEIPT_PATH;
-const SOURCE_SDK = SOURCE_SDK_PATH;
 // The common music recipes retain these upstream licenses and original notices.
 // They are central repository texts, independent of npm package files pruning.
 const MUSIC_LICENSES = [
@@ -47,11 +43,6 @@ const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 export function check(condition, code, message) {
   if (!condition) throw Object.assign(new Error(message), { code });
-}
-
-function inside(base, target) {
-  const rel = relative(base, target);
-  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 }
 
 function safeSegment(part, globs = false) {
@@ -140,32 +131,10 @@ function inputFiles(root, location) {
   });
 }
 
-function checkNativeTarget(root, artifact) {
-  const fd = openSync(sourcePath(root, artifact), 'r');
-  const bytes = Buffer.alloc(64 * 1024);
-  let length;
-  try { length = readSync(fd, bytes); } finally { closeSync(fd); }
-  let valid = false;
-  if (process.platform === 'linux' && length >= 20 && bytes.subarray(0, 4).equals(Buffer.from([127, 69, 76, 70]))) {
-    valid = bytes[4] === 2 && bytes[5] === 1
-      && bytes.readUInt16LE(18) === { x64: 62, arm64: 183 }[process.arch];
-  } else if (process.platform === 'darwin' && length >= 8 && bytes.readUInt32LE(0) === 0xfeedfacf) {
-    valid = bytes.readUInt32LE(4) === { x64: 0x01000007, arm64: 0x0100000c }[process.arch];
-  } else if (process.platform === 'win32' && length >= 64 && bytes.toString('ascii', 0, 2) === 'MZ') {
-    const offset = bytes.readUInt32LE(60);
-    valid = offset + 6 <= length && bytes.readUInt32LE(offset) === 0x00004550
-      && bytes.readUInt16LE(offset + 4) === { x64: 0x8664, arm64: 0xaa64, ia32: 0x014c }[process.arch];
-  }
-  check(valid, 'NATIVE_TARGET_MISMATCH', 'Native artifact format/architecture does not match this packaging host');
-}
-
-function trustedNative(root, inputs, target) {
+function trustedNative(root, inputs, carrier) {
   const { value: policy, hash: policyHash } = readJSON(root, NATIVE_POLICY);
-  const { sources, nodeHeaders } = validateNativePolicy(policy);
-  const ios = target ? iosArtifacts(iosTarget(target.sdk, target.arch, target.minimumOS)) : undefined;
-  const receiptPath = ios?.receipt ?? NATIVE_RECEIPT;
-  const artifactPath = ios?.artifact ?? NATIVE_ARTIFACT;
-  const sdkPath = ios?.sdk ?? SOURCE_SDK;
+  const { sources } = validateNativePolicy(policy);
+  const { receiptPath, artifactPath, sdkPath } = carrier;
   const { value: receipt, hash: receiptHash } = readJSON(root, receiptPath);
   const digest = isSha256;
   const artifact = (value, path) => isObject(value) && value.path === path
@@ -179,16 +148,12 @@ function trustedNative(root, inputs, target) {
     'NATIVE_LICENSE_MISMATCH', 'QuickJS Unicode license differs from policy');
   check(receipt.schemaVersion === 1 && receipt.abi === policy.abi && receipt.napi === policy.napi
     && isDeepStrictEqual(receipt.sources, sources)
-    && (ios || isDeepStrictEqual(receipt.nodeHeaders, nodeHeaders))
     && isObject(receipt.sourceTrees)
     && artifact(receipt.artifact, artifactPath) && artifact(receipt.sdk, sdkPath)
     && Array.isArray(receipt.inputs) && receipt.inputs.length > 0,
   'INVALID_NATIVE_RECEIPT', 'Build receipt does not match the reviewed native policy');
-  check((ios ? receipt.platform === 'ios' && receipt.arch === target.arch
-    && isDeepStrictEqual(receipt.target, target)
-    : receipt.platform === process.platform && receipt.arch === process.arch)
-    && Number(process.versions.napi) >= receipt.napi,
-  'NATIVE_TARGET_MISMATCH', 'Native build target does not match this packaging host');
+  check(Number(process.versions.napi) >= receipt.napi,
+    'NATIVE_TARGET_MISMATCH', 'Native build requires a newer N-API runtime');
   const recorded = new Map();
   for (const input of receipt.inputs) {
     check(isObject(input) && digest(input.sha256), 'INVALID_NATIVE_RECEIPT', 'Malformed native build input');
@@ -199,9 +164,7 @@ function trustedNative(root, inputs, target) {
   const required = [
     NATIVE_POLICY, 'packages/script-host/binding.gyp', 'scripts/quickjs/build-native.mjs',
     'scripts/quickjs/build-source-sdk.mjs', 'package.json', 'package-lock.json',
-    ...(ios ? ['scripts/quickjs/build-ios.mjs', 'scripts/quickjs/ios-target.mjs',
-      'scripts/prepare-ios-runtime.py', 'scripts/ios-node-mobile.json',
-      'scripts/quickjs/sqlite-inputs.mjs', 'native/SQLite/sqlite.json', 'scripts/prepare-ios-sqlite.py'] : [nodeHeaders.archivePath]),
+    ...carrier.requiredInputs(policy),
     ...policy.mandatoryInputs,
     ...policy.patches.map(input => input.path),
     ...nativeSourceInputs(policy),
@@ -229,70 +192,9 @@ function trustedNative(root, inputs, target) {
       'NATIVE_INPUT_MISMATCH', 'Shared QuickJS sources differ from the locked build');
     }
   }
-  if (ios) {
-    const sqlite = sqliteBuildInputs(root, target);
-    check(isDeepStrictEqual(receipt.sqlite, sqlite)
-      && sqlite.inputs.every(input => recorded.get(input.path) === input.sha256),
-    'NATIVE_INPUT_MISMATCH', 'Both Apple storage writers require the same pinned SQLite framework');
-    const web = receipt.catWebValues;
-    check(artifact(web, ios.catWebValues) && Array.isArray(web.inputs) && web.inputs.length > 0
-      && typeof web.license?.path === 'string' && artifact(web.license, web.license.path),
-    'INVALID_NATIVE_RECEIPT', 'iOS build must include the Cat Web value bundle and license');
-    check(new Set(web.inputs.map(input => input?.path)).size === web.inputs.length
-      && web.inputs.every(input => isObject(input) && digest(input.sha256) && recorded.get(input.path) === input.sha256)
-      && web.inputs.some(input => input.path === web.license.path && input.sha256 === web.license.sha256),
-    'NATIVE_INPUT_MISMATCH', 'Cat Web value inputs differ from the build');
-    check(lstatSync(sourcePath(root, web.license.path)).size === web.license.bytes
-      && fileHash(root, web.license.path) === web.license.sha256,
-    'NATIVE_LICENSE_MISMATCH', 'Cat Web value license changed since build');
-    const { value: mobile } = readJSON(root, policy.ios.nodeMobilePolicy);
-    validateNodeMobilePolicy(mobile);
-    const archive = `.cache/nodejs-mobile/${posix.basename(new URL(mobile.archive.url).pathname)}`;
-    check(receipt.nodeMobile?.version === mobile.version
-      && receipt.nodeMobile.archiveSha256 === mobile.archive.sha256
-      && recorded.get(archive) === mobile.archive.sha256
-      && recorded.get(mobile.license.path) === mobile.license.sha256
-      && receipt.toolchain?.host?.platform === 'darwin'
-      && receipt.toolchain.node === policy.build.node && receipt.toolchain.esbuild === policy.build.esbuild
-      && typeof receipt.toolchain.compiler === 'string' && receipt.toolchain.compiler.length > 0
-      && typeof receipt.toolchain.xcode === 'string' && receipt.toolchain.xcode.length > 0
-      && typeof receipt.toolchain.sdk === 'string' && receipt.toolchain.sdk.length > 0
-      && digest(receipt.bindingIdentity)
-      && artifact(receipt.frameworkInfo, ios.info) && artifact(receipt.exports, ios.exports),
-    'INVALID_NATIVE_RECEIPT', 'iOS build must pin the official Node Mobile, target, tools and framework identity');
-    const headerDirectory = '.cache/nodejs-mobile/ios/include/node';
-    check(Array.isArray(receipt.nodeHeaderFiles) && receipt.nodeHeaderFiles.length > 0
-      && receipt.nodeHeaderFiles.every(input => digest(input.sha256)
-        && input.path.startsWith(`${headerDirectory}/`) && recorded.get(input.path) === input.sha256)
-      && receipt.nodeHeaderFiles.some(input => input.path === `${headerDirectory}/node_api.h`),
-    'NATIVE_INPUT_MISMATCH', 'iOS build must inventory the official Node Mobile headers');
-    check(isDeepStrictEqual(receipt.nodeHeaderFiles.map(input => input.path).sort(), inputFiles(root, headerDirectory).sort()),
-      'NATIVE_INPUT_MISMATCH', 'Node Mobile header membership changed since build');
-    for (const input of [receipt.frameworkInfo, receipt.exports]) {
-      check(lstatSync(sourcePath(root, input.path)).size === input.bytes && fileHash(root, input.path) === input.sha256,
-        'NATIVE_HASH_MISMATCH', 'Framework metadata changed since build');
-      addInput(inputs, { path: input.path, sha256: input.sha256 });
-    }
-    const { value: symbolAudit } = readJSON(root, ios.exports);
-    const { dylibs } = checkIOSMachO(readFileSync(sourcePath(root, artifactPath)), target);
-    checkIOSSymbols(symbolAudit.exported, symbolAudit.undefinedSymbols, policy.ios.exports);
-    check(isDeepStrictEqual(symbolAudit.exported, [...policy.ios.exports].sort())
-      && isDeepStrictEqual(symbolAudit.dylibs, dylibs),
-    'NATIVE_TARGET_MISMATCH', 'Framework export or linkage boundary differs from policy');
-    // Reconstruct the identity embedded in addon.cc, excluding post-link evidence.
-    const identity = {
-      schemaVersion: receipt.schemaVersion, abi: receipt.abi, napi: receipt.napi,
-      platform: receipt.platform, target: receipt.target, sources: receipt.sources,
-      inputs: receipt.inputs, sdk: receipt.sdk, catWebValues: receipt.catWebValues, nodeMobile: receipt.nodeMobile,
-      nodeHeaderFiles: receipt.nodeHeaderFiles, sqlite: receipt.sqlite,
-      toolchain: Object.fromEntries(Object.entries(receipt.toolchain).filter(([name]) => name !== 'commands')),
-    };
-    check(sha256(JSON.stringify(identity)) === receipt.bindingIdentity,
-      'NATIVE_INPUT_MISMATCH', 'Framework compiled identity does not match its build inputs');
-  } else {
-    check(recorded.get(nodeHeaders.archivePath) === nodeHeaders.sha256,
-      'NATIVE_INPUT_MISMATCH', 'Node headers differ from policy');
-  }
+  carrier.verifyReceipt({ root, receipt, policy, recorded, inputs,
+    helpers: { check, readJSON, fileHash, sourcePath, inputFiles, addInput, isObject, isSha256, sha256,
+      artifactRecord: artifact } });
   check(recorded.get(NATIVE_POLICY) === policyHash && policy.patches.every(patch =>
     recorded.get(patch.path) === patch.sha256),
   'NATIVE_INPUT_MISMATCH', 'Native policy or patches changed since the build');
@@ -300,14 +202,13 @@ function trustedNative(root, inputs, target) {
     check(fileHash(root, path) === sha256, 'NATIVE_INPUT_MISMATCH', `Native input changed since the build: ${path}`);
     addInput(inputs, { path, sha256 });
   }
-  for (const value of [receipt.artifact, receipt.sdk, ...(ios ? [receipt.catWebValues] : [])]) {
+  for (const value of [receipt.artifact, receipt.sdk]) {
     check(lstatSync(sourcePath(root, value.path)).size === value.bytes
       && fileHash(root, value.path) === value.sha256,
     'NATIVE_HASH_MISMATCH', `Build output differs from its receipt: ${value.path}`);
   }
-  if (!ios) checkNativeTarget(root, NATIVE_ARTIFACT);
   addInput(inputs, { path: receiptPath, sha256: receiptHash });
-  return { policy, receipt, receiptHash, receiptPath, ios };
+  return { policy, receipt, receiptHash, receiptPath };
 }
 
 function dependencyMap(manifest, field, location) {
@@ -419,7 +320,7 @@ function fileDeclarations(root, manifest, location, workspace) {
   return required;
 }
 
-function buildGraph(root, product, target, runtimeSource) {
+function buildGraph(root, product, nativeCarrier, runtimeSource) {
   const rootJSON = readJSON(root, 'package.json');
   const lockJSON = readJSON(root, 'package-lock.json');
   const manifest = rootJSON.value, lock = lockJSON.value;
@@ -589,7 +490,7 @@ function buildGraph(root, product, target, runtimeSource) {
     const node = {
       location, path: outputPath(location), name: pkg.name, version: pkg.version,
       workspace, manifest: pkg, manifestHash: data.hash, required: fileDeclarations(root, pkg, location, workspace), locked,
-      nativeBuild: pkg.gypfile ? trustedNative(root, inputs, target) : undefined,
+      nativeBuild: pkg.gypfile ? trustedNative(root, inputs, nativeCarrier) : undefined,
     };
     nodes.set(location, node); // Register before traversal: real dependency cycles are legal.
     if (workspace) readWorkspaceImports(node);
@@ -687,12 +588,10 @@ function includedFile(rel, node) {
  * app/dependency code, install, fetch, overwrite an old output, or delete anything.
  * Synchronous file operations keep each local validation/copy step contiguous.
  */
-export async function packageRuntime({ root = fileURLToPath(new URL('../', import.meta.url)), product, output,
-  profile = 'common-native', target, platform } = {}) {
+export async function packageRuntime({ root = fileURLToPath(new URL('../../', import.meta.url)), product, output,
+  profile = 'common-native', nativeCarrier, platform } = {}) {
   check(Object.hasOwn(PRODUCTS, product), 'INVALID_PRODUCT', 'Only the App wire identity aggregate is supported');
   check(profile === 'common-native', 'INVALID_PROFILE', 'Only common-native is supported');
-  check(platform === undefined || ['ios', 'windows'].includes(platform),
-    'INVALID_PLATFORM', 'Unknown runtime platform');
   check(typeof root === 'string' && isAbsolute(root) && !/^(?:\\\\|\/\/)/.test(root),
     'INVALID_ROOT', 'Root must be a local absolute directory');
   root = realpathSync(root);
@@ -744,7 +643,7 @@ export async function packageRuntime({ root = fileURLToPath(new URL('../', impor
   function copy(location, rel, expectedHash, nativeArtifact, documentation = false) {
     const file = sourcePath(root, location);
     check(!NATIVE_FILE.test(posix.basename(location))
-      || (location === NATIVE_ARTIFACT && nativeArtifact?.path === location),
+      || (nativeArtifact?.path === location),
       'NATIVE_PAYLOAD', `Native payload is not allowed: ${location}`);
     const stat = lstatSync(file);
     check(stat.isFile(), 'INVALID_SOURCE', `Not a regular source file: ${location}`);
@@ -815,7 +714,7 @@ export async function packageRuntime({ root = fileURLToPath(new URL('../', impor
     manifestFD = openSync(join(output, MANIFEST), 'wx', 0o644);
     saveManifest();
     runtimeSource = discoverRuntimeSource(root, platform);
-    const graph = buildGraph(root, product, target, runtimeSource);
+    const graph = buildGraph(root, product, nativeCarrier, runtimeSource);
     manifest.inputs = graph.inputs;
     manifest.omittedOptionalDependencies = graph.omitted;
     manifest.dependencies = graph.nodes.map(node => ({
@@ -824,25 +723,16 @@ export async function packageRuntime({ root = fileURLToPath(new URL('../', impor
       ...(!node.workspace ? { resolved: node.locked.resolved, integrity: node.locked.integrity } : {}),
     }));
     manifest.trustedNative = graph.nodes.filter(node => node.nativeBuild).map(node => {
-      const { receipt, policy, ios } = node.nativeBuild;
+      const { receipt, policy } = node.nativeBuild;
+      const entry = nativeCarrier.manifestEntry(receipt, node);
       return { package: node.name, version: node.version,
-        ...receipt.artifact, path: ios ? 'Frameworks/MeowScriptHost.framework/MeowScriptHost'
-          : `${node.path}/build/Release/script_host_native.node`,
+        ...receipt.artifact, ...entry.fields, path: entry.path,
         platform: receipt.platform, arch: receipt.arch, abi: receipt.abi, napi: receipt.napi,
-        ...(ios ? { target: receipt.target, bindingIdentity: receipt.bindingIdentity,
-          integrity: 'pre-sign-sha256; installed-code=app-signature+compiled-identity',
-          sqlite: { ...receipt.sqlite.artifact, version: receipt.sqlite.version,
-            path: 'Frameworks/MeowSQLite.framework/MeowSQLite' },
-          catWebValues: { ...receipt.catWebValues, path: `${node.path}/build/Release/cat-web-values.cjs`,
-            license: { ...receipt.catWebValues.license, path: 'licenses/undici-LICENSE.txt' } },
-        } : {}),
         sources: receipt.sources, patches: policy.patches,
         sdk: { ...receipt.sdk, path: `${node.path}/build/Release/source-sdk.js` },
         licenses: Object.values(policy.sources).flatMap(source =>
           [source.license, ...(source.unicodeLicense ? [source.unicodeLicense] : [])].map(license => ({ ...license,
-            path: `licenses/${posix.basename(license.path)}` }))).concat(ios ? [{
-          ...receipt.catWebValues.license, path: 'licenses/undici-LICENSE.txt',
-        }] : []),
+            path: `licenses/${posix.basename(license.path)}` }))).concat(entry.licenses),
       };
     });
     copySharedRuntime();
@@ -850,16 +740,10 @@ export async function packageRuntime({ root = fileURLToPath(new URL('../', impor
     for (const node of graph.nodes) {
       copyPackage(node);
       if (node.nativeBuild) {
-        const { receipt, policy, receiptHash, receiptPath, ios } = node.nativeBuild;
-        if (!ios) copy(NATIVE_ARTIFACT, `${node.path}/build/Release/script_host_native.node`,
-          receipt.artifact.sha256, receipt.artifact);
+        const { receipt, policy, receiptHash, receiptPath } = node.nativeBuild;
+        nativeCarrier.copyOutputs(copy, receipt, node);
         copy(receiptPath, `${node.path}/build/Release/script-host-native.json`, receiptHash);
         copy(receipt.sdk.path, `${node.path}/build/Release/source-sdk.js`, receipt.sdk.sha256);
-        if (ios) {
-          copy(receipt.catWebValues.path, `${node.path}/build/Release/cat-web-values.cjs`, receipt.catWebValues.sha256);
-          copy(receipt.catWebValues.license.path, 'licenses/undici-LICENSE.txt',
-            receipt.catWebValues.license.sha256, undefined, true);
-        }
         for (const source of Object.values(policy.sources)) {
           for (const license of [source.license, ...(source.unicodeLicense ? [source.unicodeLicense] : [])]) {
             copy(license.path, `licenses/${posix.basename(license.path)}`, license.sha256, undefined, true);
@@ -893,11 +777,11 @@ async function main(args) {
   const options = {};
   for (let i = 0; i < args.length; i += 2) {
     check(['--product', '--output', '--profile'].includes(args[i]) && args[i + 1] && !Object.hasOwn(options, args[i].slice(2)),
-      'CLI_USAGE', 'Usage: node scripts/package-runtime.mjs --product aggregate --output <new absolute directory> [--profile common-native]');
+      'CLI_USAGE', 'Usage: node scripts/shared/package-runtime.mjs --product aggregate --output <new absolute directory> [--profile common-native]');
     options[args[i].slice(2)] = args[i + 1];
   }
   check(options.product && options.output, 'CLI_USAGE', 'Both --product and --output are required');
-  const result = await packageRuntime(options);
+  const result = await packageRuntime({ ...options, nativeCarrier: hostNativeCarrier() });
   console.log(JSON.stringify({ status: result.status, product: result.product, files: result.files.length }));
 }
 

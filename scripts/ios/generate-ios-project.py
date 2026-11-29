@@ -4,10 +4,10 @@ import argparse
 import hashlib
 import plistlib
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 
 APPLICATION_DIRECTORIES = ("Application", "Composition", "Debug", "Navigation", "Presentation")
-# Prepared by scripts/prepare-ios-runtime.py; regenerable inputs, not sources.
+# Prepared by scripts/ios/prepare-ios-runtime.py; regenerable inputs, not sources.
 NODE_MOBILE_FRAMEWORK = "../../.cache/nodejs-mobile/ios/NodeMobile.xcframework"
 RUNTIME_PAYLOAD = "../../.cache/ios-runtime/$(MEOW_RUNTIME_SDK)-$(MEOW_RUNTIME_ARCH)/Runtime"
 SCRIPT_HOST_FRAMEWORK = "../../.cache/ios-native/$(MEOW_RUNTIME_SDK)-$(MEOW_RUNTIME_ARCH)/MeowScriptHost.framework"

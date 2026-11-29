@@ -18,18 +18,20 @@ if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
 from ios_prepare_common import (
+    cache_root,
     digest,
     download_with_proxy,
     file_lock,
+    inventory,
     run,
     write_json,
 )
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 CACHE = ROOT / ".cache/ios-video-kernel"
-SHARED_CACHE = Path.home() / "Developer/cache/ffmpeg"
+SHARED_CACHE = cache_root() / "ffmpeg"
 PACKAGE = ROOT / "native/VideoKernel/.cache"
-LOCK_PATH = ROOT / "scripts/ios-video-kernel.json"
+LOCK_PATH = ROOT / "scripts/ios/ios-video-kernel.json"
 
 
 def shared_lock(lock_id):
@@ -82,56 +84,60 @@ def native_lock_digest(lock):
 
 
 def prepare_sources(lock):
-    inventories = {}
+    sources = {}
     patch = ROOT / lock["patch"]["path"]
     if digest(patch) != lock["patch"]["sha256"]:
         raise ValueError("reviewed FFmpeg patch hash mismatch")
     for name, source in lock["sources"].items():
-        destination = CACHE / "sources" / name
-        destination.mkdir(parents=True, exist_ok=True)
-        expected = {}
-        for relative, data, executable in source_members(name, source):
-            original_hash = hashlib.sha256(data).hexdigest()
-            target = destination / relative
-            allowed = {original_hash}
-            if name == "ffmpeg" and relative in lock["patch"]["files"]:
-                entry = lock["patch"]["files"][relative]
-                if original_hash != entry["upstream"]:
-                    raise ValueError("patch no longer applies to locked upstream")
-                allowed.add(entry["patched"])
-            if target.exists():
-                if target.is_symlink() or digest(target) not in allowed:
-                    raise ValueError("modified source cache: " + relative)
+        shared = SHARED_CACHE / "sources" / source["inventorySHA256"]
+        destination = shared / name
+        with shared_lock("source-" + source["inventorySHA256"]):
+            if shared.exists():
+                verify_source(destination, name, source, lock)
             else:
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(data)
-                target.chmod(0o755 if executable else 0o644)
-            expected[relative] = original_hash
-        if name == "ffmpeg":
-            states = {digest(destination / file) == hashes["patched"]
-                      for file, hashes in lock["patch"]["files"].items()}
-            if states == {False}:
-                run(["patch", "-f", "-F", "0", "-p1", "-i", str(patch)], cwd=destination,
-                    log=CACHE / "source-prepare.log")
-            elif states != {True}:
-                raise ValueError("partial patched source cache")
-            for file, hashes in lock["patch"]["files"].items():
-                if digest(destination / file) != hashes["patched"]:
-                    raise ValueError("patched source mismatch")
-                expected[file] = hashes["patched"]
-        for file, checksum in source["licenses"].items():
-            if digest(destination / file) != checksum:
-                raise ValueError("license provenance mismatch")
-        actual = {str(path.relative_to(destination)) for path in destination.rglob("*") if path.is_file()}
-        if actual != set(expected):
-            raise ValueError("unexpected files in " + name + " source cache")
-        inventory_hash = hashlib.sha256(json.dumps(expected, sort_keys=True).encode()).hexdigest()
-        if inventory_hash != source["inventorySHA256"]:
-            raise ValueError("source inventory differs from the reviewed closure")
-        inventories[name] = {"revision": source["revision"], "archiveSHA256": source.get("sha256"),
-                             "inventorySHA256": inventory_hash, "files": expected}
-    write_json(CACHE / "source-receipt.json", inventories)
-    return {name: value["inventorySHA256"] for name, value in inventories.items()}
+                shared.parent.mkdir(parents=True, exist_ok=True)
+                with tempfile.TemporaryDirectory(prefix="video-source-", dir=shared.parent) as temporary:
+                    staged = Path(temporary) / "source"
+                    extracted = staged / name
+                    extracted.mkdir(parents=True)
+                    expected = {}
+                    for relative, data, executable in source_members(name, source):
+                        original_hash = hashlib.sha256(data).hexdigest()
+                        if name == "ffmpeg" and relative in lock["patch"]["files"]:
+                            if original_hash != lock["patch"]["files"][relative]["upstream"]:
+                                raise ValueError("patch no longer applies to locked upstream")
+                        target = extracted / relative
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        target.write_bytes(data)
+                        target.chmod(0o755 if executable else 0o644)
+                        expected[relative] = original_hash
+                    if name == "ffmpeg":
+                        run(["patch", "-f", "-F", "0", "-p1", "-i", str(patch)], cwd=extracted,
+                            log=CACHE / "source-prepare.log")
+                        for file, hashes in lock["patch"]["files"].items():
+                            expected[file] = hashes["patched"]
+                    files = verify_source(extracted, name, source, lock)
+                    if files != expected:
+                        raise ValueError("unexpected files in " + name + " source cache")
+                    write_json(staged / "source-receipt.json", {
+                        name: {"revision": source["revision"], "archiveSHA256": source.get("sha256"),
+                               "inventorySHA256": source["inventorySHA256"], "files": files},
+                    })
+                    staged.rename(shared)
+        sources[name] = destination
+    return sources
+
+
+def verify_source(directory, name, source, lock):
+    files = inventory(directory)
+    if hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest() != source["inventorySHA256"]:
+        raise ValueError("source inventory differs from the reviewed closure")
+    if name == "ffmpeg" and any(files[file] != hashes["patched"]
+                                for file, hashes in lock["patch"]["files"].items()):
+        raise ValueError("patched source mismatch")
+    if any(files[file] != checksum for file, checksum in source["licenses"].items()):
+        raise ValueError("license provenance mismatch")
+    return files
 
 
 def verify_configuration(build, lock, name):
@@ -141,7 +147,7 @@ def verify_configuration(build, lock, name):
             raise ValueError(name + " missing required component " + component)
 
 
-def build_target(name, target, lock, sources):
+def build_target(name, target, lock, jobs):
     sdk = run(["xcrun", "--sdk", target["sdk"], "--show-sdk-path"])
     sdk_version = run(["xcrun", "--sdk", target["sdk"], "--show-sdk-version"])
     clang = run(["xcrun", "--sdk", target["sdk"], "--find", "clang"])
@@ -152,7 +158,9 @@ def build_target(name, target, lock, sources):
     xml_header = Path(sdk) / "usr/include/libxml2/libxml/xmlversion.h"
     xml_version = re.search(r'#define LIBXML_DOTTED_VERSION\s+"([^"]+)"', xml_header.read_text()).group(1)
     flags = "-target " + target["triple"] + " -isysroot " + sdk
-    configure = [str(CACHE / "sources/ffmpeg/configure"), *lock["configure"],
+    source_root = SHARED_CACHE / "sources"
+    source = source_root / lock["sources"]["ffmpeg"]["inventorySHA256"] / "ffmpeg"
+    configure = [str(source / "configure"), *lock["configure"],
                  "--prefix=" + str(prefix), "--target-os=darwin", "--arch=" + target["arch"],
                  "--cc=" + clang, "--pkg-config=" + str(pkg_config),
                  "--extra-cflags=" + flags, "--extra-ldflags=" + flags]
@@ -161,13 +169,15 @@ def build_target(name, target, lock, sources):
     if target["arch"] == "x86_64":
         configure += ["--disable-x86asm"]
     inputs = {"lockSHA256": native_lock_digest(lock), "prepareSHA256": digest(Path(__file__)),
-              "sources": {"ffmpeg": sources["ffmpeg"]}, "target": target, "sdkVersion": sdk_version, "sdkPath": sdk,
+              "sources": {"ffmpeg": lock["sources"]["ffmpeg"]["inventorySHA256"]},
+              "target": target, "sdkVersion": sdk_version, "sdkPath": sdk,
               "compiler": compiler_version, "xmlHeaderSHA256": digest(xml_header),
               "environment": {key: os.environ[key] for key in (
                   "CFLAGS", "CPPFLAGS", "CXXFLAGS", "ASFLAGS", "LDFLAGS", "ARFLAGS",
                   "CPATH", "C_INCLUDE_PATH", "LIBRARY_PATH", "MACOSX_DEPLOYMENT_TARGET",
                   "IPHONEOS_DEPLOYMENT_TARGET", "SOURCE_DATE_EPOCH", "ZERO_AR_DATE") if key in os.environ},
-              "configure": [argument.replace(str(CACHE), "${work-cache}") for argument in configure]}
+              "configure": [argument.replace(str(CACHE), "${work-cache}")
+                            .replace(str(source_root), "${shared-sources}") for argument in configure]}
     fingerprint = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
     receipt_path = build / "receipt.json"
     shared = SHARED_CACHE / "artifacts" / fingerprint
@@ -188,6 +198,7 @@ def build_target(name, target, lock, sources):
             write_json(receipt_path, receipt)
             print(json.dumps({"phase": "cache-hit", "target": name, "fingerprint": fingerprint}), flush=True)
             return receipt
+        prepare_sources(lock)
         configuration_path = build / "configuration.json"
         configured = json.loads(configuration_path.read_text()) if configuration_path.exists() else {}
         configuration_identity = {"fingerprint": fingerprint, "command": configure}
@@ -210,7 +221,7 @@ def build_target(name, target, lock, sources):
             run(configure, cwd=build, log=log)
         verify_configuration(build, lock, name)
         write_json(configuration_path, configuration_identity)
-        run(["make", "-j4"], cwd=build, log=log)
+        run(["make", "-j" + str(jobs)], cwd=build, log=log)
         run(["make", "install"], cwd=build, log=log)
         artifacts = {}
         for library in lock["libraries"]:
@@ -347,6 +358,7 @@ def main():
     parser.add_argument("--sources-only", action="store_true")
     parser.add_argument("--target", action="append", default=[])
     parser.add_argument("--verify", action="store_true")
+    parser.add_argument("--jobs", type=int, default=os.cpu_count())
     args = parser.parse_args()
     lock = json.loads(LOCK_PATH.read_text())
     if any(name not in lock["targets"] for name in args.target):
@@ -361,15 +373,16 @@ def main():
             print(json.dumps({"status": "complete", "targets": sorted(receipt["targets"]),
                               "receipt": str(PACKAGE / "prepare-receipt.json")}))
             return
-        sources = prepare_sources(lock)
         if args.sources_only:
-            print(json.dumps({"status": "sources-ready", "inventories": sources}))
+            prepare_sources(lock)
+            print(json.dumps({"status": "sources-ready", "inventories": {
+                name: source["inventorySHA256"] for name, source in lock["sources"].items()}}))
             return
         if platform.system() != "Darwin" or not args.target:
             parser.error("building requires Xcode/macOS and explicit --target")
         for name in dict.fromkeys(args.target):
             print(json.dumps({"phase": "building", "target": name}), flush=True)
-            build_target(name, lock["targets"][name], lock, sources)
+            build_target(name, lock["targets"][name], lock, args.jobs)
         receipt = package_artifacts(lock)
         print(json.dumps({"status": "complete", "targets": sorted(receipt["targets"]),
                           "receipt": str(PACKAGE / "prepare-receipt.json")}))

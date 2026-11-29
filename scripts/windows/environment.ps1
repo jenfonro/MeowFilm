@@ -1,5 +1,40 @@
 $ErrorActionPreference = 'Stop'
-. (Join-Path $PSScriptRoot 'paths.ps1')
+
+# Developer workspace paths only; never an application's data-directory policy.
+function Assert-WindowsPath {
+    param([Parameter(Mandatory)][string]$Owner, [Parameter(Mandatory)][string]$Path, [switch]$AllowRoot)
+    foreach ($Value in @($Owner, $Path)) {
+        if ($Value -notmatch '^[A-Za-z]:[\\/][^:]*$') {
+            throw 'Windows development paths must be absolute local paths, without alternate data streams.'
+        }
+    }
+    $Base = [IO.Path]::GetFullPath($Owner).TrimEnd([char[]]"\/")
+    $Full = [IO.Path]::GetFullPath($Path).TrimEnd([char[]]"\/")
+    if (-not (($AllowRoot -and $Full.Equals($Base, [StringComparison]::OrdinalIgnoreCase)) -or
+        $Full.StartsWith($Base + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase))) {
+        throw "Development path leaves its Windows owner: $Full"
+    }
+    return $Full
+}
+
+function New-WindowsDirectory {
+    param([Parameter(Mandatory)][string]$Path, [string]$Owner = $WindowsTmpRoot)
+    $Full = Assert-WindowsPath -Owner $Owner -Path $Path
+    [IO.Directory]::CreateDirectory($Full) | Out-Null
+    return $Full
+}
+
+$WindowsRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
+$WindowsAppRoot = Join-Path $WindowsRoot 'apps\windows'
+$WindowsBuildRoot = Join-Path $WindowsRoot 'build\windows'
+$WindowsTmpRoot = Join-Path $WindowsRoot 'tmp'
+$WindowsNuGetConfig = Join-Path $WindowsAppRoot 'NuGet.Config'
+$null = Assert-WindowsPath -Owner $WindowsRoot -Path $WindowsRoot -AllowRoot
+$null = Assert-WindowsPath -Owner $WindowsRoot -Path $WindowsBuildRoot
+$null = Assert-WindowsPath -Owner $WindowsRoot -Path $WindowsTmpRoot
+$WindowsDeveloperRoot = if (Test-Path Env:MEOWFILM_DEVELOPER_ROOT) { $env:MEOWFILM_DEVELOPER_ROOT } else { 'E:\Developer' }
+$WindowsCacheRoot = Join-Path $WindowsDeveloperRoot 'cache'
+$WindowsToolsRoot = Join-Path $WindowsDeveloperRoot 'tools'
 
 # Resolve tools from PATH; native preparation and packaging verify their locked inputs.
 function Resolve-WindowsTool([string]$Name) {
@@ -8,11 +43,60 @@ function Resolve-WindowsTool([string]$Name) {
     return $Command.Source
 }
 $WindowsDotnet = Resolve-WindowsTool 'dotnet.exe'
-$WindowsNode = Resolve-WindowsTool 'node.exe'
-$WindowsNpm = Resolve-WindowsTool 'npm.cmd'
+$WindowsNodeVersion = (Get-Content -LiteralPath (Join-Path $WindowsRoot 'scripts\script-host-native.json') -Raw | ConvertFrom-Json).build.node
+$WindowsNodeRuntime = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'node-runtime.json') -Raw | ConvertFrom-Json
+$WindowsToolNode = Join-Path $WindowsToolsRoot "node-v$WindowsNodeVersion-win-x64\node.exe"
+$WindowsNode = if (Test-Path Env:MEOWFILM_BUILD_NODE) { $env:MEOWFILM_BUILD_NODE }
+    elseif (Test-Path -LiteralPath $WindowsToolNode -PathType Leaf) { $WindowsToolNode }
+    else { Resolve-WindowsTool 'node.exe' }
+if (-not (Test-Path -LiteralPath $WindowsNode -PathType Leaf) -or
+    (Get-FileHash -LiteralPath $WindowsNode -Algorithm SHA256).Hash.ToLowerInvariant() -ne $WindowsNodeRuntime.sha256) {
+    throw "Windows build requires the locked official win-x64 Node $WindowsNodeVersion. Set MEOWFILM_BUILD_NODE to its node.exe."
+}
+$WindowsNpmCli = Join-Path (Split-Path $WindowsNode) 'node_modules\npm\bin\npm-cli.js'
+$WindowsPython = Resolve-WindowsTool 'python.exe'
 $WindowsGit = Resolve-WindowsTool 'git.exe'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $OutputEncoding = [Text.UTF8Encoding]::new($false)
+
+function Enter-WindowsLock([string]$Path) {
+    if (-not ('MeowFilmBuild.FileLock' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.IO;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+namespace MeowFilmBuild {
+    public static class FileLock {
+        [StructLayout(LayoutKind.Sequential)]
+        private struct Overlapped {
+            public UIntPtr Internal;
+            public UIntPtr InternalHigh;
+            public uint Offset;
+            public uint OffsetHigh;
+            public IntPtr Event;
+        }
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool LockFileEx(SafeFileHandle file, uint flags,
+            uint reserved, uint lengthLow, uint lengthHigh, ref Overlapped overlapped);
+        public static FileStream Enter(string path) {
+            var stream = File.Open(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite);
+            var overlapped = new Overlapped();
+            if (!LockFileEx(stream.SafeFileHandle, 2, 0, 1, 0, ref overlapped)) {
+                int error = Marshal.GetLastWin32Error();
+                stream.Dispose();
+                throw new Win32Exception(error);
+            }
+            return stream;
+        }
+    }
+}
+'@
+    }
+    return [MeowFilmBuild.FileLock]::Enter($Path)
+}
 
 function Invoke-WindowsLoggedTool {
     param(
