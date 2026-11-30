@@ -33,6 +33,7 @@ std::string Utf8(const std::u16string& text);
 std::string Utf8Lossy(const std::u16string& text);
 std::u16string Utf16(const std::string& text);
 bool SafeCode(const std::string& text);
+std::string ErrorCode(const std::exception& error);
 
 struct Value {
   enum Kind { Null, Boolean, Number, String, Array, Object, Binary } kind = Null;

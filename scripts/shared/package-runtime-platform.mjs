@@ -71,14 +71,14 @@ export async function packagePlatformRuntime({
   manifestPlatform,
   label,
   errorPrefix,
-  nativeCarrier,
+  nativeCarriers,
   extraFiles = [],
   manifestFields = {},
 } = {}) {
   const sourceDir = `apps/${platform}/runtime`;
   const outputDir = `app/${platform}`;
   const manifest = await packageRuntime({
-    root, product, output, profile: 'common-native', platform, nativeCarrier,
+    root, product, output, profile: 'common-native', platform, nativeCarriers,
   });
   root = realpathSync(root);
   output = resolve(output);

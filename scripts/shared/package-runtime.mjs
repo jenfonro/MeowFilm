@@ -15,7 +15,7 @@ import { nativeSourceInputs } from '../quickjs/native-inputs.mjs';
 import {
   NATIVE_POLICY_PATH, isSha256, validateNativePolicy,
 } from '../quickjs/native-policy.mjs';
-import { hostNativeCarrier } from './host-native-carrier.mjs';
+import { hostNativeCarriers } from './host-native-carrier.mjs';
 import { inside } from './build-utils.mjs';
 
 const PRODUCTS = Object.freeze({
@@ -121,6 +121,9 @@ function fileHash(root, location) {
   } finally { closeSync(fd); }
 }
 
+const isArtifact = (value, path) => isObject(value) && value.path === path
+  && Number.isSafeInteger(value.bytes) && value.bytes > 0 && isSha256(value.sha256);
+
 function inputFiles(root, location) {
   return readdirSync(sourcePath(root, location), { withFileTypes: true }).flatMap(item => {
     const path = `${location}/${item.name}`;
@@ -131,14 +134,35 @@ function inputFiles(root, location) {
   });
 }
 
-function trustedNative(root, inputs, carrier) {
+function recordedInputs(receipt) {
+  const recorded = new Map();
+  for (const input of receipt.inputs) {
+    check(isObject(input) && isSha256(input.sha256), 'INVALID_NATIVE_RECEIPT', 'Malformed native build input');
+    safeRelative(input.path);
+    check(!recorded.has(input.path), 'INVALID_NATIVE_RECEIPT', `Duplicate native build input: ${input.path}`);
+    recorded.set(input.path, input.sha256);
+  }
+  return recorded;
+}
+
+function bindReceipt(root, inputs, recorded, outputs, receiptPath, receiptHash) {
+  for (const [path, sha256] of recorded) {
+    check(fileHash(root, path) === sha256, 'NATIVE_INPUT_MISMATCH', `Native input changed since the build: ${path}`);
+    addInput(inputs, { path, sha256 });
+  }
+  for (const value of outputs) {
+    check(lstatSync(sourcePath(root, value.path)).size === value.bytes
+      && fileHash(root, value.path) === value.sha256,
+    'NATIVE_HASH_MISMATCH', `Build output differs from its receipt: ${value.path}`);
+  }
+  addInput(inputs, { path: receiptPath, sha256: receiptHash });
+}
+
+function trustedScriptHostNative(root, inputs, carrier) {
   const { value: policy, hash: policyHash } = readJSON(root, NATIVE_POLICY);
   const { sources } = validateNativePolicy(policy);
   const { receiptPath, artifactPath, sdkPath } = carrier;
   const { value: receipt, hash: receiptHash } = readJSON(root, receiptPath);
-  const digest = isSha256;
-  const artifact = (value, path) => isObject(value) && value.path === path
-    && Number.isSafeInteger(value.bytes) && value.bytes > 0 && digest(value.sha256);
   for (const [name, source] of Object.entries(policy.sources)) {
     check(fileHash(root, source.license.path) === source.license.sha256,
       'NATIVE_LICENSE_MISMATCH', `Native license does not match policy: ${name}`);
@@ -149,18 +173,12 @@ function trustedNative(root, inputs, carrier) {
   check(receipt.schemaVersion === 1 && receipt.abi === policy.abi && receipt.napi === policy.napi
     && isDeepStrictEqual(receipt.sources, sources)
     && isObject(receipt.sourceTrees)
-    && artifact(receipt.artifact, artifactPath) && artifact(receipt.sdk, sdkPath)
+    && isArtifact(receipt.artifact, artifactPath) && isArtifact(receipt.sdk, sdkPath)
     && Array.isArray(receipt.inputs) && receipt.inputs.length > 0,
   'INVALID_NATIVE_RECEIPT', 'Build receipt does not match the reviewed native policy');
   check(Number(process.versions.napi) >= receipt.napi,
     'NATIVE_TARGET_MISMATCH', 'Native build requires a newer N-API runtime');
-  const recorded = new Map();
-  for (const input of receipt.inputs) {
-    check(isObject(input) && digest(input.sha256), 'INVALID_NATIVE_RECEIPT', 'Malformed native build input');
-    safeRelative(input.path);
-    check(!recorded.has(input.path), 'INVALID_NATIVE_RECEIPT', `Duplicate native build input: ${input.path}`);
-    recorded.set(input.path, input.sha256);
-  }
+  const recorded = recordedInputs(receipt);
   const required = [
     NATIVE_POLICY, 'packages/script-host/binding.gyp', 'scripts/quickjs/build-native.mjs',
     'scripts/quickjs/build-source-sdk.mjs', 'package.json', 'package-lock.json',
@@ -194,22 +212,83 @@ function trustedNative(root, inputs, carrier) {
   }
   carrier.verifyReceipt({ root, receipt, policy, recorded, inputs,
     helpers: { check, readJSON, fileHash, sourcePath, inputFiles, addInput, isObject, isSha256, sha256,
-      artifactRecord: artifact } });
+      artifactRecord: isArtifact } });
   check(recorded.get(NATIVE_POLICY) === policyHash && policy.patches.every(patch =>
     recorded.get(patch.path) === patch.sha256),
   'NATIVE_INPUT_MISMATCH', 'Native policy or patches changed since the build');
-  for (const [path, sha256] of recorded) {
-    check(fileHash(root, path) === sha256, 'NATIVE_INPUT_MISMATCH', `Native input changed since the build: ${path}`);
-    addInput(inputs, { path, sha256 });
-  }
-  for (const value of [receipt.artifact, receipt.sdk]) {
-    check(lstatSync(sourcePath(root, value.path)).size === value.bytes
-      && fileHash(root, value.path) === value.sha256,
-    'NATIVE_HASH_MISMATCH', `Build output differs from its receipt: ${value.path}`);
-  }
-  addInput(inputs, { path: receiptPath, sha256: receiptHash });
+  bindReceipt(root, inputs, recorded, [receipt.artifact, receipt.sdk], receiptPath, receiptHash);
   return { policy, receipt, receiptHash, receiptPath };
 }
+
+function trustedStorageNative(root, inputs, carrier) {
+  const { value: policy, hash: policyHash } = readJSON(root, NATIVE_POLICY);
+  validateNativePolicy(policy);
+  const { receiptPath, artifactPath } = carrier;
+  const { value: receipt, hash: receiptHash } = readJSON(root, receiptPath);
+  check(receipt.schemaVersion === 1 && receipt.abi === policy.abi && receipt.napi === policy.napi
+    && isArtifact(receipt.artifact, artifactPath)
+    && Array.isArray(receipt.inputs) && receipt.inputs.length > 0,
+  'INVALID_NATIVE_RECEIPT', 'Storage build receipt does not match the reviewed native policy');
+  check(Number(process.versions.napi) >= receipt.napi,
+    'NATIVE_TARGET_MISMATCH', 'Native build requires a newer N-API runtime');
+  const recorded = recordedInputs(receipt);
+  // Each carrier's build records the shared package manifests and its own build inputs.
+  const required = ['package.json', 'package-lock.json', ...carrier.requiredInputs(policy)];
+  for (const path of required) {
+    check(recorded.has(path), 'NATIVE_INPUT_MISMATCH', `Build receipt omits an input: ${path}`);
+  }
+  carrier.verifyReceipt({ root, receipt, policy, recorded, inputs,
+    helpers: { check, readJSON, fileHash, sourcePath, inputFiles, addInput, isObject, isSha256, sha256,
+      artifactRecord: isArtifact } });
+  check(recorded.get(NATIVE_POLICY) === policyHash, 'NATIVE_INPUT_MISMATCH', 'Native policy changed since the build');
+  bindReceipt(root, inputs, recorded, [receipt.artifact], receiptPath, receiptHash);
+  return { policy, receipt, receiptHash, receiptPath };
+}
+
+function describeScriptHostNative(node, entry) {
+  const { receipt, policy } = node.nativeBuild;
+  return { package: node.name, version: node.version,
+    ...receipt.artifact, ...entry.fields, path: entry.path,
+    platform: receipt.platform, arch: receipt.arch, abi: receipt.abi, napi: receipt.napi,
+    sources: receipt.sources, patches: policy.patches,
+    sdk: { ...receipt.sdk, path: `${node.path}/build/Release/source-sdk.js` },
+    licenses: Object.values(policy.sources).flatMap(source =>
+      [source.license, ...(source.unicodeLicense ? [source.unicodeLicense] : [])].map(license => ({ ...license,
+        path: `licenses/${posix.basename(license.path)}` }))).concat(entry.licenses),
+  };
+}
+
+function describeStorageNative(node, entry) {
+  const { receipt } = node.nativeBuild;
+  return { package: node.name, version: node.version,
+    ...receipt.artifact, ...entry.fields, path: entry.path,
+    platform: receipt.platform, arch: receipt.arch, abi: receipt.abi, napi: receipt.napi,
+    licenses: entry.licenses };
+}
+
+function copyScriptHostNative(copy, node, carrier) {
+  const { receipt, policy, receiptHash, receiptPath } = node.nativeBuild;
+  carrier.copyOutputs(copy, receipt, node);
+  copy(receiptPath, `${node.path}/build/Release/script-host-native.json`, receiptHash);
+  copy(receipt.sdk.path, `${node.path}/build/Release/source-sdk.js`, receipt.sdk.sha256);
+  for (const source of Object.values(policy.sources)) {
+    for (const license of [source.license, ...(source.unicodeLicense ? [source.unicodeLicense] : [])]) {
+      copy(license.path, `licenses/${posix.basename(license.path)}`, license.sha256, undefined, true);
+    }
+  }
+}
+
+function copyStorageNative(copy, node, carrier) {
+  const { receipt, receiptHash, receiptPath } = node.nativeBuild;
+  carrier.copyOutputs(copy, receipt, node);
+  copy(receiptPath, `${node.path}/build/Release/storage-native.json`, receiptHash);
+}
+
+// Each native workspace package owns its receipt, verifier and payload layout.
+const NATIVE_PACKAGES = Object.freeze({
+  '@meowfilm/script-host': { trust: trustedScriptHostNative, describe: describeScriptHostNative, copyOutputs: copyScriptHostNative },
+  '@meowfilm/storage': { trust: trustedStorageNative, describe: describeStorageNative, copyOutputs: copyStorageNative },
+});
 
 function dependencyMap(manifest, field, location) {
   const value = manifest[field] ?? {};
@@ -320,7 +399,7 @@ function fileDeclarations(root, manifest, location, workspace) {
   return required;
 }
 
-function buildGraph(root, product, nativeCarrier, runtimeSource) {
+function buildGraph(root, product, nativeCarriers, runtimeSource) {
   const rootJSON = readJSON(root, 'package.json');
   const lockJSON = readJSON(root, 'package-lock.json');
   const manifest = rootJSON.value, lock = lockJSON.value;
@@ -476,7 +555,8 @@ function buildGraph(root, product, nativeCarrier, runtimeSource) {
     const pkg = data.value;
     check(pkg.name === expectedName, 'NAME_MISMATCH', `${location}: installed package name mismatch`);
     checkManifest(pkg, locked, location);
-    check(!pkg.gypfile || (location === 'packages/script-host' && pkg.gypfile === true),
+    check(!pkg.gypfile || (workspace && pkg.gypfile === true && Object.hasOwn(NATIVE_PACKAGES, pkg.name)
+      && Object.hasOwn(nativeCarriers, pkg.name)),
       'NATIVE_PAYLOAD', `${location}: native build metadata is not allowed`);
     if (pkg.name.startsWith('@meowfilm/')) {
       check(workspace, 'PRODUCT_CLOSURE', `${location}: workspace is not declared by the root manifest`);
@@ -490,7 +570,7 @@ function buildGraph(root, product, nativeCarrier, runtimeSource) {
     const node = {
       location, path: outputPath(location), name: pkg.name, version: pkg.version,
       workspace, manifest: pkg, manifestHash: data.hash, required: fileDeclarations(root, pkg, location, workspace), locked,
-      nativeBuild: pkg.gypfile ? trustedNative(root, inputs, nativeCarrier) : undefined,
+      nativeBuild: pkg.gypfile ? NATIVE_PACKAGES[pkg.name].trust(root, inputs, nativeCarriers[pkg.name]) : undefined,
     };
     nodes.set(location, node); // Register before traversal: real dependency cycles are legal.
     if (workspace) readWorkspaceImports(node);
@@ -589,7 +669,7 @@ function includedFile(rel, node) {
  * Synchronous file operations keep each local validation/copy step contiguous.
  */
 export async function packageRuntime({ root = fileURLToPath(new URL('../../', import.meta.url)), product, output,
-  profile = 'common-native', nativeCarrier, platform } = {}) {
+  profile = 'common-native', nativeCarriers, platform } = {}) {
   check(Object.hasOwn(PRODUCTS, product), 'INVALID_PRODUCT', 'Only the App wire identity aggregate is supported');
   check(profile === 'common-native', 'INVALID_PROFILE', 'Only common-native is supported');
   check(typeof root === 'string' && isAbsolute(root) && !/^(?:\\\\|\/\/)/.test(root),
@@ -714,7 +794,7 @@ export async function packageRuntime({ root = fileURLToPath(new URL('../../', im
     manifestFD = openSync(join(output, MANIFEST), 'wx', 0o644);
     saveManifest();
     runtimeSource = discoverRuntimeSource(root, platform);
-    const graph = buildGraph(root, product, nativeCarrier, runtimeSource);
+    const graph = buildGraph(root, product, nativeCarriers, runtimeSource);
     manifest.inputs = graph.inputs;
     manifest.omittedOptionalDependencies = graph.omitted;
     manifest.dependencies = graph.nodes.map(node => ({
@@ -722,34 +802,13 @@ export async function packageRuntime({ root = fileURLToPath(new URL('../../', im
       workspace: node.workspace,
       ...(!node.workspace ? { resolved: node.locked.resolved, integrity: node.locked.integrity } : {}),
     }));
-    manifest.trustedNative = graph.nodes.filter(node => node.nativeBuild).map(node => {
-      const { receipt, policy } = node.nativeBuild;
-      const entry = nativeCarrier.manifestEntry(receipt, node);
-      return { package: node.name, version: node.version,
-        ...receipt.artifact, ...entry.fields, path: entry.path,
-        platform: receipt.platform, arch: receipt.arch, abi: receipt.abi, napi: receipt.napi,
-        sources: receipt.sources, patches: policy.patches,
-        sdk: { ...receipt.sdk, path: `${node.path}/build/Release/source-sdk.js` },
-        licenses: Object.values(policy.sources).flatMap(source =>
-          [source.license, ...(source.unicodeLicense ? [source.unicodeLicense] : [])].map(license => ({ ...license,
-            path: `licenses/${posix.basename(license.path)}` }))).concat(entry.licenses),
-      };
-    });
+    manifest.trustedNative = graph.nodes.filter(node => node.nativeBuild).map(node =>
+      NATIVE_PACKAGES[node.name].describe(node, nativeCarriers[node.name].manifestEntry(node.nativeBuild.receipt, node)));
     copySharedRuntime();
     for (const name of MUSIC_LICENSES) copy(`LICENSES/${name}`, `licenses/${name}`, undefined, undefined, true);
     for (const node of graph.nodes) {
       copyPackage(node);
-      if (node.nativeBuild) {
-        const { receipt, policy, receiptHash, receiptPath } = node.nativeBuild;
-        nativeCarrier.copyOutputs(copy, receipt, node);
-        copy(receiptPath, `${node.path}/build/Release/script-host-native.json`, receiptHash);
-        copy(receipt.sdk.path, `${node.path}/build/Release/source-sdk.js`, receipt.sdk.sha256);
-        for (const source of Object.values(policy.sources)) {
-          for (const license of [source.license, ...(source.unicodeLicense ? [source.unicodeLicense] : [])]) {
-            copy(license.path, `licenses/${posix.basename(license.path)}`, license.sha256, undefined, true);
-          }
-        }
-      }
+      if (node.nativeBuild) NATIVE_PACKAGES[node.name].copyOutputs(copy, node, nativeCarriers[node.name]);
       for (const entry of node.required) {
         check(files.some(file => file.path === `${node.path}/${entry}`), 'MISSING_PUBLIC_FILE',
           `${node.location}: public file missing or excluded: ${entry}`);
@@ -781,7 +840,7 @@ async function main(args) {
     options[args[i].slice(2)] = args[i + 1];
   }
   check(options.product && options.output, 'CLI_USAGE', 'Both --product and --output are required');
-  const result = await packageRuntime({ ...options, nativeCarrier: hostNativeCarrier() });
+  const result = await packageRuntime({ ...options, nativeCarriers: hostNativeCarriers() });
   console.log(JSON.stringify({ status: result.status, product: result.product, files: result.files.length }));
 }
 

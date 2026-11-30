@@ -21,7 +21,7 @@
 | `qr-code-generator-LICENSE.txt` | QR Code generator |
 | `quickjs-emscripten-LICENSE.txt` | 旧平台接入保留的 QuickJS／quickjs-emscripten MIT／版权声明，不进入当前 Windows 运行器 |
 | `quickjs-ng-LICENSE.txt`、`openssl-LICENSE.txt`、`zlib-LICENSE.txt` | 通用运行器原生引擎及算法依赖，按 `scripts/script-host-native.json` 固定 |
-| `Unicode-3.0.txt` | 同一原生引擎 Unicode 表的完整 Unicode License V3／版权声明，由原始表头提取并独立锁定 |
+| `Unicode-3.0.txt` | 原生引擎 Unicode 表与 runtime-bridge NFKC 数据（UCD 17.0.0）共用的完整 Unicode License V3／版权声明；原生表头提取并独立锁定 |
 | `catpawrunner-MIT.txt` | Cat 兼容实现所参考 catpawrunner 的 MIT 正文 |
 | `npm-node-compat-MIT.txt` | 有限 Node 兼容依赖闭包中的 MIT 原始版权与许可文本 |
 | `npm-node-compat-BSD-3-Clause.txt`、`npm-node-compat-ISC.txt` | 对应传递依赖的原始许可文本 |

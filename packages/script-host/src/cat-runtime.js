@@ -233,7 +233,7 @@ export class CatRuntime {
       },
       processWorkerResult: (method, value, session) => {
         if (method !== 'invoke' && method !== 'enhanceM3U8') return undefined;
-        const result = cloneJSONValue(value?.result);
+        const result = value?.result;
         if (Array.isArray(value?.newProxies))
           this.registerProxyMappings(session, value.newProxies);
         // The worker's structured boundary cannot carry the ownership Symbol.

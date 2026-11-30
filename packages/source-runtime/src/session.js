@@ -324,7 +324,7 @@ class SessionKernel {
   }
 
   async invokeGuest(action, payload, invocation) {
-    const result = await this.sandbox.invoke(action, guestValue(payload), {
+    const result = await this.sandbox.invoke(action, payload, {
       signal: invocation.signal,
       timeoutMs: invocation.timeoutMs,
       context: {
@@ -957,7 +957,7 @@ export class SourceSession {
           bookIdentity: String(payload.bookUrl ?? payload.book?.bookUrl ?? payload.book?.url ??
             payload.tocUrl ?? payload.url ?? ''),
         };
-        const captured = sourceClone(payload);
+        const captured = payload;
         if (this.protocol !== 'cat') {
           for (const [key, value] of [
             ['bookUrl', captured.book?.bookUrl ?? captured.book?.url],
@@ -974,7 +974,7 @@ export class SourceSession {
           const cancelled = aborted(operation.signal);
           if (cancelled) throw cancelled;
           await this.kernel.flushSourceValues(invocation);
-          return sourceClone(value ?? null);
+          return value ?? null;
         } finally { this.kernel.endInvocation(id); }
       })();
       this.kernel.trackAdapterTask(task);

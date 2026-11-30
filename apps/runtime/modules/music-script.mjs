@@ -5,7 +5,7 @@ import {
   createScriptHost, createNodeNetwork, createSourceDownload, parseLXHeader, PrivateSources, ScriptHostError,
 } from '@meowfilm/script-host';
 import { BridgeError } from '@meowfilm/runtime-bridge';
-import { stringifyJSONValue, cloneJSONValue } from '@meowfilm/runtime-bridge/json';
+import { isRawJSON } from '@meowfilm/runtime-bridge/json';
 import { contracts } from '../contracts.mjs';
 import { canonicalJSON as canonical } from './json-canonical.mjs';
 import { SourceCandidates, InstallationOperations } from './source-candidates.mjs';
@@ -48,11 +48,22 @@ function integer(value, min = 0) {
 function installation(value) {
   requireValue(typeof value === 'string' && uuidPattern.test(value));
 }
-function snapshot(value) { return cloneJSONValue(value); }
 const plainText = (value, max, empty = true) => typeof value === 'string' &&
   (empty || value.length > 0) && (max === undefined || scalars(value) <= max) && !control.test(value);
 // LX consumes JavaScript Numbers; never replace the exact stored JSON with this projection.
-const lxValue = value => JSON.parse(stringifyJSONValue(value, -Infinity));
+function lxValue(value) {
+  if (value === null || typeof value !== 'object') return value;
+  if (isRawJSON(value)) return Number(value.rawJSON);
+  let copy;
+  for (const key of Object.keys(value)) {
+    const child = value[key], next = lxValue(child);
+    if (next !== child) {
+      copy ??= Array.isArray(value) ? [...value] : { ...value };
+      Object.defineProperty(copy, key, { value: next, enumerable: true, configurable: true, writable: true });
+    }
+  }
+  return copy ?? value;
+}
 function decode(bytes) {
   requireValue(isUtf8(bytes), 'SCRIPT_ENCODING');
   const source = bytes.toString('utf8');
@@ -361,7 +372,7 @@ export function createMusicScriptModule({ dataRoot, hostFactory = createScriptHo
   }
 
   function declaredOf(record) {
-    return { contentHash: record.contentHash, capabilities: snapshot(record.capabilities) };
+    return { contentHash: record.contentHash, capabilities: record.capabilities };
   }
   function sameDeclaration(previous, next) {
     try { return canonical(persistence.readDeclaration(previous) ?? null) === canonical(next); }
@@ -872,8 +883,9 @@ export function createMusicScriptModule({ dataRoot, hostFactory = createScriptHo
         requireValue(typeof params.siteId === 'string' && sitePattern.test(params.siteId) &&
           typeof params.operation === 'string' && sitePattern.test(params.operation) && object(params.payload));
         const payload = lxValue(params.payload);
-        if (object(payload.musicInfo)) payload.musicInfo = lxInfo(payload.musicInfo);
-        return run(params.installationId, params.siteId, params.operation, payload, signal, value => value);
+        const info = object(payload.musicInfo) ? lxInfo(payload.musicInfo) : undefined;
+        return run(params.installationId, params.siteId, params.operation,
+          info ? { ...payload, musicInfo: info } : payload, signal, value => value);
       }),
     'music.script.close': async (params = {}, _context, debugHook) => {
       try { fields(params, []); return await close(debugHook); }

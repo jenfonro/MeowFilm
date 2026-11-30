@@ -31,7 +31,13 @@ export function createJSONCodec(invalid) {
 
   function parseJSONText(text, depth = 0) {
     if (typeof text !== 'string') invalid();
-    if (!/\d(?:\.?\d){15}|-0(?![0-9.])|[eE]/.test(text)) {
+    if (!/\d(?:\.?\d){15}|-0(?![0-9.])|\d[eE][+-]?\d/.test(text)) {
+      let level = depth;
+      for (const token of text.matchAll(/"(?:[^"\\]|\\.)*"|[[{]|[\]}]/g)) {
+        if (token[0] === '[' || token[0] === '{') {
+          if (level++ >= 66) invalid();
+        } else if (token[0] === ']' || token[0] === '}') level--;
+      }
       try { return JSON.parse(text); } catch { invalid(); }
     }
     let index = 0;

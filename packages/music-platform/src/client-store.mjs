@@ -1,5 +1,5 @@
 import { openDatabase } from '@meowfilm/storage';
-import { upsert } from '@meowfilm/storage/statements';
+import { upsert, readOwnerRevision, commitOwnerRevision } from '@meowfilm/storage/statements';
 
 const OWNER = 'music.anonymous';
 const kgColumns = ['seed', 'mid', 'dfid'];
@@ -48,7 +48,7 @@ export function createAnonymousClientStore(dataRoot) {
 
   async function read() {
     const [[state], cookies, [kg], [tx]] = await database.snapshot([
-      { sql: 'SELECT revision FROM owner_revisions WHERE owner=?', params: [OWNER], rows: true },
+      readOwnerRevision(OWNER),
       { sql: 'SELECT cookie_name,cookie_value FROM music_anonymous_wy_cookies', rows: true },
       { sql: 'SELECT seed,mid,dfid FROM music_anonymous_kg WHERE singleton=1', rows: true },
       { sql: `SELECT ${txColumns.join(',')} FROM music_anonymous_tx WHERE singleton=1`, rows: true },
@@ -91,9 +91,7 @@ export function createAnonymousClientStore(dataRoot) {
   }
 
   async function commit(changes) {
-    const gate = revision
-      ? { sql: 'UPDATE owner_revisions SET revision=revision+1 WHERE owner=? AND revision=?', params: [OWNER, revision], expectChanges: 1 }
-      : { sql: 'INSERT INTO owner_revisions(owner,revision) VALUES(?,1) ON CONFLICT(owner) DO NOTHING', params: [OWNER], expectChanges: 1 };
+    const gate = commitOwnerRevision(OWNER, revision);
     await database.transaction([gate, ...changes]);
     ++revision;
   }

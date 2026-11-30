@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "unicodeVersion": "17.0.0",
+  "nodeUnicodeVersion": "17.0",
+  "output": "packages/runtime-bridge/src/nfkc-data.js",
+  "files": {
+    "UnicodeData.txt": {
+      "url": "https://www.unicode.org/Public/17.0.0/ucd/UnicodeData.txt",
+      "sha256": "2e1efc1dcb59c575eedf5ccae60f95229f706ee6d031835247d843c11d96470c"
+    },
+    "DerivedNormalizationProps.txt": {
+      "url": "https://www.unicode.org/Public/17.0.0/ucd/DerivedNormalizationProps.txt",
+      "sha256": "71fd6a206a2c0cdd41feb6b7f656aa31091db45e9cedc926985d718397f9e488"
+    }
+  }
+}

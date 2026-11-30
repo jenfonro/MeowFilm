@@ -48,51 +48,23 @@ function streamHeaders(reply) {
 }
 
 async function streamResponse(reply, response, { signal, requestId, contract, onCleanupFailure }, send) {
-  let body, dispose, drained, disposal;
-  const release = () => disposal ??= Promise.resolve().then(async () => {
-    if (body instanceof Readable) body.destroy();
-    const results = await Promise.allSettled([drained,
+  const dispose = reply?.dispose;
+  const body = reply?.body instanceof Readable ? reply.body : undefined;
+  const closed = body && (body.closed ? Promise.resolve() : new Promise(resolve => body.once('close', resolve)));
+  let disposal;
+  const release = () => disposal ??= (async () => {
+    body?.destroy();
+    const results = await Promise.allSettled([closed,
       Promise.resolve().then(() => typeof dispose === 'function' ? dispose.call(reply) : undefined)]);
     if (results[1].status === 'rejected') {
       onCleanupFailure();
       throw new BridgeError('INVALID_RESPONSE');
     }
-  });
+  })();
   const releaseInBackground = () => { void release().catch(() => {}); };
+  body?.once('end', releaseInBackground);
+  body?.once('error', releaseInBackground);
   try {
-    // Acquire cleanup before validation or the abort fence, including late replies.
-    dispose = reply?.dispose;
-    body = reply?.body;
-    if (body instanceof Readable) {
-      drained = new Promise(resolve => {
-        let timer;
-        const done = () => { clearInterval(timer); body.off('close', done); resolve(); };
-        body.once('close', done);
-        if (!body.destroyed) {
-          const destroy = body._destroy, ownDestroy = Object.hasOwn(body, '_destroy');
-          // end/finished do not prove destruction, and emitClose may be false.
-          // Observe the actual implementation callback before pipeline can destroy.
-          body._destroy = function (error, callback) {
-            if (ownDestroy) this._destroy = destroy;
-            else delete this._destroy;
-            const complete = error => {
-              callback(error);
-              // Node queues destroy's error/close events after its callback.
-              process.nextTick(done);
-            };
-            try { destroy.call(this, error, complete); }
-            catch (error) { complete(error); }
-          };
-        } else if (!body.closed) {
-          // Destruction started before handoff; its callback is already captured.
-          // close may be disabled, so observe actual completion, never elapsed time.
-          timer = setInterval(() => { if (body.closed) done(); }, 25);
-        }
-        if (body.closed) process.nextTick(done);
-      });
-      body.once('end', releaseInBackground);
-      body.once('error', releaseInBackground);
-    }
     signal.addEventListener('abort', releaseInBackground, { once: true });
     if (signal.aborted) return;
     if (reply?.ok === false) {
@@ -132,10 +104,8 @@ async function streamResponse(reply, response, { signal, requestId, contract, on
     try { await release(); }
     finally {
       signal.removeEventListener('abort', releaseInBackground);
-      if (body instanceof Readable) {
-        body.off('end', releaseInBackground);
-        body.off('error', releaseInBackground);
-      }
+      body?.off('end', releaseInBackground);
+      body?.off('error', releaseInBackground);
     }
   }
 }

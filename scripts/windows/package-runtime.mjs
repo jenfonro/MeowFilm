@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { packagePlatformRuntime, parsePlatformArgs } from '../shared/package-runtime-platform.mjs';
-import { hostNativeCarrier } from '../shared/host-native-carrier.mjs';
+import { hostNativeCarriers } from '../shared/host-native-carrier.mjs';
 import { check } from '../shared/package-runtime.mjs';
 
 /**
@@ -28,7 +28,7 @@ export async function packageWindowsRuntime({
     manifestPlatform: 'win32',
     label: 'Windows',
     errorPrefix: 'WINDOWS',
-    nativeCarrier: hostNativeCarrier({ platform: 'win32', arch: 'x64' }),
+    nativeCarriers: hostNativeCarriers({ platform: 'win32', arch: 'x64' }),
     manifestFields: { node: { ...runtime, version: policy.build.node,
       source: `https://nodejs.org/dist/v${policy.build.node}/win-x64/node.exe` } },
     extraFiles: [

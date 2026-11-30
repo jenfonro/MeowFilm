@@ -1,5 +1,6 @@
 import { Writable, PassThrough } from 'node:stream';
-import { providerForHost, providerEnabled } from './cat-output.js';
+import { providerEnabled } from './cat-output.js';
+import { providerForHost } from '@meowfilm/runtime-bridge/pan-resource';
 import { PanPlaceholders } from './pan-placeholders.js';
 import { fault } from './errors.js';
 

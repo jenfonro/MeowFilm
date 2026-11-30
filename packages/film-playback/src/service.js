@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { isSmartSiteAllowed, normalizePreferences, readPreferences } from './policy.js';
 import { createFilmCatalog } from './catalog.js';
-import { createSnapshotStream } from './sse.js';
+import { createSnapshotStream } from '@meowfilm/runtime-bridge/sse';
 import { clone, codeOf, fail, fields, identity, isIdentifier, object, requireValue, text } from './identity.js';
 import { addressLifetime, cancelled, manualIdentity } from './session-helpers.js';
 import { createSessionMetadata } from './session-metadata.js';

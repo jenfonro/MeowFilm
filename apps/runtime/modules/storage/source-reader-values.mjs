@@ -1,5 +1,8 @@
+import { isRawJSON, rawJSON } from '@meowfilm/runtime-bridge/json';
 import { encodeValueNodes, decodeValueNodes } from '@meowfilm/storage/values';
 import { nodeInserts } from '@meowfilm/storage/statements';
+
+const numbers = { isRawJSON, rawJSON };
 
 // JS strings can contain isolated UTF-16 code units, including in map keys.
 const units = text => Buffer.from(text, 'utf16le');
@@ -23,7 +26,7 @@ export async function readReaderValues(database, id) {
   if (!state.length && nodes.length) throw corrupt();
   return { revision: state[0]?.revision ?? 0,
     ...(state[0]?.variable != null ? { variable: text(state[0].variable) } : {}),
-    entries: Array.from(groups, ([key, rows]) => [key, decodeValueNodes(rows, { rawNumbers: true })]) };
+    entries: Array.from(groups, ([key, rows]) => [key, decodeValueNodes(rows, { numbers })]) };
 }
 
 export async function applyReaderValues(database, id, patch, owner, ownerRevision, signal) {
@@ -36,7 +39,7 @@ export async function applyReaderValues(database, id, patch, owner, ownerRevisio
   for (const [key, value] of entries) {
     const scope = [id, units(key)];
     changes.push({ sql: 'DELETE FROM source_reader_value_nodes WHERE installation_id=? AND entry_key=?', params: scope });
-    const nodes = encodeValueNodes(value);
+    const nodes = encodeValueNodes(value, { numbers });
     for (const node of nodes) {
       if (node.propKey !== null) node.propKey = units(node.propKey);
       if (node.kind === 'text') node.textValue = units(node.textValue);

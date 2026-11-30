@@ -71,8 +71,7 @@ export function loadBinding() {
   if (process.platform === 'ios') {
     const target = manifest.target;
     if (!isValidIOSTarget(process.platform, process.arch, manifest)
-        || !/^[a-f0-9]{64}$/.test(manifest.bindingIdentity ?? '')
-        || typeof manifest.sqlite?.version !== 'string' || !/^\d+\.\d+\.\d+$/.test(manifest.sqlite.version)) {
+        || !/^[a-f0-9]{64}$/.test(manifest.bindingIdentity ?? '')) {
       throw nativeFault('NATIVE_ARTIFACT_INVALID');
     }
     const self = fileURLToPath(import.meta.url);
@@ -88,8 +87,7 @@ export function loadBinding() {
     }
     const loaded = module.exports;
     if (loaded.abi !== 1 || loaded.napi !== 8 || loaded.bindingIdentity !== manifest.bindingIdentity
-        || loaded.sdk !== target.sdk || loaded.arch !== target.arch || loaded.minimumOS !== target.minimumOS
-        || loaded.storageSQLiteVersion !== manifest.sqlite.version) {
+        || loaded.sdk !== target.sdk || loaded.arch !== target.arch || loaded.minimumOS !== target.minimumOS) {
       throw nativeFault('NATIVE_ABI_MISMATCH');
     }
     binding = loaded;
@@ -125,31 +123,4 @@ export function loadCatWebValues() {
   try { catWebValues = require(fileURLToPath(catWebValuesFile)); }
   catch { throw nativeFault('NATIVE_ARTIFACT_INVALID'); }
   return catWebValues;
-}
-
-/** Internal launch handoff: the caller owns the copy, never the input descriptor. */
-export function duplicateBootstrapDescriptor(descriptor) {
-  const loaded = loadBinding();
-  if (typeof loaded.duplicateBootstrapDescriptor !== 'function') throw nativeFault('NATIVE_ABI_MISMATCH');
-  return loaded.duplicateBootstrapDescriptor(descriptor);
-}
-
-/** Synchronous Unicode utility without a script owner or guest context. */
-export function normalizeNFKCNative(value) {
-  const loaded = loadBinding();
-  if (typeof loaded.normalizeNFKC !== 'function') throw nativeFault('NATIVE_ABI_MISMATCH');
-  return loaded.normalizeNFKC(value);
-}
-
-/** App storage is a separate native mechanism, never a QuickJS/guest capability. */
-export function loadNativeStorageBinding() {
-  const loaded = loadBinding();
-  if (typeof loaded.openStorage !== 'function') throw nativeFault('NATIVE_ABI_MISMATCH');
-  return loaded;
-}
-
-export function acquireNativeStorageLock(path, exclusive, timeout) {
-  const loaded = loadBinding();
-  if (typeof loaded.acquireStorageLock !== 'function') throw nativeFault('NATIVE_ABI_MISMATCH');
-  return loaded.acquireStorageLock(path, exclusive, timeout);
 }

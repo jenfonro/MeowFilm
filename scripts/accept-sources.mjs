@@ -38,7 +38,9 @@ if (options.kind === 'source') {
     const required = [entry, ...(options.kind === 'cat' ? ['app/modules/cat-probe.mjs'] : []),
       'app/bootstrap.mjs', 'app/contracts.mjs',
       'app/modules/source-candidates.mjs', 'node_modules/@meowfilm/runtime-bridge/src/index.js',
-      'node_modules/@meowfilm/script-host/src/index.js'];
+      'node_modules/@meowfilm/script-host/src/index.js',
+      'node_modules/@meowfilm/storage/src/engine/database.js',
+      'node_modules/@meowfilm/storage/src/native-storage.js'];
     const prepared = await preparePayloadRuntime(options.payload, required);
     modulePath = join(prepared.payloadRoot, entry);
     hook = prepared.hook;

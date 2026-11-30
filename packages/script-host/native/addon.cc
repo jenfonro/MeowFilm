@@ -1,19 +1,5 @@
 #include "engine.h"
-#include "libunicode.h"
-#ifndef MEOW_IOS_FRAMEWORK
-#include "storage-lock.h"
-#endif
-#ifdef MEOW_APPLE_STORAGE
-#include "sqlite-storage.h"
-#endif
 #include <array>
-#include <climits>
-#include <cstdlib>
-#ifndef _WIN32
-#include <cerrno>
-#include <fcntl.h>
-#include <unistd.h>
-#endif
 #ifdef MEOW_IOS_FRAMEWORK
 #include "binding-identity.h"
 #endif
@@ -114,74 +100,13 @@ struct Invocation {
 template<typename F> napi_value Protect(napi_env env, F fn) {
   try { return fn(); }
   catch (const std::exception& error) {
-    const char* code = dynamic_cast<const Fault*>(&error) ? error.what() : "RESOURCE_LIMIT";
+    std::string code = ErrorCode(error);
     bool pending = false; napi_is_exception_pending(env, &pending);
-    if (!pending) napi_throw_error(env, code, code);
+    if (!pending) napi_throw_error(env, code.c_str(), code.c_str());
     return nullptr;
   } catch (...) { napi_throw_error(env, "SCRIPT_EXCEPTION", "SCRIPT_EXCEPTION"); return nullptr; }
 }
 static napi_value Undefined(napi_env env) { napi_value out; NCheck(napi_get_undefined(env, &out)); return out; }
-struct NormalizationBuffer {
-  void* data = nullptr;
-  ~NormalizationBuffer() { std::free(data); }
-  static void* Reallocate(void* opaque, void* pointer, size_t size) {
-    auto& buffer = *static_cast<NormalizationBuffer*>(opaque);
-    if (!size) { std::free(pointer); buffer.data = nullptr; return nullptr; }
-    // libunicode counts decomposed code points in an int.
-    if (size / sizeof(uint32_t) > static_cast<size_t>(INT_MAX)) return nullptr;
-    void* resized = std::realloc(pointer, size);
-    if (resized) buffer.data = resized;
-    return resized;
-  }
-};
-static napi_value NormalizeNFKC(napi_env env, napi_callback_info info) {
-  return Protect(env, [&] {
-    size_t argc = 1; napi_value argv[1];
-    NCheck(napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr));
-    Check(argc == 1);
-    napi_valuetype type; NCheck(napi_typeof(env, argv[0], &type)); Check(type == napi_string);
-    size_t length;
-    NCheck(napi_get_value_string_utf16(env, argv[0], nullptr, 0, &length));
-    if (!length) return argv[0];
-    std::u16string text(length + 1, 0);
-    NCheck(napi_get_value_string_utf16(env, argv[0], text.data(), text.size(), &length));
-    text.resize(length);
-    std::vector<uint32_t> points;
-    points.reserve(length);
-    for (size_t i = 0; i < length; ++i) {
-      uint32_t point = text[i];
-      if (point >= 0xd800 && point <= 0xdbff && i + 1 < length) {
-        uint32_t low = text[i + 1];
-        if (low >= 0xdc00 && low <= 0xdfff) {
-          point = 0x10000 + ((point - 0xd800) << 10) + low - 0xdc00;
-          ++i;
-        }
-      }
-      points.push_back(point);
-    }
-    Check(points.size() <= static_cast<size_t>(INT_MAX), "RESOURCE_LIMIT");
-    // The library clears its output on failure without freeing the growable buffer.
-    NormalizationBuffer buffer;
-    uint32_t* normalized = nullptr;
-    int count = unicode_normalize(&normalized, points.data(), static_cast<int>(points.size()),
-      UNICODE_NFKC, &buffer, NormalizationBuffer::Reallocate);
-    Check(count >= 0, "RESOURCE_LIMIT");
-    text.clear();
-    text.reserve(static_cast<size_t>(count));
-    for (int i = 0; i < count; ++i) {
-      uint32_t point = normalized[i];
-      if (point <= 0xffff) { text.push_back(static_cast<char16_t>(point)); }
-      else {
-        point -= 0x10000;
-        text.push_back(static_cast<char16_t>(0xd800 + (point >> 10)));
-        text.push_back(static_cast<char16_t>(0xdc00 + (point & 0x3ff)));
-      }
-    }
-    napi_value result;
-    NCheck(napi_create_string_utf16(env, text.data(), text.size(), &result));
-    return result;
-  });
-}
 static napi_value Invoke(napi_env env, napi_callback_info info) {
   return Protect(env, [&] {
     Invocation call(env, info); Command command;
@@ -199,14 +124,6 @@ static napi_value Complete(napi_env env, napi_callback_info info) {
     command.id = call.Arg(0).Integer(); Value ok = call.Arg(1); Check(ok.kind == Value::Boolean);
     command.ok = ok.boolean; command.value = call.Arg(2);
     call.engine->Admit(std::move(command)); return Undefined(env);
-  });
-}
-static napi_value Cancel(napi_env env, napi_callback_info info) {
-  return Protect(env, [&] {
-    Invocation call(env, info);
-    bool removed = call.engine->Cancel(call.Arg(0).Integer(), call.Arg(1).Text());
-    napi_value out; NCheck(napi_get_boolean(env, removed, &out));
-    return out;
   });
 }
 static napi_value Stop(napi_env env, napi_callback_info info) {
@@ -227,7 +144,6 @@ static napi_value Create(napi_env env, napi_callback_info info) {
     napi_property_descriptor methods[] = {
       {"invoke", nullptr, Invoke, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"complete", nullptr, Complete, nullptr, nullptr, nullptr, napi_default, nullptr},
-      {"cancel", nullptr, Cancel, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"stop", nullptr, Stop, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"stats", nullptr, Stats, nullptr, nullptr, nullptr, napi_default, nullptr},
     };
@@ -271,49 +187,13 @@ static napi_value Create(napi_env env, napi_callback_info info) {
     return object;
   });
 }
-#ifndef _WIN32
-static napi_value DuplicateBootstrapDescriptor(napi_env env, napi_callback_info info) {
-  return Protect(env, [&] {
-    size_t argc = 2; napi_value argv[2];
-    NCheck(napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr));
-    Check(argc == 1);
-    double descriptor; NCheck(napi_get_value_double(env, argv[0], &descriptor));
-    Check(std::isfinite(descriptor) && descriptor >= 3 && descriptor <= INT_MAX &&
-          std::floor(descriptor) == descriptor);
-    int copy;
-    do { copy = fcntl(static_cast<int>(descriptor), F_DUPFD_CLOEXEC, 3); }
-    while (copy < 0 && errno == EINTR);
-    Check(copy >= 0, "DESCRIPTOR_UNAVAILABLE");
-    napi_value result;
-    napi_status status = napi_create_int32(env, copy, &result);
-    if (status != napi_ok) { close(copy); NCheck(status); }
-    // Only the returned copy changes owner. The launch thread retains the input.
-    return result;
-  });
-}
-#endif
 static napi_value Initialize(napi_env env, napi_value exports) {
   return Protect(env, [&] {
-#ifdef MEOW_APPLE_STORAGE
-    RegisterSQLiteStorage(env, exports);
-#endif
-#ifndef MEOW_IOS_FRAMEWORK
-    RegisterStorageLock(env, exports);
-#endif
     napi_value create, abi, napi;
     NCheck(napi_create_function(env, "create", NAPI_AUTO_LENGTH, Create, nullptr, &create));
     NCheck(napi_set_named_property(env, exports, "create", create));
     NCheck(napi_create_uint32(env, 1, &abi)); NCheck(napi_set_named_property(env, exports, "abi", abi));
     NCheck(napi_create_uint32(env, 8, &napi)); NCheck(napi_set_named_property(env, exports, "napi", napi));
-    napi_value normalize;
-    NCheck(napi_create_function(env, "normalizeNFKC", NAPI_AUTO_LENGTH, NormalizeNFKC, nullptr, &normalize));
-    NCheck(napi_set_named_property(env, exports, "normalizeNFKC", normalize));
-#ifndef _WIN32
-    napi_value duplicate;
-    NCheck(napi_create_function(env, "duplicateBootstrapDescriptor", NAPI_AUTO_LENGTH,
-      DuplicateBootstrapDescriptor, nullptr, &duplicate));
-    NCheck(napi_set_named_property(env, exports, "duplicateBootstrapDescriptor", duplicate));
-#endif
 #ifdef MEOW_IOS_FRAMEWORK
     napi_value identity = ToNode(env, Value::Str(MEOW_BINDING_IDENTITY));
     NCheck(napi_set_named_property(env, exports, "bindingIdentity", identity));

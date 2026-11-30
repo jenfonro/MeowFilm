@@ -77,7 +77,7 @@ node scripts/accept-sources.mjs \
   --payload <common-native payload绝对路径> --live --probe-media
 ```
 
-`--payload` 从 complete manifest 定位公共模块，要求真实使用的 HTTP bootstrap/client/contracts、完整候选 owner、runtime-bridge 和业务包入口都在 manifest 中；拒绝任何依赖解析到 payload 外。验收工具仍由仓库提供，不随应用发布。每次验收会话在内存生成独立身份，调用与源码路径和产品同为 HTTP；不新增密钥 CLI、反向存储 listener 或持久化凭据。音乐安装和 KV 使用验收会话自己的临时数据根，不读取用户安装目录。
+`--payload` 从 complete manifest 定位公共模块，要求真实使用的 HTTP bootstrap/client/contracts、完整候选 owner、runtime-bridge 和业务包入口都在 manifest 中（含 `@meowfilm/storage` 的 `.` 与 `./native` 公开导出）；拒绝任何依赖解析到 payload 外。验收工具仍由仓库提供，不随应用发布。每次验收会话在内存生成独立身份，调用与源码路径和产品同为 HTTP；不新增密钥 CLI、反向存储 listener 或持久化凭据。音乐安装和 KV 使用验收会话自己的临时数据根，不读取用户安装目录。
 
 Reader 所需公共入口为：
 

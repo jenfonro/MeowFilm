@@ -357,7 +357,7 @@ export class ScriptHost {
       generation: session?.generation ?? this.#generations.get(record.id) ?? 0,
       enabled: record.enabled,
       state: !record.enabled ? 'disabled' : session?.live ? 'ready' : 'failed',
-      capabilities: clone(session?.capabilities ?? {}),
+      capabilities: session?.capabilities ?? {},
       lastFailure: session?.failure?.code ?? record.lastFailure ?? null,
       resources: session?.stats() ??
         { live: false, timers: 0, networkRequests: 0, invocations: 0, pendingAdapterTasks: 0 },
@@ -541,7 +541,7 @@ export class ScriptHost {
     try {
       return await record.session.invoke({
         siteId: target.siteId, operation: target.operation,
-        payload: clone(target.payload ?? {}),
+        payload: target.payload ?? {},
       }, { signal, timeoutMs });
     } finally { release(); }
   }

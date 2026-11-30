@@ -215,6 +215,7 @@ export async function sdkDependencyInputs() {
   const visited = new Set(), paths = [];
   const workspaceManifests = new Set(await Promise.all([
     'packages/script-host/package.json', 'packages/source-runtime/package.json',
+    'packages/storage/package.json',
   ].map(path => realpath(resolve(root, path)))));
   const resolveManifest = async (name, resolver) => {
     // A manifest subpath avoids Node's builtin-name shortcut (e.g. npm buffer).
@@ -253,6 +254,11 @@ export async function sdkDependencyInputs() {
   }
   return [...new Set(paths)].sort();
 }
+async function compilerIdentity() {
+  return portableArgument((await run(process.env.CC ?? (process.platform === 'win32' ? 'cl' : 'cc'),
+    process.platform === 'win32' ? [] : ['--version'], root, true)).split(/\r?\n/, 1)[0]);
+}
+
 export function nodeGypCache(gypPackage) {
   const gyp = createRequire(gypPackage)('./')();
   gyp.parseArgv([process.execPath, 'node-gyp']);
@@ -294,6 +300,39 @@ export async function verifyHeaders(gypPackage, archive, headerRoot) {
   if (!inputs.length) throw new Error('Node headers archive was empty');
   return { root: headerRoot, inputs: inputs.sort((a, b) => a.path.localeCompare(b.path)) };
 }
+async function buildStorageNative({ gyp, devdir, headerArguments, environment, nodeHeaders, headers, headerArchiveInput, parallel }) {
+  const storage = policy.storage;
+  const nativeInputs = (await Promise.all(storage.inputDirectories.map(directory => files(directory)))).flat();
+  const paths = ['package.json', 'package-lock.json', ...storage.mandatoryInputs, ...nativeInputs,
+    nodeHeaders.archivePath];
+  const before = await hashInputs(paths);
+  await unchanged(loadedBuildInputs);
+  const packageRoot = resolve(root, 'packages/storage');
+  const firstCommand = commands.length;
+  await rm(resolve(packageRoot, 'build'), { recursive: true, force: true });
+  await run(process.execPath, [gyp, 'configure', devdir, ...headerArguments], packageRoot, false, environment);
+  await run(process.execPath, [gyp, 'build', devdir, '--jobs', parallel], packageRoot, false, environment);
+  const finalInputs = (await Promise.all(storage.inputDirectories.map(directory => files(directory)))).flat();
+  if (JSON.stringify(finalInputs) !== JSON.stringify(nativeInputs)) {
+    throw new Error('Storage native source directory membership changed during build');
+  }
+  const receipt = {
+    schemaVersion: 1, abi: 1, napi: 8, platform: process.platform, arch: process.arch,
+    inputs: await hashInputs(paths), artifact: await artifact(storage.artifact.path),
+    nodeHeaders, nodeHeaderFiles: headers.inputs,
+    toolchain: {
+      node: process.versions.node, nodeGyp: policy.build.nodeGyp, compiler: await compilerIdentity(),
+      commands: commands.slice(firstCommand),
+    },
+  };
+  await unchanged(before);
+  await unchanged(headerArchiveInput);
+  const receiptPath = resolve(root, storage.artifact.manifest);
+  await writeFile(`${receiptPath}.partial`, JSON.stringify(receipt, null, 2) + '\n');
+  await rename(`${receiptPath}.partial`, receiptPath);
+  console.log(`Built ${receipt.artifact.path} ${receipt.artifact.sha256}`);
+}
+
 async function buildNative() {
   validateNativePolicy(policy);
   if (process.versions.node !== policy.build.node) throw new Error(`Native build requires Node ${policy.build.node}`);
@@ -415,8 +454,7 @@ async function buildNative() {
       [name, { path: source.sourcePath, files: sourceInputs.filter(path => path.startsWith(`${source.sourcePath}/`)) }])),
     toolchain: {
       node: process.versions.node, nodeGyp: policy.build.nodeGyp, esbuild: policy.build.esbuild,
-      compiler: portableArgument((await run(process.env.CC ?? (process.platform === 'win32' ? 'cl' : 'cc'),
-        process.platform === 'win32' ? [] : ['--version'], root, true)).split(/\r?\n/, 1)[0]),
+      compiler: await compilerIdentity(),
       perl: await run('perl', ['-e', 'print $^V'], root, true),
       commands,
     },
@@ -428,6 +466,8 @@ async function buildNative() {
   await writeFile(receiptPartial, JSON.stringify(receipt, null, 2) + '\n');
   await rename(receiptPartial, receiptPath);
   console.log(`Built ${receipt.artifact.path} ${receipt.artifact.sha256}`);
+  await buildStorageNative({ gyp, devdir, headerArguments, environment: gypCache.environment,
+    nodeHeaders, headers, headerArchiveInput, parallel });
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

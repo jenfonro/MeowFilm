@@ -177,6 +177,8 @@ if (options.payload) {
     'app/modules/source-candidates.mjs', 'app/modules/source-library.mjs', 'app/modules/source-web.mjs',
     'app/modules/source-rules.mjs', 'node_modules/@meowfilm/novel-rules/novel-rules.js',
     'node_modules/@meowfilm/runtime-bridge/src/index.js',
+    'node_modules/@meowfilm/storage/src/engine/database.js',
+    'node_modules/@meowfilm/storage/src/native-storage.js',
   ];
   const prepared = await preparePayloadRuntime(options.payload, required, {
     incompleteError: 'INCOMPLETE_RUNTIME_PAYLOAD',

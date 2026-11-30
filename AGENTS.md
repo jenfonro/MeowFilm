@@ -47,10 +47,10 @@ native/
     MeowNovelFeature/          小说
   AudioKernel/ VideoKernel/ AetherKernel/   iOS 音频、视频与可选 Aether 内核，不拥有业务或系统媒体会话
 packages/                      共享 Node 包（职责见 docs/runtime/）
-  storage/                     双库 SQLite Schema（schema/）、生成产物（generated/）与引擎
+  storage/                     双库 SQLite Schema（schema/）、生成产物（generated/）、引擎与原生存储驱动（native/）
   script-host/                 脚本实例生命周期；native/ 为 QuickJS 原生 addon
   source-runtime/              来源规则与 capability ABI，不依赖 Node
-  runtime-bridge/              HTTP 请求、取消与连接生命周期
+  runtime-bridge/              HTTP 传输、SSE 与连接生命周期，及跨模块共用的纯函数（NFKC、网盘资源、媒体清单）
   pan-runtime/                 网盘能力，通用默认入口不装配
   film-playback/               影视会话与业务缓存
   film-rules/ film-search/     影视纯计算程序，不在客户端执行或持久化
@@ -95,7 +95,7 @@ npm run verify                             # 依赖锁、包边界、原生 JS �
 node scripts/windows/verify-projects.mjs   # Windows 项目边界检查
 ```
 
-- 需要 .NET SDK 10 或更高、Node.js、npm 与 Git；脚本宿主 Node addon 另需 Python、Perl、NASM 与 MSVC x64 环境（`cl`／`nmake` 在 PATH）。Node 版本以 `scripts/script-host-native.json` 的 `build.node` 为准，构建优先使用 `MEOWFILM_BUILD_NODE`，未设置时使用开发工具根中的锁定版本或 PATH 上的 `node.exe`，所选文件必须通过 `scripts/windows/node-runtime.json` 的哈希校验；npm 由该 Node 的同目录安装提供。打包细节见 [Windows 运行器打包](docs/windows/runtime-packaging.md)。
+- 需要 .NET SDK 10 或更高、Node.js、npm 与 Git；脚本宿主与存储 Node addon 另需 Python、Perl、NASM 与 MSVC x64 环境（`cl`／`nmake` 在 PATH）。Node 版本以 `scripts/script-host-native.json` 的 `build.node` 为准，构建优先使用 `MEOWFILM_BUILD_NODE`，未设置时使用开发工具根中的锁定版本或 PATH 上的 `node.exe`，所选文件必须通过 `scripts/windows/node-runtime.json` 的哈希校验；npm 由该 Node 的同目录安装提供。打包细节见 [Windows 运行器打包](docs/windows/runtime-packaging.md)。
 
 ## 架构
 

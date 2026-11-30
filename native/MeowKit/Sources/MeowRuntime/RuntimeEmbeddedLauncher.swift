@@ -108,8 +108,7 @@ public final class RuntimeEmbeddedLauncher: @unchecked Sendable {
             _ = Darwin.close(descriptors[1])
             throw RuntimeHTTPError.closed
         }
-        // Swift owns the original until Start returns; Node only owns its dup.
-        // No data paths enter argv.
+        // descriptors[1] belongs to the Node runtime from node_start on: its Socket closes it. No data paths enter argv.
         let bootstrapDescriptor = descriptors[1]
         let arguments = ["node", payload.entry.path, "--meow-bootstrap-fd", String(bootstrapDescriptor)]
         let start = start
@@ -118,7 +117,6 @@ public final class RuntimeEmbeddedLauncher: @unchecked Sendable {
             DebugRuntime.log(.runtimeNode, sub: "node_mobile", event: "executor.exit",
                              level: exitCode == 0 ? .info : .error,
                              data: .object(["exitCode": .int(Int(exitCode))]))
-            _ = Darwin.close(bootstrapDescriptor)
             channel.executorReturned()
             runtimeExited()
         }

@@ -1,5 +1,5 @@
 import { Worker } from 'node:worker_threads';
-import { storageError } from '@meowfilm/storage';
+import { storageError } from './engine/errors.js';
 import { loadNativeStorageBinding } from './native-loader.js';
 
 function spawnSqliteWorker(workerData, onFatal) {
@@ -113,7 +113,6 @@ export function createDesktopStorageDriver(path, identity, initialize) {
 export function createNativeStorageDriver(path, identity, initialize) {
   let sequence = 0, closed = false, disposal, handle;
   const pending = new Map();
-  const failure = code => Object.assign(new Error(code), { code });
   const ready = new Promise((resolve, reject) => { pending.set(0, { resolve, reject }); });
   const joined = new Promise((resolve, reject) => { pending.set(-1, { resolve, reject }); });
   ready.catch(() => {});
@@ -122,7 +121,7 @@ export function createNativeStorageDriver(path, identity, initialize) {
     const work = pending.get(id);
     if (!work) return;
     pending.delete(id);
-    if (code) work.reject(failure(code));
+    if (code) work.reject(storageError(code));
     else work.resolve(value);
   }
   try { handle = loadNativeStorageBinding().openStorage({ path, identity, initialize }, receive); }
@@ -132,9 +131,7 @@ export function createNativeStorageDriver(path, identity, initialize) {
     pending.clear();
   }
   function request(input) {
-    if (closed || !handle) return Promise.reject(failure('STORAGE_CLOSED'));
-    if (pending.size >= 130 || !Number.isSafeInteger(sequence + 1))
-      return Promise.reject(failure('STORAGE_BUSY'));
+    if (closed || !handle) return Promise.reject(storageError('STORAGE_CLOSED'));
     const id = ++sequence;
     return new Promise((resolve, reject) => {
       pending.set(id, { resolve, reject });

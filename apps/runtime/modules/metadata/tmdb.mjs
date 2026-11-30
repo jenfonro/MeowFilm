@@ -1,5 +1,5 @@
 import { isUtf8 } from 'node:buffer';
-import { tmdbQuery } from '@meowfilm/film-playback/metadata-query';
+import { tmdbQuery } from './tmdb-query.mjs';
 import { isRawJSON, parseJSONText } from '@meowfilm/runtime-bridge/json';
 
 const imageFields = new Set([

@@ -4,8 +4,8 @@ Windows 包装使用当前 `common-native` 通用运行器；仅 `--product aggr
 
 ## 构建与包装
 
-1. `scripts/windows/bootstrap.ps1` 以 `package-lock.json` 的 SHA-256 与 `node_modules/.meowfilm-lock.sha256` 比对，缺失或不同才执行 `npm ci` 并在成功后更新锁戳。`ensure-runtime-native.mjs` 检查本机 ABI/架构、源码、SDK、根锁、构建回执及产物；已有结果有效则复用，否则调用 `scripts/quickjs/build-native.mjs`，清除原生 addon 的旧中间产物后重建。
-2. `scripts/shared/package-runtime.mjs` 使用 `common-native`，离线复制公共 entry/bootstrap/client/contracts/modules 和锁定运行依赖、受信原生 addon、source SDK 及来源信息。
+1. `scripts/windows/bootstrap.ps1` 以 `package-lock.json` 的 SHA-256 与 `node_modules/.meowfilm-lock.sha256` 比对，缺失或不同才执行 `npm ci` 并在成功后更新锁戳。`ensure-runtime-native.mjs` 检查本机 ABI/架构、源码、SDK、根锁、构建回执及产物，分别核对 `@meowfilm/script-host` 与 `@meowfilm/storage` 两份独立回执；已有结果有效则复用，任一失效即由 `scripts/quickjs/build-native.mjs` 一次重建两个载体，清除原生 addon 的旧中间产物后重建。
+2. `scripts/shared/package-runtime.mjs` 使用 `common-native`，离线复制公共 entry/bootstrap/client/contracts/modules 和锁定运行依赖、两个受信原生 addon（`script_host_native.node`、`storage_native.node`）、source SDK 及来源信息。
 3. `scripts/windows/package-runtime.mjs` 增加 Windows bootstrap 与薄 entry，重定位入口导入，并重新核对文件库存、输入及哈希；`--node` 指定的锁定 Node 与 `node-LICENSE.txt` 由该打包器复制到运行器，文件哈希和 `node` 身份在打包完成前一并写入 manifest。共享业务保持原字节，不创建 Windows modules 副本。
 4. 根 `build-windows.ps1` 通过 `scripts/windows/build.ps1` 编译原生 App、包装运行器，在按副本的 OS 阻塞排他锁保护下替换唯一 `build/windows/`；同一副本的后续构建等待前一构建结束。打包器之外不再改写 runtime manifest，失败不替换上一份有效输出。
 
@@ -39,9 +39,9 @@ Windows 构建设置了 `MEOWFILM_BUILD_NODE` 时只使用该文件；未设置�
 
 Windows 平台模块按序为 `music@0.8.0`、`cat@0.2.0`、`source@0.3.0`、`pan@0.1.0`、`tmdb@0.1.0`、`douban@0.1.0`、`film@0.1.0`、`netease@0.1.0`、`music-platform@0.1.0`，契约分别为 `music.script.v3`、`cat.script.v2`、`source.runtime.v2`、`pan.runtime.v1`、`tmdb.data.v1`、`douban.data.v1`、`film.playback.v1`、`netease.token.v1`、`music.platform.v1`；构造与连接顺序由实际 entry 的依赖保证。manifest 的 modules 是交付描述，不作为启动数量、顺序或唯一性镜像；原生 live describe 仍核对所需模块身份、唯一性及契约。通用默认 `createRuntime` 仍为原三模块。完整 HTTP 源码/JSON 不使用平台业务分片。
 
-载荷包含公共 `app/` 入口及九模块（另含 source 内部的 `modules/source-rules.mjs`）、`app/windows/` 平台包装及其实际导入依赖，以及 `@meowfilm/{runtime-bridge,script-host,source-runtime,novel-rules,pan-runtime,film-playback,film-rules,film-search,netease-token,music-platform}` 和根锁解析的运行依赖。`source-rules.mjs` 只借用公开的 `@meowfilm/novel-rules` 与 `@meowfilm/script-host/native-json` 入口。`script-host/build/Release/` 的原生 addon、SDK、构建回执只按公共策略精确路径及哈希放行，不加载 WASM/asm.js 或任意附加 native binary。
+载荷包含公共 `app/` 入口及九模块（另含 source 内部的 `modules/source-rules.mjs`）、`app/windows/` 平台包装及其实际导入依赖，以及 `@meowfilm/{runtime-bridge,script-host,storage,source-runtime,novel-rules,pan-runtime,film-playback,film-rules,film-search,netease-token,music-platform}` 和根锁解析的运行依赖。`source-rules.mjs` 只借用公开的 `@meowfilm/novel-rules` 与 `@meowfilm/script-host/native-json` 入口。`script-host/build/Release/` 的原生 addon、SDK、构建回执只按公共策略精确路径及哈希放行；`storage/build/Release/` 的 `storage_native.node` 与 `storage-native.json` 同样只按策略 `storage` 段精确路径及哈希放行。不加载 WASM/asm.js 或任意附加 native binary。
 
-`scripts/script-host-native.json` 固定 QuickJS-NG、OpenSSL、zlib、Node headers、补丁、构建工具和输入；回执记录真实平台/架构、源码树、文件哈希和构建命令。Node-API ABI、来源、许可、SDK 和所有输入必须匹配；打包不重建、不安装、不修锁。中央许可及包内实际许可均按库存复制，见[许可说明](../licenses.md)。
+`scripts/script-host-native.json` 固定 QuickJS-NG、OpenSSL、zlib、Node headers、补丁、构建工具和输入；同文件的 `storage` 段固定 `@meowfilm/storage` 原生载体的产物、回执与输入目录。两载体回执各自记录平台/架构、输入哈希、Node headers 与构建命令，脚本宿主另记录源码树。Node-API ABI、来源、许可、SDK 和所有输入必须匹配；打包不重建、不安装、不修锁。中央许可及包内实际许可均按库存复制，见[许可说明](../licenses.md)。
 
 - root/output 为显式本机绝对路径，拒绝 UNC、源树覆盖、链接或重解析祖先。
 - workspace 安装链接必须准确指向本仓库；输出成为普通目录，不借用全局或其他工作区依赖。
@@ -49,7 +49,7 @@ Windows 平台模块按序为 `music@0.8.0`、`cat@0.2.0`、`source@0.3.0`、`pa
 - 拒绝路径穿越、大小写/Unicode 冲突和非受信二进制。平台 helper 按 entry 的实际引用闭包收集，未引用普通文件不阻断构建、不入包；测试/缓存/隐私文件不入包，许可不因 files 裁剪丢失。
 - 新输出独占创建，完成前核对完整 byte/hash inventory 与输入未变；失败保留 failed 清单。manifest 不自哈希。
 
-交付清单 `files` 为实际许可／说明增加 `role: "documentation"`，在构建与打包阶段核对完整字节、SHA-256、来源与许可交付闭包。运行期启动遵循[拒绝条件与数据消费边界](../common/validation-boundaries.md)：`RuntimeBundle` 与 `native-loader.js` 只校验 manifest 身份、实际入口文件存在性以及 Node／N-API ABI 与构建回执身份，不在每次启动时重复全量目录扫描或逐文件 SHA-256 重算。
+交付清单 `files` 为实际许可／说明增加 `role: "documentation"`，在构建与打包阶段核对完整字节、SHA-256、来源与许可交付闭包。运行期启动遵循[拒绝条件与数据消费边界](../common/validation-boundaries.md)：`RuntimeBundle` 与两个包各自的 `native-loader.js`（`@meowfilm/script-host`、`@meowfilm/storage`）只校验 manifest 身份、实际入口文件存在性以及 Node／N-API ABI 与构建回执身份，不在每次启动时重复全量目录扫描或逐文件 SHA-256 重算。
 
 影视规则与搜索程序、小说纯规则程序属于 Node 载荷，由公共 script-host 原生 addon 执行并使用独立 Runtime／Context。Windows Capabilities 不再内嵌规则或搜索 JS 资源，Platform 不再构建／复制独立规则 DLL，App 不登记客户端影视规则文档。影视规则唯一存储、预览及搜索投影通过现有 film HTTP／SSE 访问；小说规则配置仍由原生持有，完整快照交给 source 的固定规则 RPC 执行。缺失运行器时返回真实错误，不保留旧引擎依赖或回退。源码与许可使用 `scripts/script-host-native.json` 的共同锁和构建回执。
 

@@ -4,7 +4,7 @@ import { Readable } from 'node:stream';
 import { fault, requireValue } from './errors.js';
 import { createDecompressor } from './http-transport.js';
 import { compileDASHTemplate, createHLSVariables, decodeManifest, hlsAttributes, hlsAttributeLine, manifestFormat, rewriteDASH,
-  serializeXMLChunks } from './media-manifest.js';
+  serializeXMLChunks } from '@meowfilm/runtime-bridge/media-manifest';
 
 async function proxyChunk(stream, maximum) {
   for (;;) {

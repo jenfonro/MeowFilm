@@ -1,12 +1,13 @@
 import { isDeepStrictEqual } from 'node:util';
 import { openDatabase } from '@meowfilm/storage';
 import { encodeValueNodes, decodeValueNodes } from '@meowfilm/storage/values';
-import { upsert, nodeInserts } from '@meowfilm/storage/statements';
-import { cloneJSONValue } from '@meowfilm/runtime-bridge/json';
+import { upsert, nodeInserts, readOwnerRevision, commitOwnerRevision } from '@meowfilm/storage/statements';
+import { cloneJSONValue, isRawJSON, rawJSON } from '@meowfilm/runtime-bridge/json';
 import { fault } from './errors.js';
 
 const nodeCols = ['node_id', 'parent_id', 'prop_key', 'item_index', 'kind',
   'bool_value', 'int_value', 'real_value', 'text_value'];
+const numbers = { isRawJSON, rawJSON };
 const installColumns = ['mode', 'installation_id', 'position',
   'name', 'source_type', 'source_url', 'local_path', 'local_hash', 'enabled', 'input_revision',
   'source_hash', 'version', 'loaded_identity', 'imported_at_ms', 'updated_at_ms', 'update_state', 'update_error'];
@@ -19,7 +20,7 @@ export function catConfig(script) {
   if (script.config !== undefined) return script.config;
   if (!script.configNodes) return {};
   try {
-    const value = decodeValueNodes(script.configNodes, { rawNumbers: true });
+    const value = decodeValueNodes(script.configNodes, { numbers });
     if (value === undefined) throw fault('CORRUPT_STORAGE');
     return value;
   } catch { throw fault('CORRUPT_STORAGE'); }
@@ -27,7 +28,7 @@ export function catConfig(script) {
 
 export function catConfigNodes(script) {
   if (script.config === undefined && script.configNodes) return script.configNodes;
-  return encodeValueNodes(script.config ?? {}).map(node => ({
+  return encodeValueNodes(script.config ?? {}, { numbers }).map(node => ({
     node_id: node.nodeId, parent_id: node.parentId, prop_key: node.propKey, item_index: node.itemIndex,
     kind: node.kind, bool_value: node.boolValue, int_value: node.intValue,
     real_value: node.realValue, text_value: node.textValue,
@@ -154,7 +155,7 @@ export class CatStorage {
   async _reload() {
     await this.db.ready;
     const queries = [
-      { sql: 'SELECT revision FROM owner_revisions WHERE owner=?', params: [this.owner], rows: true },
+      readOwnerRevision(this.owner),
       { sql: `SELECT ${installColumns.join(',')} FROM cat_installations WHERE mode=? ORDER BY position`, params: [this.mode], rows: true, maxRows: 65536 },
       { sql: `SELECT installation_id,${nodeCols.join(',')} FROM cat_installation_config_nodes WHERE mode=? ORDER BY installation_id,node_id`, params: [this.mode], rows: true, maxRows: 65536 },
       { sql: 'SELECT installation_id,position,site_key,site_name,site_api,discovery FROM cat_installation_sites WHERE mode=? ORDER BY installation_id,position', params: [this.mode], rows: true, maxRows: 65536 },
@@ -218,17 +219,7 @@ export class CatStorage {
         const value = change(cloneJSONValue(this.value));
         const statements = buildStatements(this.mode, this.value, value);
         if (!statements.length) return this.value;
-        statements.unshift(this.revision
-          ? {
-            sql: 'UPDATE owner_revisions SET revision=revision+1 WHERE owner=? AND revision=?',
-            params: [this.owner, this.revision],
-            expectChanges: 1,
-          }
-          : {
-            sql: 'INSERT INTO owner_revisions(owner,revision) VALUES(?,1) ON CONFLICT(owner) DO NOTHING',
-            params: [this.owner],
-            expectChanges: 1,
-          });
+        statements.unshift(commitOwnerRevision(this.owner, this.revision));
         try { await this.db.transaction(statements); }
         catch (error) {
           if (error.code !== 'STORAGE_CONFLICT') throw fault('STORAGE_ERROR');

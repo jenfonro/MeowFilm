@@ -1,5 +1,5 @@
 import { createHash, createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
-import { parseShare, shareIdentity } from './cat-output.js';
+import { parseShare, shareIdentity } from '@meowfilm/runtime-bridge/pan-resource';
 import { panReferenceKeys } from './pan-references.js';
 import { fault } from './errors.js';
 

@@ -1,9 +1,11 @@
 import { openDatabase } from '@meowfilm/storage';
 import { encodeValueNodes, decodeValueNodes } from '@meowfilm/storage/values';
-import { upsert, nodeInserts } from '@meowfilm/storage/statements';
-import { parseJSONText, stringifyJSONValue, cloneJSONValue, isRawJSON } from '@meowfilm/runtime-bridge/json';
+import { upsert, nodeInserts, readOwnerRevision, commitOwnerRevision } from '@meowfilm/storage/statements';
+import { parseJSONText, stringifyJSONValue, cloneJSONValue, isRawJSON, rawJSON } from '@meowfilm/runtime-bridge/json';
 import { isDeepStrictEqual } from 'node:util';
 import { readReaderValues, applyReaderValues } from './source-reader-values.mjs';
+
+const numbers = { isRawJSON, rawJSON };
 
 const textFields = [
   ['bookSourceName', 'book_source_name'], ['bookSourceUrl', 'book_source_url'],
@@ -82,7 +84,7 @@ function parseDefinition(id, text) {
   }
   const nodeRows = [];
   for (const [field, value] of Object.entries(remaining)) {
-    for (const node of encodeValueNodes(value)) {
+    for (const node of encodeValueNodes(value, { numbers })) {
       nodeRows.push({
         installation_id: id, field,
         node_id: node.nodeId, parent_id: node.parentId, prop_key: node.propKey, item_index: node.itemIndex,
@@ -137,7 +139,7 @@ export class SourceStorage {
   async load() {
     await this.db.ready;
     const queries = [
-      { sql: 'SELECT revision FROM owner_revisions WHERE owner=?', params: [this.owner], rows: true },
+      readOwnerRevision(this.owner),
       { sql: 'SELECT installation_id,profile_suffix FROM source_private_profiles', rows: true, maxRows: Number.MAX_SAFE_INTEGER },
       { sql: `SELECT ${cookieColumns.join(',')} FROM source_private_cookies`, rows: true, maxRows: Number.MAX_SAFE_INTEGER },
       { sql: 'SELECT installation_id,profile_suffix,entry_key,position FROM source_private_kv_entries ORDER BY installation_id,profile_suffix,position', rows: true, maxRows: Number.MAX_SAFE_INTEGER },
@@ -264,7 +266,7 @@ export class SourceStorage {
       extensions.get(node.field).push(node);
     }
     for (const [field, nodes] of extensions) {
-      const extension = decodeValueNodes(nodes, { rawNumbers: true });
+      const extension = decodeValueNodes(nodes, { numbers });
       if (extension === undefined) throw Object.assign(new Error('STORAGE_CORRUPT'), { code: 'STORAGE_CORRUPT' });
       Object.defineProperty(value, field, {
         enumerable: true, configurable: true, writable: true,
@@ -277,7 +279,7 @@ export class SourceStorage {
 
   privateValue(id, suffix, key) {
     const rows = this.items.get(id)?.kvNodes.get(`${suffix}\0${key}`) ?? [];
-    const value = decodeValueNodes(rows, { rawNumbers: true });
+    const value = decodeValueNodes(rows, { numbers });
     if (value === undefined) throw Object.assign(new Error('STORAGE_CORRUPT'), { code: 'STORAGE_CORRUPT' });
     return value;
   }
@@ -472,7 +474,7 @@ export class SourceStorage {
                   statements.push(...nodeInserts('source_private_kv_nodes', ['installation_id', 'profile_suffix', 'entry_key'], [id, suffix, key], toNodeObjects(prevRows)));
                 }
               } else {
-                const encoded = encodeValueNodes(value);
+                const encoded = encodeValueNodes(value, { numbers });
                 const nextRows = encoded.map(node => ({
                   installation_id: id, profile_suffix: suffix, entry_key: key,
                   node_id: node.nodeId, parent_id: node.parentId, prop_key: node.propKey, item_index: node.itemIndex,
@@ -528,17 +530,7 @@ export class SourceStorage {
     }
 
     if (!statements.length) return;
-    statements.unshift(this.revision
-      ? {
-        sql: 'UPDATE owner_revisions SET revision=revision+1 WHERE owner=? AND revision=?',
-        params: [this.owner, this.revision],
-        expectChanges: 1,
-      }
-      : {
-        sql: 'INSERT INTO owner_revisions(owner,revision) VALUES(?,1) ON CONFLICT(owner) DO NOTHING',
-        params: [this.owner],
-        expectChanges: 1,
-      });
+    statements.unshift(commitOwnerRevision(this.owner, this.revision));
     await this.db.transaction(statements);
     ++this.revision;
     this.items = next;

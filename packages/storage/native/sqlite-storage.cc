@@ -1,5 +1,4 @@
 #include "sqlite-storage.h"
-#ifdef MEOW_APPLE_STORAGE
 #include <sqlite3.h>
 #include <algorithm>
 #include <cctype>
@@ -25,8 +24,6 @@
 namespace meow {
 namespace {
 constexpr int64_t SafeInteger = 9007199254740991LL;
-constexpr size_t MaximumBytes = 32 * 1024 * 1024;
-constexpr size_t MaxPending = 128;
 constexpr size_t MaxPreparedStatements = 256;
 constexpr size_t MaxCachedSQLLength = 4096;
 using Blob = std::vector<unsigned char>;
@@ -97,11 +94,6 @@ Cell ReadOptionalCell(napi_env env, napi_value value) {
   if (type == napi_undefined) return {};
   return ReadCell(env, value);
 }
-size_t Cost(const Cell& cell) {
-  if (auto* text = std::get_if<std::string>(&cell)) return text->size() + 32;
-  if (auto* bytes = std::get_if<Blob>(&cell)) return bytes->size() + 32;
-  return 16;
-}
 napi_value ToNode(napi_env env, const Cell& cell) {
   napi_value value;
   if (auto* integer = std::get_if<int64_t>(&cell)) {
@@ -127,16 +119,15 @@ struct Result {
   int64_t changes = 0, rowId = 0;
   std::vector<std::vector<std::pair<std::string, Cell>>> values;
 };
-struct Request { int64_t id; std::string kind; std::vector<Statement> statements; size_t bytes; };
+struct Request { int64_t id; std::string kind; std::vector<Statement> statements; };
 struct Reply {
   int64_t id = 0; std::string code; std::vector<Result> results;
   bool batch = false, join = false;
-  size_t bytes = 0;
 };
-Statement ReadStatement(napi_env env, napi_value value, bool rows, size_t& bytes) {
+Statement ReadStatement(napi_env env, napi_value value, bool rows) {
   Statement result;
   result.sql = Text(env, Property(env, value, "sql")); Check(!result.sql.empty());
-  bytes += result.sql.size() + 64; result.rows = rows;
+  result.rows = rows;
   napi_value parameters = Property(env, value, "params"); napi_valuetype type;
   N(napi_typeof(env, parameters, &type));
   if (type != napi_undefined) {
@@ -145,7 +136,7 @@ Statement ReadStatement(napi_env env, napi_value value, bool rows, size_t& bytes
     Check(count < 32768, "STORAGE_BUSY");
     for (uint32_t i = 0; i < count; ++i) {
       napi_value parameter; N(napi_get_element(env, parameters, i, &parameter));
-      Cell cell = ReadCell(env, parameter); bytes += Cost(cell);
+      Cell cell = ReadCell(env, parameter);
       result.params.push_back(std::move(cell));
     }
   }
@@ -242,8 +233,7 @@ struct ConnectionSlot {
     return base == SQLITE_OK || base == SQLITE_DONE || base == SQLITE_ROW ||
       base == SQLITE_CONSTRAINT || base == SQLITE_BUSY || base == SQLITE_LOCKED;
   }
-  template <class RetainFn>
-  Result Execute(const Statement& input, size_t& bytes, RetainFn&& retainResult) {
+  Result Execute(const Statement& input) {
     bool cached = false;
     sqlite3_stmt* raw = AcquireStatement(input.sql, cached);
     bool evict = false;
@@ -292,9 +282,6 @@ struct ConnectionSlot {
         const char* rawName = sqlite3_column_name(raw, i);
         const char* columnName = rawName ? rawName : "";
         int colType = sqlite3_column_type(raw, i);
-        size_t size = std::strlen(columnName) + 64 +
-          (colType == SQLITE_TEXT || colType == SQLITE_BLOB ? size_t(length) : 16);
-        retainResult(size, bytes);
         switch (colType) {
           case SQLITE_INTEGER: value = sqlite3_column_int64(raw, i); break;
           case SQLITE_FLOAT: value = sqlite3_column_double(raw, i); break;
@@ -332,7 +319,6 @@ class Storage : public std::enable_shared_from_this<Storage> {
   std::condition_variable readChanged;
   std::deque<Request> writePending;
   std::deque<Request> readPending;
-  size_t pendingBytes = 0, pendingCount = 0;
   std::string openFailure;
   std::unique_ptr<Reply> closeReply;
   int commits = 0;
@@ -352,16 +338,6 @@ class Storage : public std::enable_shared_from_this<Storage> {
     Check(S_ISREG(state.st_mode), "UNSAFE_PATH");
     return state.st_size;
   }
-  void RetainResult(size_t size, size_t& owned) {
-    std::lock_guard<std::mutex> lock(mutex);
-    Check(pendingCount <= 1 || (pendingBytes <= MaximumBytes && size <= MaximumBytes - pendingBytes), "STORAGE_RESULT_LIMIT");
-    pendingBytes += size; owned += size;
-  }
-  void ReleaseReply(const Reply& reply) {
-    if (reply.id <= 0) return;
-    std::lock_guard<std::mutex> lock(mutex);
-    --pendingCount; pendingBytes -= reply.bytes;
-  }
   std::string CurrentFailure() {
     std::lock_guard<std::mutex> lock(mutex);
     return openFailure;
@@ -374,7 +350,7 @@ class Storage : public std::enable_shared_from_this<Storage> {
   void Send(std::unique_ptr<Reply> reply, bool background = false) {
     Reply* raw = reply.release();
     if (napi_call_threadsafe_function(messages, raw, background ? napi_tsfn_blocking : napi_tsfn_nonblocking) != napi_ok) {
-      ReleaseReply(*raw); delete raw;
+      delete raw;
     }
   }
   void Stop() {
@@ -421,18 +397,7 @@ class Storage : public std::enable_shared_from_this<Storage> {
       Check(sqlite3_db_config(writeSlot.db, SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, 1, nullptr) == SQLITE_OK, "STORAGE_CONFIGURATION");
       writeSlot.Exec("PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON;");
 
-      auto retain = [this](size_t s, size_t& o) { RetainResult(s, o); };
-      auto readFrom = [&](ConnectionSlot& slot, const char* sql) {
-        size_t retained = 0;
-        try {
-          auto result = slot.Execute({sql, {}, -1, true}, retained, retain);
-          std::lock_guard<std::mutex> lock(mutex); pendingBytes -= retained;
-          return result;
-        } catch (...) {
-          std::lock_guard<std::mutex> lock(mutex); pendingBytes -= retained;
-          throw;
-        }
-      };
+      auto readFrom = [&](ConnectionSlot& slot, const char* sql) { return slot.Execute({sql, {}, -1, true}); };
       auto intFrom = [&](ConnectionSlot& slot, const char* sql) {
         return std::get<int64_t>(readFrom(slot, sql).values[0][0].second);
       };
@@ -447,19 +412,16 @@ class Storage : public std::enable_shared_from_this<Storage> {
                      "PRAGMA journal_mode=WAL; PRAGMA synchronous=" + synchronousMode + "; PRAGMA wal_autocheckpoint=0; "
                      "PRAGMA temp_store=MEMORY; PRAGMA cache_size=-16384;");
       if (empty) {
-        size_t bytes = 0;
         writeSlot.Exec("BEGIN IMMEDIATE");
         try {
           if (!intFrom(writeSlot, "SELECT count(*) FROM sqlite_schema WHERE name='storage_identity'")) {
             writeSlot.Exec(schema);
-            writeSlot.Execute({"INSERT INTO storage_identity(singleton,schema_hash) VALUES(1,?)", {hash}}, bytes, retain);
+            writeSlot.Execute({"INSERT INTO storage_identity(singleton,schema_hash) VALUES(1,?)", {hash}});
             writeSlot.Exec("PRAGMA application_id=" + std::to_string(application) + "; PRAGMA user_version=" + std::to_string(version));
           }
           writeSlot.Exec("COMMIT");
           committedSchema = true;
-          std::lock_guard<std::mutex> lock(mutex); pendingBytes -= bytes;
         } catch (...) {
-          { std::lock_guard<std::mutex> lock(mutex); pendingBytes -= bytes; }
           if (writeSlot.db && !sqlite3_get_autocommit(writeSlot.db))
             sqlite3_exec(writeSlot.db, "ROLLBACK", nullptr, nullptr, nullptr);
           throw;
@@ -493,7 +455,6 @@ class Storage : public std::enable_shared_from_this<Storage> {
     }
   }
   void RunReader() {
-    auto retain = [this](size_t s, size_t& o) { RetainResult(s, o); };
     for (;;) {
       Request request;
       {
@@ -505,15 +466,14 @@ class Storage : public std::enable_shared_from_this<Storage> {
         }
         request = std::move(readPending.front()); readPending.pop_front();
       }
-      auto reply = std::make_unique<Reply>(); reply->id = request.id; reply->bytes = request.bytes;
-      size_t bytes = 0;
+      auto reply = std::make_unique<Reply>(); reply->id = request.id;
       const bool snapshot = request.kind == "snapshot";
       try {
         std::string failure = CurrentFailure();
         if (!failure.empty()) throw Fault(failure);
         if (!readSlot.db) throw Fault("STORAGE_CLOSED");
         if (snapshot) readSlot.Exec("BEGIN DEFERRED");
-        for (const auto& item : request.statements) reply->results.push_back(readSlot.Execute(item, bytes, retain));
+        for (const auto& item : request.statements) reply->results.push_back(readSlot.Execute(item));
         if (snapshot) readSlot.Exec("COMMIT");
         reply->batch = snapshot;
       } catch (const std::exception& error) {
@@ -522,7 +482,6 @@ class Storage : public std::enable_shared_from_this<Storage> {
         if (std::string(error.what()) == "STORAGE_CORRUPT") LatchFatalFailure("STORAGE_CORRUPT");
         reply->code = error.what(); reply->results.clear();
       }
-      reply->bytes += bytes;
       Send(std::move(reply), true);
     }
     readSlot.Close();
@@ -539,13 +498,11 @@ class Storage : public std::enable_shared_from_this<Storage> {
       }
       auto reply = std::make_unique<Reply>();
       reply->id = request.id;
-      reply->bytes = request.bytes;
       reply->code = code;
       Send(std::move(reply), true);
     }
   }
   void RunWriter() {
-    auto retain = [this](size_t s, size_t& o) { RetainResult(s, o); };
     auto initial = std::make_unique<Reply>();
     try {
       Open();
@@ -571,8 +528,7 @@ class Storage : public std::enable_shared_from_this<Storage> {
         if (writePending.empty()) break;
         request = std::move(writePending.front()); writePending.pop_front();
       }
-      auto reply = std::make_unique<Reply>(); reply->id = request.id; reply->bytes = request.bytes;
-      size_t bytes = 0;
+      auto reply = std::make_unique<Reply>(); reply->id = request.id;
       bool transaction = request.kind == "transaction" || request.kind == "execute";
       try {
         if (request.kind == "close") {
@@ -584,7 +540,7 @@ class Storage : public std::enable_shared_from_this<Storage> {
         if (!failure.empty()) throw Fault(failure);
         const auto before = sqlite3_total_changes64(writeSlot.db);
         if (transaction) writeSlot.Exec("BEGIN IMMEDIATE");
-        for (const auto& item : request.statements) reply->results.push_back(writeSlot.Execute(item, bytes, retain));
+        for (const auto& item : request.statements) reply->results.push_back(writeSlot.Execute(item));
         if (transaction) writeSlot.Exec("COMMIT");
         if (transaction && sqlite3_total_changes64(writeSlot.db) != before) ++commits;
         reply->batch = request.kind == "transaction";
@@ -594,7 +550,6 @@ class Storage : public std::enable_shared_from_this<Storage> {
         if (std::string(error.what()) == "STORAGE_CORRUPT") LatchFatalFailure("STORAGE_CORRUPT");
         reply->code = error.what(); reply->results.clear();
       }
-      reply->bytes += bytes;
       Send(std::move(reply), true);
       if (commits >= 64) {
         commits = 0;
@@ -643,7 +598,6 @@ napi_value ResultValue(napi_env env, const Result& result) {
 void Deliver(napi_env env, napi_value callback, void* context, void* data) {
   std::unique_ptr<Reply> reply(static_cast<Reply*>(data));
   auto& storage = *static_cast<std::shared_ptr<Storage>*>(context);
-  storage->ReleaseReply(*reply);
   if (!env || !callback) return;
   try {
   if (reply->join) { storage->Join(); return; }
@@ -688,17 +642,17 @@ napi_value RequestValue(napi_env env, napi_callback_info info) {
     std::shared_ptr<Storage>* holder; N(napi_unwrap(env, self, reinterpret_cast<void**>(&holder)));
     auto& storage = **holder;
     Cell id = ReadCell(env, args[0]); Check(std::holds_alternative<int64_t>(id));
-    Request request{std::get<int64_t>(id), Text(env, Property(env, args[1], "kind")), {}, 64};
+    Request request{std::get<int64_t>(id), Text(env, Property(env, args[1], "kind")), {}};
     Check(request.id > 0 && request.id <= SafeInteger);
     if (request.kind == "query" || request.kind == "execute")
-      request.statements.push_back(ReadStatement(env, args[1], request.kind == "query", request.bytes));
+      request.statements.push_back(ReadStatement(env, args[1], request.kind == "query"));
     else if (request.kind == "transaction" || request.kind == "snapshot") {
       napi_value statements = Property(env, args[1], "statements"); bool array; uint32_t length;
       N(napi_is_array(env, statements, &array)); Check(array);
       N(napi_get_array_length(env, statements, &length)); Check(length > 0);
       for (uint32_t i = 0; i < length; ++i) {
         napi_value item; N(napi_get_element(env, statements, i, &item));
-        request.statements.push_back(ReadStatement(env, item, request.kind == "snapshot", request.bytes));
+        request.statements.push_back(ReadStatement(env, item, request.kind == "snapshot"));
       }
     } else Check(request.kind == "close");
     const bool isRead = request.kind == "query" || request.kind == "snapshot";
@@ -706,10 +660,7 @@ napi_value RequestValue(napi_env env, napi_callback_info info) {
     {
       std::lock_guard<std::mutex> lock(storage.mutex);
       Check(!storage.stopping, "STORAGE_CLOSED");
-      Check(storage.pendingCount < MaxPending && (storage.pendingCount == 0 ||
-        (storage.pendingBytes <= MaximumBytes && request.bytes <= MaximumBytes - storage.pendingBytes)), "STORAGE_BUSY");
       if (isClose) storage.stopping = true;
-      ++storage.pendingCount; storage.pendingBytes += request.bytes;
       if (isRead) storage.readPending.push_back(std::move(request));
       else storage.writePending.push_back(std::move(request));
     }
@@ -730,7 +681,7 @@ napi_value OpenValue(napi_env env, napi_callback_info info) {
     Check(!storage->path.empty() && storage->path[0] == '/' && storage->path.find('\0') == std::string::npos);
     napi_value identity = Property(env, args[0], "identity");
     storage->schema = Text(env, Property(env, identity, "sql")); storage->hash = Text(env, Property(env, identity, "hash"));
-    Check(storage->schema.size() <= MaximumBytes && storage->schema.find('\0') == std::string::npos);
+    Check(storage->schema.find('\0') == std::string::npos);
     {
       Cell appIdCell = ReadCell(env, Property(env, identity, "applicationId"));
       auto* appId = std::get_if<int64_t>(&appIdCell); Check(appId != nullptr);
@@ -751,7 +702,7 @@ napi_value OpenValue(napi_env env, napi_callback_info info) {
     N(napi_get_value_bool(env, Property(env, args[0], "initialize"), &storage->initialize));
     auto* retained = new std::shared_ptr<Storage>(storage);
     napi_value name; N(napi_create_string_utf8(env, "meowfilm-storage", NAPI_AUTO_LENGTH, &name));
-    napi_status status = napi_create_threadsafe_function(env, args[1], nullptr, name, MaxPending + 2, 2, retained,
+    napi_status status = napi_create_threadsafe_function(env, args[1], nullptr, name, 0, 2, retained,
       [](napi_env, void* data, void*) { delete static_cast<std::shared_ptr<Storage>*>(data); },
       retained, Deliver, &storage->messages);
     if (status != napi_ok) { delete retained; N(status); }
@@ -825,4 +776,3 @@ void RegisterSQLiteStorage(napi_env env, napi_value exports) {
   N(napi_set_named_property(env, exports, "storageSQLiteVersion", version));
 }
 }
-#endif

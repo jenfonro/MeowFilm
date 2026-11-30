@@ -5,8 +5,8 @@ import { checkSource, fail, identity, object, requireValue, sourceIdentity, text
  * Combines `film.video-sources` + `cat.sources` native settings with live
  * `cat` / `source` runtime instances so clients never pass installationId/generation/sources.
  */
-export function createFilmSourceRegistry({ modules, nativeSettings } = {}) {
-  requireValue(modules instanceof Map);
+export function createFilmSourceRegistry({ providerPorts, nativeSettings } = {}) {
+  requireValue(object(providerPorts));
 
   function readConfiguredVideoSources() {
     if (!nativeSettings) return null;
@@ -47,13 +47,10 @@ export function createFilmSourceRegistry({ modules, nativeSettings } = {}) {
   }
 
   async function readProviderInstances(engine, signal) {
-    const owner = modules.get(engine);
-    if (!owner) return [];
-    await owner.ready;
-    const method = engine === 'cat' ? 'cat.script.status' : 'source.runtime.status';
-    const handler = owner.methods?.[method];
-    if (typeof handler !== 'function') return [];
-    const reply = await handler({}, { signal });
+    const port = providerPorts[engine];
+    if (!port) return [];
+    await port.ready();
+    const reply = await port.status({}, { signal });
     if (reply?.ok !== true || !Array.isArray(reply.value?.instances)) return [];
     return reply.value.instances;
   }

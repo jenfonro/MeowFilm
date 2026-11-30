@@ -8,8 +8,7 @@
     "node": "^18.20.4 || ^24.0.0"
   },
   "exports": {
-    ".": "./src/index.js",
-    "./metadata-query": "./src/metadata-query.js"
+    ".": "./src/index.js"
   },
   "files": [
     "src"

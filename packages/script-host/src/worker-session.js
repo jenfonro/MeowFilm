@@ -155,7 +155,7 @@ export class WorkerSession {
     // any later request observes the snapshot because it is enqueued after it.
     const message = event('settings', {
       installationId: this.installationId,
-      ...(settings !== undefined ? { settings: cloneJSONValue(settings) } : {}),
+      ...(settings !== undefined ? { settings } : {}),
       ...(aggregate !== undefined ? { aggregate: clone(aggregate) } : {}),
     });
     try { this.#send(message); }
@@ -236,7 +236,7 @@ export class WorkerSession {
       const processed = this.input.processWorkerResult(method, value, this);
       if (processed?.[processedWorkerResult]) return processed.value;
     }
-    return cloneJSONValue(value);
+    return value;
   }
 
   #rejectStoppedStart() {

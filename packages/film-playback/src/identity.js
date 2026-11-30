@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { cloneJSONValue, parseJSONText, stringifyJSONValue, isRawJSON } from '@meowfilm/runtime-bridge/json';
-import { normalizeNFKC } from '@meowfilm/script-host/unicode';
+import { normalizeNFKC } from '@meowfilm/runtime-bridge';
 
 export const fail = code => Object.assign(new Error(code), { code });
 export const requireValue = (value, code = 'INVALID_REQUEST') => { if (!value) throw fail(code); };

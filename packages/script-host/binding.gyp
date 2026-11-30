@@ -74,7 +74,7 @@
       "include_dirs": [
         "<(quickjs_source)"
       ],
-      "sources": ["native/addon.cc", "native/engine.cc", "native/value.cc", "native/algorithms.cc", "native/storage-lock.cc"],
+      "sources": ["native/addon.cc", "native/engine.cc", "native/value.cc", "native/algorithms.cc"],
       "cflags_cc!": ["-fno-exceptions", "-fno-rtti"],
       "libraries": ["<(openssl_library)"],
       "conditions": [

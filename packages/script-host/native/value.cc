@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cstring>
 #include <limits>
+#include <new>
 
 namespace meow {
 void Check(bool ok, const char* code) { if (!ok) throw Fault(code); }
@@ -480,5 +481,10 @@ JSValue ToQuick(JSContext* ctx, const Value& v) {
     }
   }
   throw Fault("INVALID_ARGUMENT");
+}
+std::string ErrorCode(const std::exception& error) {
+  if (dynamic_cast<const Fault*>(&error)) return error.what();
+  if (dynamic_cast<const std::bad_alloc*>(&error)) return "RESOURCE_LIMIT";
+  return "SCRIPT_EXCEPTION";
 }
 }  // namespace meow
