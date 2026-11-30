@@ -1,15 +1,14 @@
 import { closeSync } from 'node:fs';
 import { Socket } from 'node:net';
 import { BridgeError } from '@meowfilm/runtime-bridge';
-import { duplicateBootstrapDescriptor } from '@meowfilm/script-host/bootstrap';
-import { createNativeStorageDriver } from '@meowfilm/script-host/storage';
+import { createNativeStorageDriver } from '@meowfilm/storage/native';
 import {
   startRuntimeOnChannel,
   reportChannelStartFailure,
 } from '../../runtime/channel-bootstrap.mjs';
 
 const startupStages = new Set([
-  'arguments', 'native-binding', 'bootstrap-channel', 'configuration', 'assembly',
+  'arguments', 'bootstrap-channel', 'configuration', 'assembly',
   'music', 'cat', 'source', 'pan', 'tmdb', 'douban', 'film', 'netease', 'music-platform', 'listen', 'endpoint',
 ]);
 
@@ -62,14 +61,12 @@ export async function startIOSAppRuntime({
   };
   record('arguments');
   const { descriptor } = parseIOSLaunchArguments(argv);
-  record('native-binding');
-  const duplicate = duplicateBootstrapDescriptor(descriptor);
   record('bootstrap-channel');
   let channel;
   try {
-    channel = new Socket({ fd: duplicate, readable: true, writable: true, allowHalfOpen: true });
+    channel = new Socket({ fd: descriptor, readable: true, writable: true, allowHalfOpen: true });
   } catch (error) {
-    closeSync(duplicate);
+    closeSync(descriptor);
     throw error;
   }
   return startRuntimeOnChannel(channel, {

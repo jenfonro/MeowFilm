@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, realpath, rename, writeFile } from 'node:fs/promises';
-import { registerHooks } from 'node:module';
+import { createRequire, registerHooks } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { inside } from './shared/build-utils.mjs';
@@ -74,13 +74,12 @@ export async function preparePayloadRuntime(payloadPath, required, {
 }
 
 export async function loadAcceptanceHttp(runtimeDirectory, hasPayload) {
-  const { configureStandaloneStorage } = hasPayload
-    ? await import(pathToFileURL(join(runtimeDirectory, '../node_modules/@meowfilm/storage/src/engine/database.js')).href)
-    : await import('@meowfilm/storage');
-  const { createDesktopStorageDriver } = hasPayload
-    ? await import(pathToFileURL(join(runtimeDirectory, '../node_modules/@meowfilm/script-host/src/native-storage.js')).href)
-    : await import('@meowfilm/script-host/storage');
-  configureStandaloneStorage(createDesktopStorageDriver);
+  const load = specifier => import(hasPayload
+    ? pathToFileURL(createRequire(join(runtimeDirectory, 'package.json')).resolve(specifier)).href : specifier);
+  const [{ createStorageHost, installStorageHost }, { createDesktopStorageDriver }] = await Promise.all([
+    load('@meowfilm/storage'), load('@meowfilm/storage/native'),
+  ]);
+  installStorageHost(createStorageHost({ driver: createDesktopStorageDriver, target: 'standalone' }));
   const [{ createAppRuntime }, { contracts }] = await Promise.all([
     import(pathToFileURL(join(runtimeDirectory, 'bootstrap.mjs')).href),
     import(pathToFileURL(join(runtimeDirectory, 'contracts.mjs')).href),

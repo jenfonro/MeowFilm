@@ -1,5 +1,11 @@
-import { isRawJSON, rawJSON } from '@meowfilm/runtime-bridge/json';
 import { storageError } from '../engine/errors.js';
+
+const exactTokens = new WeakSet();
+/** Package-own opaque exact-number token; token text is read from `.rawJSON`. */
+export const exactNumbers = Object.freeze({
+  isRawJSON: value => exactTokens.has(value),
+  rawJSON(text) { const token = Object.freeze({ rawJSON: text }); exactTokens.add(token); return token; },
+});
 
 const MAX_DEPTH = 64;
 const SAFE_MIN = -9007199254740991;
@@ -14,9 +20,9 @@ function plainObject(value) {
 /**
  * Decomposes a dynamic protocol/KV value into typed relational tree rows
  * without serializing JSON blobs. Preserves null vs missing keys, array order,
- * -0, BigInt, and rawJSON exact decimal literals.
+ * -0, BigInt, and exact-number tokens recognised by `numbers.isRawJSON`.
  */
-export function encodeValueNodes(rootValue, { maxDepth = MAX_DEPTH, maxNodes = Infinity } = {}) {
+export function encodeValueNodes(rootValue, { maxDepth = MAX_DEPTH, maxNodes = Infinity, numbers = exactNumbers } = {}) {
   const rows = [];
   function visit(value, parentId, propKey, itemIndex, depth) {
     if (depth > maxDepth || rows.length >= maxNodes) throw storageError('STORAGE_RESULT_LIMIT');
@@ -58,7 +64,7 @@ export function encodeValueNodes(rootValue, { maxDepth = MAX_DEPTH, maxNodes = I
         boolValue: null, intValue: null, realValue: null, textValue: value });
       return;
     }
-    if (isRawJSON(value)) {
+    if (numbers.isRawJSON(value)) {
       rows.push({ nodeId, parentId, propKey, itemIndex, kind: 'number_text',
         boolValue: null, intValue: null, realValue: null, textValue: value.rawJSON });
       return;
@@ -87,7 +93,7 @@ export function encodeValueNodes(rootValue, { maxDepth = MAX_DEPTH, maxNodes = I
   return rows;
 }
 
-export function decodeValueNodes(rows, { rawNumbers = false } = {}) {
+export function decodeValueNodes(rows, { numbers = exactNumbers } = {}) {
   if (!Array.isArray(rows) || rows.length === 0) return undefined;
   const ordered = [...rows].sort((a, b) => (a.node_id ?? a.nodeId) - (b.node_id ?? b.nodeId));
   const children = new Map();
@@ -121,7 +127,7 @@ export function decodeValueNodes(rows, { rawNumbers = false } = {}) {
         if (boolValue !== 0 && boolValue !== 1) throw storageError('STORAGE_CORRUPT');
         return boolValue === 1;
       case 'integer':
-        if (typeof intValue === 'bigint') return rawNumbers ? rawJSON(intValue.toString(10)) : intValue;
+        if (typeof intValue === 'bigint') return numbers.rawJSON(intValue.toString(10));
         if (typeof intValue !== 'number') throw storageError('STORAGE_CORRUPT');
         return intValue;
       case 'real':
@@ -129,13 +135,7 @@ export function decodeValueNodes(rows, { rawNumbers = false } = {}) {
         return realValue;
       case 'number_text':
         if (typeof textValue !== 'string') throw storageError('STORAGE_CORRUPT');
-        if (textValue === '-0') return -0;
-        if (rawNumbers) return rawJSON(textValue);
-        {
-          const parsed = Number(textValue);
-          if (Number.isFinite(parsed) && String(parsed) === textValue) return parsed;
-          return rawJSON(textValue);
-        }
+        return textValue === '-0' ? -0 : numbers.rawJSON(textValue);
       case 'text':
         if (typeof textValue !== 'string') throw storageError('STORAGE_CORRUPT');
         return textValue;

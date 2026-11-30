@@ -2,6 +2,7 @@ import { performance } from 'node:perf_hooks';
 import { createJSONCodec, parseJSONText, stringifyJSONValue } from '@meowfilm/runtime-bridge/json';
 import { NativeEngine } from './native-engine.js';
 import { nativeKernelIdentity } from './native-loader.js';
+import { raceSignal } from './scope.js';
 
 export { nativeKernelIdentity };
 
@@ -58,7 +59,7 @@ export class NativeJsonProgram {
     const native = this.#engine?.stats() ?? null;
     return {
       name: this.#name,
-      live: Boolean(this.#engine && !this.#closed),
+      live: Boolean(this.#engine && !this.#engine.closing && !this.#closed),
       queued: this.#queue.length,
       running: Boolean(this.#running),
       ...(native ? { native } : {}),
@@ -112,31 +113,47 @@ export class NativeJsonProgram {
       this.#running = entry;
       const startedAt = performance.now();
       const deadline = Date.now() + entry.timeoutMs;
+      let engine;
       try {
-        if (entry.signal?.aborted) throw fault('CANCELLED');
-        if (!this.#engine) {
-          this.#engine = NativeEngine.create({
-            source: this.#source, signal: entry.signal,
-            maxHeapBytes: 64 * 1024 * 1024, maxStackBytes: 512 * 1024,
-            allowDeadlineControl: this.#allowDeadlineControl,
-            timeoutMs: entry.timeoutMs, cleanupTimeoutMs: 1,
-            onEvent: (eventName, eventValue) => {
-              if (eventName === 'failure' && this.#debug) {
-                this.#debug.emit({
-                  level: 'error',
-                  cat: 'runtime-node',
-                  sub: 'native-json',
-                  event: 'program.failure',
-                  data: { name: this.#name, code: eventValue?.code ?? 'SCRIPT_EXCEPTION', stats: eventValue?.stats ?? null },
-                });
-              }
-            },
-          });
-          await this.#engine.ready;
+        for (;;) {
+          if (this.#closed) throw fault('STALE_SESSION');
+          if (entry.signal?.aborted) throw fault('CANCELLED');
+          engine = this.#engine;
+          if (engine?.closing) {
+            await engine.exited;
+            if (this.#engine === engine) this.#engine = undefined;
+            continue;
+          }
+          if (!engine) {
+            engine = NativeEngine.create({
+              source: this.#source,
+              maxHeapBytes: 64 * 1024 * 1024, maxStackBytes: 512 * 1024,
+              allowDeadlineControl: this.#allowDeadlineControl,
+              timeoutMs: entry.timeoutMs, cleanupTimeoutMs: 1,
+              onEvent: (eventName, eventValue) => {
+                if (eventName === 'failure' && this.#debug) {
+                  this.#debug.emit({
+                    level: 'error',
+                    cat: 'runtime-node',
+                    sub: 'native-json',
+                    event: 'program.failure',
+                    data: { name: this.#name, code: eventValue?.code ?? 'SCRIPT_EXCEPTION', stats: eventValue?.stats ?? null },
+                  });
+                }
+              },
+            });
+            engine.exited.then(() => {
+              if (this.#engine === engine) this.#engine = undefined;
+            });
+            this.#engine = engine;
+          }
+          await raceSignal(entry.signal, engine.ready, 'CANCELLED');
+          if (this.#closed) throw fault('STALE_SESSION');
+          if (!engine.closing) break;
         }
         const remaining = deadline - Date.now();
         if (remaining <= 0) throw fault('TIMEOUT');
-        const text = await this.#engine.call('invoke', [entry.input], {
+        const text = await engine.call('invoke', [entry.input], {
           signal: entry.signal, timeoutMs: remaining,
         });
         if (this.#closed) throw fault('STALE_SESSION');
@@ -151,14 +168,14 @@ export class NativeJsonProgram {
           sub: 'native-json',
           event: 'program.error',
           durationMs: performance.now() - startedAt,
-          data: { name: this.#name, code: error?.code ?? 'SCRIPT_EXCEPTION', stats: this.#engine?.stats() ?? null },
+          data: { name: this.#name, code: error?.code ?? 'SCRIPT_EXCEPTION', stats: engine?.stats() ?? null },
           error,
         });
-        // A rejection never leaves a poisoned Runtime, jobs or native thread
-        // alive behind the caller's completed cancellation/timeout.
-        if (this.#engine) {
-          await this.#engine.stop(error.code ?? 'SCRIPT_EXCEPTION');
-          this.#engine = undefined;
+        // Caller cancellation only stops waiting: the invocation completes in
+        // the engine and the next call queues there. Other failures retire it.
+        if (engine && error.code !== 'CANCELLED') {
+          if (this.#engine === engine) this.#engine = undefined;
+          await engine.stop(error.code ?? 'SCRIPT_EXCEPTION');
         }
         this.#settle(entry, error);
       } finally {

@@ -203,10 +203,12 @@ def payload(node, selected):
         subprocess.run([node, str(ROOT / "scripts/ios/package-runtime.mjs"), "--product", "aggregate",
                         "--sdk", selected["sdk"], "--arch", selected["arch"], "--output", str(staging)], check=True, cwd=ROOT)
         manifest = json.loads((staging / "runtime-manifest.json").read_text(encoding="utf-8"))
+        native_names = (item.split(".framework/")[0] for item in native_policy()["ios"]["frameworks"])
+        native_paths = {f"Frameworks/{name}.framework/{name}" for name in native_names}
         if (manifest.get("status") != "complete" or manifest.get("platform") != "ios"
                 or manifest.get("assemblyProfile") != "common-native" or manifest.get("target") != selected
                 or manifest.get("transport") != "runtime.http.v1"
-                or len(manifest.get("trustedNative", [])) != 1):
+                or {item["path"] for item in manifest.get("trustedNative", [])} != native_paths):
             raise ValueError("The iOS runtime payload is not complete")
         if runtime.exists():
             runtime.rename(previous)

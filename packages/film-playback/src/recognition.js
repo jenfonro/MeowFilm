@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { stringifyJSONValue } from '@meowfilm/runtime-bridge/json';
-import { decodePanResource } from '@meowfilm/script-host/cat-output';
+import { decodePanResource } from '@meowfilm/runtime-bridge/pan-resource';
 import { buildEpisodeMap } from './episodes.js';
 import { fail, fields, isIdentifier, resultDetailId, requireValue, text } from './identity.js';
 import { invokeRecognition, providerFamily } from './rules.js';

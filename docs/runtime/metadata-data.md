@@ -83,7 +83,7 @@ get 直接返回上述值。双端只有一个明文“TMDB API TOKEN”输入�
 
 `request.path=/3/movie/42` 到 `/pan/tmdb/3/movie/42`，不会叠成 `/3/3`；图片到 `/pan/tmdb-img/t/p/w500/example.jpg`，已经填写 `/t/p` 时不会重复追加。API 基址带目录但未标版本时按服务器的完整 v3 基址语义拼接资源：`/custom/tmdb` 加 `/3/movie/42` 得 `/custom/tmdb/movie/42`；纯站点根基址保留请求中的版本。显式 raw `/4/...` 请求使用版本化基址的同一部署前缀，不变成 `/3/4/...`。不按代理项目名猜目录，也不从 API 地址推导图片地址；更换代理不改变客户端持有的 `/v1/tmdb/images/...`。
 
-有效查询在 `film.data` 和原始 TMDB 适配中使用同一轻量归一化函数：省略的语言、地区、成人选项读取当前配置，显式 query 可覆盖。缓存键、导出和 handoff 都使用有效查询，并按配置 revision 隔离；客户端不再硬编码语言覆盖用户选择。
+有效查询在 `film.data` 和原始 TMDB 适配中使用同一轻量归一化函数（`tmdb-query.mjs`，TMDB 适配直接使用，film 装配注入）：省略的语言、地区、成人选项读取当前配置，显式 query 可覆盖。缓存键、导出和 handoff 都使用有效查询，并按配置 revision 隔离；客户端不再硬编码语言覆盖用户选择。
 
 ### 豆瓣
 
@@ -224,7 +224,7 @@ Rexxar 请求仅消费 `path/query`；query 保留豆瓣 `start`／`limit` 等�
 - 图片请求使用与 JSON 相同的开放 HTTP 入口和请求相关性，不需要会话访问凭据；上游 API 凭据不附在图片 URL query。
 - 成功 HTTP 200 为上游图片原始二进制流，保留必要内容类型／长度等头，不使用 JSON／Base64，也不返回外部 Location。错误在发图片头之前返回 HTTP 502 的模块错误信封；开始传输后失败则终止连接，不向图片字节混入 JSON。
 - 图片入口核对 MIME 与内容前导，拒绝伪装为 `image/*` 的 JSON／HTML 错误页；前导字节放回流中原样发送，不先缓冲整张图片。探测窗口固定 4 KiB，在窗口内无法识别的无尽空白／未闭合 XML 序言返回 `UPSTREAM_FORMAT`，这是预读资源边界，不是图片总大小限制。SVG 的 XML 声明、注释及 DOCTYPE 只作文本识别，不加载 DTD 或执行实体。完整图片解码仍由原生图片加载器负责。
-- 每个 metadata 模块持有独立的 HTTP／HTTPS keepalive agents，仅用于上游图片 GET。完整流释放 request／response，不销毁已归还池的 socket；取消、失败及未读完的重定向响应撤销当前请求并等待其资源真实 close。模块关闭先停止准入、取消在途工作，再排空图片流并销毁 agents，等待池中 socket 关闭；JSON 业务请求栈不因此改变。
+- 每个 metadata 模块持有仅用于上游图片 GET 的独立 HTTP／HTTPS keep-alive agents。完整流释放 request／response，不销毁已归还池的 socket；取消、失败及未读完的重定向响应撤销当前请求并等待资源实际关闭。JSON 业务请求经 `@meowfilm/runtime-bridge/transport` 的模块私有 keep-alive 传输。模块关闭先停止准入、关闭 JSON 传输并等待在途工作，再排空图片流并销毁 agents，等待两类连接池的 socket 关闭。
 - 图片路径不含代理域名、运行器端口、会话 token 或内存随机映射。修改 imageBase 后，旧路径未命中缓存的请求立即走新配置；已开始的请求完成它自己的配置快照。重启后同一路径仍可还原，不依赖之前抓取的数据驻留内存。
 - 原生客户端以相对路径为运行器图片缓存键；仅发请求时拼接当前运行器 baseUrl。不能用含临时端口的完整 URL 做稳定键。TMDB 尺寸或豆瓣路径规格不同的图片仍是不同缓存项。
 - 原生缓存淘汰、资源内容变化和正常失效策略不改变。图片响应使用 `Cache-Control: no-store`，不把上游 HTTP 缓存规则当成原生资源缓存身份。

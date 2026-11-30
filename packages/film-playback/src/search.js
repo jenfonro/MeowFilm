@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { stringifyJSONValue, isRawJSON } from '@meowfilm/runtime-bridge/json';
 import { NativeJsonProgram } from '@meowfilm/script-host/native-json';
-import { createSnapshotStream } from './sse.js';
+import { createSnapshotStream } from '@meowfilm/runtime-bridge/sse';
 import { mapWithConcurrency } from './concurrency.js';
 import { clone, codeOf, normalizeWorkKey, object, requireValue, text } from './identity.js';
 import { filmRuleFailure } from './rules.js';

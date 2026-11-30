@@ -3,10 +3,12 @@
 ## 所有权与装配
 
 `packages/film-playback` 是 App 本地的影视业务 owner。它借用已经装配的
-CatNode／source／pan／TMDB／豆瓣模块，负责规则、搜索聚合、匹配、候选排序、会话、数据缓存、
+CatNode／source／pan／TMDB／豆瓣模块，借用经装配期窄端口（`ready` 与固定操作集，不暴露模块表或方法名），负责规则、搜索聚合、匹配、候选排序、会话、数据缓存、
 历史、人工匹配、错误片源屏蔽、偏好及稳定内容身份注册。业务不连接 meowfilm-server 的登录、
 数据库或播放 API。收藏仍由现有客户端 owner 保存。规则执行与业务会话归 Node；
 规则配置及偏好的存储归属依是否注入原生设置区分。
+
+TMDB 有效查询归一化 `tmdbQuery` 归 `apps/runtime/modules/metadata/tmdb-query.mjs`，由装配注入 `PlaybackData`。网盘分享解析、媒体清单纯函数与 NFKC 来自 `@meowfilm/runtime-bridge`。
 
 未注入 `nativeSettings` 时，影视规则、偏好、历史、人工匹配和屏蔽由 `packages/film-playback` 的 Node owner 写入唯一 SQLite 数据库中的 typed 关系；规则、偏好、library 各按所属 owner revision/CAS 更新。每条历史与成员关系独立存储，分页读取不要求整库 JSON 物化。schema 不匹配或数据库损坏返回明确存储错误，不写入空库。
 
@@ -428,7 +430,7 @@ raw 保持准确单源／详情，不接受关联扩大。页面重进保当前�
 
 ## 观察与媒体反馈
 
-GET `/v1/film/events/<sessionId>?after=<sequence>` 返回：
+GET `/v1/film/events/<sessionId>?after=<sequence>` 的帧编码由 `@meowfilm/runtime-bridge/sse` 提供，见[公共运行器](runtime-bridge.md)。
 
 仅消费单值整数 `after`；未知查询项不参与观察位置，也不使有效订阅失败。
 

@@ -18,7 +18,7 @@ packages/script-host/
 packages/source-runtime/
   Node-independent Reader 规则、CatVod Spider adapter 与 capability ABI 2
 packages/runtime-bridge/
-  标准 Node HTTP、严格 JSON、取消和交换生命周期
+  标准 Node HTTP、严格 JSON、取消和交换生命周期；共享上游 HTTP 传输、SSE 快照流、NFKC、网盘分享解析与媒体清单纯函数
 packages/pan-runtime/、apps/runtime/modules/pan-runtime.mjs
   经 apps/runtime/entry.mjs 显式装配的内置网盘能力，不加载脚本引擎或额外 Worker
 packages/film-playback/
@@ -61,15 +61,17 @@ LX/source 用户脚本不能直接获得 Node 对象、任意宿主 callable、�
 
 Promise reaction、原生 await、异步迭代和清理回调保留登记任务身份。旧 A 延续由 B 唤醒时仍属于 A，不能借 B 的能力。私有任务入口在 SDK 初始化捕获后、用户代码执行前移除；不包装公开 Promise.then、不增添微任务或改变标准排队顺序。LX 特权存储始终使用显式请求 context，不由 ambient task identity 授权。
 
-异步生成器排队请求独立保存执行 owner，切换请求时同步切换取消与截止控制，不以权限身份替代执行控制；既有取消收尾时限不变。跨环境数组复制定义自身数据元素，不触发继承 setter；业务 JSON 和内部 typed bytes 契约不变。
+异步生成器排队请求独立保存执行 owner，切换请求时同步切换截止控制，不以权限身份替代执行控制；调用方取消只停止等待，调用在引擎内继续完成。跨环境数组复制定义自身数据元素，不触发继承 setter；业务 JSON 和内部 typed bytes 契约不变。
+
+Node↔原生、原生↔QuickJS core、core↔guest、Node↔Worker 各保留一次跨界复制；JS 层不再对 payload/result/settings 整树复制，`SourceSession.invoke` 接管入参所有权。LX 数字投影仅复制含 RawJSON 变化的容器以保留请求原文；DOM 编码与水合的语义转换保留。
 
 源码不设人为字节上限；QuickJS 栈边界和 Reader 解析预算保持独立的执行契约。运行器已删除 `maxMemoryBytes`、引擎内存额度、派生宿主 body/算法/state 配额、耗尽标记及内存超限自动重启；没有 Infinity、极大值或 nullable 开关伪装保留。普通网络体、ABI bytes、JSON 和变量不套 Reader 解析额度。可报告分配失败、取消、超时和资源释放仍需处理，不保证系统 OOM 仅影响单实例。
 
 保留真实内存观测：原生 QuickJS 使用实际引擎统计，Cat 使用 Node/V8 的含义，RSS 是进程级值；重叠统计不可相加。不将旧配额减 heap 伪装为 `os.freemem()`，也不把取消额度当作性能优化证据。
 
-初始化和调用等待的现有截止保留：LX 初始化 5 秒、请求 60 秒，source 初始化/请求 60 秒、清理 3 秒，LX 清理预算保持 100 ms。主控能取消卡死执行；QuickJS interrupt 由所属原生执行线程观察，Cat 等待真实 Worker exit。没有新增单段同步计算时限、后台心跳或配额重启。停用/卸载/更新/关闭先触达实际初始化所有者，再等有序修改和真实退出。`stats()` 返回事实快照，不阻塞执行线程。
+初始化和调用等待的现有截止保留：LX 初始化 5 秒、请求 60 秒，source 初始化/请求 60 秒、清理 3 秒，LX 清理预算保持 100 ms。主控能在调用方声明的截止、停用与关闭时中断卡死执行；QuickJS interrupt 由所属原生执行线程观察，Cat 等待真实 Worker exit。后台执行不设时间切片，没有新增单段同步计算时限、后台心跳或配额重启。停用/卸载/更新/关闭先触达实际初始化所有者，再等有序修改和真实退出。`stats()` 返回事实快照，不阻塞执行线程。
 
-请求取消或到期立即撤销其能力权限与结果交付。原生执行中仍可运行的收尾沿用该协议的清理预算：窗口内结束则保留实例和状态，持续执行超窗才终止该实例；正常未取消计算不受此窗口限制。没有可执行工作时不等满预算，尚未 resolve 的 Promise 本身不构成卡死。旧 reaction 后来由 B 唤醒仍保留旧身份与权限失效事实，执行受 B 的有效调用控制，不能借 B 的权限恢复已撤销能力。
+调用方的取消只让调用方停止等待，引擎内的调用照常执行完毕，不撤销权限、不中断；仅停用、重启、外部关闭、退出（`Engine::Stop`）与调用方声明的截止才中断。截止命中后的原生收尾沿用该协议的清理预算，原生失败仍终止并重建实例。旧 reaction 后来由 B 唤醒仍保留旧身份，不能借 B 的能力。
 
 ## HTTP 与源码管理
 
@@ -77,7 +79,7 @@ Promise reaction、原生 await、异步迭代和清理回调保留登记任务�
 
 完整候选按 installation/sourceRevision 拥有，无续传、TTL、token 或全版本缓存。字段/身份/CAS 前置拒绝不消费候选，试运行失败释放，精确版本不存在明确失败；不偷偷执行最新候选。安装内容 hash 只计算一次复用，source 原始上传与规范化执行内容身份分别保留。Cat 的实际文件来源和 settings 仍按其安装事务落盘。
 
-HTTP 取消以 abort 或未完成响应 close 传播；正常 finish 不误取消。取消 fence、协议截止、实例退休和物理排空分别核对。忽略 signal 的 I/O 保持归属，无法确认清理时返回安全清理错误。明确媒体代理保持流式、Range、必要头、背压、取消与已有地址映射；普通脚本上游仍按 SDK 自身语义处理，不被自动改为媒体流。
+HTTP 取消以 abort 或未完成响应 close 传播；正常 finish 不误取消。协议截止、实例退休和物理排空分别核对。忽略 signal 的 I/O 保持归属，无法确认清理时返回安全清理错误。明确媒体代理保持流式、Range、必要头、背压、取消与已有地址映射；普通脚本上游仍按 SDK 自身语义处理，不被自动改为媒体流。
 
 ## v2 特权存储
 
@@ -89,9 +91,9 @@ lx.on(lx.EVENT_NAMES.request, async (payload, context) => {
 });
 ```
 
-`context.storage.get/set/delete` 绑定调用 ID、site、installation、generation 及 read/write 权限，跨 await 保持同一身份。请求结束、取消或退休后旧引用失效。全局 `meow` 只提供 config；startup/background 不获得隐式存储授权，即使另一请求活跃也不能借用。Node AsyncLocalStorage 不能推断 guest Promise 的特权。
+`context.storage.get/set/delete` 绑定调用 ID、site、installation、generation 及 read/write 权限，跨 await 保持同一身份。引擎内的调用结束或实例退休后旧引用失效（调用方取消不撤销）。全局 `meow` 只提供 config；startup/background 不获得隐式存储授权，即使另一请求活跃也不能借用。Node AsyncLocalStorage 不能推断 guest Promise 的特权。
 
-私有 KV 由音乐模块在 `<dataRoot>/music` 中持久保存，不再通过客户端 grant 或反向存储 RPC；运行器在处理器有效请求内提供读写权限，旧 context 在请求结束、取消或退休后失效。KV 不设文档大小和键数配额，仍逐值校验 JSON 并原子保存。详见 [音乐脚本契约](music-script-runtime.md)。
+私有 KV 由音乐模块在 `<dataRoot>/music` 中持久保存，不再通过客户端 grant 或反向存储 RPC；运行器在处理器有效请求内提供读写权限，旧 context 在引擎内的调用结束或实例退休后失效（调用方取消不撤销）。KV 不设文档大小和键数配额，仍逐值校验 JSON 并原子保存。详见 [音乐脚本契约](music-script-runtime.md)。
 
 ## 网络与 Cat 持久资源
 

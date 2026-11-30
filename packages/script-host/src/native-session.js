@@ -2,8 +2,8 @@ import { NativeEngine } from './native-engine.js';
 import { LXAdapterOwner } from './lx-native-adapters.js';
 import { lxPayload } from './lx-capabilities.js';
 import { realmSource } from './realm.js';
-import { ResourceScope } from './scope.js';
-import { clone, fault, requireValue } from './errors.js';
+import { ResourceScope, raceSignal } from './scope.js';
+import { fault, requireValue } from './errors.js';
 
 const nativeError = error => fault(error?.code ?? 'SCRIPT_EXCEPTION');
 
@@ -69,33 +69,22 @@ export class NativeSession extends LXAdapterOwner {
     scope.requestId = ++this.nextId;
     scope.associationId = associationId ?? `invocation:${scope.requestId}`;
     this.invocations.set(scope.requestId, scope);
-    let interrupted = false;
-    let detach = () => {};
-    if (signal) {
-      const abort = () => scope.close(fault('CANCELLED'));
-      if (signal.aborted) abort();
-      else {
-        signal.addEventListener('abort', abort, { once: true });
-        detach = () => signal.removeEventListener('abort', abort);
-      }
-    }
+    let settled = Promise.resolve();
     try {
       scope.assertOpen();
-      const result = await scope.race(this.engine.call('dispatch', [scope.requestId, payload], {
-        scope: scope.requestId, signal: scope.signal,
-        timeoutMs: timeoutMs ?? this.limits.requestTimeoutMs,
-      }));
+      const call = this.engine.call('dispatch', [scope.requestId, payload], {
+        scope: scope.requestId, timeoutMs: timeoutMs ?? this.limits.requestTimeoutMs,
+      });
+      settled = call.then(() => {}, () => {});
+      const result = await raceSignal(signal ? AbortSignal.any([signal, scope.signal]) : scope.signal,
+        call, 'CANCELLED');
       this.assertLive();
       scope.assertOpen();
-      return clone(result);
+      return result;
     } catch (error) {
-      interrupted = scope.signal.aborted || error?.code === 'CANCELLED' || error?.code === 'TIMEOUT';
       throw scope.signal.aborted ? scope.reason : nativeError(error);
     } finally {
-      detach();
-      scope.close();
-      this.invocations.delete(scope.requestId);
-      if (this.live && interrupted) this.engine.call('retire', [scope.requestId]).catch(() => {});
+      settled.then(() => { scope.close(); this.invocations.delete(scope.requestId); });
     }
   }
 

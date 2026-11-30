@@ -94,7 +94,9 @@ The new runtime implementation remains application source under GPL-3.0-only.
   `https://github.com/sqlite/sqlite/blob/version-3.53.3/LICENSE.md`.
   SQLite's build-only third-party configuration scripts are not distributed.
 - iOS ships one `MeowSQLite.framework` shared by the Swift repositories and the
-  embedded Node binding. Its public-domain SQLite 3.53.4 amalgamation comes
+  embedded Node storage binding `MeowStorageNative.framework`
+  (`packages/storage/native/sqlite-storage.cc`); `MeowScriptHost.framework`
+  no longer links SQLite. Its public-domain SQLite 3.53.4 amalgamation comes
   from `https://www.sqlite.org/2026/sqlite-amalgamation-3530400.zip`. The
   source hashes and compile options are recorded in `native/SQLite/sqlite.json`.
 
@@ -996,3 +998,17 @@ the still-unverified final binary/distribution legally or technically accepted.
   by the novel reader for DirectWrite text layout and GPU page surfaces.
 - License text: `Win2D-MIT.txt` (upstream `LICENSE.txt`), included in the
   Windows license manifest.
+
+## Unicode Character Database 17.0.0 — NFKC data (Unicode License V3)
+
+- Source: `UnicodeData.txt` and `DerivedNormalizationProps.txt` from
+  `https://www.unicode.org/Public/17.0.0/ucd/`; exact SHA-256 values are locked in
+  `scripts/shared/nfkc-data.json`.
+- Copyright © 1991-2025 Unicode, Inc.
+- `packages/runtime-bridge/src/nfkc-data.js` is generated from those files by
+  `scripts/shared/generate-nfkc-data.mjs`. The normalization algorithm was
+  independently implemented following Unicode Standard Annex #15; no third-party
+  algorithm code was copied.
+- License text: `Unicode-3.0.txt`, shared with the native Unicode tables and
+  included in the Windows license manifest and iOS application resources.
+  Node's ICU notices do not replace this data attribution.

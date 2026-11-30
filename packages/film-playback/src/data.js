@@ -1,11 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { decodePanResource } from '@meowfilm/script-host/cat-output';
-import { normalizeNFKC } from '@meowfilm/script-host/unicode';
+import { decodePanResource } from '@meowfilm/runtime-bridge/pan-resource';
+import { normalizeNFKC } from '@meowfilm/runtime-bridge';
 import { mediaVariants, normalizeDetail, stableFileIdentity } from './recognition.js';
 import { createRecognitionRules } from './rules.js';
 import { createMetadataCache } from './metadata-cache.js';
 import { metadataTTL } from './metadata-policy.js';
-import { tmdbQuery } from './metadata-query.js';
 import { mapWithConcurrency } from './concurrency.js';
 import { checkSource, clone, fail, identity, isIdentifier, object, parseSourceValue, requireValue,
   sourceRevision, text } from './identity.js';
@@ -17,8 +16,6 @@ const ADDRESS = 3 * 60_000;
 const MAX_TMDB_SEARCH_PAGES = 5;
 const MAX_METADATA_DETAIL_CONCURRENCY = 4;
 const providers = ['baidu', 'quark', 'uc', 'tianyi', 'yidong'];
-const prefixes = { cat: 'cat.script.', source: 'source.runtime.', pan: 'pan.',
-  tmdb: 'tmdb.data.', douban: 'douban.data.' };
 const sourceErrorCodes = {
   INVALID_ARGUMENT: 'INVALID_REQUEST', HOST_CLOSED: 'CLOSED', SERVICE_CLOSED: 'CLOSED',
   STALE_SESSION: 'STALE_SOURCE', DISABLED: 'SOURCE_DISABLED', STARTING: 'CAPABILITY_UNAVAILABLE',
@@ -184,8 +181,8 @@ function tmdbRecordYear(record, kind) {
 }
 
 /** All values, timestamps and completeness live in the one injected cache. */
-export function createPlaybackData({ modules, cache, dataRoot, debug }) {
-  requireValue(modules instanceof Map && cache);
+export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, dataRoot, debug }) {
+  requireValue(object(providerPorts) && typeof normalizeTmdbQuery === 'function' && cache);
   const lifetime = new AbortController();
   const pending = new Set();
   const cacheOwner = { domain: 'film-data', owner: randomUUID() };
@@ -246,7 +243,7 @@ export function createPlaybackData({ modules, cache, dataRoot, debug }) {
   function call(id, operation, params, signal, dependencies, checkSchedule, context = {}) {
     checkSchedule?.();
     return start(dependencies, async ownedSignal => {
-      const handler = modules.get(id)?.methods?.[prefixes[id] + operation];
+      const handler = providerPorts[id]?.[operation];
       requireValue(typeof handler === 'function', 'CAPABILITY_UNAVAILABLE');
       const reply = await handler(params, { ...context, signal: ownedSignal });
       open(ownedSignal);
@@ -468,7 +465,7 @@ export function createPlaybackData({ modules, cache, dataRoot, debug }) {
   }
 
   async function isMetadataConfigured(provider, { signal, checkSchedule } = {}) {
-    if (!modules.has(provider)) return false;
+    if (!Object.hasOwn(providerPorts, provider)) return false;
     const cfg = await settings(provider, signal, checkSchedule);
     if (provider === 'tmdb') {
       const token = text(cfg.accessToken) || text(cfg.apiKey);
@@ -480,14 +477,14 @@ export function createPlaybackData({ modules, cache, dataRoot, debug }) {
   }
 
   async function hasDoubanCookie({ signal, checkSchedule } = {}) {
-    if (!modules.has('douban')) return false;
+    if (!Object.hasOwn(providerPorts, 'douban')) return false;
     const cfg = await settings('douban', signal, checkSchedule);
     return Boolean(text(cfg.cookie));
   }
 
   function configuredMetadataRequest(request, configuration) {
     return { ...request,
-      query: request.provider === 'tmdb' ? tmdbQuery(request.path, request.query, configuration) : request.query,
+      query: request.provider === 'tmdb' ? normalizeTmdbQuery(request.path, request.query, configuration) : request.query,
       settings: { revision: configuration.revision } };
   }
   async function getMetadata(request, { signal, completeness = 'complete', checkSchedule, refresh = false, requestedEpisode } = {}) {

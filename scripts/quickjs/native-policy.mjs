@@ -1,8 +1,11 @@
 import { iosTargetPolicy, lockedNodeHeaders } from './native-inputs.mjs';
+import { isDeepStrictEqual } from 'node:util';
 
 export const NATIVE_POLICY_PATH = 'scripts/script-host-native.json';
 export const NATIVE_ARTIFACT_PATH = 'packages/script-host/build/Release/script_host_native.node';
 export const NATIVE_RECEIPT_PATH = 'packages/script-host/build/Release/script-host-native.json';
+export const STORAGE_ARTIFACT_PATH = 'packages/storage/build/Release/storage_native.node';
+export const STORAGE_RECEIPT_PATH = 'packages/storage/build/Release/storage-native.json';
 export const SOURCE_SDK_PATH = 'packages/script-host/build/Release/source-sdk.js';
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -64,6 +67,14 @@ export function validateNativePolicy(policy) {
     && Array.isArray(policy.inputDirectories)
     && policy.inputDirectories.includes('packages/script-host/native'),
   'INVALID_NATIVE_POLICY', 'Native policy must list mandatory inputs and native input directories');
+  check(policy.storage?.artifact?.path === STORAGE_ARTIFACT_PATH
+    && policy.storage.artifact.manifest === STORAGE_RECEIPT_PATH
+    && Array.isArray(policy.storage.mandatoryInputs)
+    && policy.storage.mandatoryInputs.every(path => typeof path === 'string' && path.length > 0)
+    && policy.storage.mandatoryInputs.includes('packages/storage/binding.gyp')
+    && Array.isArray(policy.storage.inputDirectories)
+    && policy.storage.inputDirectories.join() === 'packages/storage/native',
+  'INVALID_NATIVE_POLICY', 'Native policy must pin the storage artifact, manifest, binding and native input directory');
   const nodeHeaders = lockedNodeHeaders(policy);
   check(typeof policy.build?.node === 'string' && semver.test(policy.build.node)
     && typeof policy.build?.nodeGyp === 'string' && policy.build.nodeGyp.length > 0
@@ -74,7 +85,8 @@ export function validateNativePolicy(policy) {
   'INVALID_NATIVE_POLICY', 'Native policy must pin build tools and Node headers');
   check(Array.isArray(policy.ios?.targets) && policy.ios.targets.length > 0
     && policy.ios.targets.every(entry => iosTargetPolicy(policy, entry.sdk, entry.arch) === entry)
-    && policy.ios.framework === 'MeowScriptHost.framework/MeowScriptHost'
+    && isDeepStrictEqual(policy.ios.frameworks,
+      ['MeowScriptHost.framework/MeowScriptHost', 'MeowStorageNative.framework/MeowStorageNative'])
     && policy.ios.cache === '.cache/ios-native'
     && typeof policy.ios.minimumOS === 'string' && policy.ios.minimumOS.length > 0
     && policy.ios.nodeMobilePolicy === 'scripts/ios/ios-node-mobile.json'

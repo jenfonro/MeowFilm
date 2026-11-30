@@ -58,7 +58,6 @@ struct Context;
 
 class Engine : public std::enable_shared_from_this<Engine> {
  public:
-  static constexpr int64_t kBackgroundSliceUs = 500 * 1000;
   napi_env env = nullptr;
   // One independent TSFN usage right per participant; napi_closing consumes it.
   napi_threadsafe_function producerMessages = nullptr, completionMessages = nullptr;
@@ -75,7 +74,6 @@ class Engine : public std::enable_shared_from_this<Engine> {
   void Start();
   void Join();
   void Admit(Command command);
-  bool Cancel(uint64_t id, const std::string& reason);
   void Stop(const std::string& reason);
   std::string StopReason();
   void Send(std::unique_ptr<Message> message);
@@ -111,10 +109,6 @@ class Engine : public std::enable_shared_from_this<Engine> {
   bool completingHost = false;
   bool preprocessing = false, crossingGuest = false;
   bool allowDeadlineControl = false;
-  int64_t backgroundBurstUs = 0;
-  std::chrono::steady_clock::time_point backgroundStepStart{};
-  bool inBackgroundStep = false;
-  bool backgroundTimedOut = false;
   size_t maxStackBytes;
   int64_t cleanupTimeoutMs;
   std::string stopReason = "STALE_SESSION";
@@ -152,9 +146,6 @@ class Engine : public std::enable_shared_from_this<Engine> {
   void WatchAdmission(Control* control);  // mutex held
   void DispatchAdmission(Control* control);  // mutex held
   bool ShouldInterrupt();  // Owner thread; no queue access or locking.
-  void StartBackgroundStep();
-  void EndBackgroundStep();
-  bool BackgroundExpired() const;
   static void BudgetCheck(void* opaque);
   BridgeBudget MakeBudget();
   void Execute(Command command);

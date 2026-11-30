@@ -132,13 +132,10 @@ export class NativeEngine {
         this.native.invoke(id, method, args, scope, timeoutMs);
         if (signal) {
           abort = () => {
-            const code = signal.reason?.code === 'TIMEOUT' ? 'TIMEOUT' : 'CANCELLED';
-            if (this.native.cancel(id, code)) {
-              const entry = this.pending.get(id);
-              if (entry) {
-                this.pending.delete(id);
-                entry.reject(fault(code));
-              }
+            const entry = this.pending.get(id);
+            if (entry) {
+              this.pending.delete(id);
+              entry.reject(fault(signal.reason?.code === 'TIMEOUT' ? 'TIMEOUT' : 'CANCELLED'));
             }
           };
           signal.addEventListener('abort', abort, { once: true });

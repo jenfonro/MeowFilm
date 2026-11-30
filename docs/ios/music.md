@@ -40,7 +40,7 @@
   管理地址、类型、平台声明和检测由公共模块持有；iOS 管理与选源见[音源管理与选源](music-sources.md)。
 - 自动与手动调用继续核对 installation、generation、site 和录音；HTTP 音频升级 HTTPS，不新增 ATS 豁免，实测音质不由请求推断。
 - `MusicNativeLyrics` 通过共同平台 client 消费规范歌词；通用时间轴和呈现仍在原生，脚本 lyric 的既有回退继续经 `NativeMusicScriptService`。专有格式转换和平台 HTTP 不在 Swift 重复实现。
-- App 内嵌 Node Mobile 18.20.4、`MeowScriptHost.framework` 与公共运行器；aggregate 的九模块和方法见[运行器装配](../runtime/music-platform.md)。原生官方平台业务借用同一个 runtime，第三方音乐脚本仍按实际调用／检测执行。
+- App 内嵌 Node Mobile 18.20.4、`MeowScriptHost.framework`、`MeowStorageNative.framework` 与公共运行器；aggregate 的九模块和方法见[运行器装配](../runtime/music-platform.md)。原生官方平台业务借用同一个 runtime，第三方音乐脚本仍按实际调用／检测执行。
 - 公共运行器启动失败会使平台联网请求及脚本不可用，但不改写原生曲库或凭据；关闭／不可恢复退出后本次运行不自动重启。音乐脚本服务关闭只取消并排空自身调用，不向共享运行器重复发送模块关闭。App 退役时同时停止运行器与其借用者，运行器统一关闭模块、listener、工作线程及启动通道，并等待 `node_start` 返回；HTTP 成功回执本身不代表 Node 已退出。
 
 ## 曲库与网络歌单
@@ -134,7 +134,7 @@
 
 ## 当前持久数据与服务契约
 
-`NativeMusicService` 通过 `MusicNativeLibraryDatabase` 借用 App 的永久 `SQLiteDatabase`（Application Support 下 `meowfilm/storage-v1/meowfilm-data.sqlite3`），可重建缓存（首页快照、来源发现、展示资源、音频缓存、调色板、高潮缓存）使用物理分离的缓存库 `meowfilm/storage-v1/meowfilm-cache.sqlite3`。Swift 与内嵌 Node 同时链接锁定的 `MeowSQLite.framework`；不使用系统 sqlite3。`music_songs` 保存类型化单曲资料及统一录音匹配键 `match_key`，`music_song_sources` 与子关系保存唯一 sourceKey、永久歌曲归属、原有顺序和来源 musicInfo，`music_play_contexts` 对队列、历史与相似推荐的播放上下文做内容寻址去重。已登记来源先查唯一来源索引，只有未知来源才按既定录音算法查候选；永久 UUID、酷狗变体、固定基准时长和来源不重绑规则不变。
+`NativeMusicService` 通过 `MusicNativeLibraryDatabase` 借用 App 的永久 `SQLiteDatabase`（Application Support 下 `meowfilm/storage-v1/meowfilm-data.sqlite3`），可重建缓存（首页快照、来源发现、展示资源、音频缓存、调色板、高潮缓存）使用物理分离的缓存库 `meowfilm/storage-v1/meowfilm-cache.sqlite3`。Swift（`MeowStorage`）与内嵌 Node 的 `MeowStorageNative.framework` 同时链接锁定的 `MeowSQLite.framework`；不使用系统 sqlite3。`music_songs` 保存类型化单曲资料及统一录音匹配键 `match_key`，`music_song_sources` 与子关系保存唯一 sourceKey、永久歌曲归属、原有顺序和来源 musicInfo，`music_play_contexts` 对队列、历史与相似推荐的播放上下文做内容寻址去重。已登记来源先查唯一来源索引，只有未知来源才按既定录音算法查候选；永久 UUID、酷狗变体、固定基准时长和来源不重绑规则不变。
 
 library／queue／history／playback／feedback／fmSelections／catalogSource 控制状态分别保存在永久库的纯强类型关系中（全服务链路零 `MJ`、零整区文档翻译壳、零写入前整表回读 Diff；播放反馈设置、FM 选择、录音排除与译文/位置状态分别落至 `ios_music_feedback_settings`、`ios_music_fm_selections`、`ios_music_recording_exclusions` 与 `ios_music_playback_state`），不存控制 JSON。歌曲、来源、实际变化的控制关系与纯整数 `owner_revisions` CAS 进入同一短 SQLite WAL 事务。只读与重复采用不写行，不重建全库索引；K 条资料变化只读取／验证／维护相关记录。显式整库封面策略重选才枚举歌曲。候选只在本事务内可见，失败或提交前取消由 SQLite WAL 事务天然回滚。
 

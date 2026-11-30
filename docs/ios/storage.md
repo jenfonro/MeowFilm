@@ -5,7 +5,7 @@ iOS App 的内部业务数据和结构化缓存物理分离为 Application Suppo
 - **永久数据与运行态库 `meowfilm/storage-v1/meowfilm-data.sqlite3`**（`application_id = 0x4D464442`、`synchronous = FULL`）
 - **可重建缓存库 `meowfilm/storage-v1/meowfilm-cache.sqlite3`**（`application_id = 0x4D464348`、`synchronous = NORMAL`）
 
-`MeowfilmResources` 打开双库（`SQLiteDatabase.openData` 与 `SQLiteDatabase.openCache`）后，将对应角色的 `SQLiteDatabase` 显式交给各原生 owner；受信 Node runtime（`apps/ios/runtime/bootstrap.mjs` 显式传入 `target: 'ios'`）通过 App 私密启动描述符和原生异步 SQLite binding（`packages/script-host/native/sqlite-storage.cc`）打开同一对路径。两端使用各自的平台 SQLite driver，但共享同一对 iOS schema SQL、identity 和数据根。schema 不匹配、损坏或不支持的当前格式会阻止启动，不会探测、迁移、兼容或删除旧数据。
+`MeowfilmResources` 打开双库（`SQLiteDatabase.openData` 与 `SQLiteDatabase.openCache`）后，将对应角色的 `SQLiteDatabase` 显式交给各原生 owner；受信 Node runtime 经 `startRuntimeOnChannel` 构造 `createStorageHost({ target: 'ios', driver: createNativeStorageDriver })`，通过 App 私密启动描述符和原生异步 SQLite binding（`packages/storage/native/sqlite-storage.cc`）打开同一对路径；Node 侧经 `@meowfilm/storage/native` 的 iOS 驱动加载 `MeowStorageNative.framework`。两端使用各自的平台 SQLite driver，但共享同一对 iOS schema SQL、identity 和数据根。schema 不匹配、损坏或不支持的当前格式会阻止启动，不会探测、迁移、兼容或删除旧数据。
 
 ## 数据模型与 owner
 
@@ -40,11 +40,11 @@ iOS 专属双库关系模式按数据库角色与职责分层位于 `packages/st
 
 ## 事务、性能与生命周期
 
-`SQLiteDatabase` 与 `packages/script-host/native/sqlite-storage.cc` 执行相同的 PRAGMA 基准：`busy_timeout=5000`、`trusted_schema=OFF`、`foreign_keys=ON`、`journal_mode=WAL`、`synchronous=FULL`（`data` 库）/`NORMAL`（`cache` 库）、`wal_autocheckpoint=0`、`auto_vacuum=INCREMENTAL`、`temp_store=MEMORY`、`cache_size=-16384`，并通过 `application_id`、`user_version = 1` 与 `storage_identity.schema_hash` 核对 schema 身份。错误分类将 `SQLITE_CONSTRAINT (19)` 统一映射为 `.constraint` / `STORAGE_CONSTRAINT`。
+`SQLiteDatabase` 与 `packages/storage/native/sqlite-storage.cc` 执行相同的 PRAGMA 基准：`busy_timeout=5000`、`trusted_schema=OFF`、`foreign_keys=ON`、`journal_mode=WAL`、`synchronous=FULL`（`data` 库）/`NORMAL`（`cache` 库）、`wal_autocheckpoint=0`、`auto_vacuum=INCREMENTAL`、`temp_store=MEMORY`、`cache_size=-16384`，并通过 `application_id`、`user_version = 1` 与 `storage_identity.schema_hash` 核对 schema 身份。错误分类将 `SQLITE_CONSTRAINT (19)` 统一映射为 `.constraint` / `STORAGE_CONSTRAINT`。
 
-- **WAL 读写分离**：`SQLiteDatabase` 与 `packages/script-host/native/sqlite-storage.cc` 均采用真正双连接 WAL 读写分离：串行写线程持有读写连接处理写事务与维护；独立只读线程持有只读连接（`SQLITE_OPEN_READONLY` + `PRAGMA query_only=ON`）处理并发 `query`/`snapshot`，不与写事务互斥；写事务内重入只读调用自动复用当前写连接以保持读己所写。
+- **WAL 读写分离**：`SQLiteDatabase` 与 `packages/storage/native/sqlite-storage.cc` 均采用真正双连接 WAL 读写分离：串行写线程持有读写连接处理写事务与维护；独立只读线程持有只读连接（`SQLITE_OPEN_READONLY` + `PRAGMA query_only=ON`）处理并发 `query`/`snapshot`，不与写事务互斥；写事务内重入只读调用自动复用当前写连接以保持读己所写。
 - **Prepared Statement LRU 缓存**：`SQLiteDatabase` 的读写连接及 `sqlite-storage.cc` 均维护有界 Prepared Statement LRU 缓存（上限 256 条、SQL ≤ 4096 字节、跳过 `PRAGMA`），复用句柄并在连接关闭前统一 `sqlite3_finalize`。
-- **单进程沙箱简化边界**：iOS 原生 `SQLiteDatabase` 与 `RawResourceDirectory` 依托 iOS App 沙箱单进程隔离与 SQLite WAL / `busy_timeout=5000`，不再执行宿主级的 `O_NOFOLLOW` / `chmod 0o600` / inode / `st_nlink` / `flock` 锁文件与手工写队列字节配额（`ownedBytes`）；每 64 次提交执行一次 `wal_checkpoint(PASSIVE)` 与增量 vacuum。
+- **单进程沙箱简化边界**：iOS 原生 `SQLiteDatabase` 与 `RawResourceDirectory` 依托 iOS App 沙箱单进程隔离与 SQLite WAL / `busy_timeout=5000`，不再执行宿主级的 `O_NOFOLLOW` / `chmod 0o600` / inode / `st_nlink` / `flock` 锁文件与手工写队列字节配额（`ownedBytes`）；每 64 次提交执行一次 `wal_checkpoint(PASSIVE)` 与增量 vacuum。Node 侧 iOS binding（`sqlite-storage.cc`）同样不做请求数/字节准入，由 `@meowfilm/storage` 的读写车道只排队、不设上限。
 - **生命周期**：短事务只读取和更改对应实体及关系；无变化更新不增加 WAL。关闭先拒绝新任务、排空已受理事务、释放全部缓存语句并关闭双库连接，不在关闭时执行 checkpoint／vacuum。
 
 图片、音频和脚本源码字节不塞入 SQLite（在线歌词行/词保存在缓存库 `cached_music_lyrics*`）。原始资源目录（`resources-v1/`，含 `music-images`、`music-audio`）与应用统一临时目录（`<dataRoot>/tmp`，承载导入导出临时文件并在每次冷启动自动清扫）均标记 `isExcludedFromBackup = true`（不进入 iCloud 备份）。缓存库故障不能触发删除或重建永久数据库。WAL 是单机本地事务机制，不表示跨设备多主或服务器集群高可用。

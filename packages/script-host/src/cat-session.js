@@ -9,10 +9,16 @@ import { ScriptServices } from './script-services.js';
 import { PanInterceptor } from './pan-interceptor.js';
 import { ResourceScope } from './scope.js';
 import { clone, deferred, fault, requireValue, safeError } from './errors.js';
-import { normalizeCatOutput, decodePanResource, addExtension, mergeExtension,
+import { normalizeCatOutput, addExtension, mergeExtension,
   ownedExtension, extensionKey, providerEnabled, parseM3U8Metadata } from './cat-output.js';
+import { decodePanResource } from '@meowfilm/runtime-bridge/pan-resource';
 import { isLoopbackHost } from './network-boundary.js';
 import { describeScriptError } from './script-diagnostic.js';
+
+function resourceOf(id) {
+  try { return decodePanResource(id); }
+  catch { throw fault('INVALID_ARGUMENT'); }
+}
 
 function fixedOriginURL(origin, path, search = '', hash = '') {
   requireValue(typeof path === 'string' && path.startsWith('/'), 'INVALID_ARGUMENT');
@@ -90,7 +96,7 @@ export class CatSession {
   }
   applySettings(value) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return;
-    this.settings.value = cloneJSONValue(value);
+    this.settings.value = value;
   }
   applyAggregate({ port } = {}) {
     requireValue(Number.isSafeInteger(port) && port > 0, 'INVALID_ARGUMENT');
@@ -664,7 +670,7 @@ export class CatSession {
     requireValue(site && this.capabilities[siteId].actions.includes(operation),
       'CAPABILITY_UNAVAILABLE');
     const siteOrigin = new URL(site.api).origin;
-    const settings = cloneJSONValue(this.settings.value);
+    const settings = this.settings.value;
     const scope = new ResourceScope(this.root.signal, timeoutMs ?? this.limits.requestTimeoutMs);
     scope.siteId = siteId; scope.requestId = ++this.nextId;
     scope.settings = settings;
@@ -679,7 +685,7 @@ export class CatSession {
         listening = true;
       }
       const resource = operation === 'play' && payload && typeof payload === 'object'
-        ? decodePanResource(payload.id) : null;
+        ? resourceOf(payload.id) : null;
       if (resource) {
         requireValue(providerEnabled(settings, resource.provider), 'CAPABILITY_UNAVAILABLE');
         requireValue(resource.installationId === this.installationId && resource.siteId === siteId,

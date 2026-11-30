@@ -8,7 +8,9 @@ import sys
 
 # App source directories are declared by the project generator, not duplicated here.
 import runpy
-APPLICATION_DIRECTORIES = set(runpy.run_path(str(Path(__file__).with_name("generate-ios-project.py")))["APPLICATION_DIRECTORIES"])
+project_generator = runpy.run_path(str(Path(__file__).with_name("generate-ios-project.py")))
+APPLICATION_DIRECTORIES = set(project_generator["APPLICATION_DIRECTORIES"])
+NATIVE_FRAMEWORKS = project_generator["NATIVE_FRAMEWORKS"]
 SHARED_TARGETS = {"MeowContracts", "MeowJSON", "MeowDebug", "MeowStorage", "MeowAccounts", "MeowAudio", "MeowPlayback", "MeowPlaybackVideo", "MeowUI", "MeowRuntime"}
 # Native packages linked by the current client.
 LOCAL_PRODUCTS = {
@@ -68,30 +70,34 @@ def application_membership(base, project_text):
 
 
 def runtime_membership(project_text):
-    """The App owns one embedded MeowScriptHost framework."""
+    """The App owns the native frameworks declared by the build policy."""
     failures = []
     objects = dict(re.findall(r"^\s*([A-F0-9]{24}) = \{ (.*) \};$", project_text, re.M))
-    references = [key for key, text in objects.items() if "isa = PBXFileReference;" in text
-                  and "name = MeowScriptHost.framework;" in text]
-    if len(references) != 1:
-        return ["Expected one MeowScriptHost framework reference"]
-    reference = references[0]
-    expected = "../../.cache/ios-native/$(MEOW_RUNTIME_SDK)-$(MEOW_RUNTIME_ARCH)/MeowScriptHost.framework"
-    if f'path = "{expected}";' not in objects[reference]:
-        failures.append("Script host framework must use the selected SDK/architecture input")
-    builds = [key for key, text in objects.items() if "isa = PBXBuildFile;" in text
-              and f"fileRef = {reference};" in text]
-    if len(builds) != 1 or "CodeSignOnCopy" not in objects[builds[0]]:
-        return failures + ["Script host framework must have one signed embed build file"]
-    build = builds[0]
-    phases = [key for key, text in objects.items()
-              if re.search(r"\b" + build + r"\b", text) and "isa = PBXBuildFile;" not in text]
-    if len(phases) != 1 or "isa = PBXCopyFilesBuildPhase;" not in objects[phases[0]] or "dstSubfolderSpec = 10;" not in objects[phases[0]]:
-        return failures + ["Script host framework must only join Embed Frameworks"]
-    owners = [text for text in objects.values() if "isa = PBXNativeTarget;" in text
-              and phases[0] in text]
-    if len(owners) != 1 or "name = Meowfilm;" not in owners[0]:
-        failures.append("Only the App may embed MeowScriptHost")
+    for name in NATIVE_FRAMEWORKS:
+        references = [key for key, text in objects.items() if "isa = PBXFileReference;" in text
+                      and f"name = {name}.framework;" in text]
+        if len(references) != 1:
+            failures.append(f"Expected one {name} framework reference")
+            continue
+        reference = references[0]
+        expected = f"../../.cache/ios-native/$(MEOW_RUNTIME_SDK)-$(MEOW_RUNTIME_ARCH)/{name}.framework"
+        if f'path = "{expected}";' not in objects[reference]:
+            failures.append(f"{name} framework must use the selected SDK/architecture input")
+        builds = [key for key, text in objects.items() if "isa = PBXBuildFile;" in text
+                  and f"fileRef = {reference};" in text]
+        if len(builds) != 1 or "CodeSignOnCopy" not in objects[builds[0]]:
+            failures.append(f"{name} framework must have one signed embed build file")
+            continue
+        build = builds[0]
+        phases = [key for key, text in objects.items()
+                  if re.search(r"\b" + build + r"\b", text) and "isa = PBXBuildFile;" not in text]
+        if len(phases) != 1 or "isa = PBXCopyFilesBuildPhase;" not in objects[phases[0]] or "dstSubfolderSpec = 10;" not in objects[phases[0]]:
+            failures.append(f"{name} framework must only join Embed Frameworks")
+            continue
+        owners = [text for text in objects.values() if "isa = PBXNativeTarget;" in text
+                  and phases[0] in text]
+        if len(owners) != 1 or "name = Meowfilm;" not in owners[0]:
+            failures.append(f"Only the App may embed {name}")
     return failures
 
 

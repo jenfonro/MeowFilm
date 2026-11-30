@@ -1,7 +1,9 @@
 import { openDatabase } from '@meowfilm/storage';
 import { nodeInserts } from '@meowfilm/storage/statements';
 import { encodeValueNodes, decodeValueNodes } from '@meowfilm/storage/values';
+import { isRawJSON, rawJSON } from '@meowfilm/runtime-bridge/json';
 
+const numbers = { isRawJSON, rawJSON };
 const MAX_CACHE_NODES = 65536;
 const fault = code => Object.assign(new Error(code), { code });
 
@@ -44,10 +46,10 @@ export function createMetadataStorage(dataRoot) {
     }
     let baseValue, summaryValue;
     try {
-      baseValue = decodeValueNodes(baseNodes, { rawNumbers: true });
+      baseValue = decodeValueNodes(baseNodes, { numbers });
       if (baseValue === undefined) throw fault('CACHE_ENTRY_CORRUPT');
       if (summaryNodes.length) {
-        summaryValue = decodeValueNodes(summaryNodes, { rawNumbers: true });
+        summaryValue = decodeValueNodes(summaryNodes, { numbers });
         if (summaryValue === undefined) throw fault('CACHE_ENTRY_CORRUPT');
       }
     } catch (error) {
@@ -71,12 +73,12 @@ export function createMetadataStorage(dataRoot) {
   async function save(key, state, estimatedBytes) {
     const request = state.request;
     const at = Date.now();
-    const baseNodes = encodeValueNodes(state.value, { maxNodes: MAX_CACHE_NODES });
+    const baseNodes = encodeValueNodes(state.value, { maxNodes: MAX_CACHE_NODES, numbers });
     let summaryNodes = [];
     if (state.summaryValue !== undefined) {
       const remainingNodes = MAX_CACHE_NODES - baseNodes.length;
       if (remainingNodes <= 0) throw fault('STORAGE_RESULT_LIMIT');
-      summaryNodes = encodeValueNodes(state.summaryValue, { maxNodes: remainingNodes });
+      summaryNodes = encodeValueNodes(state.summaryValue, { maxNodes: remainingNodes, numbers });
     }
     const statements = [
       { sql: 'DELETE FROM metadata_cache_entries WHERE cache_key=?', params: [key] },

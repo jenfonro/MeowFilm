@@ -1,6 +1,6 @@
 import { Socket } from 'node:net';
 import { BridgeError } from '@meowfilm/runtime-bridge';
-import { createDesktopStorageDriver } from '@meowfilm/script-host/storage';
+import { createDesktopStorageDriver } from '@meowfilm/storage/native';
 import {
   startRuntimeOnChannel,
   reportChannelStartFailure,

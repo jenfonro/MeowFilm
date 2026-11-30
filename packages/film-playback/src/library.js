@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { openDatabase } from '@meowfilm/storage';
-import { upsert } from '@meowfilm/storage/statements';
+import { upsert, readOwnerRevision, commitOwnerRevision } from '@meowfilm/storage/statements';
 import { defaultPreferences } from './policy.js';
 import { cloneJSONValue } from '@meowfilm/runtime-bridge/json';
 import { identity, fields, freeze, isIdentifier, normalizeWorkKey, object, requireValue, text, fail, workTargetId } from './identity.js';
@@ -316,7 +316,7 @@ export function createPlaybackLibrary({ dataRoot, nativePreferences } = {}) {
 
   const ready = (async () => {
     const [state, manual, blocks, preview, prefs, items] = await database.snapshot([
-      { sql: 'SELECT revision FROM owner_revisions WHERE owner=?', params: [OWNER], rows: true },
+      readOwnerRevision(OWNER),
       { sql: `SELECT ${manualColumns.join(',')} FROM film_manual_matches ORDER BY position_order`, rows: true },
       { sql: `SELECT ${blockColumns.join(',')} FROM film_blocked_sources ORDER BY position_order`, rows: true },
       { sql: 'SELECT position_order,target_id FROM film_preview_targets ORDER BY position_order', rows: true },
@@ -410,13 +410,12 @@ export function createPlaybackLibrary({ dataRoot, nativePreferences } = {}) {
         const next = cloneJSONValue(controlInput(draft, committed, !!nativePreferences));
         const changes = buildMutations(committed, next);
         if (!changes.length) return snapshot();
-        const gate = revision
-          ? { sql: 'UPDATE owner_revisions SET revision=revision+1 WHERE owner=? AND revision=?', params: [OWNER, revision], expectChanges: 1 }
-          : { sql: 'INSERT INTO owner_revisions(owner,revision) VALUES(?,1) ON CONFLICT(owner) DO NOTHING', params: [OWNER], expectChanges: 1 };
+        const gate = commitOwnerRevision(OWNER, revision);
         try { await database.transaction([gate, ...changes]); }
         catch (error) {
           let current;
-          try { [current] = await database.query('SELECT revision FROM owner_revisions WHERE owner=?', [OWNER]); }
+          const { sql, params } = readOwnerRevision(OWNER);
+          try { [current] = await database.query(sql, params); }
           catch { throw error; }
           if ((current?.revision ?? 0) !== revision) throw fail('STORAGE_CHANGED');
           throw error;

@@ -9,12 +9,7 @@
   },
   "exports": {
     ".": "./src/index.js",
-    "./bootstrap": "./src/native-loader.js",
-    "./cat-output": "./src/cat-output.js",
-    "./media-manifest": "./src/media-manifest.js",
-    "./native-json": "./src/native-json.js",
-    "./storage": "./src/native-storage.js",
-    "./unicode": "./src/unicode.js"
+    "./native-json": "./src/native-json.js"
   },
   "main": "./src/index.js",
   "files": [

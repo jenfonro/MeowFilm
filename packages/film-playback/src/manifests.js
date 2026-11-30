@@ -1,7 +1,7 @@
 import { manifestFailure as failure, manifestAddress as address, hlsAttributes,
-  content, elements, localName, named, parseXML } from '@meowfilm/script-host/media-manifest';
+  content, elements, localName, named, parseXML } from '@meowfilm/runtime-bridge/media-manifest';
 export { compileDASHTemplate, decodeManifest, manifestFormat, rewriteDASH, rewriteHLS }
-  from '@meowfilm/script-host/media-manifest';
+  from '@meowfilm/runtime-bridge/media-manifest';
 
 function hlsValues(line) {
   const result = {};

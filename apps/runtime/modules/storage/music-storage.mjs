@@ -1,9 +1,11 @@
 import { isDeepStrictEqual } from 'node:util';
 import { openDatabase } from '@meowfilm/storage';
-import { upsert, nodeInserts } from '@meowfilm/storage/statements';
+import { upsert, nodeInserts, readOwnerRevision, commitOwnerRevision } from '@meowfilm/storage/statements';
 import { encodeValueNodes, decodeValueNodes } from '@meowfilm/storage/values';
+import { isRawJSON, rawJSON } from '@meowfilm/runtime-bridge/json';
 
 const OWNER = 'music.scripts';
+const numbers = { isRawJSON, rawJSON };
 const versionKeys = ['contentHash', 'bytes', 'version', 'author', 'description', 'homepage'];
 const versionColumns = ['hash', 'bytes', 'version', 'author', 'description', 'homepage'];
 const catalogColumns = [
@@ -55,7 +57,7 @@ function declarationStatements(id, declared) {
       });
     }
     const extras = Object.fromEntries(Object.entries(value).filter(([key]) => !['actions', 'qualitys'].includes(key)));
-    statements.push(...nodeInserts('music_script_declared_nodes', ['installation_id', 'site_id'], [id, site], encodeValueNodes(extras)));
+    statements.push(...nodeInserts('music_script_declared_nodes', ['installation_id', 'site_id'], [id, site], encodeValueNodes(extras, { numbers })));
   }
   return statements;
 }
@@ -78,7 +80,7 @@ export function createMusicStorage(dataRoot) {
 
   async function load() {
     const [state, installations, sites, actions, qualities, checks, nodes] = await database.snapshot([
-      { sql: 'SELECT revision FROM owner_revisions WHERE owner=?', params: [OWNER], rows: true },
+      readOwnerRevision(OWNER),
       { sql: `SELECT ${catalogColumns.join(',')} FROM music_script_installations ORDER BY position`, rows: true },
       { sql: 'SELECT installation_id,site_id,position,has_qualities FROM music_script_declared_sites ORDER BY installation_id,position', rows: true },
       { sql: 'SELECT installation_id,site_id,position,action FROM music_script_declared_actions ORDER BY installation_id,site_id,position', rows: true },
@@ -129,7 +131,7 @@ export function createMusicStorage(dataRoot) {
     const capabilities = Object.fromEntries(sites.map(site => [site.site_id, {
       actions: actions.filter(item => item.site_id === site.site_id).map(item => item.action),
       ...(site.has_qualities ? { qualitys: qualities.filter(item => item.site_id === site.site_id).map(item => item.quality) } : {}),
-      ...decodeValueNodes(nodes.filter(item => item.site_id === site.site_id), { rawNumbers: true }),
+      ...decodeValueNodes(nodes.filter(item => item.site_id === site.site_id), { numbers }),
     }]));
     return { contentHash: declared.contentHash, capabilities };
   }
@@ -137,10 +139,7 @@ export function createMusicStorage(dataRoot) {
   async function save(next) {
     const oldById = new Map(previous.installations.map((row, idx) => [row.id, { row, idx }]));
     const nextIds = new Set(next.installations.map(row => row.id));
-    const gate = previous.revision
-      ? { sql: 'UPDATE owner_revisions SET revision=? WHERE owner=? AND revision=?', params: [next.revision, OWNER, previous.revision], expectChanges: 1 }
-      : { sql: 'INSERT INTO owner_revisions(owner,revision) VALUES(?,?) ON CONFLICT(owner) DO NOTHING', params: [OWNER, next.revision], expectChanges: 1 };
-    const statements = [gate];
+    const statements = [commitOwnerRevision(OWNER, previous.revision)];
 
     for (const [id] of oldById) {
       if (!nextIds.has(id)) {
@@ -189,12 +188,12 @@ export function createMusicStorage(dataRoot) {
           { signal: input.signal, maxRows: Number.MAX_SAFE_INTEGER },
         );
         check();
-        return decodeValueNodes(nodes, { rawNumbers: true }) ?? null;
+        return decodeValueNodes(nodes, { numbers }) ?? null;
       }
       const changes = [{ sql: 'DELETE FROM music_script_kv_entries WHERE ' + where, params: scope }];
       if (operation === 'set') {
         changes.push({ sql: 'INSERT INTO music_script_kv_entries(installation_id,site_id,entry_key) VALUES(?,?,?)', params: scope });
-        changes.push(...nodeInserts('music_script_kv_nodes', ['installation_id', 'site_id', 'entry_key'], scope, encodeValueNodes(input.value)));
+        changes.push(...nodeInserts('music_script_kv_nodes', ['installation_id', 'site_id', 'entry_key'], scope, encodeValueNodes(input.value, { numbers })));
       }
       check();
       await database.transaction(changes, { signal: input.signal });

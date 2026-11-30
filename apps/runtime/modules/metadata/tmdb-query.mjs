@@ -1,4 +1,4 @@
-/** The same effective query keys both cached App reads and direct provider reads. */
+/** The same effective query keys both cached App reads and direct provider reads, injected into film data at assembly. */
 export function tmdbQuery(path, query, settings) {
   return {
     language: settings.language ?? 'zh-CN',

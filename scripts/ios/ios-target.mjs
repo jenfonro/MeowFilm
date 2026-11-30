@@ -20,15 +20,31 @@ export function iosArtifacts(target) {
   const directory = `.cache/ios-native/${selected.sdk}-${selected.xcframeworkArchitecture}`;
   return {
     directory,
-    framework: `${directory}/MeowScriptHost.framework`,
-    artifact: `${directory}/MeowScriptHost.framework/MeowScriptHost`,
-    info: `${directory}/MeowScriptHost.framework/Info.plist`,
-    receipt: `${directory}/build/Release/script-host-native.json`,
-    sdk: `${directory}/build/Release/source-sdk.js`,
-    catWebValues: `${directory}/build/Release/cat-web-values.cjs`,
-    exports: `${directory}/exports.json`,
+    scriptHost: {
+      framework: `${directory}/MeowScriptHost.framework`,
+      artifact: `${directory}/MeowScriptHost.framework/MeowScriptHost`,
+      info: `${directory}/MeowScriptHost.framework/Info.plist`,
+      receipt: `${directory}/build/Release/script-host-native.json`,
+      sdk: `${directory}/build/Release/source-sdk.js`,
+      catWebValues: `${directory}/build/Release/cat-web-values.cjs`,
+      exports: `${directory}/exports.json`,
+    },
+    storage: {
+      directory: `${directory}/storage`,
+      framework: `${directory}/MeowStorageNative.framework`,
+      artifact: `${directory}/MeowStorageNative.framework/MeowStorageNative`,
+      info: `${directory}/MeowStorageNative.framework/Info.plist`,
+      receipt: `${directory}/storage/build/Release/storage-native.json`,
+      exports: `${directory}/storage/exports.json`,
+    },
   };
 }
+
+export const IOS_CARRIERS = Object.freeze({
+  scriptHost: { name: 'MeowScriptHost', identifier: 'dev.meowfilm.script-host', links: [] },
+  storage: { name: 'MeowStorageNative', identifier: 'dev.meowfilm.storage-native',
+    links: ['@rpath/MeowSQLite.framework/MeowSQLite'] },
+});
 
 // The constructor adapter is version-specific; its dependency graph comes from the entry.
 export const IOS_CAT_WEB_VALUES = Object.freeze({
@@ -37,7 +53,7 @@ export const IOS_CAT_WEB_VALUES = Object.freeze({
     sha256: 'a6db8096b2707bc0102d256917d4d33f298ba36d8c3f25de067a2b5bb379db27' },
 });
 
-export function checkIOSMachO(bytes, target) {
+export function checkIOSMachO(bytes, target, carrier) {
   const fail = () => { throw Object.assign(new Error('iOS Mach-O target mismatch'), { code: 'NATIVE_TARGET_MISMATCH' }); };
   const selected = iosTarget(target.sdk, target.arch, target.minimumOS);
   const [major, minor] = selected.minimumOS.split('.').map(Number);
@@ -69,11 +85,11 @@ export function checkIOSMachO(bytes, target) {
   }
   if (offset !== end || builds !== 1
       || !dylibs.includes('@rpath/NodeMobile.framework/NodeMobile')
-      || !dylibs.includes('@rpath/MeowSQLite.framework/MeowSQLite')
+      || !carrier.links.every(name => dylibs.includes(name))
       || dylibs.some(name => ![
         '@rpath/NodeMobile.framework/NodeMobile', '/usr/lib/libc++.1.dylib',
         '/usr/lib/libSystem.B.dylib',
-        '@rpath/MeowSQLite.framework/MeowSQLite',
+        ...carrier.links,
       ].includes(name))) fail();
   return { dylibs };
 }
@@ -86,4 +102,38 @@ export function checkIOSSymbols(exported, undefinedSymbols, expected) {
   const nodeImports = lines.filter(line => /\(from NodeMobile(?:\)|[/.])/.test(line));
   if (!nodeImports.length || nodeImports.some(line => !/\bexternal _(?:napi_|node_api_)/.test(line))
       || lines.some(line => /_(?:JS_|js_|EVP_|OSSL_|OPENSSL_|zlibVersion|inflate|deflate|z_)/.test(line))) fail();
+}
+
+export function frameworkInfoPlist(carrier, target) {
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>${carrier.identifier}</string>
+<key>CFBundleExecutable</key><string>${carrier.name}</string>
+<key>CFBundleName</key><string>${carrier.name}</string>
+<key>CFBundlePackageType</key><string>FMWK</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>1.0</string>
+<key>MinimumOSVersion</key><string>${target.minimumOS}</string>
+<key>CFBundleSupportedPlatforms</key><array><string>${target.sdk === 'iphoneos' ? 'iPhoneOS' : 'iPhoneSimulator'}</string></array>
+</dict></plist>
+`;
+}
+
+export function bindingIdentityHeader(bindingIdentity, target) {
+  return [
+    `#define MEOW_BINDING_IDENTITY "${bindingIdentity}"`,
+    `#define MEOW_TARGET_SDK "${target.sdk}"`,
+    `#define MEOW_TARGET_ARCH "${target.arch}"`,
+    `#define MEOW_MINIMUM_OS "${target.minimumOS}"`, '',
+  ].join('\n');
+}
+
+export function iosIdentity(base, extra) {
+  return {
+    schemaVersion: base.schemaVersion, abi: base.abi, napi: base.napi,
+    platform: base.platform, target: base.target, ...extra,
+    inputs: base.inputs, nodeMobile: base.nodeMobile,
+    nodeHeaderFiles: base.nodeHeaderFiles, toolchain: base.toolchain,
+  };
 }

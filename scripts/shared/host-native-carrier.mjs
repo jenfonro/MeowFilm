@@ -1,7 +1,8 @@
 import { closeSync, openSync, readSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import {
-  NATIVE_ARTIFACT_PATH, NATIVE_RECEIPT_PATH, SOURCE_SDK_PATH, validateNativePolicy,
+  NATIVE_ARTIFACT_PATH, NATIVE_RECEIPT_PATH, SOURCE_SDK_PATH,
+  STORAGE_ARTIFACT_PATH, STORAGE_RECEIPT_PATH, validateNativePolicy,
 } from '../quickjs/native-policy.mjs';
 
 function checkNativeTarget(root, artifact, platform, arch, { sourcePath, check }) {
@@ -24,12 +25,13 @@ function checkNativeTarget(root, artifact, platform, arch, { sourcePath, check }
 }
 
 
-export function hostNativeCarrier({ platform = process.platform, arch = process.arch } = {}) {
+function hostCarrier({ platform, arch, artifactPath, file }) {
   return {
-    receiptPath: NATIVE_RECEIPT_PATH,
-    artifactPath: NATIVE_ARTIFACT_PATH,
-    sdkPath: SOURCE_SDK_PATH,
-    requiredInputs(policy) { return [validateNativePolicy(policy).nodeHeaders.archivePath]; },
+    artifactPath,
+    requiredInputs(policy) {
+      const paths = [validateNativePolicy(policy).nodeHeaders.archivePath];
+      return artifactPath === STORAGE_ARTIFACT_PATH ? [...paths, ...policy.storage.mandatoryInputs] : paths;
+    },
     verifyReceipt({ root, receipt, policy, recorded, helpers }) {
       const { check } = helpers;
       const { nodeHeaders } = validateNativePolicy(policy);
@@ -39,14 +41,32 @@ export function hostNativeCarrier({ platform = process.platform, arch = process.
         'NATIVE_TARGET_MISMATCH', 'Native build target does not match the packaging target');
       check(recorded.get(nodeHeaders.archivePath) === nodeHeaders.sha256,
         'NATIVE_INPUT_MISMATCH', 'Node headers differ from policy');
-      checkNativeTarget(root, NATIVE_ARTIFACT_PATH, platform, arch, helpers);
+      if (artifactPath === STORAGE_ARTIFACT_PATH) {
+        for (const path of helpers.inputFiles(root, 'packages/storage/native')) {
+          check(recorded.has(path), 'NATIVE_INPUT_MISMATCH', `Build receipt omits an input: ${path}`);
+        }
+      }
+      checkNativeTarget(root, artifactPath, platform, arch, helpers);
     },
     manifestEntry(receipt, node) {
-      return { path: `${node.path}/build/Release/script_host_native.node`, fields: {}, licenses: [] };
+      return { path: `${node.path}/build/Release/${file}`, fields: {}, licenses: [] };
     },
     copyOutputs(copy, receipt, node) {
-      copy(NATIVE_ARTIFACT_PATH, `${node.path}/build/Release/script_host_native.node`,
+      copy(artifactPath, `${node.path}/build/Release/${file}`,
         receipt.artifact.sha256, receipt.artifact);
+    },
+  };
+}
+
+export function hostNativeCarriers({ platform = process.platform, arch = process.arch } = {}) {
+  return {
+    '@meowfilm/script-host': {
+      ...hostCarrier({ platform, arch, artifactPath: NATIVE_ARTIFACT_PATH, file: 'script_host_native.node' }),
+      receiptPath: NATIVE_RECEIPT_PATH, sdkPath: SOURCE_SDK_PATH,
+    },
+    '@meowfilm/storage': {
+      ...hostCarrier({ platform, arch, artifactPath: STORAGE_ARTIFACT_PATH, file: 'storage_native.node' }),
+      receiptPath: STORAGE_RECEIPT_PATH,
     },
   };
 }

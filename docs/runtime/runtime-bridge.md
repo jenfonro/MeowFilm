@@ -1,6 +1,6 @@
 # Runtime HTTP v1
 
-`@meowfilm/runtime-bridge@0.2.0` 提供标准 Node HTTP server、JSON 保真编解码和 HTTP 请求生命周期；业务路由由 `apps/runtime` 装配。iOS 与 Windows 均使用相同公开契约及原生 HTTP 客户端；Windows 的私密启动和 HTTP 消费者见[Windows 接入](../windows/app-runtime.md)。公共契约通过不代表全平台应用验证。
+`@meowfilm/runtime-bridge@0.2.0` 提供标准 Node HTTP server、JSON 保真编解码、HTTP 请求生命周期、共享上游 HTTP 传输、SSE 快照流、纯 JS NFKC、网盘分享解析与媒体清单纯函数；业务路由由 `apps/runtime` 装配。iOS 与 Windows 均使用相同公开契约及原生 HTTP 客户端；Windows 的私密启动和 HTTP 消费者见[Windows 接入](../windows/app-runtime.md)。公共契约通过不代表全平台应用验证。
 
 ## 会话与公共入口
 
@@ -30,6 +30,8 @@
 
 普通 JSON 没有总字节上限或大小分流；不增加正文摘要、压缩、加解密或预解析加工。请求与响应严格 UTF-8，业务 JSON 深度最多 64，支持不同码点序列的 Unicode 键并原样保留；重复键采用末值覆盖，不按未消费成员、Unicode 内容或数值范围拒绝整个业务值。纯 `@meowfilm/runtime-bridge/json` 入口提供 `parseJSONText/stringifyJSONValue/cloneJSONValue`，以同一 codec 和不透明数字载体保留会失真的整数、小数及指数值；Node 18、Node 24 与 QuickJS 不依赖新版 JSON API，原生端同样保留数字原材料和扩展成员。内存中的非有限 Number、循环、BigInt、getter 等不能无损序列化的非 JSON 值仍拒绝，实际数字运算在其消费者处解释。信封本身不挤占业务值的 64 层深度。源码保持非空、严格 UTF-8 及各协议 BOM 行为，不设字节配额；config/metadata 保留类型和 JSON 深度校验，不设独立字节上限。
 
+解析不含潜在失真数字（≥16 位有效数字、负零、指数）的文本时，先按同一 66 层解析边界计深，再调用 `JSON.parse`；其余文本逐 token 解析并保留会失真的数字原文。
+
 旧长度帧、stage/control/blob、Base64 传输、随机 token、offset、TTL 和 checksum 协议均已删除，没有兼容回退、续传或旧分块传输的 release 方法。影视的 `session.release`／`session.media.release` 释放业务会话／媒体资源，不是恢复旧传输协议，见[影视播放契约](film-playback.md)。底层 HTTP 分段读写属于标准流传输。媒体代理沿独立入口流式转发，不经控制 JSON 聚合。
 
 ## 原生设置注入
@@ -38,7 +40,7 @@
 
 `apps/runtime/native-settings.mjs` 为受信启动通道提供设置快照适配，完整设置帧不设字节配额，仍验证 UTF-8、JSON、块身份及 CAS 指纹：启动时读齐七块（`cat.sources`、`pan.accounts`、`tmdb`、`douban`、`film.rules`、`film.preferences`、`film.video-sources`），业务模块只读该原生值；后续通知重新读取对应块。元数据、影视规则和偏好的 HTTP 写设置方法在注入模式返回 `PERMISSION_DENIED`，Cat 来源意图也不由 HTTP 安装／编辑接口写入。pan 的在线凭据通过受限私密 CAS 能力写回同一原生 owner，不在公开 HTTP 增加读秘密的接口。各模块的确切读写接口见对应契约。
 
-该能力不由公共 HTTP 授予，不向脚本提供；原生密钥及存储路径不进入公开通知。iOS 使用既有受信 socketpair。私密帧按完整 JSON 行传输，不设字节配额，也不恢复旧分块协议。
+该能力不由公共 HTTP 授予，不向脚本提供；原生密钥及存储路径不进入公开通知。iOS 使用既有受信 socketpair；启动描述符自 `node_start` 起归 Node 所有并由其关闭。私密帧按完整 JSON 行传输，不设字节配额，也不恢复旧分块协议。
 
 未注入时，通用独立入口保持原有 Node 设置文档和管理接口，不探测原生目录、不隐式迁移，也不静默从原生失败回退到 Node 文件。平台接入情况及验证分别记录，不能由可选公共能力推断全部平台已切换。
 
@@ -46,7 +48,7 @@
 
 `createHttpServer` 的路由可显式设置 `responseType: 'stream'`。该设置改变成功响应的字节传输及受理后失败的 HTTP 状态；请求正文、`validate(input)` 与 handler 上下文仍沿用现有规则。未设置时继续使用 JSON 信封，上传也保持现行行为。公共 bridge 只处理 HTTP 与 Node 流，不识别来源、图片路径、供应方内容或代理地址，业务模块负责这些判断。
 
-路由仍提供 `contract`、允许失败码的 `codes` 集合及 `handler(input, context)`。成功 handler 结果为下面四个字段，`body` 必须是尚未结束或销毁的 Node `Readable`，`dispose` 必须是函数：
+路由仍提供 `contract`、允许失败码的 `codes` 集合及 `handler(input, context)`。成功 handler 结果为下面四个字段，`body` 必须是尚未结束或销毁、使用默认 `emitClose` 的 Node `Readable`，`dispose` 必须是函数：
 
 ```js
 {
@@ -64,11 +66,15 @@
 
 字节通过 Node `pipeline` 和遵守实际 HTTP 写回调的流目标发送，保留首块提前与背压，不聚合为完整响应。响应头在首块或空流结束时提交。首块前的源流错误、成功结果校验失败及未知 handler 异常返回 HTTP 502、`application/json` 的 `{ok:false,contract:"runtime.http.v1",code:"INVALID_RESPONSE"}`；公开 `BridgeError` 保留其安全码。模块主动失败仍返回经过 `contract/codes` 校验的 `{ok:false,contract,code}`，HTTP 状态为 502。正文格式、关闭状态和路由等未受理错误继续使用现有 400/403/404/413/415 规则。本节的 502 规则专用于 stream 路由。响应头已提交后发生失败只终止流，不再次发送 JSON、重定向或追加错误正文。
 
-每份收到的原始流结果由 bridge 承接清理：成功、验证失败、源流错误、断连、取消及取消后迟到的 handler 结果，都只调用一次可用的 `dispose()` 并等待其 Promise 实际完成；同时销毁并等待所交付 Node 流的真实销毁完成，而不只等待 `end`。`autoDestroy:false` 和 `emitClose:false` 不改变支持范围：bridge 在接管尚未销毁的流时观察其 `_destroy` 完成回调，即使不发出 `close`，也要等该回调完成；`dispose` 的其他资源仍独立排空。仅当接管时流已开始销毁但尚未 `closed`，无法事后接入销毁回调时，bridge 保留 `close` 监听，并用单个 25ms 定时器持续检查公开 `body.closed`；只有观察到实际销毁完成才结束等待，并清除定时器与监听。这不是总超时或按等待时长判成功，不依赖 `dispose` 等待同一资源，也不发出伪造 `close`；正常有效流不使用轮询。缺少必需 `dispose` 的成功结果拒绝，仍清理已交付的 Node 流。标准失败信封不交付流资源，无需 `dispose`。handler 抛出前尚未交付的资源由 handler 自行清理。
+每份收到的原始流结果由 bridge 承接清理：成功、验证失败、源流错误、断连、取消及取消后迟到的 handler 结果，都只调用一次可用的 `dispose()` 并等待其 Promise 实际完成；同时销毁所交付 Node 流并等待其标准 `close` 事件，而不只等待 `end`；`dispose` 的其他资源仍独立排空。缺少必需 `dispose` 的成功结果拒绝，仍清理已交付的 Node 流。标准失败信封不交付流资源，无需 `dispose`。handler 抛出前尚未交付的资源由 handler 自行清理。
 
 模块用 `context.signal` 取消尚未交付的上游工作，用 `dispose` 关闭并等待其上游 socket/response 等实际资源。bridge 在传输结束、源流失败或取消时启动清理；传输和清理均完成才移除请求所有者。客户端已收到全部字节或连接已断开时，`state.active` 仍可能为 1。`abortActive()` 和 `close()` 等待 handler、流与 `dispose`，不能提前报告排空；关闭后拒绝新工作。清理异常在未提交响应头时脱敏为失败，提交后终止该交换。完整响应后的清理拒绝不能改写已送达的成功响应，也不证明资源释放成功；请求所有者在清理 Promise 结束后仍须排空。
 
 `dispose()` 的真实拒绝保留为本会话清理失败，不保存底层异常或请求历史。之后每次 `abortActive()` 和 `close()` 都在实际工作 settle 后以 `BridgeError('INVALID_RESPONSE')` 拒绝，即使当时 `state.active` 已为 0；`close()` 仍执行一次 `onClose` 并等待其完成。普通上游、流传输及响应格式错误不记为会话清理失败。由此 HTTP `/v1/close` 可报告标准失败信封，不能在清理已失败时返回 `cleanupComplete:true`；完整图片仍保持已送达的原始成功响应，不二次发送 JSON。
+
+## SSE 快照流
+
+`@meowfilm/runtime-bridge/sse` 的 `createSnapshotStream({ listeners, isClosed, getSequence, getSnapshot, after, signal })` 返回 `text/event-stream`、`cache-control: no-store` 的原始流结果。每帧是 `id: <sequence>\nevent: snapshot\ndata: <JSON>\n\n`，只发送 `after` 之后的最新状态，随背压合并。关闭时先摘监听再写 EOF；`dispose()` 销毁流。`GET /v1/{module}/events/{sessionId}` 路由对提供 `events(url, context)` 的模块通用，目前由 `film` 提供。`source` 的 `web.pending` 推送尚未接入，对应路径返回 404。
 
 ## 完整源码候选
 
@@ -77,6 +83,20 @@
 每个安装只保留当前执行记录和一个未采用完整候选；已取入操作及退休执行版本由实际所有者持有至结束。新完整上传原子替换未采用候选，不建立全版本缓存。尚持有的同键同内容幂等，不同内容报模块完整性错误；同一份源码身份 hash 只计算一次并复用。source 的规范化执行源码与原始上传内容身份分别保留。
 
 音乐文件 `sources.add/update`、Cat 文件 `install/update` 及 source `load` 必须指定 sourceRevision；不存在的版本明确失败，不采用最新候选。音乐首次文件导入由调用方预分配 UUID，网络导入由运行器分配。sourceRevision 是正安全整数，可跳号，不是安装目录 revision 或执行 generation。字段、身份及各模块前置拒绝不消费候选；真正取入操作后失败释放候选，重试须显式重新上传。未采用候选在下一次完整上传、删除或会话关闭释放，无超时或数量额度。实际源码由业务安装目录持久保存，不把上传候选当作第二份安装事实。
+
+## 共享上游传输
+
+`@meowfilm/runtime-bridge/transport` 提供 `createTransport({ error, debug, debugCat, debugSub })`。调用方提供领域错误工厂 `error(code, { cause })`。`request({ url, method = 'GET', headers = {}, follow = 0 })` 返回 `{ status, headers, body, url }`，其中 `body` 是 Buffer，`url` 是末跳地址。传输仅支持 HTTP(S)，剥离 fragment 并按 Node HTTP 规则检查请求头。
+
+`follow` 为 0 时返回原始 3xx；正数为最多跟随的跳数。对带 `Location` 的 301、302、303、307、308 保留显式请求头，超出跳数报 `UPSTREAM_HTTP`。无 `Location` 的响应原样返回。支持按响应头解压 gzip、x-gzip、deflate、br；未知编码或解压失败报 `UPSTREAM_FORMAT`，实际解压后删去编码和原始长度头。HEAD 及 204／205／304 不解压。
+
+元数据 JSON 请求使用各模块私有的 keep-alive 连接池。传输不提供请求取消或超时；`close()` 拒绝新请求，销毁在途连接和池中 socket 并等待关闭。每跳独立记录 HTTP 请求、响应与错误。
+
+## 纯函数导出
+
+根导出的 `normalizeNFKC` 使用 Unicode Character Database 17.0.0 生成的数据实现 UAX #15，不依赖 Node ICU，孤立代理项原样保留，ASCII 直接返回。`scripts/shared/nfkc-data.json` 锁定 UCD 文件版本与 SHA-256，并单独锁定用于机械比对的 Node Unicode 版本。运行 `node scripts/shared/generate-nfkc-data.mjs` 重新生成，`--check` 在内存生成并逐字节核对现有文件；二者均下载或读取经锁定哈希验证的 UCD 文件，再用构建 Node 的 ICU 核对单码点、组合对、Hangul 与序列结果。该联网数据校验不在 `npm run verify` 内。
+
+`@meowfilm/runtime-bridge/pan-resource` 提供 `decodePanResource`、`encodePanResource`、`parseShare`、`providerForHost` 与 `shareIdentity`。资源使用 `meow.pan.v1.` 前缀及 Base64URL JSON 编码；`decodePanResource` 对其他前缀返回 `null`，非法资源抛出 `BridgeError('INVALID_REQUEST')`。`@meowfilm/runtime-bridge/media-manifest` 提供 HLS／DASH／XML 的解析与改写纯函数；调用方拥有资源注册、凭据与生命周期。
 
 ## 取消与清理
 
@@ -91,6 +111,8 @@
 ## 错误
 
 普通 JSON 业务已受理后的成功和失败均为 HTTP 200；上传保留路由声明的状态（如源码超限 413）。原始流路由例外：成功为 HTTP 200，受理后且未提交响应头的失败为 HTTP 502，提交后失败只断流，详见上文。未进入业务的坏格式 400、已关闭 403、未知路由 404、不支持 Content-Type 415、源码超限 413。公共错误 contract 为 `runtime.http.v1`，code 限 `INVALID_REQUEST/METHOD_NOT_FOUND/PERMISSION_DENIED/CLOSED/CANCELLED/TIMEOUT/INVALID_RESPONSE`；业务安全码见各模块契约。未知业务错误映射为模块未分类失败，不输出底层异常、源码、凭据或供应方正文。
+
+模块路由与流路由的异常统一经同一映射：安全码原样保留，否则使用模块未分类失败码；`retryAfterSeconds` 为正安全整数时透传。`/v1/settings/changed` 无模块，仅保留公共安全码，其余为 `INVALID_RESPONSE`。
 
 通用 handler 抛出的未知值（包括 `null`／`undefined`）返回 `INVALID_RESPONSE`；错误响应本身写入失败则关闭该交换，不等待未发送的响应。正常响应背压仍由原请求持有至完成或连接关闭。
 

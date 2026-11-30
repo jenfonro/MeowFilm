@@ -9,7 +9,11 @@
   },
   "exports": {
     ".": "./src/index.js",
-    "./json": "./src/json-value.js"
+    "./json": "./src/json-value.js",
+    "./media-manifest": "./src/media-manifest.js",
+    "./pan-resource": "./src/pan-resource.js",
+    "./sse": "./src/sse.js",
+    "./transport": "./src/transport.js"
   },
   "files": [
     "src"

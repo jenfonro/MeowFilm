@@ -2,6 +2,7 @@
 from pathlib import Path
 import argparse
 import hashlib
+import json
 import plistlib
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -10,7 +11,9 @@ APPLICATION_DIRECTORIES = ("Application", "Composition", "Debug", "Navigation", 
 # Prepared by scripts/ios/prepare-ios-runtime.py; regenerable inputs, not sources.
 NODE_MOBILE_FRAMEWORK = "../../.cache/nodejs-mobile/ios/NodeMobile.xcframework"
 RUNTIME_PAYLOAD = "../../.cache/ios-runtime/$(MEOW_RUNTIME_SDK)-$(MEOW_RUNTIME_ARCH)/Runtime"
-SCRIPT_HOST_FRAMEWORK = "../../.cache/ios-native/$(MEOW_RUNTIME_SDK)-$(MEOW_RUNTIME_ARCH)/MeowScriptHost.framework"
+NATIVE_FRAMEWORKS = tuple(item.split(".framework/")[0] for item in
+    json.loads((ROOT / "scripts/script-host-native.json").read_text(encoding="utf-8"))["ios"]["frameworks"])
+NATIVE_FRAMEWORK_DIRECTORY = "../../.cache/ios-native/$(MEOW_RUNTIME_SDK)-$(MEOW_RUNTIME_ARCH)"
 NODE_MOBILE_LICENSE = "../../LICENSES/nodejs-mobile-LICENSE.txt"
 NATIVE_JAVASCRIPT_LICENSE = "../../LICENSES/quickjs-ng-LICENSE.txt"
 NATIVE_UNICODE_LICENSE = "../../LICENSES/Unicode-3.0.txt"
@@ -70,12 +73,13 @@ def generate():
     ]}
     ids.update({key: identifier(f"{product}:{key}") for key in [
         "nodeFramework", "nodeFrameworkLink", "nodeFrameworkEmbed", "embedFrameworks",
-        "scriptHostFramework", "scriptHostFrameworkEmbed",
         "runtimePayload", "runtimePayloadBuild", "nodeLicense", "nodeLicenseBuild",
         "javascriptLicense", "javascriptLicenseBuild",
         "unicodeLicense", "unicodeLicenseBuild",
         "projectNotices", "projectNoticesBuild", "projectLicense", "projectLicenseBuild",
     ]})
+    ids.update({f"{kind}{name}": identifier(f"{product}:{kind}{name}")
+                for name in NATIVE_FRAMEWORKS for kind in ("framework", "frameworkEmbed")})
     libraries = ["MeowContracts", "MeowDebug", "MeowStorage", "MeowPlayback", "MeowPlaybackVideo", "MeowAccounts", "MeowUI", "MeowRuntime",
                  "MeowMusicFeature", "MeowMusicPlatform", "MeowMusicNativeService", "MeowFilmFeature", "MeowNovelFeature"]
     objects = []
@@ -100,9 +104,10 @@ def generate():
     obj("nodeFramework", f'isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = NodeMobile.xcframework; path = {quoted(NODE_MOBILE_FRAMEWORK)}; sourceTree = "<group>";')
     obj("nodeFrameworkLink", f"isa = PBXBuildFile; fileRef = {ids['nodeFramework']};")
     obj("nodeFrameworkEmbed", f"isa = PBXBuildFile; fileRef = {ids['nodeFramework']}; settings = {{ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }};")
-    obj("scriptHostFramework", f'isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = MeowScriptHost.framework; path = {quoted(SCRIPT_HOST_FRAMEWORK)}; sourceTree = "<group>";')
-    obj("scriptHostFrameworkEmbed", f"isa = PBXBuildFile; fileRef = {ids['scriptHostFramework']}; settings = {{ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }};")
-    obj("embedFrameworks", f'isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = ""; dstSubfolderSpec = 10; files = ({ids["nodeFrameworkEmbed"]}, {ids["scriptHostFrameworkEmbed"]},); name = "Embed Frameworks"; runOnlyForDeploymentPostprocessing = 0;')
+    for framework_name in NATIVE_FRAMEWORKS:
+        obj(f"framework{framework_name}", f'isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = {framework_name}.framework; path = {quoted(f"{NATIVE_FRAMEWORK_DIRECTORY}/{framework_name}.framework")}; sourceTree = "<group>";')
+        obj(f"frameworkEmbed{framework_name}", f"isa = PBXBuildFile; fileRef = {ids[f'framework{framework_name}']}; settings = {{ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }};")
+    obj("embedFrameworks", f'isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = ""; dstSubfolderSpec = 10; files = ({ids["nodeFrameworkEmbed"]}, {", ".join(ids[f"frameworkEmbed{framework_name}"] for framework_name in NATIVE_FRAMEWORKS)},); name = "Embed Frameworks"; runOnlyForDeploymentPostprocessing = 0;')
     obj("runtimePayload", f'isa = PBXFileReference; lastKnownFileType = folder; name = Runtime; path = {quoted(RUNTIME_PAYLOAD)}; sourceTree = "<group>";')
     obj("runtimePayloadBuild", f"isa = PBXBuildFile; fileRef = {ids['runtimePayload']};")
     obj("nodeLicense", f'isa = PBXFileReference; lastKnownFileType = text; name = nodejs-mobile-LICENSE.txt; path = {quoted(NODE_MOBILE_LICENSE)}; sourceTree = "<group>";')
@@ -124,7 +129,7 @@ def generate():
         objects.append(f"\t\t{build} = {{ isa = PBXBuildFile; fileRef = {reference}; }};")
     obj("app", f'isa = PBXFileReference; explicitFileType = wrapper.application; path = {name}.app; sourceTree = BUILT_PRODUCTS_DIR;')
     obj("productsGroup", f'isa = PBXGroup; children = ({ids["app"]},); name = Products; sourceTree = "<group>";')
-    obj("mainGroup", f'isa = PBXGroup; children = {seq(app_references + media_license_references + [ids["assets"], ids["nodeFramework"], ids["scriptHostFramework"], ids["runtimePayload"], ids["nodeLicense"], ids["javascriptLicense"], ids["unicodeLicense"], ids["projectNotices"], ids["projectLicense"], ids["productsGroup"]])}; sourceTree = "<group>";')
+    obj("mainGroup", f'isa = PBXGroup; children = {seq(app_references + media_license_references + [ids["assets"], ids["nodeFramework"], *[ids[f"framework{framework_name}"] for framework_name in NATIVE_FRAMEWORKS], ids["runtimePayload"], ids["nodeLicense"], ids["javascriptLicense"], ids["unicodeLicense"], ids["projectNotices"], ids["projectLicense"], ids["productsGroup"]])}; sourceTree = "<group>";')
     obj("sources", f'isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = {seq(app_builds)}; runOnlyForDeploymentPostprocessing = 0;')
     package_ids, framework_ids = [], []
     for library in libraries:

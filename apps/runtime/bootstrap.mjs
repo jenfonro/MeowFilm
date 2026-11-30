@@ -1,6 +1,5 @@
 import { performance } from 'node:perf_hooks';
 import { BridgeError, HTTP_PROTOCOL, createHttpServer, validateSession } from '@meowfilm/runtime-bridge';
-import { getStorageDiagnostics, setStorageObserver } from '@meowfilm/storage';
 import { contracts } from './contracts.mjs';
 import { createNodeDebug } from './debug.mjs';
 
@@ -12,28 +11,23 @@ const success = value => ({ ok: true, contract: HTTP_PROTOCOL, value });
 const failureCode = id => ({ music: 'SCRIPT_FAILURE', source: 'SOURCE_FAILURE',
   cat: 'SCRIPT_EXCEPTION', pan: 'PAN_FAILURE', tmdb: 'UPSTREAM_FORMAT', douban: 'UPSTREAM_FORMAT',
   film: 'UPSTREAM_ERROR', netease: 'SDK_FAILURE', 'music-platform': 'INVALID_RESPONSE' })[id];
+function failureReply(error, contract, moduleId) {
+  const code = moduleId === undefined ? (publicCodes.has(error?.code) ? error.code : 'INVALID_RESPONSE')
+    : (validCode(error?.code) ? error.code : failureCode(moduleId));
+  return { ok: false, contract, code,
+    ...(Number.isSafeInteger(error?.retryAfterSeconds) && error.retryAfterSeconds > 0
+      ? { retryAfterSeconds: error.retryAfterSeconds } : {}) };
+}
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-const storageObserverStack = [];
-function claimStorageObserver(observer) {
-  storageObserverStack.push(observer);
-  setStorageObserver(observer);
-}
-function releaseStorageObserver(observer) {
-  const index = storageObserverStack.lastIndexOf(observer);
-  if (index < 0) return;
-  storageObserverStack.splice(index, 1);
-  setStorageObserver(storageObserverStack.at(-1) ?? null);
-}
 
 /** Lifecycle session configuration; no platform bootstrap or persistent identity. */
 export function createAppRuntime({ sessionId,
-  product = 'aggregate', modules, assemble, settingsChanged, debug: rawDebug } = {}) {
+  product = 'aggregate', modules, assemble, settingsChanged, debug: rawDebug, storageHost } = {}) {
   validateSession({ sessionId });
   if (typeof product !== 'string' || !/^[a-z][a-z0-9-]{0,63}$(?![\s\S])/.test(product) ||
       assemble !== undefined && (modules !== undefined || typeof assemble !== 'function') ||
       settingsChanged !== undefined && typeof settingsChanged !== 'function') invalid();
   const debug = rawDebug !== undefined ? createNodeDebug(rawDebug) : null;
-  if (debug) claimStorageObserver(debug);
   let disposed = false, disposal, shutdown, closing;
   const dispose = () => disposal ??= (async () => {
     disposed = true;
@@ -61,7 +55,6 @@ export function createAppRuntime({ sessionId,
         data: { moduleCount: results.length, failedCount: failed.length },
         error: failed[0]?.status === 'rejected' ? failed[0].reason : undefined,
       });
-      releaseStorageObserver(debug);
     }
     if (results.some(result => result.status === 'rejected' || result.value?.ok === false)) {
       throw new BridgeError('INVALID_RESPONSE');
@@ -113,10 +106,12 @@ export function createAppRuntime({ sessionId,
         out[id] = { error: error?.message ?? String(error) };
       }
     }
-    try {
-      out.storage = getStorageDiagnostics();
-    } catch (error) {
-      out.storage = { error: error?.message ?? String(error) };
+    if (storageHost) {
+      try {
+        out.storage = storageHost.diagnostics();
+      } catch (error) {
+        out.storage = { error: error?.message ?? String(error) };
+      }
     }
     return out;
   }
@@ -346,8 +341,7 @@ export function createAppRuntime({ sessionId,
               debug.emit({ level: 'error', cat: 'runtime-node', sub: 'settings.changed',
                 event: 'settings.changed.error', data: { block: input?.block }, error });
             }
-            return { ok: false, contract: HTTP_PROTOCOL,
-              code: publicCodes.has(error?.code) ? error.code : 'INVALID_RESPONSE' };
+            return failureReply(error, HTTP_PROTOCOL);
           }
         } }, { httpMethod: method, path: url.pathname, sub: 'runtime.settings' });
     }
@@ -377,8 +371,7 @@ export function createAppRuntime({ sessionId,
               debug.emit({ level: 'error', cat: 'runtime-node', sub: `${module.id}.events`,
                 event: 'module.events.error', data: { path: url.pathname, query: url.search }, error });
             }
-            return { ok: false, contract: module.contract,
-              code: validCode(error?.code) ? error.code : failureCode(module.id) };
+            return failureReply(error, module.contract, module.id);
           }
         } }, { httpMethod: method, path: url.pathname, search: url.search, moduleId: module.id, sub: `${module.id}.events` });
     }
@@ -392,8 +385,7 @@ export function createAppRuntime({ sessionId,
               debug.emit({ level: 'error', cat: 'runtime-node', sub: `${module.id}.image`,
                 event: 'module.image.error', data: { path: url.pathname }, error });
             }
-            return { ok: false, contract: module.contract,
-              code: validCode(error?.code) ? error.code : failureCode(module.id) };
+            return failureReply(error, module.contract, module.id);
           }
         } }, { httpMethod: method, path: url.pathname, moduleId: module.id, sub: `${module.id}.image` });
     }
@@ -443,13 +435,7 @@ export function createAppRuntime({ sessionId,
             debug.emit({ level: 'error', cat: 'runtime-node', sub: rpcMethod,
               event: 'module.method.exception', data: { moduleId: module.id, rpcMethod, input }, error });
           }
-          return {
-            ok: false,
-            contract: contract.contract,
-            code: validCode(error?.code) ? error.code : failureCode(module.id),
-            ...(Number.isSafeInteger(error?.retryAfterSeconds) && error.retryAfterSeconds > 0
-              ? { retryAfterSeconds: error.retryAfterSeconds } : {}),
-          };
+          return failureReply(error, contract.contract, module.id);
         }
       } }, { httpMethod: method, path: url.pathname, moduleId: module.id, rpcMethod, sub: rpcMethod });
   } });

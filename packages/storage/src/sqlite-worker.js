@@ -11,8 +11,8 @@ const MAX_PREPARED_STATEMENTS = 256;
 const MAX_CACHED_SQL_LENGTH = 4096;
 const statementCache = new Map();
 const synchronousMode = identity?.synchronous === 'NORMAL' ? 'NORMAL' : 'FULL';
-const initializeLockName = identity?.initializeLock ?? 'data-initialize.lock';
-const maintenanceLockName = identity?.maintenanceLock ?? 'data-maintenance.lock';
+const initializeLockName = `${identity.role}-initialize.lock`;
+const maintenanceLockName = `${identity.role}-maintenance.lock`;
 let db, commits = 0, maintenanceFailure;
 const enter = (exclusive, timeout = 5000) =>
   acquire(dirname(path) + '/' + maintenanceLockName, exclusive, timeout);

@@ -11,14 +11,16 @@ import {
   artifact, unchanged, sdkDependencyInputs,
 } from '../quickjs/build-native.mjs';
 import { buildSourceSDK } from '../quickjs/build-source-sdk.mjs';
-import { iosTarget, iosArtifacts, checkIOSMachO, checkIOSSymbols, IOS_CAT_WEB_VALUES } from './ios-target.mjs';
-import { sqliteBuildInputs } from './sqlite-inputs.mjs';
+import {
+  iosTarget, iosArtifacts, checkIOSMachO, checkIOSSymbols, IOS_CAT_WEB_VALUES,
+  IOS_CARRIERS, frameworkInfoPlist, bindingIdentityHeader, iosIdentity,
+} from './ios-target.mjs';
+import { buildStorageNative } from './build-storage-native.mjs';
 
 const hash = data => createHash('sha256').update(data).digest('hex');
 const exists = path => access(path).then(() => true, () => false);
 const loadedIOSInputs = await hashInputs([
   'scripts/ios/build-ios.mjs', 'scripts/ios/ios-target.mjs', 'scripts/quickjs/build-source-sdk.mjs',
-  'scripts/ios/sqlite-inputs.mjs', 'native/SQLite/sqlite.json', 'scripts/ios/prepare-ios-sqlite.py',
 ]);
 
 export async function buildCatWebValues(directory, projectRoot = root) {
@@ -102,13 +104,10 @@ export async function buildIOSNative(target) {
   if (process.platform !== 'darwin' || process.versions.node !== policy.build.node) {
     throw new Error(`iOS native build requires macOS and Node ${policy.build.node}`);
   }
-  const paths = iosArtifacts(target), directory = resolve(root, paths.directory);
+  const paths = iosArtifacts(target), host = paths.scriptHost, directory = resolve(root, paths.directory);
   await mkdir(directory, { recursive: true });
   await mkdir(resolve(root, policy.build.cache), { recursive: true });
   // The caller owns the native-build lock; only a complete build publishes a receipt.
-  await run('python3', ['-I', '-B', 'scripts/ios/prepare-ios-sqlite.py',
-    '--target', target.sdk === 'iphoneos' ? 'ios-arm64' : 'ios-simulator']);
-  const sqlite = sqliteBuildInputs(root, target);
   const mobile = JSON.parse(await run('python3', [
     '-I', '-B', 'scripts/ios/prepare-ios-runtime.py', '--verify-node-mobile',
     '--sdk', target.sdk, '--arch', target.arch,
@@ -131,7 +130,6 @@ export async function buildIOSNative(target) {
     ...catWebValues.inputs.map(input => input.path),
     ...nativeSourceInputs(policy), ...policy.patches.map(patch => patch.path),
     ...mobile.inputs.map(input => input.path),
-    ...sqlite.inputs.map(input => input.path),
   ]);
   const beforeMap = new Map(before.map(input => [input.path, input.sha256]));
   await unchanged([...loadedBuildInputs, ...loadedIOSInputs]);
@@ -149,11 +147,11 @@ export async function buildIOSNative(target) {
     if (beforeMap.get(input.path) !== input.sha256) throw new Error(`Untracked/changed SDK input: ${input.path}`);
   }
   const sdkPath = sdk.path;
-  if (sdkPath !== paths.sdk) throw new Error('Unexpected iOS SDK output');
+  if (sdkPath !== host.sdk) throw new Error('Unexpected iOS SDK output');
   for (const input of catWebValues.inputs) {
     if (beforeMap.get(input.path) !== input.sha256) throw new Error(`Untracked/changed Cat Web value input: ${input.path}`);
   }
-  if (catWebValues.path !== paths.catWebValues) throw new Error('Unexpected iOS Cat Web value output');
+  if (catWebValues.path !== host.catWebValues) throw new Error('Unexpected iOS Cat Web value output');
   const sdkRoot = await run('xcrun', ['--sdk', target.sdk, '--show-sdk-path'], root, true);
   const sdkVersion = await run('xcrun', ['--sdk', target.sdk, '--show-sdk-version'], root, true);
   const compiler = await run('xcrun', ['--sdk', target.sdk, '--find', 'clang'], root, true);
@@ -166,17 +164,12 @@ export async function buildIOSNative(target) {
   };
   const sources = Object.fromEntries(Object.entries(policy.sources).map(([name, { version, commit, url, sha256 }]) =>
     [name, { version, commit, url, sha256 }]));
-  const identity = {
-    schemaVersion: 1, abi: 1, napi: 8, platform: 'ios', target, sources,
-    inputs: before, sdk, catWebValues, nodeMobile: mobile.identity, nodeHeaderFiles: mobile.headers, sqlite, toolchain,
-  };
+  const identity = iosIdentity({
+    schemaVersion: 1, abi: policy.abi, napi: policy.napi, platform: 'ios', target,
+    inputs: before, nodeMobile: mobile.identity, nodeHeaderFiles: mobile.headers, toolchain,
+  }, { sources, sdk, catWebValues });
   const bindingIdentity = hash(JSON.stringify(identity));
-  await writeFile(resolve(directory, 'binding-identity.h'), [
-    `#define MEOW_BINDING_IDENTITY "${bindingIdentity}"`,
-    `#define MEOW_TARGET_SDK "${target.sdk}"`,
-    `#define MEOW_TARGET_ARCH "${target.arch}"`,
-    `#define MEOW_MINIMUM_OS "${target.minimumOS}"`, '',
-  ].join('\n'));
+  await writeFile(resolve(directory, 'binding-identity.h'), bindingIdentityHeader(bindingIdentity, target));
   const arch = target.xcframeworkArchitecture;
   const triple = `${arch}-apple-ios${target.minimumOS}${target.sdk === 'iphonesimulator' ? '-simulator' : ''}`;
   const flags = ['-target', triple, '-isysroot', sdkRoot, '-O2', '-fPIC',
@@ -209,16 +202,12 @@ export async function buildIOSNative(target) {
     resolve(root, policy.sources.openssl.sourcePath, 'include'),
     resolve(root, policy.sources.quickjs.sourcePath), resolve(root, policy.sources.zlib.sourcePath),
     resolve(root, mobile.headerDirectory),
-    resolve(root, sqlite.framework, 'Headers'),
   ].flatMap(path => ['-I', path]);
   const objectDirectory = resolve(directory, 'obj');
   await mkdir(objectDirectory, { recursive: true });
   // C/C++ source membership comes from the same gyp file as the desktop build.
   for (const targetSpec of gyp.targets) {
-    const targetSources = targetSpec.target_name === 'script_host_native'
-      ? [...targetSpec.sources.filter(item => item !== 'native/storage-lock.cc'), 'native/sqlite-storage.cc']
-      : targetSpec.sources;
-    for (const input of targetSources) {
+    for (const input of targetSpec.sources) {
       const source = input.startsWith('<(runtime_native)/')
         ? resolve(root, policy.build.cache, input.slice('<(runtime_native)/'.length))
         : input.startsWith('<(quickjs_source)/')
@@ -226,7 +215,7 @@ export async function buildIOSNative(target) {
         : resolve(root, 'packages/script-host', input);
       const object = resolve(objectDirectory, `${targetSpec.target_name}-${basename(source)}.o`);
       const args = [...flags, ...headers, '-DNAPI_VERSION=8', '-DNODE_GYP_MODULE_NAME=script_host_native',
-        '-DMEOW_IOS_FRAMEWORK=1', '-DMEOW_APPLE_STORAGE=1', '-DZ_PREFIX', ...(source.endsWith('.cc')
+        '-DMEOW_IOS_FRAMEWORK=1', '-DZ_PREFIX', ...(source.endsWith('.cc')
           ? ['-std=c++17', '-fvisibility-inlines-hidden']
           : ['-std=c11', '-D_GNU_SOURCE', '-DQUICKJS_NG_BUILD']), '-c', source, '-o', object];
       const stamp = `${object}.json`;
@@ -248,53 +237,40 @@ export async function buildIOSNative(target) {
   }
   const exportsFile = resolve(directory, 'exports.txt');
   await writeFile(exportsFile, policy.ios.exports.join('\n') + '\n');
-  const framework = resolve(root, paths.framework);
+  const framework = resolve(root, host.framework);
   await mkdir(framework, { recursive: true });
   const temporary = resolve(directory, 'MeowScriptHost.partial');
   await run(compiler, [...flags, '-dynamiclib', '-std=c++17', ...objects,
     resolve(opensslBuild, 'libcrypto.a'), '-lc++',
-    '-F', resolve(root, dirname(sqlite.framework)), '-framework', 'MeowSQLite',
     '-F', resolve(root, mobile.frameworkDirectory), '-framework', 'NodeMobile',
     '-Wl,-twolevel_namespace', '-Wl,-undefined,error', '-Wl,-no_implicit_dylibs',
     `-Wl,-exported_symbols_list,${exportsFile}`,
     '-Wl,-install_name,@rpath/MeowScriptHost.framework/MeowScriptHost',
     `-Wl,-map,${resolve(directory, 'link-map.txt')}`, '-o', temporary]);
   const binary = await readFile(temporary);
-  const { dylibs } = checkIOSMachO(binary, target);
+  const { dylibs } = checkIOSMachO(binary, target, IOS_CARRIERS.scriptHost);
   const exported = (await run('xcrun', ['nm', '-gjU', temporary], root, true)).split(/\r?\n/).filter(Boolean).sort();
   // The export list localizes all QuickJS/OpenSSL/zlib and C++ helpers.
   // Undefined references must resolve to NodeMobile's exact N-API or Apple SDK libraries.
   const undefinedSymbols = await run('xcrun', ['nm', '-m', '-u', temporary], root, true);
   checkIOSSymbols(exported, undefinedSymbols, policy.ios.exports);
-  await writeFile(resolve(root, paths.exports), JSON.stringify({ exported, dylibs, undefinedSymbols }, null, 2) + '\n');
-  const info = `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>dev.meowfilm.script-host</string>
-<key>CFBundleExecutable</key><string>MeowScriptHost</string>
-<key>CFBundleName</key><string>MeowScriptHost</string>
-<key>CFBundlePackageType</key><string>FMWK</string>
-<key>CFBundleVersion</key><string>1</string>
-<key>CFBundleShortVersionString</key><string>1.0</string>
-<key>MinimumOSVersion</key><string>${target.minimumOS}</string>
-<key>CFBundleSupportedPlatforms</key><array><string>${target.sdk === 'iphoneos' ? 'iPhoneOS' : 'iPhoneSimulator'}</string></array>
-</dict></plist>
-`;
-  await writeFile(resolve(root, paths.info), info);
+  await writeFile(resolve(root, host.exports), JSON.stringify({ exported, dylibs, undefinedSymbols }, null, 2) + '\n');
+  await writeFile(resolve(root, host.info), frameworkInfoPlist(IOS_CARRIERS.scriptHost, target));
   await unchanged(before);
-  await rename(temporary, resolve(root, paths.artifact));
+  await rename(temporary, resolve(root, host.artifact));
   const receipt = {
     ...identity, arch: target.arch, bindingIdentity,
-    artifact: await artifact(paths.artifact), sdk,
-    frameworkInfo: await artifact(paths.info), exports: await artifact(paths.exports),
+    artifact: await artifact(host.artifact), sdk,
+    frameworkInfo: await artifact(host.info), exports: await artifact(host.exports),
     sourceTrees: Object.fromEntries(Object.entries(policy.sources).map(([name, source]) =>
       [name, { path: source.sourcePath, files: sourceInputs.filter(path => path.startsWith(source.sourcePath + '/')) }])),
     toolchain: { ...toolchain, commands },
   };
-  await writeFile(resolve(directory, 'build/Release/script-host-native.json.partial'), JSON.stringify(receipt, null, 2) + '\n');
-  await rename(resolve(directory, 'build/Release/script-host-native.json.partial'), resolve(root, paths.receipt));
-  console.log(`Built ${paths.artifact} ${receipt.artifact.sha256}`);
-  return receipt;
+  await writeFile(resolve(root, `${host.receipt}.partial`), JSON.stringify(receipt, null, 2) + '\n');
+  await rename(resolve(root, `${host.receipt}.partial`), resolve(root, host.receipt));
+  console.log(`Built ${host.artifact} ${receipt.artifact.sha256}`);
+  const storage = await buildStorageNative({ target, paths: paths.storage, mobile, toolchain, compiler, sdkRoot, flags });
+  return { scriptHost: receipt, storage };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

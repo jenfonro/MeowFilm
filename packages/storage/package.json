@@ -9,15 +9,17 @@
   },
   "exports": {
     ".": "./src/engine/database.js",
+    "./native": "./src/native-storage.js",
     "./schema": "./src/schema/loader.js",
     "./values": "./src/values/value-nodes.js",
     "./statements": "./src/query/statements.js"
   },
   "files": [
     "src",
-    "generated"
+    "generated",
+    "build/Release/storage_native.node",
+    "build/Release/storage-native.json"
   ],
-  "dependencies": {
-    "@meowfilm/runtime-bridge": "0.2.0"
-  }
+  "dependencies": {},
+  "gypfile": true
 }

@@ -6,7 +6,7 @@ import { requestTMDB, tmdbImageTarget } from './metadata/tmdb.mjs';
 import { requestDouban, searchDouban, doubanImageTarget } from './metadata/douban.mjs';
 
 function createMetadataModule(id, { dataRoot, nativeSettings, debug } = {}) {
-  const activeRequest = createMetadataRequest({ debug, provider: id });
+  const requests = createMetadataRequest({ debug, provider: id }), activeRequest = requests.request;
   const spec = contracts[id], store = createMetadataSettings(dataRoot, id, nativeSettings);
   const lifetime = new AbortController(), active = new Set(), streams = new Set();
   let configuration = new AbortController();
@@ -142,9 +142,10 @@ function createMetadataModule(id, { dataRoot, nativeSettings, debug } = {}) {
       return closing ??= (async () => {
         closed = true;
         lifetime.abort();
+        const closingRequests = requests.close();
         await Promise.allSettled([...active]);
         const streamResults = await Promise.allSettled([
-          ...[...streams].map(dispose => Promise.resolve().then(dispose)), images.close(),
+          ...[...streams].map(dispose => Promise.resolve().then(dispose)), images.close(), closingRequests,
         ]);
         let storeError;
         try { await store.close(); }

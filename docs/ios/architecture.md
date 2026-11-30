@@ -57,7 +57,7 @@ App 总设置与音乐／影视／小说全部设置页共用 `MeowUI/Settings/`
 | `MeowPlayback` | 受控媒体输入、音乐播放、唯一系统媒体会话与播放所有权 | Contracts、Debug、MeowAudio、Storage |
 | `MeowPlaybackVideo` | 显式注入共享协调器的视频解码／原生视图输出、候选内核选择与有界能力回退 | Contracts、Debug、Playback、MeowVideoKernel、MeowAetherKernel |
 | `MeowUI` | 纯 UIKit 中性主题、窗口渐变、页面生命周期、自绘页头、导航栈与转场、统一设置底座、三层弹层、搜索页与图片加载基建 | Debug、Storage |
-| `MeowRuntime` | runtime.http.v1 客户端、精确 JSON 值、事件观察／取消／关闭与单次内嵌启动机制；fd 仅交接受信启动及生命期 | Debug、JSON、Storage |
+| `MeowRuntime` | runtime.http.v1 客户端、精确 JSON 值、事件观察／取消／关闭与单次内嵌启动机制；启动 fd 自 `node_start` 起由 Node 独占，其 `Socket` 销毁时关闭，Swift 不二次关闭 | Debug、JSON、Storage |
 | `MeowMusicPlatform` | 音乐领域公开模型／错误契约、网易／QQ／酷狗协议、账号、HTTP 与文件缓存 | Audio、Contracts、Debug、JSON、Accounts、Storage、Runtime、UI |
 | `MeowMusicNativeService` | SQLite 强类型音乐持久化（`Persistence/{Core,Songs,Library,Queue,History,Discovery,Home}`）、队列、搜索、推荐、歌词、缓存编排及音乐脚本薄适配 | Contracts、Debug、JSON、Platform、Runtime、Storage |
 | `MeowMusicFeature` | 音乐界面、交互、视图模型与音乐外观策略（直接消费 `NativeMusicService`／`NativeMusicAccountService`／`NativeMusicScriptService` 具体类型，仅保留 `MusicUIRouting` 解耦 App 导航） | Contracts、Debug、Storage、Playback、UI、Platform、NativeService |

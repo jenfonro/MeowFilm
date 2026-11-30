@@ -4,6 +4,6 @@ export const sourceDirectories = ['apps/windows', 'apps/runtime', 'packages', 's
 
 export function isWindowsSource(path) {
   if (/(?:^|\/)(?:bin|obj|node_modules|\.git)(?:\/|$)/.test(path) ||
-      /^packages\/script-host\/build(?:\/|$)/.test(path)) return false;
+      /^packages\/[^/]+\/build(?:\/|$)/.test(path)) return false;
   return sourceDirectories.some(directory => path.startsWith(directory + '/'));
 }

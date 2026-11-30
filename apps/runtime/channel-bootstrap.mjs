@@ -1,7 +1,7 @@
 import { isAbsolute, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { BridgeError, HTTP_PROTOCOL, decodeJSONValue, validateSession } from '@meowfilm/runtime-bridge';
-import { configureStorage, setStorageObserver } from '@meowfilm/storage';
+import { createStorageHost, installStorageHost } from '@meowfilm/storage';
 import { createAppRuntime } from './bootstrap.mjs';
 import { createNodeDebug, parseDebugHandshake, serializeDebugError } from './debug.mjs';
 import { assembleAppModules } from './entry.mjs';
@@ -54,7 +54,7 @@ export async function startRuntimeOnChannel(stream, {
   const sub = `${platform}.bootstrap`;
   let debug = null;
   let activeSessionId = expectedSessionId;
-  let runtime, assembling, startingRuntime, settings, closing, stopError;
+  let runtime, assembling, startingRuntime, settings, closing, stopError, storageHost;
   let started = false, stopped = false, configured = false;
   let length = 0, chunks = [];
   let acceptConfig, rejectConfig, rejectStopped;
@@ -99,19 +99,21 @@ export async function startRuntimeOnChannel(stream, {
           await Promise.allSettled(assembled.modules.map(module => Promise.resolve().then(() => module.close())));
         }
       } finally {
-        if (debug) setStorageObserver(null);
-        stream.off('data', data);
-        stream.off('end', ended);
-        stream.off('close', ended);
-        stream.off('error', ended);
-        if (!stream.closed) {
-          await new Promise(done => {
-            stream.once('close', done);
-            stream.destroy();
-          });
+        try { await storageHost?.close(); }
+        finally {
+          stream.off('data', data);
+          stream.off('end', ended);
+          stream.off('close', ended);
+          stream.off('error', ended);
+          if (!stream.closed) {
+            await new Promise(done => {
+              stream.once('close', done);
+              stream.destroy();
+            });
+          }
+          log('info', 'bootstrap.close.end', activeSessionId ? { sessionId: activeSessionId } : undefined,
+            { durationMs: debug ? performance.now() - closeStart : undefined });
         }
-        log('info', 'bootstrap.close.end', activeSessionId ? { sessionId: activeSessionId } : undefined,
-          { durationMs: debug ? performance.now() - closeStart : undefined });
       }
     })();
     return closing;
@@ -193,12 +195,13 @@ export async function startRuntimeOnChannel(stream, {
     const configuration = await config;
     if (stopped) throw stopError;
     const startedAt = debug ? performance.now() : 0;
-    if (debug) setStorageObserver(debug);
-    configureStorage({
+    storageHost = createStorageHost({
       driver: storageDriver,
       initialize: typeof storageInitialize === 'function' ? storageInitialize(configuration) : Boolean(storageInitialize),
       target: platform,
+      observer: debug,
     });
+    installStorageHost(storageHost);
     if (settings) {
       await Promise.race([settings.initialize(), interrupted]);
       if (stopped) throw stopError;
@@ -219,6 +222,7 @@ export async function startRuntimeOnChannel(stream, {
         product,
         sessionId: configuration.sessionId,
         debug,
+        storageHost,
         modules,
         ...(settings && settingsChanged ? { settingsChanged } : {}),
       });

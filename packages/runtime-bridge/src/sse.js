@@ -1,9 +1,9 @@
 import { Readable } from 'node:stream';
-import { stringifyJSONValue } from '@meowfilm/runtime-bridge/json';
+import { stringifyJSONValue } from './json-value.js';
 
 /**
- * Shared SSE snapshot stream for film search and playback sessions.
- * Marks disposed and detaches listener BEFORE pushing EOF so ERR_STREAM_PUSH_AFTER_EOF cannot happen.
+ * Shared SSE snapshot stream (`id: <sequence>`, `event: snapshot`) for any session owner.
+ * Detach before pushing EOF so a closed stream cannot publish another snapshot.
  */
 export function createSnapshotStream({ listeners, isClosed, getSequence, getSnapshot, after = -1, signal }) {
   let demand = false;

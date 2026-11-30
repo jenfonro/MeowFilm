@@ -2,12 +2,12 @@
 
 每个 App 数据根在 `storage-v1/` 下物理分离为两个职责清晰的在线 SQLite 数据库（格式版本均固定为 `user_version = 1`）：
 
-| 数据库角色 | 文件路径 | `application_id` | `synchronous` | 初始化锁 / 维护锁 | 承载内容 |
+| 数据库角色 | 文件路径 | `application_id` | `synchronous` | 初始化锁 / 维护锁（仅 Windows 与桌面 Node） | 承载内容 |
 | --- | --- | --- | --- | --- | --- |
 | **Data（永久数据与运行态）** | `storage-v1/meowfilm-data.sqlite3` | `0x4D464442`（`MFDB`） | `FULL`（`2`） | `data-initialize.lock` / `data-maintenance.lock` | 用户设置、账号凭据、收藏、历史、书架／进度、净化规则、音乐永久歌曲库／歌单／队列／历史／排除／同步／本地歌词／播放反馈设置、脚本安装与私有状态 |
 | **Cache（可重建缓存）** | `storage-v1/meowfilm-cache.sqlite3` | `0x4D464348`（`MFCH`） | `NORMAL`（`1`） | `cache-initialize.lock` / `cache-maintenance.lock` | TMDB／豆瓣元数据缓存、图片缓存索引、在线歌词缓存、高潮副歌缓存、音频文件与取址缓存、源匹配／源发现缓存、调色板缓存、账号详情缓存、首页展示快照 |
 
-iOS 原生客户端、Windows 原生客户端及同一 App 内的 Node 运行器按各自 owner 职责连接这两个库；iOS 和 Windows 各自使用本机数据根，不通过 SQLite 文件跨设备共享。
+iOS 原生客户端、Windows 原生客户端及同一 App 内的 Node 运行器按各自 owner 职责连接这两个库；iOS 和 Windows 各自使用本机数据根，不通过 SQLite 文件跨设备共享。锁文件名为 `<role>-initialize.lock` / `<role>-maintenance.lock`（`role` 取 `data`/`cache`），由 Windows `NativeDatabase` 与 Node 桌面驱动 `packages/storage/src/sqlite-worker.js` 各自按角色计算并保持一致；`@meowfilm/storage/schema` 的 schema 身份不含锁字段，iOS 不使用锁文件。
 
 ## 分角色分平台 Schema 组织与产物隔离
 
@@ -20,7 +20,7 @@ iOS 原生客户端、Windows 原生客户端及同一 App 内的 Node 运行器
   - `packages/storage/generated/schema-data-standalone.sql`（44 表 / 8 索引）、`schema-cache-standalone.sql`（5 表 / 2 索引）（`core + runtime`）：独立 Node 运行器与验收工具使用。
   - `packages/storage/generated/schema-data-windows.sql`（124 表 / 45 索引）、`schema-cache-windows.sql`（29 表 / 22 索引）（`core + runtime + shared + music + windows`）：Windows 原生客户端嵌入资源与 Windows Node 运行器校验使用，不得包含任何 `ios_*` 表。
   - `packages/storage/generated/schema-data-ios.sql`（122 表 / 44 索引）、`schema-cache-ios.sql`（26 表 / 12 索引）（`core + runtime + shared + music + ios`，同步镜像至 `native/MeowKit/Sources/MeowStorage/Resources/storage-data-schema.sql` 与 `storage-cache-schema.sql`）：iOS 原生客户端与 iOS Node 运行器校验使用，不得包含任何 `windows_*` 表。
-- `@meowfilm/storage`（目录按职责分为 `packages/storage/src/{engine,schema,query,values}/`）通过 `configureStorage({ driver, initialize, target })` 显式选定 `standalone | windows | ios` 目标 schema，并按 `openDatabase(dataRoot, { role: 'data' | 'cache' })` 分别打开与校验双库；任一库的根 schema identity（`application_id`、`user_version = 1` 与 `storage_identity.schema_hash`）不匹配即启动失败，不执行数据库升级。
+- `@meowfilm/storage`（目录按职责分为 `packages/storage/src/{engine,schema,query,values}/`）由运行器装配根调用 `createStorageHost({ driver, initialize, target, observer })` 构造宿主（`target` 为 `standalone | windows | ios`，schema SQL 缓存归宿主实例），宿主按 `openDatabase(dataRoot, { role: 'data' | 'cache' })` 分别打开与校验双库，`close()` 等待全部连接排空；业务模块当前经入口 `installStorageHost` 安装的宿主取用同名 `openDatabase`。任一库的根 schema identity（`application_id`、`user_version = 1` 与 `storage_identity.schema_hash`）不匹配即启动失败，不执行数据库升级。
 
 ## 存储格式与边界
 
@@ -50,7 +50,7 @@ SQLite 写事务序列化物理修改；跨 owner 的 stale-write 防护由 `own
 ## 事务、耐久与故障
 
 - 统一连接 PRAGMA 基准：`foreign_keys=ON`、`trusted_schema=OFF`、`journal_mode=WAL`、`wal_autocheckpoint=0`、`auto_vacuum=INCREMENTAL`、`busy_timeout=5000`、`temp_store=MEMORY`、`cache_size=-16384`；其中 `data` 库固定 `synchronous=FULL`（`2`），`cache` 库固定 `synchronous=NORMAL`（`1`）。SQLite 是本机事务型数据库；WAL 不意味着多主高可用或跨设备集群。
-- **错误分类与准入**：Windows、iOS、Node JS 与 Node C++ 引擎统一将 `SQLITE_CONSTRAINT (19)` 映射为 `Constraint` / `STORAGE_CONSTRAINT`（与并发版本冲突 `Conflict` / `STORAGE_CONFLICT` 分离）；Windows 与 Node 维持 `maxQueue = 128`、`maxBytes = 32 MiB` 写入准入上限，iOS 原生单进程沙箱不再叠加手工写队列字节配额。
+- **错误分类与准入**：Windows、iOS、Node JS 与 Node C++ 引擎统一将 `SQLITE_CONSTRAINT (19)` 映射为 `Constraint` / `STORAGE_CONSTRAINT`（与并发版本冲突 `Conflict` / `STORAGE_CONFLICT` 分离）；Node 引擎读（`query`/`snapshot`）、写（`execute`/`transaction`）两条车道各自串行，不设排队上限、不按字节记账、不深拷贝请求对象（调用方交出后不得再修改）。Windows 原生 `NativeDatabase` 的读、写通道各自容量为 128（`MaximumPendingOperations`），不含字节配额；iOS 原生 `SQLiteDatabase` 与 Node iOS binding 均不叠加手工字节或队列配额。
 - **热路径执行边界**：
   - 常规读写查询与事务直接运行在已打开连接、有界 Prepared Statement 缓存（LRU 256）和 SQLite WAL + `busy_timeout=5000` 之上；严禁在每次普通查询/写入前重复执行文件系统扫描或获取跨进程维护锁。
   - Windows / Node 侧的角色独立维护锁（`data-maintenance.lock` / `cache-maintenance.lock`）仅在开库（open）与周期维护（`wal_checkpoint(PASSIVE)` / `incremental_vacuum`）时获取；iOS 原生单进程沙箱直接依赖容器隔离与 SQLite WAL / `busy_timeout=5000`，不再维护额外的 `.lock` 文件。
@@ -58,7 +58,7 @@ SQLite 写事务序列化物理修改；跨 owner 的 stale-write 防护由 `own
 - 普通打开只处理当前格式身份（`application_id`、`user_version = 1` 与 `storage_identity.schema_hash`）、连接与文件边界，不执行全库存量外键数据审计或内存重跑整库 DDL 对比；外键约束在写入时生效，所选关系在实际读取时解析。原生与附属运行器不重复审计全库业务内容，见[拒绝条件与数据消费边界](validation-boundaries.md)。
 - 短事务保持同步一致性；单个用户动作涉及的字段、子关系、缓存索引和 revision 一并提交。UI/Node 之外的长计算或网络等待不得持有写事务。请求按读取窗口和查询边界执行，不为单条记录读写强制物化整表。
 - 已确认保存以事务 COMMIT 成功为准，不能只表示进入内存队列。进程被强制终止或 iOS 从后台被清除后，已提交事务由 SQLite 的正常 WAL 恢复保留，未提交事务不成为半份业务记录；正常退出、终止回调、checkpoint 或 vacuum 均不是已提交数据耐久的前提。播放／阅读进度等高频状态可以按业务定义合并保存，但尚未提交的最近变化不承诺在强制终止后保留。SQLite 事务恢复不属于旧 schema／旧数据迁移。
-- 数据库写操作有界准入与内存预算；已受理事务返回真实提交结果，取消不谎报回滚；关闭先拒绝新任务、等待已受理操作完成并释放连接，不额外调度 checkpoint／vacuum 或等待维护锁；应用维护仅在运行中按阈值尝试。原生 driver 禁用 SQLite 关闭时 checkpoint；桌面 Node driver 的连接关闭由 `node:sqlite` 管理，不把其内部行为当作应用保存回执。共享写入口在 iOS SQLite queue 和 Windows/Node worker lane 上串行，跨进程维护使用角色独立文件互斥。
+- Node 存储请求一经受理即执行到底，事务返回真实提交结果；存储不提供请求取消。关闭先拒绝新任务、等待已受理操作完成并释放连接，不额外调度 checkpoint／vacuum 或等待维护锁；应用维护仅在运行中按阈值尝试。原生 driver 禁用 SQLite 关闭时 checkpoint；桌面 Node driver 的连接关闭由 `node:sqlite` 管理，不把其内部行为当作应用保存回执。共享写入口在 iOS SQLite queue 和 Windows/Node worker lane 上串行，跨进程维护使用角色独立文件互斥。
 - 初次新建只允许当前固定 schema。空新路径可以初始化；已有空文件、身份/版本/hash 不符、损坏或孤立 WAL/journal 失败关闭，保留现场。不探测旧 JSON、兼容旧 DB、迁移、双写、回退或自动删除已有用户数据。
 - 空间不足、只读、锁竞争、I/O、损坏、并发冲突与约束冲突以稳定错误分类返回；业务记录损坏不得伪装为空配置。缓存可按所属表的明确边界重新生成，且 `meowfilm-cache.sqlite3` 异常不得破坏或删除永久数据库 `meowfilm-data.sqlite3`。
 - 真实性能须用目标设备、正式平台 driver 和代表性数据验证；schema、编译或内存 driver 测试不证明设备 I/O 时延。

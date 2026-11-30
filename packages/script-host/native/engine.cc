@@ -195,27 +195,6 @@ void Engine::DispatchAdmission(Control* control) {
   for (const auto& entry : controls)
     if (entry.second->awaitingExecution) WatchAdmission(entry.second.get());
 }
-bool Engine::Cancel(uint64_t id, const std::string& reason) {
-  std::lock_guard<std::mutex> lock(mutex);
-  auto entry = controls.find(id);
-  if (entry != controls.end()) {
-    for (auto cmd = commands.begin(); cmd != commands.end(); ++cmd) {
-      if (cmd->kind == Command::Invoke && cmd->id == id) {
-        auto control = entry->second;
-        control->Cancel(reason == "TIMEOUT" ? 2 : 1, Now());
-        DispatchAdmission(control.get());
-        commands.erase(cmd);
-        controls.erase(entry);
-        changed.notify_one();
-        return true;
-      }
-    }
-    entry->second->Cancel(reason == "TIMEOUT" ? 2 : 1, Now());
-    if (entry->second->awaitingExecution) WatchAdmission(entry->second.get());
-  }
-  changed.notify_one();
-  return false;
-}
 void Engine::Stop(const std::string& reason) {
   std::lock_guard<std::mutex> lock(mutex);
   if (!stopping.exchange(true)) stopReason = SafeCode(reason) ? reason : "STALE_SESSION";
@@ -255,26 +234,6 @@ int Engine::Interrupt(JSContext* ctx, void* opaque) {
   if ((!engine->completingHost || JS_HasActiveScriptFrame(runtime)) && engine->ShouldInterrupt()) return 1;
   return 0;
 }
-void Engine::StartBackgroundStep() {
-  backgroundStepStart = std::chrono::steady_clock::now();
-  inBackgroundStep = true;
-}
-void Engine::EndBackgroundStep() {
-  if (!inBackgroundStep) return;
-  auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
-    std::chrono::steady_clock::now() - backgroundStepStart).count();
-  if (elapsed > 0) backgroundBurstUs += elapsed;
-  inBackgroundStep = false;
-}
-bool Engine::BackgroundExpired() const {
-  int64_t total = backgroundBurstUs;
-  if (inBackgroundStep) {
-    auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
-      std::chrono::steady_clock::now() - backgroundStepStart).count();
-    if (elapsed > 0) total += elapsed;
-  }
-  return total >= kBackgroundSliceUs;
-}
 void Engine::BudgetCheck(void* opaque) {
   static_cast<Engine*>(opaque)->CheckCancelled();
 }
@@ -282,7 +241,7 @@ BridgeBudget Engine::MakeBudget() {
   return BridgeBudget{0, 0, BudgetCheck, this};
 }
 bool Engine::ShouldInterrupt() {
-  if (interrupted || backgroundTimedOut) return true;
+  if (interrupted) return true;
   auto* owner = JS_GetHostExecutionOwner(runtime);
   auto* executing = TaskControl(owner);
   if (executing && executing->ExecutionActive()) {
@@ -294,12 +253,6 @@ bool Engine::ShouldInterrupt() {
     }
     return false;
   }
-  // Background authority has no active request lifetime. Bound continuous
-  // background execution and allow waiting calls to interrupt it immediately.
-  if (BackgroundExpired()) {
-    backgroundTimedOut = true;
-    return true;
-  }
   auto* waiting = admissionWatch.load(std::memory_order_acquire);
   if (waiting && waiting->Status() && JS_HasActiveScriptFrame(runtime)) {
     interrupted = waiting;
@@ -310,7 +263,6 @@ bool Engine::ShouldInterrupt() {
 void Engine::CheckCancelled() {
   if (stopping.load(std::memory_order_relaxed)) throw Fault("STALE_SESSION");
   if (ShouldInterrupt()) {
-    if (backgroundTimedOut) throw Fault("TIMEOUT");
     throw Fault(CancelCode(interrupted->Status()));
   }
 }
@@ -347,7 +299,6 @@ void Engine::Failure(Control* control, const std::string& code) {
 std::string Engine::CurrentError(JSContext* ctx) {
   std::string code = ExceptionCode(ctx);
   if (stopping.load()) return "STALE_SESSION";
-  if (backgroundTimedOut) return "TIMEOUT";
   if (interrupted) return CancelCode(interrupted->Status());
   auto* control = TaskControl(JS_GetHostTaskContext(runtime));
   return control && control->Status() ? CancelCode(control->Status()) : code;
@@ -459,13 +410,12 @@ void Engine::Execute(Command command) {
           JS_UNDEFINED, 1, &value.value));
         if (JS_IsException(result.value)) { QValue ignored(host.ctx, JS_GetException(host.ctx)); }
       } catch (const std::exception& error) {
-        QValue value(host.ctx, QError(host.ctx, dynamic_cast<const Fault*>(&error) ? error.what() : "RESOURCE_LIMIT"));
+        QValue value(host.ctx, QError(host.ctx, ErrorCode(error)));
         if (JS_IsException(value.value)) value.value = JS_GetException(host.ctx);
         QValue result(host.ctx, JS_Call(host.ctx, host.reject, JS_UNDEFINED, 1, &value.value));
         if (JS_IsException(result.value)) { QValue ignored(host.ctx, JS_GetException(host.ctx)); }
       }
-      if (backgroundTimedOut) Failure(nullptr, "TIMEOUT");
-      else if (interrupted) Failure(interrupted, CancelCode(interrupted->Status()));
+      if (interrupted) Failure(interrupted, CancelCode(interrupted->Status()));
       EndExecution();
     }
     JS_FreeValue(host.ctx, host.resolve); JS_FreeValue(host.ctx, host.reject);
@@ -490,10 +440,9 @@ void Engine::Execute(Command command) {
       FinishCall(entry, FromQuick(core->ctx, result.value, 0, &budget), "");
     }
   } catch (const std::exception& error) {
-    if (backgroundTimedOut) Failure(nullptr, "TIMEOUT");
-    else if (interrupted) Failure(interrupted, CancelCode(interrupted->Status()));
+    if (interrupted) Failure(interrupted, CancelCode(interrupted->Status()));
     auto found = calls.find(command.id);
-    if (found != calls.end()) FinishCall(found, {}, dynamic_cast<const Fault*>(&error) ? error.what() : "RESOURCE_LIMIT");
+    if (found != calls.end()) FinishCall(found, {}, ErrorCode(error));
   }
   EndExecution();
 }
@@ -550,8 +499,7 @@ void Engine::Poll() {
       if (JS_IsException(error.value)) error.value = JS_GetException(host.ctx);
       QValue result(host.ctx, JS_Call(host.ctx, host.reject, JS_UNDEFINED, 1, &error.value));
       if (JS_IsException(result.value)) { QValue ignored(host.ctx, JS_GetException(host.ctx)); }
-      if (backgroundTimedOut) Failure(nullptr, "TIMEOUT");
-      else if (interrupted) Failure(interrupted, CancelCode(interrupted->Status()));
+      if (interrupted) Failure(interrupted, CancelCode(interrupted->Status()));
       EndExecution();
     }
     JS_FreeValue(host.ctx, host.resolve); JS_FreeValue(host.ctx, host.reject);
@@ -585,12 +533,11 @@ void Engine::Poll() {
         value = FromQuick(call.ctx, result.value, 0, &budget);
       }
     } catch (const std::exception& error) {
-      code = dynamic_cast<const Fault*>(&error) ? error.what() : "RESOURCE_LIMIT";
+      code = ErrorCode(error);
     }
     // Reading a rejection's properties can enter script even when safe error
     // extraction absorbs its exception. Retain its actual owner through failure.
-    if (backgroundTimedOut) Failure(nullptr, "TIMEOUT");
-    else if (interrupted) Failure(interrupted, CancelCode(interrupted->Status()));
+    if (interrupted) Failure(interrupted, CancelCode(interrupted->Status()));
     FinishCall(current, std::move(value), code);
     EndExecution();
   }
@@ -621,11 +568,9 @@ bool Engine::RunTimer() {
     try { timers.emplace(id, std::move(repeat)); }
     catch (...) { ReleaseTimer(repeat); ReleaseTimer(timer); throw; }
   }
-  bool background = !control || !control->ExecutionActive();
   {
     TaskScope scope(runtime, timer.task);
     BeginExecution(timer.task);
-    if (background) StartBackgroundStep();
     try {
       CheckCancelled();
       QValue result(timer.ctx, JS_Call(timer.ctx, timer.fn, JS_UNDEFINED,
@@ -634,7 +579,6 @@ bool Engine::RunTimer() {
         Value detail = ExceptionDetail(timer.ctx);
         std::string code = detail.Get("code").Text();
         if (stopping.load()) code = "STALE_SESSION";
-        else if (backgroundTimedOut) code = "TIMEOUT";
         else if (interrupted) code = CancelCode(interrupted->Status());
         else if (control && control->Status()) code = CancelCode(control->Status());
         detail.Set("kind", Value::Str("timer"));
@@ -648,9 +592,7 @@ bool Engine::RunTimer() {
         Send(std::move(message));
       }
     } catch (...) {}
-    if (background) EndBackgroundStep();
-    if (backgroundTimedOut) Failure(nullptr, "TIMEOUT");
-    else if (interrupted) Failure(interrupted, CancelCode(interrupted->Status()));
+    if (interrupted) Failure(interrupted, CancelCode(interrupted->Status()));
     EndExecution();
   }
   ReleaseTimer(timer);
@@ -706,23 +648,17 @@ void Engine::Run() {
       Poll();
       if (stopping.load()) break;
       // Alternate pending jobs with due timers on every pass so continuous
-      // microtask chains cannot starve timers or commands, while bounding
-      // continuous background work.
+      // microtask chains cannot starve timers or commands.
       if (JS_IsJobPending(runtime)) {
         auto* task = PendingExecutionTask();
-        auto* executing = TaskControl(task);
-        bool background = !executing || !executing->ExecutionActive();
         BeginExecution(task);
-        if (background) StartBackgroundStep();
         if (!ShouldInterrupt()) {
           JSContext* ctx;
           if (JS_ExecutePendingJob(runtime, &ctx) < 0 && ctx) {
             QValue ignored(ctx, JS_GetException(ctx));
           }
         }
-        if (background) EndBackgroundStep();
-        if (backgroundTimedOut) Failure(nullptr, "TIMEOUT");
-        else if (interrupted) Failure(interrupted, CancelCode(interrupted->Status()));
+        if (interrupted) Failure(interrupted, CancelCode(interrupted->Status()));
         EndExecution();
       }
       if (!stopping.load()) RunTimer();
@@ -740,7 +676,6 @@ void Engine::Run() {
         return false;
       };
       if (!runnable()) {
-        backgroundBurstUs = 0;
         int64_t wake = std::numeric_limits<int64_t>::max();
         for (const auto& entry : calls) {
           int64_t deadline = entry.second.control->deadline.load();
@@ -752,9 +687,8 @@ void Engine::Run() {
       }
     }
   } catch (const std::exception& error) {
-    std::string code = dynamic_cast<const Fault*>(&error) ? error.what() : "RESOURCE_LIMIT";
-    if (backgroundTimedOut) Failure(nullptr, "TIMEOUT");
-    else if (interrupted) Failure(interrupted, CancelCode(interrupted->Status()));
+    std::string code = ErrorCode(error);
+    if (interrupted) Failure(interrupted, CancelCode(interrupted->Status()));
     Result(0, {}, code); Stop(code);
   } catch (...) { Result(0, {}, "SCRIPT_EXCEPTION"); Stop("SCRIPT_EXCEPTION"); }
   Cleanup();
@@ -864,13 +798,12 @@ JSValue Engine::CrossResult(JSContext* ctx, JSValueConst, int argc, JSValueConst
     QValue result(destination, JS_Call(destination, data[rejected ? 1 : 0], JS_UNDEFINED, 1, &value.value));
     if (JS_IsException(result.value)) { QValue ignored(destination, JS_GetException(destination)); }
   } catch (const std::exception& error) {
-    QValue value(destination, QError(destination, dynamic_cast<const Fault*>(&error) ? error.what() : "RESOURCE_LIMIT"));
+    QValue value(destination, QError(destination, ErrorCode(error)));
     if (JS_IsException(value.value)) value.value = JS_GetException(destination);
     QValue result(destination, JS_Call(destination, data[1], JS_UNDEFINED, 1, &value.value));
     if (JS_IsException(result.value)) { QValue ignored(destination, JS_GetException(destination)); }
   }
-  if (engine.backgroundTimedOut) engine.Failure(nullptr, "TIMEOUT");
-  else if (engine.interrupted) engine.Failure(engine.interrupted, CancelCode(engine.interrupted->Status()));
+  if (engine.interrupted) engine.Failure(engine.interrupted, CancelCode(engine.interrupted->Status()));
   return JS_UNDEFINED;
 }
 JSValue Engine::Bridge(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv, int operation) {
@@ -990,7 +923,7 @@ JSValue Engine::Bridge(JSContext* ctx, JSValueConst, int argc, JSValueConst* arg
         authority->deadline.store(next, std::memory_order_relaxed);
         QValue result(ctx, JS_Call(ctx, argv[1], JS_UNDEFINED, 0, nullptr));
         if (JS_IsException(result.value)) {
-          if (engine.stopping.load() || engine.backgroundTimedOut || engine.interrupted || authority->Status())
+          if (engine.stopping.load() || engine.interrupted || authority->Status())
             throw Fault(engine.CurrentError(ctx));
           return result.Release();
         }
@@ -1007,11 +940,11 @@ JSValue Engine::Bridge(JSContext* ctx, JSValueConst, int argc, JSValueConst* arg
         }
         return JS_UNDEFINED;
     }
-  } catch (const Fault& error) {
-    JSValue value = QError(ctx, error.what());
+  } catch (const std::exception& error) {
+    JSValue value = QError(ctx, ErrorCode(error));
     return JS_IsException(value) ? value : JS_Throw(ctx, value);
   } catch (...) {
-    JSValue value = QError(ctx, "RESOURCE_LIMIT");
+    JSValue value = QError(ctx, "SCRIPT_EXCEPTION");
     return JS_IsException(value) ? value : JS_Throw(ctx, value);
   }
   JSValue value = QError(ctx, "UNSUPPORTED_OPTION");

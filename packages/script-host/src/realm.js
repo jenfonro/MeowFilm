@@ -350,7 +350,6 @@ export const realmSource = String.raw`
       } catch(e) { diagnose(e,id); throw error(failureCode(e)); }
       finally { activeDelete(id); }
     },
-    retire(id) { activeDelete(id); },
   });
 })()
 `;

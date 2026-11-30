@@ -12,8 +12,6 @@ const ROLE_SPEC = Object.freeze({
     filename: 'meowfilm-data.sqlite3',
     applicationId: DATA_APPLICATION_ID,
     synchronous: 'FULL',
-    initializeLock: 'data-initialize.lock',
-    maintenanceLock: 'data-maintenance.lock',
     urls: Object.freeze({
       standalone: new URL('../../generated/schema-data-standalone.sql', import.meta.url),
       windows: new URL('../../generated/schema-data-windows.sql', import.meta.url),
@@ -25,8 +23,6 @@ const ROLE_SPEC = Object.freeze({
     filename: 'meowfilm-cache.sqlite3',
     applicationId: CACHE_APPLICATION_ID,
     synchronous: 'NORMAL',
-    initializeLock: 'cache-initialize.lock',
-    maintenanceLock: 'cache-maintenance.lock',
     urls: Object.freeze({
       standalone: new URL('../../generated/schema-cache-standalone.sql', import.meta.url),
       windows: new URL('../../generated/schema-cache-windows.sql', import.meta.url),
@@ -34,8 +30,6 @@ const ROLE_SPEC = Object.freeze({
     }),
   }),
 });
-
-const cache = new Map();
 
 export function resolveSchemaTarget(target = 'standalone') {
   if (typeof target !== 'string' || !Object.hasOwn(ROLE_SPEC.data.urls, target))
@@ -53,29 +47,12 @@ export function roleMetadata(role = 'data') {
   return ROLE_SPEC[resolveDatabaseRole(role)];
 }
 
-export function loadSchemaIdentity(target = 'standalone', role = 'data') {
+export async function loadSchemaIdentity(target = 'standalone', role = 'data') {
   const resolvedTarget = resolveSchemaTarget(target);
   const resolvedRole = resolveDatabaseRole(role);
   const spec = ROLE_SPEC[resolvedRole];
-  const cacheKey = `${resolvedRole}:${resolvedTarget}`;
-  let pending = cache.get(cacheKey);
-  if (!pending) {
-    pending = readFile(spec.urls[resolvedTarget], 'utf8').then(sql => Object.freeze({
-      role: resolvedRole,
-      target: resolvedTarget,
-      filename: spec.filename,
-      sql,
-      hash: createHash('sha256').update(sql).digest('hex'),
-      applicationId: spec.applicationId,
-      version: SCHEMA_VERSION,
-      synchronous: spec.synchronous,
-      initializeLock: spec.initializeLock,
-      maintenanceLock: spec.maintenanceLock,
-    })).catch(error => {
-      cache.delete(cacheKey);
-      throw error;
-    });
-    cache.set(cacheKey, pending);
-  }
-  return pending;
+  const sql = await readFile(spec.urls[resolvedTarget], 'utf8');
+  return Object.freeze({ role: resolvedRole, target: resolvedTarget, filename: spec.filename, sql,
+    hash: createHash('sha256').update(sql).digest('hex'), applicationId: spec.applicationId,
+    version: SCHEMA_VERSION, synchronous: spec.synchronous });
 }

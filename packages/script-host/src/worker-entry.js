@@ -1,4 +1,3 @@
-import { cloneJSONValue } from '@meowfilm/runtime-bridge/json';
 import { parentPort, workerData } from 'node:worker_threads';
 import { CatSession } from './cat-session.js';
 import { ownedExtension } from './cat-output.js';
@@ -47,11 +46,11 @@ function sessionEvent(session, value = {}) {
 
 function applySettingsSnapshot(value) {
   if (!value || typeof value !== 'object') return;
-  if (value.settings !== undefined) latestSettings = cloneJSONValue(value.settings);
+  if (value.settings !== undefined) latestSettings = value.settings;
   if (value.aggregate !== undefined) latestAggregate = clone(value.aggregate);
   const session = sessions.get(value.installationId);
   if (!session) return;
-  if (latestSettings !== undefined) session.applySettings?.(cloneJSONValue(latestSettings));
+  if (latestSettings !== undefined) session.applySettings?.(latestSettings);
   if (latestAggregate !== undefined) session.applyAggregate?.(clone(latestAggregate));
 }
 
@@ -82,7 +81,7 @@ function createSession(spec) {
       phase: state?.ready ? 'running' : 'initialization',
     })),
   });
-  if (latestSettings !== undefined) session.applySettings?.(cloneJSONValue(latestSettings));
+  if (latestSettings !== undefined) session.applySettings?.(latestSettings);
   if (latestAggregate !== undefined) session.applyAggregate?.(clone(latestAggregate));
   sessions.set(spec.installationId, session);
   return session;

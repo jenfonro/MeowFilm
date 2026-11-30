@@ -15,11 +15,29 @@ import {
   object,
   requireValue,
 } from '@meowfilm/film-playback';
+import { tmdbQuery } from './metadata/tmdb-query.mjs';
+
+const providerSurface = {
+  cat: { prefix: 'cat.script.', state: 'status', operations: ['status', 'invoke'] },
+  source: { prefix: 'source.runtime.', state: 'status', operations: ['status', 'invoke'] },
+  pan: { prefix: 'pan.', state: 'settings.get', operations: ['settings.get', 'list', 'prepare', 'play'] },
+  tmdb: { prefix: 'tmdb.data.', state: 'settings.get', operations: ['settings.get', 'request'] },
+  douban: { prefix: 'douban.data.', state: 'settings.get', operations: ['settings.get', 'request', 'search'] },
+};
+
+function createProviderPorts(modules) {
+  return Object.freeze(Object.fromEntries(modules.filter(owner => Object.hasOwn(providerSurface, owner.id)).map(owner => {
+    const { prefix, operations } = providerSurface[owner.id];
+    return [owner.id, Object.freeze({ ready: () => owner.ready,
+      ...Object.fromEntries(operations.map(operation =>
+        [operation, (params, context) => owner.methods[prefix + operation](params, context)])) })];
+  })));
+}
 
 /** App-owned business module, borrowing already-assembled provider owners. */
 export function createFilmPlaybackModule({ dataRoot, modules, nativeSettings, debug }) {
   requireValue(Array.isArray(modules));
-  const owners = new Map(modules.map(module => [module.id, module]));
+  const providerPorts = createProviderPorts(modules);
   const cache = createPlaybackCache();
   const library = createPlaybackLibrary({ dataRoot, ...(nativeSettings ? {
     nativePreferences: () => {
@@ -29,10 +47,10 @@ export function createFilmPlaybackModule({ dataRoot, modules, nativeSettings, de
       return document.preferences;
     },
   } : {}) });
-  const sourceRegistry = createFilmSourceRegistry({ modules: owners, nativeSettings });
+  const sourceRegistry = createFilmSourceRegistry({ providerPorts, nativeSettings });
   const catalog = createFilmCatalog();
   const media = createMediaService({ debug });
-  const data = createPlaybackData({ modules: owners, cache, dataRoot, debug });
+  const data = createPlaybackData({ providerPorts, normalizeTmdbQuery: tmdbQuery, cache, dataRoot, debug });
   const rules = createFilmRulesService({ dataRoot, nativeSettings, debug });
   const search = createFilmSearchService({ data, rules, catalog, sourceRegistry, debug });
   const service = createPlaybackService({ data, library, media, rules, sourceRegistry, catalog, debug });
@@ -49,22 +67,15 @@ export function createFilmPlaybackModule({ dataRoot, modules, nativeSettings, de
     ['tmdb', 'douban'].includes(moduleId) && operation === 'settings.update';
 
   async function providerState(moduleId) {
-    const owner = owners.get(moduleId);
-    await owner.ready;
-    const method = {
-      cat: 'cat.script.status',
-      source: 'source.runtime.status',
-      pan: 'pan.settings.get',
-      tmdb: 'tmdb.data.settings.get',
-      douban: 'douban.data.settings.get',
-    }[moduleId];
-    const reply = await owner.methods[method]({});
+    const port = providerPorts[moduleId];
+    await port.ready();
+    const reply = await port[providerSurface[moduleId].state]({});
     if (reply?.ok !== true) return null;
     return ['tmdb', 'douban'].includes(moduleId) ? { revision: reply.value?.revision } : reply.value;
   }
 
   const providerStates = new Map(nativeSettings ? ['cat', 'source', 'pan', 'tmdb', 'douban']
-    .filter(id => owners.has(id)).map(id => [id, providerState(id).catch(() => null)]) : []);
+    .filter(id => Object.hasOwn(providerPorts, id)).map(id => [id, providerState(id).catch(() => null)]) : []);
 
   const sourceChanged = (a, b) => ['generation', 'revision', 'state', 'enabled', 'sourceHash', 'contentHash']
     .some(key => a?.[key] !== b?.[key]) || Boolean(a) !== Boolean(b);

@@ -172,12 +172,6 @@ class PortableSourceSession {
       timeoutMs <= this.limits.requestTimeoutMs);
     const scope = ++this.nextScope;
     const controller = new AbortController();
-    const abort = () => {
-      controller.abort(fault('CANCELLED'));
-      this.engine.call('cancel', [scope, 'CANCELLED']).catch(() => {});
-    };
-    if (signal?.aborted) abort();
-    else signal?.addEventListener('abort', abort, { once: true });
     this.calls.set(scope, controller);
     try {
       if (controller.signal.aborted) throw controller.signal.reason ?? fault('CANCELLED');
@@ -185,18 +179,15 @@ class PortableSourceSession {
         request.operation, request.payload ?? {}, timeoutMs,
       ], { scope, signal: controller.signal, timeoutMs });
       pending.catch(() => {});
-      const result = await raceSignal(controller.signal, pending, 'CANCELLED');
+      const result = await raceSignal(signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
+        pending, 'CANCELLED');
       requireValue(this.live, 'STALE_SESSION');
       if (controller.signal.aborted) throw fault('CANCELLED');
       return result;
     } catch (error) {
       if (!this.live) throw this.failure ?? fault('STALE_SESSION');
-      if (error.code === 'TIMEOUT') {
-        this.engine.call('cancel', [scope, 'TIMEOUT']).catch(() => {});
-      }
       throw hostError(error);
     } finally {
-      signal?.removeEventListener('abort', abort);
       this.calls.delete(scope);
     }
   }

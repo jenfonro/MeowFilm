@@ -96,8 +96,29 @@
     "path": "packages/script-host/build/Release/script_host_native.node",
     "manifest": "packages/script-host/build/Release/script-host-native.json"
   },
+  "storage": {
+    "artifact": {
+      "path": "packages/storage/build/Release/storage_native.node",
+      "manifest": "packages/storage/build/Release/storage-native.json"
+    },
+    "mandatoryInputs": [
+      "packages/storage/binding.gyp",
+      "scripts/quickjs/build-native.mjs",
+      "scripts/shared/dependency-download.mjs",
+      "scripts/shared/build-utils.mjs",
+      "scripts/quickjs/native-inputs.mjs",
+      "scripts/quickjs/native-policy.mjs",
+      "scripts/script-host-native.json"
+    ],
+    "inputDirectories": [
+      "packages/storage/native"
+    ]
+  },
   "ios": {
-    "framework": "MeowScriptHost.framework/MeowScriptHost",
+    "frameworks": [
+      "MeowScriptHost.framework/MeowScriptHost",
+      "MeowStorageNative.framework/MeowStorageNative"
+    ],
     "cache": ".cache/ios-native",
     "minimumOS": "18.0",
     "targets": [
