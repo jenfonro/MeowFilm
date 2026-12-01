@@ -8,8 +8,8 @@ function Install-WindowsBuild {
         throw 'The checked Windows staging output is missing.'
     }
     if (Test-Path -LiteralPath $Previous) { Remove-Item -LiteralPath $Previous -Recurse -Force }
-    foreach ($Process in @(Get-CimInstance Win32_Process -Filter "Name='meowfilm.exe'")) {
-        if (-not $Process.ExecutablePath -or
+    foreach ($Process in @(Get-CimInstance Win32_Process -Filter "Name='meowfilm.exe' OR Name='node.exe'")) {
+        if ($Process.ExecutablePath -and
             $Process.ExecutablePath.StartsWith($Output + '\', [StringComparison]::OrdinalIgnoreCase)) {
             throw 'Close the App running from build before updating its installation.'
         }

@@ -27,12 +27,17 @@
 
 每项共同规则在对应职责文件中维护；端侧文档引用该文件，保留具体 API、协议字段、系统生命周期、存储格式、预算数值、测试入口和实现缺口。
 
-## 端侧实现索引
+## 端侧实现与代码落点索引
 
-| 端 | 装配与能力 | 页面与平台 | 存储 |
+| 领域 | Windows 代码与实现说明 | iOS 代码与实现说明 | 共用运行器与共享包 |
 | --- | --- | --- | --- |
-| iOS | [架构与职责](../ios/architecture.md) | [音乐能力](../ios/music.md) | [本地存储](../ios/storage.md) |
-| Windows | [架构与职责](../windows/app-structure.md) | [平台接入](../windows/music-platform-client-context.md)、[平台目录](../windows/music-native-platforms.md)、[目录与频道](../windows/music-catalog.md)、[个人目录页面](../windows/music-catalog-personal-ui.md)、[账号](../windows/music-native-accounts.md) | [账号存储](../windows/music-account-storage.md)、[原生歌曲仓库](../windows/music-native-library.md) |
+| 应用装配与外壳 | `apps/windows/{app,src/MeowFilm.AppHost,src/MeowFilm.Desktop}`（[结构](../windows/app-structure.md)、[桌面壳](../windows/desktop-shell.md)、[公共图像](../windows/artwork.md)） | `apps/ios/{Application,Composition,Navigation,Presentation}`、`native/MeowKit/Sources/MeowUI`（[架构与职责](../ios/architecture.md)） | `apps/runtime/{entry,bootstrap,channel-bootstrap}.mjs`、`apps/{windows,ios}/runtime/`（[脚本运行时](../runtime/script-runtime.md)、[Windows 启动](../windows/app-runtime.md)） |
+| 存储、设置与账号 | `apps/windows/src/MeowFilm.Platform/{Storage,Files}`、`MeowFilm.Capabilities/Shared`（[本地存储](../windows/protected-storage.md)、[原生设置](../windows/native-settings.md)） | `native/MeowKit/Sources/{MeowStorage,MeowAccounts}`（[本地存储](../ios/storage.md)） | `packages/storage/{schema,generated,src,native}`、`apps/runtime/native-settings.mjs` |
+| 音乐 | `apps/windows/src/MeowFilm.Capabilities/Music`、`MeowFilm.Audio`（[实现](../windows/music-implementation.md)、[平台接入](../windows/music-platform-client-context.md)、[平台目录](../windows/music-native-platforms.md)、[目录与频道](../windows/music-catalog.md)、[个人页](../windows/music-catalog-personal-ui.md)、[账号](../windows/music-native-accounts.md)、[账号存储](../windows/music-account-storage.md)、[曲库](../windows/music-native-library.md)、[音乐核心](../windows/music-audio-core.md)） | `native/MeowKit/Sources/{MeowMusicFeature,MeowMusicNativeService,MeowMusicPlatform,MeowAudio}`、`native/AudioKernel`（[音乐能力](../ios/music.md)、[音源管理](../ios/music-sources.md)、[音乐核心](../ios/music-audio-core.md)、[推荐](../ios/music-recommendations.md)） | `apps/runtime/modules/{music-platform,music-script,netease-token}.mjs`、`packages/{music-platform,netease-token,script-host}`（[音乐平台](../runtime/music-platform.md)、[LX 音源](../runtime/music-script-runtime.md)、[网易 token](../runtime/netease-token.md)） |
+| 影视与网盘 | `apps/windows/src/MeowFilm.Capabilities/{Film,Pan,Search,History}`（[首页](../windows/film-home.md)、[搜索](../windows/film-search.md)、[播放页](../windows/film-playback.md)、[设置与来源](../windows/film-settings.md)） | `native/MeowKit/Sources/MeowFilmFeature`（[首页与播放](../ios/film.md)、[搜索](../ios/film-search.md)、[设置与来源](../ios/film-settings.md)） | `apps/runtime/modules/{film-playback,cat-script,pan-runtime,metadata-data}.mjs`、`packages/{film-playback,film-rules,film-search,pan-runtime}`（[影视会话](../runtime/film-playback.md)、[CatNode](../runtime/cat-script-runtime.md)、[网盘](../runtime/pan-runtime.md)、[元数据](../runtime/metadata-data.md)） |
+| 小说 | `apps/windows/src/MeowFilm.Capabilities/Novel`（[小说与阅读器](../windows/novel.md)） | `native/MeowKit/Sources/MeowNovelFeature`（[小说与阅读器](../ios/novel.md)） | `apps/runtime/modules/{source-runtime,source-library,source-rules,source-web}.mjs`、`packages/{source-runtime,novel-rules,script-host}`（[书源契约](../runtime/reader-source-runtime.md)、[书源仓库](../runtime/source-library.md)） |
+| 视频内核与系统媒体 | `apps/windows/native/FilmKernel`、`apps/windows/src/{MeowFilm.Media,MeowFilm.SystemMedia}`（[原生媒体播放](../windows/media-playback.md)、[媒体资源租约](../windows/scoped-media-resources.md)、[系统媒体](../windows/system-media.md)） | `native/{VideoKernel,AetherKernel}`、`native/MeowKit/Sources/{MeowPlayback,MeowPlaybackVideo}`（[系统媒体](../ios/system-media.md)） | `packages/runtime-bridge`（[Runtime bridge](../runtime/runtime-bridge.md) 媒体清单与受控流） |
+| Debug 与底层诊断 | `apps/windows/src/{MeowFilm.Core/Debug,MeowFilm.Platform/Debug,MeowFilm.Desktop/Shell/Debug}`（[Windows Debug](../windows/debug-mode.md)） | `apps/ios/Debug`、`native/MeowKit/Sources/MeowDebug`（[iOS Debug](../ios/debug-mode.md)） | `apps/runtime/debug.mjs`、`scripts/debug.mjs`（[共同 Debug 契约](debug-mode.md)） |
 
 ## 契约与验证状态
 

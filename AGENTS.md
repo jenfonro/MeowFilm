@@ -81,7 +81,7 @@ bash scripts/verify-native.sh                         # macOS：源码边界、�
 ./build-ios.sh                                        # macOS：构建并替换 build/ios/
 ```
 
-- Windows 将 `python3` 换为 `python -X utf8`。
+- Windows 无 Swift 工具链时仅可在本地运行 `python -X utf8 -I -B scripts/ios/generate-ios-project.py`；`check-source-scope.py` 依赖 `swift package dump-package`，随 macOS 上的 `verify-native.sh` 执行。
 - 需要 macOS、Xcode、Node 24 与 `npm ci --ignore-scripts`；iOS 部署目标 18.0，macOS 15.0 仅用于原生包编译与校验。构建与签名细节见 [iOS 发布](docs/ios/release.md)。
 
 ### Windows
@@ -142,8 +142,12 @@ node scripts/windows/verify-projects.mjs   # Windows 项目边界检查
 
 - **禁止残缺版测试与替身验证**：不编写或使用单元测试、UI／业务回归测试、Mock／替身夹具、仅服务于测试的生产代码钩子、外部盲扫控件树／模拟键鼠自动化，也不用一次性探针或编译／静态检查冒充运行验收（红线清单见 [`AGENTS_DEBUG.md`](AGENTS_DEBUG.md)）。
 - **统一用 `--debug` 模式实跑验收**：功能、界面交互、状态流转与故障排查通过正常构建产物的 `--debug` 模式完成（操作见 [`AGENTS_DEBUG.md`](AGENTS_DEBUG.md)，协议见 [`docs/common/debug-mode.md`](docs/common/debug-mode.md)）。调试会话目录可保留不脱敏原文用于排查，仅限本机，不纳入版本控制或外部共享。
-- 目录、依赖、打包与边界的机械检查保留在 `scripts`（如 `scripts/verify-boundaries.mjs`、`scripts/shared/verify-dependency-lock.mjs`、`scripts/ios/check-source-scope.py`、`scripts/windows/verify-app-structure.mjs`、`scripts/windows/verify-projects.mjs`）。构建与启动只检查实际输入、依赖边界、身份、权限与交付完整性；不增加文件／导入批准表、固定数量、源码清单快照、关键字扫描禁令或例外白名单；新增拒绝条件须说明保护的实际消费边界。
-- 外部脚本由 `scripts/accept-sources.mjs` 按实际声明动作验收，见 [`docs/runtime/source-acceptance.md`](docs/runtime/source-acceptance.md)。
+- 目录、依赖、打包与边界的机械检查保留在 `scripts`（如 `scripts/verify-boundaries.mjs`、`scripts/shared/verify-dependency-lock.mjs`、`scripts/ios/check-source-scope.py`、`scripts/windows/verify-app-structure.mjs`、`scripts/windows/verify-projects.mjs`）。构建与启动只检查实际输入、依赖边界、身份、权限与交付完整性；不增加文件／导入批准表、固定数量、源码清单快照、关键字扫描禁令或例外白名单；新增拒绝条件须说明保护的实际消费边界：
+  - 修改 `packages/storage/schema/**` 后运行 `scripts/storage/generate-schema.py`（`--check` 仅校验）同步 `packages/storage/generated/` 与 `MeowStorage` SQL 资源；
+  - 增删或移动 `apps/ios/**/*.swift` 后运行 `scripts/ios/generate-ios-project.py` 更新 `Meowfilm.xcodeproj` 源码闭包；
+  - 修改 `packages/*` 导入导出、XAML／嵌入资源或 `.csproj` 引用后运行 `npm run verify` 与 `node scripts/windows/verify-projects.mjs`；
+  - Windows 构建指纹（`scripts/windows/input-fingerprint.mjs`）仅覆盖 `apps/windows`、`apps/runtime`、`packages`、`scripts/windows`、`scripts/quickjs`、`scripts/shared`（不含 `.md`、`apps/ios`、`native` 与根级 `scripts/debug.mjs`）。
+- 外部脚本由 `scripts/accept-sources.mjs` 按实际声明动作验收（`cat` 与 `--probe-media` 须加 `--live`，自定义 `--output` 须为仓库 `tmp/` 内的绝对路径），见 [`docs/runtime/source-acceptance.md`](docs/runtime/source-acceptance.md)。
 
 ## 文档组织
 
