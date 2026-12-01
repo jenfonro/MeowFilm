@@ -100,6 +100,23 @@ namespace MeowFilmBuild {
     return [MeowFilmBuild.FileLock]::Enter($Path)
 }
 
+function Invoke-WindowsTool {
+    param(
+        [Parameter(Mandatory)][string]$Executable,
+        [string[]]$Arguments = @()
+    )
+    $SavedPreference = $ErrorActionPreference
+    try {
+        # Windows PowerShell 5 turns redirected native stderr into error records;
+        # honor the child process's real exit code instead of aborting on warnings.
+        $ErrorActionPreference = 'Continue'
+        & $Executable @Arguments
+        $ExitCode = $LASTEXITCODE
+    }
+    finally { $ErrorActionPreference = $SavedPreference }
+    if ($ExitCode -ne 0) { exit $ExitCode }
+}
+
 function Invoke-WindowsLoggedTool {
     param(
         [Parameter(Mandatory)][string]$Executable,

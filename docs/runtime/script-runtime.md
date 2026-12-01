@@ -3,10 +3,16 @@
 ## 职责与目录
 
 ```text
+apps/windows/runtime/{entries/aggregate,bootstrap}.mjs
+  Windows 私密启动入口：校验 --meow-pipe/--meow-session、连接 Named Pipe 并注入桌面存储驱动
+apps/ios/runtime/{entries/aggregate,bootstrap}.mjs
+  iOS 私密启动入口：校验 --meow-bootstrap-fd、接管 socketpair 描述符并注入原生存储驱动
+apps/runtime/channel-bootstrap.mjs、native-settings.mjs、debug.mjs
+  双端共用的私密通道握手（配置帧、Debug 握手、双库宿主初始化、设置帧分发、回写 baseUrl 与断开排空）
 apps/runtime/entry.mjs
-  九模块公共装配与 createAppRuntime 入口
+  九模块公共装配（assembleAppModules）与 createAppRuntime 入口
 apps/runtime/bootstrap.mjs、contracts.mjs
-  标准本地 HTTP 装配、模块版本和契约声明
+  标准本地 HTTP 路由分发、模块版本/契约校验与三阶段有序关闭（film/music-platform -> music/cat/source -> pan/tmdb/douban/netease）
 apps/runtime/modules/{music-script,cat-script,source-runtime}.mjs
   LX、CatNode、Reader/CatVod 的明确业务 owner
 apps/runtime/modules/{pan-runtime,metadata-data,film-playback}.mjs
