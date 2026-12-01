@@ -75,6 +75,7 @@ iOS 端解析规则：
 - 全仓 `UIAlertController` 收口于 `PageAlertPresenter`，构造与呈现时自动向 `MeowDebug` 的弱引用公共表 `DebugAlertActionRegistry` 登记全部业务按钮回调（不触碰任何 `UIAlertAction` 私有 KVC 键），`dialog.action` 直接触发真实按钮动作或安全关闭。
 - 全部居中卡片弹窗继承 `FloatingCardDialogController` 并实现 `DebugDialogControllable`（覆盖 `ManagementDialog`、音乐账号登录／详情、平台排序与网盘登录等），`dialog.action` 通过公开调试入口读写字段、提交或关闭。
 - `apps/ios/Debug/` 按职责拆分为 `Host/`、`Navigation/`、`Inspection/`、`Actions/` 四个子目录，分别承载生命周期与诊断桥接、路由导航、内容与视图树检查、以及语义动作执行。
+- **语义退出（`app.quit`）**：`POST /debug/v1/ui/action` `{"action":"app.quit"}` 在主线程执行 `MeowfilmAssembly` 完整拓扑排空（业务会话、内嵌 `NodeMobile` 与双 SQLite 库），并在 HTTP 200 响应发送完成后执行 `MeowfilmDebugHost.shutdown(...)` 将 `session.json` 更新为 `status: "exited"`（附带 `endedAt` 与 `exitSummary`）、刷盘关闭全部日志后退出进程。
 
 ## 5. 底层诊断与 Node 透传降级
 

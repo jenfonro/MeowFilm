@@ -1,4 +1,5 @@
 import UIKit
+import Darwin
 import MeowDebug
 import MeowRuntime
 
@@ -8,6 +9,8 @@ final class MeowfilmDebugHost: DebugControlDelegate, @unchecked Sendable {
     private var server: DebugHTTPServer?
     private let navigator: MeowfilmDebugNavigator
     private let diagnosticsBridge: MeowfilmDebugDiagnosticsBridge
+    private let shutdownLock = NSLock()
+    private var didShutdown = false
 
     @MainActor
     init(configuration: DebugLaunchConfiguration, appDelegate: MeowfilmAppDelegate) throws {
@@ -62,6 +65,14 @@ final class MeowfilmDebugHost: DebugControlDelegate, @unchecked Sendable {
     }
 
     func shutdown(code: Int = 0, clean: Bool = true, lastError: String? = nil) {
+        shutdownLock.lock()
+        guard !didShutdown else {
+            shutdownLock.unlock()
+            return
+        }
+        didShutdown = true
+        shutdownLock.unlock()
+
         server?.stop()
         DebugRuntime.log(.lifecycle, sub: "debug.host", event: "shutdown", data: .object([
             "code": .int(code),
@@ -123,7 +134,7 @@ final class MeowfilmDebugHost: DebugControlDelegate, @unchecked Sendable {
         let actions = [
             "section.item.invoke", "section.more", "tab.select",
             "list.item.invoke", "list.load_more", "search.submit",
-            "dialog.action", "setting.set", "setting.action"
+            "dialog.action", "setting.set", "setting.action", "app.quit"
         ]
         let waitConditions = [
             "idle", "route", "section_count", "row_count",
@@ -255,7 +266,29 @@ final class MeowfilmDebugHost: DebugControlDelegate, @unchecked Sendable {
     }
 
     func debugUIAction(_ body: [String: DebugJSONValue]) async throws -> DebugJSONValue {
-        try await navigator.uiAction(body)
+        if body["action"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) == "app.quit" {
+            return await performDebugQuit()
+        }
+        return try await navigator.uiAction(body)
+    }
+
+    private func performDebugQuit() async -> DebugJSONValue {
+        DebugRuntime.log(.uiAction, sub: "debug.action", event: "app.quit")
+        let (lastError, state) = await navigator.drainForQuit()
+        let clean = (lastError == nil)
+        server?.scheduleAfterNextResponse { [weak self] in
+            self?.shutdown(code: 0, clean: clean, lastError: lastError)
+            Darwin.exit(0)
+        }
+        return .object([
+            "action": .string("app.quit"),
+            "result": .object([
+                "requested": .bool(true),
+                "cleanDrain": .bool(clean),
+                "lastError": .optional(lastError)
+            ]),
+            "state": state
+        ])
     }
 
     func debugUIWait(_ body: [String: DebugJSONValue]) async throws -> DebugJSONValue {

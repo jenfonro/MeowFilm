@@ -470,7 +470,7 @@ Control HTTP 监听就绪后以「写临时文件 + 原子替换」写入 `<debu
 | `setting.set` | `{ domain: "general"\|"music"\|"film"\|"novel", section?, key, value }` | 修改指定设置项并走真实保存/回执链路 |
 | `setting.action` | `{ domain, section?, command, params? }` | 触发设置页业务动作（如刷新来源、切换猫源/视频源/书源启停、检测/探测、清缓存、`export_settings`/`import_settings`、数据重置） |
 
-各端可在 `capabilities.actions` 中声明平台扩展语义动作（例如 Windows 端支持的 `window.close_request`、`search.scope.*`、`dropdown.*`、`nonclient.refresh` 等，具体见对应端侧文档）。
+各端可在 `capabilities.actions` 中声明平台扩展语义动作（例如 Windows 端的 `window.close_request`、`search.scope.*`、`dropdown.*`、`nonclient.refresh`，iOS 端的 `app.quit`，具体见对应端侧文档）。
 
 #### `POST /debug/v1/ui/wait`
 
@@ -561,6 +561,7 @@ Control HTTP 监听就绪后以「写临时文件 + 原子替换」写入 `<debu
 | `diag <summary\|threads\|gc\|dump\|heapsnapshot\|cpu-profile\|exceptions>` | 调用对应 `/debug/v1/diag/*` |
 | `screenshot [--window <name>] [--out <file.png>]` | 调用 `GET /debug/v1/ui/screenshot` 并保存到本地（`--window` 平台可选，当前 Windows 支持辅助窗如 `desktop-lyrics`） |
 | `pull [--session <id>] --out <dir>` | 从在线 HTTP `/debug/v1/files/*` 或离线 `devicectl` 拉取整套会话文件 |
+| `quit [--timeout <ms>]` | 正常排空关闭调试会话并等待进程退出（Windows 调用 `window.close_request` / `dialog.action`，iOS 调用 `app.quit`） |
 
 所有子命令均支持 `--json` 输出原始 JSON，便于脚本/Agent 直接消费。
 

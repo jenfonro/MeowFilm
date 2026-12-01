@@ -1038,18 +1038,10 @@ export async function runCli(argv = process.argv.slice(2)) {
           });
         }
       } else if (platform === 'ios') {
-        if (global.target === 'ios-device' || !isLoopback || process.platform !== 'darwin') {
-          throw new CliError('quit for iOS requires a local macOS simulator; terminate device apps with xcrun devicectl device process terminate.');
-        }
-        const udid = global.udid || 'booted';
-        try {
-          execFileSync('xcrun', ['simctl', 'terminate', udid, global.bundleId], {
-            encoding: 'utf8',
-            stdio: ['ignore', 'pipe', 'pipe'],
-          });
-        } catch (error) {
-          throw new CliError(`Failed to terminate iOS simulator app (${udid}, ${global.bundleId}): ${error.stderr?.toString?.() || error.message}`);
-        }
+        await requestJson(endpoint, 'POST', '/debug/v1/ui/action', {
+          action: 'app.quit',
+          params: {},
+        });
       } else {
         throw new CliError(`Unsupported platform for quit: ${platform ?? 'unknown'}`);
       }

@@ -10,10 +10,17 @@ public final class DebugHTTPServer: @unchecked Sendable {
     private var listener: NWListener?
     private var connections: [ObjectIdentifier: NWConnection] = [:]
     private var actualPort: UInt16 = 0
+    private var postSendHook: (@Sendable () -> Void)?
 
     public init(runtime: DebugRuntime, delegate: any DebugControlDelegate) {
         self.runtime = runtime
         self.delegate = delegate
+    }
+
+    public func scheduleAfterNextResponse(_ action: @escaping @Sendable () -> Void) {
+        lock.lock()
+        postSendHook = action
+        lock.unlock()
     }
 
     public var port: UInt16 {
@@ -600,8 +607,16 @@ public final class DebugHTTPServer: @unchecked Sendable {
         let head = headerLines.joined(separator: "\r\n") + "\r\n\r\n"
         var payload = Data(head.utf8)
         payload.append(body)
-        connection.send(content: payload, isComplete: true, completion: .contentProcessed { _ in
+        connection.send(content: payload, isComplete: true, completion: .contentProcessed { [weak self] _ in
             connection.cancel()
+            var hook: (@Sendable () -> Void)?
+            if let self {
+                self.lock.lock()
+                hook = self.postSendHook
+                self.postSendHook = nil
+                self.lock.unlock()
+            }
+            hook?()
         })
     }
 }

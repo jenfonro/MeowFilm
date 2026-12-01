@@ -354,6 +354,12 @@ final class MeowfilmAssembly: ObservableObject {
         }
     }
 
+    func waitForShutdown() async -> String? {
+        shutdown()
+        await stopping?.value
+        return shutdownError
+    }
+
     private func saveNovelInBackground() {
         guard let novel else { return }
         var identifier = UIBackgroundTaskIdentifier.invalid
