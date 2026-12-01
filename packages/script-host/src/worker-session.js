@@ -250,6 +250,8 @@ export class WorkerSession {
     if (!this.worker) throw fault('STALE_SESSION');
     const id = this.nextId++;
     const { entry, pending } = this.#pendingEntry(id);
+    pending.method = method;
+    pending.businessTimeoutMs = timeoutMs;
     let requestSent = false;
     if (signal) {
       const abort = () => {
@@ -275,24 +277,29 @@ export class WorkerSession {
         return entry.promise;
       }
     }
-    pending.timer = timeoutMs ? setTimeout(() => {
-      if (pending.settled) return;
-      const error = fault('TIMEOUT');
-      this.#sendSafely(cancel(id, 'TIMEOUT'));
-      pending.detach(error);
-      if (phase) {
-        const probe = this.#probeAfterInterruption(phase, error);
-        if (awaitProbe) {
-          const finish = () => pending.settle(error);
-          probe.then(finish, finish);
+    pending.armTimer = durationMs => {
+      clearTimeout(pending.timer);
+      pending.timer = durationMs ? setTimeout(() => {
+        if (pending.settled) return;
+        const error = fault('TIMEOUT');
+        this.#sendSafely(cancel(id, 'TIMEOUT'));
+        pending.detach(error);
+        if (phase) {
+          const probe = this.#probeAfterInterruption(phase, error);
+          if (awaitProbe) {
+            const finish = () => pending.settle(error);
+            probe.then(finish, finish);
+          } else {
+            pending.settle(error);
+            probe.catch(() => {});
+          }
         } else {
           pending.settle(error);
-          probe.catch(() => {});
         }
-      } else {
-        pending.settle(error);
-      }
-    }, timeoutMs) : null;
+      }, durationMs) : null;
+    };
+    pending.armTimer(method === 'invoke' && timeoutMs
+      ? Math.max(timeoutMs, this.limits.cleanupTimeoutMs) : timeoutMs);
     this.pending.set(id, pending);
     try {
       this.#send(request(id, method, params));
@@ -325,6 +332,7 @@ export class WorkerSession {
     const entry = deferred();
     const pending = {
       id, settled: false, detached: false, timer: null, cleanup: () => {}, settle: null,
+      armTimer: null, method: null, businessTimeoutMs: 0, invokeStage: 'dispatch',
     };
     pending.detach = () => {
       if (pending.detached) return;
@@ -413,6 +421,20 @@ export class WorkerSession {
     if (!value || value.installationId !== this.installationId ||
       value.generation !== this.generation) return;
     switch (message.event) {
+      case 'invokePhase': {
+        if (!this.live) break;
+        const pending = this.pending.get(value.requestId);
+        if (!pending || pending.settled || pending.detached || pending.method !== 'invoke') break;
+        if (value.phase === 'auto-init' && pending.invokeStage === 'dispatch' &&
+          Number.isSafeInteger(value.timeoutMs) && value.timeoutMs > 0) {
+          pending.invokeStage = 'auto-init';
+          pending.armTimer(value.timeoutMs + this.limits.cleanupTimeoutMs);
+        } else if (value.phase === 'business' && pending.invokeStage !== 'business') {
+          pending.invokeStage = 'business';
+          pending.armTimer(pending.businessTimeoutMs);
+        }
+        break;
+      }
       case 'endpoints':
         if (!this.live) break;
         this.#updateCatSnapshot(value);

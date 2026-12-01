@@ -212,6 +212,10 @@ export async function runCatSourceProbe({ invoke, actions, siteApi = '', signal,
       checkAborted();
       const code = typeof error?.code === 'string' && error.code.length > 0 ? error.code : 'CALL_FAILED';
       if (FATAL_CODES.has(code)) throw error;
+      if (code === 'UPSTREAM_HTTP_ERROR' && error?.statusCode === 404) {
+        addStep(operation, 'unsupported', 'HTTP_404');
+        return null;
+      }
       addStep(operation, code === 'CAPABILITY_UNAVAILABLE' ? 'unsupported' : 'failed', code);
       return null;
     }

@@ -16,7 +16,7 @@ const requestMethods = new Set(['start', 'activate', 'invoke', 'stop',
   'stats', 'probe', 'network', 'management.detect', 'management.sync',
   'enhanceM3U8']);
 const eventNames = new Set(['activated', 'endpoints', 'capabilities',
-  'failure', 'diagnostic', 'scriptError', 'network', 'stopped', 'stats', 'settings']);
+  'failure', 'diagnostic', 'scriptError', 'network', 'stopped', 'stats', 'settings', 'invokePhase']);
 
 function assertMethod(value) {
   if (!requestMethods.has(value)) throw fault('UNSUPPORTED_OPTION');

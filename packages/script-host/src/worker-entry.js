@@ -159,6 +159,9 @@ parentPort.on('message', raw => {
         const session = sessionFor(message.params);
         return makeCancellable(message, signal => session.invoke(message.params.request, {
           ...message.params.options, signal,
+          onPhase: (phase, extra = {}) => emit('invokePhase', sessionEvent(session, {
+            requestId: message.id, phase, ...extra,
+          })),
         })).then(value => catResult(value, session.takeNewProxies()))
           .finally(() => emit('stats', sessionEvent(session, session.stats())));
       }

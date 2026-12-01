@@ -40,7 +40,12 @@ internal static class FilmVideoInput
         var pairs = new Dictionary<string, string>(StringComparer.Ordinal);
         var hex = FilmJson.Member(drm, "clearKeys");
         var jwk = FilmJson.Member(drm, "keys");
-        if (hex.ValueKind == JsonValueKind.Object && jwk.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null)
+        var rawKey = FilmJson.Member(drm, "key");
+        int keyForms = Present(hex) + Present(jwk) + Present(rawKey);
+        if (keyForms != 1)
+            throw new FilmPlaybackException(PlaybackError.AdaptiveDrmUnsupported);
+
+        if (hex.ValueKind == JsonValueKind.Object)
         {
             foreach (var entry in hex.EnumerateObject())
             {
@@ -48,18 +53,61 @@ internal static class FilmVideoInput
                     throw new FilmPlaybackException(PlaybackError.InvalidRequest);
             }
         }
-        else if (jwk.ValueKind == JsonValueKind.Array && hex.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null)
+        else if (jwk.ValueKind == JsonValueKind.Array)
         {
-            foreach (var entry in jwk.EnumerateArray())
-            {
-                if (FilmJson.Text(entry, "kty") != "oct" ||
-                    !pairs.TryAdd(JwkHex(FilmJson.Member(entry, "kid")), JwkHex(FilmJson.Member(entry, "k"))))
-                    throw new FilmPlaybackException(PlaybackError.InvalidRequest);
-            }
+            ReadJwk(jwk, pairs);
         }
+        else if (rawKey.ValueKind == JsonValueKind.String)
+            ReadRawKey(rawKey.GetString()!, pairs);
         else throw new FilmPlaybackException(PlaybackError.AdaptiveDrmUnsupported);
         if (pairs.Count == 0) throw new FilmPlaybackException(PlaybackError.InvalidRequest);
         return pairs;
+    }
+
+    private static int Present(JsonElement value) =>
+        value.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null ? 0 : 1;
+
+    private static void ReadRawKey(string value, Dictionary<string, string> pairs)
+    {
+        string keyText = value.Trim();
+        if (keyText.Length == 0) throw new FilmPlaybackException(PlaybackError.InvalidRequest);
+        if (keyText.StartsWith('{'))
+        {
+            try
+            {
+                using var document = JsonDocument.Parse(keyText);
+                if (document.RootElement.ValueKind != JsonValueKind.Object ||
+                    !document.RootElement.TryGetProperty("keys", out var jwk))
+                    throw new FilmPlaybackException(PlaybackError.InvalidRequest);
+                ReadJwk(jwk, pairs);
+            }
+            catch (JsonException)
+            {
+                throw new FilmPlaybackException(PlaybackError.InvalidRequest);
+            }
+            return;
+        }
+
+        foreach (string part in keyText.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            string[] values = part.Split(':');
+            if (values.Length != 2 || values[0].Length == 0 || values[1].Length == 0 ||
+                !pairs.TryAdd(KeyHex(values[0], allowHex: true, allowUuid: true),
+                    KeyHex(values[1], allowHex: true)))
+                throw new FilmPlaybackException(PlaybackError.InvalidRequest);
+        }
+    }
+
+    private static void ReadJwk(JsonElement jwk, Dictionary<string, string> pairs)
+    {
+        if (jwk.ValueKind != JsonValueKind.Array)
+            throw new FilmPlaybackException(PlaybackError.InvalidRequest);
+        foreach (var entry in jwk.EnumerateArray())
+        {
+            if (FilmJson.Text(entry, "kty") != "oct" ||
+                !pairs.TryAdd(JwkHex(FilmJson.Member(entry, "kid")), JwkHex(FilmJson.Member(entry, "k"))))
+                throw new FilmPlaybackException(PlaybackError.InvalidRequest);
+        }
     }
 
     private static bool TryMatch(JsonElement value, string name, string expected, out bool valid)
@@ -78,12 +126,30 @@ internal static class FilmVideoInput
     private static string JwkHex(JsonElement value)
     {
         if (value.ValueKind != JsonValueKind.String) throw new FilmPlaybackException(PlaybackError.InvalidRequest);
-        string text = value.GetString()!;
-        // RFC 7517 Base64urlUInt: unpadded, canonical 128-bit KID/key bytes, not a Guid's little-endian fields.
-        if (text.Length != 22 || text.Any(character => !(char.IsAsciiLetterOrDigit(character) || character is '-' or '_')))
+        return KeyHex(value.GetString()!);
+    }
+
+    private static string KeyHex(string text, bool allowHex = false, bool allowUuid = false)
+    {
+        if (allowUuid && text.Length == 36 && text[8] == '-' && text[13] == '-' &&
+            text[18] == '-' && text[23] == '-' &&
+            text.Where((_, index) => index != 8 && index != 13 && index != 18 && index != 23)
+                .All(character => Uri.IsHexDigit(character)))
+            text = text.Replace("-", string.Empty, StringComparison.Ordinal);
+        if (allowHex && text.Length == 32 && text.All(Uri.IsHexDigit))
+            return Convert.ToHexString(Convert.FromHexString(text));
+
+        bool padded = text.Length == 24 && text.EndsWith("==", StringComparison.Ordinal);
+        string token = padded ? text[..^2] : text;
+        if (token.Length != 22 || token.Any(character =>
+            !(char.IsAsciiLetterOrDigit(character) || character is '+' or '/' or '-' or '_')))
             throw new FilmPlaybackException(PlaybackError.InvalidRequest);
-        byte[] bytes = Convert.FromBase64String(text.Replace('-', '+').Replace('_', '/') + "==");
-        if (Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_') != text)
+        byte[] bytes;
+        try { bytes = Convert.FromBase64String(token.Replace('-', '+').Replace('_', '/') + "=="); }
+        catch (FormatException) { throw new FilmPlaybackException(PlaybackError.InvalidRequest); }
+        string standard = Convert.ToBase64String(bytes).TrimEnd('=');
+        string url = standard.Replace('+', '-').Replace('/', '_');
+        if (bytes.Length != 16 || text != standard && text != standard + "==" && text != url && text != url + "==")
             throw new FilmPlaybackException(PlaybackError.InvalidRequest);
         return Convert.ToHexString(bytes);
     }

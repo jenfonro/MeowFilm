@@ -483,7 +483,8 @@ export class ScriptServices {
       // through the exact same connection validation as net/tls.
       const scope = owner.session.resourceScope?.() ?? owner.session.root;
       scope?.assertOpen?.();
-      const agent = new native.Agent({ ...(secure ? owner.tlsOptions(options, { client: true }) : {}),
+      const agentTls = secure ? owner.tlsOptions(options, { client: true }) : {};
+      const agent = new native.Agent({ ...agentTls,
         ...Object.fromEntries(['keepAlive', 'keepAliveMsecs', 'maxSockets', 'maxFreeSockets',
           'maxTotalSockets', 'scheduling', 'timeout'].filter(key => options[key] !== undefined)
           .map(key => [key, options[key]])) });
@@ -494,7 +495,8 @@ export class ScriptServices {
         'PERMISSION_DENIED');
         const mapped = owner.connection(options, secure);
         const clean = { ...options, host: mapped.host, port: mapped.port,
-          ...(secure ? owner.tlsOptions(options, { client: true, local: Boolean(mapped.meowLocal) }) : {}) };
+          ...(secure ? owner.tlsOptions({ ...agentTls, ...options },
+            { client: true, local: Boolean(mapped.meowLocal) }) : {}) };
         const socket = connect.call(this, clean, secure ? callback : undefined);
         owner.session.node?.ownNetwork(socket, options.host ?? options.hostname ?? 'localhost');
         if (!secure && typeof callback === 'function') socket.once('connect', callback);
@@ -581,10 +583,12 @@ export class ScriptServices {
       }
       options.hostname ??= options.host ?? 'localhost';
       options.port = Number(options.port || (options.protocol === 'https:' ? 443 : 80));
+      const rawPath = options.path === undefined || options.path === null || options.path === ''
+        ? '/' : String(options.path);
+      options.path = rawPath.startsWith('/') ? rawPath : '/' + rawPath;
       requireValue(typeof options.hostname === 'string' && Number.isInteger(options.port) &&
         options.port > 0 && options.port <= 65535 &&
-        typeof (options.path ?? '/') === 'string' && (options.path ?? '/').startsWith('/') &&
-        !/[\r\n\u0000]/.test(options.path ?? '/'), 'INVALID_ARGUMENT');
+        !/[\r\n\u0000]/.test(options.path), 'INVALID_ARGUMENT');
       // Keep attribution and pending-transport cancellation separate from the
       // session ownership of script-created handles and connection pools.
       const context = this.session.scope();
@@ -638,22 +642,24 @@ export class ScriptServices {
   }
 
   createOutboundScope(context) {
+    const origin = context?.originScope ?? context;
     const scope = new ResourceScope(this.session.root.signal);
+    scope.originScope = origin;
     for (const key of ['siteId', 'requestId', 'settings', 'panShares', 'storageReceipt'])
-      if (Object.hasOwn(context, key)) scope[key] = context[key];
+      if (origin && Object.hasOwn(origin, key)) scope[key] = origin[key];
     // A script request can outlive the inbound exchange, including a delayed
     // ClientRequest.end() or a request to another listener of this instance.
     // Keep its token and adapter signal alive after a normal response, without
     // retaining invocation-only storage or cancellation privileges.
-    if (context !== this.session.root && context !== this.session.resourceScope?.()) {
+    if (origin && origin !== this.session.root && origin !== this.session.resourceScope?.()) {
       const ended = () => {
-        if (context.completedResponse) {
+        if (origin.completedResponse) {
           delete scope.storageReceipt;
-        } else scope.close(context.reason);
+        } else scope.close(origin.reason);
       };
-      context.signal.addEventListener('abort', ended, { once: true });
-      scope.add(() => context.signal.removeEventListener('abort', ended));
-      if (context.signal.aborted) ended();
+      origin.signal.addEventListener('abort', ended, { once: true });
+      scope.add(() => origin.signal.removeEventListener('abort', ended));
+      if (origin.signal.aborted) ended();
     }
     return scope;
   }
@@ -701,7 +707,8 @@ export class ScriptServices {
         phase: 'response', networkId, statusCode: response.statusCode,
         scope: session.scopeIdentity(state.context),
       });
-      if (state.callback) session.runCallback(state.callback, client, [response], state.context);
+      if (state.callback) session.runCallback(state.callback, client, [response],
+        state.context?.originScope ?? state.context);
     };
     const failed = error => {
       const session = state.owner?.session;
@@ -751,8 +758,13 @@ export class ScriptServices {
     const selected = Object.fromEntries(tlsOptionNames.filter(key => options[key] !== undefined)
       .map(key => [key, options[key]]));
     if (client) {
-      selected.rejectUnauthorized = !local;
-      delete selected.checkServerIdentity;
+      if (local) {
+        selected.rejectUnauthorized = false;
+        delete selected.checkServerIdentity;
+      } else if (selected.rejectUnauthorized === undefined &&
+        this.session?.node?.process?.env?.NODE_TLS_REJECT_UNAUTHORIZED === '0') {
+        selected.rejectUnauthorized = false;
+      }
     }
     return selected;
   }

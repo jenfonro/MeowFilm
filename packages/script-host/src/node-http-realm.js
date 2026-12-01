@@ -11,15 +11,29 @@ import {
 
 const { Headers } = loadCatWebValues();
 
+function knownBodyLength(rawBody) {
+  if (rawBody == null) return null;
+  if (typeof rawBody === 'string') return Buffer.byteLength(rawBody, 'utf8');
+  if (Buffer.isBuffer(rawBody) || ArrayBuffer.isView(rawBody)) return rawBody.byteLength;
+  if (rawBody instanceof ArrayBuffer) return rawBody.byteLength;
+  if (rawBody instanceof URLSearchParams) return Buffer.byteLength(rawBody.toString(), 'utf8');
+  if (typeof rawBody === 'object' && typeof rawBody.size === 'number' &&
+    typeof rawBody.arrayBuffer === 'function' &&
+    !(typeof FormData === 'function' && rawBody instanceof FormData)) return rawBody.size;
+  return null;
+}
+
 /** Native Web request/response values over the instance's managed HTTP
  * transport, so fetch shares listener mapping, adapters and cancellation. */
 export function createFetch(node) {
-  const send = async (request, hops = 0) => {
+  const send = async (request, hops = 0, bodyLength = null) => {
     node.ownerScope().assertOpen();
     const target = new URL(request.url);
     requireValue(['http:', 'https:'].includes(target.protocol), 'PERMISSION_DENIED');
     const transport = node.services[target.protocol === 'https:' ? 'https' : 'http'];
     const headers = Object.fromEntries(request.headers);
+    if (request.body && bodyLength !== null && !request.headers.has('content-length') &&
+      !request.headers.has('transfer-encoding')) headers['content-length'] = String(bodyLength);
     if (!request.headers.has('accept-encoding')) headers['accept-encoding'] = 'gzip, deflate, br';
     // Keep a native tee branch only while a redirect may need to replay the
     // upload. The active branch still streams with transport backpressure.
@@ -67,7 +81,7 @@ export function createFetch(node) {
         if (!redirected.body) discardReplay();
         else replay = null;
         incoming.destroy(); client.destroy(); detach();
-        return send(redirected, hops + 1);
+        return send(redirected, hops + 1, redirected.body ? bodyLength : null);
       }
       discardReplay();
       body = incoming;
@@ -111,6 +125,7 @@ export function createFetch(node) {
   };
   return async (input, options) => {
     const request = new node.web.Request(input, options);
-    return send(request);
+    const length = options && Object.hasOwn(options, 'body') ? knownBodyLength(options.body) : null;
+    return send(request, 0, length);
   };
 }

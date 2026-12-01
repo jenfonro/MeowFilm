@@ -160,7 +160,10 @@ export async function packageIOSRuntime({
       '@meowfilm/storage': iosStorageCarrier(target),
     },
     manifestFields: { target },
-    extraFiles: [{ source: 'LICENSES/npm-node-compat-ISC.txt', path: 'licenses/npm-node-compat-ISC.txt', documentation: true }],
+    extraFiles: [
+      { source: 'LICENSES/npm-node-compat-MIT.txt', path: 'licenses/npm-node-compat-MIT.txt', documentation: true },
+      { source: 'LICENSES/npm-node-compat-ISC.txt', path: 'licenses/npm-node-compat-ISC.txt', documentation: true },
+    ],
   });
 }
 

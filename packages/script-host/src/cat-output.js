@@ -45,6 +45,45 @@ function metadata(record) {
     ...(fps > 0 && fps < 1000 ? { fps } : {}),
     ...(typeof record.file_name === 'string' ? { filename: record.file_name } : {}) };
 }
+function decodeClearKeyBytesHex(value, { allowUuid = false } = {}) {
+  if (typeof value !== 'string') return null;
+  let text = value.trim();
+  if (allowUuid && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(text))
+    text = text.replaceAll('-', '');
+  if (/^[0-9a-f]{32}$/i.test(text)) return text.toLowerCase();
+  if (!/^[A-Za-z0-9+/_-]{22}(?:==)?$/.test(text)) return null;
+  const bytes = Buffer.from(text.slice(0, 22).replaceAll('-', '+').replaceAll('_', '/') + '==', 'base64');
+  return bytes.length === 16 ? bytes.toString('hex') : null;
+}
+function normalizeCatDrm(drm) {
+  if (!drm || typeof drm !== 'object' || Array.isArray(drm) ||
+    (String(drm.type ?? '').toLowerCase() !== 'clearkey' &&
+      String(drm.keySystem ?? '').toLowerCase() !== 'org.w3.clearkey') ||
+    typeof drm.key !== 'string' || drm.clearKeys !== undefined || drm.keys !== undefined) return drm;
+  const raw = drm.key.trim();
+  if (!raw) return drm;
+  const clearKeys = {};
+  const addPair = (kid, key) => {
+    const kidHex = decodeClearKeyBytesHex(kid, { allowUuid: true });
+    const keyHex = decodeClearKeyBytesHex(key);
+    if (kidHex === null || keyHex === null || Object.hasOwn(clearKeys, kidHex)) return false;
+    clearKeys[kidHex] = keyHex;
+    return true;
+  };
+  if (raw.startsWith('{')) {
+    let rows;
+    try { rows = parseJSONText(raw)?.keys; } catch { return drm; }
+    if (!Array.isArray(rows) || !rows.length) return drm;
+    for (const row of rows) if (row?.kty !== 'oct' || !addPair(row.kid, row.k)) return drm;
+  } else {
+    for (const part of raw.split(',')) {
+      const pair = part.split(':');
+      if (pair.length !== 2 || !addPair(pair[0], pair[1])) return drm;
+    }
+  }
+  const { key, ...fields } = drm;
+  return { ...fields, clearKeys };
+}
 export function addExtension(output, value) {
   requireValue(output && typeof output === 'object' && !Array.isArray(output), 'SCRIPT_PROTOCOL_ERROR');
   // Enhancement must never destroy a valid Cat result or overwrite a guest
@@ -178,6 +217,7 @@ export function normalizeCatOutput(input, { shares = [], settings, installationI
     'danmu', 'danmaku', 'subtitle', 'subtitles']) {
     if (Object.hasOwn(result, field)) result[field] = rewriteShape(result[field], true);
   }
+  if (Object.hasOwn(result, 'drm')) result.drm = normalizeCatDrm(result.drm);
   const playMeta = metadata(result);
   if (Object.keys(playMeta).length) media.push(playMeta);
   if (!canExtend) return result;

@@ -578,6 +578,7 @@ export function createMediaService({ debug } = {}) {
     let format = manifestFormat(result.url, result.incoming.headers['content-type'], resource.format);
     if (request.method === 'HEAD') {
       const binary = binaryFormats.has(resource.format?.toLowerCase()) ||
+        isBinaryMediaMime(resource.format) ||
         isBinaryMediaMime(result.incoming.headers['content-type']);
       const values = copyHeaders(result.incoming.headers, {
         // Unknown MIME (including text/plain) may be sniffed and rewritten by GET.
