@@ -232,12 +232,13 @@ export class CatSession {
     });
   }
   diagnose(error, scope = this.scope()) {
-    const event = Object.freeze({ ...this.scopeIdentity(scope), ...describeScriptError(error) });
+    const source = typeof error === 'string' ? { message: error } : error;
+    const event = Object.freeze({ ...this.scopeIdentity(scope), ...describeScriptError(source) });
     try { this.onDiagnostic?.(event); } catch {}
-    if (typeof error?.message === 'string') {
-      const raw = { message: error.message };
-      for (const key of ['name', 'stack', 'code']) if (typeof error[key] === 'string' && error[key]) raw[key] = error[key];
-      try { this.onScriptError?.(Object.freeze({ ...event, message: error.message, raw })); } catch {}
+    if (typeof source?.message === 'string') {
+      const raw = { message: source.message };
+      for (const key of ['name', 'stack', 'code']) if (typeof source[key] === 'string' && source[key]) raw[key] = source[key];
+      try { this.onScriptError?.(Object.freeze({ ...event, message: source.message, raw })); } catch {}
     }
   }
   emitScriptDiagnostic(diagnostic, scope, message) {
@@ -323,17 +324,11 @@ export class CatSession {
       return;
     }
     const failure = safeError(error);
-    const diagnostic = target => {
-      try {
-        this.onDiagnostic?.(Object.freeze({ ...this.scopeIdentity(target),
-          kind: 'ScriptCallbackError', reason: 'script', code: failure.code }));
-      } catch { /* Background diagnostics cannot change script state. */ }
-    };
     // A finished inbound request no longer owns a failure. Do not promote its
     // callback error to the still-running read it was originally waiting on.
     const origin = failureScope ?? scope;
     if (origin?.signal?.aborted) {
-      diagnostic(origin);
+      this.diagnose(error, origin);
       return;
     }
     // An inbound script request's failure belongs to the originating request
@@ -342,10 +337,11 @@ export class CatSession {
       .find(candidate => candidate && candidate !== this.root &&
         candidate !== this.resourceScope() && !candidate.signal?.aborted);
     if (target) {
+      this.diagnose(error, target);
       try { target.close(failure); } catch { /* The invocation reports its own failure. */ }
       return;
     }
-    diagnostic(origin ?? this.root);
+    this.diagnose(error, origin ?? this.root);
   }
 
   async read(path, payload, scope, method = 'POST', origin = this.services.endpoint().origin) {

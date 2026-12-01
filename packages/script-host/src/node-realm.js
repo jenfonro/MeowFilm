@@ -370,7 +370,7 @@ export function createNodeRealm(session, node) {
       !node.services.listeners.has(application.server))return;
     const routes=new Map(),server=application.server;
     const entry={routes,listening:null};
-    entry.listening=new Promise((resolve,reject)=>{
+    entry.listening=server.listening?Promise.resolve():new Promise((resolve,reject)=>{
       const finish=error=>{
         server.off('listening',listened);server.off('error',failed);
         error?reject(error):resolve();
@@ -603,7 +603,14 @@ export function createNodeRealm(session, node) {
               const returned=await candidate.fn(config);
               addApplication(returned,true);addApplication(module.exports,true);applyServerCompat(before);
               if(await waitForListening(5000)){selected=candidate;started=true;break;}
-            }catch(error){lastError=error;}
+            }catch(error){
+              lastError=error;
+              addApplication(module.exports,true);applyServerCompat(before);
+              if(hasListeningServer()||await waitForListening(250)){
+                session.diagnose(error,session.root);
+                selected=candidate;started=true;break;
+              }
+            }
           }
         }else if(hasListeningServer())started=true;
         if(!started&&directActions.length){
@@ -658,10 +665,16 @@ export function createNodeRealm(session, node) {
             if(before.has(key)||!own.call(descriptor,'value'))continue;
             addApplication(descriptor.value);
           }
-          await Promise.all(bootApplications.filter(app=>applicationRoutes.has(app)&&
-            typeof app.ready==='function').map(app=>app.ready()));
-          const configured=bootApplications.map(app=>applicationRoutes.get(app)).filter(entry=>
+          const readyApps=bootApplications.filter(app=>applicationRoutes.has(app)&&
+            typeof app.ready==='function');
+          const readyResults=await Promise.allSettled(readyApps.map(app=>app.ready()));
+          const configured=readyApps.filter((_,index)=>readyResults[index].status==='fulfilled')
+            .map(app=>applicationRoutes.get(app)).filter(entry=>
             entry&&(entry.routes.has('/full-config')||entry.routes.has('/config')));
+          const rejectedReady=readyResults.filter(item=>item.status==='rejected');
+          if(!configured.length&&!hasListeningServer()&&rejectedReady.length)
+            throw rejectedReady[0].reason;
+          for(const item of rejectedReady)session.diagnose(item.reason,session.root);
           if(configured.length)await Promise.any(configured.map(entry=>entry.listening));
         });
         session.ready.resolve();

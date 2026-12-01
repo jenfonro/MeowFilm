@@ -37,7 +37,6 @@ export class WorkerSession {
     this.lifecycle = new AbortController();
     this.proxyLifecycle = new AbortController();
     this.stoppedNotified = false;
-    this.unresponsive = false;
     this.failureNotified = false;
   }
 
@@ -74,8 +73,7 @@ export class WorkerSession {
         ...this.startParams,
       };
       const value = await this.#call('start', startParams,
-        this.input.startSignal, this.limits.initTimeoutMs, 'initialization',
-        { awaitProbe: true });
+        this.input.startSignal, this.limits.initTimeoutMs);
       this.capabilities = clone(value.capabilities ?? {});
       if (value.cat) this.catSnapshot = cloneJSONValue(value.cat);
       this.statsSnapshot = { ...clone(value.stats ?? this.statsSnapshot), live: this.live };
@@ -83,17 +81,19 @@ export class WorkerSession {
       this.input.onStart?.(this, cat);
       return this;
     } catch (error) {
+      const failure = safeError(error);
+      if (!this.input.startSignal?.aborted) this.failure ??= failure;
       const termination = this.#terminate();
       const result = await termination;
-      this.#notifyFailure(safeError(error), { ready: false });
+      this.#notifyFailure(failure, { ready: false });
       if (result.error) throw fault('SCRIPT_CLEANUP');
-      throw safeError(error);
+      throw failure;
     }
   }
 
   activate() {
     return this.#call('activate', { installationId: this.installationId, generation: this.generation },
-      undefined, this.limits.initTimeoutMs, 'initialization', { awaitProbe: true })
+      undefined, this.limits.initTimeoutMs)
       .then(() => {
         this.activated = true;
       });
@@ -107,20 +107,20 @@ export class WorkerSession {
         installationId: this.installationId,
         request: value,
         options: options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs },
-      }, linked.signal, options.timeoutMs ?? this.limits.requestTimeoutMs, 'invocation');
+      }, linked.signal, options.timeoutMs ?? this.limits.requestTimeoutMs);
       return this.#workerResult('invoke', response);
     } finally {
       linked.release();
     }
   }
 
-  async request(method, params, { signal, timeoutMs, phase = null, awaitCancelled = false } = {}) {
+  async request(method, params, { signal, timeoutMs, awaitCancelled = false } = {}) {
     const linked = this.#linkedSignal(signal);
     try {
       const response = await this.#call(method, {
         installationId: this.installationId, generation: this.generation,
         ...(params ?? {}),
-      }, linked.signal, timeoutMs ?? this.limits.requestTimeoutMs, phase, { awaitCancelled });
+      }, linked.signal, timeoutMs ?? this.limits.requestTimeoutMs, { awaitCancelled });
       return this.#workerResult(method, response);
     } finally {
       linked.release();
@@ -245,8 +245,7 @@ export class WorkerSession {
       throw safeError(this.input.startSignal.reason, 'HOST_CLOSED');
   }
 
-  async #call(method, params, signal, timeoutMs, phase = null,
-    { awaitProbe = false, awaitCancelled = false } = {}) {
+  async #call(method, params, signal, timeoutMs, { awaitCancelled = false } = {}) {
     if (!this.worker) throw fault('STALE_SESSION');
     const id = this.nextId++;
     const { entry, pending } = this.#pendingEntry(id);
@@ -260,15 +259,8 @@ export class WorkerSession {
         if (requestSent) this.#sendSafely(cancel(id, safeError(error, 'CANCELLED').code));
         // Management writes have a real durable-completion boundary in the
         // Worker. Their owner must not advance merely because its caller left.
-        if (requestSent && awaitCancelled && this.live && !this.stopRequested) {
-          if (phase) this.#probeAfterInterruption(phase, error).catch(() => {});
-          return;
-        }
+        if (requestSent && awaitCancelled && this.live && !this.stopRequested) return;
         pending.settle(error);
-        // A blocked Worker cannot receive cancel. Retiring the caller's wait
-        // must not also remove the only path to its actual execution cleanup.
-        if (requestSent && phase && this.live && !this.stopRequested)
-          this.#probeAfterInterruption(phase, error).catch(() => {});
       };
       signal.addEventListener('abort', abort, { once: true });
       pending.cleanup = () => signal.removeEventListener('abort', abort);
@@ -283,19 +275,7 @@ export class WorkerSession {
         if (pending.settled) return;
         const error = fault('TIMEOUT');
         this.#sendSafely(cancel(id, 'TIMEOUT'));
-        pending.detach(error);
-        if (phase) {
-          const probe = this.#probeAfterInterruption(phase, error);
-          if (awaitProbe) {
-            const finish = () => pending.settle(error);
-            probe.then(finish, finish);
-          } else {
-            pending.settle(error);
-            probe.catch(() => {});
-          }
-        } else {
-          pending.settle(error);
-        }
+        pending.settle(error);
       }, durationMs) : null;
     };
     pending.armTimer(method === 'invoke' && timeoutMs
@@ -304,26 +284,6 @@ export class WorkerSession {
     try {
       this.#send(request(id, method, params));
       requestSent = true;
-    } catch (error) { pending.settle(safeError(error)); }
-    return entry.promise;
-  }
-
-  async #probeAfterInterruption(phase, reason) {
-    if (!this.worker) return;
-    const id = this.nextId++;
-    const { entry, pending } = this.#pendingEntry(id);
-    const timer = setTimeout(() => {
-      if (pending.settled) return;
-      Promise.resolve(this.#unresponsive(reason, phase)).then(
-        () => pending.settle(null),
-        error => pending.settle(safeError(error)),
-      );
-    }, this.limits.cleanupTimeoutMs);
-    pending.timer = timer;
-    this.pending.set(id, pending);
-    try {
-      this.#send(request(id, 'probe', { installationId: this.installationId,
-        generation: this.generation }));
     } catch (error) { pending.settle(safeError(error)); }
     return entry.promise;
   }
@@ -350,22 +310,6 @@ export class WorkerSession {
       else entry.resolve(value);
     };
     return { entry, pending };
-  }
-
-  async #unresponsive(error, phase) {
-    if (!this.worker) return;
-    this.unresponsive = true;
-    this.failure = safeError(error);
-    try { this.failure.workerUnresponsive = true; } catch { /* The code is authoritative. */ }
-    const ready = this.activated;
-    this.#diagnostic('worker.unresponsive', this.failure.code,
-      ready ? 'running' : phase);
-    const result = await this.#terminate();
-    if (result.error) {
-      this.cleanupError = safeError(result.error).code;
-      this.#diagnostic('worker.terminate', this.cleanupError, phase);
-    }
-    this.#notifyFailure(this.failure, { ready });
   }
 
   #diagnostic(operation, code, phase = this.activated ? 'running' : 'initialization') {

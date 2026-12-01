@@ -272,7 +272,6 @@ export class CatRuntime {
             installationId: session.installationId,
             generation: session.generation,
             exitCode: session.exitCode ?? null,
-            unresponsive: Boolean(session.unresponsive),
           },
           error: session.failure ?? null,
         });
@@ -414,7 +413,7 @@ export class CatRuntime {
         started = true;
         value = await session.request('management.sync', { input: {
           provider, credentials: current,
-        } }, { signal: scope.signal, phase: 'invocation', awaitCancelled: true });
+        } }, { signal: scope.signal, awaitCancelled: true });
       } catch (error) {
         const code = safeError(error).code;
         this.debug?.emit({
@@ -1365,7 +1364,7 @@ export class CatRuntime {
   async management(installationId, generation, { signal } = {}) {
     await this.start();
     return this.getSession(installationId, generation).request('management.detect', {},
-      { signal, phase: 'invocation' });
+      { signal });
   }
   async sync(installationId, generation, input, { signal } = {}) {
     await this.start();

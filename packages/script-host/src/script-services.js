@@ -331,14 +331,14 @@ export class ScriptServices {
         });
         session.node?.observeEmitter(socket);
         if (socket.closed) close();
-      } catch {
+      } catch (error) {
         try { if (!socket.destroyed) socket.destroy(); } catch {}
         try { close(); } catch {}
-        if (ownerState.owner?.session?.live) ownerState.owner.session.fail(fault('SERVICE_ERROR'));
+        ownerState.owner?.session?.diagnose?.(error);
       }
     };
-    const failed = () => {
-      if (ownerState.owner?.session?.live) ownerState.owner.session.fail(fault('SERVICE_ERROR'));
+    const failed = error => {
+      ownerState.owner?.session?.diagnose?.(error);
     };
     const secured = socket => ownerState.owner?.session.node?.observeEmitter(socket);
     let released = false;
