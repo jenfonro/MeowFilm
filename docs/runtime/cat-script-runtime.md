@@ -128,7 +128,7 @@ Buffer、typed arrays、KeyObject、X509Certificate、ECDH、Web 事件、Promis
 
 每个入站 HTTP 交换有独立取消和传输所有权；正常 finish 后的 close 不取消成功调用。不同调用可同时等待 I/O。请求回调创建的 timer、出站网络、Agent、stream、fd 和后台 Promise 归实例所有，按自然完成或实例 stop 回收；正常返回不撤销后台网络，但特权存储租约在请求结束时失效，不能借后台任务延续权限。主动取消关闭当前传输并拒绝迟到结果，不把仍运行的物理任务当作已结束。
 
-所有资源登记在所属生命周期，一次终止后等待真实 close，再解除所有权。清理失败如实返回 SCRIPT_CLEANUP；有界清理超时仅留下不持有 session 图的迟到错误守卫，不通过重复 destroy/off 隐藏失败。finish/close 监听器在传输所有权释放前执行。实例停用、更新、卸载和关闭回收所有残余资源与 Worker；后台 callback 异常只产生结构化诊断，不因已结束请求而伤及另一调用。
+所有资源登记在所属生命周期，一次终止后等待真实 close，再解除所有权。清理失败如实返回 SCRIPT_CLEANUP；有界清理超时仅留下不持有 session 图的迟到错误守卫，不通过重复 destroy/off 隐藏失败。finish/close 监听器在传输所有权释放前执行。实例停用、更新、卸载和关闭回收所有残余资源与 Worker。Cat Worker 的 `unhandledRejection`、`uncaughtException`、后台 callback 异常及局部 listener/连接错误只采集结构化诊断与 Debug 错误详情，不终止或自动重启 Worker；单次调用取消或超时只关闭当前请求作用域，不进行探活强杀。初始化失败或实例停用/替换/关闭仍按其所有者完成回收。
 
 原生 Timeout 的 `refresh()` 再激活仍归原实例，对象/数字 clear、`close()` 和 `Symbol.dispose` 同步解除登记；正常完成不长期保留回调。端口探测、HTTP/2 connect、注入网络 timeout 与 diagnostics_channel 的订阅回调保留注册请求的归属；同步抛错和异步拒绝不升级为 Worker 未捕获异常。diagnostics_channel 仍使用 Node 原生频道与派发，module/channel 订阅和移除保持同一身份，实例 stop 解除其订阅。
 
@@ -142,7 +142,7 @@ Cat `fetch` 仅对已支持的 Content-Encoding 执行解压；未知编码保�
 
 iOS 的固定 NodeMobile 18 不通过内置 Web 值 getter 间接启动 Undici/WASM；构建只打包锁定的纯 Web 值模块，现有 managed HTTP、原生字节／流与取消资源归属不变，见 [iOS 架构](../ios/architecture.md)。其他平台继续使用其 Node 原生 Web 值。
 
-启动不注入 `CATVOD_DISABLE_AUTOSTART`。运行器先执行脚本顶层，并在等待窗口内识别已经登记监听的服务；已监听时直接进入配置读取，不再调用入口。顶层尚未监听时，按显式 `start`／CommonJS 函数入口、经典名称、强启动信号函数及其包装器、必要的闭包强信号、弱信号入口和其余新增全局函数顺序尝试，直到监听成功或候选耗尽。入口发现仍不执行源码静态表达式或按脚本名／作者名白名单判断。最多尝试 12 个候选函数，单次失败不阻止下一个候选。启动时按需为 Fastify 实例补齐 `config` 命名空间，在 `preValidation` 将空请求体、Buffer、JSON、urlencoded 和普通字符串归一为含 `data` 的对象，并避免 UC DB 已有 Cookie 被空写覆盖。
+启动不注入 `CATVOD_DISABLE_AUTOSTART`。运行器先执行脚本顶层，并在等待窗口内识别已经登记监听的服务；已监听时直接进入配置读取，不再调用入口。顶层尚未监听时，按显式 `start`／CommonJS 函数入口、经典名称、强启动信号函数及其包装器、必要的闭包强信号、弱信号入口和其余新增全局函数顺序尝试，直到监听成功或候选耗尽。入口发现仍不执行源码静态表达式或按脚本名／作者名白名单判断。最多尝试 12 个候选函数，单次失败不阻止下一个候选；候选入口或框架插件在服务实际开始监听后抛出的后续预热异常仅采集诊断，只要能读取到有效站点配置即继续完成启动。辅助 Fastify 实例的 `ready()` 拒绝只记录诊断；若没有任何可用监听或有效配置服务，启动仍如实失败。启动时按需为 Fastify 实例补齐 `config` 命名空间，在 `preValidation` 将空请求体、Buffer、JSON、urlencoded 和普通字符串归一为含 `data` 的对象，并避免 UC DB 已有 Cookie 被空写覆盖。
 
 没有服务启动入口时，CommonJS 对象中自有的函数导出就是 direct spider 的 action 表面；不以少数核心动作白名单判断，扩展 action 同样发布，但 `start`、`stop` 和配置页面控制名不作为业务 action。direct `detail` 优先接收标准请求的 `id`；调用方只提供 `ids` 时仍原样传递该值。未导出的原型成员不能被当作 direct action 调用。
 

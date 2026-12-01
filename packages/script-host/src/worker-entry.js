@@ -10,6 +10,15 @@ const cancellableRequests = new Map();
 let latestSettings;
 let latestAggregate;
 
+function reportProcessError(error) {
+  const session = sessions.values().next().value;
+  if (!session?.live) return;
+  session.diagnose(error);
+}
+
+process.on('unhandledRejection', reason => reportProcessError(reason));
+process.on('uncaughtException', error => reportProcessError(error));
+
 function send(message, transfer = []) {
   parentPort.postMessage(message, transfer);
 }
@@ -199,8 +208,6 @@ parentPort.on('message', raw => {
       }
       case 'stats':
         return sessionFor(message.params).stats();
-      case 'probe':
-        return { live: sessionFor(message.params).live, generation: message.params.generation };
       default:
         throw fault('UNSUPPORTED_OPTION');
     }

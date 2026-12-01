@@ -13,7 +13,7 @@ export function decodeWorkerPayload(text) {
 }
 
 const requestMethods = new Set(['start', 'activate', 'invoke', 'stop',
-  'stats', 'probe', 'network', 'management.detect', 'management.sync',
+  'stats', 'network', 'management.detect', 'management.sync',
   'enhanceM3U8']);
 const eventNames = new Set(['activated', 'endpoints', 'capabilities',
   'failure', 'diagnostic', 'scriptError', 'network', 'stopped', 'stats', 'settings', 'invokePhase']);
