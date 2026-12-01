@@ -34,7 +34,7 @@ try {
     $PublishProperties = @("-p:Configuration=$Configuration", "-p:RuntimeIdentifier=$Rid",
         "-p:SelfContained=$SelfContained", '-p:TargetLatestRuntimePatch=true')
     & $WindowsDotnet restore $Project --locked-mode --configfile $WindowsNuGetConfig @PublishProperties `
-        -p:ExcludeRestorePackageImports=true
+        -nodeReuse:false -p:ExcludeRestorePackageImports=true
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     $Output = Assert-WindowsPath -Owner $WindowsTmpRoot -Path (Join-Path $WindowsTmpRoot 'publish')
     if (Test-Path -LiteralPath $Output) { Remove-Item -LiteralPath $Output -Recurse -Force }
@@ -44,7 +44,7 @@ try {
     # Only a complete checked staging tree replaces the fixed local installation.
     $PublishItems = Join-Path $WindowsTmpRoot 'publish-items.json'
     & $WindowsDotnet publish $Project --no-restore @PublishProperties `
-        --output $Output --nologo -nodeReuse:false `
+        --output $Output --nologo -nodeReuse:false -p:UseSharedCompilation=false `
         -getItem:ResolvedFileToPublish "-getResultOutputFile:$PublishItems"
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     $Runtime = Join-Path $Output 'runtime'
@@ -78,7 +78,7 @@ try {
         licensesManifestSha256 = $LicensesHash
         redistributionPermissionVerified = $false
     }
-    $Result | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $Output 'build-result.json') -Encoding utf8
+    [IO.File]::WriteAllText((Join-Path $Output 'build-result.json'), ($Result | ConvertTo-Json -Depth 5) + "`n", [Text.UTF8Encoding]::new($false))
     if ($Installer) {
         $InstallerCandidate = New-WindowsInstaller -Payload $Output -Compiler $InstallerCompiler
         $FinalHash = & $WindowsNode (Join-Path $PSScriptRoot 'input-fingerprint.mjs')
