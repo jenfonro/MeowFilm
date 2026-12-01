@@ -53,7 +53,9 @@ export class ScriptHostError extends Error {
 
 export const fault = (code) => new ScriptHostError(code);
 export const safeError = (error, fallback = 'SCRIPT_EXCEPTION') =>
-  error instanceof ScriptHostError ? error : fault(fallback);
+  error instanceof ScriptHostError ? error
+    : error?.code === 'MODULE_NOT_FOUND' ? fault('UNSUPPORTED_DEPENDENCY')
+    : fault(fallback);
 export function requireValue(condition, code = 'INVALID_ARGUMENT') {
   if (!condition) throw fault(code);
 }

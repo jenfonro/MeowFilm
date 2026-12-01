@@ -428,9 +428,11 @@ public final class FilmPlaybackMedia {
         }
         let clearKeysField = fields["clearKeys"]
         let jwkField = fields["keys"]
+        let keyField = fields["key"]
         let hasClearKeys = clearKeysField != nil && clearKeysField != .null
         let hasJWK = jwkField != nil && jwkField != .null
-        guard hasClearKeys != hasJWK else {
+        let hasRawKey = keyField != nil && keyField != .null
+        guard [hasClearKeys, hasJWK, hasRawKey].filter({ $0 }).count == 1 else {
             throw FilmPlaybackError(code: "MEDIA_DRM_UNSUPPORTED")
         }
         var keys: [String: String] = [:]
@@ -446,6 +448,35 @@ public final class FilmPlaybackMedia {
                     throw FilmPlaybackError(code: "MEDIA_DRM_UNSUPPORTED")
                 }
                 keys[kid] = key
+            }
+        } else if case .string(let rawKey)? = keyField {
+            let trimmed = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { throw FilmPlaybackError(code: "MEDIA_INPUT_INVALID") }
+            if trimmed.hasPrefix("{") {
+                let object: Any
+                do { object = try JSONSerialization.jsonObject(with: Data(trimmed.utf8)) }
+                catch { throw FilmPlaybackError(code: "MEDIA_INPUT_INVALID") }
+                guard let fields = object as? [String: Any], let rows = fields["keys"] as? [[String: Any]] else {
+                    throw FilmPlaybackError(code: "MEDIA_INPUT_INVALID")
+                }
+                for row in rows {
+                    guard row["kty"] as? String == "oct",
+                          let kid = row["kid"] as? String, !kid.isEmpty,
+                          let key = row["k"] as? String, !key.isEmpty, keys[kid] == nil else {
+                        throw FilmPlaybackError(code: "MEDIA_INPUT_INVALID")
+                    }
+                    keys[kid] = key
+                }
+            } else {
+                for pair in trimmed.split(separator: ",") {
+                    let parts = pair.split(separator: ":", omittingEmptySubsequences: false)
+                    guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty else {
+                        throw FilmPlaybackError(code: "MEDIA_INPUT_INVALID")
+                    }
+                    let kid = String(parts[0]), key = String(parts[1])
+                    guard keys[kid] == nil else { throw FilmPlaybackError(code: "MEDIA_INPUT_INVALID") }
+                    keys[kid] = key
+                }
             }
         } else { throw FilmPlaybackError(code: "MEDIA_DRM_UNSUPPORTED") }
         guard !keys.isEmpty else { throw FilmPlaybackError(code: "MEDIA_INPUT_INVALID") }

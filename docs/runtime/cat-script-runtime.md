@@ -58,11 +58,11 @@ contract: cat.script.v2
 | `probe` | 必填 `installationId,siteId,actions`；可选 `generation,siteApi` | `{result,checkedAt,playbackResolved,steps:[{operation,status,reason?}]}` |
 | `start/status` | 空对象 | `{aggregate:{origin},routing:{providers,mappings},instances:[...]}` |
 
-`cat.script.probe`（`apps/runtime/modules/cat-probe.mjs`）由客户端以 180 秒超时调用，在选定站点依次抽样探测 `home/category/detail/play/search`（含受控目录导航）；`result` 为 `valid`/`search_error`/`category_error`/`invalid`，`playbackResolved` 表示是否成功解析到非网盘占位播放地址，`steps` 记录每步的 `{operation,status,reason?}`。执行期间遇到 `CANCELLED`、`STALE_SESSION`、`HOST_CLOSED`、`CLOSED`、`DISABLED`、`STARTING` 六个致命错误码立即中断并向上抛出失败；其余单步业务/网络错误记录至 `steps` 而继续剩余探测。
+`cat.script.probe`（`apps/runtime/modules/cat-probe.mjs`）由客户端以 180 秒超时调用，在选定站点依次抽样探测 `home/category/detail/play/search`（含受控目录导航）；`result` 为 `valid`/`search_error`/`category_error`/`invalid`，`playbackResolved` 表示是否成功解析到非网盘占位播放地址，`steps` 记录每步的 `{operation,status,reason?}`。执行期间遇到 `CANCELLED`、`STALE_SESSION`、`HOST_CLOSED`、`CLOSED`、`DISABLED`、`STARTING` 六个致命错误码立即中断并向上抛出失败；单个动作返回 HTTP 404 时记录为 `unsupported`，其他单步业务/网络错误记录至 `steps` 而继续剩余探测。
 
 `config` 为 JSON object，`sourceRevision` 选择同 installation 的完整上传；网络下载使用 `import`。`sourceType` 只允许 `local`、`network`；本地 `sourceUrl` 为 `null`，网络为 HTTP(S) URL 字符串。安装调用可省略可选元数据。新安装缺省名称为 installationId、类型为 local、URL 为 null、config 为 `{}`、version 为 `0.0.0`。
 
-Cat 工厂启动参数提供当前网站／账户协议的默认命名空间：`baidu/quark/uc/y115/pan123ziyuan/bili/wuming/ali/tgsou/tgchannel/muou/leijing/wogg/livetovod` 为对象，`baidu.cookie` 为空字符串；`sites.list/pans.list/color` 为空数组，`server.url/server.authorization` 为空字符串。显式安装 `config` 的同名字段优先并原样传入，不识别旧配置或猜测远端配置地址。默认对象每次启动独立创建，不复制 pan owner 的账号或 Cookie；这样普通动作中延迟初始化的账户插件不会因命名空间缺失而崩溃。
+Cat Node 工厂启动参数提供当前网站／账户协议的默认命名空间：`baidu/quark/uc/y115/pan123ziyuan/bili/wuming/ali/tgsou/tgchannel/muou/leijing/wogg/livetovod` 为对象，`baidu.cookie` 为空字符串；`sites.list/pans.list/color` 为空数组，`server.url/server.authorization` 为空字符串。Fastify 实例首次被识别时也会补齐对应的 `srv.config` 默认命名空间。显式安装 `config` 的同名字段优先并原样传入。网络脚本没有显式 `server.url` 时，运行器按原 `sourceUrl` 推导同路径 `.config.js`，尊重 URL userinfo 的 Basic 认证后移除 URL 凭据，并接受 JSON 对象或 CJS 配置中的 `server.url`／`server.authorization`；探测失败或未提供有效 `server.url` 时仍使用原始配置。启动时为 Fastify `preValidation` 请求体提供 Cat `data` 形状归一化，并防止 UC DB 已有的非空 Cookie 被空值覆盖。默认对象每次启动独立创建，不复制 pan owner 的账号或 Cookie。
 
 失败包装为 `{ok:false,contract:"cat.script.v2",code}`，不附带 instance 或失败快照；成功或失败后均可用 `status` 获取权威状态。
 
@@ -122,7 +122,7 @@ HTTP `install/import/edit/enable/uninstall` 在注入模式返回 `PERMISSION_DE
 
 每个 enabled installation 使用独立 Node Worker/V8 isolate，CommonJS 命名上下文由 Node `vm` 承载；不使用 QuickJS、QuickJS handle 桥或第二层字节 JSON/Base64 编码。这不是新增的恶意脚本安全沙箱，也不以 vm 宣称安全隔离。LX/source 的 native QuickJS 拓扑见 [公共运行器](script-runtime.md)。
 
-受控 loader 仅解析明确支持的内置模块、审核过的 SDK 和 installation 私有文件；不搜索任意宿主 npm 包、NODE_PATH、native addon、child_process 或 worker_threads。process 保持 Node 类型身份，但 env、路径和文件访问沿投影边界；不向脚本发布主进程会话密钥、平台账号或宿主文件能力。
+Cat 的受控 CommonJS loader 解析 Node 内置接口，以及安装在其物理 `node_modules` 内并有 CommonJS `.js`／`.cjs`／JSON 入口的包和子路径；双形态包使用其 CommonJS exports 条件。拒绝 `@meowfilm/*` 工作区包、node_modules 之外的任意宿主包、原生 `.node`／`.wasm` 入口、`child_process` 与 guest `worker_threads`。不按三方 npm 包名或包依赖边设白名单。CJS `require` 提供 `resolve`、`cache`、`main` 和标准 `MODULE_NOT_FOUND` 可选依赖探测；SDK 模块内的相对 `require.resolve` 与 `require` 使用同一包子路径解析，JSON 模块解析成功后缓存项的 `loaded` 为 `true`。当前受控依赖闭包见 `packages/script-host/package.json` 与根锁文件。全局 `CryptoJS` 及 `crypto` 同时提供 CryptoJS 算法、Node `node:crypto` 与 WebCrypto；它们是同一 Worker 的值投影，不另开宿主权限。process 保持 Node 类型身份，但 env、路径和文件访问沿投影边界；不向脚本发布主进程会话密钥、平台账号或宿主文件能力。
 
 Buffer、typed arrays、KeyObject、X509Certificate、ECDH、Web 事件、Promise 和 stream 在 Worker 内使用真实 Node 对象。公开算法和 base64url 语义遵循 Node；显式 Base64 编解码工具仍可用，但不是运行器传输通道。os/platform/arch/cpus/内存字段采用 Node 实际含义，不伪造 guest 堆余额。不存在单实例内存配额、粘性耗尽或 OOM 自动重启。
 
@@ -142,15 +142,19 @@ Cat `fetch` 仅对已支持的 Content-Encoding 执行解压；未知编码保�
 
 iOS 的固定 NodeMobile 18 不通过内置 Web 值 getter 间接启动 Undici/WASM；构建只打包锁定的纯 Web 值模块，现有 managed HTTP、原生字节／流与取消资源归属不变，见 [iOS 架构](../ios/architecture.md)。其他平台继续使用其 Node 原生 Web 值。
 
-启动优先采用明确导出的 `start` 或函数入口，其次识别已求值函数的明确服务启动信号及其包装器。已有可选入口或直接导出的 spider 时不扫描整份 bundle；只有无法从已求值作用域找到入口的闭包包装器，才由 Acorn 一次词法索引、定向解析目标函数和单调用包装链。静态发现不执行表达式、不解析整份 bundle AST，不把字符串／注释内的代码当作声明，也不使用脚本名或作者名白名单。
+启动不注入 `CATVOD_DISABLE_AUTOSTART`。运行器先执行脚本顶层，并在等待窗口内识别已经登记监听的服务；已监听时直接进入配置读取，不再调用入口。顶层尚未监听时，按显式 `start`／CommonJS 函数入口、经典名称、强启动信号函数及其包装器、必要的闭包强信号、弱信号入口和其余新增全局函数顺序尝试，直到监听成功或候选耗尽。入口发现仍不执行源码静态表达式或按脚本名／作者名白名单判断。最多尝试 12 个候选函数，单次失败不阻止下一个候选。启动时按需为 Fastify 实例补齐 `config` 命名空间，在 `preValidation` 将空请求体、Buffer、JSON、urlencoded 和普通字符串归一为含 `data` 的对象，并避免 UC DB 已有 Cookie 被空写覆盖。
 
-没有服务启动入口时，CommonJS 对象中明确导出的函数就是 direct spider 的 action 表面；不以少数核心动作白名单判断，扩展 action 同样发布，但 `start`、`stop` 和配置页面控制名不作为业务 action。direct `detail` 优先接收标准请求的 `id`；调用方只提供 `ids` 时仍原样传递该值。未发布的原型成员或任意路径不能被当作 action 调用。
+没有服务启动入口时，CommonJS 对象中自有的函数导出就是 direct spider 的 action 表面；不以少数核心动作白名单判断，扩展 action 同样发布，但 `start`、`stop` 和配置页面控制名不作为业务 action。direct `detail` 优先接收标准请求的 `id`；调用方只提供 `ids` 时仍原样传递该值。未导出的原型成员不能被当作 direct action 调用。
 
-Fastify 通过标准 `fastify.initialization` 诊断频道和 `onRoute` hook 收集实际方法与完整路由，按服务端口及 site API 前缀发布 `actions`／`methods`。中文路径按 URL 段解码比较；前缀内的命名参数可以匹配当前 site，但动作段必须明确。不把通配路由、动态兜底或其他站点／管理路由当作当前站点的动作，也不依赖扫描几个固定动作名。启动等到框架 ready 及配置服务真实监听后才读取配置。
+Fastify 通过标准 `fastify.initialization` 诊断频道和 `onRoute` hook 收集实际方法与完整路由，按服务端口及 site API 前缀发布 `actions`／`methods`。中文路径按 URL 段解码比较；显式声明的非空 `site.actions` 具有最高优先级，具有精确 Fastify 注册路由的方法表保持精确；其他来源（包括非 Fastify HTTP 服务、通配／opaque 路由及未发现静态路由的脚本）发布标准 Cat 动作 `init/home/homeVod/category/detail/play/search/proxy/action`，`searchable` 明确为 0 或 `false` 时省略 `search`。客户端 `actions` 是能力展示与探测提示；HTTP Cat 调用不再由静态 `actions` 白名单拦截，仅拒绝无效动作名及 `config/full-config/website` 管理路由，其他动作转发至 site API。`methods` 仅发布真实发现的 HTTP method，可为空或只包含部分动作；未知方法只在实际调用处按 `POST` 处理，不写入描述表。Fastify 启动等到框架 ready 及配置服务真实监听后才读取配置。
 
-没有框架注册信息时，在所属 Worker 内按需使用 Acorn 解析源码，只识别常量模板／拼接、明确路由调用、`METHOD path` Map 和首尾锚定且动作枚举明确的正则分派。绑定按词法作用域解析，不执行表达式、不扫描字符串内的伪路由、不按固定动作列表猜能力。解析后的 AST、启动源码引用与临时路由记录及时释放。调用只接受已发布的 action。
+没有框架注册信息时，在所属 Worker 内按需使用 Acorn 解析脚本源码，只识别常量模板／拼接、明确路由调用、`METHOD path` Map 和首尾锚定且动作枚举明确的正则分派。绑定按词法作用域解析，不执行表达式、不扫描字符串内的伪路由、不按固定动作列表猜能力。`/sdk/` 三方包源码不纳入启动路由扫描。解析后的 AST、启动源码引用与临时路由记录及时释放。
 
-标准 Cat HTTP `category` 输入为 `{id,page,filter,filters}`，`search` 为 `{wd,quick,page}`，`detail` 为 `{id}`，`play` 为 `{flag,id,flags}`。HTTP 服务保留这些字段；direct spider 在调用边界转为其位置参数，亦接受直接调用习惯的 `tid/pg/extend`。明确路由方法优先于只有路径的比较、switch 或正则分派证据，启动期不同加载源码也统一合并；只有没有明确方法时才补 POST 缺省，不因同路径方法保护将 GET 改成 POST。同一路由实际同时声明 GET 与 POST 时仍优先 POST，否则使用其实际注册方法；GET／HEAD 将字段编码为查询参数，对象与数组使用 JSON，不丢弃输入。
+每个 site 首次非 `init` 真实站点请求前单飞执行一次自动 `POST /init`；已发现 `init` HTTP 方法时使用该方法。自动 POST 返回 404 且没有已知方法时再尝试一次 GET。POST 与可选 GET 共用独立的 `min(10000, initTimeoutMs)` 毫秒预算，并发调用等待同一单飞任务的剩余期限。自动初始化自身的 HTTP 错误或超时不直接返回给业务调用方；只要会话没有关闭，此次尝试结束后即由 `CatSession.initedSites` 记录该 site 已尝试，不再重复。调用方取消只结束自身等待，不取消共享初始化；会话关闭则取消初始化。用户显式调用 `init` 时仍按普通业务请求透传；成功后也记录为已初始化。本地网盘播放直接返回及前置校验拒绝不代表初始化完成。
+
+Worker 通过当前 RPC 的 `invokePhase` 回执通知主线程进入 `auto-init` 或 `business` 阶段，不在主线程维护第二份站点初始化状态。自动初始化阶段的主线程看门狗使用 Worker 报告的剩余期限加清理预算；实际进入业务后，Worker 内的请求作用域和主线程看门狗各自从该时刻启动完整 `timeoutMs ?? requestTimeoutMs` 预算。阶段只能向前推进，已取消、已完成或退役会话的回执不重新启动计时。
+
+标准 Cat HTTP `category` 输入为 `{id,page,filter,filters}`，`search` 为 `{wd,quick,page}`，`detail` 为 `{id}`，`play` 为 `{flag,id,flags}`。HTTP 服务保留这些字段；direct spider 在调用边界转为其位置参数，亦接受直接调用习惯的 `tid/pg/extend`。明确路由方法优先于只有路径的比较、switch 或正则分派证据，启动期不同加载源码也统一合并；只有调用处没有明确方法时才使用 POST 缺省，不因同路径方法保护将 GET 改成 POST。同一路由实际同时声明 GET 与 POST 时仍优先 POST，否则使用其实际注册方法；GET／HEAD 将字段编码为查询参数，对象与数组使用 JSON，不丢弃输入。
 
 启动期通过受控 `vm` 接口动态执行的源码及框架注册也参与发现，仍留在同一 Worker，不保留额外完整源码或按动作数量截断。整份源码在完整上传和 ScriptHost install/update 验证编码和身份，不设字节配额；运行期动态代码不扩大已发布能力。
 
@@ -189,7 +193,7 @@ TLS 证书链可保留循环引用，缓存的真实 KeyObject 可跨请求使�
 
 `net.createServer` 只兼容脚本启动时的端口可用性探测：它在 installation 私有的虚拟端口空间中提供 `listen`、事件、`address`、`close` 和 ref/unref 语义，不创建可接收入站数据的宿主 TCP listener。探测关闭后，同一虚拟端口可由受控 HTTP(S) listener 接管；运行器不因此开放任意 raw TCP 服务能力。
 
-仅调用本 installation 已登记的本地 HTTPS/TLS listener 时允许自签名证书。公网 HTTPS、TLS 和 HTTP/2 始终启用证书链校验，guest 不能通过 `rejectUnauthorized` 或 `checkServerIdentity` 关闭该边界。
+调用本 installation 已登记的本地 HTTPS/TLS listener 时运行器允许自签名证书。外网 HTTPS、TLS 和 HTTP/2 默认启用证书链校验，同时尊重脚本显式传入的 `rejectUnauthorized`、`checkServerIdentity` 及当前脚本沙箱内的 `process.env.NODE_TLS_REJECT_UNAUTHORIZED === '0'`。此选择不会向脚本开放宿主环境或进程能力。
 
 ## 聚合入口、页面与代理
 
@@ -202,11 +206,13 @@ TLS 证书链可保留循环引用，缓存的真实 KeyObject 可跨请求使�
 
 聚合入口只处理 `/cat/<installation>/<site>/<operation>` 和 `/proxy/...`，不要求 access header 或 URL 授权图许可。代理路由标识只还原真实 listener、installation 和 generation；普通 path／query、管理样式路径与正常 HTTP(S) 子资源不设访问名单。媒体方法为 GET／HEAD，OPTIONS 返回开放的 preflight，其他方法为 405。aggregate 收到 `Access-Control-Request-Private-Network: true` 时返回 `Access-Control-Allow-Private-Network: true`；该请求头缺失或为 `false` 时不发送此同意头，preflight 仍开放。代理保留状态、Range、必要响应头、取消和流式背压；Location、HLS URI 与 DASH 引用按真实上游基址解析，本地 listener 继续准确映射，外部清单子资源沿原媒体请求转发。
 
+聚合 Cat 调用的连接作用域只传递客户端断连取消，不设置覆盖全部阶段的总定时器。请求体读取有独立的 `requestTimeoutMs` 预算，读完即释放；宿主启动、账号同步等待、自动初始化与主业务按各自所有者处理，读体和准备耗时不扣除业务预算。可选 M3U8 增强继续使用独立的 3000 毫秒期限，普通增强失败保留已取得的结果，调用取消及会话失效仍向上返回。
+
 脚本管理页面的 `managementUrl` 直接指向实际 listener 的 `/website`，没有 cookie bootstrap、管理 Cookie 或 Origin／Sec-Fetch-Site 检查；listener 与 aggregate 均提供开放 CORS。只有携带 `Access-Control-Request-Method` 的 OPTIONS 是预检，普通 OPTIONS 动作仍交给脚本已声明的路由。页面按原路径加载 HTML、JS、CSS 和 AJAX，运行器不解析或重写页面正文，也不剥离源自己的 Cookie／Set-Cookie。来源自行实现的账号认证不因此变成运行器访问门禁。
 
 ## Cat 输出与 provider 拦截
 
-脚本原始 Cat 根对象保持原结构和未知字段。运行器只在有增强信息且脚本未占用 `_meow` 时加入同级字段：
+脚本 Cat 根对象及未知字段默认原样保留。有效 ClearKey `drm.key`（JWK Set JSON 或 `kid:key` 键值对）会转换为播放端使用的 `drm.clearKeys`；不合法或无法识别的值保留原字段，由播放端按 DRM 输入错误返回。除此字段标准化外，运行器只在有增强信息且脚本未占用 `_meow` 时加入同级字段：
 
 ```json
 {

@@ -230,6 +230,9 @@ export class CatRuntime {
         dataRoot: this.dataRoot,
         settings: { value: this.workerSettings(input.installationId) },
         aggregate: { port: this.aggregatePort },
+        sourceUrl: this.candidateSpecs.has(input.installationId)
+          ? this.candidateSpecs.get(input.installationId).sourceUrl
+          : this.settings.value.scripts?.find(script => script.installationId === input.installationId)?.sourceUrl ?? null,
       },
       processWorkerResult: (method, value, session) => {
         if (method !== 'invoke' && method !== 'enhanceM3U8') return undefined;

@@ -7,7 +7,7 @@ import { createNodeRealm } from './node-realm.js';
 import { NodeCapabilities } from './node-capabilities.js';
 import { ScriptServices } from './script-services.js';
 import { PanInterceptor } from './pan-interceptor.js';
-import { ResourceScope } from './scope.js';
+import { ResourceScope, raceSignal } from './scope.js';
 import { clone, deferred, fault, requireValue, safeError } from './errors.js';
 import { normalizeCatOutput, addExtension, mergeExtension,
   ownedExtension, extensionKey, providerEnabled, parseM3U8Metadata } from './cat-output.js';
@@ -31,6 +31,7 @@ function fixedOriginURL(origin, path, search = '', hash = '') {
 
 const configuredSites = config =>
   config?.video?.sites ?? config?.sites ?? config?.data?.video?.sites ?? config?.data?.sites;
+const AUTO_INIT_TIMEOUT_MS = 10_000;
 
 function guardClientRequestErrors(client) {
   const state = {
@@ -58,9 +59,10 @@ export class CatSession {
   constructor({ dataRoot, settings, aggregate, onNetwork, onActivate, onStop,
     onEndpointsChanged, ...input }) {
     // Timeout values come from ScriptHost's single per-protocol definition.
-    const { installationId, generation, revision, onDiagnostic, onScriptError,
+    const { installationId, generation, revision, sourceUrl, onDiagnostic, onScriptError,
       onFailure, limits } = input;
-    Object.assign(this, { installationId, generation, revision, onDiagnostic,
+    Object.assign(this, { installationId, generation, revision,
+      sourceUrl: typeof sourceUrl === 'string' ? sourceUrl : null, onDiagnostic,
       onScriptError, onFailure, limits });
     this.live = true;
     this.activated = false;
@@ -89,6 +91,8 @@ export class CatSession {
     this.interceptor = new PanInterceptor();
     this.nativeRequests = new Set();
     this.sites = new Map();
+    this.initedSites = new Set();
+    this.initPromises = new Map();
     this.proxyMappings = new Map();
     this.pendingProxies = new Set();
     this.stopNotified = false;
@@ -112,9 +116,9 @@ export class CatSession {
       this.contextScope.run(this.root, () => this.realm.boot(this.revision.source,
         { config: this.revision.config, env: {
           PORT: String(port), DEV_HTTP_PORT: String(port), HTTP_PORT: String(port),
-          HOST: '127.0.0.1', CATVOD_DISABLE_AUTOSTART: '1',
+          HOST: '127.0.0.1',
           NODE_PATH: '/', CATPAW_DIST_AUTH: '0', CATPAW_CUSTOM_SPIDER_ENABLED: '0',
-        }, port })).catch(error => this.fail(error));
+        }, port, sourceUrl: this.sourceUrl })).catch(error => this.fail(error));
       await this.ready.promise;
       await this.root.race(this.services.started.promise);
       const { config, origin: configOrigin } = await this.readConfig();
@@ -657,6 +661,53 @@ export class CatSession {
       ...endpoint, proxyId: this.proxyForOrigin(endpoint.origin).id,
     }));
   }
+  ensureSiteInited(siteId, site) {
+    const existing = this.initPromises.get(siteId);
+    if (existing) return existing;
+    const knownMethod = this.capabilities[siteId]?.methods?.init;
+    const firstMethod = knownMethod ?? 'POST';
+    const initTimeoutMs = Math.min(AUTO_INIT_TIMEOUT_MS, this.limits.initTimeoutMs);
+    const initScope = new ResourceScope(this.root.signal, initTimeoutMs);
+    const promise = (async () => {
+      try {
+        const requestInit = async method => {
+          if (initScope.signal.aborted) return { notFound: false };
+          const scope = new ResourceScope(initScope.signal);
+          scope.siteId = siteId;
+          scope.requestId = ++this.nextId;
+          scope.settings = this.settings.value;
+          scope.panShares = new Map();
+          this.invocations.set(scope.requestId, { scope });
+          try {
+            await this.contextScope.run(scope, () =>
+              this.read(site.api + '/init', {}, scope, method));
+            return { notFound: false };
+          } catch (error) {
+            if (error?.code === 'UPSTREAM_HTTP_ERROR' && error?.statusCode === 404)
+              return { notFound: true };
+            return { notFound: false };
+          } finally {
+            try { scope.close(); }
+            finally { this.invocations.delete(scope.requestId); }
+          }
+        };
+        const first = await requestInit(firstMethod);
+        if (first.notFound && !knownMethod && firstMethod === 'POST' &&
+          this.live && !initScope.signal.aborted)
+          await requestInit('GET');
+      } finally {
+        try { initScope.close(); }
+        finally {
+          if (this.live && !this.root.signal.aborted) this.initedSites.add(siteId);
+        }
+      }
+    })().finally(() => {
+      this.initPromises.delete(siteId);
+    });
+    const entry = { promise, scope: initScope };
+    this.initPromises.set(siteId, entry);
+    return entry;
+  }
   endpointSnapshot() {
     const main = this.services.main;
     return { endpoint: this.live && main?.meowStarted && main.listening ? this.endpoint() : null,
@@ -664,13 +715,35 @@ export class CatSession {
       aggregatePort: this.aggregatePort };
   }
 
-  async invokeTurn({ siteId, operation, payload }, { signal, timeoutMs } = {}) {
+  async invokeTurn({ siteId, operation, payload }, { signal, timeoutMs, onPhase } = {}) {
     this.assertLive();
     const site = this.sites.get(siteId);
-    requireValue(site && this.capabilities[siteId].actions.includes(operation),
-      'CAPABILITY_UNAVAILABLE');
+    requireValue(site, 'CAPABILITY_UNAVAILABLE');
+    requireValue(typeof operation === 'string' && /^[A-Za-z][\w-]{0,63}$/.test(operation) &&
+      !['config', 'full-config', 'website'].includes(operation), 'CAPABILITY_UNAVAILABLE');
+    if (signal?.aborted) throw fault('CANCELLED');
     const siteOrigin = new URL(site.api).origin;
     const settings = this.settings.value;
+    const resource = operation === 'play' && payload && typeof payload === 'object'
+      ? resourceOf(payload.id) : null;
+    if (resource) {
+      requireValue(providerEnabled(settings, resource.provider), 'CAPABILITY_UNAVAILABLE');
+      requireValue(resource.installationId === this.installationId && resource.siteId === siteId,
+        'PERMISSION_DENIED');
+      return addExtension({ parse: 0, url: payload.id }, { resources: [{
+        kind: 'pan', id: payload.id, provider: resource.provider,
+        installationId: this.installationId, siteId,
+      }] });
+    }
+    if (operation !== 'init' && !this.initedSites.has(siteId)) {
+      const entry = this.ensureSiteInited(siteId, site);
+      const remainingMs = Math.max(1, Math.trunc(entry.scope.deadline - Date.now()));
+      onPhase?.('auto-init', { timeoutMs: remainingMs });
+      await raceSignal(signal, entry.promise, 'CANCELLED');
+      this.assertLive();
+      if (signal?.aborted) throw fault('CANCELLED');
+    }
+    onPhase?.('business');
     const scope = new ResourceScope(this.root.signal, timeoutMs ?? this.limits.requestTimeoutMs);
     scope.siteId = siteId; scope.requestId = ++this.nextId;
     scope.settings = settings;
@@ -684,23 +757,13 @@ export class CatSession {
         signal.addEventListener('abort', abort, { once: true });
         listening = true;
       }
-      const resource = operation === 'play' && payload && typeof payload === 'object'
-        ? resourceOf(payload.id) : null;
-      if (resource) {
-        requireValue(providerEnabled(settings, resource.provider), 'CAPABILITY_UNAVAILABLE');
-        requireValue(resource.installationId === this.installationId && resource.siteId === siteId,
-          'PERMISSION_DENIED');
-        return addExtension({ parse: 0, url: payload.id }, { resources: [{
-          kind: 'pan', id: payload.id, provider: resource.provider,
-          installationId: this.installationId, siteId,
-        }] });
-      }
       if (operation === 'play' && payload && typeof payload === 'object' &&
         this.interceptor.reference(scope, payload.id)) throw fault('PAN_INTERCEPTION_UNSUPPORTED');
-      const method = this.capabilities[siteId].methods[operation] ?? 'POST';
+      const method = this.capabilities[siteId]?.methods?.[operation] ?? 'POST';
       const value = await this.contextScope.run(scope,
         () => this.read(site.api + '/' + encodeURIComponent(operation), payload, scope, method));
       scope.assertOpen();
+      if (operation === 'init') this.initedSites.add(siteId);
       if (this.interceptor.hasFailure(scope.panShares)) throw fault('PAN_INTERCEPTION_UNSUPPORTED');
       const output = normalizeCatOutput(value, { settings, operation,
         shares: [...scope.panShares.values()], installationId: this.installationId, siteId,

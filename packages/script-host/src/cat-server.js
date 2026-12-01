@@ -125,31 +125,35 @@ export async function handleCatRequest(runtime, request, response) {
   try { decoded = parts.map(decodeURIComponent); }
   catch { throw fault('INVALID_ARGUMENT'); }
   const [, installationId, siteId, operation] = decoded;
-  const scope = new ResourceScope(undefined, runtime.limit('requestTimeoutMs'));
-  const abort = () => scope.close(fault('CANCELLED'));
+  const connectionScope = new ResourceScope();
+  const abort = () => connectionScope.close(fault('CANCELLED'));
   const responseClosed = () => { if (!response.writableFinished) abort(); };
   const chunks = [];
   request.once('aborted', abort);
   response.once('close', responseClosed);
   try {
-    scope.add(() => {
+    const bodyScope = new ResourceScope(connectionScope.signal, runtime.limit('requestTimeoutMs'));
+    bodyScope.add(() => {
       if (!request.complete && !request.destroyed) request.destroy();
     });
-    await scope.race((async () => {
-      for await (const chunk of request) chunks.push(chunk);
-    })());
+    try {
+      await bodyScope.race((async () => {
+        for await (const chunk of request) chunks.push(chunk);
+      })());
+    } finally { bodyScope.close(); }
     let payload;
     try {
       payload = chunks.length ? decodeJSONValue(Buffer.concat(chunks)) : Object.fromEntries(url.searchParams);
     } catch { throw fault('INVALID_JSON'); }
-    const result = await runtime.invoke({ installationId, siteId, operation, payload }, { signal: scope.signal });
+    const result = await runtime.invoke({ installationId, siteId, operation, payload },
+      { signal: connectionScope.signal });
     response.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
     response.end(typeof result === 'string' ? result : stringifyJSONValue(result));
   } finally {
     chunks.length = 0;
     request.off('aborted', abort);
     response.off('close', responseClosed);
-    scope.close();
+    connectionScope.close();
   }
 }
 

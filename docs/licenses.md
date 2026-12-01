@@ -23,8 +23,8 @@
 | `quickjs-ng-LICENSE.txt`、`openssl-LICENSE.txt`、`zlib-LICENSE.txt` | 通用运行器原生引擎及算法依赖，按 `scripts/script-host-native.json` 固定 |
 | `Unicode-3.0.txt` | 原生引擎 Unicode 表与 runtime-bridge NFKC 数据（UCD 17.0.0）共用的完整 Unicode License V3／版权声明；原生表头提取并独立锁定 |
 | `catpawrunner-MIT.txt` | Cat 兼容实现所参考 catpawrunner 的 MIT 正文 |
-| `npm-node-compat-MIT.txt` | 有限 Node 兼容依赖闭包中的 MIT 原始版权与许可文本 |
-| `npm-node-compat-BSD-3-Clause.txt`、`npm-node-compat-ISC.txt` | 对应传递依赖的原始许可文本 |
+| `npm-node-compat-MIT.txt` | `@meowfilm/script-host` Node 兼容依赖闭包的 MIT 条款、缺失原始文件时的版权补充与 node-rsa 捆绑代码通知 |
+| `npm-node-compat-BSD-3-Clause.txt`、`npm-node-compat-ISC.txt` | 对应 Node 兼容传递依赖的原始许可文本及缺失文件的版权补充 |
 | `WebView2-LICENSE.txt`、`WebView2-NOTICE.txt` | Windows 书源交互使用的 Microsoft.Web.WebView2 1.0.4314.35 SDK 原始许可与第三方声明，不包括浏览器 Runtime 分发 |
 
 每种许可正文只保留一份。代码与上游的对应关系记录在 `NOTICE.md`，不在代码目录中另放许可文件。
@@ -35,7 +35,7 @@
 
 影视搜索的纯计算程序改编来源记录在 `NOTICE.md`，随运行器业务闭包打包，不携带参考服务器程序。共同音乐平台的 Node 改编路径同样归入 `NOTICE.md`；公共打包器携带现有 `NOTICE.md`、Apache-2.0、GPL-3.0、api-enhanced／KuGou MIT 正文及 iWebPlus／MeowMusic 原始 NOTICE，两端 wrapper 复用该清单产物。iOS 工程资源继续携带项目许可，Windows App 中央清单继续逐字节复制原有必要正文；不新建重复许可文件。来源声明不等于对没有独立许可声明的参考树另授分发许可。
 
-runtime-bridge／script-host 及其运行依赖的原始声明由公共打包器保留。当前 Windows 使用受信原生 QuickJS-NG／OpenSSL／zlib 与 source SDK，来源、补丁、构建输入、ABI／架构、产物和中央许可哈希按 `scripts/script-host-native.json` 复核；不复制旧 QuickJS WASM/asm.js。普通 npm 依赖按根 lock 解析并保留各包许可，中央归属及 catpawrunner 改编范围见 `NOTICE.md`。
+runtime-bridge／script-host 及其运行依赖的原始声明由公共打包器保留；iOS runtime 另携带 `npm-node-compat-MIT.txt` 与 `npm-node-compat-ISC.txt`，Windows App 中央许可按固定清单复制同一兼容声明。当前 Windows 使用受信原生 QuickJS-NG／OpenSSL／zlib 与 source SDK，来源、补丁、构建输入、ABI／架构、产物和中央许可哈希按 `scripts/script-host-native.json` 复核；不复制旧 QuickJS WASM/asm.js。普通 npm 依赖按根 lock 解析并保留各包许可，中央归属及 catpawrunner 改编范围见 `NOTICE.md`。
 
 公共来源运行时的 npm 依赖 `acorn@8.19.0`、`fontoxpath@3.34.0`、`linkedom@0.18.14`、`iconv-lite@0.6.3` 及其锁定的传递依赖随 runtime 闭包打包；打包器保留每个包的 `package.json` 与原始许可文件。完整包名、版本和许可类型见 `NOTICE.md`，实际发布闭包以 `runtime-manifest.json` 为准。
 

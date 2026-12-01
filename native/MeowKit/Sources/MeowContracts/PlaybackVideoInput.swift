@@ -10,7 +10,7 @@ public struct PlaybackVideoInput: Sendable, CustomStringConvertible, CustomDebug
             switch runtimeValue?.lowercased() {
             case "hls", "m3u8", "application/vnd.apple.mpegurl", "application/x-mpegurl": self = .hls
             case "dash", "mpd", "application/dash+xml": self = .dash
-            case "mp4", "mkv", "webm", "progressive": self = .progressive
+            case "mp4", "video/mp4", "mkv", "webm", "progressive": self = .progressive
             default: self = .automatic
             }
         }
@@ -70,29 +70,37 @@ public final class PlaybackVideoDecryption: @unchecked Sendable, CustomStringCon
     public func withKeyMaterial<T>(_ body: ([String: Data]) throws -> T) rethrows -> T { try body(keys) }
 
     private static func bytes(_ input: String) -> Data? {
-        if input.utf8.count == 32, input.utf8.allSatisfy({
+        var normalized = input
+        let utf8 = Array(input.utf8)
+        if utf8.count == 36, [8, 13, 18, 23].allSatisfy({ utf8[$0] == 45 }),
+           utf8.enumerated().allSatisfy({ [8, 13, 18, 23].contains($0.offset) ? $0.element == 45
+                : (48...57).contains($0.element) || (65...70).contains($0.element) || (97...102).contains($0.element) }) {
+            normalized = String(input.filter { $0 != "-" })
+        }
+        if normalized.utf8.count == 32, normalized.utf8.allSatisfy({
             (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0)
         }) {
             var bytes = Data()
             bytes.reserveCapacity(16)
-            var index = input.startIndex
+            var index = normalized.startIndex
             for _ in 0..<16 {
-                let end = input.index(index, offsetBy: 2)
-                guard let byte = UInt8(input[index..<end], radix: 16) else { return nil }
+                let end = normalized.index(index, offsetBy: 2)
+                guard let byte = UInt8(normalized[index..<end], radix: 16) else { return nil }
                 bytes.append(byte); index = end
             }
             return bytes
         }
         let token: Substring
-        if input.utf8.count == 22 {
-            token = input[...]
-        } else if input.utf8.count == 24, input.hasSuffix("==") {
-            token = input.dropLast(2)
+        if normalized.utf8.count == 22 {
+            token = normalized[...]
+        } else if normalized.utf8.count == 24, normalized.hasSuffix("==") {
+            token = normalized.dropLast(2)
         } else {
             return nil
         }
         guard token.utf8.allSatisfy({
-            (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 95
+            (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) ||
+                $0 == 43 || $0 == 47 || $0 == 45 || $0 == 95
         }) else { return nil }
         let std = token.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/") + "=="
         guard let bytes = Data(base64Encoded: std), bytes.count == 16 else { return nil }

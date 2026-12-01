@@ -469,13 +469,31 @@ packaging consumer, or the iOS framework.
 ## Node compatibility npm dependencies
 
 The controlled Cat Node interface bundles the exact dependency closure recorded in
-`package-lock.json`. Each packaged npm directory retains its own original license file.
-Its direct JavaScript packages are `@opentelemetry/api` 1.9.0, `acorn` 8.15.0
-and `supports-color` 8.1.1. Buffer, events, path, stream and util use Node's
-native objects rather than the previous browser compatibility packages.
+`package-lock.json`. Each packaged npm directory retains its original license files when the upstream distribution includes them.
+Its direct third-party JavaScript packages are `@opentelemetry/api` 1.9.0,
+`acorn` 8.19.0, `axios` 1.6.7, `cheerio` 1.0.0-rc.12, `crypto-js` 4.2.0,
+`dayjs` 1.11.10, `fastify` 4.26.0, `fastq` 1.20.1, `hls-parser` 0.10.8,
+`iconv-lite` 0.6.3, `jsonpath-plus` 10.3.0, `node-json-db` 2.3.0,
+`node-rsa` 1.1.1, `pako` 2.1.0, `punycode` 2.3.1, `qs` 6.14.1,
+`supports-color` 8.1.1, `buffer` 6.0.3, `string_decoder` 1.3.0 and
+`whatwg-url` 14.2.0. Exact versions, registry integrity and the production
+dependency closure are recorded in the root `package-lock.json`.
 
-Acorn parses constant route declarations in the Cat Worker only when a
-script does not expose framework route registration. It does not execute source.
+The `@meowfilm/script-host` package subtree preserves original npm license files
+for its runtime dependencies. The MIT compatibility notice supplies attribution
+for `abstract-logging` 2.0.1 and `node-rsa` 1.1.1, whose package directories do
+not contain standalone license files; it also preserves Tom Wu's separate
+2003–2005 notice for node-rsa's bundled jsbn/rsa code. The ISC compatibility notice supplies terms for nested
+`cheerio-select/node_modules/boolbase` 1.0.0, which has no standalone license file
+in its distribution. `punycode` 2.3.1 and `is-potential-custom-element-name`
+1.0.1 include standalone MIT files.
+
+Node builtins such as Buffer, events, path, stream and util use Node's native
+objects. The former browser compatibility package `path-browserify` is not a
+Cat runtime dependency.
+
+Acorn parses source route declarations and startup signals inside the Cat Worker;
+it does not execute source during route discovery.
 
 - Apache-2.0 package text: `Apache-2.0.txt`.
 - MIT package notices and texts: `npm-node-compat-MIT.txt`.

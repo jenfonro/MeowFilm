@@ -1,14 +1,11 @@
 The ISC License
 
-Copyright (c) Isaac Z. Schlueter
+Packages: saxes@6.0.0, cheerio-select/node_modules/boolbase@1.0.0.
+Copyright (c) Contributors; Copyright (c) Isaac Z. Schlueter and Contributors;
+Copyright (c) Felix Boehm.
 
-Additional component: saxes 6.0.0
-Source: https://github.com/lddubeau/saxes/blob/v6.0.0/LICENSE
-Copyright (c) Contributors
-
-The upstream license also retains the following attribution for sax, from
-which saxes was forked:
-Copyright (c) Isaac Z. Schlueter and Contributors
+Additional component: saxes 6.0.0. Its original notice records the upstream
+sax copyright retained by the fork and the Saxes contributors.
 
 All of the above use the same ISC terms below.
 
@@ -23,4 +20,3 @@ INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
 LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR
 OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
-
