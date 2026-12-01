@@ -58,6 +58,8 @@ $WindowsPython = Resolve-WindowsTool 'python.exe'
 $WindowsGit = Resolve-WindowsTool 'git.exe'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $OutputEncoding = [Text.UTF8Encoding]::new($false)
+$env:MSBUILDDISABLENODEREUSE = '1'
+$env:UseSharedCompilation = 'false'
 
 function Enter-WindowsLock([string]$Path) {
     if (-not ('MeowFilmBuild.FileLock' -as [type])) {
