@@ -65,9 +65,25 @@ function parseIntFlag(value, name, { min = 0, max = Number.MAX_SAFE_INTEGER } = 
   return n;
 }
 
+function isJsonPayloadToken(token) {
+  const trimmed = token.trim();
+  return trimmed.startsWith('{') || trimmed.startsWith('@');
+}
+
 function parseJsonObject(raw, label) {
+  let text = raw;
+  if (raw.startsWith('@')) {
+    const ref = raw.slice(1);
+    if (!ref) throw new CliError(`Missing file path after @ for ${label}`);
+    const filePath = resolve(ref);
+    try {
+      text = readFileSync(filePath, 'utf8');
+    } catch (error) {
+      throw new CliError(`Cannot read ${label} file ${filePath}: ${error.message}`);
+    }
+  }
   try {
-    const value = JSON.parse(raw);
+    const value = JSON.parse(text);
     if (value === null || typeof value !== 'object' || Array.isArray(value)) {
       throw new Error('Expected JSON object');
     }
@@ -138,7 +154,7 @@ function parseArgs(argv) {
       const next = argv[i + 1];
       const cmd = positionals[0];
       if (next && ['invoke', 'action', 'wait', 'novel', 'open', 'playback'].includes(cmd) &&
-          next.trim().startsWith('{') && payloadJson === null) {
+          isJsonPayloadToken(next) && payloadJson === null) {
         payloadJson = argv[++i];
       } else {
         global.jsonOutput = true;
@@ -479,18 +495,19 @@ Commands:
   click-row <indexOrId> [verb] [--wait-idle] [--timeout <ms>]
   tab <group> <indexOrId> [--wait-idle] [--timeout <ms>]
   search <query> [--domain music|film|novel] [--tab <t>] [--wait-idle] [--timeout <ms>]
-  action <actionName> [--param k=v] [--json '<obj>'] [--wait-idle] [--timeout <ms>]
-  wait <condition> [--timeout <ms>] [--param k=v] [--json '<obj>']
+  action <actionName> [--param k=v] [--json '<obj>'|@<file>] [--wait-idle] [--timeout <ms>]
+  wait <condition> [--timeout <ms>] [--param k=v] [--json '<obj>'|@<file>]
   playback [state|play|pause|toggle|stop|next|prev|seek <sec>|rate <r>|volume <v>|mute [bool]|aspect <a>|pip <start|stop>|fullscreen [bool]|select_video_track <id>|select_audio_track <id>|select_subtitle_track <id|off>|<cmd>] [--domain music|film] [--param k=v]
-  novel <command> [--param k=v] [--json '<obj>']
+  novel <command> [--param k=v] [--json '<obj>'|@<file>]
   logs [cat] [-n 50] [--since-seq <n>] [--level <l>] [--sub <s>] [--event <e>] [--op <id>] [--trace <id>] [--q <str>] [--follow]
        [--session <id>]
   blob <sha256> [--session <id>] [--out <file>]
-  invoke <method> [--json '<obj>'|--input '<obj>'] [--timeout <ms>]
+  invoke <method> [--json '<obj>'|@<file>|--input '<obj>'|@<file>] [--timeout <ms>]
   sql "<SELECT ...>" [--db data|cache] [--params '<jsonArray>'] [--max-rows <n>]
   diag <summary|threads|gc|dump|heapsnapshot|cpu-profile|exceptions> [--mode mini|heap] [--duration <ms>] [--limit <n>] [--kind <k>]
   screenshot [--window <name>] [--out <file.png>] [--save <true|false>]
   pull [--session <id>] --out <dir>
+  quit [--timeout <ms>]
 `;
   process.stdout.write(usage);
 }
@@ -992,6 +1009,97 @@ export async function runCli(argv = process.argv.slice(2)) {
       });
       return 0;
     }
+    case 'quit': {
+      const timeoutMs = getOpt('timeout') !== undefined
+        ? parseIntFlag(getOpt('timeout'), '--timeout', { min: 1 })
+        : 10000;
+      const healthRes = await requestJson(endpoint, 'GET', '/debug/v1/health');
+      const health = healthRes.data ?? {};
+      const platform = health.platform;
+      const pid = typeof health.pid === 'number' && health.pid > 0 ? health.pid : null;
+      const host = (() => {
+        try { return new URL(endpoint).hostname; } catch { return ''; }
+      })();
+      const isLoopback = host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
+
+      if (platform === 'windows') {
+        const closeRes = await requestJson(endpoint, 'POST', '/debug/v1/ui/action', {
+          action: 'window.close_request',
+          params: {},
+        });
+        const closeResult = closeRes?.data?.result ?? {};
+        if (closeResult.hiddenToTray) {
+          throw new CliError('Window was hidden to tray instead of exiting (closeBehavior is MinimizeToTray).');
+        }
+        if (closeResult.dialogOpen) {
+          await requestJson(endpoint, 'POST', '/debug/v1/ui/action', {
+            action: 'dialog.action',
+            params: { action: 'exit' },
+          });
+        }
+      } else if (platform === 'ios') {
+        if (global.target === 'ios-device' || !isLoopback || process.platform !== 'darwin') {
+          throw new CliError('quit for iOS requires a local macOS simulator; terminate device apps with xcrun devicectl device process terminate.');
+        }
+        const udid = global.udid || 'booted';
+        try {
+          execFileSync('xcrun', ['simctl', 'terminate', udid, global.bundleId], {
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'pipe'],
+          });
+        } catch (error) {
+          throw new CliError(`Failed to terminate iOS simulator app (${udid}, ${global.bundleId}): ${error.stderr?.toString?.() || error.message}`);
+        }
+      } else {
+        throw new CliError(`Unsupported platform for quit: ${platform ?? 'unknown'}`);
+      }
+
+      const deadline = Date.now() + timeoutMs;
+      const canProbeLocalPid = isLoopback && pid !== null && !(platform === 'ios' && process.platform !== 'darwin');
+      let exited = false;
+      while (Date.now() < deadline) {
+        if (canProbeLocalPid) {
+          try {
+            process.kill(pid, 0);
+          } catch (error) {
+            if (error?.code === 'ESRCH') {
+              if (process.platform === 'win32') {
+                const table = execFileSync('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], {
+                  encoding: 'utf8',
+                  stdio: ['ignore', 'pipe', 'ignore'],
+                });
+                if (!table.trimStart().startsWith('"')) {
+                  exited = true;
+                  break;
+                }
+              } else {
+                exited = true;
+                break;
+              }
+            }
+          }
+        } else {
+          try {
+            await fetch(`${endpoint}/debug/v1/health`, { method: 'GET' });
+          } catch {
+            exited = true;
+            break;
+          }
+        }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      if (!exited) {
+        throw new CliError(`Timed out waiting ${timeoutMs}ms for session ${health.sessionId ?? ''} (pid=${pid ?? '-'}) to exit.`);
+      }
+      printResult({
+        ok: true,
+        data: { sessionId: health.sessionId ?? null, platform, pid, exited: true },
+      }, {
+        jsonOutput: global.jsonOutput,
+        format: d => `Session ${d.sessionId ?? '-'} (${d.platform ?? '-'} pid=${d.pid ?? '-'}) exited`,
+      });
+      return 0;
+    }
     default:
       throw new CliError(`Unknown command: ${command}. Run with --help to see available commands.`);
   }
@@ -999,7 +1107,7 @@ export async function runCli(argv = process.argv.slice(2)) {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const cliArgv = process.argv.slice(2);
-  const wantsJson = cliArgv.some((token, idx) => token === '--json' && !(idx + 1 < cliArgv.length && cliArgv[idx + 1].trim().startsWith('{')));
+  const wantsJson = cliArgv.some((token, idx) => token === '--json' && !(idx + 1 < cliArgv.length && isJsonPayloadToken(cliArgv[idx + 1])));
   runCli(cliArgv).then(
     code => { process.exitCode = code; },
     error => {

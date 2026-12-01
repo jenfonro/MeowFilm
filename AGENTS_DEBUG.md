@@ -50,17 +50,18 @@
 
 ### 先决定是否隔离数据目录
 
-- 实跑改动、验证冷启动或破坏性操作时，**务必传入隔离的 `--data-root <临时绝对路径>` 与 `--debug-dir <临时绝对路径>`**，不污染真实账号、曲库与数据库。
-- 只有明确要排查现有本机数据问题时，才省略 `--data-root`。即使不隔离数据目录，默认调试根目录也与业务数据目录平级（Windows `%LOCALAPPDATA%\meowfilm\aggregate-debug`，iOS `<AppContainer>/Library/Application Support/meowfilm-debug`），执行应用内「清空本机数据」不会误删当前调试会话。
+- 不改写用户数据且默认数据目录未被其他实例占用时，只读界面、搜索与播放验证可省略 `--data-root`，直接复用已配置的源与账号，避免在空白库上盲目搜索或等待超时。
+- 涉及写库、清空重置、冷启动初始化，或默认数据目录已被占用／多实例并发时，**传入隔离的 `--data-root <临时绝对路径>` 与 `--debug-dir <临时绝对路径>`**；隔离新库默认无外部源，验证源相关能力前先导入有效源，不要对空库盲测。默认调试根目录与业务数据目录平级（Windows `%LOCALAPPDATA%\meowfilm\aggregate-debug`，iOS `<AppContainer>/Library/Application Support/meowfilm-debug`），执行应用内「清空本机数据」不会误删当前调试会话。
 
 ### Windows 启动与防坑
 
-本地或交互桌面直接启动（可按需加 `--debug-port 19777` 固定端口，默认 `0` 自动分配）：
+本地或交互桌面直接启动（默认端口 `0` 自动分配空闲端口，通过 `--debug-dir` 发现会话，避免多实例抢固定端口）：
 
 ```powershell
-.\build\windows\meowfilm.exe --debug --debug-port 19777 `
-  --data-root E:\Developer\temp\meow-debug-run\data `
-  --debug-dir E:\Developer\temp\meow-debug-run\debug
+.\build\windows\meowfilm.exe --debug `
+  --data-root <临时绝对路径>\data `
+  --debug-dir <临时绝对路径>\debug
+node scripts/debug.mjs --debug-dir <临时绝对路径>\debug status
 ```
 
 **实跑踩过的三个关键点**：
@@ -146,7 +147,7 @@ node scripts/debug.mjs action dialog.action --json '{"action":"confirm"}'
 ```
 
 - **先看 `content`，布局排错才看 `tree` 和 `screenshot`**：`content` 给出的是业务层真实投影（标题、副标题、索引、稳定 ID、选中态、字段值）；只有排查裁切、遮挡、字体、对齐或不可见问题时，才结合 `tree --max-depth 8` 与 `screenshot --out tmp/shot.png` 并实际目视查看 PNG。
-- **字段名、选项值与 `setting.set` 键名对着当前页 `content` 或对应 Debug 适配器核对，不靠记忆猜**（例如音乐设置支持 `playbackQuality`/`volume`，通用设置支持 `themeColor`/`closeBehavior`，小说外观支持 `fontSize`/`lineHeight`/`theme`/`mode`/`conversion`）。
+- **动作名、字段名与 `setting.set` 键名先查 `caps` 与当前页 `content`，不靠猜也不必先翻源码**（例如音乐设置支持 `playbackQuality`/`volume`，通用设置支持 `themeColor`/`closeBehavior`，小说外观支持 `fontSize`/`lineHeight`/`theme`/`mode`/`conversion`）。
 - **视觉截图不能冒充协议/数据验收，结构化状态也不能冒充视觉排版验收**：两者按问题性质配合取证。
 
 ### 3. 异步时序用 `wait`，绝不用固定 `sleep`
@@ -269,13 +270,14 @@ node scripts/debug.mjs pull --session <历史sessionId> --out tmp/debug-pull-pre
 | 底层诊断与转储 | `diag <summary\|threads\|gc\|dump\|heapsnapshot\|cpu-profile\|exceptions>` | `/debug/v1/diag/*` |
 | 截取窗口 PNG | `screenshot --out tmp/shot.png` | `GET /debug/v1/ui/screenshot` |
 | 拉回整轮会话 | `pull [--session <id>] --out tmp/pull` | `GET /debug/v1/sessions` + `/files/<relpath>` |
+| 正常退出调试会话 | `quit [--timeout <ms>]` | `POST /debug/v1/ui/action` (`window.close_request`) / `simctl terminate` |
 
 ### 容易踩的 5 个细节
 
 1. **自定义 `--debug-dir` 必须同步传给 CLI**：如果启动应用时指定了自定义 `--debug-dir`，执行 `scripts/debug.mjs` 时必须传相同的 `--debug-dir` 或显式 `--endpoint http://127.0.0.1:<port>`，否则 CLI 会去读默认调试目录里的 `active-session.json`，连到旧会话或报找不到文件。
-2. **`--json` 在不同位置含义不同**：放在 `<command>` 之前（如 `node scripts/debug.mjs --json status`）表示输出原始 JSON 信封；放在 `invoke`/`action`/`wait`/`novel`/`open`/`playback` 之后且紧跟 `{...}` 时表示请求 JSON 参数体（也可显式用 `--input '{...}'` 或 `--json='{...}'` 避免歧义）。
+2. **`--json` 在不同位置含义不同，PowerShell 避免内层引号被剥离**：放在 `<command>` 之前（如 `node scripts/debug.mjs --json status`）表示输出原始 JSON 信封；放在 `invoke`/`action`/`wait`/`novel`/`open`/`playback` 之后且紧跟 `{...}` 或 `@<文件路径>` 时表示请求 JSON 参数体（也可显式用 `--input` 或 `--json=...`）。在 Windows PowerShell 中传复杂参数优先用 `--param k=v` 或 `--json=@<文件路径>`，不要绕开 CLI 手写裸 HTTP 脚本。
 3. **Node 尚未连上时的合法降级**：当内嵌 Node 未启动或已断开时，`diag summary` / `diag threads` / `diag gc` / `config` 仍正常返回原生数据，仅把 `node.available` 标为 `false`；`invoke`、`diag heapsnapshot`、`diag cpu-profile` 会返回 `503 RUNTIME_UNAVAILABLE`。遇到时先看 `status` 里的 `runtimeConnected` 与 `logs runtime-node`（Windows 另可查 `logs/runtime-node.stderr.log`），不要盲目重跑 UI 操作。
-4. **强杀进程不会写回 `status: "exited"`**：只有正常关闭应用才会把 `session.json` 更新为 `status: "exited"` 并附带 `exitSummary`；直接杀进程后旧会话仍显示 `"running"`，排查时要核对 `pid` 是否还在。
+4. **用 `quit` 正常退出，强杀进程不会写回 `status: "exited"`**：执行 `node scripts/debug.mjs quit` 走正常关闭排空，把 `session.json` 更新为 `status: "exited"` 并附带 `exitSummary`；直接杀进程后旧会话仍显示 `"running"`，排查时要核对 `pid` 是否还在。
 5. **历史会话保留上限**：`--debug-keep` 默认只保留最近 `10` 个会话目录，超出的最旧会话会在下次启动时自动清理；需要长期留存证据时及时用 `pull --out tmp/<dir>` 拷出。
 
 ## 六、保密红线与收尾清理
@@ -283,7 +285,7 @@ node scripts/debug.mjs pull --session <历史sessionId> --out tmp/debug-pull-pre
 - **Debug 日志与 `blobs/` 有意不脱敏**（包含完整 Cookie、Token、请求响应原文与本地配置），严禁纳入 Git、贴入 PR 描述/文档或对外分享。
 - 排查与验证产物只放在仓库 `tmp/` 或各平台开发目录的 `temp/`（均由 Git 忽略），**禁止把临时截图、转储、日志或一次性脚本提交进仓库**。
 - 每轮实跑结束后必须完成清理：
-  1. 正常退出本次拉起的调试进程，确认无残留 `meowfilm.exe` / `node.exe` 或孤立 Windows 计划任务；
+  1. 用 `node scripts/debug.mjs quit` 正常退出本次拉起的调试进程，确认无残留 `meowfilm.exe` / `node.exe` 或孤立 Windows 计划任务；
   2. 删除本次创建的临时 `--data-root`、`--debug-dir` 与 `tmp/` 排查目录（不要误删真实用户数据）；
   3. 若占用了 Mac 模拟器，确认进程停止并按 `~/Developer/temp/simulator-usage` 释放占用；
   4. 执行 `git status` 确认工作区干净，没有排查垃圾文件混入改动。
