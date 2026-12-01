@@ -24,6 +24,12 @@ final class MeowfilmDebugNavigator {
         self.coordinator = coordinator
     }
 
+    func drainForQuit() async -> (lastError: String?, state: DebugJSONValue) {
+        await dismissAllModalsAndSidebar()
+        let lastError = await appDelegate?.drainForDebugQuit()
+        return (lastError, uiState())
+    }
+
     var assembly: MeowfilmAssembly? { appDelegate?.assembly }
     var isWindowReady: Bool { window != nil && coordinator != nil }
 

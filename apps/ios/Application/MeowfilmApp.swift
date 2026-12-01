@@ -72,6 +72,10 @@ final class MeowfilmAppDelegate: UIResponder, UIApplicationDelegate {
         try await launch.requestReset { [weak self] in self?.assembly?.shutdown() }
     }
 
+    func drainForDebugQuit() async -> String? {
+        await assembly?.waitForShutdown()
+    }
+
     func application(
         _ application: UIApplication,
         configurationForConnecting connectingSceneSession: UISceneSession,

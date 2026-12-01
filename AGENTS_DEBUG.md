@@ -270,7 +270,7 @@ node scripts/debug.mjs pull --session <历史sessionId> --out tmp/debug-pull-pre
 | 底层诊断与转储 | `diag <summary\|threads\|gc\|dump\|heapsnapshot\|cpu-profile\|exceptions>` | `/debug/v1/diag/*` |
 | 截取窗口 PNG | `screenshot --out tmp/shot.png` | `GET /debug/v1/ui/screenshot` |
 | 拉回整轮会话 | `pull [--session <id>] --out tmp/pull` | `GET /debug/v1/sessions` + `/files/<relpath>` |
-| 正常退出调试会话 | `quit [--timeout <ms>]` | `POST /debug/v1/ui/action` (`window.close_request`) / `simctl terminate` |
+| 正常退出调试会话 | `quit [--timeout <ms>]` | `POST /debug/v1/ui/action` (`window.close_request` / `app.quit`) |
 
 ### 容易踩的 5 个细节
 
