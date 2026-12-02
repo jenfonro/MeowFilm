@@ -70,7 +70,7 @@ public sealed partial class FilmCapability : IDesktopModule, IDesktopNavigationS
         this.sources = sources;
         this.metadata = metadata;
         this.storage = storage;
-        search = new FilmSearchService(capture, sources);
+        search = new FilmSearchService(capture);
         nativeFilmPlayback = playback;
         filmPlayback = new FilmPlaybackSession(playback,
             (reconnect, token) => ConnectPlaybackRuntimeAsync(sources, capture, reconnect, token));

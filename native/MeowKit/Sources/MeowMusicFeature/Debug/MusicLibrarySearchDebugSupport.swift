@@ -426,6 +426,11 @@ extension MusicSearchResultsViewController: DebugPageInspectable, DebugPageActio
             if let tab = request.params["tab"]?.stringValue { _ = debugSelectTab(tab) }
             return .object(["submitted": .string(keyword), "target": .string(searchTargetID)])
         case "tab.select":
+            if let group = request.params["group"]?.stringValue, group != "search-tab",
+               case .additional(let id) = selected,
+               let actionable = additionalContents[id] as? DebugPageActionable {
+                return try await actionable.debugPerformAction(request)
+            }
             if let id = request.params["id"]?.stringValue {
                 guard debugSelectTab(id) else { throw DebugAPIError.notFound("Search tab not found: \(id)") }
             } else if let idx = request.params["index"]?.intValue, kinds.indices.contains(idx) {

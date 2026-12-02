@@ -59,7 +59,7 @@ public sealed partial class ShellWindow
         var previous = _currentPage;
         CancelPageActivation();
         if (previous is null) _modules.LeaveActiveContentSession();
-        if (previous is not null && !ReferenceEquals(previous, session)) UnmountPage(previous);
+        if (previous is not null && !ReferenceEquals(previous, session)) DeactivatePage(previous);
         _modules.ResetPageNavigation();
         _modules.RetryPlan = null; _retryPage = null;
         Volatile.Write(ref _currentPage, session);
@@ -79,12 +79,12 @@ public sealed partial class ShellWindow
             session.Host.Content = view;
             ContentDeck.Children.Add(session.Host);
         }
-        ApplyPresentation();
         var request = new PageRequest();
         _pageRequest = request;
         var token = request.Source.Token;
         SetStatus("正在加载…", busy: true);
         var work = ExecuteAsync();
+        if (!work.IsCompleted && Current()) ApplyPresentation();
         _ = ReapAsync();
         try
         {
@@ -167,16 +167,14 @@ public sealed partial class ShellWindow
         RetireHeaderPresentation();
         CancelPageActivation();
         Volatile.Write(ref _currentPage, null);
-        UnmountPage(page);
+        DeactivatePage(page);
         _modules.IncrementGeneration();
         _sidebar.ClearPublicPageSelection();
     }
 
-    private void UnmountPage(ShellPageSession session)
+    private void DeactivatePage(ShellPageSession session)
     {
         session.Page.Deactivate();
         session.Host.Visibility = Visibility.Collapsed;
-        session.Host.Content = null;
-        ContentDeck.Children.Remove(session.Host);
     }
 }

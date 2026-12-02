@@ -111,6 +111,8 @@ public final class PosterCatalogCell: UICollectionViewCell, PageThemeable {
     private let imageView = UIImageView()
     private let placeholder = UIImageView()
     private var artworkSpec: PosterCatalogArtwork?
+    private var cardID: String?
+    private var displayedArtworkID: AnyHashable?
     private var loadToken = UUID()
     private nonisolated(unsafe) var pendingLoad: Task<Void, Never>?
 
@@ -171,8 +173,10 @@ public final class PosterCatalogCell: UICollectionViewCell, PageThemeable {
 
     public func configure(card: PosterCatalogCard, theme: PageTheme, loadArtwork: Bool = true) {
         let spec = card.artwork
+        let retainExisting = !card.id.isEmpty && cardID == card.id
+        cardID = card.id
         placeholder.image = spec.placeholderSymbol.flatMap { $0.isEmpty ? nil : UIImage(systemName: $0) }
-        configureArtwork(spec, loadImmediately: loadArtwork)
+        configureArtwork(spec, loadImmediately: loadArtwork, retainExisting: retainExisting)
         titleLabel.text = card.title
         badge.text = card.textBadge
         badge.isHidden = card.textBadge.isEmpty
@@ -186,25 +190,30 @@ public final class PosterCatalogCell: UICollectionViewCell, PageThemeable {
         setNeedsLayout()
     }
 
-    private func configureArtwork(_ spec: PosterCatalogArtwork, loadImmediately: Bool) {
+    private func configureArtwork(_ spec: PosterCatalogArtwork, loadImmediately: Bool, retainExisting: Bool) {
         guard let id = spec.id else {
             cancelPendingLoad()
             artworkSpec = nil
+            displayedArtworkID = nil
             imageView.image = nil
             placeholder.isHidden = placeholder.image == nil
             return
         }
-        let sameID = artworkSpec?.id == id
+        let sameArtworkID = artworkSpec?.id == id
         artworkSpec = spec
-        if sameID, imageView.image != nil || (pendingLoad != nil && loadImmediately) { return }
+        if sameArtworkID && (displayedArtworkID == id || (pendingLoad != nil && loadImmediately)) { return }
         cancelPendingLoad()
         if let image = spec.cached() {
             imageView.image = image
+            displayedArtworkID = id
             placeholder.isHidden = true
             return
         }
-        imageView.image = nil
-        placeholder.isHidden = placeholder.image == nil
+        if !retainExisting {
+            imageView.image = nil
+            displayedArtworkID = nil
+        }
+        placeholder.isHidden = imageView.image != nil || placeholder.image == nil
         if loadImmediately { startLoad(expectedID: id, loader: spec.load) }
     }
 
@@ -216,6 +225,7 @@ public final class PosterCatalogCell: UICollectionViewCell, PageThemeable {
             guard !Task.isCancelled, let self, self.loadToken == token, self.artworkSpec?.id == expectedID else { return }
             self.pendingLoad = nil
             guard let image else { return }
+            self.displayedArtworkID = expectedID
             if self.imageView.image == nil {
                 self.imageView.image = image
             } else {
@@ -264,6 +274,8 @@ public final class PosterCatalogCell: UICollectionViewCell, PageThemeable {
         resetPressFeedback()
         cancelPendingLoad()
         artworkSpec = nil
+        cardID = nil
+        displayedArtworkID = nil
         imageView.image = nil
         placeholder.isHidden = false
     }
@@ -275,9 +287,10 @@ public final class PosterCatalogCell: UICollectionViewCell, PageThemeable {
     }
 
     public func resumePendingLoad() {
-        guard let spec = artworkSpec, let id = spec.id, imageView.image == nil, pendingLoad == nil else { return }
+        guard let spec = artworkSpec, let id = spec.id, displayedArtworkID != id, pendingLoad == nil else { return }
         if let image = spec.cached() {
             imageView.image = image
+            displayedArtworkID = id
             placeholder.isHidden = true
             return
         }

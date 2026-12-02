@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { stringifyJSONValue, isRawJSON } from '@meowfilm/runtime-bridge/json';
+import { stringifyJSONValue } from '@meowfilm/runtime-bridge/json';
 import { NativeJsonProgram } from '@meowfilm/script-host/native-json';
 import { createSnapshotStream } from '@meowfilm/runtime-bridge/sse';
 import { mapWithConcurrency } from './concurrency.js';
@@ -21,16 +21,6 @@ const metadataDetailRequest = item => ({ kind: 'metadata', provider: 'tmdb',
 const members = card => card.aggregateItems?.length ? card.aggregateItems
   : card.sourceKind === 'site' ? [card] : [];
 const rawSelection = card => card.sourceKind === 'site' && card.displayKey.startsWith('site:');
-const displayIdentity = key => key.startsWith('group:') ? `group:${JSON.stringify(key.slice(6))}` : key;
-
-function wireValue(value) {
-  if (isRawJSON(value)) return clone(value);
-  if (Array.isArray(value)) return value.map(wireValue);
-  if (object(value)) return Object.fromEntries(Object.entries(value).map(([key, child]) =>
-    [key, key === 'displayKey' || key === 'id' && typeof child === 'string' && child.startsWith('group:')
-      ? displayIdentity(child) : wireValue(child)]));
-  return value;
-}
 
 const settle = async works => {
   const results = await Promise.allSettled(works);
@@ -86,8 +76,8 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
         session.firstRoundSettled && canLoadMore(session),
       noSources: session.cursors.length === 0,
       invalidated: session.invalidated,
-      cards: wireValue(session.cleanCards),
-      rawCards: wireValue(session.cleanRawCards),
+      cards: clone(session.cleanCards),
+      rawCards: clone(session.cleanRawCards),
     };
   }
   function publish(session, { force = false } = {}) {
@@ -137,10 +127,7 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
         session.cleanCards = catalog.searchCards(value.cards);
         session.cleanRawCards = catalog.searchCards(value.rawCards);
         session.projectedRevision = revision;
-        for (const card of [...session.cards, ...session.rawCards]) {
-          const key = displayIdentity(card.displayKey);
-          session.selections.set(key, card);
-        }
+        for (const card of [...session.cards, ...session.rawCards]) session.selections.set(card.displayKey, card);
         publish(session);
       }
     })();
@@ -160,7 +147,7 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
       return;
     }
     session.siteState = 'loading';
-    let succeeded = 0;
+    let succeeded = 0, unsupported = 0;
     try {
       await mapWithConcurrency(cursors, MAX_SITE_CONCURRENCY, async cursor => {
         cursor.recovery = true;
@@ -173,6 +160,10 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
             } catch (error) {
               admitted(session, epoch);
               if (error.code === 'STALE_SOURCE') throw error;
+              if (error.code === 'UNSUPPORTED_OPERATION' || error.code === 'CAPABILITY_UNAVAILABLE') {
+                cursor.ended = true;
+                unsupported++;
+              }
               cursor.recovery = false;
               debug?.emit({ level: 'debug', cat: 'search', sub: 'film.search', event: 'search.page.error',
                 data: { sessionId: session.id, sourceKey: cursor.source.key, page: cursor.page, code: codeOf(error) } });
@@ -215,7 +206,7 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
         }
       }, { shouldContinue: () => active(session, epoch) });
       admitted(session, epoch);
-      session.siteState = succeeded ? 'completed' : 'failed';
+      session.siteState = (succeeded || unsupported === cursors.length) ? 'completed' : 'failed';
     } catch (error) {
       if (active(session, epoch)) session.siteState = 'failed';
       throw error;
@@ -443,7 +434,7 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
     if (!session || session.released) return null;
     const cardId = text(reference.cardId);
     if (!cardId) return null;
-    const selected = session.selections.get(cardId) ?? session.selections.get(displayIdentity(cardId));
+    const selected = session.selections.get(cardId);
     if (!selected) return null;
 
     const isRaw = rawSelection(selected);
@@ -451,9 +442,10 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
     const targetWorkKey = normalizeWorkKey(keyword);
     const queryWorkKey = normalizeWorkKey(session.query);
 
-    // Find the aggregated group or TMDB carrier sharing the same canonical work key.
-    const tmdbCarrier = session.cards.find(c => c.sourceKind === 'tmdb' &&
-      (c.displayKey === selected.displayKey || normalizeWorkKey(c.keyword || c.title) === targetWorkKey)) ?? null;
+    const workCard = session.cards.find(c => c.displayKey === `work:${targetWorkKey}`) ?? null;
+    const tmdbCarrier = selected.sourceKind === 'tmdb'
+      ? selected
+      : (workCard?.sourceKind === 'tmdb' ? workCard : null);
 
     const groupItems = session.siteItems.filter(item =>
       normalizeWorkKey(item.keyword || item.aggregateContentKey || item.title) === targetWorkKey);
@@ -532,8 +524,41 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
     await Promise.allSettled(affected.map(session => session.work));
   }
 
+  const sameSearchSource = (before, after) => {
+    const oldSource = { ...before }, newSource = { ...after };
+    delete oldSource.aggregateImages;
+    delete newSource.aggregateImages;
+    return stringifyJSONValue(oldSource) === stringifyJSONValue(newSource);
+  };
+
+  async function videoSourcesChanged() {
+    const sources = (await sourceRegistry.liveSources())
+      .filter(source => source.enabled !== false && source.searchable !== false);
+    const coverSite = sources.find(source => source.aggregateImages)?.key ?? '';
+    const work = [];
+    for (const session of sessions.values()) {
+      if (session.released || session.invalidated) continue;
+      const cursors = session.cursors;
+      const sameSources = cursors.length === sources.length &&
+        cursors.every((cursor, index) => sameSearchSource(cursor.source, sources[index]));
+      if (!sameSources) {
+        invalidateSession(session);
+        continue;
+      }
+      for (let index = 0; index < cursors.length; index++) cursors[index].source = sources[index];
+      if (session.coverSite === coverSite) continue;
+      session.coverSite = coverSite;
+      if (!session.stopped) {
+        work.push(display(session, session.epoch).catch(error => {
+          if (error?.code !== 'CANCELLED') throw error;
+        }));
+      }
+    }
+    await settle(work);
+  }
+
   return {
-    open, command, resolveEntry, release, events, invalidate,
+    open, command, resolveEntry, release, events, invalidate, videoSourcesChanged,
     has: id => sessions.has(id),
     snapshot: input => snapshot(get(input.sessionId)),
     diagnostics() {

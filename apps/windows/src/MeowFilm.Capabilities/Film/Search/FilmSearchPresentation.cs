@@ -88,13 +88,18 @@ internal readonly record struct FilmSearchCardUpdate(FilmSearchCardValue Value, 
 internal sealed class FilmSearchCardProjection
 {
     private FilmSearchCardProjection(JsonElement json, IReadOnlyList<JsonElement> items,
-        IReadOnlyList<FilmSearchCardValue> values, IReadOnlyList<FilmSearchCardEdit> edits)
-    { Json = json; Items = items; Values = values; Edits = edits; }
+        IReadOnlyList<FilmSearchCardValue> values, IReadOnlyList<FilmSearchCardEdit> edits,
+        IReadOnlyDictionary<string, FilmSearchCardValue> valuesByKey,
+        IReadOnlyList<FilmSearchCardUpdate> updates, IReadOnlyList<string> removed)
+    { Json = json; Items = items; Values = values; Edits = edits; ValuesByKey = valuesByKey; Updates = updates; Removed = removed; }
 
     internal JsonElement Json { get; }
     internal IReadOnlyList<JsonElement> Items { get; }
     internal IReadOnlyList<FilmSearchCardValue> Values { get; }
     internal IReadOnlyList<FilmSearchCardEdit> Edits { get; }
+    internal IReadOnlyDictionary<string, FilmSearchCardValue> ValuesByKey { get; }
+    internal IReadOnlyList<FilmSearchCardUpdate> Updates { get; }
+    internal IReadOnlyList<string> Removed { get; }
 
     internal static FilmSearchCardProjection Read(JsonElement json, FilmSearchCardProjection? previous)
     {
@@ -140,12 +145,23 @@ internal sealed class FilmSearchCardProjection
                 edits.Add(new(FilmSearchCardEditKind.Insert, index));
             }
         }
-        return new(json, Array.AsReadOnly(items), Array.AsReadOnly(values), edits.AsReadOnly());
+        var valuesByKey = values.ToDictionary(value => value.Key, StringComparer.Ordinal);
+        var updates = values.Select(value => previous?.ValuesByKey.TryGetValue(value.Key, out var before) == true
+            ? new FilmSearchCardUpdate(value, value.Changes(before))
+            : new FilmSearchCardUpdate(value, FilmSearchCardFields.None)).ToArray();
+        var removed = previous?.ValuesByKey.Keys.Where(key => !keys.Contains(key)).ToArray() ?? [];
+        return new(json, Array.AsReadOnly(items), Array.AsReadOnly(values), edits.AsReadOnly(),
+            valuesByKey, Array.AsReadOnly(updates), Array.AsReadOnly(removed));
     }
 
-    internal void Apply(ObservableCollection<FilmSearchCardItem> items,
-        IReadOnlyDictionary<string, FilmSearchCardItem> models)
+    internal void Apply(FilmSearchSession session, ObservableCollection<FilmSearchCardItem> items,
+        Dictionary<string, FilmSearchCardItem> models)
     {
+        foreach (var update in Updates)
+        {
+            if (models.TryGetValue(update.Value.Key, out var model)) model.Apply(update.Value, update.Fields);
+            else models.Add(update.Value.Key, new(session, update.Value));
+        }
         foreach (var edit in Edits)
             switch (edit.Kind)
             {
@@ -153,6 +169,7 @@ internal sealed class FilmSearchCardProjection
                 case FilmSearchCardEditKind.Remove: items.RemoveAt(edit.Index); break;
                 case FilmSearchCardEditKind.Move: items.Move(edit.From, edit.Index); break;
             }
+        foreach (string key in Removed) models.Remove(key);
     }
 }
 
@@ -161,30 +178,13 @@ internal sealed class FilmSearchDisplay
     private FilmSearchDisplay() { }
     internal FilmSearchCardProjection Cards { get; private init; } = null!;
     internal FilmSearchCardProjection RawCards { get; private init; } = null!;
-    internal IReadOnlyDictionary<string, FilmSearchCardValue> Values { get; private init; } = null!;
-    internal IReadOnlyList<FilmSearchCardUpdate> Updates { get; private init; } = [];
-    internal IReadOnlyList<string> Removed { get; private init; } = [];
 
     internal static FilmSearchDisplay Read(JsonElement snapshot, FilmSearchDisplay? previous)
     {
         var cards = FilmSearchCardProjection.Read(snapshot.GetProperty("cards"), previous?.Cards);
         var rawCards = FilmSearchCardProjection.Read(snapshot.GetProperty("rawCards"), previous?.RawCards);
         if (ReferenceEquals(cards, previous?.Cards) && ReferenceEquals(rawCards, previous?.RawCards)) return previous!;
-        var values = new Dictionary<string, FilmSearchCardValue>(StringComparer.Ordinal);
-        foreach (var value in cards.Values) values.Add(value.Key, value);
-        foreach (var value in rawCards.Values) values.TryAdd(value.Key, value);
-        var updates = new List<FilmSearchCardUpdate>();
-        foreach (var value in values.Values)
-        {
-            if (previous is null || !previous.Values.TryGetValue(value.Key, out var before))
-                updates.Add(new(value, FilmSearchCardFields.None));
-            else if (!ReferenceEquals(before, value)) updates.Add(new(value, value.Changes(before)));
-        }
-        return new()
-        {
-            Cards = cards, RawCards = rawCards, Values = values, Updates = updates.AsReadOnly(),
-            Removed = previous?.Values.Keys.Where(key => !values.ContainsKey(key)).ToArray() ?? []
-        };
+        return new() { Cards = cards, RawCards = rawCards };
     }
 }
 

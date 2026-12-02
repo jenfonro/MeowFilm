@@ -468,7 +468,7 @@ Control HTTP 监听就绪后以「写临时文件 + 原子替换」写入 `<debu
 | `search.submit` | `{ query, target?: "music"\|"film"\|"novel", tab? }` | 打开或复用搜索页并提交查询 |
 | `dialog.action` | `{ action: "confirm"\|"cancel"\|"dismiss"\|"button", index?, label? }` | 操作当前活动弹窗/Dialog/Sheet |
 | `setting.set` | `{ domain: "general"\|"music"\|"film"\|"novel", section?, key, value }` | 修改指定设置项并走真实保存/回执链路 |
-| `setting.action` | `{ domain, section?, command, params? }` | 触发设置页业务动作（如刷新来源、切换猫源/视频源/书源启停、检测/探测、清缓存、`export_settings`/`import_settings`、数据重置） |
+| `setting.action` | `{ domain, section?, command, params? }` | 触发设置页业务动作（如刷新来源、切换猫源/视频源/书源启停、检测/探测、清缓存、`export_settings`/`import_settings`、数据重置）。影视 `domain:"film"` 的 `command:"video.aggregate_images"` 使用 `params:{installationId,siteKey}`，通过原生来源设置 owner 选择聚合图片来源 |
 
 各端可在 `capabilities.actions` 中声明平台扩展语义动作（例如 Windows 端的 `window.close_request`、`search.scope.*`、`dropdown.*`、`nonclient.refresh`，iOS 端的 `app.quit`，具体见对应端侧文档）。
 
@@ -544,7 +544,7 @@ Control HTTP 监听就绪后以「写临时文件 + 原子替换」写入 `<debu
 | --- | --- |
 | `status` | 调用 `/debug/v1/health` + `/debug/v1/ui/state` 展示会话与当前页面 |
 | `caps` | 调用 `/debug/v1/capabilities` |
-| `open <target> [--section <s>] [--param k=v]` | 调用 `POST /debug/v1/nav/open` |
+| `open <target> [--section <s>] [--param k=v] [--json '<obj>'\|@<file>\|@-]` | 调用 `POST /debug/v1/nav/open` |
 | `back` / `forward` / `refresh` | 调用对应 `/debug/v1/nav/*` |
 | `state` / `content` / `tree` / `images` | 读取 `/debug/v1/ui/state`、`content`、`tree`、`images`（`images` 平台可选，当前 Windows 已支持） |
 | `click-item <sectionIndex> <itemIndex> [verb]` | 调用 `ui/action` (`section.item.invoke`) |
@@ -556,14 +556,14 @@ Control HTTP 监听就绪后以「写临时文件 + 原子替换」写入 `<debu
 | `novel <command> [--param k=v]` | 调用 `/debug/v1/novel/command` |
 | `logs [cat] [-n 50] [--level ...] [--op ...] [--q ...] [--follow]` | 读取或轮询跟踪 `/debug/v1/logs/tail`（无参列分类） |
 | `blob <sha256> [--out <file>]` | 拉取 `/debug/v1/blobs/<sha256>` |
-| `invoke <method> [--json '<obj>']` | 调用 `POST /debug/v1/runtime/invoke` |
+| `invoke <method> [--json '<obj>'\|@<file>\|@-]` | 调用 `POST /debug/v1/runtime/invoke`。`@-` 从 stdin 读取一个 JSON object，适合由本机管道传递敏感配置，避免把值写进 argv 或临时文件 |
 | `sql "<SELECT ...>" [--db data\|cache] [--params '[...]'] [--max-rows 200]` | 调用 `POST /debug/v1/storage/query` |
 | `diag <summary\|threads\|gc\|dump\|heapsnapshot\|cpu-profile\|exceptions>` | 调用对应 `/debug/v1/diag/*` |
 | `screenshot [--window <name>] [--out <file.png>]` | 调用 `GET /debug/v1/ui/screenshot` 并保存到本地（`--window` 平台可选，当前 Windows 支持辅助窗如 `desktop-lyrics`） |
 | `pull [--session <id>] --out <dir>` | 从在线 HTTP `/debug/v1/files/*` 或离线 `devicectl` 拉取整套会话文件 |
 | `quit [--timeout <ms>]` | 正常排空关闭调试会话并等待进程退出（Windows 调用 `window.close_request` / `dialog.action`，iOS 调用 `app.quit`） |
 
-所有子命令均支持 `--json` 输出原始 JSON，便于脚本/Agent 直接消费。
+所有子命令均支持 `--json` 输出原始 JSON，便于脚本/Agent 直接消费。`open`、`action`、`wait`、`novel`、`playback` 和 `invoke` 的 JSON 参数支持内联 object、`@<file>` 与 `@-`；`@-` 只从 stdin 读取当前请求的 JSON object，适合让本机受信进程通过管道传递敏感配置，避免将值写入 argv 或临时文件。CLI 不回显 stdin 输入。Windows PowerShell 可将本机进程产生的 JSON bytes 直接管道到 `node scripts/debug.mjs <command> --json=@-`。
 
 ---
 

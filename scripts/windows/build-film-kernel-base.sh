@@ -11,14 +11,22 @@ cmake_build xml -DLIBXML2_WITH_PROGRAMS=OFF -DLIBXML2_WITH_TESTS=OFF \
     -DLIBXML2_WITH_PYTHON=OFF -DLIBXML2_WITH_ICONV=OFF -DLIBXML2_WITH_ZLIB=OFF \
     -DLIBXML2_WITH_LZMA=OFF -DLIBXML2_WITH_ICU=OFF -DLIBXML2_WITH_HTTP=OFF \
     -DLIBXML2_WITH_MODULES=OFF -DLIBXML2_WITH_CATALOG=OFF
+shader_compiler_configuration_args=()
+if [[ "$configuration" == Debug ]]; then
+    # libplacebo's Meson finder searches un-suffixed / Release static archives on Windows.
+    # Keep compiler-only shader dependencies in Release while FFmpeg and the app retain Debug.
+    shader_compiler_configuration_args=(-DCMAKE_BUILD_TYPE=Release)
+fi
 cmake_build glslang -DBUILD_EXTERNAL=OFF -DENABLE_OPT=OFF -DENABLE_SPIRV=ON \
     -DENABLE_GLSLANG_BINARIES=OFF -DENABLE_SPVREMAPPER=OFF -DGLSLANG_TESTS=OFF \
-    -DGLSLANG_ENABLE_INSTALL=ON -DENABLE_PCH=OFF
+    -DGLSLANG_ENABLE_INSTALL=ON -DENABLE_PCH=OFF \
+    "${shader_compiler_configuration_args[@]}"
 cmake_build spirv-cross -DSPIRV_CROSS_SHARED=OFF -DSPIRV_CROSS_STATIC=ON \
     -DSPIRV_CROSS_CLI=OFF -DSPIRV_CROSS_ENABLE_TESTS=OFF -DSPIRV_CROSS_ENABLE_GLSL=ON \
     -DSPIRV_CROSS_ENABLE_HLSL=ON -DSPIRV_CROSS_ENABLE_C_API=ON \
     -DSPIRV_CROSS_ENABLE_MSL=OFF -DSPIRV_CROSS_ENABLE_CPP=OFF \
-    -DSPIRV_CROSS_ENABLE_REFLECT=OFF -DSPIRV_CROSS_ENABLE_UTIL=OFF
+    -DSPIRV_CROSS_ENABLE_REFLECT=OFF -DSPIRV_CROSS_ENABLE_UTIL=OFF \
+    "${shader_compiler_configuration_args[@]}"
 # Upstream omits these dependencies from the static C API .pc, despite linking them in CMake.
 spirv_pc="$prefix/lib/pkgconfig/spirv-cross-c.pc"
 sed -i '/^Libs.private:/d' "$spirv_pc"

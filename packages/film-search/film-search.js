@@ -4,6 +4,14 @@
 'use strict';
 
 const normalizeString = (value) => (typeof value === 'string' ? value.trim() : '');
+const workKeyStrip = /[\u00ad\u0600-\u0605\u061c\u06dd\u070f\u0890-\u0891\u08e2\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb\u{110bd}\u{110cd}\u{13430}-\u{1343f}\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0001}\u{e0020}-\u{e007f}\s.\-_,，:：;；!！?？·•/\\|《》「」『』【】()（）\[\]{}]+/gu;
+const normalizeWorkKey = (value) => {
+  const trimmed = normalizeString(value);
+  if (!trimmed) return '';
+  const normalized = trimmed.normalize('NFKC').toLowerCase().replace(workKeyStrip, '');
+  return normalized || trimmed.normalize('NFKC').toLowerCase();
+};
+const workDisplayKey = (workKey) => `work:${workKey}`;
 
 const normalizeTMDBInt = (value) => {
   const num = Number(value);
@@ -387,21 +395,6 @@ const extractSeriesVariantMetaFromText = (rawValue, compiledSeasonRules = null) 
   return { kind: '', index: 0 };
 };
 
-const resolveDisplayedSiteGroupKey = (item, tmdbByGroup) => {
-  const baseGroupKey = normalizeString(item && item.groupKey);
-  if (!baseGroupKey) return '';
-  const title = normalizeString(item && item.title);
-  if (!title) return baseGroupKey;
-  const cleanedTitle = preCleanForRules(title) || title;
-  const strippedTitle = stripSearchAliasMarkers(cleanedTitle, { contentKind: 'tv' });
-  if (!strippedTitle || strippedTitle === cleanedTitle) return baseGroupKey;
-  const strippedGroupKey = normalizeForGroupKey(strippedTitle);
-  if (!strippedGroupKey) return baseGroupKey;
-  const tmdbMatch = tmdbByGroup.get(strippedGroupKey) || null;
-  if (!tmdbMatch || tmdbMatch.tmdbType !== 'tv') return baseGroupKey;
-  return strippedGroupKey;
-};
-
 const buildTMDBGroupMap = (tmdbItems) => {
   const candidatesByGroup = new Map();
   const identitiesByTitle = new Map();
@@ -428,10 +421,10 @@ const buildTMDBGroupMap = (tmdbItems) => {
   return map;
 };
 
-const buildSiteDisplayGroups = (siteItems, { tmdbByGroup, context } = {}) => {
+const buildSiteDisplayGroups = (siteItems, { context } = {}) => {
   const groups = new Map();
   (Array.isArray(siteItems) ? siteItems : []).forEach((item) => {
-    const key = resolveDisplayedSiteGroupKey(item, tmdbByGroup);
+    const key = normalizeString(item && item.groupKey);
     if (!key) return;
     const current = groups.get(key) || { representative: null, items: [], siteKeys: new Set(), title: '' };
     current.items.push(item);
@@ -737,12 +730,6 @@ const parseUnseasonedUpdateEpisode = (rawText) => {
   return 0;
 };
 
-const buildSearchGroupKey = (title, compiledRules, { queryTrailingDigits = '', contentKind = 'tv' } = {}) => {
-  return normalizeForGroupKey(
-    buildCanonicalSearchTitle(title, compiledRules, { queryTrailingDigits, contentKind }) || sanitizeDisplayTitle(title)
-  );
-};
-
 const formatAggregateTVRemark = ({ tmdbMatch, sources } = {}) => {
   const tmdbItem = tmdbMatch && typeof tmdbMatch === 'object' ? tmdbMatch : null;
   const tmdbBaseRemark = tmdbItem ? normalizeString(tmdbItem.textBadge) : '';
@@ -783,7 +770,9 @@ const mapTmdbItems = (data, computeMatchScore, { rawQuery = '', contentKind = 't
       const tmdbType = normalizeTMDBMediaType(item && item.media_type);
       const tmdbId = normalizeTMDBID(item && item.id);
       if (!title || !tmdbType || tmdbId <= 0) return null;
-      const groupKey = buildSearchGroupKey(title, [], { contentKind: tmdbType });
+      const keyword = stripSearchAliasMarkers(title, { contentKind: tmdbType }) || title;
+      const groupKey = normalizeWorkKey(keyword);
+      if (!groupKey) return null;
       const dedupeKey = `${tmdbType}:${tmdbId}`;
       if (seen.has(dedupeKey)) return null;
       seen.add(dedupeKey);
@@ -793,7 +782,7 @@ const mapTmdbItems = (data, computeMatchScore, { rawQuery = '', contentKind = 't
       return {
         id: `tmdb:${tmdbType}:${tmdbId}`,
         contentKey,
-        keyword: stripSearchAliasMarkers(title, { contentKind: tmdbType }) || title,
+        keyword,
         sourceKind: 'tmdb',
         siteKey: 'tmdb',
         siteName: 'TMDB',
@@ -861,13 +850,16 @@ const mapSitePage = ({ query, aggregateRules, seasonRules, site, page, payload }
   const siteName = normalizeString(site.siteName) || siteKey;
   const items = normalizeSiteSearchList(payload).map((item, innerIndex) => {
     const rawTitle = normalizeString(item.rawTitle || item.title);
+    const isExplicitMovie = item.raw && item.raw.type_name === '电影';
+    const contentKind = isExplicitMovie ? 'movie' : 'tv';
     const aggregateContentKey = buildCanonicalSearchTitle(rawTitle, compiledRules, {
       queryTrailingDigits,
+      contentKind,
     }) || rawTitle;
     const sessionKeyword = buildCanonicalSearchTitle(rawTitle, compiledRules, {
       queryTrailingDigits: /(?:19|20)\d{2}$/.test(rawTitle) ? rawTitle.slice(-4) : '',
+      contentKind,
     }) || aggregateContentKey;
-    const isExplicitMovie = item.raw && item.raw.type_name === '电影';
     const titleMeta = isExplicitMovie ? { kind: '', index: 0 } : extractSeriesVariantMetaFromText(rawTitle, compiledSeasonRules);
     const variantMeta = normalizeInt(titleMeta && titleMeta.index) > 0
       ? titleMeta
@@ -899,7 +891,7 @@ const mapSitePage = ({ query, aggregateRules, seasonRules, site, page, payload }
       siteOrder: site.order,
       sitePage: page,
       seq: innerIndex,
-      groupKey: buildSearchGroupKey(rawTitle, compiledRules, { queryTrailingDigits }),
+      groupKey: normalizeWorkKey(sessionKeyword),
       seasonHint,
       seasonHintLabel,
     };
@@ -960,7 +952,7 @@ const buildDisplays = ({ siteItems, tmdbItems, siteOrder, searchCoverSite, previ
     if (!siteOrderMap.has(key)) siteOrderMap.set(key, index);
   });
   const context = { siteOrderMap, searchCoverSite, pinTmdbFirst: tmdb.some((item) => item.score >= 1000) };
-  const groups = buildSiteDisplayGroups(sites, { tmdbByGroup, context });
+  const groups = buildSiteDisplayGroups(sites, { context });
   applyTMDBAggregateIntoCards(tmdbByGroup, groups);
   const siteGroupCounts = new Map();
   sites.forEach((item) => {
@@ -985,7 +977,7 @@ const buildDisplays = ({ siteItems, tmdbItems, siteOrder, searchCoverSite, previ
       tmdbMatch: null,
       sources: group.items,
     });
-    const displayKey = `group:${groupKey}`;
+    const displayKey = workDisplayKey(groupKey);
     if (itemCount <= 1) {
       return [{
         ...mergeDisplayedSiteItem({
@@ -1011,9 +1003,13 @@ const buildDisplays = ({ siteItems, tmdbItems, siteOrder, searchCoverSite, previ
       displayKey,
     }];
   });
-  const metadata = tmdb.map((item) => ({ ...item, displayKey: item.id }));
-  const ordered = (sites, previous) => {
-    const byKey = new Map([...metadata, ...sites].map((item) => [item.displayKey, item]));
+  const aggregateMetadata = tmdb.map((item) => ({
+    ...item,
+    displayKey: tmdbByGroup.get(item.groupKey) === item ? workDisplayKey(item.groupKey) : item.id,
+  }));
+  const rawMetadata = tmdb.map((item) => ({ ...item, displayKey: item.id }));
+  const ordered = (metadataItems, siteItemsList, previous) => {
+    const byKey = new Map([...metadataItems, ...siteItemsList].map((item) => [item.displayKey, item]));
     const items = [];
     (Array.isArray(previous) ? previous : []).forEach((key) => {
       if (!byKey.has(key)) return;
@@ -1025,7 +1021,10 @@ const buildDisplays = ({ siteItems, tmdbItems, siteOrder, searchCoverSite, previ
     for (const item of added) items.push(item);
     return items;
   };
-  return { cards: ordered(siteDisplay, previousOrder), rawCards: ordered(rawDisplay, previousRawOrder) };
+  return {
+    cards: ordered(aggregateMetadata, siteDisplay, previousOrder),
+    rawCards: ordered(rawMetadata, rawDisplay, previousRawOrder),
+  };
 };
 
 globalThis.meowfilmProcess = (input) => {

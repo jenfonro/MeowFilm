@@ -4,12 +4,6 @@ namespace MeowFilm.Capabilities;
 
 public enum FilmSearchChannelState { Idle, Loading, Completed, NoSources, Unavailable, Error, Cancelled, Unknown }
 
-public sealed record FilmSearchSource(FilmCatSource Cat, FilmVideoSource Site)
-{
-    // A tuple encoding keeps installation/site boundaries unambiguous without a URL identity.
-    public string Key => JsonSerializer.Serialize(new[] { Cat.InstallationId, Site.Key.SiteKey });
-}
-
 public sealed class FilmSearchContext
 {
     internal FilmSearchContext(FilmSearchSession session, string cardId, FilmEntry entry)

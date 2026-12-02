@@ -72,14 +72,24 @@ function isJsonPayloadToken(token) {
 
 function parseJsonObject(raw, label) {
   let text = raw;
+  let stdin = false;
   if (raw.startsWith('@')) {
     const ref = raw.slice(1);
     if (!ref) throw new CliError(`Missing file path after @ for ${label}`);
-    const filePath = resolve(ref);
-    try {
-      text = readFileSync(filePath, 'utf8');
-    } catch (error) {
-      throw new CliError(`Cannot read ${label} file ${filePath}: ${error.message}`);
+    if (ref === '-') {
+      stdin = true;
+      try {
+        text = readFileSync(0, 'utf8');
+      } catch (error) {
+        throw new CliError(`Cannot read ${label} from stdin: ${error.message}`);
+      }
+    } else {
+      const filePath = resolve(ref);
+      try {
+        text = readFileSync(filePath, 'utf8');
+      } catch (error) {
+        throw new CliError(`Cannot read ${label} file ${filePath}: ${error.message}`);
+      }
     }
   }
   try {
@@ -89,7 +99,8 @@ function parseJsonObject(raw, label) {
     }
     return value;
   } catch (error) {
-    throw new CliError(`Invalid JSON object for ${label}: ${error.message}`);
+    throw new CliError(stdin ? `Invalid JSON object for ${label} from stdin` :
+      `Invalid JSON object for ${label}: ${error.message}`);
   }
 }
 
@@ -488,21 +499,21 @@ Commands:
   status                                         Health + current UI state
   caps                                           Platform capabilities
   config [--modules <csv>] [--inline-limit <n>] [--event-limit <n>] [--first-chance <bool>]
-  open <target> [--section <s>] [--param k=v] [--wait-idle] [--timeout <ms>]
+  open <target> [--section <s>] [--param k=v] [--json '<obj>'|@<file>|@-] [--wait-idle] [--timeout <ms>]
   back | forward | refresh
   state | content [--max-items <n>] [--include-raw] | tree [--max-depth <n>] [--all] | images
   click-item <sectionIndexOrId> <itemIndexOrId> [verb] [--wait-idle] [--timeout <ms>]
   click-row <indexOrId> [verb] [--wait-idle] [--timeout <ms>]
   tab <group> <indexOrId> [--wait-idle] [--timeout <ms>]
   search <query> [--domain music|film|novel] [--tab <t>] [--wait-idle] [--timeout <ms>]
-  action <actionName> [--param k=v] [--json '<obj>'|@<file>] [--wait-idle] [--timeout <ms>]
-  wait <condition> [--timeout <ms>] [--param k=v] [--json '<obj>'|@<file>]
-  playback [state|play|pause|toggle|stop|next|prev|seek <sec>|rate <r>|volume <v>|mute [bool]|aspect <a>|pip <start|stop>|fullscreen [bool]|select_video_track <id>|select_audio_track <id>|select_subtitle_track <id|off>|<cmd>] [--domain music|film] [--param k=v]
-  novel <command> [--param k=v] [--json '<obj>'|@<file>]
+  action <actionName> [--param k=v] [--json '<obj>'|@<file>|@-] [--wait-idle] [--timeout <ms>]
+  wait <condition> [--timeout <ms>] [--param k=v] [--json '<obj>'|@<file>|@-]
+  playback [state|play|pause|toggle|stop|next|prev|seek <sec>|rate <r>|volume <v>|mute [bool]|aspect <a>|pip <start|stop>|fullscreen [bool]|select_video_track <id>|select_audio_track <id>|select_subtitle_track <id|off>|<cmd>] [--domain music|film] [--param k=v] [--json '<obj>'|@<file>|@-]
+  novel <command> [--param k=v] [--json '<obj>'|@<file>|@-]
   logs [cat] [-n 50] [--since-seq <n>] [--level <l>] [--sub <s>] [--event <e>] [--op <id>] [--trace <id>] [--q <str>] [--follow]
        [--session <id>]
   blob <sha256> [--session <id>] [--out <file>]
-  invoke <method> [--json '<obj>'|@<file>|--input '<obj>'|@<file>] [--timeout <ms>]
+  invoke <method> [--json '<obj>'|@<file>|@-|--input '<obj>'|@<file>|@-] [--timeout <ms>]
   sql "<SELECT ...>" [--db data|cache] [--params '<jsonArray>'] [--max-rows <n>]
   diag <summary|threads|gc|dump|heapsnapshot|cpu-profile|exceptions> [--mode mini|heap] [--duration <ms>] [--limit <n>] [--kind <k>]
   screenshot [--window <name>] [--out <file.png>] [--save <true|false>]
