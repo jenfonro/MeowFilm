@@ -14,6 +14,16 @@ contract: cat.script.v2
 
 以下导入与管理事务描述未注入 `configuration` 的默认装配，来源设置和安装事实保存于同一 SQLite 库的声明关系表。iOS／Windows 正式 App 注入原生来源配置后，`install/import/edit/enable/uninstall` 返回 `PERMISSION_DENIED`；新增、编辑、启停与删除由原生唯一提交，`update` 只接受 installationId，从当前来源读取输入，不消费 sourceRevision。`start/status/refresh/restart/invoke` 仍消费公共 Cat owner；refresh 可按最新来源意图下载、加载和替换。注入模式下运行器只保存安装事实，列表结果另带 `inputRevision`；共同边界见[原生来源意图注入](#原生来源意图注入)，Windows 接线见[原生设置](../windows/native-settings.md#猫源意图与安装事实)，不把默认导入回滚承诺套用到已提交的原生来源变更。
 
+## 架构定位与隔离边界
+
+Cat 运行器提供完整的 Node 猫源执行环境与协议面，涵盖标准 Node 内置模块、受控 `node_modules` CommonJS 依赖闭包、`CryptoJS`／`crypto` 复合投影、HTTP(S) 服务与 direct spider 双形态入口、最小启动入参注入与监听就绪后默认配置命名空间补齐、站点首次单飞自动 `/init`、开放动态动作路由、`website-v1`／`website-api-v1` 凭据管理同步以及五盘分享协议占位。
+
+模块在客户端内保持三项职责边界：
+
+1. **轻隔离执行**：每个已启用 installation 独占独立 Node Worker、`vm` CommonJS 上下文、私有卷 `<dataRoot>/volumes/<installationId>` 与实例内虚拟端口映射，仅隔离 `child_process`、guest `worker_threads`、原生扩展加载、宿主任意路径访问与客户端原生主账号数据，不设三方 npm 包名、业务动作名、公私网地址或域名白名单（见[共用运行时轻隔离拓扑](script-runtime.md#三类执行所有者与轻隔离拓扑)）。
+2. **局部容错与主入口归因**：普通业务调用取消或超时只关闭当前请求作用域；运行期 `unhandledRejection`、`uncaughtException`、后台回调与局部连接错误以及服务开始监听后的后续预热异常仅采集结构化诊断，不探活强杀、连坐停用或自动重启已就绪 Worker（仅管理写入在完成状态未知时排空结束旧 Worker，避免与继任代次并发写卷）。初始化阶段未建立有效配置服务时，直接返回首个主候选入口的真实错误。
+3. **详情占位与播放取址解耦**：开启五盘接管时，脚本调用期内由本地协议占位层应答网盘分享请求并将结果规整为标准分享入口，不在脚本宿主层列盘、转存或取址；真实目录展开与播放取址统一归属下游 `film` 会话与 `pan` owner。
+
 ## HTTP 与完整导入
 
 本节的上传及来源写入方法描述无 `configuration` 注入的独立模式；注入模式的拒写与更新行为见[下文](#原生来源意图注入)。状态、调用、管理同步和资源生命周期仍共用同一模块。
@@ -36,7 +46,7 @@ contract: cat.script.v2
 
 源码一次 `PUT /v1/cat/sources/{installationId}/{sourceRevision}`，body 为 `application/octet-stream`，不需要 basename；仅完整、有效的上传成为候选。`install` 指定 installationId/sourceRevision，config 直接为 object，version 缺省为 0.0.0，新安装 enabled 缺省 true，不增加 Cat revision CAS。`invoke.payload` 直接为 object，不接受 JSON 字符串替代；invoke 的 generation 可选，payload 缺省空 object。独立运行器的 `management.sync.credentials` 同样直接消费 object；连接 pan owner 的 App 不消费该字段，由当前账号 owner 提供同步内容。
 
-普通请求一次 JSON POST，成功 `{ok:true,contract:"cat.script.v2",value}`；value 是原业务对象、数组、标量或 null。没有普通 JSON 大小分流、总字节配额、正文压缩或自动加工；旧 stage/control/blob、Base64、分片 token、TTL、offset 和传输 checksum 已删除。HTTP 取消和实际排空见 [公共传输](runtime-bridge.md#取消与清理)。
+普通请求一次 JSON POST，成功 `{ok:true,contract:"cat.script.v2",value}`；value 是原业务对象、数组、标量或 null，不设普通 JSON 大小分流、总字节配额、正文压缩或自动加工。HTTP 取消和实际排空见 [公共传输](runtime-bridge.md#取消与清理)。
 
 源码严格无 BOM UTF-8、非空，不设人为字节上限。同 installation/sourceRevision 的仍持有内容幂等，内容冲突报 INVALID_ARGUMENT，不存在版本报 NOT_FOUND，编码错误报 SCRIPT_PROTOCOL_ERROR。新完整上传只替换尚未采用候选，部分上传不能覆盖；字段前置拒绝不消费，安装取入后失败释放，重试须显式上传。当前执行版本、已取入操作及未采用候选各由实际所有者持有，不缓存全版本历史；卸载/关闭释放候选。
 
@@ -84,7 +94,7 @@ contract: cat.script.v2
 
 ## 持久设置
 
-Cat 的网关配置、provider 映射和安装事实由运行器 owner 保存在 App 数据根的共享 SQLite typed tables/relations 中；注入模式下可编辑来源意图仍由原生 owner 持有，运行器只保存实际安装事实。Node runtime 与原生 UI 通过受限设置能力与 revision 协作，不再使用 `settings.json` 文件。
+Cat 的网关配置、provider 映射和安装事实由运行器 owner 保存在 App 数据根的共享 SQLite typed tables/relations 中；注入模式下可编辑来源意图由原生 owner 持有，运行器只保存实际安装事实，Node runtime 与原生 UI 通过受限设置能力与 revision 协作。
 
 `port=0` 由系统选择聚合端口。独立运行器只有 provider 显式为 `true` 才接管；iOS／Windows App 的原生配置缺省开启五盘接管，显式 `false` 保持关闭。缺省值在读取时生效，不回写配置或迁移原生数据。
 
@@ -102,7 +112,7 @@ importedAt 和 updatedAt 均为 epoch 毫秒或 null。新安装成功时记录 
 
 ## 原生来源意图注入
 
-App 可注入受信 `configuration:{read,reload}`。`read()` 返回已读取的原生意图快照，`reload()` 重新读取唯一原生文档；不开放给脚本或普通 HTTP 调用方。共同保存与通知语义见[原生设置契约](../common/settings-storage.md)，iOS 文件保护见[存储](../ios/storage.md#影视设置)。
+App 可注入受信 `configuration:{read,reload}`。`read()` 返回已读取的原生意图快照，`reload()` 重新读取唯一原生文档；不开放给脚本或普通 HTTP 调用方。共同保存与通知语义见[原生设置契约](../common/settings-storage.md)，iOS 文件保护见[存储](../ios/storage.md#数据模型与-owner)。
 
 原生文档为 `{version:1,port,providers,mappings,scripts}`。每条 script 的当前输入为 `installationId,name,sourceType,sourceUrl,localPath,localHash,enabled,inputRevision`；`inputRevision` 为正安全整数。网络源使用 HTTP(S) `sourceUrl`，不读取无关 `localPath/localHash`；本地源持 SHA-256 `localHash`、空 `sourceUrl`，可由受信平台提供绝对 `localPath`。iOS 固定 `localPath:null`，获准输入交接到同一运行器的 `sources/<localHash>.js`，不另建源码或安装仓库。
 
@@ -120,7 +130,7 @@ HTTP `install/import/edit/enable/uninstall` 在注入模式返回 `PERMISSION_DE
 
 ## Worker 中的直接 Node 执行
 
-每个 enabled installation 使用独立 Node Worker/V8 isolate，CommonJS 命名上下文由 Node `vm` 承载；不使用 QuickJS、QuickJS handle 桥或第二层字节 JSON/Base64 编码。这不是新增的恶意脚本安全沙箱，也不以 vm 宣称安全隔离。LX/source 的 native QuickJS 拓扑见 [公共运行器](script-runtime.md)。
+每个 enabled installation 使用独立 Node Worker/V8 isolate，CommonJS 命名上下文由 Node `vm` 承载；不使用 QuickJS、QuickJS handle 桥或第二层字节 JSON/Base64 编码。该拓扑承担上文所述的端侧轻隔离与资源归属，不以 `vm` 宣称恶意代码安全沙箱。LX/source 的 native QuickJS 拓扑见 [公共运行器](script-runtime.md)。
 
 Cat 的受控 CommonJS loader 解析 Node 内置接口，以及安装在其物理 `node_modules` 内并有 CommonJS `.js`／`.cjs`／JSON 入口的包和子路径；双形态包使用其 CommonJS exports 条件。拒绝 `@meowfilm/*` 工作区包、node_modules 之外的任意宿主包、原生 `.node`／`.wasm` 入口、`child_process` 与 guest `worker_threads`。不按三方 npm 包名或包依赖边设白名单。CJS `require` 提供 `resolve`、`cache`、`main` 和标准 `MODULE_NOT_FOUND` 可选依赖探测；SDK 模块内的相对 `require.resolve` 与 `require` 使用同一包子路径解析，JSON 模块解析成功后缓存项的 `loaded` 为 `true`。portable SDK realm 只允许已登记的精确 `/sdk/<package>/<path>` identity 在同一 `packageRoot` 内复用；它不把该 identity 当宿主绝对路径，也不放开未登记或跨包路径。当前受控依赖闭包见 `packages/script-host/package.json` 与根锁文件。全局 `CryptoJS` 及 `crypto` 同时提供 CryptoJS 算法、Node `node:crypto` 与 WebCrypto；它们是同一 Worker 的值投影，不另开宿主权限。process 保持 Node 类型身份，但 env、路径和文件访问沿投影边界；不向脚本发布主进程会话密钥、平台账号或宿主文件能力。
 
@@ -241,7 +251,7 @@ TLS 证书链可保留循环引用，缓存的真实 KeyObject 可跨请求使�
 
 website-v1 探测只读取成功响应的列表根，不预检未消费 provider 条目；所选 provider 的 GET 字段和管理 HTTP 成功回执仍按实际协议检查。
 
-显式 `management.sync` 面向指定 installation、generation 和 provider，与主动同步共用该实例的管理写队列。连接 pan owner 的 App 在任务实际执行时读取其当前凭据，调用者附带的凭据不作为账号事实；未连接 pan 的独立运行器才消费显式凭据。主线程向该实例 Worker 发送管理 RPC，探测、凭据发送与管理 HTTP 成功回执判定全部在该 Worker 内完成；凭据不写入日志或事件。按脚本管理 HTTP 成功回执判定写入结果，不要求私有卷持久写回执，避免脚本因相同值短路或异步防抖落盘而误判超时。`unsupported` 表示未识别管理协议、字段或实际端点，不按作者、文件名或源码 hash 猜协议。脚本返回失败、跳过或等待登录确认不报告 `saved`。`website-api-v1` 下清除账号优先调用 `DELETE`，仅 HTTP 404／405 时回退空值 `PUT`；其余协议写入空字段并等待管理成功回执。缺少某个非空账号所需的字段不会被解释为清除。例如天翼只持 Cookie 而脚本仅支持用户名／密码时返回 `unsupported`，不清掉脚本已有账号。
+显式 `management.sync` 面向指定 installation、generation 和 provider，与主动同步共用该实例的管理写队列。连接 pan owner 的 App 在任务实际执行时读取其当前凭据，调用者附带的凭据不作为账号事实；未连接 pan 的独立运行器才消费显式凭据。主线程向该实例 Worker 发送管理 RPC，探测、凭据发送与管理 HTTP 回执判定全部在该 Worker 内完成；凭据不写入日志或事件。写入完成以脚本管理端点的 HTTP 成功回执为准，不耦合私有卷文件落盘事件。`unsupported` 表示未识别管理协议、字段或实际端点，不按作者、文件名或源码 hash 猜协议。脚本返回失败、跳过或等待登录确认不报告 `saved`。`website-api-v1` 下清除账号优先调用 `DELETE`，仅 HTTP 404／405 时回退空值 `PUT`；其余协议写入空字段并等待管理成功回执。缺少某个非空账号所需的字段不会被解释为清除。例如天翼只持 Cookie 而脚本仅支持用户名／密码时返回 `unsupported`，不清掉脚本已有账号。
 
 iOS、Windows 与显式装配 pan 的 aggregate entry 通过 `connectPanAccounts` 连接唯一 pan 账号 owner。账号保存、扫码确认、凭据轮换、刷新成功、清除及原生 `pan.accounts` 重读主动安排同步；各已就绪实例接收当前五盘账号，启用、更新、重启及冷启动的新 generation 也主动安排当前账号同步，与五盘接管开关独立。未配置过的本端账号（revision 为 0）不触碰脚本原有账号；显式退出保留的 revision 使空配置成为清除事实。该连接只在内存中借用即时读取和变更订阅能力，不建立第二份 App 账号存储，也不新增读取凭据的 HTTP 接口。
 

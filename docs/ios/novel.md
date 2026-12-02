@@ -68,7 +68,7 @@ helper ABI 见[书源仓库](../runtime/source-library.md)；本页只说明端�
   取消购章确认返回可见阅读页也补算，不依赖 page sheet 触发隐藏回调。
   成功后的相同输入及单纯排版变化不重复处理或下载。
   处理器关闭取消并等待自身接受的 RPC，不关闭共享运行器。远端错误保留明确分类，
-  取消及关闭拒绝迟到结果。共同三组 fixtures 通过公开 RPC 消费，不进入产品资源。
+  取消及关闭拒绝迟到结果。
 - `RuntimeHTTPClient` 普通调用默认 30s；仅 `source/rules.process` 按需复用专用
   HTTP session，request／resource timeout 均以 URLSession 的 0 语义关闭。
   Node 的共享串行队列可先执行其他合法批次，客户端不计算预算或增加批次总时限；
