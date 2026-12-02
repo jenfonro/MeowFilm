@@ -510,6 +510,7 @@ public protocol DebugControlDelegate: AnyObject, Sendable {
 
     func debugUIState() async throws -> DebugJSONValue
     func debugUIContent(maxItems: Int, includeRaw: Bool) async throws -> DebugJSONValue
+    func debugUIImages() async throws -> DebugJSONValue
     func debugUITree(maxDepth: Int, visibleOnly: Bool) async throws -> DebugJSONValue
     func debugUIScreenshot(save: Bool) async throws -> DebugBinaryResponse
     func debugUIAction(_ body: [String: DebugJSONValue]) async throws -> DebugJSONValue
@@ -530,3 +531,24 @@ public protocol DebugControlDelegate: AnyObject, Sendable {
     func debugDiagNodeCPUProfile(_ body: [String: DebugJSONValue]) async throws -> DebugJSONValue
     func debugDiagExceptions(limit: Int, kind: String) async throws -> DebugJSONValue
 }
+
+public struct DebugImageSnapshot: Sendable {
+    public let state: String
+    public let address: String?
+    public let slot: String?
+    public let admitted: Bool
+    public let hasSource: Bool
+    public let pixelWidth: Int?
+    public let pixelHeight: Int?
+    public let canRetry: Bool
+    public let errorCode: String?
+
+    public init(state: String, address: String?, slot: String?, admitted: Bool, hasSource: Bool, pixelWidth: Int?, pixelHeight: Int?, canRetry: Bool, errorCode: String?) {
+        self.state = state; self.address = address; self.slot = slot; self.admitted = admitted; self.hasSource = hasSource
+        self.pixelWidth = pixelWidth; self.pixelHeight = pixelHeight; self.canRetry = canRetry; self.errorCode = errorCode
+    }
+}
+
+#if os(iOS)
+@MainActor public protocol DebugImageInspectable: AnyObject { func debugDescribeImage() -> DebugImageSnapshot }
+#endif

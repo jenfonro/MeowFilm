@@ -51,4 +51,23 @@ else
   logged aether-linkage python3 -I -B scripts/ios/prepare-ios-aether-kernel.py --target "ios-simulator-$arch" --verify-app "$app" || status=4
   logged simulator-signing python3 -I -B scripts/ios/check-simulator-signing.py "$app" || status=4
 fi
+if [ "$status" -eq 0 ]; then
+  git_head="$(git rev-parse HEAD)"
+  python3 -I -B - "$app" "$arch" "$git_head" <<'PY'
+import importlib.util, json, plistlib, sys
+from datetime import datetime, timezone
+from pathlib import Path
+root = Path.cwd()
+spec = importlib.util.spec_from_file_location("ios_prepare_common", root / "scripts/ios/ios_prepare_common.py")
+common = importlib.util.module_from_spec(spec); spec.loader.exec_module(common)
+app = Path(sys.argv[1]).resolve(strict=True)
+with (app / "Info.plist").open("rb") as stream: info = plistlib.load(stream)
+executable = info["CFBundleExecutable"]
+value = {"schemaVersion": 1, "app": str(app), "bundleId": info["CFBundleIdentifier"],
+         "executableName": executable, "binarySha256": common.sha256(app / executable),
+         "arch": sys.argv[2], "configuration": "Debug", "sdk": "iphonesimulator",
+         "gitHead": sys.argv[3], "builtAt": datetime.now(timezone.utc).isoformat()}
+common.write_json(common.output_path("tmp") / "verify-native/simulator-build.json", value)
+PY
+fi
 exit "$status"

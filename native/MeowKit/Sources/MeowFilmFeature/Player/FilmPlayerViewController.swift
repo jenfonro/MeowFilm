@@ -13,6 +13,29 @@ public protocol FilmPlaybackPage: AnyObject {
 public final class FilmPlayerViewController: PageViewController, FilmPlaybackPage, UIGestureRecognizerDelegate {
     private let presentationOwner = UUID()
     public var filmPlaybackModel: FilmPlaybackModel? { model }
+    public var debugActivePanel: String { isViewLoaded && !settingsPanel.isHidden ? "settings" : "none" }
+    public var debugControlsVisible: Bool { isViewLoaded && top.alpha > 0.01 && !top.isHidden }
+    public var debugPanOptionTitles: [String] { pan.menu?.children.compactMap { ($0 as? UIAction)?.title } ?? [] }
+    public var debugQualityOptionTitles: [String] { quality.menu?.children.compactMap { ($0 as? UIAction)?.title } ?? [] }
+    public func debugSetPanel(_ panel: String, open: Bool?) -> Bool {
+        guard isViewLoaded else { return false }
+        if open == false {
+            settingsPanel.isHidden = true; settings.isSelected = false; showControls(); return true
+        }
+        switch panel {
+        case "none": settingsPanel.isHidden = true; settings.isSelected = false; showControls(); return true
+        case "settings":
+            let wantOpen = open ?? settingsPanel.isHidden
+            settingsPanel.isHidden = !wantOpen; settings.isSelected = wantOpen
+            showControls(); view.layoutIfNeeded(); return true
+        case "pan", "quality":
+            let button = panel == "pan" ? pan : quality
+            let options = panel == "pan" ? debugPanOptionTitles : debugQualityOptionTitles
+            guard button.isEnabled, !options.isEmpty else { return false }
+            settingsPanel.isHidden = true; settings.isSelected = false; showControls(); return true
+        default: return false
+        }
+    }
     public var onDismiss: (() -> Void)?
     let model: FilmPlaybackModel
     let video = UIView()

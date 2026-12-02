@@ -473,6 +473,8 @@ public final class DebugHTTPServer: @unchecked Sendable {
 
         case ("GET", "/debug/v1/ui/state"):
             return .json(try await delegate.debugUIState())
+        case ("GET", "/debug/v1/ui/images"):
+            return .json(try await delegate.debugUIImages())
         case ("GET", "/debug/v1/ui/content"):
             let maxItems = min(max(request.query["maxItems"].flatMap(Int.init) ?? 200, 1), 2000)
             let includeRaw = request.query["includeRaw"] == "true" || request.query["includeRaw"] == "1"

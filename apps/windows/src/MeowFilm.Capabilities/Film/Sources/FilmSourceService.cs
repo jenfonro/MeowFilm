@@ -117,6 +117,34 @@ public sealed partial class FilmSourceService : IAsyncDisposable
         return saved;
     }, cancellationToken);
 
+    public Task<IReadOnlyList<FilmVideoSource>> SetVideosEnabledAsync(string? installationId, IReadOnlySet<string>? onlySiteKeys,
+        IReadOnlySet<string>? enableSiteKeys, IReadOnlySet<string>? disableSiteKeys, CancellationToken cancellationToken = default) => RunAsync(async token => {
+            IReadOnlyList<FilmVideoSource> result = [];
+            await InStateAsync(async ct => {
+            await LoadAsync(ct).ConfigureAwait(false);
+            var cats = Cats;
+            var videosSnapshot = Videos;
+            var deleted = document.Deleted;
+            var videos = videosSnapshot.ToArray();
+            var state = (Cats: cats, Videos: videosSnapshot, Deleted: deleted);
+            var scopedVideos = installationId is null ? videos : videos.Where(v => v.Key.InstallationId == installationId).ToArray();
+            if (scopedVideos.Length == 0) throw new FilmSourceException("NOT_FOUND", "No film video sources found for installation.");
+            var scopedKeys = scopedVideos.Select(v => v.Key.SiteKey).ToHashSet(StringComparer.Ordinal);
+            foreach (var keys in new[] { onlySiteKeys, enableSiteKeys, disableSiteKeys }.Where(x => x is not null))
+                foreach (var key in keys!) if (!scopedKeys.Contains(key)) throw new FilmSourceException("NOT_FOUND", $"Unknown siteKey: {key}");
+            var updated = videos.Select(v => {
+                if (installationId is not null && v.Key.InstallationId != installationId) return v;
+                bool nextEnabled = onlySiteKeys?.Contains(v.Key.SiteKey) ?? v.Options.Enabled;
+                if (enableSiteKeys?.Contains(v.Key.SiteKey) == true) nextEnabled = true;
+                if (disableSiteKeys?.Contains(v.Key.SiteKey) == true) nextEnabled = false;
+                return FreezeVideo(v with { Options = v.Options with { Enabled = nextEnabled, SearchEnabled = nextEnabled } });
+            }).ToArray();
+            await CommitAsync(state.Cats, updated, state.Deleted, ct).ConfigureAwait(false);
+            result = updated.Where(v => installationId is null || v.Key.InstallationId == installationId).ToArray();
+        }, token).ConfigureAwait(false);
+        return result;
+        }, cancellationToken);
+
     public Task RefreshAsync(CancellationToken cancellationToken = default) =>
         RunAsync(async token =>
         {

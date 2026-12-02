@@ -1,5 +1,12 @@
 # 外部 LX/Cat/Reader 来源动态验收
 
+## 选择性与发现验收边界
+
+- `--site`、`--actions` 与 `--discover-only` 仅在 `--live` 下接受；`--kind cat` 也必须使用 `--live`。
+- 仅执行发现时 `report.mode` 为 `live-discover-only`，不代表完整动作验收；跳过项分别通过 `skippedSites` 与 `skippedActions` 统计。
+- `--url` 输入在报告与 stdout 中以 `remote-<sha256前12位>.js` 哈希脱敏表示，严禁写出原始 URL。
+- `summary.discoveryModes` 汇总各来源的发现模式；`summary.panPlaceholders` 汇总动作结果中的网盘占位符数量。
+
 `scripts/accept-sources.mjs` 是仓库验收工具，不是产品运行入口。它经真实回环 HTTP 调用公共模块执行原始外部来源，不复制到仓库源码／发布目录。LX 使用每实例 native 线程的 1 Runtime/1 Context，source 使用 1 Runtime/2 Context；CatNode 使用独立 Node Worker 直接执行，不经过 QuickJS。
 
 | 入口 | 公共契约 | 运行路径 |

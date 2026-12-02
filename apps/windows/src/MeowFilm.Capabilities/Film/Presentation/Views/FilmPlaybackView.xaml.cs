@@ -39,6 +39,7 @@ public partial class FilmPlaybackView : UserControl
     public event EventHandler<FilmCardActivatedEventArgs>? RecommendationRequested;
     internal bool IsPipActive => playerWindow is not null && pip;
     internal bool IsFullscreenActive => playerWindow is not null && !pip;
+    internal UIElement? DebugPlayerWindowRoot => playerWindow is { IsVisible: true } w ? w.Root : null;
     internal void ClosePlayerWindow() => playerWindow?.Close();
 
     internal bool TrySetPip(bool enabled)

@@ -1,8 +1,19 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, statSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { relative, isAbsolute } from 'node:path';
+import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { launch } from './debug/launcher.mjs';
+import { runBatch, readBatch } from './debug/batch.mjs';
+import { output as writeOutput } from './debug/output.mjs';
+import { waitPlayback } from './debug/modules/playback.mjs';
+import { filmSites, catImport, catWait } from './debug/modules/film-sources.mjs';
+import { waitSearch } from './debug/modules/film-search.mjs';
+import { exportSettings, importSettings } from './debug/modules/settings-transfer.mjs';
+import { releaseWindowsSession, listWindowsSessions } from './debug/win-registry.mjs';
+import { releaseSimulator, terminateApp } from './debug/ios-sim-pool.mjs';
 
 const DEFAULT_IOS_BUNDLE_ID = 'dev.meowfilm.aggregate';
 const DEFAULT_IOS_DEBUG_REL = 'Library/Application Support/meowfilm-debug';
@@ -14,6 +25,8 @@ class CliError extends Error {
     this.details = details;
   }
 }
+
+let outputOptions = {};
 
 function parseScalar(raw) {
   if (raw === 'true') return true;
@@ -126,12 +139,12 @@ function parseArgs(argv) {
   };
 
   const valueFlags = new Set([
-    'endpoint', 'target', 'debug-dir', 'udid', 'device', 'bundle-id',
+    'endpoint', 'target', 'debug-dir', 'udid', 'device', 'bundle-id', 'out',
     'section', 'param', 'timeout', 'max-items', 'max-depth', 'visible-only',
     'domain', 'tab', 'limit', 'since-seq', 'level', 'sub', 'event', 'op',
     'trace', 'q', 'interval', 'session', 'out', 'input', 'db', 'params', 'max-rows',
     'mode', 'duration', 'kind', 'save', 'modules', 'inline-limit', 'event-limit',
-    'first-chance', 'json-params', 'window',
+    'first-chance', 'json-params', 'window', 'data-mode', 'data-root', 'seed-from', 'seed-settings', 'ready-timeout', 'lock-timeout', 'exe', 'app', 'execution-id', 'run-id', 'select', 'max-bytes', 'max-width', 'min-pictures', 'min-position', 'stage', 'state', 'id', 'file', 'url', 'name', 'only-sites', 'only', 'enable', 'disable', 'installation-id', 'session-id', 'min-cards', 'site', 'actions', 'max-audio-tracks', 'min-audio-tracks', 'min-subtitle-tracks', 'launch-mode', 'port', 'evidence-dir', 'launch-json', 'account-sync-rev', 'session', 'kind',
   ]);
 
   for (let i = 0; i < argv.length; i++) {
@@ -217,6 +230,7 @@ function readActiveSessionControlUrl(sessionFile) {
   if (!session || typeof session.controlUrl !== 'string' || !session.controlUrl) {
     throw new CliError(`Missing controlUrl in ${sessionFile}`);
   }
+  if (session.status === 'exited') throw new CliError(`Session ${session.sessionId} already exited at ${session.endedAt ?? 'unknown time'}`);
   return session.controlUrl.replace(/\/+$/, '');
 }
 
@@ -256,6 +270,28 @@ function discoverEndpoint(global) {
     throw new CliError('Online commands for --target ios-device require --endpoint http://<device-ip>:<port>');
   }
   throw new CliError('No target discovered. Provide --endpoint, --debug-dir, or --target <windows|ios-sim|ios-device>.');
+}
+
+function localDebugDirectory(global) {
+  if (global.debugDir) return resolve(global.debugDir);
+  if (process.platform === 'win32' && process.env.LOCALAPPDATA) return join(process.env.LOCALAPPDATA, 'meowfilm', 'aggregate-debug');
+  if (global.target === 'ios-sim' && process.platform === 'darwin') {
+    const container = execFileSync('xcrun', ['simctl', 'get_app_container', global.udid || 'booted', global.bundleId, 'data'], { encoding: 'utf8' }).trim();
+    return join(container, DEFAULT_IOS_DEBUG_REL);
+  }
+  return null;
+}
+
+function offlineSession(global, sessionOverride, { allowNonExited = false } = {}) {
+  if (global.endpoint) return null;
+  const debugDir = localDebugDirectory(global);
+  if (!debugDir) return null;
+  const activePath = join(debugDir, 'active-session.json');
+  if (!existsSync(activePath)) return null;
+  const active = JSON.parse(readFileSync(activePath, 'utf8'));
+  if (!sessionOverride && !allowNonExited && active.status !== 'exited') return null;
+  const sessionId = sessionOverride ?? active.sessionId;
+  return { debugDir, sessionId, sessionDir: join(debugDir, 'sessions', sessionId) };
 }
 
 async function requestJson(endpoint, method, path, body) {
@@ -306,7 +342,12 @@ async function requestBinary(endpoint, path) {
   return { buffer, headers: response.headers, status: response.status };
 }
 
-function printResult(envelope, { jsonOutput, format } = {}) {
+function printResult(envelope, { jsonOutput, format, outputOptions: selectedOutput = outputOptions } = {}) {
+  if (selectedOutput.out || selectedOutput.select || selectedOutput.redactUrls) {
+    const value = jsonOutput ? envelope : envelope?.data ?? envelope;
+    writeOutput(value, selectedOutput);
+    return;
+  }
   if (jsonOutput) {
     process.stdout.write(`${JSON.stringify(envelope, null, 2)}\n`);
     return;
@@ -340,7 +381,8 @@ function formatLogLine(entry) {
   const dur = entry.durationMs !== undefined ? ` (${entry.durationMs}ms)` : '';
   const op = entry.opId ? ` op=${entry.opId}` : '';
   const err = entry.error ? ` ERR=${entry.error.code ?? entry.error.type ?? ''}:${entry.error.message ?? ''}` : '';
-  return `[${entry.seq ?? '-'}] ${ts} ${lvl} ${proc}/${cat}:${sub} ${ev}${dur}${op}${err}`;
+  const data = entry.data === undefined ? '' : ` data=${JSON.stringify(entry.data).replace(/\s+/g, ' ').slice(0, 160)}`;
+  return `[${entry.seq ?? '-'}] ${ts} ${lvl} ${proc}/${cat}:${sub} ${ev}${dur}${op}${err}${data}`;
 }
 
 function extractBlobRefsFromJsonl(text) {
@@ -368,6 +410,27 @@ function extractBlobRefsFromJsonl(text) {
     } catch { /* Skip malformed line. */ }
   }
   return refs;
+}
+
+async function expandBlobRefs(value, endpoint, debugDir, sessionId) {
+  if (Array.isArray(value)) return Promise.all(value.map(item => expandBlobRefs(item, endpoint, debugDir, sessionId)));
+  if (value && typeof value === 'object') {
+    if (typeof value.$blob === 'string') {
+      const rel = value.$blob.replace(/^\//, ''); const hash = rel.match(/([a-f0-9]{64})/i)?.[1];
+      if (!hash) return value;
+      if (debugDir) {
+        const activeId = sessionId ?? (() => { try { return JSON.parse(readFileSync(join(resolve(debugDir), 'active-session.json'), 'utf8')).sessionId; } catch { return null; } })();
+        if (activeId) {
+          const base = join(resolve(debugDir), 'sessions', activeId, 'blobs');
+          try { return JSON.parse(readFileSync(join(base, `${hash}.json`), 'utf8')); } catch {}
+          try { return readFileSync(join(base, `${hash}.txt`), 'utf8'); } catch {}
+        }
+      }
+      try { const { buffer } = await requestBinary(endpoint, `/debug/v1/blobs/${hash}${sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ''}`); const text = buffer.toString('utf8'); try { return JSON.parse(text); } catch { return text; } } catch { return value; }
+    }
+    return Object.fromEntries(await Promise.all(Object.entries(value).map(async ([key,item]) => [key, await expandBlobRefs(item, endpoint, debugDir, sessionId)])));
+  }
+  return value;
 }
 
 async function pullOfflineIosDevice({ global, sessionId, outDir }) {
@@ -492,23 +555,31 @@ Global options:
   --udid <udid>                 iOS simulator UDID (default: booted)
   --device <id>                 iOS device identifier (for devicectl offline pull)
   --bundle-id <id>              iOS app bundle ID (default: ${DEFAULT_IOS_BUNDLE_ID})
+  --out <path> --select <paths> --redact-urls
+  --max-bytes <n> --max-width <px> (screenshot output limits)
   --json                        Output raw JSON response envelope
   -h, --help                    Show this help
 
 Commands:
+  launch --target <windows|ios-sim> [--seed-from <dir|default>] [--data-mode <isolated|default>]
+  registry --target <windows|ios-sim>
+  batch <steps.json|@file|->
+  settings-export --out <settings.json> | settings-import <settings.json|@->
+  cat-import (--url <url>|--file <path>) | cat-wait | film-sites --list|--only <csv>|--enable <csv>|--disable <csv>
+  wait-search [--session-id <id>] [--min-cards <n>] | wait-playback [--domain film|music] [--min-pictures <n>]
   status                                         Health + current UI state
   caps                                           Platform capabilities
   config [--modules <csv>] [--inline-limit <n>] [--event-limit <n>] [--first-chance <bool>]
   open <target> [--section <s>] [--param k=v] [--json '<obj>'|@<file>|@-] [--wait-idle] [--timeout <ms>]
   back | forward | refresh
-  state | content [--max-items <n>] [--include-raw] | tree [--max-depth <n>] [--all] | images
+  state | content [--max-items <n>] [--include-raw] | tree [--max-depth <n>] [--window <name>] [--all] | images
   click-item <sectionIndexOrId> <itemIndexOrId> [verb] [--wait-idle] [--timeout <ms>]
   click-row <indexOrId> [verb] [--wait-idle] [--timeout <ms>]
   tab <group> <indexOrId> [--wait-idle] [--timeout <ms>]
   search <query> [--domain music|film|novel] [--tab <t>] [--wait-idle] [--timeout <ms>]
   action <actionName> [--param k=v] [--json '<obj>'|@<file>|@-] [--wait-idle] [--timeout <ms>]
   wait <condition> [--timeout <ms>] [--param k=v] [--json '<obj>'|@<file>|@-]
-  playback [state|play|pause|toggle|stop|next|prev|seek <sec>|rate <r>|volume <v>|mute [bool]|aspect <a>|pip <start|stop>|fullscreen [bool]|select_video_track <id>|select_audio_track <id>|select_subtitle_track <id|off>|<cmd>] [--domain music|film] [--param k=v] [--json '<obj>'|@<file>|@-]
+  playback [state|play|pause|toggle|stop|next|prev|seek <sec>|rate <r>|volume <v>|mute [bool]|aspect <a>|pip <start|stop>|fullscreen [bool]|panel <settings|pan|quality|none>|select_video_track <id>|select_audio_track <id>|select_subtitle_track <id|off>|<cmd>] [--domain music|film] [--param k=v] [--json '<obj>'|@<file>|@-]
   novel <command> [--param k=v] [--json '<obj>'|@<file>|@-]
   logs [cat] [-n 50] [--since-seq <n>] [--level <l>] [--sub <s>] [--event <e>] [--op <id>] [--trace <id>] [--q <str>] [--follow]
        [--session <id>]
@@ -516,9 +587,10 @@ Commands:
   invoke <method> [--json '<obj>'|@<file>|@-|--input '<obj>'|@<file>|@-] [--timeout <ms>]
   sql "<SELECT ...>" [--db data|cache] [--params '<jsonArray>'] [--max-rows <n>]
   diag <summary|threads|gc|dump|heapsnapshot|cpu-profile|exceptions> [--mode mini|heap] [--duration <ms>] [--limit <n>] [--kind <k>]
-  screenshot [--window <name>] [--out <file.png>] [--save <true|false>]
+  screenshot [--window <name>] [--out <file.png>] [--save <true|false>] [--max-bytes <n>] [--max-width <px>]
   pull [--session <id>] --out <dir>
-  quit [--timeout <ms>]
+  quit [--timeout <ms>] [--allow-dirty-exit] [--run-id <id>] [--execution-id <id>] [--clean-temp]
+  Global output: --out <path> --select <paths> --redact-urls
 `;
   process.stdout.write(usage);
 }
@@ -526,21 +598,66 @@ Commands:
 export async function runCli(argv = process.argv.slice(2)) {
   const parsed = parseArgs(argv);
   const { global, command, args, getOpt, params, payloadJson } = parsed;
+  outputOptions = { out: getOpt('out'), select: getOpt('select'), redactUrls: Boolean(getOpt('redact-urls')) };
 
   if (global.help || !command || command === 'help') {
     printUsage();
     return 0;
   }
 
+  if (command === 'launch') {
+    const target = global.target ?? getOpt('target');
+    if (!target) throw new CliError('launch requires --target windows|ios-sim');
+    const data = await launch({ target, options: {
+      target, dataMode: getOpt('data-mode'), dataRoot: getOpt('data-root'), debugDir: global.debugDir,
+      seedFrom: getOpt('seed-from'), seedSettings: getOpt('seed-settings'), exe: getOpt('exe'), app: getOpt('app'),
+      udid: global.udid, bundleId: global.bundleId, port: getOpt('port') ? Number(getOpt('port')) : 0,
+      launchMode: getOpt('launch-mode'), readyTimeout: getOpt('ready-timeout') ? Number(getOpt('ready-timeout')) : 45000,
+      lockTimeout: getOpt('lock-timeout') ? Number(getOpt('lock-timeout')) : 300000, runId: getOpt('run-id'),
+      executionId: getOpt('execution-id'), exclusiveDesktop: Boolean(getOpt('exclusive-desktop')),
+      forceInstall: Boolean(getOpt('force-install')), resetAppData: Boolean(getOpt('reset-app-data')),
+      noWaitRuntime: Boolean(getOpt('no-wait-runtime')),
+    } });
+    printResult({ ok: true, data }, { jsonOutput: true }); return 0;
+  }
+  if (command === 'registry') { if (!global.target) throw new CliError('registry requires --target windows|ios-sim'); if (global.target === 'windows') { const data = await listWindowsSessions(); printResult({ ok: true, data }, { jsonOutput: global.jsonOutput }); return 0; } const { simulatorRegistry } = await import('./debug/ios-sim-pool.mjs'); printResult({ ok: true, data: simulatorRegistry() }, { jsonOutput: global.jsonOutput }); return 0; }
+  if (command === 'batch') {
+    const config = readBatch(args[0]);
+    const launchJson = getOpt('launch-json') ?? undefined;
+    const pullOnFail = getOpt('pull-on-fail') === undefined ? true : parseBoolFlag(getOpt('pull-on-fail'), '--pull-on-fail');
+    const pullOnExit = getOpt('pull-on-exit') === undefined ? false : parseBoolFlag(getOpt('pull-on-exit'), '--pull-on-exit');
+    const quitOnExit = getOpt('quit-on-exit') === undefined ? Boolean(config.launch || launchJson) : parseBoolFlag(getOpt('quit-on-exit'), '--quit-on-exit');
+    await runBatch(config, { out: getOpt('out'), evidenceDir: getOpt('evidence-dir'), pullOnExit, pullOnFail, quitOnExit, cleanTemp: Boolean(getOpt('clean-temp')), redactUrls: Boolean(getOpt('redact-urls')), launchJson, global }); return 0;
+  }
+  if (command === 'settings-export' || command === 'settings-import') {
+    const endpoint = discoverEndpoint(global); const result = command === 'settings-export' ? await exportSettings({ endpoint, out: getOpt('out') }) : await importSettings({ endpoint, source: args[0] });
+    printResult(result, { jsonOutput: global.jsonOutput, outputOptions: { ...outputOptions, out: undefined } }); return 0;
+  }
+  if (['cat-import', 'cat-wait', 'film-sites', 'wait-search', 'wait-playback'].includes(command)) {
+    const endpoint = discoverEndpoint(global); let result;
+    if (command === 'cat-wait') result = await catWait({ endpoint, id: getOpt('id'), accountSyncRev: getOpt('account-sync-rev') === undefined ? undefined : Number(getOpt('account-sync-rev')), timeout: Number(getOpt('timeout') ?? 45000) });
+    else if (command === 'cat-import') result = await catImport({ endpoint, sourceUrl: getOpt('url'), file: getOpt('file'), name: getOpt('name'), id: getOpt('id'), replace: Boolean(getOpt('replace')), onlySites: getOpt('only-sites')?.split(',').filter(Boolean), timeout: Number(getOpt('timeout') ?? 45000), noWait: Boolean(getOpt('no-wait')) });
+    else if (command === 'film-sites') { const mode = getOpt('list') ? 'list' : getOpt('only') ? 'only' : getOpt('enable') ? 'enable' : getOpt('disable') ? 'disable' : null; if (!mode) throw new CliError('film-sites requires one of --list, --only, --enable, or --disable'); const optionKey = mode === 'only' ? 'only' : mode; result = await filmSites({ endpoint, mode, keys: String(getOpt(optionKey) ?? '').split(',').filter(Boolean), installationId: getOpt('installation-id') }); }
+    else if (command === 'wait-search') result = await waitSearch({ endpoint, sessionId: getOpt('session-id'), minCards: Number(getOpt('min-cards') ?? 0), settled: getOpt('settled') !== false, timeout: Number(getOpt('timeout') ?? 90000), release: Boolean(getOpt('release')) });
+    else result = await waitPlayback({ endpoint, options: { domain: getOpt('domain'), state: getOpt('state'), stage: getOpt('stage'), minPictures: Number(getOpt('min-pictures') ?? 0), minPosition: Number(getOpt('min-position') ?? 0), requireVideoSize: Boolean(getOpt('require-video-size')), requireCanSeek: Boolean(getOpt('require-can-seek')), minAudioTracks: Number(getOpt('min-audio-tracks') ?? 0), minSubtitleTracks: Number(getOpt('min-subtitle-tracks') ?? 0), timeout: Number(getOpt('timeout') ?? 45000), failFast: !getOpt('no-fail-fast') } });
+    printResult({ ok: true, data: result }, { jsonOutput: global.jsonOutput }); return 0;
+  }
   if (command === 'pull' && global.target === 'ios-device' && !global.endpoint) {
     const outDir = getOpt('out');
     if (!outDir) throw new CliError('pull requires --out <dir>');
     const data = await pullOfflineIosDevice({ global, sessionId: getOpt('session'), outDir });
-    printResult({ ok: true, data }, { jsonOutput: global.jsonOutput });
+    printResult({ ok: true, data }, { jsonOutput: global.jsonOutput, outputOptions: { ...outputOptions, out: undefined } });
     return 0;
   }
 
-  const endpoint = discoverEndpoint(global);
+  let offline = (command === 'logs' || command === 'blob') ? offlineSession(global, getOpt('session')) : null;
+  let endpoint;
+  try { endpoint = offline ? null : discoverEndpoint(global); }
+  catch (error) { if (!global.debugDir || !['logs','blob'].includes(command)) throw error; offline = offlineSession(global, getOpt('session'), { allowNonExited: true }); if (!offline) throw error; endpoint = null; }
+  if ((command === 'logs' || command === 'blob') && !offline && global.debugDir) {
+    try { await fetch(`${endpoint}/debug/v1/health`); }
+    catch { offline = offlineSession(global, getOpt('session'), { allowNonExited: true }); endpoint = offline ? null : endpoint; }
+  }
   const waitFlags = () => {
     const out = {};
     if (getOpt('wait-idle') !== undefined) out.waitIdle = parseBoolFlag(getOpt('wait-idle'), '--wait-idle');
@@ -630,6 +747,7 @@ export async function runCli(argv = process.argv.slice(2)) {
       if (getOpt('max-depth') !== undefined) qs.set('maxDepth', String(parseIntFlag(getOpt('max-depth'), '--max-depth', { min: 1 })));
       if (getOpt('all') !== undefined) qs.set('visibleOnly', 'false');
       else if (getOpt('visible-only') !== undefined) qs.set('visibleOnly', String(parseBoolFlag(getOpt('visible-only'), '--visible-only')));
+      if (getOpt('window')) qs.set('window', String(getOpt('window')));
       const suffix = qs.toString() ? `?${qs.toString()}` : '';
       const res = await requestJson(endpoint, 'GET', `/debug/v1/ui/tree${suffix}`);
       printResult(res, { jsonOutput: global.jsonOutput });
@@ -734,6 +852,7 @@ export async function runCli(argv = process.argv.slice(2)) {
       }
       let normalized = sub === 'prev' ? 'previous' : sub;
       const cmdParams = buildParamsMap(params, payloadJson ?? getOpt('json-params'));
+      if (normalized === 'panel') { const panel = args[1]; if (!['settings', 'pan', 'quality', 'none'].includes(panel)) throw new CliError('playback panel expects settings|pan|quality|none'); cmdParams.panel = panel; normalized = 'panel'; }
       const posArg = args[1];
       if (normalized === 'pip' && posArg !== undefined) {
         const lowered = posArg.toLowerCase();
@@ -762,8 +881,6 @@ export async function runCli(argv = process.argv.slice(2)) {
         cmdParams.provider = posArg;
       } else if (normalized === 'quality' && posArg !== undefined && cmdParams.quality === undefined) {
         cmdParams.quality = posArg;
-      } else if (normalized === 'retry' && posArg !== undefined && cmdParams.attemptId === undefined) {
-        cmdParams.attemptId = posArg;
       } else if (['select_episode', 'select_source', 'select_line', 'select_candidate'].includes(normalized) && posArg !== undefined &&
                  cmdParams.index === undefined && cmdParams.id === undefined) {
         Object.assign(cmdParams, parseIndexOrId(posArg));
@@ -791,6 +908,12 @@ export async function runCli(argv = process.argv.slice(2)) {
           if (st?.data?.film && st.data.film.state && st.data.film.state !== 'stopped') domain = 'film';
           else if (st?.data?.music && st.data.music.state && st.data.music.state !== 'stopped') domain = 'music';
         }
+        if (!domain) {
+          const ui = await requestJson(endpoint, 'GET', '/debug/v1/ui/state');
+          const route = ui.data?.target ?? ui.data?.route ?? ui.data?.currentRoute ?? '';
+          if (['film.playback', 'film.detail', 'film/playback', 'film/detail'].includes(String(route)) || String(route).startsWith('film.')) domain = 'film';
+          else if (['music.player', 'music.queue'].includes(route)) domain = 'music';
+        }
         if (!domain) throw new CliError('No active playback owner; specify --domain music|film');
       }
       const res = await requestJson(endpoint, 'POST', '/debug/v1/playback/command', {
@@ -814,6 +937,28 @@ export async function runCli(argv = process.argv.slice(2)) {
     }
     case 'logs': {
       const cat = args[0];
+      const offlineRead = async () => {
+        const directory = join(offline.sessionDir, 'logs');
+        if (!cat) {
+          const files = readdirSync(directory).filter(name => name.endsWith('.jsonl'));
+          const categories = files.map(name => { const rows = readFileSync(join(directory, name), 'utf8').split('\n').filter(Boolean); return { cat: name.slice(0, -6), lines: rows.length }; });
+          printResult({ ok: true, data: categories }, { jsonOutput: global.jsonOutput }); return 0;
+        }
+        const path = join(directory, `${cat}.jsonl`);
+        let entries = readFileSync(path, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
+        if (getOpt('since-seq') !== undefined) entries = entries.filter(x => x.seq > Number(getOpt('since-seq')));
+        if (getOpt('level')) entries = entries.filter(x => x.level === getOpt('level'));
+        if (getOpt('sub')) entries = entries.filter(x => x.sub === getOpt('sub'));
+        if (getOpt('event')) entries = entries.filter(x => x.event === getOpt('event'));
+        if (getOpt('op')) entries = entries.filter(x => x.opId === getOpt('op'));
+        if (getOpt('trace')) entries = entries.filter(x => x.traceId === getOpt('trace'));
+        if (getOpt('q')) entries = entries.filter(x => JSON.stringify(x).includes(String(getOpt('q'))));
+        const limit = getOpt('limit') === undefined ? entries.length : Number(getOpt('limit'));
+        entries = entries.slice(-limit);
+        if (getOpt('expand-blobs')) for (const entry of entries) entry.data = await expandBlobRefs(entry.data, null, offline.debugDir, offline.sessionId);
+        printResult({ ok: true, data: entries }, { jsonOutput: global.jsonOutput }); return 0;
+      };
+      if (offline) return await offlineRead();
       if (!cat) {
         const qs = getOpt('session') !== undefined ? `?sessionId=${encodeURIComponent(getOpt('session'))}` : '';
         const res = await requestJson(endpoint, 'GET', `/debug/v1/logs/categories${qs}`);
@@ -821,6 +966,7 @@ export async function runCli(argv = process.argv.slice(2)) {
         return 0;
       }
       const follow = Boolean(getOpt('follow'));
+      const expandBlobs = Boolean(getOpt('expand-blobs'));
       const intervalMs = getOpt('interval') !== undefined
         ? parseIntFlag(getOpt('interval'), '--interval', { min: 100, max: 60000 })
         : 500;
@@ -842,8 +988,18 @@ export async function runCli(argv = process.argv.slice(2)) {
         return `/debug/v1/logs/tail?${qs.toString()}`;
       };
       if (!follow) {
-        const res = await requestJson(endpoint, 'GET', buildQuery());
+        let res;
+        try { res = await requestJson(endpoint, 'GET', buildQuery()); }
+        catch (error) {
+          if (!global.debugDir) throw error;
+          const active = JSON.parse(readFileSync(join(resolve(global.debugDir), 'active-session.json'), 'utf8'));
+          const sessionId = getOpt('session') ?? active.sessionId; const dir = join(resolve(global.debugDir), 'sessions', sessionId, 'logs');
+          const { readdirSync } = await import('node:fs');
+          const entries = readdirSync(dir).filter(name => name.endsWith('.jsonl')).flatMap(name => readFileSync(join(dir,name),'utf8').split('\n').filter(Boolean).map(line=>JSON.parse(line)));
+          res = { data: entries };
+        }
         const entries = Array.isArray(res.data) ? res.data : (res.data?.events ?? res.data?.entries ?? res.data?.items ?? []);
+        if (expandBlobs) for (const entry of entries) entry.data = await expandBlobRefs(entry.data, endpoint, global.debugDir, getOpt('session'));
         printResult(res, {
           jsonOutput: global.jsonOutput,
           format: () => entries.map(formatLogLine).join('\n'),
@@ -858,6 +1014,7 @@ export async function runCli(argv = process.argv.slice(2)) {
         while (!stopped) {
           const res = await requestJson(endpoint, 'GET', buildQuery());
           const entries = Array.isArray(res.data) ? res.data : (res.data?.events ?? res.data?.entries ?? res.data?.items ?? []);
+        if (expandBlobs) for (const entry of entries) entry.data = await expandBlobRefs(entry.data, endpoint, global.debugDir, getOpt('session'));
           for (const entry of entries) {
             if (typeof entry.seq === 'number' && (sinceSeq === undefined || entry.seq > sinceSeq)) {
               sinceSeq = entry.seq;
@@ -877,8 +1034,24 @@ export async function runCli(argv = process.argv.slice(2)) {
     case 'blob': {
       const sha256 = args[0];
       if (!sha256) throw new CliError('blob requires <sha256>');
+      if (offline) {
+        const base = join(offline.sessionDir, 'blobs'); let path = join(base, `${sha256}.json`);
+        if (!existsSync(path)) path = join(base, `${sha256}.txt`);
+        const buffer = readFileSync(path); const outPath = getOpt('out');
+        if (outPath) { const dest = resolve(outPath); mkdirSync(dirname(dest), { recursive: true }); writeFileSync(dest, buffer); printResult({ ok: true, data: { sha256, path: dest, bytes: buffer.length } }, { jsonOutput: global.jsonOutput, outputOptions: { ...outputOptions, out: undefined } }); }
+        else printResult({ ok: true, data: { sha256, bytes: buffer.length, text: path.endsWith('.json') ? JSON.parse(buffer.toString('utf8')) : buffer.toString('utf8') } }, { jsonOutput: global.jsonOutput, outputOptions: { ...outputOptions, out: undefined } });
+        return 0;
+      }
       const qs = getOpt('session') ? `?sessionId=${encodeURIComponent(getOpt('session'))}` : '';
-      const { buffer, headers } = await requestBinary(endpoint, `/debug/v1/blobs/${encodeURIComponent(sha256)}${qs}`);
+      let buffer, headers;
+      try { ({ buffer, headers } = await requestBinary(endpoint, `/debug/v1/blobs/${encodeURIComponent(sha256)}${qs}`)); }
+      catch (error) {
+        if (!global.debugDir) throw error;
+        const active = JSON.parse(readFileSync(join(resolve(global.debugDir), 'active-session.json'), 'utf8'));
+        const session = getOpt('session') ?? active.sessionId; const base = join(resolve(global.debugDir), 'sessions', session, 'blobs');
+        let path = join(base, `${sha256}.json`); if (!existsSync(path)) path = join(base, `${sha256}.txt`);
+        buffer = readFileSync(path); headers = new Headers({ 'content-type': path.endsWith('.json') ? 'application/json' : 'text/plain' });
+      }
       const outPath = getOpt('out');
       if (outPath) {
         const dest = resolve(outPath);
@@ -887,7 +1060,7 @@ export async function runCli(argv = process.argv.slice(2)) {
         printResult({
           ok: true,
           data: { sha256, path: dest, bytes: buffer.byteLength, contentType: headers.get('content-type') },
-        }, { jsonOutput: global.jsonOutput });
+        }, { jsonOutput: global.jsonOutput, outputOptions: { ...outputOptions, out: undefined } });
       } else if (global.jsonOutput) {
         const contentType = headers.get('content-type') ?? 'application/octet-stream';
         const isText = contentType.startsWith('text/') || contentType.includes('json');
@@ -899,7 +1072,7 @@ export async function runCli(argv = process.argv.slice(2)) {
             contentType,
             ...(isText ? { text: buffer.toString('utf8') } : { base64: buffer.toString('base64') }),
           },
-        }, { jsonOutput: true });
+        }, { jsonOutput: true, outputOptions: { ...outputOptions, out: undefined } });
       } else {
         process.stdout.write(buffer);
       }
@@ -910,6 +1083,7 @@ export async function runCli(argv = process.argv.slice(2)) {
       if (!method) throw new CliError('invoke requires <method>');
       const rawInput = payloadJson ?? getOpt('input') ?? getOpt('json-params');
       const input = rawInput ? parseJsonObject(rawInput, '--json/--input') : {};
+      for (const item of params) { const [key, value] = parseKeyValue(item); input[key] = value; }
       const body = { method, input };
       if (getOpt('timeout') !== undefined) body.timeoutMs = parseIntFlag(getOpt('timeout'), '--timeout', { min: 1 });
       const res = await requestJson(endpoint, 'POST', '/debug/v1/runtime/invoke', body);
@@ -994,18 +1168,38 @@ export async function runCli(argv = process.argv.slice(2)) {
       if (win !== undefined && String(win).trim() !== '') {
         qs.set('window', String(win).trim());
       }
-      const { buffer, headers } = await requestBinary(endpoint, `/debug/v1/ui/screenshot?${qs.toString()}`);
+      let { buffer, headers } = await requestBinary(endpoint, `/debug/v1/ui/screenshot?${qs.toString()}`);
       const remotePath = headers.get('x-meow-screenshot-path');
       const outPath = getOpt('out') ? resolve(getOpt('out')) : null;
       if (outPath) {
         mkdirSync(dirname(outPath), { recursive: true });
         writeFileSync(outPath, buffer);
+        let finalBuffer = buffer;
+        const maxBytes = getOpt('max-bytes') === undefined ? null : parseIntFlag(getOpt('max-bytes'), '--max-bytes', { min: 1 });
+        const maxWidth = getOpt('max-width') === undefined ? null : parseIntFlag(getOpt('max-width'), '--max-width', { min: 1 });
+        if ((maxBytes && buffer.byteLength > maxBytes) || maxWidth) {
+          let limit = maxWidth ?? 2048;
+          if (process.platform === 'darwin') {
+            execFileSync('/usr/bin/sips', ['-Z', String(limit), outPath], { stdio: 'ignore' });
+            while (maxBytes && statSync(outPath).size > maxBytes && limit > 64) {
+              limit = Math.floor(limit * 0.85);
+              execFileSync('/usr/bin/sips', ['-Z', String(limit), outPath], { stdio: 'ignore' });
+            }
+          }
+          else if (process.platform === 'win32') {
+            const script = `Add-Type -AssemblyName System.Drawing\n$p = '${outPath.replaceAll("'", "''")}'\n$bytes = [System.IO.File]::ReadAllBytes($p)\n$stream = New-Object System.IO.MemoryStream(,$bytes)\n$bitmap = [System.Drawing.Bitmap]::FromStream($stream)\n$limit = ${limit}\n$maxBytes = ${maxBytes ?? 0}\ndo { $scale = [Math]::Min(1.0, $limit / [double]$bitmap.Width); $width = [Math]::Max(1,[int]($bitmap.Width * $scale)); $height=[Math]::Max(1,[int]($bitmap.Height*$scale)); $scaled=New-Object System.Drawing.Bitmap($width,$height); $graphics=[System.Drawing.Graphics]::FromImage($scaled); $graphics.DrawImage($bitmap,0,0,$width,$height); $graphics.Dispose(); $memory=New-Object System.IO.MemoryStream; $scaled.Save($memory,[System.Drawing.Imaging.ImageFormat]::Png); $scaled.Dispose(); $output=$memory.ToArray(); $memory.Dispose(); $limit=[Math]::Floor($limit*0.85) } while ($maxBytes -gt 0 -and $output.Length -gt $maxBytes -and $limit -gt 64)\n$bitmap.Dispose(); $stream.Dispose()\n$tmp = $p + '.tmp'; [System.IO.File]::WriteAllBytes($tmp,$output); Move-Item -LiteralPath $tmp -Destination $p -Force`;
+            execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '-'], { input: script, stdio: ['pipe', 'ignore', 'pipe'] });
+          }
+          finalBuffer = readFileSync(outPath);
+        }
+        buffer = finalBuffer;
       }
       printResult({
         ok: true,
         data: { bytes: buffer.byteLength, outPath, remotePath },
       }, {
         jsonOutput: global.jsonOutput,
+        outputOptions: { ...outputOptions, out: undefined },
         format: d => `Screenshot captured (${d.bytes} bytes)${d.outPath ? ` -> ${d.outPath}` : ''}${d.remotePath ? ` [remote: ${d.remotePath}]` : ''}`,
       });
       return 0;
@@ -1016,6 +1210,7 @@ export async function runCli(argv = process.argv.slice(2)) {
       const data = await pullOnlineSession({ endpoint, sessionId: getOpt('session'), outDir });
       printResult({ ok: true, data }, {
         jsonOutput: global.jsonOutput,
+        outputOptions: { ...outputOptions, out: undefined },
         format: d => `Pulled ${d.files.length} files from ${d.sessionId ?? 'active session'} -> ${d.destination}`,
       });
       return 0;
@@ -1026,6 +1221,7 @@ export async function runCli(argv = process.argv.slice(2)) {
         : 10000;
       const healthRes = await requestJson(endpoint, 'GET', '/debug/v1/health');
       const health = healthRes.data ?? {};
+      const localSessionDir = typeof health.sessionDir === 'string' && existsSync(health.sessionDir) ? resolve(health.sessionDir) : null;
       const platform = health.platform;
       const pid = typeof health.pid === 'number' && health.pid > 0 ? health.pid : null;
       const host = (() => {
@@ -1094,9 +1290,35 @@ export async function runCli(argv = process.argv.slice(2)) {
       if (!exited) {
         throw new CliError(`Timed out waiting ${timeoutMs}ms for session ${health.sessionId ?? ''} (pid=${pid ?? '-'}) to exit.`);
       }
+      let exitSummary;
+      if (isLoopback && localSessionDir) {
+        const file = join(localSessionDir, 'session.json'); const until = Date.now() + 3000;
+        while (Date.now() < until) {
+          try { const session = JSON.parse(readFileSync(file, 'utf8')); if (session.status === 'exited') { exitSummary = session.exitSummary; break; } } catch {}
+          await new Promise(r => setTimeout(r, 100));
+        }
+      }
+      try {
+      if (getOpt('run-id')) {
+        const entry = (await listWindowsSessions()).sessions.find(item => item.runId === getOpt('run-id'));
+        try { if (entry?.taskName && process.platform === 'win32') execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '-'], { input: `$n = '${entry.taskName.replaceAll("'", "''")}'\nStop-ScheduledTask -TaskName $n -ErrorAction SilentlyContinue\nUnregister-ScheduledTask -TaskName $n -Confirm:$false -ErrorAction SilentlyContinue`, stdio: ['pipe', 'ignore', 'pipe'] }); } finally { await releaseWindowsSession(getOpt('run-id')); }
+      }
+      if (getOpt('execution-id')) {
+        try { if (global.udid && process.platform === 'darwin') terminateApp(global.udid, global.bundleId); } finally { if (process.platform === 'darwin') releaseSimulator(getOpt('execution-id')); }
+      }
+      if (getOpt('clean-temp')) {
+        const developerRoot = process.env.MEOWFILM_DEVELOPER_ROOT || (process.platform === 'win32' ? 'E:/Developer' : join(homedir(), 'Developer'));
+        const tempRoot = resolve(join(developerRoot, 'temp/meowfilm-debug'));
+        const activeDebugDir = global.debugDir ? resolve(global.debugDir) : null;
+        const rel = activeDebugDir ? relative(tempRoot, activeDebugDir) : '';
+        if (!activeDebugDir || !rel || rel.startsWith('..') || isAbsolute(rel)) throw new CliError('--clean-temp requires --debug-dir inside temp/meowfilm-debug');
+        rmSync(dirname(activeDebugDir), { recursive: true, force: true });
+      }
+      } catch (cleanupError) { if (!exitSummary || (exitSummary.clean !== false && exitSummary.cleanDrain !== false)) throw cleanupError; }
+      if (exitSummary && (exitSummary.clean === false || exitSummary.cleanDrain === false) && !getOpt('allow-dirty-exit')) throw new CliError(`Session exited with unclean drain: ${JSON.stringify(exitSummary)}`);
       printResult({
         ok: true,
-        data: { sessionId: health.sessionId ?? null, platform, pid, exited: true },
+        data: { sessionId: health.sessionId ?? null, platform, pid, exited: true, exitSummary: exitSummary ?? null },
       }, {
         jsonOutput: global.jsonOutput,
         format: d => `Session ${d.sessionId ?? '-'} (${d.platform ?? '-'} pid=${d.pid ?? '-'}) exited`,

@@ -1,8 +1,13 @@
 #if os(iOS)
 import UIKit
+import MeowDebug
 
 @MainActor
-open class ArtworkView: UIImageView {
+open class ArtworkView: UIImageView, DebugImageInspectable {
+    public func debugDescribeImage() -> DebugImageSnapshot {
+        let state = task != nil ? "loading" : failure != nil ? "failed" : image != nil ? "loaded" : "idle"
+        return DebugImageSnapshot(state: state, address: representedURL?.absoluteString ?? "", slot: nil, admitted: image != nil, hasSource: representedURL != nil, pixelWidth: image?.cgImage?.width ?? 0, pixelHeight: image?.cgImage?.height ?? 0, canRetry: failure == .retryable, errorCode: failure == nil ? nil : "IMAGE_LOAD_FAILED")
+    }
     public var onImage: ((UIImage, Data?) -> Void)?
     public var onFailure: ((URL) -> Void)?
     private var images: ArtworkImages?

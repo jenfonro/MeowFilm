@@ -1,0 +1,28 @@
+import { redactUrls } from '../output.mjs';
+
+async function invoke(endpoint, method, input) {
+  const response = await fetch(`${endpoint}/debug/v1/runtime/invoke`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ method, input }) });
+  const body = await response.json(); if (!response.ok) throw new Error(JSON.stringify(body)); return body.data?.response?.value;
+}
+export async function waitSearch({ endpoint, sessionId, minCards = 0, settled = true, timeout = 90000, release = false }) {
+  const deadline = Date.now() + timeout; let snapshot;
+  if (!sessionId) {
+    const response = await fetch(`${endpoint}/debug/v1/logs/tail?cat=search&event=search.open&limit=5`); const body = await response.json();
+    const logs = body.data?.events ?? body.data?.entries ?? body.data?.items ?? body.data ?? [];
+    const latest = Array.isArray(logs) ? logs.toReversed() : [];
+    sessionId = latest.find(item => item?.event === 'search.open')?.data?.sessionId ?? latest.find(item => item?.data?.sessionId)?.data?.sessionId;
+    if (!sessionId) throw new Error('Unable to find sessionId in recent search.open logs');
+  }
+  try {
+  do {
+    snapshot = await invoke(endpoint, 'film.search.snapshot', { sessionId });
+    if ((!settled || snapshot?.loading === false) && (snapshot?.cards?.length ?? 0) >= minCards) {
+      const cards = redactUrls((snapshot.cards ?? []).slice(0, 10));
+      return { sessionId, query: snapshot.query, loading: snapshot.loading, revision: snapshot.revision, cardCount: snapshot.cards?.length ?? 0, cards };
+    }
+    await new Promise(r => setTimeout(r, 250));
+  } while (Date.now() < deadline);
+  throw new Error('Timed out waiting for film search to settle');
+  } finally { if (release) await invoke(endpoint, 'film.search.release', { sessionId }); }
+}
+

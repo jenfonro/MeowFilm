@@ -224,8 +224,16 @@ internal sealed partial class ShellDebugAdapter
             };
         }, cancellationToken);
 
-    public Task<object> GetUiTreeAsync(int maxDepth, bool visibleOnly, CancellationToken cancellationToken) =>
-        OnUiAsync<object>(() => WalkVisualTree(shell.Root, 0, maxDepth, visibleOnly) ?? new { }, cancellationToken);
+    public Task<object> GetUiTreeAsync(int maxDepth, bool visibleOnly, CancellationToken cancellationToken) => GetUiTreeAsync(maxDepth, visibleOnly, null, cancellationToken);
+    public Task<object> GetUiTreeAsync(int maxDepth, bool visibleOnly, string? window, CancellationToken cancellationToken) =>
+        OnUiAsync<object>(() => {
+            UIElement root = shell.Root;
+            var trimmed = window?.Trim();
+            if (!string.IsNullOrEmpty(trimmed) && !string.Equals(trimmed, "main", StringComparison.OrdinalIgnoreCase))
+                root = AllAdapters().Select(a => a.GetDebugAuxiliaryWindowRoot(trimmed)).OfType<UIElement>().FirstOrDefault()
+                    ?? throw DebugApiException.NotFound($"Auxiliary window '{trimmed}' not found or not open.");
+            return WalkVisualTree(root, root, 0, maxDepth, visibleOnly) ?? new { };
+        }, cancellationToken);
 
     public Task<object> GetUiImagesAsync(CancellationToken cancellationToken) =>
         OnUiAsync<object>(() => InspectUiImagesOnUi().Payload, cancellationToken);
@@ -326,7 +334,7 @@ internal sealed partial class ShellDebugAdapter
         return new UiImagesInspection(items.Count, loadingCount, loadedCount, failedCount, payload);
     }
 
-    private object? WalkVisualTree(DependencyObject element, int depth, int maxDepth, bool visibleOnly)
+    private object? WalkVisualTree(DependencyObject element, UIElement referenceRoot, int depth, int maxDepth, bool visibleOnly)
     {
         if (element is FrameworkElement fe)
         {
@@ -335,7 +343,7 @@ internal sealed partial class ShellDebugAdapter
             Rect bounds = default;
             try
             {
-                var pt = fe.TransformToVisual(shell.Root).TransformPoint(new Point(0, 0));
+                var pt = fe.TransformToVisual(referenceRoot).TransformPoint(new Point(0, 0));
                 bounds = new Rect(pt.X, pt.Y, fe.ActualWidth, fe.ActualHeight);
             }
             catch { }
@@ -352,7 +360,7 @@ internal sealed partial class ShellDebugAdapter
                 int count = VisualTreeHelper.GetChildrenCount(element);
                 for (int i = 0; i < count; i++)
                 {
-                    var child = WalkVisualTree(VisualTreeHelper.GetChild(element, i), depth + 1, maxDepth, visibleOnly);
+                    var child = WalkVisualTree(VisualTreeHelper.GetChild(element, i), referenceRoot, depth + 1, maxDepth, visibleOnly);
                     if (child is not null) children.Add(child);
                 }
             }

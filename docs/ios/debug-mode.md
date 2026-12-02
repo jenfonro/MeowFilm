@@ -4,6 +4,8 @@
 
 ## 1. 模块与工程边界
 
+- iOS Debug 支持 `GET /debug/v1/ui/images` 与 `images_settled` 等待，可巡检当前窗口内 Artwork、海报与小说封面加载状态；影视播放面板状态与控制通过 playback `panel` 命令提供。
+
 - **共享基础设施**：`native/MeowKit/Sources/MeowDebug`（零第三方依赖，仅依赖系统框架 `Foundation`、`CryptoKit`、`Network`、`Darwin`；UIKit 辅助代码以 `#if os(iOS)` 隔离以保持 `.macOS("15.0")` 兼容），登记于 `scripts/ios/check-source-scope.py` 的 `SHARED_TARGETS`；不反向依赖任何业务 target，不向音频/音乐依赖闭包引入视频内核依赖。
 - **App 宿主装配**：`apps/ios/Debug/` 按职责分层为 `Host/`（`MeowfilmDebugHost.swift`、`MeowfilmDebugDiagnosticsBridge.swift`）、`Navigation/`（`MeowfilmDebugNavigator.swift`）、`Inspection/`（`MeowfilmDebugInspection.swift`）与 `Actions/`（`MeowfilmDebugActions.swift`），通过 `scripts/ios/generate-ios-project.py` 的 `APPLICATION_DIRECTORIES` 纳入 `Meowfilm.xcodeproj`。
 - **生产协议零放宽**：

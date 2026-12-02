@@ -390,8 +390,8 @@ Control HTTP 监听就绪后以「写临时文件 + 原子替换」写入 `<debu
 | --- | --- | --- |
 | `GET /debug/v1/ui/state` | — | `{ target, moduleId, route, title, settingsOpen, settingsDomain, settingsSection, navigationStack: [{ target, route, title }], canGoBack, canGoForward, isBusy, statusText, isError, errorText, activeDialog: { title, message, buttons: [{ index, label, kind }] } \| null, notices: [{ id, level, message }], window: { visible, active, width, height, scale } }` |
 | `GET /debug/v1/ui/content` | `?maxItems=200&includeRaw=false` | **当前页面结构化业务投影**（见下方统一 Schema），严禁只返回空壳或截断成无意义摘要 |
-| `GET /debug/v1/ui/tree` | `?maxDepth=8&visibleOnly=true` | 低层视图树（WinUI VisualTree / UIKit ViewController+View Hierarchy）：`{ type, name, automationId, visible, enabled, bounds: { x, y, w, h }, text, children }`（仅用于布局/遮挡/可见性排错） |
-| `GET /debug/v1/ui/images` | — | 平台可选（当前 Windows 已支持）：扫描当前可见视觉树中的图像控件，返回 `{ total, settled, byState, loadingCount, loadedCount, failedCount, zeroSizeAnomalyCount, zeroSizeAnomalies, failedItems, items }` |
+| `GET /debug/v1/ui/tree` | `?maxDepth=8&visibleOnly=true&window=<name>` | 低层视图树（WinUI VisualTree / UIKit ViewController+View Hierarchy）：`{ type, name, automationId, visible, enabled, bounds: { x, y, w, h }, text, children }`（仅用于布局/遮挡/可见性排错）；`window` 支持 `main`，Windows 辅助窗包括 `film-player` / `pip` / `fullscreen` / `desktop-lyrics`。 |
+| `GET /debug/v1/ui/images` | — | Windows 与 iOS 扫描当前可见图像控件，返回 `{ total, settled, byState, loadingCount, loadedCount, failedCount, zeroSizeAnomalyCount, zeroSizeAnomalies, failedItems, items }`。 |
 | `GET /debug/v1/ui/screenshot` | `?save=true&format=png[&window=<name>]` | 直接返回 `image/png` 字节流；响应头附带 `X-Meow-Screenshot-Path`（当 `save=true` 时同步落盘至 `screenshots/`）；可选 `window` 参数由平台按需支持辅助窗口截屏（当前 Windows 支持如 `desktop-lyrics`） |
 
 #### `GET /debug/v1/ui/content` 统一页面投影结构
@@ -468,7 +468,7 @@ Control HTTP 监听就绪后以「写临时文件 + 原子替换」写入 `<debu
 | `search.submit` | `{ query, target?: "music"\|"film"\|"novel", tab? }` | 打开或复用搜索页并提交查询 |
 | `dialog.action` | `{ action: "confirm"\|"cancel"\|"dismiss"\|"button", index?, label? }` | 操作当前活动弹窗/Dialog/Sheet |
 | `setting.set` | `{ domain: "general"\|"music"\|"film"\|"novel", section?, key, value }` | 修改指定设置项并走真实保存/回执链路 |
-| `setting.action` | `{ domain, section?, command, params? }` | 触发设置页业务动作（如刷新来源、切换猫源/视频源/书源启停、检测/探测、清缓存、`export_settings`/`import_settings`、数据重置）。影视 `domain:"film"` 的 `command:"video.aggregate_images"` 使用 `params:{installationId,siteKey}`，通过原生来源设置 owner 选择聚合图片来源 |
+| `setting.action` | `{ domain, section?, command, ...commandFields }` | 平铺参数触发设置动作。影视 `domain:"film"` 支持 `cat.import`、`cat.delete`、`refresh_sources`、`video.list`、`video.set_enabled`、`video.aggregate_images`；另支持 `account.save`、`metadata.save`、`export_settings`、`import_settings`。 |
 
 各端可在 `capabilities.actions` 中声明平台扩展语义动作（例如 Windows 端的 `window.close_request`、`search.scope.*`、`dropdown.*`、`nonclient.refresh`，iOS 端的 `app.quit`，具体见对应端侧文档）。
 
@@ -491,15 +491,15 @@ Control HTTP 监听就绪后以「写临时文件 + 原子替换」写入 `<debu
 - `row_count`：`{ minRows }`，等待列表/搜索结果加载到位。
 - `playback_state`：`{ domain: "music"|"film", state: "playing"|"paused"|"stopped"|"buffering"|"ended"|"error" }`。
 - `dialog`：`{ open: true|false }`。
-- `images_settled`：平台可选（当前 Windows 已支持），等待当前可见视觉树中全部图像控件脱离 `loading` 状态并返回图像巡检摘要。
+- `images_settled`：Windows 与 iOS 等待当前可见图像脱离 `loading`；支持 `minLoaded`、`allowFailed`。
 - `log_event`：`{ cat, sub?, event?, sinceSeq? }`，等待某条日志事件实际产生并返回该事件。
 
 ### 6.6 播放与阅读直控
 
 | 方法与路径 | 说明 |
 | --- | --- |
-| `GET /debug/v1/playback/state` | 返回聚合播放态：`{ activeOwner: "music"\|"film"\|null, music: { state, track, source, quality, positionSec, durationSec, bufferedSec, mode, queueIndex, queueCount, lyricLine, lastError }, film: { state, stage, engine, title, source, episode, line, positionSec, durationSec, bufferedSec, canSeek, paused, buffering, rate, volume (0.0..1.0), pictureInPicture, pictureInPictureState, videoSize, videoTracks, audioTracks, subtitleTracks, selectedVideoTrack, selectedAudioTrack, selectedSubtitleTrack, chapters, diagnostics, lastError } }`（绝不返回原始媒体 URL、Headers 或凭据） |
-| `POST /debug/v1/playback/command` | `{ domain: "music"\|"film", command, params? }`；统一响应 `{ domain, command, state }`；支持 `play`、`pause`、`toggle`、`stop`、`next`、`previous`、`seek`（`seconds`）、`rate`、`volume`（`0.0..1.0`）、`mute`、`aspect`、`pip_start`、`pip_stop`、`retry`、`switch`、`block`、`pan`、`quality`、`mode`（循环模式）、`select_episode`（`index`/`id`）、`select_source`（`index`/`id`）、`select_line`、`select_season`（`season`/`index`/`id`）、`episodes_more`、`search_more`、`select_candidate`、`select_video_track`、`select_audio_track`、`select_subtitle_track`（`disable: true` / `id: -1` / `null` 关闭字幕）、`play_queue_index` |
+| `GET /debug/v1/playback/state` | 返回聚合播放态：`{ activeOwner: "music"\|"film"\|null, music: { state, track, source, quality, positionSec, durationSec, bufferedSec, mode, queueIndex, queueCount, lyricLine, lastError }, film: { state, stage, engine, title, source, episode, line, positionSec, durationSec, bufferedSec, canSeek, paused, buffering, rate, volume (0.0..1.0), pictureInPicture, pictureInPictureState, videoSize, videoTracks, audioTracks, subtitleTracks, selectedVideoTrack, selectedAudioTrack, selectedSubtitleTrack, chapters, diagnostics, lastError, activePanel, controlsVisible, panelOptions, activeWindow? } }`（绝不返回原始媒体 URL、Headers 或凭据；`activeWindow` 为 Windows 字段） |
+| `POST /debug/v1/playback/command` | `{ domain: "music"\|"film", command, params? }`；统一响应 `{ domain, command, state }`；支持 `play`、`pause`、`toggle`、`stop`、`next`、`previous`、`seek`（`seconds`）、`rate`、`volume`（`0.0..1.0`）、`mute`、`aspect`、`pip_start`、`pip_stop`、`retry`、`switch`、`block`、`pan`、`quality`、`mode`（循环模式）、`select_episode`（`index`/`id`）、`select_source`（`index`/`id`）、`select_line`、`select_season`（`season`/`index`/`id`）、`episodes_more`、`search_more`、`select_candidate`、`select_video_track`、`select_audio_track`、`select_subtitle_track`（`disable: true` / `id: -1` / `null` 关闭字幕）、`play_queue_index`、影视 `panel`（`panel: settings|pan|quality|none`, `open?`）。状态含 `activePanel`、`controlsVisible`、`panelOptions`；Windows 另含 `activeWindow`。 |
 | `POST /debug/v1/novel/command` | `{ command, params? }`；支持 `open_book`（`bookId`）、`start_reading`、`select_chapter`（`index`）、`next_chapter`、`prev_chapter`、`next_page`、`prev_page`、`switch_source`（`sourceIndex`/`sourceId`）、`toggle_shelf` |
 
 ### 6.7 日志、Blob、会话文件、Runtime 与 SQLite 透视
@@ -542,18 +542,24 @@ Control HTTP 监听就绪后以「写临时文件 + 原子替换」写入 `<debu
 
 | 命令 | 对应接口 / 作用 |
 | --- | --- |
+| `launch` | 启动隔离的 Windows/iOS Simulator `--debug` 会话，支持种子与就绪等待。 |
+| `registry` | 查看 Windows 登记或 iOS Simulator 占用。 |
 | `status` | 调用 `/debug/v1/health` + `/debug/v1/ui/state` 展示会话与当前页面 |
 | `caps` | 调用 `/debug/v1/capabilities` |
 | `open <target> [--section <s>] [--param k=v] [--json '<obj>'\|@<file>\|@-]` | 调用 `POST /debug/v1/nav/open` |
 | `back` / `forward` / `refresh` | 调用对应 `/debug/v1/nav/*` |
-| `state` / `content` / `tree` / `images` | 读取 `/debug/v1/ui/state`、`content`、`tree`、`images`（`images` 平台可选，当前 Windows 已支持） |
+| `state` / `content` / `tree` / `images` | 读取 `/debug/v1/ui/state`、`content`、`tree`、`images`（Windows 与 iOS） |
 | `click-item <sectionIndex> <itemIndex> [verb]` | 调用 `ui/action` (`section.item.invoke`) |
 | `click-row <index> [verb]` | 调用 `ui/action` (`list.item.invoke`) |
 | `tab <group> <indexOrId>` | 调用 `ui/action` (`tab.select`) |
 | `search <query> [--domain music\|film\|novel] [--tab <t>]` | 调用 `ui/action` (`search.submit`) |
+| `wait-search` / `wait-playback` | 按影视搜索与播放语义等待。 |
 | `wait <condition> [--timeout <ms>] [--param k=v]` | 调用 `POST /debug/v1/ui/wait` |
 | `playback [state\|play\|pause\|toggle\|stop\|next\|prev\|seek <sec>\|rate <r>\|volume <0..1>\|mute\|aspect\|pip_start\|pip_stop\|select_episode\|select_source\|select_line\|select_candidate\|select_video_track\|select_audio_track\|select_subtitle_track]` | 调用 `/debug/v1/playback/*` |
 | `novel <command> [--param k=v]` | 调用 `/debug/v1/novel/command` |
+| `batch` | 执行带动态参数、条件等待与证据收集的多步动作。 |
+| `cat-import` / `cat-wait` / `film-sites` | 管理猫源及批量影视站点启停。 |
+| `settings-export` / `settings-import` | 导出与导入设置。 |
 | `logs [cat] [-n 50] [--level ...] [--op ...] [--q ...] [--follow]` | 读取或轮询跟踪 `/debug/v1/logs/tail`（无参列分类） |
 | `blob <sha256> [--out <file>]` | 拉取 `/debug/v1/blobs/<sha256>` |
 | `invoke <method> [--json '<obj>'\|@<file>\|@-]` | 调用 `POST /debug/v1/runtime/invoke`。`@-` 从 stdin 读取一个 JSON object，适合由本机管道传递敏感配置，避免把值写进 argv 或临时文件 |
@@ -563,7 +569,7 @@ Control HTTP 监听就绪后以「写临时文件 + 原子替换」写入 `<debu
 | `pull [--session <id>] --out <dir>` | 从在线 HTTP `/debug/v1/files/*` 或离线 `devicectl` 拉取整套会话文件 |
 | `quit [--timeout <ms>]` | 正常排空关闭调试会话并等待进程退出（Windows 调用 `window.close_request` / `dialog.action`，iOS 调用 `app.quit`） |
 
-所有子命令均支持 `--json` 输出原始 JSON，便于脚本/Agent 直接消费。`open`、`action`、`wait`、`novel`、`playback` 和 `invoke` 的 JSON 参数支持内联 object、`@<file>` 与 `@-`；`@-` 只从 stdin 读取当前请求的 JSON object，适合让本机受信进程通过管道传递敏感配置，避免将值写入 argv 或临时文件。CLI 不回显 stdin 输入。Windows PowerShell 可将本机进程产生的 JSON bytes 直接管道到 `node scripts/debug.mjs <command> --json=@-`。
+全局选项包括 `--out`、`--select`、`--redact-urls`、`--expand-blobs`、`--max-bytes`、`--max-width`；`screenshot` 支持 `--max-bytes`。所有子命令均支持 `--json` 输出原始 JSON，便于脚本/Agent 直接消费。`open`、`action`、`wait`、`novel`、`playback` 和 `invoke` 的 JSON 参数支持内联 object、`@<file>` 与 `@-`；`@-` 只从 stdin 读取当前请求的 JSON object，适合让本机受信进程通过管道传递敏感配置，避免将值写入 argv 或临时文件。CLI 不回显 stdin 输入。Windows PowerShell 可将本机进程产生的 JSON bytes 直接管道到 `node scripts/debug.mjs <command> --json=@-`。
 
 ---
 

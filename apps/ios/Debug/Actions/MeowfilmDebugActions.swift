@@ -273,13 +273,25 @@ extension MeowfilmDebugNavigator {
             }
             if domain == "film" {
                 guard let resources = assembly.resources else { throw DebugAPIError.invalidState("Film resources unavailable") }
-                switch cmd {
+                do {
+                    switch cmd {
+                case "video.list":
+                    try await resources.filmSourceSettings.initialize()
+                    let snap = await resources.filmSourceSettings.snapshot
+                    let installationId = params["installationId"]?.stringValue
+                    let videos = snap.videos.filter { installationId == nil || $0.key.installationId == installationId }
+                    return .object(["videosCount": .int(videos.count), "videos": .array(videos.map { v in .object(["installationId": .string(v.key.installationId), "siteKey": .string(v.key.siteKey), "name": .string(v.name), "enabled": .bool(v.options.enabled), "searchEnabled": .bool(v.options.searchEnabled), "homeVisible": .bool(v.options.homeVisible), "aggregateImages": .bool(v.options.aggregateImages)]) })])
+                case "video.set_enabled":
+                    func keys(_ key: String) throws -> Set<String>? { guard let value = params[key] else { return nil }; guard let list = value.arrayValue else { throw DebugAPIError.invalidArgument("\(key) must be an array") }; return Set(try list.map { guard let s = $0.stringValue else { throw DebugAPIError.invalidArgument("\(key) values must be strings") }; return s }) }
+                    let videos = try await resources.filmSourceSettings.setVideosEnabled(installationId: params["installationId"]?.stringValue, onlySiteKeys: try keys("onlySiteKeys"), enableSiteKeys: try keys("enableSiteKeys"), disableSiteKeys: try keys("disableSiteKeys"))
+                    return .object(["videosCount": .int(videos.count), "videos": .array(videos.map { v in .object(["installationId": .string(v.key.installationId), "siteKey": .string(v.key.siteKey), "name": .string(v.name), "enabled": .bool(v.options.enabled), "searchEnabled": .bool(v.options.searchEnabled), "homeVisible": .bool(v.options.homeVisible), "aggregateImages": .bool(v.options.aggregateImages)]) })])
                 case "video.aggregate_images":
                     guard let installationId = params["installationId"]?.stringValue,
                           let siteKey = params["siteKey"]?.stringValue else {
                         throw DebugAPIError.invalidArgument("video.aggregate_images requires 'installationId' and 'siteKey'")
                     }
                     let key = FilmSourceKey(installationId: installationId, siteKey: siteKey)
+                    try await resources.filmSourceSettings.initialize()
                     let snapshot = await resources.filmSourceSettings.snapshot
                     guard let video = snapshot.videos.first(where: { $0.key == key }) else {
                         throw DebugAPIError.notFound("Film video source not found")
@@ -405,6 +417,14 @@ extension MeowfilmDebugNavigator {
                 default:
                     break
                 }
+                } catch let err as FilmSourceError {
+                    switch err.code {
+                    case "INVALID_ARGUMENT": throw DebugAPIError.invalidArgument(err.message)
+                    case "NOT_FOUND": throw DebugAPIError.notFound(err.message)
+                    case "STORAGE_CONFLICT", "DISABLED", "BUSY", "NOT_READY": throw DebugAPIError.invalidState(err.message)
+                    default: throw DebugAPIError.internalError(err.message)
+                    }
+                }
             }
             if domain == "music" && cmd == "clear_cache" {
                 try await assembly.clearAllMusicCaches()
@@ -429,7 +449,8 @@ extension MeowfilmDebugNavigator {
             playback.map { m.debugPlaybackState(playback: $0) }
         } ?? .null
         let filmModel = assembly?.filmMediaPlayback ?? assembly?.filmPlayback
-        let filmJSON = filmModel?.debugPlaybackState() ?? .null
+        let activePlayer = coordinator?.filmPlayer.flatMap { $0.viewIfLoaded?.window != nil ? $0 : nil }
+        let filmJSON = filmModel?.debugPlaybackState(activePanel: activePlayer?.debugActivePanel ?? "none", controlsVisible: activePlayer?.debugControlsVisible ?? false, panOptions: activePlayer?.debugPanOptionTitles ?? [], qualityOptions: activePlayer?.debugQualityOptionTitles ?? []) ?? .null
         return .object([
             "activeOwner": .optional(playback?.snapshot.owner),
             "music": musicJSON,
@@ -451,6 +472,12 @@ extension MeowfilmDebugNavigator {
             let updated = try await music.debugPerformPlaybackCommand(command, params: params, playback: playback)
             return .object(["domain": .string("music"), "command": .string(command), "state": updated])
         case "film":
+            if command == "panel" {
+                guard let panel = params["panel"]?.stringValue, ["settings", "pan", "quality", "none"].contains(panel) else { throw DebugAPIError.invalidArgument("Invalid film player panel") }
+                guard let player = coordinator?.filmPlayer, player.viewIfLoaded?.window != nil else { throw DebugAPIError.invalidState("FilmPlayerViewController is not presented") }
+                if !player.debugSetPanel(panel, open: params["open"]?.boolValue) { throw DebugAPIError.invalidState("Film player panel is unavailable") }
+                return .object(["domain": .string("film"), "command": .string("panel"), "state": playbackState()["film"] ?? .null])
+            }
             guard let film = assembly?.filmMediaPlayback ?? assembly?.filmPlayback else {
                 throw DebugAPIError.invalidState("No active film playback model")
             }

@@ -11,6 +11,8 @@ internal sealed partial class FilmDebugAdapter(FilmCapability capability) : IDeb
     ];
 
     public string DebugModuleId => capability.Id;
+    public object? GetDebugAuxiliaryWindowRoot(string window) => window.Trim().ToLowerInvariant() is "film-player" or "pip" or "fullscreen"
+        ? capability.DebugView.PlaybackViewControl.DebugPlayerWindowRoot : null;
     public IReadOnlyList<string> SupportedDebugTargets => FilmTargets;
 
     public string? DescribeCurrentTarget(bool settingsOpen, out string? settingsSection)
@@ -151,7 +153,8 @@ internal sealed partial class FilmDebugAdapter(FilmCapability capability) : IDeb
                 return await TryHandleSettingSetAsync(parameters, cancellationToken);
 
             case "setting.action":
-                return await TryHandleSettingActionAsync(parameters, cancellationToken);
+                try { return await TryHandleSettingActionAsync(parameters, cancellationToken); }
+                catch (FilmSourceException ex) { throw ex.Code switch { "INVALID_ARGUMENT" => DebugApiException.InvalidArgument(ex.Message), "NOT_FOUND" => DebugApiException.NotFound(ex.Message), "STORAGE_CONFLICT" or "DISABLED" or "BUSY" or "NOT_READY" => DebugApiException.InvalidState(ex.Message), _ => ex }; }
 
             default:
                 return null;
