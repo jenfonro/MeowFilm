@@ -74,7 +74,7 @@
 
 ## SSE 快照流
 
-`@meowfilm/runtime-bridge/sse` 的 `createSnapshotStream({ listeners, isClosed, getSequence, getSnapshot, after, signal })` 返回 `text/event-stream`、`cache-control: no-store` 的原始流结果。每帧是 `id: <sequence>\nevent: snapshot\ndata: <JSON>\n\n`，只发送 `after` 之后的最新状态，随背压合并。关闭时先摘监听再写 EOF；`dispose()` 销毁流。`GET /v1/{module}/events/{sessionId}` 路由对提供 `events(url, context)` 的模块通用，目前由 `film` 提供。`source` 的 `web.pending` 推送尚未接入，对应路径返回 404。
+`@meowfilm/runtime-bridge/sse` 的 `createSnapshotStream({ listeners, isClosed, getSequence, getSnapshot, after, signal })` 返回 `text/event-stream`、`cache-control: no-store` 的原始流结果。每帧是 `id: <sequence>\nevent: snapshot\ndata: <JSON>\n\n`，只发送 `after` 之后的最新状态，随背压合并，不发送周期心跳帧；客户端仅对响应头建立阶段设连接准入时限，流建立后不设帧间空闲超时。关闭时先摘监听再写 EOF；`dispose()` 销毁流。`GET /v1/{module}/events/{sessionId}` 路由对提供 `events(url, context)` 的模块通用，目前由 `film` 提供。`source` 的 `web.pending` 推送尚未接入，对应路径返回 404。
 
 ## 完整源码候选
 
