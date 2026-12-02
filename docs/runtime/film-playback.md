@@ -22,13 +22,13 @@ pan／metadata／film 时保持原默认三个模块。`connectFilmPlayback` 在
 变更前后比较真实 generation／revision，再通知数据、会话及媒体 owner 撤权。
 失败回执不证明磁盘变更回滚；仅展示名称变化不使有效媒体失效。
 
-稳定身份与搜索交接的共同语义见[影视契约](../common/film/search.md)，原生展示保留与
+稳定身份与搜索交接的共同语义见[影视契约](../common/film/search.md)，流规整边界、`libmpv` 清洗基准及底层标准猫源与业务协议的分层关系见[影视播放架构与会话协议](../common/film/playback.md)，原生展示保留与
 恢复边界见[页面契约](../common/pages/data-requests.md#展示与执行生命周期)；
 本文件维护 Node 协议字段、数据格式和执行事实，不复制端侧规则。
 
 协议沿用 [runtime.http.v1](runtime-bridge.md) 的请求身份和错误封闭集合；HTTP 入口开放访问，不需要启动或会话凭据。
-模块 `film`、版本 `0.1.0`、前缀 `film.`。客户端共享同一业务会话协议，
-但原生播放由各端独立实现。本文件不表示清洗器、原生格式／渲染或真流播放已完成验收。
+模块 `film`、版本 `0.1.0`、前缀 `film.`。客户端共享同一业务会话协议且运行器输出不区分客户端平台或具体播放内核，
+原生解码输出与视图合成由各端独立实现。
 
 Windows `FilmPlaybackSession` 直接消费 resolve 返回的 occurrence、candidate 和 Cat `play` 包，
 在 `MeowFilm.Media` 中按包内 URL 顺序尝试，并在首帧可见后取得 App 输出准入。
