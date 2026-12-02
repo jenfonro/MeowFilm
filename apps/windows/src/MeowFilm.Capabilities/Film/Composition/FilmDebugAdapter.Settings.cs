@@ -76,6 +76,21 @@ internal sealed partial class FilmDebugAdapter
         var sources = capability.DebugSources;
         var metadata = capability.DebugMetadata;
         var cmd = (DebugParams.GetString(parameters, "command") ?? "").Trim().ToLowerInvariant();
+        if (cmd == "video.aggregate_images")
+        {
+            var installationId = DebugParams.GetString(parameters, "installationId")
+                ?? throw DebugApiException.InvalidArgument("video.aggregate_images requires 'installationId'.");
+            var siteKey = DebugParams.GetString(parameters, "siteKey")
+                ?? throw DebugApiException.InvalidArgument("video.aggregate_images requires 'siteKey'.");
+            await sources.InitializeAsync(cancellationToken);
+            var video = sources.Videos.FirstOrDefault(item => item.Key.InstallationId == installationId &&
+                item.Key.SiteKey == siteKey) ?? throw DebugApiException.NotFound("Film video source not found.");
+            await sources.SaveVideoOptionsAsync(video.Key,
+                video.Options with { AggregateImages = true }, cancellationToken: cancellationToken);
+            fsv.SyncDebugSources();
+            return new { executed = true, domain = "film", command = cmd, installationId, siteKey,
+                aggregateImages = true };
+        }
         if (cmd == "refresh_sources")
         {
             await sources.RefreshAsync(cancellationToken);

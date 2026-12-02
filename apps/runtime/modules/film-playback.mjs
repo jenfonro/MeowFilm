@@ -93,7 +93,7 @@ export function createFilmPlaybackModule({ dataRoot, modules, nativeSettings, de
     const results = await Promise.allSettled([
       domain === 'film.video-sources' ? Promise.resolve() : data.invalidate(domain),
       service.invalidate(domain, instances),
-      search.invalidate(domain),
+      domain === 'film.video-sources' ? search.videoSourcesChanged() : search.invalidate(domain),
       domain === 'film.video-sources' ? Promise.resolve() : media.invalidate(scope => sourceMatches(scope, domain)),
     ]);
     const failure = results.find((result, index) => result.status === 'rejected' &&

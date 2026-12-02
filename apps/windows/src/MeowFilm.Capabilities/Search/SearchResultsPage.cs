@@ -15,6 +15,8 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
     private readonly SearchResultsView view;
     private readonly SearchResultsDebugAdapter debugAdapter;
     private string query = "", tab = "overview", error = "";
+    private bool canLoadMore, hasMore;
+    private string metadataStatus = "", status = "";
     private bool raw, active;
     private string? musicLocation;
     private FilmSearchSession? session;
@@ -110,18 +112,10 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
             RememberScroll(); raw = value; Changed(); PublishFilm(); RestoreScroll();
         }
     }
-    public bool CanLoadMore => session?.CanLoadMore == true;
-    public bool HasMore => session?.HasMore == true;
-    public string MetadataStatus => session?.MetadataState switch
-    {
-        FilmSearchChannelState.Error => "TMDB 请求失败",
-        FilmSearchChannelState.Loading => "TMDB 加载中…",
-        _ => ""
-    };
-    public string Status => session is null ? "" : session.Loading ? "搜索中…" :
-        session.SitesState == FilmSearchChannelState.Cancelled ? "已取消" : Cards.Count > 0 ? "" :
-        session.SitesState == FilmSearchChannelState.NoSources ? "无可用搜索来源" :
-        session.SitesState == FilmSearchChannelState.Error ? "搜索不可用" : "无搜索结果";
+    public bool CanLoadMore => canLoadMore;
+    public bool HasMore => hasMore;
+    public string MetadataStatus => metadataStatus;
+    public string Status => status;
     public Func<FilmCardItem, CancellationToken, Task>? NavigateToPlaybackAsync { get; set; }
     public Func<CancellationToken>? NavigationToken { get; set; }
     public Func<NovelBook, CancellationToken, Task>? NavigateToNovelAsync { get; set; }
@@ -336,7 +330,22 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
             shownCards = cards;
             Changed(nameof(Cards));
         }
-        foreach (string property in new[] { nameof(CanLoadMore), nameof(HasMore), nameof(MetadataStatus), nameof(Status) }) Changed(property);
+        bool nextCanLoadMore = session?.CanLoadMore == true;
+        if (canLoadMore != nextCanLoadMore) { canLoadMore = nextCanLoadMore; Changed(nameof(CanLoadMore)); }
+        bool nextHasMore = session?.HasMore == true;
+        if (hasMore != nextHasMore) { hasMore = nextHasMore; Changed(nameof(HasMore)); }
+        string nextMetadataStatus = session?.MetadataState switch
+        {
+            FilmSearchChannelState.Error => "TMDB 请求失败",
+            FilmSearchChannelState.Loading => "TMDB 加载中…",
+            _ => ""
+        };
+        if (metadataStatus != nextMetadataStatus) { metadataStatus = nextMetadataStatus; Changed(nameof(MetadataStatus)); }
+        string nextStatus = session is null ? "" : session.Loading ? "搜索中…" :
+            session.SitesState == FilmSearchChannelState.Cancelled ? "已取消" : Cards.Count > 0 ? "" :
+            session.SitesState == FilmSearchChannelState.NoSources ? "无可用搜索来源" :
+            session.SitesState == FilmSearchChannelState.Error ? "搜索不可用" : "无搜索结果";
+        if (status != nextStatus) { status = nextStatus; Changed(nameof(Status)); }
     }
     private void RefreshTabs()
     {
@@ -352,14 +361,12 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
     private void RestoreScroll()
     {
         if (!active || tab is not ("film" or "novel")) return;
-        long operation = submission;
-        view.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        if (tab == "film") view.RestoreFilmScroll(raw ? rawScroll : aggregateScroll);
+        else if (Math.Abs(view.NovelScroll.VerticalOffset - novelScroll) >= .5)
         {
-            if (active && tab == "film" && operation == submission)
-                view.RestoreFilmScroll(raw ? rawScroll : aggregateScroll);
-            if (active && tab == "novel" && operation == submission)
-                view.NovelScroll.ChangeView(null, novelScroll, null, true);
-        });
+            view.NovelScroll.UpdateLayout();
+            view.NovelScroll.ChangeView(null, novelScroll, null, true);
+        }
     }
     private void Changed([CallerMemberName] string? name = null) => PropertyChanged?.Invoke(this, new(name));
 }

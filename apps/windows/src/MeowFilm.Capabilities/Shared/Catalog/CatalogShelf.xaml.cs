@@ -25,7 +25,7 @@ public partial class CatalogShelf : UserControl
         Cards.SetArtworkItemKeySelector(item => ((ICatalogCardDisplay)item).Id);
         Cards.SetArtworkItemResourcesSelector(item =>
             item is ICatalogCardDisplay { NovelBook: null, Poster.Length: > 0 } card
-                ? FilmPlaybackPoster.ArtworkResources(card.Poster)
+                ? FilmPlaybackPoster.ArtworkResources(card.Poster, card.Id)
                 : []);
     }
 
@@ -38,7 +38,8 @@ public partial class CatalogShelf : UserControl
         var (target, gap) = Cards.LayoutMetrics();
         var (_, pitch) = Shelf.MeasureCards(Math.Max(0, availableSize.Width - Cards.Margin.Left - Cards.Margin.Right), target, gap);
         double cardWidth = Round(Math.Clamp(Round(Math.Max(1, pitch)) - Round(gap), 0, 176));
-        return new(measured.Width, Math.Max(measured.Height, Round(cardWidth * 1.5) + Round(9) + Round(21)));
+        return new(measured.Width, Math.Max(measured.Height,
+            FilmCard.MeasureHeight(cardWidth, includeSubtitle: false, scale, UseLayoutRounding)));
     }
 
     private void SyncBindings()

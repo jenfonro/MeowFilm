@@ -51,7 +51,7 @@
  <Style x:Key="Settings.ListSurface" TargetType="Border" BasedOn="{StaticResource Settings.PopupSurface}"><Setter Property="Padding" Value="6"/></Style>
  <Style x:Key="Settings.RowDivider" TargetType="Border"><Setter Property="BorderThickness" Value="0,0,0,1"/><Setter Property="BorderBrush" Value="{ThemeResource MeowFilm.Brush.Border}"/></Style>
  <Style x:Key="Settings.ListHeader" TargetType="TextBlock" BasedOn="{StaticResource Settings.Subtitle}"/>
- <Style x:Key="Settings.List" TargetType="ListView">
+ <Style x:Key="Settings.List" TargetType="ListView" BasedOn="{StaticResource MeowFilm.ListView}">
   <Setter Property="Background" Value="Transparent"/><Setter Property="BorderThickness" Value="0"/><Setter Property="Padding" Value="0"/>
   <Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="ScrollViewer.VerticalScrollMode" Value="Disabled"/>
   <Setter Property="ScrollViewer.HorizontalScrollMode" Value="Disabled"/>

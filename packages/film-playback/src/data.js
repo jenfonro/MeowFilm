@@ -32,8 +32,9 @@ const sourceErrorCodes = {
   ALREADY_EXISTS: 'CAT_FAILURE', SERVICE_EXISTS: 'CAT_FAILURE', ROLLBACK_UNAVAILABLE: 'UNSUPPORTED_OPERATION',
 };
 const safeError = error => fail(error?.name === 'AbortError' ? 'CANCELLED'
-  : Object.hasOwn(sourceErrorCodes, error?.code) ? sourceErrorCodes[error.code]
-    : typeof error?.code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(error.code) ? error.code : 'UPSTREAM_ERROR');
+  : error?.code === 'UPSTREAM_HTTP_ERROR' && error?.statusCode === 404 ? 'UNSUPPORTED_OPERATION'
+    : Object.hasOwn(sourceErrorCodes, error?.code) ? sourceErrorCodes[error.code]
+      : typeof error?.code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(error.code) ? error.code : 'UPSTREAM_ERROR');
 const accountDependency = (provider, revision) => ({ kind: 'account', domain: provider,
   ...(revision === undefined ? {} : { revision }) });
 

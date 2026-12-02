@@ -10,7 +10,6 @@ public sealed class FilmSearchService : IAsyncDisposable
 {
     private const int MaxObserveReconnectAttempts = 3;
     private readonly Func<CancellationToken, Task<RuntimeConnection>> capture;
-    private readonly FilmSourceService sources;
     private readonly OwnerDispatcher dispatcher = OwnerDispatcher.Current;
     private readonly List<FilmSearchSession> sessions = [];
     private bool stopping, closed;
@@ -18,11 +17,9 @@ public sealed class FilmSearchService : IAsyncDisposable
     public FilmSearchSession? Current { get; private set; }
     public event EventHandler? Changed;
 
-    public FilmSearchService(Func<CancellationToken, Task<RuntimeConnection>> capture,
-        FilmSourceService sources)
+    public FilmSearchService(Func<CancellationToken, Task<RuntimeConnection>> capture)
     {
         this.capture = capture;
-        this.sources = sources;
     }
 
     public FilmSearchSession Start(string query, CancellationToken token = default)
@@ -108,8 +105,6 @@ public sealed class FilmSearchService : IAsyncDisposable
         await Task.Yield();
         try
         {
-            if (!CanPublish(session)) return;
-            await sources.ReadSearchSourcesAsync(session.Execution.Token);
             if (!CanPublish(session)) return;
             var connection = session.Connection = await capture(session.Execution.Token);
             if (!CanPublish(session)) return;

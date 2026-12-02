@@ -373,7 +373,15 @@ export function createSessionCandidates(ctx) {
         }
         return true;
       } catch (error) {
-        if (admitted()) state.error = codeOf(error);
+        if (admitted()) {
+          const code = codeOf(error);
+          if (code === 'UNSUPPORTED_OPERATION' || code === 'CAPABILITY_UNAVAILABLE') {
+            state.completed = true;
+            state.error = null;
+          } else {
+            state.error = code;
+          }
+        }
         return false;
       } finally {
         state.loading = false; delete state.work;

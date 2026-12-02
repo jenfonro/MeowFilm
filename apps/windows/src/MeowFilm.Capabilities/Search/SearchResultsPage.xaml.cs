@@ -3,7 +3,6 @@ using System.Collections.Specialized;
 using System.ComponentModel;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Windows.Foundation;
 using MeowFilm.Desktop;
 
 namespace MeowFilm.Capabilities;
@@ -57,10 +56,7 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
     public SearchResultsPage Page => page;
     public ObservableCollection<NovelSearchStatusItem> NovelStatuses { get; } = [];
     public ObservableCollection<NovelSearchCardItem> NovelCardItems { get; } = [];
-    private bool cardSizeUpdateQueued;
     private int filmColumns = 1;
-    private IDisposable? filmVisibility;
-    private FilmGeometryAnchor? hiddenAnchor;
     private bool novelBooksDirty = true, novelStatesDirty = true;
     internal ScrollViewer? FilmScroll => DesktopVisual.Descendant<ScrollViewer>(FilmItems);
 
@@ -70,14 +66,12 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
         InitializeComponent();
         MeowFilm.Desktop.Artwork.ArtworkItemsScope.SetItemKeySelector(FilmItems, item => ((FilmSearchCardItem)item).Id);
         MeowFilm.Desktop.Artwork.ArtworkItemsScope.SetItemResourcesSelector(FilmItems,
-            item => FilmPlaybackPoster.ArtworkResources(((FilmSearchCardItem)item).Poster));
+            item => FilmPlaybackPoster.ArtworkResources(((FilmSearchCardItem)item).Poster, ((FilmSearchCardItem)item).Id));
         Loaded += (_, _) =>
         {
             page.PropertyChanged -= PageChanged;
             page.PropertyChanged += PageChanged;
-            filmVisibility?.Dispose();
-            filmVisibility = DesktopVisual.ObserveVisibility(FilmItems, FilmVisibilityChanged);
-            SizeFilmCards();
+            ApplyFilmCardMetrics();
             if (page.Novel is { } module)
             {
                 module.Search.Books.CollectionChanged -= NovelBooksChanged;
@@ -92,9 +86,6 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
         {
             if (IsLoaded) return;
             page.PropertyChanged -= PageChanged;
-            filmVisibility?.Dispose();
-            filmVisibility = null;
-            hiddenAnchor = null;
             if (page.Novel is { } module)
             {
                 module.Search.Books.CollectionChanged -= NovelBooksChanged;
@@ -110,106 +101,43 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
             NoticeOutlet.Post(this, page.Error, page);
     }
 
-    private void FilmVisibilityChanged(bool visible)
-    {
-        if (visible) { SizeFilmCards(); return; }
-        if (FilmItems.ItemsPanelRoot is not ItemsWrapGrid panel || FilmScroll is not { } scroll ||
-            FilmItems.ItemsSource is not { } source || !double.IsFinite(panel.ItemHeight) || panel.ItemHeight <= 0) return;
-        hiddenAnchor = new(source, filmColumns, scroll.VerticalOffset / panel.ItemHeight,
-            scroll.VerticalOffset > 0 && Math.Abs(scroll.ScrollableHeight - scroll.VerticalOffset) < .5);
-    }
-
     internal void RestoreFilmScroll(double offset)
     {
-        hiddenAnchor = null;
-        FilmScroll?.ChangeView(null, offset, null, true);
+        if (FilmScroll is not { } scroll || Math.Abs(scroll.VerticalOffset - offset) < .5) return;
+        FilmItems.UpdateLayout();
+        scroll.ChangeView(null, offset, null, true);
     }
 
-    private void Film_SizeChanged(object sender, SizeChangedEventArgs e) => SizeFilmCards();
+    private void Film_SizeChanged(object sender, SizeChangedEventArgs e) => ApplyFilmCardMetrics();
+    private void FilmPanel_Loaded(object sender, RoutedEventArgs e) => ApplyFilmCardMetrics();
 
-    private void Film_ContainerChanging(ListViewBase sender, ContainerContentChangingEventArgs e)
+    private void ApplyFilmCardMetrics()
     {
-        if (!e.InRecycleQueue)
-            e.RegisterUpdateCallback((_, args) => MeasureRealizedFilmCard(args.ItemContainer));
-    }
-
-    private void MeasureRealizedFilmCard(Microsoft.UI.Xaml.Controls.Primitives.SelectorItem container)
-    {
-        if (!IsLoaded || !DesktopVisual.IsVisible(FilmItems)) return;
-        if (hiddenAnchor is not null || FilmItems.ItemsPanelRoot is not ItemsWrapGrid panel || FilmItems.ActualWidth <= 0)
-        {
-            SizeFilmCards();
-            return;
-        }
-        var (columns, pitch) = Shelf.MeasureCards(Math.Max(0, FilmItems.ActualWidth - 36), 180, 36);
-        if (panel.ItemWidth != pitch || filmColumns != columns || !double.IsFinite(panel.ItemHeight) || panel.ItemHeight <= 0)
-        {
-            SizeFilmCards();
-            return;
-        }
-        if (DesktopVisual.Descendant<FilmCard>(container) is not { } card) return;
-        double width = Math.Max(0, pitch - 36);
-        card.Measure(new Size(width, double.PositiveInfinity));
-        if (card.DesiredSize.Height + 36 > panel.ItemHeight) SizeFilmCards();
-    }
-
-    private void SizeFilmCards()
-    {
-        if (cardSizeUpdateQueued) return;
-        cardSizeUpdateQueued = DispatcherQueue.TryEnqueue(UpdateFilmCardSize);
-    }
-
-    private void UpdateFilmCardSize()
-    {
-        cardSizeUpdateQueued = false;
-        if (!IsLoaded || !DesktopVisual.IsVisible(FilmItems)) return;
-        if (hiddenAnchor is not null) FilmItems.UpdateLayout();
         if (FilmItems.ItemsPanelRoot is not ItemsWrapGrid panel || FilmItems.ActualWidth <= 0) return;
-        // The native cell owns the trailing gap; the grid margin returns the last gap
-        // to the page. Its columns must fit the viewport, not grow it by another gap.
+        double scale = XamlRoot?.RasterizationScale ?? 1d;
         var (columns, pitch) = Shelf.MeasureCards(Math.Max(0, FilmItems.ActualWidth - 36), 180, 36);
         double width = Math.Max(0, pitch - 36);
-        double height = panel.ItemWidth == pitch && double.IsFinite(panel.ItemHeight) ? panel.ItemHeight : 0;
-        // Measure outside the layout callback, using the real card's typography and
-        // optional subtitle. A fixed estimate changes both the row gap and extent.
-        foreach (var child in panel.Children)
-        {
-            int index = FilmItems.IndexFromContainer(child);
-            if (index < 0 || index < panel.FirstCacheIndex || index > panel.LastCacheIndex) continue;
-            if (DesktopVisual.Descendant<FilmCard>(child) is not { } card) continue;
-            card.Measure(new Size(width, double.PositiveInfinity));
-            height = Math.Max(height, card.DesiredSize.Height + 36);
-        }
-        if (height == 0)
-        {
-            if (panel.ItemWidth != pitch) panel.ItemWidth = pitch;
-            return;
-        }
-        var hidden = hiddenAnchor;
-        hiddenAnchor = null;
+        double gap = FilmItems.UseLayoutRounding && scale > 0 ? Math.Floor(36 * scale + 0.5) / scale : 36;
+        double height = FilmCard.MeasureHeight(width, includeSubtitle: true, scale, FilmItems.UseLayoutRounding) + gap;
         if (panel.ItemWidth == pitch && panel.ItemHeight == height && filmColumns == columns) return;
-        if (FilmScroll is not { } scroll)
-        {
-            if (panel.ItemWidth != pitch) panel.ItemWidth = pitch;
-            if (panel.ItemHeight != height) panel.ItemHeight = height;
-            filmColumns = columns;
-            return;
-        }
-        double row = double.IsFinite(panel.ItemHeight) && panel.ItemHeight > 0 ? scroll.VerticalOffset / panel.ItemHeight : 0;
+
+        bool hadMetrics = double.IsFinite(panel.ItemHeight) && panel.ItemHeight > 0 && filmColumns > 0;
+        var scroll = FilmScroll;
+        double row = hadMetrics && scroll is not null ? scroll.VerticalOffset / panel.ItemHeight : 0;
         int anchor = (int)Math.Floor(row) * filmColumns;
-        bool atEnd = scroll.VerticalOffset > 0 && Math.Abs(scroll.ScrollableHeight - scroll.VerticalOffset) < .5;
-        if (hidden is not null && ReferenceEquals(hidden.Source, FilmItems.ItemsSource))
-        {
-            row = hidden.Row;
-            anchor = (int)Math.Floor(row) * hidden.Columns;
-            atEnd = hidden.AtEnd;
-        }
+        bool atEnd = hadMetrics && scroll is not null && scroll.VerticalOffset > 0 &&
+            Math.Abs(scroll.ScrollableHeight - scroll.VerticalOffset) < .5;
+
         if (panel.ItemWidth != pitch) panel.ItemWidth = pitch;
         if (panel.ItemHeight != height) panel.ItemHeight = height;
         filmColumns = columns;
-        FilmItems.UpdateLayout();
-        double offset = atEnd ? scroll.ScrollableHeight : (anchor / columns + row - Math.Floor(row)) * height;
-        scroll.ChangeView(null, offset, null, true);
+
+        if (hadMetrics && scroll is { VerticalOffset: > 0 })
+        {
+            FilmItems.UpdateLayout();
+            double offset = atEnd ? scroll.ScrollableHeight : (anchor / columns + row - Math.Floor(row)) * height;
+            scroll.ChangeView(null, offset, null, true);
+        }
     }
 
     public DesktopHeaderContribution Header => new("") { SearchTargetId = page.SelectedTarget, SearchContextId = page.SelectedTab };
@@ -306,8 +234,6 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
         MusicHost.Content = null;
         page.Music.Presentation.Page.ProjectSearchResults(false);
     }
-
-    private sealed record FilmGeometryAnchor(object Source, int Columns, double Row, bool AtEnd);
 
     private async void Tab_Click(object sender, RoutedEventArgs e)
     {

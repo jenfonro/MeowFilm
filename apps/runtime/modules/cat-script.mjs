@@ -16,9 +16,15 @@ const sourceURL = value => {
   try { url = new URL(value); } catch { requireValue(false); }
   requireValue(['http:', 'https:'].includes(url.protocol));
 };
-const failure = error => ({ ok: false, contract: catScriptContract,
-  code: error instanceof ScriptHostError && typeof error.code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(error.code)
-    ? error.code : 'SCRIPT_EXCEPTION' });
+const failure = error => {
+  const reply = { ok: false, contract: catScriptContract,
+    code: error instanceof ScriptHostError && typeof error.code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(error.code)
+      ? error.code : 'SCRIPT_EXCEPTION' };
+  if (error instanceof ScriptHostError && Number.isInteger(error.statusCode)) {
+    Object.defineProperty(reply, 'statusCode', { value: error.statusCode });
+  }
+  return reply;
+};
 const success = value => ({ ok: true, contract: catScriptContract, value: value ?? null });
 
 /** Passive Cat protocol owner; the caller owns its data-root and session. */

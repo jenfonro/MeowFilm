@@ -23,6 +23,7 @@ public partial class FilmCard : UserControl
     private INotifyPropertyChanged? observed;
     private object? boundContext;
     public ICatalogCardDisplay? Item => DataContext as ICatalogCardDisplay;
+    public string CardId => Item?.Id ?? "";
     public string CardTitle => Item?.Title ?? "";
     public string PosterAddress => Item?.NovelBook is null ? Item?.Poster ?? "" : "";
     public NovelBook? NovelBook => Item?.NovelBook;
@@ -36,6 +37,15 @@ public partial class FilmCard : UserControl
     public Visibility TextBadgeVisibility => Item is { HasTextBadge: true, HasScore: false } ? Visibility.Visible : Visibility.Collapsed;
     public string CardSubtitle => Item?.Subtitle ?? "";
     public Visibility SubtitleVisibility => Item?.HasSubtitle == true ? Visibility.Visible : Visibility.Collapsed;
+
+    internal static double MeasureHeight(double cardWidth, bool includeSubtitle, double scale = 1d, bool useLayoutRounding = false)
+    {
+        double Round(double value) => useLayoutRounding && scale > 0 ? Math.Floor(value * scale + 0.5) / scale : value;
+        double width = Math.Max(0, Round(cardWidth));
+        double height = Round(width * 1.5) + Round(9) + Round(21);
+        if (includeSubtitle) height += Round(3) + Round(21);
+        return height;
+    }
 
     public FilmCard()
     {

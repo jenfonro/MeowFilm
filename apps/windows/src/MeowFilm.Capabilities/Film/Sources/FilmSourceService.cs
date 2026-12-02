@@ -98,28 +98,6 @@ public sealed partial class FilmSourceService : IAsyncDisposable
     public string? RuntimeError => Volatile.Read(ref runtimeError);
     public event EventHandler? Changed;
 
-    public Task<IReadOnlyList<FilmSearchSource>> ReadSearchSourcesAsync(CancellationToken token) =>
-        RunAsync(async ct =>
-        {
-            await InManagementAsync(() => SynchronizeAsync(ct), ct).ConfigureAwait(false);
-            await AwaitStartupAsync(ct).ConfigureAwait(false);
-            return CurrentSearchSources;
-        }, token);
-
-    public IReadOnlyList<FilmSearchSource> CurrentSearchSources
-    {
-        get
-        {
-            var current = Volatile.Read(ref snapshot);
-            return Array.AsReadOnly(current.Videos
-                .Where(site => site.Options.Enabled && site.Options.SearchEnabled &&
-                    site.Actions.Contains("search", StringComparer.Ordinal))
-                .Join(current.Cats, site => site.Key.InstallationId, cat => cat.InstallationId,
-                    (site, cat) => new FilmSearchSource(cat, site), StringComparer.Ordinal)
-                .Where(source => source.Cat.CanDetect).ToArray());
-        }
-    }
-
     public Task InitializeAsync(CancellationToken cancellationToken = default) =>
         RunAsync(token => InStateAsync(LoadAsync, token), cancellationToken);
 
