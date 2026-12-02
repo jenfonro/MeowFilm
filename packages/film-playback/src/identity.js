@@ -7,6 +7,11 @@ export const requireValue = (value, code = 'INVALID_REQUEST') => { if (!value) t
 export const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 export const text = value => typeof value === 'string' ? value.trim() : '';
 export const isIdentifier = value => !!text(value) || Number.isSafeInteger(value);
+export function playbackTime(value) {
+  const number = isRawJSON(value) ? Number(value.rawJSON) : value;
+  requireValue(Number.isFinite(number) && number >= 0);
+  return number;
+}
 export const clone = value => value === undefined ? undefined : cloneJSONValue(value);
 export function fields(value, keys) {
   requireValue(object(value));
@@ -71,7 +76,7 @@ export const nativeMediaErrorCodes = new Set([
   'MEDIA_SUBTITLE_UNAVAILABLE', 'MEDIA_NATIVE_UNAVAILABLE', 'MEDIA_OPEN_FAILED', 'MEDIA_PLAYBACK_FAILED',
   'MEDIA_COMMAND_FAILED', 'MEDIA_RELEASE_FAILED', 'MEDIA_DISPATCHER_UNAVAILABLE',
   'MEDIA_WRONG_THREAD', 'MEDIA_DISPOSED', 'MEDIA_SUPERSEDED',
-  'MEDIA_INPUT_INVALID', 'MEDIA_FORMAT_UNSUPPORTED', 'MEDIA_DECODING_FAILED',
+  'MEDIA_INPUT_INVALID', 'MEDIA_DRM_UNSUPPORTED', 'MEDIA_FORMAT_UNSUPPORTED', 'MEDIA_DECODING_FAILED',
   'MEDIA_OUTPUT_FAILED', 'MEDIA_SEEK_FAILED', 'MEDIA_DECRYPTION_FAILED',
   'FILM_FORMAT_UNSUPPORTED', 'FILM_ENCRYPTION_UNSUPPORTED', 'FILM_DECODE_FAILED',
   'FILM_AUDIO_FAILED', 'FILM_RENDER_FAILED', 'FILM_HDR_DISPLAY_UNSUPPORTED',

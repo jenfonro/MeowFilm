@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# All paths come from the checked driver, not ambient GCC/MSVC or the VLC builder.
 source_dir=$(cygpath -u "$1")
 build_dir=$(cygpath -u "$2")
 prefix=$(cygpath -u "$3")
@@ -29,13 +28,13 @@ meson_cmd() {
 
 pkg_config() {
     if [[ -n "${MFK_PKG_PERL:-}" ]]; then
-        if [[ "$MFK_PKG_CONFIG" == *.bat ]]; then
+        if [[ "${MFK_PKG_CONFIG:?}" == *.bat ]]; then
             "$MFK_PKG_PERL" -x "$MFK_PKG_CONFIG" "$@"
         else
-            "$MFK_PKG_PERL" "$MFK_PKG_CONFIG" "$@"
+            "$MFK_PKG_PERL" "${MFK_PKG_CONFIG:?}" "$@"
         fi
     else
-        "$MFK_PKG_CONFIG" "$@"
+        "${MFK_PKG_CONFIG:?}" "$@"
     fi
 }
 export -f pkg_config
@@ -48,11 +47,11 @@ cmake_build() {
     "$MFK_CMAKE" -S "$(cygpath -m "$project")" -B "$(cygpath -m "$build_dir/$name")" \
         -G Ninja "-DCMAKE_MAKE_PROGRAM=$MFK_NINJA" \
         "-DCMAKE_C_COMPILER=$MFK_CC" "-DCMAKE_CXX_COMPILER=$MFK_CXX" \
-        "-DCMAKE_RC_COMPILER=$MFK_WINDRES" "-DCMAKE_BUILD_TYPE=$configuration" \
+        "-DCMAKE_RC_COMPILER=$MFK_WINDRES" \
         "-DCMAKE_INSTALL_PREFIX=$(cygpath -m "$prefix")" -DCMAKE_INSTALL_LIBDIR=lib \
-        "-DCMAKE_PREFIX_PATH=$(cygpath -m "$prefix")" -DBUILD_SHARED_LIBS=OFF -DBUILD_TESTING=OFF \
-        -DCMAKE_C_FLAGS=-D_WIN32_WINNT=0x0A00 \
-        -DCMAKE_CXX_FLAGS=-D_WIN32_WINNT=0x0A00 \
+        "-DCMAKE_PREFIX_PATH=$(cygpath -m "$prefix")" \
+        -DBUILD_SHARED_LIBS=OFF -DBUILD_TESTING=OFF \
+        -DCMAKE_C_FLAGS=-D_WIN32_WINNT=0x0A00 -DCMAKE_CXX_FLAGS=-D_WIN32_WINNT=0x0A00 \
         '-DCMAKE_EXE_LINKER_FLAGS=-static -static-libgcc -static-libstdc++' "$@"
     "$MFK_CMAKE" --build "$(cygpath -m "$build_dir/$name")" --parallel "$jobs"
     "$MFK_CMAKE" --install "$(cygpath -m "$build_dir/$name")"
@@ -63,18 +62,37 @@ meson_build() {
     shift
     local buildtype=release
     [[ "$configuration" != Debug ]] || buildtype=debug
-    if [[ -f "$build_dir/$name/meson-private/coredata.dat" ]]; then
-        meson_cmd setup --reconfigure "$(cygpath -m "$build_dir/$name")" \
-            "$(cygpath -m "$source_dir/$name")" "$@"
+    local build="$build_dir/$name"
+    if [[ -f "$build/meson-private/coredata.dat" ]]; then
+        meson_cmd setup --reconfigure "$(cygpath -m "$build")" "$(cygpath -m "$source_dir/$name")" "$@"
     else
-        meson_cmd setup "$(cygpath -m "$build_dir/$name")" "$(cygpath -m "$source_dir/$name")" \
+        meson_cmd setup "$(cygpath -m "$build")" "$(cygpath -m "$source_dir/$name")" \
             "--native-file=$(cygpath -m "$build_dir/native.ini")" \
             "--prefix=$(cygpath -m "$prefix")" --libdir=lib "--buildtype=$buildtype" \
-            --default-library=static --wrap-mode=nodownload -Dprefer_static=true -Dauto_features=disabled "$@"
+            --default-library=static --wrap-mode=nodownload -Dprefer_static=true \
+            -Dauto_features=disabled "$@"
     fi
-    local targets=()
-    # The unused amalgamation generators exceed CreateProcess's argument limit.
-    [[ "$name" != harfbuzz ]] || targets=(harfbuzz harfbuzz-subset)
-    meson_cmd compile -C "$(cygpath -m "$build_dir/$name")" -j "$jobs" "${targets[@]}"
-    meson_cmd install -C "$(cygpath -m "$build_dir/$name")" --no-rebuild
+    meson_cmd compile -C "$(cygpath -m "$build")" -j "$jobs"
+    meson_cmd install -C "$(cygpath -m "$build")" --no-rebuild
 }
+
+meson_build_prefix() {
+    local name=$1
+    local install_prefix=$2
+    shift 2
+    local buildtype=release
+    [[ "$configuration" != Debug ]] || buildtype=debug
+    local build="$build_dir/$name"
+    if [[ -f "$build/meson-private/coredata.dat" ]]; then
+        meson_cmd setup --reconfigure "$(cygpath -m "$build")" "$(cygpath -m "$source_dir/$name")" "$@"
+    else
+        meson_cmd setup "$(cygpath -m "$build")" "$(cygpath -m "$source_dir/$name")" \
+            "--native-file=$(cygpath -m "$build_dir/native.ini")" \
+            "--prefix=$(cygpath -m "$install_prefix")" --libdir=lib "--buildtype=$buildtype" \
+            --default-library=shared --wrap-mode=nodownload -Dprefer_static=true \
+            -Dauto_features=disabled "$@"
+    fi
+    meson_cmd compile -C "$(cygpath -m "$build")" -j "$jobs"
+    meson_cmd install -C "$(cygpath -m "$build")" --no-rebuild
+}
+

@@ -874,113 +874,47 @@ audio traits are not enabled by this package.
 `WTFPL-2.0.txt` and `dav1d-BSD-2-Clause.txt` preserve the additional notices,
 while reusing the existing GNU/MIT bodies in `LGPL-2.1-only.txt` and
 `libxml2-MIT.txt`. The iOS resource list includes those shared texts without
-coupling to Windows `FilmKernel-THIRD-PARTY-NOTICES.txt`.
+coupling to Windows-only kernel notices.
 The upstream framework metadata correction, precise inputs and accepted
 device/simulator/macOS slices are documented in `native/AetherKernel/README.md`.
 Prepared binaries and metadata checks are not a reproduced source build,
 verified playback result or a declaration of redistribution compliance.
 
-## Windows film playback kernel — independent native C/C++ implementation
+## Windows film playback kernels
 
-`apps/windows/native/FilmKernel/` is the movie-only native kernel (C ABI v3)
-under GPL-3.0-only (`GPL-3.0-only.txt`). Historically informed by KSPlayer
-(`d0d063ab1f045735129b6617591ad2148d88d5db`, GPLv3), it is now an independent
-Windows C/C++ implementation with D3D11 + `libplacebo` adaptive HDR/SDR output,
-WASAPI clock/hot-plug/wall-clock fallback, libass subtitle rendering and DOVI
-composition. It does not link libVLC, libmpv or the independent Windows music
-playback owner.
+### MpvKernel — `libmpv` 0.42.0
 
-The authoritative 17-source inventory, exact archive URLs/SHA-256, upstream
-license-file SHA-256, source-tree identities and checked local build inputs are
-in `apps/windows/native/FilmKernel/film-kernel.lock.json`. The following source
-revisions are fixed; a tag below is not permission to substitute a newer tag.
+`apps/windows/native/MpvKernel/` locks upstream `mpv` 0.42.0
+(`b985c3634ef056b185e3f13c7ac597b3611f5774`) and the native dependencies used
+to build the Windows `libmpv-2.dll`. The build uses mpv's LGPL-2.1-or-later
+mode (`-Dgpl=false -Dlibmpv=true`), static FFmpeg 8.1.2, libplacebo 7.387.0,
+libass 0.17.4, shaderc, SPIRV-Tools, SPIRV-Headers and SPIRV-Cross. The resulting
+library is configured for native D3D11 rendering and WASAPI output; it is
+loaded by the WinUI application. This kernel does not replace the independent
+Windows music playback owner.
 
-| Source | Fixed version/revision and upstream | License and use |
-| --- | --- | --- |
-| FFmpeg | [8.1.2, `38b88335f99e76ed89ff3c93f877fdefce736c13`](https://github.com/FFmpeg/FFmpeg/tree/38b88335f99e76ed89ff3c93f877fdefce736c13) | LGPL-2.1-or-later; avformat/avcodec/avutil/avfilter/swresample/swscale |
-| libplacebo | [7.387.0, `v7.387.0`](https://github.com/haasn/libplacebo/tree/v7.387.0) | LGPL-2.1-or-later; D3D11 shaders, HDR color mapping, DOVI reshape and enhancement-layer composition |
-| libass | [0.17.4](https://github.com/libass/libass/tree/0.17.4) | ISC; subtitle rendering with the Windows DirectWrite font provider and libunibreak CJK line-breaking |
-| libunibreak | [6.1, `libunibreak_6_1`](https://github.com/adah1972/libunibreak/releases/tag/libunibreak_6_1) | zlib; Unicode line-breaking for libass CJK subtitles (`zlib-LICENSE.txt`, copyrights in `FilmKernel-THIRD-PARTY-NOTICES.txt`) |
-| FreeType | [2.14.1, `VER-2-14-1`](https://github.com/freetype/freetype/tree/VER-2-14-1) | GPL-2.0-or-later alternative selected for this GPLv3 derivative; separate contributed-file notices retained |
-| FriBidi | [1.0.16, `v1.0.16`](https://github.com/fribidi/fribidi/tree/v1.0.16) | LGPL-2.1-or-later; bidirectional text and shaping |
-| HarfBuzz | [11.5.1](https://github.com/harfbuzz/harfbuzz/tree/11.5.1) | Old MIT; text shaping, with the separate Microsoft USE notice |
-| dav1d | [1.5.3](https://github.com/videolan/dav1d/tree/1.5.3) | BSD-2-Clause; AV1 software decoding |
-| glslang | [15.1.0](https://github.com/KhronosGroup/glslang/tree/15.1.0) | Upstream mixed BSD/MIT/Apache/GPL-with-Bison-exception and NVIDIA notices; runtime shader compilation |
-| SPIRV-Cross | [1.4.309.0, `vulkan-sdk-1.4.309.0`](https://github.com/KhronosGroup/SPIRV-Cross/tree/vulkan-sdk-1.4.309.0) | Apache-2.0 alternative selected for library code; Khronos SPIR-V header notice retained; shader translation |
-| fast_float | [`97b54ca9e75f5303507699d27c6b4f4efe4641a1`](https://github.com/fastfloat/fast_float/tree/97b54ca9e75f5303507699d27c6b4f4efe4641a1) | Apache-2.0 alternative selected; header dependency of libplacebo |
-| libxml2 | [2.14.6, `v2.14.6`](https://github.com/GNOME/libxml2/tree/v2.14.6) | MIT-style; DASH XML parsing; existing `libxml2-MIT.txt` also preserves dict/list notices |
-| zlib | [1.3.1, `v1.3.1`](https://github.com/madler/zlib/tree/v1.3.1) | zlib; existing `zlib-LICENSE.txt` is the exact locked text |
-| bzip2 | [1.0.8](https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz) | bzip2 license; libbzip2 compression support |
-| XZ Utils | [5.8.1, `v5.8.1`](https://github.com/tukaani-project/xz/tree/v5.8.1) | 0BSD for liblzma; command-line tools, scripts and their GPL/LGPL components are not shipped by this kernel |
-| Jinja | [`15206881c006c79667fe5154fe80c01c65410679`](https://github.com/pallets/jinja/tree/15206881c006c79667fe5154fe80c01c65410679) | BSD-3-Clause; libplacebo build-time template generator, not a runtime Python dependency |
-| MarkupSafe | [`297fc8e356e6836a62087949245d09a28e9f1b13`](https://github.com/pallets/markupsafe/tree/297fc8e356e6836a62087949245d09a28e9f1b13) | BSD-3-Clause; Jinja build dependency, not shipped Python code |
+The authoritative source/archive hashes, upstream license-file hashes, source
+tree identities and the local FFmpeg/HarfBuzz source adaptations are in
+`apps/windows/native/MpvKernel/mpv-kernel.lock.json`. Fixed shader inputs are
+mpv v0.42.0, shaderc/SPIRV-Tools/SPIRV-Headers v2025.5, glslang 16.0.0,
+SPIRV-Cross and Vulkan-Headers vulkan-sdk-1.4.309.0 and the versions listed
+in that lock. LLVM-MinGW 20261104 (LLVM 23.1.5) supplies the statically
+linked libc++, libc++abi and libunwind runtimes. Their LLVM exception and
+legacy NCSA notices are retained in MpvKernel-THIRD-PARTY-NOTICES.txt. The
+build selects FreeType's FTL license option; its complete FTL body appears once
+in `SkiaSharp-THIRD-PARTY-NOTICES.txt`. Other added copyright and license
+selection details, including the glslang NVIDIA/Khronos preprocessor terms,
+are in `MpvKernel-THIRD-PARTY-NOTICES.txt`. The exact bzip2 license is in
+`bzip2-LICENSE.txt`; `dav1d-BSD-2-Clause.txt` is shared with iOS and is also
+included in the Windows bundle. Common LGPL,
+Apache, ISC, BSD, MIT and zlib terms reuse their existing files under
+`LICENSES/`.
 
-The native recipe statically links the enabled libraries into
-`meowfilm_film_kernel.dll`. FFmpeg disables GPL/nonfree components, its own
-network/protocols, encoders, muxers, programs and avdevice; it enables decoders,
-demuxers, parsers, bitstream filters, D3D11VA and the aformat/aresample/atempo
-audio filters. The libplacebo build enables D3D11, DOVI and glslang, but not
-libdovi, shaderc, Vulkan, OpenGL, demos or tests. The source and build
-adaptations are identified by the lock and the adjacent patches, including
-controlled AVIO/ClearKey handling, DOVI fixes and native GNU make response-file
-generation for Windows static archives. Source configuration is not
-proof of the final DLL's imports or static-link closure.
-
-`film_dovi.cpp` adapts only the NAL-63 enhancement-layer extraction mechanism
-from FFmpeg master at **`0834db516348d253b2c51f969188501d324c698d`**:
-[libavcodec/bsf/dovi_split.c](https://github.com/FFmpeg/FFmpeg/blob/0834db516348d253b2c51f969188501d324c698d/libavcodec/bsf/dovi_split.c),
-upstream source SHA-256
-`00da865a8d3dbd6b7d993c0121554201525fe5d4480ac8a39f2ab161a4a1714a`,
-LGPL-2.1-or-later, FFmpeg contributors. The adjacent `ffmpeg-dovi.patch` also
-backports hvcE enhancement configuration from that revision and corrects RPU
-association/parsing in the pinned 8.1.2 decoder. This is not use of master
-FFmpeg's BSF ABI, an upgrade of the decoding baseline, or an extraction from
-mpv. No mpv source or executable is linked or distributed by this film kernel.
-
-When the active display has Windows HDR enabled, the output uses standard
-D3D11/DXGI FP16 scRGB native HDR with DOVI dynamic metadata and required
-enhancement-layer samples (`native_hdr = true, tone_mapped = false`). When the
-display has HDR disabled or is an SDR monitor, the kernel never force-enables
-Windows HDR and instead performs `libplacebo` dynamic Peak Detection and
-HDR/DOVI-to-SDR tone-mapping onto an 8-bit SDR swapchain (`native_hdr = false,
-tone_mapped = true`). It does not emit proprietary DV/LLDV transport signals.
-These are implementation boundaries, not claims of verified Dolby certification,
-profile coverage or real display output.
-
-The shared `GPL-3.0-only.txt`, `GPL-2.0-only.txt`, `LGPL-2.1-only.txt`,
-`LGPL-3.0-only.txt`, `Apache-2.0.txt`, `FFmpeg-LICENSE.md`,
-`FFmpeg-IJG-NOTICE.txt`, `libxml2-MIT.txt` and `zlib-LICENSE.txt` supply the
-existing terms without duplicate GNU/Apache bodies. These text filenames do
-not remove any upstream “or later” or alternative-license grant.
-`FilmKernel-THIRD-PARTY-NOTICES.txt` preserves the additional dependency
-copyrights, distinct permission/disclaimer texts and exceptions, and names
-the existing shared ISC/MIT/BSD texts it reuses. All locked upstream license
-files are checked, including unselected alternatives and build-only sources;
-not every alternative requires another copy of its license body.
-This software is based in part on the work of the Independent JPEG Group;
-the pinned IJG files remain locally unchanged as stated in the shared notice.
-
-The film build driver selects LLVM-MinGW `20261104` (x86_64 UCRT), separately
-from the Windows music GCC toolchain. The release's fixed build scripts
-identify [LLVM `llvmorg-23.1.5`](https://github.com/llvm/llvm-project/tree/llvmorg-23.1.5)
-and [MinGW-w64 `ee9bd87644156c41072a11ad957d1e11831a72df`](https://github.com/mingw-w64/mingw-w64/tree/ee9bd87644156c41072a11ad957d1e11831a72df).
-The LLVM exception and legacy NCSA notice are preserved once in the film
-third-party notices, with the existing Apache body reused. Existing
-`MinGW-w64-runtime-NOTICE.txt` and `winpthreads-LICENSE.txt` retain the shared
-runtime grants; the film notices additionally retain Rich Felker's musl
-copyright and the 2026 winpthreads misc.c attribution. Actual linked archives,
-compiler/runtime identities, per-file exceptions and absence of redistributed
-private toolchain DLLs still require the Windows build receipt/link-map audit.
-The upstream release identity is not evidence that a local SDK is unmodified.
-
-Static linking does not waive source/relinking obligations. Distribution must
-make the corresponding source, exact local changes and build material
-available under the applicable GPL/LGPL terms, including required installation
-information where applicable. A lock, upstream hyperlink or license manifest
-alone is not that delivery. Patent, codec and Dolby trademark/certification
-permissions are not supplied by these open-source notices.
-`redistributionPermissionVerified` remains false; this notice does not declare
-the still-unverified final binary/distribution legally or technically accepted.
+The MpvKernel build is not evidence of playback acceptance or redistribution
+permission. Verify the built DLL's imported system DLLs and exported libmpv
+symbols against `build-receipt.json`; make corresponding source and build
+materials available under the applicable LGPL obligations. Codec patents,
+Dolby trademarks and certification are not granted by these software notices.
 
 ## ZXing.Net — Apache-2.0 (Windows)
 

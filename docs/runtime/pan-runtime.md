@@ -23,19 +23,19 @@ await runtime.close();
 
 ## Provider 与账号
 
-| provider | 配置字段 | 分享 list | 必要 prepare | play 模式 | 登录／刷新 |
-| --- | --- | --- | --- | --- | --- |
-| `baidu` | `cookie` | 是 | 是 | `streaming` | 二维码／Cookie 检测 |
-| `quark` | `cookie` | 是 | 是 | `streaming`, `download` | 二维码／Cookie 检测 |
-| `uc` | `cookie` | 是 | 是 | `streaming`, `download` | 二维码／Cookie 检测 |
-| `tianyi` | `cookie`, `username`, `password` | 是 | 否 | `streaming`, `download` | Cookie 检测／普通密码刷新 |
-| `yidong` | `authorization`, `refreshedAt` | 是 | 否 | `streaming`, `download` | Authorization 刷新 |
+| provider | 配置字段 | 分享 list | 登录／刷新 |
+| --- | --- | --- | --- |
+| `baidu` | `cookie` | 是 | 二维码／Cookie 检测 |
+| `quark` | `cookie` | 是 | 二维码／Cookie 检测 |
+| `uc` | `cookie` | 是 | 二维码／Cookie 检测 |
+| `tianyi` | `cookie`, `username`, `password` | 是 | Cookie 检测／普通密码刷新 |
+| `yidong` | `authorization`, `refreshedAt` | 是 | Authorization 刷新 |
 
-`refreshedAt` 为毫秒时间戳（非负安全整数），其余字段为字符串。天翼可只配置 Cookie；保存 username/password 才能在凭据失效后自动普通登录，不绕过验证码。移动 list/streaming 可匿名，download 需要 Authorization。
+`refreshedAt` 为毫秒时间戳（非负安全整数），其余字段为字符串。天翼可只配置 Cookie；保存 username/password 才能在凭据失效后自动普通登录，不绕过验证码。移动 list 与取址的匿名／认证差异按各实际 provider 操作处理。
 
 | operation | 请求 | 成功 value |
 | --- | --- | --- |
-| `providers` | `{}` | `{providers:[{provider,credentialFields,list,prepare,modes,login,refresh}]}` |
+| `providers` | `{}` | `{providers:[{provider,credentialFields,list,login,refresh}]}` |
 | `settings.get` | `{}` | `{accounts:[账号状态或{provider,errorCode:"CORRUPT_STORAGE"}]}` |
 | `settings.set` | `{provider,credentials:{...}}` | 对应账号状态 |
 | `settings.clear` | `{provider}` | 新 revision 的空账号状态 |
@@ -71,32 +71,22 @@ aggregate 装配还将该 owner 的账号变更连接到 Cat 管理同步：保�
 
 | operation | 请求 | 成功 value |
 | --- | --- | --- |
-| `list` | `{provider,share:{url,password?}}` | `{share:{id,url,password},files:[{name,path,size?,file}]}` |
-| `prepare` | `{provider,file}` | `{file}`，`kind:"stored"` |
-| `play` | `{provider,file,mode}` | `{url,headers,mode,file?}` |
+| `list` | `{provider,share:{url,password?}}` | `{share:{id,url,password},files:[{name,rawName,path,playId,size?,quality?,resolution?,fps?,codec?}]}` |
+| `play` | `{provider,flag,id}` | `{parse:0,url,header,headers}`，可为单地址或带线路标签的多地址数组 |
 
 `list` 只返回 provider 所支持的视频后缀，不增加字幕匹配、剧集规则或逐文件 M3U8 预请求。按上游分页语义完整消费列表与目录；无固定总数、深度或页数截断。重复目录防环；声明还有下一页却重复／空页时报格式错误，不把失败或部分列表包装成完整空成功。夸克／UC 的总数统计只用于提示继续读取，不等同于明确的续页信号；当前页为空且未明确声明续页时正常结束，`has_more: false` 同样结束，不因统计总数多于实际可见条目而丢弃已读取的目录。
 
-分享请求仅将 `share.url/password` 交给 provider；嵌套扩展和顶层额外参数不透传为网络选项、HTTP 头或账号凭据。`file` 仍是原样回传的 provider 结构化引用，不因普通 extra 放宽其身份、账号代次或操作模式要求。
+分享请求仅将 `share.url/password` 交给 `list` provider；嵌套扩展和顶层额外参数不透传为网络选项、HTTP 头或账号凭据。`list` 返回的视频项以自包含的 `playId` 供标准 Cat 线路和后续 provider 取址，不返回旧的内部 `file` 对象或账号代次绑定记录。
 
-`name/path` 保留原始名称与目录路径；size 若超过安全整数则为十进制字符串。`file` 是必须完整原样回传的结构化引用，包含 `kind/provider/accountRevision` 及 provider 所需分享 ID、文件 ID、提取码、令牌等；所有数字 ID 用字符串。它不是文件名索引或旧 `vod_play_url`，不使用 `#/$/*`、Base64 播放 ID。引用可能含分享秘密，应由调用方按敏感结果处理，不写日志。
+`name/rawName/path` 保留原始名称与目录路径；`playId` 自包含 provider 后续取址所需的分享身份；size 若超过安全整数则为十进制字符串。列表不返回账号绑定的内部文件对象，影视 UI 的集身份由 Node 会话维护。
 
-百度／夸克／UC 的 `play` 接受 share 引用，内部按需 `prepare`；其他普通盘直接按分享引用取址。转存只处理所选文件，查找／创建专用 `MeowFilm` 目录，使用转存任务返回的精确目标，不选择目录第一项或按原名猜文件。**没有自动清空、按日删除或覆盖用户文件**；取消不能回滚已完成的远端转存，完成后重复调用可能生成新副本，不提供长期去重缓存。
+影视会话在收到已选分享或明确需要解析的文件时，才由 `pan.list`／`pan.play` 按 provider 能力取址，不在详情枚举时自动转存。provider 将真实上游 `url` 与 `headers` 原样组合为 Cat 标准播放包；具备多地址时保留地址顺序与线路标签，`play` 不另带 `mode`，播放失败后的来源重选归 Node film 会话。
 
-百度仅使用 `share/transfer` 返回的 `extra.list` 精确映射；若只返回 task ID 而没有所选文件的准确目标，报告 `UPSTREAM_FORMAT`，不增加参考实现没有的任务查询接口，也不猜测目标路径。报错不表示远端转存已经回滚。
+### 取址行为
 
-每次 `play` 只取调用方指定的一种模式，不同时请求 streaming/download，不因失败切换 provider。返回 URL 和必要 headers，调用方负责媒体请求；headers 可能含上游要求的 Cookie／Authorization，不用于其他域名，不写日志。pan provider 自身不建立媒体 relay；film 的独立受控媒体入口不属于此 provider 的取址接口。
+各 provider 的 `play` 只按其真实接口解析被选文件，统一返回 Cat `play` 数据，保留上游实际提供的一个或多个地址及 `header`／`headers`。夸克／UC 在同次真实响应内可能同时得到播放与下载地址；provider 不生成伪造质量，不宣称两个地址具备转码差异。百度、天翼和移动分别遵循自身取址端点与认证要求。
 
-### 参考接入与模式含义
-
-网盘通信能力以 meowfilm-server 的独立适配函数为依据，而不是将其播放编排整体移植。网盘的选择、优先级以及失败后是否再次尝试由调用方负责；正式 App 中由 Node film 智能会话编排，不由 pan provider 自行选择。
-
-- **普通夸克／UC**：两种 `mode` 都调用一次同盘的 `file/download`。按参考 `quarkDirectDownloadWithCookie`／`ucDirectDownload`，在所选文件的同一响应中优先取 `streaming → play_url` 或 `download → download_url`，随后按 `download_url → play_url → url` 读取可用地址。这里的模式是字段偏好，**不保证两种地址不同，也不声明普通盘具有独立转码接口**；只有 `download_url` 时仍能提供原文件直链。不会为此请求另一种上游取址接口。
-- **百度**：只公开参考实现的 `streaming` 取址；不声明不存在的独立 `download` 能力。
-- **天翼**：streaming 使用 `getNewVlcVideoPlayUrl.action`，download 使用 `getFileDownloadUrl.action`，保留各自响应字段及同接口 `FileTooLarge` 处理，不套用普通夸克／UC 的字段规则。
-- **移动**：streaming 只使用匿名 `getContentInfoFromOutLink`；download 使用认证签名的 `dlFromOutLinkV3`，`9530` 时仅在已有明确 `contentId` 的条件下按参考换用同端点请求体。不为带密码文件额外重列目录，也不把 list 响应里的 URL 当作播放缓存。
-
-本地结构化引用、账号代次、取消与资源排空是调用接口和生命周期要求；它们不增加上游能力。此前明确排除的业务缓存、自动清理、旧播放 ID、媒体代理与分页截断不随参考移植恢复。
+影视 Node 会话负责智能候选排序、网盘族／画质筛选、失败排除和重新解析；pan provider 不做选择或重试。`pan.runtime.v1` 不再公开 `prepare` 或 `modes` 操作，也不创建通用媒体 relay。相同 provider、账号代次和文件身份的同时进行取址会合并为同一在途工作；完成后不保留取址结果缓存。
 
 ## 二维码生命周期
 
@@ -132,7 +122,7 @@ await client.call('pan.login.poll', { sessionId }, { timeout: 45000 });
 
 百度／天翼解析播放重定向时仅需要响应头：保持上游要求的 GET／Range，收到头后停止并排空响应，不下载媒体正文。它不是按响应大小分类，也不改变其他完整响应接口。
 
-各请求可同时等待网络，无全局业务队列、并发额度或每账号线程。解析计算仍在 Node 主线程，不能把 async 等同于 CPU 并行。仅同 provider/账号代次的刷新与相同文件的在途转存合并；取消一个等待者不影响其他等待者，全部取消、换号或关闭时取消上游。普通网络请求默认截止 30 秒；协议任务轮询受自身截止时间和调用方取消控制。`close()` 等待实际工作排空，不以等待者提前取消冒充物理释放。
+各请求可同时等待网络，无全局业务队列、并发额度或每账号线程。解析计算仍在 Node 主线程，不能把 async 等同于 CPU 并行。同 provider/账号代次的刷新、相同文件的在途取址（含转存）及相同登录交换会合并；取消一个等待者不影响其他等待者，全部取消、换号或关闭时取消上游。普通网络请求默认截止 30 秒；协议任务轮询受自身截止时间和调用方取消控制。`close()` 等待实际工作排空，不以等待者提前取消冒充物理释放。
 
 ## 错误与验证
 

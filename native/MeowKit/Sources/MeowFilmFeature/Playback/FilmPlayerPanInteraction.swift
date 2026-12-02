@@ -2,7 +2,7 @@ import Foundation
 
 struct FilmPlayerControlIdentity: Equatable, Sendable {
     let sessionID: UUID
-    let attemptID: String
+    let occurrenceID: String
 }
 
 enum FilmPlayerScreenRegion: Equatable, Sendable {

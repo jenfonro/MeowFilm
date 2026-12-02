@@ -32,7 +32,7 @@
 
 解析不含潜在失真数字（≥16 位有效数字、负零、指数）的文本时，先按同一 66 层解析边界计深，再调用 `JSON.parse`；其余文本逐 token 解析并保留会失真的数字原文。
 
-旧长度帧、stage/control/blob、Base64 传输、随机 token、offset、TTL 和 checksum 协议均已删除，没有兼容回退、续传或旧分块传输的 release 方法。影视的 `session.release`／`session.media.release` 释放业务会话／媒体资源，不是恢复旧传输协议，见[影视播放契约](film-playback.md)。底层 HTTP 分段读写属于标准流传输。媒体代理沿独立入口流式转发，不经控制 JSON 聚合。
+旧长度帧、stage/control/blob、Base64 传输、随机 token、offset、TTL 和 checksum 协议均已删除，没有兼容回退、续传或旧分块传输的 release 方法。影视 `session.release` 只释放业务会话；`play.resolve` 返回标准 `play` 数据，非标 HLS／ClearKey CENC 清洗资源由 Node owner 内部管理并随失效／关闭排空，见[影视播放契约](film-playback.md)。底层 HTTP 分段读写属于标准流传输。媒体代理沿独立入口流式转发，不经控制 JSON 聚合。
 
 ## 原生设置注入
 
@@ -96,7 +96,7 @@
 
 根导出的 `normalizeNFKC` 使用 Unicode Character Database 17.0.0 生成的数据实现 UAX #15，不依赖 Node ICU，孤立代理项原样保留，ASCII 直接返回。`scripts/shared/nfkc-data.json` 锁定 UCD 文件版本与 SHA-256，并单独锁定用于机械比对的 Node Unicode 版本。运行 `node scripts/shared/generate-nfkc-data.mjs` 重新生成，`--check` 在内存生成并逐字节核对现有文件；二者均下载或读取经锁定哈希验证的 UCD 文件，再用构建 Node 的 ICU 核对单码点、组合对、Hangul 与序列结果。该联网数据校验不在 `npm run verify` 内。
 
-`@meowfilm/runtime-bridge/pan-resource` 提供 `decodePanResource`、`encodePanResource`、`parseShare`、`providerForHost` 与 `shareIdentity`。资源使用 `meow.pan.v1.` 前缀及 Base64URL JSON 编码；`decodePanResource` 对其他前缀返回 `null`，非法资源抛出 `BridgeError('INVALID_REQUEST')`。`@meowfilm/runtime-bridge/media-manifest` 提供 HLS／DASH／XML 的解析与改写纯函数；调用方拥有资源注册、凭据与生命周期。
+`@meowfilm/runtime-bridge/pan-resource` 提供 `parseShare`、`formatShareUrl`、`providerForHost` 与 `shareIdentity`，不再封装 `meow.pan.v1.` 私有播放资源 ID。`@meowfilm/runtime-bridge/media-manifest` 提供 HLS／DASH／XML 的解析与改写纯函数；调用方拥有资源注册、凭据与生命周期。
 
 ## 取消与清理
 

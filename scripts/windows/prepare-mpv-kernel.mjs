@@ -1,27 +1,28 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { downloadDependency } from '../shared/dependency-download.mjs';
-import { cacheRoot, sha256, fileHash, treeHash, applyUnifiedPatch } from '../shared/build-utils.mjs';
+import { cacheRoot, fileHash, sha256, treeHash, applyUnifiedPatch } from '../shared/build-utils.mjs';
 
 export const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
-export const source = join(root, 'apps/windows/native/FilmKernel');
-export const cache = join(root, '.cache/windows-film-kernel');
-export const support = join(root, 'scripts/windows/build-film-kernel-support.py');
+export const source = join(root, 'apps/windows/native/MpvKernel');
+export const cache = join(root, '.cache/windows-mpv-kernel');
+export const support = join(root, 'scripts/windows/build-mpv-kernel-support.py');
+
 async function download(item, name) {
   return downloadDependency(item, {
-    directory: join(cacheRoot(), name === 'ffmpeg' ? 'ffmpeg/downloads' : 'windows-film-kernel/downloads'),
+    directory: join(cacheRoot(), name === 'ffmpeg' ? 'ffmpeg/downloads' : 'windows-mpv-kernel/downloads'),
     suffix: '.tar.gz',
   });
 }
 
-export async function prepareFilmKernel(python) {
-  const lock = JSON.parse(await readFile(join(source, 'film-kernel.lock.json'), 'utf8'));
-  if (lock.schema !== 1 || lock.target !== 'windows-x86_64-ucrt') throw new Error('Unsupported film-kernel lock');
+export async function prepareMpvKernel(python) {
+  const lock = JSON.parse(await readFile(join(source, 'mpv-kernel.lock.json'), 'utf8'));
+  if (lock.schema !== 1 || lock.target !== 'windows-x86_64-ucrt') throw new Error('Unsupported mpv-kernel lock');
   for (const [path, hash] of Object.entries(lock.inputs))
-    if (await fileHash(join(root, path)) !== hash) throw new Error(`Locked patch/header/wrap changed: ${path}`);
+    if (await fileHash(join(root, path)) !== hash) throw new Error(`Locked mpv-kernel input changed: ${path}`);
   const identity = sha256(JSON.stringify({ sources: lock.sources, patches: lock.patches, inputs: lock.inputs }));
   const sources = join(cache, 'sources', identity.slice(0, 16));
   const marker = join(sources, 'prepared.json');
@@ -52,39 +53,36 @@ export async function prepareFilmKernel(python) {
           await writeFile(join(destination, path), text);
         }
       }
-      const header = await readFile(join(source, 'ffmpeg-private.h'));
-      for (const folder of ['libavformat', 'libavutil'])
-        await writeFile(join(stage, 'ffmpeg', folder, 'meowfilm-private.h'), header);
-      for (const name of ['jinja', 'markupsafe', 'fast_float'])
-        await cp(join(stage, name), join(stage, 'placebo/3rdparty', name), { recursive: true });
+      for (const headers of ['spirv-headers', 'vulkan-headers'])
+        if (!existsSync(join(stage, headers, 'include')))
+          throw new Error(`Locked ${headers} are missing`);
       const trees = {};
       for (const [name, item] of Object.entries(lock.sources)) {
         trees[name] = await treeHash(join(stage, name));
         if (trees[name] !== item.preparedTreeSHA256) throw new Error(`Prepared tree does not match lock: ${name}`);
       }
       await writeFile(join(stage, 'prepared.json'), JSON.stringify({ identity, trees }, null, 2) + '\n');
-      // The caller holds the workspace OS lock; never overwrite existing prepared sources.
       await rename(stage, sources);
     } finally { await rm(stage, { recursive: true, force: true }); }
   }
   const prepared = JSON.parse(await readFile(marker, 'utf8'));
   if (prepared.identity !== identity) throw new Error('Invalid source preparation receipt');
-  for (const name of Object.keys(lock.sources))
-    if (prepared.trees[name] !== lock.sources[name].preparedTreeSHA256 ||
-        await treeHash(join(sources, name)) !== lock.sources[name].preparedTreeSHA256)
+  for (const [name, item] of Object.entries(lock.sources))
+    if (prepared.trees[name] !== item.preparedTreeSHA256 ||
+        await treeHash(join(sources, name)) !== item.preparedTreeSHA256)
       throw new Error(`Prepared source changed: ${name}`);
   return { lock, identity, prepared, sources, archives };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  if (process.argv[2] === '--locked') {
-    const result = await prepareFilmKernel(process.argv[3]);
-    console.log(JSON.stringify(result, null, 2));
+  const locked = process.argv[2] === '--locked';
+  const python = process.argv[locked ? 3 : 2];
+  if (!python) throw new Error('Usage: prepare-mpv-kernel.mjs <python-executable>');
+  if (locked) {
+    const prepared = await prepareMpvKernel(python);
+    console.log(JSON.stringify(prepared, null, 2));
   } else {
-    const python = process.argv[2];
-    if (!python) throw new Error('Usage: node prepare-film-kernel.mjs <python-executable>');
-    execFileSync(python, ['-B', support, 'lock-run', join(cache, 'build.lock'),
-      process.execPath, fileURLToPath(import.meta.url), '--locked', python],
-    { stdio: 'inherit', windowsHide: true });
+    execFileSync(python, ['-B', support, 'lock-run', join(cache, 'build.lock'), process.execPath,
+      fileURLToPath(import.meta.url), '--locked', python], { stdio: 'inherit', windowsHide: true });
   }
 }

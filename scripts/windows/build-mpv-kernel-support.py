@@ -1,4 +1,4 @@
-"""Private build support: OS-owned locks and checked, non-link source extraction."""
+"""Locked archive preparation and build locking for the Windows mpv kernel."""
 import contextlib
 import hashlib
 import os
@@ -91,4 +91,4 @@ if __name__ == "__main__":
     elif sys.argv[1] == "extract":
         extract(*sys.argv[2:])
     else:
-        raise ValueError("Unknown film-kernel support command")
+        raise ValueError("Unknown mpv-kernel support command")

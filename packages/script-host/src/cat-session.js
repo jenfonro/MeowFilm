@@ -1,4 +1,4 @@
-import { parseJSONText, stringifyJSONValue, cloneJSONValue } from '@meowfilm/runtime-bridge/json';
+import { parseJSONText, stringifyJSONValue } from '@meowfilm/runtime-bridge/json';
 import * as http from 'node:http';
 import * as https from 'node:https';
 import { randomBytes } from 'node:crypto';
@@ -9,25 +9,10 @@ import { ScriptServices } from './script-services.js';
 import { PanInterceptor } from './pan-interceptor.js';
 import { ResourceScope, raceSignal } from './scope.js';
 import { clone, deferred, fault, requireValue, safeError } from './errors.js';
-import { normalizeCatOutput, addExtension, mergeExtension,
-  ownedExtension, extensionKey, providerEnabled, parseM3U8Metadata } from './cat-output.js';
-import { decodePanResource } from '@meowfilm/runtime-bridge/pan-resource';
+import { normalizeCatOutput, providerEnabled } from './cat-output.js';
+import { formatShareUrl, parseShare } from '@meowfilm/runtime-bridge/pan-resource';
 import { isLoopbackHost } from './network-boundary.js';
 import { describeScriptError } from './script-diagnostic.js';
-
-function resourceOf(id) {
-  try { return decodePanResource(id); }
-  catch { throw fault('INVALID_ARGUMENT'); }
-}
-
-function fixedOriginURL(origin, path, search = '', hash = '') {
-  requireValue(typeof path === 'string' && path.startsWith('/'), 'INVALID_ARGUMENT');
-  const target = new URL(origin);
-  target.pathname = path;
-  target.search = search;
-  target.hash = hash;
-  return target;
-}
 
 const configuredSites = config =>
   config?.video?.sites ?? config?.sites ?? config?.data?.video?.sites ?? config?.data?.sites;
@@ -179,6 +164,7 @@ export class CatSession {
       this.endpointsChanged();
       return this;
     } catch (error) {
+      this.diagnose(error, this.root);
       this.fail(error);
       throw this.failure ?? safeError(error);
     } finally { clearTimeout(timeout); }
@@ -482,134 +468,8 @@ export class CatSession {
     return value;
   }
 
-  async readText(url, headers = {}, timeoutMs = 3000, signal = null) {
-    const scope = new ResourceScope(this.root.signal, timeoutMs);
-    const abort = () => scope.close(signal.reason instanceof Error
-      ? signal.reason : fault('CANCELLED'));
-    if (signal) {
-      if (signal.aborted) abort();
-      else signal.addEventListener('abort', abort, { once: true });
-    }
-    let client, clientGuard, response;
-    let value, failure;
-    try {
-      value = await this.contextScope.run(scope, () => scope.race(new Promise((resolve, reject) => {
-        const safeHeaders = Object.fromEntries(Object.entries(headers ?? {}).filter(([key, value]) =>
-          typeof key === 'string' && !/[\r\n\u0000]/.test(key) &&
-          !/^(?:content-length|transfer-encoding|connection)$/i.test(key) &&
-          (typeof value === 'string' || Array.isArray(value) && value.every(item => typeof item === 'string'))));
-        safeHeaders['accept-encoding'] = 'identity';
-        const target = new URL(url);
-        const chunks = [];
-        let length = 0, settled = false, release = () => {};
-        const cleanup = () => {
-          for (const [target, event, listener] of [
-            [client, 'response', responded], [client, 'error', clientFailed],
-            [client, 'close', clientClosed], [response, 'data', data],
-            [response, 'error', responseFailed], [response, 'aborted', aborted],
-            [response, 'end', ended], [response, 'close', responseClosed],
-          ]) target?.off(event, listener);
-        };
-        const finish = (success, value) => {
-          if (settled) return;
-          settled = true;
-          cleanup();
-          release();
-          chunks.length = 0;
-          length = 0;
-          (success ? resolve : reject)(value);
-        };
-        const clientFailed = error => finish(false, safeError(error, 'NETWORK_ERROR'));
-        const clientClosed = () => {
-          if (!response) finish(false, scope.signal.aborted ? scope.reason : fault('NETWORK_ERROR'));
-        };
-        const data = chunk => {
-          if (settled) return;
-          length += chunk.length;
-          chunks.push(Buffer.from(chunk));
-        };
-        const responseFailed = error => finish(false, safeError(error, 'NETWORK_ERROR'));
-        const aborted = () => finish(false, fault('NETWORK_ERROR'));
-        const ended = () => {
-          if (response.statusCode < 200 || response.statusCode >= 300)
-            finish(false, fault('UPSTREAM_HTTP_ERROR'));
-          else {
-            try { finish(true, Buffer.concat(chunks, length).toString('utf8')); }
-            catch (error) { finish(false, safeError(error, 'SERVICE_ERROR')); }
-          }
-        };
-        const responseClosed = () => {
-          if (!response.complete) finish(false,
-            scope.signal.aborted ? scope.reason : fault('NETWORK_ERROR'));
-        };
-        const responded = incoming => {
-          if (settled) {
-            try { incoming.destroy(); } catch { /* The request is already settled. */ }
-            return;
-          }
-          response = incoming;
-          try {
-            response.on('data', data);
-            response.once('error', responseFailed);
-            response.once('aborted', aborted);
-            response.once('end', ended);
-            response.once('close', responseClosed);
-            if (scope.signal.aborted) {
-              finish(false, scope.reason);
-              try { response.destroy(); } catch { /* Request ownership cleanup still follows. */ }
-            }
-          } catch (error) {
-            finish(false, safeError(error, 'NETWORK_ERROR'));
-            try { response.destroy(); } catch { /* Request ownership cleanup still follows. */ }
-          }
-        };
-        try {
-          client = (target.protocol === 'https:' ? this.services.https : this.services.http)
-            .request(url, { method: 'GET', headers: safeHeaders,
-              ...(target.protocol === 'https:' && isLoopbackHost(target.hostname)
-                ? { rejectUnauthorized: false } : {}) });
-          clientGuard = guardClientRequestErrors(client);
-          if (clientGuard.failure) throw clientGuard.failure;
-          client.once('response', responded);
-          client.once('error', clientFailed);
-          client.once('close', clientClosed);
-          release = scope.add(() => {
-            finish(false, scope.reason ?? fault('CANCELLED'));
-            try { response?.destroy(); } catch {}
-            try { client?.destroy(); } catch {}
-          });
-          client.end();
-        } catch (error) {
-          finish(false, safeError(error, 'NETWORK_ERROR'));
-          try { response?.destroy(); } catch {}
-          try { client?.destroy(); } catch {}
-        }
-      })));
-    } catch (error) { failure = error; }
-    const failed = error => { failure ??= safeError(error, 'SERVICE_ERROR'); };
-    try { signal?.removeEventListener('abort', abort); }
-    catch { /* Scope close remains authoritative. */ }
-    try { scope.close(); } catch (error) { failed(error); }
-    try { response?.destroy(); } catch (error) { failed(error); }
-    try { client?.destroy(); } catch (error) { failed(error); }
-    if (clientGuard) {
-      try { if (client?.closed) clientGuard.closed?.(); } catch (error) { failed(error); }
-      if (clientGuard.failure) failed(clientGuard.failure);
-      clientGuard = null;
-    }
-    if (failure) throw failure;
-    return value;
-  }
-
   invoke(input, options = {}) {
     return this.invokeTurn(input, options);
-  }
-  enhanceResult(value) {
-    const owned = Boolean(value && typeof value === 'object' && value[ownedExtension]);
-    if (!owned) return value;
-    const result = cloneJSONValue({ ...value });
-    Object.defineProperty(result, ownedExtension, { value: true });
-    return result;
   }
   proxyForOrigin(origin, pending = false) {
     let entry = [...this.proxyMappings.values()].find(item => item.origin === origin);
@@ -711,16 +571,11 @@ export class CatSession {
     if (signal?.aborted) throw fault('CANCELLED');
     const siteOrigin = new URL(site.api).origin;
     const settings = this.settings.value;
-    const resource = operation === 'play' && payload && typeof payload === 'object'
-      ? resourceOf(payload.id) : null;
-    if (resource) {
-      requireValue(providerEnabled(settings, resource.provider), 'CAPABILITY_UNAVAILABLE');
-      requireValue(resource.installationId === this.installationId && resource.siteId === siteId,
-        'PERMISSION_DENIED');
-      return addExtension({ parse: 0, url: payload.id }, { resources: [{
-        kind: 'pan', id: payload.id, provider: resource.provider,
-        installationId: this.installationId, siteId,
-      }] });
+    if (operation === 'play' && payload && typeof payload === 'object') {
+      const share = parseShare(payload.id);
+      if (share && providerEnabled(settings, share.provider)) {
+        return { parse: 0, url: formatShareUrl(share) };
+      }
     }
     if (operation !== 'init' && !this.initedSites.has(siteId)) {
       const entry = this.ensureSiteInited(siteId, site);
@@ -753,12 +608,9 @@ export class CatSession {
       if (operation === 'init') this.initedSites.add(siteId);
       if (this.interceptor.hasFailure(scope.panShares)) throw fault('PAN_INTERCEPTION_UNSUPPORTED');
       const output = normalizeCatOutput(value, { settings, operation,
-        shares: [...scope.panShares.values()], installationId: this.installationId, siteId,
+        shares: [...scope.panShares.values()],
         resolveReference: (value, label) => this.interceptor.reference(scope, value, label),
         mapUrl: value => this.mapProxy(value, siteOrigin) });
-      if (operation === 'detail' && scope.panShares.size &&
-        !(output?.[ownedExtension] && output[extensionKey]?.resources?.length))
-        throw fault('PAN_INTERCEPTION_UNSUPPORTED');
       return output;
     } catch (error) {
       scope.assertOpen();
@@ -780,36 +632,6 @@ export class CatSession {
     this.activated = true;
     try { this.onActivate?.(this); }
     catch { /* Lifecycle observation cannot change activation. */ }
-  }
-  async enhanceM3U8(value, { owned = false, signal = null } = {}) {
-    try {
-      const url = new URL(value.url);
-      let source = url.href;
-      const prefixBase = `/proxy/${this.installationId}/${this.generation}/`;
-      const id = url.hostname === '127.0.0.1' &&
-        Number(url.port) === this.aggregatePort &&
-        url.pathname.startsWith(prefixBase) ? url.pathname.split('/')[4] : null;
-      const entry = id ? this.proxyMappings.get(id) : null;
-      if (entry) {
-        const prefix = `${prefixBase}${id}`;
-        source = fixedOriginURL(entry.origin,
-          url.pathname.slice(prefix.length) || '/', url.search, url.hash).href;
-      }
-      const text = await this.readText(source, value.header ?? value.headers, 3000, signal);
-      const variants = parseM3U8Metadata(text, source)
-        .map(variant => ({ ...variant, url: this.mapProxy(variant.url) }));
-      if (!variants.length) return value;
-      const extension = { media: [...(Array.isArray(value._meow?.media)
-        ? value._meow.media : []), { variants }] };
-      return owned || value[ownedExtension] ? mergeExtension(value, extension)
-        : addExtension(value, extension);
-    } catch (error) {
-      if (signal?.aborted || !this.live ||
-          ['CANCELLED', 'TIMEOUT', 'STALE_SESSION', 'HOST_CLOSED'].includes(error?.code)) {
-        throw safeError(error, signal?.aborted ? 'CANCELLED' : 'STALE_SESSION');
-      }
-      return value;
-    }
   }
   endpointsChanged() {
     const endpoints = this.proxyEndpoints();

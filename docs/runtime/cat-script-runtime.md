@@ -122,7 +122,7 @@ HTTP `install/import/edit/enable/uninstall` 在注入模式返回 `PERMISSION_DE
 
 每个 enabled installation 使用独立 Node Worker/V8 isolate，CommonJS 命名上下文由 Node `vm` 承载；不使用 QuickJS、QuickJS handle 桥或第二层字节 JSON/Base64 编码。这不是新增的恶意脚本安全沙箱，也不以 vm 宣称安全隔离。LX/source 的 native QuickJS 拓扑见 [公共运行器](script-runtime.md)。
 
-Cat 的受控 CommonJS loader 解析 Node 内置接口，以及安装在其物理 `node_modules` 内并有 CommonJS `.js`／`.cjs`／JSON 入口的包和子路径；双形态包使用其 CommonJS exports 条件。拒绝 `@meowfilm/*` 工作区包、node_modules 之外的任意宿主包、原生 `.node`／`.wasm` 入口、`child_process` 与 guest `worker_threads`。不按三方 npm 包名或包依赖边设白名单。CJS `require` 提供 `resolve`、`cache`、`main` 和标准 `MODULE_NOT_FOUND` 可选依赖探测；SDK 模块内的相对 `require.resolve` 与 `require` 使用同一包子路径解析，JSON 模块解析成功后缓存项的 `loaded` 为 `true`。当前受控依赖闭包见 `packages/script-host/package.json` 与根锁文件。全局 `CryptoJS` 及 `crypto` 同时提供 CryptoJS 算法、Node `node:crypto` 与 WebCrypto；它们是同一 Worker 的值投影，不另开宿主权限。process 保持 Node 类型身份，但 env、路径和文件访问沿投影边界；不向脚本发布主进程会话密钥、平台账号或宿主文件能力。
+Cat 的受控 CommonJS loader 解析 Node 内置接口，以及安装在其物理 `node_modules` 内并有 CommonJS `.js`／`.cjs`／JSON 入口的包和子路径；双形态包使用其 CommonJS exports 条件。拒绝 `@meowfilm/*` 工作区包、node_modules 之外的任意宿主包、原生 `.node`／`.wasm` 入口、`child_process` 与 guest `worker_threads`。不按三方 npm 包名或包依赖边设白名单。CJS `require` 提供 `resolve`、`cache`、`main` 和标准 `MODULE_NOT_FOUND` 可选依赖探测；SDK 模块内的相对 `require.resolve` 与 `require` 使用同一包子路径解析，JSON 模块解析成功后缓存项的 `loaded` 为 `true`。portable SDK realm 只允许已登记的精确 `/sdk/<package>/<path>` identity 在同一 `packageRoot` 内复用；它不把该 identity 当宿主绝对路径，也不放开未登记或跨包路径。当前受控依赖闭包见 `packages/script-host/package.json` 与根锁文件。全局 `CryptoJS` 及 `crypto` 同时提供 CryptoJS 算法、Node `node:crypto` 与 WebCrypto；它们是同一 Worker 的值投影，不另开宿主权限。process 保持 Node 类型身份，但 env、路径和文件访问沿投影边界；不向脚本发布主进程会话密钥、平台账号或宿主文件能力。
 
 Buffer、typed arrays、KeyObject、X509Certificate、ECDH、Web 事件、Promise 和 stream 在 Worker 内使用真实 Node 对象。公开算法和 base64url 语义遵循 Node；显式 Base64 编解码工具仍可用，但不是运行器传输通道。os/platform/arch/cpus/内存字段采用 Node 实际含义，不伪造 guest 堆余额。不存在单实例内存配额、粘性耗尽或 OOM 自动重启。
 
@@ -206,49 +206,31 @@ TLS 证书链可保留循环引用，缓存的真实 KeyObject 可跨请求使�
 
 聚合入口只处理 `/cat/<installation>/<site>/<operation>` 和 `/proxy/...`，不要求 access header 或 URL 授权图许可。代理路由标识只还原真实 listener、installation 和 generation；普通 path／query、管理样式路径与正常 HTTP(S) 子资源不设访问名单。媒体方法为 GET／HEAD，OPTIONS 返回开放的 preflight，其他方法为 405。aggregate 收到 `Access-Control-Request-Private-Network: true` 时返回 `Access-Control-Allow-Private-Network: true`；该请求头缺失或为 `false` 时不发送此同意头，preflight 仍开放。代理保留状态、Range、必要响应头、取消和流式背压；Location、HLS URI 与 DASH 引用按真实上游基址解析，本地 listener 继续准确映射，外部清单子资源沿原媒体请求转发。
 
-聚合 Cat 调用的连接作用域只传递客户端断连取消，不设置覆盖全部阶段的总定时器。请求体读取有独立的 `requestTimeoutMs` 预算，读完即释放；宿主启动、账号同步等待、自动初始化与主业务按各自所有者处理，读体和准备耗时不扣除业务预算。可选 M3U8 增强继续使用独立的 3000 毫秒期限，普通增强失败保留已取得的结果，调用取消及会话失效仍向上返回。
+聚合 Cat 调用的连接作用域只传递客户端断连取消，不设置覆盖全部阶段的总定时器。请求体读取有独立的 `requestTimeoutMs` 预算，读完即释放；宿主启动、账号同步等待、自动初始化与主业务按各自所有者处理，读体和准备耗时不扣除业务预算。
 
 脚本管理页面的 `managementUrl` 直接指向实际 listener 的 `/website`，没有 cookie bootstrap、管理 Cookie 或 Origin／Sec-Fetch-Site 检查；listener 与 aggregate 均提供开放 CORS。只有携带 `Access-Control-Request-Method` 的 OPTIONS 是预检，普通 OPTIONS 动作仍交给脚本已声明的路由。页面按原路径加载 HTML、JS、CSS 和 AJAX，运行器不解析或重写页面正文，也不剥离源自己的 Cookie／Set-Cookie。来源自行实现的账号认证不因此变成运行器访问门禁。
 
 ## Cat 输出与 provider 拦截
 
-脚本 Cat 根对象及未知字段默认原样保留。有效 ClearKey `drm.key`（JWK Set JSON 或 `kid:key` 键值对）会转换为播放端使用的 `drm.clearKeys`；不合法或无法识别的值保留原字段，由播放端按 DRM 输入错误返回。除此字段标准化外，运行器只在有增强信息且脚本未占用 `_meow` 时加入同级字段：
+脚本 Cat 根对象及未知字段默认原样保留。有效 ClearKey `drm.key`（JWK Set JSON 或 `kid:key` 键值对）会转换为播放端使用的 `drm.clearKeys`；不合法或无法识别的值保留原字段，由播放端按 DRM 输入错误返回。宿主不在 Cat 根对象植入私有 `_meow` 包装，不会返回 `{cat:{...}, own:{...}}` 两份数据，也不在 Cat 脚本宿主层做额外 M3U8 清单预读；清单清洗与解密由下游影视播放服务按需处理。Cat 代理转发媒体清单时在解码前校验原始 UTF-8 字节，移除首 BOM 并保留内部 BOM、合法 U+FFFD 与非 ASCII 文本；非法输入不会被替换字符掩盖，Cat 清单错误继续为 `INVALID_RESPONSE`。
 
-```json
-{
-  "list": [],
-  "page": 1,
-  "_meow": {
-    "version": 1,
-    "resources": [],
-    "media": [],
-    "routes": [],
-    "captures": []
-  }
-}
-```
+调用开始时即绑定原 session/generation。主调用的成功与失败回执在返回前均核对原 session 仍为当前有效实例；停用、更新、重启、卸载、实例失败或关闭使其失效后，调用以生命周期错误结束，不发布退役代次的结果，不把退役失败当作仍有效实例的普通阶段错误，不探测或重放调用。原调用信号取消仍为 `CANCELLED`；未关闭运行器中已退役的 session 返回 `STALE_SESSION`。仍存活实例的普通 HTTP 失败等保留原错误语义，不按错误码一概判为失效。
 
-不会返回 `{cat:{...}, own:{...}}` 两份数据，也不会覆盖脚本自有 `_meow`。增强包括已认领本地代理路由、真实宽高/分辨率/fps/文件名和可选 M3U8 variant；HTTP 失败、断连和增强自身超时仅在原实例仍有效时保留原始结果。M3U8 增强继承同一次调用的取消信号；取消停止在途下载并以 `CANCELLED` 结束调用，不回退为成功的原始结果。
-
-影视取址调用通过内部模块 context 传入 `mediaPurpose:'receipt'`，CatRuntime 在交付来源结果时跳过可选 M3U8 清单读取；用途不进入脚本 payload，也不是公开 RPC 参数。普通 Cat 消费保留既有增强。清单真正被媒体消费者读取后，Cat 代理与影视媒体入口均在解码前校验原始 UTF-8 字节，移除首 BOM 并保留内部 BOM、合法 U+FFFD 与非 ASCII 文本；非法输入不会被替换字符掩盖。Cat 清单错误继续为 `INVALID_RESPONSE`，影视受控清单入口将该错误映射为 `MEDIA_MANIFEST_INVALID`。
-
-调用开始时即绑定原 session/generation，即使调用方未显式提供 generation，增强也只交给该 session，不转交后续代次。主调用的成功与失败回执、增强成功结果和普通失败回退在返回前均核对原 session 仍为当前有效实例；停用、更新、重启、卸载、实例失败或关闭使其失效后，调用以生命周期错误结束，不发布退役代次的原始或增强结果，不把退役失败当作仍有效实例的普通阶段错误，不探测或重放调用。原调用信号取消仍为 `CANCELLED`；未关闭运行器中已退役的 session 返回 `STALE_SESSION`。仍存活实例的普通 HTTP 失败等保留原错误语义，不按错误码一概判为失效。增强所有权标记仅作内部控制，返回值不携带该 Symbol。
-
-成功但没有正文的响应（例如 void `init` 或未提供搜索结果）返回 JSON `null`，不伪造列表；非 JSON 的文本响应保留为字符串，声明 JSON 却返回非空无效 JSON 仍报错。已声明路由返回的 404 属于脚本 HTTP 响应，不冒充宿主缺少 API。Fastify、direct spider 的错误及 HTTP JSON 的明确错误字段按所属请求输出脱敏诊断，只保留固定分类与受限错误码，不输出原异常文本；HTTP 状态、脚本错误与真实网络证据分别保留。
+成功但没有正文的响应（例如 void `init` 或未提供搜索结果）返回 JSON `null`，不伪造列表；非 JSON 的文本响应保留为字符串，声明 JSON 却返回非空无效 JSON 仍报错。已声明路由返回的 404 属于脚本 HTTP 响应，不冒充宿主缺少 API。常规 Cat 输出保留 `vod_play_from`／`vod_play_url` 和脚本自己的未知扩展字段。Fastify、direct spider 的错误及 HTTP JSON 的明确错误字段按所属请求输出脱敏诊断，只保留固定分类与受限错误码，不输出原异常文本；HTTP 状态、脚本错误与真实网络证据分别保留。
 
 百度、夸克、UC、天翼和移动的开关控制当前调用内的网盘请求接管。只在携带 `panShares` 的 invoke scope 内生效，不拦截管理同步或全局登录流程；非网盘域继续原网络。开关开启时，分享页、token 和目录接口本地返回协议占位，捕获分享码和提取码供输出规整；接口未知、身份不足、解密失败或多分享归属冲突时返回固定 `PAN_INTERCEPTION_UNSUPPORTED` 结构化失败，绝不静默转发真实请求。CatSession 在脚本成功和失败回执处都检查本次拦截失败；空详情、opaque 播放 ID 或同次调用的另一个成功分享不能掩盖失败，客户端收到同一错误码并提示关闭对应接管后重试。开关关闭时才执行原脚本网络。不在捕获层实现 provider SDK、真实目录读取、登录、转存或取址。
 
 `fetch` 复用受控 HTTP(S) 入口；HTTP2、`net`／`tls` 和 HTTP(S) Agent 的直接连接没有占位协议，在相同 invoke／已启用 provider／网盘域条件下，于创建原生连接之前返回 `PAN_INTERCEPTION_UNSUPPORTED`。先前全局建立的 HTTP2 session 发起 request／ping／settings、其 stream 写入，以及 `net`／`tls`／Agent socket 的 `write/end` 也按资源原目标重新检查本次 scope；关闭开关、全局管理和非盘域保留既有行为。`dgram` 未作为脚本能力导出。
 
-开启接管的分享按 `provider + shareId` 归并为一个 `meow.pan.v1` 标准入口，`vod_play_from` 使用“平台名-分享码”，不在名称中显示提取码；同一分享的原画／极速线路不重复呈现。内置与配置别名按不区分大小写的包含匹配识别线路（配置别名优先），分享身份以直接分享 URL 或已发出的占位绑定为准。输出规整与拦截器共用同一绑定，可识别文件名标记、token、数值文件／分享 ID，以及播放值中 URL 查询参数、JSON、URI 和 Base64 载体的准确引用；天翼数值 ID 拼成 URL 也替换为标准入口，不同时保留旧脚本播放路径。相互冲突或未知的占位标记返回 `PAN_INTERCEPTION_UNSUPPORTED`，不能按别名给任意 opaque ID 猜一个分享。
+开启接管的分享按 `provider + shareId` 归并为 Cat 标准分享 URL episode；`vod_play_from` 使用“平台名-分享码”，不在名称中显示提取码；同一分享的原画／极速线路不重复呈现。内置与配置别名按不区分大小写的包含匹配识别线路（配置别名优先），分享身份以直接分享 URL 或本次调用已捕获的绑定为准。输出规整与拦截器共用同一绑定，可识别文件名标记、token、数值文件／分享 ID，以及播放值中 URL 查询参数、JSON、URI 和 Base64 载体的准确引用；天翼数值 ID 拼成 URL 也替换为标准分享入口，不同时保留旧脚本播放路径。相互冲突或未知的占位标记返回 `PAN_INTERCEPTION_UNSUPPORTED`，不能按别名给任意 opaque ID 猜一个分享。
 
-本次捕获但尚未归属的分享可为无播放条目的单条详情提供按需入口；存在无法归属的 opaque 播放条目时明确失败。已准确交接的分享可与真正的非网盘条目并存；同一已接管 provider 的别名线路仍残留 opaque ID，或其网盘域 HTTP 播放值无法交接时，返回专码而不保留第二条脚本路径。批量详情只绑定各条目能证明归属的分享，不广播历史捕获。身份解析不消费 URL／JSON 的无关 metadata 字段，不因其中的数值或标记拒绝准确引用。显式空提取码以本次捕获为准，同分享多个直接 URL 优先保留非空提取码；资源坐标对应规整后的线路。未接管线路和无占位污染的脚本自有 `_meow` 保持原协议；占位接管需要增强字段而与脚本自有 `_meow` 冲突时明确失败。拦截和规整都不列盘、转存或取址；真实目录、文件和取址仅由客户端展开／选播或智能播放需求触发 pan owner，线路标签不作为站点或网盘身份。
+本次捕获但尚未归属的分享可为无播放条目的单条详情提供按需入口；存在无法归属的 opaque 播放条目时明确失败。已准确交接的分享可与真正的非网盘条目并存；同一已接管 provider 的别名线路仍残留 opaque ID，或其网盘域 HTTP 播放值无法交接时，返回专码而不保留第二条脚本路径。批量详情只绑定各条目能证明归属的分享，不广播历史捕获。身份解析不消费 URL／JSON 的无关 metadata 字段，不因其中的数值或标记拒绝准确引用。显式空提取码以本次捕获为准，同分享多个直接 URL 优先保留非空提取码；资源坐标对应规整后的线路。未接管线路保持原 Cat 协议。拦截和规整都不列盘、转存或取址；真实目录、文件和取址仅由客户端展开／选播或智能播放需求触发 pan owner，线路标签不作为站点或网盘身份。
 
 占位协议覆盖夸克／UC `share/sharepage/token` 与 `detail` 及 `clouddrive/file/sort`、`clouddrive/member` 登录探针，UC 分享页 Cookie，百度分享页的 `yunData`、`share/verify` 的 `BDCLND`、`share/list`、脚本调用内 `api/loginStatus`、`/s/<id>` 与 `/s/?surl=<id>` 路径，天翼 `getShareInfoByCode.action`／`getShareInfoByCodeV2.action` 与 `listShareDir.action`，以及移动 `IOutLink/getOutLinkInfoV6` 及旧版 outlink 接口。天翼 API 按 `Accept-Encoding: br` 返回 Brotli 压缩占位。移动支持嵌套 `getOutLinkInfoReq`，明文 JSON（`plain-json`）、JSON 字符串包装的 AES-128-CBC（`aes-json-string`）及原始 AES-128-CBC（`aes-raw`，IV 前缀）请求；响应保持对应明文／密文格式，并支持 `139.com` 与 `/p/i/` 路径。
 
-夸克／UC 列表同时提供顶层 `metadata._total` 和 `data.metadata._total`，均为占位文件数 `1`。所有占位文件名携带分享的 `meow_<identity>` 标记；百度和天翼另返回稳定且安全整数范围内的数值 share/file ID。准确绑定由 CatSession 按 site 持有，与该 generation 的脚本执行缓存同寿命，因此后续调用可复用同站点曾收到的 token 或缓存详情。单次 invoke 的 `panShares` 只记录本次实际使用的分享，不把其他调用的全部捕获混入详情；不能跨站点借用绑定，也不用“最后一个”或唯一历史分享推测无身份列表。显式分享码可直接捕获；其他列表须带该站点已发出的绑定身份，冲突则失败。
+夸克／UC 列表同时提供顶层 `metadata._total` 和 `data.metadata._total`，均为占位文件数 `1`。占位文件名携带仅供脚本调用闭包内解析的 share 标记；百度和天翼另返回稳定且安全整数范围内的数值 share/file ID。准确绑定由 CatSession 在本次 invoke 内持有；单次 invoke 的 `panShares` 只记录本次实际使用的分享，不把其他调用的全部捕获混入详情；不能跨站点借用绑定，也不用“最后一个”或唯一历史分享推测无身份列表。显式分享码可直接捕获；其他列表须带该站点已发出的绑定身份，冲突则失败。公开 Cat 项目输出为可往返解析的标准分享 URL；下游 film 对五盘模式仅在宿主接管已启用时按 `provider`／分享身份走 `pan.list` 与 `pan.play`，否则仍调用该脚本的 Cat `play`。
 
-绑定不持久化，不读取或清理脚本私有卷中的缓存。新 generation 不恢复旧执行快照；无法归属的明确 `meow_<identity>` 标记报错，脚本仅将纯数值占位 ID 单独落盘后跨代复用不在绑定契约内，不凭数字范围猜测真实文件身份。占位名称、大小和时间只用于让脚本完成详情流程，不代表真实媒体质量或目录内容；真实目录和播放直到客户端按需展开或智能选择触发时才由 pan owner 请求。
+绑定不持久化，不读取或清理脚本私有卷中的缓存。新 generation 不恢复旧执行快照；无法归属的显式占位 share 标记报错，脚本仅将纯数值占位 ID 单独落盘后跨代复用不在绑定契约内，不凭数字范围猜测真实文件身份。占位名称、大小和时间只用于让脚本完成详情流程，不代表真实媒体质量或目录内容；真实目录和播放直到 film 会话按需展开或智能选择触发时才由 pan owner 请求。
 
 ## 管理同步与生命周期
 
@@ -275,7 +257,7 @@ Cat status 还提供非敏感 `routing:{providers,mappings}`。五盘有效开�
 
 `refresh`／`uninstall` 在各自变更全部处理完后返回 `applied`／`failures`，其他安装管理方法在目标实例处理完后返回其状态，错误包装见上文。设置快照发布不等于实例变更已应用；refresh 在逐安装队列中取消后，下次 refresh 仍会补应用未完成的变更，元数据编辑或更新结果的持久化不会冒充该执行变更已经完成。取消管理请求会终止下载与该操作拥有的候选初始化，不终止已开始的独立旧源恢复；停用／卸载同时取消该安装尚未完成的管理操作，但未提交的命令不改变旧安装的持久启用意图。失败更新先恢复原先启用的旧版本，后续成功停用／卸载再在同一安装队列中落地；后续命令取消或保存失败时，旧源仍可调用，迟到结果不能覆盖已提交的停用／卸载。关闭不为恢复重新启动脚本，并终止已开始的恢复。关闭时取消尚未开始的启动事务，先向已有及正在初始化的实例发停止，再等待在途事务、真实线程退出和 server 回收，不先等完整初始化截止时间；后台启动失败记入 `failures`，不产生未处理 rejection。
 
-主线程每次 `settings.publish` 后按发布顺序向各 worker 推送只读设置快照和实际聚合端口；worker 不持久化或读取第二份设置文件，之后发出的调用使用新快照，调用开始时读取设置快照的语义不变。脚本结果的 mapUrl、本地代理 id 生成和可选 M3U8 元数据增强及变体改写在所属 worker 内完成；主线程转发媒体时的 Location／HLS／MPD 改写只查已登记代理与真实 endpoints 快照，不生成新的代理 id，也不为改写发起同步 RPC。
+主线程每次 `settings.publish` 后按发布顺序向各 worker 推送只读设置快照和实际聚合端口；worker 不持久化或读取第二份设置文件，之后发出的调用使用新快照，调用开始时读取设置快照的语义不变。脚本结果的 mapUrl 与本地代理 id 生成在所属 worker 内完成；主线程转发媒体时的 Location／HLS／MPD 改写只查已登记代理与真实 endpoints 快照，不生成新的代理 id，也不为改写发起同步 RPC。
 
 ## 构建与验证边界
 

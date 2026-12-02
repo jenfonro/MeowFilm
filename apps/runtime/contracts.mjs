@@ -5,7 +5,7 @@ export const contracts = Object.freeze({
   pan: {
     contract: 'pan.runtime.v1', version: '0.1.0', prefix: 'pan.',
     operations: ['providers', 'settings.get', 'settings.set', 'settings.clear',
-      'login.start', 'login.poll', 'login.cancel', 'list', 'prepare', 'play', 'refresh'],
+      'login.start', 'login.poll', 'login.cancel', 'list', 'play', 'refresh'],
   },
   tmdb: { contract: 'tmdb.data.v1', version: '0.1.0', prefix: 'tmdb.data.' },
   douban: { contract: 'douban.data.v1', version: '0.1.0', prefix: 'douban.data.' },

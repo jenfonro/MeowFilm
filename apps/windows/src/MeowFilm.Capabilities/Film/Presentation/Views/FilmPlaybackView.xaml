@@ -19,33 +19,45 @@
       <RowDefinition Height="Auto" />
      </Grid.RowDefinitions>
      <local:AspectRatioDecorator x:Name="PlayerSlot" AspectRatio="16,9" VerticalAlignment="Top" SizeChanged="Player_SizeChanged">
-     <Grid x:Name="PlayerFrame" AutomationProperties.Name="影片播放器">
+      <Grid x:Name="PlayerFrame" Background="Black" local:CardClip.Radius="12" AutomationProperties.Name="影片播放器">
       <Grid x:Name="VideoPicture" Background="Black">
        <ContentControl x:Name="VideoHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsTabStop="False" />
-       <Grid x:Name="PlayerOverlay" RequestedTheme="Dark" Background="#01000000" Loaded="Overlay_Loaded" Unloaded="Overlay_Unloaded" SizeChanged="Overlay_SizeChanged" PointerMoved="Player_MouseMove" PointerEntered="Player_MouseEnter" PointerExited="Player_MouseLeave" KeyDown="Player_KeyDown" Tapped="Picture_Tapped" DoubleTapped="Picture_DoubleTapped">
+        <Grid x:Name="PlayerOverlay" RequestedTheme="Dark" Background="#01000000" Loaded="Overlay_Loaded" Unloaded="Overlay_Unloaded" SizeChanged="Overlay_SizeChanged" PointerMoved="Player_MouseMove" PointerEntered="Player_MouseEnter" PointerExited="Player_MouseLeave" KeyDown="Player_KeyDown" Tapped="Picture_Tapped" DoubleTapped="Picture_DoubleTapped">
+         <Border IsHitTestVisible="False" Visibility="{x:Bind Page.PlayerStatusVisible, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}"><Border.Background><RadialGradientBrush Center="0.5,0.5" RadiusX="0.8" RadiusY="0.8"><GradientStop Color="#18000000" /><GradientStop Color="#A8000000" Offset="1" /></RadialGradientBrush></Border.Background></Border>
         <Border x:Name="ShortVideoGesture" Background="Transparent" Visibility="{x:Bind Page.ShortVideo, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}" ManipulationCompleted="Swipe_Completed" AutomationProperties.Name="滑动切集" PointerPressed="Swipe_Begin" PointerReleased="Swipe_End" ManipulationMode="TranslateY" PointerWheelChanged="ShortVideo_Wheel" />
-        <StackPanel x:Name="PlayerStatusPanel" HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="520" Margin="24,0" Visibility="{x:Bind Page.PlayerStatusVisible, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}" IsHitTestVisible="False">
-         <TextBlock x:Name="PlayerStatus" Text="{x:Bind Page.PlayerStatusText, Mode=OneWay}" Style="{StaticResource Film.PlayerStatus}" TextAlignment="Center" />
-         <ProgressBar Minimum="0" Maximum="1" Value="{x:Bind Page.PlayerStageProgress, Mode=OneWay}" MaxWidth="520" Margin="0,12,0,0" Visibility="{x:Bind Page.PlayerBusy, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}" />
-        </StackPanel>
-        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,100,0,0">
+         <StackPanel x:Name="PlayerStatusStack" Width="520" HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="520" Margin="24,0">
+          <StackPanel x:Name="PlayerStatusPanel" Visibility="{x:Bind Page.PlayerStatusVisible, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}" IsHitTestVisible="False">
+          <ProgressRing x:Name="StatusSpinner" Width="20" Height="20" HorizontalAlignment="Center" IsActive="True" Visibility="{x:Bind Page.PlayerBusy, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}" />
+          <TextBlock x:Name="PlayerStatus" Text="{x:Bind Page.PlayerStatusText, Mode=OneWay}" Style="{StaticResource Film.PlayerStatus}" TextAlignment="Center" Margin="0,10,0,0" />
+          <Grid x:Name="StageProgressTrack" Height="6" MaxWidth="520" Margin="0,12,0,0" SizeChanged="StageProgress_SizeChanged">
+           <Border Background="#1FFFFFFF" CornerRadius="3" />
+           <Border x:Name="StageProgressFill" HorizontalAlignment="Left" CornerRadius="3">
+            <Border.Background><LinearGradientBrush StartPoint="0,0.5" EndPoint="1,0.5"><GradientStop Color="#FF0EA5E9" /><GradientStop Color="#FF22C55E" Offset="0.5" /><GradientStop Color="#FF6366F1" Offset="1" /></LinearGradientBrush></Border.Background>
+           </Border>
+          </Grid>
+          </StackPanel>
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,14,0,0" Visibility="{x:Bind Page.PlayerRecoveryActionsVisible, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}">
          <Button Content="重连" Click="Reconnect_Click" Style="{StaticResource Film.PlayerTextButton}" Margin="4,0" Visibility="{x:Bind Page.NeedsRecovery, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}" />
          <Button x:Name="RetryLoadingButton" Content="重新加载" Click="RetryLoading_Click" Style="{StaticResource Film.PlayerTextButton}" Margin="4,0" Visibility="{x:Bind Page.CanRetryLoading, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}" AutomationProperties.Name="重新加载影片资料" />
          <Button x:Name="RetryMediaRecoveryButton" Content="重新取址" Click="RetryMedia_Click" Margin="4,0" AutomationProperties.Name="重试当前媒体地址" Style="{StaticResource Film.PlayerTextButton}" Visibility="Collapsed" />
-        </StackPanel>
-        <ProgressRing x:Name="BufferSpinner" x:Load="False" Width="62" Height="62" HorizontalAlignment="Center" VerticalAlignment="Center" IsActive="True" IsHitTestVisible="False" />
+          </StackPanel>
+         </StackPanel>
+         <ProgressRing x:Name="BufferSpinner" x:Load="False" Width="20" Height="20" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,24,0,0" IsActive="True" IsHitTestVisible="False" />
         <Grid x:Name="PlayerChrome" IsHitTestVisible="True">
-         <StackPanel x:Name="ControlBar" VerticalAlignment="Bottom" Margin="0" SizeChanged="ControlBar_SizeChanged">
+         <StackPanel x:Name="SkipChapterBar" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="12,0,12,82" Spacing="8">
+          <Button x:Name="SkipIntroButton" Content="跳过片头" Click="SkipIntro_Click" Style="{StaticResource Film.PlayerTextButton}" Visibility="{x:Bind Page.SkipIntroVisible, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}" AutomationProperties.Name="跳过片头" />
+          <Button x:Name="SkipOutroButton" Content="跳过片尾" Click="SkipOutro_Click" Style="{StaticResource Film.PlayerTextButton}" Visibility="{x:Bind Page.SkipOutroVisible, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}" AutomationProperties.Name="跳过片尾" />
+         </StackPanel>
+         <StackPanel x:Name="ControlBar" VerticalAlignment="Bottom" Margin="0" Padding="12" SizeChanged="ControlBar_SizeChanged">
           <StackPanel.Background>
            <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
             <GradientStop Color="#00000000" />
             <GradientStop Color="#8C000000" Offset="1" />
            </LinearGradientBrush>
           </StackPanel.Background>
-          <Slider x:Name="SeekSlider" Style="{StaticResource Film.PlayerSeek}" Margin="14,12,14,14" Minimum="0" Maximum="{x:Bind Page.Duration, Mode=OneWay}" IsEnabled="{x:Bind Page.CanSeek, Mode=OneWay, FallbackValue=False}" SmallChange=".1" LargeChange="5" ValueChanged="Seek_Preview" AutomationProperties.Name="播放进度" LostFocus="Seek_LostFocus" KeyDown="Seek_KeyDown" KeyUp="Seek_KeyUp" />
-          <Grid x:Name="ControlsRow" Margin="12,0,12,12">
+           <local:FilmBufferedSlider x:Name="SeekSlider" Style="{StaticResource Film.PlayerSeek}" BufferedFraction="{x:Bind Page.BufferedFraction, Mode=OneWay}" Margin="2,0,2,14" Minimum="0" Maximum="{x:Bind Page.Duration, Mode=OneWay}" IsEnabled="{x:Bind Page.CanSeek, Mode=OneWay, FallbackValue=False}" SmallChange=".1" LargeChange="5" ValueChanged="Seek_Preview" AutomationProperties.Name="播放进度" LostFocus="Seek_LostFocus" KeyDown="Seek_KeyDown" KeyUp="Seek_KeyUp" />
+          <Grid x:Name="ControlsRow" Margin="0">
            <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
            </Grid.RowDefinitions>
            <Border x:Name="LeftPill" Style="{StaticResource Film.PlayerPill}" HorizontalAlignment="Left">
@@ -53,64 +65,86 @@
              <Button x:Name="PlayButton" Click="PauseOrResume_Click" Style="{StaticResource Film.PlayerButton}" IsEnabled="{x:Bind Page.HasOutput, Mode=OneWay, FallbackValue=False}" AutomationProperties.Name="播放或暂停">
               <Path Style="{StaticResource Film.PlayerIcon}" Data="M8,5 V19 L19,12 Z" x:Name="PlayIcon" />
              </Button>
-             <Button Click="Previous_Click" Style="{StaticResource Film.PlayerButton}" Margin="8,0,0,0" IsEnabled="{x:Bind Page.CanPlay, Mode=OneWay, FallbackValue=False}" AutomationProperties.Name="上一集">
-              <Path Style="{StaticResource Film.PlayerIcon}" Data="M6,6 H8 V18 H6 Z M9.5,12 L18,6 V18 Z" />
+             <Button x:Name="PreviousButton" Click="Previous_Click" Style="{StaticResource Film.PlayerButton}" Margin="8,0,0,0" IsEnabled="{x:Bind Page.CanPlay, Mode=OneWay, FallbackValue=False}" AutomationProperties.Name="上一集">
+              <Path x:Name="PreviousIcon" Style="{StaticResource Film.PlayerIcon}" Data="M6,6 H8 V18 H6 Z M9.5,12 L18,6 V18 Z" />
              </Button>
-             <Button Click="Next_Click" Style="{StaticResource Film.PlayerButton}" Margin="8,0,0,0" IsEnabled="{x:Bind Page.CanPlay, Mode=OneWay, FallbackValue=False}" AutomationProperties.Name="下一集">
-              <Path Style="{StaticResource Film.PlayerIcon}" Data="M16,6 H18 V18 H16 Z M6,18 V6 L14.5,12 Z" />
+             <Button x:Name="NextButton" Click="Next_Click" Style="{StaticResource Film.PlayerButton}" Margin="8,0,0,0" IsEnabled="{x:Bind Page.CanPlay, Mode=OneWay, FallbackValue=False}" AutomationProperties.Name="下一集">
+              <Path x:Name="NextIcon" Style="{StaticResource Film.PlayerIcon}" Data="M16,6 H18 V18 H16 Z M6,18 V6 L14.5,12 Z" />
              </Button>
              <StackPanel x:Name="VolumeGroup" Orientation="Horizontal" Margin="8,0,0,0" PointerEntered="Volume_Enter" PointerExited="Volume_Leave">
               <Button x:Name="MuteButton" Click="Mute_Click" Style="{StaticResource Film.PlayerButton}" IsEnabled="{x:Bind Page.HasOutput, Mode=OneWay, FallbackValue=False}" AutomationProperties.Name="静音">
                <Path x:Name="VolumeIcon" Style="{StaticResource Film.PlayerIcon}" Data="M3,10 V14 H7 L12,19 V5 L7,10 Z M14,8 A4.5,4.5 0 0 1 14,16 L14,14 A2.5,2.5 0 0 0 14,10 Z" />
               </Button>
-              <Slider x:Name="VolumeSlider" Style="{StaticResource Film.PlayerVolume}" Margin="8,0,0,0" Visibility="Collapsed" VerticalAlignment="Center" Minimum="0" Maximum="100" Value="{x:Bind Page.Volume, Mode=OneWay}" ValueChanged="Volume_Changed" IsEnabled="{x:Bind Page.HasOutput, Mode=OneWay, FallbackValue=False}" AutomationProperties.Name="音量" />
+              <local:FilmBufferedSlider x:Name="VolumeSlider" SizeChanged="Volume_SizeChanged" Style="{StaticResource Film.PlayerVolume}" Margin="0" Width="0" TrackHeight="4" ThumbSize="10" VerticalAlignment="Center" Minimum="0" Maximum="100" Value="{x:Bind Page.Volume, Mode=OneWay}" ValueChanged="Volume_Changed" IsEnabled="{x:Bind Page.HasOutput, Mode=OneWay, FallbackValue=False}" AutomationProperties.Name="音量" />
              </StackPanel>
-             <TextBlock x:Name="PlayerTime" Text="{x:Bind Page.ProgressLabel, Mode=OneWay}" Style="{StaticResource Film.PlayerTime}" Margin="10,0,6,0" VerticalAlignment="Center" />
+             <TextBlock x:Name="PlayerTime" Text="{x:Bind Page.ProgressLabel, Mode=OneWay}" Style="{StaticResource Film.PlayerTime}" Margin="2,0,6,0" VerticalAlignment="Center" />
             </StackPanel>
            </Border>
            <Border x:Name="RightPill" Style="{StaticResource Film.PlayerPill}" HorizontalAlignment="Right">
             <StackPanel Orientation="Horizontal">
-             <Button x:Name="PanButton" Content="{x:Bind Page.PlayerPanLabel, Mode=OneWay}" Click="Pan_Click" Style="{StaticResource Film.PlayerTextButton}" Margin="0,0,8,0" IsEnabled="{x:Bind Page.CanPlay, Mode=OneWay, FallbackValue=False}" AutomationProperties.Name="切换网盘" />
-             <Button x:Name="QualityButton" Content="{x:Bind Page.PlayerQualityLabel, Mode=OneWay}" Click="Quality_Click" Style="{StaticResource Film.PlayerTextButton}" Margin="0,0,8,0" IsEnabled="{x:Bind Page.CanPlay, Mode=OneWay, FallbackValue=False}" AutomationProperties.Name="切换画质" />
-             <Button x:Name="SwitchButton" Content="换源" Click="Switch_Click" Style="{StaticResource Film.PlayerTextButton}" Margin="0,0,8,0" IsEnabled="{x:Bind Page.CanPlay, Mode=OneWay, FallbackValue=False}" AutomationProperties.Name="临时换源" />
-             <Button x:Name="BlockButton" Content="片源错误" Click="Block_Click" Style="{StaticResource Film.PlayerTextButton}" Margin="0,0,8,0" IsEnabled="{x:Bind Page.CanBlockAttempt, Mode=OneWay, FallbackValue=False}" AutomationProperties.Name="屏蔽当前片源" />
+              <Button x:Name="PanButton" Content="{x:Bind Page.PlayerPanLabel, Mode=OneWay}" Click="Pan_Click" Style="{StaticResource Film.PlayerTextButton}" Margin="0,0,8,0" IsEnabled="{x:Bind Page.CanPlay, Mode=OneWay, FallbackValue=False}" AutomationProperties.Name="切换网盘" />
+              <Button x:Name="QualityButton" Content="{x:Bind Page.PlayerQualityLabel, Mode=OneWay}" Click="Quality_Click" Style="{StaticResource Film.PlayerTextButton}" Margin="0,0,8,0" IsEnabled="{x:Bind Page.CanPlay, Mode=OneWay, FallbackValue=False}" AutomationProperties.Name="切换画质" />
+              <Button x:Name="SwitchButton" Content="换源" Click="Switch_Click" Style="{StaticResource Film.PlayerTextButton}" Margin="0,0,8,0" IsEnabled="{x:Bind Page.CanPlay, Mode=OneWay, FallbackValue=False}" AutomationProperties.Name="临时换源" />
+              <Button x:Name="BlockButton" Content="片源错误" Click="Block_Click" Style="{StaticResource Film.PlayerTextButton}" Margin="0,0,8,0" IsEnabled="{x:Bind Page.CanBlockAttempt, Mode=OneWay, FallbackValue=False}" AutomationProperties.Name="屏蔽当前片源" />
              <Button x:Name="PipButton" Click="Pip_Click" Style="{StaticResource Film.PlayerButton}" Margin="0,0,8,0" IsEnabled="{x:Bind Page.HasOutput, Mode=OneWay, FallbackValue=False}" AutomationProperties.Name="画中画">
-              <Path Style="{StaticResource Film.PlayerIcon}" Data="M5,5 H19 A2,2 0 0 1 21,7 V17 A2,2 0 0 1 19,19 H5 A2,2 0 0 1 3,17 V7 A2,2 0 0 1 5,5 Z M5,7 V17 H19 V7 Z M13,11 H19 V15 H13 Z" />
+              <Viewbox x:Name="PipIconBox" Width="18" Height="18"><Canvas Width="24" Height="24">
+               <Path x:Name="PipFrameIcon" Fill="#EBFFFFFF" Opacity="0.55" Data="M19,7 H5 V17 H19 Z M19,5 A2,2 0 0 1 21,7 V17 A2,2 0 0 1 19,19 H5 A2,2 0 0 1 3,17 V7 A2,2 0 0 1 5,5 Z" />
+               <Path x:Name="PipInnerIcon" Fill="#EBFFFFFF" Data="M13,11 H19 V15 H13 Z" />
+              </Canvas></Viewbox>
              </Button>
-             <Button x:Name="SettingsButton" Click="Settings_Click" Style="{StaticResource Film.PlayerButton}" Margin="0,0,8,0" AutomationProperties.Name="播放器设置">
-              <Path Style="{StaticResource Film.PlayerIcon}" Data="M 19.14 12.94 c .04 -.31 .06 -.63 .06 -.94 s -.02 -.63 -.06 -.94 l 2.03 -1.58 a .5 .5 0 0 0 .12 -.64 l -1.92 -3.32 a .5 .5 0 0 0 -.6 -.22 l -2.39 .96 a 7.027 7.027 0 0 0 -1.63 -.94 l -.36 -2.54 A .5 .5 0 0 0 13.9 1 h -3.8 a .5 .5 0 0 0 -.49 .42 l -.36 2.54 c -.58 .22 -1.12 .52 -1.63 .94 l -2.39 -.96 a .5 .5 0 0 0 -.6 .22 L 2.71 7.48 a .5 .5 0 0 0 .12 .64 l 2.03 1.58 c -.04 .31 -.06 .63 -.06 .94 s .02 .63 .06 .94 L 2.83 14.52 a .5 .5 0 0 0 -.12 .64 l 1.92 3.32 a .5 .5 0 0 0 .6 .22 l 2.39 -.96 c .5 .41 1.05 .72 1.63 .94 l .36 2.54 a .5 .5 0 0 0 .49 .42 h 3.8 a .5 .5 0 0 0 .49 -.42 l .36 -2.54 c .58 -.22 1.12 -.52 1.63 -.94 l 2.39 .96 a .5 .5 0 0 0 .6 -.22 l 1.92 -3.32 a .5 .5 0 0 0 -.12 -.64 l -2.03 -1.58 z M 12 15.5 A 3.5 3.5 0 1 1 12 8 a 3.5 3.5 0 0 1 0 7.5 z" />
+              <Button x:Name="SettingsButton" Click="Settings_Click" Style="{StaticResource Film.PlayerButton}" Margin="0,0,8,0" AutomationProperties.Name="播放器设置">
+              <Path x:Name="SettingsIcon" Style="{StaticResource Film.PlayerIcon}" Data="M 19.14 12.94 c .04 -.31 .06 -.63 .06 -.94 s -.02 -.63 -.06 -.94 l 2.03 -1.58 a .5 .5 0 0 0 .12 -.64 l -1.92 -3.32 a .5 .5 0 0 0 -.6 -.22 l -2.39 .96 a 7.027 7.027 0 0 0 -1.63 -.94 l -.36 -2.54 A .5 .5 0 0 0 13.9 1 h -3.8 a .5 .5 0 0 0 -.49 .42 l -.36 2.54 c -.58 .22 -1.12 .52 -1.63 .94 l -2.39 -.96 a .5 .5 0 0 0 -.6 .22 L 2.71 7.48 a .5 .5 0 0 0 .12 .64 l 2.03 1.58 c -.04 .31 -.06 .63 -.06 .94 s .02 .63 .06 .94 L 2.83 14.52 a .5 .5 0 0 0 -.12 .64 l 1.92 3.32 a .5 .5 0 0 0 .6 .22 l 2.39 -.96 c .5 .41 1.05 .72 1.63 .94 l .36 2.54 a .5 .5 0 0 0 .49 .42 h 3.8 a .5 .5 0 0 0 .49 -.42 l .36 -2.54 c .58 -.22 1.12 -.52 1.63 -.94 l 2.39 .96 a .5 .5 0 0 0 .6 -.22 l 1.92 -3.32 a .5 .5 0 0 0 -.12 -.64 l -2.03 -1.58 z M 12 15.5 A 3.5 3.5 0 1 1 12 8 a 3.5 3.5 0 0 1 0 7.5 z" />
              </Button>
-             <Button x:Name="FullscreenButton" Click="Fullscreen_Click" Style="{StaticResource Film.PlayerButton}" IsEnabled="{x:Bind Page.CanPlay, Mode=OneWay, FallbackValue=False}" AutomationProperties.Name="全屏">
-              <Path Style="{StaticResource Film.PlayerIcon}" Data="M4,4 H10 V6 H6 V10 H4 Z M14,4 H20 V10 H18 V6 H14 Z M4,14 H6 V18 H10 V20 H4 Z M18,14 H20 V20 H14 V18 H18 Z" />
+              <Button x:Name="FullscreenButton" Click="Fullscreen_Click" Style="{StaticResource Film.PlayerButton}" IsEnabled="{x:Bind Page.CanPlay, Mode=OneWay, FallbackValue=False}" AutomationProperties.Name="全屏">
+              <Path x:Name="FullscreenIcon" Style="{StaticResource Film.PlayerIcon}" Data="M7,7 H10 V5 H5 V10 H7 Z M17,7 V10 H19 V5 H14 V7 Z M10,19 H7 V16 H5 V21 H10 Z M19,16 H17 V19 H14 V21 H19 Z" />
              </Button>
             </StackPanel>
            </Border>
           </Grid>
          </StackPanel>
+         <Grid x:Name="ShortVideoChrome" Visibility="Collapsed" IsHitTestVisible="True">
+          <Grid VerticalAlignment="Top" Margin="12" ColumnSpacing="10">
+           <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+           <Button Click="ExitShortVideo_Click" Style="{StaticResource Film.PlayerButton}" AutomationProperties.Name="退出短视频模式"><Path Style="{StaticResource Film.PlayerIcon}" Data="M15,6 L9,12 L15,18" Stroke="#EBFFFFFF" StrokeThickness="2.2" Fill="Transparent" /></Button>
+           <TextBlock x:Name="ShortVideoTitle" Grid.Column="1" Text="{x:Bind Page.PlayerEpisodeLabel, Mode=OneWay}" Foreground="#EBFFFFFF" FontSize="16" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+          </Grid>
+          <Button x:Name="ShortVideoResume" Click="PauseOrResume_Click" Style="{StaticResource Film.PlayerButton}" Width="132" Height="104" CornerRadius="22" Background="#66000000" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.Name="继续播放"><Path Data="M8,5 V19 L19,12 Z" Fill="White" Width="42" Height="42" Stretch="Uniform" /></Button>
+          <StackPanel x:Name="ShortVideoBottom" VerticalAlignment="Bottom" Padding="12" Spacing="14">
+           <Button x:Name="ShortVideoRateButton" Content="1×" Click="ShortVideoRate_Click" Style="{StaticResource Film.PlayerTextButton}" HorizontalAlignment="Right" AutomationProperties.Name="播放速度" />
+           <local:FilmBufferedSlider x:Name="ShortVideoSeek" Style="{StaticResource Film.PlayerSeek}" Height="12" TrackHeight="4" ThumbSize="12" BufferedFraction="{x:Bind Page.BufferedFraction, Mode=OneWay}" Minimum="0" Maximum="{x:Bind Page.Duration, Mode=OneWay}" IsEnabled="{x:Bind Page.CanSeek, Mode=OneWay, FallbackValue=False}" SmallChange=".1" LargeChange="5" ValueChanged="Seek_Preview" AutomationProperties.Name="短视频播放进度" LostFocus="Seek_LostFocus" KeyDown="Seek_KeyDown" KeyUp="Seek_KeyUp" />
+          </StackPanel>
+         </Grid>
+         <Border x:Name="ExtraMenuPanel" Background="#EB121212" BorderBrush="#1FFFFFFF" BorderThickness="1" CornerRadius="14" Padding="8" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="12,12,12,82" Visibility="Collapsed" MinWidth="128" MaxWidth="300" AutomationProperties.Name="播放筛选菜单" PointerPressed="Controls_MouseDown" Tapped="SettingsPanel_Tapped">
+          <ScrollViewer x:Name="ExtraMenuScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><StackPanel x:Name="ExtraMenuItems" Spacing="8" /></ScrollViewer>
+         </Border>
          <Border x:Name="SettingsPanel" Style="{StaticResource Film.PlayerSettingsPanel}" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="12,12,12,82" Visibility="Collapsed" AutomationProperties.Name="播放器设置菜单" PointerPressed="Controls_MouseDown" Tapped="SettingsPanel_Tapped">
           <ScrollViewer x:Name="SettingsScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
            <StackPanel>
             <TextBlock Text="播放速度" Style="{StaticResource Film.PlayerSettingsTitle}" Margin="2,0,0,8" />
-            <ListBox x:Name="RateBox" Style="{StaticResource Film.PlayerOptions}" ItemContainerStyle="{StaticResource Film.PlayerOption}" SelectionChanged="Rate_Changed" IsEnabled="{x:Bind Page.HasOutput, Mode=OneWay, FallbackValue=False}" AutomationProperties.Name="播放倍速">
-             <ListBoxItem Content="0.5×" Tag="0.5" />
-             <ListBoxItem Content="0.75×" Tag="0.75" />
-             <ListBoxItem Content="1×" Tag="1" />
-             <ListBoxItem Content="1.25×" Tag="1.25" />
-             <ListBoxItem Content="1.5×" Tag="1.5" />
-             <ListBoxItem Content="2×" Tag="2" />
-            </ListBox>
-            <TextBlock Text="画面比例" Style="{StaticResource Film.PlayerSettingsTitle}" Margin="2,12,0,8" />
-            <ListBox x:Name="AspectBox" Style="{StaticResource Film.PlayerOptions}" ItemContainerStyle="{StaticResource Film.PlayerOption}" SelectionChanged="Aspect_Changed" IsEnabled="{x:Bind Page.HasOutput, Mode=OneWay, FallbackValue=False}" AutomationProperties.Name="画面比例">
-             <ListBoxItem Content="默认" Tag="{x:Null}" />
-             <ListBoxItem Content="16:9" Tag="16:9" />
-             <ListBoxItem Content="4:3" Tag="4:3" />
-            </ListBox>
+             <Grid x:Name="RateBox" RowSpacing="8" ColumnSpacing="8" AutomationProperties.Name="播放倍速">
+              <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition /><ColumnDefinition /></Grid.ColumnDefinitions>
+              <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+              <Button Content="0.5×" Tag="0.5" Style="{StaticResource Film.PlayerOption}" Click="RateOption_Click" />
+              <Button Grid.Column="1" Content="0.75×" Tag="0.75" Style="{StaticResource Film.PlayerOption}" Click="RateOption_Click" />
+              <Button Grid.Column="2" Content="1×" Tag="1" Style="{StaticResource Film.PlayerOption}" Click="RateOption_Click" />
+              <Button Grid.Row="1" Content="1.25×" Tag="1.25" Style="{StaticResource Film.PlayerOption}" Click="RateOption_Click" />
+              <Button Grid.Row="1" Grid.Column="1" Content="1.5×" Tag="1.5" Style="{StaticResource Film.PlayerOption}" Click="RateOption_Click" />
+              <Button Grid.Row="1" Grid.Column="2" Content="2×" Tag="2" Style="{StaticResource Film.PlayerOption}" Click="RateOption_Click" />
+             </Grid>
+             <TextBlock Text="画面比例" Style="{StaticResource Film.PlayerSettingsTitle}" Margin="2,12,0,8" />
+             <Grid x:Name="AspectBox" ColumnSpacing="8" AutomationProperties.Name="画面比例">
+              <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition /><ColumnDefinition /></Grid.ColumnDefinitions>
+              <Button Content="默认" Tag="default" Style="{StaticResource Film.PlayerOption}" Click="AspectOption_Click" />
+              <Button Grid.Column="1" Content="16:9" Tag="16:9" Style="{StaticResource Film.PlayerOption}" Click="AspectOption_Click" />
+              <Button Grid.Column="2" Content="4:3" Tag="4:3" Style="{StaticResource Film.PlayerOption}" Click="AspectOption_Click" />
+             </Grid>
+
             <StackPanel x:Name="AudioTrackSection" Margin="0,12,0,0" Visibility="{x:Bind Page.HasAudioTracks, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}">
              <TextBlock Text="音轨" Style="{StaticResource Film.PlayerSettingsTitle}" Margin="2,0,0,6" />
              <ItemsControl x:Name="AudioTrackList" ItemsSource="{x:Bind Page.AudioTracks, Mode=OneWay}" AutomationProperties.Name="音轨列表">
               <ItemsControl.ItemTemplate>
                <DataTemplate x:DataType="local:FilmTrackOption">
-                <Button Style="{StaticResource Film.PlayerMenuOption}" Tag="{x:Bind}" Click="AudioTrack_Click" AutomationProperties.Name="{x:Bind Label}" AutomationProperties.ItemStatus="{x:Bind IsSelected, Mode=OneWay, Converter={StaticResource Film.CurrentStatus}}">
+                <Button Style="{StaticResource Film.PlayerMenuOption}" Tag="{x:Bind}" Click="AudioTrack_Click" Loaded="PlayerOption_Loaded" Unloaded="PlayerOption_Unloaded" AutomationProperties.Name="{x:Bind Label}" AutomationProperties.ItemStatus="{x:Bind IsSelected, Mode=OneWay, Converter={StaticResource Film.CurrentStatus}}">
                  <Grid ColumnSpacing="6">
                   <Grid.ColumnDefinitions>
                    <ColumnDefinition Width="16" />
@@ -129,7 +163,7 @@
              <ItemsControl x:Name="SubtitleTrackList" ItemsSource="{x:Bind Page.SubtitleTracks, Mode=OneWay}" AutomationProperties.Name="字幕列表">
               <ItemsControl.ItemTemplate>
                <DataTemplate x:DataType="local:FilmTrackOption">
-                <Button Style="{StaticResource Film.PlayerMenuOption}" Tag="{x:Bind}" Click="SubtitleTrack_Click" AutomationProperties.Name="{x:Bind Label}" AutomationProperties.ItemStatus="{x:Bind IsSelected, Mode=OneWay, Converter={StaticResource Film.CurrentStatus}}">
+                <Button Style="{StaticResource Film.PlayerMenuOption}" Tag="{x:Bind}" Click="SubtitleTrack_Click" Loaded="PlayerOption_Loaded" Unloaded="PlayerOption_Unloaded" AutomationProperties.Name="{x:Bind Label}" AutomationProperties.ItemStatus="{x:Bind IsSelected, Mode=OneWay, Converter={StaticResource Film.CurrentStatus}}">
                  <Grid ColumnSpacing="6">
                   <Grid.ColumnDefinitions>
                    <ColumnDefinition Width="16" />
@@ -148,7 +182,7 @@
              <ItemsControl x:Name="VideoTrackList" ItemsSource="{x:Bind Page.VideoTracks, Mode=OneWay}" AutomationProperties.Name="视频轨列表">
               <ItemsControl.ItemTemplate>
                <DataTemplate x:DataType="local:FilmTrackOption">
-                <Button Style="{StaticResource Film.PlayerMenuOption}" Tag="{x:Bind}" Click="VideoTrack_Click" AutomationProperties.Name="{x:Bind Label}" AutomationProperties.ItemStatus="{x:Bind IsSelected, Mode=OneWay, Converter={StaticResource Film.CurrentStatus}}">
+                <Button Style="{StaticResource Film.PlayerMenuOption}" Tag="{x:Bind}" Click="VideoTrack_Click" Loaded="PlayerOption_Loaded" Unloaded="PlayerOption_Unloaded" AutomationProperties.Name="{x:Bind Label}" AutomationProperties.ItemStatus="{x:Bind IsSelected, Mode=OneWay, Converter={StaticResource Film.CurrentStatus}}">
                  <Grid ColumnSpacing="6">
                   <Grid.ColumnDefinitions>
                    <ColumnDefinition Width="16" />
@@ -168,7 +202,7 @@
               <ItemsControl x:Name="ChapterList" ItemsSource="{x:Bind Page.Chapters, Mode=OneWay}" AutomationProperties.Name="章节列表">
                <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="local:FilmChapterOption">
-                 <Button Style="{StaticResource Film.PlayerMenuOption}" Tag="{x:Bind}" Click="Chapter_Click" AutomationProperties.Name="{x:Bind AccessibleName}" AutomationProperties.ItemStatus="{x:Bind IsCurrent, Mode=OneWay, Converter={StaticResource Film.CurrentStatus}}">
+                 <Button Style="{StaticResource Film.PlayerMenuOption}" Tag="{x:Bind}" Click="Chapter_Click" Loaded="PlayerOption_Loaded" Unloaded="PlayerOption_Unloaded" AutomationProperties.Name="{x:Bind AccessibleName}" AutomationProperties.ItemStatus="{x:Bind IsCurrent, Mode=OneWay, Converter={StaticResource Film.CurrentStatus}}">
                   <Grid ColumnSpacing="8">
                    <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="14" />

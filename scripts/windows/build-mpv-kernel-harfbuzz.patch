@@ -1,0 +1,15 @@
+--- a/src/gen-harfbuzzcc.py
++++ b/src/gen-harfbuzzcc.py
+@@ -5,1 +5,1 @@
+-import os, sys, shutil
++import os, sys
+@@ -17,8 +17,1 @@
+-	f.write ("".join ('#include "{}"\n'.format (os.path.relpath (os.path.abspath (x), CURRENT_SOURCE_DIR)) for x in sources if x.endswith (".cc")).encode ())
+-
+-# copy it also to the source tree, but only if it has changed
+-baseline_filename = os.path.join (CURRENT_SOURCE_DIR, os.path.basename (OUTPUT))
+-with open(baseline_filename, "rb") as baseline:
+-	with open(OUTPUT, "rb") as generated:
+-		if baseline.read() != generated.read():
+-			shutil.copyfile (OUTPUT, baseline_filename)
++	f.write ("".join ('#include "{}"\n'.format (os.path.relpath (os.path.abspath (x), CURRENT_SOURCE_DIR)).replace (os.sep, "/") for x in sources if x.endswith (".cc")).encode ())

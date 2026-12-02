@@ -1,16 +1,9 @@
 import { isDeepStrictEqual } from 'node:util';
-import { fields, identity, requireValue, variantParentId } from './identity.js';
+import { fields, identity, requireValue } from './identity.js';
 
 export const addressLifetime = 3 * 60_000;
 export const IDLE_SESSION_TTL_MS = 15 * 60_000;
 export const MAX_IDLE_SESSIONS = 24;
-
-export const canDiscoverVariants = candidate => candidate?.source?.engine === 'cat' &&
-  !candidate.file && !candidate.share && !candidate.variant;
-
-export const sameVariantFile = (a, b) => !!a?.variant && !!b?.variant && a.parentId === b.parentId &&
-  a.fileIdentity === b.fileIdentity && a.source.key === b.source.key && a.detailId === b.detailId &&
-  a.lineId === b.lineId && a.playId === b.playId;
 
 export const cancelled = error =>
   ['CLOSED', 'CANCELLED', 'STALE_ACCOUNT', 'STALE_SOURCE', 'STALE_SESSION', 'STALE_METADATA'].includes(error?.code);
@@ -93,8 +86,4 @@ export function panDisplayLabel(provider) {
     case 'baidu': return '百度网盘';
     default: return provider || '';
   }
-}
-
-export function variantParentOrSelf(id) {
-  return variantParentId(id) ?? id;
 }

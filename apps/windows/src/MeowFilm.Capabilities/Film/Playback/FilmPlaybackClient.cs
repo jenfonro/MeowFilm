@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using MeowFilm.Core.Runtime;
+using MeowFilm.Media;
 
 namespace MeowFilm.Capabilities;
 
@@ -39,18 +40,67 @@ internal sealed class FilmPlaybackClient(IRuntimeClient client)
         }
     }
 
-    internal async ValueTask ReleaseMediaAsync(Guid sessionId, string attemptId, string resourceId,
-        CancellationToken token = default)
+    internal async Task<FilmPlayResolution> ResolvePlayAsync(Guid sessionId,
+        IReadOnlyDictionary<string, object?> input, CancellationToken token = default)
     {
-        var result = await CallAsync("session.media.release",
-            new { sessionId = sessionId.ToString(), attemptId, resourceId }, token).ConfigureAwait(false);
-        if (!FilmJson.Bool(result, "released")) throw new FilmPlaybackException("INVALID_RESPONSE");
+        var raw = await ResolveValueAsync(sessionId, input, token).ConfigureAwait(false);
+        return FilmPlayResolution.Read(raw);
+    }
+
+    internal Task<JsonElement> ReportProgressAsync(Guid sessionId, string occurrenceId,
+        double position, double duration, bool paused, CancellationToken token = default) =>
+        CallAsync("play.progress", new
+        {
+            sessionId = sessionId.ToString(), occurrenceId, position, duration, paused
+        }, token);
+
+    internal Task<JsonElement> BlockSourceAsync(Guid sessionId, string occurrenceId,
+        bool wholeItem, CancellationToken token = default) =>
+        CallAsync("play.block", new { sessionId = sessionId.ToString(), occurrenceId, wholeItem }, token);
+
+    internal async Task<FilmPlayResolution> SwitchAsync(Guid sessionId, string failedCandidateId, bool paused,
+        CancellationToken token = default) => FilmPlayResolution.Read(await ResolveValueAsync(sessionId,
+        new Dictionary<string, object?>
+        {
+            ["mode"] = "smart", ["action"] = "switch",
+            ["failedCandidateId"] = failedCandidateId, ["paused"] = paused
+        }, token).ConfigureAwait(false));
+
+    internal async Task<FilmPlayResolution> NextAsync(Guid sessionId, bool paused,
+        CancellationToken token = default) => FilmPlayResolution.Read(await ResolveValueAsync(sessionId,
+        new Dictionary<string, object?>
+        {
+            ["mode"] = "smart", ["action"] = "next", ["paused"] = paused
+        }, token).ConfigureAwait(false));
+
+    internal async Task<FilmChapterSegments> RecognizeChaptersAsync(Guid sessionId, string occurrenceId,
+        IReadOnlyList<FilmMediaChapter> chapters, CancellationToken token = default)
+    {
+        var value = await CallAsync("play.chapters", new
+        {
+            sessionId = sessionId.ToString(), occurrenceId,
+            chapters = chapters.Select(chapter => new
+            {
+                title = chapter.Title,
+                start = chapter.StartSeconds,
+                end = chapter.EndSeconds
+            }).ToArray()
+        }, token).ConfigureAwait(false);
+        return FilmChapterSegments.Read(value);
+    }
+
+    private async Task<JsonElement> ResolveValueAsync(Guid sessionId, IReadOnlyDictionary<string, object?> input,
+        CancellationToken token)
+    {
+        var parameters = new Dictionary<string, object?>(input, StringComparer.Ordinal);
+        parameters["sessionId"] = sessionId.ToString();
+        return await CallAsync("play.resolve", parameters, token).ConfigureAwait(false);
     }
 
     internal async Task ReleaseAsync(Guid sessionId, bool keepMedia = false, CancellationToken token = default)
     {
         var result = await CallAsync("session.release", new { sessionId = sessionId.ToString(), keepMedia }, token).ConfigureAwait(false);
-        if (!FilmJson.Bool(result, keepMedia ? "retained" : "released"))
+        if (!FilmJson.Bool(result, "released") && !FilmJson.Bool(result, "retained"))
             throw new FilmPlaybackException("INVALID_RESPONSE");
     }
 }

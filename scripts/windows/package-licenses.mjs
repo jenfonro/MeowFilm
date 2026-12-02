@@ -20,7 +20,7 @@ export const licenseFiles = [
   'SkiaSharp-MIT.txt', 'SkiaSharp-THIRD-PARTY-NOTICES.txt',
   'GPL-2.0-only.txt', 'LGPL-2.1-only.txt', 'LGPL-3.0-only.txt',
   'FFmpeg-LICENSE.md', 'FFmpeg-IJG-NOTICE.txt', 'libxml2-MIT.txt',
-  'FilmKernel-THIRD-PARTY-NOTICES.txt',
+  'MpvKernel-THIRD-PARTY-NOTICES.txt', 'bzip2-LICENSE.txt', 'dav1d-BSD-2-Clause.txt',
   'GCC-Runtime-Library-Exception-3.1.txt',
   'MinGW-w64-runtime-NOTICE.txt', 'winpthreads-LICENSE.txt',
   'WebView2-LICENSE.txt', 'WebView2-NOTICE.txt',

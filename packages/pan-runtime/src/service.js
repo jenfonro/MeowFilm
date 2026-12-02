@@ -5,6 +5,7 @@ import { PanError, requireValue } from './errors.js';
 import { createTransport } from './http.js';
 import { PanStore } from './store.js';
 import { object } from './values.js';
+import { parseShare } from '@meowfilm/runtime-bridge/pan-resource';
 import { baidu } from './providers/baidu.js';
 import { tianyi } from './providers/tianyi.js';
 import { yidong } from './providers/yidong.js';
@@ -54,8 +55,7 @@ function failure(error) {
 function capabilities(provider) {
   return {
     provider: provider.id, credentialFields: Object.keys(provider.credentialFields),
-    list: typeof provider.list === 'function', prepare: typeof provider.prepare === 'function',
-    modes: [...provider.modes], login: typeof provider.loginStart === 'function',
+    list: typeof provider.list === 'function', login: typeof provider.loginStart === 'function',
     refresh: typeof provider.refresh === 'function',
   };
 }
@@ -264,14 +264,6 @@ export function createPanService({ dataRoot, store: suppliedStore, debug } = {})
         assertCurrent(id, account, signal);
         return credentialView(provider, account.credentials);
       },
-      async prepare(file) {
-        requireValue(typeof provider.prepare === 'function', 'UNSUPPORTED_OPERATION');
-        const result = await together(provider, account, 'prepare:' + stable(file), signal,
-          ctx => provider.prepare({ file }, ctx));
-        assertCurrent(id, account, signal);
-        requireValue(object(result?.file) && result.file.kind === 'stored', 'UPSTREAM_FORMAT');
-        return stamp(provider.id, account, result.file);
-      },
     };
   }
   function together(provider, account, key, signal, run, login = null) {
@@ -316,16 +308,6 @@ export function createPanService({ dataRoot, store: suppliedStore, debug } = {})
       work.promise.then(value => finish(null, value), error => finish(failure(error)));
       if (signal?.aborted) cancel();
     });
-  }
-  function stamp(id, account, file) {
-    return { ...clone(file), provider: id, accountRevision: account.revision };
-  }
-  function fileInput(provider, account, file) {
-    requireValue(object(file) && ['share', 'stored'].includes(file.kind) &&
-      typeof file.provider === 'string' && integer(file.accountRevision));
-    requireValue(file.provider === provider.id);
-    requireValue(account.revision === file.accountRevision, 'STALE_ACCOUNT');
-    return clone(file);
   }
   function cancelLogin(login, status) {
     login.status = status;
@@ -452,7 +434,7 @@ export function createPanService({ dataRoot, store: suppliedStore, debug } = {})
       return pollLogin(login, params.sessionId, signal);
     }
     if (settingsError) throw settingsError;
-    requireValue(['list', 'prepare', 'play', 'refresh', 'login.start'].includes(operation), 'UNSUPPORTED_OPERATION');
+    requireValue(['list', 'play', 'refresh', 'login.start'].includes(operation), 'UNSUPPORTED_OPERATION');
     const provider = select(params.provider), account = accounts.get(provider.id);
     assertCurrent(provider.id, account, signal);
     const owner = scope(provider.id, account, signal);
@@ -465,31 +447,48 @@ export function createPanService({ dataRoot, store: suppliedStore, debug } = {})
           (params.share.password === undefined || typeof params.share.password === 'string'));
         result = await provider.list({ share: { url: params.share.url,
           ...(params.share.password === undefined ? {} : { password: params.share.password }) } }, ctx);
-        requireValue(object(result?.share) && Array.isArray(result.files), 'UPSTREAM_FORMAT');
-        result = { ...result, files: result.files.map(item => {
-          requireValue(object(item) && typeof item.name === 'string' && typeof item.path === 'string' &&
-            object(item.file) && item.file.kind === 'share', 'UPSTREAM_FORMAT');
-          return { ...item, file: stamp(provider.id, account, item.file) };
-        }) };
+        requireValue(object(result?.share) && typeof result.share.url === 'string' && Array.isArray(result.files), 'UPSTREAM_FORMAT');
+        const share = parseShare(result.share.url, result.share.password);
+        requireValue(share && share.provider === provider.id, 'UPSTREAM_FORMAT');
+        const providerName = { baidu: '百度', quark: '夸克', uc: 'UC', tianyi: '天翼', yidong: '移动' }[provider.id];
+        const flag = `${providerName}-${share.shareId}`;
+        const files = result.files.map(item => {
+          requireValue(object(item) && typeof item.name === 'string' && typeof item.rawName === 'string' &&
+            typeof item.path === 'string' && typeof item.playId === 'string' && item.playId.length > 0,
+          'UPSTREAM_FORMAT');
+          return item;
+        });
+        result = { share, flag,
+          vod_play_url: files.map(item => `${item.name}$${item.playId}`).join('#'), files };
       } else if (operation === 'refresh') {
         await ctx.refresh();
         result = { refreshed: true, account: accountStatus(provider.id) };
       } else if (operation === 'login.start') result = await startLogin(provider, account, ctx);
       else {
-        const file = fileInput(provider, account, params.file);
-        if (operation === 'prepare') result = { file: await ctx.prepare(file) };
-        else {
-          requireValue(provider.modes.includes(params.mode), 'UNSUPPORTED_OPERATION');
-          result = await provider.play({ file, mode: params.mode }, ctx);
-          let url;
-          try { url = new URL(result?.url); } catch { throw new PanError('UPSTREAM_FORMAT'); }
-          requireValue(['https:', 'http:'].includes(url.protocol) && !url.username && !url.password &&
-            object(result.headers) && result.mode === params.mode &&
-            Object.entries(result.headers).every(([name, value]) =>
-              /^[!#$%&'*+.^_`|~\w-]+$/.test(name) && typeof value === 'string' && !/[\r\n]/.test(value)),
-          'UPSTREAM_FORMAT');
-          if (result.file) result = { ...result, file: stamp(provider.id, account, result.file) };
+        requireValue(typeof params.id === 'string' && params.id.length > 0 &&
+          (params.flag === undefined || typeof params.flag === 'string'), 'INVALID_REQUEST');
+        const identity = { id: params.id,
+          ...(params.flag === undefined ? {} : { flag: params.flag }) };
+        result = await together(provider, account, 'play:' + stable(identity), signal,
+          playContext => provider.play({ id: params.id, flag: params.flag }, playContext));
+        if (Array.isArray(result?.url)) {
+          requireValue(result.url.length >= 2 && result.url.length % 2 === 0 &&
+            result.url.every(value => typeof value === 'string') &&
+            result.url.filter((value, index) => index % 2 === 0).every(Boolean), 'UPSTREAM_FORMAT');
         }
+        const addresses = Array.isArray(result?.url)
+          ? result.url.filter((value, index) => index % 2 === 1) : [result?.url];
+        requireValue(object(result) && addresses.length > 0 && addresses.every(value => {
+          try {
+            const url = new URL(value);
+            return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password;
+          } catch { return false; }
+        }), 'UPSTREAM_FORMAT');
+        const headers = result.headers ?? result.header ?? {};
+        requireValue(object(headers) && Object.entries(headers).every(([name, value]) =>
+          /^[!#$%&'*+.^_`|~\w-]+$/.test(name) && typeof value === 'string' && !/[\r\n]/.test(value)),
+        'UPSTREAM_FORMAT');
+        result = { parse: 0, url: result.url, header: result.header ?? headers, headers };
       }
       assertCurrent(provider.id, account, owner.signal);
       return clone(result);

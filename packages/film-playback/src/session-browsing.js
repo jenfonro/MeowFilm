@@ -1,17 +1,18 @@
 import { isItemBlocked } from './policy.js';
 import { codeOf, fail, fields, identity, requireValue, text } from './identity.js';
 import { formatQualityBadge, replaceLine } from './session-helpers.js';
+import { parseShare } from '@meowfilm/runtime-bridge/pan-resource';
 
 const SMART_BATCH_SIZE = 4;
 
 function lineHasUnexpandedShare(line) {
-  return Boolean(line && !line.expanded && line.episodes?.some(item => item.share ||
-    String(item.playId ?? item.id ?? item.url ?? '').startsWith('meow.pan.v1.')));
+  return Boolean(line && !line.expanded && line.episodes?.some(item =>
+    item.share && parseShare(item.playId) !== null));
 }
 
 function resultHasPlayableInlineEpisodes(result) {
   return Boolean(result?.detail?.lines?.some(line =>
-    line.episodes?.some(ep => !ep.share || ep.file)));
+    line.episodes?.some(item => !(item.share && parseShare(item.playId) !== null))));
 }
 
 export function createSessionBrowsing(ctx) {
@@ -26,7 +27,7 @@ export function createSessionBrowsing(ctx) {
       if (result.state === 'error' && !result.detail) return false;
       if (result.detail && result.recognitionCache) {
         const hasTvEpisode = result.recognitionCache.candidates.some(c =>
-          (!c.share || c.file) && c.episode !== undefined && c.episode > 0);
+          c.episode !== undefined && c.episode > 0);
         const hasPendingShare = result.detail.lines.some(lineHasUnexpandedShare);
         if (!hasTvEpisode && !hasPendingShare) return false;
       } else if (result.raw?.type_name === '电影' && !(result.seasonHint > 0 || result.remarkMaxEpisode > 1)) {
@@ -52,7 +53,7 @@ export function createSessionBrowsing(ctx) {
       }
       const cands = result.recognitionCache?.candidates ?? [];
       for (const cand of cands) {
-        if ((cand.share && !cand.file) || !cand.episode || cand.episode <= 0) continue;
+        if (!cand.episode || cand.episode <= 0) continue;
         const season = cand.season && cand.season > 0 ? cand.season : 1;
         if (!seasonEpisodes.has(season)) seasonEpisodes.set(season, new Map());
         const epMap = seasonEpisodes.get(season);
@@ -97,7 +98,7 @@ export function createSessionBrowsing(ctx) {
   function canLoadMoreSmartEpisodes(session) {
     if (!hasSmartList(session)) return false;
     const { eligible } = smartListSeasons(session);
-    const hasUnexpanded = eligible.some(r => !r.detail || !resultHasPlayableInlineEpisodes(r) && r.detail.lines.some(lineHasUnexpandedShare));
+    const hasUnexpanded = eligible.some(r => !r.detail || r.detail.lines.some(lineHasUnexpandedShare));
     return hasUnexpanded || canLoadMoreSources(session);
   }
 
@@ -106,7 +107,7 @@ export function createSessionBrowsing(ctx) {
       const detail = await ctx.candidates.loadDetail(session, result, session.browseGeneration, true, false);
       if (!detail || !admitted()) return;
     }
-    if (!resultHasPlayableInlineEpisodes(result) && result.detail?.lines?.length) {
+    if (result.detail?.lines?.some(lineHasUnexpandedShare)) {
       for (let i = 0; i < result.detail.lines.length && admitted(); i++) {
         const line = result.baseDetail?.lines[i] ?? result.detail.lines[i];
         if (!lineHasUnexpandedShare(line)) continue;
@@ -149,7 +150,7 @@ export function createSessionBrowsing(ctx) {
         } else if ((updated.seasonEpisodes.get(session.browsing.season)?.size ?? 0) === 0) {
           const targetCandSeasons = [...new Set(
             (targetResult.recognitionCache?.candidates ?? [])
-              .filter(c => (!c.share || c.file) && c.episode > 0)
+              .filter(c => c.episode > 0)
               .map(c => c.season > 0 ? c.season : 1),
           )].sort((a, b) => a - b);
           if (targetCandSeasons.length) {
@@ -199,7 +200,7 @@ export function createSessionBrowsing(ctx) {
     try {
       let { eligible } = smartListSeasons(session);
       let unexpanded = eligible.filter(r =>
-        !r.detail || (!resultHasPlayableInlineEpisodes(r) && r.detail.lines.some(lineHasUnexpandedShare)));
+        !r.detail || r.detail.lines.some(lineHasUnexpandedShare));
 
       if (!unexpanded.length && canLoadMoreSources(session)) {
         const searchable = session.sources.filter(s => s.enabled !== false && s.searchable !== false);
@@ -207,7 +208,7 @@ export function createSessionBrowsing(ctx) {
         if (!admitted()) return;
         eligible = smartListSeasons(session).eligible;
         unexpanded = eligible.filter(r =>
-          !r.detail || (!resultHasPlayableInlineEpisodes(r) && r.detail.lines.some(lineHasUnexpandedShare)));
+          !r.detail || r.detail.lines.some(lineHasUnexpandedShare));
       }
 
       const targetSeason = session.browsing.season ?? 1;
@@ -393,7 +394,7 @@ export function createSessionBrowsing(ctx) {
   }
 
   function buildDirectorySnapshot(session) {
-    const activeCand = session.pending?.candidate ?? session.current?.candidate ?? null;
+    const activeCand = session.current?.candidate ?? null;
     const activeIntent = session.playIntent;
     const selectedId = session.browsing.sourceId;
 
@@ -418,7 +419,7 @@ export function createSessionBrowsing(ctx) {
       }
       if (metaRow.kind === 'movie') {
         const movieCands = [...session.candidates.values()]
-          .filter(c => (!c.share || c.file) && !c.variant && c.eligible !== false);
+          .filter(c => c.eligible !== false && !(c.share && parseShare(c.playId) !== null));
         const items = movieCands.map((cand, idx) => {
           const displayTitle = text(cand.fileName) || text(cand.name) || metaRow.title;
           const isActive = Boolean(activeCand && (activeCand.id === cand.id || activeCand.parentId === cand.id));
@@ -592,7 +593,7 @@ export function createSessionBrowsing(ctx) {
         .filter(c => c.lineId === line.id && !c.variant)
         .map(c => [c.episodeId, c]),
     );
-    const rawFiles = line.episodes.filter(ep => !ep.share || ep.file);
+    const rawFiles = line.episodes.filter(item => !(item.share && parseShare(item.playId) !== null));
     const seasonSet = new Set();
     for (const ep of rawFiles) {
       const cand = recognizedByEpId.get(ep.id);
@@ -619,6 +620,15 @@ export function createSessionBrowsing(ctx) {
         : Boolean(activeIntent?.mode === 'direct' && cand && activeIntent.candidateId === cand.id);
       return {
         id: cand ? `cand:${cand.id}` : `raw:${result.id}:${line.id}:${ep.index}`,
+        ...(cand ? {} : { direct: {
+          sourceKey: result.source.key,
+          detailId: result.source.detailId,
+          lineId: line.id,
+          playFlag: line.flag ?? line.id,
+          playId: ep.playId ?? ep.id,
+          ...(typeof (ep.fileName ?? ep.name) === 'string' ? { fileName: ep.fileName ?? ep.name } : {}),
+          ...(typeof ep.path === 'string' ? { pathName: ep.path } : {}),
+        } }),
         index: idx,
         season: cand?.season ?? null,
         episode: cand?.episode ?? null,

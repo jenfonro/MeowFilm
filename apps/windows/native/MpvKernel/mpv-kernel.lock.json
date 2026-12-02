@@ -58,7 +58,7 @@
         "COPYING.LGPLv3": "da7eabb7bafdf7d3ae5e9f223aa5bdc1eece45ac569dc21b3b037520b4464768",
         "LICENSE.md": "2e1d16c72fd74e12063776371da757322f8b77589386532f4fd8634bde7de1af"
       },
-      "preparedTreeSHA256": "b89663fa8a7f5ddb08574a57e543f7374b8e2b90cde2212733af3315bd6369f0"
+      "preparedTreeSHA256": "89ec478056c2a170dbeb462065c37d60e19f06b90a557be32a308dcfca44b25a"
     },
     "freetype": {
       "version": "2.14.1",
@@ -68,10 +68,10 @@
       "treeSHA256": "2b81e5fabeca143d1c6e09a5abe0b6f5d23b57d0a1901f8eacf9042e06b7cfa5",
       "licenses": {
         "LICENSE.TXT": "bd36c8b474855fa294c2ec5c184544478ef3720aad37d65a6296a4f264fd2d3b",
-        "docs/FTL.TXT": "5a5ee54c5001bbad1cdc1a57cc3dd4c42199b2da09d39c7ee41fab002d02967f",
-        "docs/GPLv2.TXT": "c4120c6752c910c299e3bd9cb3a46ff262c268303ca2069b61f92f10a5656c18"
+        "docs/FTL.TXT": "5a5ee54c5001bbad1cdc1a57cc3dd4c42199b2da09d39c7ee41fab002d02967f"
       },
-      "preparedTreeSHA256": "2b81e5fabeca143d1c6e09a5abe0b6f5d23b57d0a1901f8eacf9042e06b7cfa5"
+      "preparedTreeSHA256": "2b81e5fabeca143d1c6e09a5abe0b6f5d23b57d0a1901f8eacf9042e06b7cfa5",
+      "ftlVersion": "v2.14.1"
     },
     "fribidi": {
       "version": "1.0.16",
@@ -85,15 +85,15 @@
       "preparedTreeSHA256": "3b87ed5f4204dbe7ca9ebafef1ecc6c53fd09e31bcd8dcd33137dbe2f46ad9b9"
     },
     "glslang": {
-      "version": "15.1.0",
-      "revision": "15.1.0",
-      "url": "https://codeload.github.com/KhronosGroup/glslang/tar.gz/15.1.0",
-      "sha256": "4bdcd8cdb330313f0d4deed7be527b0ac1c115ff272e492853a6e98add61b4bc",
-      "treeSHA256": "441c67343575d5e1cede8a01e03f92dd4aaf7dc85b51fc71b524a88162ce3d80",
+      "version": "16.0.0",
+      "revision": "7a47e2531cb334982b2a2dd8513dca0a3de4373d",
+      "url": "https://codeload.github.com/KhronosGroup/glslang/tar.gz/7a47e2531cb334982b2a2dd8513dca0a3de4373d",
+      "sha256": "272d2725b140e09e85b96eecdc59c2e00c1a14cda2301767e1bf3c363a44b931",
+      "treeSHA256": "8df4d84f460152f942c90616ad1f14c92de830ee2286817308571f61faf913a5",
       "licenses": {
-        "LICENSE.txt": "adb783e734e906d1f46db5df29991dbde84bdb0ceab502ac2febb44fe3c2b5f4"
+        "LICENSE.txt": "17e70c676e1521ff3e4686f04a2053d93a7e28a33be8de7ec37ab0ff72feb677"
       },
-      "preparedTreeSHA256": "441c67343575d5e1cede8a01e03f92dd4aaf7dc85b51fc71b524a88162ce3d80"
+      "preparedTreeSHA256": "8df4d84f460152f942c90616ad1f14c92de830ee2286817308571f61faf913a5"
     },
     "harfbuzz": {
       "version": "11.5.1",
@@ -104,7 +104,7 @@
       "licenses": {
         "COPYING": "ba8f810f2455c2f08e2d56bb49b72f37fcf68f1f4fade38977cfd7372050ad64"
       },
-      "preparedTreeSHA256": "2c76e7364c9eaba8de50a0b4e147596f99184b72c12e845e93293f83e90b14b0"
+      "preparedTreeSHA256": "927c145f4d7d644628dac74c6bc1c7b88ca2686aa4f3ba246ecc975176b2d472"
     },
     "jinja": {
       "revision": "15206881c006c79667fe5154fe80c01c65410679",
@@ -126,6 +126,18 @@
       },
       "preparedTreeSHA256": "b0f4ef840b49288cc01c44b3f13d44283b8e95110cd91d13bc58acf86c17b7db"
     },
+    "mpv": {
+      "version": "0.42.0",
+      "revision": "b985c3634ef056b185e3f13c7ac597b3611f5774",
+      "url": "https://codeload.github.com/mpv-player/mpv/tar.gz/b985c3634ef056b185e3f13c7ac597b3611f5774",
+      "sha256": "48c4704dd6b93279e93a7f3ba48d1bab444b15d9196e400db11ea362069a891f",
+      "treeSHA256": "31ba6f85567f811c149b1acaf0528ddc1678744df433451c6463f450917794f1",
+      "licenses": {
+        "LICENSE.LGPL": "72b672113d642cbb8ef5dcc76938db801983c56e50b1400ab930f1a64d6dc8d9",
+        "Copyright": "bfe9ee4cceabcb8ecbfadf208d04156f73d801e6a57369a5606bb8341e204a23"
+      },
+      "preparedTreeSHA256": "31ba6f85567f811c149b1acaf0528ddc1678744df433451c6463f450917794f1"
+    },
     "placebo": {
       "version": "7.387.0",
       "revision": "v7.387.0",
@@ -135,7 +147,18 @@
       "licenses": {
         "LICENSE": "b3aa400aca6d2ba1f0bd03bd98d03d1fe7489a3bbb26969d72016360af8a5c9d"
       },
-      "preparedTreeSHA256": "f87680279e322a0a6b6a1ead15c386c397e188d62e3c208db60f4514e0366add"
+      "preparedTreeSHA256": "a4b88770fda642ce6dbe68199ba33d0bee7a9fdb6717f7095fff80de5a8372f5"
+    },
+    "shaderc": {
+      "version": "2025.5",
+      "revision": "c4b0af6c3664cd8b33ffddf452514e02a173b4d6",
+      "url": "https://codeload.github.com/google/shaderc/tar.gz/refs/tags/v2025.5",
+      "sha256": "fca5041b1fdea6daba167b63e04e55e5059fab40828342126169336643445447",
+      "treeSHA256": "7c67a430802b853da48ccdb0a4e766c6de00fbc9f2bbb40e1b21b69fa4d2ff31",
+      "licenses": {
+        "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      },
+      "preparedTreeSHA256": "7c67a430802b853da48ccdb0a4e766c6de00fbc9f2bbb40e1b21b69fa4d2ff31"
     },
     "spirv-cross": {
       "version": "1.4.309.0",
@@ -148,6 +171,28 @@
       },
       "preparedTreeSHA256": "493c1849d5cfb46067eba3186630c84f6f826a53807ccf3cfd82137ca94b40f2"
     },
+    "spirv-headers": {
+      "version": "2025.5",
+      "revision": "b824a462d4256d720bebb40e78b9eb8f78bbb305",
+      "url": "https://codeload.github.com/KhronosGroup/SPIRV-Headers/tar.gz/b824a462d4256d720bebb40e78b9eb8f78bbb305",
+      "sha256": "c693867f10a7760ef1bcf85419d51783586768cc2c601d03841bc6a8b2554b9c",
+      "treeSHA256": "a5595999ca77eb878c905c93cd5af64db650852622c1c775c4b94ef900fb633c",
+      "licenses": {
+        "LICENSE": "ea43b1de38a6f90c488800d66dec1ed671e68cda530266bc96951fb5b6307613"
+      },
+      "preparedTreeSHA256": "a5595999ca77eb878c905c93cd5af64db650852622c1c775c4b94ef900fb633c"
+    },
+    "spirv-tools": {
+      "version": "2025.5",
+      "revision": "262bdab48146c937467f826699a40da0fdfc0f1a",
+      "url": "https://codeload.github.com/KhronosGroup/SPIRV-Tools/tar.gz/262bdab48146c937467f826699a40da0fdfc0f1a",
+      "sha256": "8f830936b057003be77e90d37068ff6066eb87a1bab0033f8f2f5feaa966ce56",
+      "treeSHA256": "b8fab2e174ada61a2a8d7b539539b25d4b2453c4b145d4ce76a503d2b29e7892",
+      "licenses": {
+        "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+      },
+      "preparedTreeSHA256": "b8fab2e174ada61a2a8d7b539539b25d4b2453c4b145d4ce76a503d2b29e7892"
+    },
     "unibreak": {
       "version": "6.1",
       "revision": "libunibreak_6_1",
@@ -158,6 +203,17 @@
         "LICENCE": "0c57e2ec42ece17791a75d2f9b2f8e0663181be008667a507f765b3ef22522db"
       },
       "preparedTreeSHA256": "e5a8a3250ac98649022590fa4c4bcfdd25e2c0fe734f73acd91a035e7fe0d309"
+    },
+    "vulkan-headers": {
+      "version": "1.4.309.0",
+      "revision": "vulkan-sdk-1.4.309.0",
+      "url": "https://codeload.github.com/KhronosGroup/Vulkan-Headers/tar.gz/vulkan-sdk-1.4.309.0",
+      "sha256": "2bc1b4127950badc80212abf1edfa5c3b5032f3425edf37255863ba7592c1969",
+      "treeSHA256": "02875fb03eca4e17abbca9c7e2f2c17151630db16ef3cf882b0914981fc0b3af",
+      "licenses": {
+        "LICENSE.md": "ac24e5ea920e4318e4d02c4086ae51f53cfb03feed06c18df1019e7ada1ec7bc"
+      },
+      "preparedTreeSHA256": "02875fb03eca4e17abbca9c7e2f2c17151630db16ef3cf882b0914981fc0b3af"
     },
     "xml": {
       "version": "2.14.6",
@@ -198,96 +254,23 @@
     }
   },
   "inputs": {
-    "apps/windows/native/FilmKernel/ffmpeg-film-avio.patch": "1ac804774f541e5faf1790b5590e418c73dd03628214b1c9a26b023775aec285",
-    "scripts/windows/build-film-kernel-placebo.patch": "6064d6b7a0767157497b950fb215884784061633e392669aff64684a2b5cc873",
-    "apps/windows/native/FilmKernel/ffmpeg-private.h": "39fd1f47e3982b5fab505becdaee6eab35719611ccbb6308aa35eac9ee9255af",
-    "scripts/windows/build-film-kernel-glslang.wrap": "0fab3a524b58661d4e10597680fb28484504f8591f852d5eb0043904e8507e2c",
-    "scripts/windows/build-film-kernel-spirv-cross.wrap": "b1de07e129e5ce1b466e520d0261676894815ec55dc83091a5db1ea4c7734dc0",
-    "apps/windows/native/FilmKernel/ffmpeg-dovi.patch": "bc15978ee117f20ad1f206cbb4a244767d9daea15b365e28519ef88af5cfcc66",
-    "apps/windows/native/FilmKernel/ffmpeg-windows-build.patch": "1c22cbe6f1557a00407d2fa6f6562e2bbd0a16c1048a778495ead8856848b5c5"
+    "apps/windows/native/MpvKernel/ffmpeg-windows-build.patch": "1c22cbe6f1557a00407d2fa6f6562e2bbd0a16c1048a778495ead8856848b5c5",
+    "scripts/windows/build-mpv-kernel-harfbuzz.patch": "8966f9f06911d82e687bfe458cba392490a6ed0e5164ca1de10c82fc9f7a67cd"
   },
   "patches": [
     {
-      "source": "ffmpeg",
-      "path": "apps/windows/native/FilmKernel/ffmpeg-film-avio.patch",
+      "source": "harfbuzz",
+      "path": "scripts/windows/build-mpv-kernel-harfbuzz.patch",
       "files": {
-        "libavformat/hls.c": {
-          "upstream": "401fa5d806cc59888261e6fd08ee5772a4cda153192c1f339c99da5be388cd2c",
-          "patched": "8ebec5cc2d3c27f4366eefdf1f99e4543291a415ad7169210ee39c73278f8043"
-        },
-        "libavformat/dashdec.c": {
-          "upstream": "50f4368e09137d961ba7965ac4e664b48bc3358efcfc1a44df19cb897832ea86",
-          "patched": "b9183858749db6cffe6adcdae0340f80f28dc2482ea8d1b5b4d0c9ed70fb0607"
-        },
-        "libavformat/mov.c": {
-          "upstream": "7ed52b0e5932026058a55483e72880eb592cdef048b0cec15e9ea7e922ad0347",
-          "patched": "83d3d4ad43a42be334cede818a4d27c34b95909c6946fa1bb9cb7ad1d1472926"
-        },
-        "libavformat/isom.h": {
-          "upstream": "424f1ea8b388da2d1af6ad19b2065ff22b8f80214ff6d19b44b452b3aeb891dc",
-          "patched": "6725c001cd42828b6941d8f1da2ba2299d64f70563edf53da256f33af08f43e5"
-        },
-        "libavutil/aes_ctr.c": {
-          "upstream": "bc85c73e481985b2336eaa2b9eb55094f4e440c5a18611dfe9d0f1e13aa7035e",
-          "patched": "cabafeea70363cbe9fd8d5343165411e3c1320229ceac5b35a7d088f0aafcdc0"
-        },
-        "libavutil/dict.c": {
-          "upstream": "7af36341177b718f04257caed6df73a60dd6b22c9dacddde7cd6d96fdaa32b3a",
-          "patched": "ce417d7f0270e3227963d14db3ed7114c88df9c36673a42c423c7e524ae6adcb"
-        },
-        "libavutil/opt.c": {
-          "upstream": "5457ad7f4c8d384c75136b210c71f26fdc9a2fceb659bbf170b4b021a941a2da",
-          "patched": "99bf4fbf3d99ac5abcb8a9f348484c87d3a4ee2d0456d8cf6d436c8c76c539c9"
-        }
-      }
-    },
-    {
-      "source": "placebo",
-      "path": "scripts/windows/build-film-kernel-placebo.patch",
-      "files": {
-        "src/d3d11/meson.build": {
-          "upstream": "804a98f8d33c3822afd63c2895b7b866f9adc06493600d55fc4824f3ba995c67",
-          "patched": "f9f6d6561500354f28a4ce44a50cc585e5b880a94fd86c75552cae8f9022e4ce"
-        },
-        "src/glsl/meson.build": {
-          "upstream": "46d120a90f6e6c45f8b441a68c8f28ce39cd3911d4729ed01cb0a8f6b6edc97b",
-          "patched": "2ce484aa3577a94cb468e208e61dc618222139bfc8eb65947433850bd574912b"
-        },
-        "src/vulkan/meson.build": {
-          "upstream": "a77aa6851c32f9b7ef1e737dd4967e7b3be5a097e889584939f094ea853bce40",
-          "patched": "c5636ec39d4dc6c618ff5f4b7501b12bbb4ed1f543a8f25d7b930fa9ac90d18c"
+        "src/gen-harfbuzzcc.py": {
+          "upstream": "0eb1598346878975a9eac3986f160382f1c81732f432f838abf4119161c496ad",
+          "patched": "ec3aaf33288e51764afffbbb88ab8af4d936213f20ee607dd1f380880b931a08"
         }
       }
     },
     {
       "source": "ffmpeg",
-      "path": "apps/windows/native/FilmKernel/ffmpeg-dovi.patch",
-      "files": {
-        "libavcodec/packet.h": {
-          "upstream": "96b17565536b27251918cdec0776e5200b0cdf2e42d9276024d9f831bfc30cf6",
-          "patched": "9d37f901c7867adfc0881ec6fcf8fa2a20a0ad2034521eeb00f377e4ecf9814a"
-        },
-        "libavcodec/packet.c": {
-          "upstream": "bcea76b84b6aef6492cd4a315b790a69d8ce34ac9db082134f939f20db4ffa53",
-          "patched": "f8300362a937b9249dd71960a68e1d5257e34ab92bfdc7c0322ea3317f8dd911"
-        },
-        "libavformat/mov.c": {
-          "upstream": "83d3d4ad43a42be334cede818a4d27c34b95909c6946fa1bb9cb7ad1d1472926",
-          "patched": "b1854b0d3e5539b0d0c746fba5cf841b31bbedc185a76a94754bc6c3f99350fb"
-        },
-        "libavcodec/hevc/hevcdec.c": {
-          "upstream": "d6c12610d92a8d8e27bae984172ce1d0f13f8eb16d5998eb58cc25b2fc690974",
-          "patched": "6718fb7ac9454881c44fc45cb6fba5656982dc2452f7d52290ab8b7cbb6f1002"
-        },
-        "libavcodec/dovi_rpudec.c": {
-          "upstream": "e9d5504aa385747b96d3bb752815317f85413acc8cf7115f4851d9659f8df2d4",
-          "patched": "46d77fb16ad1b1911ff7d226ae2502132a2016bf01a6cb596f3e7f99e2f6802a"
-        }
-      }
-    },
-    {
-      "source": "ffmpeg",
-      "path": "apps/windows/native/FilmKernel/ffmpeg-windows-build.patch",
+      "path": "apps/windows/native/MpvKernel/ffmpeg-windows-build.patch",
       "files": {
         "ffbuild/library.mak": {
           "upstream": "77d74f382e4f5dae1c4aff7445e7aa04a9b8410f52223803eb9bbef09de41938",
@@ -298,10 +281,12 @@
   ],
   "tools": {
     "meson": "1.9.1",
-    "nasm": "2.16.01"
+    "nasm": "2.16.01",
+    "cmake": "4.4.5"
   },
-  "wraps": {
-    "glslang": "scripts/windows/build-film-kernel-glslang.wrap",
-    "spirv-cross": "scripts/windows/build-film-kernel-spirv-cross.wrap"
+  "wraps": {},
+  "licenses": {
+    "freetypeLicenseSelection": "FTL.TXT",
+    "freetypeLicenseSha256": "5a5ee54c5001bbad1cdc1a57cc3dd4c42199b2da09d39c7ee41fab002d02967f"
   }
 }

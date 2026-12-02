@@ -26,7 +26,7 @@ App 通过已验证的管道发送一行 UTF-8 JSON `{sessionId,dataRoot,nativeS
 
 ## 所有权与关闭
 
-App 装配后显式调用 `AppRuntimeClient.Start()`，启动唯一公共宿主；`FilmCapability` 随后恢复已启用猫源。宿主启动不执行音乐音源脚本，停用猫源不执行，不批量检测。原生音乐页面、曲库、共享缓存和播放器不依赖单个音源脚本；官方联网配方、账号认证和平台歌词通过共同 `music-platform` owner 执行，需要该运行器可用，不保留原生 HTTP 回退。影视智能会话、业务数据缓存和新增本地播放资料则由同一 Node 的 film owner 持有，原生媒体消费它的真实 attempt，边界见[影视播放契约](../runtime/film-playback.md)。
+App 装配后显式调用 `AppRuntimeClient.Start()`，启动唯一公共宿主；`FilmCapability` 随后恢复已启用猫源。宿主启动不执行音乐音源脚本，停用猫源不执行，不批量检测。原生音乐页面、曲库、共享缓存和播放器不依赖单个音源脚本；官方联网配方、账号认证和平台歌词通过共同 `music-platform` owner 执行，需要该运行器可用，不保留原生 HTTP 回退。影视智能会话、业务数据缓存和新增本地播放资料则由同一 Node 的 film owner 持有，原生媒体依据 `occurrenceId` 消费其取址结果，边界见[影视播放契约](../runtime/film-playback.md)。
 
 Windows 宿主关闭直接撤销 HTTP／管道并关闭所属 Job，终止其 Node 进程树；不请求 `/v1/close`，不等待 HTTP 默认时限或额外 grace timer。进程内重置／恢复以子进程实际退出及 I/O 结束为释放事实；旧业务或协议错误不重复作为成功释放后的错误。异常或启动失败同样释放已取得的资源。CLI 只输出固定 `WINDOWS_RUNTIME_START_FAILED`，不输出来源、凭据或底层异常；不自动重启。
 

@@ -1,92 +1,96 @@
 using System.ComponentModel;
 using System.Globalization;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using MeowFilm.Core.Debug;
 using MeowFilm.Threading;
 using Microsoft.UI.Dispatching;
+using Windows.Graphics.Display;
 
 namespace MeowFilm.Media;
 
-/// <summary>Successful native render/Present submissions and active output mode flags.</summary>
-public sealed record FilmOutputObservation(NativePlaybackScope Scope, ulong SubmittedPictures,
-    bool NativeHdr, bool ToneMapped, bool DolbyVision,
-    bool HardwareDecoding, bool AudioDegraded);
-
-/// <summary>
-/// Independent film owner. All blocking native mfk_* operations execute off the UI STA
-/// thread; the UI thread handles only SwapChainPanel binding and immutable property projections.
-/// </summary>
+/// <summary>App-owned libmpv playback and D3D11 renderer for one resolved runtime occurrence.</summary>
 public sealed partial class FilmPlayback : INotifyPropertyChanged, IAsyncDisposable
 {
+    private sealed class SeekCompletion
+    {
+        internal readonly TaskCompletionSource Completed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal bool Started;
+    }
+
+    private sealed class Session
+    {
+        internal required string Identity;
+        internal required CancellationTokenSource Lifetime;
+        internal required TaskCompletionSource FirstFrame;
+        internal nint Handle;
+        internal MpvD3D11Renderer? Renderer;
+        internal FilmPlaybackCandidate? SelectedCandidate;
+        internal string? Error;
+        internal Task? EventTask;
+        internal CancellationTokenSource? AttemptLifetime;
+        internal readonly object SeekGate = new();
+        internal SeekCompletion? Seek;
+        internal bool DisplayHdr;
+        internal bool EventLoopStarted, EventDisposed, Loaded, VideoConfigured, HasPresentedFrame;
+        internal int Width, Height;
+    }
+
     private readonly OwnerDispatcher dispatcher;
     private readonly Func<CancellationToken, Task<IDisposable>>? acquireOutput;
     private readonly FilmVideoSurface surface;
     private readonly DispatcherQueueTimer timer;
-    private readonly IDisposable? leaseRegistration;
-    private readonly IDisposable? authorityLeaseRegistration;
+    private readonly SemaphoreSlim operations = new(1, 1);
     private readonly SemaphoreSlim commands = new(1, 1);
-    private readonly object ownership = new();
-    private readonly object debugStateGate = new();
     private readonly HashSet<Session> sessions = [];
-
-    private Session? pending;
-    private volatile Session? current;
-    private Session? surfaceOwner;
-    private FilmKernelNative.Surface? presentedSurface;
-    private long presentedDisplayEpoch = -1;
-    private bool updatingSurface;
-    private long generation;
-    private long admittedGeneration;
-    private bool disposing, polling;
-    private Task? disposal;
-
-    // Coalesced non-blocking volume/mute pump (does not stall command gate or terminate playback).
-    private readonly object audioControlGate = new();
-    private bool audioControlPumping;
-    private int desiredVolume = 100;
-    private bool desiredMuted;
-
-    private int volume = 100;
-    private bool muted;
+    private readonly object sessionsGate = new();
+    private readonly object debugGate = new();
+    private bool disposed;
+    private Session? current, pending;
+    private TaskCompletionSource firstFrame = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private NativePlaybackScope? scope;
-    private bool hasOutput, buffering, paused, canSeek;
+    private long generation;
+    private bool hasOutput, buffering, paused, canSeek, muted;
+    private int volume = 100, videoWidth, videoHeight;
     private double position, duration, bufferedUntil, rate = 1;
-    private int videoWidth, videoHeight;
-    private string? lastError;
+    private string? aspect, lastError;
+    private FilmMediaTracks? tracks;
+    private IReadOnlyList<FilmMediaChapter> chapters = [];
+    private MpvDiagnostics? lastDiagnostics;
     private FilmOutputObservation? output;
-
-    // Lock-protected snapshot for cross-thread DebugLeaseRegistry reads.
     private object debugSnapshot = new { activeSessions = 0, hasOutput = false };
+    private Task? disposal;
+    private IDisposable? leaseRegistration;
 
     public FilmPlayback(OwnerDispatcher? dispatcher = null,
         Func<CancellationToken, Task<IDisposable>>? acquireOutput = null)
     {
-        this.acquireOutput = acquireOutput;
         this.dispatcher = dispatcher ?? OwnerDispatcher.Current;
-        if (!this.dispatcher.HasThreadAccess || Thread.CurrentThread.GetApartmentState() != ApartmentState.STA)
-            throw new PlaybackException(PlaybackError.WrongThread);
+        this.acquireOutput = acquireOutput;
+        this.dispatcher.VerifyAccess();
         surface = new FilmVideoSurface();
         surface.TargetChanged += SurfaceChanged;
-        timer = this.dispatcher.CreateTimer(TimeSpan.FromMilliseconds(100), Poll);
+        timer = this.dispatcher.CreateTimer(TimeSpan.FromMilliseconds(100), () => _ = RefreshCurrentAsync());
         timer.Stop();
         if (DebugLog.IsEnabled)
         {
             UpdateDebugSnapshot();
-            leaseRegistration = DebugLeaseRegistry.Register("film.kernel", () =>
+            leaseRegistration = DebugLeaseRegistry.Register("film.mpv", () =>
             {
-                lock (debugStateGate) return debugSnapshot;
-            });
-            authorityLeaseRegistration = DebugLeaseRegistry.Register("film.media_authority", () => new
-            {
-                activeAuthorities = RuntimeMediaAuthority.ActiveAuthorityCount,
-                activeLeases = RuntimeMediaAuthority.ActiveLeaseCount,
-                httpTransports = FFmpegHttpTransport.ActiveTransportCount,
-                httpReaders = FFmpegHttpTransport.ActiveReaderCount
+                lock (debugGate) return debugSnapshot;
             });
         }
     }
 
     public FilmVideoSurface VideoView => surface;
+    public Task WaitForFirstFrameAsync(CancellationToken token = default) => firstFrame.Task.WaitAsync(token);
+    public Task WaitForOutputAsync(NativePlaybackScope expected, CancellationToken token = default) => Dispatch(async () =>
+    {
+        if (scope != expected) throw new PlaybackException(PlaybackError.Superseded);
+        await firstFrame.Task.WaitAsync(token);
+        token.ThrowIfCancellationRequested();
+        if (scope != expected || !HasOutput) throw new PlaybackException(PlaybackError.Superseded);
+    });
     public NativePlaybackScope? Scope => scope;
     public string? Identity => scope?.Identity;
     public bool HasOutput => hasOutput;
@@ -97,620 +101,690 @@ public sealed partial class FilmPlayback : INotifyPropertyChanged, IAsyncDisposa
     public double DurationSeconds => duration;
     public double BufferedUntilSeconds => bufferedUntil;
     public double Rate => rate;
+    public string? Aspect => aspect;
     public int VideoWidth => videoWidth;
     public int VideoHeight => videoHeight;
     public string? LastErrorCode => lastError;
     public FilmOutputObservation? Output => output;
+    public FilmMediaTracks? Tracks => tracks;
+    public IReadOnlyList<FilmMediaChapter> Chapters => chapters;
+    public MpvDiagnostics? LastDiagnostics => lastDiagnostics;
 
     public int Volume
     {
         get => volume;
         set
         {
-            dispatcher.VerifyAccess(); ThrowIfClosed();
-            int clamped = Math.Clamp(value, 0, 100);
-            if (!Set(ref volume, clamped)) return;
-            EnqueueAudioGainUpdate(clamped, muted);
+            dispatcher.VerifyAccess(); ThrowIfDisposed();
+            int next = Math.Clamp(value, 0, 100);
+            if (Set(ref volume, next)) _ = SetVolumeAsync(current);
         }
     }
-
     public bool IsMuted
     {
         get => muted;
         set
         {
-            dispatcher.VerifyAccess(); ThrowIfClosed();
-            if (!Set(ref muted, value)) return;
-            EnqueueAudioGainUpdate(volume, value);
+            dispatcher.VerifyAccess(); ThrowIfDisposed();
+            if (Set(ref muted, value)) _ = SetVolumeAsync(current);
         }
     }
-
     public event PropertyChangedEventHandler? PropertyChanged;
     public event EventHandler? Failed;
     public event EventHandler? Ended;
 
-    public async Task PrepareAsync(RuntimeMediaPlaybackIntent intent, Uri address, NativeVideoInput input,
-        INativeMediaResourceLease? lease, CancellationToken token = default,
-        IReadOnlyDictionary<string, string>? headers = null)
+    public Task PauseAsync() => Scope is { } expected
+        ? SetPausedAsync(expected, true)
+        : Task.CompletedTask;
+
+    public Task SetPausedAsync(bool value) => Scope is { } expected
+        ? SetPausedAsync(expected, value)
+        : Task.CompletedTask;
+
+    public Task TogglePausedAsync() => Scope is { } expected
+        ? SetPausedAsync(expected, !IsPaused)
+        : Task.CompletedTask;
+
+    public Task SeekAsync(double seconds) => Scope is { } expected
+        ? SeekAsync(expected, seconds)
+        : Task.FromException(new PlaybackException(PlaybackError.Superseded));
+
+    public Task StopAsync() => Dispatch(() => StopCoreAsync(null));
+
+    public Task StopAsync(NativePlaybackScope expected) => Dispatch(() => StopCoreAsync(expected));
+
+    private async Task StopCoreAsync(NativePlaybackScope? expected)
     {
-        Session? session = null;
-        byte[] keys = [];
-        byte[]? defaultKey = null;
+        if (expected is not null && scope != expected) return;
+        pending?.Lifetime.Cancel();
+        if (pending is { Handle: not 0 } pendingSession) MpvNative.mpv_wakeup(pendingSession.Handle);
+        current?.Lifetime.Cancel();
+        if (current is { Handle: not 0 } currentSession) MpvNative.mpv_wakeup(currentSession.Handle);
+        await operations.WaitAsync();
         try
         {
-            if (input is null) throw new PlaybackException(PlaybackError.InvalidRequest);
-            var format = input.Format;
-            (keys, defaultKey) = input.Take();
-            input.Dispose();
-            if (intent is null || intent.OwnerId != "film" || string.IsNullOrWhiteSpace(intent.Identity) ||
-                !double.IsFinite(intent.Position) || intent.Position < 0)
-                throw new PlaybackException(PlaybackError.InvalidRequest);
-            token.ThrowIfCancellationRequested();
-            if (lease is not null)
-            {
-                if (!lease.Revoked.CanBeCanceled || lease.Address != address)
-                    throw new PlaybackException(PlaybackError.InvalidResourceLease);
-            }
-            var requestHeaders = MergeHeaders(lease?.Headers, headers);
-            session = new Session(intent, Interlocked.Increment(ref generation), address, format,
-                keys, defaultKey, requestHeaders, lease, token);
-            keys = []; defaultKey = null; lease = null;
-            lock (ownership)
-            {
-                if (disposing) throw new PlaybackException(PlaybackError.Disposed);
-                sessions.Add(session);
-            }
-            var candidate = session;
-            await Dispatch(async () =>
-            {
-                ThrowIfClosed();
-                if (candidate.Scope.Generation < admittedGeneration)
-                    throw new PlaybackException(PlaybackError.Superseded);
-                admittedGeneration = candidate.Scope.Generation;
-                var preceding = pending;
-                pending = candidate;
-                preceding?.Cancel();
-                await commands.WaitAsync();
-                try
-                {
-                    if (preceding is not null) await RetireAsync(preceding);
-                    RequirePending(candidate);
-                    var target = surface.DisplayWindow;
-                    var snapshot = await Task.Run(() =>
-                    {
-                        candidate.Create();
-                        int rc = FilmKernelNative.Prepare(candidate.Handle, intent.Position, target);
-                        if (rc != 0) throw new PlaybackException(candidate.ResolveError(rc));
-                        return FilmKernelNative.Read(candidate.Handle);
-                    });
-                    RequirePending(candidate);
-                    if (snapshot.State != 1)
-                        throw new PlaybackException(candidate.ResolveError(snapshot.Error));
-                }
-                finally { commands.Release(); }
-            });
+            var active = current;
+            current = null;
+            if (active is not null) await RetireAsync(active);
+            ClearOutput();
+            UpdateDebugSnapshot();
         }
-        catch (Exception error)
-        {
-            if (session is not null)
-            {
-                session.Cancel();
-                if (!dispatcher.IsClosing)
-                {
-                    try
-                    {
-                        await Dispatch(() =>
-                        {
-                            if (ReferenceEquals(pending, session)) pending = null;
-                            return Task.CompletedTask;
-                        }).ConfigureAwait(false);
-                    }
-                    catch (OperationCanceledException) { }
-                    catch (InvalidOperationException) when (dispatcher.IsClosing) { }
-                }
-                await commands.WaitAsync().ConfigureAwait(false);
-                try { await RetireAsync(session).ConfigureAwait(false); }
-                finally { commands.Release(); }
-            }
-            if (error is OperationCanceledException) throw;
-            throw new PlaybackException(error is PlaybackException known ? known.Code : PlaybackError.OpenFailed);
-        }
-        finally
-        {
-            input?.Dispose();
-            if (lease is not null)
-            {
-                try { await lease.DisposeAsync().ConfigureAwait(false); }
-                catch (Exception leaseError)
-                {
-                    if (DebugLog.IsEnabled)
-                        DebugLog.Warn(DebugCategories.FilmPlayback, "filmkernel", "prepare.lease_dispose_failed", error: leaseError);
-                }
-            }
-        }
+        finally { operations.Release(); }
     }
 
-    private static readonly IReadOnlyDictionary<string, string> EmptyHeaders =
-        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-
-    private static IReadOnlyDictionary<string, string> MergeHeaders(
-        IReadOnlyDictionary<string, string>? primary,
-        IReadOnlyDictionary<string, string>? secondary)
-    {
-        if (primary is null or { Count: 0 }) return secondary ?? EmptyHeaders;
-        if (secondary is null or { Count: 0 }) return primary;
-        var merged = new Dictionary<string, string>(primary.Count + secondary.Count, StringComparer.OrdinalIgnoreCase);
-        foreach (var (k, v) in primary) merged[k] = v;
-        foreach (var (k, v) in secondary) merged[k] = v;
-        return merged;
-    }
-
-    public Task WaitForTargetAsync(CancellationToken token = default) => Dispatch(async () =>
-    {
-        ThrowIfClosed();
-        await surface.WaitForTargetAsync(token);
-    });
-
-    /// <summary>False only defers a live candidate on business admission; retired inputs fail as superseded.</summary>
-    public Task<bool> TryCommitAsync(RuntimeMediaPlaybackIntent intent, Func<bool> canCommit,
-        Action committed, CancellationToken token = default) => Dispatch(async () =>
-    {
-        ThrowIfClosed();
-        var session = pending;
-        if (session is null || !ReferenceEquals(session.Intent, intent))
-            throw new PlaybackException(PlaybackError.Superseded);
-
-        // Wait for a visible surface target strictly OUTSIDE the commands semaphore so
-        // minimizing/hiding the window never freezes playback controls or polling.
-        using (var waitCts = CancellationTokenSource.CreateLinkedTokenSource(session.Token, token))
-        {
-            await surface.WaitForTargetAsync(waitCts.Token);
-        }
-        ThrowIfClosed();
-
-        await commands.WaitAsync();
-        if (!ReferenceEquals(pending, session))
-        {
-            try
-            {
-                if (!ReferenceEquals(current, session)) await RetireAsync(session);
-                throw new PlaybackException(PlaybackError.Superseded);
-            }
-            finally { commands.Release(); }
-        }
-
-        var donor = current;
-        bool donorPaused = paused;
-        bool silenced = false;
-        bool detached = false;
-        bool published = false;
-        IDisposable? permit = null;
-        using var cancellation = token.Register(session.Cancel);
-        try
-        {
-            RequirePending(session); token.ThrowIfCancellationRequested();
-            // If PreserveFrom was requested but the donor already ended/failed (donor == null),
-            // proceed with committing this prepared candidate instead of discarding it.
-            // Only reject if a different live donor has replaced it.
-            if (intent.PreserveFrom is { } preserve && donor is not null && donor.Scope != preserve)
-                throw new PlaybackException(PlaybackError.Superseded);
-            if (!canCommit()) return false;
-
-            // Pre-align candidate before acquiring the global playback arbitration lock so
-            // network Seek never blocks cross-domain playback handoff.
-            if (intent.PreserveFrom is not null && donor is not null)
-            {
-                double align = await Task.Run(() => FilmKernelNative.Read(donor.Handle).Position);
-                await Task.Run(() =>
-                {
-                    var candSnap = FilmKernelNative.Read(session.Handle);
-                    if (candSnap.Seekable != 0 && align > 0 && (candSnap.Duration <= 0 || align < candSnap.Duration))
-                    {
-                        int rc = FilmKernelNative.Seek(session.Handle, align);
-                        if (rc != 0 && rc != 5) // Tolerate non-fatal seek mismatch on short/edge streams
-                            throw new PlaybackException(session.ResolveError(rc));
-                    }
-                });
-            }
-            RequirePending(session); token.ThrowIfCancellationRequested();
-            donor = current;
-            if (intent.PreserveFrom is { } expectedBeforePermit && donor is not null && donor.Scope != expectedBeforePermit)
-                throw new PlaybackException(PlaybackError.Superseded);
-            if (!canCommit()) return false;
-
-            permit = await AcquireOutputAsync(session.Token);
-            RequirePending(session); token.ThrowIfCancellationRequested();
-            donor = current;
-            if (intent.PreserveFrom is { } expected && donor is not null && donor.Scope != expected)
-                throw new PlaybackException(PlaybackError.Superseded);
-            if (!canCommit()) return false;
-
-            // Re-verify visible surface after async admission gap.
-            if (surface.Describe() is not { DisplayWindow: not 0, Visible: 1 })
-                return false;
-
-            donorPaused = paused;
-            if (donor is not null)
-            {
-                await Task.Run(() => FilmKernelNative.Check(FilmKernelNative.Pause(donor.Handle, 1)));
-                silenced = true;
-            }
-
-            double initialVol = volume / 100d;
-            int initialMute = muted ? 1 : 0;
-            await Task.Run(() =>
-            {
-                FilmKernelNative.Check(FilmKernelNative.Volume(session.Handle, initialVol));
-                FilmKernelNative.Check(FilmKernelNative.Mute(session.Handle, initialMute));
-            });
-
-            if (donor is not null)
-            {
-                await DetachSurfaceAsync(donor);
-                detached = true;
-            }
-
-            bool startPaused = intent.PreserveFrom is not null && donor is not null ? donorPaused : intent.Paused;
-            await AttachSurfaceAsync(session);
-            var (snapshot, initialTracks, initialChapters) = await Task.Run(() =>
-            {
-                int rc = FilmKernelNative.Start(session.Handle, startPaused ? 1 : 0);
-                if (rc != 0) throw new PlaybackException(session.ResolveError(rc));
-                var snap = FilmKernelNative.Read(session.Handle);
-                if (snap.Error != 0 || snap.State is not (2 or 3 or 4) ||
-                    snap.SubmittedPictures == 0 || startPaused && snap.State != 3)
-                    throw new PlaybackException(session.ResolveError(snap.Error));
-                return (snap, CaptureTracks(session), CaptureChapters(session));
-            });
-
-            RequirePending(session); token.ThrowIfCancellationRequested();
-            current = session; pending = null;
-            published = true;
-            Set(ref tracks, initialTracks, nameof(Tracks));
-            Set(ref chapters, initialChapters, nameof(Chapters));
-            Set(ref rate, 1, nameof(Rate));
-            Set(ref scope, session.Scope, nameof(Scope)); Changed(nameof(Identity));
-            Set(ref hasOutput, true, nameof(HasOutput)); Set(ref lastError, null, nameof(LastErrorCode));
-            Publish(snapshot);
-            timer.Start();
-            if (DebugLog.IsEnabled)
-                DebugLog.Info(DebugCategories.FilmPlayback, "filmkernel", "session.started",
-                    new
-                    {
-                        identity = session.Scope.Identity,
-                        startPaused,
-                        positionSeconds = Math.Round(position, 3),
-                        durationSeconds = Math.Round(duration, 3),
-                        width = videoWidth,
-                        height = videoHeight,
-                        nativeHdr = snapshot.NativeHdr != 0,
-                        toneMapped = snapshot.ToneMapped != 0,
-                        dolbyVision = snapshot.DolbyVision != 0,
-                        hardwareDecoding = snapshot.HardwareDecoding != 0,
-                        audioDegraded = snapshot.AudioDegraded != 0
-                    });
-            committed();
-            // Release arbitration permit immediately after commit, before retiring donor IO/native resources.
-            permit?.Dispose();
-            permit = null;
-            return true;
-        }
-        catch (Exception error)
-        {
-            if (!published && !ReferenceEquals(pending, session))
-            {
-                if (!ReferenceEquals(current, session)) await RetireAsync(session);
-                throw Safe(error);
-            }
-            if (ReferenceEquals(current, session))
-            {
-                Report(error);
-                current = null; ClearOutput();
-            }
-            if (ReferenceEquals(pending, session)) pending = null;
-            await RetireAsync(session);
-            throw Safe(error);
-        }
-        finally
-        {
-            try
-            {
-                if (published && donor is not null)
-                {
-                    await RetireAsync(donor);
-                }
-                else if (silenced && ReferenceEquals(current, donor) && donor is not null)
-                {
-                    if (donor.Token.IsCancellationRequested)
-                    {
-                        Report(new PlaybackException(PlaybackError.ResourceRevoked));
-                        current = null; ClearOutput();
-                        await RetireAsync(donor);
-                    }
-                    else
-                    {
-                        try
-                        {
-                            if (detached)
-                            {
-                                await AttachSurfaceAsync(donor);
-                                var target = surface.Describe();
-                                await Task.Run(() => FilmKernelNative.Check(FilmKernelNative.UpdateSurface(donor.Handle, ref target)));
-                            }
-                            await Task.Run(() => FilmKernelNative.Check(FilmKernelNative.Pause(donor.Handle, donorPaused ? 1 : 0)));
-                        }
-                        catch (Exception rollbackError)
-                        {
-                            Report(rollbackError);
-                            current = null; ClearOutput();
-                            await RetireAsync(donor);
-                        }
-                    }
-                }
-            }
-            finally
-            {
-                try { Interlocked.Exchange(ref permit, null)?.Dispose(); }
-                finally { commands.Release(); }
-            }
-        }
-    });
-
-    private async Task<IDisposable?> AcquireOutputAsync(CancellationToken token)
+    public Task<MpvDiagnostics?> ReadCurrentDiagnosticsAsync(CancellationToken token = default) => Dispatch(() =>
     {
         token.ThrowIfCancellationRequested();
-        if (acquireOutput is null) return null;
-        commands.Release();
-        try { return await acquireOutput(token); }
-        finally { await commands.WaitAsync(); }
+        if (current is not { } active || scope is not { } expected) return null;
+        return ReadDiagnostics(expected);
+    });
+
+    public async Task SetPausedAsync(NativePlaybackScope expected, bool value)
+    {
+        await Command(expected, handle => SetProperty(handle, "pause", value ? "yes" : "no"));
+        await RefreshCurrentAsync();
     }
 
-    public Task DiscardAsync(RuntimeMediaPlaybackIntent intent) => Dispatch(async () =>
-    {
-        var session = pending;
-        if (session is null || !ReferenceEquals(session.Intent, intent)) return;
-        pending = null; session.Cancel();
-        await commands.WaitAsync();
-        try { await RetireAsync(session); }
-        finally { commands.Release(); }
-    });
-
-    public Task SetPausedAsync(NativePlaybackScope scope, bool value) => Command(scope, session =>
-    {
-        FilmKernelNative.Check(FilmKernelNative.Pause(session.Handle, value ? 1 : 0));
-        if (DebugLog.IsEnabled)
-            DebugLog.Debug(DebugCategories.FilmPlayback, "filmkernel", value ? "state.paused" : "state.resumed",
-                new { identity = session.Scope.Identity });
-    });
-
-    public Task SeekAsync(NativePlaybackScope scope, double seconds) => Command(scope, session =>
+    public Task SeekAsync(NativePlaybackScope expected, double seconds) => Dispatch(async () =>
     {
         if (!double.IsFinite(seconds) || seconds < 0) throw new PlaybackException(PlaybackError.InvalidSeek);
-        int rc = FilmKernelNative.Seek(session.Handle, seconds);
-        if (rc != 0) throw new PlaybackException(session.ResolveError(rc));
-    });
-
-    public Task RateAsync(NativePlaybackScope expected, double value) => Dispatch(async () =>
-    {
-        await Command(expected, session =>
-        {
-            if (!double.IsFinite(value) || value < .25 || value > 4) throw new PlaybackException(PlaybackError.InvalidRate);
-            FilmKernelNative.Check(FilmKernelNative.Rate(session.Handle, value));
-        });
-        if (current is { } active && active.Scope == expected)
-            Set(ref rate, value, nameof(Rate));
-    });
-
-    public Task AspectAsync(NativePlaybackScope scope, string? aspect) => Command(scope, session =>
-    {
-        double ratio = 0;
-        if (!string.IsNullOrEmpty(aspect))
-        {
-            var parts = aspect.Split(':');
-            if (parts.Length != 2 || !double.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var w) ||
-                !double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out var h) ||
-                !double.IsFinite(w) || !double.IsFinite(h) || w <= 0 || h <= 0 || !double.IsFinite(ratio = w / h))
-                throw new PlaybackException(PlaybackError.InvalidRequest);
-        }
-        FilmKernelNative.Check(FilmKernelNative.Aspect(session.Handle, ratio));
-    });
-
-    public Task SetMutedAsync(NativePlaybackScope expected, bool value) => Dispatch(() =>
-    {
-        ThrowIfClosed();
-        if (current is null || current.Scope != expected) throw new PlaybackException(PlaybackError.Superseded);
-        IsMuted = value;
-        return Task.CompletedTask;
-    });
-
-    private Task Command(NativePlaybackScope expected, Action<Session> action) => Dispatch(async () =>
-    {
-        ThrowIfClosed();
-        var session = current;
-        if (session is null || session.Scope != expected) throw new PlaybackException(PlaybackError.Superseded);
-        await commands.WaitAsync();
+        ThrowIfDisposed();
+        if (current is not { } active || scope != expected) throw new PlaybackException(PlaybackError.Superseded);
+        await commands.WaitAsync(active.Lifetime.Token);
+        var seek = new SeekCompletion();
         try
         {
-            if (!ReferenceEquals(current, session)) throw new PlaybackException(PlaybackError.Superseded);
-            session.Token.ThrowIfCancellationRequested();
-            var snapshot = await Task.Run(() =>
-            {
-                action(session);
-                return FilmKernelNative.Read(session.Handle);
-            });
-            session.Token.ThrowIfCancellationRequested();
-            if (!ReferenceEquals(current, session) || disposing)
+            active.Lifetime.Token.ThrowIfCancellationRequested();
+            if (!ReferenceEquals(current, active) || scope != expected || active.Handle == 0)
                 throw new PlaybackException(PlaybackError.Superseded);
-            Publish(snapshot);
+            lock (active.SeekGate) active.Seek = seek;
+            SetProperty(active.Handle, "time-pos", seconds.ToString(CultureInfo.InvariantCulture));
+            await seek.Completed.Task.WaitAsync(active.Lifetime.Token);
+            active.Lifetime.Token.ThrowIfCancellationRequested();
+            if (!ReferenceEquals(current, active) || scope != expected)
+                throw new PlaybackException(PlaybackError.Superseded);
+            await RefreshCurrentAsync();
         }
-        catch (Exception error)
+        finally
         {
-            await RetireCancelledAsync(session);
-            throw Safe(error);
+            lock (active.SeekGate)
+                if (ReferenceEquals(active.Seek, seek)) active.Seek = null;
+            commands.Release();
         }
-        finally { commands.Release(); }
     });
 
-    public Task StopAsync(NativePlaybackScope expected) => Dispatch(async () =>
+    public Task PlayAsync(string occurrenceId, IReadOnlyList<FilmPlaybackCandidate> candidates,
+        double startPosition, bool startPaused, CancellationToken token = default) =>
+        Dispatch(() => PlayCoreAsync(occurrenceId, candidates, startPosition, startPaused, token));
+
+    private async Task PlayCoreAsync(string occurrenceId, IReadOnlyList<FilmPlaybackCandidate> candidates,
+        double startPosition, bool startPaused, CancellationToken token)
     {
-        var session = current;
-        if (session is null || session.Scope != expected) return;
-        current = null; ClearOutput(); session.Cancel();
-        var candidate = pending; pending = null; candidate?.Cancel();
-        await commands.WaitAsync();
+        if (string.IsNullOrWhiteSpace(occurrenceId) || candidates.Count == 0 ||
+            !double.IsFinite(startPosition) || startPosition < 0)
+            throw new PlaybackException(PlaybackError.InvalidRequest);
+        token.ThrowIfCancellationRequested();
+        ThrowIfDisposed();
+        pending?.Lifetime.Cancel();
+        if (pending is { Handle: not 0 } pendingSession) MpvNative.mpv_wakeup(pendingSession.Handle);
+        await operations.WaitAsync(token);
+        var session = new Session
+        {
+            Identity = occurrenceId,
+            Lifetime = CancellationTokenSource.CreateLinkedTokenSource(token),
+            FirstFrame = new(TaskCreationOptions.RunContinuationsAsynchronously)
+        };
         try
         {
-            await Task.WhenAll(RetireAsync(session),
-                candidate is null ? Task.CompletedTask : RetireAsync(candidate));
+            ThrowIfDisposed();
+            firstFrame = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var oldCurrent = current;
+            pending = session;
+            current = null;
+            if (oldCurrent is not null) await RetireAsync(oldCurrent);
+            ClearOutput();
+            Set(ref lastError, null, nameof(LastErrorCode));
+            lock (sessionsGate) sessions.Add(session);
+
+            var candidateErrorCode = PlaybackError.OpenFailed;
+            foreach (var candidate in candidates)
+            {
+                token.ThrowIfCancellationRequested();
+                session.Lifetime.Token.ThrowIfCancellationRequested();
+                try
+                {
+                    session.SelectedCandidate = candidate;
+                    session.Loaded = false;
+                    session.VideoConfigured = false;
+                    session.Width = session.Height = 0;
+                    session.HasPresentedFrame = false;
+                    session.EventDisposed = false;
+                    session.Error = null;
+                    if (session.Handle != 0)
+                    {
+                        await CloseAttemptAsync(session);
+                    }
+                    session.FirstFrame = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    session.Handle = MpvNative.mpv_create();
+                    if (session.Handle == 0) throw new PlaybackException(PlaybackError.NativeUnavailable);
+                    var hdrEnabled = session.DisplayHdr = ReadHdrEnabled();
+                    Configure(session.Handle, candidate, startPosition, hdrEnabled, rate, aspect);
+                    MpvNative.Check(MpvNative.mpv_initialize(session.Handle));
+                    await surface.WaitForTargetAsync(session.Lifetime.Token);
+                    session.Renderer = new MpvD3D11Renderer(session.Handle, surface, hdrEnabled ? "hdr" : "sdr");
+                    Observe(session.Handle, "time-pos"); Observe(session.Handle, "duration");
+                    Observe(session.Handle, "pause"); Observe(session.Handle, "paused-for-cache");
+                    Observe(session.Handle, "seekable"); Observe(session.Handle, "demuxer-cache-time");
+                    Observe(session.Handle, "video-params/w"); Observe(session.Handle, "video-params/h");
+                    MpvNative.mpv_request_event(session.Handle, MpvNative.EventFileLoaded, 1);
+                    MpvNative.mpv_request_event(session.Handle, MpvNative.EventVideoReconfig, 1);
+                    MpvNative.mpv_request_event(session.Handle, MpvNative.EventEndFile, 1);
+                    MpvNative.mpv_request_event(session.Handle, MpvNative.EventSeek, 1);
+                    MpvNative.mpv_request_event(session.Handle, MpvNative.EventPlaybackRestart, 1);
+                    StartEventLoop(session);
+                    Command(session.Handle, "loadfile", candidate.Address.AbsoluteUri, "replace");
+                    await session.FirstFrame.Task.WaitAsync(TimeSpan.FromSeconds(45), session.Lifetime.Token);
+                    token.ThrowIfCancellationRequested();
+                    session.Lifetime.Token.ThrowIfCancellationRequested();
+                    using (var permit = acquireOutput is null ? null : await acquireOutput(session.Lifetime.Token))
+                    {
+                        ThrowIfDisposed();
+                        if (!ReferenceEquals(pending, session)) throw new PlaybackException(PlaybackError.Superseded);
+                        SetVolume(session);
+                        SetProperty(session.Handle, "mute", IsMuted ? "yes" : "no");
+                        SetProperty(session.Handle, "pause", startPaused ? "yes" : "no");
+                        await Dispatch(() =>
+                        {
+                            if (!ReferenceEquals(pending, session) || session.Lifetime.IsCancellationRequested)
+                                throw new PlaybackException(PlaybackError.Superseded);
+                            current = session;
+                            pending = null;
+                            var nextScope = new NativePlaybackScope("film", occurrenceId, Interlocked.Increment(ref generation));
+                            Set(ref scope, nextScope, nameof(Scope));
+                            Changed(nameof(Identity));
+                            Set(ref lastError, null, nameof(LastErrorCode));
+                            Set(ref videoWidth, session.Width, nameof(VideoWidth));
+                            Set(ref videoHeight, session.Height, nameof(VideoHeight));
+                            Set(ref hasOutput, true, nameof(HasOutput));
+                            firstFrame.TrySetResult();
+                            timer.Start();
+                            UpdateDebugSnapshot();
+                            return Task.CompletedTask;
+                        });
+                        await RefreshCurrentAsync();
+                    }
+                    return;
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested || session.Lifetime.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception error)
+                {
+                    candidateErrorCode = session.Error ?? Safe(error).Code;
+                    if (ReferenceEquals(current, session)) current = null;
+                    await CloseAttemptAsync(session);
+                }
+            }
+
+            Set(ref lastError, candidateErrorCode, nameof(LastErrorCode));
+            throw new PlaybackException(candidateErrorCode);
         }
-        finally { commands.Release(); }
-    });
-
-    public Task StopAsync() => Dispatch(async () =>
-    {
-        Session[] owned;
-        lock (ownership) owned = sessions.ToArray();
-        current = null; pending = null; ClearOutput();
-        foreach (var session in owned) session.Cancel();
-        await commands.WaitAsync();
-        try { await Task.WhenAll(owned.Select(RetireAsync)); }
-        finally { commands.Release(); }
-        if (DebugLog.IsEnabled && owned.Length > 0)
-            DebugLog.Debug(DebugCategories.FilmPlayback, "filmkernel", "state.stopped", new { retiredSessions = owned.Length });
-    });
-
-    private void EnqueueAudioGainUpdate(int targetVol, bool targetMuted)
-    {
-        lock (audioControlGate)
+        finally
         {
-            desiredVolume = targetVol;
-            desiredMuted = targetMuted;
-            if (audioControlPumping) return;
-            audioControlPumping = true;
+            if (!ReferenceEquals(current, session))
+            {
+                if (ReferenceEquals(pending, session)) pending = null;
+                await RetireAsync(session);
+                ClearOutput();
+            }
+            operations.Release();
         }
-        _ = PumpAudioGainAsync();
     }
 
-    private async Task PumpAudioGainAsync()
+    private static void Configure(nint handle, FilmPlaybackCandidate candidate, double position, bool displayHdr,
+        double rate, string? aspect)
+    {
+        SetOption(handle, "vo", "libmpv"); SetOption(handle, "ao", "wasapi");
+        SetOption(handle, "hwdec", "d3d11va"); SetOption(handle, "keep-open", "no");
+        SetOption(handle, "config", "no"); SetOption(handle, "vo-mmcss-profile", "Playback");
+        SetOption(handle, "target-colorspace-hint", displayHdr ? "yes" : "no");
+        SetOption(handle, "target-colorspace-hint-mode", "target");
+        SetOption(handle, "target-prim", "bt.709");
+        SetOption(handle, "target-trc", displayHdr ? "linear" : "srgb");
+        SetOption(handle, "tone-mapping", "spline");
+        SetOption(handle, "speed", rate.ToString(CultureInfo.InvariantCulture));
+        SetOption(handle, "video-aspect-override", aspect ?? "no");
+        SetOption(handle, "idle", "yes"); SetOption(handle, "force-window", "no");
+        SetOption(handle, "audio-display", "no"); SetOption(handle, "terminal", "no");
+        var headers = string.Join(",", candidate.Headers
+            .Where(pair => !pair.Key.Equals("user-agent", StringComparison.OrdinalIgnoreCase) &&
+                !pair.Key.Equals("referer", StringComparison.OrdinalIgnoreCase))
+            .Select(pair => $"'{pair.Key}: {EscapeListValue(pair.Value)}'"));
+        SetOption(handle, "http-header-fields", headers);
+        if (candidate.Headers.TryGetValue("user-agent", out var userAgent)) SetOption(handle, "user-agent", userAgent);
+        if (candidate.Headers.TryGetValue("referer", out var referer)) SetOption(handle, "referrer", referer);
+        if (position > 0) SetOption(handle, "start", position.ToString(CultureInfo.InvariantCulture));
+        SetOption(handle, "pause", "yes");
+        SetOption(handle, "mute", "yes");
+    }
+
+    private void StartEventLoop(Session session)
+    {
+        if (session.EventLoopStarted) return;
+        session.EventLoopStarted = true;
+        session.AttemptLifetime = CancellationTokenSource.CreateLinkedTokenSource(session.Lifetime.Token);
+        var handle = session.Handle;
+        var token = session.AttemptLifetime.Token;
+        session.EventTask = Task.Run(() => EventLoop(session, handle, token));
+    }
+
+    private void EventLoop(Session session, nint handle, CancellationToken token)
     {
         try
         {
-            while (!disposing)
+            while (!token.IsCancellationRequested)
             {
-                int vol; bool isMuted;
-                lock (audioControlGate)
+                var pointer = MpvNative.mpv_wait_event(handle, 0.15);
+                if (token.IsCancellationRequested) return;
+                if (pointer == 0) continue;
+                var value = Marshal.PtrToStructure<MpvNative.Event>(pointer);
+                if (value.EventId == MpvNative.EventShutdown) return;
+                if (value.EventId == MpvNative.EventSeek)
                 {
-                    vol = desiredVolume;
-                    isMuted = desiredMuted;
+                    lock (session.SeekGate)
+                        if (session.Seek is { } seek) seek.Started = true;
                 }
-                var session = current;
-                if (session is not null && !session.Token.IsCancellationRequested)
+                else if (value.EventId == MpvNative.EventPlaybackRestart)
                 {
-                    try
+                    lock (session.SeekGate)
+                        if (session.Seek is { Started: true } seek) seek.Completed.TrySetResult();
+                }
+                if (value.EventId == MpvNative.EventLogMessage && value.Data != 0)
+                {
+                    var message = Marshal.PtrToStructure<MpvNative.EventLogMessageData>(value.Data);
+                    if (message.LogLevel <= 30 && DebugLog.IsEnabled)
+                        DebugLog.Warn(DebugCategories.FilmPlayback, "mpv", "native.warning",
+                            new { identity = session.Identity, message = "libmpv playback warning" });
+                }
+                else if (value.EventId == MpvNative.EventFileLoaded)
+                {
+                    session.Loaded = true;
+                }
+                else if (value.EventId == MpvNative.EventVideoReconfig)
+                {
+                    session.Width = (int)Math.Max(0, ReadNumber(session.Handle, "video-params/w"));
+                    session.Height = (int)Math.Max(0, ReadNumber(session.Handle, "video-params/h"));
+                    session.VideoConfigured = session.Width > 0 && session.Height > 0;
+                    session.Renderer?.NotifyUpdate();
+                    if (session.VideoConfigured && session.HasPresentedFrame) session.FirstFrame.TrySetResult();
+                }
+                else if (value.EventId == MpvNative.EventEndFile && value.Data != 0)
+                {
+                    var ending = Marshal.PtrToStructure<MpvNative.EndFileEvent>(value.Data);
+                    if (ending.Reason == MpvNative.EndReasonRedirect) continue;
+                    if (ending.Reason == MpvNative.EndReasonEof)
                     {
-                        await Task.Run(() =>
+                        if (!session.VideoConfigured) session.FirstFrame.TrySetException(new PlaybackException(PlaybackError.OpenFailed));
+                        if (ReferenceEquals(current, session) && !session.EventDisposed)
                         {
-                            session.TryWithHandle(handle =>
-                            {
-                                FilmKernelNative.Volume(handle, vol / 100d);
-                                FilmKernelNative.Mute(handle, isMuted ? 1 : 0);
-                            });
-                        }).ConfigureAwait(false);
+                            session.EventDisposed = true;
+                            _ = Dispatch(() => { if (ReferenceEquals(current, session) && !disposed) Ended?.Invoke(this, EventArgs.Empty); return Task.CompletedTask; });
+                        }
+                        return;
                     }
-                    catch (Exception error)
+                    if (ending.Reason == MpvNative.EndReasonError)
                     {
-                        // Non-fatal gain update failure must never terminate a healthy video session.
-                        if (DebugLog.IsEnabled)
-                            DebugLog.Warn(DebugCategories.FilmPlayback, "filmkernel", "audio.gain_update_failed", error: error);
-                    }
-                }
-                lock (audioControlGate)
-                {
-                    if (desiredVolume == vol && desiredMuted == isMuted)
-                    {
-                        audioControlPumping = false;
+                        session.Error = MpvNative.MapError(ending.Error);
+                        session.FirstFrame.TrySetException(new PlaybackException(session.Error));
+                        _ = Dispatch(() => { if (ReferenceEquals(current, session) && !token.IsCancellationRequested) Report(new PlaybackException(session.Error)); return Task.CompletedTask; });
                         return;
                     }
                 }
-            }
-        }
-        finally
-        {
-            lock (audioControlGate) audioControlPumping = false;
-        }
-    }
-
-    private void Poll() => _ = PollAsync();
-
-    private async Task PollAsync()
-    {
-        try { await RefreshCoreAsync(); }
-        catch (OperationCanceledException) { }
-        catch (ObjectDisposedException) { }
-        catch (InvalidOperationException) when (dispatcher.IsClosing) { }
-        catch (Exception error)
-        {
-            if (DebugLog.IsEnabled)
-                DebugLog.Error(DebugCategories.FilmPlayback, "filmkernel", "poll.unhandled", error: error);
-        }
-    }
-
-    private async Task RefreshCoreAsync()
-    {
-        if (polling || disposing || current is not { } session || !commands.Wait(0)) return;
-        polling = true;
-        try
-        {
-            if (session.Token.IsCancellationRequested)
-                throw new PlaybackException(PlaybackError.ResourceRevoked);
-            var snapshot = await Task.Run(() => FilmKernelNative.Read(session.Handle));
-            if (!ReferenceEquals(current, session) || disposing) return;
-            if (snapshot.Error != 0 || snapshot.State == 6)
-                throw new PlaybackException(session.ResolveError(snapshot.Error));
-            Publish(snapshot);
-            if (snapshot.State == 5 && !session.EndNotified)
-            {
-                session.EndNotified = true;
-                Set(ref hasOutput, false, nameof(HasOutput));
-                await RetireAsync(session);
-                if (ReferenceEquals(current, session)) current = null;
-                if (!disposing && scope == session.Scope)
+                if (session.Renderer?.FirstPresent.IsCompletedSuccessfully == true)
                 {
-                    try { Ended?.Invoke(this, EventArgs.Empty); }
-                    finally { ClearOutput(); }
+                    session.HasPresentedFrame = true;
+                    if (session.VideoConfigured)
+                    {
+                        session.FirstFrame.TrySetResult();
+                    }
+                }
+                if (session.Renderer?.RenderFailure is { } failure)
+                {
+                    session.Error = Safe(failure).Code;
+                    session.FirstFrame.TrySetException(failure);
+                    _ = Dispatch(() => { if (ReferenceEquals(current, session) && !token.IsCancellationRequested) Report(failure); return Task.CompletedTask; });
+                    return;
+                }
+                if (value.EventId == MpvNative.EventPropertyChange && value.Data != 0)
+                {
+                    var property = Marshal.PtrToStructure<MpvNative.EventProperty>(value.Data);
+                    if (property.Name != 0 && Marshal.PtrToStringUTF8(property.Name) is { } name &&
+                        name is "time-pos" or "duration" or "pause" or "paused-for-cache" or "seekable" or "demuxer-cache-time")
+                        _ = Dispatch(() => ReferenceEquals(current, session) && !token.IsCancellationRequested
+                            ? RefreshCurrentAsync() : Task.CompletedTask);
                 }
             }
         }
         catch (Exception error)
         {
-            if (ReferenceEquals(current, session))
-                Set(ref hasOutput, false, nameof(HasOutput));
-            await RetireAsync(session);
-            if (ReferenceEquals(current, session)) current = null;
-            if (!disposing && scope == session.Scope)
+            session.Error = Safe(error).Code;
+            session.FirstFrame.TrySetException(Safe(error));
+            if (!token.IsCancellationRequested)
+                _ = Dispatch(() => { if (ReferenceEquals(current, session)) Report(error); return Task.CompletedTask; });
+        }
+        finally
+        {
+            lock (session.SeekGate)
             {
-                try { Report(error); }
-                finally { ClearOutput(); }
+                if (token.IsCancellationRequested) session.Seek?.Completed.TrySetCanceled(token);
+                else session.Seek?.Completed.TrySetException(new PlaybackException(session.Error ?? PlaybackError.InvalidSeek));
             }
         }
-        finally { polling = false; commands.Release(); }
     }
 
-    private void Publish(FilmKernelNative.Snapshot value)
+    private static void Observe(nint handle, string property) =>
+        MpvNative.Check(MpvNative.mpv_observe_property(handle, 0, property, MpvNative.FormatNone));
+    private static string EscapeListValue(string value) => value.Replace("\\", "\\\\", StringComparison.Ordinal)
+        .Replace("'", "\\'", StringComparison.Ordinal).Replace(",", "\\,", StringComparison.Ordinal);
+    private static void SetOption(nint handle, string name, string value) => MpvNative.Check(MpvNative.mpv_set_option_string(handle, name, value));
+    private static void SetProperty(nint handle, string name, string value) => MpvNative.Check(MpvNative.mpv_set_property_string(handle, name, value));
+    private static int ReadFlag(nint handle, string name)
     {
-        Set(ref output, scope is { } currentScope && value.SubmittedPictures > 0 ?
-            new FilmOutputObservation(currentScope, value.SubmittedPictures,
-                value.NativeHdr != 0, value.ToneMapped != 0,
-                value.DolbyVision != 0, value.HardwareDecoding != 0, value.AudioDegraded != 0) : null, nameof(Output));
-        Set(ref position, double.IsFinite(value.Position) ? Math.Max(0, value.Position) : 0, nameof(PositionSeconds));
-        Set(ref duration, double.IsFinite(value.Duration) ? Math.Max(0, value.Duration) : 0, nameof(DurationSeconds));
-        Set(ref bufferedUntil, double.IsFinite(value.BufferedUntil) ? Math.Max(0, value.BufferedUntil) : 0, nameof(BufferedUntilSeconds));
-        Set(ref videoWidth, Math.Max(0, value.Width), nameof(VideoWidth));
-        Set(ref videoHeight, Math.Max(0, value.Height), nameof(VideoHeight));
-        Set(ref canSeek, value.Seekable != 0, nameof(CanSeek));
-        Set(ref buffering, value.State == 4, nameof(IsBuffering));
-        Set(ref paused, value.State == 3, nameof(IsPaused));
+        var buffer = Marshal.AllocHGlobal(sizeof(int));
+        try
+        {
+            int result = MpvNative.mpv_get_property(handle, name, MpvNative.FormatFlag, buffer);
+            if (result == MpvNative.ErrorPropertyUnavailable) return 0;
+            MpvNative.Check(result);
+            return Marshal.ReadInt32(buffer);
+        }
+        finally { Marshal.FreeHGlobal(buffer); }
+    }
+    private static double ReadNumber(nint handle, string name)
+    {
+        var buffer = Marshal.AllocHGlobal(sizeof(double));
+        try
+        {
+            int result = MpvNative.mpv_get_property(handle, name, MpvNative.FormatDouble, buffer);
+            if (result == MpvNative.ErrorPropertyUnavailable) return 0;
+            MpvNative.Check(result);
+            return Marshal.PtrToStructure<double>(buffer);
+        }
+        finally { Marshal.FreeHGlobal(buffer); }
+    }
+    private static string ReadString(nint handle, string name)
+    {
+        nint buffer = Marshal.AllocHGlobal(IntPtr.Size);
+        try
+        {
+            int result = MpvNative.mpv_get_property(handle, name, MpvNative.FormatString, buffer);
+            if (result == MpvNative.ErrorPropertyUnavailable) return "";
+            MpvNative.Check(result);
+            return MpvNative.TakeString(Marshal.ReadIntPtr(buffer));
+        }
+        finally { Marshal.FreeHGlobal(buffer); }
+    }
+    private static void Command(nint handle, params string[] values)
+    {
+        nint[] pointers = values.Select(Marshal.StringToCoTaskMemUTF8).ToArray();
+        try { MpvNative.Check(MpvNative.mpv_command(handle, pointers.Append(0).ToArray())); }
+        finally { foreach (nint value in pointers) Marshal.FreeCoTaskMem(value); }
+    }
+    private static bool ReadHdrEnabled()
+    { try { return DisplayInformation.GetForCurrentView().GetAdvancedColorInfo().CurrentAdvancedColorKind == AdvancedColorKind.HighDynamicRange; } catch { return false; } }
+    private Task SetVolumeAsync(Session? session) => Dispatch(() =>
+    {
+        if (session is null || !ReferenceEquals(current, session) || session.Handle == 0 || session.Lifetime.IsCancellationRequested)
+            return Task.CompletedTask;
+        SetVolume(session);
+        SetProperty(session.Handle, "mute", IsMuted ? "yes" : "no");
+        return Task.CompletedTask;
+    });
+    private void SetVolume(Session session)
+    {
+        double value = Volume;
+        var buffer = Marshal.AllocHGlobal(sizeof(double));
+        try { Marshal.StructureToPtr(value, buffer, false); MpvNative.Check(MpvNative.mpv_set_property(session.Handle, "volume", MpvNative.FormatDouble, buffer)); }
+        finally { Marshal.FreeHGlobal(buffer); }
+    }
+    private Task Command(NativePlaybackScope expected, Action<nint> action) => Dispatch(async () =>
+    {
+        ThrowIfDisposed();
+        if (current is not { } active || scope != expected) throw new PlaybackException(PlaybackError.Superseded);
+        await commands.WaitAsync(active.Lifetime.Token);
+        try
+        {
+            active.Lifetime.Token.ThrowIfCancellationRequested();
+            if (!ReferenceEquals(current, active) || scope != expected || active.Handle == 0)
+                throw new PlaybackException(PlaybackError.Superseded);
+            action(active.Handle);
+        }
+        finally { commands.Release(); }
+    });
+    public async Task RateAsync(NativePlaybackScope expected, double value)
+    { if (!double.IsFinite(value) || value is < .25 or > 4) throw new PlaybackException(PlaybackError.InvalidRate); await Command(expected, handle => SetProperty(handle, "speed", value.ToString(CultureInfo.InvariantCulture))); await Dispatch(() => { if (scope != expected) throw new PlaybackException(PlaybackError.Superseded); Set(ref rate, value, nameof(Rate)); return Task.CompletedTask; }); }
+    public async Task AspectAsync(NativePlaybackScope expected, string? value)
+    {
+        await Command(expected, handle => SetProperty(handle, "video-aspect-override", value ?? "no"));
+        await Dispatch(() =>
+        {
+            if (scope != expected) throw new PlaybackException(PlaybackError.Superseded);
+            Set(ref aspect, value, nameof(Aspect));
+            return Task.CompletedTask;
+        });
+    }
+    public Task SetMutedAsync(NativePlaybackScope expected, bool value) => Dispatch(() => { if (scope != expected) throw new PlaybackException(PlaybackError.Superseded); IsMuted = value; return Task.CompletedTask; });
+
+    public Task<FilmMediaTracks> ReadTracksAsync(NativePlaybackScope expected, CancellationToken token = default) => Dispatch(() =>
+    { token.ThrowIfCancellationRequested(); if (scope != expected || current is not { } active) throw new PlaybackException(PlaybackError.Superseded); var value = CaptureTracks(active); Set(ref tracks, value, nameof(Tracks)); return value; });
+    public Task<IReadOnlyList<FilmMediaChapter>> ReadChaptersAsync(NativePlaybackScope expected, CancellationToken token = default) => Dispatch(() =>
+    { token.ThrowIfCancellationRequested(); if (scope != expected || current is not { } active) throw new PlaybackException(PlaybackError.Superseded); var value = CaptureChapters(active); Set(ref chapters, value, nameof(Chapters)); return value; });
+    public Task SelectVideoTrackAsync(NativePlaybackScope expected, int index, CancellationToken token = default) => SelectTrackAsync(expected, "vid", index, token);
+    public Task SelectAudioTrackAsync(NativePlaybackScope expected, int index, CancellationToken token = default) => SelectTrackAsync(expected, "aid", index, token);
+    public Task SelectSubtitleTrackAsync(NativePlaybackScope expected, int? index, CancellationToken token = default) => SelectTrackAsync(expected, "sid", index, token);
+    private Task SelectTrackAsync(NativePlaybackScope expected, string name, int? index, CancellationToken token) => Command(expected, handle => { token.ThrowIfCancellationRequested(); SetProperty(handle, name, index?.ToString(CultureInfo.InvariantCulture) ?? "no"); if (current is { } active) Set(ref tracks, CaptureTracks(active), nameof(Tracks)); });
+
+    public Task<MpvDiagnostics> ReadDiagnosticsAsync(NativePlaybackScope expected, CancellationToken token = default) => Dispatch(() =>
+    {
+        token.ThrowIfCancellationRequested(); if (scope != expected || current is not { } active) throw new PlaybackException(PlaybackError.Superseded);
+        return ReadDiagnostics(expected);
+    });
+
+    private MpvDiagnostics ReadDiagnostics(NativePlaybackScope expected)
+    {
+        if (scope != expected || current is not { } active) throw new PlaybackException(PlaybackError.Superseded);
+        var observed = CaptureOutput(active);
+        Set(ref output, observed, nameof(Output));
+        var value = new MpvDiagnostics(active.Renderer?.SubmittedFrames ?? 0, (ulong)Math.Max(0, ReadNumber(active.Handle, "frame-drop-count")),
+            (ulong)Math.Max(0, ReadNumber(active.Handle, "decoder-frame-drop-count")), ReadNumber(active.Handle, "demuxer-cache-time"),
+            ReadNumber(active.Handle, "demuxer-cache-duration"), ReadNumber(active.Handle, "estimated-vf-fps"),
+            observed.HardwareDecoding, observed.ToneMapped, active.DisplayHdr, lastError ?? "");
+        Set(ref lastDiagnostics, value, nameof(LastDiagnostics)); return value;
+    }
+
+    private FilmMediaTracks CaptureTracks(Session session)
+    {
+        var list = ReadNode(session.Handle, "track-list", root => NodeArray(root).Select(row =>
+        {
+            FilmTrackKind kind = NodeText(NodeMember(row, "type")) switch
+            {
+                "video" => FilmTrackKind.Video,
+                "audio" => FilmTrackKind.Audio,
+                "sub" => FilmTrackKind.Subtitle,
+                _ => throw new PlaybackException(PlaybackError.TrackMetadataInvalid)
+            };
+            return new FilmMediaTrack(checked((int)NodeInteger(NodeMember(row, "id"))), kind,
+                NodeText(NodeMember(row, "codec")), NodeText(NodeMember(row, "lang")), NodeText(NodeMember(row, "title")),
+                NodeBoolean(NodeMember(row, "selected")));
+        }).ToArray());
+        var result = new FilmMediaTracks(scope ?? throw new PlaybackException(PlaybackError.Superseded), list.Where(t => t.Kind == FilmTrackKind.Video).ToArray(),
+            list.Where(t => t.Kind == FilmTrackKind.Audio).ToArray(), list.Where(t => t.Kind == FilmTrackKind.Subtitle).ToArray(),
+            Selected(list, FilmTrackKind.Video), Selected(list, FilmTrackKind.Audio), Selected(list, FilmTrackKind.Subtitle));
+        return tracks is { } previous && previous.Scope == result.Scope && previous.VideoIndex == result.VideoIndex &&
+            previous.AudioIndex == result.AudioIndex && previous.SubtitleIndex == result.SubtitleIndex &&
+            previous.Video.SequenceEqual(result.Video) && previous.Audio.SequenceEqual(result.Audio) &&
+            previous.Subtitles.SequenceEqual(result.Subtitles) ? previous : result;
+    }
+
+    private static int? Selected(IReadOnlyList<FilmMediaTrack> items, FilmTrackKind kind) =>
+        items.FirstOrDefault(item => item.Kind == kind && item.Selected)?.Index;
+
+    private IReadOnlyList<FilmMediaChapter> CaptureChapters(Session session)
+    {
+        var rows = ReadNode(session.Handle, "chapter-list", root => NodeArray(root).Select(row =>
+            (Time: NodeNumber(NodeMember(row, "time")), Title: NodeText(NodeMember(row, "title")))).ToArray());
+        double endOfMedia = ReadNumber(session.Handle, "duration");
+        var result = new List<FilmMediaChapter>();
+        for (int index = 0; index < rows.Length; index++)
+        {
+            double start = rows[index].Time;
+            double end = index + 1 < rows.Length ? rows[index + 1].Time : endOfMedia;
+            if (!double.IsFinite(start) || start < 0 || !double.IsFinite(end) || end <= start) continue;
+            result.Add(new(index, start, end, rows[index].Title));
+        }
+        return chapters.SequenceEqual(result) ? chapters : result;
+    }
+
+    private FilmOutputObservation CaptureOutput(Session session)
+    {
+        string gamma = ReadString(session.Handle, "video-params/gamma");
+        bool hdrSource = gamma is "pq" or "hlg";
+        string decoder = ReadString(session.Handle, "hwdec-current");
+        bool dolbyVision = ReadNode(session.Handle, "track-list", root => NodeArray(root).Any(row =>
+            NodeText(NodeMember(row, "type")) == "video" && NodeBoolean(NodeMember(row, "selected")) &&
+            NodeMember(row, "dolby-vision-profile") is { Format: MpvNative.FormatInt64, Value.Int64: > 0 }));
+        bool hasAudio = tracks?.Audio.Any(track => track.Selected) == true;
+        bool audioAvailable = ReadString(session.Handle, "current-ao").Length > 0;
+        return new(scope ?? throw new PlaybackException(PlaybackError.Superseded), session.Renderer?.SubmittedFrames ?? 0,
+            hdrSource && session.DisplayHdr, hdrSource && !session.DisplayHdr, dolbyVision,
+            decoder.Length > 0 && decoder != "no", hasAudio && !audioAvailable);
+    }
+
+    private static T ReadNode<T>(nint handle, string property, Func<MpvNative.Node, T> consume)
+    {
+        nint address = Marshal.AllocHGlobal(Marshal.SizeOf<MpvNative.Node>());
+        try
+        {
+            MpvNative.Check(MpvNative.mpv_get_property(handle, property, MpvNative.FormatNode, address));
+            var node = Marshal.PtrToStructure<MpvNative.Node>(address);
+            try { return consume(node); }
+            finally { MpvNative.mpv_free_node_contents(ref node); }
+        }
+        finally { Marshal.FreeHGlobal(address); }
+    }
+
+    private static IReadOnlyList<MpvNative.Node> NodeArray(MpvNative.Node node)
+    {
+        if (node.Format != MpvNative.FormatNodeArray) throw new PlaybackException(PlaybackError.TrackMetadataInvalid);
+        var list = Marshal.PtrToStructure<MpvNative.NodeList>(node.Value.List);
+        var values = new MpvNative.Node[list.Count];
+        int size = Marshal.SizeOf<MpvNative.Node>();
+        for (int index = 0; index < list.Count; index++)
+            values[index] = Marshal.PtrToStructure<MpvNative.Node>(list.Values + index * size);
+        return values;
+    }
+
+    private static MpvNative.Node NodeMember(MpvNative.Node node, string key)
+    {
+        if (node.Format != MpvNative.FormatNodeMap) throw new PlaybackException(PlaybackError.TrackMetadataInvalid);
+        var list = Marshal.PtrToStructure<MpvNative.NodeList>(node.Value.List);
+        int size = Marshal.SizeOf<MpvNative.Node>();
+        for (int index = 0; index < list.Count; index++)
+            if (Marshal.PtrToStringUTF8(Marshal.ReadIntPtr(list.Keys, index * IntPtr.Size)) == key)
+                return Marshal.PtrToStructure<MpvNative.Node>(list.Values + index * size);
+        return default;
+    }
+
+    private static string NodeText(MpvNative.Node node) => node.Format switch
+    {
+        MpvNative.FormatString => Marshal.PtrToStringUTF8(node.Value.String) ?? "",
+        MpvNative.FormatNone => "",
+        _ => throw new PlaybackException(PlaybackError.TrackMetadataInvalid)
+    };
+    private static long NodeInteger(MpvNative.Node node) => node.Format == MpvNative.FormatInt64
+        ? node.Value.Int64 : throw new PlaybackException(PlaybackError.TrackMetadataInvalid);
+    private static bool NodeBoolean(MpvNative.Node node) => node.Format switch
+    {
+        MpvNative.FormatFlag => node.Value.Flag != 0,
+        MpvNative.FormatNone => false,
+        _ => throw new PlaybackException(PlaybackError.TrackMetadataInvalid)
+    };
+    private static double NodeNumber(MpvNative.Node node) => node.Format switch
+    {
+        MpvNative.FormatDouble => node.Value.Double,
+        MpvNative.FormatInt64 => node.Value.Int64,
+        _ => throw new PlaybackException(PlaybackError.TrackMetadataInvalid)
+    };
+
+    private async Task RetireAsync(Session session)
+    {
+        session.Lifetime.Cancel();
+        await CloseAttemptAsync(session);
+        session.Lifetime.Dispose();
+        lock (sessionsGate) sessions.Remove(session);
+    }
+
+    private async Task CloseAttemptAsync(Session session)
+    {
+        session.AttemptLifetime?.Cancel();
+        if (session.Handle != 0) MpvNative.mpv_wakeup(session.Handle);
+        if (session.EventTask is not null)
+        {
+            await session.EventTask;
+            session.EventTask = null;
+        }
+        session.AttemptLifetime?.Dispose();
+        session.AttemptLifetime = null;
+        if (session.Renderer is not null) { session.Renderer.Dispose(); session.Renderer = null; }
+        if (session.Handle != 0)
+        {
+            MpvNative.mpv_set_wakeup_callback(session.Handle, null, 0);
+            var handle = session.Handle;
+            session.Handle = 0;
+            await Task.Run(() => MpvNative.mpv_terminate_destroy(handle));
+        }
+        session.EventLoopStarted = false;
+    }
+
+    private Task RefreshCurrentAsync() => Dispatch(() =>
+    {
+        var active = current;
+        if (active is null || active.Handle == 0 || disposed || active.Lifetime.IsCancellationRequested) return Task.CompletedTask;
+        try
+        {
+            double pos = ReadNumber(active.Handle, "time-pos"), length = ReadNumber(active.Handle, "duration");
+            double cacheEnd = ReadNumber(active.Handle, "demuxer-cache-time");
+            int width = (int)Math.Max(0, ReadNumber(active.Handle, "video-params/w")), height = (int)Math.Max(0, ReadNumber(active.Handle, "video-params/h"));
+            bool seekable = ReadFlag(active.Handle, "seekable") != 0, isPaused = ReadFlag(active.Handle, "pause") != 0;
+            bool waitingForCache = ReadFlag(active.Handle, "paused-for-cache") != 0;
+            var tracksNow = CaptureTracks(active); var chaptersNow = CaptureChapters(active);
+            Set(ref position, Math.Max(0, pos), nameof(PositionSeconds)); Set(ref duration, Math.Max(0, length), nameof(DurationSeconds));
+            Set(ref bufferedUntil, Math.Max(pos, cacheEnd), nameof(BufferedUntilSeconds)); Set(ref paused, isPaused, nameof(IsPaused));
+            Set(ref buffering, waitingForCache, nameof(IsBuffering)); Set(ref canSeek, seekable, nameof(CanSeek));
+            Set(ref videoWidth, width, nameof(VideoWidth)); Set(ref videoHeight, height, nameof(VideoHeight));
+            Set(ref tracks, tracksNow, nameof(Tracks)); Set(ref chapters, chaptersNow, nameof(Chapters));
+            Set(ref output, CaptureOutput(active), nameof(Output));
+            UpdateDebugSnapshot();
+        }
+        catch (Exception error)
+        {
+            timer.Stop();
+            Report(error);
+        }
+        return Task.CompletedTask;
+    });
+
+    private void Report(Exception error)
+    {
+        Set(ref lastError, Safe(error).Code, nameof(LastErrorCode));
+        if (current?.Renderer is { } renderer && output is { } previous)
+            Set(ref output, previous with { SubmittedPictures = renderer.SubmittedFrames }, nameof(Output));
         UpdateDebugSnapshot();
+        if (DebugLog.IsEnabled)
+            DebugLog.Error(DebugCategories.FilmPlayback, "mpv", "playback.error",
+                new { identity = scope?.Identity, code = lastError }, error: error);
+        Failed?.Invoke(this, EventArgs.Empty);
     }
 
     private void ClearOutput()
@@ -728,7 +802,6 @@ public sealed partial class FilmPlayback : INotifyPropertyChanged, IAsyncDisposa
         Set(ref position, 0, nameof(PositionSeconds));
         Set(ref duration, 0, nameof(DurationSeconds));
         Set(ref bufferedUntil, 0, nameof(BufferedUntilSeconds));
-        Set(ref rate, 1, nameof(Rate));
         Set(ref videoWidth, 0, nameof(VideoWidth));
         Set(ref videoHeight, 0, nameof(VideoHeight));
         UpdateDebugSnapshot();
@@ -737,239 +810,63 @@ public sealed partial class FilmPlayback : INotifyPropertyChanged, IAsyncDisposa
     private void UpdateDebugSnapshot()
     {
         if (!DebugLog.IsEnabled) return;
-        int sessionCount;
-        lock (ownership) sessionCount = sessions.Count;
-        var snap = new
+        object value;
+        lock (sessionsGate)
         {
-            activeSessions = sessionCount,
-            hasOutput,
-            buffering,
-            paused,
-            canSeek,
-            identity = scope?.Identity,
-            positionSeconds = Math.Round(position, 3),
-            durationSeconds = Math.Round(duration, 3),
-            bufferedUntilSeconds = Math.Round(bufferedUntil, 3),
-            videoWidth,
-            videoHeight,
-            volume,
-            muted,
-            nativeHdr = output?.NativeHdr ?? false,
-            toneMapped = output?.ToneMapped ?? false,
-            dolbyVision = output?.DolbyVision ?? false,
-            hardwareDecoding = output?.HardwareDecoding ?? false,
-            audioDegraded = output?.AudioDegraded ?? false,
-            droppedFrames = lastDiagnostics?.DroppedFrames ?? 0UL,
-            audioUnderruns = lastDiagnostics?.AudioUnderruns ?? 0UL,
-            audioReconnects = lastDiagnostics?.AudioReconnects ?? 0UL,
-            subtitleErrors = lastDiagnostics?.SubtitleErrors ?? 0UL,
-            hardwareFallback = lastDiagnostics?.HardwareFallback ?? false,
-            lastErrorCode = lastError,
-            disposing
-        };
-        lock (debugStateGate) debugSnapshot = snap;
-    }
-
-    private void RequirePending(Session session)
-    {
-        ThrowIfClosed(); session.Token.ThrowIfCancellationRequested();
-        if (!ReferenceEquals(pending, session)) throw new PlaybackException(PlaybackError.Superseded);
-    }
-
-    private async Task RetireAsync(Session session)
-    {
-        session.Cancel();
-        try
-        {
-            if (!dispatcher.IsClosing)
+            value = new
             {
-                try
-                {
-                    await Dispatch(() =>
-                    {
-                        if (ReferenceEquals(surfaceOwner, session))
-                        {
-                            surface.BindSwapchain(0);
-                            surfaceOwner = null;
-                            presentedSurface = null;
-                            presentedDisplayEpoch = -1;
-                        }
-                        return Task.CompletedTask;
-                    }).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) { }
-                catch (InvalidOperationException) when (dispatcher.IsClosing) { }
-            }
-            await session.ReleaseAsync().ConfigureAwait(false);
+                activeSessions = sessions.Count,
+                hasOutput,
+                buffering,
+                paused,
+                canSeek,
+                identity = scope?.Identity,
+                positionSeconds = Math.Round(position, 3),
+                durationSeconds = Math.Round(duration, 3),
+                bufferedUntilSeconds = Math.Round(bufferedUntil, 3),
+                videoWidth,
+                videoHeight,
+                volume,
+                muted,
+                hardwareDecoding = output?.HardwareDecoding ?? false,
+                nativeHdr = output?.NativeHdr ?? false,
+                toneMapped = output?.ToneMapped ?? false,
+                droppedFrames = lastDiagnostics?.DroppedFrames ?? 0UL,
+                lastErrorCode = lastError,
+                disposed
+            };
         }
-        catch (Exception error)
-        {
-            if (DebugLog.IsEnabled)
-                DebugLog.Error(DebugCategories.FilmPlayback, "filmkernel", "session.retire_failed",
-                    new { identity = session.Scope.Identity }, error: error);
-        }
-        finally
-        {
-            lock (ownership) sessions.Remove(session);
-            if (DebugLog.IsEnabled)
-            {
-                if (dispatcher.HasThreadAccess) UpdateDebugSnapshot();
-                else if (!dispatcher.IsClosing) _ = dispatcher.EnqueueAsync(new Action(UpdateDebugSnapshot));
-            }
-        }
+        lock (debugGate) debugSnapshot = value;
     }
-
-    private async Task AttachSurfaceAsync(Session session)
-    {
-        var target = surface.Describe();
-        long epoch = surface.DisplayEpoch;
-        var swapchain = await Task.Run(() =>
-        {
-            FilmKernelNative.Check(FilmKernelNative.Attach(session.Handle, target, out var sc));
-            if (sc == IntPtr.Zero) throw new PlaybackException(PlaybackError.FilmRenderFailed);
-            return sc;
-        });
-        try
-        {
-            surface.BindSwapchain(swapchain);
-        }
-        catch
-        {
-            // Keep C++ and UI surface state consistent if WinUI SetSwapChain throws.
-            await Task.Run(() =>
-            {
-                try { FilmKernelNative.Attach(session.Handle, null, out _); } catch { }
-            });
-            throw;
-        }
-        surfaceOwner = session;
-        presentedSurface = target;
-        presentedDisplayEpoch = epoch;
-    }
-
-    private async Task DetachSurfaceAsync(Session session)
-    {
-        if (ReferenceEquals(surfaceOwner, session))
-        {
-            surface.BindSwapchain(0);
-            surfaceOwner = null;
-            presentedSurface = null;
-            presentedDisplayEpoch = -1;
-        }
-        await Task.Run(() => FilmKernelNative.Check(FilmKernelNative.Attach(session.Handle, null, out _)));
-    }
-
-    private void SurfaceChanged(object? sender, EventArgs args) => _ = UpdateSurfaceAsync();
-
-    private async Task UpdateSurfaceAsync()
-    {
-        if (updatingSurface || disposing) return;
-        updatingSurface = true;
-        bool acquired = false;
-        try
-        {
-            await commands.WaitAsync();
-            acquired = true;
-            while (!disposing && surfaceOwner is { } owner)
-            {
-                try
-                {
-                    var target = surface.Describe();
-                    long epoch = surface.DisplayEpoch;
-                    if (presentedSurface is { } previous && previous.Equals(target) &&
-                        presentedDisplayEpoch == epoch) break;
-                    var snapshot = await Task.Run(() =>
-                    {
-                        FilmKernelNative.Check(FilmKernelNative.UpdateSurface(owner.Handle, ref target));
-                        return FilmKernelNative.Read(owner.Handle);
-                    });
-                    presentedSurface = target;
-                    presentedDisplayEpoch = epoch;
-                    if (ReferenceEquals(current, owner)) Publish(snapshot);
-                }
-                catch (Exception error)
-                {
-                    bool wasCurrent = ReferenceEquals(current, owner);
-                    // Report BEFORE ClearOutput so FilmPlaybackSession.MediaFailed still matches Identity!
-                    if (!disposing && wasCurrent) Report(error);
-                    if (wasCurrent) { current = null; ClearOutput(); }
-                    await RetireAsync(owner);
-                    break;
-                }
-            }
-        }
-        catch (OperationCanceledException) { }
-        catch (ObjectDisposedException) { }
-        catch (InvalidOperationException) when (dispatcher.IsClosing) { }
-        catch (Exception error)
-        {
-            if (DebugLog.IsEnabled)
-                DebugLog.Error(DebugCategories.FilmPlayback, "filmkernel", "surface.update_error", error: error);
-        }
-        finally
-        {
-            if (acquired) commands.Release();
-            updatingSurface = false;
-        }
-    }
-
-    private async Task RetireCancelledAsync(Session session)
-    {
-        if (!session.Token.IsCancellationRequested) return;
-        if (ReferenceEquals(current, session)) { current = null; ClearOutput(); }
-        await RetireAsync(session);
-    }
-
-    private void ThrowIfClosed()
-    {
-        if (disposing) throw new PlaybackException(PlaybackError.Disposed);
-    }
-
-    private void Report(Exception error)
-    {
-        Set(ref lastError, Safe(error).Code, nameof(LastErrorCode));
-        UpdateDebugSnapshot();
-        if (DebugLog.IsEnabled)
-            DebugLog.Error(DebugCategories.FilmPlayback, "filmkernel", "playback.error",
-                new { identity = scope?.Identity, code = lastError }, error: error);
-        Failed?.Invoke(this, EventArgs.Empty);
-    }
-
-    private static PlaybackException Safe(Exception error) => error as PlaybackException ??
-        new PlaybackException(error is OperationCanceledException ? PlaybackError.Superseded : PlaybackError.CommandFailed);
-
-    private bool Set<T>(ref T field, T value, [CallerMemberName] string? name = null)
-    {
-        if (EqualityComparer<T>.Default.Equals(field, value)) return false;
-        field = value; Changed(name); return true;
-    }
-
-    private void Changed(string? name) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
-
-    private Task Dispatch(Func<Task> action) => dispatcher.HasThreadAccess ? action() :
-        dispatcher.EnqueueAsync(action);
-
-    private Task<T> Dispatch<T>(Func<Task<T>> action) => dispatcher.HasThreadAccess ? action() :
-        dispatcher.EnqueueAsync(action);
 
     public ValueTask DisposeAsync() => new(Dispatch(() => disposal ??= DisposeCoreAsync()));
 
     private async Task DisposeCoreAsync()
     {
-        leaseRegistration?.Dispose();
-        authorityLeaseRegistration?.Dispose();
-        Session[] owned;
-        lock (ownership) { disposing = true; owned = sessions.ToArray(); }
+        disposed = true;
+        pending?.Lifetime.Cancel();
+        current?.Lifetime.Cancel();
         timer.Stop();
-        surface.TargetChanged -= SurfaceChanged;
-        pending = null; current = null; ClearOutput();
-        foreach (var session in owned) session.Cancel();
-        await commands.WaitAsync();
+        await operations.WaitAsync();
         try
         {
+            surface.TargetChanged -= SurfaceChanged;
+            var owned = sessions.ToArray();
+            pending = current = null;
             await Task.WhenAll(owned.Select(RetireAsync));
+            ClearOutput();
             surface.Dispose();
+            leaseRegistration?.Dispose();
         }
-        finally { commands.Release(); }
+        finally { operations.Release(); }
     }
+
+    private void SurfaceChanged(object? sender, EventArgs args) { if (current?.Renderer is { } renderer) renderer.Resize(surface); }
+    private void ThrowIfDisposed() { if (disposed) throw new PlaybackException(PlaybackError.Disposed); }
+    private static PlaybackException Safe(Exception error) => error as PlaybackException ?? new PlaybackException(error is OperationCanceledException ? PlaybackError.Superseded : PlaybackError.CommandFailed);
+    private bool Set<T>(ref T field, T value, [CallerMemberName] string? name = null) { if (EqualityComparer<T>.Default.Equals(field, value)) return false; field = value; Changed(name); return true; }
+    private void Changed(string? name) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+    private Task Dispatch(Func<Task> action) => dispatcher.HasThreadAccess ? action() : dispatcher.EnqueueAsync(action);
+    private Task<T> Dispatch<T>(Func<T> action) => dispatcher.HasThreadAccess ? Task.FromResult(action()) : dispatcher.EnqueueAsync(action);
+    private Task<T> Dispatch<T>(Func<Task<T>> action) => dispatcher.HasThreadAccess ? action() : dispatcher.EnqueueAsync(action);
 }

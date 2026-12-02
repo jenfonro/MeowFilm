@@ -27,30 +27,26 @@ pan／metadata／film 时保持原默认三个模块。`connectFilmPlayback` 在
 本文件维护 Node 协议字段、数据格式和执行事实，不复制端侧规则。
 
 协议沿用 [runtime.http.v1](runtime-bridge.md) 的请求身份和错误封闭集合；HTTP 入口开放访问，不需要启动或会话凭据。
-模块 `film`、版本 `0.1.0`、前缀 `film.`。本文件描述 Node 业务接缝，
-不表示原生格式、硬解、HDR 或后台行为已获得运行验证。
+模块 `film`、版本 `0.1.0`、前缀 `film.`。客户端共享同一业务会话协议，
+但原生播放由各端独立实现。本文件不表示清洗器、原生格式／渲染或真流播放已完成验收。
 
-Windows 原生候选由 `RuntimeMediaPlaybackIntent` 的同一个实例绑定 prepare、
-`TryCommitRuntimeMediaAsync` 和 `DiscardRuntimeMediaAsync`，不能用旧回调提交／丢弃
-新候选。每次 attempt 使用新实例；同集继承通过 `PreserveFrom` 携带旧输出的准确
-`NativePlaybackScope`，新 attempt 身份不与旧输出共用。原音乐 handoff 不具有
-提交／丢弃影视候选的权限；运行器撤权和 App 关闭仍排空其所有实际资源。
-Windows 只使用内置原生输出，不提供外部播放器入口或子进程交接。
-暂时关闭的业务准入只返回未提交，不丢弃已准备候选。原生对齐的异步边界
-恢复后重新检查，实际 swap 与最后一次准入检查在同一 dispatcher turn；Session
-释放控制锁后才等屏蔽决定。拒绝后重用同一 receipt 并重新对齐旧输出最新位置／暂停，
-成功后才按新快照撤销候选。
+Windows `FilmPlaybackSession` 直接消费 resolve 返回的 occurrence、candidate 和 Cat `play` 包，
+在 `MeowFilm.Media` 中按包内 URL 顺序尝试，并在首帧可见后取得 App 输出准入。
+媒体输入的 D3D11 renderer、句柄与控制由 Windows `FilmPlayback` 持有；Node 不创建
+平台专属媒体输入身份或 release 回执。iOS 将相同 resolve 结果交现有 `MeowPlayback` 双内核选择与输入适配。
 
 ## 操作
 
 | operation | 输入与结果 |
 | --- | --- |
-| `session.open` | `{platform,entrySurface?,entry,searchReference?,restoreOnly?,browsing?}` → 当前纯展示 snapshot；启用站点、顺序与规则均由 Node 内部解析捕获 |
-| `session.command` | `{sessionId,action,...}` → 受理后的 snapshot，后续由事件推进；只读 `media.chapters` 返回下述区间结果 |
+| `session.open` | `{entrySurface?,entry,searchReference?,restoreOnly?}` → 当前纯展示 snapshot；无平台字段，来源、顺序与规则由 Node 内部读取 |
+| `session.command` | `{sessionId,action,...}` → 浏览、`stop`、`preview`、`shortvideo` 等会话级动作的 snapshot；媒体解析使用下列 `play.*` 操作 |
 | `session.snapshot` | `{sessionId}` → 当前 snapshot |
-| `session.attempt` | `{sessionId,attemptId}` → 私有媒体 receipt |
-| `session.media.release` | `{sessionId,attemptId,resourceId}` → `{released:true}`，重复释放幂等 |
-| `session.release` | `{sessionId,keepMedia?}` → `{released:true}` 或 `{retained:true}`（会话保留热态缓存并解绑媒体租约） |
+| `play.resolve` | `{sessionId,mode:'smart'\|'direct',action?,itemId?,direct?,sourceKey?,detailId?,lineId?,playFlag?,playId?,season?,episode?,failedCandidateId?,pan?,quality?,paused?}` → `{sessionId,occurrenceId,candidateId,mode,play,sourceInfo,resumePosition,snapshot}` |
+| `play.progress` | `{sessionId,occurrenceId,position,duration,paused}` → 当前 snapshot；历史只由真实播放 occurrence 更新 |
+| `play.block` | `{sessionId,occurrenceId,wholeItem?}` → `{blocked:true,snapshot}` |
+| `play.chapters` | `{sessionId,occurrenceId,chapters:[{title,start,end}]}` → `{segments:[{kind:'intro'\|'outro',start,end}]}` |
+| `session.release` | `{sessionId,keepMedia?}` → `{released:true}` 或 `{retained:true}`；只管理业务会话的保留与排空 |
 | `settings.get/set` | 读取／原子保存完整偏好 |
 | `library.get` | 读取资料库：以统一 `targetId = "work:<sessionKey>"` 归属的历史、人工匹配、错误片源屏蔽、偏好与点映选择 |
 | `library.remove` | `{kind:'history'\|'blocks',id?,block?}`，省略或 null 清空对应集合，否则准确删除 |
@@ -77,12 +73,9 @@ Windows 只使用内置原生输出，不提供外部播放器入口或子进程
 
 ### 真实媒体章节识别
 
-`session.command` 的只读动作 `media.chapters` 接收
-`{sessionId,action:"media.chapters",attemptId,resourceId,chapters:[{title,start,end}]}`，
-返回 `{segments:[{kind:"intro"|"outro",start,end}]}`。必须同时匹配此会话仍有效的
-current／pending attempt、resource 与媒体租约；其他会话、已替换或已释放的 receipt
-返回 `STALE_SESSION`，不存在／已释放的会话沿用 `NOT_FOUND`。没有章节返回空数组。
-不创建媒体租约、不写历史、不发布 snapshot，也不触发播放、跳转或 `media.ended`。
+`play.chapters` 的 `{sessionId,occurrenceId,chapters:[{title,start,end}]}` 必须对应当前
+occurrence，否则返回 `STALE_SESSION`。没有章节返回空区间。该只读操作不取址、不改
+播放位置、不写历史；跳转由客户端在仍属当前 occurrence 时执行 seek。
 
 章节来自内核读取的真实容器元数据，时间为同一播放时间轴的秒数。章节数量与标题长度不设配额，
 标题必须是字符串，`start/end` 必须是有限数，
@@ -94,8 +87,8 @@ Opening／Opening Credits／Ending／Ending Credits／Intro／Outro／OP／ED（
 结果保留原区间，去掉完全相同的重复项并按时间排序，不合并、扩展或猜测章节。
 普通首末章节、Credits、序章、预告或没有标记的媒体不因此成为可跳区间。
 
-iOS `FilmPlaybackChapterModel` 借用现有 transport 请求此动作，不在 Swift 复制分类规则。
-同一身份及章节快照不重复请求；更换身份／章节、禁用或关闭时立即清空并取消，
+iOS `FilmPlaybackChapterModel` 与 Windows `FilmPlaybackClient` 借用现有 Runtime transport 请求此动作，不在客户端复制分类规则。
+同一 occurrence 及章节快照不重复请求；更换 occurrence／章节、禁用或关闭时立即清空并取消，
 迟到回复不能覆盖新媒体。回复仅接受来自该输入快照的有限有效区间；
 无效回复／请求错误通过 model 的 `error` 状态提供给统一反馈消费者，不插入页面说明文本。
 此 model 不拥有内核章节采集、设置开关或跳过按钮；它们由播放器消费者接线，
@@ -154,14 +147,14 @@ Node 执行快照的 `revision` 包含共享 QuickJS-NG 0.18.0／Unicode 身份�
 - **未配置免请求与豆瓣游客态边界**：未配置 TMDB 时跳过官方 TMDB 请求；未配置豆瓣 Cookie（游客态）时仅允许对携带豆瓣 ID 的入口卡片调用 `/rexxar/api/v2/{movie|tv}/{id}` 读取简介与 `episodes_count`（生成 `1..N` 剧集列表，不复制主剧简介到单集，单季剧默认归第 1 季，单独第 2 季初始化至首个可用季集），绝不调用 `searchDouban`。当可用视频源与人工匹配源均为 0 时，发布 `noSources: true` 与 `error: "NO_VIDEO_SOURCES"`（双端统一显示 `暂无可用视频源`）。
 - **单次识别复用与网盘凭据边界**：每个站点结果按签名经 `ensureRecognized` 执行一次识别并缓存不可变快照，浏览、`智能列表`、切集与智能播放共用同一结果，切集不清空 `session.candidates`。`pan-list` 保持 5 分钟鉴权凭据 TTL 与站点作用域；客户端快照绝不暴露 `fileId`/`stoken`/`fileToken` 等网盘凭据，真正取流时若凭据过期由 `data.js:resolveValue` 经 `shareOrigin` + `stableFileIdentity` 内部透明重拉刷新。
 - **无元数据「智能列表」与六级季度优先级**：当会话无 TMDB 且无豆瓣数据，且有效剧集站点结果 `>= 2` 时，`sourceMenu` 首位生成 `智能列表`（`id: "smart"`），按 **1) 文件名季集 > 2) 展示名季集 > 3) 网盘目录唯一季号（`folderStats` 含纯画质子目录向父目录穿透） > 4) 站点原始标题 `seasonRules` 提取季号 > 5) 手动匹配季提示 > 6) 无季标默认第 1 季低优兜底** 聚合分季与集数；选集区提供 `episodes.more`（「加载更多」）增量展开未读站点／分页。
-- **四阶段智能播放与语义快照**：智能选源严格按 **Stage 0 已缓存上下文候选（邻集预取 -> 当前同源同线亲和 -> 会话／智能列表已解析候选） -> Stage 1 历史记录（先网盘分享直展 `history_list`，再站点详情 `history_detail`） -> Stage 2 人工匹配源（连续 3 次失败自动停用） -> Stage 3 智能搜索（按已缓存可用、显式季标、`vod_remarks` 更新集数 `>=` 目标集、精确键、相关度与站点顺序预排，并在请求 `detail`/`expand` 前前置过滤 `searchable === false`、`smartSkip`、`siteCleanKeywords` 与 `film_blocked_sources`）** 执行。会话对外统一输出规范化 `work`、`sourceMenu`、`lineMenu`、`directory`、`player`、`noSources` 快照，客户端仅发送 `select.item`、`browse.source`、`browse.line`、`browse.season`、`browse.metadata`、`episodes.more`、`search.more` 等语义命令。
+- **四阶段智能播放与语义快照**：智能选源严格按 **Stage 0 已缓存上下文候选（邻集预取 -> 当前同源同线亲和 -> 会话／智能列表已解析候选） -> Stage 1 历史记录（先网盘分享直展 `history_list`，再站点详情 `history_detail`） -> Stage 2 人工匹配源（连续 3 次失败自动停用） -> Stage 3 智能搜索（按已缓存可用、显式季标、`vod_remarks` 更新集数 `>=` 目标集、精确键、相关度与站点顺序预排，并在请求 `detail`/`expand` 前前置过滤 `searchable === false`、`smartSkip`、`siteCleanKeywords` 与 `film_blocked_sources`）** 执行。会话对外统一输出规范化 `work`、`sourceMenu`、`lineMenu`、`directory`、`player`、`noSources` 快照，客户端只发送 `session.command` 的 `browse.source`、`browse.line`、`browse.season`、`browse.refresh`、`episodes.more`、`search.more` 等展示动作，使用 `play.resolve` 取址。
 
 资料库启动不预检全部控制记录的业务语义；普通更新只校验实际新增或修改的记录，未改的坏兄弟保留原存储行，实际选用坏记录仍明确失败。history、manual、block、group 与偏好输入只投影已有 typed 字段，普通扩展不拒绝操作，也不进入永久存储；人工匹配保存省略的分享口令、季提示和来源字段按本次选择清空。
 
 资料库和元数据缓存采用关系表、typed columns 与有序子关系，单次变更只更新所属实体和关系；metadata owner 保留上游扩展需要的 typed value-tree，不保存完整 JSON 文档。原生配置注入时只使用原生 owner 的偏好事实，缓存与收藏仍按各自 owner 管理。
 
-`entrySurface:'home'|'search'` 标识进入位置，snapshot 的 `entryTarget` 保留原始卡片目标，
-`target` 是运行器当前使用的目标；客户端不据显示标题重新构造来源。
+`entrySurface:'home'|'search'` 标识进入位置；snapshot 的 `targetId` 保留当前稳定作品身份，
+客户端不据显示标题重新构造来源。
 首页豆瓣 subject 只是 TMDB 查找种子，不建立独立豆瓣播放会话。Node 按标题执行一次
 TMDB SearchMulti 首页查询，按真实媒体类型及年份选择匹配，命中后读取该 TMDB 详情；没有匹配时保留
 `kind:'group',members:[]` 的等待态和原卡片信息，不自动调用站点搜索。
@@ -214,7 +207,7 @@ full。可选 handoff 中内容无法消费的记录仅作为缓存 miss，健�
 
 Pan `settings.get` 的坏账号以 `{provider,errorCode:'CORRUPT_STORAGE'}` 表示，不包含
 伪造的 `revision/configured`。Film 仅验证本次选中的百度、普通夸克、普通 UC、天翼或移动
-账号；其他坏账号不阻塞健康账号的 list／prepare／play，未知 provider 不注册能力。
+账号；其他坏账号不阻塞健康账号的 list／play，未知 provider 不注册能力。
 选中坏账号明确失败，所选身份重复或非法代次返回格式错误；真实账号身份与 revision、
 `STALE_ACCOUNT`、取消和失效排空继续核对。
 
@@ -258,34 +251,15 @@ group 仅移除已经不可授权的成员，仍可使用原范围内其余有�
 
 ### 读取恢复
 
-`session.open.restoreOnly:true` 跳过初始化自动 `playSelection`，不按 Windows 历史
-另选初始集，也不触发 iOS 自动准备。正常新进入未设置该字段时，保留原平台触发策略。
-可选 `browsing` 只允许与 `restoreOnly:true` 一起提交：
+`session.open.restoreOnly:true` 表示只恢复业务会话与展示，不触发自动 `play.resolve`；该请求不接受旧的 `browsing` 快照作为目录恢复凭据。重开后的 `sourceMenu`、`lineMenu` 与 `directory` 从当下重新装配的来源及资料事实计算。尚未恢复上一次手选线路或资料浏览切片的实现差距见任务进度记录。
 
-```text
-browsing: {
-  sourceId?: string | null,
-  lineId?: string | safe integer | null,
-  metadataSourceId?: string | null,
-  season?: nonnegative safe integer,
-  source?: {key,engine?,installationId?,siteId?,detailId}
-}
-```
-
-`sourceId` 是来源结果身份，`lineId` 保留 typed 值，`metadataSourceId` 是既有已证明资料选项。
-原结果未被新会话带入时，`source` 的真实安装／站点／详情指针补回该来源结果并映射新的
-`sourceId`；人工网盘来源仍须找到有效的原资料库关联，不按显示名或剧名恢复。
-Node 等待必要的资料来源发现，恢复所选元数据／季度，再浏览真实来源及线路；
-`browsing.loading` 在恢复结算前保持 true，失败发布真实错误。该过程只做必要读取，
-不要求客户端按猜测延时串联多轮恢复命令。
-
-晚到搜索关联也检查 `restoreOnly`：可以补充已证明的元数据，但不把已恢复的来源目录
+晚到搜索关联也检查 `restoreOnly`：可以补充已证明的元数据，但不把当前目录选择
 切为智能播放目标，不触发自动播放／准备。真实 App 返回、重连及导航顺序仍需实际验收。
 
 ### 晚到搜索交接
 
-当前卡片来源范围遵守[共同搜索契约](../common/film/search.md)。播放会话的`results`／
-snapshot `sources`是已准入来源，不是完整原始搜索页。
+当前卡片来源范围遵守[共同搜索契约](../common/film/search.md)。`sourceMenu.options` 是
+当前已准入、可浏览的来源与资料项，不等同于完整原始搜索页。
 Node在接纳初始结果、`search.update`和后续搜索页时统一核对内容归属；搜索owner已证明的
 typed成员、准确原始单源以及同目标历史／人工关联保留各自身份依据，不改为标题猜配。
 其他原始结果只留在既有data搜索缓存；搜索游标的前进／完成由原始页身份判断，
@@ -311,7 +285,7 @@ typed成员、准确原始单源以及同目标历史／人工关联保留各自
 `metadataTarget` 必须来自共享搜索的真实承载卡，包含 movie／tv、provider 和 ID，
 完整资料由统一 data owner 读取。原 group 尚未用户选集、且没有 pending／current 时，
 可保留 selectionId 升为真实元数据目标，并按平台触发规则继续；已有媒体则仅补充展示资料
-及可明确选择的 metadataSources，不能猜当前季集、替换 attempt 或重启播放。
+及可明确选择的 metadataSources，不能猜当前季集、替换 occurrence 或重启播放。
 raw 保持准确单源／详情，不接受关联扩大。页面重进保当前已选 target，
 包括 raw 的 opaque candidateId，不回初始请求闭包的目标。
 
@@ -319,33 +293,26 @@ raw 保持准确单源／详情，不接受关联扩大。页面重进保当前�
 
 - 两类业务分派、默认选择及智能净化作用域遵循[共同交接契约](../common/film/search.md#搜索到播放详情的交接)，
   不以入口 displayKey、成员数量或自动触发判断智能播放。
-- `prepare` 只取地址；`play` 请求当前正式播放目标，复用同一准确目标的有效已准备地址。
-  已有旧 pending／current 不吞掉新的选择；播放器 transport 仍由原生控制当前媒体。Windows 正常新进入
-  自动触发正式链；iOS 默认自动准备，允许关闭；`restoreOnly` 初始化不触发。初次 metadata 卡片没有选集坐标时，
-  iOS 取首个真实正片集，不以历史集数或进度替代；Windows 优先有效历史，否则取首集。
-  明确带有季集的重进保留选择（包括季 0），Windows 仅同集历史可承接播放位置，
-  不套用别集进度。电影不造集号。iOS 准备不建 decoder、不抢音频 owner、不记观看。
-- 元数据智能阶段：可用候选 → 历史 → 人工匹配 → 已得结果与增量搜索。地址进入 pending
-  就停止新调度；真正媒体失败才续选。候选／原始文件身份防止重复选同一失败资源。
-  已过期元数据可以继续展示，但不能据此准备／播放新候选；先刷新当前准确资料，
+  - 客户端在会话打开后按各端策略启动 `play.resolve`；iOS 读取本地 `iosAutoPrepare` 决定是否自动准备，Windows 自动入口直接请求 resolve。`restoreOnly` 不自动取址。
+    Resolve 同时选择来源／候选并调用 Cat `play` 或 `pan.play`，返回标准 `play` 包；请求中的 `mode:'direct'` 和精确来源／详情／线路／playId 描述用于目录文件直连，跳过智能匹配。
+    `smart` 模式按有效候选、历史、人工匹配及来源搜索策略选择；只有同一真实内容和集身份才承接位置，电影不造集号。
+- 元数据智能阶段：可用候选 → 历史 → 人工匹配 → 已得结果与增量搜索。`play.resolve`
+  等候运行器本轮实际解析结果；输出首帧／媒体失败由客户端内核 owner 管理。candidate 身份
+  防止运行器重复尝试同一失败资源。
+  已过期元数据可以继续展示，但不能据此解析／播放新候选；先刷新当前准确资料，
   刷新失败保留展示及真实错误，不把旧资料标为 fresh，不影响已提交的当前输出。
   站点目标先建立准确来源与必要目录，直接沿现有 detail／expand／resolve 取所选文件，
   不进入上述智能阶段；缺失的准确文件返回 `NOT_FOUND`，真实取址错误原样保留，
   不重新匹配、继续全站搜索或替换其他文件。
 - `search.more` 只加载尚未完成来源的下一页；菜单打开不产生请求。
-  `browse {sourceId,lineId?}` 只读所选 detail／必要分享列表，`sourceId:null` 返回
-  纯 metadata。首次读取在初始快照即报告 `browsing.loading:true`；detail 返回后先发布
-  线路菜单，只展开当前选中的线路，实际解析完成后才结算目录 loading。成功空目录没有
-  虚构候选，失败记录真实 `browsing.error`，不把未解析的分享当作成功文件。
-  切回已加载线路沿用上次选择，盘列表有效命中不重复请求上游。两端页面按来源、typed
-  线路、资料与季度保留成功展示切片，正常切回不发送 browse RPC，不另建业务 TTL。
-  browse、browse.metadata、browse.season、browse.refresh 可携带
-  `{sourceId,lineId,metadataSourceId,season}` 完整展示上下文；Node 原子采用并只读所选目录。
-  所有浏览仅更新展示，不改变正式 target、播放资料映射、pending/current、预取或自动策略，
-  浏览加载／错误也不覆盖播放状态／错误。
-- `browse.metadata {metadataSourceId,keepSource?}` 只能选择已证明关联；
-  `keepSource` 默认 true，保留当前站点／线路，只切分季资料；显式 false 返回纯资料目录，
-  显式 `sourceId`／`lineId` 优先于该默认。站点浏览不选择资料 provider，也不写偏好。
+  `browse.source {sourceId}` 只读取所选站点 detail／必要的分享目录；`sourceId` 也可指向
+  `sourceMenu` 中已证明关联的 `meta:<provider/id>` 资料入口。选站点后发布 `lineMenu`，
+  `browse.line {lineId}` 只展开当前选择的线路；`browse.season {season}` 读取该来源／资料的
+  季目录，`browse.refresh {refresh?}` 刷新当前所选目录。初始读取在 `directory.loading` 发布，
+  成功空目录不造候选，失败发布 `directory.error`，不把未解析分享当作成功文件。
+  切回已加载线路沿用上次选择，网盘列表有效命中不重复请求上游。两端按来源、typed
+  线路、资料和季度保留成功展示切片，正常切回不发送 browse RPC，不另建业务 TTL。
+  目录浏览仅更新展示，不改变当前 occurrence 或自动策略，浏览加载／错误也不覆盖播放状态／错误。
   关联查询不阻塞主资料匹配。
   同一作品的豆瓣 subject 按已确认分季归入一个豆瓣选项，各季保留原 subject 身份。
   可靠豆瓣资料和选项不因季度坐标／集数与 TMDB 相同而删除。可信 `doubanSeasons` 优先于
@@ -358,45 +325,35 @@ raw 保持准确单源／详情，不接受关联扩大。页面重进保当前�
   `browse.season {season}` 按需真实分季；映射无证据时不造季或集。
 - `browse.refresh {refresh?}` 默认显式刷新当前元数据及所看季、或准确站点详情／线路目录。
   `refresh:false` 用于普通页面恢复，仅让owner判定是否过期／缺资料，不强刷。
-  snapshot 的 `initializationError` 非空时，重跑失败的资料初始化，包括豆瓣入口查找、TMDB 详情和所选季；成功前不允许启动新媒体。初始化失败没有媒体候选，不能用 `media.retry` 恢复。
-  保留旧成功展示并报告刷新错误，不更换当前播放文件、目标坐标或媒体lease。
-  已加载目录在校验期间以 `browsing.refreshing:true` 保留 rows，不先发布空目录再还原。
+  snapshot 的 `error` 非空且 `errorStage` 表示运行器业务初始化失败时，显式刷新重跑对应资料读取；成功前不允许基于过期资料启动新媒体。初始化失败没有可重试的媒体候选，不能用取址重试恢复。
+  保留旧成功展示并报告刷新错误，不更换当前播放文件或目标坐标。
+  已加载目录在校验期间以 `directory.refreshing:true` 保留 rows，不先发布空目录再还原。
   新成功资料已删除的线路／文件不能因随后扩展失败而回滚复活。
-  snapshot 的 `metadataCache` 报告资料/当前季刷新状态；`metadataSupplement` 仅在豆瓣
-  与唯一TMDB可靠关联时提供原TMDB资料供图文／演职员／相似作品填缺，不改主身份或季集。
-- `select.target {target,metadataSourceId?}` 选择运行器给出的完整 `playbackTarget`；
-  `metadataSourceId` 是该目录已证明的资料映射身份，不从客户端坐标或 candidateId 猜目标，
-  也不先发送浏览同步。Node 核对内容身份、授权来源、真实 detail／line／candidate 及映射；
-  已失效或伪造的目标在撤销可用 pending/current 前拒绝。
-  元数据页面选择具体站点文件后，`target` 为同一内容 id 的准确 `source` 目标；
-  `entryTarget`、元数据来源及已知资料保留，不让展示补全改变文件身份。
+  `work` 保持稳定主作品身份，资料入口在 `sourceMenu`，所选季度及目录在 `directory`；资料刷新失败不替换已确认的主身份或季集。
+- `play.resolve {mode:'direct',direct}` 接收从目录项原样传递的 Cat 来源键、详情 ID、线路 ID、
+  `playFlag` 与 `playId`，可附文件名和路径作为精确对应信息；Node 对照已读详情与线路／episode
+  验证后调用对应底层 `play`。缺项、旧目录身份、伪造线路或文件返回失败，不降级为智能搜索。
+  兼容的 `itemId` 解析也只按当前 session 已知 candidate 或 raw 目录身份识别。
   普通 `group` 保留真实成员，用户仍可精确选择 owner 已提供的其他合法目录文件，
   不将其冒充原组成员；伪造候选与失效来源仍拒绝。
-  `next/previous` 和预取使用实际播放资料映射与真实列表，不读取正在浏览的另一套资料。
+  `next/previous` 使用实际播放资料映射与真实列表，不读取正在浏览的另一套资料。
   同集换源保进度和暂停意图，新集从正确起点，替代失败保留可用旧流。
   旧流结束只负责其历史与释放，不能覆盖后发的选集／换源意图。
   当前尾部无下一集或所选季缺失时先让owner检查相关资料／目录，仍无真实记录则结束／报错，
   不凭总集数造下一地址，也不全站重新搜索。
   Windows 原始来源续播按已保存的稳定候选身份恢复文件；文件已不存在时不把旧进度套给其他文件。
-- `pan {provider}` 固定标准盘族；`quality {quality}` 固定质量并保持另一维偏好。
-  `switch` 临时排除准确当前文件；`block {attemptId}` 持久保存目标＋站点详情＋线路后续选，
-  电影同样适用。确认框捕获打开时的 current attempt（无 current 时才取 pending）；
-  确认期间已换成其他 attempt 则返回 `STALE_SESSION`，不屏蔽未经确认的新片源。
+- `play.resolve {action:'pan',pan}` 固定标准盘族；`action:'quality'` 固定质量并保持另一维偏好。
+  `action:'switch'` 临时排除准确失败／当前 candidate 并重新调用取址；`play.block {occurrenceId}`
+  持久保存目标＋站点详情＋线路屏蔽项，确认框捕获的 occurrence 若已变化则返回 `STALE_SESSION`。
   写失败不得提前改变匹配结果。
-  source／group 已选文件在这些显式操作或真实媒体失败后，只有已证明实际同集坐标时
-  才临时解开文件／线路锁；无季集坐标的 HLS variants 仅可在同父 source/detail/line/playId
-  且同 fileIdentity 内重排，不将下一原始文件当作替代。raw 仍限原 source／detail，group 仍限原范围；
-  无上述证据则 `NO_MATCH`，不能拿另一集补位。普通重开始终要求保存的准确
-  candidateId；替代失败保旧输出与恢复目标，成功后才保存新文件身份。
-- `media.retry {attemptId?}` 定向撤掉准确 pending/current（或最近失败候选）的短效地址，
-  重新取同一文件，不变成换源搜索，保同集进度／暂停意图。传入旧 attemptId 则拒绝。
-  客户端按 snapshot 的 `retryMediaAttemptId` 启用重试并原样传回；值由运行器按 pending、current、失败终态的 lastFailed 顺序推导，没有有效候选、初始化失败、来源失效或已停止时为 null，不按通用 error/unavailable 状态猜测。候选耗尽仍可重试有效的最后失败项。
-  `media.failed` 同样使失败地址失效，随后仍按既有暂时排除和换源逻辑续选，不永久屏蔽目录。
+  direct/current 的排除限定同来源详情与当前文件身份，不以标题或其他作品候选补位。
+  smart 的失败候选通过 `failedCandidateId` 精确排除；筛选或失败后的重新解析刷新短效地址。
+- `action:'retry'` 重新取同一失败／当前 candidate，恢复其位置与暂停意图。客户端不发送媒体内核 attempt ID；
+  运行器通过当前 session 的 `lastFailed` 管理失败候选与短期地址缓存。
 - `preview {enabled}` 只切未播集显示／选择范围并按内容持久；不凭目录最大集号
-  推已播。`shortvideo {enabled}` 准备已知相邻地址，预取下一集真实有限媒体字节。
-  提升预取项为正式播放复用同 lease，只取消预取任务、不撤正式媒体。
+  推已播。`shortvideo {enabled}` 控制短视频展示模式，不隐含预取或媒体租约。
 - 人工匹配连续三次 bootstrap detail/list 请求失败可自动停用；取消与解码失败不计。
-  修改引用／季线索或停用在保存成功后撤销旧关联、prepared 与邻集预取；旧在途
+  修改引用／季线索或停用在保存成功后撤销旧关联及在途取址；旧在途
   不能覆盖新记录的失败状态。已知人工分享列表同样参与相邻取址／媒体缓存。
   设置包含三维规则顺序、盘序、关键词序、净化关键词、`iosAutoPrepare` 及
   `metadataViewProvider`（只接受 `tmdb`／`douban`，默认 `tmdb`）。
@@ -404,7 +361,7 @@ raw 保持准确单源／详情，不接受关联扩大。页面重进保当前�
   新页面按偏好选择可用资料，仅有其一时临时使用该 provider，不覆盖偏好；
   已明确选择／恢复的本页资料身份不被迟到关联查询改回默认。顶部作品资料不使用此偏好。
   同值通知不重发状态；只改变显示偏好或 `iosAutoPrepare` 不重启在途取址、
-  不替换 pending/current、不重置预取，自动准备开关只用于后续自动入口。
+  不切换当前 occurrence，自动准备开关只用于后续自动入口。
   净化只限制元数据智能选源，不限制普通 `search.more`、来源选择或精确文件。
   实际选路策略变化重核 prepared 与发现范围；来源改名仅在净化资格改变时触发重核，
   其他改名只更新标签，不强停此前已开始的 current 媒体。
@@ -419,8 +376,8 @@ raw 保持准确单源／详情，不接受关联扩大。页面重进保当前�
   Cookie 轮换触发脚本同步时，正在执行的内置列盘／取址继续完成。混合详情撤销
   脚本部分并保留 pan 部分，后续脚本消费重新读取当前详情。
   未变化账号、来源的
-  目录、pending/current 和媒体 lease 保留；真实撤权仍同时作用于 data、播放、
-  搜索和受控媒体 owner，发布失效并等待资源排空，不以设置成功回执推测实际提交结果。
+  目录、候选数据和当前 occurrence 保留；真实撤权仍同时作用于 data、播放、
+  搜索和清洗器 owner，发布失效并等待实际流请求排空，不以设置成功回执推测实际提交结果。
 
 开启网盘接管后，脚本请求落入尚不支持的端点或无法确定分享身份时，不发送该网盘请求。
 本次调用的明确接管失败以 `PAN_INTERCEPTION_UNSUPPORTED` 原样通过 film 返回客户端，
@@ -441,101 +398,60 @@ data: JSON
 ```
 
 只保留当前状态并随背压合并，不积累无限事件历史。重新连接先交当前快照；
-断开观察不关闭业务会话，也不停止实际媒体。snapshot 含 entryTarget、entrySurface、target、stage、metadata、workInfo、
-metadataSources、sources、search、browsing、episodes、candidates、attempt、current、
-preferences、error、initializationError、retryMediaAttemptId、errorStage、reportError 和 prefetch；不含 URL、头、分享密码、playId 或 DRM key。
+断开观察不关闭业务会话，也不停止实际媒体。snapshot 含 `sessionId`、`sequence`、`rulesRevision`、
+`targetId`、`keyword`、`stage`、`error`、`errorStage`、`reportError`、`noSources`、`work`、
+`sourceMenu`、`lineMenu`、`directory` 和 `player.current`（含 `occurrenceId` 与 `candidateId`）；
+不含 URL、头、分享密码、playId 或 DRM key。
 仍发送完整快照，sequence 语义不变；没有新增目录 revision 或差量协议。
 
-`metadata`／`metadataSourceId` 是当前浏览资料；`workInfo` 是独立作品投影，为 null 或
-`{provider,metadataId,kind,title,summary,seasonCount,episodeCount,metadata}`，provider 为 tmdb／douban，
-kind 为 movie／tv。已有真实 TMDB 资料时固定优先，仅简介为空时使用可靠关联的豆瓣简介；
+`work` 是独立作品投影，包含稳定作品身份、标题及真实元数据；`sourceMenu` 中的
+`meta:<provider/id>` 是已证明关联的 TMDB／豆瓣资料入口。已有真实 TMDB 资料时固定优先，仅简介为空时使用可靠关联的豆瓣简介；
 无 TMDB 时使用可靠豆瓣资料，不采用站点简介。豆瓣多季总量只汇总已确认且不重复的季，
-没有真实总量时计数为 null，不从所选网盘文件数猜测。`workInfo.metadata` 提供所选作品的
+没有真实总量时计数为 null，不从所选网盘文件数猜测。`work.metadata` 提供所选作品的
 完整 catalog 资料（包括图文、评分、类型、演职员、推荐及其稳定业务身份），不是浏览切片；
-TMDB 空简介的可靠豆瓣填缺同步投影至该资料。收藏／页面入口身份仍使用 `entryTarget`，
+TMDB 空简介的可靠豆瓣填缺同步投影至该资料。收藏／页面入口身份仍使用 `targetId`，
 不因关联 provider 变化改成另一作品身份。浏览站点、资料或季度不改变这一规则。
 
-`browsing.episodes` 是具体站源按可靠季映射过滤的选集；首次加载失败或线路真实缺失时为空，
+`directory.items` 是具体站源按可靠季映射过滤的选集；首次加载失败或线路真实缺失时为空，
 已有有效展示的刷新失败不清空目录。错误由客户端
-统一浮层显示，来源菜单仍可切换。`browsing.originalEpisodes` 保留完整所选线路供原始目录，
-目录浏览不转存、不自动播放。纯 metadata 的 `episodes` 仅包含真实资料。
+统一浮层显示，来源菜单仍可切换。`directory.rawItems` 保留完整所选线路供原始目录，
+目录浏览不转存、不自动播放。资料入口的 `directory.items` 仅包含真实资料季集。
 电影候选按质量排序；原生提供固定宽度、截断长文案。
 
-`attempt` 只是媒体意图；私有 `session.attempt` receipt 含
-`attemptId,id,url,mediaOrigin?,format?,drm?,title,position,paused,scope?`。
-只有可信 native owner 消费，不记录日志或放系统 NowPlaying。
-内部媒体 scope 保留来源 installation／generation 及实际 pan 账号依赖，供所属 owner
-精确失效；原生不从附加 scope 字段推导业务权限。
-有上游请求头时一次性生成本地流式资源，由 `mediaOrigin` 标识其本地资源来源；
-不把 Cookie 等凭据放进公开候选或快照，不要求播放器先直连失败再换路。
+`play.resolve` 返回标准 `play` 对象及 `sourceInfo`。多地址保留来源次序和标签，客户端
+按该端内核依次尝试；失败反馈携带 resolve 返回的 `candidateId` 并重新解析，不共享
+Windows／iOS 内部 decoder lease 身份。上游请求头随每个直接地址交原生内核消费；
+  只有 HLS 清洗或 ClearKey CENC 才产生本地短期媒体 URL。Cookie／headers／DRM key
+不进入公开候选或快照。
 候选和公开投影保留实际存在的 `quality/resolution/fps/codec`；这些字段来自网盘／媒体
 规整，不由客户端从站点名、线路名或标题猜造。
 
-实际选中 Cat 父候选后，film 按需使用现成 HLS metadata 增强，消费
-`_meow.media[].variants` 的真实 URL／分辨率／帧率。首次指定画质也先发现再过滤，
-不因父候选尚无质量而提前拒绝。各 variant 使用不同 opaque candidateId，保留父文件、
-来源和季集身份；质量由现有规则规整，缺字段不继承父文件的高画质标签。
-父播放描述可共享，variant 地址缓存和失败排除分别按准确子候选隔离；
-强刷重取父描述后必须仍找到同一 variant，消失时失败，不回 master 或另一个 variant。
-新父描述带来的质量变化同步更新候选，并在准备前重新核对画质约束；
-同一 variant URL 的冲突媒体字段返回 `UPSTREAM_FORMAT`，不靠行序选择画质。
-同文件 variant 切换承接进度与暂停，失败后允许同父其它真实质量续选。
-网盘 prepare 仍按原稳定文件身份复用，普通 provider play 不增加 transcode／quality 参数。
+来源 `play` 若提供多候选地址，包内标签保留供客户端和诊断显示；运行器不假定一个地址是
+HLS variant，也不从 Cat 私有 `_meow` 字段生成质量菜单。显式 `quality` 条件只作用于
+候选真实提供的 quality metadata；普通 provider `play` 不增加 transcode 参数。
 
-原生在真实输出后发送 `media.started {attemptId}`；
-`media.failed {attemptId,code?}` 只接受准确 pending／current attempt，按既有排除／续选规则处理；
-`media.progress {attemptId,position,duration,paused}` 为秒；`media.ended` 触发真实
-下一集或 ended。历史只在真实播放后写入，播放中进度节流为 12 秒，暂停切换、暂停中位置变化、停止、结束强制。
-观看上报仅在 play 明确返回 `watchReport:true` 时调用正式 report action，准确保留
-原 flag/id，拒绝任意回调 URL。错误单独显示在 `reportError`。
+客户端以 `play.progress` 报告真实 position/duration/paused，并以 `play.block` 屏蔽当前
+occurrence 对应来源／线路。Node 通过 `play.chapters` 按当前 occurrence 识别真实容器章节。
+历史按真实播放回执与进度节流持久化；只有底层 `play` 明确返回 `watchReport:true` 时，
+运行器才调用正式 report action，并保留原 Cat `flag/id`，拒绝任意回调 URL。错误单独显示在 `reportError`。
 
-`code` 只允许双方公开 native 播放失败码及既有 Film／Bridge 安全业务码的有限白名单，
-不接受任意文本、URL 或 PiP 控制错误。native 阶段由 pending／current 推导为
-`prepare`／`playback`，业务回执码为 `receipt`；最终 `error` 对应该反馈时附带可空
-`errorStage`。未传 code 仍走同一入口；通用 `FAILED` 归为 `UPSTREAM_ERROR`／`receipt`，
-不伪造原生原因，未登记码拒绝为 `INVALID_REQUEST`。反馈码仅进入快照，不作为 RPC 失败重新抛出。
-Windows FilmKernel 的格式、加密、解码、音频、渲染、HDR 显示、DOVI 与设备丢失错误
-使用其公开 `FILM_*` 有限码，仍按准确 attempt 归入原生 prepare／playback 阶段。
-同一次自动续选保留首次原生原因，后续取址泛错不覆盖；真实输出成功、定向重试或新的播放动作
-重置该原因，旧输出的反馈不能污染后发动作。Cat／source 请求失败按其有限公开码映射为
-HTTP、格式、脚本、权限、来源状态等类别，未知错误仍为 `UPSTREAM_ERROR`。
-选择期间继续发布真实来源／候选失败进展，但不反复发布临时 `session.error`；
-最终无可用结果才发布准确失败。不改变准确文件播放的匹配范围。
+Node snapshot 的 `errorStage` 只描述运行器业务匹配或地址解析阶段，错误码来自对应 Cat／source 调用的有限业务分类；平台媒体内核失败由客户端 owner 管理，不通过旧 `media.failed` 回执上报。候选解析期间运行器继续发布真实来源／候选失败进展，但不反复发布临时 `session.error`；最终无可用结果才发布准确的运行器失败。不改变准确文件播放的匹配范围。
 
-候选 prepare／commit 与旧输入退役是两阶段。native dispose 通过三身份释放 lease；
-已释放 receipt 不能再次获取或 started，但内部当前／候选至多两个身份仍可接受
-紧随物理退役的准确终态反馈；新操作替换后旧反馈拒绝。不增加 tombstone 缓存。
+媒体内核的首帧、暂停／seek、实际失败与关闭由客户端原生媒体 owner 管理，
+不向 Node 发送内核生命周期 ID 或媒体资源 lease。Node 只接受 session 中当前 `occurrenceId`
+的 progress／block／chapters；过期 occurrence 返回 `STALE_SESSION`。
 
 ## 停止、撤权与本地流
 
 普通停页停止新调度，有限在途数据可进入有效缓存，不回写旧 UI。账号／安装代次
-失效及 runtime close 则取消 producer、撤原生发布权并等待实际请求排空。
+失效及 runtime close 则取消 producer、撤销清洗器路由并等待实际 HTTP 资源请求排空。
 会话向多步骤 data 调用传入 `canSchedule`，按该动作的代次在下一个上游请求前停止；
 不把它接入已开始的缓存 producer。明确重新浏览／播放可开启新动作，最终观看上报仍独立排空。
-`keepMedia` 停止业务调度、保留准确媒体，可由真实系统 owner／PiP 或独立外部播放 owner 持有；预准备本身不保活。
-iOS 外播请求开始前持有该份额，内置解码／音频排空不提前释放外播本地流。返回前台、明确 stop／新 play、最终 close 或 runtime 退出时释放外部份额；最后份额退出才真实释放 Node 媒体，不自动恢复播放、不伪造外部观看进度。系统实际挂起仍可能暂停本地 Node，不用静音播放或假 PiP 保活。
-曾转交外播的准确媒体回执由业务 owner 持有至最终释放确认；旧 native 在新外播之后才排空也不能丢失该回执。Node 释放失败保持可见，由后续明确 stop／close 重试，不重放已完成的 native 释放，也不改写原生排空的不可变失败结果。
-原生仍须负责自己的直连 HTTP、解码器、surface、音频和系统生命周期。
-
-无必需头且未显式短视频缓存时直接把 URL 交原生；有头第一次读取即走 Node
-二进制流。Cat 自有媒体通过同一入口衔接实例生命周期；准备时仅选中的 `.m3u8`
-父描述允许 SDK 读取一次清单以发现 metadata，未选文件、variant 子清单、key、init 与媒体段
-不提前读取；DASH 和 extensionless 描述沿原冷取址路径。选择本地路由不会自动启用预取。
-同一媒体描述明确提供的头沿用于重定向、
-HLS／DASH 子清单、key 与分片，不按 origin 注册或剥离必需头。
-业务与媒体 HTTP 不限定回环监听，不按域名、Host、Origin 或调用方地址限制访问，
-既有数据与媒体接口允许外部客户端、浏览器及预检请求；不要求调用方持有启动密钥。
-媒体 ID 和路由表只用于定位资源、缓存复用和准确释放，不是 URL 访问许可。
-Range／206／416／HEAD、背压与清单子引用由媒体 owner 管；不经过 JSON／Base64，
-不整片下载或转码，不迁远端 GoProxy／relay。ClearKey 交内核处理；
-携带许可 URL 不会自动发请求，也不代表具备对应 DRM/CDM 能力。
-
-媒体控制文档、重写输出与路由表不设人为字节/条目配额；DASH 保留 XML 深度和格式校验。
-预取缓存仍为每 lease 32 MiB／pool 64 MiB；普通二进制尾流不因缓存预算截断。实际预取无法完成时明确报错，不以 URL 或清单成功冒充媒体命中。
-前台只复用已完成的缓存，不等待同资源的在途预取；缺失字节直接按前台请求读取。
-媒体传输合计最多 64 个活动请求，预取准入为前台保留最后一个额度；额度不足时
-预取报 `MEDIA_BUSY`，不排队阻塞前台，也不增加总资源上限。
-运行器关闭结果来自真实 drain，失败不返回 `cleanupComplete:true`。
-二进制缓存续读优先以强 ETag 作 `If-Range`，否则使用有效 `Last-Modified`；
-弱 ETag 不升级为强校验，也不作为缓存206的条件。无可用校验器时仍只读缺失范围，
-保留上游响应校验与资源变化错误，不重复下载已缓存前缀。
+系统 owner 或 PiP 可以要求 `session.release {keepMedia:true}` 保持业务会话，普通离页会停止
+业务调度；各客户端仍独立负责本地内核暂停、继续及排空。该字段不转移原生媒体资源的所有权。
+普通地址不经过 Node 媒体中转。
+当 `play.resolve` 选择的根地址需要 HLS 清单重写或支持的 ClearKey CENC 解密，Node
+`streamCleaner` 为该播放结果创建短期 localhost 流路由，负责子清单、segment／密钥映射、
+Range/HEAD 和流背压。HLS、DASH manifest 与分片按流处理；progressive CENC MP4 会先完整读入内存并解密，之后才从本地响应支持 `Range`。路由不是通用带头直链 proxy，也不转码。
+清洗路由及解密密钥随 provider/source/account 失效、空闲过期或运行器关闭撤销，并等待
+全部在途响应退出。内核仍须管理自己的直连 HTTP、解码、surface、音频和系统生命周期。

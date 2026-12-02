@@ -127,20 +127,22 @@ export function createSessionSnapshot(ctx) {
   }
 
   function buildPlayerState(session, work) {
-    const activeAttempt = session.current && !session.current.resourceReleased ? session.current
-      : (session.pending && !session.pending.resourceReleased ? session.pending : null);
-    const activeCand = activeAttempt?.candidate ?? null;
+    const active = session.current ?? null;
+    const activeCand = active?.candidate ?? null;
     const activeQuality = normalizeQualityKey(activeCand?.quality);
     const activePan = providerFamily(activeCand?.panProvider ?? activeCand?.provider) ?? '';
 
     const qualitySet = new Set();
     const panSet = new Set();
     for (const cand of session.candidates.values()) {
-      if (cand.share && !cand.file) continue;
       if (session.kind === 'tv' && session.playIntent.episode > 0) {
         if (cand.episode !== session.playIntent.episode) continue;
         if (session.playIntent.season > 0 && cand.season !== session.playIntent.season) continue;
       }
+      if (session.playIntent.sourceFilter &&
+          (cand.source.key !== session.playIntent.sourceFilter.sourceKey ||
+           cand.detailId !== session.playIntent.sourceFilter.detailId ||
+           session.playIntent.sourceFilter.lineId !== undefined && cand.lineId !== session.playIntent.sourceFilter.lineId)) continue;
       const qk = normalizeQualityKey(cand.quality);
       if (qk) qualitySet.add(qk);
       const pf = providerFamily(cand.panProvider ?? cand.provider);
@@ -169,10 +171,12 @@ export function createSessionSnapshot(ctx) {
 
     const canPrevious = !session.noSources && Boolean(ctx.selection.adjacent(session, -1));
     const canNext = !session.noSources && Boolean(ctx.selection.adjacent(session, 1));
-    const hasActiveMedia = Boolean(activeAttempt);
+    const hasActiveMedia = Boolean(active);
 
     return {
       shortVideo: session.shortVideo,
+      mode: session.playIntent.mode,
+      canRetry: hasActiveMedia || Boolean(session.lastFailed),
       canPrevious,
       canNext,
       canSwitchSource: hasActiveMedia && !session.noSources,
@@ -185,53 +189,26 @@ export function createSessionSnapshot(ctx) {
       availableQualities,
       availablePans,
       preferences: clone(ctx.preferences()),
-      attempt: session.pending && !session.pending.resourceReleased ? {
-        id: session.pending.id,
-        candidateId: session.pending.candidate.id,
-        prepareOnly: session.pending.prepareOnly,
-        position: session.pending.position,
-        paused: session.pending.paused,
-        title: work.title,
-        season: session.pending.intent?.season ?? session.pending.candidate.season ?? null,
-        episode: session.pending.intent?.episode ?? session.pending.candidate.episode ?? null,
-        globalEpisode: session.pending.intent?.globalEpisode ?? session.pending.candidate.globalEpisode ?? null,
-        episodeLabel: formatEpisodeLabel(session.pending.intent, session.pending.candidate),
-        sourceLabel: formatSourceLabel(session.pending.candidate),
-        quality: formatQualityBadge(session.pending.candidate.quality),
-        provider: providerFamily(session.pending.candidate.panProvider ?? session.pending.candidate.provider) ?? null,
-      } : null,
-      current: session.current && !session.current.resourceReleased ? {
-        attemptId: session.current.id,
+      current: active ? {
+        id: active.occurrenceId,
+        occurrenceId: active.occurrenceId,
         candidateId: session.current.candidate.id,
         position: session.position,
         duration: session.duration,
         paused: session.paused,
         title: work.title,
-        season: session.current.intent?.season ?? session.current.candidate.season ?? null,
-        episode: session.current.intent?.episode ?? session.current.candidate.episode ?? null,
-        globalEpisode: session.current.intent?.globalEpisode ?? session.current.candidate.globalEpisode ?? null,
-        episodeLabel: formatEpisodeLabel(session.current.intent, session.current.candidate),
-        sourceLabel: formatSourceLabel(session.current.candidate),
-        quality: formatQualityBadge(session.current.candidate.quality),
-        provider: providerFamily(session.current.candidate.panProvider ?? session.current.candidate.provider) ?? null,
+        season: active.intent?.season ?? active.candidate.season ?? null,
+        episode: active.intent?.episode ?? active.candidate.episode ?? null,
+        globalEpisode: active.intent?.globalEpisode ?? active.candidate.globalEpisode ?? null,
+        episodeLabel: formatEpisodeLabel(active.intent, active.candidate),
+        sourceLabel: formatSourceLabel(active.candidate),
+        quality: formatQualityBadge(active.candidate.quality),
+        provider: providerFamily(active.candidate.panProvider ?? active.candidate.provider) ?? null,
       } : null,
-      prefetch: [...session.prefetch.values()].map(val => ({
-        label: formatEpisodeLabel(val.intent, val.candidate),
-        state: val.state,
-        bytes: val.bytes ?? 0,
-        error: val.error ?? null,
-      })),
     };
   }
 
   function build(session) {
-    const retry = session.pending ?? session.current ?? session.lastFailed;
-    const retryMediaAttemptId = !session.stopped && !session.noSources && retry &&
-      ctx.currentSource(session, retry.candidate.source) &&
-      (retry !== session.lastFailed || ['error', 'unavailable'].includes(session.stage))
-      ? retry.id
-      : null;
-
     const work = ctx.metadata.buildWorkInfo(session);
     const sourceMenu = buildSourceMenu(session);
     const lineMenu = buildLineMenu(session);
@@ -249,7 +226,6 @@ export function createSessionSnapshot(ctx) {
       errorStage: session.error && session.error === session.feedbackFailure?.code ? session.feedbackFailure.stage : null,
       reportError: session.reportError,
       noSources: session.noSources,
-      retryMediaAttemptId,
       work,
       sourceMenu,
       lineMenu,

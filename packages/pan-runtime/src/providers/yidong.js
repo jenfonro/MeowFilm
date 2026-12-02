@@ -1,4 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
+import { parseShare as parseBridgeShare } from '@meowfilm/runtime-bridge/pan-resource';
 import { PanError, requireValue } from '../errors.js';
 import { decodeUTF8, object, parseJSON, text } from '../values.js';
 
@@ -16,19 +17,10 @@ const videoName = /\.(?:mp4|mkv|mov|iso|flv|ts|m2ts|avi|wmv|rmvb|webm|m4v|mpg|mp
 function parseShare(share) {
   requireValue(object(share) && typeof share.url === 'string');
   requireValue(share.password === undefined || typeof share.password === 'string');
-  let url;
-  try { url = new URL(share.url); } catch { throw new PanError('INVALID_REQUEST'); }
-  requireValue(['http:', 'https:'].includes(url.protocol) && !url.username && !url.password &&
-    ['caiyun.139.com', 'yun.139.com'].includes(url.hostname));
-  const query = url.searchParams;
-  const hashQuery = new URLSearchParams(url.hash.includes('?') ? url.hash.slice(url.hash.indexOf('?') + 1) : '');
-  const id = query.get('linkID') || query.get('linkId') ||
-    /\/(?:w|m)\/i\/([A-Za-z0-9_-]+)(?:[/?#]|$)/.exec(url.pathname + url.hash)?.[1] ||
-    (/^\/m\/i\/?$/.test(url.pathname) ? url.search.slice(1).split('&')[0] : '');
-  requireValue(id && shareID.test(id));
-  const password = share.password ?? (query.get('pwd') || query.get('passcode') || query.get('accessCode') ||
-    query.get('passwd') || hashQuery.get('pwd') || hashQuery.get('passwd') || '');
-  return { id, url: `https://caiyun.139.com/w/i/${id}`, password };
+  const parsed = parseBridgeShare(share.url, share.password);
+  requireValue(parsed?.provider === 'yidong', 'INVALID_REQUEST');
+  requireValue(shareID.test(parsed.shareId));
+  return { id: parsed.shareId, url: `https://caiyun.139.com/w/i/${parsed.shareId}`, password: parsed.password };
 }
 
 function base64Bytes(value, code) {
@@ -210,12 +202,9 @@ async function list({ share: input }, ctx) {
         if (text(item.coType) !== '3' || !videoName.test(item.coName.trim())) continue;
         const path = `${directory.path}/${item.coName}`, size = fileSize(item.coSize);
         files.push({
-          name: item.coName, path, ...(size === undefined ? {} : { size }),
-          file: {
-            kind: 'share', shareId: share.id, password: share.password,
-            coID: item.coID, ...(item.contentId === undefined ? {} : { contentId: item.contentId }),
-            name: item.coName, path,
-          },
+          name: item.coName, rawName: item.coName, path,
+          playId: `${item.coID}*${share.id}*${item.contentId ?? ''}*${share.password}***${item.coName}`,
+          ...(size === undefined ? {} : { size }),
         });
       }
     }
@@ -223,14 +212,14 @@ async function list({ share: input }, ctx) {
   return { share, files };
 }
 
-function validateFile(file) {
-  requireValue(object(file) && file.kind === 'share' && typeof file.shareId === 'string' && shareID.test(file.shareId));
-  requireValue(typeof file.password === 'string' && typeof file.name === 'string' && file.name.length > 0 &&
-    typeof file.path === 'string' && file.path.length > 0);
-  requireValue(file.coID === undefined || (typeof file.coID === 'string' && file.coID.length > 0));
-  requireValue(file.contentId === undefined || (typeof file.contentId === 'string' && file.contentId.length > 0));
-  requireValue(file.coID || file.contentId);
-  return file;
+function parsePlayId(id) {
+  const marker = id.indexOf('***');
+  const name = marker < 0 ? '' : id.slice(marker + 3);
+  const parts = (marker < 0 ? id : id.slice(0, marker)).split('*');
+  requireValue(parts.length === 4 && parts[0] && shareID.test(parts[1]) && name, 'INVALID_REQUEST');
+  const [coID, shareId, contentId, password] = parts;
+  requireValue(contentId || coID, 'INVALID_REQUEST');
+  return { coID, shareId, contentId, password, name };
 }
 
 function mediaURL(value) {
@@ -259,23 +248,30 @@ function downloadURL(value) {
   return '';
 }
 
-async function play({ file: input, mode }, ctx) {
-  requireValue(['streaming', 'download'].includes(mode), 'UNSUPPORTED_OPERATION');
-  const file = validateFile(input);
-  if (mode === 'streaming') {
-    requireValue(file.coID, 'INVALID_REQUEST');
-    const value = await post(ctx, 'getContentInfoFromOutLink', {
+async function play({ id }, ctx) {
+  const file = parsePlayId(id);
+  const streamingWork = async () => {
+    if (file.coID) {
+      const value = await post(ctx, 'getContentInfoFromOutLink', {
       getContentInfoFromOutLinkReq: { contentId: file.coID, linkID: file.shareId, account: '' },
       commonAccountInfo: { account: '', accountType: 1 },
-    });
-    assertResult(value, file.password);
-    const info = value.data?.contentInfo;
-    requireValue(object(info), 'UPSTREAM_FORMAT');
-    return { url: mediaURL(text(info.presentURL).trim() || text(info.presentUrl).trim()), headers: {}, mode };
+      });
+      assertResult(value, file.password);
+      const info = value.data?.contentInfo;
+      requireValue(object(info), 'UPSTREAM_FORMAT');
+      return mediaURL(text(info.presentURL).trim() || text(info.presentUrl).trim());
+    }
+    return '';
+  };
+  const streamUrl = await streamingWork();
+  let auth;
+  try { auth = await currentAuthorization(ctx); }
+  catch (error) {
+    if (error?.code !== 'NOT_CONFIGURED' || !streamUrl) throw error;
+    return { parse: 0, url: streamUrl, header: {}, headers: {} };
   }
-  const auth = await currentAuthorization(ctx);
   const request = async useCoID => post(ctx, 'dlFromOutLinkV3', {
-    ...(useCoID ? {
+    ...(useCoID && file.coID ? {
       dlFromOutLinkReqV3: { account: auth.account, linkID: file.shareId, coIDLst: { item: [file.coID] } },
     } : {
       dlFromOutLinkReq: { contentId: file.contentId, linkID: file.shareId, account: auth.account },
@@ -293,7 +289,8 @@ async function play({ file: input, mode }, ctx) {
     throw new PanError('UPSTREAM_FORMAT');
   }
   if (resultCode(value) !== '9530') assertResult(value, file.password);
-  return { url, headers: {}, mode };
+  return { parse: 0, url: streamUrl && streamUrl !== url ? ['原画', url, '流式', streamUrl] : url,
+    header: {}, headers: {} };
 }
 
 function escapeXML(value) {
@@ -337,5 +334,5 @@ async function refresh(_, ctx) {
 
 export const yidong = {
   id: 'yidong', credentialFields: { authorization: 'string', refreshedAt: 'number' },
-  modes: ['streaming', 'download'], list, play, refresh,
+  list, play, refresh,
 };

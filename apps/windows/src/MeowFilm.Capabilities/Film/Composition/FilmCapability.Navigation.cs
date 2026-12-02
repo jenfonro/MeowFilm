@@ -306,7 +306,6 @@ public sealed partial class FilmCapability
         if (!ReferenceEquals(Playback, page) || stopping || disposed) return;
         await filmPlayback.OpenAsync(page, new
         {
-            platform = "windows",
             restoreOnly = restoreOnly || page.HasPlaybackSnapshot,
             entry = page.Entry.Wire(),
             searchReference = page.SearchContext?.Reference
@@ -387,7 +386,9 @@ public sealed partial class FilmCapability
         }
     }
 
-    public Task StepAsync(bool next) => filmPlayback.CommandAsync(next ? "next" : "previous");
+    public Task StepAsync(bool next) => Playback is { } page
+        ? filmPlayback.StepAsync(page, next)
+        : Task.CompletedTask;
     public Task ResumePlaybackAsync() => filmPlayback.HasOutput ? filmPlayback.SetPausedAsync(false) : Task.CompletedTask;
     public Task PausePlaybackAsync() => filmPlayback.HasOutput ? filmPlayback.SetPausedAsync(true) : Task.CompletedTask;
     public Task StopPlaybackAsync() => filmPlayback.CommandAsync("stop");

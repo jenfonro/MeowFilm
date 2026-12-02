@@ -33,19 +33,22 @@ export function parseShare(value, password = '') {
   return { provider, shareId: id, url: bases[provider] + id, password };
 }
 
-export function encodePanResource(share) {
-  return 'meow.pan.v1.' + Buffer.from(JSON.stringify(share)).toString('base64url');
-}
-
-export function decodePanResource(value) {
-  if (typeof value !== 'string' || !value.startsWith('meow.pan.v1.')) return null;
-  try {
-    const share = JSON.parse(Buffer.from(value.slice(12), 'base64url').toString());
-    const verified = parseShare(share.url, share.password);
-    if (!(verified && verified.provider === share.provider && verified.shareId === share.shareId &&
-        typeof share.installationId === 'string' && typeof share.siteId === 'string')) throw new Error();
-    return { ...verified, installationId: share.installationId, siteId: share.siteId };
-  } catch { throw new BridgeError('INVALID_REQUEST'); }
+export function formatShareUrl(share) {
+  const verified = parseShare(share?.url, share?.password);
+  if (!verified || verified.provider !== share.provider || verified.shareId !== share.shareId) {
+    throw new BridgeError('INVALID_REQUEST');
+  }
+  const url = new URL(verified.url);
+  if (verified.provider === 'yidong') {
+    url.search = verified.password
+      ? `${encodeURIComponent(verified.shareId)}&pwd=${encodeURIComponent(verified.password)}`
+      : encodeURIComponent(verified.shareId);
+    return url.href;
+  }
+  if (verified.password) {
+    url.searchParams.set(verified.provider === 'tianyi' ? 'accessCode' : 'pwd', verified.password);
+  }
+  return url.href;
 }
 
 export const shareIdentity = share => createHash('sha256')
