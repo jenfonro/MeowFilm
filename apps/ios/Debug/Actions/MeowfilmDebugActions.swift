@@ -274,6 +274,27 @@ extension MeowfilmDebugNavigator {
             if domain == "film" {
                 guard let resources = assembly.resources else { throw DebugAPIError.invalidState("Film resources unavailable") }
                 switch cmd {
+                case "video.aggregate_images":
+                    guard let installationId = params["installationId"]?.stringValue,
+                          let siteKey = params["siteKey"]?.stringValue else {
+                        throw DebugAPIError.invalidArgument("video.aggregate_images requires 'installationId' and 'siteKey'")
+                    }
+                    let key = FilmSourceKey(installationId: installationId, siteKey: siteKey)
+                    let snapshot = await resources.filmSourceSettings.snapshot
+                    guard let video = snapshot.videos.first(where: { $0.key == key }) else {
+                        throw DebugAPIError.notFound("Film video source not found")
+                    }
+                    var options = video.options
+                    options.aggregateImages = true
+                    try await resources.filmSourceSettings.saveVideoOptions(key, options: options)
+                    return .object([
+                        "executed": .bool(true),
+                        "domain": .string("film"),
+                        "command": .string(cmd),
+                        "installationId": .string(installationId),
+                        "siteKey": .string(siteKey),
+                        "aggregateImages": .bool(true)
+                    ])
                 case "refresh_sources":
                     try await resources.filmSourceSettings.refresh()
                     let snap = await resources.filmSourceSettings.snapshot

@@ -27,6 +27,7 @@ public sealed class FilmSearchSession
     internal ObservableCollection<FilmSearchCardItem> CardItems { get; } = [];
     internal ObservableCollection<FilmSearchCardItem> RawCardItems { get; } = [];
     private readonly Dictionary<string, FilmSearchCardItem> cardModels = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, FilmSearchCardItem> rawCardModels = new(StringComparer.Ordinal);
     internal RuntimeConnection? Connection { get; set; }
     internal FilmPlaybackClient? Client { get; set; }
     internal CancellationTokenSource? Observation { get; set; }
@@ -61,14 +62,8 @@ public sealed class FilmSearchSession
         var next = Rebinding && (snapshot.Loading || unavailable) && Display is not null ? Display : snapshot.Display!;
         if (!ReferenceEquals(Display, next))
         {
-            foreach (var update in next.Updates)
-            {
-                if (cardModels.TryGetValue(update.Value.Key, out var model)) model.Apply(update.Value, update.Fields);
-                else cardModels.Add(update.Value.Key, new(this, update.Value));
-            }
-            if (!ReferenceEquals(Display?.Cards, next.Cards)) next.Cards.Apply(CardItems, cardModels);
-            if (!ReferenceEquals(Display?.RawCards, next.RawCards)) next.RawCards.Apply(RawCardItems, cardModels);
-            foreach (string key in next.Removed) cardModels.Remove(key);
+            if (!ReferenceEquals(Display?.Cards, next.Cards)) next.Cards.Apply(this, CardItems, cardModels);
+            if (!ReferenceEquals(Display?.RawCards, next.RawCards)) next.RawCards.Apply(this, RawCardItems, rawCardModels);
             Display = next;
         }
         Revision = revision; Round = snapshot.Round;

@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Markup;
 using Microsoft.UI.Xaml.Media;
@@ -14,11 +15,25 @@ namespace MeowFilm.Desktop;
 /// <summary>Tree-local presentation helpers; no view registry or business service lookup.</summary>
 public static class DesktopVisual
 {
+    public static readonly DependencyProperty DisableContainerTransitionsProperty = DependencyProperty.RegisterAttached(
+        "DisableContainerTransitions", typeof(bool), typeof(DesktopVisual),
+        new PropertyMetadata(false, OnDisableContainerTransitionsChanged));
     private static readonly ConditionalWeakTable<UIElement, VisNode> VisNodes = new();
     private static readonly ConditionalWeakTable<XamlRoot, RootWatch> RootWatches = new();
     public static bool Animate => SystemAppearance.AnimationsEnabled && !SystemAppearance.IsHighContrast;
     public static bool CanAnimate(DependencyObject view) =>
         Animate && !DesktopTheme.GetIsHighContrast(view);
+
+    public static bool GetDisableContainerTransitions(DependencyObject element) =>
+        (bool)element.GetValue(DisableContainerTransitionsProperty);
+    public static void SetDisableContainerTransitions(DependencyObject element, bool value) =>
+        element.SetValue(DisableContainerTransitionsProperty, value);
+
+    private static void OnDisableContainerTransitionsChanged(DependencyObject target, DependencyPropertyChangedEventArgs args)
+    {
+        if (target is ItemsControl items && args.NewValue is true)
+            items.ItemContainerTransitions = [];
+    }
 
     [ThreadStatic] private static SolidColorBrush? transparentBrush;
     [ThreadStatic] private static SolidColorBrush? whiteBrush;

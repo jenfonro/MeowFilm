@@ -42,7 +42,9 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
         // Each read owns its complete deadline so a single call can extend it.
         configuration.timeoutIntervalForResource = 0
         eventConfiguration = configuration.copy() as! URLSessionConfiguration
-        // Events have an idle timeout, but no whole-observation RPC deadline.
+        // Event admission timeout belongs to the connection until response headers arrive.
+        // An accepted SSE stream has no frame-to-frame idle timeout.
+        eventConfiguration.timeoutIntervalForRequest = 0
         eventConfiguration.timeoutIntervalForResource = 0
         let imageConfiguration = configuration.copy() as! URLSessionConfiguration
         session = URLSession(configuration: configuration, delegate: RuntimeHTTPDelegate(state: state, isImage: false),
@@ -196,7 +198,7 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
         let requestID = UUID().uuidString.lowercased(), id = UUID()
         let url = URL(string: "/v1/\(moduleID)/events/\(sessionID.uuidString.lowercased())?after=\(after)",
                       relativeTo: baseURL)!.absoluteURL
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 0)
         request.httpShouldHandleCookies = false
         request.setValue(requestID, forHTTPHeaderField: "X-Meow-Request-Id")
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
@@ -216,7 +218,7 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
         let state = state
         let events = RuntimeHTTPEvents(sessionID: sessionID, after: after) { state.endEvents(id) }
         guard state.startEvents(id, events.connection) else { throw RuntimeHTTPError.closed }
-        events.connection.start(request: request, configuration: eventConfiguration)
+        events.connection.start(request: request, configuration: eventConfiguration, admissionTimeout: timeout)
         return events
     }
 

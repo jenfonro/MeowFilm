@@ -75,6 +75,7 @@ final class RuntimeHTTPEventConnection: NSObject, URLSessionDataDelegate, @unche
     private var waiters: [CheckedContinuation<Void, Never>] = []
     private var responseAccepted = false
     private var received = false
+    private var admissionTimer: DispatchWorkItem?
 
     init(sessionID: UUID, after: Int64? = nil,
          continuation: AsyncThrowingStream<RuntimeValue, Error>.Continuation,
@@ -85,21 +86,38 @@ final class RuntimeHTTPEventConnection: NSObject, URLSessionDataDelegate, @unche
         parser = RuntimeHTTPEventParser(sessionID: sessionID)
     }
 
-    func start(request: URLRequest, configuration: URLSessionConfiguration) {
+    func start(request: URLRequest, configuration: URLSessionConfiguration, admissionTimeout: TimeInterval = 0) {
         let session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
         let task = session.dataTask(with: request)
+        let timer = admissionTimeout > 0 ? DispatchWorkItem { [weak self] in self?.admissionTimedOut() } : nil
         lock.lock()
         self.session = session
         let cancelled = failure != nil
+        if !cancelled { admissionTimer = timer }
         lock.unlock()
-        if cancelled { session.invalidateAndCancel() }
-        else { task.resume() }
+        if cancelled {
+            session.invalidateAndCancel()
+        } else {
+            if let timer { DispatchQueue.global().asyncAfter(deadline: .now() + admissionTimeout, execute: timer) }
+            task.resume()
+        }
+    }
+
+    private func admissionTimedOut() {
+        lock.lock()
+        guard !drained, !responseAccepted, failure == nil else { lock.unlock(); return }
+        failure = .timeout
+        admissionTimer = nil
+        let session = session
+        lock.unlock()
+        session?.invalidateAndCancel()
     }
 
     func cancel(_ error: RuntimeHTTPError = .cancelled) {
         lock.lock()
         if !drained && failure == nil { failure = error }
         if cancellation == nil { cancellation = error }
+        admissionTimer?.cancel(); admissionTimer = nil
         let session = session
         lock.unlock()
         session?.invalidateAndCancel()
@@ -129,7 +147,11 @@ final class RuntimeHTTPEventConnection: NSObject, URLSessionDataDelegate, @unche
             cancel(.invalidResponse); completionHandler(.cancel); return
         }
         lock.lock()
+        guard !drained, failure == nil else {
+            lock.unlock(); completionHandler(.cancel); return
+        }
         responseAccepted = true
+        admissionTimer?.cancel(); admissionTimer = nil
         lock.unlock()
         completionHandler(.allow)
     }
@@ -163,6 +185,7 @@ final class RuntimeHTTPEventConnection: NSObject, URLSessionDataDelegate, @unche
                 failure = !responseAccepted || (!received && after == nil) || parser.incomplete ? .invalidResponse : .closed
             }
         }
+        admissionTimer?.cancel(); admissionTimer = nil
         lock.unlock()
         session.finishTasksAndInvalidate()
     }
@@ -171,6 +194,7 @@ final class RuntimeHTTPEventConnection: NSObject, URLSessionDataDelegate, @unche
         lock.lock()
         guard !drained else { lock.unlock(); return }
         drained = true
+        admissionTimer?.cancel(); admissionTimer = nil
         let failure = failure ?? RuntimeHTTPError.closed, pending = waiters
         waiters.removeAll()
         self.session = nil
