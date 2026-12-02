@@ -4,7 +4,7 @@ import { BridgeError } from './errors.js';
 const hosts = { baidu: ['pan.baidu.com'], quark: ['pan.quark.cn', 'drive.quark.cn', 'drive-pc.quark.cn'],
   uc: ['drive.uc.cn', 'pc-api.uc.cn', 'fast.uc.cn', 'open-api-drive.uc.cn'],
   tianyi: ['cloud.189.cn', 'h5.cloud.189.cn', 'content.21cn.com', 'api.cloud.21cn.com'],
-  yidong: ['caiyun.139.com', 'yun.139.com'] };
+  yidong: ['caiyun.139.com', 'yun.139.com', '139.com'] };
 
 export function providerForHost(host) {
   return Object.keys(hosts).find(provider => hosts[provider].some(value =>
@@ -18,11 +18,11 @@ export function parseShare(value, password = '') {
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return null;
   const provider = providerForHost(url.hostname);
   const q = url.searchParams;
-  let id = provider === 'baidu' ? /^\/s\/1([\w-]+)\/?$/.exec(url.pathname)?.[1] || q.get('surl')
+  let id = provider === 'baidu' ? /^\/s\/([\w-]+)\/?$/.exec(url.pathname)?.[1]?.replace(/^1/, '') || q.get('surl')
     : ['quark', 'uc'].includes(provider) ? /^\/s\/([\w-]+)\/?$/.exec(url.pathname)?.[1]
     : provider === 'tianyi' ? /^\/t\/([\w-]+)\/?$/.exec(url.pathname)?.[1] || q.get('shareCode') || q.get('code')
     : provider === 'yidong' ? q.get('linkID') || q.get('linkId') ||
-      (/\/(?:m|w)\/i\/([\w-]+)/.exec(url.pathname + url.hash)?.[1]) ||
+      (/\/(?:m|w|p)\/i\/([\w-]+)/.exec(url.pathname + url.hash)?.[1]) ||
       (/^\/m\/i\/?$/.test(url.pathname) ? url.search.slice(1).split('&')[0] : '') : null;
   if (!id || !/^[A-Za-z0-9_-]{4,256}$/.test(id) || /^(?:root\d*|share|nopass)$/i.test(id)) return null;
   const hashQuery = new URLSearchParams(url.hash.includes('?') ? url.hash.slice(url.hash.indexOf('?') + 1) : '');

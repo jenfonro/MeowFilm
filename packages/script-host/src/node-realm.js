@@ -268,19 +268,24 @@ export function createNodeRealm(session, node) {
     if(!value||node.services.listeners.has(value)||!['object','function'].includes(typeof value))return false;
     try{return typeof value.hasRoute==='function';}catch{return false;}
   };
+  const fillConfigDefaults=config=>{
+    if(!config||typeof config!=='object'||Array.isArray(config))return;
+    for(const key of ['baidu','quark','uc','y115','pan123ziyuan','bili','wuming','ali','tgsou',
+      'tgchannel','pans','sites','muou','leijing','wogg','livetovod','server']){
+      const value=config[key];
+      if(!value||typeof value!=='object'||Array.isArray(value))config[key]={};
+    }
+    if(typeof config.baidu.cookie!=='string')config.baidu.cookie='';
+    if(!Array.isArray(config.pans.list))config.pans.list=[];
+    if(!Array.isArray(config.sites.list))config.sites.list=[];
+    if(!Array.isArray(config.color))config.color=[];
+    if(typeof config.server.url!=='string')config.server.url='';
+    if(typeof config.server.authorization!=='string')config.server.authorization='';
+  };
   const ensureConfigDefaults=server=>{
     if(!server||!['object','function'].includes(typeof server))return;
     if(!server.config||typeof server.config!=='object'||Array.isArray(server.config))server.config={};
-    for(const key of ['baidu','quark','uc','y115','pan123ziyuan','bili','wuming','ali','tgsou',
-      'tgchannel','pans','sites','muou','leijing','wogg','livetovod','server']){
-      const value=server.config[key];
-      if(!value||typeof value!=='object'||Array.isArray(value))server.config[key]={};
-    }
-    if(typeof server.config.baidu.cookie!=='string')server.config.baidu.cookie='';
-    if(!Array.isArray(server.config.pans.list))server.config.pans.list=[];
-    if(!Array.isArray(server.config.sites.list))server.config.sites.list=[];
-    if(typeof server.config.server.url!=='string')server.config.server.url='';
-    if(typeof server.config.server.authorization!=='string')server.config.server.authorization='';
+    fillConfigDefaults(server.config);
   };
   const patchBodyShape=server=>{
     if(!server||bodyPatched.has(server)||typeof server.addHook!=='function')return;
@@ -348,7 +353,7 @@ export function createNodeRealm(session, node) {
       has('address')&&value.server&&typeof value.server==='object'&&has('listen')||
       value.config&&typeof value.config==='object'&&value.db&&typeof value.db==='object'&&has('route');
   };
-  const applyServerCompat=before=>{
+  const serverCandidates=before=>{
     const candidates=new Set(bootApplications);
     for(const name of ['xn','un','fn','srv','server','app','fastify']){
       try{candidates.add(sandbox[name]);}catch{}
@@ -358,19 +363,25 @@ export function createNodeRealm(session, node) {
       const descriptor=Object.getOwnPropertyDescriptor(sandbox,name);
       if(descriptor&&own.call(descriptor,'value'))candidates.add(descriptor.value);
     }
-    for(const candidate of candidates)if(serverLike(candidate)){
+    return [...candidates].filter(serverLike);
+  };
+  const patchServerRequests=before=>{
+    for(const candidate of serverCandidates(before))patchBodyShape(candidate);
+  };
+  const applyServerCompat=before=>{
+    for(const candidate of serverCandidates(before)){
       patchBodyShape(candidate);ensureConfigDefaults(candidate);guardUcDbPush(candidate);
     }
   };
   const addApplication=(application,observe=false)=>{
     if(!routeApplication(application))return;
     if(!bootApplications.includes(application))bootApplications.push(application);
-    patchBodyShape(application);ensureConfigDefaults(application);guardUcDbPush(application);
+    patchBodyShape(application);
     if(!observe||applicationRoutes.has(application)||typeof application.addHook!=='function'||
       !node.services.listeners.has(application.server))return;
     const routes=new Map(),server=application.server;
     const entry={routes,listening:null};
-    entry.listening=server.listening?Promise.resolve():new Promise((resolve,reject)=>{
+    entry.listening=server.meowStarted&&server.listening?Promise.resolve():new Promise((resolve,reject)=>{
       const finish=error=>{
         server.off('listening',listened);server.off('error',failed);
         error?reject(error):resolve();
@@ -400,9 +411,7 @@ export function createNodeRealm(session, node) {
   });
   const deriveCompatStartConfig=async(sourceUrl,explicitConfig)=>{
     const out={
-      sites:{list:[]},pans:{list:[]},color:[],baidu:{cookie:''},quark:{},uc:{},y115:{},
-      pan123ziyuan:{},bili:{},wuming:{},ali:{},tgsou:{},tgchannel:{},muou:{},leijing:{},
-      wogg:{},livetovod:{},server:{url:'',authorization:''},...(explicitConfig||{}),
+      sites:{list:[]},pans:{list:[]},color:[],...(explicitConfig||{}),
     };
     if(typeof sourceUrl!=='string'||!sourceUrl.trim()||out.server?.url)return out;
     try{
@@ -432,7 +441,8 @@ export function createNodeRealm(session, node) {
           const module={exports:{}};
           vm.runInNewContext(text,{module,exports:module.exports},
             {timeout:1500,filename:'remote.index.config.js'});
-          config=module.exports;
+          config=module.exports?.default&&typeof module.exports.default==='object'
+            ?module.exports.default:module.exports;
         }
         if(config?.server&&typeof config.server.url==='string'&&config.server.url.trim()){
           const server={url:config.server.url.trim(),authorization:
@@ -583,29 +593,32 @@ export function createNodeRealm(session, node) {
             text=>startupSignals(text).strong,startupWrapperTarget);
           for(const meta of ordered)if(linkedStartup(meta.text,value.resolve,lookup))pushCandidate(meta.fn);
         }
-        for(const meta of added.filter(item=>!ranked.some(value=>value.fn===item.fn))
-          .sort((left,right)=>left.order-right.order)){
-          if(isLegacyStartName(meta.key)||meta.fn.length>=1||
-            /\b(?:DEV_HTTP_PORT|HTTP_PORT|PORT|messageToDart|JsonDB)\b|db\.json/.test(meta.text))
-            pushCandidate(meta.fn);
+        if(!candidates.length&&!directActions.length){
+          for(const meta of added.filter(item=>!ranked.some(value=>value.fn===item.fn))
+            .sort((left,right)=>left.order-right.order)){
+            if(isLegacyStartName(meta.key)||meta.fn.length>=1||
+              /\b(?:DEV_HTTP_PORT|HTTP_PORT|PORT|messageToDart|JsonDB)\b|db\.json/.test(meta.text))
+              pushCandidate(meta.fn);
+          }
+          for(const meta of added.sort((left,right)=>left.order-right.order))pushCandidate(meta.fn);
         }
-        for(const meta of added.sort((left,right)=>left.order-right.order))pushCandidate(meta.fn);
         let selected=candidates[0];
         stop=[value.exports?.stop,value.stop].find(fn=>typeof fn==='function');
-        let result;
+        let result,bootConfig;
         const directActionSet=new Set(directActions);
-        let started=topLevelAlreadyListening,lastError;
+        let started=topLevelAlreadyListening,primaryError;
         if(!topLevelAlreadyListening&&candidates.length){
-          const config=await deriveCompatStartConfig(options.sourceUrl,options.config);
+          bootConfig=await deriveCompatStartConfig(options.sourceUrl,options.config);
           for(const candidate of candidates.slice(0,12)){
             try{
-              applyServerCompat(before);
-              const returned=await candidate.fn(config);
-              addApplication(returned,true);addApplication(module.exports,true);applyServerCompat(before);
-              if(await waitForListening(5000)){selected=candidate;started=true;break;}
+              patchServerRequests(before);
+              const returned=await candidate.fn(bootConfig);
+              addApplication(returned,true);addApplication(module.exports,true);patchServerRequests(before);
+              if(await waitForListening(7000)){selected=candidate;started=true;break;}
             }catch(error){
-              lastError=error;
-              addApplication(module.exports,true);applyServerCompat(before);
+              if(primaryError)session.diagnose(error,session.root);
+              else primaryError=error;
+              addApplication(module.exports,true);patchServerRequests(before);
               if(hasListeningServer()||await waitForListening(250)){
                 session.diagnose(error,session.root);
                 selected=candidate;started=true;break;
@@ -642,7 +655,7 @@ export function createNodeRealm(session, node) {
           result=new Promise(resolve=>server.listen(Number(process.env.PORT),'127.0.0.1',resolve));
           await result;
           started=true;
-        }else if(!started)throw lastError??nodeError('SCRIPT_PROTOCOL_ERROR');
+        }else if(!started)throw primaryError??nodeError('SCRIPT_PROTOCOL_ERROR');
         stop=[value.exports?.stop,value.stop].find(fn=>typeof fn==='function');
         const anchor=selected&&ranked.find(meta=>meta.fn!==selected.fn&&meta.fn.name&&
           selected.text.includes(meta.fn.name+'('))||selected;
@@ -657,6 +670,7 @@ export function createNodeRealm(session, node) {
             return {...meta,score};
           }).filter(meta=>meta.score>0).sort((left,right)=>right.score-left.score||left.order-right.order)[0]?.fn;
         }
+        fillConfigDefaults(bootConfig);
         applyServerCompat(before);
         await Promise.resolve(result).then(async value=>{
           addApplication(value);addApplication(module.exports);

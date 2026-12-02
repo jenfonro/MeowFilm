@@ -138,7 +138,7 @@ export class NodeCapabilities {
     this.session = session;
     this.services = services;
     this.volume = new PrivateVolume(dataRoot, session.installationId,
-      scope => session.storageWritten(scope), session.revision.source,
+      undefined, session.revision.source,
       () => session.scope(), session.limits.cleanupTimeoutMs, () => session.resourceScope());
     this.sources = new Map();
     this.networkResources = new Set();
