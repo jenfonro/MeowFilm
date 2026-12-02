@@ -57,7 +57,7 @@ await runtime.close();
 
 手动换号／clear 撤销旧代次的进行中网络、登录和文件引用，旧结果不得覆盖新配置。自动刷新只 patch 当前代次，轮换凭据持久化成功后才报告成功。
 
-aggregate 装配还将该 owner 的账号变更连接到 Cat 管理同步：保存、扫码确认、刷新／轮换及清除后主动安排；原生 owner 重读及脚本新 generation 同样同步当前事实。此同步与五盘接管开关独立，脚本管理保存失败不回滚本端账号提交。只有脚本实际支持的管理协议、字段和端点才会接收凭据，成功必须得到私有卷持久回执；不支持与失败分别报告，未配置过的空账号不擦除脚本自行管理的账号。同账号代次的凭据轮换不会因脚本同步而取消内置 pan 的请求或媒体；真实换号／退出仍按账号 revision 撤销旧权限。同步完成状态及缓存／关闭边界见 [Cat 管理同步](cat-script-runtime.md#管理同步与生命周期)。
+aggregate 装配还将该 owner 的账号变更连接到 Cat 管理同步：保存、扫码确认、刷新／轮换及清除后主动安排；原生 owner 重读及脚本新 generation 同样同步当前事实。此同步与五盘接管开关独立，脚本管理保存失败不回滚本端账号提交。只有脚本实际支持的管理协议、字段和端点才会接收凭据，并以脚本管理 HTTP 成功回执为准判定写入完成；不支持与失败分别报告，未配置过的空账号不擦除脚本自行管理的账号。同账号代次的凭据轮换不会因脚本同步而取消内置 pan 的请求或媒体；真实换号／退出仍按账号 revision 撤销旧权限。同步完成状态及缓存／关闭边界见 [Cat 管理同步](cat-script-runtime.md#管理同步与生命周期)。
 
 ### 原生凭据 store
 
@@ -124,8 +124,6 @@ await client.call('pan.login.poll', { sessionId }, { timeout: 45000 });
 
 各请求可同时等待网络，无全局业务队列、并发额度或每账号线程。解析计算仍在 Node 主线程，不能把 async 等同于 CPU 并行。同 provider/账号代次的刷新、相同文件的在途取址（含转存）及相同登录交换会合并；取消一个等待者不影响其他等待者，全部取消、换号或关闭时取消上游。普通网络请求默认截止 30 秒；协议任务轮询受自身截止时间和调用方取消控制。`close()` 等待实际工作排空，不以等待者提前取消冒充物理释放。
 
-## 错误与验证
+## 错误边界
 
 业务错误：`INVALID_REQUEST/UNSUPPORTED_OPERATION/NOT_CONFIGURED/AUTH_REQUIRED/AUTH_FAILED/CHALLENGE_REQUIRED/NOT_FOUND/UPSTREAM_HTTP/UPSTREAM_FORMAT/UPSTREAM_ERROR/NETWORK_ERROR/TIMEOUT/CANCELLED/CLOSED/STALE_ACCOUNT/STORAGE_ERROR/CORRUPT_STORAGE/LOGIN_EXPIRED/PAN_FAILURE`。调用方应按 code 处理，不解析供应方文案。不支持的模式、provider 操作及失效引用在网络副作用前拒绝。
-
-离线 provider 测试使用合成凭据和记录式 HTTP 替身；公共传输用本机真实 HTTP 验证；service 与公共 HTTP 测试覆盖持久化、代次、并发、取消及关闭；通用打包测试验证新闭包与原默认三模块。真实账号挑战、会员／频控、真实转存、Windows/iOS App 接入不由这些测试证明。

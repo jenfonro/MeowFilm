@@ -14,8 +14,6 @@
 
 显式外部账号文件继续走[现行文件契约](../common/music/account-transfer.md)，由原生文件 owner 检查和条件保存；不能把文件格式等同内部账号文档。歌曲仓库、引用队列和图片归属分别见[曲库](music-native-library.md)和[元数据／资源](music-metadata-policy.md)。
 
-## 关闭与验证边界
+## 关闭与排空
 
-客户端登记 publication／active task，撤销时取消旧读取，等待 Node session 回执；`DisposeAsync` 停止新准入，排空自身工作而不释放借用 runtime。App 在能力结束后释放共享运行器与存储。真实失败关闭、已派发写结算、账号 lease／CAS 和物理收尾仍需原生及运行器选测。
-
-当前迁移没有本文件所覆盖的运行验证结论；不沿用删除前的客户端／wire 测试结果。后续按[逐端自查](../common/music/self-check.md)区分合成协议、原生消费者、构建及真实账号链路。
+客户端登记 publication／active task，撤销时取消旧读取并等待 Node session 回执；`DisposeAsync` 停止新准入，排空自身工作而不释放借用的共享 runtime。App 在全部业务能力结束后统一释放共享运行器与存储。

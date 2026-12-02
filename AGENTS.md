@@ -18,7 +18,7 @@ apps/
   windows/
     app/                       应用入口与装配（Program.cs、App.xaml）
     runtime/                   Windows 私密启动管道与 aggregate entry，不保留 module 副本
-    native/FilmKernel/         影视解复用、解码、音频时钟与 HDR／SDR 输出内核（C ABI），不含 UI 与音乐
+    native/AudioKernel/ MpvKernel/  独立音乐解码与影视 libmpv／D3D11 输出内核（C ABI）
     src/
       MeowFilm.Core/           基础契约、播放作用域、运行器客户端
       MeowFilm.Threading/      DispatcherQueue 调度、取消与计时器
@@ -152,4 +152,5 @@ node scripts/windows/verify-projects.mjs   # Windows 项目边界检查
 ## 文档组织
 
 - 共同契约放在 `docs/common/`，以[共同契约索引](docs/common/README.md)中的对应文件为唯一来源；端侧文档只补充本端事实与差异，不复制规则。总入口为[文档索引](docs/README.md)；移动、删除或调整文档时同步全部索引和引用。
-- 文档区分共同契约、现行实现与待实施设计。
+- 修改系统架构、公共契约或模块行为时，必须同步更新维护相关文档，使文档与现行实现保持一致。
+- 文档保持纯粹、自洽的架构与协议契约表达（职责归属、边界约束、状态生命周期与协议／错误语义），区分共同契约、现行实现与待实施设计；禁止混入具体代码实施细节、任务过程记录、外部参考路径、历史版本删改流水或验证操作步骤。

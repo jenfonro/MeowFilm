@@ -92,6 +92,6 @@ App 原生能力装配与 `AppIdentity.ScriptModules` 独立校验：原生能�
 
 共享运行器在业务停止开始时立即退役；原生消费者通过[运行器关闭回执](app-runtime.md#所有权与关闭)完成本地排空，不向退役宿主再次请求会话重置或图片释放，真实关闭失败仍阻断删除与替代代次。清除失败后的退出直接走进程退出路径，不重试整套释放；持久重置标记留待冷启动完成。清除进行中不接纳竞争动作。
 
-两根全部清除后才移除 pending，关闭旧 Shell，但不退出 WinUI Application 及其 UI 线程；复用启动/失败重试窗口创建新的 `AppStartup`、store、cache owner、runtime、业务模块、偏好、播放和窗口附件。小说原生写入、规则 RPC 与 Web 交互随旧 owner 取消并排空，搜索页及导航委托一并释放并重新装配，不借用旧 `NovelCapability`。入口装配闭包在资源成功释放后清空，旧 Shell 的 Closed 不会终止替代代次。程序 PID 不变，无需手动重启。中断后的进程启动先继续同一请求，部分删除失败仍不准入业务；完成请求的重试不再删除新代业务或缓存。范围及文件排他边界见[本机数据清除](protected-storage.md#clear-all-local-user-data)。
+两根全部清除后才移除 pending，关闭旧 Shell，但不退出 WinUI Application 及其 UI 线程；复用启动/失败重试窗口创建新的 `AppStartup`、store、cache owner、runtime、业务模块、偏好、播放和窗口附件。小说原生写入、规则 RPC 与 Web 交互随旧 owner 取消并排空，搜索页及导航委托一并释放并重新装配，不借用旧 `NovelCapability`。入口装配闭包在资源成功释放后清空，旧 Shell 的 Closed 不会终止替代代次。程序 PID 不变，无需手动重启。中断后的进程启动先继续同一请求，部分删除失败仍不准入业务；完成请求的重试不再删除新代业务或缓存。范围及文件排他边界见[清除本机数据](protected-storage.md#清除本机数据)。
 
 正常退出与上述同进程重置分别处理：Shell 立即关窗，AppHost 停止播放器和 Node、封闭数据库准入并完成已经接纳的事务，然后结束应用消息循环。正常退出不等待全部业务 owner 的取消、网络 ACK 或资源释放证明。启动窗口关闭也直接取消启动并结束应用，不保留清理超时／重试清理循环。

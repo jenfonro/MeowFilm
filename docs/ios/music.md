@@ -1,6 +1,6 @@
 # 音乐能力
 
-共同规则见[歌曲资料与智能播放](../common/music/smart-playback.md)、[播放来源、循环与续播](../common/music/playback-sessions.md)、[歌单所有权与订阅关系](../common/music/playlist-ownership.md)、[页面数据请求](../common/pages/data-requests.md)和[平台客户端上下文](../common/music/platform-client-context.md)；本端按[逐端自查](../common/music/self-check.md)的报告格式验证，本文件保留 iOS 能力及实现差异。
+共同规则见[歌曲资料与智能播放](../common/music/smart-playback.md)、[播放来源、循环与续播](../common/music/playback-sessions.md)、[歌单所有权与订阅关系](../common/music/playlist-ownership.md)、[页面数据请求](../common/pages/data-requests.md)、[平台客户端上下文](../common/music/platform-client-context.md)与[逐端自查](../common/music/self-check.md)；本文件记录 iOS 能力与实现差异。
 
 ## 范围
 

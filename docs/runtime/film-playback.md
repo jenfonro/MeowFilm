@@ -14,7 +14,7 @@ TMDB 有效查询归一化 `tmdbQuery` 归 `apps/runtime/modules/metadata/tmdb-q
 
 注入 `nativeSettings` 后，规则与偏好由原生设置 owner 写入其 typed 关系；Node 仅读取被授权快照，不另存第二份规则或偏好。影视业务资料库仍由 Node owner 持有历史、人工匹配、屏蔽及点映选择关系。
 普通原生保存与按块通知见[共同契约](../common/settings-storage.md)，iOS 设置及保护
-见[存储](../ios/storage.md#影视设置)，Windows 接线见[原生设置](../windows/native-settings.md)。
+见[存储](../ios/storage.md#数据模型与-owner)，Windows 接线见[原生设置](../windows/native-settings.md)。
 HTTP `settings.set` 及规则写入在注入模式返回 `PERMISSION_DENIED`，不形成第二个配置写 owner。
 
 双端 aggregate entry 显式装配九个模块（顺序见[音乐平台运行器](music-platform.md)）；通用 `createRuntime` 未显式启用

@@ -4,7 +4,7 @@ Node 影视 owner 持有作品会话、来源解析、智能匹配、错误源�
 
 ## 播放地址与请求头
 
-底层来源遵循 CatPawRunner Cat 站点的 `detail`／`play({flag,id})` 结构。影视业务在 Node 中将作品、来源、线路和集映射为候选，调用普通脚本的 `play`，或按已启用的内置网盘接管调用 `pan.play`。客户端不获取脚本执行权限，也不猜取址身份。
+底层来源遵循标准 Cat 站点的 `detail`／`play({flag,id})` 结构。影视业务在 Node 中将作品、来源、线路和集映射为候选，调用普通脚本的 `play`，或按已启用的内置网盘接管调用 `pan.play`。客户端不获取脚本执行权限，也不猜取址身份。
 
 成功取址返回的 `play` 包保留完整的单地址或多候选 `url`，以及 `header`／`headers`、`format`、`drm` 和可选 `watchReport` 等实际字段。多地址可为 URL 列表、`[label,url,...]` 对，或带有 `name` 与 `url` 的对象列表；客户端按原顺序逐个尝试其内核支持的地址。HTTP(S) 请求头随对应原生媒体请求使用，不经普通媒体代理重写。公开 snapshot 不含地址、请求头、Cookie、分享口令或 DRM key。
 

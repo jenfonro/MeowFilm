@@ -47,11 +47,13 @@ iOS 与 Windows 的正式 App entry 在同一 HTTP 会话中按 `music,cat,sourc
 
 普通设置可由平台显式注入原生 owner，执行与配置保存互不替代；共同边界见[原生设置存储与通知](../common/settings-storage.md)，公共适配见 [Runtime HTTP](runtime-bridge.md#原生设置注入)。未注入的独立入口仍沿用各模块的 Node 设置文档，不自动访问平台存储。
 
-## 三类执行所有者
+## 三类执行所有者与轻隔离拓扑
+
+客户端在同一应用内承载音乐、影视、小说以及多平台原生主账号与本地存储。脚本运行器采用**端侧轻隔离拓扑**：隔离边界限定于宿主文件系统、子进程／任意原生扩展加载以及客户端原生主账号与跨模块存储，不拆分独立外部脚本进程，也不构建多租户安全沙箱或网络域名白名单。边界内完整提供各协议所需的引擎执行与网络能力；已启用实例随客户端生命周期常驻并自然持有内存状态，不设闲置卸载、后台巡检、单实例总内存配额或固定活跃实例数上限，各协议的调用截止、解析预算与异常／清理回收边界按各自契约执行。
 
 Node 主控负责客户端 HTTP、安装与代次、调度、共享异步 I/O 和能力 owner。LX、source 与 CatNode 保留各自业务协议，不按文件名、作者、内容 hash 或网络域名猜业务类型。
 
-LX 每个启用实例有一个原生线程、一个原生 QuickJS Runtime 和一个 Context。source 每个启用实例有一个原生线程、一个 Runtime、两个 Context：可信规则/SDK core 与用户脚本 realm；两个 Context 共用同实例 Runtime，不给每个书源再套 V8 Worker。CatNode 每个实例使用独立 Node Worker/V8 直接执行，移除内部 QuickJS。独立实例保留状态，不通过闲置卸载、重建或固定活跃数配额降低成本。
+LX 每个启用实例拥有一个原生线程、一个原生 QuickJS Runtime 和一个 Context。source 每个启用实例拥有一个原生线程、一个 Runtime、两个 Context：可信规则/SDK core 与用户脚本 realm；两个 Context 共用同实例 Runtime，不额外嵌套 V8 Worker。CatNode 每个启用实例使用独立 Node Worker/V8 直接执行。
 
 脚本正常运行中的变量由引擎自然持有，不做内存快照持久化。Cat 同一私有卷只允许一个 Worker：更新前先退出旧 Worker，失败恢复的是旧源码而不是旧内存状态；其他实例不因此重建。明确管理重启与闲置回收是不同操作。影视业务缓存由 film 统一持有，不是脚本内存快照或 pan provider 的第二份缓存。
 
@@ -63,7 +65,7 @@ Node-independent 只描述 `@meowfilm/source-runtime` 的纯规则与 ABI 包；
 
 引擎采用 QuickJS-NG 原生 Node-API 绑定，来源、ABI、架构及精确输入以 `scripts/script-host-native.json` 为准；不加载旧 WASM/asmjs，不在失败时切换后端。原生 Runtime 的建立、Context、求值、pending jobs、值引用和释放均由所属线程拥有，主线程不调用跨线程 JSValue。宿主回调传递明确身份、结构和 typed bytes，必要的所有权边界复制保留，不声称零拷贝。
 
-LX/source 用户脚本不能直接获得 Node 对象、任意宿主 callable、文件、进程或模块加载器。原生绑定线程与 Cat Worker 是执行及生命周期隔离，不是对恶意代码或引擎漏洞的安全保证；既有私有卷、grant、scope 和网络资源归属仍必须保留。
+LX/source 用户脚本不能直接获得 Node 对象、任意宿主 callable、文件、进程或模块加载器。原生绑定线程与 Cat Worker 承担端侧轻隔离与资源生命周期归属，不宣称对恶意代码或引擎漏洞提供重型沙箱保证；私有卷、grant、scope 和网络资源归属按实例与请求作用域维护。
 
 Promise reaction、原生 await、异步迭代和清理回调保留登记任务身份。旧 A 延续由 B 唤醒时仍属于 A，不能借 B 的能力。私有任务入口在 SDK 初始化捕获后、用户代码执行前移除；不包装公开 Promise.then、不增添微任务或改变标准排队顺序。LX 特权存储始终使用显式请求 context，不由 ambient task identity 授权。
 
@@ -71,7 +73,7 @@ Promise reaction、原生 await、异步迭代和清理回调保留登记任务�
 
 Node↔原生、原生↔QuickJS core、core↔guest、Node↔Worker 各保留一次跨界复制；JS 层不再对 payload/result/settings 整树复制，`SourceSession.invoke` 接管入参所有权。LX 数字投影仅复制含 RawJSON 变化的容器以保留请求原文；DOM 编码与水合的语义转换保留。
 
-源码不设人为字节上限；QuickJS 栈边界和 Reader 解析预算保持独立的执行契约。运行器已删除 `maxMemoryBytes`、引擎内存额度、派生宿主 body/算法/state 配额、耗尽标记及内存超限自动重启；没有 Infinity、极大值或 nullable 开关伪装保留。普通网络体、ABI bytes、JSON 和变量不套 Reader 解析额度。可报告分配失败、取消、超时和资源释放仍需处理，不保证系统 OOM 仅影响单实例。
+源码不设人为字节上限；QuickJS 栈边界和 Reader 解析预算保持独立的执行契约。运行器不设单实例内存配额、宿主 body／算法／state 字节配额或内存超限自动重启；普通网络体、ABI bytes、JSON 和变量不受 Reader 解析预算限制。可报告分配失败、取消、超时和资源释放按协议边界处理，不承诺系统级 OOM 仅影响单实例。
 
 保留真实内存观测：原生 QuickJS 使用实际引擎统计，Cat 使用 Node/V8 的含义，RSS 是进程级值；重叠统计不可相加。不将旧配额减 heap 伪装为 `os.freemem()`，也不把取消额度当作性能优化证据。
 
