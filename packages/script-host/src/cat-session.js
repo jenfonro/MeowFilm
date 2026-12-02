@@ -257,10 +257,6 @@ export class CatSession {
     try { this.onFailure?.(this.failure, Object.freeze({ ready })); } catch {}
   }
 
-  storageWritten(scope = this.scope()) {
-    if (scope.storageReceipt) scope.storageReceipt.resolve();
-  }
-
   scriptInfo() {
     return { name: 'Cat script', version: this.revision.version };
   }
@@ -295,11 +291,10 @@ export class CatSession {
     throw fault(malformed ? 'SCRIPT_PROTOCOL_ERROR' : 'CAPABILITY_UNAVAILABLE');
   }
 
-  async management(path, payload, method = 'GET', { requireWrite = false,
+  async management(path, payload, method = 'GET', {
     origin = this.services.endpoint().origin, signal = null } = {}) {
     const scope = new ResourceScope(this.root.signal, this.limits.requestTimeoutMs);
     scope.requestId = ++this.nextId;
-    if (requireWrite) scope.storageReceipt = deferred();
     const abort = () => scope.close(signal.reason instanceof Error
       ? signal.reason : fault('CANCELLED'));
     if (signal) {
@@ -307,11 +302,7 @@ export class CatSession {
       else signal.addEventListener('abort', abort, { once: true });
     }
     try {
-      const value = await this.read(path, payload, scope, method, origin);
-      if (requireWrite && successfulManagement(value)) {
-        await scope.race(scope.storageReceipt.promise);
-      }
-      return value;
+      return await this.read(path, payload, scope, method, origin);
     } finally {
       try { signal?.removeEventListener('abort', abort); } catch { /* Scope close remains authoritative. */ }
       scope.close();

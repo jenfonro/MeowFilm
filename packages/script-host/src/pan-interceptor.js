@@ -94,7 +94,7 @@ export class PanInterceptor {
         try { body = Buffer.concat(this.chunks).toString(); }
         catch (error) { done(error); return; }
         let answer;
-        try { answer = placeholders.response(provider, url, body, scope); }
+        try { answer = placeholders.response(provider, url, body, scope, this.headers['accept-encoding']); }
         catch (error) { body = ''; done(error); return; }
         body = '';
         const response = new PassThrough();

@@ -68,7 +68,6 @@ export async function syncCatManagement(session, { provider, credentials }, { si
   const rules = base ? [base] : [];
   if (providerKey === 'tianyi') rules.push(...(modern ? [
     ['/website/api/pan189/cookie', 'cookie', 'pan189'],
-    ['/website/api/credential/pan189/cookie', 'value', 'pan189'],
   ] : [['/website/tianyi/cookie', 'cookie']]));
   // These routes are optional protocol extensions. Only a real compatible GET
   // and advertised field can grant authority to send Authorization to them.
@@ -90,7 +89,7 @@ export async function syncCatManagement(session, { provider, credentials }, { si
     if (descriptorKey && !required.every(name => descriptor.fields[descriptorKey]?.includes(name))) continue;
     // Standard modern credential metadata declares its fixed native routes.
     // Optional extensions and legacy resolver lists still need a route probe.
-    if (!descriptorKey || providerKey === 'yidong' || providerKey === 'tianyi' && !account) {
+    if (!descriptorKey || providerKey === 'yidong') {
       let probe;
       try {
         probe = await session.management(path, {}, 'GET',
@@ -107,11 +106,19 @@ export async function syncCatManagement(session, { provider, credentials }, { si
     signal?.throwIfAborted();
     const body = account ? { [field]: clear ? '' : credentials.username, password: clear ? '' : credentials.password }
       : { [field]: clear ? '' : credentials[source[0]] };
-    // Empty fields are an actual clear request; match CatPawRunner HTTP management receipt semantics
-    // without blocking on synchronous fs flushes (scripts may short-circuit identical values or debounce writes).
-    const response = await session.management(path, body, 'PUT', {
-      origin: descriptor[managementOrigin], ...(signal ? { signal } : {}),
-    });
+    const options = { origin: descriptor[managementOrigin], ...(signal ? { signal } : {}) };
+    let response;
+    if (modern && clear) {
+      try {
+        response = await session.management(path, {}, 'DELETE', options);
+      } catch (error) {
+        if (signal?.aborted) throw signal.reason ?? fault('CANCELLED');
+        if (error?.code !== 'UPSTREAM_HTTP_ERROR' || ![404, 405].includes(error.statusCode)) throw error;
+        response = await session.management(path, body, 'PUT', options);
+      }
+    } else {
+      response = await session.management(path, body, 'PUT', options);
+    }
     if (!successfulManagement(response) || response.sms || response.status === 'waiting' || response.skipped)
       throw fault('STORAGE_ERROR');
     saved.add(group);

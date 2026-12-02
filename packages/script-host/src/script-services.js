@@ -645,17 +645,15 @@ export class ScriptServices {
     const origin = context?.originScope ?? context;
     const scope = new ResourceScope(this.session.root.signal);
     scope.originScope = origin;
-    for (const key of ['siteId', 'requestId', 'settings', 'panShares', 'storageReceipt'])
+    for (const key of ['siteId', 'requestId', 'settings', 'panShares'])
       if (origin && Object.hasOwn(origin, key)) scope[key] = origin[key];
     // A script request can outlive the inbound exchange, including a delayed
     // ClientRequest.end() or a request to another listener of this instance.
     // Keep its token and adapter signal alive after a normal response, without
-    // retaining invocation-only storage or cancellation privileges.
+    // retaining invocation-only cancellation privileges.
     if (origin && origin !== this.session.root && origin !== this.session.resourceScope?.()) {
       const ended = () => {
-        if (origin.completedResponse) {
-          delete scope.storageReceipt;
-        } else scope.close(origin.reason);
+        if (!origin.completedResponse) scope.close(origin.reason);
       };
       origin.signal.addEventListener('abort', ended, { once: true });
       scope.add(() => origin.signal.removeEventListener('abort', ended));
@@ -821,7 +819,7 @@ export class ScriptServices {
     const scope = new ResourceScope(this.session.root.signal);
     scope.ownsTransport = true;
     scope.assertOpen();
-    for (const key of ['siteId', 'requestId', 'settings', 'panShares', 'storageReceipt'])
+    for (const key of ['siteId', 'requestId', 'settings', 'panShares'])
       if (Object.hasOwn(transferScope, key)) scope[key] = transferScope[key];
     scope.failureScope = transferScope;
     const state = { scope };

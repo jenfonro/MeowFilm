@@ -133,7 +133,7 @@ export function normalizeCatOutput(input, { shares = [], settings, installationI
     if (!value || typeof value !== 'object') return value;
     return Object.fromEntries(Object.entries(value).map(([key, item]) => {
       if (['header', 'headers', 'cookie', 'cookies'].includes(key.toLowerCase())) return [key, item];
-      const urlField = /(?:^|_)(?:url|urls|src|source|proxy|subtitle|subtitles|danmu|danmaku|m3u8|mpd)$/i.test(key) ||
+      const urlField = /(?:^|_)(?:url|urls|src|source|proxy|subs|subtitle|subtitles|lrc|lyric|extra|danmu|danmaku|m3u8|mpd)$/i.test(key) ||
         /(?:Url|URL|Urls|URLs)$/.test(key);
       return [key, nested || urlField ? rewriteShape(item, true) : item];
     }));
@@ -145,10 +145,12 @@ export function normalizeCatOutput(input, { shares = [], settings, installationI
     for (const field of ['vod_pic', 'pic', 'poster', 'logo']) {
       if (typeof item[field] === 'string') item[field] = map(item[field]);
     }
-    const captureOnly = operation === 'detail' && result.list.length === 1 && capturedShares.length &&
-      item.vod_play_from === undefined && item.vod_play_url === undefined;
-    if (!captureOnly && (typeof item.vod_play_from !== 'string' || typeof item.vod_play_url !== 'string')) continue;
-    const flags = (item.vod_play_from ?? '').split('$$$'), lines = (item.vod_play_url ?? '').split('$$$');
+    const hasPlayStrings = typeof item.vod_play_from === 'string' && typeof item.vod_play_url === 'string';
+    const emptyPlay = !String(item.vod_play_from ?? '').trim() && !String(item.vod_play_url ?? '').trim();
+    const captureOnly = operation === 'detail' && result.list.length === 1 && capturedShares.length && emptyPlay;
+    if (!captureOnly && !hasPlayStrings) continue;
+    const flags = (hasPlayStrings ? item.vod_play_from : '').split('$$$');
+    const lines = (hasPlayStrings ? item.vod_play_url : '').split('$$$');
     if (flags.length !== lines.length) continue;
     const normalized = [], seen = new Map(), opaqueProviders = new Set();
     let opaque = false;
@@ -172,7 +174,7 @@ export function normalizeCatOutput(input, { shares = [], settings, installationI
     };
     for (let lineIndex = 0; lineIndex < Math.min(flags.length, lines.length); lineIndex++) {
       const namedProvider = panProvider(flags[lineIndex], settings);
-      const parts = lines[lineIndex] === '' ? [] : lines[lineIndex].split(/#(?!\/(?:m|w)\/i\/)/);
+      const parts = lines[lineIndex] === '' ? [] : lines[lineIndex].split(/#(?!\/(?:m|w|p)\/i\/)/);
       const remaining = [];
       for (const part of parts) {
         const separator = part.indexOf('$');
@@ -214,7 +216,7 @@ export function normalizeCatOutput(input, { shares = [], settings, installationI
     item.vod_play_url = normalized.map(row => row.line).join('$$$');
   }
   for (const field of ['url', 'urls', 'playUrl', 'play_url', 'proxy', 'danmuSearchUrl',
-    'danmu', 'danmaku', 'subtitle', 'subtitles']) {
+    'danmu', 'danmaku', 'subs', 'subtitle', 'subtitles', 'lrc', 'lyric', 'extra']) {
     if (Object.hasOwn(result, field)) result[field] = rewriteShape(result[field], true);
   }
   if (Object.hasOwn(result, 'drm')) result.drm = normalizeCatDrm(result.drm);

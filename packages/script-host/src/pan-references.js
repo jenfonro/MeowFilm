@@ -1,4 +1,4 @@
-const identityFields = new Set(['id', 'playId', 'url', 'fid', 'fileId', 'file_id', 'fs_id',
+const identityFields = new Set(['id', 'playId', 'playToken', 'url', 'fid', 'fileId', 'file_id', 'fs_id',
   'shareId', 'shareid', 'share_id', 'stoken', 'sToken', 's_token', 'randsk', 'shareDirFileId',
   'pdir_fid', 'pdirFid', 'pCaID', 'coID', 'filename', 'fileName', 'file_name', 'server_filename',
   'name', 'coName', 'path', 'share_fid_token', 'fid_token', 'fidToken', 'token']);

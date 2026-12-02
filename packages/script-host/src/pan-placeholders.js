@@ -1,4 +1,5 @@
 import { createHash, createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { brotliCompressSync } from 'node:zlib';
 import { parseShare, shareIdentity } from '@meowfilm/runtime-bridge/pan-resource';
 import { panReferenceKeys } from './pan-references.js';
 import { fault } from './errors.js';
@@ -23,21 +24,21 @@ function encryptMobile(value) {
   return Buffer.concat([iv, cipher.update(value), cipher.final()]).toString('base64');
 }
 function fields(url, body, mobile) {
-  let parsed, encrypted = false;
-  try { parsed = JSON.parse(body); }
+  let parsed, jsonParsed = false, encryption = 'none';
+  try { parsed = JSON.parse(body); jsonParsed = true; }
   catch { parsed = Object.fromEntries(new URLSearchParams(body)); }
-  if (mobile && (typeof parsed === 'string' || (body && !object(parsed)))) {
-    parsed = JSON.parse(decryptMobile(typeof parsed === 'string' ? parsed : body));
-    encrypted = true;
-  } else if (mobile && body && !body.trimStart().startsWith('{')) {
+  if (mobile && jsonParsed && typeof parsed === 'string') {
+    parsed = JSON.parse(decryptMobile(parsed));
+    encryption = 'json-string';
+  } else if (mobile && body && (!jsonParsed || !object(parsed)) && !body.trimStart().startsWith('{')) {
     parsed = JSON.parse(decryptMobile(body.trim()));
-    encrypted = true;
+    encryption = 'raw';
   }
   if (!object(parsed)) parsed = {};
   const data = { ...Object.fromEntries(url.searchParams), ...parsed };
   for (const key of ['data', 'body', 'params', 'getOutLinkInfoReq'])
     if (object(parsed[key])) Object.assign(data, parsed[key]);
-  return { data, encrypted };
+  return { data, encryption };
 }
 const first = (data, keys) => {
   const key = keys.find(key => Object.hasOwn(data, key));
@@ -50,19 +51,20 @@ function stageFor(provider, path) {
   if (['quark', 'uc'].includes(provider)) {
     if (/\/share\/sharepage\/token\/?$/.test(path)) return 'token';
     if (/\/share\/sharepage\/detail\/?$/.test(path)) return 'list';
+    if (/\/clouddrive\/(?:file\/sort|member)\/?$/.test(path)) return 'login';
     if (/^\/s\/[\w-]+\/?$/.test(path)) return 'page';
   } else if (provider === 'baidu') {
     if (/^\/share\/verify\/?$/.test(path)) return 'token';
     if (/^\/share\/list\/?$/.test(path)) return 'list';
     if (/^\/api\/loginStatus\/?$/.test(path)) return 'login';
-    if (/^\/s\/1[\w-]+\/?$/.test(path) || /^\/share\/init\/?$/.test(path)) return 'page';
+    if (/^\/s\/(?:[\w-]+\/?)?$/.test(path) || /^\/share\/init\/?$/.test(path)) return 'page';
   } else if (provider === 'tianyi') {
     if (/\/getShareInfoByCode(?:V2)?\.action$/.test(path)) return 'info';
     if (/\/listShareDir\.action$/.test(path)) return 'list';
     if (/^\/t\/[\w-]+\/?$/.test(path)) return 'page';
   } else if (/\/(?:getOutLinkInfoV6|getOutLinkInfo|queryOutLinkInfo)\/?$/.test(path)) return 'info';
   else if (/\/(?:getOutLinkFileList|queryOutLinkFileList)\/?$/.test(path)) return 'list';
-  else if (/^\/(?:m|w)\/i(?:\/[\w-]+)?\/?$/.test(path)) return 'page';
+  else if (/^\/(?:m|w|p)\/i(?:\/[\w-]+)?\/?$/.test(path)) return 'page';
   return null;
 }
 
@@ -99,7 +101,7 @@ function shareFor(provider, url, data, shares, bindings, current) {
   const key = [...candidates][0], known = current.get(key) ?? shares.get(key);
   share ??= known && { ...known };
   if (!share) return null;
-  share.password = password.present ? password.value : known?.password ?? share.password;
+  share.password = (password.present && password.value) || share.password || known?.password || '';
   return share;
 }
 
@@ -161,12 +163,21 @@ export class PanPlaceholders {
     return share;
   }
 
-  response(provider, url, body, scope) {
+  response(provider, url, body, scope, acceptEncoding = '') {
     const site = this.site(scope);
     const { shares, bindings, references, shareKeys } = site;
-    let encrypted = false;
-    const answer = (value, headers = jsonHeaders) => ({ headers: { ...headers },
-      body: JSON.stringify(encrypted ? encryptMobile(JSON.stringify(value)) : value) });
+    const encodingHeader = Array.isArray(acceptEncoding) ? acceptEncoding.join(',') : String(acceptEncoding ?? '');
+    const preferBrotli = /\bbr\b/i.test(encodingHeader);
+    let encryption = 'none';
+    const answer = (value, headers = jsonHeaders, { brotli = false } = {}) => {
+      const serialized = encryption === 'raw' ? encryptMobile(JSON.stringify(value))
+        : JSON.stringify(encryption === 'json-string' ? encryptMobile(JSON.stringify(value)) : value);
+      if (brotli) {
+        return { headers: { ...headers, 'content-encoding': 'br' },
+          body: brotliCompressSync(Buffer.from(serialized, 'utf8')) };
+      }
+      return { headers: { ...headers }, body: serialized };
+    };
     const unsupported = () => {
       this.markFailure(scope.panShares);
       return answer({ status: 200, code: 1, errno: 1, res_code: 1,
@@ -176,14 +187,18 @@ export class PanPlaceholders {
     const stage = stageFor(provider, url.pathname);
     if (!stage) return unsupported();
     let data;
-    try { ({ data, encrypted } = fields(url, body, provider === 'yidong')); }
+    try { ({ data, encryption } = fields(url, body, provider === 'yidong')); }
     catch { return unsupported(); }
-    if (stage === 'login') return answer({ errno: 0, err_msg: 'ok', bdstoken: 'meow_placeholder', login_status: 1, uk: 100000000000000 });
+    if (stage === 'login') return provider === 'baidu'
+      ? answer({ errno: 0, err_msg: 'ok', bdstoken: 'meow_placeholder', login_status: 1, uk: 100000000000000 })
+      : answer({ status: 200, code: 0, message: 'ok', timestamp: Math.floor(Date.now() / 1000),
+        data: { list: [], member_type: 'NORMAL' } });
     const share = shareFor(provider, url, data, shares, bindings, scope.panShares);
     if (!share) return unsupported();
     const shareKey = provider + ':' + share.shareId;
     if (shares.has(shareKey)) {
-      const updated = first(data, passwordKeys).present ? share : shares.get(shareKey);
+      const existing = shares.get(shareKey);
+      const updated = share.password || !existing.password ? share : existing;
       shares.delete(shareKey);
       shares.set(shareKey, updated);
     } else {
@@ -251,11 +266,11 @@ export class PanPlaceholders {
         creator: { iconURL: '', nickName: '', oper: false, ownerAccount: '', superVip: 0, vip: 0 },
         expireTime: 0, expireType: 0, fileId: String(fileId), fileName: filename, fileSize: size,
         fileType: 'mp4', isFolder: false, mediaType: 3, needAccessCode: 0, reviewStatus: 1,
-        shareDate: ts, shareId, shareCode: share.shareId, shareMode: 3, shareType: 1 });
+        shareDate: ts, shareId, shareCode: share.shareId, shareMode: 3, shareType: 1 }, jsonHeaders, { brotli: preferBrotli });
       return answer({ res_code: 0, res_message: '成功', expireTime: 0, expireType: 0, lastRev: String(now),
         fileListAO: { count: 1, fileListSize: 1, folderList: [], fileList: [{ id: fileId,
           name: filename, size, md5: md5(marker), mediaType: 3, fileCata: 1,
-          icon: { largeUrl: '', smallUrl: '' }, rev: String(now), starLabel: 2 }] } });
+          icon: { largeUrl: '', smallUrl: '' }, rev: String(now), starLabel: 2 }] } }, jsonHeaders, { brotli: preferBrotli });
     }
     const mobileFile = { coType: 3, coName: filename, coID: marker, coSize: size };
     return answer({ code: url.pathname.endsWith('V6') ? 0 : '0000', message: 'ok',

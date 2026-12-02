@@ -62,7 +62,7 @@ contract: cat.script.v2
 
 `config` 为 JSON object，`sourceRevision` 选择同 installation 的完整上传；网络下载使用 `import`。`sourceType` 只允许 `local`、`network`；本地 `sourceUrl` 为 `null`，网络为 HTTP(S) URL 字符串。安装调用可省略可选元数据。新安装缺省名称为 installationId、类型为 local、URL 为 null、config 为 `{}`、version 为 `0.0.0`。
 
-Cat Node 工厂启动参数提供当前网站／账户协议的默认命名空间：`baidu/quark/uc/y115/pan123ziyuan/bili/wuming/ali/tgsou/tgchannel/muou/leijing/wogg/livetovod` 为对象，`baidu.cookie` 为空字符串；`sites.list/pans.list/color` 为空数组，`server.url/server.authorization` 为空字符串。Fastify 实例首次被识别时也会补齐对应的 `srv.config` 默认命名空间。显式安装 `config` 的同名字段优先并原样传入。网络脚本没有显式 `server.url` 时，运行器按原 `sourceUrl` 推导同路径 `.config.js`，尊重 URL userinfo 的 Basic 认证后移除 URL 凭据，并接受 JSON 对象或 CJS 配置中的 `server.url`／`server.authorization`；探测失败或未提供有效 `server.url` 时仍使用原始配置。启动时为 Fastify `preValidation` 请求体提供 Cat `data` 形状归一化，并防止 UC DB 已有的非空 Cookie 被空值覆盖。默认对象每次启动独立创建，不复制 pan owner 的账号或 Cookie。
+启动入口收到 `{ sites: { list: [] }, pans: { list: [] }, color: [] }`、可选远端 `.config.js`（含 `exports.default`）中的 `server` 及显式 `config`，避免覆盖脚本内置默认站点配置。网络脚本没有显式 `server.url` 时，运行器按原 `sourceUrl` 推导同路径 `.config.js`，尊重 URL userinfo 的 Basic 认证后移除 URL 凭据，并接受 JSON 对象或 CJS 配置中的 `server.url`／`server.authorization`；探测失败或未提供有效 `server.url` 时仍使用原始配置。服务监听成立后，再为入口配置对象与 Fastify `srv.config` 补齐缺失默认命名空间：`baidu/quark/uc/y115/pan123ziyuan/bili/wuming/ali/tgsou/tgchannel/muou/leijing/wogg/livetovod` 对象、`baidu.cookie`、`sites.list/pans.list/color` 与 `server.url/server.authorization`，并安装 UC DB 非空 Cookie 保护。Fastify 实例识别时即在 `preValidation` 挂载 Cat `data` 请求体形状归一化。默认对象每次启动独立创建，不复制 pan owner 的账号或 Cookie。
 
 失败包装为 `{ok:false,contract:"cat.script.v2",code}`，不附带 instance 或失败快照；成功或失败后均可用 `status` 获取权威状态。
 
@@ -126,7 +126,7 @@ Cat 的受控 CommonJS loader 解析 Node 内置接口，以及安装在其物�
 
 Buffer、typed arrays、KeyObject、X509Certificate、ECDH、Web 事件、Promise 和 stream 在 Worker 内使用真实 Node 对象。公开算法和 base64url 语义遵循 Node；显式 Base64 编解码工具仍可用，但不是运行器传输通道。os/platform/arch/cpus/内存字段采用 Node 实际含义，不伪造 guest 堆余额。不存在单实例内存配额、粘性耗尽或 OOM 自动重启。
 
-每个入站 HTTP 交换有独立取消和传输所有权；正常 finish 后的 close 不取消成功调用。不同调用可同时等待 I/O。请求回调创建的 timer、出站网络、Agent、stream、fd 和后台 Promise 归实例所有，按自然完成或实例 stop 回收；正常返回不撤销后台网络，但特权存储租约在请求结束时失效，不能借后台任务延续权限。主动取消关闭当前传输并拒绝迟到结果，不把仍运行的物理任务当作已结束。
+每个入站 HTTP 交换有独立取消和传输所有权；正常 finish 后的 close 不取消成功调用。不同调用可同时等待 I/O。请求回调创建的 timer、出站网络、Agent、stream、fd 和后台 Promise 归实例所有，按自然完成或实例 stop 回收；正常返回不撤销后台网络。主动取消关闭当前传输并拒绝迟到结果，不把仍运行的物理任务当作已结束。
 
 所有资源登记在所属生命周期，一次终止后等待真实 close，再解除所有权。清理失败如实返回 SCRIPT_CLEANUP；有界清理超时仅留下不持有 session 图的迟到错误守卫，不通过重复 destroy/off 隐藏失败。finish/close 监听器在传输所有权释放前执行。实例停用、更新、卸载和关闭回收所有残余资源与 Worker。Cat Worker 的 `unhandledRejection`、`uncaughtException`、后台 callback 异常及局部 listener/连接错误只采集结构化诊断与 Debug 错误详情，不终止或自动重启 Worker；单次调用取消或超时只关闭当前请求作用域，不进行探活强杀。初始化失败或实例停用/替换/关闭仍按其所有者完成回收。
 
@@ -142,7 +142,7 @@ Cat `fetch` 仅对已支持的 Content-Encoding 执行解压；未知编码保�
 
 iOS 的固定 NodeMobile 18 不通过内置 Web 值 getter 间接启动 Undici/WASM；构建只打包锁定的纯 Web 值模块，现有 managed HTTP、原生字节／流与取消资源归属不变，见 [iOS 架构](../ios/architecture.md)。其他平台继续使用其 Node 原生 Web 值。
 
-启动不注入 `CATVOD_DISABLE_AUTOSTART`。运行器先执行脚本顶层，并在等待窗口内识别已经登记监听的服务；已监听时直接进入配置读取，不再调用入口。顶层尚未监听时，按显式 `start`／CommonJS 函数入口、经典名称、强启动信号函数及其包装器、必要的闭包强信号、弱信号入口和其余新增全局函数顺序尝试，直到监听成功或候选耗尽。入口发现仍不执行源码静态表达式或按脚本名／作者名白名单判断。最多尝试 12 个候选函数，单次失败不阻止下一个候选；候选入口或框架插件在服务实际开始监听后抛出的后续预热异常仅采集诊断，只要能读取到有效站点配置即继续完成启动。辅助 Fastify 实例的 `ready()` 拒绝只记录诊断；若没有任何可用监听或有效配置服务，启动仍如实失败。启动时按需为 Fastify 实例补齐 `config` 命名空间，在 `preValidation` 将空请求体、Buffer、JSON、urlencoded 和普通字符串归一为含 `data` 的对象，并避免 UC DB 已有 Cookie 被空写覆盖。
+启动不注入 `CATVOD_DISABLE_AUTOSTART`。运行器先执行脚本顶层，并在等待窗口内识别已经登记监听的服务；已监听时直接进入配置读取，不再调用入口。顶层尚未监听时先尝试显式导出／强启动信号入口及其包装器；最多尝试 12 个候选，单候选监听等待窗口为 7000 毫秒。已有明确导出／强启动信号入口或 direct spider 动作时，不再盲调无启动信号的普通内部函数；仅在尚无候选也无 direct spider 动作时，才回退弱信号入口与新增全局函数。候选耗尽且均未监听成功时抛出首个主候选的真实异常。候选入口或框架插件在服务实际开始监听后抛出的后续预热异常仅采集诊断，只要能读取到有效站点配置即继续完成启动。辅助 Fastify 实例的 `ready()` 拒绝只记录诊断；若没有任何可用监听或有效配置服务，启动仍如实失败。Fastify 实例识别时即在 `preValidation` 挂载请求体 `data` 形状归一化，服务监听成立后再补齐入口配置与 `srv.config` 默认命名空间并安装 UC DB 非空 Cookie 保护。入口发现仍不执行源码静态表达式或按脚本名／作者名白名单判断。
 
 没有服务启动入口时，CommonJS 对象中自有的函数导出就是 direct spider 的 action 表面；不以少数核心动作白名单判断，扩展 action 同样发布，但 `start`、`stop` 和配置页面控制名不作为业务 action。direct `detail` 优先接收标准请求的 `id`；调用方只提供 `ids` 时仍原样传递该值。未导出的原型成员不能被当作 direct action 调用。
 
@@ -244,7 +244,7 @@ TLS 证书链可保留循环引用，缓存的真实 KeyObject 可跨请求使�
 
 本次捕获但尚未归属的分享可为无播放条目的单条详情提供按需入口；存在无法归属的 opaque 播放条目时明确失败。已准确交接的分享可与真正的非网盘条目并存；同一已接管 provider 的别名线路仍残留 opaque ID，或其网盘域 HTTP 播放值无法交接时，返回专码而不保留第二条脚本路径。批量详情只绑定各条目能证明归属的分享，不广播历史捕获。身份解析不消费 URL／JSON 的无关 metadata 字段，不因其中的数值或标记拒绝准确引用。显式空提取码以本次捕获为准，同分享多个直接 URL 优先保留非空提取码；资源坐标对应规整后的线路。未接管线路和无占位污染的脚本自有 `_meow` 保持原协议；占位接管需要增强字段而与脚本自有 `_meow` 冲突时明确失败。拦截和规整都不列盘、转存或取址；真实目录、文件和取址仅由客户端展开／选播或智能播放需求触发 pan owner，线路标签不作为站点或网盘身份。
 
-占位协议覆盖夸克／UC `share/sharepage/token` 与 `detail`、UC 分享页 Cookie、百度分享页的 `yunData`、`share/verify` 的 `BDCLND`、`share/list` 和脚本调用内 `api/loginStatus`、天翼 `getShareInfoByCode.action`／`getShareInfoByCodeV2.action` 与 `listShareDir.action`、移动 `IOutLink/getOutLinkInfoV6` 及旧版 outlink 接口。移动支持嵌套 `getOutLinkInfoReq`，既可明文 JSON，也可原始或 JSON 字符串包装的 AES-128-CBC（IV 前缀）请求；响应保持对应明文／密文格式。
+占位协议覆盖夸克／UC `share/sharepage/token` 与 `detail` 及 `clouddrive/file/sort`、`clouddrive/member` 登录探针，UC 分享页 Cookie，百度分享页的 `yunData`、`share/verify` 的 `BDCLND`、`share/list`、脚本调用内 `api/loginStatus`、`/s/<id>` 与 `/s/?surl=<id>` 路径，天翼 `getShareInfoByCode.action`／`getShareInfoByCodeV2.action` 与 `listShareDir.action`，以及移动 `IOutLink/getOutLinkInfoV6` 及旧版 outlink 接口。天翼 API 按 `Accept-Encoding: br` 返回 Brotli 压缩占位。移动支持嵌套 `getOutLinkInfoReq`，明文 JSON（`plain-json`）、JSON 字符串包装的 AES-128-CBC（`aes-json-string`）及原始 AES-128-CBC（`aes-raw`，IV 前缀）请求；响应保持对应明文／密文格式，并支持 `139.com` 与 `/p/i/` 路径。
 
 夸克／UC 列表同时提供顶层 `metadata._total` 和 `data.metadata._total`，均为占位文件数 `1`。所有占位文件名携带分享的 `meow_<identity>` 标记；百度和天翼另返回稳定且安全整数范围内的数值 share/file ID。准确绑定由 CatSession 按 site 持有，与该 generation 的脚本执行缓存同寿命，因此后续调用可复用同站点曾收到的 token 或缓存详情。单次 invoke 的 `panShares` 只记录本次实际使用的分享，不把其他调用的全部捕获混入详情；不能跨站点借用绑定，也不用“最后一个”或唯一历史分享推测无身份列表。显式分享码可直接捕获；其他列表须带该站点已发出的绑定身份，冲突则失败。
 
@@ -257,13 +257,13 @@ TLS 证书链可保留循环引用，缓存的真实 KeyObject 可跨请求使�
 - `website-v1`：`/website/pans/list` 与对应 `/website/<provider>/...`；
 - `website-api-v1`：`/website/api/credentials` 与对应 `/website/api/...`。
 
-website-v1 探测只读取成功响应的列表根，不预检未消费 provider 条目；所选 provider 的 GET 字段和 PUT 持久回执仍按实际协议检查。
+website-v1 探测只读取成功响应的列表根，不预检未消费 provider 条目；所选 provider 的 GET 字段和管理 HTTP 成功回执仍按实际协议检查。
 
-显式 `management.sync` 面向指定 installation、generation 和 provider，与主动同步共用该实例的管理写队列。连接 pan owner 的 App 在任务实际执行时读取其当前凭据，调用者附带的凭据不作为账号事实；未连接 pan 的独立运行器才消费显式凭据。主线程向该实例 Worker 发送管理 RPC，探测、凭据发送和持久写回执等待全部在该 Worker 内完成；凭据不写入日志或事件。成功写入必须收到私有卷持久写回执；`unsupported` 表示未识别管理协议、字段或实际端点，不按作者、文件名或源码 hash 猜协议。脚本返回失败、跳过、等待登录确认或缺少持久回执均不报告 `saved`。清除账号通过同一管理端点真实写入空字段，等待相同持久回执；缺少某个非空账号所需的字段不会被解释为清除。例如天翼只持 Cookie 而脚本仅支持用户名／密码时返回 `unsupported`，不清掉脚本已有账号。
+显式 `management.sync` 面向指定 installation、generation 和 provider，与主动同步共用该实例的管理写队列。连接 pan owner 的 App 在任务实际执行时读取其当前凭据，调用者附带的凭据不作为账号事实；未连接 pan 的独立运行器才消费显式凭据。主线程向该实例 Worker 发送管理 RPC，探测、凭据发送与管理 HTTP 成功回执判定全部在该 Worker 内完成；凭据不写入日志或事件。按脚本管理 HTTP 成功回执判定写入结果，不要求私有卷持久写回执，避免脚本因相同值短路或异步防抖落盘而误判超时。`unsupported` 表示未识别管理协议、字段或实际端点，不按作者、文件名或源码 hash 猜协议。脚本返回失败、跳过或等待登录确认不报告 `saved`。`website-api-v1` 下清除账号优先调用 `DELETE`，仅 HTTP 404／405 时回退空值 `PUT`；其余协议写入空字段并等待管理成功回执。缺少某个非空账号所需的字段不会被解释为清除。例如天翼只持 Cookie 而脚本仅支持用户名／密码时返回 `unsupported`，不清掉脚本已有账号。
 
 iOS、Windows 与显式装配 pan 的 aggregate entry 通过 `connectPanAccounts` 连接唯一 pan 账号 owner。账号保存、扫码确认、凭据轮换、刷新成功、清除及原生 `pan.accounts` 重读主动安排同步；各已就绪实例接收当前五盘账号，启用、更新、重启及冷启动的新 generation 也主动安排当前账号同步，与五盘接管开关独立。未配置过的本端账号（revision 为 0）不触碰脚本原有账号；显式退出保留的 revision 使空配置成为清除事实。该连接只在内存中借用即时读取和变更订阅能力，不建立第二份 App 账号存储，也不新增读取凭据的 HTTP 接口。
 
-每个实例按顺序执行管理写入；App 排队时只记录 provider、执行时读取当前 owner，迟到回执不能覆盖新排队状态。`invoke` 等待已经安排的显式及主动同步，不以调用时懒同步代替启动与账号变更通知。排队或 GET 探测阶段取消不再发出 PUT；PUT 已受理后，调用者可结束等待，但写入队列仍等实际持久回执，后继写不能越过它。此时取消不承诺回滚，状态和保存事件仍反映实际完成；多路保存的下一 PUT 受理前再次检查取消。超时或传输错误导致写入完成情况无法确认时，结束并排空旧 Worker，实例明确失败，由显式重启或刷新恢复，不让继任保存与旧执行并发写卷。
+每个实例按顺序执行管理写入；App 排队时只记录 provider、执行时读取当前 owner，迟到回执不能覆盖新排队状态。`invoke` 等待已经安排的显式及主动同步，不以调用时懒同步代替启动与账号变更通知。排队或 GET 探测阶段取消不再发出写入；写请求已受理后，调用者可结束等待，但写入队列仍等管理 HTTP 成功回执，后继写不能越过它。此时取消不承诺回滚，状态和保存事件仍反映实际完成；多路保存的下一写请求受理前再次检查取消。超时或传输错误导致写入完成情况无法确认时，结束并排空旧 Worker，实例明确失败，由显式重启或刷新恢复，不让继任保存与旧执行并发写卷。
 
 普通同步失败保留本地已提交账号，也不阻断仍有效脚本的其他盘或非网盘调用。实例状态新增非敏感 `accountSync:[{provider,revision?,rowRevision?,status,errorCode?}]`，status 为 `pending/saved/unsupported/failed`；失败的固定 code 同时进入现有实例 `error`，执行状态仍可为 `ready`。后续账号变更或新 generation 再安排同步，不后台定时重试。两种入口成功后发布同一 installation／generation／provider 保存事件，film 按实际脚本凭据依赖撤销结果；内置 pan 自有的目录、文件和媒体不因脚本保存而失效。物理排空由独立受控任务等待，避免与等待同步的 invoke 互相等待；关闭同时取消管理请求并排空这些任务。
 
