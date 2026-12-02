@@ -22,13 +22,13 @@ pan／metadata／film 时保持原默认三个模块。`connectFilmPlayback` 在
 变更前后比较真实 generation／revision，再通知数据、会话及媒体 owner 撤权。
 失败回执不证明磁盘变更回滚；仅展示名称变化不使有效媒体失效。
 
-稳定身份与搜索交接的共同语义见[影视契约](../common/film/search.md)，原生展示保留与
+稳定身份与搜索交接的共同语义见[影视契约](../common/film/search.md)，流规整边界、`libmpv` 清洗基准及底层标准猫源与业务协议的分层关系见[影视播放架构与会话协议](../common/film/playback.md)，原生展示保留与
 恢复边界见[页面契约](../common/pages/data-requests.md#展示与执行生命周期)；
 本文件维护 Node 协议字段、数据格式和执行事实，不复制端侧规则。
 
 协议沿用 [runtime.http.v1](runtime-bridge.md) 的请求身份和错误封闭集合；HTTP 入口开放访问，不需要启动或会话凭据。
-模块 `film`、版本 `0.1.0`、前缀 `film.`。客户端共享同一业务会话协议，
-但原生播放由各端独立实现。本文件不表示清洗器、原生格式／渲染或真流播放已完成验收。
+模块 `film`、版本 `0.1.0`、前缀 `film.`。客户端共享同一业务会话协议且运行器输出不区分客户端平台或具体播放内核，
+原生解码输出与视图合成由各端独立实现。
 
 Windows `FilmPlaybackSession` 直接消费 resolve 返回的 occurrence、candidate 和 Cat `play` 包，
 在 `MeowFilm.Media` 中按包内 URL 顺序尝试，并在首帧可见后取得 App 输出准入。
@@ -41,6 +41,7 @@ Windows `FilmPlaybackSession` 直接消费 resolve 返回的 occurrence、candid
 | --- | --- |
 | `session.open` | `{entrySurface?,entry,searchReference?,restoreOnly?}` → 当前纯展示 snapshot；无平台字段，来源、顺序与规则由 Node 内部读取 |
 | `session.command` | `{sessionId,action,...}` → 浏览、`stop`、`preview`、`shortvideo` 等会话级动作的 snapshot；媒体解析使用下列 `play.*` 操作 |
+| `search.update` | `{sessionId,query}` → 更新当前播放会话搜索关键词、重置各源游标并重新发起增量搜索，返回当前 snapshot |
 | `session.snapshot` | `{sessionId}` → 当前 snapshot |
 | `play.resolve` | `{sessionId,mode:'smart'\|'direct',action?,itemId?,direct?,sourceKey?,detailId?,lineId?,playFlag?,playId?,season?,episode?,failedCandidateId?,pan?,quality?,paused?}` → `{sessionId,occurrenceId,candidateId,mode,play,sourceInfo,resumePosition,snapshot}` |
 | `play.progress` | `{sessionId,occurrenceId,position,duration,paused}` → 当前 snapshot；历史只由真实播放 occurrence 更新 |
@@ -118,27 +119,13 @@ Node 执行快照的 `revision` 包含共享 QuickJS-NG 0.18.0／Unicode 身份�
 保存新规则不改变旧任务、不清原始数据缓存，也不打断媒体。设置预览与播放识别使用独立于第三方
 脚本的 Runtime/Context；纯计算可中断并排空，失败后下次调用重建同一内核，不回退到 Node vm。
 
-搜索 snapshot 同时含 `cards/rawCards`、原授权 `sources`、原始 `siteItems/tmdbItems`、TMDB 资料、
-查询、页轮次及通道状态。客户端只选视图，不排序、聚合、再跑正则或重取同页。
+搜索 snapshot 含纯展示 `cards/rawCards`、查询、规则代次、轮次、`sequence/revision` 及站点／元数据通道状态，不向客户端暴露来源配置、爬虫原始行或缓存记录。客户端只选视图，不排序、聚合、再跑正则或重取同页。
 事件复用 `/v1/film/events/{sessionId}` 的 `snapshot`，`sequence/revision` 单调递增；
 重连发送最新完整快照，断流只撤观察者。`stop` 撤发布与后续调度，已接纳的有限网络 producer
-仍可完成入缓存；`resume` 仅继续未结算工作，失败页只在显式 `more` 时重试。
+仍可完成入缓存；`resume` 仅继续未结算工作，失败页只在显式 `more` 时重试。站点本地路由返回 HTTP 404（未实现该动作）在影视数据边界归一为 `UNSUPPORTED_OPERATION`，与 `CAPABILITY_UNAVAILABLE` 一并立即结束该源搜索及候选扩搜游标，不影响其他成功结果。仅变更视频源聚合图片来源（`aggregateImages`）时，活跃搜索会话原位重算代表封面并发布新快照，不使当前会话失效。
 具体排序、原始身份、完整页和导航要求见[共同搜索契约](../common/film/search.md)。
 
-搜索卡片已携带 `businessId/playbackTarget`，导航可直接传递固定目标。
-`searchReference:{sessionId,selectionId}` 可选；装配层通过 `findHandoff` 复用仍存在的 Node
-搜索选择及固定规则，搜索／选择不存在时去掉 reference，按输入固定目标 open。
-此降级不把旧游标或展示资料变成新 owner 的事实。
-重进时显式 `resumeTarget` 保留用户当前选中的元数据、季集及准确源文件；
-只有活跃搜索仍可复用结果与游标，不退回初始卡片目标。
-交接顶层的 `selectionMembers:[{sourceKey,detailId}]` 保留该选择的完整 typed 成员，
-不随晚到 TMDB 将卡片改为 movie/tv 而丢失；当前 group 仅据此补成员，不重新匹配整页结果。
-`sources` 保留完整原搜索授权，`results/resultHints` 仅含所选卡片成员；
-已确认游标与合法缓存不因卡片成员数量而收窄。
-该事实由装配层直接传给播放 owner，客户端同名字段不作为成员依据。
-晚到 `search.update` 同样重读，
-只补成员或可靠资料，不替换已准备／正在播放文件。没有搜索 reference 的首页、历史及明确站源
-入口仍使用原有 open 契约，由 Node 规则 owner 捕获快照。
+搜索卡片携带轻量 `entry`（`targetId = "work:<sessionKey>"`）与 `selectionId`，导航直接传递 `entry` 及可选 `searchReference:{sessionId,selectionId}`。`session.open` 在运行器内解析仍有效的搜索选择，同步同词已确认搜索游标、已匹配组成员、跨词只读附加项、原始拆分卡直选站点、已取 TMDB 详情及规则快照；搜索会话或选择已释放时忽略 `searchReference`，直接按输入 `entry` 打开或复用关键字固定会话。没有 `searchReference` 的首页、历史及单站点入口同样按输入 `entry` 打开会话并捕获当前规则快照。
 
 ### 关键字固定会话、智能列表与四阶段智能播放
 
@@ -153,43 +140,10 @@ Node 执行快照的 `revision` 包含共享 QuickJS-NG 0.18.0／Unicode 身份�
 
 资料库和元数据缓存采用关系表、typed columns 与有序子关系，单次变更只更新所属实体和关系；metadata owner 保留上游扩展需要的 typed value-tree，不保存完整 JSON 文档。原生配置注入时只使用原生 owner 的偏好事实，缓存与收藏仍按各自 owner 管理。
 
-`entrySurface:'home'|'search'` 标识进入位置；snapshot 的 `targetId` 保留当前稳定作品身份，
-客户端不据显示标题重新构造来源。
-首页豆瓣 subject 只是 TMDB 查找种子，不建立独立豆瓣播放会话。Node 按标题执行一次
-TMDB SearchMulti 首页查询，按真实媒体类型及年份选择匹配，命中后读取该 TMDB 详情；没有匹配时保留
-`kind:'group',members:[]` 的等待态和原卡片信息，不自动调用站点搜索。
-`entryResolution` 区分 `loading`、`matched`、`unmatched`、`error`；
-其他入口为 `null`。只有 `unmatched` 展示手动搜索动作，请求失败不能当成未匹配。
-用户点击“搜索剧集”后才发送 `search.more`；选择已有站点只读取准确详情，
-选择网盘／线路再按需读取其目录，均不重新按标题智能匹配。
-空等待组仅由 seed 转换创建；调用方传入的空 group（`target` 或 `resumeTarget`）
-均以 `SOURCE_NOT_FOUND` 拒绝，携带其他有效恢复目标也不例外。
-等待组获得真实成员后，全部成员撤销表示来源失效，不再作为首次 seed 等待态；
-刷新不重新查 TMDB，搜索／交接及晚到搜索结果不能补回该组。
-
 source 包含 `key,engine:'cat'|'source',installationId,siteId,generation,name`；
 portable source 另带 `revision`。原始详情、线路、集数标识保留 string／安全整数
 类型，0 合法。未知线路名称只显示、原样调用，不由客户端猜测网盘种类。
 
-既有搜索结果用 `results:[{sourceKey,items}]`、`search:[{sourceKey,page,completed}]`
-交接。items 是完整原始行，详情 ID 保留 JSON 类型；page 是最后已确认成功页。
-有效 pagecount 优先；缺少时，完整非空页继续，空页或整页没有新增 typed 身份才结束。
-失败不推进页码，在途／取消不标成完成。`metadata` 只提供立即展示，
-不凭调用方布尔值宣称完整／新鲜。已有成功数据
-通过 `cacheEntries` 交接：
-
-```text
-kind: search | detail | metadata
-value, completeness: partial | complete, fetchedAt, expiresAt?
-search: source, query, page
-detail: source, detailId
-metadata: provider, path, query?, imageSize?, settings:{revision}
-```
-
-请求身份、配置代次和原始时间必须来自实际 data owner。`data.cache.entry` 导出同一
-记录，不重置 TTL、不请求上游内容。旧代次／过期记录不成为新命中，partial 不冒充
-full。可选 handoff 中内容无法消费的记录仅作为缓存 miss，健康记录继续接收并按需
-真实加载；请求身份、配置读取及取消错误仍按原语义失败，显式 seed 仍报告坏内容。
 一个 32 MiB 有界内存缓存拥有数据、完整度、过期时间和 in-flight 合并；超预算
 结果完整返回但不在内存保留，不截断业务页。站点数据、盘列表、stored、短效 URL
 随进程，仍分别按真实来源／账号／模式与短效期限失效。TMDB／豆瓣业务元数据另以
@@ -234,60 +188,15 @@ Pan `settings.get` 的坏账号以 `{provider,errorCode:'CORRUPT_STORAGE'}` 表�
 列表中可定位的坏条目不使健康兄弟丢失；真正缺失列表或非空列表全不可用仍报告失败，
 不伪装成成功空页。豆瓣搜索只消费 `query`，额外材料不进入实际请求或缓存身份。
 
-来源结果、完成页与来源缓存的交接还须证明来自同一个运行器 owner；Cat 的
-generation 数值可能在新进程重新从 1 开始，不是跨进程授权证明。Windows 用仅在进程内
-保留的 `DataOwner` 绑定原数据 producer，导航持久化不序列化它。换 owner 或缺少证明时，
-原结果通过 `resultHints:[{sourceKey,items}]` 保留准确详情指针与原备注，按需读取新 owner
-的 detail，并以真实返回记录重新匹配目标后才生成候选；不预抓全部详情。
-元数据智能路径重验标题等匹配证据；站点精确路径仅核对真实来源、typed 详情及准确文件，
-不将旧展示标题变成精确取址的匹配门禁。
-旧搜索页完成状态和来源缓存不跨 owner；metadata 记录仍按原配置 revision、时间和完整度验证。
-新 owner 绑定通过既有来源 owner 取得当前 ready 来源，只使用其与原授权范围的交集；
-当前季集及原始单源选择不退回首集，不扩大为全站。普通 SSE 重连仍只取同一会话快照。
-重开交集按 engine／installation／site 等授权身份判定，名称变化不撤销来源。
-当前 generation／revision 用于新请求，原 producer 证据及旧数据代次不改；
-group 仅移除已经不可授权的成员，仍可使用原范围内其余有效来源，
-没有有效成员时明确失败，不追加新站点或降成代表 raw。
-
 ### 读取恢复
 
-`session.open.restoreOnly:true` 表示只恢复业务会话与展示，不触发自动 `play.resolve`；该请求不接受旧的 `browsing` 快照作为目录恢复凭据。重开后的 `sourceMenu`、`lineMenu` 与 `directory` 从当下重新装配的来源及资料事实计算。尚未恢复上一次手选线路或资料浏览切片的实现差距见任务进度记录。
+`session.open.restoreOnly:true` 表示只恢复业务会话与展示，不触发自动 `play.resolve`；该请求不接受旧的 `browsing` 快照作为目录恢复凭据。重开后的 `sourceMenu`、`lineMenu` 与 `directory` 从当下重新装配的来源及资料事实计算。真实 App 返回、重连及导航顺序仍需实际验收。
 
-晚到搜索关联也检查 `restoreOnly`：可以补充已证明的元数据，但不把当前目录选择
-切为智能播放目标，不触发自动播放／准备。真实 App 返回、重连及导航顺序仍需实际验收。
+### 候选准入与会话改词
 
-### 晚到搜索交接
+当前卡片来源范围遵守[共同搜索契约](../common/film/search.md)。`sourceMenu.options` 是当前已准入、可浏览的来源与资料项，不等同于完整原始搜索页。Node 在接纳初始结果与后续搜索页时统一核对内容归属：同词搜索已确认的组成员、准确原始单源以及同目标历史／人工关联保留各自身份依据；跨词搜索带入的附加展示项标记为只读展示（`attachedDisplayOnly`），可供手动浏览但不参与自动智能选源；其他原始结果仅留在共享 `data` 搜索缓存。搜索游标的前进与完成由原始页身份判断，不因单页无当前作品提前宣告该源结束。同内容分季不按当前播放季集从菜单删除，元数据智能播放另行核对该季集资格。仅由历史／人工关联加入的目录不因此获得独立内容证明；编辑或撤销关联后不再参与智能选源。内容准入计算属于页面会话：开始播放另一文件只撤销播放目标计算，不取消在途来源更新；停止或关闭页面撤销该会话全部计算。
 
-当前卡片来源范围遵守[共同搜索契约](../common/film/search.md)。`sourceMenu.options` 是
-当前已准入、可浏览的来源与资料项，不等同于完整原始搜索页。
-Node在接纳初始结果、`search.update`和后续搜索页时统一核对内容归属；搜索owner已证明的
-typed成员、准确原始单源以及同目标历史／人工关联保留各自身份依据，不改为标题猜配。
-其他原始结果只留在既有data搜索缓存；搜索游标的前进／完成由原始页身份判断，
-不能因本页没有当前作品就提前宣告搜索结束。同内容分季不按当前播放季集从菜单删除，
-元数据智能播放仍另行核对该季集资格。客户端不再自行筛选来源。
-已准入的当前owner搜索结果可复用稳定卡片／可靠carrier的元数据内容身份，但不因此免除
-真实年份、季数、类型及显式provider ID冲突检查；未验证旧hint必须以当前详情重新证明。
-仅由历史／人工关联加入的目录不因此获得独立内容证明；编辑或撤销关联后，
-不能借用卡片身份继续智能选用旧目录，仍独立成立的搜索／typed成员证明不受影响。
-内容准入计算属于页面会话；开始播放另一文件只撤销播放目标计算，
-不取消在途的来源更新。停止或关闭页面仍撤销该会话全部计算。
-
-搜索页的 `search.update` 命令携带 `searchReference` 与当前 `sources`；
-装配层从 Node 搜索 owner 重读
-`{selectionId,revision,selectionMembers,sources,results,resultHints?,search,cacheEntries?,metadataTarget?,metadata?}`，
-而非采用客户端上传的同名事实。
-交接顶层 `selectionId` 是初始稳定 target.id，而 `searchReference.selectionId`
-是搜索投影的 opaque `displayKey`，两者不要求相等；revision 为 Node 搜索会话的单调发布代次；
-只接受同一选择、原 scope 和 generation，不能追加授权来源。
-跨 owner 仍降 hints，不传旧游标和来源 seed。已停止／释放的会话不产生新请求。
-
-更新只合并已经取得的成功页、成员和已证明的元数据关联，不自动重搜或预读全部详情。
-`metadataTarget` 必须来自共享搜索的真实承载卡，包含 movie／tv、provider 和 ID，
-完整资料由统一 data owner 读取。原 group 尚未用户选集、且没有 pending／current 时，
-可保留 selectionId 升为真实元数据目标，并按平台触发规则继续；已有媒体则仅补充展示资料
-及可明确选择的 metadataSources，不能猜当前季集、替换 occurrence 或重启播放。
-raw 保持准确单源／详情，不接受关联扩大。页面重进保当前已选 target，
-包括 raw 的 opaque candidateId，不回初始请求闭包的目标。
+`search.update {sessionId,query}` 显式修改当前播放会话的搜索关键词，清空已累积的站点结果、解析候选、排除集合与当前播放项，重置各启用来源搜索游标并发起新一轮站点增量搜索，返回进入 `searching` 阶段的新快照。
 
 ## 匹配与页面命令
 

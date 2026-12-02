@@ -8,7 +8,7 @@
 
 侧边栏主菜单首先为“首页”，其后为视频源列表，不提供元数据来源快捷切换。视频列表观察 App 持有的 `FilmSettingsModel` 快照，使用 `FilmSourceSnapshot.homeVideos` 保留目录顺序及 `FilmSourceKey` 精确身份，仅筛选启用且首页可见的项，不按检测结果过滤。源行是只读展示，不发起源内容请求、自动检测或管理详情导航；首页数据切源尚未接入。菜单样式与底部固定设置沿用[App 外壳](architecture.md#ui-所有权)。
 
-`FilmSourceDescriptor.id` 标识来源；`FilmItem`／`FilmItemIdentity` 原样保留 Node 返回的 `businessID` 和 `playbackTarget`，相等／散列使用已提供的业务身份；非执行展示缺少业务身份时仅按来源／影片／类型区分显示项。共同身份语义见[稳定作品身份](../common/film/search.md#稳定作品身份与轻量卡片引用)。来源自行返回栏目与影片，页面不按豆瓣分类解释其他来源。豆瓣读取与 Windows 一致的四个栏目：热门电影、热门剧集、新番放送、热门综艺，每栏请求 12 个摘要，不预取详情或播放地址。`DoubanFilmSource` 按实际影片 id／title 及必需的业务身份／播放目标隔离不可消费行，保留健康兄弟，从返回目标读取类型，不按栏目造业务目标；真实空数组成功，非空但全部不可消费的栏目失败，刷新失败保留已完成内容。图片地址沿用豆瓣图片代理归一化。
+`FilmSourceDescriptor.id` 标识来源；`FilmItem`／`FilmItemIdentity` 携带 Node 投影的轻量 `FilmEntry`（`targetID = "work:<sessionKey>"`），相等／散列优先使用非空 `targetID` 的精确 UTF-8，缺少业务身份时仅按来源／影片／类型区分显示项。共同身份语义见[稳定作品身份](../common/film/search.md#稳定作品身份与轻量卡片引用)。来源自行返回栏目与影片，页面不按豆瓣分类解释其他来源。豆瓣读取与 Windows 一致的四个栏目：热门电影、热门剧集、新番放送、热门综艺，每栏请求 12 个摘要，不预取详情或播放地址。`DoubanFilmSource` 按实际影片 id／title 及有效 `entry` 隔离不可消费行，保留健康兄弟，从返回条目读取类型，不按栏目造业务目标；真实空数组成功，非空但全部不可消费的栏目失败，刷新失败保留已完成内容。图片地址沿用豆瓣图片代理归一化。
 
 `FilmHomeModel` 持有所选来源、请求及本页面内按来源区分的快照。重复进入不重复读取；切源立即撤销旧请求发布权、取消读取，恢复对应快照或发起首次读取。旧成功或错误不能覆盖新来源。失败在统一错误浮层中提供“重试”，浮层退出后显式重新读取；“确定”仅关闭通知，不发起请求，之后仍可下拉刷新。页面正文只保留加载、失败或空集合状态，不放重试控件。页面从导航生命周期释放时关闭请求。覆盖详情或切换主页面保留首页及滚动位置。
 
@@ -16,7 +16,7 @@
 
 ## 详情和收藏
 
-详情以显式传入的 `FilmDetail`（携带轻量 `FilmEntry`，统一持久身份 `targetId = "work:<sessionKey>"`）为初始展示，无 TMDB／豆瓣元数据时保底展示入口标题、操作栏与选集区，演职员与相似推荐为空时连同区块标题干净收起；带 `FilmPlaybackModel` 的播放实现投影 Node 会话的规范化 `work`、`sourceMenu`、`lineMenu`、`directory`、`player`、`noSources` 快照。当可用视频源与人工匹配源均为 0 时（`noSources: true`），来源控件与播放提示统一显示 `暂无可用视频源`，不弹报错浮层；无 TMDB／豆瓣且有效剧集站点 `>= 2` 时支持选择首位的 `智能列表` 并在选集区触发 `episodes.more`（「加载更多」）。选集、候选与原始目录文件统一提交 `select.item {itemId}`；来源菜单可选择站点、智能列表或 `meta:<provider/id>` 资料入口，线路与季度切换分别提交 `browse.line` 和 `browse.season`，不另发送 `browse.metadata`。影片收藏由 `FilmFavoriteRepository` 直接读写共享表 `film_favorites`（统一 `target_id`、`keyword` 及可选 `tmdb_*`／`douban_*`／`site_*` 列，不再设 `ios_film_favorite_identity` 或 `film_favorite_members` 子表）。
+详情以显式传入的 `FilmDetail`（携带轻量 `FilmEntry`，统一持久身份 `targetId = "work:<sessionKey>"`）为初始展示，无 TMDB／豆瓣元数据时保底展示入口标题、操作栏与选集区，演职员与相似推荐为空时连同区块标题干净收起；带 `FilmPlaybackModel` 的播放实现投影 Node 会话的规范化 `work`、`sourceMenu`、`lineMenu`、`directory`、`player`、`noSources` 快照。当可用视频源与人工匹配源均为 0 时（`noSources: true`），来源控件与播放提示统一显示 `暂无可用视频源`，不弹报错浮层；无 TMDB／豆瓣且有效剧集站点 `>= 2` 时支持选择首位的 `智能列表` 并在选集区触发 `episodes.more`（「加载更多」）。选集、候选与原始目录文件统一提交 `select.item {itemId}`；来源菜单可选择站点、智能列表或 `meta:<provider/id>` 资料入口，线路与季度切换分别提交 `browse.line` 和 `browse.season`，不另发送 `browse.metadata`。影片收藏由 `FilmLibrary` 经 `FilmFavoriteRepository` 读写永久库共享表 `film_favorites`（`film.library.v1` revision，以 `favorite_id` 保存 `work:<sessionKey>`，记录 `keyword`、展示字段及可选 `tmdb_*`／`douban_*` 列）。
 
 `FilmPlaybackModel` 将高频播放态（`FilmMediaStateStore`）与低频目录／元数据／选集浏览态（`FilmPresentationStateStore`）物理隔离：全屏播放器消费媒体态，详情页与目录页只订阅浏览态，视频播放进度不再唤醒后台详情页重绘或调用 `applyTheme()`。详情页选集列表、演职员表与相似推荐均由虚拟化 `UICollectionView`（`FilmEpisodeCollectionView`、`FilmCastRailView`、`FilmRelatedRailView`，位于 `FilmDetailVirtualLists.swift`）+ Diffable 数据源承载，支持复用与按目录保留滚动位置。
 
@@ -30,12 +30,9 @@
 
 浏览命令（包括季度、资料入口和显式刷新）只携带该 `browse.*` 动作实际需要的 source、line 或 season 信息，使页面能够读取指定目录；缓存命中不发送命令。浏览更新不改变当前 occurrence 或暂停中的媒体。独立播放器有真实输出时 `pauseOrResume()` 只控制当前原生媒体；无输出时仅在实际播放 owner 可执行时发送 `play`，不使用本地浏览目录作为播放目标。媒体准备的内容类型读取主作品 `work`／实际 target，保留同一电影换源时的位置与现行准确剧集定位。
 
-`MeowfilmAssembly.makeFilmPlayback` 直接消费条目携带的稳定 `playbackTarget`／`businessID`；缺少执行身份明确失败，不按旧条目 provider／ID 补造目标。
-无 `searchReference` 的元数据重入保留原始 `target`、metadata seed 和入口信息，
-以 `resumeTarget` 携带当前准确 `source`／坐标；不限豆瓣入口。搜索入口已可用卡片固定目标，
-reference 只复用活跃事实；原本没有元数据的 source／group 不补造元数据 provenance。
+`MeowfilmAssembly.makeFilmPlayback` 直接消费条目携带的非空 `FilmEntry`（`targetId = "work:<sessionKey>"`）或搜索上下文的 `FilmPlaybackRequest`（`entry` 与可选活跃 `searchReference`）；缺少有效 `targetId` 明确失败，不按旧条目 provider／ID 补造目标。运行器内部按 `entry` 建立或复用关键字固定会话，活跃 `searchReference` 仅用于同步同词搜索游标、已匹配成员及跨词附加展示项。
 
-`FilmPlaybackModel`／`MeowfilmFilmMedia` 将 Node `play.resolve` 返回的 `occurrenceId`、`candidateId` 和标准 `play` 包交给共享 MeowPlayback 的两阶段 prepare／commit；客户端按地址顺序消费字符串、`[label,url,...]`、`name`／`url` 或 `name`／`playUrl` 地址描述及标签到 URL 映射，并将 `headers` 直接交给原生内核请求。播放状态来自实际内核输出，不用本地计时模拟。`MeowPlayback` 内部仍用 `PlayAttempt` 与 `PlaybackVideoMediaLease` 管理原生引擎、轨道和关闭；这些是播放器内部身份，不是 Node `film.play.*` 请求或媒体资源回执。默认主核 `MeowVideoKernel` 基于锁定 FFmpeg 8.1.2 与自研异步 VideoToolbox／`AVSampleBufferDisplayLayer`／实时 SPSC 音频管线，可选 `MeowAetherKernel` 保留相同的 prepare、实际首帧、命令及关闭协议，具体选择与回退见下文。核心关闭等待真实输入、解码、轨道、音频与渲染工作退出。直连输入的 HTTP headers／Cookie 通过每实例内核选项注入。Node 拥有作品会话、取址与当前 occurrence，不持有平台媒体字节资源授权，见[共同原生播放契约](../common/film/playback.md)。影片收藏继续由稳定 `FilmLibrary` 持有，用原 namespace `meowfilm.film.library.v1` 保存身份记录，记录包含当前 `businessID/playbackTarget`；收藏与重开直接消费稳定目标，不提供旧收藏双身份匹配或缺字段补全。读取隔离不可用及歧义身份条目，无关增删保留原始坏行和精确扩展；坏根或非空全坏明确失败。它不复制进 Node v2 历史／人工匹配／屏蔽／偏好／聚合注册库，也不写音乐曲库。
+`FilmPlaybackModel`／`MeowfilmFilmMedia` 将 Node `play.resolve` 返回的 `occurrenceId`、`candidateId` 和标准 `play` 包交给共享 MeowPlayback 的两阶段 prepare／commit；客户端按地址顺序消费字符串、`[label,url,...]`、`name`／`url` 或 `name`／`playUrl` 地址描述及标签到 URL 映射，并将 `headers` 直接交给原生内核请求。播放状态来自实际内核输出，不用本地计时模拟。`MeowPlayback` 内部仍用 `PlayAttempt` 与 `PlaybackVideoMediaLease` 管理原生引擎、轨道和关闭；这些是播放器内部身份，不是 Node `film.play.*` 请求或媒体资源回执。默认主核 `MeowVideoKernel` 基于锁定 FFmpeg 8.1.2 与自研异步 VideoToolbox／`AVSampleBufferDisplayLayer`／实时 SPSC 音频管线，可选 `MeowAetherKernel` 保留相同的 prepare、实际首帧、命令及关闭协议，具体选择与回退见下文。核心关闭等待真实输入、解码、轨道、音频与渲染工作退出。直连输入的 HTTP headers／Cookie 通过每实例内核选项注入。Node 拥有作品会话、取址与当前 occurrence，不持有平台媒体字节资源授权，见[共同原生播放契约](../common/film/playback.md)。影片收藏由稳定 `FilmLibrary` 经 `FilmFavoriteRepository`（`film.library.v1` revision）持久化于共享表 `film_favorites`；重复主键或非法列值按存储损坏拒绝并保留原库行，它与 Node 持有的历史／人工匹配／屏蔽／偏好库及音乐曲库各自独立。
 
 视频定位能力由对应 session 经 `PlaybackVideoDecoding → PlaybackController` 透传：原生主核准备后的有限 HLS／DASH 时间线使用实际探测到的 demuxer 时间定位能力，不要求主清单支持 HTTP Range；普通 progressive 输入使用核心的字节定位能力。Aether 使用真实引擎的 `canSeek`，候选回退后改为透传实际原生主核能力。未准备、失败或已撤销的 session 不接受 seek，已知时长不等于可定位。不按 URL 后缀或调用方 format hint 推断能力，也不新增 live／DVR 时间线支持。
 
