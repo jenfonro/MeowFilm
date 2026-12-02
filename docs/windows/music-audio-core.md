@@ -1,6 +1,6 @@
 # Windows 独立音乐核心
 
-音乐由独立的 `MeowFilm.Audio` 工程内 `NativeAudioPlayback` 管理，直接项目依赖为 `MeowFilm.Core` 与 `MeowFilm.Threading`，托管包直接依赖为 `NAudio.Core`、`NAudio.Wasapi` 和 `FFmpeg.AutoGen`。电影由 `MeowFilm.Media` 中独立的 `FilmPlayback`／`FilmKernel` 管理。中性的 occurrence scope、continuation、read lease 与受控 HTTP 机制归 `MeowFilm.Core`；解码和输出分别归各端内核，不通过视频工程间接复用。
+音乐由独立的 `MeowFilm.Audio` 工程内 `NativeAudioPlayback` 管理，直接项目依赖为 `MeowFilm.Core` 与 `MeowFilm.Threading`，托管包直接依赖为 `NAudio.Core`、`NAudio.Wasapi` 和 `FFmpeg.AutoGen`。电影由 `MeowFilm.Media.FilmPlayback` 中独立的 libmpv 播放器管理。中性的 occurrence scope、continuation、read lease 与受控 HTTP 机制归 `MeowFilm.Core`；解码和输出分别归各端内核，不通过视频工程间接复用。
 
 ## 管线与依赖
 

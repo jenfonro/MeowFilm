@@ -13,7 +13,7 @@ import { createSourceDownload } from './source-download.js';
 import { atomicWrite, removePrivateVolume } from './private-volume.js';
 import { clone, fault, identifier, requireValue, safeError } from './errors.js';
 import { ResourceScope } from './scope.js';
-import { ownedExtension, panProviders } from './cat-output.js';
+import { panProviders } from './cat-output.js';
 import { isLoopbackHost } from './network-boundary.js';
 import { closeResource } from './resource-close.js';
 import { listenCatServer, resolveCatProxyTarget, sweepCatProxies } from './cat-server.js';
@@ -235,14 +235,10 @@ export class CatRuntime {
           : this.settings.value.scripts?.find(script => script.installationId === input.installationId)?.sourceUrl ?? null,
       },
       processWorkerResult: (method, value, session) => {
-        if (method !== 'invoke' && method !== 'enhanceM3U8') return undefined;
+        if (method !== 'invoke') return undefined;
         const result = value?.result;
         if (Array.isArray(value?.newProxies))
           this.registerProxyMappings(session, value.newProxies);
-        // The worker's structured boundary cannot carry the ownership Symbol.
-        // Restore it only as a non-enumerable internal marker on the same result.
-        if (value?.owned && result && typeof result === 'object')
-          Object.defineProperty(result, ownedExtension, { value: true, configurable: true });
         return workerResult(result);
       },
       onEndpointsChanged: (session, cat) => {
@@ -1341,24 +1337,6 @@ export class CatRuntime {
     // Both successful and failed receipts must still belong to this session.
     try { result = await this.host.invoke(target, options); }
     finally { assertCurrent(); }
-    const owned = Boolean(result && typeof result === 'object' && result[ownedExtension]);
-    // Ownership is trusted control data, never part of the public JSON value.
-    if (result && typeof result === 'object') delete result[ownedExtension];
-    // Film address resolution owns only a receipt; manifest I/O begins when its
-    // media consumer reads that receipt. Ordinary Cat callers retain enrichment.
-    if (options?.mediaPurpose === 'receipt') return result;
-    if (!result || typeof result !== 'object' || typeof result.url !== 'string' ||
-      !/\.m3u8(?:\?|$)/i.test(result.url) ||
-      result._meow && !owned) return result;
-    // Optional metadata enhancement is never a playback/provider parser.
-    try {
-      result = await session.request('enhanceM3U8', {
-        value: result, owned,
-      }, { signal, timeoutMs: 3000 });
-    } catch (error) {
-      if (error?.code === 'CANCELLED') throw error;
-    } finally { assertCurrent(); }
-    if (result && typeof result === 'object') delete result[ownedExtension];
     return result;
   }
   async management(installationId, generation, { signal } = {}) {

@@ -50,7 +50,7 @@
 - 音乐 owner 随后封闭业务命令并排空已接纳工作；之前已开始的系统命令继续遵守原有取消与实际排空语义。
 - 准备失败后取消退出，业务 owner 恢复后共享设置恢复 `IsAvailable`；两个通道依当前权威开关重新启用，保留的订阅继续生效。
 
-系统 Play／Next／Previous 走各业务 owner 的恢复与切集入口。App typed attachment 将 Film 的 Pause／Stop／Seek 交回准确 Film owner；Film 的会话／attempt 围栏拒绝退休或替换后的操作。音乐直接控制交给 App 持有的 `NativeAudioPlayback`；两个播放器各自的命令门与 disposing 围栏继续管理原生操作。
+系统 Play／Next／Previous 走各业务 owner 的恢复与切集入口。App typed attachment 将 Film 的 Pause／Stop／Seek 交回准确 Film owner；Film 的 session／occurrence 围栏拒绝退休或替换后的操作。音乐直接控制交给 App 持有的 `NativeAudioPlayback`；两个播放器各自的命令门与 disposing 围栏继续管理原生操作。
 
 真正释放由 App 生命周期调用 attachment 的 `DisposeAsync`：正常关闭先完成模块 preparation 和 disposal，强制清理则等待 owner 的 Abort 实际完成。两条路径都在释放 attachment 后，才通过 App 的资源回调分别释放 `NativeAudioPlayback` 和 `FilmPlayback`。准备失败后取消退出不会释放 attachment。
 

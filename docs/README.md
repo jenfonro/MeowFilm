@@ -61,7 +61,7 @@
 
 - [原生媒体播放](windows/media-playback.md)
 - [独立音乐核心](windows/music-audio-core.md)
-- [媒体资源租约](windows/scoped-media-resources.md)
+- [原生媒体输入归属](windows/scoped-media-resources.md)
 - [本地媒体文件授权](windows/granted-media-files.md)
 - [选择文件快照](windows/selected-files.md)
 - [播放续接](windows/playback-recovery.md)

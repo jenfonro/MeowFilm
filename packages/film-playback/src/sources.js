@@ -46,6 +46,26 @@ export function createFilmSourceRegistry({ providerPorts, nativeSettings } = {})
     return { mappings, revision: identity('pan-mappings', mappings) };
   }
 
+  async function panInterceptionInfo() {
+    const document = nativeSettings?.read('cat.sources');
+    if (!document) return catRoutingInfo();
+    requireValue(object(document) && object(document.providers), 'CORRUPT_STORAGE');
+    const providers = Object.fromEntries(Object.entries(document.providers).map(([provider, enabled]) => {
+      requireValue(['baidu', 'quark', 'uc', 'tianyi', 'yidong'].includes(provider) && typeof enabled === 'boolean', 'CORRUPT_STORAGE');
+      return [provider, enabled];
+    }));
+    return { providers, revision: identity('pan-interception', providers) };
+  }
+
+  async function catRoutingInfo({ signal } = {}) {
+    const port = providerPorts.cat;
+    if (!port) return { providers: {}, mappings: {}, revision: 'unavailable' };
+    await port.ready();
+    const reply = await port.status({}, { signal });
+    if (reply?.ok !== true) return { providers: {}, mappings: {}, revision: 'unavailable' };
+    return reply.value?.routing ?? { providers: {}, mappings: {}, revision: 'unavailable' };
+  }
+
   async function readProviderInstances(engine, signal) {
     const port = providerPorts[engine];
     if (!port) return [];
@@ -183,5 +203,7 @@ export function createFilmSourceRegistry({ providerPorts, nativeSettings } = {})
     liveSources,
     resolveSingleSource,
     panMappingsInfo,
+    panInterceptionInfo,
+    catRoutingInfo,
   };
 }

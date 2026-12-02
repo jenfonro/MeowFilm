@@ -272,13 +272,19 @@ async function list(config, { share: input }, ctx) {
   const share = shareInput(config, input);
   cookieRequired(ctx);
   const token = await shareToken(config, share, ctx);
-  const queue = [{ id: '0', path: '' }];
-  const seenDirectories = new Set(['0']);
+  const rootItems = await directory(config, ctx, { share, token, parent: '0' });
+  const rootDirectories = rootItems.filter(isDirectory);
+  const rootFiles = rootItems.filter(item => !isDirectory(item));
+  const logicalRoot = rootDirectories.length === 1 && rootFiles.length === 0 ? itemId(rootDirectories[0]) : '0';
+  const queue = [{ id: logicalRoot, path: '' }];
+  const seenDirectories = new Set([logicalRoot]);
   const seenFiles = new Set();
   const files = [];
   for (let index = 0; index < queue.length; index += 1) {
     const current = queue[index];
-    for (const item of await directory(config, ctx, { share, token, parent: current.id })) {
+    const items = current.id === '0' ? rootItems
+      : await directory(config, ctx, { share, token, parent: current.id });
+    for (const item of items) {
       const id = itemId(item);
       const name = itemName(item);
       if (isDirectory(item)) {
@@ -293,11 +299,8 @@ async function list(config, { share: input }, ctx) {
         if (seenFiles.has(id)) continue;
         seenFiles.add(id);
         const path = `${current.path}/${name}`;
-        const file = {
-          kind: 'share', shareId: share.id, shareUrl: share.url, password: share.password,
-          stoken: token, fileId: id, fileToken, name, path,
-        };
-        const entry = { name, path, file, ...videoMetadata(item) };
+        const entry = { name, rawName: name, path,
+        playId: `${share.id}*${token}*${id}*${fileToken}***${name}`, ...videoMetadata(item) };
         if (item.size !== undefined && item.size !== null) {
           const rawSize = stringField(item.size);
           requireValue(/^\d+$/.test(rawSize), 'UPSTREAM_FORMAT');
@@ -308,12 +311,6 @@ async function list(config, { share: input }, ctx) {
     }
   }
   return { share, files };
-}
-
-function storedFile(file) {
-  requireValue(record(file) && file.kind === 'stored' && typeof file.fileId === 'string'
-    && file.fileId.trim() && file.fileId.trim() !== '0');
-  return file;
 }
 
 function shareFile(file) {
@@ -366,7 +363,7 @@ function savedId(value) {
   return saved;
 }
 
-async function prepare(config, { file }, ctx) {
+async function transferShare(config, file, ctx) {
   shareFile(file);
   cookieRequired(ctx);
   const parent = await destination(config, ctx);
@@ -407,46 +404,50 @@ async function prepare(config, { file }, ctx) {
   }
 }
 
-function modeRequired(mode) {
-  requireValue(mode === 'streaming' || mode === 'download', 'UNSUPPORTED_OPERATION');
+function playFile(id) {
+  const marker = id.indexOf('***');
+  const name = marker < 0 ? '' : id.slice(marker + 3);
+  const parts = (marker < 0 ? id : id.slice(0, marker)).split('*');
+  requireValue(parts.length === 4 && parts.every(Boolean) && name, 'INVALID_REQUEST');
+  return { kind: 'share', shareId: parts[0], stoken: parts[1], fileId: parts[2],
+    fileToken: parts[3], name, path: `/${name}`, password: '' };
 }
 
-async function ordinaryPlay(config, { file, mode }, ctx) {
-  modeRequired(mode);
-  if (file?.kind === 'share') shareFile(file);
-  else storedFile(file);
+async function ordinaryPlay(config, { id }, ctx) {
+  const file = shareFile(playFile(id));
   cookieRequired(ctx);
-  const stored = file.kind === 'share' ? storedFile(await ctx.prepare(file)) : file;
-  const want = mode === 'streaming' ? 'play_url' : 'download_url';
-  const resolve = async (token) => {
+  const transferred = await transferShare(config, file, ctx).then(value => value.file);
+  requireValue(record(transferred) && typeof transferred.fileId === 'string' && transferred.fileId.trim() &&
+    transferred.fileId !== '0', 'UPSTREAM_FORMAT');
+  const resolve = async (token, want) => {
     const result = await webJSON(config, ctx, apiURL(config, 'file/download'), {
       method: 'POST', json: {
-        fid: stored.fileId, fids: [stored.fileId],
+        fid: transferred.fileId, fids: [transferred.fileId],
         ...(token ? { fid_token: token, fid_token_list: [token] } : {}),
       },
     });
     let data = result.data;
     if (Array.isArray(data)) {
-      const exact = data.filter((item) => record(item) && itemId(item) === stored.fileId);
+      const exact = data.filter((item) => record(item) && itemId(item) === transferred.fileId);
       requireValue(exact.length <= 1, 'UPSTREAM_FORMAT');
       data = exact[0] ?? (data.length === 1 && record(data[0]) && !itemId(data[0]) ? data[0] : undefined);
     }
-    requireValue(record(data) && (!itemId(data) || itemId(data) === stored.fileId), 'UPSTREAM_FORMAT');
+    requireValue(record(data) && (!itemId(data) || itemId(data) === transferred.fileId), 'UPSTREAM_FORMAT');
     const url = pickText([data], [want, 'download_url', 'play_url', 'url']);
     requireValue(url && /^https?:\/\//i.test(url), 'UPSTREAM_FORMAT');
     return url;
   };
-  let url;
-  try { url = await resolve(stored.fileToken); } catch (error) {
-    if (stored.fileToken || !stored.parentFileId || !['UPSTREAM_ERROR', 'UPSTREAM_FORMAT'].includes(error.code)) throw error;
-    const items = await directory(config, ctx, { parent: stored.parentFileId });
-    const exact = items.find((item) => itemId(item) === stored.fileId);
-    requireValue(exact && !isDirectory(exact), 'NOT_FOUND');
-    const token = itemToken(exact);
-    requireValue(token, 'UPSTREAM_FORMAT');
-    url = await resolve(token);
-  }
-  return { url, headers: webHeaders(config, ctx.credentials.cookie), mode, file: stored };
+  const items = await directory(config, ctx, { parent: transferred.parentFileId });
+  const exact = items.find(item => itemId(item) === transferred.fileId);
+  requireValue(exact && !isDirectory(exact), 'NOT_FOUND');
+  const token = itemToken(exact);
+  requireValue(token, 'UPSTREAM_FORMAT');
+  const url = await resolve(token, 'play_url');
+  const downloadUrl = await resolve(token, 'download_url');
+  const headers = webHeaders(config, ctx.credentials.cookie);
+  return { parse: 0,
+    url: downloadUrl && downloadUrl !== url ? ['原画', downloadUrl, '流式', url] : url,
+    header: headers, headers };
 }
 
 function loginURL(url, base) {
@@ -629,9 +630,8 @@ function loginCancel(session) {
 
 function ordinaryProvider(config) {
   return {
-    id: config.id, credentialFields: { cookie: 'string' }, modes: ['streaming', 'download'],
+    id: config.id, credentialFields: { cookie: 'string' },
     list: (params, ctx) => list(config, params, ctx),
-    prepare: (params, ctx) => prepare(config, params, ctx),
     play: (params, ctx) => ordinaryPlay(config, params, ctx),
     refresh: (_params, ctx) => refresh(config, ctx),
     loginStart: (_params, ctx) => loginStart(config, ctx),

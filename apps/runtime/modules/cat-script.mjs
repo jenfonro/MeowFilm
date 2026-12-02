@@ -163,7 +163,7 @@ export function createCatScriptModule({ dataRoot, runtimeFactory = createCatRunt
         input.siteId.length <= 1024 && !/[\u0000-\u001f\u007f]/.test(input.siteId));
       if (input.generation !== undefined) integer(input.generation);
       requireValue(input.payload === undefined || object(input.payload));
-      return get().invoke({ ...input, payload: input.payload ?? {} }, { signal, ...(context.mediaPurpose === undefined ? {} : { mediaPurpose: context.mediaPurpose }) });
+      return get().invoke({ ...input, payload: input.payload ?? {} }, { signal });
     });
   method('probe', ['installationId', 'generation', 'siteId', 'siteApi', 'actions'], (input, signal) => {
     identifier(input.installationId);

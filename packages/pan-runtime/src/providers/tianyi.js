@@ -195,15 +195,6 @@ function encrypt(publicKey, value) {
   }
 }
 
-function fileReference(file) {
-  requireValue(file && file.kind === 'share');
-  for (const field of ['fileId', 'shareId', 'name', 'path', 'shareCode']) {
-    requireValue(typeof file[field] === 'string' && file[field].length > 0);
-  }
-  requireValue(typeof file.password === 'string' && file.path.startsWith('/') && !file.path.includes('\0'));
-  return file;
-}
-
 function size(value) {
   if (value === undefined || value === null) return {};
   const raw = text(value);
@@ -223,7 +214,6 @@ async function mediaURL(ctx, value) {
 export const tianyi = {
   id: 'tianyi',
   credentialFields: { cookie: 'string', username: 'string', password: 'string' },
-  modes: ['streaming', 'download'],
 
   async refresh({}, ctx) {
     if (!canLogin(ctx.credentials)) return confirmCookie(ctx);
@@ -299,8 +289,9 @@ export const tianyi = {
       emitted.add(fileId);
       const path = joinPath(parent, item.name);
       files.push({
-        name: item.name, path, ...size(item.size),
-        file: { kind: 'share', fileId, shareId, shareCode: parsed.id, password: parsed.password, name: item.name, path },
+        name: item.name, rawName: item.name, path,
+        playId: `${fileId}*${parsed.id}*${shareId}*${parsed.password}***${item.name}`,
+        ...size(item.size),
       });
     };
     if (info.isFolder === false || info.isFolder === 0 || info.isFolder === '0' || info.isFolder === 'false') {
@@ -308,15 +299,42 @@ export const tianyi = {
       addFile({ id: rootId, name: rootName, size: info.size }, '/');
       return { share: parsed, files };
     }
-    const queue = [{ id: rootId, path: rootName ? joinPath('/', rootName) : '/' }];
-    const directories = new Set([rootId]);
+    const first = await api(ctx, '/api/open/share/listShareDir.action', {
+      key: 'noCache', noCache: String(ctx.now()), shareId, fileId: rootId, shareDirFileId: rootId,
+      isFolder: 'true', iconOption: '5', shareMode: text(info.shareMode).trim() || '3',
+      pageNum: '1', pageSize: String(pageSize), orderBy: 'lastOpTime', descending: 'true',
+      ...(accessCode ? { accessCode } : {}),
+    });
+    const firstAO = record(first.value.fileListAO);
+    const firstPlain = firstAO.fileList;
+    const firstFolders = firstAO.folderList;
+    requireValue(Array.isArray(firstPlain) || Array.isArray(firstFolders), 'UPSTREAM_FORMAT');
+    requireValue((firstPlain == null || Array.isArray(firstPlain)) &&
+      (firstFolders == null || Array.isArray(firstFolders)), 'UPSTREAM_FORMAT');
+    const rootFolders = [
+      ...(firstFolders ?? []).map(item => ({ item: record(item), directory: true })),
+      ...(firstPlain ?? []).map(item => {
+        record(item);
+        const folder = item.isFolder ?? item.isfolder;
+        return { item, directory: folder === true || ['1', 'true'].includes(text(folder).trim()) };
+      }),
+    ].filter(entry => entry.directory);
+    const rootFiles = (firstPlain ?? []).filter(item => {
+      record(item);
+      const folder = item.isFolder ?? item.isfolder;
+      return !(folder === true || ['1', 'true'].includes(text(folder).trim()));
+    });
+    const unwrapped = rootFiles.length === 0 && rootFolders.length === 1;
+    const startId = unwrapped ? identity(rootFolders[0].item.id) : rootId;
+    const queue = [{ id: startId, path: unwrapped ? '/' : rootName ? joinPath('/', rootName) : '/' }];
+    const directories = new Set([startId]);
     let rootEmpty = false;
     for (let index = 0; index < queue.length; index++) {
       const current = queue[index];
       const seen = new Set();
       let total;
       for (let page = 1; ; page++) {
-        const { value } = await api(ctx, '/api/open/share/listShareDir.action', {
+        const { value } = page === 1 && current.id === rootId && !unwrapped ? first : await api(ctx, '/api/open/share/listShareDir.action', {
           key: 'noCache', noCache: String(ctx.now()), shareId, fileId: current.id, shareDirFileId: current.id,
           isFolder: 'true', iconOption: '5', shareMode: text(info.shareMode).trim() || '3',
           pageNum: String(page), pageSize: String(pageSize), orderBy: 'lastOpTime', descending: 'true',
@@ -369,34 +387,22 @@ export const tianyi = {
     return { share: parsed, files };
   },
 
-  async play({ file, mode }, ctx) {
-    requireValue(['streaming', 'download'].includes(mode), 'UNSUPPORTED_OPERATION');
-    fileReference(file);
-    const accessCode = file.password.trim();
+  async play({ id }, ctx) {
+    const marker = id.indexOf('***');
+    const name = marker < 0 ? '' : id.slice(marker + 3);
+    const parts = (marker < 0 ? id : id.slice(0, marker)).split('*');
+    requireValue(parts.length === 4 && parts[0] && parts[1] && parts[2] && name, 'INVALID_REQUEST');
+    const [fileId, shareCode, shareId, accessCode] = parts;
     for (const dt of ['1', '3']) {
-      const streaming = mode === 'streaming';
-      const { value, tooLarge } = await api(ctx, streaming
-        ? '/api/portal/getNewVlcVideoPlayUrl.action' : '/api/open/file/getFileDownloadUrl.action', {
-        shareId: file.shareId, fileId: file.fileId, dt,
-        ...(streaming ? { type: '4' } : accessCode ? { accessCode } : {}),
-      }, { mode });
-      if (tooLarge) {
-        requireValue(dt === '1', 'UPSTREAM_ERROR');
-        continue;
-      }
-      let link;
-      if (streaming) {
-        link = text(value.fileDownloadUrl).trim() || text(value.normal?.url).trim();
-      } else {
-        const nested = Object.hasOwn(value, 'data') ? value.data : value.Data;
-        const data = nested !== null && typeof nested === 'object' && !Array.isArray(nested) ? nested : value;
-        for (const field of ['fileDownloadUrl', 'downloadUrl', 'url', 'fileDownloadUrlHttp', 'fileDownloadUrlHttps']) {
-          const candidate = typeof data[field] === 'string' ? data[field].trim() : '';
-          if (candidate) { link = candidate; break; }
-        }
-      }
+      const { value, tooLarge } = await api(ctx, '/api/portal/getNewVlcVideoPlayUrl.action', {
+        shareId, fileId, dt, type: '4', ...(accessCode ? { accessCode } : {}),
+      }, { mode: 'streaming' });
+      if (tooLarge) continue;
+      const link = text(value.fileDownloadUrl).trim() || text(value.normal?.url).trim();
       requireValue(typeof link === 'string' && link.length > 0, 'UPSTREAM_FORMAT');
-      return { url: await mediaURL(ctx, link), headers: { 'User-Agent': ua }, mode, file };
+      const headers = { 'User-Agent': ua };
+      return { parse: 0, url: await mediaURL(ctx, link), header: headers, headers };
     }
+    throw new PanError('UPSTREAM_ERROR');
   },
 };

@@ -246,7 +246,6 @@ public struct FilmPlaybackRequest: Sendable {
 
     var value: RuntimeValue {
         var fields: RuntimeObject = [
-            "platform": .string("ios"),
             "entry": entry.wireValue,
         ]
         if let searchReference { fields["searchReference"] = searchReference }
@@ -457,6 +456,7 @@ public struct FilmDirectoryItem: Equatable, Sendable {
     public let airDate: String
     public let quality: String
     public let active: Bool
+    public let direct: RuntimeObject?
 
     init(_ value: RuntimeValue) throws {
         let fields = try value.filmRequiredObject()
@@ -475,6 +475,7 @@ public struct FilmDirectoryItem: Equatable, Sendable {
         airDate = fields["airDate"]?.filmText ?? ""
         quality = fields["quality"]?.filmText ?? ""
         active = fields["active"] == .bool(true)
+        direct = fields["direct"]?.filmObject
     }
 
     public var isPlayable: Bool { !id.hasPrefix("raw:") }
@@ -486,10 +487,9 @@ public struct FilmPlayerOption: Equatable, Sendable {
     public let active: Bool
 }
 
-public struct FilmAttemptInfo: Equatable, Sendable {
-    public let id: String
+public struct FilmPlayerCurrent: Equatable, Sendable {
+    public let occurrenceID: String
     public let candidateID: String
-    public let prepareOnly: Bool
     public let position: Double
     public let duration: Double
     public let paused: Bool
@@ -502,14 +502,13 @@ public struct FilmAttemptInfo: Equatable, Sendable {
     public let quality: String
     public let provider: String?
 
-    init?(_ value: RuntimeValue?, isCurrent: Bool) throws {
+    init?(_ value: RuntimeValue?) throws {
         guard let value, value != .null else { return nil }
         let fields = try value.filmRequiredObject()
-        id = try fields.filmString(isCurrent ? "attemptId" : "id")
+        occurrenceID = try fields.filmString("occurrenceId")
         candidateID = fields["candidateId"]?.filmText ?? ""
-        prepareOnly = !isCurrent && (fields["prepareOnly"] == .bool(true))
         position = fields["position"]?.filmNumber ?? 0
-        duration = isCurrent ? (fields["duration"]?.filmNumber ?? 0) : 0
+        duration = fields["duration"]?.filmNumber ?? 0
         paused = fields["paused"] == .bool(true)
         title = fields["title"]?.filmText ?? ""
         season = fields["season"]?.filmInteger
@@ -532,7 +531,8 @@ public struct FilmPlaybackSnapshot: Equatable, Sendable {
     public let errorStage: String?
     public let reportError: String?
     public let noSources: Bool
-    public let retryMediaAttemptID: String?
+    public let mode: String
+    public let canRetry: Bool
     public private(set) var work: FilmWorkSnapshot
 
     public private(set) var sourceSelectedID: String?
@@ -570,8 +570,7 @@ public struct FilmPlaybackSnapshot: Equatable, Sendable {
     public let activePan: String
     public let availableQualities: [FilmPlayerOption]
     public let availablePans: [FilmPlayerOption]
-    public let attempt: FilmAttemptInfo?
-    public let current: FilmAttemptInfo?
+    public let current: FilmPlayerCurrent?
 
     public init(value: RuntimeValue) throws {
         let fields = try value.filmRequiredObject()
@@ -588,7 +587,6 @@ public struct FilmPlaybackSnapshot: Equatable, Sendable {
         errorStage = fields["errorStage"]?.filmText.flatMap { $0.isEmpty ? nil : $0 }
         reportError = fields["reportError"]?.filmText.flatMap { $0.isEmpty ? nil : $0 }
         noSources = fields["noSources"] == .bool(true)
-        retryMediaAttemptID = fields["retryMediaAttemptId"]?.filmText.flatMap { $0.isEmpty ? nil : $0 }
         work = try FilmWorkSnapshot(fields.filmValue("work"))
 
         let sm = try fields.filmValue("sourceMenu").filmRequiredObject()
@@ -665,6 +663,8 @@ public struct FilmPlaybackSnapshot: Equatable, Sendable {
         activeEpisodeLabel = pl["activeEpisodeLabel"]?.filmText ?? ""
         activeQuality = pl["activeQuality"]?.filmText ?? ""
         activePan = pl["activePan"]?.filmText ?? ""
+        mode = pl["mode"]?.filmText ?? "smart"
+        canRetry = pl["canRetry"] == .bool(true)
         availableQualities = try (pl["availableQualities"]?.filmArray ?? []).map { raw in
             let q = try raw.filmRequiredObject()
             return FilmPlayerOption(
@@ -681,8 +681,7 @@ public struct FilmPlaybackSnapshot: Equatable, Sendable {
                 active: p["active"] == .bool(true)
             )
         }
-        attempt = try FilmAttemptInfo(pl["attempt"], isCurrent: false)
-        current = try FilmAttemptInfo(pl["current"], isCurrent: true)
+        current = try FilmPlayerCurrent(pl["current"])
     }
 
     func retainingLoadedPresentation(_ previous: Self?) -> Self {
@@ -709,7 +708,6 @@ public struct FilmPlaybackSnapshot: Equatable, Sendable {
         errorStage == other.errorStage &&
         reportError == other.reportError &&
         noSources == other.noSources &&
-        retryMediaAttemptID == other.retryMediaAttemptID &&
         work == other.work &&
         sourceSelectedID == other.sourceSelectedID &&
         sourcePlaceholder == other.sourcePlaceholder &&
@@ -741,44 +739,45 @@ public struct FilmPlaybackSnapshot: Equatable, Sendable {
         activeEpisodeLabel == other.activeEpisodeLabel &&
         activeQuality == other.activeQuality &&
         activePan == other.activePan &&
+        mode == other.mode &&
+        canRetry == other.canRetry &&
         availableQualities == other.availableQualities &&
         availablePans == other.availablePans &&
-        attempt == other.attempt &&
-        current?.id == other.current?.id &&
+        current?.occurrenceID == other.current?.occurrenceID &&
         current?.candidateID == other.current?.candidateID
     }
 }
 
-/// Sensitive input: consumed by the native media owner, never ordinary presentation.
-public struct FilmPlaybackMediaInput: Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+public struct FilmPlayResolution: Sendable {
     public let sessionID: UUID
-    public let attemptID: String
-    public let resourceID: String
-    public let url: URL
-    public let format: String?
-    public let drm: RuntimeValue?
-    public let title: String
-    public let position: Double
-    public let paused: Bool
+    public let occurrenceID: String
+    public let candidateID: String
+    public let mode: String
+    public let play: RuntimeValue
+    public let sourceInfo: RuntimeObject
+    public let resumePosition: Double
+    public let snapshot: FilmPlaybackSnapshot
 
-    init(value: RuntimeValue, sessionID: UUID, attemptID: String) throws {
+    public init(value: RuntimeValue) throws {
         let fields = try value.filmRequiredObject()
-        resourceID = try fields.filmString("id")
-        guard !resourceID.isEmpty, try fields.filmString("attemptId") == attemptID,
-              let url = URL(string: try fields.filmString("url")),
-              ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
-              url.host?.isEmpty == false else { throw FilmPlaybackError.invalidResponse }
-        self.sessionID = sessionID; self.attemptID = attemptID; self.url = url
-        format = fields["format"]?.filmText
-        drm = fields["drm"]; title = try fields.filmString("title")
-        position = try fields.filmNumber("position"); paused = try fields.filmBool("paused")
+        guard let sessionID = UUID(uuidString: try fields.filmString("sessionId")),
+              let position = fields["resumePosition"]?.filmNumber, position.isFinite, position >= 0 else {
+            throw FilmPlaybackError.invalidResponse
+        }
+        self.sessionID = sessionID
+        occurrenceID = try fields.filmString("occurrenceId")
+        candidateID = try fields.filmString("candidateId")
+        mode = try fields.filmString("mode")
+        play = try fields.filmValue("play")
+        sourceInfo = try fields.filmValue("sourceInfo").filmRequiredObject()
+        resumePosition = position
+        snapshot = try FilmPlaybackSnapshot(value: fields.filmValue("snapshot"))
+        guard snapshot.sessionID == sessionID, snapshot.current?.occurrenceID == occurrenceID,
+              snapshot.current?.candidateID == candidateID else { throw FilmPlaybackError.invalidResponse }
     }
-
-    public var description: String { "FilmPlaybackMediaInput(redacted)" }
-    public var debugDescription: String { description }
-    public var customMirror: Mirror { Mirror(self, children: ["attemptID": attemptID]) }
 }
 
+/// Sensitive input: consumed by the native media owner, never ordinary presentation.
 public struct FilmPlaybackError: Error, Equatable, Sendable, LocalizedError {
     public let code: String
     public init(code: String) { self.code = code }
@@ -809,6 +808,7 @@ public struct FilmPlaybackError: Error, Equatable, Sendable, LocalizedError {
         case "MEDIA_HTTP_TRUNCATED", "MEDIA_READ_TRUNCATED": "媒体响应不完整"
         case "MEDIA_RESOURCE_REVOKED", "MEDIA_READ_REVOKED": "媒体授权已失效"
         case "MEDIA_INPUT_INVALID", "MEDIA_INVALID_REQUEST": "媒体请求无效"
+        case "MEDIA_DRM_UNSUPPORTED": "当前媒体加密方式不受支持"
         case "MEDIA_FORMAT_UNSUPPORTED", "MEDIA_HTTP_FORMAT_UNSUPPORTED", "MEDIA_READ_FORMAT_UNSUPPORTED": "媒体格式不受支持"
         case "MEDIA_DECODING_FAILED": "媒体解码失败"
         case "MEDIA_OUTPUT_FAILED", "MEDIA_PLAYBACK_FAILED": "媒体播放失败"

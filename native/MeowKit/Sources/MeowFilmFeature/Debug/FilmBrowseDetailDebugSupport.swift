@@ -12,7 +12,7 @@ public extension FilmPlaybackModel {
         let stateStr: String
         switch playbackStatus {
         case .idle: stateStr = "stopped"
-        case .loading, .searching, .preparing, .prepared, .buffering: stateStr = "buffering"
+        case .loading, .searching, .preparing, .buffering: stateStr = "buffering"
         case .playing: stateStr = "playing"
         case .paused: stateStr = "paused"
         case .ended: stateStr = "ended"
@@ -180,7 +180,7 @@ public extension FilmPlaybackModel {
         case "pip_stop":
             stopPictureInPicture()
         case "retry":
-            guard let task = retryMedia(attemptID: params["attemptId"]?.stringValue) else {
+            guard let task = retryMedia() else {
                 throw DebugAPIError.invalidState("No retryable film media attempt")
             }
             await task.value

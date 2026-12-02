@@ -4,13 +4,12 @@ import { isSmartSiteAllowed, normalizePreferences, readPreferences } from './pol
 import { createFilmCatalog } from './catalog.js';
 import { createSnapshotStream } from '@meowfilm/runtime-bridge/sse';
 import { clone, codeOf, fail, fields, identity, isIdentifier, object, requireValue, text } from './identity.js';
-import { addressLifetime, cancelled, manualIdentity } from './session-helpers.js';
+import { cancelled, manualIdentity } from './session-helpers.js';
 import { createSessionMetadata } from './session-metadata.js';
 import { createSessionSnapshot } from './session-snapshot.js';
 import { createSessionBrowsing } from './session-browsing.js';
 import { createSessionCandidates } from './session-candidates.js';
 import { createSessionSelection } from './session-selection.js';
-import { createSessionPrefetch } from './session-prefetch.js';
 import { createSessionLifecycle } from './session-lifecycle.js';
 import { createSessionCommands } from './session-commands.js';
 
@@ -18,7 +17,7 @@ import { createSessionCommands } from './session-commands.js';
 export function createPlaybackService({
   data,
   library,
-  media,
+  streamCleaner,
   rules,
   sourceRegistry,
   catalog = createFilmCatalog(),
@@ -129,16 +128,6 @@ export function createPlaybackService({
     return Boolean(current && isSmartSiteAllowed(current, preferences()));
   }
 
-  function preparedValid(value) {
-    return Boolean(value?.descriptor && !value.resourceReleased && Date.now() < (Number.isFinite(value.descriptor.expiresAt)
-      ? Math.min(value.descriptor.expiresAt, value.preparedAt + addressLifetime) : value.preparedAt + addressLifetime));
-  }
-
-  async function retire(session, value) {
-    await media.release(value.resource.id);
-    session.leases.delete(value.id);
-  }
-
   function currentManual(session, value) {
     return library.read().manual.find(row => row?.id === value.manualId && row.enabled !== false &&
       row.targetId === session.targetId && manualIdentity(row) === value.manualIdentity);
@@ -154,19 +143,18 @@ export function createPlaybackService({
   }
 
   const ctx = {
-    data, library, media, rules, sourceRegistry, catalog, debug,
+    data, library, streamCleaner, rules, sourceRegistry, catalog, debug,
     sessions, sessionsByKey, episodeMaps,
     isClosed: () => closed,
     preferences, get, tracked, calculate, cancelCalculations, publish, detached,
     valid, runIO, currentSource, sourceAllowed, smartSourceAllowed,
-    preparedValid, retire, currentManual, excluded, selectionError,
+    currentManual, excluded, selectionError,
   };
 
   ctx.metadata = createSessionMetadata(ctx);
   ctx.browsing = createSessionBrowsing(ctx);
   ctx.candidates = createSessionCandidates(ctx);
   ctx.selection = createSessionSelection(ctx);
-  ctx.prefetch = createSessionPrefetch(ctx);
   ctx.snapshot = createSessionSnapshot(ctx);
   ctx.lifecycle = createSessionLifecycle(ctx);
   ctx.commands = createSessionCommands(ctx);
@@ -186,7 +174,12 @@ export function createPlaybackService({
     const policyFields = ['ruleOrder', 'panOrder', 'keywords', 'siteCleanKeywords'];
     const policyChanged = !isDeepStrictEqual(fields(previous, policyFields), fields(next, policyFields));
     for (const session of sessions.values()) {
-      if (policyChanged) await ctx.prefetch.refreshEligibility(session);
+      if (policyChanged) {
+        for (const candidate of session.candidates.values()) {
+          if (!ctx.candidates.candidateAllowed(session, candidate)) session.excluded.add(candidate.id);
+        }
+        publish(session);
+      }
       else publish(session);
     }
   }
@@ -207,9 +200,12 @@ export function createPlaybackService({
   return {
     open: (...args) => tracked(ctx.lifecycle.open(...args)),
     command: ctx.commands.command,
-    attempt: ctx.commands.attempt,
+    searchUpdate: input => ctx.commands.searchUpdate(input),
+    resolvePlay: (input, options) => ctx.selection.resolvePlay(input, options),
     release: input => ctx.lifecycle.releaseSession(get(input.sessionId), input),
-    releaseMedia: ctx.commands.releaseMedia,
+    reportProgress: (input, options) => ctx.commands.reportProgress(input, options),
+    blockSource: (input, options) => ctx.commands.blockSource(input, options),
+    recognizeMediaChapters: (input, options) => ctx.commands.recognizeMediaChapters(input, options),
     events,
     snapshot: input => ctx.snapshot.build(get(input.sessionId)),
     settings() { return clone(preferences()); },

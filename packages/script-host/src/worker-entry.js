@@ -1,6 +1,5 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import { CatSession } from './cat-session.js';
-import { ownedExtension } from './cat-output.js';
 import { decodeWorkerPayload, encodeWorkerPayload, event, failure, response, validateMessage } from './worker-protocol.js';
 import { clone, fault, safeError } from './errors.js';
 
@@ -36,11 +35,7 @@ function makeCancellable(message, start) {
 }
 
 function catResult(value, newProxies) {
-  return {
-    result: value && typeof value === 'object' && value[ownedExtension] ? { ...value } : value,
-    newProxies: newProxies ?? [],
-    ...(value && typeof value === 'object' && value[ownedExtension] ? { owned: true } : {}),
-  };
+  return { result: value, newProxies: newProxies ?? [] };
 }
 
 function catEvent(session) {
@@ -186,17 +181,6 @@ parentPort.on('message', raw => {
           return import('./cat-management.js').then(({ syncCatManagement }) =>
             syncCatManagement(session, message.params.input, { signal }));
         });
-      case 'enhanceM3U8': {
-        const session = sessionFor(message.params);
-        const value = message.params.value;
-        if (message.params.owned && value && typeof value === 'object')
-          Object.defineProperty(value, ownedExtension, { value: true });
-        return makeCancellable(message, signal =>
-          session.enhanceM3U8(value, {
-            owned: Boolean(message.params.owned), signal,
-          })).then(value =>
-            catResult(session.enhanceResult(value), session.takeNewProxies()));
-      }
       case 'stop': {
         const session = sessionFor(message.params);
         await session.stop(message.params.reason ? fault(message.params.reason) : undefined);

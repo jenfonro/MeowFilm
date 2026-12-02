@@ -1,27 +1,53 @@
-Windows FilmKernel - additional third-party notices
-===================================================
+Windows MpvKernel - additional third-party notices
+=================================================
 
-This file preserves dependency copyright notices, distinct license wording
-and exceptions for the sources identified in LICENSES/NOTICE.md. Layout and
-comment delimiters are organized here; full upstream license-file hashes
-are recorded in film-kernel.lock.json. This file is not an upstream LICENSE
-file and its own hash is not an upstream license hash.
+This file preserves copyright notices, distinct license wording and exceptions
+for the Windows libmpv-2.dll dependency closure. Shared license bodies remain
+in their existing files under LICENSES/. Archive, source-tree and upstream
+license-file hashes are recorded in
+apps/windows/native/MpvKernel/mpv-kernel.lock.json. This organized notice is
+not an upstream license file.
 
-The following existing files in this same license bundle supply shared terms:
-- GPL-3.0-only.txt and GPL-2.0-only.txt: GPLv3 and GPLv2, respectively.
-- LGPL-2.1-only.txt and LGPL-3.0-only.txt: LGPLv2.1 and LGPLv3.
-- Apache-2.0.txt: Apache License 2.0.
-- npm-node-compat-ISC.txt: ISC permission and disclaimer.
-- npm-node-compat-BSD-3-Clause.txt: standard BSD-3-Clause permission/disclaimer.
-- libxml2-MIT.txt: standard MIT permission/disclaimer, plus libxml2 exceptions.
-- SkiaSharp-THIRD-PARTY-NOTICES.txt, HarfBuzz section: Old MIT terms.
-- zlib-LICENSE.txt, FFmpeg-LICENSE.md and FFmpeg-IJG-NOTICE.txt: unchanged
-  shared zlib, FFmpeg overview and Independent JPEG Group notices.
+Shared bodies: Apache-2.0.txt; GPL-3.0-only.txt; LGPL-2.1-only.txt and
+LGPL-3.0-only.txt; npm-node-compat-ISC.txt; npm-node-compat-BSD-3-Clause.txt;
+libxml2-MIT.txt; zlib-LICENSE.txt; dav1d-BSD-2-Clause.txt; and the HarfBuzz
+and FreeType sections of SkiaSharp-THIRD-PARTY-NOTICES.txt. References to these
+bodies apply with the corresponding component copyrights below, and do not
+replace them with the copyright of an unrelated package.
 
-References to these shared terms below include the component copyrights here;
-they do not assign the other component's copyright to this code, narrow an
-"or later" grant, or change the upstream alternative-license options.
+mpv 0.42.0 - LGPL-2.1-or-later
+==============================
 
+mpv authors and contributors; mpv is a fork of mplayer2 and MPlayer.
+The locked upstream Copyright file describes per-file grants and LGPL mode.
+This library is configured with -Dgpl=false -Dlibmpv=true -Dcplayer=false.
+LICENSE.LGPL is checked against the source lock; the shared LGPL body is
+LGPL-2.1-only.txt. The configure switch does not itself create a license grant.
+
+FFmpeg 8.1.2 - LGPL-2.1-or-later
+================================
+
+FFmpeg contributors. FFmpeg-LICENSE.md, FFmpeg-IJG-NOTICE.txt,
+LGPL-2.1-only.txt and zlib-LICENSE.txt preserve the common notices.
+The build enables HLS/DASH demuxing, HTTP(S) transport and Windows SChannel;
+it excludes GPL and nonfree components. The local response-file build patch
+is identified in the lock.
+
+libplacebo 7.387.0 - LGPL-2.1-or-later
+======================================
+
+libplacebo authors and contributors.
+The locked source grants LGPL version 2.1 or (at your option) any later
+version. License bodies: LGPL-2.1-only.txt and LGPL-3.0-only.txt.
+D3D11, shaderc and Dolby Vision processing are enabled. SPIRV-Cross static
+pkg-config metadata is prepared by the build recipe; no libplacebo source
+patch is applied by this lock.
+
+bzip2/libbzip2 1.0.8
+====================
+
+The complete unchanged upstream LICENSE is supplied in bzip2-LICENSE.txt.
+Its bytes match the bzip2 license hash in mpv-kernel.lock.json.
 
 libass 0.17.4 - ISC
 ===================
@@ -43,80 +69,28 @@ Copyright (C) Andreas Röver <roever at users dot sf dot net>
 zlib permission and disclaimer: zlib-LICENSE.txt.
 The locked LICENCE uses the same zlib wording; no second zlib body is added.
 
-
-bzip2/libbzip2 1.0.8
-====================
-
-
---------------------------------------------------------------------------
-
-This program, "bzip2", the associated library "libbzip2", and all
-documentation, are copyright (C) 1996-2019 Julian R Seward.  All
-rights reserved.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions
-are met:
-
-1. Redistributions of source code must retain the above copyright
-   notice, this list of conditions and the following disclaimer.
-
-2. The origin of this software must not be misrepresented; you must
-   not claim that you wrote the original software.  If you use this
-   software in a product, an acknowledgment in the product
-   documentation would be appreciated but is not required.
-
-3. Altered source versions must be plainly marked as such, and must
-   not be misrepresented as being the original software.
-
-4. The name of the author may not be used to endorse or promote
-   products derived from this software without specific prior written
-   permission.
-
-THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS
-OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
-WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY
-DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
-DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE
-GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
-WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
-NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
-SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-
-Julian Seward, jseward@acm.org
-bzip2/libbzip2 version 1.0.8 of 13 July 2019
-
---------------------------------------------------------------------------
-
-
 dav1d 1.5.3 - BSD-2-Clause
 ==========================
 
-Copyright © 2018-2025, VideoLAN and dav1d authors
-All rights reserved.
+Copyright © 2018-2025, VideoLAN and dav1d authors. All rights reserved.
+The complete BSD-2-Clause permission and disclaimer are in
+dav1d-BSD-2-Clause.txt (shared with iOS); the current copyright above applies
+to this locked 1.5.3 build in addition to the earlier copyright in that body.
 
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are met:
+zlib 1.3.1 - zlib
+=================
 
-1. Redistributions of source code must retain the above copyright notice, this
-   list of conditions and the following disclaimer.
+Copyright (C) 1995-2024 Jean-loup Gailly and Mark Adler.
+The common permission and disclaimer are in zlib-LICENSE.txt.
 
-2. Redistributions in binary form must reproduce the above copyright notice,
-   this list of conditions and the following disclaimer in the documentation
-   and/or other materials provided with the distribution.
+libxml2 2.14.6 - MIT
+====================
 
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
-ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
-WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
-DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR
-ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
-(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
-LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
-ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
-(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
-SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+Copyright (C) 1998-2012 Daniel Veillard. All Rights Reserved.
+Copyright (C) The Libxml2 Contributors.
+The permission, disclaimer and additional libxml2 notices are in
+libxml2-MIT.txt; the lock preserves the current upstream Copyright file.
+
 
 
 HarfBuzz 11.5.1 - Old MIT and Microsoft USE
@@ -154,17 +128,18 @@ src/ms-use/COPYING:
 Copyright (c) Microsoft Corporation.
 MIT permission and disclaimer: libxml2-MIT.txt.
 
-
 FreeType 2.14.1 - license selection and contributed files
 =========================================================
 
 Copyright (C) 1996-2025 by David Turner, Robert Wilhelm, and Werner Lemberg.
 
-For this GPLv3 film derivative the GPL-2.0-or-later option offered by the
-locked LICENSE.TXT is selected. The existing GPL-2.0-only.txt and
-GPL-3.0-only.txt supply the license bodies; the filenames do not remove
-FreeType's "any later version" option. The alternative FTL text need not be
-copied again (an earlier copy also exists in SkiaSharp's upstream notices).
+The FreeType License (FTL) option in the locked LICENSE.TXT is selected.
+Its common permission body appears in SkiaSharp-THIRD-PARTY-NOTICES.txt,
+under "The FreeType Project LICENSE" (2006-Jan-27). The current upstream
+FTL text updates the project's web address to https://freetype.org;
+the locked docs/FTL.TXT hash identifies that upstream version.
+Portions of this software are copyright © 2025 The FreeType Project
+(https://freetype.org). All rights reserved.
 
 The BDF and PCF drivers and fthash retain their separate contributed licenses.
 
@@ -226,7 +201,6 @@ There's ABSOLUTELY NO WARRANTY, express or implied.
 
 (This is a heavily cut-down "BSD license".)
 
-
 FriBidi 1.0.16 - LGPL-2.1-or-later
 ==================================
 
@@ -238,8 +212,32 @@ The library source grants LGPL version 2.1 or (at your option) any later
 version. License bodies: LGPL-2.1-only.txt and LGPL-3.0-only.txt.
 Full per-file copyrights remain in the corresponding pinned source.
 
+shaderc v2025.5 and SPIRV-Tools v2025.5 - Apache-2.0
+===================================================
 
-glslang 15.1.0 - upstream mixed licenses and exceptions
+Copyright 2015 The Shaderc Authors. All rights reserved.
+Shaderc's AUTHORS file identifies Google Inc.
+SPIRV-Tools source copyright notices include Copyright (c) 2016 Google Inc.
+The unchanged Apache-2.0 body is in Apache-2.0.txt.
+
+SPIRV-Headers v2025.5 and Vulkan-Headers vulkan-sdk-1.4.309.0
+===========================================================
+
+SPIRV-Headers: Copyright (c) 2015-2024 The Khronos Group Inc.
+The generated SPIR-V headers retain the Khronos Materials permission,
+MODIFICATIONS/registry notice and disclaimer reproduced in the glslang
+preprocessor section below. The spir-v.xml file uses standard MIT terms
+without that modification clause; the shared body is in libxml2-MIT.txt.
+The source lock retains the full upstream LICENSE and per-file notices.
+
+Vulkan-Headers: Copyright 2015-2023 The Khronos Group Inc.
+The locked LICENSE.md describes Apache-2.0 OR MIT for the included headers;
+this build selects Apache-2.0, whose body is in Apache-2.0.txt. The exception
+for the build tool parse_dependency.py does not change the header license.
+
+
+
+glslang 16.0.0 - upstream mixed licenses and exceptions
 =======================================================
 
 Here, glslang proper means core GLSL parsing, HLSL parsing, and SPIR-V code
@@ -256,9 +254,6 @@ Other parts, outside of glslang proper, include:
 
 - update_glslang_sources.py, which is not part of the project proper and does
   not need to be used.
-
-- the SPIR-V "remapper", which is optional, but has the same license as
-  glslang proper
 
 - Google tests and SPIR-V tools, and anything in the external subdirectory
   are external and optional; see them for their respective licenses.
@@ -314,7 +309,7 @@ elsewhere in this bundle rather than duplicated:
 
 2-Clause BSD License:
 Copyright 2020 The Khronos Group Inc
-Permission and disclaimer: the dav1d BSD-2-Clause text above.
+Permission and disclaimer: dav1d-BSD-2-Clause.txt with the Khronos copyright above.
 
 The MIT License:
 Copyright 2020 The Khronos Group Inc
@@ -420,7 +415,6 @@ This header uses standard MIT terms for the "Materials", without the
 MODIFICATIONS clause above; the standard permission/disclaimer are supplied
 in libxml2-MIT.txt. Full notices remain in the fixed source.
 
-
 SPIRV-Cross vulkan-sdk-1.4.309.0
 ================================
 
@@ -435,38 +429,6 @@ Copyright (c) 2014-2024 The Khronos Group Inc.
 Their permission and disclaimer, including the MODIFICATIONS/registry clause,
 are the Khronos "Materials" terms in the glslang preprocessor notice above;
 they are not relicensed as Apache by this notice.
-
-
-fast_float 97b54ca9e75f5303507699d27c6b4f4efe4641a1
-===================================================
-
-Copyright 2021 The fast_float authors
-
-Apache-2.0 is selected from the upstream Apache-2.0 OR MIT OR BSL-1.0 options.
-The complete Apache terms are supplied in Apache-2.0.txt. The upstream notice:
-
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
-
-
-libplacebo 7.387.0 - LGPL-2.1-or-later
-======================================
-
-libplacebo authors and contributors.
-The locked source grants LGPL version 2.1 or (at your option) any later
-version. License bodies: LGPL-2.1-only.txt and LGPL-3.0-only.txt. The project
-is an independently linked library; this does not link or distribute mpv.
-The local D3D11 build adaptation is identified in film-kernel.lock.json.
-
 
 XZ Utils 5.8.1 - liblzma under 0BSD
 ===================================
@@ -491,22 +453,6 @@ LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT,
 NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
 CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
-
-Pallets build-only dependencies - BSD-3-Clause
-==============================================
-
-Jinja 15206881c006c79667fe5154fe80c01c65410679:
-Copyright 2007 Pallets
-
-MarkupSafe 297fc8e356e6836a62087949245d09a28e9f1b13:
-Copyright 2010 Pallets
-
-Both locked LICENSE.txt files use the standard BSD-3-Clause wording supplied
-in npm-node-compat-BSD-3-Clause.txt. The copyright notices above apply with
-those terms. These are the build-time Jinja/MarkupSafe sources, not Python
-code shipped or started by the Windows film application.
-
-
 LLVM-MinGW 20261104 - LLVM 23.1.5 runtimes
 ==========================================
 
@@ -521,8 +467,10 @@ Original upstream LICENSE.TXT SHA-256 identities (not hashes of this excerpt):
 The LLVM Project, compiler-rt, libc++, libc++abi and libunwind use Apache-2.0
 WITH LLVM-exception. Apache-2.0.txt supplies the unmodified Apache body; the
 LLVM exception and upstream third-party qualification are retained below.
-Actual linked runtime archives and per-file exceptions still require the
-Windows build receipt/link-map check, not an assumption from the tool name.
+The current build links libc++.a, libc++abi.a and libunwind.a statically.
+The completed DLL receipt records system DLL imports, with no libc++ or
+libunwind DLL import; runtime archive/tool identities are in dependency
+receipts. Static runtime code retains the terms below.
 
 ---- LLVM Exceptions to the Apache 2.0 License ----
 
@@ -630,3 +578,10 @@ The same MIT permission/disclaimer is supplied in winpthreads-LICENSE.txt.
 These notices supplement, and do not change, the Windows music toolchain
 notices. The actual compiler/runtime versions and included source portions
 must be checked against the final Windows build receipt.
+
+Jinja and MarkupSafe are build-only Python inputs, not Python code or DLLs
+shipped with the application. Their source licenses remain checked by the
+lock. The final DLL build receipt identifies the actual linked output;
+this notice does not assert that a build proves playback acceptance or
+redistribution compliance. Applicable corresponding-source and relinking
+obligations remain, and redistributionPermissionVerified stays false.

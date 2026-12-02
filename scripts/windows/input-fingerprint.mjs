@@ -17,6 +17,7 @@ export function isWindowsBuildInput(path) {
     ['package.json', 'package-lock.json', '.gitattributes', '.gitignore', 'build-windows.ps1'].includes(path)
     || isWindowsSource(path)
     || path.startsWith('native/JavaScript/')
+    || path.startsWith('apps/windows/native/MpvKernel/')
     || licenseFiles.some(name => path === `LICENSES/${name}`)
     || path === 'scripts/script-host-native.json'
   );

@@ -1,6 +1,7 @@
 import { performance } from 'node:perf_hooks';
 import { ScriptHostError } from '@meowfilm/script-host';
 import { isRawJSON } from '@meowfilm/runtime-bridge/json';
+import { parseShare } from '@meowfilm/runtime-bridge/pan-resource';
 import { canonicalJSON } from './json-canonical.mjs';
 
 const MAX_NAVIGATION_PAGES = 64;
@@ -78,7 +79,7 @@ function playCandidates(value) {
     const subBlocks = split && block.includes('|||') ? block.split('|||') : [block];
     for (let j = 0; j < Math.max(subFlags.length, subBlocks.length); j++) {
       const label = j < subFlags.length && subFlags[j].trim().length > 0 ? subFlags[j].trim() : flag;
-      const line = j < subBlocks.length ? subBlocks[j].split('#')[0].trim() : '';
+      const line = j < subBlocks.length ? subBlocks[j].split(/#(?!\/(?:m|w|p)\/i\/)/)[0].trim() : '';
       const separator = line.indexOf('$');
       const id = (separator < 0 ? line : line.slice(separator + 1)).trim();
       if (id.length === 0) continue;
@@ -96,19 +97,11 @@ function playUrl(value) {
   for (const item of [prop(value, 'url'), prop(value, 'playUrl'), prop(data, 'url')]) {
     if (typeof item === 'string' && item.trim().length > 0) return item.trim();
     if (!Array.isArray(item)) continue;
-    const strings = item
-      .filter(part => typeof part === 'string')
-      .map(part => part.trim())
-      .filter(part => part.length > 0);
-    let url;
-    for (let i = strings.length - 1; i >= 0; i--) {
-      if (/^https?:\/\//i.test(strings[i])) {
-        url = strings[i];
-        break;
-      }
+    for (let i = 1; i < item.length; i += 2) {
+      if (typeof item[i] === 'string' && /^https?:\/\//i.test(item[i].trim())) return item[i].trim();
     }
-    url ??= strings[0];
-    if (url !== undefined) return url;
+    const strings = item.filter(part => typeof part === 'string').map(part => part.trim()).filter(Boolean);
+    if (strings.length) return strings[0];
   }
   return '';
 }
@@ -355,7 +348,7 @@ export async function runCatSourceProbe({ invoke, actions, siteApi = '', signal,
         const reply = await call('play', { flag: candidate.flag, id: candidate.id, siteApi });
         if (reply === null) continue;
         const url = playUrl(reply);
-        if (url.startsWith('meow.pan.v1.')) {
+        if (parseShare(url)) {
           // A host-owned pan resource is a resolver input, not a resolved media address.
           addStep('play', 'unsupported', 'PAN_RESOLVER_UNAVAILABLE');
           continue;

@@ -1,4 +1,5 @@
 import { providerFamily, qualityKey } from './rules.js';
+import { parseShare } from '@meowfilm/runtime-bridge/pan-resource';
 
 const ruleOrder = ['quality', 'pan', 'keyword'];
 const panOrder = ['yidong', 'tianyi', 'quark', 'uc', 'baidu'];
@@ -197,7 +198,7 @@ export function isCandidateAllowed(candidate, {
   sourceFilter = null,
 } = {}) {
   if (!candidate || !matchesConstraint(candidate, constraint) || isExcluded(candidate, excluded)) return false;
-  if (candidate.share && !candidate.file) return false;
+  if (candidate.share && parseShare(candidate.playId) !== null) return false;
   if (kind === 'movie' && candidate.eligible === false) return false;
   if (sourceFilter) {
     if (sourceFilter.sourceKey && candidate.source?.key !== sourceFilter.sourceKey) return false;

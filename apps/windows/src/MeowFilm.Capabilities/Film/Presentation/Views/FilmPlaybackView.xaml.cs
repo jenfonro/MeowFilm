@@ -27,12 +27,12 @@ public partial class FilmPlaybackView : UserControl
     private CancellationTokenSource? blockConfirmLifetime;
     private DesktopWindow? playerWindow;
     private bool pip, selectingControl, projectingSources, controlsSynced;
-    private int rateIndex = 2, aspectIndex;
     private FilmVideoSurface? mediaSurface;
     private Point? swipeStart;
     private long lastSwipe;
     private long rateGeneration, aspectGeneration;
     private string? seekingIdentity;
+    private Slider? seekingSlider;
     private string? controlsIdentity;
 
     public FilmPlaybackPage? Page => boundPage;
@@ -143,9 +143,13 @@ public partial class FilmPlaybackView : UserControl
             if (!restoringPage && DesktopVisual.IsVisible(this) && boundPage is { } page)
                 page.RecommendationOffset = RelatedScroll.HorizontalOffset;
         };
-        SeekSlider.AddHandler(PointerPressedEvent, new PointerEventHandler(Seek_Begin), true);
-        SeekSlider.AddHandler(PointerReleasedEvent, new PointerEventHandler(Seek_End), true);
-        SeekSlider.AddHandler(PointerCaptureLostEvent, new PointerEventHandler(Seek_CaptureLost), true);
+        foreach (var slider in new Slider[] { SeekSlider, ShortVideoSeek })
+        {
+            slider.AddHandler(PointerPressedEvent, new PointerEventHandler(Seek_Begin), true);
+            slider.AddHandler(PointerReleasedEvent, new PointerEventHandler(Seek_End), true);
+            slider.AddHandler(PointerCaptureLostEvent, new PointerEventHandler(Seek_CaptureLost), true);
+        }
+        InitializePlayerControls();
     }
 
     private void RememberPagePosition()
@@ -218,7 +222,7 @@ public partial class FilmPlaybackView : UserControl
             return;
         }
         if (!ReferenceEquals(sender, boundPage)) return;
-        if (e.PropertyName is nameof(FilmPlaybackPage.Position) or nameof(FilmPlaybackPage.Duration))
+        if (e.PropertyName is nameof(FilmPlaybackPage.Position) or nameof(FilmPlaybackPage.Duration) or nameof(FilmPlaybackPage.BufferedFraction))
         {
             UpdatePlayerProgress();
             return;
@@ -244,7 +248,10 @@ public partial class FilmPlaybackView : UserControl
         if (e.PropertyName is nameof(FilmPlaybackPage.MediaView) or nameof(FilmPlaybackPage.MediaIdentity) or
             nameof(FilmPlaybackPage.OwnsNativeMedia) || string.IsNullOrEmpty(e.PropertyName)) UpdateMedia();
         else if (e.PropertyName is nameof(FilmPlaybackPage.IsPlaying) or nameof(FilmPlaybackPage.PlayerBusy) or
-            nameof(FilmPlaybackPage.PlayerBuffering) or
+            nameof(FilmPlaybackPage.PlayerBuffering) or nameof(FilmPlaybackPage.ShortVideo) or
+            nameof(FilmPlaybackPage.PlayerStageProgress) or nameof(FilmPlaybackPage.PlayerStatusVisible) or
+            nameof(FilmPlaybackPage.PlayerStatusText) or nameof(FilmPlaybackPage.PlayerRecoveryActionsVisible) or nameof(FilmPlaybackPage.ExecutionFailed) or nameof(FilmPlaybackPage.ConnectionFailed) or
+            nameof(FilmPlaybackPage.SkipIntroVisible) or nameof(FilmPlaybackPage.SkipOutroVisible) or
             nameof(FilmPlaybackPage.Volume) or nameof(FilmPlaybackPage.CanRetryMedia) or nameof(FilmPlaybackPage.NoOutput) or
             nameof(FilmPlaybackPage.PlayerPanLabel) or nameof(FilmPlaybackPage.PlayerQualityLabel) or
             nameof(FilmPlaybackPage.OverviewExpanded) or nameof(FilmPlaybackPage.IsFavorite) or
@@ -374,12 +381,20 @@ public partial class FilmPlaybackView : UserControl
         try
         {
             double rate = boundPage?.PlaybackRate ?? 1;
-            rateIndex = RateBox.Items.Cast<ListBoxItem>().ToList().FindIndex(item =>
-                item.Tag is string value && double.Parse(value, CultureInfo.InvariantCulture) == rate);
-            aspectIndex = AspectBox.Items.Cast<ListBoxItem>().ToList().FindIndex(item =>
-                Equals(item.Tag, boundPage?.PlaybackAspect));
-            RateBox.SelectedIndex = rateIndex;
-            AspectBox.SelectedIndex = aspectIndex;
+            foreach (var button in RateBox.Children.OfType<Button>())
+            {
+                bool selected = button.Tag is string value && double.Parse(value, CultureInfo.InvariantCulture) == rate;
+                SetPlayerButtonActive(button, selected);
+                AutomationProperties.SetItemStatus(button, selected ? "已选中" : "");
+            }
+            foreach (var button in AspectBox.Children.OfType<Button>())
+            {
+                string? value = button.Tag as string;
+                bool selected = string.Equals(value, boundPage?.PlaybackAspect ?? "default", StringComparison.Ordinal);
+                SetPlayerButtonActive(button, selected);
+                AutomationProperties.SetItemStatus(button, selected ? "已选中" : "");
+            }
+            ShortVideoRateButton.Content = rate.ToString("0.##", CultureInfo.InvariantCulture) + "×";
         }
         finally { selectingControl = false; }
     }
@@ -406,12 +421,19 @@ public partial class FilmPlaybackView : UserControl
 
         if (DataContext is FilmPlaybackPage page) await ExecuteAsync(page, page.PauseOrResumeAsync, "播放操作失败");
     }
-    private async void Previous_Click(object sender, RoutedEventArgs e) {  await ActAsync("previous"); }
-    private async void Next_Click(object sender, RoutedEventArgs e) {  await ActAsync("next"); }
+    private async void Previous_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is FilmPlaybackPage page) await ExecuteAsync(page, () => page.StepAsync(false), "操作失败，请重试");
+    }
+    private async void Next_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is FilmPlaybackPage page) await ExecuteAsync(page, () => page.StepAsync(true), "操作失败，请重试");
+    }
     private async void Switch_Click(object sender, RoutedEventArgs e)
     {
 
-        if (boundPage is { } page && !page.PlayerActionPending("switch")) await ActAsync("switch");
+        if (boundPage is { } page && !page.PlayerActionPending("switch"))
+            await ExecuteAsync(page, page.SwitchSourceAsync, "操作失败，请重试");
     }
     private async void RetryMedia_Click(object sender, RoutedEventArgs e)
     {
@@ -428,8 +450,8 @@ public partial class FilmPlaybackView : UserControl
     private async void Block_Click(object sender, RoutedEventArgs e)
     {
         if (DataContext is not FilmPlaybackPage { CanBlockAttempt: true } page || blockConfirmLifetime is not null) return;
-        string? attemptId = page.BlockAttemptId;
-        if (string.IsNullOrEmpty(attemptId)) return;
+        string? occurrenceId = page.BlockOccurrenceId;
+        if (string.IsNullOrEmpty(occurrenceId)) return;
         using var cts = new CancellationTokenSource();
         blockConfirmLifetime = cts;
         var request = new DesktopDialogRequest
@@ -450,44 +472,53 @@ public partial class FilmPlaybackView : UserControl
         catch (OperationCanceledException) { return; }
         finally { if (ReferenceEquals(blockConfirmLifetime, cts)) blockConfirmLifetime = null; }
         if (!confirmed || !ReferenceEquals(boundPage, page)) return;
-        await ExecuteAsync(page, () => page.CommandAsync("block", new { attemptId }), "片源屏蔽保存失败");
+        await ExecuteAsync(page, () => page.BlockCurrentSourceAsync(occurrenceId), "片源屏蔽保存失败");
     }
     private void Pan_Click(object sender, RoutedEventArgs e)
     {
 
         if (boundPage is { } page && sender is Button button)
-            ShowMenu(button, page.PlayerPanOptions, "pan", "provider");
+            ShowMenu(button, page.PlayerPanOptions, "pan");
     }
     private void Quality_Click(object sender, RoutedEventArgs e)
     {
 
         if (boundPage is { } page && sender is Button button)
-            ShowMenu(button, page.PlayerQualityOptions, "quality", "quality");
+            ShowMenu(button, page.PlayerQualityOptions, "quality");
     }
-    private void ShowMenu(Button button, IReadOnlyList<FilmPlayerOption> options, string action, string field)
+    private void ShowMenu(Button button, IReadOnlyList<FilmPlayerOption> options, string action)
     {
         if (boundPage is not { } page || options.Count == 0) return;
+        bool opening = extraMenuAnchor != button || ExtraMenuPanel.Visibility != Visibility.Visible;
         ClosePlayerMenus();
-        var menu = new MenuFlyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft };
+        if (!opening) { ShowPlayerControls(); return; }
+        extraMenuAnchor = button;
         foreach (var choice in options)
         {
-            var item = new ToggleMenuFlyoutItem { Text = choice.Label, IsChecked = choice.IsSelected };
+            var item = new Button
+            {
+                Content = choice.Label,
+                Tag = choice,
+                Style = (Style)Application.Current.Resources["Film.PlayerMenuOption"],
+                Margin = new Thickness(0)
+            };
+            SetPlayerButtonActive(item, choice.IsSelected);
+            AutomationProperties.SetName(item, choice.Label);
+            AutomationProperties.SetItemStatus(item, choice.IsSelected ? "已选中" : "");
             item.Click += async (_, _) =>
             {
-                menu.Hide();
+                ClosePlayerMenus();
                 if (ReferenceEquals(boundPage, page) && !choice.IsSelected && !page.PlayerActionPending(action, choice.Value))
-                    await ExecuteAsync(page, () => page.CommandAsync(action, FilmJson.Encode(new Dictionary<string, string> { [field] = choice.Value })));
+                    await ExecuteAsync(page, () => action == "pan"
+                        ? page.ChangePanAsync(choice.Value) : page.ChangeQualityAsync(choice.Value));
             };
-            menu.Items.Add(item);
+            ExtraMenuItems.Children.Add(item);
         }
-        menu.Closed += (_, _) =>
-        {
-            AutomationProperties.SetItemStatus(button, "已收起");
-            if (ReferenceEquals(playerMenu, menu)) playerMenu = null;
-            ShowPlayerControls();
-        };
-        playerMenu = menu; AutomationProperties.SetItemStatus(button, "已展开");
-        menu.ShowAt(button); ShowPlayerControls();
+        ExtraMenuPanel.Visibility = Visibility.Visible;
+        SetPlayerButtonActive(button, true);
+        AutomationProperties.SetItemStatus(button, "已展开");
+        PositionPlayerMenus();
+        ShowPlayerControls();
     }
     private async void SearchMoreSources_Click(object sender, RoutedEventArgs e)
     {
@@ -579,7 +610,7 @@ public partial class FilmPlaybackView : UserControl
     private void Seek_Begin(object sender, PointerRoutedEventArgs e)
     {
         if (boundPage is not { CanSeek: true }) return;
-        seekingPage = boundPage; seekingIdentity = boundPage.MediaIdentity;
+        seekingPage = boundPage; seekingIdentity = boundPage.MediaIdentity; seekingSlider = sender as Slider;
         ShowPlayerControls();
     }
     private async void Seek_End(object sender, PointerRoutedEventArgs e) => await CommitSeekAsync();
@@ -587,8 +618,9 @@ public partial class FilmPlaybackView : UserControl
     {
         var page = seekingPage; seekingPage = null;
         var identity = seekingIdentity; seekingIdentity = null;
-        if (page is not null && ReferenceEquals(page, boundPage) && page.MediaIdentity == identity)
-            await ExecuteAsync(page, () => page.SeekAsync(SeekSlider.Value), "跳转失败");
+        var slider = seekingSlider; seekingSlider = null;
+        if (page is not null && slider is not null && ReferenceEquals(page, boundPage) && page.MediaIdentity == identity)
+            await ExecuteAsync(page, () => page.SeekAsync(slider.Value), "跳转失败");
         CancelSeek(); ShowPlayerControls();
     }
     private void Seek_CaptureLost(object sender, PointerRoutedEventArgs e)
@@ -599,68 +631,65 @@ public partial class FilmPlaybackView : UserControl
     private void Seek_LostFocus(object sender, RoutedEventArgs e) => CancelSeek();
     private void CancelSeek()
     {
-        seekingPage = null; seekingIdentity = null;
+        seekingPage = null; seekingIdentity = null; seekingSlider = null;
         if (boundPage is { } page)
         {
-            SeekSlider.Value = page.Position; PlayerTime.Text = page.ProgressLabel;
+            SeekSlider.Value = ShortVideoSeek.Value = page.Position; PlayerTime.Text = page.ProgressLabel;
         }
     }
     private void Seek_Preview(object sender, RangeBaseValueChangedEventArgs e)
     {
         if (seekingPage is not null && boundPage is { } page)
-            PlayerTime.Text = $"{FilmJson.Time(SeekSlider.Value)} / {FilmJson.Time(page.Duration)}";
+            PlayerTime.Text = $"{FilmJson.Time(seekingSlider?.Value ?? e.NewValue)} / {FilmJson.Time(page.Duration)}";
     }
     private static bool IsSeekKey(VirtualKey key) => key is VirtualKey.Left or VirtualKey.Right or VirtualKey.Up or
         VirtualKey.Down or VirtualKey.PageUp or VirtualKey.PageDown or VirtualKey.Home or VirtualKey.End;
     private void Seek_KeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (IsSeekKey(e.Key)) BeginKeyboardSeek(e.KeyStatus.WasKeyDown);
+        if (IsSeekKey(e.Key)) { seekingSlider = sender as Slider; BeginKeyboardSeek(e.KeyStatus.WasKeyDown); }
     }
     internal void BeginKeyboardSeek(bool repeat)
     {
         if (boundPage is not { CanSeek: true } || repeat && seekingPage is null) return;
-        seekingPage = boundPage; seekingIdentity = boundPage.MediaIdentity; ShowPlayerControls();
+        seekingPage = boundPage; seekingIdentity = boundPage.MediaIdentity; seekingSlider ??= boundPage.ShortVideo ? ShortVideoSeek : SeekSlider; ShowPlayerControls();
     }
     private async void Seek_KeyUp(object sender, KeyRoutedEventArgs e)
     {
         if (!IsSeekKey(e.Key)) return;
         e.Handled = true; await CommitSeekAsync();
     }
-    private async void Rate_Changed(object sender, SelectionChangedEventArgs e)
+    private async void RateOption_Click(object sender, RoutedEventArgs e)
     {
         if (selectingControl || DataContext is not FilmPlaybackPage { HasOutput: true } page ||
-            RateBox.SelectedItem is not ListBoxItem { Tag: string text }) return;
-        int previous = rateIndex, selected = RateBox.SelectedIndex;
+            sender is not Button { Tag: string text }) return;
         long ticket = ++rateGeneration; string? identity = page.MediaIdentity;
         try
         {
             await page.RateAsync(double.Parse(text, CultureInfo.InvariantCulture));
             if (ticket == rateGeneration && ReferenceEquals(page, boundPage) && identity == page.MediaIdentity)
-                rateIndex = selected;
+                UpdateControlSelections();
         }
         catch (Exception error)
         {
             if (ticket != rateGeneration || !ReferenceEquals(page, boundPage) || identity != page.MediaIdentity) return;
-            selectingControl = true; RateBox.SelectedIndex = previous; selectingControl = false;
             if (error is not OperationCanceledException) NoticeOutlet.Post(this, FilmPlaybackError.Message(error, "倍速设置失败"));
         }
     }
-    private async void Aspect_Changed(object sender, SelectionChangedEventArgs e)
+    private async void AspectOption_Click(object sender, RoutedEventArgs e)
     {
         if (selectingControl || DataContext is not FilmPlaybackPage { HasOutput: true } page ||
-            sender is not ListBox box || box.SelectedItem is not ListBoxItem item) return;
-        int previous = aspectIndex, selected = box.SelectedIndex;
+            sender is not Button { Tag: string tag }) return;
+        string? value = tag == "default" ? null : tag;
         long ticket = ++aspectGeneration; string? identity = page.MediaIdentity;
         try
         {
-            await page.AspectAsync((string?)item.Tag);
+            await page.AspectAsync(value);
             if (ticket == aspectGeneration && ReferenceEquals(page, boundPage) && identity == page.MediaIdentity)
-                aspectIndex = selected;
+                UpdateControlSelections();
         }
         catch (Exception error)
         {
             if (ticket != aspectGeneration || !ReferenceEquals(page, boundPage) || identity != page.MediaIdentity) return;
-            selectingControl = true; box.SelectedIndex = previous; selectingControl = false;
             if (error is not OperationCanceledException) NoticeOutlet.Post(this, FilmPlaybackError.Message(error, "比例设置失败"));
         }
     }

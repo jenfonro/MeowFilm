@@ -5,7 +5,7 @@ import { clone, codeOf, fields, identity, isIdentifier, normalizeWorkKey, object
 import { IDLE_SESSION_TTL_MS, MAX_IDLE_SESSIONS, historyPosition } from './session-helpers.js';
 
 export function createSessionLifecycle(ctx) {
-  const { data, library, media, rules, sourceRegistry, sessions, sessionsByKey, debug } = ctx;
+  const { data, library, rules, sourceRegistry, sessions, sessionsByKey, debug } = ctx;
 
   function computeNoSources(session) {
     const hasEnabledSite = session.sources.some(src => src.enabled !== false);
@@ -344,10 +344,6 @@ export function createSessionLifecycle(ctx) {
 
       if (session.restoreOnly) return;
 
-      const autoPrepare = session.platform === 'ios' && ctx.preferences().iosAutoPrepare;
-      if (session.platform === 'windows' || autoPrepare) {
-        void ctx.selection.start(session, { prepareOnly: autoPrepare });
-      }
     } catch (error) {
       if (admitted()) {
         session.browsing = { ...session.browsing, loading: false, refreshing: false, error: codeOf(error) };
@@ -360,7 +356,7 @@ export function createSessionLifecycle(ctx) {
 
   async function open(input, { searchEntry } = {}) {
     requireValue(!ctx.isClosed(), 'CLOSED');
-    requireValue(object(input) && ['ios', 'windows'].includes(input.platform));
+    requireValue(object(input));
 
     const rawEntry = input.entry;
     requireValue(object(rawEntry) && text(rawEntry.title));
@@ -383,7 +379,7 @@ export function createSessionLifecycle(ctx) {
     const sessionKey = canonical.sessionKey || normalizeWorkKey(keyword);
     requireValue(sessionKey.length > 0);
     const targetId = workTargetId(keyword);
-    const registryKey = `${input.platform}:${sessionKey}`;
+    const registryKey = `work:${sessionKey}`;
 
     const requestedSeason = Number.isSafeInteger(rawEntry.season) && rawEntry.season > 0 ? rawEntry.season
       : (Number.isSafeInteger(searchEntry?.seasonHint) && searchEntry.seasonHint > 0 ? searchEntry.seasonHint
@@ -407,6 +403,13 @@ export function createSessionLifecycle(ctx) {
       existing.requestedSeason = requestedSeason;
       existing.requestedEpisode = requestedEpisode;
       existing.userBrowsedSource = false;
+      if (existing.current) {
+        existing.position = existing.current.position;
+        existing.resumePosition = existing.position;
+        if (existing.current.candidate?.fileIdentity) existing.resumeCandidateId = existing.current.candidate.id;
+      }
+      existing.current = null;
+      existing.excluded.clear();
       existing.metadataEpoch++;
       existing.generation++;
       existing.runKey = null;
@@ -424,7 +427,6 @@ export function createSessionLifecycle(ctx) {
     const session = {
       id: randomUUID(),
       registryKey,
-      platform: input.platform,
       sessionKey,
       targetId,
       keyword,
@@ -484,13 +486,12 @@ export function createSessionLifecycle(ctx) {
       },
       activePlayIntent: null,
       affinity: null,
+      currentSource: null,
       stopped: false,
       released: false,
-      pending: null,
       current: null,
       lastFailed: null,
       constraint: { action: 'default' },
-      prepareOnly: false,
       resumePosition: 0,
       resumeCandidateId: null,
       position: 0,
@@ -500,9 +501,6 @@ export function createSessionLifecycle(ctx) {
       previewEpisodes: (library.read().previewTargets ?? []).includes(targetId),
       lastHistoryWrite: 0,
       discoveryComplete: false,
-      prefetch: new Map(),
-      leases: new Map(),
-      prefetchGeneration: 0,
       reportQueue: Promise.resolve(),
     };
 
@@ -514,7 +512,7 @@ export function createSessionLifecycle(ctx) {
     debug?.emit({
       level: 'info', cat: 'film-playback', sub: 'film.playback', event: 'playback.session.open',
       data: {
-        sessionId: session.id, platform: session.platform, targetId: session.targetId,
+        sessionId: session.id, targetId: session.targetId,
         keyword: session.keyword, sourceCount: liveSources.length, noSources: session.noSources,
       },
     });
@@ -528,11 +526,11 @@ export function createSessionLifecycle(ctx) {
     if (!selected) return;
     const candidate = selected.candidate;
     const work = ctx.metadata.buildWorkInfo(session);
-    const share = candidate.shareOrigin
+    const share = candidate.share
       ? {
-        provider: candidate.shareOrigin.provider,
-        url: candidate.shareOrigin.url,
-        ...(candidate.shareOrigin.password ? { password: candidate.shareOrigin.password } : {}),
+        provider: candidate.share.provider,
+        url: candidate.share.url,
+        ...(candidate.share.password ? { password: candidate.share.password } : {}),
       }
       : undefined;
     await library.saveHistory({
@@ -562,11 +560,12 @@ export function createSessionLifecycle(ctx) {
   }
 
   function report(session, event, selected = session.current, force = false) {
-    if (!selected || selected.descriptor?.watchReport !== true ||
+    if (!selected || selected.play?.watchReport !== true ||
         !force && Date.now() - (selected.lastReport ?? 0) < 12_000) return;
     selected.lastReport = Date.now();
     const payload = {
-      sessionId: selected.id,
+      sessionId: session.id,
+      occurrenceId: selected.occurrenceId,
       positionSeconds: session.position,
       durationSeconds: session.duration,
       event,
@@ -591,16 +590,7 @@ export function createSessionLifecycle(ctx) {
     try { await saveHistory(session); } catch (caught) { error = caught; }
     report(session, 'stopped', current, true);
     session.current = null;
-    session.pending = null;
-    const results = await Promise.allSettled([
-      ctx.cancelCalculations(session),
-      ctx.prefetch.clearPrefetch(session),
-      ...[...session.leases].map(async ([attemptId, resourceId]) => {
-        await media.release(resourceId);
-        session.leases.delete(attemptId);
-      }),
-    ]);
-    error ??= results.find(value => value.status === 'rejected')?.reason;
+    await ctx.cancelCalculations(session);
     if (error) session.error = codeOf(error);
     ctx.publish(session);
     if (error) throw error;
@@ -628,14 +618,12 @@ export function createSessionLifecycle(ctx) {
     if (input.forceDestroy || ctx.isClosed()) {
       return destroySession(session);
     }
-    if (input.keepMedia && session.current && !session.current.resourceReleased) {
+    if (input.keepMedia && session.current) {
       session.generation++;
       session.browseGeneration++;
       session.stopped = true;
       const calcWork = ctx.cancelCalculations(session, 'playback');
-      const pending = session.pending;
-      session.pending = null;
-      await Promise.all([calcWork, pending ? ctx.retire(session, pending) : null, ctx.prefetch.clearPrefetch(session)]);
+      await calcWork;
       return { retained: true };
     }
     // Detach media & active playback work, keeping the keyword session warm in memory until idle eviction!
@@ -665,12 +653,6 @@ export function createSessionLifecycle(ctx) {
         session.stage = 'idle';
         session.error = null;
         ctx.publish(session);
-        if (session.attached && !session.restoreOnly && !session.stopped && !session.current && !session.pending) {
-          const autoPrepare = session.platform === 'ios' && ctx.preferences().iosAutoPrepare;
-          if (session.platform === 'windows' || autoPrepare) {
-            void ctx.selection.start(session, { prepareOnly: autoPrepare });
-          }
-        }
       } else {
         ctx.publish(session);
       }
@@ -682,7 +664,6 @@ export function createSessionLifecycle(ctx) {
       await refreshSources();
       return;
     }
-    const drains = [];
     const sourceScope = object(domain) && domain.kind === 'source' ? domain : null;
     const matchesSource = source => sourceScope
       ? source.engine === sourceScope.engine && (sourceScope.installationId === undefined ||
@@ -707,19 +688,15 @@ export function createSessionLifecycle(ctx) {
         session.resultKeys = new Set(session.results.map(r => r.id));
       }
       for (const [id, cand] of session.candidates) {
-        if (matchesAccount(cand.provider) || matchesAccount(cand.file?.provider)) session.candidates.delete(id);
+        if (matchesAccount(cand.provider)) session.candidates.delete(id);
       }
-      for (const Attempt of [session.current, session.pending].filter(Boolean)) {
-        if (matchesSource(Attempt.candidate.source) || matchesAccount(Attempt.candidate.provider)) {
-          if (Attempt === session.current) session.current = null;
-          if (Attempt === session.pending) session.pending = null;
-          drains.push(ctx.retire(session, Attempt));
-        }
+      const selected = session.current;
+      if (selected && (matchesSource(selected.candidate.source) || matchesAccount(selected.candidate.provider))) {
+        session.current = null;
       }
       ctx.publish(session);
     }
     await refreshSources().catch(() => {});
-    await Promise.allSettled(drains);
   }
 
   async function updateSourceDisplay(_engine, _instances) {

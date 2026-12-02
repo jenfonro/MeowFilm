@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { isCandidateAllowed, isItemBlocked, isLineBlocked } from './policy.js';
-import { contentResults, matchesResult, mediaVariants, normalizeDetail, recognizeCandidates, recognizeVariantCandidates } from './recognition.js';
+import { contentResults, matchesResult, normalizeDetail, recognizeCandidates } from './recognition.js';
 import { createRecognitionRules, providerFamily, qualityKey } from './rules.js';
 import { clone, codeOf, fields, identity, isIdentifier, normalizeWorkKey, object, requireValue,
   resultDetailId, text } from './identity.js';
@@ -92,10 +92,7 @@ export function createSessionCandidates(ctx) {
   }
 
   /**
-   * Single-pass recognition cache!
-   * Recognizes `(sourceKey, detailId)` at most once per `(detail.lines, rules.revision,
-   * metadataMappingRef, effectiveSeasonHint, panMappingsRevision, variants)` and shares
-   * the immutable result across directory browsing, `智能列表`, smart playback, and prefetch.
+   * Single-pass recognition cache shared by directory browsing, `智能列表`, and smart playback.
    */
   async function ensureRecognized(session, result, lifetime = 'session') {
     if (!result?.detail || ctx.isClosed() || session.released || !ctx.currentSource(session, result.source)) {
@@ -106,6 +103,7 @@ export function createSessionCandidates(ctx) {
     const metadata = ctx.metadata.playbackMetadata(session);
     const baseline = ctx.metadata.baselineMetadata(session);
     const panInfo = sourceRegistry.panMappingsInfo();
+    const interceptionInfo = await data.interceptionSettings();
     const manual = result.manualId ? ctx.currentManual(session, result) : null;
     const manualKey = manual ? manualIdentity(manual) : '';
     const effectiveManualSeason = manual?.seasonHint ?? result.source.manualSeasonHint;
@@ -118,10 +116,10 @@ export function createSessionCandidates(ctx) {
       metadataRef: metadata,
       baselineRef: baseline,
       panRev: panInfo.revision,
+      interceptionRev: interceptionInfo.revision,
       manualKey,
       manualSeason: effectiveManualSeason,
       titleSeasonHint,
-      variantsRef: result.variants,
     };
     const prev = result.recognitionCache;
     if (prev &&
@@ -131,10 +129,10 @@ export function createSessionCandidates(ctx) {
         prev.metadataRef === cacheSig.metadataRef &&
         prev.baselineRef === cacheSig.baselineRef &&
         prev.panRev === cacheSig.panRev &&
+        prev.interceptionRev === cacheSig.interceptionRev &&
         prev.manualKey === cacheSig.manualKey &&
         prev.manualSeason === cacheSig.manualSeason &&
-        prev.titleSeasonHint === cacheSig.titleSeasonHint &&
-        prev.variantsRef === cacheSig.variantsRef) {
+        prev.titleSeasonHint === cacheSig.titleSeasonHint) {
       return prev.candidates;
     }
 
@@ -149,7 +147,8 @@ export function createSessionCandidates(ctx) {
         metadata,
         baselineMetadata: baseline,
         rules: session.rules,
-        panMappings: panInfo.mappings,
+      panMappings: panInfo.mappings,
+        panSettings: interceptionInfo,
         titleSeasonHint,
         rawTitle: result.rawTitle || result.title,
         signal,
@@ -159,17 +158,7 @@ export function createSessionCandidates(ctx) {
 
     if (ctx.isClosed() || session.released || result.detail?.lines !== linesRef) return [];
 
-    const expanded = [];
-    for (const candidate of baseCandidates) {
-      const variants = result.variants?.get(candidate.id);
-      if (variants?.length) {
-        const children = await ctx.calculate(session, signal =>
-          recognizeVariantCandidates(candidate, variants, { rules: session.rules, signal }), lifetime);
-        expanded.push(...children);
-      } else {
-        expanded.push(candidate);
-      }
-    }
+    const expanded = baseCandidates;
     if (ctx.isClosed() || session.released || result.detail?.lines !== linesRef) return [];
 
     const frozen = Object.freeze(expanded.map(c => Object.freeze({ ...c })));
@@ -187,20 +176,6 @@ export function createSessionCandidates(ctx) {
       data: { sessionId: session.id, sourceKey: result.source.key, detailId: result.source.detailId, count: frozen.length },
     });
     return frozen;
-  }
-
-  async function registerVariants(session, candidate, descriptor) {
-    const variants = mediaVariants(descriptor);
-    if (!variants.length) return false;
-    const result = session.results.find(value => value.source.key === candidate.source.key &&
-      value.source.detailId === candidate.source.detailId);
-    requireValue(result?.detail, 'SOURCE_NOT_FOUND');
-    const parentId = candidate.parentId ?? candidate.id;
-    if (identity(result.variants?.get(parentId)) === identity(variants)) return false;
-    result.variants = new Map(result.variants);
-    result.variants.set(parentId, variants);
-    await ensureRecognized(session, result, 'playback');
-    return true;
   }
 
   async function smartResultEligible(session, result, targetSeason) {
@@ -238,14 +213,12 @@ export function createSessionCandidates(ctx) {
     explicit = false,
     intent = session.playIntent,
     retry = false,
-    discoverVariants = false,
   } = {}) {
     if (!candidate) return false;
     if (!retry && (session.excluded.has(candidate.id) ||
         candidate.fileIdentity !== undefined && session.excluded.has(candidate.fileIdentity))) {
       return false;
     }
-    if (candidate.share && !candidate.file) return false;
     if (!ctx.currentSource(session, candidate.source)) return false;
 
     const result = session.results.find(r => r.source.key === candidate.source.key &&
@@ -262,16 +235,14 @@ export function createSessionCandidates(ctx) {
     }
 
     const blocks = library.read().blocks.filter(row => row?.targetId === session.targetId && !row.errorCode);
-    const constraint = explicit || (discoverVariants && session.constraint.action === 'quality')
-      ? { action: 'default' }
-      : session.constraint;
+    const constraint = explicit ? { action: 'default' } : session.constraint;
 
     const sourceFilter = explicit
       ? { candidateId: candidate.id }
       : (intent.mode === 'direct' && intent.candidateId ? { candidateId: intent.candidateId } : intent.sourceFilter);
     if (!isCandidateAllowed(candidate, {
       targetId: session.targetId,
-      kind: intent.kind ?? session.kind,
+      kind: explicit ? 'source' : (intent.kind === 'source' ? 'source' : intent.kind ?? session.kind),
       season: intent.season,
       episode: intent.episode,
       globalEpisode: intent.globalEpisode,
@@ -323,7 +294,8 @@ export function createSessionCandidates(ctx) {
       if (!admitted()) return null;
       if (!result.detail || result.detailEntry !== value &&
           !isDeepStrictEqual(result.detailEntry?.value, value.value)) {
-        result.baseDetail = normalizeDetail(clone(value.value), { source: result.source });
+        result.baseDetail = normalizeDetail(clone(value.value), { source: result.source,
+          panSettings: value.panSettings ?? await data.interceptionSettings() });
         result.detail = { ...result.baseDetail, lines: [...result.baseDetail.lines] };
         if (result.baseDetail.rawTitle && !result.rawTitle) result.rawTitle = result.baseDetail.rawTitle;
         if (result.baseDetail.remark && !result.remark) {
@@ -423,7 +395,6 @@ export function createSessionCandidates(ctx) {
   return {
     addResults,
     ensureRecognized,
-    registerVariants,
     smartResultEligible,
     candidateAllowed,
     loadDetail,

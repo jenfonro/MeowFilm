@@ -192,16 +192,13 @@ async function pages(ctx, auth, path, query, limit, consume, options = {}) {
   }
 }
 
-function reference(file, kind) {
-  requireValue(file && file.kind === kind);
-  for (const field of kind === 'share' ? ['shareId', 'uk', 'fileId', 'surl', 'name', 'path'] : ['fileId', 'name', 'path']) {
+function reference(file) {
+  for (const field of ['shareId', 'uk', 'fileId', 'surl', 'name', 'path']) {
     requireValue(typeof file[field] === 'string' && file[field].length > 0);
   }
   requireValue(file.path.startsWith('/') && !file.path.includes('\0'));
-  if (kind === 'share') {
-    requireValue(/^[A-Za-z0-9_-]+$/.test(file.surl));
-    requireValue(typeof file.password === 'string');
-  }
+  requireValue(/^[A-Za-z0-9_-]+$/.test(file.surl));
+  requireValue(typeof file.password === 'string');
   return file;
 }
 
@@ -216,7 +213,45 @@ function transferredFile(entries, source) {
   const path = item.to;
   requireValue(typeof path === 'string' && !path.includes('\0') &&
     posix.normalize(path) === path && posix.dirname(path) === directory, 'UPSTREAM_FORMAT');
-  return { file: { kind: 'stored', fileId, path, name: posix.basename(path) } };
+  return { kind: 'stored', fileId, path, name: posix.basename(path) };
+}
+
+async function transferFile(file, ctx) {
+  reference(file);
+  const auth = authorization(ctx);
+  const login = await api(ctx, auth, '/api/loginStatus', { clienttype: '1', web: '1', channel: 'web', version: '0' },
+    { optionalErrno: true });
+  const token = id(record(login.login_info).bdstoken);
+  let found = false;
+  await pages(ctx, auth, '/api/list', {
+    clienttype: '0', app_id: '250528', web: '1', order: 'time', desc: '1',
+  }, 9999, item => {
+    if (isDirectory(item.isdir) && item.path === directory) found = true;
+  });
+  if (!found) {
+    await api(ctx, auth, '/api/create', { a: 'commit', bdstoken: token, clienttype: '0', web: '1' }, {
+      method: 'POST', form: { path: directory, isdir: '1', block_list: '[]' }, allowed: ['31066', '-8'],
+    });
+  }
+  await verify(ctx, auth, file.surl, file.password);
+  let fsid = file.fileId;
+  if (/^[+-]?\d+$/.test(fsid)) {
+    const numeric = BigInt(fsid);
+    if (numeric >= -9223372036854775808n && numeric <= 9223372036854775807n) fsid = numeric;
+  }
+  const value = await api(ctx, auth, '/share/transfer', {
+    shareid: file.shareId, from: file.uk, ondup: 'newcopy',
+  }, {
+    method: 'POST', form: {
+      fsidlist: typeof fsid === 'bigint' ? `[${fsid}]` : JSON.stringify([fsid]), path: directory,
+    },
+  });
+  return { file: transferredFile(value.extra?.list, file), auth };
+}
+
+function baiduPlayId(file) {
+  return `${Buffer.from(JSON.stringify({ shareid: file.shareId, uk: file.uk, fs_id: file.fileId,
+    surl: file.surl, pwd: file.password, realName: file.name }), 'utf8').toString('base64url')}***${file.name}`;
 }
 
 async function resolveMedia(ctx, value) {
@@ -258,7 +293,6 @@ function qrImage(response) {
 export const baidu = {
   id: 'baidu',
   credentialFields: { cookie: 'string' },
-  modes: ['streaming'],
 
   async refresh({}, ctx) {
     const auth = authorization(ctx);
@@ -327,8 +361,9 @@ export const baidu = {
           requireValue(shareId && uk, 'UPSTREAM_FORMAT');
           fileIds.add(itemId);
           files.push({
-            name, path: itemPath, ...size(item.size),
-            file: { kind: 'share', fileId: itemId, shareId, uk, surl: parsed.id, password: parsed.password, name, path: itemPath },
+            name, rawName: name, path: itemPath, playId: baiduPlayId({
+              fileId: itemId, shareId, uk, surl: parsed.id, password: parsed.password, name,
+            }), ...size(item.size),
           });
         }
       }, { headers: { 'User-Agent': qrUA } });
@@ -336,46 +371,15 @@ export const baidu = {
     return { share: parsed, files };
   },
 
-  async prepare({ file }, ctx) {
-    reference(file, 'share');
-    const auth = authorization(ctx);
-    const login = await api(ctx, auth, '/api/loginStatus', { clienttype: '1', web: '1', channel: 'web', version: '0' },
-      { optionalErrno: true });
-    const token = id(record(login.login_info).bdstoken);
-    let found = false;
-    await pages(ctx, auth, '/api/list', {
-      clienttype: '0', app_id: '250528', web: '1', order: 'time', desc: '1',
-    }, 9999, item => {
-      if (isDirectory(item.isdir) && item.path === directory) found = true;
-    });
-    if (!found) {
-      await api(ctx, auth, '/api/create', { a: 'commit', bdstoken: token, clienttype: '0', web: '1' }, {
-        method: 'POST', form: { path: directory, isdir: '1', block_list: '[]' }, allowed: ['31066', '-8'],
-      });
-    }
-    await verify(ctx, auth, file.surl, file.password);
-    let fsid = file.fileId;
-    if (/^[+-]?\d+$/.test(fsid)) {
-      const numeric = BigInt(fsid);
-      if (numeric >= -9223372036854775808n && numeric <= 9223372036854775807n) fsid = numeric;
-    }
-    const value = await api(ctx, auth, '/share/transfer', {
-      shareid: file.shareId, from: file.uk, ondup: 'newcopy',
-    }, {
-      method: 'POST', form: {
-        fsidlist: typeof fsid === 'bigint' ? `[${fsid}]` : JSON.stringify([fsid]),
-        path: directory,
-      },
-    });
-    return transferredFile(value.extra?.list, file);
-  },
-
-  async play({ file, mode }, ctx) {
-    requireValue(mode === 'streaming', 'UNSUPPORTED_OPERATION');
-    reference(file, file?.kind === 'share' ? 'share' : 'stored');
-    const stored = file.kind === 'share' ? await ctx.prepare(file) : file;
-    reference(stored, 'stored');
-    const auth = authorization(ctx);
+  async play({ id: playId }, ctx) {
+    const nameIndex = playId.indexOf('***');
+    requireValue(nameIndex > 0, 'INVALID_REQUEST');
+    const name = playId.slice(nameIndex + 3);
+    const decoded = jsonObject(Buffer.from(playId.slice(0, nameIndex), 'base64url').toString('utf8'));
+    const shareFile = reference({
+      shareId: String(decoded.shareid), uk: String(decoded.uk), fileId: String(decoded.fs_id),
+      surl: String(decoded.surl), password: String(decoded.pwd), name, path: `/${name}` });
+    const { file: stored, auth } = await transferFile(shareFile, ctx);
     const value = await api(ctx, auth, '/api/mediainfo', {
       type: 'M3U8_FLV_264_480', path: stored.path, origin: 'dlna', check_blue: '1', app_id: '250528',
       devuid: 'kx1cK7VGweDrdrLiQpQRZduW5KTFvBHU|YyLyiRidC', clienttype: '80',
@@ -389,7 +393,8 @@ export const baidu = {
       },
     });
     const link = text(value.info?.dlink).trim();
-    return { url: await resolveMedia(ctx, link), headers: { 'User-Agent': playUA }, mode, file: stored };
+    const headers = { 'User-Agent': playUA };
+    return { parse: 0, url: await resolveMedia(ctx, link), header: headers, headers };
   },
 
   async loginStart({}, ctx) {

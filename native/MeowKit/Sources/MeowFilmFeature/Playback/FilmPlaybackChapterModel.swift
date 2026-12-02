@@ -15,77 +15,75 @@ public struct FilmPlaybackSegment: Equatable, Sendable {
     }
 }
 
-/// Borrows the film owner; chapter recognition cannot acquire or release media.
 @MainActor
 public final class FilmPlaybackChapterModel: ObservableObject {
     @Published public private(set) var segments: [FilmPlaybackSegment] = []
     @Published public private(set) var error: FilmPlaybackError?
     private struct Input: Equatable {
         let sessionID: UUID
-        let attemptID: String
-        let resourceID: String
+        let occurrenceID: String
         let chapters: [PlaybackVideoChapter]
     }
     private let transport: FilmPlaybackTransport
     private var input: Input?
-    private var generation = 0
     private(set) var task: Task<Void, Never>?
-    private var closed = false
 
     public init(transport: FilmPlaybackTransport) { self.transport = transport }
     deinit { task?.cancel() }
 
-    public func update(sessionID: UUID?, attemptID: String?, resourceID: String?,
-                       chapters: [PlaybackVideoChapter], enabled: Bool) {
-        guard !closed else { return }
-        guard enabled, let sessionID, let attemptID, let resourceID else {
-            invalidate(); return
-        }
-        let next = Input(sessionID: sessionID, attemptID: attemptID, resourceID: resourceID, chapters: chapters)
+    public func update(sessionID: UUID?, occurrenceID: String?, chapters: [PlaybackVideoChapter], enabled: Bool) {
+        let next: Input?
+        if enabled, let sessionID, let occurrenceID {
+            next = Input(sessionID: sessionID, occurrenceID: occurrenceID, chapters: chapters)
+        } else { next = nil }
         guard next != input else { return }
-        invalidate()
-        guard !attemptID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              !resourceID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              chapters.allSatisfy({
-                  $0.start.isFinite && $0.start >= 0 &&
-                      $0.end.isFinite && $0.end > $0.start
-              }) else {
-            error = .init(code: "INVALID_REQUEST"); return
-        }
+        let previousTask = task
+        previousTask?.cancel()
         input = next
-        guard !chapters.isEmpty else { return }
-        let epoch = generation, transport = transport
+        segments = []; error = nil
+        guard let next else {
+            task = Task { await previousTask?.value }
+            return
+        }
+        guard !next.occurrenceID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              chapters.allSatisfy({ $0.start.isFinite && $0.start >= 0 && $0.end.isFinite && $0.end > $0.start }) else {
+            error = .init(code: "INVALID_REQUEST")
+            task = Task { await previousTask?.value }
+            return
+        }
+        let transport = transport
         task = Task { [weak self] in
+            await previousTask?.value
+            guard !Task.isCancelled, let self, self.input == next else { return }
+            guard !chapters.isEmpty else { return }
             do {
-                let value = try await transport.call("session.command", parameters: .object([
-                    "sessionId": .string(sessionID.uuidString.lowercased()), "action": .string("media.chapters"),
-                    "attemptId": .string(attemptID), "resourceId": .string(resourceID),
+                let value = try await transport.call("play.chapters", parameters: .object([
+                    "sessionId": .string(next.sessionID.uuidString.lowercased()),
+                    "occurrenceId": .string(next.occurrenceID),
                     "chapters": .array(chapters.map {
                         .object(["title": .string($0.title), "start": .number($0.start), "end": .number($0.end)])
                     }),
                 ]))
                 try Task.checkCancellation()
                 let result = try Self.decode(value, chapters: chapters)
-                guard let self, !self.closed, self.generation == epoch else { return }
+                guard !Task.isCancelled, self.input == next else { return }
                 self.segments = result
-                self.task = nil
             } catch {
-                guard !Task.isCancelled, let self, !self.closed, self.generation == epoch else { return }
-                if !(error is CancellationError) {
-                    self.error = error as? FilmPlaybackError ?? .init(code: "UPSTREAM_ERROR")
-                }
-                self.task = nil
+                guard !Task.isCancelled, self.input == next else { return }
+                if !(error is CancellationError) { self.error = error as? FilmPlaybackError ?? .init(code: "UPSTREAM_ERROR") }
             }
         }
     }
 
-    public func close() { closed = true; invalidate() }
-
-    private func invalidate() {
-        generation += 1
-        task?.cancel(); task = nil
+    func invalidate() async {
         input = nil; segments = []; error = nil
+        let activeTask = task
+        activeTask?.cancel()
+        await activeTask?.value
+        if input == nil { task = nil }
     }
+
+    func drain() async { await task?.value }
 
     private static func decode(_ value: RuntimeValue, chapters: [PlaybackVideoChapter]) throws -> [FilmPlaybackSegment] {
         let fields = try value.filmRequiredObject()

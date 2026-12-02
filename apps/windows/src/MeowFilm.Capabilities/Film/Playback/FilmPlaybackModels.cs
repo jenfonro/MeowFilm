@@ -11,7 +11,6 @@ public sealed class FilmPlaybackException(string code) : Exception(code)
 {
     public string Code { get; } = code;
 }
-
 internal static class FilmPlaybackError
 {
     internal static string Message(Exception error, string failure) => Message(error switch
@@ -71,7 +70,7 @@ internal static class FilmPlaybackError
         "MEDIA_CLOSED" or PlaybackError.Disposed => "媒体已关闭，请重试",
         "MEDIA_CLOSE_FAILED" or PlaybackError.ReleaseFailed => "媒体关闭失败",
         "MEDIA_EMPTY_RESPONSE" => "媒体响应为空",
-        "MEDIA_INVALID_DESCRIPTOR" or PlaybackError.InvalidRequest => "媒体请求无效",
+        "MEDIA_INPUT_INVALID" or "MEDIA_INVALID_DESCRIPTOR" or PlaybackError.InvalidRequest => "媒体请求无效",
         "MEDIA_LISTEN_FAILED" => "媒体服务启动失败",
         "MEDIA_MANIFEST_INVALID" => "媒体清单格式错误",
         "MEDIA_MANIFEST_UNSUPPORTED" => "媒体清单不受支持",
@@ -445,10 +444,9 @@ internal sealed record FilmWorkSnapshot(
             .SequenceEqual(other.RelatedCards.Select(c => (c.Id, c.Title, c.Poster, c.Score)));
 }
 
-internal sealed record FilmAttemptInfo(
-    string Id,
+internal sealed record FilmPlayerCurrent(
+    string OccurrenceId,
     string CandidateId,
-    bool PrepareOnly,
     double Position,
     double Duration,
     bool Paused,
@@ -461,18 +459,15 @@ internal sealed record FilmAttemptInfo(
     string Quality,
     string? Provider)
 {
-    internal static FilmAttemptInfo? Read(JsonElement value, bool isCurrent)
+    internal static FilmPlayerCurrent? Read(JsonElement value)
     {
         if (value.ValueKind != JsonValueKind.Object) return null;
-        string id = FilmJson.RequiredText(value, isCurrent ? "attemptId" : "id");
-        double pos = FilmJson.Member(value, "position") is { ValueKind: JsonValueKind.Number } p && p.TryGetDouble(out double pv) ? pv : 0;
-        double dur = isCurrent && FilmJson.Member(value, "duration") is { ValueKind: JsonValueKind.Number } d && d.TryGetDouble(out double dv) ? dv : 0;
-        return new(
-            id,
-            FilmJson.Text(value, "candidateId"),
-            !isCurrent && FilmJson.Bool(value, "prepareOnly"),
-            pos,
-            dur,
+        string occurrenceId = FilmJson.Text(value, "occurrenceId");
+        if (occurrenceId.Length == 0) occurrenceId = FilmJson.RequiredText(value, "id");
+        return new(occurrenceId,
+            FilmJson.RequiredText(value, "candidateId"),
+            FilmJson.Number(value, "position"),
+            FilmJson.Number(value, "duration"),
             FilmJson.Bool(value, "paused"),
             FilmJson.Text(value, "title"),
             FilmJson.Integer(value, "season"),
@@ -482,6 +477,68 @@ internal sealed record FilmAttemptInfo(
             FilmJson.Text(value, "sourceLabel"),
             FilmJson.Text(value, "quality"),
             FilmJson.Text(value, "provider") is { Length: > 0 } prov ? prov : null);
+    }
+}
+
+internal sealed record FilmSourceInfo(string SourceKey, JsonElement DetailId, JsonElement LineId,
+    string SourceLabel, string EpisodeLabel, string Title, string Quality, string? Pan)
+{
+    internal static FilmSourceInfo Read(JsonElement value)
+    {
+        if (value.ValueKind != JsonValueKind.Object ||
+            !FilmJson.IsIdentity(FilmJson.Member(value, "detailId")) ||
+            !FilmJson.IsIdentity(FilmJson.Member(value, "lineId")))
+            throw new FilmPlaybackException("INVALID_RESPONSE");
+        return new(FilmJson.RequiredText(value, "sourceKey"),
+            FilmJson.Copy(FilmJson.Member(value, "detailId")), FilmJson.Copy(FilmJson.Member(value, "lineId")),
+            FilmJson.Text(value, "sourceLabel"), FilmJson.Text(value, "episodeLabel"),
+            FilmJson.Text(value, "title"), FilmJson.Text(value, "quality"),
+            FilmJson.Text(value, "pan") is { Length: > 0 } pan ? pan : null);
+    }
+}
+
+internal sealed record FilmPlayResolution(Guid SessionId, string OccurrenceId, string CandidateId,
+    string Mode, IReadOnlyList<MeowFilm.Media.FilmPlaybackCandidate> Candidates, FilmSourceInfo SourceInfo,
+    double ResumePosition, bool Paused, FilmPlaybackSnapshot Snapshot)
+{
+    internal static FilmPlayResolution Read(JsonElement value)
+    {
+        if (!Guid.TryParse(FilmJson.RequiredText(value, "sessionId"), out var sessionId))
+            throw new FilmPlaybackException("INVALID_RESPONSE");
+        string mode = FilmJson.RequiredText(value, "mode");
+        if (mode is not ("smart" or "direct")) throw new FilmPlaybackException("INVALID_RESPONSE");
+        var snapshot = new FilmPlaybackSnapshot(FilmJson.Member(value, "snapshot"));
+        if (snapshot.SessionId != sessionId) throw new FilmPlaybackException("INVALID_RESPONSE");
+        string occurrenceId = FilmJson.RequiredText(value, "occurrenceId");
+        string candidateId = FilmJson.RequiredText(value, "candidateId");
+        if (snapshot.Current is not { } current || current.OccurrenceId != occurrenceId || current.CandidateId != candidateId)
+            throw new FilmPlaybackException("INVALID_RESPONSE");
+        return new(sessionId, occurrenceId, candidateId, mode,
+            PlayPayloadResolver.Read(FilmJson.Member(value, "play")),
+            FilmSourceInfo.Read(FilmJson.Member(value, "sourceInfo")),
+            FilmJson.Number(value, "resumePosition"), current.Paused,
+            snapshot);
+    }
+}
+
+internal sealed record FilmChapterSegment(string Kind, double Start, double End);
+
+internal sealed record FilmChapterSegments(IReadOnlyList<FilmChapterSegment> Segments)
+{
+    internal static FilmChapterSegments Read(JsonElement value)
+    {
+        if (FilmJson.Member(value, "segments").ValueKind != JsonValueKind.Array)
+            throw new FilmPlaybackException("INVALID_RESPONSE");
+        var segments = FilmJson.Array(value, "segments").Select(row =>
+        {
+            string kind = FilmJson.RequiredText(row, "kind");
+            double start = FilmJson.Number(row, "start");
+            double end = FilmJson.Number(row, "end");
+            if (kind is not ("intro" or "outro") || end <= start)
+                throw new FilmPlaybackException("INVALID_RESPONSE");
+            return new FilmChapterSegment(kind, start, end);
+        }).ToArray();
+        return new(segments);
     }
 }
 
@@ -510,7 +567,6 @@ internal sealed class FilmPlaybackSnapshot
         ErrorStage = FilmJson.Text(Raw, "errorStage");
         ReportError = FilmJson.Text(Raw, "reportError");
         NoSources = FilmJson.Bool(Raw, "noSources");
-        RetryMediaAttemptId = FilmJson.Text(Raw, "retryMediaAttemptId");
         Work = FilmWorkSnapshot.Read(FilmJson.Member(Raw, "work"));
 
         var sm = FilmJson.Member(Raw, "sourceMenu");
@@ -561,6 +617,8 @@ internal sealed class FilmPlaybackSnapshot
         ActiveEpisodeLabel = FilmJson.Text(pl, "activeEpisodeLabel");
         ActiveQuality = FilmJson.Text(pl, "activeQuality");
         ActivePan = FilmJson.Text(pl, "activePan");
+        Mode = FilmJson.Text(pl, "mode");
+        CanRetry = FilmJson.Bool(pl, "canRetry");
         var constraint = FilmJson.Member(pl, "constraint");
         ConstraintAction = FilmJson.Text(constraint, "action");
         ConstraintProvider = FilmJson.Text(constraint, "provider");
@@ -569,8 +627,7 @@ internal sealed class FilmPlaybackSnapshot
             new FilmPlayerOption(FilmJson.RequiredText(q, "key"), FilmJson.Text(q, "label"), FilmJson.Bool(q, "active"))).ToArray();
         AvailablePans = FilmJson.Array(pl, "availablePans").Select(p =>
             new FilmPlayerOption(FilmJson.RequiredText(p, "provider"), FilmJson.Text(p, "label"), FilmJson.Bool(p, "active"))).ToArray();
-        Attempt = FilmAttemptInfo.Read(FilmJson.Member(pl, "attempt"), isCurrent: false);
-        Current = FilmAttemptInfo.Read(FilmJson.Member(pl, "current"), isCurrent: true);
+        Current = FilmPlayerCurrent.Read(FilmJson.Member(pl, "current"));
     }
 
     internal JsonElement Raw { get; }
@@ -583,7 +640,6 @@ internal sealed class FilmPlaybackSnapshot
     internal string ErrorStage { get; }
     internal string ReportError { get; }
     internal bool NoSources { get; }
-    internal string RetryMediaAttemptId { get; }
     internal FilmWorkSnapshot Work { get; }
 
     internal string? SourceSelectedId { get; }
@@ -619,15 +675,15 @@ internal sealed class FilmPlaybackSnapshot
     internal string ActiveEpisodeLabel { get; }
     internal string ActiveQuality { get; }
     internal string ActivePan { get; }
+    internal string Mode { get; }
+    internal bool CanRetry { get; }
     internal string ConstraintAction { get; }
     internal string ConstraintProvider { get; }
     internal string ConstraintQuality { get; }
     internal IReadOnlyList<FilmPlayerOption> AvailableQualities { get; }
     internal IReadOnlyList<FilmPlayerOption> AvailablePans { get; }
-    internal FilmAttemptInfo? Attempt { get; }
-    internal FilmAttemptInfo? Current { get; }
-    internal string AttemptId => Attempt?.Id ?? "";
-    internal string CurrentId => Current?.Id ?? "";
+    internal FilmPlayerCurrent? Current { get; }
+    internal string CurrentOccurrenceId => Current?.OccurrenceId ?? "";
 }
 
 public sealed record FilmCandidateItem(string Id, string Name, string Path, string Quality,
@@ -662,26 +718,5 @@ public sealed record FilmCandidateItem(string Id, string Name, string Path, stri
         {
             DisplayLabel = displayLabel
         };
-    }
-}
-
-internal sealed record FilmMediaReceipt(string AttemptId, string ResourceId, Uri Address, Uri? MediaOrigin,
-    string Title, double Position, bool Paused, JsonElement Format, JsonElement Drm, JsonElement Scope)
-{
-    public override string ToString() => nameof(FilmMediaReceipt);
-    internal static FilmMediaReceipt Read(JsonElement value)
-    {
-        if (!Uri.TryCreate(FilmJson.RequiredText(value, "url"), UriKind.Absolute, out var address))
-            throw new FilmPlaybackException("INVALID_RESPONSE");
-        Uri? origin = null;
-        var mediaOrigin = FilmJson.Member(value, "mediaOrigin");
-        if (mediaOrigin.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined) &&
-            !Uri.TryCreate(FilmJson.String(mediaOrigin), UriKind.Absolute, out origin))
-            throw new FilmPlaybackException("INVALID_RESPONSE");
-        if (FilmJson.Member(value, "paused").ValueKind is not (JsonValueKind.True or JsonValueKind.False))
-            throw new FilmPlaybackException("INVALID_RESPONSE");
-        return new(FilmJson.RequiredText(value, "attemptId"), FilmJson.RequiredText(value, "id"), address, origin,
-            FilmJson.Text(value, "title"), FilmJson.Number(value, "position"), FilmJson.Bool(value, "paused"),
-            FilmJson.Member(value, "format"), FilmJson.Member(value, "drm"), FilmJson.Member(value, "scope"));
     }
 }

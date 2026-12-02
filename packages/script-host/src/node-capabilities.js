@@ -1084,6 +1084,14 @@ export class NodeCapabilities {
       throw moduleNotFound(String(specifier));
     const base = parent === null ? null : this.sources.get(parent);
     if (parent !== null && !base) throw moduleNotFound(specifier);
+    if (specifier.startsWith('/sdk/')) {
+      const target = this.sources.get(specifier);
+      if (!base || !target || target.packageRoot !== base.packageRoot ||
+        !inside(base.packageRoot, target.file)) throw moduleNotFound(specifier);
+      const json = extname(target.file) === '.json';
+      return resolveOnly ? { id: specifier, json }
+        : { id: specifier, source: readFileSync(target.file, 'utf8'), json };
+    }
     if (specifier.startsWith('/') || specifier.includes('\\')) throw moduleNotFound(specifier);
     const bare = !specifier.startsWith('.');
     if (!bare && !base) throw moduleNotFound(specifier);

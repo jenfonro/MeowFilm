@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { decodePanResource } from '@meowfilm/runtime-bridge/pan-resource';
+import { parseShare } from '@meowfilm/runtime-bridge/pan-resource';
 import { normalizeNFKC } from '@meowfilm/runtime-bridge';
-import { mediaVariants, normalizeDetail, stableFileIdentity } from './recognition.js';
+import { normalizeDetail } from './recognition.js';
 import { createRecognitionRules } from './rules.js';
 import { createMetadataCache } from './metadata-cache.js';
 import { metadataTTL } from './metadata-policy.js';
@@ -10,8 +10,6 @@ import { checkSource, clone, fail, identity, isIdentifier, object, parseSourceVa
   sourceRevision, text } from './identity.js';
 
 const HOUR = 3_600_000;
-const DAY = 24 * HOUR;
-const STABLE = 14 * DAY;
 const ADDRESS = 3 * 60_000;
 const MAX_TMDB_SEARCH_PAGES = 5;
 const MAX_METADATA_DETAIL_CONCURRENCY = 4;
@@ -72,9 +70,9 @@ function searchPage(raw, page) {
     explicitPageCount, ...(explicitPageCount ? { pageCount } : {}),
     raw: items.length === rows.length ? raw : { ...raw, [Array.isArray(raw.list) ? 'list' : 'items']: items } };
 }
-function detailValue(raw, source, detailId) {
+function detailValue(raw, source, detailId, panSettings = { providers: {} }) {
   try {
-    const value = normalizeDetail(raw, { source: { ...source, detailId } });
+    const value = normalizeDetail(raw, { source: { ...source, detailId }, panSettings });
     requireValue(value.detailId === detailId, 'UPSTREAM_FORMAT');
     return value;
   }
@@ -131,29 +129,34 @@ async function doubanSeason(record, metadataId, recognition, signal) {
 
 function mediaValue(value) {
   requireValue(object(value), 'UPSTREAM_FORMAT');
+  const headers = { ...(object(value.header) ? value.header : {}), ...(object(value.headers) ? value.headers : {}) };
+  requireValue(Object.values(headers).every(item => typeof item === 'string'), 'UPSTREAM_FORMAT');
+  const normalizeAddress = item => {
+    requireValue(typeof item === 'string' && /^https?:\/\//i.test(item) &&
+      !/[\u0000-\u0020\u007f]/.test(item), 'MEDIA_UNAVAILABLE');
+    try { return new URL(item).href; } catch { throw fail('MEDIA_UNAVAILABLE'); }
+  };
   let url = value.url ?? value.playUrl ?? value.play_url;
-  if (Array.isArray(url)) url = url.find(item => typeof item === 'string' && /^https?:\/\//i.test(item));
-  requireValue(typeof url === 'string' && /^https?:\/\//i.test(url) &&
-    !/[\u0000-\u0020\u007f]/.test(url), 'MEDIA_UNAVAILABLE');
-  let parsed;
-  try { parsed = new URL(url); } catch { throw fail('MEDIA_UNAVAILABLE'); }
-  const headers = value.headers ?? value.header ?? {};
-  requireValue(object(headers) && Object.values(headers).every(item => typeof item === 'string'),
-    'UPSTREAM_FORMAT');
-  return { ...value, url: parsed.href, headers, format: value.format ?? value.type };
+  if (Array.isArray(url)) {
+    if (url.some(object)) {
+      requireValue(url.every(item => object(item) && typeof (item.url ?? item.playUrl) === 'string'), 'UPSTREAM_FORMAT');
+      url = url.map(item => ({ ...item, url: normalizeAddress(item.url ?? item.playUrl) }));
+    } else if (url.length > 0 && url.length % 2 === 0 &&
+      url.every((item, index) => typeof item === 'string' && (index % 2 === 0
+        ? !/^https?:\/\//i.test(item) : /^https?:\/\//i.test(item)))) {
+      url = url.flatMap((item, index) => index % 2 === 0 ? [item] : [normalizeAddress(item)]);
+    } else url = url.map(normalizeAddress);
+    requireValue(url.length > 0, 'MEDIA_UNAVAILABLE');
+  } else if (object(url)) {
+    url = Object.entries(url).map(([name, address]) => ({ name, url: normalizeAddress(address) }));
+  } else url = normalizeAddress(url);
+  return { ...value, url, header: headers, headers, format: value.format ?? value.type };
 }
 function addressTTL(value, at) {
   if (value.expiresAt === undefined) return ADDRESS;
   requireValue(Number.isFinite(value.expiresAt) && value.expiresAt > at, 'MEDIA_UNAVAILABLE');
   return Math.min(ADDRESS, value.expiresAt - at);
 }
-function fileValue(file, provider, revision, kind) {
-  requireValue(object(file) && file.provider === provider && file.accountRevision === revision &&
-    ['share', 'stored'].includes(file.kind) && (kind === undefined || file.kind === kind) &&
-    ['fileId', 'coID', 'contentId'].some(key => text(file[key])), 'UPSTREAM_FORMAT');
-  return file;
-}
-
 const titleKeyStrip = /[\u00ad\u0600-\u0605\u061c\u06dd\u070f\u0890-\u0891\u08e2\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb\u{110bd}\u{110cd}\u{13430}-\u{1343f}\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0001}\u{e0020}-\u{e007f}\s.\-_,，:：;；!！?？·•/\\|《》「」『』【】()（）]+/gu;
 
 function normalizeTitleKey(value, kind) {
@@ -181,11 +184,13 @@ function tmdbRecordYear(record, kind) {
 }
 
 /** All values, timestamps and completeness live in the one injected cache. */
-export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, dataRoot, debug }) {
+export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, dataRoot, debug, sourceRegistry }) {
   requireValue(object(providerPorts) && typeof normalizeTmdbQuery === 'function' && cache);
   const lifetime = new AbortController();
   const pending = new Set();
   const cacheOwner = { domain: 'film-data', owner: randomUUID() };
+  const interception = async options => await (sourceRegistry?.panInterceptionInfo?.(options) ??
+    { providers: {}, revision: 'unavailable' });
   const metadataCache = createMetadataCache({ dataRoot, cache, owner: cacheOwner, normalizeError: safeError,
     decodeValue: metadataValue, debug });
   let closed = false, closing;
@@ -286,15 +291,14 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
       requireValue(instance.protocol === 'cat' && source.siteId === 'source', 'UNSUPPORTED_OPERATION');
     }
   }
-  async function invoke(source, action, payload, signal, checkSchedule, { discoverVariants = false } = {}) {
+  async function invoke(source, action, payload, signal, checkSchedule) {
     const value = await call(source.engine, 'invoke', source.engine === 'cat' ? {
       installationId: source.installationId, generation: source.generation,
       siteId: source.siteId, operation: action, payload,
     } : {
       installationId: source.installationId, revision: source.revision,
       generation: source.generation, action, payload,
-    }, signal, scriptDependencies(source), checkSchedule,
-    source.engine === 'cat' && action === 'play' && !discoverVariants ? { mediaPurpose: 'receipt' } : undefined);
+    }, signal, scriptDependencies(source), checkSchedule);
     return parseSourceValue(value);
   }
   async function catalog(source, action, payload = {}, { signal, canSchedule, refresh = false } = {}) {
@@ -328,19 +332,36 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
   async function detailEntry(source, detailId, { signal, canSchedule, refresh = false } = {}) {
     source = checkSource(source);
     requireValue(isIdentifier(detailId));
-    const deps = scriptDependencies(source);
+    const panSettings = await interception({ signal });
+    const deps = [...scriptDependencies(source), { kind: 'pan-interception', domain: 'cat.interception', revision: panSettings.revision }];
     return execute(deps, { signal, canSchedule }, async (ownedSignal, checkSchedule) => {
       await liveSource(source, ownedSignal, checkSchedule);
-      const entry = await load(sourceRequest('detail', source, { detailId }), async producerSignal => {
+      const entry = await load(sourceRequest('detail', source, { detailId, panInterception: panSettings.revision }), async producerSignal => {
         const raw = await invoke(source, 'detail', { id: detailId }, producerSignal);
-        detailValue(raw, source, detailId);
-        return raw;
+        detailValue(raw, source, detailId, panSettings);
+        return { raw, panSettings };
       }, { ttl: HOUR, dependencies: deps, signal: ownedSignal, checkSchedule, refresh });
-      return entry;
+      return { ...entry, value: entry.value.raw, panSettings: entry.value.panSettings };
     });
   }
   async function detail(source, detailId, options = {}) {
-    return detailValue(clone((await detailEntry(source, detailId, options)).value), source, detailId);
+    const entry = await detailEntry(source, detailId, options);
+    return detailValue(clone(entry.value), source, detailId, entry.panSettings);
+  }
+
+  async function interceptionSettings({ signal, checkSchedule } = {}) {
+    open(signal);
+    checkSchedule?.();
+    return interception({ signal });
+  }
+  async function invalidateInterception({ signal, canSchedule } = {}) {
+    return execute([{ domain: 'cat.interception' }], { signal, canSchedule }, async (_ownedSignal, checkSchedule) => {
+      const selected = [...pending].filter(work => work.dependencies.some(dep => dep.kind === 'pan-interception'));
+      for (const work of selected) work.controller.abort();
+      await cache.invalidate(entry => entry.dependencies?.some(dep => dep.kind === 'pan-interception'));
+      await Promise.allSettled(selected.map(work => work.done));
+      checkSchedule();
+    });
   }
   async function readAccounts(signal, deps = providers.map(provider => accountDependency(provider)), checkSchedule) {
     const value = await call('pan', 'settings.get', {}, signal, deps, checkSchedule);
@@ -374,24 +395,25 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
       const value = await call('pan', 'list', { provider: share.provider, share: request.share },
         producerSignal, dependency);
       requireValue(Array.isArray(value?.files) && value.files.every(item => object(item) &&
-        typeof item.name === 'string' && typeof item.path === 'string'), 'UPSTREAM_FORMAT');
-      for (const item of value.files) fileValue(item.file, share.provider, account.revision);
+        typeof item.name === 'string' && typeof item.path === 'string' && typeof item.playId === 'string'), 'UPSTREAM_FORMAT');
       return value;
     }, { ttl: 5 * 60_000, dependencies: dependency, signal, checkSchedule, refresh });
     return entry.value.files;
   }
 
-  async function expand(source, line, { signal, canSchedule, refresh = false } = {}) {
+  async function expand(source, line, { signal, canSchedule, refresh = false, panSettings } = {}) {
     source = playbackSource(source);
     requireValue(object(line) && isIdentifier(line.id) && Array.isArray(line.episodes));
+    panSettings ??= await interception({ signal });
     const shares = new Map();
     const references = line.episodes.map(episode => {
       requireValue(object(episode));
-      if (episode.file) return undefined;
       let share = episode.share;
       const value = episode.playId ?? episode.id ?? episode.url;
-      if (!share && typeof value === 'string' && value.startsWith('meow.pan.v1.')) {
-        try { share = decodePanResource(value); } catch { throw fail('UPSTREAM_FORMAT'); }
+      if (!share && source.engine === 'pan' && typeof value === 'string') share = parseShare(value);
+      if (!share && source.engine === 'cat' && typeof value === 'string') {
+        const candidate = parseShare(value);
+        if (candidate && panSettings.providers?.[candidate.provider] === true) share = candidate;
       }
       if (!share) return undefined;
       requireValue(object(share) && providers.includes(share.provider) && text(share.url));
@@ -402,8 +424,7 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
       shares.set(key, share);
       return key;
     });
-    const deps = [...sourceDependencies(source),
-      ...[...shares.values()].map(share => accountDependency(share.provider))];
+    const deps = [...sourceDependencies(source), ...[...shares.values()].map(share => accountDependency(share.provider))];
     return execute(deps, { signal, canSchedule }, async (ownedSignal, checkSchedule) => {
       if (source.engine !== 'pan') await liveSource(source, ownedSignal, checkSchedule);
       if (!shares.size) return line;
@@ -413,7 +434,7 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
         open(ownedSignal);
         const account = selectedAccount(rows, share.provider);
         const files = await loadShareFiles(source, account, share, ownedSignal, checkSchedule, refresh);
-        lists.set(key, { files, shareOrigin: { provider: share.provider, url: share.url, password: share.password ?? '' } });
+        lists.set(key, { files, share });
       }
       const episodes = [];
       const expanded = new Set();
@@ -422,12 +443,12 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
         if (key === undefined) episodes.push({ ...line.episodes[index], index: episodes.length });
         else if (!expanded.has(key)) {
           expanded.add(key);
-          const { files, shareOrigin } = lists.get(key);
+          const { files, share } = lists.get(key);
           for (const item of files) episodes.push({
             ...clone(item),
-            shareOrigin,
-            id: identity(source.key, line.id, stableFileIdentity(item.file)),
-            provider: item.file.provider,
+            id: identity(source.key, line.id, item.playId),
+            provider: share.provider,
+            share,
             index: episodes.length,
           });
         }
@@ -809,124 +830,69 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
     });
   }
 
-  const addressIdentity = (candidate, source) => {
-    const parent = identity(scopeOf(source), candidate.file
-      ? { fileIdentity: stableFileIdentity(candidate.file), accountRevision: candidate.file.accountRevision }
-      : candidate.playId, candidate.flag);
-    return candidate.variant ? identity(parent, candidate.variant.id) : parent;
-  };
-  async function variantEntry(candidate, request, parent, dependencies, signal, checkSchedule) {
-    if (!candidate.variant) return parent;
-    const variant = mediaVariants(parent.value).find(value => value.id === candidate.variant.id);
-    requireValue(variant, 'MEDIA_UNAVAILABLE');
-    return load({ kind: 'variant-play', parent: request, variantId: variant.id,
-      parentIdentity: identity(parent.value), parentFetchedAt: parent.fetchedAt },
-      async () => {
-        const value = clone(parent.value);
-        for (const field of ['quality', 'resolution', 'fps', 'codec']) delete value[field];
-        const { id, ...media } = variant;
-        return { ...value, ...media, format: value.format ?? 'hls' };
-      }, { ttl: (_value, at) => Math.max(0, parent.expiresAt - at), dependencies, signal, checkSchedule });
-  }
+  const addressIdentity = (candidate, source) => identity(scopeOf(source), candidate.playId, candidate.flag);
 
-  async function resolvePanFile(candidate, source, account, file, mode, signal, checkSchedule, refresh) {
-    const fileDeps = [...sourceDependencies(source), accountDependency(file.provider, file.accountRevision)];
-    let resolved = file;
-    if (resolved.kind === 'share' && ['quark', 'uc', 'baidu'].includes(resolved.provider)) {
-      const entry = await load({ kind: 'pan-prepare', source: scopeOf(source),
-        revision: resolved.accountRevision, fileIdentity: stableFileIdentity(resolved) }, async producerSignal => {
-        const value = await call('pan', 'prepare', { provider: resolved.provider, file: resolved }, producerSignal, fileDeps);
-        fileValue(value?.file, resolved.provider, resolved.accountRevision, 'stored');
-        return value;
-      }, { ttl: STABLE, dependencies: fileDeps, signal, checkSchedule });
-      resolved = entry.value.file;
-    }
-    const selectedMode = mode ?? (resolved.provider === 'yidong' ? 'download' : 'streaming');
-    requireValue(['streaming', 'download'].includes(selectedMode));
-    const dependency = [...fileDeps, { kind: 'address', identity: addressIdentity({ ...candidate, file: resolved, variant: undefined }, source) }];
-    const request = { kind: 'pan-play', source: scopeOf(source), provider: resolved.provider,
-      revision: resolved.accountRevision, file: resolved, mode: selectedMode };
-    const parent = await load(request, async producerSignal => {
-      const value = mediaValue(await call('pan', 'play', { provider: resolved.provider, file: resolved, mode: selectedMode },
-        producerSignal, dependency));
-      if (value.file !== undefined) fileValue(value.file, resolved.provider, resolved.accountRevision);
-      requireValue(value.mode === selectedMode, 'UPSTREAM_FORMAT');
-      return value;
-    }, { ttl: addressTTL, dependencies: dependency, signal, checkSchedule, refresh });
-    const entry = await variantEntry(candidate, request, parent,
-      [...fileDeps, { kind: 'address', identity: addressIdentity({ ...candidate, file: resolved }, source) }], signal, checkSchedule);
-    return { ...clone(entry.value), resolvedFile: clone(resolved), resolvedAt: entry.fetchedAt,
-      expiresAt: entry.expiresAt, scope: { ...scopeOf(source), accountProvider: resolved.provider,
-        accountRevision: resolved.accountRevision } };
-  }
-
-  async function resolveValue(candidate, source, mode, signal, checkSchedule,
-    { discoverVariants = false, refresh = false } = {}) {
+  async function resolveValue(candidate, source, signal, checkSchedule, { refresh = false } = {}) {
     if (source.engine !== 'pan') await liveSource(source, signal, checkSchedule);
-    if (candidate.file) {
-      const original = candidate.file;
-      requireValue(object(original) && providers.includes(original.provider) && ['share', 'stored'].includes(original.kind) &&
-        Number.isSafeInteger(original.accountRevision) && original.accountRevision >= 0);
-      requireValue(candidate.provider === undefined || candidate.provider === original.provider);
-      const deps = [...sourceDependencies(source), accountDependency(original.provider)];
-      const rows = await readAccounts(signal, deps, checkSchedule);
-      const account = selectedAccount(rows, original.provider, 'STALE_ACCOUNT');
-      requireValue(account.revision === original.accountRevision, 'STALE_ACCOUNT');
-
-      const targetFileId = stableFileIdentity(original);
-      let activeFile = original;
-      if (original.kind === 'share' && object(candidate.shareOrigin)) {
-        // Ensure the 5-minute share credential cache is current; if expired, re-fetch pan-list transparently.
-        const files = await loadShareFiles(source, account, candidate.shareOrigin, signal, checkSchedule, false);
-        const matched = files.find(item => stableFileIdentity(item.file) === targetFileId)
-          ?? files.find(item => item.path === candidate.path && item.name === candidate.fileName);
-        if (matched?.file) activeFile = matched.file;
-      }
-
-      try {
-        return await resolvePanFile(candidate, source, account, activeFile, mode, signal, checkSchedule, refresh);
-      } catch (error) {
-        // Transparently refresh short-lived share tokens once if expired upstream before failing.
-        if (original.kind === 'share' && object(candidate.shareOrigin) &&
-            ['AUTH_REQUIRED', 'LOGIN_EXPIRED', 'PAN_FAILURE', 'UPSTREAM_ERROR'].includes(error?.code)) {
-          const files = await loadShareFiles(source, account, candidate.shareOrigin, signal, checkSchedule, true);
-          const matched = files.find(item => stableFileIdentity(item.file) === targetFileId)
-            ?? files.find(item => item.path === candidate.path && item.name === candidate.fileName);
-          if (matched?.file) {
-            return await resolvePanFile(candidate, source, account, matched.file, mode, signal, checkSchedule, true);
-          }
-        }
-        throw error;
+    if (candidate.share) {
+      const panDependencies = [...sourceDependencies(source), accountDependency(candidate.share.provider),
+        { kind: 'address', identity: addressIdentity(candidate, source) }];
+      const resolveFromFiles = async forceRefresh => {
+        const account = selectedAccount(await readAccounts(signal, panDependencies, checkSchedule), candidate.share.provider);
+        const files = await loadShareFiles(source, account, candidate.share, signal, checkSchedule, forceRefresh);
+        const file = files.find(value => value.playId === candidate.playId) ??
+          files.find(value => value.path === candidate.path &&
+            [candidate.fileName, candidate.rawName, candidate.name].some(name => name &&
+              (value.name === name || value.rawName === name)));
+        requireValue(file, 'NOT_FOUND');
+        const dependency = [...sourceDependencies(source), accountDependency(candidate.share.provider, account.revision),
+          { kind: 'address', identity: addressIdentity(candidate, source) }];
+        const request = { kind: 'pan-play', source: scopeOf(source), provider: candidate.share.provider,
+          revision: account.revision, playId: file.playId };
+        const entry = await load(request, producerSignal => call('pan', 'play', {
+          provider: candidate.share.provider, flag: candidate.flag, id: file.playId,
+        }, producerSignal, dependency), { ttl: addressTTL, dependencies: dependency, signal, checkSchedule, refresh: forceRefresh });
+        return { ...mediaValue(clone(entry.value)), resolvedAt: entry.fetchedAt, expiresAt: entry.expiresAt,
+          scope: { ...scopeOf(source), accountProvider: candidate.share.provider, accountRevision: account.revision } };
+      };
+      try { return await resolveFromFiles(refresh); }
+      catch (error) {
+        if (refresh || !['AUTH_REQUIRED', 'AUTH_FAILED', 'NOT_FOUND'].includes(error?.code)) throw error;
+        const selectedAddress = addressIdentity(candidate, source);
+        await cache.invalidate(entry => entry.dependencies?.some(dep =>
+          dep.kind === 'address' && dep.identity === selectedAddress));
+        checkSchedule();
+        return resolveFromFiles(true);
       }
     }
-    requireValue(source.engine !== 'pan' && !candidate.share, 'INVALID_REQUEST');
-    requireValue(isIdentifier(candidate.playId) && isIdentifier(candidate.flag));
-    const discover = source.engine === 'cat' && (discoverVariants || !!candidate.variant);
+    requireValue(typeof candidate.playId === 'string' && candidate.playId.length > 0 && isIdentifier(candidate.flag));
     const dependencies = [...scriptDependencies(source),
-      { kind: 'address', identity: addressIdentity({ ...candidate, variant: undefined }, source) }];
+      { kind: 'address', identity: addressIdentity(candidate, source) }];
     const request = sourceRequest('play', source, { flag: candidate.flag, playId: candidate.playId });
-    const completeness = source.engine === 'cat' && !discover ? 'partial' : 'complete';
-    const parent = await load(request,
-      async producerSignal => mediaValue(await invoke(source, 'play', { flag: candidate.flag, id: candidate.playId,
-        ...(source.engine === 'cat' ? { flags: [] } : { vipFlags: [] }) }, producerSignal, undefined,
-      { discoverVariants: discover })),
-      { ttl: addressTTL, completeness, dependencies, signal, checkSchedule, refresh });
-    const entry = await variantEntry(candidate, request, parent,
-      [...scriptDependencies(source), { kind: 'address', identity: addressIdentity(candidate, source) }], signal, checkSchedule);
+    const entry = await load(request, async producerSignal => mediaValue(await invoke(source, 'play', {
+      flag: candidate.flag, id: candidate.playId, flags: [],
+    }, producerSignal, checkSchedule)), { ttl: addressTTL, dependencies, signal, checkSchedule, refresh });
     return { ...clone(entry.value), resolvedAt: entry.fetchedAt, expiresAt: entry.expiresAt, scope: scopeOf(source) };
   }
 
   function candidateDependencies(candidate, source) {
-    return [...(candidate.file ? sourceDependencies(source) : scriptDependencies(source)), ...providers.filter(provider =>
-      provider === candidate.file?.provider).map(provider => accountDependency(provider))];
+    return candidate.share ? [...sourceDependencies(source), accountDependency(candidate.share.provider)] : scriptDependencies(source);
   }
-  async function resolve(candidate, { signal, canSchedule, mode, discoverVariants = false } = {}) {
+  async function resolve(candidate, { signal, canSchedule, mode } = {}) {
     requireValue(object(candidate));
-    requireValue(typeof discoverVariants === 'boolean');
     requireValue(mode === undefined || ['streaming', 'download'].includes(mode));
     const source = playbackSource(candidate.source);
     return execute(candidateDependencies(candidate, source), { signal, canSchedule },
-      (ownedSignal, checkSchedule) => resolveValue(candidate, source, mode, ownedSignal, checkSchedule, { discoverVariants }));
+      (ownedSignal, checkSchedule) => resolveValue(candidate, source, ownedSignal, checkSchedule));
+  }
+  async function invalidateResolvedAddress(candidate, { signal, canSchedule } = {}) {
+    requireValue(object(candidate));
+    const source = playbackSource(candidate.source);
+    return execute(candidateDependencies(candidate, source), { signal, canSchedule }, async (_ownedSignal, checkSchedule) => {
+      const selected = addressIdentity(candidate, source);
+      await cache.invalidate(entry => entry.dependencies?.some(dep => dep.kind === 'address' && dep.identity === selected));
+      checkSchedule();
+    });
   }
   async function refresh(candidate, { signal, canSchedule, mode } = {}) {
     requireValue(object(candidate));
@@ -934,12 +900,9 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
     const source = playbackSource(candidate.source);
     return execute(candidateDependencies(candidate, source), { signal, canSchedule }, async (ownedSignal, checkSchedule) => {
       const selected = addressIdentity(candidate, source);
-      const parent = candidate.variant ? addressIdentity({ ...candidate, variant: undefined }, source) : selected;
-      await cache.invalidate(entry => entry.dependencies?.some(dep => dep.kind === 'address' &&
-        (dep.identity === selected || dep.identity === parent)));
+      await cache.invalidate(entry => entry.dependencies?.some(dep => dep.kind === 'address' && dep.identity === selected));
       checkSchedule();
-      return resolveValue(candidate, source, mode, ownedSignal, checkSchedule,
-        { discoverVariants: source.engine === 'cat' && !candidate.file, refresh: !!candidate.variant });
+      return resolveValue(candidate, source, ownedSignal, checkSchedule, { refresh: true });
     });
   }
   async function invalidateAddress(candidate, { signal, canSchedule } = {}) {
@@ -952,7 +915,7 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
     });
   }
   async function report(candidate, payload, { signal, canSchedule } = {}) {
-    requireValue(object(candidate) && isIdentifier(candidate.playId) && isIdentifier(candidate.flag));
+    requireValue(object(candidate) && typeof candidate.playId === 'string' && candidate.playId.length > 0 && isIdentifier(candidate.flag));
     const source = checkSource(candidate.source);
     requireValue(object(payload) && text(payload.sessionId) && text(payload.event) &&
       Number.isFinite(payload.positionSeconds) && payload.positionSeconds >= 0 &&
@@ -982,10 +945,12 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
       (scope.generation === undefined || Number.isSafeInteger(scope.generation) && scope.generation > 0));
     return dep => dep.kind === 'source' && dep.engine === scope.engine &&
       (scope.installationId === undefined || dep.installationId === scope.installationId) &&
-      (scope.generation === undefined || dep.generation === scope.generation);
+      (scope.generation === undefined || dep.generation === scope.generation) ||
+      scope.engine === 'cat' && dep.kind === 'pan-interception';
   }
   async function invalidate(scope) {
     open();
+    if (scope === 'cat.interception') return invalidateInterception();
     const matches = selector(scope);
     const selected = [...pending].filter(work => work.dependencies.some(matches));
     debug?.emit({ level: 'info', cat: 'film-catalog', sub: 'film.data', event: 'data.invalidate',
@@ -1016,9 +981,9 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
     };
   }
   return {
-    catalog, search, detail, detailEntry, expand,
+    catalog, search, detail, detailEntry, expand, interceptionSettings, invalidateInterception,
     metadata, metadataEntry, targetMetadataEntry, tmdbTargetEntry, doubanTargetEntry,
     seasonMetadataEntry, metadataSources, isMetadataConfigured, hasDoubanCookie,
-    resolve, refresh, invalidateAddress, report, invalidate, diagnostics, close,
+    resolve, refresh, invalidateAddress, invalidateResolvedAddress, report, invalidate, diagnostics, close,
   };
 }

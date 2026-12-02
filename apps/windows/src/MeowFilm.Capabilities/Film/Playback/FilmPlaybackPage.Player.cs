@@ -4,25 +4,24 @@ public sealed record FilmPlayerOption(string Value, string Label, bool IsSelecte
 
 public sealed partial class FilmPlaybackPage
 {
-    private static readonly string[] PlayerProviders = ["yidong", "tianyi", "quark", "uc", "baidu"];
-    private static readonly string[] PlayerQualities = ["4k_hdr", "4k_fps", "4k", "1080p", "720p"];
-
     private string PlayerStage => HasExecution ? session?.SnapshotFor(this)?.Stage ?? "idle" : "idle";
 
     private string PlayerPanValue => PlayerProviderFamily(
         snapshot?.ActivePan is { Length: > 0 } pan ? pan :
-        snapshot?.Current?.Provider ?? snapshot?.Attempt?.Provider ?? "");
+        snapshot?.Current?.Provider ?? "");
 
     private string PlayerQualityValue =>
         snapshot?.ActiveQuality is { Length: > 0 } q ? q :
-        snapshot?.Current?.Quality is { Length: > 0 } cq ? cq :
-        snapshot?.Attempt?.Quality ?? "";
+        snapshot?.Current?.Quality ?? "";
 
     public string PlayerPanLabel => PlayerPanValue.Length > 0
         ? PlayerPanName(PlayerPanValue)
-        : snapshot?.ActiveSourceLabel is { Length: > 0 } sl ? sl : "未知";
+        : "未知";
 
     public string PlayerQualityLabel => PlayerQualityName(PlayerQualityValue);
+
+    public bool PlayerPanVisible => PlayerHasSmartMode || PlayerPanValue.Length > 0;
+    public bool PlayerQualityVisible => PlayerHasSmartMode || PlayerQualityValue.Length > 0;
 
     public IReadOnlyList<FilmPlayerOption> PlayerPanOptions
     {
@@ -31,9 +30,10 @@ public sealed partial class FilmPlaybackPage
             if (NoSources || !CanPlay) return [];
             if (snapshot?.AvailablePans is { Count: > 0 } available)
                 return available;
-            return PlayerProviders
-                .Select(provider => new FilmPlayerOption(provider, PlayerPanName(provider), provider == PlayerPanValue))
-                .ToArray();
+            string? provider = snapshot?.Current?.Provider;
+            return provider is { Length: > 0 } value
+                ? [new FilmPlayerOption(value, PlayerPanName(value), value == PlayerPanValue)]
+                : [];
         }
     }
 
@@ -44,15 +44,19 @@ public sealed partial class FilmPlaybackPage
             if (NoSources || !CanPlay) return [];
             if (snapshot?.AvailableQualities is { Count: > 0 } available)
                 return available;
-            return PlayerQualities
-                .Select(quality => new FilmPlayerOption(quality, PlayerQualityName(quality), quality == PlayerQualityValue))
-                .ToArray();
+            string? quality = snapshot?.Current?.Quality;
+            return quality is { Length: > 0 } value
+                ? [new FilmPlayerOption(value, PlayerQualityName(value), value == PlayerQualityValue)]
+                : [];
         }
     }
 
+    public bool PlayerHasSmartMode => snapshot?.Mode == "smart";
+    public bool PlayerHasDirectMode => snapshot?.Mode == "direct";
+
     internal int PlayerPanOptionCount => PlayerPanOptions.Count;
     internal int PlayerQualityOptionCount => PlayerQualityOptions.Count;
-    public bool ShowPlayerSwitchActions => !NoSources && snapshot?.CanSwitchSource == true;
+    public bool ShowPlayerSwitchActions => !NoSources && snapshot?.CanSwitchSource == true && PlayerHasSmartMode;
 
     public bool PlayerBusy => !ConnectionFailed && !ExecutionFailed && !NoSources &&
         (snapshot is null || HasExecution &&
@@ -62,6 +66,8 @@ public sealed partial class FilmPlaybackPage
 
     public bool PlayerStatusVisible => PlayerStatusText.Length > 0 &&
         (NoSources || PlayerBusy || !HasOutput || ConnectionFailed || ExecutionFailed || PlayerStage is "error" or "unavailable");
+
+    public bool PlayerRecoveryActionsVisible => NeedsRecovery || CanRetryLoading || NoOutput && CanRetryMedia;
 
     public string PlayerStatusText =>
         ConnectionFailed || ExecutionFailed ? StatusText :

@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Text.Json;
+using MeowFilm.Media;
 using Microsoft.UI.Xaml;
 
 namespace MeowFilm.Capabilities;
@@ -18,6 +19,8 @@ public sealed partial class FilmPlaybackPage : INotifyPropertyChanged
     private readonly ObservableCollection<FilmSelection> seasons = [];
     private FilmPlaybackSnapshot? snapshot;
     private FilmWorkSnapshot? workInfo;
+    private FilmChapterSegments chapterSegments = new([]);
+    private MpvDiagnostics? snapshotDiagnostics;
     private bool isListLayout, overviewExpanded, favorite, favoriteBusy, searchMoreBusy, episodesMoreBusy;
     private string connectionError = "";
 
@@ -44,7 +47,7 @@ public sealed partial class FilmPlaybackPage : INotifyPropertyChanged
         nameof(ListLoading), nameof(ListError), nameof(ShowListStatus), nameof(ListStatus),
         nameof(ListMessage), nameof(ShowListMessage),
         nameof(CanPlay), nameof(CanSelectDirectory), nameof(CanRetryMedia), nameof(CanRetryLoading),
-        nameof(ConnectionFailed), nameof(ExecutionFailed), nameof(NeedsRecovery)
+        nameof(ConnectionFailed), nameof(ExecutionFailed), nameof(NeedsRecovery), nameof(PlayerRecoveryActionsVisible)
     ];
 
     private static readonly string[] PlaybackProperties =
@@ -54,14 +57,15 @@ public sealed partial class FilmPlaybackPage : INotifyPropertyChanged
         nameof(PlayerPanLabel), nameof(PlayerQualityLabel),
         nameof(PlayerPanOptions), nameof(PlayerQualityOptions), nameof(ShowPlayerSwitchActions),
         nameof(PlayerBusy), nameof(PlayerBuffering), nameof(PlayerStatusVisible), nameof(PlayerStatusText),
-        nameof(PlayerStageProgress), nameof(StatusText)
+        nameof(PlayerRecoveryActionsVisible), nameof(PlayerStageProgress), nameof(StatusText), nameof(SkipIntroVisible), nameof(SkipOutroVisible)
     ];
 
     private static readonly string[] MediaProperties =
     [
         nameof(HasOutput), nameof(NoOutput), nameof(OwnsNativeMedia), nameof(IsPlaying),
-        nameof(Position), nameof(Duration), nameof(CanSeek), nameof(PlaybackRate), nameof(PlaybackAspect),
-        nameof(ProgressLabel), nameof(Volume), nameof(PlayerBuffering), nameof(PlayerStatusVisible),
+        nameof(Position), nameof(Duration), nameof(BufferedFraction), nameof(CanSeek), nameof(PlaybackRate), nameof(PlaybackAspect),
+        nameof(ProgressLabel), nameof(Volume), nameof(PlayerBuffering), nameof(PlayerStatusVisible), nameof(PlayerRecoveryActionsVisible),
+        nameof(SkipIntroVisible), nameof(SkipOutroVisible), nameof(PlayerSourceLabel), nameof(PlayerEpisodeLabel),
         nameof(PlayerStatusText), nameof(StatusText), nameof(MediaView), nameof(MediaIdentity)
     ];
 
@@ -154,8 +158,7 @@ public sealed partial class FilmPlaybackPage : INotifyPropertyChanged
     internal string ActiveItemId =>
         Episodes.FirstOrDefault(e => e.IsSelected)?.Identity ??
         Candidates.FirstOrDefault(c => c.IsSelected)?.Id ??
-        snapshot?.Current?.CandidateId ??
-        snapshot?.Attempt?.CandidateId ?? "";
+        snapshot?.Current?.CandidateId ?? "";
 
     public bool CanBrowseRaw => HasExecution && ShowLinePicker &&
         DirectoryRawItems.ValueKind == JsonValueKind.Array && DirectoryRawItems.GetArrayLength() > 0 &&
@@ -185,11 +188,11 @@ public sealed partial class FilmPlaybackPage : INotifyPropertyChanged
     public string ListMessage => ListStatus;
     public bool ShowListMessage => ShowListStatus;
 
-    public bool CanPlay => HasExecution && !ExecutionFailed && snapshot is not null && !NoSources;
-    public bool CanSelectDirectory => HasExecution && !ExecutionFailed && !NoSources &&
+    public bool CanPlay => HasExecution && snapshot is not null && !NoSources;
+    public bool CanSelectDirectory => HasExecution && !NoSources &&
         (Episodes.Count > 0 || Candidates.Count > 0);
-    public bool CanRetryMedia => HasExecution && !ExecutionFailed && !NoSources &&
-        session?.SnapshotFor(this)?.RetryMediaAttemptId.Length > 0;
+    public bool CanRetryMedia => HasExecution && !NoSources &&
+        snapshot?.CanRetry == true;
     public bool CanRetryLoading => HasExecution && !ExecutionFailed && !NoSources && !ListLoading &&
         (ListError.Length > 0 || CurrentStage == "error");
 
@@ -200,16 +203,17 @@ public sealed partial class FilmPlaybackPage : INotifyPropertyChanged
     public double Position => session?.Position ?? 0;
     public double Duration => session?.Duration ?? 0;
     public double BufferedUntil => session?.BufferedUntil ?? 0;
+    public double BufferedFraction => Duration > 0 ? Math.Clamp(BufferedUntil / Duration, 0, 1) : 0;
     public bool CanSeek => HasOutput && session?.CanSeek == true;
     public bool IsMuted => session?.IsMuted ?? false;
     public double PlaybackRate => session?.Rate ?? 1;
     public string? PlaybackAspect => session?.Aspect;
     internal string? MediaIdentity => session?.MediaIdentity;
-    internal string? CurrentAttemptId => session?.SnapshotFor(this)?.CurrentId;
-    internal string? PendingAttemptId => session?.SnapshotFor(this)?.AttemptId is { Length: > 0 } id ? id : null;
-    internal string? BlockAttemptId => CurrentAttemptId is { Length: > 0 } current ? current : PendingAttemptId;
+    internal string? CurrentOccurrenceId => session?.SnapshotFor(this)?.Current?.OccurrenceId;
+    internal string? CurrentCandidateId => session?.SnapshotFor(this)?.Current?.CandidateId;
+    internal string? BlockOccurrenceId => CurrentOccurrenceId;
     public bool CanBlockAttempt => HasExecution && !ExecutionFailed && !NoSources &&
-        (snapshot?.CanBlockSource == true || BlockAttemptId is { Length: > 0 });
+        (snapshot?.CanBlockSource == true || BlockOccurrenceId is { Length: > 0 });
     internal string CurrentStage => PlayerStage;
     internal string CurrentSnapshotError => session?.SnapshotFor(this)?.Error ?? snapshot?.Error ?? "";
     public string ProgressLabel => $"{FilmJson.Time(Position)} / {FilmJson.Time(Duration)}";
@@ -222,7 +226,23 @@ public sealed partial class FilmPlaybackPage : INotifyPropertyChanged
 
     public FrameworkElement? MediaView => session?.MediaView;
     public bool ShortVideo => snapshot?.ShortVideo == true;
-    public bool HasCurrent => HasExecution && session?.SnapshotFor(this)?.CurrentId.Length > 0;
+    public bool HasCurrent => HasExecution && CurrentOccurrenceId is { Length: > 0 };
+    public bool SkipIntroVisible => chapterSegments.Segments.Any(segment => segment.Kind == "intro" &&
+        Position >= segment.Start && Position < segment.End);
+    public bool SkipOutroVisible => chapterSegments.Segments.Any(segment => segment.Kind == "outro" &&
+        Position >= segment.Start && Position < segment.End);
+
+    internal void ApplyChapterSegments(FilmChapterSegments value)
+    {
+        chapterSegments = value;
+        Changed(nameof(SkipIntroVisible));
+        Changed(nameof(SkipOutroVisible));
+    }
+
+    public string PlayerSourceLabel => snapshot?.ActiveSourceLabel is { Length: > 0 } source
+        ? source : snapshot?.Current?.SourceLabel ?? "";
+    public string PlayerEpisodeLabel => snapshot?.ActiveEpisodeLabel is { Length: > 0 } episode
+        ? episode : snapshot?.Current?.EpisodeLabel ?? "";
 
     public string StatusText =>
         ExecutionFailed ? FilmPlaybackError.Message(session!.ExecutionError, "播放状态提交失败") :
@@ -374,7 +394,11 @@ public sealed partial class FilmPlaybackPage : INotifyPropertyChanged
     internal Task CommandAsync(string action, object? parameters = null) =>
         RequireSession().CommandAsync(action, parameters);
 
-    internal Task PlayAsync() => CommandAsync("play");
+    internal Task PlayAsync() => session?.PlayAsync(this) ?? Task.CompletedTask;
+    internal Task StepAsync(bool next) => session?.StepAsync(this, next) ?? Task.CompletedTask;
+    internal Task SwitchSourceAsync() => session?.SwitchSourceAsync(this) ?? Task.CompletedTask;
+    internal Task ChangePanAsync(string value) => session?.ChangePanAsync(this, value) ?? Task.CompletedTask;
+    internal Task ChangeQualityAsync(string value) => session?.ChangeQualityAsync(this, value) ?? Task.CompletedTask;
     internal Task PauseOrResumeAsync() => HasOutput ? RequireSession().PauseAsync() : Task.CompletedTask;
 
     internal async Task SearchMoreSourcesAsync()
@@ -403,16 +427,32 @@ public sealed partial class FilmPlaybackPage : INotifyPropertyChanged
         }
     }
 
-    internal Task RetryMediaAsync()
-    {
-        string attemptId = session?.SnapshotFor(this)?.RetryMediaAttemptId ?? "";
-        return CanRetryMedia && attemptId.Length > 0 ? CommandAsync("media.retry", new { attemptId }) : Task.CompletedTask;
-    }
+    internal Task RetryMediaAsync() => CanRetryMedia ? session?.RetryAsync(this) ?? Task.CompletedTask : Task.CompletedTask;
+
+    internal Task BlockCurrentSourceAsync() => BlockOccurrenceId is { Length: > 0 } occurrenceId
+        ? BlockCurrentSourceAsync(occurrenceId) : Task.CompletedTask;
+
+    internal Task BlockCurrentSourceAsync(string occurrenceId) =>
+        session?.BlockSourceAsync(this, occurrenceId, wholeItem: false) ?? Task.CompletedTask;
 
     internal Task RetryLoadingAsync() => CanRetryLoading ? CommandAsync("browse.refresh") : Task.CompletedTask;
     internal Task SeekAsync(double value) => RequireSession().SeekAsync(value);
     internal Task RateAsync(double value) => RequireSession().RateAsync(value);
     internal Task AspectAsync(string? value) => RequireSession().AspectAsync(value);
+    internal Task<FilmMediaTracks> ReadTracksAsync() => RequireSession().ReadTracksAsync();
+    internal Task<IReadOnlyList<FilmMediaChapter>> ReadChaptersAsync() => RequireSession().ReadChaptersAsync();
+    internal Task<MpvDiagnostics> ReadDiagnosticsAsync() => RequireSession().ReadDiagnosticsAsync();
+    internal MpvDiagnostics? SnapshotDiagnostics => snapshotDiagnostics;
+    internal void ApplyDiagnostics(MpvDiagnostics value) => snapshotDiagnostics = value;
+    internal Task SkipIntroAsync() => SkipSegmentAsync("intro");
+    internal Task SkipOutroAsync() => SkipSegmentAsync("outro");
+
+    private Task SkipSegmentAsync(string kind)
+    {
+        var segment = chapterSegments.Segments.FirstOrDefault(value => value.Kind == kind &&
+            Position >= value.Start && Position < value.End);
+        return segment is null ? Task.CompletedTask : RequireSession().SkipSegmentAsync(this, segment.End);
+    }
 
     internal Task ReconnectAsync()
     {
@@ -440,7 +480,20 @@ public sealed partial class FilmPlaybackPage : INotifyPropertyChanged
     internal Task SelectItemAsync(string itemId)
     {
         if (string.IsNullOrWhiteSpace(itemId)) throw new FilmPlaybackException("INVALID_REQUEST");
-        return CommandAsync("select.item", new { itemId });
+        if (itemId.StartsWith("ep:", StringComparison.Ordinal) || itemId.StartsWith("smart:", StringComparison.Ordinal))
+        {
+            string coordinates = itemId[(itemId.StartsWith("ep:", StringComparison.Ordinal) ? 3 : 6)..];
+            var parts = coordinates.Split(':').Select(value => int.TryParse(value, out int parsed) ? parsed : 0).ToArray();
+            if (parts.Length < 2 || parts[0] <= 0 || parts[1] <= 0)
+                throw new FilmPlaybackException("INVALID_REQUEST");
+            if (parts.Length > 2 && parts[2] > 0)
+                return session?.PlayEpisodeAsync(this, parts[0], parts[1], parts[2]) ?? Task.CompletedTask;
+            return session?.PlayEpisodeAsync(this, parts[0], parts[1]) ?? Task.CompletedTask;
+        }
+        if (Episodes.FirstOrDefault(item => item.Identity == itemId) is { } selectedEpisode &&
+            selectedEpisode.Direct.ValueKind == JsonValueKind.Object)
+            return session?.ResolveDirectAsync(this, selectedEpisode.Direct) ?? Task.CompletedTask;
+        return session?.ResolveDirectAsync(this, itemId) ?? Task.CompletedTask;
     }
 
     internal async Task LoadFavoriteAsync()

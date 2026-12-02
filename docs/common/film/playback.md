@@ -1,36 +1,43 @@
-# 电影原生播放
+# 电影播放
 
-电影业务会话和来源凭据由 [Node 影视 owner](../../runtime/film-playback.md) 持有；此处定义电影原生核心的共同输入和生命周期契约。实现与验证状态分别见各端说明。
+Node 影视 owner 持有作品会话、来源解析、智能匹配、错误源屏蔽、播放位置、历史与章节识别。Windows 和 iOS 客户端通过共同的 `film.playback.v1` 会话投影消费这一事实；实际视频输出与音频 owner 仍由各端原生播放器持有。此文档说明输入与协议边界，不代表媒体内核、完整构建或真流播放已经验收。
 
-## 原生媒体请求上下文
+## 播放地址与请求头
 
-原生直连媒体的可信 owner 可显式提供本媒体实例的 HTTP headers／Cookie 请求上下文，
-不可变上下文随该实例持有，不使用全局 Cookie jar，不保存凭据，也不自动消费
-`Set-Cookie` 或更新 Cookie。没有显式上下文时使用空值，不能继承上一媒体的请求头。
+底层来源遵循 CatPawRunner Cat 站点的 `detail`／`play({flag,id})` 结构。影视业务在 Node 中将作品、来源、线路和集映射为候选，调用普通脚本的 `play`，或按已启用的内置网盘接管调用 `pan.play`。客户端不获取脚本执行权限，也不猜取址身份。
 
-头名称按 HTTP token 语法验证后统一为小写；值原样保留，允许水平制表符和普通文本，
-拒绝 CR、LF、NUL、其他非法控制字符及 DEL。大小写不同的重复头一律拒绝，即使值相同；
-独立 Cookie 参数合入 `cookie` 头，与 headers 内任意大小写的 Cookie 同时提供也拒绝，
-不静默覆盖或拼接。空头值保留，缺失 Cookie 与显式空 Cookie 区分。
-允许 `Referer`、`User-Agent`、`Authorization`、`Cookie` 及其他语法有效的头，
-不增加头白名单、域名或 IP 准入限制。
+成功取址返回的 `play` 包保留完整的单地址或多候选 `url`，以及 `header`／`headers`、`format`、`drm` 和可选 `watchReport` 等实际字段。多地址可为 URL 列表、`[label,url,...]` 对，或带有 `name` 与 `url` 的对象列表；客户端按原顺序逐个尝试其内核支持的地址。HTTP(S) 请求头随对应原生媒体请求使用，不经普通媒体代理重写。公开 snapshot 不含地址、请求头、Cookie、分享口令或 DRM key。
 
-现有 `session.attempt` 媒体 receipt 保持空原生请求上下文；来源请求头和凭据仍由
-[Node 媒体 owner](../../runtime/film-playback.md#停止撤权与本地流) 持有并用于受控二进制流，
-不新增 receipt 凭据字段，不把来源 Cookie 复制到原生或公开投影。
-上下文和包含它的媒体输入不能通过日志、description、debug description 或 Mirror
-暴露头名称、值及 Cookie；校验错误也不能附带原输入。规范化后的 headers 仅供可信核心适配器读取。
-ClearKey 仍使用独立、被动的原生密钥契约，不因请求上下文产生许可请求或额外 DRM 能力。
+未符合标准播放器输入的 HLS 清单由运行器 `createStreamCleaner` 补全相对引用并生成短期本地流入口；清洗请求会将上游所需请求头传递到子清单、分片与密钥。伪装成 PNG、BMP、GIF 或 JPEG 的传输流头会在识别到真实媒体边界时剥除。ClearKey CENC DASH 由运行器逐段解密；progressive CENC MP4 目前先完整读取文件、解密后再提供支持 `Range` 的本地响应，不属于增量或按 Range 读取的流式解密。未实现通用带头直链代理；标准内核可直接消费的媒体地址继续原样返回。清洗不支持的格式或加密组合按实际失败传播，不伪装为成功。
 
-构造及脱敏测试不代表核心已正确传递上下文；根／子清单、初始化段、分片、密钥、
-重定向、Range／seek 和取消／释放须由各端在真实 HTTP 与播放生命周期测试中确认。
+运行器代理资源由 `streamCleaner` owner 持有，按会话失效、来源／账号代次变更、空闲回收或运行器关闭撤销。短期本地 URL 是媒体输入地址，不是新的业务授权身份。
 
-## 核心与原生界面
+## 会话与媒体解析协议
 
-两端主视频内核均基于锁定的 FFmpeg 8.1.2 源码与自有原生解码／轨道／字幕／缓冲／主时钟／音视频管线（iOS 为 `native/VideoKernel` 自有 Swift 核心并保留可选 `native/AetherKernel`；Windows 为 `apps/windows/native/FilmKernel` C/C++ C ABI v3 核心）；平台保留原生业务会话、系统媒体 owner 和自定义界面。原生 HDR／Dolby Vision 在开启 HDR 的显示器上直出原生 HDR 与动态元数据；当 Windows 显示器未开启系统 HDR 或位于 SDR 屏时，严禁强开系统 HDR，按只读显示检测自动启用 `libplacebo` 动态 Tone-Mapping 输出至 SDR SwapChain（并在快照与 `--debug` 明确区分 `native_hdr` 与 `tone_mapped`）。具体可用 profile、解码和输出分别以端侧证据为准。
+`session.open` 创建作品级业务会话并返回展示 snapshot。它不按 Windows／iOS 分流；平台自动准备偏好由客户端本地读取。正式播放及地址重新解析通过：
 
-候选媒体准备与提交分离：候选静默准备，真实画面输出并通过业务与系统音频准入后才改变当前 owner。失败候选不应停止健康旧输出。暂停、倍速、seek 按代次确定完成资格；旧结果不能覆盖较新目标或恢复旧速率。
+| operation | 输入 | 结果 |
+| --- | --- | --- |
+| `play.resolve` | `{sessionId,mode:'smart'\|'direct',action?,sourceKey?,detailId?,lineId?,playFlag?,playId?,itemId?,direct?,season?,episode?,failedCandidateId?,pan?,quality?,paused?}` | `{sessionId,occurrenceId,candidateId,mode,play,sourceInfo,resumePosition,snapshot}` |
+| `play.progress` | `{sessionId,occurrenceId,position,duration,paused}` | 最新 snapshot |
+| `play.block` | `{sessionId,occurrenceId,wholeItem?}` | `{blocked:true,snapshot}` |
+| `play.chapters` | `{sessionId,occurrenceId,chapters:[{title,start,end}]}` | `{segments:[{kind:'intro'\|'outro',start,end}]}` |
+| `session.release` | `{sessionId,keepMedia?}` | `{released:true}` 或 `{retained:true}`；只释放或保留业务会话，不管理原生媒体输入 |
 
-首帧凭据不能覆盖随后发生的核心失败；提交前最后一次健康性检查与 owner 切换之间不能挂起。取消 seek 保持暂停及最后确认位置，不发布未完成目标，也不立即发起回滚 seek；之后明确恢复播放时，必要时从确认位置重新建立真实解码和输出，更新的用户 seek 优先于该恢复。
+智能播放让运行器根据当前作品、季度／集、来源资格、规则、历史及已排除项选择一个候选，并在该次 resolve 中调用底层 `play`。直接播放以明确的来源详情、线路、Cat `playFlag`／`playId` 或目录项 `direct` 描述解析，不进入全站匹配。直接播放的线路／文件必须在当前来源及详情中真实存在；未被识别规则提升为候选的目录项也可由精确详情描述构造播放候选。
 
-取消先停止本实例继续产生输出的资格；关闭须等真实网络／解码／渲染／音频工作退出，再释放媒体授权。仅设置取消标记或 shutdown 返回不能视为排空。原始 URL、headers、Cookie、解密材料与外部错误内容不进入事件、UI 状态或日志。
+每次 `play.resolve` 返回一次已解析结果；协议不创建会话级媒体 attempt、媒体资源 lease 或 `resourceId`，也没有 `session.media.release`。`occurrenceId` 标识本次真实媒体输入，`candidateId` 标识运行器候选；客户端播放内核可使用自己的内部标识管理资源，但不得替代运行器 ID。智能模式的媒体失败由客户端以 `failedCandidateId` 发起新的智能 `play.resolve`，运行器排除此候选并重新解析地址；直接指定文件的失败保留真实错误与重试资格，只有显式换源才改变选择范围。`retry`／失败续选刷新短效地址，同时保留有效的播放位置和暂停状态；换源、网盘与画质筛选在新 resolve 中完成。
+
+Windows 与 iOS 的同一业务流程均使用 `play.resolve`、`play.progress`、`play.block` 和 `play.chapters`。`session.command` 保留浏览、规则与显式 `stop` 等会话级动作，不管理原生媒体输入。SSE snapshot 始终发布当前完整业务状态，异步媒体输出状态由客户端按自己的 occurrence owner 管理。
+
+## snapshot 事实源
+
+`snapshot.player` 提供 `mode`、`current`、重试／换源／屏蔽能力、可选网盘和画质、当前线路标签及播放偏好。`current` 的媒体身份使用 `occurrenceId` 与 `candidateId`，另含进度、时长、暂停、来源和集标题。章节元数据由原生内核读取后，通过 `play.chapters` 按 occurrence 交给 Node 识别；识别结果只返回完整章节标签匹配到的片头／片尾区间，不猜区间、不自动 seek。
+
+`play.progress` 只接受当前会话的 occurrence。播放位置以秒提交，位置更新及暂停变化由客户端 owner 按实际媒体状态上报；Node 以收到的播放进度更新历史。`play.block` 以 occurrence 捕获当前源，再将相应来源／线路或整条详情加入持久屏蔽，并返回 `{blocked:true,snapshot}`。
+
+调试日志仍遵循[Debug 模式](../debug-mode.md)定义的本机明文记录规则；调试目录与 `$blob` 只限本机排查，不应提交或外部共享。生产业务 snapshot 本身不包含播放 URL 或秘密请求材料。
+
+## 验证边界
+
+清单清洗、ClearKey 解密、地址请求头传递、运行器 resolve、客户端内核逐地址回退、真实影音输出与 UI 分别需要相应的构建和 `--debug` 真流证据。契约文档、JS 静态校验或内核构建均不能代替真实播放验收。

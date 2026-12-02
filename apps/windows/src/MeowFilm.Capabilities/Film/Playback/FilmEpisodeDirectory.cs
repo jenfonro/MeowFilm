@@ -155,8 +155,9 @@ public sealed class FilmEpisodeDirectory : INotifyPropertyChanged
 public sealed class FilmEpisodeItem : INotifyPropertyChanged
 {
     private sealed record Display(int? Season, int? Number, string NumberLabel, string Title,
-        string FileName, string Overview, string Image, string Duration, string Path, string Quality);
-    private Display display = new(null, null, "", "", "", "", "", "", "", "");
+        string FileName, string Overview, string Image, string Duration, string Path, string Quality,
+        JsonElement Direct);
+    private Display display = new(null, null, "", "", "", "", "", "", "", "", default);
     private bool selected;
 
     internal FilmEpisodeItem(string identity) { Identity = identity; }
@@ -175,6 +176,7 @@ public sealed class FilmEpisodeItem : INotifyPropertyChanged
         string path = FilmJson.Text(row, "path");
         string quality = FilmJson.Text(row, "quality");
         bool active = FilmJson.Bool(row, "active");
+        var direct = FilmJson.Copy(FilmJson.Member(row, "direct"));
 
         var next = new Display(
             season,
@@ -186,7 +188,8 @@ public sealed class FilmEpisodeItem : INotifyPropertyChanged
             still.Length > 0 ? still : fallbackPoster,
             duration,
             path,
-            quality);
+            quality,
+            direct);
 
         if (display != next)
         {
@@ -202,6 +205,7 @@ public sealed class FilmEpisodeItem : INotifyPropertyChanged
             if (old.Duration != next.Duration) { Changed(nameof(Duration)); Changed(nameof(HasDuration)); }
             if (old.Path != next.Path) Changed(nameof(Path));
             if (old.Quality != next.Quality) Changed(nameof(Quality));
+            if (!FilmJson.Equal(old.Direct, next.Direct)) Changed(nameof(Direct));
         }
 
         Select(active);
@@ -221,6 +225,7 @@ public sealed class FilmEpisodeItem : INotifyPropertyChanged
     public string EpisodeNumberLabel => display.NumberLabel.Length > 0 ? $"第{display.NumberLabel}集" : display.Title;
     public string Label => display.Title;
     public string Quality => display.Quality;
+    internal JsonElement Direct => FilmJson.Copy(display.Direct);
     public string Overview => display.Overview;
     public string Image => display.Image;
     public string Duration => display.Duration;

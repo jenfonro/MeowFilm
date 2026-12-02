@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using MeowFilm.Core.Debug;
+using MeowFilm.Media;
 
 namespace MeowFilm.Capabilities;
 
@@ -43,28 +44,28 @@ internal sealed partial class FilmDebugAdapter
 
     public async Task<object?> GetDebugPlaybackStateAsync(CancellationToken cancellationToken)
     {
-        var nativeFilmPlayback = capability.DebugNativeFilmPlayback;
-        if (nativeFilmPlayback.HasOutput)
+        if (capability.Playback is { HasOutput: true } page)
         {
-            try { await nativeFilmPlayback.ReadCurrentDiagnosticsAsync(cancellationToken); } catch { }
+            try { await page.ReadDiagnosticsAsync(); }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
         }
         return BuildFilmPlayerSnapshot();
     }
 
     private object BuildFilmPlayerSnapshot()
     {
-        var nativeFilmPlayback = capability.DebugNativeFilmPlayback;
         var filmPlayback = capability.DebugFilmPlayback;
-        var tracks = nativeFilmPlayback.Tracks;
-        var chapters = nativeFilmPlayback.Chapters;
-        var output = nativeFilmPlayback.Output;
-        var diag = nativeFilmPlayback.LastDiagnostics;
         var page = capability.Playback;
+        var videoTracks = page is { HasOutput: true } ? page.VideoTracks : [];
+        var audioTracks = page is { HasOutput: true } ? page.AudioTracks : [];
+        var subtitleTracks = page is { HasOutput: true } ? page.SubtitleTracks : [];
+        var chapters = page?.Chapters ?? [];
+        var diag = page is { HasOutput: true } ? page.SnapshotDiagnostics : null;
+        var output = filmPlayback.HasOutput ? filmPlayback.Output : null;
         var playerView = capability.DebugView.PlaybackViewControl;
 
         string? snapshotError = page?.CurrentSnapshotError is { Length: > 0 } snapErr && snapErr != "NO_VIDEO_SOURCES" ? snapErr : null;
-        string? lastError = !string.IsNullOrEmpty(nativeFilmPlayback.LastErrorCode) ? nativeFilmPlayback.LastErrorCode
-            : !string.IsNullOrEmpty(filmPlayback.ExecutionError) ? filmPlayback.ExecutionError
+        string? lastError = !string.IsNullOrEmpty(filmPlayback.ExecutionError) ? filmPlayback.ExecutionError
             : snapshotError;
 
         string state;
@@ -95,7 +96,7 @@ internal sealed partial class FilmDebugAdapter
         {
             state,
             stage = page?.CurrentStage,
-            engine = "filmkernel",
+            engine = "libmpv",
             title = page?.Title ?? filmPlayback.MediaTitle,
             source = page?.SelectedSource?.Label,
             episode = page?.SelectedEpisode?.Title,
@@ -122,15 +123,12 @@ internal sealed partial class FilmDebugAdapter
             audioDegraded = output?.AudioDegraded ?? false,
             submittedPictures = output?.SubmittedPictures ?? 0UL,
             statusText = page?.PlayerStatusText,
-            videoTracks = tracks?.Video
-                .Select(t => new { id = t.Index, index = t.Index, name = t.Title, codec = t.Codec, language = t.Language, title = t.Title, selected = t.Selected }).ToArray(),
-            audioTracks = tracks?.Audio
-                .Select(t => new { id = t.Index, index = t.Index, name = t.Title, codec = t.Codec, language = t.Language, title = t.Title, selected = t.Selected }).ToArray(),
-            subtitleTracks = tracks?.Subtitles
-                .Select(t => new { id = t.Index, index = t.Index, name = t.Title, codec = t.Codec, language = t.Language, title = t.Title, selected = t.Selected }).ToArray(),
-            selectedVideoTrack = tracks?.VideoIndex,
-            selectedAudioTrack = tracks?.AudioIndex,
-            selectedSubtitleTrack = tracks?.SubtitleIndex,
+            videoTracks = videoTracks.Select(t => new { id = t.TrackIndex, index = t.TrackIndex, name = t.Label, title = t.Label, selected = t.IsSelected }).ToArray(),
+            audioTracks = audioTracks.Select(t => new { id = t.TrackIndex, index = t.TrackIndex, name = t.Label, title = t.Label, selected = t.IsSelected }).ToArray(),
+            subtitleTracks = subtitleTracks.Select(t => new { id = t.TrackIndex, index = t.TrackIndex, name = t.Label, title = t.Label, selected = t.IsSelected }).ToArray(),
+            selectedVideoTrack = page?.SelectedVideoTrackIndex,
+            selectedAudioTrack = page?.SelectedAudioTrackIndex,
+            selectedSubtitleTrack = page?.SelectedSubtitleTrackIndex,
             chapters = chapters.Select((c, idx) => new
             {
                 index = idx,
@@ -144,26 +142,19 @@ internal sealed partial class FilmDebugAdapter
             activeChapterTitle = page?.ActiveChapterTitle is { Length: > 0 } chapterTitle ? chapterTitle : null,
             diagnostics = diag is null ? null : new
             {
+                submittedPictures = diag.SubmittedFrames,
                 droppedFrames = diag.DroppedFrames,
-                avSyncDiffSec = Math.Round(diag.AvSyncDiffSeconds, 4),
                 renderFps = Math.Round(diag.RenderFps, 2),
-                videoPacketQueue = diag.VideoPacketQueue,
-                audioPacketQueue = diag.AudioPacketQueue,
-                subtitlePacketQueue = diag.SubtitlePacketQueue,
-                pictureQueue = diag.PictureQueue,
-                audioUnderruns = diag.AudioUnderruns,
-                audioReconnects = diag.AudioReconnects,
-                subtitleErrors = diag.SubtitleErrors,
-                hardwareDecoding = output?.HardwareDecoding ?? false,
-                hardwareFallback = diag.HardwareFallback,
+                decoderFrameDropCount = diag.DecoderFrameDropCount,
+                cacheTimeSec = Math.Round(diag.CacheTimeSeconds, 3),
+                demuxerCacheSec = Math.Round(diag.DemuxerCacheDurationSeconds, 3),
+                hardwareDecoding = diag.HardwareDecoding,
                 displayHdrEnabled = diag.DisplayHdrEnabled,
                 toneMapped = diag.ToneMapped,
                 nativeHdr = output?.NativeHdr ?? false,
                 dolbyVision = output?.DolbyVision ?? false,
-                audioDegraded = diag.AudioDegraded,
-                submittedPictures = output?.SubmittedPictures ?? 0UL,
-                decodeFallbackReason = diag.DecodeFallbackReason,
-                lastNativeError = diag.LastNativeError
+                audioDegraded = output?.AudioDegraded ?? false,
+                lastError = diag.LastError
             },
             lastError
         };
@@ -275,9 +266,10 @@ internal sealed partial class FilmDebugAdapter
             {
                 if (!filmPlayback.HasOutput)
                     throw DebugApiException.InvalidState("No active native film output.");
-                await filmPlayback.ReadTracksAsync();
-                await filmPlayback.ReadChaptersAsync();
-                await filmPlayback.ReadDiagnosticsAsync();
+                var page = capability.Playback ?? throw DebugApiException.InvalidState("No active film playback page.");
+                await page.ReadTracksAsync();
+                await page.ReadChaptersAsync();
+                await page.ReadDiagnosticsAsync();
                 return BuildFilmPlayerSnapshot();
             }
             case "select_video_track":
@@ -286,7 +278,7 @@ internal sealed partial class FilmDebugAdapter
                     throw DebugApiException.InvalidState("No active native film output.");
                 int idx = ParseTrackIndex(parameters)
                     ?? throw DebugApiException.InvalidArgument("select_video_track requires integer 'id' or 'index'.");
-                await filmPlayback.SelectVideoTrackAsync(idx);
+                await (capability.Playback ?? throw DebugApiException.InvalidState("No active film playback page.")).SelectVideoTrackAsync(idx);
                 return BuildFilmPlayerSnapshot();
             }
             case "select_audio_track":
@@ -295,7 +287,7 @@ internal sealed partial class FilmDebugAdapter
                     throw DebugApiException.InvalidState("No active native film output.");
                 int idx = ParseTrackIndex(parameters)
                     ?? throw DebugApiException.InvalidArgument("select_audio_track requires integer 'id' or 'index'.");
-                await filmPlayback.SelectAudioTrackAsync(idx);
+                await (capability.Playback ?? throw DebugApiException.InvalidState("No active film playback page.")).SelectAudioTrackAsync(idx);
                 return BuildFilmPlayerSnapshot();
             }
             case "select_subtitle_track":
@@ -305,13 +297,14 @@ internal sealed partial class FilmDebugAdapter
                 bool explicitDisable = DebugParams.GetBool(parameters, "disable") == true
                     || HasExplicitNullTrackParam(parameters);
                 int? idx = ParseTrackIndex(parameters);
+                var page = capability.Playback ?? throw DebugApiException.InvalidState("No active film playback page.");
                 if (explicitDisable || idx is < 0)
                 {
-                    await filmPlayback.SelectSubtitleTrackAsync(null);
+                    await page.SelectSubtitleTrackAsync(null);
                 }
                 else if (idx is { } selected)
                 {
-                    await filmPlayback.SelectSubtitleTrackAsync(selected);
+                    await page.SelectSubtitleTrackAsync(selected);
                 }
                 else
                 {
@@ -347,37 +340,40 @@ internal sealed partial class FilmDebugAdapter
             }
             case "switch":
             {
-                await filmPlayback.CommandAsync("switch");
+                var page = capability.Playback ?? throw DebugApiException.InvalidState("No active film playback page.");
+                await filmPlayback.SwitchSourceAsync(page);
                 return BuildFilmPlayerSnapshot();
             }
             case "pan":
             {
                 var provider = DebugParams.GetString(parameters, "provider") ?? DebugParams.GetString(parameters, "value")
                     ?? throw DebugApiException.InvalidArgument("pan requires 'provider'.");
-                await filmPlayback.CommandAsync("pan", new { provider });
+                var page = capability.Playback ?? throw DebugApiException.InvalidState("No active film playback page.");
+                await filmPlayback.ChangePanAsync(page, provider);
                 return BuildFilmPlayerSnapshot();
             }
             case "quality":
             {
                 var quality = DebugParams.GetString(parameters, "quality") ?? DebugParams.GetString(parameters, "value")
                     ?? throw DebugApiException.InvalidArgument("quality requires 'quality'.");
-                await filmPlayback.CommandAsync("quality", new { quality });
+                var page = capability.Playback ?? throw DebugApiException.InvalidState("No active film playback page.");
+                await filmPlayback.ChangeQualityAsync(page, quality);
                 return BuildFilmPlayerSnapshot();
             }
             case "block":
             {
                 var page = capability.Playback ?? throw DebugApiException.InvalidState("No active film playback page.");
-                var attemptId = page.CurrentAttemptId;
-                if (string.IsNullOrEmpty(attemptId))
-                    throw DebugApiException.InvalidState("No active attempt to block.");
-                await page.CommandAsync("block", new { attemptId });
+                var occurrenceId = page.CurrentOccurrenceId;
+                if (string.IsNullOrEmpty(occurrenceId))
+                    throw DebugApiException.InvalidState("No active playback occurrence to block.");
+                await page.BlockCurrentSourceAsync(occurrenceId);
                 return BuildFilmPlayerSnapshot();
             }
             case "retry":
             {
                 var page = capability.Playback ?? throw DebugApiException.InvalidState("No active film playback page.");
                 if (!page.CanRetryMedia)
-                    throw DebugApiException.InvalidState("No retryable film media attempt.");
+                    throw DebugApiException.InvalidState("No retryable film media.");
                 await page.RetryMediaAsync();
                 return BuildFilmPlayerSnapshot();
             }
