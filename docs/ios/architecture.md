@@ -78,7 +78,7 @@ App 总设置与音乐／影视／小说全部设置页共用 `MeowUI/Settings/`
 
 原生源码检查（`scripts/ios/check-source-scope.py`）仅覆盖 `apps/ios` 和 `native/MeowKit`，不遍历 Windows 专属源码；Node 依赖锁与包边界检查由 `npm run verify` 执行。
 
-平台响应与普通业务 JSON 使用 `MeowJSON.JSONObject`／`JSONValue` 的现行语义。运行器使用 `MeowRuntime.RuntimeValue`／`RuntimeObject`／`RuntimeJSON`：对象键按原始 UTF-8 区分，保留 Unicode 规范等价但标量不同的成员；语法解析复用 `JSONObject.decodeValue`／`Fields`，同一 UTF-8 键重复时采用末值。`Fields` 按首次插入顺序迭代，同键更新不重排，删除后重插追加到末尾；`JSONObject.encode` 仍按键排序输出。无法无损表示的数字由 `JSONNumber`／`RuntimeValue.exactNumber` 保留原文，不因未消费数字拒绝整棵树。普通数字、身份与资源由实际消费者检查；解码深度 64 保留，私密帧不设业务字节配额。HTTP 只解析一次 envelope，核对 `contract`、`ok` 与 `value`/`code`，不再次全树校验。共同语义见[公共 HTTP 契约](../runtime/runtime-bridge.md)。`JSONObject.decode` 是供既有 DTO 使用的 Foundation 字典投影，不用于原始文档保留；持久原文使用 `decodeValue` 或 `RuntimeJSON`。该边界不增加普通 JSON 总字节配额。
+平台响应与普通业务 JSON 使用 `MeowJSON.JSONObject`／`JSONValue` 的现行语义。运行器使用 `MeowRuntime.RuntimeValue`／`RuntimeObject`／`RuntimeJSON`：对象键按原始 UTF-8 区分，保留 Unicode 规范等价但标量不同的成员；语法解析复用 `JSONObject.decodeValue`／`Fields`，同一 UTF-8 键重复时采用末值。`Fields` 按首次插入顺序迭代，同键更新不重排，删除后重插追加到末尾；`JSONObject.encode` 仍按键排序输出。无法无损表示的数字由 `JSONNumber`／`RuntimeValue.exactNumber` 保留原文，不因未消费数字拒绝整棵树。普通数字、身份与资源由实际消费者检查；解码深度 64 保留，私密帧不设业务字节配额。HTTP 只解析一次 envelope，核对 `contract`、`ok` 与 `value`/`code`，不再次全树校验；SSE 事件观察仅对响应头建立设连接准入时限，建流后不设帧间空闲超时。共同语义见[公共 HTTP 契约](../runtime/runtime-bridge.md)。`JSONObject.decode` 是供既有 DTO 使用的 Foundation 字典投影，不用于原始文档保留；持久原文使用 `decodeValue` 或 `RuntimeJSON`。该边界不增加普通 JSON 总字节配额。
 
 ## 纯 UIKit 界面架构与目录规范
 
@@ -110,8 +110,8 @@ iOS 端所有页面、设置表单、浮窗、列表、播放器与阅读器均�
 
 ### 图片／取色缓存、虚拟化列表、高频渲染与音频管线解耦边界
 
-- 三域图片存储均由 `MeowfilmAssembly` 显式持有并注入，无全局 `.shared` 单例，共享唯一泛型单飞引擎 `MeowUI/Artwork/SingleFlightImageStore.swift`（`ArtworkImages`、`MusicArtworkImages` 与 `NovelImageStore` 均为薄适配）。图像解码、音乐推荐卡色板采样与全屏播放器背景高斯模糊均在后台执行并按资源身份缓存；滚出视口仅归还视图借用、不释放已准入资源，同页滚回直接命中缓存零重载，页面隐藏停止新准入、卸载／关闭排空租约。
-- 全部业务列表启用 `UITableViewCell` / `UICollectionViewCell` 复用与 `prepareForReuse()`，统一使用 `MeowUI/List/`（`DiffableSnapshotBuilder`／`IndexedDiffableProjection`／`applyIfNeeded`）完成保序去重、增量 `reconfigureItems` 与无变化跳过，禁止在外部手写原始 `NSDiffableDataSourceSnapshot`、禁止业务整表 `table.reloadData()` 与非虚拟化 `UIStackView` 承载长选集／列表（影视详情选集／演职／相似列表由 `UICollectionView` 虚拟化承载）。
+- 三域图片存储均由 `MeowfilmAssembly` 显式持有并注入，无全局 `.shared` 单例，共享唯一泛型单飞引擎 `MeowUI/Artwork/SingleFlightImageStore.swift`（`ArtworkImages`、`MusicArtworkImages` 与 `NovelImageStore` 均为薄适配）。图像解码、音乐推荐卡色板采样与全屏播放器背景高斯模糊均在后台执行并按资源身份缓存；滚出视口仅归还视图借用、不释放已准入资源，同页滚回直接命中缓存零重载，页面隐藏停止新准入、卸载／关闭排空租约。目录海报单元（`PosterCatalogCell`）随可见单元配置与页面可见态启动、暂停或恢复封面读取，同一卡片稳定身份更换封面地址时保留当前已显示图像直至新图解码就绪后替换，复用重置时清空身份与旧图。
+- 全部业务列表启用 `UITableViewCell` / `UICollectionViewCell` 复用与 `prepareForReuse()`，统一使用 `MeowUI/List/`（`DiffableSnapshotBuilder`／`IndexedDiffableProjection`／`applyIfNeeded`）完成保序去重、增量 `reconfigureItems` 与无变化跳过，内容列表默认关闭差异过渡动画，禁止在外部手写原始 `NSDiffableDataSourceSnapshot`、禁止业务整表 `table.reloadData()` 与非虚拟化 `UIStackView` 承载长选集／列表（影视详情选集／演职／相似列表由 `UICollectionView` 虚拟化承载）。
 - 高频播放状态与低频浏览／详情状态物理隔离（如 `FilmMediaStateStore` 与 `FilmPresentationStateStore`），宽 `ObservableObject`（>5 `@Published`）在 UI 层全部按消费字段切片观察；`PageViewController` 在页面隐藏期间自动暂挂主题刷新与 `whenVisible: true` 观察回调并于回前台时合并生效，避免后台页面被播放进度或无关状态唤醒重绘或触发 `applyTheme()`；逐字歌词由连续单调时钟驱动，仅在播放态／倍速／seek／活跃行／尺寸变化或漂移超阈值时重新校准动画。
 - 音频实时解码与 PCM 喂流（`AudioOutputPipeline`）运行在独立 `.high` 优先级任务并脱离 `@MainActor`，配合 `.userInitiated` 解码队列、24 块（~2s）无缝 FIFO 缓冲、`maximumFramesToRender = 4096` 与 1.0x `timePitch.bypass` 抵御前台转场与退后台 CoreAudio 切片切换；`PlaybackSystemSession` 对 `MPNowPlayingInfoCenter` 做状态差分与时间推算防抖（杜绝高频 XPC 洪泛）；全屏播放器将 `AVRoutePickerView` 延后至转场落稳后挂载，并按尺寸缓存唱片径向遮罩、玻璃底盘与默认封面位图。
 
@@ -208,6 +208,6 @@ iOS 端所有页面、设置表单、浮窗、列表、播放器与阅读器均�
 | `music.home.display.v1`、`music.source-checks.v1` | 首页展示快照和来源发现观察（缓存库） |
 | `music.ui.appearance.v1`、`music.ui.songColors.v1`、`music.ui.lastChannel` | 音乐外观偏好、歌曲取色缓存和频道恢复 |
 | `playback.volume`、播放所有者 `music`／`film` | 共享播放音量与当前播放业务所有者 |
-| `meowfilm.film.library.v1` | 影视收藏身份，以统一 `target_id`（`work:<sessionKey>`）保存 `keyword`、展示字段及可选 `tmdb`／`douban`／`siteEntry` 引用，见[影视收藏](film.md#详情和收藏) |
+| `film.library.v1`（`film_favorites`） | 影视收藏身份，以 `favorite_id`（`work:<sessionKey>`）保存 `keyword`、展示字段及可选 `tmdb`／`douban` 引用，见[影视收藏](film.md#详情和收藏) |
 
 歌曲／录音、来源、队列 occurrence、播放 attempt、账号访问代次和文件版本是相互独立的身份，不能用标题、短期 URL 或队列位置替代。

@@ -26,17 +26,17 @@
 
 `FilmSearchService` 在后台读取 JSON、映射展示字段并计算身份级集合变化，
 Dispatcher 仅提交仍有效的 revision 及必要字段／集合操作；命令与 SSE 竞态按实际提交前驱重算。
-`FilmSearchSession` 保留完整已拥有的快照与借用连接，逐卡引用原数据而不深拷贝原始成员。
-搜索专属 `FilmSearchCardItem` 按卡片稳定 `Id` 保持身份，同身份只通知变化字段；共享 `FilmCardItem` 仍是普通模型，携带轻量 `FilmEntry` 供激活进入播放页。
+`FilmSearchSession` 保留完整已拥有的快照与借用连接，逐卡引用原数据而不深拷贝原始成员；聚合列表与原始列表各自维护独立的卡片集合，按各自稳定身份增量更新。
+搜索专属 `FilmSearchCardItem` 按卡片稳定 `Id` 保持身份，同身份只通知变化字段，`FilmCard` 将该稳定 `Id` 绑定为封面 `DisplayIdentity` 与 `ArtworkItemsScope` 条目身份；共享 `FilmCardItem` 仍是普通模型，携带轻量 `FilmEntry` 供激活进入播放页。
 状态快照不重映射或改绑卡片，SSE 沿现有容量一的最新快照机制消费。
 首轮、加载更多和各源失败／空结果等状态均按 Node 回执显示；不在客户端增加自动重试、截条数或重复取数兜底。
-切换原始／聚合模式只选择已准备的对应集合，保留各自滚动位置，不重新映射 JSON。
+切换原始／聚合模式只选择已准备的对应集合并恢复各自滚动位置，不重新映射 JSON。
 
 站点／元数据的未知展示状态投影为 Unknown，不当作完成或执行失败，也不停止有效会话；未消费的 round 或辅助分支不作全对象门禁，原始快照仍保留。加载控制消费真实 loading/hasMore，关联仍核对 sessionId/query/revision。原始／聚合两种视图均局部隔离无法取得实际选择身份的坏展示卡片，健康兄弟和完整原始快照继续保留；缺少有效列表或非空列表全部不可消费时报告真实格式错误，不伪装成功空页。
 
 同词分类切换／返回优先复用仍有效的 Node session。普通离开立即停止旧 UI 发布并发 `command stop`；停止回执仅更新 loading／cancelled 等状态，不替换 cards/rawCards。停止前已接纳的 open 若迟到，只绑定分配 ID 以便 stop/release，不发布其快照。同一 owner 返回通过 snapshot 和 `command resume` 恢复，不重取成功页；旧连接撤权后 `RebindAsync` 排空旧执行再重新 open，保留已加载卡片及其身份，加载／失败快照不先清空成功展示。
 
-新词、来源／顺序／封面配置变化或 TMDB 设置成功保存撤销旧会话发布资格，不自动搜索。退役会话先 stop 再 release，不再以播放页 retainer 延长搜索执行；已建立卡片的打开不依赖它存活。晚到响应不能改写新查询，设置保存失败保留有效查询。
+仅切换视频源聚合图片来源时，运行器在当前搜索会话原位重算封面并发布新快照；新词、来源增删／启停／搜索资格／顺序变化或 TMDB 设置成功保存才撤销旧会话发布资格，不自动搜索。退役会话先 stop 再 release，已建立卡片的打开不依赖搜索会话存活。晚到响应不能改写新查询，设置保存失败保留有效查询。
 
 事件连接失败保留当前显示并报告真实错误，同时显式发送 stop 禁止后续新调度；运行器 epoch 撤权后不向替代 owner 重放旧命令。普通 stop、取消等待及 release 不撤销共享 producer；有限在途内容可按原身份完成并入 Node 缓存。真正运行器关闭／来源撤权由对应 owner 取消并排空。
 
@@ -44,13 +44,11 @@ Dispatcher 仅提交仍有效的 revision 及必要字段／集合操作；命�
 
 ## 搜索到真实播放接收
 
-`FilmSearchContext.PlaybackRequest` 直接携带所点击卡片的轻量 `FilmEntry`（`targetId = "work:<sessionKey>"`、`keyword`、可选 `tmdb`/`douban`/`siteEntry`/`seasonHint`）以及活跃会话的 `searchReference: {sessionId, selectionId}`，不再经客户端调用 `search.handoff` 中转 `cacheEntries`、爬虫 `raw` 行或构造 `FilmPlaybackOpen`／`FilmSearchPlayback`。`FilmCapability.ReceiveSearchPlaybackAsync` 经 Shell 直接进入真实 `film-playback`，由 Node 运行器内部根据 `entry` 与可选 `searchReference` 复用或补全固定关键字会话；较旧点击的迟到回执不能覆盖较新导航。共同身份、原始拆分卡直选及跨词附加展示语义见[影视契约](../common/film/search.md#搜索到播放详情的交接)。
+`FilmSearchContext.PlaybackRequest` 直接携带所点击卡片的轻量 `FilmEntry`（`targetId = "work:<sessionKey>"`、`keyword` 及可选 `tmdb`/`douban`/`siteEntry`/`seasonHint`）与活跃会话的 `searchReference: {sessionId, selectionId}`。`FilmCapability.ReceiveSearchPlaybackAsync` 经 Shell 直接进入正式 `film-playback` 会话，由 Node 运行器内部根据 `entry` 与可选 `searchReference` 建立或复用固定关键字会话；较旧点击的迟到回执不能覆盖较新导航。共同身份、原始拆分卡直选及跨词附加展示语义见[影视契约](../common/film/search.md#搜索到播放详情的交接)。
 
 搜索派生文本可按 `FilmRuleText` 使用 UInt16 数组。展示 helper 接受数组并为 WinUI 渲染文本，原 JSON 和选择身份不变，不从显示字符串反推选择。
 
-Shell 保存模块不透明位置、公共页 `PageId` 及输入草稿，搜索与后续播放页使用同一历史顺序，
-不再用 origin／返回搜索捷径跳过中间播放页。`IDesktopNavigationRetention` 保留可达的
-`FilmPlaybackPage` 展示实例，不保活搜索执行，也不新增 TTL 或业务缓存。
+Shell 保存模块不透明位置、公共页 `PageId` 及输入草稿，搜索与后续播放页使用同一历史顺序，按真实导航序列前进与后退。`IDesktopNavigationRetention` 保留可达的 `FilmPlaybackPage` 展示实例，不保活搜索执行，也不新增 TTL 或业务缓存。
 具体端侧恢复见[播放页](film-playback.md)，共同生命周期见[页面契约](../common/pages/data-requests.md#展示与执行生命周期)。
 
 晚到恢复更新的公共限制见[读取恢复](../runtime/film-playback.md#读取恢复)。

@@ -20,5 +20,3 @@
 ## 业务消费
 
 共同音乐模块在网易 `sync.prepare` 中借用本 owner，token 留在 Node，原生只取得短期 preparationId。订阅／退订使用真实歌单 ID，token 进入 EAPI 加密 `header["X-antiCheatToken"]` 及对应 Cookie 头。实际写入仍关联原账号、同步授权和取消；派发前失效不发送写请求，已派发写操作由事务 owner 读回目标状态，HTTP 成功不代替订阅确认。
-
-替身协议测试、真实无账号 SDK 获取和真实账号订阅是不同证据；不使用真实账号写入验证此模块。

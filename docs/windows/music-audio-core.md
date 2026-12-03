@@ -13,7 +13,7 @@
 
 ## 输入与安全边界
 
-- 本地 URI 只由原生打开为只读文件租约；缓存与授权文件直接转移 `INativeMediaReadLease`，具体约束见[读取租约](media-playback.md#音乐读取租约)。FFmpeg 不重新解释路径，也不能从容器中打开外部引用。
+- 本地 URI 只由原生打开为只读文件租约；缓存与授权文件直接转移 `INativeMediaReadLease`，具体约束见[读取租约](scoped-media-resources.md#音乐读取租约)。FFmpeg 不重新解释路径，也不能从容器中打开外部引用。
 - HTTP(S) 经受控 transport，保留头快照、重定向、Range、表示一致性、超时及固定错误分类；不形成 Cookie jar，不在 Node 中传输音频字节。
 - 撤销和取消先中断读取令牌并关闭 HTTP 请求、解除读取阻塞，再等待解码与输出线程退出，最后在 `AudioDecoderInput.Dispose()` 中释放 `INativeMediaReadLease`（严禁在解码线程仍活跃时并发释放租约）；暂停不豁免授权撤销。拒绝接收的 read lease 也必须释放。
 - 所有网络与租约打开／重开／交接准备／暂停操作均纳入 `Track()`／`TrackInput()` 账本；切歌在释放命令门后等待前序在途输入排空，再打开新输入。阻塞式打开、定位、探测和销毁在独立有界工作线程 `AudioWorkerQueue` 执行，不占满默认 `.NET ThreadPool`。释放失败明确返回 `MEDIA_RELEASE_FAILED`，并在所有退休资源实际排空后自动恢复可用，不永久锁死会话。
