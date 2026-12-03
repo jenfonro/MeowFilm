@@ -223,7 +223,7 @@ if (options.kind === 'source') {
             }
             const before = audit.length, beforeDiagnostic = diagnostics.length, began = Date.now();
             const payload = search ? { keyword: '海阔天空', page: 1, limit: 10, pagesize: 10 }
-              : { musicInfo: recording, ...(operation === 'musicUrl' ? { quality:
+              : { musicInfo: recording, ...(operation === 'musicUrl' ? { type:
                 cap.qualitys.includes('128k') ? '128k' : cap.qualitys[0] ?? null } : {}) };
             const reply = await rpc('invoke', { installationId, siteId, operation, payload });
             entry.elapsedMs = Date.now() - began;
@@ -415,6 +415,7 @@ if (options.kind === 'source') {
         Object.values(row.capabilities ?? {}).reduce((count, cap) => count + cap.actions.length, 0), 0),
       invokedActions: report.rows.flatMap(row => row.actions).filter(action => action.elapsedMs !== undefined).length,
       returned: report.rows.flatMap(row => row.actions).filter(action => action.state === 'returned').length,
+      unsupportedActions: report.rows.flatMap(row => row.actions).filter(action => action.state === 'unsupported').length,
       upstreamFailures: report.rows.flatMap(row => row.actions).filter(action => action.state === 'upstream_failure').length,
       requiresDiagnosis: report.rows.flatMap(row => row.actions).filter(action => action.state === 'requires_diagnosis').length,
       sitesWithoutActions: report.rows.flatMap(row => row.actions).filter(action => action.state === 'no_actions').length,

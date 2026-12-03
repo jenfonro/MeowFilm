@@ -92,7 +92,36 @@ export class CatRuntime {
     requireValue(typeof openDatabase === 'function');
     this.openDatabase = openDatabase;
     this.dataRoot = join(this.productRoot, 'cat');
-    this.onDiagnostic = onDiagnostic; this.onScriptError = onScriptError;
+    this.debug = debug ?? null;
+    this.onDiagnostic = this.debug
+      ? entry => {
+          this.debug.emit({
+            level: 'debug',
+            cat: 'runtime-node',
+            sub: 'script-host',
+            event: 'script.diagnostic',
+            data: entry,
+          });
+          onDiagnostic?.(entry);
+        }
+      : onDiagnostic;
+    // Raw guest name/stack stay inside Debug logs; external observers keep the event + message shape.
+    const observeScriptError = onScriptError
+      ? ({ raw, ...entry }) => onScriptError(Object.freeze(entry)) : undefined;
+    this.onScriptError = this.debug
+      ? entry => {
+          const { raw, ...data } = entry;
+          this.debug.emit({
+            level: 'error',
+            cat: 'runtime-node',
+            sub: 'script-host',
+            event: 'script.error',
+            data,
+            error: raw ?? { message: entry.message },
+          });
+          observeScriptError?.(entry);
+        }
+      : observeScriptError;
     this.configuration = configuration;
     this.readyPromise = null;
     this.onNetwork = onNetwork; this.limits = limits;
@@ -100,7 +129,6 @@ export class CatRuntime {
       cleanupTimeoutMs: 3_000, ...this.limits });
     this.states = new Map();
     this.initializingWorkers = new Map();
-    this.debug = debug ?? null;
     this.sessions = new Map(); this.snapshots = new Map(); this.proxies = new Map();
     this.candidates = new Map();
     this.candidateSpecs = new Map(); this.workers = new Set();

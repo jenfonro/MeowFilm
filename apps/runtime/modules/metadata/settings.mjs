@@ -41,14 +41,17 @@ export function createMetadataSettings(dataRoot, id, nativeSettings, openDatabas
             const value = document.settings[key];
             if (key === 'includeAdult' ? typeof value !== 'boolean' : typeof value !== 'string')
               throw metadataFailure('CORRUPT_STORAGE');
-            nextSnapshot[key] = value;
+            nextSnapshot[key] = resettableBases.includes(key) && value === '' ? defaults[id][key] : value;
           }
         }
       } else {
         const [row] = await database.query(`SELECT ${columns[id].join(',')},row_revision FROM ${table} WHERE singleton=1`);
         nextRowRevision = row?.row_revision ?? 0;
-        nextSnapshot = row ? Object.fromEntries(keys.map((key,index) => [key,
-          key === 'includeAdult' ? Boolean(row[columns[id][index]]) : row[columns[id][index]]])) : {...defaults[id]};
+        nextSnapshot = row ? Object.fromEntries(keys.map((key,index) => {
+          const raw = row[columns[id][index]];
+          return [key, key === 'includeAdult' ? Boolean(raw)
+            : resettableBases.includes(key) && raw === '' ? defaults[id][key] : raw];
+        })) : {...defaults[id]};
       }
       if (activeRead === task) {
         rowRevision = nextRowRevision;

@@ -102,6 +102,7 @@ export function classifySourceFailure(kind, reply, network, diagnostics) {
     : null;
   if (kind === 'cat' && reply.code === 'UPSTREAM_HTTP_ERROR') {
     const http = diagnostics.findLast(event => event.reason === 'http');
+    if (http?.statusCode === 404 && requestNetwork.length === 0) return 'unsupported';
     if (guest?.reason === 'configuration') return 'configuration_required';
     if (guest?.reason === 'input') return 'input_required';
     if (guest?.reason === 'unsupported' || guest?.reason === 'reference') return 'script_rejected';
