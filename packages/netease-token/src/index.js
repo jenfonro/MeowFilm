@@ -5,16 +5,16 @@ import { validToken } from './token.js';
 const codes = new Set(['TIMEOUT', 'NETWORK_ERROR', 'UPSTREAM_HTTP', 'UPSTREAM_FORMAT', 'SDK_FAILURE']);
 const failure = code => Object.assign(new Error(code), { code });
 const requestTimeoutMs = 45_000;
-const maxQueueLength = 64;
 
 /** One runtime-owned SDK worker. */
 export function createNeteaseTokenProvider({
-  workerFactory = () => new Worker(new URL('./worker.js', import.meta.url), { stdout: true, stderr: true }),
   debug,
 } = {}) {
   let worker, active, stopping, closing, closed = false, cleanupError, next = 0;
   const queue = [];
   function settle(job, error, token) {
+    if (job.settled) return;
+    job.settled = true;
     clearTimeout(job.timer);
     job.signal?.removeEventListener('abort', job.abort);
     if (debug) {
@@ -33,10 +33,11 @@ export function createNeteaseTokenProvider({
   function destroy() {
     if (stopping) return stopping;
     const current = worker;
-    worker = undefined;
     if (!current) return Promise.resolve();
     debug?.emit({ level: 'info', cat: 'runtime-node', sub: 'netease.worker', event: 'worker.terminate' });
-    stopping = Promise.resolve().then(() => current.terminate()).catch(() => {
+    stopping = Promise.resolve().then(() => current.terminate()).then(() => {
+      if (worker === current) worker = undefined;
+    }).catch(() => {
       cleanupError = failure('SDK_CLEANUP');
       closed = true;
       for (const job of queue.splice(0)) settle(job, cleanupError);
@@ -59,7 +60,7 @@ export function createNeteaseTokenProvider({
     active = queue.shift();
     try {
       if (!worker) {
-        const current = workerFactory();
+        const current = new Worker(new URL('./worker.js', import.meta.url), { stdout: true, stderr: true });
         worker = current;
         debug?.emit({ level: 'info', cat: 'runtime-node', sub: 'netease.worker', event: 'worker.spawn', data: { threadId: current.threadId ?? null } });
         // Forward third-party stdio only to local --debug diagnostics; drain otherwise.
@@ -92,7 +93,12 @@ export function createNeteaseTokenProvider({
         });
         current.on('exit', code => {
           debug?.emit({ level: 'info', cat: 'runtime-node', sub: 'netease.worker', event: 'worker.exit', data: { code } });
-          if (worker === current) failActive('SDK_FAILURE');
+          if (worker === current) {
+            worker = undefined;
+            const job = active; active = undefined;
+            if (job) settle(job, failure('SDK_FAILURE'));
+            queueMicrotask(pump);
+          }
         });
       }
       active.timer = setTimeout(() => failActive('TIMEOUT'), requestTimeoutMs);
@@ -103,7 +109,6 @@ export function createNeteaseTokenProvider({
     get({ signal } = {}) {
       if (closed) return Promise.reject(cleanupError ?? failure('CLOSED'));
       if (signal?.aborted) return Promise.reject(failure('CANCELLED'));
-      if (queue.length >= maxQueueLength) return Promise.reject(failure('SDK_FAILURE'));
       return new Promise((resolve, reject) => {
         const job = { id: ++next, startedAt: debug ? performance.now() : 0, resolve, reject, signal };
         debug?.emit({ level: 'debug', cat: 'music-platform', sub: 'netease.token', event: 'token.request', data: { jobId: job.id, queueLength: queue.length } });
@@ -120,13 +125,13 @@ export function createNeteaseTokenProvider({
       });
     },
     diagnostics() {
-      return {
+      return Object.freeze({
         workerAlive: Boolean(worker),
         activeJob: Boolean(active),
         queueLength: queue.length,
         stopping: Boolean(stopping),
         closed,
-      };
+      });
     },
     close() {
       return closing ??= (async () => {

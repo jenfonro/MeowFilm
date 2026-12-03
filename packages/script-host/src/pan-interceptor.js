@@ -35,7 +35,7 @@ export class PanInterceptor {
         // default auto-destroy would otherwise tear down the placeholder as
         // soon as _final() returns.
         super({ autoDestroy: false });
-        this.chunks = []; this.bodyBytes = 0; this.headers = Object.fromEntries(Object.entries(options.headers ?? {})
+        this.chunks = []; this.headers = Object.fromEntries(Object.entries(options.headers ?? {})
           .map(([key, value]) => [key.toLowerCase(), value]));
         this.aborted = false; this.method = options.method ?? 'GET'; this.path = options.path ?? url.pathname + url.search;
       }
@@ -55,11 +55,6 @@ export class PanInterceptor {
       setSocketKeepAlive() { return this; }
       _write(chunk, encoding, done) {
         const bytes = Buffer.from(chunk);
-        this.bodyBytes += bytes.length;
-        if (this.bodyBytes > 4 * 1024 * 1024) {
-          done(fault('RESOURCE_LIMIT'));
-          return;
-        }
         this.chunks.push(bytes);
         done();
       }

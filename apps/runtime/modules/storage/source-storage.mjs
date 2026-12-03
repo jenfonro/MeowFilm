@@ -1,8 +1,6 @@
-import { openDatabase } from '@meowfilm/storage';
 import { encodeValueNodes, decodeValueNodes } from '@meowfilm/storage/values';
 import { upsert, nodeInserts, readOwnerRevision, commitOwnerRevision } from '@meowfilm/storage/statements';
 import { parseJSONText, stringifyJSONValue, cloneJSONValue, isRawJSON, rawJSON } from '@meowfilm/runtime-bridge/json';
-import { isDeepStrictEqual } from 'node:util';
 import { readReaderValues, applyReaderValues } from './source-reader-values.mjs';
 
 const numbers = { isRawJSON, rawJSON };
@@ -102,34 +100,10 @@ function toNodeObjects(rows) {
   }));
 }
 
-function sameDefData(previous, next) {
-  if (!previous || !next || previous.kind !== next.kind || previous.html !== next.html) return false;
-  if (!isDeepStrictEqual(previous.def, next.def)) return false;
-  if (previous.rules.length !== next.rules.length || previous.nodes.length !== next.nodes.length) return false;
-  const prevRules = new Map(previous.rules.map(row => [row.rule_group, row]));
-  for (const row of next.rules) {
-    if (!isDeepStrictEqual(prevRules.get(row.rule_group), row)) return false;
-  }
-  const groupNodes = rows => {
-    const map = new Map();
-    for (const row of rows) {
-      let list = map.get(row.field);
-      if (!list) map.set(row.field, list = []);
-      list.push(row);
-    }
-    return map;
-  };
-  const prevNodes = groupNodes(previous.nodes);
-  const nextNodes = groupNodes(next.nodes);
-  if (prevNodes.size !== nextNodes.size) return false;
-  for (const [field, rows] of nextNodes) {
-    if (!isDeepStrictEqual(prevNodes.get(field), rows)) return false;
-  }
-  return true;
-}
+const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
 
 export class SourceStorage {
-  constructor(root, native) {
+  constructor(root, native, openDatabase) {
     this.db = openDatabase(root);
     this.native = native;
     this.owner = native ? 'source.private' : 'source.library';
@@ -206,7 +180,7 @@ export class SourceStorage {
     for (const row of cookies) {
       const bucket = get(row.installation_id).private.cookies.find(([suffix]) => suffix === row.profile_suffix);
       if (!bucket) throw Object.assign(new Error('STORAGE_CORRUPT'), { code: 'STORAGE_CORRUPT' });
-      bucket[1].push([JSON.stringify([row.domain, row.path, row.name]), {
+      bucket[1].push([`${row.domain}\0${row.path}\0${row.name}`, {
         name: row.name, value: row.value, domain: row.domain, path: row.path,
         hostOnly: Boolean(row.host_only), secure: Boolean(row.secure), httpOnly: Boolean(row.http_only),
         sameSite: row.same_site, expires: row.expires_at_ms, sequence: row.sequence,
@@ -284,256 +258,87 @@ export class SourceStorage {
     return value;
   }
 
-  async save(records) {
-    const next = new Map(), statements = [];
-    const metaFields = ['revision', 'name', 'sourceUrl', 'group', 'order', 'enabled', 'enabledExplore', 'protocol'];
-    let position = 0;
-
-    // Delete removed installations before upserts so reusing a unique source_url in the same save never collides.
-    for (const [id] of this.items) {
-      if (!records.has(id)) {
-        if (!this.native) statements.push({ sql: 'DELETE FROM source_installations WHERE installation_id=?', params: [id] });
-        statements.push({ sql: 'DELETE FROM source_private_profiles WHERE installation_id=?', params: [id] });
-        statements.push({ sql: 'DELETE FROM source_reader_state WHERE installation_id=?', params: [id] });
-      }
+  async saveCatalog({ upserts, removedIds, orderedIds }) {
+    const statements = [], next = new Map(this.items);
+    for (const id of removedIds) {
+      statements.push({ sql: 'DELETE FROM source_installations WHERE installation_id=?', params: [id] },
+        { sql: 'DELETE FROM source_private_profiles WHERE installation_id=?', params: [id] },
+        { sql: 'DELETE FROM source_reader_state WHERE installation_id=?', params: [id] });
+      next.delete(id);
     }
-
-    for (const [id, input] of records) {
-      const previous = this.items.get(id);
-      const pos = position++;
+    for (const input of upserts) {
+      const id = input.installationId, pos = orderedIds.indexOf(id), previous = this.items.get(id);
+      const defData = input.definition === undefined && previous
+        ? { ...previous.defData, position: pos }
+        : { ...parseDefinition(id, input.definition), position: pos };
+      const definitionText = input.definition === undefined && previous ? previous.definitionText : input.definition;
+      statements.push(upsert('source_installations', installColumns, [id, pos, input.revision, input.name,
+        input.sourceUrl, input.group, input.order, Number(input.enabled), Number(input.enabledExplore),
+        input.protocol, defData.kind, defData.html], ['installation_id']));
+      if (!previous || input.definition !== undefined) {
+        if (previous) statements.push({ sql: 'DELETE FROM source_definitions WHERE installation_id=?', params: [id] },
+          { sql: 'DELETE FROM source_definition_rules WHERE installation_id=?', params: [id] },
+          { sql: 'DELETE FROM source_definition_nodes WHERE installation_id=?', params: [id] });
+        if (defData.def) statements.push({ sql: `INSERT INTO source_definitions(${defColumns.join(',')}) VALUES(${defColumns.map(() => '?').join(',')})`, params: defColumns.map(c => defData.def[c]) });
+        for (const rule of defData.rules) statements.push({ sql: `INSERT INTO source_definition_rules(${ruleColumns.join(',')}) VALUES(${ruleColumns.map(() => '?').join(',')})`, params: ruleColumns.map(c => rule[c]) });
+        const fields = new Map();
+        for (const node of defData.nodes) { if (!fields.has(node.field)) fields.set(node.field, []); fields.get(node.field).push(node); }
+        for (const [field, rows] of fields) statements.push(...nodeInserts('source_definition_nodes', ['installation_id', 'field'], [id, field], toNodeObjects(rows)));
+      }
+      if (!previous || input.actions !== undefined) {
+        if (previous) statements.push({ sql: 'DELETE FROM source_installation_actions WHERE installation_id=?', params: [id] });
+        for (const [index, action] of (input.actions ?? []).entries()) statements.push({ sql: 'INSERT INTO source_installation_actions(installation_id,position,action) VALUES(?,?,?)', params: [id, index, action] });
+      }
       if (!previous) statements.push({ sql: 'INSERT INTO source_reader_state(installation_id) VALUES(?)', params: [id] });
-      const metaSame = previous && metaFields.every(field => previous.input[field] === input[field]);
-      const defTextSame = previous && (input.definition === undefined ||
-        previous.definitionText !== undefined && previous.definitionText === input.definition);
-      const actionsSame = previous && isDeepStrictEqual(previous.input.actions, input.actions);
-      const privateSame = previous && isDeepStrictEqual(previous.input.private, input.private);
-      const positionSame = this.native || previous?.defData?.position === pos;
-      if (metaSame && defTextSame && actionsSame && privateSame && positionSame) {
-        next.set(id, previous);
-        continue;
-      }
-
-      let defData = previous?.defData ?? null;
-      let definitionText = input.definition ?? previous?.definitionText;
-      if (!this.native) {
-        let defChanged = !previous;
-        if (!defChanged && input.definition !== undefined && input.definition !== previous.definitionText) {
-          const parsed = parseDefinition(id, input.definition);
-          if (!sameDefData(previous.defData, parsed)) {
-            defChanged = true;
-            defData = { ...parsed, position: pos };
-          } else {
-            defData = { ...previous.defData, position: pos };
-          }
-        } else if (defChanged) {
-          defData = { ...parseDefinition(id, input.definition), position: pos };
-        } else {
-          defData = { ...defData, position: pos };
-        }
-        if (!metaSame || !positionSame || defChanged) {
-          statements.push(upsert('source_installations', installColumns, [
-            id, pos, input.revision, input.name, input.sourceUrl, input.group,
-            input.order, Number(input.enabled), Number(input.enabledExplore),
-            input.protocol, defData.kind, defData.html,
-          ], ['installation_id']));
-        }
-        if (!actionsSame) {
-          if (previous) statements.push({ sql: 'DELETE FROM source_installation_actions WHERE installation_id=?', params: [id] });
-          for (const [index, action] of (input.actions ?? []).entries()) {
-            statements.push({
-              sql: 'INSERT INTO source_installation_actions(installation_id,position,action) VALUES(?,?,?)',
-              params: [id, index, action],
-            });
-          }
-        }
-        if (defChanged) {
-          if (previous) {
-            statements.push(
-              { sql: 'DELETE FROM source_definitions WHERE installation_id=?', params: [id] },
-              { sql: 'DELETE FROM source_definition_rules WHERE installation_id=?', params: [id] },
-              { sql: 'DELETE FROM source_definition_nodes WHERE installation_id=?', params: [id] },
-            );
-          }
-          if (defData.def) {
-            statements.push({
-              sql: `INSERT INTO source_definitions(${defColumns.join(',')}) VALUES(${defColumns.map(() => '?').join(',')})`,
-              params: defColumns.map(c => defData.def[c]),
-            });
-          }
-          for (const rule of defData.rules) {
-            statements.push({
-              sql: `INSERT INTO source_definition_rules(${ruleColumns.join(',')}) VALUES(${ruleColumns.map(() => '?').join(',')})`,
-              params: ruleColumns.map(c => rule[c]),
-            });
-          }
-          const byField = new Map();
-          for (const n of defData.nodes) {
-            let list = byField.get(n.field);
-            if (!list) byField.set(n.field, list = []);
-            list.push(n);
-          }
-          for (const [field, rows] of byField) {
-            statements.push(...nodeInserts('source_definition_nodes', ['installation_id', 'field'], [id, field], toNodeObjects(rows)));
-          }
-        }
-      }
-
-      const nextKvNodes = new Map();
-      const state = input.private ?? { cookies: [], storage: [] };
-      if (!privateSame) {
-        const prevState = previous?.input.private ?? { cookies: [], storage: [] };
-        const prevProfiles = new Set([...prevState.cookies, ...prevState.storage].map(([suffix]) => suffix));
-        const nextProfiles = new Set([...state.cookies, ...state.storage].map(([suffix]) => suffix));
-        const prevCookies = new Map(prevState.cookies);
-        const nextCookies = new Map(state.cookies);
-        const prevStorage = new Map(prevState.storage);
-        const nextStorage = new Map(state.storage);
-
-        for (const suffix of prevProfiles) {
-          if (!nextProfiles.has(suffix)) {
-            statements.push({
-              sql: 'DELETE FROM source_private_profiles WHERE installation_id=? AND profile_suffix=?',
-              params: [id, suffix],
-            });
-          }
-        }
-        for (const suffix of nextProfiles) {
-          const existed = prevProfiles.has(suffix);
-          if (!existed) {
-            statements.push({
-              sql: 'INSERT INTO source_private_profiles(installation_id,profile_suffix) VALUES(?,?)',
-              params: [id, suffix],
-            });
-          }
-          const prevCookieEntries = prevCookies.get(suffix) ?? [];
-          const nextCookieEntries = nextCookies.get(suffix) ?? [];
-          if (!existed || !isDeepStrictEqual(prevCookieEntries, nextCookieEntries)) {
-            const cookieId = cookie => JSON.stringify([cookie.domain, cookie.path, cookie.name]);
-            const prevMap = new Map(prevCookieEntries.map(([, cookie]) => [cookieId(cookie), cookie]));
-            const nextMap = new Map(nextCookieEntries.map(([, cookie]) => [cookieId(cookie), cookie]));
-            if (existed) {
-              for (const [cookieKey, cookie] of prevMap) {
-                if (!nextMap.has(cookieKey)) {
-                  statements.push({
-                    sql: 'DELETE FROM source_private_cookies WHERE installation_id=? AND profile_suffix=? AND domain=? AND path=? AND name=?',
-                    params: [id, suffix, cookie.domain, cookie.path, cookie.name],
-                  });
-                }
-              }
-            }
-            for (const [cookieKey, cookie] of nextMap) {
-              if (!existed || !isDeepStrictEqual(prevMap.get(cookieKey), cookie)) {
-                statements.push(upsert('source_private_cookies', cookieColumns, [
-                  id, suffix, cookie.domain, cookie.path, cookie.name, cookie.value,
-                  Number(cookie.hostOnly), Number(cookie.secure), Number(cookie.httpOnly),
-                  cookie.sameSite, cookie.expires, cookie.sequence,
-                ], ['installation_id', 'profile_suffix', 'domain', 'path', 'name']));
-              }
-            }
-          }
-          const prevStorageEntries = prevStorage.get(suffix) ?? [];
-          const nextStorageEntries = nextStorage.get(suffix) ?? [];
-          if (existed && isDeepStrictEqual(prevStorageEntries, nextStorageEntries)) {
-            for (const [key] of nextStorageEntries) {
-              const k = `${suffix}\0${key}`;
-              const prevRows = previous?.kvNodes.get(k);
-              if (prevRows) nextKvNodes.set(k, prevRows);
-            }
-          } else {
-            const prevKeyMap = new Map(prevStorageEntries.map((entry, idx) => [entry[0], { entry, idx }]));
-            const nextKeySet = new Set(nextStorageEntries.map(entry => entry[0]));
-            if (existed) {
-              for (const key of prevKeyMap.keys()) {
-                if (!nextKeySet.has(key)) {
-                  statements.push({
-                    sql: 'DELETE FROM source_private_kv_entries WHERE installation_id=? AND profile_suffix=? AND entry_key=?',
-                    params: [id, suffix, key],
-                  });
-                }
-              }
-            }
-            for (const [index, entry] of nextStorageEntries.entries()) {
-              const [key, value] = entry;
-              const k = `${suffix}\0${key}`;
-              const prev = existed ? prevKeyMap.get(key) : undefined;
-              if (entry.length === 1) {
-                const prevRows = previous?.kvNodes.get(k) ?? [];
-                nextKvNodes.set(k, prevRows);
-                if (prev) {
-                  if (prev.idx !== index) {
-                    statements.push({
-                      sql: 'UPDATE source_private_kv_entries SET position=? WHERE installation_id=? AND profile_suffix=? AND entry_key=?',
-                      params: [index, id, suffix, key],
-                    });
-                  }
-                } else {
-                  statements.push({
-                    sql: 'INSERT INTO source_private_kv_entries(installation_id,profile_suffix,entry_key,position) VALUES(?,?,?,?)',
-                    params: [id, suffix, key, index],
-                  });
-                  statements.push(...nodeInserts('source_private_kv_nodes', ['installation_id', 'profile_suffix', 'entry_key'], [id, suffix, key], toNodeObjects(prevRows)));
-                }
-              } else {
-                const encoded = encodeValueNodes(value, { numbers });
-                const nextRows = encoded.map(node => ({
-                  installation_id: id, profile_suffix: suffix, entry_key: key,
-                  node_id: node.nodeId, parent_id: node.parentId, prop_key: node.propKey, item_index: node.itemIndex,
-                  kind: node.kind, bool_value: node.boolValue, int_value: node.intValue, real_value: node.realValue, text_value: node.textValue,
-                }));
-                nextKvNodes.set(k, nextRows);
-                const prevRows = previous?.kvNodes.get(k);
-                if (prev && prevRows && isDeepStrictEqual(prevRows, nextRows)) {
-                  if (prev.idx !== index) {
-                    statements.push({
-                      sql: 'UPDATE source_private_kv_entries SET position=? WHERE installation_id=? AND profile_suffix=? AND entry_key=?',
-                      params: [index, id, suffix, key],
-                    });
-                  }
-                } else {
-                  if (prev) {
-                    statements.push({
-                      sql: 'DELETE FROM source_private_kv_nodes WHERE installation_id=? AND profile_suffix=? AND entry_key=?',
-                      params: [id, suffix, key],
-                    });
-                    if (prev.idx !== index) {
-                      statements.push({
-                        sql: 'UPDATE source_private_kv_entries SET position=? WHERE installation_id=? AND profile_suffix=? AND entry_key=?',
-                        params: [index, id, suffix, key],
-                      });
-                    }
-                  } else {
-                    statements.push({
-                      sql: 'INSERT INTO source_private_kv_entries(installation_id,profile_suffix,entry_key,position) VALUES(?,?,?,?)',
-                      params: [id, suffix, key, index],
-                    });
-                  }
-                  statements.push(...nodeInserts('source_private_kv_nodes', ['installation_id', 'profile_suffix', 'entry_key'], [id, suffix, key], encoded));
-                }
-              }
-            }
-          }
-        }
-      } else {
-        for (const [k, v] of previous.kvNodes) nextKvNodes.set(k, v);
-      }
-
-      next.set(id, {
-        input: {
-          ...input,
-          actions: input.actions && [...input.actions],
-          ...(input.private !== undefined ? { private: cloneJSONValue(input.private) } : {}),
-        },
-        definitionText,
-        defData,
-        kvNodes: nextKvNodes,
-      });
+      next.set(id, { input: { ...input, actions: [...(input.actions ?? previous?.input?.actions ?? [])] }, definitionText, defData, kvNodes: previous?.kvNodes ?? new Map() });
     }
+    for (const [position, id] of orderedIds.entries()) {
+      const item = next.get(id);
+      if (!item) continue;
+      if (!upserts.some(value => value.installationId === id) && item.defData?.position !== position)
+        statements.push({ sql: 'UPDATE source_installations SET position=? WHERE installation_id=?', params: [position, id] });
+      item.defData = { ...item.defData, position };
+    }
+    await this.commit(statements);
+    this.items = next;
+  }
 
+  async savePrivateProfile({ installationId, suffix, cookieUpserts = [], cookieRemovals = [], kvUpserts = [], kvRemovals = [] }) {
+    const statements = [], previous = this.items.get(installationId), kvNodes = new Map(previous?.kvNodes ?? []);
+    statements.push({ sql: 'INSERT INTO source_private_profiles(installation_id,profile_suffix) VALUES(?,?) ON CONFLICT DO NOTHING', params: [installationId, suffix] });
+    for (const cookie of cookieRemovals) statements.push({ sql: 'DELETE FROM source_private_cookies WHERE installation_id=? AND profile_suffix=? AND domain=? AND path=? AND name=?', params: [installationId, suffix, cookie.domain, cookie.path, cookie.name] });
+    for (const cookie of cookieUpserts) statements.push(upsert('source_private_cookies', cookieColumns,
+      [installationId, suffix, cookie.domain, cookie.path, cookie.name, cookie.value, Number(cookie.hostOnly), Number(cookie.secure), Number(cookie.httpOnly), cookie.sameSite, cookie.expires, cookie.sequence], ['installation_id', 'profile_suffix', 'domain', 'path', 'name']));
+    for (const { key, position, value, removed } of kvUpserts) {
+      const k = `${suffix}\0${key}`;
+      statements.push({ sql: 'INSERT INTO source_private_kv_entries(installation_id,profile_suffix,entry_key,position) VALUES(?,?,?,?) ON CONFLICT(installation_id,profile_suffix,entry_key) DO UPDATE SET position=excluded.position', params: [installationId, suffix, key, position] });
+      statements.push({ sql: 'DELETE FROM source_private_kv_nodes WHERE installation_id=? AND profile_suffix=? AND entry_key=?', params: [installationId, suffix, key] });
+      const encoded = encodeValueNodes(value, { numbers });
+      statements.push(...nodeInserts('source_private_kv_nodes', ['installation_id', 'profile_suffix', 'entry_key'], [installationId, suffix, key], encoded));
+      kvNodes.set(k, encoded.map(node => ({ installation_id: installationId, profile_suffix: suffix, entry_key: key,
+        node_id: node.nodeId, parent_id: node.parentId, prop_key: node.propKey, item_index: node.itemIndex,
+        kind: node.kind, bool_value: node.boolValue, int_value: node.intValue, real_value: node.realValue, text_value: node.textValue })));
+    }
+    for (const key of kvRemovals) {
+      statements.push({ sql: 'DELETE FROM source_private_kv_entries WHERE installation_id=? AND profile_suffix=? AND entry_key=?', params: [installationId, suffix, key] });
+      kvNodes.delete(`${suffix}\0${key}`);
+    }
+    await this.commit(statements);
+    if (previous) previous.kvNodes = kvNodes;
+  }
+
+  async removeInstallationState(installationId) {
+    await this.commit([
+      { sql: 'DELETE FROM source_private_profiles WHERE installation_id=?', params: [installationId] },
+      { sql: 'DELETE FROM source_reader_state WHERE installation_id=?', params: [installationId] },
+    ]);
+  }
+
+  async commit(statements) {
     if (!statements.length) return;
     statements.unshift(commitOwnerRevision(this.owner, this.revision));
     await this.db.transaction(statements);
     ++this.revision;
-    this.items = next;
   }
 
   readReader(id) { return readReaderValues(this.db, id); }

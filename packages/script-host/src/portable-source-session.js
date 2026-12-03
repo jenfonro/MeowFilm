@@ -1,8 +1,6 @@
-import { DEFAULT_SOURCE_LIMITS } from '@meowfilm/source-runtime';
 import { fault, requireValue } from './errors.js';
 import { NativeEngine } from './native-engine.js';
-import { loadSourceSDK } from './native-loader.js';
-import { portableRealmSource } from './portable-realm.js';
+import { loadPortableRealm, loadSourceSDK } from './native-loader.js';
 import { raceSignal, waitWithTimeout } from './scope.js';
 import { parseJSONText, stringifyJSONValue } from '@meowfilm/runtime-bridge/json';
 
@@ -61,14 +59,13 @@ class PortableSourceSession {
   async start() {
     try {
       const source = await loadSourceSDK();
+      const guestSource = await loadPortableRealm();
       requireValue(this.live, 'STALE_SESSION');
       this.engine = NativeEngine.create({
         source,
-        guestSource: portableRealmSource,
+        guestSource,
         guestHelpers: ['bridge', 'utility'],
-        maxStackBytes: this.limits.maxStackBytes,
         signal: this.lifecycle.signal,
-        timeoutMs: this.limits.initTimeoutMs,
         cleanupTimeoutMs: this.limits.cleanupTimeoutMs,
         onHostCall: (...args) => this.hostCall(...args),
         onEvent: (name, value, scope) => {
@@ -107,11 +104,9 @@ class PortableSourceSession {
         metadata: { ...this.metadata, ...this.revision.metadata, adapterVersion: this.revision.version },
         observeScriptErrors: typeof this.onScriptError === 'function',
         limits: {
-          ...DEFAULT_SOURCE_LIMITS,
-          requestTimeoutMs: this.limits.requestTimeoutMs,
           cleanupTimeoutMs: this.limits.cleanupTimeoutMs,
         },
-      }], { scope: 0, signal: this.lifecycle.signal, timeoutMs: this.limits.initTimeoutMs });
+      }], { scope: 0, signal: this.lifecycle.signal });
       requireValue(this.live, 'STALE_SESSION');
       this.capabilities = { source: description };
       return this;
@@ -165,19 +160,17 @@ class PortableSourceSession {
     return task;
   }
 
-  async invoke(request, { signal, timeoutMs = this.limits.requestTimeoutMs } = {}) {
+  async invoke(request, { signal } = {}) {
     requireValue(this.live && this.activated, 'STALE_SESSION');
     requireValue(request?.siteId === 'source');
-    requireValue(Number.isSafeInteger(timeoutMs) && timeoutMs > 0 &&
-      timeoutMs <= this.limits.requestTimeoutMs);
     const scope = ++this.nextScope;
     const controller = new AbortController();
     this.calls.set(scope, controller);
     try {
       if (controller.signal.aborted) throw controller.signal.reason ?? fault('CANCELLED');
       const pending = this.engine.call('invoke', [
-        request.operation, request.payload ?? {}, timeoutMs,
-      ], { scope, signal: controller.signal, timeoutMs });
+        request.operation, request.payload ?? {},
+      ], { scope, signal: controller.signal });
       pending.catch(() => {});
       const result = await raceSignal(signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
         pending, 'CANCELLED');

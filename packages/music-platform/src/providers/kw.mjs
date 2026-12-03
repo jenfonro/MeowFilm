@@ -45,7 +45,6 @@ async function listPage(c, id, batch) {
   const raw = kuwoJSON(await read(c, 'http://nplserver.kuwo.cn/pl.svc', { op: 'getlistinfo', pid: id, pn: batch,
     rn: 1000, encode: 'utf8', keyset: 'pl2012', identity: 'kuwo', pcmp4: '1', vipver: 'MUSIC_9.0.5.0_W1', newver: '1' }));
   if (required(raw?.result) !== 'ok') fail('UPSTREAM_ERROR');
-  c.observe('musiclist', raw.musiclist);
   const total = optionalNumber(raw.total);
   return { raw, info: kwCollection(raw), members: array(raw.musiclist), total,
     more: hasMoreFlag(raw.more, (batch + 1) * 1000 < total) };
@@ -59,7 +58,6 @@ export const kwProvider = {
     const data = kuwoJSON(await read(c, 'http://search.kuwo.cn/r.s',
       { all: keyword, pn: current - 1, rn: limit, rformat: 'json', encoding: 'utf8', ...recipe }));
     const total = optionalNumber(data?.TOTAL);
-    c.observe('abslist', data?.abslist);
     return page('kw', array(data?.abslist).map(kind === 'songs' ? kwSong : kwCollection),
       { page: current, limit }, { total, more: current * limit < total });
   },

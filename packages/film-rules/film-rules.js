@@ -4,67 +4,7 @@
 (function () {
   'use strict';
 
-  const DEFAULT_EPISODE_RULES = [
-    {
-      pattern: '.*?(?:(?:[Ss](?:eason)?\\s*0*(\\d{1,2}))|(?:第\\s*0*(\\d{1,2})\\s*(?:季|部|篇))).*?(?:第\\s*0*(\\d{1,4})\\s*(?:集|话)|[Ee][Pp]?\\s*0*(\\d{1,4})(?:$|\\D)).*?.*',
-      replace: 'S$1$2E$3$4',
-      flags: 'i'
-    },
-    {
-      pattern: '.*?([Ss]\\d{1,2})?(?:第\\s*(\\d{1,4})\\s*(?:集|话)|[Ee][Pp]?\\s*(\\d{1,4})(?:$|\\D)).*?.*',
-      replace: '$1E$2$3',
-      flags: 'i'
-    },
-    {
-      pattern: '^[\\s\\[\\]\\(\\){}【】._=-]*0*(\\d{1,4})[\\s\\[\\]\\(\\){}【】._=-]*(?:\\.[A-Za-z0-9]{1,6})?\\s*$',
-      replace: 'E$1',
-      flags: 'i'
-    }
-  ];
-  const DEFAULT_MOVIE_RULES = [{
-    pattern: '^\\s*(?!.*(?:S\\d{1,2}\\s*E\\d{1,3}|第\\s*\\d+\\s*[集话期]|(?:^|[\\s._-])(?:EP?|E)\\s*\\d+(?:$|[\\s._-])))(?=.*\\b(?:19\\d{2}|20\\d{2})\\b).*\\.(?:mkv|mp4)\\s*$',
-    replace: '',
-    flags: 'i'
-  }];
-  const DEFAULT_EPISODE_CLEAN_RULES = [
-    String.raw`\[(?!\s*[Ss]\d{1,2}(?:\s*[Ee]\d{1,5})?\s*\])[^\]]*\]`,
-    String.raw`【(?!\s*[Ss]\d{1,2}(?:\s*[Ee]\d{1,5})?\s*】)[^】]*】`,
-    String.raw`\((?!\s*[Ss]\d{1,2}(?:\s*[Ee]\d{1,5})?\s*\))[^)]*\)`,
-    String.raw`（(?!\s*[Ss]\d{1,2}(?:\s*[Ee]\d{1,5})?\s*）)[^）]*）`,
-    String.raw`(?:^|[\s\[\]\(\){}【】._-])(?:4k|8k|2160p|1080p|720p)(?=$|[\s\[\]\(\){}【】._-])`,
-    String.raw`高\s*码\s*(?:率|资源|直链)?|码\s*率`
-  ];
-  const DEFAULT_AGGREGATE_REGEX_RULES = [
-    String.raw`\([^)]*\)|（[^）]*）|\[[^\]]*\]|\{[^}]*\}|【[^】]*】`,
-    String.raw`(?<!新)年\s*番\s*\d+|(?<!新)年\s*番`,
-    String.raw`更新\s*中|(?:更新(?:至|到)?|更(?:至|到)?|更|首\s*更)\s*(?:第\s*)?(?:EP?|E)?\s*(?:\d{1,4}|[一二三四五六七八九十百千万两零〇]{1,20})(?:\s*(?:\+|＋|多|余))?\s*(?:集|话|期)?|首\s*更`,
-    String.raw`(?:HD\s*)?(?:4[kK]|8[kK])|(?:2160|1080|720)[pP]|国\s*漫|臻\s*彩|杜\s*比\s*音\s*效|已\s*刮\s*削|连\s*载\s*中|10\s*[- ]?bit`,
-    String.raw`(?:19\d{2}|20\d{2})(?=\s*(?:(?:HD\s*)?(?:4[kK]|8[kK])|(?:更新|更)))`,
-    String.raw`最\s*新\s*(?:一\s*集|更\s*新)`,
-    String.raw`(?<=\D)\d{1,4}$`
-  ];
-  const DEFAULT_SEASON_RULES = [
-    {
-      pattern: '^.*?(?:[Ss](?:eason)?\\s*0*(\\d{1,2})(?=\\b|[Ee]|\\D)|第\\s*0*(\\d{1,2})\\s*(?:季|部|篇)|(?:^|\\s)0*(\\d{1,2})\\s*季(?![度节])).*$',
-      replace: 'S$1$2$3',
-      flags: 'i'
-    },
-    {
-      pattern: '^.*?(?<!新)年\\s*番\\s*0*(\\d{1,2}).*$',
-      replace: 'S$1',
-      flags: 'i'
-    },
-    {
-      pattern: '^.*?(?<!新)年\\s*番(?!\\s*\\d).*$',
-      replace: 'S1',
-      flags: 'i'
-    },
-    {
-      pattern: '^\\s*(.*[\\u4e00-\\u9fffA-Za-z])\\s*0*([1-9])\\s*$',
-      replace: 'S$2',
-      flags: 'i'
-    }
-  ];
+  const defaults = globalThis.__meowfilmRuleDefaults;
   function normalizeRegexText(text) {
     const raw = typeof text === 'string' ? text : '';
     return raw.replace(/\\\\(?=[dDsSwWbB.()[\]{}+*?^$|\\\-_/])/g, '\\');
@@ -112,11 +52,11 @@
 
   function initialRules() {
     return {
-      episodeCleanRegexRules: DEFAULT_EPISODE_CLEAN_RULES.slice(),
-      episodeRules: DEFAULT_EPISODE_RULES.map(row => ({ ...row })),
-      movieRules: DEFAULT_MOVIE_RULES.map(row => ({ ...row })),
-      aggregateRegexRules: DEFAULT_AGGREGATE_REGEX_RULES.slice(),
-      seasonRules: DEFAULT_SEASON_RULES.map(row => ({ ...row }))
+      episodeCleanRegexRules: defaults.episodeCleanRegexRules.slice(),
+      episodeRules: defaults.episodeRules.map(row => ({ ...row })),
+      movieRules: defaults.movieRules.map(row => ({ ...row })),
+      aggregateRegexRules: defaults.aggregateRegexRules.slice(),
+      seasonRules: defaults.seasonRules.map(row => ({ ...row }))
     };
   }
 
@@ -124,17 +64,17 @@
     const rules = { ...draft };
     switch (section) {
       case 'episode':
-        rules.episodeCleanRegexRules = DEFAULT_EPISODE_CLEAN_RULES;
-        rules.episodeRules = DEFAULT_EPISODE_RULES;
+        rules.episodeCleanRegexRules = defaults.episodeCleanRegexRules;
+        rules.episodeRules = defaults.episodeRules;
         break;
       case 'movie':
-        rules.movieRules = DEFAULT_MOVIE_RULES;
+        rules.movieRules = defaults.movieRules;
         break;
       case 'search':
-        rules.aggregateRegexRules = DEFAULT_AGGREGATE_REGEX_RULES;
+        rules.aggregateRegexRules = defaults.aggregateRegexRules;
         break;
       case 'season':
-        rules.seasonRules = DEFAULT_SEASON_RULES;
+        rules.seasonRules = defaults.seasonRules;
         break;
       default: throw new Error('Unknown film rule section');
     }

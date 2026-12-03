@@ -4,9 +4,9 @@ import { lstat, readFile, readdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
-import { nativeSourceInputs } from '../quickjs/native-inputs.mjs';
+import { nativeSourceInputs, nativeBuildScriptInputs } from '../quickjs/native-inputs.mjs';
 import {
-  NATIVE_POLICY_PATH, NATIVE_ARTIFACT_PATH, NATIVE_RECEIPT_PATH, SOURCE_SDK_PATH,
+  NATIVE_POLICY_PATH, NATIVE_ARTIFACT_PATH, NATIVE_RECEIPT_PATH, SOURCE_SDK_PATH, PORTABLE_REALM_PATH,
   STORAGE_ARTIFACT_PATH, STORAGE_RECEIPT_PATH, validateNativePolicy,
 } from '../quickjs/native-policy.mjs';
 
@@ -52,14 +52,15 @@ async function scriptHostNeedsBuild(root) {
         || !Array.isArray(receipt.inputs)) return true;
     const recorded = new Map(receipt.inputs.map(input => [input.path, input.sha256]));
     const required = [NATIVE_POLICY_PATH, 'package.json', 'package-lock.json',
-      'scripts/quickjs/build-source-sdk.mjs', ...policy.mandatoryInputs,
+      'scripts/quickjs/build-source-sdk.mjs', ...nativeBuildScriptInputs(root, ['scripts/quickjs/build-native.mjs', 'scripts/quickjs/build-source-sdk.mjs'], ['packages/script-host/binding.gyp']),
       ...policy.patches.map(input => input.path), nodeHeaders.archivePath,
       ...nativeSourceInputs(policy)];
     for (const directory of policy.inputDirectories) await inventory(root, directory, required);
     if (recorded.size !== receipt.inputs.length || required.some(path => !recorded.has(path))) return true;
     if (policy.patches.some(patch => recorded.get(patch.path) !== patch.sha256)) return true;
-    const inputs = [...receipt.inputs, receipt.artifact, receipt.sdk];
-    if (receipt.artifact?.path !== NATIVE_ARTIFACT_PATH || receipt.sdk?.path !== SOURCE_SDK_PATH) return true;
+    const inputs = [...receipt.inputs, receipt.artifact, receipt.sdk, receipt.portableRealm];
+    if (receipt.artifact?.path !== NATIVE_ARTIFACT_PATH || receipt.sdk?.path !== SOURCE_SDK_PATH
+        || receipt.portableRealm?.path !== PORTABLE_REALM_PATH) return true;
     return await filesStale(root, inputs);
   } catch { return true; }
 }
@@ -78,7 +79,7 @@ async function storageNeedsBuild(root) {
         || receipt.artifact?.path !== STORAGE_ARTIFACT_PATH
         || !Array.isArray(receipt.inputs)) return true;
     const recorded = new Map(receipt.inputs.map(input => [input.path, input.sha256]));
-    const required = ['package.json', 'package-lock.json', ...policy.storage.mandatoryInputs,
+    const required = ['package.json', 'package-lock.json', ...nativeBuildScriptInputs(root, ['scripts/quickjs/build-native.mjs'], ['packages/storage/binding.gyp']),
       nodeHeaders.archivePath];
     for (const directory of policy.storage.inputDirectories) await inventory(root, directory, required);
     if (recorded.size !== receipt.inputs.length || required.some(path => !recorded.has(path))) return true;

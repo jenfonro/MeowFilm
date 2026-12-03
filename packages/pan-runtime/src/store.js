@@ -1,4 +1,3 @@
-import { openDatabase } from '@meowfilm/storage';
 import { PanError, requireValue } from './errors.js';
 import { object } from './values.js';
 
@@ -23,7 +22,8 @@ const fault = error => error?.code === 'STORAGE_CONFLICT' ? error : new PanError
 export class PanStore {
   #database;
 
-  constructor(dataRoot) {
+  constructor(dataRoot, openDatabase) {
+    requireValue(typeof openDatabase === 'function', 'INVALID_REQUEST');
     this.#database = openDatabase(dataRoot);
   }
 

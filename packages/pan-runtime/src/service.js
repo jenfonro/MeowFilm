@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { cloneJSONValue, stringifyJSONValue, isRawJSON } from '@meowfilm/runtime-bridge/json';
 import { PanError, requireValue } from './errors.js';
-import { createTransport } from './http.js';
+import { createTransport } from '@meowfilm/runtime-bridge/transport';
 import { PanStore } from './store.js';
 import { object } from './values.js';
 import { parseShare } from '@meowfilm/runtime-bridge/pan-resource';
@@ -16,7 +16,7 @@ const clone = value => value === undefined ? undefined : cloneJSONValue(value);
 const integer = value => Number.isSafeInteger(value) && value >= 0;
 function stable(value) {
   const ordered = item => Array.isArray(item) ? item.map(ordered)
-    : object(item) && !isRawJSON(item)
+    : object(item)
       ? Object.fromEntries(Object.keys(item).sort().map(key => [key, ordered(item[key])])) : item;
   return stringifyJSONValue(ordered(value));
 }
@@ -32,13 +32,13 @@ function credentialField(provider, key, item, code) {
   return item;
 }
 function credentialInput(provider, value) {
-  requireValue(object(value) && !isRawJSON(value));
+  requireValue(object(value));
   return Object.fromEntries(Object.keys(provider.credentialFields)
     .filter(key => Object.hasOwn(value, key))
     .map(key => [key, credentialField(provider, key, value[key], 'INVALID_REQUEST')]));
 }
 function credentialView(provider, value) {
-  requireValue(object(value) && !isRawJSON(value), 'CORRUPT_STORAGE');
+  requireValue(object(value), 'CORRUPT_STORAGE');
   // Only fields actually read by this provider are checked; extensions never reach it.
   return Object.defineProperties({}, Object.fromEntries(Object.keys(provider.credentialFields)
     .filter(key => Object.hasOwn(value, key))
@@ -62,8 +62,7 @@ function capabilities(provider) {
 function readDocument(value) {
   try {
     const document = value ?? { version: 1, accounts: {} };
-    requireValue(object(document) && document.version === 1 && object(document.accounts) &&
-      !isRawJSON(document.accounts));
+    requireValue(object(document) && document.version === 1 && object(document.accounts));
     return clone(document);
   } catch { throw new PanError('CORRUPT_STORAGE'); }
 }
@@ -79,13 +78,14 @@ function accountRevision(account) {
 }
 
 /** One in-process owner. Neither script engines nor platform credential bridges are required. */
-export function createPanService({ dataRoot, store: suppliedStore, debug } = {}) {
-  const store = suppliedStore ?? new PanStore(dataRoot);
+export function createPanService({ dataRoot, openDatabase, store: suppliedStore, debug } = {}) {
+  const store = suppliedStore ?? new PanStore(dataRoot, openDatabase);
   requireValue(typeof store.read === 'function' && typeof store.update === 'function' &&
     typeof store.close === 'function' && (store.reload === undefined || typeof store.reload === 'function'));
   const now = Date.now;
   let document = { version: 1, accounts: {} };
-  const http = createTransport({ debug });
+  const transport = createTransport({ timeoutMs: 30_000, debug, debugCat: 'film-playback', debugSub: 'pan.http',
+    error: (code, meta) => { const err = new PanError(code); if (debug && meta?.cause !== undefined) err.cause = meta.cause; return err; } });
   const accounts = new Map([...providers.keys()].map(id => [id, accountValue(document, id)]));
   const pending = new Set(), controllers = new Set(), shared = new Map(), logins = new Map(), loginStarts = new Map();
   const accountListeners = new Set();
@@ -93,13 +93,16 @@ export function createPanService({ dataRoot, store: suppliedStore, debug } = {})
   const ready = Promise.resolve().then(async () => {
     document = readDocument(await store.read());
     for (const id of providers.keys()) accounts.set(id, accountValue(document, id));
+    debug?.emit({ level: 'debug', cat: 'film-playback', sub: 'pan', event: 'pan.ready' });
   }).catch(error => {
     throw error instanceof PanError ? error : new PanError(error?.code === 'CLOSED' ? 'CLOSED' : 'STORAGE_ERROR');
   });
   ready.catch(() => {});
-  function accountChanged(id) {
+  function accountChanged(provider, kind) {
+    const current = accounts.get(provider);
+    const event = Object.freeze({ kind, provider, accountRevision: current.revision, rowRevision: current.rowRevision });
     for (const listener of accountListeners) {
-      try { listener(id); } catch { /* Observation cannot undo an already committed account. */ }
+      try { listener(event); } catch { /* Observation cannot undo an already committed account. */ }
     }
   }
 
@@ -124,23 +127,28 @@ export function createPanService({ dataRoot, store: suppliedStore, debug } = {})
     }
   }
   function invalidate(id, old, completedLogin) {
+    const draining = [];
     for (const owner of controllers) {
       if (owner.id === id && owner.account === old && (!completedLogin || owner.login !== completedLogin)) {
         owner.controller.abort();
+        draining.push(owner.done);
       }
     }
     for (const login of logins.values()) {
       if (login !== completedLogin && login.provider.id === id && login.account === old)
-        cancelLogin(login, 'cancelled');
+        draining.push(terminateLogin(login, 'cancelled'));
     }
+    debug?.emit({ level: 'debug', cat: 'film-playback', sub: `pan.${id}`, event: 'pan.invalidate', data: { provider: id } });
+    return draining;
   }
   async function reload() {
+    const draining = [];
     let latest;
     try { latest = readDocument(await (store.reload ? store.reload() : store.read())); }
     catch (error) {
       settingsError = error instanceof PanError ? error : new PanError(error?.code === 'CLOSED' ? 'CLOSED' : 'STORAGE_ERROR');
       for (const owner of controllers) owner.controller.abort();
-      for (const login of logins.values()) cancelLogin(login, 'cancelled');
+      await Promise.allSettled([...logins.values()].map(login => terminateLogin(login, 'cancelled')));
       throw settingsError;
     }
     settingsError = undefined;
@@ -149,20 +157,24 @@ export function createPanService({ dataRoot, store: suppliedStore, debug } = {})
       const old = accounts.get(id);
       if (sameAccount(old, next)) continue;
       accounts.set(id, next);
-      invalidate(id, old);
-      accountChanged(id);
+      draining.push(...invalidate(id, old));
+      accountChanged(id, next.revision !== old.revision ? 'account-changed' : 'credentials-rotated');
     }
     document = latest;
+    debug?.emit({ level: 'debug', cat: 'film-playback', sub: 'pan', event: 'pan.reload' });
+    return draining;
   }
   function change(run) {
-    const work = changes.then(() => {
+    const work = changes.then(async () => {
       requireValue(!closed, 'CLOSED');
-      return run();
+      const result = await run();
+      return result;
     });
     changes = work.catch(() => {});
     return track(work);
   }
   async function persist(id, next) {
+    const draining = [];
     if (settingsError) throw settingsError;
     const old = accounts.get(id);
     let saved;
@@ -186,9 +198,10 @@ export function createPanService({ dataRoot, store: suppliedStore, debug } = {})
       const current = accounts.get(other), latest = accountValue(saved, other);
       if (sameAccount(current, latest)) continue;
       accounts.set(other, latest);
-      invalidate(other, current);
-      accountChanged(other);
+      draining.push(...invalidate(other, current));
+      accountChanged(other, latest.revision !== current.revision ? 'account-changed' : 'credentials-rotated');
     }
+    return draining;
   }
   function replace(id, credentials, signal, expected, completedLogin) {
     return change(async () => {
@@ -196,12 +209,12 @@ export function createPanService({ dataRoot, store: suppliedStore, debug } = {})
       assertCurrent(id, expected ?? old, signal);
       requireValue(Number.isSafeInteger(old.revision + 1), 'STORAGE_ERROR');
       const next = { present: true, revision: old.revision + 1, credentials };
-      await persist(id, next);
+      const persistedDraining = await persist(id, next);
       accounts.set(id, next);
-      invalidate(id, old, completedLogin);
-      accountChanged(id);
-      return accountStatus(id);
-    });
+      const draining = [...persistedDraining, ...invalidate(id, old, completedLogin)];
+      accountChanged(id, 'account-changed');
+      return { status: accountStatus(id), draining };
+    }).then(async ({ status, draining }) => { await Promise.allSettled(draining); return status; });
   }
   function track(promise) {
     pending.add(promise);
@@ -215,20 +228,24 @@ export function createPanService({ dataRoot, store: suppliedStore, debug } = {})
     external?.addEventListener('abort', cancel, { once: true });
     if (external?.aborted || closed) controller.abort();
     controllers.add(owner);
-    return { signal: controller.signal, controller, dispose() {
+    let finish;
+    owner.done = new Promise(resolve => { finish = resolve; });
+    return { signal: controller.signal, controller, done: owner.done, dispose() {
       external?.removeEventListener('abort', cancel);
       controllers.delete(owner);
+      finish();
     } };
   }
   function context(provider, account, signal) {
     const id = provider.id;
     return {
-      signal, http, now,
+      signal, http: transport, now,
       get credentials() { assertCurrent(id, account, signal); return credentialView(provider, account.credentials); },
       async updateCredentials(patch) {
         assertCurrent(id, account, signal);
         const update = credentialInput(provider, patch);
-        await change(async () => {
+        const work = change(async () => {
+          requireValue(!signal?.aborted, 'CANCELLED');
           assertCurrent(id, account, signal);
           requireValue(object(account.credentials) && !isRawJSON(account.credentials), 'CORRUPT_STORAGE');
           const projected = Object.fromEntries(
@@ -236,32 +253,40 @@ export function createPanService({ dataRoot, store: suppliedStore, debug } = {})
               .filter(key => Object.hasOwn(account.credentials, key))
               .map(key => [key, account.credentials[key]]));
           const credentials = { ...projected, ...update };
-          await persist(id, { revision: account.revision, credentials });
+          const draining = await persist(id, { revision: account.revision, credentials });
           account.credentials = credentials;
           account.rowRevision = accountValue(document, id).rowRevision;
-          accountChanged(id);
+          accountChanged(id, 'credentials-rotated');
+          return draining;
         });
+        let cancel;
+        const aborted = new Promise((_, reject) => { cancel = () => reject(new PanError('CANCELLED')); });
+        signal?.addEventListener('abort', cancel, { once: true });
+        let draining;
+        try { draining = await Promise.race([work, aborted]); }
+        finally { signal?.removeEventListener('abort', cancel); }
+        await Promise.allSettled(draining);
         assertCurrent(id, account, signal);
       },
-      async refresh() {
+      async refresh(callerSignal = signal) {
         requireValue(typeof provider.refresh === 'function', 'UNSUPPORTED_OPERATION');
-        await together(provider, account, 'refresh', signal, async ctx => {
+        await together(provider, account, 'refresh', callerSignal, async ctx => {
           try {
             const rowRevision = account.rowRevision;
             await provider.refresh({}, ctx);
             assertCurrent(id, account, ctx.signal);
             account.status = 'signedIn';
-            if (account.rowRevision === rowRevision) accountChanged(id);
+            if (account.rowRevision === rowRevision) accountChanged(id, 'credentials-rotated');
           } catch (error) {
             assertCurrent(id, account, ctx.signal);
             if (error?.code === 'AUTH_REQUIRED' || error?.code === 'AUTH_FAILED') {
               account.status = 'expired';
-              accountChanged(id);
+              accountChanged(id, 'status-expired');
             }
             throw error;
           }
         });
-        assertCurrent(id, account, signal);
+        assertCurrent(id, account, callerSignal);
         return credentialView(provider, account.credentials);
       },
     };
@@ -271,11 +296,9 @@ export function createPanService({ dataRoot, store: suppliedStore, debug } = {})
     const identity = `${provider.id}:${account.revision}:${key}`;
     let work = shared.get(identity);
     // QR polls mutate one temporary cookie session. Drain a cancelled poll before reusing that session.
-    if (work?.task.signal.aborted && key.startsWith('login:')) {
+    if (work?.task.signal.aborted) {
       return work.promise.catch(() => {}).then(() => together(provider, account, key, signal, run, login));
     }
-    // A cancelled task may still be physically draining. New callers must not join it.
-    if (work?.task.signal.aborted) work = undefined;
     if (!work) {
       const task = scope(provider.id, account, undefined, login);
       work = { task, waiters: new Set() };
@@ -292,46 +315,56 @@ export function createPanService({ dataRoot, store: suppliedStore, debug } = {})
     return new Promise((resolve, reject) => {
       const waiter = {};
       work.waiters.add(waiter);
-      let settled = false;
       const finish = (error, value) => {
-        if (settled) return;
-        settled = true;
+        if (!work.waiters.has(waiter)) return;
         signal?.removeEventListener('abort', cancel);
         work.waiters.delete(waiter);
         if (error) reject(error); else resolve(clone(value));
       };
       const cancel = () => {
         finish(new PanError(closed ? 'CLOSED' : accounts.get(provider.id) !== account ? 'STALE_ACCOUNT' : 'CANCELLED'));
-        if (!work.waiters.size) work.task.controller.abort();
+        if (!work.waiters.size && login) work.task.controller.abort();
       };
       signal?.addEventListener('abort', cancel, { once: true });
       work.promise.then(value => finish(null, value), error => finish(failure(error)));
       if (signal?.aborted) cancel();
     });
   }
-  function cancelLogin(login, status) {
+  function confirmLogin(login, nextAccount) {
+    login.account = nextAccount;
+    login.status = 'confirmed';
+    debug?.emit({ level: 'debug', cat: 'film-playback', sub: `pan.${login.provider.id}`, event: 'pan.login.confirmed', data: { provider: login.provider.id } });
+  }
+  function terminateLogin(login, status) {
     login.status = status;
-    login.controller.abort();
-    if (login.expiryTimer) clearTimeout(login.expiryTimer);
-    login.expiryTimer = undefined;
-    if (!login.polling && login.session) {
-      login.provider.loginCancel?.(login.session);
-      login.session = undefined;
-    }
+    login.settled ??= (async () => {
+      login.controller.abort();
+      if (login.expiryTimer) clearTimeout(login.expiryTimer);
+      login.expiryTimer = undefined;
+      await login.activePoll?.catch(() => {});
+      if (login.session) {
+        await login.provider.loginCancel?.(login.session);
+        login.session = undefined;
+      }
+      debug?.emit({ level: 'debug', cat: 'film-playback', sub: `pan.${login.provider.id}`, event: `pan.login.${status}`, data: { provider: login.provider.id } });
+    })();
+    return login.settled;
   }
   function pruneLogins() {
     for (const [id, login] of logins) if (now() >= login.expiresAt) {
-      cancelLogin(login, 'expired');
+      void terminateLogin(login, 'expired');
       logins.delete(id);
     }
   }
   async function startLogin(provider, account, ctx) {
     requireValue(typeof provider.loginStart === 'function', 'UNSUPPORTED_OPERATION');
-    loginStarts.get(provider.id)?.controller.abort();
+    const previous = loginStarts.get(provider.id);
+    previous?.controller.abort();
+    if (previous) await previous.done;
     const startup = scope(provider.id, account, ctx.signal);
     loginStarts.set(provider.id, startup);
     for (const [id, old] of logins) if (old.provider.id === provider.id) {
-      cancelLogin(old, 'cancelled');
+      await terminateLogin(old, 'cancelled');
       logins.delete(id);
     }
     let value;
@@ -345,11 +378,12 @@ export function createPanService({ dataRoot, store: suppliedStore, debug } = {})
         status: 'pending', controller: new AbortController() };
       // The upstream challenge lifetime is a real resource boundary, not a polling loop.
       login.expiryTimer = setTimeout(() => {
-        cancelLogin(login, 'expired');
+        void terminateLogin(login, 'expired');
         logins.delete(sessionId);
       }, value.expiresAt - now());
       login.expiryTimer.unref?.();
       logins.set(sessionId, login);
+      debug?.emit({ level: 'debug', cat: 'film-playback', sub: `pan.${provider.id}`, event: 'pan.login.started', data: { provider: provider.id } });
       return { sessionId, provider: provider.id, challenge: clone(value.challenge), expiresAt: value.expiresAt,
         status: 'pending' };
     } catch (error) {
@@ -374,10 +408,11 @@ export function createPanService({ dataRoot, store: suppliedStore, debug } = {})
       const cancel = () => operation.controller.abort();
       login.controller.signal.addEventListener('abort', cancel, { once: true });
       if (login.controller.signal.aborted) operation.controller.abort();
-      login.polling = true;
       try {
-        const response = await login.provider.loginPoll(login.session,
-          context(login.provider, login.account, operation.signal));
+        const poll = Promise.resolve(login.provider.loginPoll(login.session,
+          context(login.provider, login.account, operation.signal)));
+        login.activePoll = poll.then(() => {}, () => {});
+        const response = await poll;
         assertCurrent(login.provider.id, login.account, operation.signal);
         requireValue(object(response) &&
           ['pending', 'scanned', 'confirmed', 'expired'].includes(response.status), 'UPSTREAM_FORMAT');
@@ -385,20 +420,19 @@ export function createPanService({ dataRoot, store: suppliedStore, debug } = {})
           const credentials = credentialInput(login.provider, response.credentials);
           // The completed session remains queryable; replacement revokes all *other* unfinished sessions.
           await replace(login.provider.id, credentials, operation.signal, login.account, login);
-          login.account = accounts.get(login.provider.id);
+          confirmLogin(login, accounts.get(login.provider.id));
           login.controller.signal.removeEventListener('abort', cancel);
-          cancelLogin(login, 'confirmed');
-        } else if (response.status === 'expired') cancelLogin(login, 'expired');
+          await terminateLogin(login, 'confirmed');
+        } else if (response.status === 'expired') await terminateLogin(login, 'expired');
         else login.status = response.status;
         return { sessionId, provider: login.provider.id, status: login.status,
           ...(login.status === 'confirmed' ? { account: accountStatus(login.provider.id) } : {}) };
       } finally {
-        login.polling = false;
+        login.activePoll = undefined;
         operation.dispose();
         login.controller.signal.removeEventListener('abort', cancel);
         if (login.session && ['confirmed', 'cancelled', 'expired'].includes(login.status)) {
-          login.provider.loginCancel?.(login.session);
-          login.session = undefined;
+          await terminateLogin(login, login.status);
         }
       }
     }, login);
@@ -428,7 +462,7 @@ export function createPanService({ dataRoot, store: suppliedStore, debug } = {})
       const login = logins.get(params.sessionId);
       requireValue(login, 'LOGIN_EXPIRED');
       if (operation === 'login.cancel') {
-        if (login.status !== 'confirmed') cancelLogin(login, 'cancelled');
+        if (login.status !== 'confirmed') await terminateLogin(login, 'cancelled');
         return { sessionId: params.sessionId, status: login.status };
       }
       return pollLogin(login, params.sessionId, signal);
@@ -437,16 +471,17 @@ export function createPanService({ dataRoot, store: suppliedStore, debug } = {})
     requireValue(['list', 'play', 'refresh', 'login.start'].includes(operation), 'UNSUPPORTED_OPERATION');
     const provider = select(params.provider), account = accounts.get(provider.id);
     assertCurrent(provider.id, account, signal);
-    const owner = scope(provider.id, account, signal);
+    const owner = scope(provider.id, account);
     try {
       const ctx = context(provider, account, owner.signal);
       let result;
+      // List, play and refresh do not transfer ownership of the underlying request to the caller's signal.
       if (operation === 'list') {
         requireValue(typeof provider.list === 'function', 'UNSUPPORTED_OPERATION');
         requireValue(object(params.share) && typeof params.share.url === 'string' && params.share.url.length > 0 &&
           (params.share.password === undefined || typeof params.share.password === 'string'));
-        result = await provider.list({ share: { url: params.share.url,
-          ...(params.share.password === undefined ? {} : { password: params.share.password }) } }, ctx);
+        result = await together(provider, account, 'list:' + stable(params.share), signal, listContext => provider.list({ share: { url: params.share.url,
+          ...(params.share.password === undefined ? {} : { password: params.share.password }) } }, listContext));
         requireValue(object(result?.share) && typeof result.share.url === 'string' && Array.isArray(result.files), 'UPSTREAM_FORMAT');
         const share = parseShare(result.share.url, result.share.password);
         requireValue(share && share.provider === provider.id, 'UPSTREAM_FORMAT');
@@ -461,9 +496,13 @@ export function createPanService({ dataRoot, store: suppliedStore, debug } = {})
         result = { share, flag,
           vod_play_url: files.map(item => `${item.name}$${item.playId}`).join('#'), files };
       } else if (operation === 'refresh') {
-        await ctx.refresh();
+        await ctx.refresh(signal);
         result = { refreshed: true, account: accountStatus(provider.id) };
-      } else if (operation === 'login.start') result = await startLogin(provider, account, ctx);
+      } else if (operation === 'login.start') {
+        const loginOwner = scope(provider.id, account, signal);
+        try { result = await startLogin(provider, account, context(provider, account, loginOwner.signal)); }
+        finally { loginOwner.dispose(); }
+      }
       else {
         requireValue(typeof params.id === 'string' && params.id.length > 0 &&
           (params.flag === undefined || typeof params.flag === 'string'), 'INVALID_REQUEST');
@@ -488,10 +527,11 @@ export function createPanService({ dataRoot, store: suppliedStore, debug } = {})
         requireValue(object(headers) && Object.entries(headers).every(([name, value]) =>
           /^[!#$%&'*+.^_`|~\w-]+$/.test(name) && typeof value === 'string' && !/[\r\n]/.test(value)),
         'UPSTREAM_FORMAT');
-        result = { parse: 0, url: result.url, header: result.header ?? headers, headers };
+        result = { parse: 0, url: Array.isArray(result.url) ? [...result.url] : result.url,
+          header: { ...(result.header ?? headers) }, headers: { ...headers } };
       }
       assertCurrent(provider.id, account, owner.signal);
-      return clone(result);
+      return result;
     } finally {
       owner.dispose();
     }
@@ -516,19 +556,22 @@ export function createPanService({ dataRoot, store: suppliedStore, debug } = {})
         return () => accountListeners.delete(listener);
       },
     }),
-    settingsChanged: () => ready.then(() => change(reload)),
+    settingsChanged: () => ready.then(() => change(reload)).then(draining => Promise.allSettled(draining ?? [])).then(() => undefined),
     diagnostics() {
       return {
         closed,
         pendingOperations: pending.size,
         activeLogins: logins.size,
         providers: [...providers.keys()],
-        transport: http.diagnostics?.() ?? null,
+        transport: transport.diagnostics(),
       };
     },
     invoke(operation, params = {}, { signal } = {}) {
       const startedAt = debug ? performance.now() : 0;
-      const sub = typeof params?.provider === 'string' && params.provider ? `pan.${params.provider}` : 'pan';
+      const loginProvider = (operation === 'login.poll' || operation === 'login.cancel')
+        ? logins.get(params?.sessionId)?.provider?.id : undefined;
+      const providerId = typeof params?.provider === 'string' ? params.provider : loginProvider;
+      const sub = providerId ? `pan.${providerId}` : 'pan';
       debug?.emit({ level: 'debug', cat: 'film-playback', sub, event: `pan.${operation}.start`, data: { operation, params } });
       return track(ready.then(() => {
         requireValue(signal === undefined || signal instanceof AbortSignal);
@@ -559,16 +602,18 @@ export function createPanService({ dataRoot, store: suppliedStore, debug } = {})
     },
     close() {
       return closing ??= (async () => {
+        debug?.emit({ level: 'debug', cat: 'film-playback', sub: 'pan', event: 'pan.close.begin' });
         closed = true;
         accountListeners.clear();
         for (const owner of controllers) owner.controller.abort();
-        for (const login of logins.values()) cancelLogin(login, 'cancelled');
-        const results = await Promise.allSettled([Promise.resolve().then(() => http.close()), ready, ...pending]);
+        await Promise.allSettled([...logins.values()].map(login => terminateLogin(login, 'cancelled')));
+        const results = await Promise.allSettled([Promise.resolve().then(() => transport.close()), ready, ...pending]);
         logins.clear();
         shared.clear();
         try { await store.close(); }
         catch { throw new PanError('STORAGE_ERROR'); }
         if (results[0].status === 'rejected') throw new PanError('PAN_FAILURE');
+        debug?.emit({ level: 'debug', cat: 'film-playback', sub: 'pan', event: 'pan.close.end' });
       })();
     },
   });

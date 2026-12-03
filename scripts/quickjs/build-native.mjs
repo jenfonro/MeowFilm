@@ -7,8 +7,8 @@ import {
 import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { downloadDependency } from '../shared/dependency-download.mjs';
-import { cacheRoot, sha256, applyUnifiedPatch } from '../shared/build-utils.mjs';
-import { lockedNodeHeaders, nativeSourceInputs } from './native-inputs.mjs';
+import { cacheRoot, sha256, applyUnifiedPatch, treeHash } from '../shared/build-utils.mjs';
+import { lockedNodeHeaders, nativeSourceInputs, nativeBuildScriptInputs } from './native-inputs.mjs';
 import { validateNativePolicy } from './native-policy.mjs';
 
 export const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -16,23 +16,11 @@ const require = createRequire(import.meta.url);
 const policyPath = 'scripts/script-host-native.json';
 const policyBytes = await readFile(resolve(root, policyPath));
 export const policy = JSON.parse(policyBytes.toString('utf8'));
-export const loadedBuildInputs = [
-  { path: policyPath, sha256: sha256(policyBytes) },
-  { path: 'scripts/quickjs/build-native.mjs',
-    sha256: sha256(await readFile(fileURLToPath(import.meta.url))) },
-  { path: 'scripts/shared/dependency-download.mjs',
-    sha256: sha256(await readFile(new URL('../shared/dependency-download.mjs', import.meta.url))) },
-  { path: 'scripts/shared/build-utils.mjs',
-    sha256: sha256(await readFile(new URL('../shared/build-utils.mjs', import.meta.url))) },
-  { path: 'scripts/quickjs/native-inputs.mjs',
-    sha256: sha256(await readFile(fileURLToPath(new URL('./native-inputs.mjs', import.meta.url)))) },
-  { path: 'scripts/quickjs/native-policy.mjs',
-    sha256: sha256(await readFile(fileURLToPath(new URL('./native-policy.mjs', import.meta.url)))) },
-];
 const cache = resolve(root, policy.build.cache);
 const pathOf = path => relative(root, resolve(root, path)).split(sep).join('/');
 const fileHash = async path => sha256(await readFile(resolve(root, path)));
 const exists = async path => access(path).then(() => true, () => false);
+export const loadedBuildInputs = await hashInputs(nativeBuildScriptInputs(root, ['scripts/quickjs/build-native.mjs']));
 export const commands = [];
 let headerCache = '';
 function portableArgument(value) {
@@ -135,49 +123,57 @@ export async function prepareSource(name, source) {
   const patches = policy.patches.filter(patch => patch.source === name);
   const identity = { version: source.version, commit: source.commit, sha256: source.sha256, patches };
   await downloadDependency(source, { snapshot: archive });
-  if (source.files) {
-    // Checked-in shared sources are immutable build inputs, never a disposable
-    // dependency cache. The archive and ordered patches reproduce these hashes.
-    const paths = Object.keys(source.files).sort().map(file => {
-      if (!/^[a-z0-9-]+\.[ch]$/.test(file)) throw new Error(`Invalid shared source file: ${file}`);
-      return `${source.sourcePath}/${file}`;
-    });
-    await verifySourceInventory(source, paths);
-    for (const path of paths) {
-      if (await fileHash(path) !== source.files[basename(path)]) throw new Error(`Modified shared source: ${path}`);
-    }
+  if (source.treeSha256) {
+    if (await treeHash(directory) !== source.treeSha256) throw new Error(`Shared source tree hash differs: ${name}`);
     for (const patch of patches) {
       if (await fileHash(patch.path) !== patch.sha256) throw new Error(`Patch hash mismatch: ${patch.path}`);
     }
-    const sharedIdentity = { ...identity, sourcePath: source.sourcePath, files: source.files };
+    const paths = await files(source.sourcePath);
+    const sharedIdentity = { ...identity, sourcePath: source.sourcePath, paths };
     const record = await exists(recordPath) ? JSON.parse(await readFile(recordPath, 'utf8')) : null;
-    if (JSON.stringify(record?.identity) !== JSON.stringify(sharedIdentity)) {
-      const temporary = resolve(cache, `${name}.prepare`);
-      if (await exists(temporary)) throw new Error(`Unfinished native source preparation: ${pathOf(temporary)}`);
-      await mkdir(temporary);
-      try {
-        await run('tar', ['-xzf', archive, '--strip-components=1', '-C', temporary]);
-        for (const patch of patches) await applyPatch({ sourcePath: pathOf(temporary) }, patch);
-        for (const path of paths) {
-          if (await fileHash(resolve(temporary, basename(path))) !== source.files[basename(path)]) {
-            throw new Error(`Shared source does not match patched archive: ${path}`);
-          }
-        }
-        if (source.license && await fileHash(resolve(temporary, 'LICENSE')) !== source.license.sha256) {
-          throw new Error('Shared source license differs from the archive');
-        }
-        await writeFile(recordPath, JSON.stringify({ identity: sharedIdentity, files: await hashInputs(paths) }, null, 2) + '\n');
-      } finally { await rm(temporary, { recursive: true }); }
+    if (JSON.stringify(record?.identity) === JSON.stringify(sharedIdentity)) {
+      for (const input of record.files) if (await fileHash(input.path) !== input.sha256)
+        throw new Error(`Modified shared source: ${input.path}`);
+      return paths;
     }
-    if (source.unicodeLicense) {
-      const license = source.unicodeLicense;
-      if (await fileHash(license.path) !== license.sha256) throw new Error(`Unicode license mismatch: ${license.path}`);
-      const notice = (await readFile(resolve(root, source.sourcePath, license.source), 'utf8'))
-        .match(/\/\*\n(UNICODE LICENSE V3\n[\s\S]*?)\*\//)?.[1];
-      if (!notice || !Buffer.from(notice).equals(await readFile(resolve(root, license.path)))) {
-        throw new Error('Unicode license differs from the shared source notice');
+    const temporary = resolve(root, 'tmp', `native-source-${name}`);
+    await rm(temporary, { recursive: true, force: true });
+    await mkdir(temporary, { recursive: true });
+    try {
+      await run('tar', ['-xzf', archive, '--strip-components=1', '-C', temporary]);
+      if (source.license && sha256(await readFile(resolve(temporary, 'LICENSE'))) !== source.license.sha256)
+        throw new Error('Shared source license differs from the archive');
+      if (source.unicodeLicense) {
+        const license = source.unicodeLicense;
+        if (await fileHash(license.path) !== license.sha256) throw new Error(`Unicode license mismatch: ${license.path}`);
+        const notice = (await readFile(resolve(temporary, license.source), 'utf8'))
+          .match(/\/\*\n(UNICODE LICENSE V3\n[\s\S]*?)\*\//)?.[1];
+        if (!notice || !Buffer.from(notice).equals(await readFile(resolve(root, license.path))))
+          throw new Error('Unicode license differs from the shared source notice');
       }
-    }
+      const selected = resolve(temporary, 'selected');
+      await mkdir(selected);
+      for (const path of paths) {
+        const name = path.slice(source.sourcePath.length + 1);
+        await mkdir(dirname(resolve(selected, name)), { recursive: true });
+        await writeFile(resolve(selected, name), await readFile(resolve(temporary, name)));
+      }
+      for (const patch of patches) await applyPatch({ sourcePath: pathOf(selected) }, patch);
+      for (const path of paths) {
+        const name = path.slice(source.sourcePath.length + 1);
+        if (!(await readFile(resolve(directory, name))).equals(await readFile(resolve(selected, name))))
+          throw new Error(`Shared source does not match patched archive: ${path}`);
+      }
+      if (source.unicodeLicense) {
+        const license = source.unicodeLicense;
+        if (await fileHash(license.path) !== license.sha256) throw new Error(`Unicode license mismatch: ${license.path}`);
+        const notice = (await readFile(resolve(selected, license.source), 'utf8'))
+          .match(/\/\*\n(UNICODE LICENSE V3\n[\s\S]*?)\*\//)?.[1];
+        if (!notice || !Buffer.from(notice).equals(await readFile(resolve(root, license.path))))
+          throw new Error('Unicode license differs from the shared source notice');
+      }
+      await writeFile(recordPath, JSON.stringify({ identity: sharedIdentity, files: await hashInputs(paths) }, null, 2) + '\n');
+    } finally { await rm(temporary, { recursive: true, force: true }); }
     return paths;
   }
   if (await exists(recordPath)) {
@@ -303,7 +299,7 @@ export async function verifyHeaders(gypPackage, archive, headerRoot) {
 async function buildStorageNative({ gyp, devdir, headerArguments, environment, nodeHeaders, headers, headerArchiveInput, parallel }) {
   const storage = policy.storage;
   const nativeInputs = (await Promise.all(storage.inputDirectories.map(directory => files(directory)))).flat();
-  const paths = ['package.json', 'package-lock.json', ...storage.mandatoryInputs, ...nativeInputs,
+  const paths = ['package.json', 'package-lock.json', ...nativeBuildScriptInputs(root, ['scripts/quickjs/build-native.mjs'], ['packages/storage/binding.gyp']), ...nativeInputs,
     nodeHeaders.archivePath];
   const before = await hashInputs(paths);
   await unchanged(loadedBuildInputs);
@@ -348,7 +344,7 @@ async function buildNative() {
     ...sdkDependencies,
   ];
   const trackedPaths = [
-    'package.json', 'package-lock.json', ...policy.mandatoryInputs,
+    'package.json', 'package-lock.json', ...nativeBuildScriptInputs(root, ['scripts/quickjs/build-native.mjs', 'scripts/quickjs/build-source-sdk.mjs'], ['packages/script-host/binding.gyp']),
     'scripts/quickjs/build-source-sdk.mjs', ...nativeInputs, ...sourceInputs,
     ...nativeSourceInputs(policy), ...policy.patches.map(patch => patch.path),
     ...sdkCandidates,
@@ -404,7 +400,10 @@ async function buildNative() {
   await run(process.execPath, [gyp, 'build', devdir, '--jobs', parallel], packageRoot, false, gypCache.environment);
   const sdkResult = await buildSourceSDK();
   const sdk = await artifact(pathOf(sdkResult.path));
+  const portableRealm = await artifact(pathOf(sdkResult.portableRealm.outputPath));
   if (sdk.path !== 'packages/script-host/build/Release/source-sdk.js') throw new Error('Unexpected source SDK output');
+  if (portableRealm.path !== 'packages/script-host/build/Release/portable-realm.js'
+      || portableRealm.sha256 !== sdkResult.portableRealm.sha256) throw new Error('Unexpected portable realm output');
   if (sdkResult.bytes !== sdk.bytes || sdkResult.sha256 !== sdk.sha256) {
     throw new Error('Source SDK output changed after bundling');
   }
@@ -426,7 +425,7 @@ async function buildNative() {
   ];
   if (JSON.stringify(finalSDKCandidates) !== JSON.stringify(sdkCandidates)) throw new Error('SDK source membership changed during build');
   const paths = [
-    'package.json', 'package-lock.json', ...policy.mandatoryInputs,
+    'package.json', 'package-lock.json', ...nativeBuildScriptInputs(root, ['scripts/quickjs/build-native.mjs', 'scripts/quickjs/build-source-sdk.mjs'], ['packages/script-host/binding.gyp']),
     'scripts/quickjs/build-source-sdk.mjs', ...nativeInputs, ...sourceInputs, ...sdkInputs,
     ...nativeSourceInputs(policy), ...policy.patches.map(patch => patch.path),
     nodeHeaders.archivePath, ...sdkDependencies,
@@ -447,7 +446,7 @@ async function buildNative() {
     schemaVersion: 1, abi: 1, napi: 8, platform: process.platform, arch: process.arch,
     sources: Object.fromEntries(Object.entries(policy.sources).map(([name, { version, commit, url, sha256 }]) =>
       [name, { version, commit, url, sha256 }])),
-    inputs, artifact: await artifact(policy.artifact.path), sdk,
+    inputs, artifact: await artifact(policy.artifact.path), sdk, portableRealm,
     nodeHeaders,
     nodeHeaderFiles: headers.inputs,
     sourceTrees: Object.fromEntries(Object.entries(policy.sources).map(([name, source]) =>

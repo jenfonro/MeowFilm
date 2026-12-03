@@ -99,7 +99,19 @@ export async function buildSourceSDK({ directory = outputDirectory } = {}) {
     }],
   });
   const bundle = `(() => {\n${result.outputFiles[0].text}\nreturn __sourceSDK.runtime;\n})()`;
+  const portableResult = await build({
+    absWorkingDir: root, entryPoints: [resolve(sourceDirectory, 'portable-realm/index.js')],
+    bundle: true, platform: 'neutral', format: 'iife', globalName: '__portableRealm', target: 'es2023', write: false, metafile: true,
+    plugins: [{ name: 'portable-node-free', setup(plugin) {
+      plugin.onResolve({ filter: /^node:/ }, input => { throw new Error(`Node dependency in portable realm: ${input.path}`); });
+      plugin.onLoad({ filter: /.*/, namespace: 'file' }, async input => ({
+        contents: await readInput(input.path), loader: 'js', resolveDir: dirname(input.path),
+      }));
+    } }],
+  });
+  const portableOutput = `(() => {\n${portableResult.outputFiles[0].text}\nreturn __portableRealm.runtime;\n})()`;
   const output = resolve(directory, 'source-sdk.js');
+  const portableOutputPath = resolve(directory, 'portable-realm.js');
   const relativePath = path => {
     const result = relative(root, resolve(root, path)).split(sep).join('/');
     if (result.startsWith('../')) throw new Error('Source SDK input outside the workspace');
@@ -107,6 +119,7 @@ export async function buildSourceSDK({ directory = outputDirectory } = {}) {
   };
   const paths = [...new Set([
     ...Object.keys(result.metafile.inputs).filter(path => !path.startsWith('source-sdk:')),
+    ...Object.keys(portableResult.metafile.inputs),
     lockPath, ...versionFiles,
     fileURLToPath(import.meta.url),
   ].map(relativePath))].sort();
@@ -118,11 +131,13 @@ export async function buildSourceSDK({ directory = outputDirectory } = {}) {
   }));
   await mkdir(directory, { recursive: true });
   await writeFile(output, bundle);
+  await writeFile(portableOutputPath, portableOutput);
   return {
     path: relativePath(output),
     bytes: Buffer.byteLength(bundle),
     sha256: createHash('sha256').update(bundle).digest('hex'),
     inputs,
+    portableRealm: { outputPath: relativePath(portableOutputPath), sha256: createHash('sha256').update(portableOutput).digest('hex') },
   };
 }
 

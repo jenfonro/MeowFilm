@@ -1,3 +1,25 @@
+import { readFileSync } from 'node:fs';
+import { dirname, join, resolve, sep } from 'node:path';
+import { sourceReferences } from '../shared/module-policy.mjs';
+
+export const NATIVE_POLICY_PATH = 'scripts/script-host-native.json';
+
+export function nativeBuildScriptInputs(root, entryPaths, extraPaths = []) {
+  const found = new Set([NATIVE_POLICY_PATH, ...extraPaths]);
+  const visit = path => {
+    if (found.has(path)) return;
+    found.add(path);
+    const source = readFileSync(resolve(root, path), 'utf8');
+    for (const { specifier } of sourceReferences(source).imports) {
+      if (!specifier.startsWith('.') || !specifier.endsWith('.mjs')) continue;
+      const target = join(dirname(path), specifier).split(sep).join('/');
+      visit(target);
+    }
+  };
+  for (const path of entryPaths) visit(path);
+  return [...found].sort();
+}
+
 export function nativeSourceInputs(policy) {
   return Object.values(policy.sources ?? {}).flatMap(source => [
     source.archivePath,

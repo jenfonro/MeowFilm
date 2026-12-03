@@ -5,7 +5,7 @@ import { isBuiltin } from 'node:module';
 import { resolve, basename, dirname, extname, isAbsolute, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
-import { nativeSourceInputs } from '../quickjs/native-inputs.mjs';
+import { nativeSourceInputs, nativeBuildScriptInputs } from '../quickjs/native-inputs.mjs';
 import {
   root, policy, loadedBuildInputs, commands, run, files, hashInputs, prepareSource, verifySourceInventory,
   artifact, unchanged, sdkDependencyInputs,
@@ -19,9 +19,7 @@ import { buildStorageNative } from './build-storage-native.mjs';
 
 const hash = data => createHash('sha256').update(data).digest('hex');
 const exists = path => access(path).then(() => true, () => false);
-const loadedIOSInputs = await hashInputs([
-  'scripts/ios/build-ios.mjs', 'scripts/ios/ios-target.mjs', 'scripts/quickjs/build-source-sdk.mjs',
-]);
+const loadedIOSInputs = await hashInputs(nativeBuildScriptInputs(root, ['scripts/ios/build-ios.mjs']));
 
 export async function buildCatWebValues(directory, projectRoot = root) {
   const captured = new Map();
@@ -123,7 +121,7 @@ export async function buildIOSNative(target) {
   ];
   const catWebValues = await buildCatWebValues(resolve(directory, 'build/Release'));
   const before = await hashInputs([
-    'package.json', 'package-lock.json', ...policy.mandatoryInputs,
+    'package.json', 'package-lock.json', ...nativeBuildScriptInputs(root, ['scripts/ios/build-ios.mjs', 'scripts/quickjs/build-native.mjs', 'scripts/quickjs/build-source-sdk.mjs'], ['packages/script-host/binding.gyp']),
     'scripts/ios/build-ios.mjs', 'scripts/ios/ios-target.mjs',
     'scripts/quickjs/build-source-sdk.mjs', 'scripts/ios/prepare-ios-runtime.py',
     'scripts/ios/ios-node-mobile.json', ...nativeInputs, ...sourceInputs, ...sdkCandidates,
@@ -148,6 +146,10 @@ export async function buildIOSNative(target) {
   }
   const sdkPath = sdk.path;
   if (sdkPath !== host.sdk) throw new Error('Unexpected iOS SDK output');
+  const portableRealm = await artifact(sdk.portableRealm.outputPath);
+  if (portableRealm.path !== host.portableRealm || portableRealm.sha256 !== sdk.portableRealm.sha256) {
+    throw new Error('Unexpected iOS portable realm output');
+  }
   for (const input of catWebValues.inputs) {
     if (beforeMap.get(input.path) !== input.sha256) throw new Error(`Untracked/changed Cat Web value input: ${input.path}`);
   }
@@ -167,7 +169,7 @@ export async function buildIOSNative(target) {
   const identity = iosIdentity({
     schemaVersion: 1, abi: policy.abi, napi: policy.napi, platform: 'ios', target,
     inputs: before, nodeMobile: mobile.identity, nodeHeaderFiles: mobile.headers, toolchain,
-  }, { sources, sdk, catWebValues });
+  }, { sources, sdk, portableRealm, catWebValues });
   const bindingIdentity = hash(JSON.stringify(identity));
   await writeFile(resolve(directory, 'binding-identity.h'), bindingIdentityHeader(bindingIdentity, target));
   const arch = target.xcframeworkArchitecture;
@@ -260,7 +262,7 @@ export async function buildIOSNative(target) {
   await rename(temporary, resolve(root, host.artifact));
   const receipt = {
     ...identity, arch: target.arch, bindingIdentity,
-    artifact: await artifact(host.artifact), sdk,
+    artifact: await artifact(host.artifact), sdk, portableRealm,
     frameworkInfo: await artifact(host.info), exports: await artifact(host.exports),
     sourceTrees: Object.fromEntries(Object.entries(policy.sources).map(([name, source]) =>
       [name, { path: source.sourcePath, files: sourceInputs.filter(path => path.startsWith(source.sourcePath + '/')) }])),

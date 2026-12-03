@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { parseShare } from '@meowfilm/runtime-bridge/pan-resource';
-import { normalizeNFKC } from '@meowfilm/runtime-bridge';
+import { normalizeTitleKey as sharedNormalizeTitleKey } from '@meowfilm/film-rules/text';
 import { normalizeDetail } from './recognition.js';
 import { createRecognitionRules } from './rules.js';
 import { createMetadataCache } from './metadata-cache.js';
@@ -11,7 +11,6 @@ import { checkSource, clone, fail, identity, isIdentifier, object, parseSourceVa
 
 const HOUR = 3_600_000;
 const ADDRESS = 3 * 60_000;
-const MAX_TMDB_SEARCH_PAGES = 5;
 const MAX_METADATA_DETAIL_CONCURRENCY = 4;
 const providers = ['baidu', 'quark', 'uc', 'tianyi', 'yidong'];
 const sourceErrorCodes = {
@@ -158,17 +157,8 @@ function addressTTL(value, at) {
   requireValue(Number.isFinite(value.expiresAt) && value.expiresAt > at, 'MEDIA_UNAVAILABLE');
   return Math.min(ADDRESS, value.expiresAt - at);
 }
-const titleKeyStrip = /[\u00ad\u0600-\u0605\u061c\u06dd\u070f\u0890-\u0891\u08e2\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb\u{110bd}\u{110cd}\u{13430}-\u{1343f}\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0001}\u{e0020}-\u{e007f}\s.\-_,，:：;；!！?？·•/\\|《》「」『』【】()（）]+/gu;
-
 function normalizeTitleKey(value, kind) {
-  let normalized = normalizeNFKC(text(value)).replace(/[（(]\s*(?:18|19|20|21)\d{2}\s*[)）]\s*$/, '').trim();
-  if (kind === 'tv') {
-    normalized = normalized
-      .replace(/第\s*(?:\d+|[一二三四五六七八九十百千两零〇]+)\s*(?:季|部|篇)/gi, ' ')
-      .replace(/\b(?:s|season)\s*\d{1,3}\b/gi, ' ')
-      .replace(/(?<!新)年\s*番\s*(?:\d+|[一二三四五六七八九十百千两零〇]+)?/gi, ' ');
-  }
-  return normalized.toLowerCase().replace(titleKeyStrip, '');
+  return sharedNormalizeTitleKey(text(value), kind);
 }
 function recordTitleKeys(record, kind) {
   const keys = [];
@@ -185,14 +175,14 @@ function tmdbRecordYear(record, kind) {
 }
 
 /** All values, timestamps and completeness live in the one injected cache. */
-export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, dataRoot, debug, sourceRegistry }) {
+export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, dataRoot, openDatabase, debug, sourceRegistry }) {
   requireValue(object(providerPorts) && typeof normalizeTmdbQuery === 'function' && cache);
   const lifetime = new AbortController();
   const pending = new Set();
   const cacheOwner = { domain: 'film-data', owner: randomUUID() };
   const interception = async options => await (sourceRegistry?.panInterceptionInfo?.(options) ??
     { providers: {}, revision: 'unavailable' });
-  const metadataCache = createMetadataCache({ dataRoot, cache, owner: cacheOwner, normalizeError: safeError,
+  const metadataCache = createMetadataCache({ dataRoot, openDatabase, cache, owner: cacheOwner, normalizeError: safeError,
     decodeValue: metadataValue, debug });
   let closed = false, closing;
 
@@ -206,7 +196,7 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
   function start(dependencies, run, parent) {
     open(parent);
     const controller = new AbortController();
-    const signal = AbortSignal.any([lifetime.signal, controller.signal, ...(parent ? [parent] : [])]);
+    const signal = AbortSignal.any([lifetime.signal, controller.signal]);
     const work = { controller, signal, dependencies };
     pending.add(work);
     work.done = Promise.resolve().then(() => { open(signal); return run(signal); })
@@ -626,10 +616,7 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
       try {
         response = rawMetadata(await getMetadata(metadataRequest('douban', 'search', { query: hint.query }),
           { signal: ownedSignal, checkSchedule, refresh }));
-      } catch (error) {
-        if (['CANCELLED', 'CLOSED'].includes(error?.code)) throw error;
-        return null;
-      }
+      } catch (error) { throw error; }
       const seedTitles = new Set([hint.query, hint.title, seed.title].map(v => normalizeTitleKey(v, kind)).filter(Boolean));
       const items = (response?.subjects?.items ?? []).filter(row =>
         object(row?.target) && isIdentifier(row.target_id ?? row.target.id) &&
@@ -704,7 +691,7 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
           kind: target.kind, metadataProvider: 'tmdb', metadataId: row.id });
         if (strongMatchOnPage(response.results)) break;
         page++;
-      } while (page <= Math.min(pages, MAX_TMDB_SEARCH_PAGES));
+      } while (page <= pages);
     }
 
     const doubanSeasons = [];
@@ -856,15 +843,7 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
         return { ...mediaValue(clone(entry.value)), resolvedAt: entry.fetchedAt, expiresAt: entry.expiresAt,
           scope: { ...scopeOf(source), accountProvider: candidate.share.provider, accountRevision: account.revision } };
       };
-      try { return await resolveFromFiles(refresh); }
-      catch (error) {
-        if (refresh || !['AUTH_REQUIRED', 'AUTH_FAILED', 'NOT_FOUND'].includes(error?.code)) throw error;
-        const selectedAddress = addressIdentity(candidate, source);
-        await cache.invalidate(entry => entry.dependencies?.some(dep =>
-          dep.kind === 'address' && dep.identity === selectedAddress));
-        checkSchedule();
-        return resolveFromFiles(true);
-      }
+      return resolveFromFiles(refresh);
     }
     requireValue(typeof candidate.playId === 'string' && candidate.playId.length > 0 && isIdentifier(candidate.flag));
     const dependencies = [...scriptDependencies(source),

@@ -48,11 +48,11 @@ function discoverSource(root, source, required) {
   return { files: files.sort() };
 }
 
-export function discoverRuntimeSource(root, platform) {
+export function discoverRuntimeSource(root, platform, product = 'aggregate') {
   const source = discoverSource(root, 'apps/runtime', REQUIRED_RUNTIME_FILES);
   if (platform) {
     const directory = `apps/${platform}/runtime`;
-    const available = discoverSource(root, directory, ['entries/aggregate.mjs']).files;
+    const available = discoverSource(root, directory, [`entries/${product}.mjs`]).files;
     const files = new Set();
     function visit(file) {
       if (files.has(file) || !available.includes(file)) return;
@@ -62,7 +62,7 @@ export function discoverRuntimeSource(root, platform) {
         if (specifier.startsWith('.')) visit(posix.normalize(posix.join(posix.dirname(file), specifier)));
       }
     }
-    visit('entries/aggregate.mjs');
+    visit(`entries/${product}.mjs`);
     source.platform = { source: directory, files: [...files].sort() };
   }
   return source;

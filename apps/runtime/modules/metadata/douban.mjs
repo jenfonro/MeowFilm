@@ -1,5 +1,7 @@
 import { isUtf8 } from 'node:buffer';
 import { isRawJSON, parseJSONText } from '@meowfilm/runtime-bridge/json';
+import { CookieJar, parseCookieHeader } from '@meowfilm/runtime-bridge/cookies';
+import { normalizeDoubanImageURL } from '@meowfilm/film-playback';
 
 const imageRoute = '/v1/douban/images/';
 const browserUA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36';
@@ -78,36 +80,12 @@ function imageSettings(settings) {
   return { base, origin: parsed.origin, prefix: parsed.pathname.replace(/\/$/, ''),
     proxy: proxyTemplate(settings.imageProxy) };
 }
-// These aliases identify the same source image path. Other HTTP(S) image URLs
-// remain usable as URLs instead of being forced through the configured base.
-function sourceImageHost(host) {
-  return /^img[0-9]*\.(?:doubanio|douban)\.com$/.test(host) ||
-    host === 'img.doubanio.cmliussss.net' || host === 'img.doubanio.cmliussss.com';
-}
 function imageReference(value, config) {
-  if (value === '') return value;
-  if (value.startsWith(imageRoute)) {
-    resourcePath('/' + value.slice(imageRoute.length), 'UPSTREAM_FORMAT');
-    return value;
+  try { return normalizeDoubanImageURL(value, config); }
+  catch (error) {
+    if (error?.code !== 'UPSTREAM_FORMAT') throw error;
+    throw new Failure(error.code);
   }
-  const unwrapped = unwrapProxy(value, config.proxy, 'UPSTREAM_FORMAT');
-  const raw = unwrapped.startsWith('//') ? 'https:' + unwrapped : unwrapped;
-  if (raw.startsWith('/') && !raw.startsWith('//')) {
-    try { return imageRoute + resourcePath(raw, 'UPSTREAM_FORMAT').slice(1); }
-    catch { return applyProxy(httpURL(config.base + raw, 'UPSTREAM_FORMAT').href, config.proxy); }
-  }
-  let parsed;
-  try { parsed = new URL(raw); } catch { throw new Failure('UPSTREAM_FORMAT'); }
-  const { origin, prefix } = config;
-  const configured = parsed.origin === origin && (prefix === '' || parsed.pathname.startsWith(prefix + '/'));
-  const sourceImage = sourceImageHost(parsed.hostname);
-  requireValue(['http:', 'https:'].includes(parsed.protocol) && !control.test(raw), 'UPSTREAM_FORMAT');
-  if (!configured && !sourceImage || parsed.search || parsed.hash || parsed.username || parsed.password) {
-    return applyProxy(parsed.href, config.proxy);
-  }
-  const path = configured ? parsed.pathname.slice(prefix.length) : parsed.pathname;
-  try { return imageRoute + resourcePath(path, 'UPSTREAM_FORMAT').slice(1); }
-  catch { return applyProxy(parsed.href, config.proxy); }
 }
 
 /** A pure projection: source image fields keep their positions; ordinary links keep their values. */
@@ -195,62 +173,6 @@ function queryString(query) {
   return result.size ? '?' + result.toString() : '';
 }
 
-// Cookies exist only for this operation. Configured raw cookies have no domain metadata,
-// so they start host-only; only an actual Douban Set-Cookie may grant douban.com scope.
-function operationCookies(initial, configured) {
-  const jar = new Map();
-  const keyOf = cookie => [cookie.domain, cookie.path, cookie.name].join('\n');
-  const put = cookie => jar.set(keyOf(cookie), cookie);
-  if (configured.trim()) {
-    for (const part of configured.split(';').filter(part => part.trim())) {
-      const match = /^([!#$%&'*+\-.^_`|~0-9A-Za-z]+)=([^;\u0000-\u001f\u007f]*)$/.exec(part.trim());
-      requireValue(match);
-      put({ name: match[1], value: match[2], domain: initial.hostname, path: '/', hostOnly: true,
-        secure: initial.protocol === 'https:', expires: Infinity });
-    }
-  }
-  return {
-    receive(url, headers) {
-      const values = headers['set-cookie'];
-      for (const line of Array.isArray(values) ? values : values ? [values] : []) {
-        if (typeof line !== 'string' || /[\r\n\u0000]/.test(line)) continue;
-        const [pair, ...attributes] = line.split(';'), equals = pair.indexOf('=');
-        if (equals < 1) continue;
-        const name = pair.slice(0, equals).trim(), value = pair.slice(equals + 1).trim();
-        if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(name) || /[\u0000-\u001f\u007f]/.test(value)) continue;
-        const cookie = { name, value, domain: url.hostname, hostOnly: true, secure: false,
-          path: url.pathname.slice(0, url.pathname.lastIndexOf('/')) || '/', expires: Infinity };
-        let valid = true, maxAge;
-        for (const attribute of attributes) {
-          const index = attribute.indexOf('=');
-          const attr = (index < 0 ? attribute : attribute.slice(0, index)).trim().toLowerCase();
-          const text = index < 0 ? '' : attribute.slice(index + 1).trim();
-          if (attr === 'domain') {
-            const domain = text.toLowerCase().replace(/^\./, '');
-            // Never accept public-suffix or unrelated-domain cookies from relays/redirects.
-            if (domain !== url.hostname && !(domain === 'douban.com' && url.hostname.endsWith('.douban.com'))) valid = false;
-            cookie.domain = domain; cookie.hostOnly = false;
-          } else if (attr === 'path' && text.startsWith('/')) cookie.path = text;
-          else if (attr === 'secure') cookie.secure = true;
-          else if (attr === 'max-age' && /^-?[0-9]+$/.test(text)) maxAge = Number(text);
-          else if (attr === 'expires' && Number.isFinite(Date.parse(text))) cookie.expires = Date.parse(text);
-        }
-        if (!valid || (cookie.secure && url.protocol !== 'https:')) continue;
-        if (maxAge !== undefined) cookie.expires = maxAge <= 0 ? 0 : Date.now() + maxAge * 1000;
-        if (cookie.expires <= Date.now()) jar.delete(keyOf(cookie));
-        else put(cookie);
-      }
-    },
-    header(url) {
-      return [...jar.values()].filter(cookie => cookie.expires > Date.now() &&
-        (!cookie.secure || url.protocol === 'https:') &&
-        (url.hostname === cookie.domain || (!cookie.hostOnly && url.hostname.endsWith('.' + cookie.domain))) &&
-        (url.pathname === cookie.path || (url.pathname.startsWith(cookie.path) &&
-          (cookie.path.endsWith('/') || url.pathname[cookie.path.length] === '/'))))
-        .sort((a, b) => b.path.length - a.path.length).map(cookie => cookie.name + '=' + cookie.value).join('; ');
-    },
-  };
-}
 function interactionScript(script) {
   // Skip quoted business values and comments without evaluating the page script.
   const tokens = /"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|`(?:\\[\s\S]|[^`\\])*`|\/\*[\s\S]*?\*\/|\/\/[^\r\n]*|(\b(?:window|top|self)\.location(?:\.href)?\s*=\s*["']https:\/\/(?:sec|accounts)\.douban\.com\/)/gi;
@@ -273,7 +195,12 @@ function interactionHTML(body) {
 function cancelled(signal) { requireValue(!signal?.aborted, 'CANCELLED'); }
 async function fetchMetadata(initial, config, request, signal, search) {
   requireValue(typeof request === 'function');
-  const cookies = operationCookies(new URL(initial), config.cookie);
+  const initialURL = new URL(initial);
+  // Configured cookies are host-only, and only Douban may grant parent-domain scope.
+  const cookies = new CookieJar({ allowDomain: (domain, host) => domain === host || domain === 'douban.com' });
+  const initialCookies = parseCookieHeader(config.cookie);
+  requireValue(initialCookies.length === config.cookie.split(';').filter(part => part.trim()).length);
+  cookies.seed(initialURL, config.cookie);
   let current = initial;
   for (let step = 0; step <= 5; step++) {
     cancelled(signal);
@@ -300,7 +227,7 @@ async function fetchMetadata(initial, config, request, signal, search) {
     const html = /^\s*</.test(body) || /(?:text\/html|application\/xhtml)/i.test(response.headers['content-type'] ?? '');
     requireValue(!(html && interactionHTML(body)) && response.status !== 401 && response.status !== 418,
       'WEB_INTERACTION_REQUIRED');
-    cookies.receive(logical, response.headers);
+    cookies.set(logical, response.headers['set-cookie']);
     if (redirects.has(response.status)) {
       requireValue(step < 5, 'UPSTREAM_HTTP');
       const location = response.headers.location;
@@ -410,7 +337,7 @@ function searchPayload(payload, query, config) {
       if (!kind && (text === '电影' || text === '剧集')) kind = text === '电影' ? 'movie' : 'tv';
       if (text === '可播放') canPlay = true;
     }
-    if (!kind && optionalText(item.url).includes('/subject/')) kind = 'movie';
+    if (!kind) continue;
     // Unicode 15.0 Cf, also supported by NodeMobile's V8 without ICU.
     const title = item.title.replace(/[\u00ad\u0600-\u0605\u061c\u06dd\u070f\u0890-\u0891\u08e2\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb\u{110bd}\u{110cd}\u{13430}-\u{1343f}\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0001}\u{e0020}-\u{e007f}]/gu, '').trim();
     const rating = item.rating ?? {};

@@ -9,11 +9,13 @@ const require = createRequire(import.meta.url);
 const artifactFile = new URL('../build/Release/script_host_native.node', import.meta.url);
 const manifestFile = new URL('../build/Release/script-host-native.json', import.meta.url);
 const sdkFile = new URL('../build/Release/source-sdk.js', import.meta.url);
+const portableRealmFile = new URL('../build/Release/portable-realm.js', import.meta.url);
 const catWebValuesFile = new URL('../build/Release/cat-web-values.cjs', import.meta.url);
 
 let binding;
 let cachedManifest;
 let sdkSource;
+let portableRealmSource;
 let catWebValues;
 
 function nativeFault(code) {
@@ -114,6 +116,13 @@ export function loadSourceSDK() {
     try { return await readFile(sdkFile, 'utf8'); }
     catch { throw nativeFault('NATIVE_ARTIFACT_INVALID'); }
   })().catch(error => { sdkSource = undefined; throw error; });
+}
+
+export function loadPortableRealm() {
+  return portableRealmSource ??= (async () => {
+    try { return await readFile(portableRealmFile, 'utf8'); }
+    catch { throw nativeFault('NATIVE_ARTIFACT_INVALID'); }
+  })().catch(error => { portableRealmSource = undefined; throw error; });
 }
 
 export function loadCatWebValues() {

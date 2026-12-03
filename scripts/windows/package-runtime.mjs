@@ -18,7 +18,7 @@ export async function packageWindowsRuntime({
   const digest = path => createHash('sha256').update(readFileSync(path)).digest('hex');
   const nodePath = resolve(node);
   check(digest(nodePath) === runtime.sha256, 'NODE_HASH_MISMATCH', 'Node executable differs from the locked runtime');
-  check(digest(resolve(root, 'LICENSES/node-LICENSE.txt')) === runtime.licenseSha256,
+  check(digest(resolve(root, runtime.licensePath)) === runtime.licenseSha256,
     'NODE_LICENSE_MISMATCH', 'Node license differs from the locked runtime');
   return packagePlatformRuntime({
     root,
@@ -33,7 +33,7 @@ export async function packageWindowsRuntime({
       source: `https://nodejs.org/dist/v${policy.build.node}/win-x64/node.exe` } },
     extraFiles: [
       { source: nodePath, path: 'node.exe', sha256: runtime.sha256 },
-      { source: 'LICENSES/node-LICENSE.txt', path: 'node-LICENSE.txt', documentation: true,
+      { source: runtime.licensePath, path: 'node-LICENSE.txt', documentation: true,
         sha256: runtime.licenseSha256 },
     ],
   });

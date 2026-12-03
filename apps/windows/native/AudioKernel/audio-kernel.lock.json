@@ -78,5 +78,15 @@
     "shlwapi.dll",
     "ucrtbase.dll",
     "user32.dll"
+  ],
+  "licenseFiles": [
+    "FFmpeg-IJG-NOTICE.txt",
+    "FFmpeg-LICENSE.md",
+    "FFmpeg-audio-NOTICES.txt",
+    "GCC-Runtime-Library-Exception-3.1.txt",
+    "GPL-3.0-only.txt",
+    "LGPL-2.1-only.txt",
+    "MinGW-w64-runtime-NOTICE.txt",
+    "winpthreads-LICENSE.txt"
   ]
 }

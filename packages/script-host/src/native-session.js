@@ -12,11 +12,10 @@ export class NativeSession extends LXAdapterOwner {
   async start() {
     this.assertLive();
     this.starting = true;
-    const initialization = new ResourceScope(this.root.signal, this.limits.initTimeoutMs);
+    const initialization = new ResourceScope(this.root.signal);
     try {
       this.engine = NativeEngine.create({
-        source: realmSource, maxStackBytes: this.limits.maxStackBytes,
-        timeoutMs: this.limits.initTimeoutMs, signal: initialization.signal,
+        source: realmSource, signal: initialization.signal,
         cleanupTimeoutMs: this.limits.cleanupTimeoutMs,
         onHostCall: (...args) => this.hostCall(...args),
         onEvent: (name, value, scope) => this.event(name, value, scope),
@@ -28,7 +27,7 @@ export class NativeSession extends LXAdapterOwner {
       await initialization.race(this.engine.call('start', [
         this.revision.config, this.scriptInfo(),
         typeof this.onScriptError === 'function',
-      ], { signal: initialization.signal, timeoutMs: this.limits.initTimeoutMs }));
+      ], { signal: initialization.signal }));
       this.assertLive();
       requireValue(this.initialized, 'SCRIPT_PROTOCOL_ERROR');
       return this;
@@ -60,7 +59,7 @@ export class NativeSession extends LXAdapterOwner {
     }
   }
 
-  async invoke(request, { signal, timeoutMs, associationId } = {}) {
+  async invoke(request, { signal, associationId } = {}) {
     this.assertLive();
     requireValue(this.activated, 'STALE_SESSION');
     const payload = lxPayload(this.capabilities, request);
@@ -73,7 +72,7 @@ export class NativeSession extends LXAdapterOwner {
     try {
       scope.assertOpen();
       const call = this.engine.call('dispatch', [scope.requestId, payload], {
-        scope: scope.requestId, timeoutMs: timeoutMs ?? this.limits.requestTimeoutMs,
+        scope: scope.requestId,
       });
       settled = call.then(() => {}, () => {});
       const result = await raceSignal(signal ? AbortSignal.any([signal, scope.signal]) : scope.signal,

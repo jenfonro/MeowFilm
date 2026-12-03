@@ -14,6 +14,7 @@
 #endif
 
 namespace meow {
+constexpr size_t kThreadStackBytes = 2 * 1024 * 1024;
 int64_t Now();
 struct Control {
   uint64_t scope = 0;
@@ -109,7 +110,6 @@ class Engine : public std::enable_shared_from_this<Engine> {
   bool completingHost = false;
   bool preprocessing = false, crossingGuest = false;
   bool allowDeadlineControl = false;
-  size_t maxStackBytes;
   int64_t cleanupTimeoutMs;
   std::string stopReason = "STALE_SESSION";
   JSRuntime* runtime = nullptr;

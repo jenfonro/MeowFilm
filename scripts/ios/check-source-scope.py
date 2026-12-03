@@ -11,14 +11,6 @@ import runpy
 project_generator = runpy.run_path(str(Path(__file__).with_name("generate-ios-project.py")))
 APPLICATION_DIRECTORIES = set(project_generator["APPLICATION_DIRECTORIES"])
 NATIVE_FRAMEWORKS = project_generator["NATIVE_FRAMEWORKS"]
-SHARED_TARGETS = {"MeowContracts", "MeowJSON", "MeowDebug", "MeowStorage", "MeowAccounts", "MeowAudio", "MeowPlayback", "MeowPlaybackVideo", "MeowUI", "MeowRuntime"}
-# Native packages linked by the current client.
-LOCAL_PRODUCTS = {
-    "MeowVideoKernel": ("videokernel", "../VideoKernel"),
-    "CMeowAudioKernel": ("audiokernel", "../AudioKernel"),
-    "MeowAetherKernel": ("aetherkernel", "../AetherKernel"),
-}
-BINARY_TARGETS = {"MeowSQLite": "../SQLite/.cache/Artifacts/MeowSQLite.xcframework"}
 
 def application_membership(base, project_text):
     """Exact source closure in each target, not just PBXFileReference presence."""
@@ -149,10 +141,22 @@ def check(root):
     local_packages = {}
     for dependency in manifest["dependencies"]:
         for item in dependency.get("fileSystem", []):
-            local_packages[item["identity"]] = Path(item["path"]).resolve()
+            local_packages[item["identity"]] = (package / item["path"]).resolve()
         if set(dependency) != {"fileSystem"}:
             failures.append("Unapproved package source")
-    allowed_paths = {(package / path).resolve() for _, path in LOCAL_PRODUCTS.values()}
+    allowed_paths = set()
+    local_products = {}
+    for dependency in manifest["dependencies"]:
+        for item in dependency.get("fileSystem", []):
+            raw = Path(os.path.abspath(package / item["path"]))
+            package_path = raw.resolve()
+            if raw.resolve() != raw or not package_path.is_relative_to((root / "native").resolve()):
+                failures.append("Invalid local package path")
+            else:
+                child = evaluate_package(package_path)
+                for product in child["products"]:
+                    local_products[product["name"]] = (item["identity"], item["path"], product)
+                allowed_paths.add(package_path)
     if set(local_packages.values()) - allowed_paths:
         failures.append("Unapproved package path")
     external = set()
@@ -167,7 +171,7 @@ def check(root):
         for dependency in declaration["dependencies"]:
             if "product" in dependency:
                 product, identity = dependency["product"][:2]
-                expected = LOCAL_PRODUCTS.get(product)
+                expected = local_products.get(product)
                 if (expected is None or identity != expected[0]
                         or local_packages.get(identity) != (package / expected[1]).resolve()):
                     failures.append("Unapproved local product: " + product)
@@ -228,15 +232,16 @@ def check(root):
             if (not re.search(r'\blink\s+"sqlite3"', text)
                     or not sdk_header):
                 failures.append("Invalid system module: " + name)
-    if not binaries <= BINARY_TARGETS.keys():
+    if binaries - {name for name in binaries if directories[name].resolve().is_relative_to((root / "native").resolve()) and directories[name].name.endswith(".xcframework")}:
         failures.append("Unapproved binary target")
     for declaration in manifest["targets"]:
         name = declaration["name"]
         if name not in binaries:
             continue
-        if name in BINARY_TARGETS and (declaration.get("path") != BINARY_TARGETS[name]
-                or declaration.get("url") or declaration.get("checksum") or targets[name]
-                or directories[name].resolve() != directories[name]):
+        if (declaration.get("url") or declaration.get("checksum") or targets[name]
+                or directories[name].resolve() != directories[name]
+                or not directories[name].resolve().is_relative_to((root / "native").resolve())
+                or not directories[name].name.endswith(".xcframework")):
             failures.append("Invalid binary target: " + name)
     if not sources:
         failures.append("No package source targets")
@@ -275,7 +280,7 @@ def check(root):
             imported.update(name for name in names if name in targets or name in external or name.startswith("Meow"))
         if not imported <= dependencies:
             failures.append("Undeclared imports for {}: {}".format(target, sorted(imported - dependencies)))
-        if target in SHARED_TARGETS:
+        if not target.startswith(("MeowMusic", "MeowFilm", "MeowNovel")):
             if any(name.startswith(("MeowMusic", "MeowFilm", "MeowNovel")) for name in dependencies):
                 failures.append("Shared target depends on business: " + target)
     def walk(name, path):
@@ -295,7 +300,7 @@ def check(root):
         for dependency in targets.get(name, ()):
             closure(dependency, seen)
         return seen
-    for name in ("MeowAudio", "MeowPlayback", "MeowMusicFeature", "MeowMusicPlatform", "MeowMusicNativeService"):
+    for name in (target for target in sources if target in {"MeowAudio", "MeowPlayback"} or target.startswith("MeowMusic")):
         if name in sources and closure(name) & {"MeowVideoKernel", "MeowPlaybackVideo", "MeowAetherKernel"}:
             failures.append("Music/audio closure depends on video: " + name)
     if "MeowAetherKernel" in external:
@@ -322,7 +327,7 @@ def check(root):
     if project.exists():
         text = project.read_text(encoding="utf-8")
         app_products = re.findall(r"isa = XCSwiftPackageProductDependency;[^}]*?\bproductName = (Meow\w+);", text)
-        if len(app_products) != len(set(app_products)) or not set(app_products) <= products:
+        if len(app_products) != len(set(app_products)) or set(app_products) != products:
             failures.append("Xcode refers to duplicate or undeclared package products")
         failures.extend(application_membership(root / "apps/ios", text))
         failures.extend(runtime_membership(text))

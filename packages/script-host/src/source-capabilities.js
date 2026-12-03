@@ -3,18 +3,12 @@ import { REDIRECT_STATUSES, redirectShouldResetToGet } from './http-transport.js
 import { createNodeNetwork } from './node-network.js';
 import { ResourceScope } from './scope.js';
 import { cloneJSONValue } from '@meowfilm/runtime-bridge/json';
+import { CookieJar } from '@meowfilm/runtime-bridge/cookies';
 const version = 2;
 function shouldReleaseProfile(name, prefix, except = '') {
   const kept = except && (name === except || name.startsWith(`${except}:`));
   return name.startsWith(prefix) && !kept;
 }
-const obviousPublicCookieDomains = new Set([
-  'com', 'net', 'org', 'edu', 'gov', 'mil', 'int',
-  'co.uk', 'org.uk', 'ac.uk',
-  'com.cn', 'net.cn', 'org.cn', 'gov.cn',
-  'com.au', 'net.au', 'org.au',
-  'co.jp', 'ne.jp', 'or.jp',
-]);
 function headerObject(value) {
   requireValue(value && typeof value === 'object' && !Array.isArray(value));
   const result = {};
@@ -35,21 +29,6 @@ function responseHeaders(value) {
   return result;
 }
 
-function defaultCookiePath(pathname) {
-  if (!pathname?.startsWith('/') || pathname === '/') return '/';
-  const end = pathname.lastIndexOf('/');
-  return end <= 0 ? '/' : pathname.slice(0, end);
-}
-
-function cookiePair(raw) {
-  const separator = raw.indexOf('=');
-  if (separator <= 0) return null;
-  const name = raw.slice(0, separator).trim();
-  const value = raw.slice(separator + 1).trim();
-  if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(name) || /[\u0000-\u001f\u007f;]/.test(value)) return null;
-  return { name, value };
-}
-
 function webRequestURL(mode, request) {
   if (request.url) return request.url;
   const args = request.arguments ?? [];
@@ -58,184 +37,65 @@ function webRequestURL(mode, request) {
   return args[0];
 }
 
-function domainMatches(hostname, domain, hostOnly) {
-  const host = hostname.toLowerCase();
-  const expected = domain.toLowerCase();
-  return hostOnly ? host === expected : host === expected || host.endsWith(`.${expected}`);
-}
-
-function pathMatches(pathname, path) {
-  if (pathname === path) return true;
-  if (!pathname.startsWith(path)) return false;
-  return path.endsWith('/') || pathname[path.length] === '/';
-}
-
 class ScopedCookieJar {
-  #profiles = new Map();
-  #sequence = 0;
+  #jars = new Map();
 
-  #profile(name) {
-    if (!this.#profiles.has(name)) this.#profiles.set(name, new Map());
-    return this.#profiles.get(name);
+  #jar(name) {
+    if (!this.#jars.has(name)) this.#jars.set(name, new CookieJar());
+    return this.#jars.get(name);
   }
 
   get(profile, input) {
-    const url = new URL(input);
-    const values = [];
-    const map = this.#profile(profile);
-    const now = Date.now();
-    for (const [key, cookie] of map) {
-      if (cookie.expires !== null && cookie.expires <= now) {
-        map.delete(key);
-        continue;
-      }
-      if (!domainMatches(url.hostname, cookie.domain, cookie.hostOnly) ||
-          !pathMatches(url.pathname || '/', cookie.path) ||
-          cookie.secure && url.protocol !== 'https:') continue;
-      values.push(cookie);
-    }
-    return values.sort((left, right) =>
-      right.path.length - left.path.length || left.sequence - right.sequence)
-      .map(cookie => `${cookie.name}=${cookie.value}`).join('; ');
+    const jar = this.#jar(profile);
+    return jar.header(input);
   }
 
   forWeb(profile, input, headers) {
-    const map = this.#profile(profile), now = Date.now();
-    const values = [];
-    for (const [key, cookie] of map) {
-      if (cookie.expires !== null && cookie.expires <= now) map.delete(key);
-      else values.push(cookie);
+    const jar = this.#jar(profile);
+    if (!input) return jar.entries();
+    const requestJar = new CookieJar();
+    requestJar.restore(jar.entries());
+    for (const [name, raw] of Object.entries(headers ?? {})) {
+      if (name.toLowerCase() === 'cookie') requestJar.seed(input, Array.isArray(raw) ? raw.join('; ') : String(raw));
     }
-    const seeds = values.sort((left, right) =>
-      right.path.length - left.path.length || left.sequence - right.sequence)
-      .map(cookie => ({
-        name: cookie.name, value: cookie.value, domain: cookie.domain, hostOnly: cookie.hostOnly,
-        path: cookie.path, secure: cookie.secure, httpOnly: cookie.httpOnly,
-        sameSite: cookie.sameSite, expires: cookie.expires,
-      }));
-    if (input) {
-      const url = new URL(input);
-      for (const [name, raw] of Object.entries(headers ?? {})) {
-        if (name.toLowerCase() !== 'cookie') continue;
-        const text = Array.isArray(raw) ? raw.join('; ') : String(raw);
-        for (const part of text.split(';')) {
-          const pair = cookiePair(part.trim());
-          if (!pair) continue;
-          const matching = seeds.filter(cookie => cookie.name === pair.name &&
-            domainMatches(url.hostname, cookie.domain, cookie.hostOnly) &&
-            pathMatches(url.pathname || '/', cookie.path) &&
-            (!cookie.secure || url.protocol === 'https:'));
-          const existing = matching.find(cookie => cookie.value === pair.value) ?? matching[0];
-          if (existing) existing.value = pair.value;
-          else seeds.push({
-            ...pair, domain: url.hostname.toLowerCase(), hostOnly: true,
-            path: defaultCookiePath(url.pathname), secure: url.protocol === 'https:',
-            httpOnly: false, sameSite: null, expires: null,
-          });
-        }
-      }
-    }
-    return seeds;
+    return requestJar.entries();
   }
 
   set(profile, input, values) {
-    const url = new URL(input);
-    const map = this.#profile(profile);
-    for (const raw of values) {
-      const segments = String(raw).split(';').map(item => item.trim()).filter(Boolean);
-      const pair = cookiePair(segments[0] ?? '');
-      if (!pair) continue;
-      const { name, value } = pair;
-      let domain = url.hostname.toLowerCase();
-      let hostOnly = true;
-      let path = defaultCookiePath(url.pathname);
-      let secure = false;
-      let httpOnly = false;
-      let sameSite = null;
-      let expires = null;
-      let maxAge = null;
-      for (const attribute of segments.slice(1)) {
-        const [attributeName, ...rest] = attribute.split('=');
-        const lower = attributeName.toLowerCase();
-        if (lower === 'path') path = rest.join('=') || '/';
-        else if (lower === 'domain') {
-          const candidate = rest.join('=').trim().replace(/^\./, '').toLowerCase();
-          if (!candidate || !domainMatches(url.hostname, candidate, false) ||
-              candidate !== url.hostname.toLowerCase() &&
-                (!candidate.includes('.') || obviousPublicCookieDomains.has(candidate))) {
-            domain = '';
-            break;
-          }
-          domain = candidate;
-          hostOnly = false;
-        }
-        else if (lower === 'secure') secure = true;
-        else if (lower === 'httponly') httpOnly = true;
-        else if (lower === 'samesite') {
-          const attribute = rest.join('=').trim().toLowerCase();
-          sameSite = ['Lax', 'Strict', 'None'].find(value => value.toLowerCase() === attribute) ?? null;
-        }
-        else if (lower === 'max-age') {
-          const rawAge = rest.join('=').trim();
-          if (/^-?\d+$/.test(rawAge)) maxAge = Math.trunc(Number(rawAge));
-        } else if (lower === 'expires') {
-          const date = Date.parse(rest.join('='));
-          if (Number.isFinite(date)) expires = date;
-        }
-      }
-      if (!domain) continue;
-      path = path.startsWith('/') ? path : defaultCookiePath(url.pathname);
-      if (/[\u0000-\u001f\u007f;]/.test(path)) continue;
-      if (maxAge !== null) expires = maxAge <= 0 ? 0 : Date.now() + maxAge * 1000;
-      if (name.startsWith('__Secure-') && (!secure || url.protocol !== 'https:')) continue;
-      if (name.startsWith('__Host-') &&
-          (!secure || url.protocol !== 'https:' || !hostOnly || path !== '/')) continue;
-      const key = JSON.stringify([domain, path, name]);
-      if (expires !== null && expires <= Date.now()) map.delete(key);
-      else {
-        map.set(key, {
-          name, value, domain, hostOnly, path, secure, httpOnly, sameSite, expires,
-          sequence: ++this.#sequence,
-        });
-      }
-    }
+    this.#jar(profile).set(input, values);
   }
 
   clear(profile, input) {
-    const url = new URL(input);
-    const map = this.#profile(profile);
-    let changed = false;
-    for (const [key, cookie] of map) {
-      if (domainMatches(url.hostname, cookie.domain, cookie.hostOnly) &&
-          pathMatches(url.pathname || '/', cookie.path)) {
-        map.delete(key);
-        changed = true;
-      }
-    }
-    return changed;
+    const jar = this.#jar(profile);
+    const before = jar.entries().length;
+    jar.clear(input);
+    return jar.entries().length !== before;
   }
 
   release(prefix, except = '') {
-    for (const name of this.#profiles.keys()) {
-      if (shouldReleaseProfile(name, prefix, except)) this.#profiles.delete(name);
+    for (const name of this.#jars.keys()) {
+      if (shouldReleaseProfile(name, prefix, except)) {
+        this.#jars.delete(name);
+      }
     }
   }
 
   snapshot(prefix) {
-    return [...this.#profiles].filter(([name]) => name.startsWith(prefix))
-      .map(([name, values]) => [name.slice(prefix.length), [...values]]);
+    return [...this.#jars].filter(([name]) => name.startsWith(prefix))
+      .map(([name, jar]) => [name.slice(prefix.length), jar.entries().map(cookie => [
+        `${cookie.domain}\0${cookie.path}\0${cookie.name}`, { ...cookie, expires: Number.isFinite(cookie.expires) ? cookie.expires : null,
+          secure: Boolean(cookie.secure), httpOnly: Boolean(cookie.httpOnly) },
+      ])]);
   }
 
   restore(prefix, values) {
     this.release(prefix);
     for (const [suffix, entries] of values) {
-      const map = new Map(cloneJSONValue(entries));
-      this.#profiles.set(prefix + suffix, map);
-      for (const cookie of map.values()) {
-        if (Number.isSafeInteger(cookie?.sequence) && cookie.sequence > this.#sequence) {
-          this.#sequence = cookie.sequence;
-        }
-      }
+      const name = prefix + suffix;
+      const jar = this.#jar(name);
+      jar.restore(cloneJSONValue(entries).map(([, cookie]) => ({ ...cookie,
+        expires: cookie.expires ?? null,
+      })));
     }
   }
 }

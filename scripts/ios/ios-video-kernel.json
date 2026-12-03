@@ -124,5 +124,12 @@
     "H264_VIDEOTOOLBOX_HWACCEL",
     "TLS_PROTOCOL",
     "HTTP_PROTOCOL"
+  ],
+  "licenseFiles": [
+    "FFmpeg-IJG-NOTICE.txt",
+    "FFmpeg-LICENSE.md",
+    "GPL-3.0-only.txt",
+    "LGPL-2.1-only.txt",
+    "LGPL-3.0-only.txt"
   ]
 }

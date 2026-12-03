@@ -1,18 +1,19 @@
 import { performance } from 'node:perf_hooks';
 import { createClientContexts } from './clients.mjs';
 import { cloneJSONValue, stringifyJSONValue } from '@meowfilm/runtime-bridge/json';
-import { createMusicTransport } from './transport.mjs';
+import { createMusicTransport } from './protocols.mjs';
 import { fail, errorCode, MusicPlatformError } from './errors.mjs';
 import { input, object, protocolInteger, required, rows, scalar } from './model.mjs';
 import { cookieFields, encryptedWyResponse, kgRequest, kgSalt, kgSuccess, md5, wyRequest, wySuccess, txRequest, txSuccess } from './protocols.mjs';
 import { waitForFlight } from './flight.mjs';
-import { xeapiRequest } from './xeapi.mjs';
-import { wyProvider } from './providers/wy.mjs';
+import { createXeapiClient } from './xeapi.mjs';
+import { wyProvider } from './providers/wy/index.mjs';
 import { txProvider } from './providers/tx.mjs';
 import { kgProvider } from './providers/kg.mjs';
 import { kwProvider } from './providers/kw.mjs';
 import { mgProvider } from './providers/mg.mjs';
-import { createAccountOperations } from './accounts.mjs';
+import { createAccountOperations } from './accounts/index.mjs';
+import { createPlatformCache } from './cache.mjs';
 import { createMutations } from './mutations.mjs';
 
 export { MusicPlatformError };
@@ -27,8 +28,6 @@ function estimateBytes(value) {
 }
 const providers = { wy: wyProvider, tx: txProvider, kg: kgProvider, kw: kwProvider, mg: mgProvider };
 const writes = new Set(['dailyStyle.save', 'sync.write', 'feedback.send', 'feedback.upload', 'vip.checkIn', 'sms.send']);
-const physicalCancellation = new Set(['audio', 'lyrics', 'chorus', 'account.verify', 'account.refresh', 'account.profile',
-  'qr.create', 'qr.poll', 'sms.login', 'feedback.prepare', 'feedback.qualify', 'sync.prepare']);
 const isAccountOperation = operation => typeof operation === 'string' &&
   (operation.startsWith('account.') || operation.startsWith('qr.') ||
     operation.startsWith('sms.') || operation.startsWith('vip.'));
@@ -40,33 +39,15 @@ const sessionCacheable = new Set([
 
 /** Shared request/parse owner. Only anonymous client state and recoverable API results live here.
  * The native account owner publishes an authorized session after its durable save. */
-export function createMusicPlatform({ dataRoot, debug, tokenProvider } = {}) {
+export function createMusicPlatform({ dataRoot, openDatabase, debug, tokenProvider } = {}) {
   const transport = createMusicTransport({ debug });
-  const clients = createClientContexts({ dataRoot, transport });
+  const clients = createClientContexts({ dataRoot, openDatabase, transport });
   const accounts = createAccountOperations(), mutations = createMutations();
-  const sessions = new Map(), active = new Set(), flightEntries = new Set(), cache = new Map(), flights = new Map(), activeRefreshes = new Map();
-  let cacheBytes = 0, cacheHits = 0, cacheMisses = 0, cacheEvictions = 0, cacheExpiredPurges = 0, refreshSeq = 0, memoryEpoch = 0;
-  let closed = false, closing, xeapiState = {};
-  const cacheMaxEntries = 128, cacheMaxBytes = 4 * 1024 * 1024;
-  function erase(key) {
-    const entry = cache.get(key);
-    if (entry) { cacheBytes -= entry.bytes; cache.delete(key); }
-  }
-  function purgeExpired(at) {
-    for (const [key, entry] of cache) {
-      if (entry.expires <= at) {
-        erase(key);
-        cacheExpiredPurges++;
-      }
-    }
-  }
+  const sessions = new Map(), active = new Set(), flightEntries = new Set(), platformCache = createPlatformCache();
+  const xeapi = createXeapiClient({ transport, clients });
+  let closed = false, closing;
   function invalidate(platform) {
-    for (const [key, entry] of cache) if (!platform || entry.platform === platform) erase(key);
-    for (const [key, flight] of flights) if (!platform || flight.platform === platform) {
-      flight.invalidated = true;
-      flights.delete(key);
-    }
-    for (const entry of flightEntries) if (!platform || entry.platform === platform) entry.flight.invalidated = true;
+    platformCache.clear(key => !platform || JSON.parse(key)[0] === platform);
   }
   function guardPlatform(platform) {
     if (!Object.hasOwn(providers, platform)) fail('UNSUPPORTED');
@@ -91,8 +72,8 @@ export function createMusicPlatform({ dataRoot, debug, tokenProvider } = {}) {
     if (next && previous?.scope === next.scope && previous?.generation === next.generation &&
         previous?.cookie === next.cookie && previous?.userId === next.userId) return { published: true };
     if (next) sessions.set(platform, Object.freeze(next)); else sessions.delete(platform);
-    if (platform === 'wy') xeapiState = {};
-    accounts.invalidate(platform);
+    if (platform === 'wy') await xeapi.invalidate();
+    await accounts.invalidate(platform);
     mutations.invalidate(platform);
     invalidate(platform);
     const retired = [...active, ...flightEntries].filter(entry => entry.platform === platform && !entry.candidate && (!entry.committed || entry.readback));
@@ -103,7 +84,7 @@ export function createMusicPlatform({ dataRoot, debug, tokenProvider } = {}) {
     return { published: true };
   }
   function context(entry, params) {
-    const { platform, session, controller } = entry, signal = controller.signal, keyState = xeapiState;
+    const { platform, session, controller } = entry, signal = controller.signal;
     const assertCurrent = () => {
       signal.throwIfAborted();
       if (!entry.candidate && (!entry.committed || entry.readback) && session !== sessions.get(platform)) fail('STALE_SESSION');
@@ -111,14 +92,6 @@ export function createMusicPlatform({ dataRoot, debug, tokenProvider } = {}) {
     const c = {
       platform, account: entry.account, signal, transport,
       client: () => { assertCurrent(); return clients.get(platform); }, errorCode,
-      observe(path, value) {
-        const type = value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value;
-        const key = path + ':' + type;
-        if (entry.observations.size < 32 || entry.observations.has(key))
-          entry.observations.set(key, { stage: 'extract', path, type,
-            ...(Array.isArray(value) ? { count: value.length } : {}) });
-        return value;
-      },
       cancel() { controller.abort(new MusicPlatformError('CANCELLED')); },
       drain() { return entry.work.catch(() => {}); },
       isCurrent() { return !signal.aborted && (entry.candidate || session === sessions.get(platform)); },
@@ -132,10 +105,55 @@ export function createMusicPlatform({ dataRoot, debug, tokenProvider } = {}) {
         return result;
       },
       accountRequired() { if (!c.account) fail('AUTH_REQUIRED'); return c.account; },
+      withAccount(nextAccount) {
+        const bound = { ...c, account: nextAccount };
+        bound.withAccount = c.withAccount;
+        bound.accountRequired = () => { if (!nextAccount) fail('AUTH_REQUIRED'); return nextAccount; };
+        bound.wy = async (path, data, weapi = false, options = {}) => {
+          assertCurrent();
+          const client = clients.get('wy');
+          const recipe = wyRequest(path, data, client, nextAccount, weapi, options.token, options.vip);
+          const reply = await transport({ ...recipe, signal, dispatched: options.dispatched, json: !options.vip });
+          assertCurrent();
+          if (options.vip) reply.value = encryptedWyResponse(reply.value);
+          if (!options.raw) try { wySuccess(reply.value, options); }
+          catch (error) { if (error.code !== 'INVALID_RESPONSE') options.rejected?.(); throw error; }
+          if (!entry.committed) await clients.acceptWy(reply.cookies, nextAccount, new URL(recipe.url).hostname);
+          return options.response ? reply : reply.value;
+        };
+        bound.tx = async (module, method, data = {}, prepare = false, options = {}) => {
+          assertCurrent();
+          const client = prepare ? await clients.prepare('tx', signal) : clients.get('tx');
+          const reply = await transport({ ...txRequest(module, method, data, client, nextAccount, options), signal, dispatched: options.dispatched });
+          assertCurrent(); return txSuccess(reply.value);
+        };
+        bound.kg = async (path, data = {}, router, body, origin, salt, options = {}) => {
+          assertCurrent();
+          const request = kgRequest(path, data, clients.get('kg'), nextAccount, router, body, origin, salt);
+          if (options.headers) Object.assign(request.headers, options.headers);
+          const reply = await transport({ ...request, signal, dispatched: options.dispatched });
+          assertCurrent(); if (reply.headers.get('ssa-code')) { options.rejected?.(); fail('VERIFICATION_REQUIRED'); }
+          return kgSuccess(reply.value);
+        };
+        bound.xeapi = async (path, data, options = {}) => {
+          assertCurrent();
+          const value = await xeapi.request(path, data, { transport, client: clients.get('wy'), account: nextAccount, signal,
+            ...options,
+            dispatched: options.dispatched ? () => { c.dispatched(); options.dispatched(); } : undefined });
+          assertCurrent(); return wySuccess(value, options);
+        };
+        return Object.freeze(bound);
+      },
       verifyTxFeedback: () => accounts.verifyTxFeedback(c),
       dispatched() { assertCurrent(); entry.committed = true; },
       invalidateCache() { invalidate(platform); },
       async read(recipe) { assertCurrent(); const result = await transport({ ...recipe, signal }); assertCurrent(); return result.value; },
+      async xeapi(path, data, options = {}) {
+        assertCurrent();
+        const value = await xeapi.request(path, data, { transport, client: clients.get('wy'), account: c.account, signal,
+          ...options, dispatched: options.dispatched ? () => { c.dispatched(); options.dispatched(); } : undefined });
+        assertCurrent(); return wySuccess(value, options);
+      },
       async response(recipe, options = {}) {
         assertCurrent();
         const result = await transport({ ...recipe, signal, dispatched: options.dispatched });
@@ -175,55 +193,6 @@ export function createMusicPlatform({ dataRoot, debug, tokenProvider } = {}) {
         try { return kgSuccess(reply.value); }
         catch (error) { if (error.code !== 'INVALID_RESPONSE') options.rejected?.(); throw error; }
       },
-      async kgRank(body) {
-        assertCurrent();
-        const recipe = kgRequest('/openapi/kmr/v2/rank/audio', {}, clients.get('kg'), c.account, null, body);
-        recipe.headers['kg-tid'] = '369';
-        const reply = await c.response(recipe);
-        if (reply.headers.get('ssa-code')) fail('VERIFICATION_REQUIRED');
-        return kgSuccess(reply.value);
-      },
-      // This exact hash/MixSongID association is consumed only by remote
-      // mutations and CSCC feedback, never by ordinary catalog reads.
-      async kgMixRow(hash, mix) {
-        let mapped;
-        if (!mix || mix === '0') {
-          const client = clients.get('kg'), cookies = cookieFields(c.accountRequired().cookie),
-            time = Math.floor(Date.now() / 1000);
-          const raw = kgSuccess(await c.read({ url: 'https://gateway.kugou.com/v2/album_audio/audio',
-            method: 'POST', headers: { 'Content-Type': 'application/json;charset=utf-8',
-              'x-router': 'kmr.service.kugou.com', 'Cache-Control': 'no-store',
-              mid: cookies.KUGOU_API_MID ?? client.mid, dfid: cookies.dfid ?? client.dfid ?? '-', clienttime: String(time),
-              'User-Agent': 'Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi',
-              'kg-rc': '1', 'kg-thash': '5d816a0', 'kg-rec': '1', 'kg-rf': 'B9EDA08A64250DEFFBCADDEE00F8F25F' },
-            body: JSON.stringify({ appid: 1005, clienttime: time, clientver: 20489, data: [{ hash: hash.toLowerCase() }],
-              dfid: cookies.dfid ?? client.dfid ?? '-', key: md5('1005' + kgSalt + '20489' + time),
-              mid: cookies.KUGOU_API_MID ?? client.mid, show_privilege: 0, show_author_alias: 0,
-              show_rel_album_audio_info: 0, show_remarks: 0 }) }));
-          let values = rows(raw.data);
-          if (values.length === 1 && Array.isArray(values[0])) values = values[0];
-          if (values.length !== 1) fail('REMOTE_CHANGED');
-          mix = required(values[0].album_audio_id);
-          mapped = required(values[0].audio_info?.hash ?? values[0].hash).toUpperCase();
-        }
-        const raw = await c.kg('/kmr/v2/audio', {}, 'openapi.kugou.com',
-          { data: [{ entity_id: protocolInteger(mix) }], fields: 'base,audio_info,album_info,authors.base' },
-          undefined, undefined, { headers: { 'KG-TID': '238', 'Cache-Control': 'no-store' } });
-        const values = rows(raw.data), row = values[0], audio = row?.audio_info;
-        if (values.length !== 1 || Number(row?.__status) !== 1 || scalar(row.base?.album_audio_id) !== mix ||
-            !['hash', 'hash_320', 'hash_flac', 'hash_high'].some(key => scalar(audio?.[key]).toUpperCase() === hash) ||
-            mapped && mapped !== scalar(audio?.hash).toUpperCase()) fail('REMOTE_CHANGED');
-        return row;
-      },
-      async xeapi(path, data, options = {}) {
-        assertCurrent();
-        const value = await xeapiRequest(path, data, { transport, client: clients.get('wy'), account: c.account, signal,
-          ...options, keyState: entry.candidate ? {} : keyState,
-          dispatched: options.dispatched ? () => { c.dispatched(); options.dispatched(); } : undefined });
-        assertCurrent();
-        try { return wySuccess(value, options); }
-        catch (error) { if (error.code !== 'INVALID_RESPONSE') options.rejected?.(); throw error; }
-      },
       async registerKg(device) { const client = await clients.registerKg(device, signal); assertCurrent(); return client; },
       async acceptKgAccount(before, device) { assertCurrent(); await clients.acceptKgAccount(before, device); assertCurrent(); },
       async acceptWyAccount(before, used, next) { assertCurrent(); await clients.acceptWyAccount(before, used, next); assertCurrent(); },
@@ -240,119 +209,19 @@ export function createMusicPlatform({ dataRoot, debug, tokenProvider } = {}) {
         }
       },
       async cached(parts, action, ttl = 3600000, { shouldCache } = {}) {
-        const key = stringifyJSONValue([platform, entry.account?.scope ?? entry.account?.cookie ?? 'anonymous',
-          entry.account?.generation ?? 0, parts]);
         assertCurrent();
-        const isRefresh = Boolean(params.refresh);
-        const now = Date.now();
-        const old = cache.get(key);
-        if (!isRefresh && old?.expires > now) {
-          // True LRU: promote hit entry to most-recently-used position.
-          cache.delete(key);
-          cache.set(key, old);
-          cacheHits++;
-          debug?.emit({
-            level: 'debug',
-            cat: 'music-platform',
-            sub: `${platform}.cache`,
-            event: 'cache.hit',
-            data: { platform, parts, bytes: old.bytes },
-          });
-          return cloneJSONValue(old.value);
-        }
-        cacheMisses++;
-        if (old && old.expires <= now) {
-          erase(key);
-          cacheExpiredPurges++;
-        }
-        let flight = isRefresh ? undefined : flights.get(key);
-        if (flight && !flight.controller.signal.aborted) {
-          debug?.emit({
-            level: 'debug',
-            cat: 'music-platform',
-            sub: `${platform}.cache`,
-            event: 'cache.coalesced',
-            data: { platform, parts },
-          });
-        } else {
-          const flightController = new AbortController();
-          const flightEntry = {
-            platform, operation: entry.operation, controller: flightController, session,
-            committed: false, readback: null, observations: new Map(),
-            candidate: entry.candidate, account: entry.account,
-          };
-          const flightContext = context(flightEntry, isRefresh ? { ...params, refresh: false } : params);
-          const waiters = new Set();
-          let refreshSlot, refreshOrder = 0;
-          if (isRefresh) {
-            refreshOrder = ++refreshSeq;
-            refreshSlot = activeRefreshes.get(key) ?? { latestSeq: 0, count: 0 };
-            refreshSlot.latestSeq = refreshOrder;
-            refreshSlot.count++;
-            activeRefreshes.set(key, refreshSlot);
-          }
-          flight = { platform, controller: flightController, entry: flightEntry, waiters, invalidated: false, superseded: false, memoryEpoch };
-          flightEntry.flight = flight;
-          if (!isRefresh) flights.set(key, flight);
+        const key = platformCache.key(platform, entry.account, parts);
+        const value = await platformCache.run(key, {
+          refresh: Boolean(params.refresh), signal, sessionCacheable: !entry.account || sessionCacheable.has(parts[0]),
+          ttlMs: ttl, shouldCache,
+        }, flightController => {
+          const flightEntry = { ...entry, controller: flightController, committed: false, readback: null };
           flightEntries.add(flightEntry);
-          flight.promise = Promise.resolve().then(() => action(flightContext))
-            .then(result => {
-              flightController.signal.throwIfAborted();
-              if (!flightEntry.candidate && session !== sessions.get(platform)) fail('STALE_SESSION');
-              // Public reads and session-scoped browse/recommendation initial caches are retained;
-              // sessionUpdate invalidates the platform's entries and flights on any credential change.
-              const canStore = !flight.invalidated && !flight.superseded && flight.memoryEpoch === memoryEpoch &&
-                (isRefresh ? refreshSlot.latestSeq === refreshOrder : flights.get(key) === flight);
-              if (canStore && (!flightEntry.account || sessionCacheable.has(parts[0])) &&
-                  (!shouldCache || shouldCache(result))) {
-                const bytes = estimateBytes(result);
-                const nowMs = Date.now();
-                const explicitExpiry = typeof result?.expiresAt === 'number' ? result.expiresAt : Infinity;
-                const expires = Math.min(nowMs + ttl, explicitExpiry);
-                if (Array.isArray(result?.sections) && result.expiresAt === undefined)
-                  result = { ...result, expiresAt: expires };
-                if (bytes <= cacheMaxBytes && expires > nowMs) {
-                  erase(key);
-                  if (cache.size >= cacheMaxEntries || cacheBytes + bytes > cacheMaxBytes) purgeExpired(nowMs);
-                  while ((cache.size >= cacheMaxEntries || cacheBytes + bytes > cacheMaxBytes) && cache.size > 0) {
-                    erase(cache.keys().next().value);
-                    cacheEvictions++;
-                  }
-                  cache.set(key, { platform, bytes, value: cloneJSONValue(result), expires });
-                  cacheBytes += bytes;
-                  if (isRefresh) {
-                    const concurrent = flights.get(key);
-                    if (concurrent) concurrent.superseded = true;
-                  }
-                  debug?.emit({
-                    level: 'debug',
-                    cat: 'music-platform',
-                    sub: `${platform}.cache`,
-                    event: 'cache.store',
-                    data: { platform, parts, bytes, cacheEntries: cache.size, cacheBytes },
-                  });
-                }
-              }
-              return result;
-            })
-            .finally(() => {
-              flightEntries.delete(flightEntry);
-              if (isRefresh) {
-                refreshSlot.count--;
-                if (refreshSlot.count === 0 && activeRefreshes.get(key) === refreshSlot) activeRefreshes.delete(key);
-              } else if (flights.get(key) === flight) {
-                flights.delete(key);
-              }
-            });
-          flightEntry.work = flight.promise;
-          flight.promise.catch(() => {});
-        }
-        const result = await waitForFlight(flight, signal);
-        assertCurrent();
-        for (const [obsKey, obs] of flight.entry.observations) {
-          if (entry.observations.size < 32 || entry.observations.has(obsKey)) entry.observations.set(obsKey, obs);
-        }
-        return cloneJSONValue(result);
+          flightEntry.work = Promise.resolve().then(() => action(context(flightEntry, { ...params, refresh: false })))
+            .finally(() => flightEntries.delete(flightEntry));
+          return flightEntry.work;
+        });
+        return cloneJSONValue(value);
       },
     };
     return c;
@@ -383,13 +252,13 @@ export function createMusicPlatform({ dataRoot, debug, tokenProvider } = {}) {
     if (expectedSession !== undefined && (expectedSession === null ? session !== undefined :
       expectedSession.scope !== session?.scope || expectedSession.generation !== session?.generation)) fail('STALE_SESSION');
     const entry = { platform, operation, controller, session, committed: false, readback: null,
-      observations: new Map(), candidate: candidate !== undefined,
+      candidate: candidate !== undefined,
       account: candidate === undefined ? session : candidate === null ? null :
         { userId: scalar(candidate.userId), cookie: input(candidate.cookie) } };
     const timer = setTimeout(() => controller.abort(new MusicPlatformError('TIMEOUT')),
       platform === 'wy' && operation === 'sync.prepare' ? 60000 : 25000);
     const abort = () => {
-      if (!entry.committed && (writes.has(operation) || physicalCancellation.has(operation)))
+      if (!entry.committed && (writes.has(operation) || false))
         controller.abort(new MusicPlatformError('CANCELLED'));
     };
     signal?.addEventListener('abort', abort, { once: true });
@@ -400,9 +269,6 @@ export function createMusicPlatform({ dataRoot, debug, tokenProvider } = {}) {
       if (closed) fail('CLOSED');
       const c = context(entry, params);
       let value = await action(c, params);
-      if (Object.hasOwn(providers[platform], operation) && !writes.has(operation) &&
-          entry.observations.size && value && typeof value === 'object' && !Array.isArray(value))
-        value = { ...value, diagnostics: [...entry.observations.values()] };
       return value;
     })
       .then(value => {
@@ -463,42 +329,23 @@ export function createMusicPlatform({ dataRoot, debug, tokenProvider } = {}) {
       work.then(resolve, reject).finally(() => signal.removeEventListener('abort', unsubscribe)).catch(() => {});
     });
   }
-  return {
+  return Object.freeze({
     get ready() { return clients.ready; }, request, sessionUpdate,
-    clear(payload = {}) {
+    async clear(payload = {}) {
       if (closed) fail('CLOSED');
       object(payload, 'INVALID_REQUEST');
       const { platform } = payload;
       if (platform) guardPlatform(platform);
+      if (platform) await accounts.invalidate(platform);
+      else await Promise.all(Object.keys(providers).map(key => accounts.invalidate(key)));
+      if (!platform || platform === 'wy') await xeapi.invalidate();
       invalidate(platform);
       debug?.emit({ level: 'info', cat: 'music-platform', sub: platform ?? 'all', event: 'cache.clear', data: { platform: platform ?? null } });
       return { cleared: true };
     },
-    clearMemory() {
-      memoryEpoch++;
-      const clearedEntries = cache.size;
-      const clearedBytes = cacheBytes;
-      cache.clear();
-      cacheBytes = 0;
-      return { clearedEntries, clearedBytes };
-    },
+    clearMemory() { return platformCache.clear(); },
     describe() { return { execution: 'node', contract: 'music.platform.v1', platforms: Object.keys(providers) }; },
-    diagnostics() {
-      return {
-        closed,
-        activeRequests: active.size,
-        inFlightCacheReads: flightEntries.size,
-        cacheEntries: cache.size,
-        cacheBytes,
-        cacheMaxEntries,
-        cacheCapacityBytes: cacheMaxBytes,
-        cacheHits,
-        cacheMisses,
-        cacheEvictions,
-        cacheExpiredPurges,
-        sessions: [...sessions.keys()],
-      };
-    },
+    diagnostics() { const cache = platformCache.diagnostics(); return { closed, activeRequests: active.size, inFlightCacheReads: cache.inFlight, cacheEntries: cache.entries, cacheBytes: cache.bytes, cacheMaxEntries: 128, cacheCapacityBytes: 4 * 1024 * 1024, sessions: [...sessions.keys()] }; },
     close() {
       return closing ??= (async () => {
         closed = true; invalidate();
@@ -506,13 +353,14 @@ export function createMusicPlatform({ dataRoot, debug, tokenProvider } = {}) {
         // cancels its transport too; the operation preserves its unknown receipt.
         const draining = [...active, ...flightEntries];
         for (const entry of draining) entry.controller.abort(new MusicPlatformError('CLOSED'));
-        const clientDrain = clients.close();
-        const transportDrain = transport.close();
+        const subsystemResults = await Promise.allSettled([
+          accounts.close(), xeapi.close(), clients.close(), transport.close(),
+        ]);
         await Promise.allSettled(draining.map(entry => entry.work));
-        await Promise.allSettled([clientDrain, transportDrain]);
-        accounts.close(); mutations.close();
-        sessions.clear(); xeapiState = {};
+        mutations.close(); sessions.clear();
+        const rejected = subsystemResults.find(item => item.status === 'rejected');
+        if (rejected) throw rejected.reason;
       })();
     },
-  };
+  });
 }

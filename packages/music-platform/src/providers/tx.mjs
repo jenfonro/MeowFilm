@@ -9,7 +9,6 @@ import { fail } from '../errors.mjs';
 async function details(c, id) {
   const data = await c.tx('music.trackInfo.UniformRuleCtrl', 'CgiGetTrackInfo',
     { ctx: 0, client: 1, types: [0], modify_stamp: [0], mids: [id] });
-  c.observe('tracks', data?.tracks);
   return record(array(data?.tracks)[0]);
 }
 async function playlist(c, p) {
@@ -22,7 +21,6 @@ async function playlist(c, p) {
     args.enc_host_uin = input(first(cookies.encrypt_uin, cookies.encryptUin));
   } else args.onlysonglist = 0;
   const data = record(await c.tx('music.srfDissInfo.DissInfo', 'CgiGetDiss', args));
-  c.observe('songlist', data.songlist);
   const info = record(data.dirinfo), items = array(data.songlist).map(txSong);
   const more = hasMoreFlag(data.hasmore);
   return { ...page('tx', items, { page: current, limit }, { id: favorites ? 'favorites' : scalar(first(info.id, info.tid, info.dissid)),
@@ -50,7 +48,6 @@ export const txProvider = {
       page_num: current, highlight: 0, grp: 1, selectors: {}, vec_selectors: [] }, true);
     const next = optionalNumber(data?.meta?.nextpage) ?? -1;
     const source = data?.body?.[kind === 'songs' ? 'item_song' : 'item_songlist'];
-    c.observe('body.' + (kind === 'songs' ? 'item_song' : 'item_songlist'), source);
     return page('tx', array(source)
       .map(kind === 'songs' ? txSong : row => collection('tx', row)), { page: current, limit },
     { total: optionalNumber(data?.meta?.sum), more: next !== -1, next });
@@ -90,7 +87,6 @@ export const txProvider = {
         locator: { kind: 'qq-favorites', listId: '201', playlistId: 'favorites', dirId: '201' },
         action: { type: 'playlist', id: 'favorites' } },
       ...array(data?.v_playlist).filter(row => scalar(first(row?.dirid, row?.dirId)) !== '201').map(row => personalItem(row, uid, true))];
-      c.observe('v_playlist', data?.v_playlist);
     }
     if (kind === 'created') return page('tx', created.slice((current - 1) * limit, current * limit),
       { page: current, limit }, { total: created.length, more: current * limit < created.length, accountId: uid });
@@ -105,7 +101,6 @@ export const txProvider = {
       const data = await c.tx('music.musicasset.PlaylistFavRead', 'CgiGetPlaylistFavInfo',
         { uin: input(first(cookies.encrypt_uin, cookies.encryptUin)), offset, size: limit - items.length });
       if (data?.hide) fail('FORBIDDEN');
-      c.observe('v_list', data?.v_list);
       const source = array(data?.v_list);
       items.push(...source.map(row => personalItem(row, uid, false)).filter(row => !created.some(own => own.id === row.id)));
       offset += source.length; more = hasMoreFlag(data?.hasmore); total = kind === 'subscribed' ? optionalNumber(data?.total) : null;
@@ -122,12 +117,10 @@ export const txProvider = {
     if (kind === 'guess') {
       data = await c.tx('music.radioProxy.MbTrackRadioSvr', 'get_radio_track',
         { id: 99, num: 5, from: 0, scene: 0, song_ids: [] });
-      c.observe('tracks', data?.tracks);
       source = array(data?.tracks); more = false;
     } else if (kind === 'radar') {
       data = await c.tx('music.recommend.TrackRelationServer', 'GetRadarSong',
         { Page: current, ReqType: 0, FavSongs: [], EntranceSongs: [] });
-      c.observe('VecSongs', data?.VecSongs);
       source = array(data?.VecSongs).map(row => row?.Track); more = Boolean(data?.HasMore);
     } else fail('UNSUPPORTED');
     return page('tx', source.map(txSong), { page: current, limit: 30 }, { more });

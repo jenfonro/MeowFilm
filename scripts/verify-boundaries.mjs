@@ -8,10 +8,12 @@ import { discoverWorkspaces } from './shared/verify-dependency-lock.mjs';
 import {
   packageNameFromSpecifier, publicPackageImport, sourceReferences, workspaceMap,
 } from './shared/module-policy.mjs';
+import { verifyLicenseInventory } from './shared/license-closure.mjs';
 
 const portablePackage = '@meowfilm/source-runtime';
 
 export function verifyBoundaries(root = repositoryRoot) {
+  verifyLicenseInventory(root);
   const workspaces = discoverWorkspaces(root, JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')));
   const names = new Set([...workspaces.values()].map(manifest => manifest.name));
   const packages = workspaceMap(root, workspaces);

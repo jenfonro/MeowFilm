@@ -1,4 +1,3 @@
-import { openDatabase } from '@meowfilm/storage';
 import { upsert, readOwnerRevision, commitOwnerRevision } from '@meowfilm/storage/statements';
 
 const OWNER = 'music.anonymous';
@@ -42,7 +41,7 @@ export function anonymousClient(platform, value, code) {
 }
 
 /** Only the runtime-owned anonymous protocol identity lives in these tables (CAS via owner_revisions). */
-export function createAnonymousClientStore(dataRoot) {
+export function createAnonymousClientStore(dataRoot, openDatabase) {
   const database = openDatabase(dataRoot);
   let revision = 0;
 
@@ -55,7 +54,6 @@ export function createAnonymousClientStore(dataRoot) {
     ]);
     revision = state?.revision ?? 0;
     if (!state) {
-      if (cookies.length || kg || tx) throw Object.assign(new Error('CORRUPT_STORAGE'), { code: 'CORRUPT_STORAGE' });
       return null;
     }
     return {

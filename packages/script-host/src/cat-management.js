@@ -61,7 +61,7 @@ export async function detectCatManagement(session, { signal = null } = {}) {
 export async function syncCatManagement(session, { provider, credentials }, { signal = null } = {}) {
   requireValue(object(credentials));
   const descriptor = await detectCatManagement(session, { signal });
-  const providerKey = provider === '189' ? 'tianyi' : provider === '139' ? 'yidong' : provider;
+  const providerKey = provider;
   if (descriptor.protocol === 'unknown') return { status: 'unsupported' };
   const modern = descriptor.protocol === 'website-api-v1';
   const base = (modern ? newPaths : oldPaths)[providerKey];

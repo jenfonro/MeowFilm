@@ -48,14 +48,14 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
     requireValue(session && !session.released, 'NOT_FOUND');
     return session;
   }
-  function active(session, epoch) {
-    return !closed && !session.released && !session.stopped && !session.invalidated && session.epoch === epoch;
+  function active(session, runToken) {
+    return session.activeRun === runToken && !session.closed;
   }
-  function admitted(session, epoch) {
-    requireValue(active(session, epoch), 'CANCELLED');
+  function admitted(session, runToken) {
+    requireValue(active(session, runToken), 'CANCELLED');
   }
-  function options(session, epoch) {
-    return { signal: session.controller.signal, canSchedule: () => active(session, epoch) };
+  function options(session, runToken) {
+    return { signal: session.controller.signal, canSchedule: () => active(session, runToken) };
   }
   function canLoadMore(session) {
     return session.cursors.some(cursor => !cursor.ended) ||
@@ -90,26 +90,29 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
     work.then(() => jobs.delete(work), () => jobs.delete(work));
     return work;
   }
-  async function invoke(session, epoch, input) {
-    admitted(session, epoch);
+  async function invoke(session, runToken, input) {
+    admitted(session, runToken);
     let value;
     try {
       value = await processor.invoke(input, { signal: session.controller.signal });
     } catch (error) {
-      admitted(session, epoch);
+      admitted(session, runToken);
       throw filmRuleFailure(error);
     }
-    admitted(session, epoch);
+    admitted(session, runToken);
     return value;
   }
 
-  function project(session, epoch) {
-    if (session.displayWork) return session.displayWork;
+  function project(session, runToken) {
+    if (session.projectWork) {
+      session.projectDirty = true;
+      return session.projectWork;
+    }
     const work = (async () => {
-      while (session.projectedRevision !== session.displayRevision) {
-        admitted(session, epoch);
-        const revision = session.displayRevision;
-        const value = await invoke(session, epoch, {
+      do {
+        session.projectDirty = false;
+        admitted(session, runToken);
+        const value = await invoke(session, runToken, {
           operation: 'display',
           query: session.query,
           aggregateRules: session.ruleSnapshot.rules.aggregateRegexRules,
@@ -121,27 +124,25 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
           previousOrder: session.order,
           previousRawOrder: session.rawOrder,
         });
-        if (revision !== session.displayRevision) continue;
+        admitted(session, runToken);
         session.cards = value.cards;
         session.rawCards = value.rawCards;
         session.cleanCards = catalog.searchCards(value.cards);
         session.cleanRawCards = catalog.searchCards(value.rawCards);
-        session.projectedRevision = revision;
         for (const card of [...session.cards, ...session.rawCards]) session.selections.set(card.displayKey, card);
         publish(session);
-      }
+      } while (session.projectDirty && active(session, runToken));
     })();
-    session.displayWork = work;
-    work.then(() => { session.displayWork = undefined; }, () => { session.displayWork = undefined; });
+    session.projectWork = work;
+    void work.finally(() => { if (session.projectWork === work) session.projectWork = null; }).catch(() => {});
     return work;
   }
 
-  function display(session, epoch) {
-    session.displayRevision++;
-    return project(session, epoch);
+  function display(session, runToken) {
+    return project(session, runToken);
   }
 
-  async function readPages(session, epoch, cursors) {
+  async function readPages(session, runToken, cursors) {
     if (!cursors.length) {
       if (session.siteState !== 'failed') session.siteState = 'completed';
       return;
@@ -156,9 +157,9 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
           if (!read) {
             let value;
             try {
-              value = await data.search(cursor.source, session.query, cursor.page, options(session, epoch));
+              value = await data.search(cursor.source, session.query, cursor.page, options(session, runToken));
             } catch (error) {
-              admitted(session, epoch);
+              admitted(session, runToken);
               if (error.code === 'STALE_SOURCE') throw error;
               if (error.code === 'UNSUPPORTED_OPERATION' || error.code === 'CAPABILITY_UNAVAILABLE') {
                 cursor.ended = true;
@@ -169,10 +170,10 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
                 data: { sessionId: session.id, sourceKey: cursor.source.key, page: cursor.page, code: codeOf(error) } });
               return;
             }
-            admitted(session, epoch);
+            admitted(session, runToken);
             read = { value }; cursor.pages.set(cursor.page, read);
           }
-          const mapped = await invoke(session, epoch, {
+          const mapped = await invoke(session, runToken, {
             operation: 'site',
             query: session.query,
             aggregateRules: session.ruleSnapshot.rules.aggregateRegexRules,
@@ -197,38 +198,38 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
           cursor.confirmedPage = cursor.page;
           cursor.ended = !mapped.hasMore || !mapped.explicitPageCount && added === 0;
           cursor.page++; cursor.recovery = false; succeeded++;
-          await display(session, epoch);
+          await display(session, runToken);
         } catch (error) {
-          admitted(session, epoch);
+          admitted(session, runToken);
           cursor.recovery = false;
           if (error.code === 'STALE_SOURCE') invalidateSession(session);
           throw error;
         }
-      }, { shouldContinue: () => active(session, epoch) });
-      admitted(session, epoch);
+      }, { shouldContinue: () => active(session, runToken) });
+      admitted(session, runToken);
       session.siteState = (succeeded || unsupported === cursors.length) ? 'completed' : 'failed';
     } catch (error) {
-      if (active(session, epoch)) session.siteState = 'failed';
+      if (active(session, runToken)) session.siteState = 'failed';
       throw error;
     } finally {
-      if (active(session, epoch)) publish(session);
+      if (active(session, runToken)) publish(session);
     }
   }
 
-  async function metadataRead(session, epoch, request) {
-    admitted(session, epoch);
+  async function metadataRead(session, runToken, request) {
+    admitted(session, runToken);
     const key = stringifyJSONValue(request);
     let read = session.metadataReads.get(key);
     if (!read) {
       const value = await data.metadata(request.provider, request.path, request.query,
-        { ...options(session, epoch), imageSize: request.imageSize });
-      admitted(session, epoch);
+        { ...options(session, runToken), imageSize: request.imageSize });
+      admitted(session, runToken);
       read = { value }; session.metadataReads.set(key, read);
     }
     return read.value;
   }
 
-  async function readMetadata(session, epoch) {
+  async function readMetadata(session, runToken) {
     if (!await data.isMetadataConfigured('tmdb', { signal: session.controller.signal })) {
       session.metadataState = 'unavailable';
       return;
@@ -238,9 +239,9 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
       if (!session.metadataSearchCompleted) {
         if (session.metadataSearch === null) {
           try {
-            session.metadataSearch = await metadataRead(session, epoch, metadataSearchRequest(session.query));
+            session.metadataSearch = await metadataRead(session, runToken, metadataSearchRequest(session.query));
           } catch (error) {
-            admitted(session, epoch);
+            admitted(session, runToken);
             if (error.code === 'STALE_METADATA') { invalidateSession(session); throw error; }
             session.metadataState = ['CAPABILITY_UNAVAILABLE', 'NOT_CONFIGURED'].includes(error.code)
               ? 'unavailable' : 'failed';
@@ -250,13 +251,13 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
         }
         let payload = session.metadataSearch;
         if (payload.results.length === 0) {
-          const fallback = await invoke(session, epoch, { operation: 'fallback', query: session.query });
+          const fallback = await invoke(session, runToken, { operation: 'fallback', query: session.query });
           if (fallback.query) {
             let next;
             try {
-              next = await metadataRead(session, epoch, metadataSearchRequest(fallback.query));
+              next = await metadataRead(session, runToken, metadataSearchRequest(fallback.query));
             } catch (error) {
-              admitted(session, epoch);
+              admitted(session, runToken);
               if (error.code === 'STALE_METADATA') { invalidateSession(session); throw error; }
               session.metadataState = ['CAPABILITY_UNAVAILABLE', 'NOT_CONFIGURED'].includes(error.code)
                 ? 'unavailable' : 'failed';
@@ -270,11 +271,11 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
         session.metadataSearch = payload; session.metadataSearchCompleted = true;
       }
       if (!session.tmdbMapped) {
-        const mapped = await invoke(session, epoch,
+        const mapped = await invoke(session, runToken,
           { operation: 'tmdb', query: session.query, payload: session.metadataSearch });
         session.tmdbItems = mapped.items; session.tmdbMapped = true;
       }
-      await display(session, epoch);
+      await display(session, runToken);
       const pendingDetails = session.tmdbItems.slice().filter(item =>
         !session.detailCompleted.has(metadataIdentity(item)));
       await mapWithConcurrency(pendingDetails, MAX_METADATA_DETAIL_CONCURRENCY, async item => {
@@ -282,9 +283,9 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
         let payload = session.details.get(key);
         if (!session.details.has(key)) {
           try {
-            payload = await metadataRead(session, epoch, metadataDetailRequest(item));
+            payload = await metadataRead(session, runToken, metadataDetailRequest(item));
           } catch (error) {
-            admitted(session, epoch);
+            admitted(session, runToken);
             if (error?.code === 'STALE_METADATA') {
               invalidateSession(session);
               throw error;
@@ -295,20 +296,20 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
           }
           session.details.set(key, payload);
         }
-        const enhanced = await invoke(session, epoch, { operation: 'detail', item, payload,
+        const enhanced = await invoke(session, runToken, { operation: 'detail', item, payload,
           today: new Date(Date.now() + 8 * 3_600_000).toISOString().slice(0, 10) });
         const index = session.tmdbItems.findIndex(row => metadataIdentity(row) === key);
         if (index >= 0) session.tmdbItems[index] = enhanced;
         session.detailCompleted.add(key);
-        await display(session, epoch);
-      }, { shouldContinue: () => active(session, epoch) });
-      admitted(session, epoch);
+        await display(session, runToken);
+      }, { shouldContinue: () => active(session, runToken) });
+      admitted(session, runToken);
       session.metadataState = 'completed';
     } catch (error) {
-      if (active(session, epoch)) session.metadataState = 'failed';
+      if (active(session, runToken)) session.metadataState = 'failed';
       throw error;
     } finally {
-      if (active(session, epoch)) publish(session);
+      if (active(session, runToken)) publish(session);
     }
   }
 
@@ -317,7 +318,8 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
     if (session.loading) return session.work;
     session.controller = new AbortController();
     session.stopped = false; session.loading = true;
-    const epoch = ++session.epoch;
+    const runToken = {};
+    session.activeRun = runToken;
     if (mode !== 'resume' || session.round === 0) session.round++;
     publish(session);
     session.work = track((async () => {
@@ -326,24 +328,24 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
           (mode !== 'resume' || cursor.recovery));
         const metadataPending = ['idle', 'loading', 'cancelled'].includes(session.metadataState) ||
           mode === 'more' && session.metadataState === 'failed';
-        await settle([readPages(session, epoch, cursors),
-          metadataPending ? readMetadata(session, epoch) : Promise.resolve()]);
-        admitted(session, epoch);
+        await settle([readPages(session, runToken, cursors),
+          metadataPending ? readMetadata(session, runToken) : Promise.resolve()]);
+        admitted(session, runToken);
         try {
-          await project(session, epoch);
+          await project(session, runToken);
           if (session.cursors.every(cursor => cursor.ended)) session.siteState = 'completed';
-          if (active(session, epoch)) session.firstRoundSettled = true;
+          if (active(session, runToken)) session.firstRoundSettled = true;
         } catch (error) {
-          if (active(session, epoch)) {
+          if (active(session, runToken)) {
             if (session.siteState === 'completed') session.siteState = 'failed';
             if (session.metadataState === 'completed') session.metadataState = 'failed';
           }
           throw error;
         }
       } catch (error) {
-        if (active(session, epoch)) session.error = codeOf(error);
+        if (active(session, runToken)) session.error = codeOf(error);
       } finally {
-        if (session.epoch === epoch && !session.released) {
+        if (session.activeRun === runToken && !session.closed) {
           session.order = session.cards.map(item => item.displayKey);
           session.rawOrder = session.rawCards.map(item => item.displayKey);
           session.loading = false; publish(session);
@@ -370,7 +372,7 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
         source, order, page: 1, confirmedPage: 0, ended: false, recovery: true, pages: new Map(),
       })),
       coverSite: sources.find(source => source.aggregateImages)?.key ?? '',
-      round: 0, firstRoundSettled: false, sequence: 0, epoch: 0, commandEpoch: 0, displayRevision: 0, projectedRevision: 0,
+      round: 0, firstRoundSettled: false, sequence: 0, activeRun: null,
       controller: new AbortController(), work: Promise.resolve(),
       stopped: false, released: false, invalidated: false, loading: false,
       siteState: 'idle', metadataState: 'idle', siteItems: [], tmdbItems: [],
@@ -387,9 +389,10 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
   }
 
   function stop(session) {
-    session.commandEpoch++;
+    session.activeRun = null;
+    for (const listener of [...session.listeners]) listener();
     if (session.stopped) return false;
-    session.stopped = true; session.epoch++; session.controller.abort();
+    session.stopped = true;
     session.loading = false;
     if (session.siteState === 'loading' || session.siteState === 'idle') session.siteState = 'cancelled';
     if (session.metadataState === 'loading' || session.metadataState === 'idle') session.metadataState = 'cancelled';
@@ -401,24 +404,29 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
     const alreadyInvalidated = session.invalidated;
     session.invalidated = true;
     const published = stop(session);
+    session.controller.abort();
     if (!published && !alreadyInvalidated) publish(session, { force: true });
   }
 
   async function command(input) {
     const session = get(input.sessionId);
     requireValue(['more', 'stop', 'resume'].includes(input.action));
-    const intent = ++session.commandEpoch;
+    const cmdToken = {};
+    session.activeCommand = cmdToken;
+    const work = session.work;
     if (input.action === 'stop') stop(session);
     else if (!session.loading) {
       requireValue(!session.invalidated, 'STALE_SESSION');
       if (input.action === 'resume') {
         if (session.stopped) {
-          await session.work;
-          if (intent === session.commandEpoch) start(session, 'resume');
+          await work;
+          if (session.released || session.closed || closed || session.invalidated || session.activeCommand !== cmdToken) return snapshot(session);
+          if (!session.closed && session.stopped) start(session, 'resume');
         }
       } else if (session.firstRoundSettled && canLoadMore(session)) {
-        await session.work;
-        if (intent === session.commandEpoch && session.firstRoundSettled) start(session, 'more');
+        await work;
+        if (session.released || session.closed || closed || session.invalidated || session.activeCommand !== cmdToken) return snapshot(session);
+        if (!session.closed && session.firstRoundSettled) start(session, 'more');
       }
     }
     return snapshot(session);
@@ -504,9 +512,8 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
 
   async function release(input) {
     const session = get(input.sessionId);
-    stop(session); session.released = true;
+    stop(session); session.closed = true; session.released = true;
     for (const listener of [...session.listeners]) listener();
-    await session.work;
     sessions.delete(session.id);
     return { released: true };
   }
@@ -549,7 +556,9 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
       if (session.coverSite === coverSite) continue;
       session.coverSite = coverSite;
       if (!session.stopped) {
-        work.push(display(session, session.epoch).catch(error => {
+        const runToken = {};
+        session.activeRun = runToken;
+        work.push(display(session, runToken).catch(error => {
           if (error?.code !== 'CANCELLED') throw error;
         }));
       }
@@ -576,6 +585,8 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
       return closing ??= (async () => {
         for (const session of sessions.values()) {
           stop(session); session.released = true;
+          session.closed = true;
+          session.controller.abort();
           for (const listener of [...session.listeners]) listener();
         }
         closed = true;

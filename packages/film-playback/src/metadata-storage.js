@@ -1,18 +1,18 @@
-import { openDatabase } from '@meowfilm/storage';
 import { nodeInserts } from '@meowfilm/storage/statements';
 import { encodeValueNodes, decodeValueNodes } from '@meowfilm/storage/values';
-import { isRawJSON, rawJSON } from '@meowfilm/runtime-bridge/json';
+import { isRawJSON, rawJSON, stringifyJSONValue } from '@meowfilm/runtime-bridge/json';
 
 const numbers = { isRawJSON, rawJSON };
-const MAX_CACHE_NODES = 65536;
+const PRUNE_WRITE_INTERVAL = 64;
 const fault = code => Object.assign(new Error(code), { code });
 
 /** External TMDB/Douban dynamic responses stored cleanly as bounded typed value trees. */
-export function createMetadataStorage(dataRoot) {
+export function createMetadataStorage(dataRoot, openDatabase) {
   const database = openDatabase(dataRoot, { role: 'cache' });
   let reads = 0;
   let writes = 0;
   let invalidations = 0;
+  let writesSincePrune = 0;
 
   async function read(key) {
     reads++;
@@ -26,14 +26,12 @@ export function createMetadataStorage(dataRoot) {
         sql: 'SELECT component_name,status,error_code,fetched_at_ms,expires_at_ms FROM metadata_cache_components WHERE cache_key=?',
         params: [key],
         rows: true,
-        maxRows: 256,
       },
       {
         sql: 'SELECT slot_name,node_id,parent_id,prop_key,item_index,kind,bool_value,int_value,real_value,text_value ' +
           'FROM metadata_cache_value_nodes WHERE cache_key=? ORDER BY slot_name,node_id',
         params: [key],
         rows: true,
-        maxRows: MAX_CACHE_NODES,
       },
     ]);
     if (!entry) return undefined;
@@ -70,15 +68,14 @@ export function createMetadataStorage(dataRoot) {
     };
   }
 
-  async function save(key, state, estimatedBytes) {
+  async function save(key, state) {
+    const estimatedBytes = Buffer.byteLength(stringifyJSONValue(state), 'utf8');
     const request = state.request;
     const at = Date.now();
-    const baseNodes = encodeValueNodes(state.value, { maxNodes: MAX_CACHE_NODES, numbers });
+    const baseNodes = encodeValueNodes(state.value, { numbers });
     let summaryNodes = [];
     if (state.summaryValue !== undefined) {
-      const remainingNodes = MAX_CACHE_NODES - baseNodes.length;
-      if (remainingNodes <= 0) throw fault('STORAGE_RESULT_LIMIT');
-      summaryNodes = encodeValueNodes(state.summaryValue, { maxNodes: remainingNodes, numbers });
+      summaryNodes = encodeValueNodes(state.summaryValue, { numbers });
     }
     const statements = [
       { sql: 'DELETE FROM metadata_cache_entries WHERE cache_key=?', params: [key] },
@@ -100,31 +97,38 @@ export function createMetadataStorage(dataRoot) {
       ...(summaryNodes.length
         ? nodeInserts('metadata_cache_value_nodes', ['cache_key', 'slot_name'], [key, 'summary'], summaryNodes)
         : []),
-      {
-        sql: `DELETE FROM metadata_cache_entries WHERE NOT EXISTS (
-          SELECT 1 FROM metadata_cache_components c
-          WHERE c.cache_key = metadata_cache_entries.cache_key
-            AND (c.expires_at_ms IS NULL OR c.expires_at_ms > ?)
-        )`,
-        params: [at],
-      },
-      {
-        sql: `DELETE FROM metadata_cache_entries WHERE cache_key IN (
-          SELECT cache_key FROM (
-            SELECT cache_key, row_number() OVER (ORDER BY updated_at_ms DESC, cache_key) AS rank_pos,
-              sum(estimated_bytes) OVER (ORDER BY updated_at_ms DESC, cache_key) AS retained
-            FROM metadata_cache_entries
-          ) WHERE rank_pos > 4096 OR retained > 134217728
-        )`,
-      },
     ];
     await database.transaction(statements);
     writes++;
+    if (++writesSincePrune === PRUNE_WRITE_INTERVAL) {
+      writesSincePrune = 0;
+      await prune(at);
+    }
+  }
+
+  async function prune(at = Date.now()) {
+    await database.transaction([
+      { sql: `DELETE FROM metadata_cache_entries WHERE NOT EXISTS (
+          SELECT 1 FROM metadata_cache_components c WHERE c.cache_key = metadata_cache_entries.cache_key
+            AND (c.expires_at_ms IS NULL OR c.expires_at_ms > ?)
+        )`, params: [at] },
+      { sql: `DELETE FROM metadata_cache_entries WHERE cache_key IN (
+          SELECT cache_key FROM metadata_cache_entries ORDER BY updated_at_ms DESC, cache_key LIMIT -1 OFFSET 4096
+        )` },
+      { sql: `DELETE FROM metadata_cache_entries WHERE cache_key IN (
+          SELECT cache_key FROM (
+            SELECT cache_key, row_number() OVER (ORDER BY updated_at_ms DESC, cache_key) AS rank_pos,
+              sum(estimated_bytes) OVER (ORDER BY updated_at_ms DESC, cache_key) AS retained
+            FROM metadata_cache_entries INDEXED BY idx_metadata_cache_updated
+          ) WHERE rank_pos > 4096 OR retained > 134217728
+        )` },
+    ]);
   }
 
   return {
     read,
     save,
+    prune,
     invalidate: provider => { invalidations++; return database.execute('DELETE FROM metadata_cache_entries WHERE provider=?', [provider]); },
     stats: () => ({ reads, writes, invalidations }),
     close: () => database.close(),

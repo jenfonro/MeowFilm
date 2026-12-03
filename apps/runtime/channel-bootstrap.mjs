@@ -1,8 +1,8 @@
 import { isAbsolute, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { BridgeError, HTTP_PROTOCOL, decodeJSONValue, validateSession } from '@meowfilm/runtime-bridge';
-import { createStorageHost, installStorageHost } from '@meowfilm/storage';
-import { createAppRuntime } from './bootstrap.mjs';
+import { createStorageHost } from '@meowfilm/storage';
+import { createAppRuntime, closeModulesInOrder } from './bootstrap.mjs';
 import { createNodeDebug, parseDebugHandshake, serializeDebugError } from './debug.mjs';
 import { assembleAppModules } from './entry.mjs';
 import { createNativeSettings } from './native-settings.mjs';
@@ -87,19 +87,19 @@ export async function startRuntimeOnChannel(stream, {
     chunks = [];
     removeProcessHooks?.();
     removeProcessHooks = undefined;
-    settings?.close();
     const closeStart = debug ? performance.now() : 0;
     log('info', 'bootstrap.close.begin', activeSessionId ? { sessionId: activeSessionId } : undefined);
     closing = (async () => {
       try {
+        settings?.abortPending();
         const assembled = await assembling?.catch(() => null);
         await startingRuntime?.catch(() => {});
         if (runtime) await runtime.close();
         else if (assembled?.modules) {
-          await Promise.allSettled(assembled.modules.map(module => Promise.resolve().then(() => module.close())));
+          await closeModulesInOrder(assembled.modules, { debug });
         }
       } finally {
-        try { await storageHost?.close(); }
+        try { settings?.close(); await storageHost?.close(); }
         finally {
           stream.off('data', data);
           stream.off('end', ended);
@@ -201,7 +201,6 @@ export async function startRuntimeOnChannel(stream, {
       target: platform,
       observer: debug,
     });
-    installStorageHost(storageHost);
     if (settings) {
       await Promise.race([settings.initialize(), interrupted]);
       if (stopped) throw stopError;
@@ -209,6 +208,7 @@ export async function startRuntimeOnChannel(stream, {
     recordStage('assembly');
     assembling = assembleAppModules({
       dataRoot: configuration.dataRoot,
+      openDatabase: storageHost.openDatabase,
       settings,
       debug,
       platform,
@@ -217,8 +217,7 @@ export async function startRuntimeOnChannel(stream, {
     });
     const { modules, settingsChanged } = await Promise.race([assembling, interrupted]);
     if (stopped) throw stopError;
-    try {
-      runtime = createAppRuntime({
+    runtime = createAppRuntime({
         product,
         sessionId: configuration.sessionId,
         debug,
@@ -226,10 +225,6 @@ export async function startRuntimeOnChannel(stream, {
         modules,
         ...(settings && settingsChanged ? { settingsChanged } : {}),
       });
-    } catch (error) {
-      await Promise.allSettled(modules.map(module => Promise.resolve().then(() => module.close())));
-      throw error;
-    }
     recordStage('listen');
     startingRuntime = Promise.resolve(runtime.start());
     await Promise.race([startingRuntime, interrupted]);

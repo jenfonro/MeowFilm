@@ -1,5 +1,5 @@
-import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { randomUUID } from 'node:crypto';
 import { isSmartSiteAllowed, normalizePreferences, readPreferences } from './policy.js';
 import { createFilmCatalog } from './catalog.js';
 import { createSnapshotStream } from '@meowfilm/runtime-bridge/sse';
@@ -26,9 +26,9 @@ export function createPlaybackService({
   const sessions = new Map();
   const sessionsByKey = new Map();
   const jobs = new Set();
-  const calculations = new Set();
   const episodeMaps = new WeakMap();
   let closed = false, closing;
+  let onReplacingCurrent = () => {};
   requireValue(rules && typeof rules.snapshot === 'function' && sourceRegistry);
 
   const preferences = () => readPreferences(library.read().preferences);
@@ -51,7 +51,7 @@ export function createPlaybackService({
   function get(id) {
     requireValue(!closed, 'CLOSED');
     const session = sessions.get(id);
-    requireValue(session && !session.released, 'NOT_FOUND');
+    requireValue(session && !session.playback.released, 'NOT_FOUND');
     return session;
   }
 
@@ -61,58 +61,17 @@ export function createPlaybackService({
     return work;
   }
 
-  function calculate(session, operation, lifetime = 'playback') {
-    const controller = new AbortController();
-    calculations.add(controller);
-    const work = tracked((async () => {
-      requireValue(!closed && !session.released, 'CANCELLED');
-      return operation(controller.signal);
-    })());
-    session.calculations.set(controller, { work, lifetime });
-    void work.finally(() => {
-      session.calculations.delete(controller);
-      calculations.delete(controller);
-    }).catch(() => {});
-    return work;
-  }
-
-  function cancelCalculations(session, lifetime) {
-    const pending = [...session.calculations].filter(([, value]) =>
-      lifetime === undefined || value.lifetime === lifetime);
-    for (const [controller] of pending) controller.abort();
-    return Promise.allSettled(pending.map(([, value]) => value.work));
-  }
-
-  function publish(session) {
-    if (session.released) return;
-    session.sequence++;
-    for (const listener of [...session.listeners]) listener();
-  }
-
-  function detached(session, work) {
-    tracked(work).catch(error => {
-      if (!session.released && !closed && !cancelled(error)) {
-        session.error = codeOf(error);
-        publish(session);
-      }
-    });
-  }
-
-  function valid(session, generation) {
-    return !closed && !session.released && session.generation === generation && !session.stopped;
-  }
-
-  async function runIO(session, generation, source, candidate, operation) {
-    const activity = { generation, source, candidate };
-    session.runActivity = activity;
+  async function runIO(session, token, source, candidate, operation) {
+    const activity = { token, source, candidate };
+    session.playback.runActivity = activity;
     try { return await operation(); }
-    finally { if (session.runActivity === activity) session.runActivity = null; }
+    finally { if (session.playback.runActivity === activity) session.playback.runActivity = null; }
   }
 
   function currentSource(session, source) {
     if (!source) return false;
     if (source.engine === 'pan') return true;
-    const current = session.sources.find(value => value.key === source.key);
+    const current = session.candidates.sources.find(value => value.key === source.key);
     return Boolean(current && current.enabled !== false && current.generation === source.generation &&
       current.revision === source.revision);
   }
@@ -124,40 +83,54 @@ export function createPlaybackService({
   function smartSourceAllowed(session, source) {
     if (!source) return false;
     if (source.engine === 'pan') return true;
-    const current = session.sources.find(value => value.key === source.key);
+    const current = session.candidates.sources.find(value => value.key === source.key);
     return Boolean(current && isSmartSiteAllowed(current, preferences()));
   }
 
   function currentManual(session, value) {
     return library.read().manual.find(row => row?.id === value.manualId && row.enabled !== false &&
-      row.targetId === session.targetId && manualIdentity(row) === value.manualIdentity);
+      row.targetId === session.identity.targetId && manualIdentity(row) === value.manualIdentity);
   }
 
   function excluded(session, candidate) {
-    session.excluded.add(candidate.id);
-    if (candidate.fileIdentity && !candidate.variant) session.excluded.add(candidate.fileIdentity);
+    session.candidates.excluded.add(candidate.id);
+    if (candidate.fileIdentity && !candidate.variant) session.candidates.excluded.add(candidate.fileIdentity);
   }
 
   function selectionError(session, fallback) {
-    return session.feedbackFailure?.code ?? session.selectionError ?? fallback;
+    return session.playback.feedbackFailure?.code ?? session.playback.selectionError ?? fallback;
   }
 
-  const ctx = {
+  const runtime = Object.freeze({
     data, library, streamCleaner, rules, sourceRegistry, catalog, debug,
     sessions, sessionsByKey, episodeMaps,
-    isClosed: () => closed,
-    preferences, get, tracked, calculate, cancelCalculations, publish, detached,
-    valid, runIO, currentSource, sourceAllowed, smartSourceAllowed,
-    currentManual, excluded, selectionError,
-  };
+    isClosed: () => closed, preferences, get, tracked,
+    publish(session) { if (session.playback.released) return; session.sse.sequence++; for (const listener of [...session.sse.listeners]) listener(); },
+    detached(session, work) { tracked(work).catch(error => { if (!session.playback.released && !closed && !cancelled(error)) { session.playback.error = codeOf(error); runtime.publish(session); } }); },
+    isActive(session, domain, token) {
+      if (closed || session.playback.released) return false;
+      if (domain === 'playback') return !session.playback.stopped && session.playback.activeResolution === token;
+      if (domain === 'browsing') return session.browsing.activeBrowse === token;
+      if (domain === 'search') return session.candidates.activeSearch === token;
+      if (domain === 'metadata') return session.metadata.activeTask === token;
+      if (domain === 'init') return session.entry.activeInit === token;
+      return false;
+    },
+    runIO, currentSource, sourceAllowed, smartSourceAllowed, currentManual, excluded, selectionError,
+    onReplacingCurrent(session, previous) { onReplacingCurrent(session, previous); },
+  });
 
-  ctx.metadata = createSessionMetadata(ctx);
-  ctx.browsing = createSessionBrowsing(ctx);
-  ctx.candidates = createSessionCandidates(ctx);
-  ctx.selection = createSessionSelection(ctx);
-  ctx.snapshot = createSessionSnapshot(ctx);
-  ctx.lifecycle = createSessionLifecycle(ctx);
-  ctx.commands = createSessionCommands(ctx);
+  const metadata = createSessionMetadata({ runtime });
+  const candidates = createSessionCandidates({ runtime, metadata });
+  const browsing = createSessionBrowsing({ runtime, metadata, candidates });
+  const selection = createSessionSelection({ runtime, metadata, candidates, browsing });
+  const snapshot = createSessionSnapshot({ runtime, metadata, browsing, selection });
+  const lifecycle = createSessionLifecycle({ runtime, metadata, candidates, browsing, selection, snapshot });
+  onReplacingCurrent = (session, previous) => {
+    lifecycle.report(session, 'stopped', previous, true);
+    return lifecycle.saveHistory(session, previous);
+  };
+  const commands = createSessionCommands({ runtime, metadata, candidates, browsing, selection, lifecycle, snapshot });
 
   async function refreshPreferences() {
     await library.ready;
@@ -165,7 +138,7 @@ export function createPlaybackService({
     if (!observedReady) {
       observedPreferences = next;
       observedReady = true;
-      for (const session of sessions.values()) publish(session);
+      for (const session of sessions.values()) runtime.publish(session);
       return;
     }
     const previous = observedPreferences;
@@ -175,12 +148,12 @@ export function createPlaybackService({
     const policyChanged = !isDeepStrictEqual(fields(previous, policyFields), fields(next, policyFields));
     for (const session of sessions.values()) {
       if (policyChanged) {
-        for (const candidate of session.candidates.values()) {
-          if (!ctx.candidates.candidateAllowed(session, candidate)) session.excluded.add(candidate.id);
+        for (const candidate of session.candidates.items.values()) {
+          if (!candidates.candidateAllowed(session, candidate)) session.candidates.excluded.add(candidate.id);
         }
-        publish(session);
+        runtime.publish(session);
       }
-      else publish(session);
+      else runtime.publish(session);
     }
   }
 
@@ -188,26 +161,26 @@ export function createPlaybackService({
     const session = get(id);
     requireValue(Number.isSafeInteger(after) && after >= -1);
     return createSnapshotStream({
-      listeners: session.listeners,
-      isClosed: () => closed || session.released,
-      getSequence: () => session.sequence,
-      getSnapshot: () => ctx.snapshot.build(session),
+      listeners: session.sse.listeners,
+      isClosed: () => closed || session.playback.released,
+      getSequence: () => session.sse.sequence,
+      getSnapshot: () => snapshot.build(session),
       after,
       signal,
     });
   }
 
   return {
-    open: (...args) => tracked(ctx.lifecycle.open(...args)),
-    command: ctx.commands.command,
-    searchUpdate: input => ctx.commands.searchUpdate(input),
-    resolvePlay: (input, options) => ctx.selection.resolvePlay(input, options),
-    release: input => ctx.lifecycle.releaseSession(get(input.sessionId), input),
-    reportProgress: (input, options) => ctx.commands.reportProgress(input, options),
-    blockSource: (input, options) => ctx.commands.blockSource(input, options),
-    recognizeMediaChapters: (input, options) => ctx.commands.recognizeMediaChapters(input, options),
+    open: (...args) => tracked(lifecycle.open(...args)),
+    command: commands.command,
+    searchUpdate: input => commands.searchUpdate(input),
+    async resolvePlay(input, options) { const res = await selection.resolvePlay(input, options); return { ...res, snapshot: snapshot.build(get(res.sessionId)) }; },
+    release: input => lifecycle.releaseSession(get(input.sessionId), input),
+    reportProgress: (input, options) => commands.reportProgress(input, options),
+    blockSource: (input, options) => commands.blockSource(input, options),
+    recognizeMediaChapters: (input, options) => commands.recognizeMediaChapters(input, options),
     events,
-    snapshot: input => ctx.snapshot.build(get(input.sessionId)),
+    snapshot: input => snapshot.build(get(input.sessionId)),
     settings() { return clone(preferences()); },
     async settingsChanged() {
       await refreshPreferences();
@@ -216,7 +189,7 @@ export function createPlaybackService({
       requireValue(library.configurationOwner !== 'native', 'PERMISSION_DENIED');
       const next = normalizePreferences(input);
       if (!isDeepStrictEqual(preferences(), next)) {
-        await library.update(document => { document.preferences = { ...document.preferences, ...next }; });
+        await library.setPreferences(next);
       }
       await refreshPreferences();
       return clone(next);
@@ -226,43 +199,31 @@ export function createPlaybackService({
       requireValue(object(input) && ['history', 'blocks'].includes(input.kind));
       if (input.kind === 'history') {
         requireValue(input.id == null || text(input.id));
-        await library.removeHistory(input.id);
+        await library.removeLibraryEntries({ kind: input.kind, id: input.id ?? null, block: input.block ?? null });
       } else {
         requireValue((input.id == null || text(input.id)) && (input.block == null || object(input.block)));
         const blockId = input.id != null ? text(input.id) : (text(input.block?.id) || null);
         const target = input.block != null && !blockId
           ? fields(input.block, ['targetId', 'sourceKey', 'detailId', 'lineId'])
           : null;
-        await library.update(document => {
-          if (input.id == null && input.block == null) {
-            document.blocks = [];
-          } else if (blockId) {
-            document.blocks = document.blocks.filter(row =>
-              (row.id ?? identity(fields(row, ['targetId', 'sourceKey', 'detailId', 'lineId']))) !== blockId);
-          } else {
-            const targetKey = identity(target);
-            document.blocks = document.blocks.filter(row =>
-              row.errorCode || identity(fields(row, ['targetId', 'sourceKey', 'detailId', 'lineId'])) !== targetKey);
-          }
-        });
+        await library.removeLibraryEntries({ kind: input.kind, id: input.id ?? null, block: input.block ?? null });
       }
       return library.list();
     },
     async updateManual(input) {
       requireValue(object(input) && ['save', 'remove'].includes(input.action));
       let previous, updated;
-      await library.update(document => {
-        if (input.action === 'remove') {
-          requireValue(text(input.id));
-          previous = document.manual.find(row => row?.id === input.id);
-          document.manual = document.manual.filter(row => row?.id !== input.id);
-        } else {
+      if (input.action === 'remove') {
+        requireValue(text(input.id));
+        previous = library.read().manual.find(row => row?.id === input.id);
+        await library.removeManual(input.id);
+      } else {
           requireValue(object(input.item) && text(input.item.targetId) &&
             (text(input.item.sourceKey) && isIdentifier(input.item.detailId) || object(input.item.share) && text(input.item.provider)));
           const id = input.item.id ?? randomUUID();
           requireValue(text(id));
           const normalizedTargetId = library.normalizeTargetId(input.item.targetId);
-          previous = document.manual.find(row => row?.id === id);
+          previous = library.read().manual.find(row => row?.id === id);
           const item = {
             ...fields(input.item, ['kind', 'title', 'name', 'sourceKey', 'detailId', 'provider',
               'seasonHint', 'enabled', 'autoDisable']),
@@ -278,24 +239,22 @@ export function createPlaybackService({
             requireValue(['https:', 'http:'].includes(url.protocol) && !url.username && !url.password);
           }
           updated = item;
-          document.manual = [...document.manual.filter(row => row?.id !== item.id), item];
-        }
-      });
+          await library.upsertManual(item);
+      }
       const affectedTargetIds = new Set([previous?.targetId, updated?.targetId].filter(Boolean));
       for (const session of sessions.values()) {
-        if (session.released || !affectedTargetIds.has(session.targetId)) continue;
-        await ctx.lifecycle.refreshSources();
+        if (session.playback.released || !affectedTargetIds.has(session.identity.targetId)) continue;
+        await lifecycle.refreshSources();
       }
       return library.read().manual;
     },
-    invalidate: ctx.lifecycle.invalidate,
-    updateSourceDisplay: ctx.lifecycle.updateSourceDisplay,
+    invalidate: lifecycle.invalidate,
+    updateSourceDisplay: lifecycle.updateSourceDisplay,
     close() {
       return closing ??= (async () => {
         closed = true;
-        for (const controller of calculations) controller.abort();
         const results = await Promise.allSettled([...sessions.values()].map(session =>
-          ctx.lifecycle.destroySession(session)));
+          lifecycle.destroySession(session)));
         await Promise.allSettled([...jobs]);
         sessionsByKey.clear();
         const failure = results.find(result => result.status === 'rejected');
@@ -306,15 +265,15 @@ export function createPlaybackService({
       let activeEventStreams = 0;
       let attachedSessions = 0;
       for (const session of sessions.values()) {
-        activeEventStreams += session.listeners?.size ?? 0;
-        if (session.attached) attachedSessions++;
+        activeEventStreams += session.sse.listeners.size;
+        if (session.sse.attached) attachedSessions++;
       }
       return {
         closed,
         activeSessions: sessions.size,
         attachedSessions,
         activeJobs: jobs.size,
-        activeCalculations: calculations.size,
+        activeCalculations: 0,
         activeEventStreams,
       };
     },

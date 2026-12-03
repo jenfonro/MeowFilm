@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { PanError, requireValue } from '../errors.js';
-import { delay, followRedirects, requestJSON, requestText } from '../http.js';
-import { CookieJar, mergeCookie } from '../cookies.js';
-import { decodeUTF8, parseJSON, text } from '../values.js';
+import { CookieJar, mergeCookie } from '@meowfilm/runtime-bridge/cookies';
+import { decodeUTF8, object, parseJSON, text } from '../values.js';
+import { VIDEO_FILE_PATTERN, active, requireRecord, httpAddress, fileSize, delay, followRedirects, requestJSON, requestText } from './shared.js';
 
 const browserUA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36 Edg/121.0.0.0';
 const htmlAccept = 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8';
@@ -20,14 +20,6 @@ const ucConfig = {
 const apiAuthCodes = new Set(['401', '31001', '40100']);
 const authMessagePattern = /(?:not|need)\s*login|unauthoriz|未登录|请先?登录|登录已?(?:过期|失效)/i;
 
-function record(value) {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-function active(ctx) {
-  if (ctx.signal?.aborted) throw new PanError('CANCELLED');
-}
-
 function stringField(value) {
   return text(value).trim();
 }
@@ -35,7 +27,7 @@ function stringField(value) {
 function pickField(containers, names, stringOnly = false) {
   const lower = names.map(name => name.toLowerCase());
   for (const container of containers) {
-    if (!record(container)) continue;
+    if (!object(container)) continue;
     for (const target of lower) {
       for (const [key, value] of Object.entries(container)) {
         if (key.trim().toLowerCase() !== target) continue;
@@ -61,7 +53,7 @@ function httpOK(response) {
 }
 
 function apiOK(value) {
-  requireValue(record(value), 'UPSTREAM_FORMAT');
+  requireRecord(value);
   if (value.code !== undefined) {
     const code = stringField(value.code);
     requireValue(code !== '', 'UPSTREAM_FORMAT');
@@ -108,7 +100,7 @@ async function webJSON(config, ctx, url, options = {}) {
 }
 
 function shareInput(config, share) {
-  requireValue(record(share) && typeof share.url === 'string');
+  requireValue(object(share) && typeof share.url === 'string');
   requireValue(share.password === undefined || typeof share.password === 'string');
   let url;
   try { url = new URL(share.url); } catch { throw new PanError('INVALID_REQUEST'); }
@@ -140,7 +132,7 @@ async function refresh(config, ctx) {
   active(ctx);
   httpOK(response);
   const value = parseJSON(response.body);
-  requireValue(record(value) && typeof value.code === 'string' && typeof value.success === 'boolean', 'UPSTREAM_FORMAT');
+  requireValue(object(value) && typeof value.code === 'string' && typeof value.success === 'boolean', 'UPSTREAM_FORMAT');
   if (value.code !== 'OK' || !value.success) {
     const upper = value.code.toUpperCase();
     if (stringField(value.status) === '401' || apiAuthCodes.has(upper) || upper === 'UNLOGIN' || upper === 'NOT_LOGIN' ||
@@ -149,7 +141,7 @@ async function refresh(config, ctx) {
     }
     throw new PanError('UPSTREAM_ERROR');
   }
-  requireValue(record(value.data), 'UPSTREAM_FORMAT');
+  requireRecord(value.data);
   requireValue(Object.keys(value.data).length > 0, 'AUTH_REQUIRED');
   await persistCookie(ctx, response.headers);
   return { refreshed: true };
@@ -157,26 +149,10 @@ async function refresh(config, ctx) {
 
 async function shareToken(config, share, ctx) {
   const body = { pwd_id: share.id, ...(share.password ? { passcode: share.password } : {}) };
-  const attempts = [{ url: apiURL(config, 'share/sharepage/token'), method: 'POST', json: body }];
-  if (config.id === 'uc') {
-    attempts.push(
-      { url: apiURL(config, 'share/sharepage/detail', { pwd_id: share.id }) },
-      { url: apiURL(config, 'share/sharepage/detail'), method: 'POST', json: { ...body, pdir_fid: '0' } },
-    );
-  }
-  let failure;
-  for (const { url, ...options } of attempts) {
-    try {
-      const response = await webJSON(config, ctx, url, options);
-      const token = pickText([response.data, response], ['stoken']);
-      if (token) return token;
-      failure ||= new PanError('UPSTREAM_FORMAT');
-    } catch (error) {
-      if (!['UPSTREAM_ERROR', 'UPSTREAM_FORMAT', 'UPSTREAM_HTTP'].includes(error.code)) throw error;
-      failure ||= error;
-    }
-  }
-  throw failure;
+  const response = await webJSON(config, ctx, apiURL(config, 'share/sharepage/token'), { method: 'POST', json: body });
+  const token = pickText([response.data, response], ['stoken']);
+  requireValue(token, 'UPSTREAM_FORMAT');
+  return token;
 }
 
 function itemId(item) {
@@ -199,7 +175,7 @@ function itemToken(item) {
 }
 
 function videoMetadata(item) {
-  const source = record(item.video_meta) ? { ...item, ...item.video_meta } : item;
+  const source = object(item.video_meta) ? { ...item, ...item.video_meta } : item;
   const number = value => typeof value === 'number' || typeof value === 'string' && value.trim()
     ? Number(value) : NaN;
   const width = number(source.video_width ?? source.width ?? source.vwidth);
@@ -241,10 +217,10 @@ async function directory(config, ctx, { share, token, parent = '0' } = {}) {
     else query._fetch_total = '1';
     const result = await webJSON(config, ctx, apiURL(config, share ? 'share/sharepage/detail' : 'file/sort', query));
     const data = result.data;
-    requireValue(record(data) && Array.isArray(data.list), 'UPSTREAM_FORMAT');
+    requireValue(object(data) && Array.isArray(data.list), 'UPSTREAM_FORMAT');
     let added = 0;
     for (const item of data.list) {
-      requireValue(record(item), 'UPSTREAM_FORMAT');
+      requireRecord(item);
       const id = itemId(item);
       requireValue(id, 'UPSTREAM_FORMAT');
       if (seen.has(id)) continue;
@@ -293,7 +269,7 @@ async function list(config, { share: input }, ctx) {
           seenDirectories.add(id);
           queue.push({ id, path: `${current.path}/${name}` });
         }
-      } else if (/\.(?:mp4|mkv|mov|iso|flv|ts|m2ts|avi|wmv|rmvb|webm|m4v|mpg|mpeg)$/i.test(name.trim())) {
+      } else if (VIDEO_FILE_PATTERN.test(name.trim())) {
         const fileToken = itemToken(item);
         requireValue(fileToken, 'UPSTREAM_FORMAT');
         if (seenFiles.has(id)) continue;
@@ -302,9 +278,8 @@ async function list(config, { share: input }, ctx) {
         const entry = { name, rawName: name, path,
         playId: `${share.id}*${token}*${id}*${fileToken}***${name}`, ...videoMetadata(item) };
         if (item.size !== undefined && item.size !== null) {
-          const rawSize = stringField(item.size);
-          requireValue(/^\d+$/.test(rawSize), 'UPSTREAM_FORMAT');
-          entry.size = BigInt(rawSize) <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(rawSize) : rawSize;
+          const rawSize = fileSize(item.size);
+          if (rawSize !== undefined) entry.size = rawSize;
         }
         files.push(entry);
       }
@@ -314,7 +289,7 @@ async function list(config, { share: input }, ctx) {
 }
 
 function shareFile(file) {
-  requireValue(record(file) && file.kind === 'share');
+  requireValue(object(file) && file.kind === 'share');
   for (const name of ['shareId', 'stoken', 'fileId', 'fileToken']) {
     requireValue(typeof file[name] === 'string' && file[name].trim());
   }
@@ -328,7 +303,7 @@ async function destination(config, ctx) {
   const result = await webJSON(config, ctx, apiURL(config, 'file'), {
     method: 'POST', json: { pdir_fid: '0', file_name: 'MeowFilm', dir_path: '', dir_init_lock: false },
   });
-  const id = record(result.data) ? itemId(result.data) : '';
+  const id = object(result.data) ? itemId(result.data) : '';
   requireValue(id && id !== '0', 'UPSTREAM_FORMAT');
   return id;
 }
@@ -336,14 +311,12 @@ async function destination(config, ctx) {
 async function transferCookie(config, file, ctx) {
   if (config.id !== 'uc') return;
   if (/(?:^|;\s*)__puus=/.test(ctx.credentials.cookie) && /(?:^|;\s*)Video-Auth=/.test(ctx.credentials.cookie)) return;
-  await optionalLogin(async () => {
-    const response = await requestText(ctx, `https://drive.uc.cn/s/${encodeURIComponent(file.shareId)}?platform=pc`, {
-      headers: { ...webHeaders(config, ctx.credentials.cookie), Accept: htmlAccept },
-    });
-    httpOK(response);
-    await persistCookie(ctx, response.headers);
+  const response = await requestText(ctx, `https://drive.uc.cn/s/${encodeURIComponent(file.shareId)}?platform=pc`, {
+    headers: { ...webHeaders(config, ctx.credentials.cookie), Accept: htmlAccept },
   });
-  await optionalLogin(() => webJSON(config, ctx, apiURL(config, 'transfer/upload/pdir'), { method: 'POST', json: {} }));
+  httpOK(response);
+  await persistCookie(ctx, response.headers);
+  await webJSON(config, ctx, apiURL(config, 'transfer/upload/pdir'), { method: 'POST', json: {} });
 }
 
 function savedId(value) {
@@ -351,7 +324,7 @@ function savedId(value) {
   const containers = [value?.data?.save_as, value?.data, value?.save_as, value];
   let saved = '';
   for (const current of containers) {
-    if (!record(current)) continue;
+    if (!object(current)) continue;
     for (const [name, entry] of Object.entries(current)) {
       if (!names.has(name.toLowerCase())) continue;
       if (Array.isArray(entry)) requireValue(entry.length === 1, 'UPSTREAM_FORMAT');
@@ -387,10 +360,10 @@ async function transferShare(config, file, ctx) {
     const remaining = expiresAt - ctx.now();
     requireValue(remaining > 0, 'TIMEOUT');
     result = await webJSON(config, ctx, apiURL(config, 'task', { task_id: taskId }), {
-      timeout: remaining,
+      timeoutMs: remaining,
     });
     const data = result.data;
-    requireValue(record(data), 'UPSTREAM_FORMAT');
+    requireRecord(data);
     const state = stringField(data.state ?? data.status);
     const finished = ['2', '3', '100'].includes(state) || data.finished === true || data.finish === true
       || [data.finished, data.finish].some((flag) => stringField(flag).toLowerCase() === 'true')
@@ -413,13 +386,13 @@ function playFile(id) {
     fileToken: parts[3], name, path: `/${name}`, password: '' };
 }
 
-async function ordinaryPlay(config, { id }, ctx) {
+async function play(config, { id }, ctx) {
   const file = shareFile(playFile(id));
   cookieRequired(ctx);
   const transferred = await transferShare(config, file, ctx).then(value => value.file);
-  requireValue(record(transferred) && typeof transferred.fileId === 'string' && transferred.fileId.trim() &&
+  requireValue(object(transferred) && typeof transferred.fileId === 'string' && transferred.fileId.trim() &&
     transferred.fileId !== '0', 'UPSTREAM_FORMAT');
-  const resolve = async (token, want) => {
+  const resolve = async token => {
     const result = await webJSON(config, ctx, apiURL(config, 'file/download'), {
       method: 'POST', json: {
         fid: transferred.fileId, fids: [transferred.fileId],
@@ -428,43 +401,35 @@ async function ordinaryPlay(config, { id }, ctx) {
     });
     let data = result.data;
     if (Array.isArray(data)) {
-      const exact = data.filter((item) => record(item) && itemId(item) === transferred.fileId);
+      const exact = data.filter((item) => object(item) && itemId(item) === transferred.fileId);
       requireValue(exact.length <= 1, 'UPSTREAM_FORMAT');
-      data = exact[0] ?? (data.length === 1 && record(data[0]) && !itemId(data[0]) ? data[0] : undefined);
+      data = exact[0] ?? (data.length === 1 && object(data[0]) && !itemId(data[0]) ? data[0] : undefined);
     }
-    requireValue(record(data) && (!itemId(data) || itemId(data) === transferred.fileId), 'UPSTREAM_FORMAT');
-    const url = pickText([data], [want, 'download_url', 'play_url', 'url']);
-    requireValue(url && /^https?:\/\//i.test(url), 'UPSTREAM_FORMAT');
-    return url;
+    requireValue(object(data) && (!itemId(data) || itemId(data) === transferred.fileId), 'UPSTREAM_FORMAT');
+    const playUrl = pickText([data], ['play_url', 'url']);
+    const downloadUrl = pickText([data], ['download_url', 'url']);
+    requireValue((playUrl || downloadUrl) && [playUrl, downloadUrl].filter(Boolean).every(url => /^https?:\/\//i.test(url)), 'UPSTREAM_FORMAT');
+    return { playUrl, downloadUrl };
   };
   const items = await directory(config, ctx, { parent: transferred.parentFileId });
   const exact = items.find(item => itemId(item) === transferred.fileId);
   requireValue(exact && !isDirectory(exact), 'NOT_FOUND');
   const token = itemToken(exact);
   requireValue(token, 'UPSTREAM_FORMAT');
-  const url = await resolve(token, 'play_url');
-  const downloadUrl = await resolve(token, 'download_url');
+  const { playUrl, downloadUrl } = await resolve(token);
   const headers = webHeaders(config, ctx.credentials.cookie);
   return { parse: 0,
-    url: downloadUrl && downloadUrl !== url ? ['原画', downloadUrl, '流式', url] : url,
+    url: downloadUrl && playUrl && downloadUrl !== playUrl ? ['原画', downloadUrl, '流式', playUrl] : downloadUrl || playUrl,
     header: headers, headers };
 }
 
-function loginURL(url, base) {
-  let parsed;
-  try { parsed = new URL(url, base); } catch { throw new PanError('UPSTREAM_FORMAT'); }
-  requireValue(['http:', 'https:'].includes(parsed.protocol)
-    && !parsed.username && !parsed.password, 'UPSTREAM_FORMAT');
-  return parsed;
-}
-
 async function qrRequest(config, session, ctx, input, options = {}) {
-  const initial = loginURL(input);
+  const initial = httpAddress(input, undefined, 'UPSTREAM_FORMAT');
   const response = await followRedirects(ctx, initial.href, {
     method: options.method || 'GET',
     json: options.json,
     jar: session.jar,
-    timeout: 30_000,
+    timeoutMs: 30_000,
     expiresAt: session.expiresAt,
     isCancelled: () => requireValue(!session.cancelled, 'LOGIN_EXPIRED'),
     validateStatus: httpOK,
@@ -483,7 +448,7 @@ async function qrRequest(config, session, ctx, input, options = {}) {
 
 function qrValue(response) {
   const value = parseJSON(response.text);
-  requireValue(record(value), 'UPSTREAM_FORMAT');
+  requireRecord(value);
   return value;
 }
 
@@ -497,29 +462,17 @@ function loginQuery(config, ctx, pathname, token) {
   return url.href;
 }
 
-async function optionalLogin(action) {
-  try { return await action(); } catch (error) {
-    if (!['UPSTREAM_HTTP', 'UPSTREAM_ERROR', 'UPSTREAM_FORMAT', 'AUTH_REQUIRED'].includes(error.code)) throw error;
-    return undefined;
-  }
-}
-
 async function loginStart(config, ctx) {
   active(ctx);
   const session = { provider: config.id, jar: new CookieJar(), expiresAt: ctx.now() + 180_000, cancelled: false };
   try {
-    await optionalLogin(() => qrRequest(config, session, ctx, `https://${config.host}/`,
-      config.id === 'uc' ? { accept: htmlAccept } : {}));
-    await optionalLogin(() => qrRequest(config, session, ctx,
-      `${config.sso}/cas/custom/login?custom_login_type=mobile&client_id=${config.clientId}&display=pc&v=1.2`,
-      { referer: `${config.sso}/cas/custom/login`, ...(config.id === 'uc' ? { accept: htmlAccept } : {}) }));
     const response = qrValue(await qrRequest(config, session, ctx,
       loginQuery(config, ctx, '/cas/ajax/getTokenForQrcodeLogin'), { referer: `${config.sso}/cas/custom/login` }));
     const containers = [response.data?.members, response.data, response];
     session.token = pickText(containers, ['token']);
     requireValue(session.token, 'UPSTREAM_FORMAT');
     let challengeURL = config.id === 'quark' ? pickText(containers, ['qrcode_url', 'qrcodeurl', 'qr_url', 'qrurl']) : '';
-    if (challengeURL) challengeURL = loginURL(challengeURL).href;
+    if (challengeURL) challengeURL = httpAddress(challengeURL, undefined, 'UPSTREAM_FORMAT').href;
     else {
       const url = new URL(config.qrURL);
       url.searchParams.set('token', session.token);
@@ -543,37 +496,22 @@ async function loginStart(config, ctx) {
 
 async function quarkLoginCookie(config, session, ctx, ticket, redirect) {
   const query = `st=${encodeURIComponent(ticket)}&fr=pc&platform=pc`;
-  const candidates = [
-    ...(redirect ? [loginURL(redirect).href] : []),
-    `https://drive.quark.cn/account/info?${query}`, `https://pan.quark.cn/account/info?${query}`,
-    `https://drive-h.quark.cn/account/info?${query}`,
-    `https://drive.quark.cn/?st=${encodeURIComponent(ticket)}`, `https://pan.quark.cn/?st=${encodeURIComponent(ticket)}`,
-  ];
-  for (const candidate of candidates) {
-    await optionalLogin(() => qrRequest(config, session, ctx, candidate,
-      { referer: `${new URL(candidate).origin}/`, accept: htmlAccept }));
-    await optionalLogin(() => qrRequest(config, session, ctx, 'https://pan.quark.cn/'));
-    await optionalLogin(() => qrRequest(config, session, ctx, 'https://drive.quark.cn/',
-      { referer: 'https://drive.quark.cn/', accept: htmlAccept }));
-    const validation = await optionalLogin(async () => qrValue(await qrRequest(config, session, ctx,
-      apiURL(config, 'file/sort', { pdir_fid: '0', _fetch_total: '1', _size: '1', _sort: 'file_type:asc,file_name:asc' }),
-      { origin: 'https://pan.quark.cn' })));
-    if (validation) {
-      if (stringField(validation.code) === '0') {
-        const cookie = session.jar.header(config.api);
-        requireValue(cookie, 'AUTH_FAILED');
-        return cookie;
-      }
-    }
-  }
-  throw new PanError('AUTH_FAILED');
+  const accountURL = redirect ? httpAddress(redirect).href : `https://drive.quark.cn/account/info?${query}`;
+  await qrRequest(config, session, ctx, accountURL, { referer: 'https://drive.quark.cn/', accept: htmlAccept });
+  const validation = qrValue(await qrRequest(config, session, ctx,
+    apiURL(config, 'file/sort', { pdir_fid: '0', _fetch_total: '1', _size: '1', _sort: 'file_type:asc,file_name:asc' }),
+    { origin: 'https://pan.quark.cn' }));
+  requireValue(stringField(validation.code) === '0', 'AUTH_FAILED');
+  const cookie = session.jar.header(config.api);
+  requireValue(cookie, 'AUTH_FAILED');
+  return cookie;
 }
 
 async function ucLoginCookie(config, session, ctx, ticket) {
-  await optionalLogin(() => qrRequest(config, session, ctx,
-    `https://drive.uc.cn/account/info?st=${encodeURIComponent(ticket)}&fr=pc&platform=pc`));
-  await optionalLogin(() => qrRequest(config, session, ctx, apiURL(config, 'transfer/upload/pdir'),
-    { method: 'POST', json: {} }));
+  await qrRequest(config, session, ctx,
+    `https://drive.uc.cn/account/info?st=${encodeURIComponent(ticket)}&fr=pc&platform=pc`);
+  await qrRequest(config, session, ctx, apiURL(config, 'transfer/upload/pdir'),
+    { method: 'POST', json: {} });
   const cookie = session.jar.header(config.api);
   requireValue(cookie && /(?:^|;\s*)(?:__)?pu{1,2}s=/i.test(cookie), 'AUTH_FAILED');
   return cookie;
@@ -581,7 +519,7 @@ async function ucLoginCookie(config, session, ctx, ticket) {
 
 async function loginPoll(config, session, ctx) {
   active(ctx);
-  requireValue(record(session) && session.provider === config.id, 'INVALID_REQUEST');
+  requireValue(object(session) && session.provider === config.id, 'INVALID_REQUEST');
   if (session.cancelled || ctx.now() >= session.expiresAt) {
     loginCancel(session);
     return { status: 'expired' };
@@ -628,11 +566,11 @@ function loginCancel(session) {
   session.jar.clear();
 }
 
-function ordinaryProvider(config) {
+function createProvider(config) {
   return {
     id: config.id, credentialFields: { cookie: 'string' },
     list: (params, ctx) => list(config, params, ctx),
-    play: (params, ctx) => ordinaryPlay(config, params, ctx),
+    play: (params, ctx) => play(config, params, ctx),
     refresh: (_params, ctx) => refresh(config, ctx),
     loginStart: (_params, ctx) => loginStart(config, ctx),
     loginPoll: (session, ctx) => loginPoll(config, session, ctx),
@@ -640,5 +578,5 @@ function ordinaryProvider(config) {
   };
 }
 
-export const quark = ordinaryProvider(quarkConfig);
-export const uc = ordinaryProvider(ucConfig);
+export const quark = createProvider(quarkConfig);
+export const uc = createProvider(ucConfig);

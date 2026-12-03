@@ -7,13 +7,13 @@
 - `netease.token.get` → `POST /v1/netease/get`，不消费请求数据；额外成员不改变 provider 调用。
 - 成功：`{ok:true,contract:"netease.token.v1",value:{token}}`。token 非空且为合法 cookie-octet；不消费或透传请求中的 Cookie、账号标识、SDK URL 或脚本材料。
 - 失败码：`INVALID_REQUEST`、`CLOSED`、`CANCELLED`、`TIMEOUT`、`NETWORK_ERROR`、`UPSTREAM_HTTP`、`UPSTREAM_FORMAT`、`SDK_FAILURE`、`SDK_CLEANUP`。不返回 SDK 异常文本或原始响应。
-- iOS／Windows App 按 `music,cat,source,pan,tmdb,douban,film,netease,music-platform` 顺序精确装配九模块；`connectFilmPlayback` 完成后追加本模块，再供[音乐平台](music-platform.md)借用 token 能力。通用 `createRuntime()` 默认仍为原三个脚本模块，受信装配可使用导出的 `createNeteaseTokenModule()`；不隐式启用 token，也不接受旧 App 清单回退。
+- iOS／Windows App 按 `music,cat,source,pan,tmdb,douban,film,netease,music-platform` 顺序精确装配九模块；追加本模块，再供[音乐平台](music-platform.md)借用 token 能力。受信装配可使用导出的 `createNeteaseTokenModule()`；不隐式启用 token，也不接受旧 App 清单回退。
 
 ## 生命周期与信任边界
 
 `@meowfilm/netease-token` 在首次调用时才创建 Worker、载入 `jsdom@24.1.3` 并获取 `https://acstatic-dun.126.net/tool.min.js`；App 启动、脚本列表和普通曲库操作不初始化 SDK。SDK 按固定产品和业务标识加载官方资源，不传用户账号 Cookie。它可以发送自己的设备／浏览器环境信息；这是官方 SDK 的远端执行依赖，不是离线加密，也不将 jsdom 宣称为安全沙箱。
 
-固定脚本下载使用 Node 原生 HTTPS（10 秒下载预算、跟随重定向），不依赖嵌入 Node 18 的 `fetch`／WASM。SDK 内的 DOM 网络由 jsdom 承载；整次初始化和取 token 仍受下述 Worker 预算约束。
+Watchman 脚本拉取通过 `@meowfilm/runtime-bridge/transport` 使用 10 秒预算跟随最多 5 跳重定向，并在请求后立即关闭传输连接；不依赖嵌入 Node 18 的 `fetch`／WASM。SDK 内的 DOM 网络由 jsdom 承载；整次初始化和取 token 仍受下述 Worker 预算约束。
 
 同一运行器复用 SDK 实例，取 token 串行执行，但每次调用 SDK 生成新 token，不缓存 token、不落盘、不记录 SDK 控制台。排队取消只移除该请求；正在执行时取消、45 秒超时、SDK 失败或协议异常会终止所属 Worker，实际退出后才处理下一项。关闭拒绝未完成请求并等待 Worker 释放；清理失败不继续复用资源。下次合法请求可以重新初始化，原生不得自动重放已派发订阅。
 

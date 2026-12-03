@@ -4,7 +4,7 @@
 
 ## 会话与公共入口
 
-`apps/runtime/entry.mjs` 导出 `assembleAppModules(config)` 与 `createAppRuntime(config)`。App 启动方提供生命周期 `sessionId`（UUID）及应用专用 `dataRoot`；各持久化业务 owner 分别管理自己的私有目录。`createAppRuntime` 返回 `{start(),close(),baseUrl}`。生命周期 session 由启动方持有，作为运行代次和处理器上下文，不作为 HTTP 访问凭据。调用方持有会话存活句柄并负责终止时调用 `close()`；一次 HTTP keep-alive 断开不代表整个会话结束。
+`apps/runtime/entry.mjs` 导出 `assembleAppModules(config)` 与 `createAppRuntime(config)`。App 启动方提供生命周期 `sessionId`（UUID）及应用专用 `dataRoot`；各持久化业务 owner 分别管理自己的私有目录。`createAppRuntime` 返回 `{start(),close(),baseUrl}`。生命周期 session 由启动方持有，作为运行代次和处理器上下文，不作为 HTTP 访问凭据。调用方持有会话存活句柄并负责终止时调用 `close()`；一次 HTTP keep-alive 断开不代表整个会话结束。关闭时先排空 HTTP 请求，再按三段逆序关闭模块：Stage 1 为 `film`／`music-platform`，Stage 2 为 `music`／`cat`／`source`，Stage 3 为 `pan`／`tmdb`／`douban`／`netease`。
 
 监听系统分配的回环端口，返回的 `baseUrl` 使用本机 `http://127.0.0.1:<port>`。普通请求无需启动密钥、session 或认证头，服务端不按域名、Host 或 Origin 拒绝请求。
 
@@ -74,7 +74,7 @@
 
 ## SSE 快照流
 
-`@meowfilm/runtime-bridge/sse` 的 `createSnapshotStream({ listeners, isClosed, getSequence, getSnapshot, after, signal })` 返回 `text/event-stream`、`cache-control: no-store` 的原始流结果。每帧是 `id: <sequence>\nevent: snapshot\ndata: <JSON>\n\n`，只发送 `after` 之后的最新状态，随背压合并，不发送周期心跳帧；客户端仅对响应头建立阶段设连接准入时限，流建立后不设帧间空闲超时。关闭时先摘监听再写 EOF；`dispose()` 销毁流。`GET /v1/{module}/events/{sessionId}` 路由对提供 `events(url, context)` 的模块通用，目前由 `film` 提供。`source` 的 `web.pending` 推送尚未接入，对应路径返回 404。
+`@meowfilm/runtime-bridge/sse` 的 `createSnapshotStream({ listeners, isClosed, getSequence, getSnapshot, after, signal })` 返回 `text/event-stream`、`cache-control: no-store` 的原始流结果。每帧是 `id: <sequence>\nevent: snapshot\ndata: <JSON>\n\n`，只发送 `after` 之后的最新状态，随背压合并，不发送周期心跳帧；客户端仅对响应头建立阶段设连接准入时限，流建立后不设帧间空闲超时。关闭时先摘监听再写 EOF；`dispose()` 销毁流。`GET /v1/{module}/events/{sessionId}` 路由由 `film` 会话快照与 `source` 的 `web.pending` 快照提供。`source` 快照包含 `sessionId`、`sequence` 与当前 `requests`。
 
 ## 完整源码候选
 
@@ -86,11 +86,13 @@
 
 ## 共享上游传输
 
-`@meowfilm/runtime-bridge/transport` 提供 `createTransport({ error, debug, debugCat, debugSub })`。调用方提供领域错误工厂 `error(code, { cause })`。`request({ url, method = 'GET', headers = {}, follow = 0 })` 返回 `{ status, headers, body, url }`，其中 `body` 是 Buffer，`url` 是末跳地址。传输仅支持 HTTP(S)，剥离 fragment 并按 Node HTTP 规则检查请求头。
+`@meowfilm/runtime-bridge/transport` 提供 `createTransport({ error, timeoutMs = 0, keepAlive = true, strictEncoding = true, debug, debugCat, debugSub })`，返回冻结的 `{ request, diagnostics, close }`。调用方提供领域错误工厂 `error(code, { cause })`。`request({ url, method = 'GET', headers = {}, body, follow = 0, responseMode = 'body', jar, timeoutMs, expiresAt, expiredCode, signal, validateURL, dispatched, debugCat, debugSub, debugMeta })` 支持 string／Uint8Array 请求体；未显式指定长度或分块传输时自动补 `content-length`。默认 `body` 模式返回 `{ status, statusMessage, headers, cookies, body, url }`（body 为解压后的 Buffer）；`headers` 模式返回相同元数据与空 Buffer，并在最终响应头后销毁响应体及底层连接；`stream` 模式返回 `{ status, statusMessage, headers, cookies, url, stream, close }`，不缓冲完整响应体，流结束或显式关闭前仍计入活动操作。cookies 是原始 `set-cookie` 数组，url 为末跳地址。诊断返回冻结的 `{ closed, activeOperations, activeRequests, activeSockets }`。
 
-`follow` 为 0 时返回原始 3xx；正数为最多跟随的跳数。对带 `Location` 的 301、302、303、307、308 保留显式请求头，超出跳数报 `UPSTREAM_HTTP`。无 `Location` 的响应原样返回。支持按响应头解压 gzip、x-gzip、deflate、br；未知编码或解压失败报 `UPSTREAM_FORMAT`，实际解压后删去编码和原始长度头。HEAD 及 204／205／304 不解压。
+`follow` 为 0 时返回原始 3xx；正数为最多跟随的跳数。PRG 跳转按 303（非 HEAD）及 POST 的 301／302 转为 GET 并清除请求体相关头；跨跳清除 referer／origin／lt／reqid，跨源另清除 authorization。跳转检测环路、每跳调用可选 `validateURL`，并拒绝含用户名或密码的 URL。jar 每跳读取 Cookie 并写入 Set-Cookie。请求级 timeoutMs 或 expiresAt 到期以 expiredCode 失败；signal 中止并排空交换。支持按响应头解压 gzip、x-gzip、deflate、br；strictEncoding 默认拒绝未知编码为 `UPSTREAM_FORMAT`，关闭时保留原始编码；解压后删去编码和原始长度头。HEAD 及 204／205／304 不解压。`close()` 拒绝新请求、销毁在途连接和池中 socket 并等待物理关闭。
 
-元数据 JSON 请求使用各模块私有的 keep-alive 连接池。传输不提供请求取消或超时；`close()` 拒绝新请求，销毁在途连接和池中 socket 并等待关闭。每跳独立记录 HTTP 请求、响应与错误。
+调用方可用 keepAlive 控制连接池；timeoutMs 默认为 0（不设时限）。每跳独立记录 HTTP 请求、响应与错误，单次请求可覆盖分类、子类及 debugMeta。
+
+`@meowfilm/runtime-bridge/cookies` 导出 RFC 6265 原语 `parseCookieHeader`、`formatCookieHeader`、`parseSetCookie`、`mergeCookie`、`domainMatches`、`pathMatches` 与 `defaultCookiePath`。`CookieJar` 提供 `set`、`seed`、`header`、`entries`、`restore` 与 `clear`，保存域、路径、安全属性、过期时间及稳定顺序；默认域策略规范化 ASCII 域名并拒绝公共后缀及 IP 跨域，可通过 `allowDomain` 定制域授权。
 
 ## 纯函数导出
 

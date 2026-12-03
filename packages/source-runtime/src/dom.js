@@ -19,35 +19,9 @@ const cssIdentifier = value => String(value).replace(
   /(^-?\d)|(^-$)|[^\w\u0080-\uFFFF-]/gu,
   character => `\\${character.codePointAt(0).toString(16)} `,
 );
-const defaultMaximumNodes = 20_000;
-const defaultMaximumParseBytes = 8 * 1024 * 1024;
-const textEncoder = new TextEncoder();
-
-function countNodeForest(roots, maximumNodes = defaultMaximumNodes) {
-  sourceRequire(Number.isSafeInteger(maximumNodes) && maximumNodes > 0);
-  const stack = [...roots];
-  const seen = new Set();
-  let count = 0;
-  while (stack.length) {
-    const node = stack.pop();
-    if (seen.has(node)) continue;
-    seen.add(node);
-    sourceRequire(++count <= maximumNodes, 'RESOURCE_LIMIT');
-    for (const child of node?.childNodes ?? []) stack.push(child);
-  }
-  return count;
-}
-
-export function countDomNodes(root, maximumNodes = defaultMaximumNodes) {
-  return countNodeForest([root], maximumNodes);
-}
-
-export function parseMarkup(value, maximumNodes = defaultMaximumNodes, maximumParseBytes = defaultMaximumParseBytes) {
+export function parseMarkup(value) {
   const source = typeof value === 'string' ? value : String(value ?? '');
-  sourceRequire(textEncoder.encode(source).length <= maximumParseBytes, 'RESOURCE_LIMIT');
-  const document = new DOMParser().parseFromString(source, htmlType);
-  countDomNodes(document, maximumNodes);
-  return document;
+  return new DOMParser().parseFromString(source, htmlType);
 }
 
 export function isDomNode(value) {
@@ -301,8 +275,8 @@ export function queryDom(root, rule) {
   });
 }
 
-export function htmlToText(value, maximumNodes = defaultMaximumNodes, maximumParseBytes = defaultMaximumParseBytes) {
-  const document = parseMarkup(String(value ?? ''), maximumNodes, maximumParseBytes);
+export function htmlToText(value) {
+  const document = parseMarkup(String(value ?? ''));
   for (const element of document.querySelectorAll('script,style,noscript')) element.remove();
   return domText(document).replace(/\u00a0/g, ' ').replace(/[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n').trim();
@@ -313,56 +287,9 @@ export class DocumentRegistry {
   #nodes = new Map();
   #nodeIds = new WeakMap();
   #documents = new Map();
-  #documentSizes = new Map();
-  #documentBytes = new Map();
-  #documentNodes = 0;
-  #domBytes = 0;
-  #maximumDocuments;
-  #maximumNodes;
-  #maximumParseBytes;
-
-  constructor({
-    maximumDocuments = 32,
-    maximumNodes = 10000,
-    maximumParseBytes = defaultMaximumParseBytes,
-  } = {}) {
-    sourceRequire(Number.isSafeInteger(maximumDocuments) && maximumDocuments > 0);
-    sourceRequire(Number.isSafeInteger(maximumNodes) && maximumNodes > 0);
-    sourceRequire(Number.isSafeInteger(maximumParseBytes) && maximumParseBytes > 0);
-    this.#maximumDocuments = maximumDocuments;
-    this.#maximumNodes = maximumNodes;
-    this.#maximumParseBytes = maximumParseBytes;
-  }
-
-  #byteLen(value) {
-    return textEncoder.encode(String(value ?? '')).length;
-  }
-
-  #text(value) {
-    const text = String(value ?? '');
-    sourceRequire(this.#byteLen(text) <= this.#maximumParseBytes, 'RESOURCE_LIMIT');
-    return text;
-  }
-
-  #adjust(documentId, deltaNodes, deltaBytes) {
-    const previousNodes = this.#documentSizes.get(documentId) ?? 0;
-    const previousBytes = this.#documentBytes.get(documentId) ?? 0;
-    const nextDocNodes = Math.max(0, previousNodes + deltaNodes);
-    const nextDocBytes = Math.max(0, previousBytes + deltaBytes);
-    const nextTotalNodes = this.#documentNodes + (nextDocNodes - previousNodes);
-    const nextTotalBytes = this.#domBytes + (nextDocBytes - previousBytes);
-    sourceRequire(nextTotalNodes <= this.#maximumNodes, 'RESOURCE_LIMIT');
-    sourceRequire(nextTotalBytes <= this.#maximumParseBytes, 'RESOURCE_LIMIT');
-    this.#documentSizes.set(documentId, nextDocNodes);
-    this.#documentBytes.set(documentId, nextDocBytes);
-    this.#documentNodes = nextTotalNodes;
-    this.#domBytes = nextTotalBytes;
-  }
-
   #store(node, documentId) {
     const existing = this.#nodeIds.get(node);
     if (existing !== undefined) return existing;
-    sourceRequire(this.#nodes.size < this.#maximumNodes, 'RESOURCE_LIMIT');
     const id = ++this.#next;
     this.#nodes.set(id, { node, documentId });
     this.#nodeIds.set(node, id);
@@ -377,32 +304,15 @@ export class DocumentRegistry {
   }
 
   parse(markup) {
-    sourceRequire(this.#documents.size < this.#maximumDocuments, 'RESOURCE_LIMIT');
-    sourceRequire(this.#nodes.size < this.#maximumNodes, 'RESOURCE_LIMIT');
-    const available = this.#maximumNodes - this.#documentNodes;
-    const availableBytes = this.#maximumParseBytes - this.#domBytes;
-    sourceRequire(available > 0, 'RESOURCE_LIMIT');
-    sourceRequire(availableBytes > 0, 'RESOURCE_LIMIT');
-    const bytes = this.#byteLen(markup);
-    sourceRequire(bytes <= availableBytes, 'RESOURCE_LIMIT');
-    const document = parseMarkup(markup, available, availableBytes);
-    const nodes = countDomNodes(document, available);
+    const document = parseMarkup(markup);
     const documentId = ++this.#next;
     this.#documents.set(documentId, document);
-    this.#documentSizes.set(documentId, nodes);
-    this.#documentBytes.set(documentId, bytes);
-    this.#documentNodes += nodes;
-    this.#domBytes += bytes;
     const rootId = this.#store(document, documentId);
     return { documentId, rootId };
   }
 
   release(documentId) {
     if (!this.#documents.delete(documentId)) return false;
-    this.#documentNodes -= this.#documentSizes.get(documentId) ?? 0;
-    this.#domBytes -= this.#documentBytes.get(documentId) ?? 0;
-    this.#documentSizes.delete(documentId);
-    this.#documentBytes.delete(documentId);
     for (const [id, entry] of this.#nodes) {
       if (entry.documentId !== documentId) continue;
       this.#nodeIds.delete(entry.node);
@@ -428,13 +338,7 @@ export class DocumentRegistry {
         const entry = this.#entry(input.nodeId);
         const node = entry.node;
         sourceRequire('textContent' in node);
-        const nextText = this.#text(input.text);
-        const oldBytes = this.#byteLen(node.textContent);
-        const newBytes = this.#byteLen(nextText);
-        const removedNodes = node.childNodes?.length ? countDomNodes(node, this.#maximumNodes) - 1 : 0;
-        const addedNodes = nextText.length && 'innerHTML' in node ? 1 : 0;
-        this.#adjust(entry.documentId, addedNodes - removedNodes, newBytes - oldBytes);
-        node.textContent = nextText;
+        node.textContent = String(input.text ?? '');
         return true;
       }
       case 'html': return domHTML(this.#entry(input.nodeId).node, input.outer === true);
@@ -450,24 +354,16 @@ export class DocumentRegistry {
         const entry = this.#entry(input.nodeId);
         const node = entry.node;
         sourceRequire(typeof node.setAttribute === 'function');
-        const name = this.#text(input.name);
-        const value = this.#text(input.value);
-        const existed = node.hasAttribute(name);
-        const previous = node.getAttribute(name);
-        const oldBytes = existed ? this.#byteLen(name) + this.#byteLen(previous) + 4 : 0;
-        const newBytes = this.#byteLen(name) + this.#byteLen(value) + 4;
-        this.#adjust(entry.documentId, 0, newBytes - oldBytes);
+        const name = String(input.name ?? '');
+        const value = String(input.value ?? '');
         node.setAttribute(name, value);
         return true;
       }
       case 'removeAttr': {
         const entry = this.#entry(input.nodeId);
         const node = entry.node;
-        const name = this.#text(input.name);
-        const existed = node.hasAttribute?.(name) === true;
-        const previous = node.getAttribute?.(name);
+        const name = String(input.name ?? '');
         node.removeAttribute?.(name);
-        if (existed) this.#adjust(entry.documentId, 0, -(this.#byteLen(name) + this.#byteLen(previous) + 4));
         return true;
       }
       case 'tagName': return String(this.#entry(input.nodeId).node.tagName ?? '');
@@ -489,10 +385,6 @@ export class DocumentRegistry {
           if (property === 'innerHTML') {
             return this.operation('setHtml', { nodeId: input.nodeId, html: input.value });
           }
-          if (typeof input.value === 'string') this.#text(input.value);
-          const oldBytes = this.#byteLen(node[property]);
-          const newBytes = this.#byteLen(input.value);
-          this.#adjust(entry.documentId, 0, newBytes - oldBytes);
           node[property] = input.value;
           return true;
         }
@@ -516,68 +408,28 @@ export class DocumentRegistry {
         const entry = this.#entry(input.nodeId);
         const node = entry.node;
         sourceRequire('innerHTML' in node);
-        const nextHtml = this.#text(input.html);
-        const previous = node.innerHTML;
-        const oldNodes = countDomNodes(node, this.#maximumNodes) - 1;
-        const oldBytes = this.#byteLen(previous);
-        const newBytes = this.#byteLen(nextHtml);
-        node.innerHTML = nextHtml;
-        try {
-          const available = this.#maximumNodes - this.#documentNodes + oldNodes + 1;
-          const newNodes = countDomNodes(node, Math.max(1, available)) - 1;
-          this.#adjust(entry.documentId, newNodes - oldNodes, newBytes - oldBytes);
-        } catch (error) {
-          node.innerHTML = previous;
-          throw error;
-        }
+        node.innerHTML = String(input.html ?? '');
         return true;
       }
       case 'clone': {
         const owner = this.#entry(input.nodeId);
         sourceRequire(typeof owner.node.cloneNode === 'function');
-        const available = this.#maximumNodes - this.#documentNodes;
-        sourceRequire(available > 0, 'RESOURCE_LIMIT');
         const node = owner.node.cloneNode(input.deep === true);
-        const deltaNodes = countDomNodes(node, available);
-        const deltaBytes = this.#byteLen(domHTML(node, true));
-        this.#adjust(owner.documentId, deltaNodes, deltaBytes);
-        try {
-          const nodeId = this.#store(node, owner.documentId);
-          return { nodeId, kind: 'node' };
-        } catch (error) {
-          this.#adjust(owner.documentId, -deltaNodes, -deltaBytes);
-          throw error;
-        }
+        return { nodeId: this.#store(node, owner.documentId), kind: 'node' };
       }
       case 'create': {
         const owner = this.#entry(input.nodeId);
         const document = this.#documents.get(owner.documentId);
-        const tag = this.#text(input.tag ?? 'div');
-        const deltaBytes = this.#byteLen(tag) * 2 + 5;
-        this.#adjust(owner.documentId, 1, deltaBytes);
-        try {
-          const node = document.createElement(tag);
-          const nodeId = this.#store(node, owner.documentId);
-          return { nodeId, kind: 'node' };
-        } catch (error) {
-          this.#adjust(owner.documentId, -1, -deltaBytes);
-          throw error;
-        }
+        const tag = String(input.tag ?? 'div');
+        const node = document.createElement(tag);
+        return { nodeId: this.#store(node, owner.documentId), kind: 'node' };
       }
       case 'createText': {
         const owner = this.#entry(input.nodeId);
         const document = this.#documents.get(owner.documentId);
-        const text = this.#text(input.text);
-        const deltaBytes = this.#byteLen(text);
-        this.#adjust(owner.documentId, 1, deltaBytes);
-        try {
-          const node = document.createTextNode(text);
-          const nodeId = this.#store(node, owner.documentId);
-          return { nodeId, kind: 'node' };
-        } catch (error) {
-          this.#adjust(owner.documentId, -1, -deltaBytes);
-          throw error;
-        }
+        const text = String(input.text ?? '');
+        const node = document.createTextNode(text);
+        return { nodeId: this.#store(node, owner.documentId), kind: 'node' };
       }
       case 'append': {
         const ownerEntry = this.#entry(input.nodeId);
@@ -629,12 +481,9 @@ export class DocumentRegistry {
         const entry = this.#entry(input.nodeId);
         const node = entry.node;
         const operation = String(input.operation ?? 'contains');
-        const token = this.#text(input.token);
+        const token = String(input.token ?? '');
         sourceRequire(/^[^\s]+$/.test(token));
         if (operation === 'contains') return Boolean(node.classList?.contains(token));
-        const existed = node.hasAttribute?.('class') === true;
-        const previous = node.getAttribute?.('class');
-        const oldBytes = existed ? this.#byteLen(previous) : 0;
         let result;
         if (operation === 'add') {
           node.classList?.add(token);
@@ -649,13 +498,6 @@ export class DocumentRegistry {
         } else {
           throw sourceFault('UNSUPPORTED_RULE');
         }
-        const newBytes = node.hasAttribute?.('class') === true ? this.#byteLen(node.getAttribute('class')) : 0;
-        try { this.#adjust(entry.documentId, 0, newBytes - oldBytes); }
-        catch (error) {
-          if (existed) node.setAttribute?.('class', previous);
-          else node.removeAttribute?.('class');
-          throw error;
-        }
         return result;
       }
       default: throw sourceFault('UNSUPPORTED_RULE');
@@ -666,9 +508,5 @@ export class DocumentRegistry {
     this.#nodes.clear();
     this.#nodeIds = new WeakMap();
     this.#documents.clear();
-    this.#documentSizes.clear();
-    this.#documentBytes.clear();
-    this.#documentNodes = 0;
-    this.#domBytes = 0;
   }
 }

@@ -2,7 +2,7 @@
 
 ## 选择性与发现验收边界
 
-- `--site`、`--actions` 与 `--discover-only` 仅在 `--live` 下接受；`--kind cat` 也必须使用 `--live`。
+- LX、Cat 与 Reader 验收始终执行真实联网动作；可选 `--live` 仅为兼容既有命令，不改变验收模式。`--site`、`--actions` 与 `--discover-only` 可选择真实验收范围。
 - 仅执行发现时 `report.mode` 为 `live-discover-only`，不代表完整动作验收；跳过项分别通过 `skippedSites` 与 `skippedActions` 统计。
 - `--url` 输入在报告与 stdout 中以 `remote-<sha256前12位>.js` 哈希脱敏表示，严禁写出原始 URL。
 - `summary.discoveryModes` 汇总各来源的发现模式；`summary.panPlaceholders` 汇总动作结果中的网盘占位符数量。
@@ -26,15 +26,15 @@ node scripts/accept-sources.mjs --kind source --scripts <文件或目录绝对�
 ```
 
 - `--kind` 为 `lx`、`cat` 或 `source`，默认 `lx`；`--protocol` 仅用于 `--kind source`。
-- LX 默认只初始化，并注入明确拒绝全部外部请求的阻断 adapter；`--live` 不注入该 adapter，使用产品相同的受控网络路径。offline 与 live 分别记录，不能用合成响应冒充 live。
-- Cat 验收必须显式使用 `--live`。Cat 的受限 Node HTTP(S)、DNS 和 socket 能力是产品原生网络路径，不经过 LX 注入式 adapter；工具拒绝无法完整阻断这些能力的 offline 模式，不能把部分阻断报告成离线验收。
-- LX `--live` 调用每个 source 声明的 action；`search`／`musicSearch` 分别使用关键字、分页输入，不互相重写为别名。
+- LX 使用产品相同的受控网络路径；不提供离线阻断或合成 `NETWORK_ERROR` 模式。
+- Cat 使用产品真实 Node HTTP(S)、DNS 和 socket 能力。LX、Cat、Reader 均只在真实联网验收模式下运行。
+- LX 调用每个 source 声明的 action；`search`／`musicSearch` 分别使用关键字、分页输入，不互相重写为别名。
 - LX `--records` 是 site → 原始 `musicInfo` 的 JSON 映射；数组使用第一项。搜索实际返回的第一条记录可供同一 site 后续动作使用。
 - Cat 按 runtime 返回的每个 site/actions 建立记录，并优先执行 `init/home/homeVod/homeVideo/search/category/detail/play/proxy/report/watchReport`。home/search/category 的真实返回依次派生分类、详情和播放输入；不能派生的动作标记 `input_required`。未发现 action 时通常标记 `requires_diagnosis`；只有框架已提供完整注册路由清单、且同一脚本确有其他业务动作时，空路由配置项记为 `no_actions`，不虚构动作或算成业务通过。
 - Cat `category` 使用 `id/page/filter/filters`，`search` 使用 `wd/quick/page`；运行器按真实注册方法发送 POST 或 GET 等请求。`test/support/filters/thumb` 可使用空对象；未知扩展必须提供 `--records`，不能猜测空参数去执行账号或管理变更。
 - Cat `--records` 可按 `文件名或 stem → sites → siteId → actions → operation → payload` 提供实际扩展动作输入，也可直接使用根级 `siteId → operation → payload`。
 - 不制造其他平台的 ID，不以网络歌曲替代 `local` 输入，不将缺少输入写成已执行。特殊平台／扩展动作需要调用方提供其实际协议数据。
-- `--probe-media` 对 LX `musicUrl` 或 Cat `play` 返回的 HTTP(S) URL 发起有界字节探测；它不下载完整媒体，不证明整首播放或所有画质可用。
+- `--probe-media` 对 LX `musicUrl` 或 Cat `play` 返回的 HTTP(S) URL 发起有界字节探测；它不下载完整媒体，不证明整首播放或所有画质可用，无需额外 `--live`。
 - `--output` 必须是仓库 `tmp/` 内的绝对路径；默认报告为 `tmp/test-results/script-sources/acceptance.json`，运行中滚动替换。
 - 音乐/Cat 每份脚本使用独立临时 dataRoot；关闭运行器后递归清理。源码一次 raw PUT 登记完整候选，再以 sourceRevision 一次 JSON POST 导入/安装；源码必须非空，不设人为字节上限。调用和结果均直接 JSON/value，无大小分流、分片、Base64、TTL 或普通字节配额。中断上传不替换完整候选，前置字段/身份失败不消费，取入操作失败释放；原始源码和 source 规范化执行内容的身份不混淆。
 
@@ -49,7 +49,7 @@ node scripts/accept-reader-sources.mjs --scripts <文件或目录绝对路径> -
 - `--protocol auto|legado|qysg|cat` 保留协议检测／显式覆盖。该入口没有 `music`／`lx` 协议，LX 使用主入口。
 - 目录递归读取 `.js`、`.json`、`.html`／`.htm`，拒绝目录内的符号链接；单文件也可直接输入。`.js` 的 Spider 标记或 `export default` 识别为 portable CatVod，无法识别的 JS 必须明确协议，不猜成 LX 或 Cat Node。
 - `.json` 支持当前 Legado、轻悦时光对象／HTML 字符串和 portable Cat 对象；数组按独立来源拆分为 `<file>#<index>`。轻悦时光对象的 `html` 可以是带 `bookSourceName/bookSourceUrl` 的一个或多个空白分隔 HTTP(S) 候选 URL；识别与产品 importer 一致，允许 URL userinfo，真实认证失败仍按网络／HTTP 结果归因，凭据不进入报告。live 模式按实际响应重试候选，并使用最终 URL 解析相对脚本。来源定义文件的 `library.previewImport/import {url}` 下载限制仍由[书源仓库契约](source-library.md)规定。
-- 默认只进行读取、识别、初始化、卸载和清理，注入阻断网络 adapter；远程 HTML 在离线模式可能初始化失败。`--live` 执行全部声明动作。
+- 验收始终使用真实网络；读取、识别、初始化、卸载和清理后执行可获得输入的声明动作。远程 HTML 的候选下载及来源请求均走产品网络路径。
 - `--scripts`、`--records`、`--payload` 及显式 `--output` 使用绝对路径。Reader 从来源清单排除 records、报告及其 `.tmp` 文件，不把自己的输出重新识别为来源。
 - Reader 使用原 `records.source` 形状，按拆分来源身份优先、原文件相对名次之查找动作输入：
 
@@ -74,7 +74,7 @@ node scripts/accept-reader-sources.mjs --scripts <文件或目录绝对路径> -
 
 记录按整个来源条目选择，拆分条目存在时不合并原文件的 actions。Reader 从真实搜索／发现结果派生详情，再从详情派生目录、目录派生正文；`exploreKinds/explore/loginStatus/login/image` 等声明动作同样记录。portable CatVod 按 `init/home/homeVideo/category/search/detail/play/proxy/action/destroy` 排序，从真实返回派生播放和虚拟 proxy 输入。无法推导且没有显式输入的动作标记 `not_exercised`，live 模式返回非零，不制造 ID、账号或平台数据。
 
-Reader 的 `--probe-media` 同样要求 `--live`，只对 portable CatVod `play` 返回的 HTTP(S) URL 作有界探测；虚拟 proxy 由声明的 `proxy` 动作验收。
+Reader 的 `--probe-media` 只对 portable CatVod `play` 返回的 HTTP(S) URL 作有界探测；虚拟 proxy 由声明的 `proxy` 动作验收。
 
 ## 发布闭包
 
@@ -84,7 +84,7 @@ node scripts/accept-sources.mjs \
   --payload <common-native payload绝对路径> --live --probe-media
 ```
 
-`--payload` 从 complete manifest 定位公共模块，要求真实使用的 HTTP bootstrap/client/contracts、完整候选 owner、runtime-bridge 和业务包入口都在 manifest 中（含 `@meowfilm/storage` 的 `.` 与 `./native` 公开导出）；拒绝任何依赖解析到 payload 外。验收工具仍由仓库提供，不随应用发布。每次验收会话在内存生成独立身份，调用与源码路径和产品同为 HTTP；不新增密钥 CLI、反向存储 listener 或持久化凭据。音乐安装和 KV 使用验收会话自己的临时数据根，不读取用户安装目录。
+`--payload` 要求 `runtime-manifest.json` 标记 complete，并逐项验证 manifest 声明文件的路径与 SHA-256；模块解析 hook 拒绝依赖解析到 payload 外。验收工具仍由仓库提供，不随应用发布。每次验收会话在内存生成独立身份，调用与源码路径和产品同为 HTTP；不新增密钥 CLI、反向存储 listener 或持久化凭据。音乐安装和 KV 使用验收会话自己的临时数据根，不读取用户安装目录。
 
 Reader 所需公共入口为：
 
@@ -120,7 +120,7 @@ LX/Cat Node 保持 main 报告和以下分类：
 
 来源分类是依据有限诊断作出的归因，不是对第三方服务或脚本正确性的担保。宿主能力失败优先保留，不因同时出现上游错误而掩盖。
 
-产品 `onDiagnostic` 只提供稳定错误码／结构字段。验收工具显式启用 `onScriptError`，在回调内按本工具的规则分类原始消息，随即丢弃正文；普通产品运行不启用这个原文观察通道。初始化无论由 RPC 错误还是返回实例的 failed 状态失败，都保留原始 `code`，另记 `initializationFailure` 分类；不重试或改写成一次成功。没有因果网络证据的 `TIMEOUT` 保留 `requires_diagnosis`，不能自动归为上游失败。
+验收运行器启用产品 `debug`，从临时会话目录的结构化 JSONL 日志读取网络请求／响应与脚本异常事件进行归因；诊断文件只在本机临时会话期间存在，报告仅保留脱敏结构和固定分类。验收不使用生产模块的测试注入钩子。初始化无论由 RPC 错误还是返回实例的 failed 状态失败，都保留原始 `code`，另记 `initializationFailure` 分类；不重试或改写成一次成功。没有因果网络证据的 `TIMEOUT` 保留 `requires_diagnosis`，不能自动归为上游失败。
 
 Cat 已声明路由的 HTTP 404 不属于 `host_failure`；HTTP 500 也不自动证明上游失效。结合请求作用域网络记录及脚本脱敏诊断分类；服务 JSON 的 `message/msg/err/error` 等明确错误字段只贡献固定分类，包括 Axios 的 `ECONNABORTED` 超时，异常原文不进入报告。缺少证据时保留 `requires_diagnosis`。无正文成功响应记录为 `returned/empty`，不等同有有效搜索或播放数据。
 
@@ -145,8 +145,8 @@ Reader 保留原 schema 2、`runtime`、`protocolOverride`、`rows` 和汇总字
 | `cleanup_failure` | 卸载、关闭、profile、虚拟路由或物理任务回收失败 |
 | `not_exercised` | 无真实动作输入且无法从前序结果推导 |
 
-Reader 分别记录初始化、unload、close、文件字节是否变化、声明动作数和实际调用数。初始化失败、任一宿主／引擎／资源／清理失败、文件变化或 live 中有 `not_exercised` 均返回非零；初始化成功后的抛错仍计入失败，后续 close 成功不能抹去 unload 失败。live 中没有业务动作（空动作或只有 `init/destroy`）标记 `NO_BUSINESS_ACTIONS`／`engine_incompatible` 并返回非零；离线初始化不增加此门禁。
+Reader 分别记录初始化、unload、close、文件字节是否变化、声明动作数和实际调用数。初始化失败、任一宿主／引擎／资源／清理失败、文件变化或真实联网验收中有 `not_exercised` 均返回非零；初始化成功后的抛错仍计入失败，后续 close 成功不能抹去 unload 失败。真实联网验收中没有业务动作（空动作或只有 `init/destroy`）标记 `NO_BUSINESS_ACTIONS`／`engine_incompatible` 并返回非零。
 
 网络证据只用于已明确的 HTTP／网络失败归因；同一动作曾收到失败响应，不能把随后未知函数、任意脚本抛错或非法 guest 结果改判为上游失败。已归因的动作级上游或账号／地区配置失败会保留，但不算 `returned`。`NETWORK_ERROR/HTTP_ERROR/INVALID_RESPONSE` 的远程 HTML 初始化失败保留原始码并归为上游失败，仍返回非零。
 
-Reader 与 LX/Cat Node 采用相同的隐私要求：报告和标准输出只保留结构及固定分类，不保留正文、配置或完整 URL。离线初始化、合成夹具和真实联网业务动作是不同证据。
+Reader 与 LX/Cat Node 采用相同的隐私要求：报告和标准输出只保留结构及固定分类，不保留正文、配置或完整 URL。真实联网业务动作才构成外部来源验收证据。

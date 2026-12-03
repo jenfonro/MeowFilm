@@ -109,5 +109,11 @@
     "meow_audio_decoder_cancel",
     "meow_audio_decoder_resume",
     "meow_audio_decoder_destroy"
+  ],
+  "licenseFiles": [
+    "FFmpeg-IJG-NOTICE.txt",
+    "FFmpeg-LICENSE.md",
+    "FFmpeg-audio-NOTICES.txt",
+    "LGPL-2.1-only.txt"
   ]
 }

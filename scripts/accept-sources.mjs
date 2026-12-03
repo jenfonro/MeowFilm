@@ -2,9 +2,9 @@ import { randomUUID, createHash } from 'node:crypto';
 import { mkdir, readFile, readdir, stat, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { classifySourceFailure, sourceDiagnosticObservers } from './source-acceptance-diagnostics.mjs';
+import { classifySourceFailure } from './source-acceptance-diagnostics.mjs';
 import {
-  classifyJsonResponseBody, createReportWriter, loadAcceptanceHttp, preparePayloadRuntime, probeMedia,
+  createReportWriter, loadAcceptanceHttp, preparePayloadRuntime, probeMedia,
 } from './accept-common.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -28,8 +28,6 @@ if (options.kind === 'source') {
   if (!options.url && !options.scripts) throw new Error('Specify --scripts or --url');
   if (options.url) { const parsed = new URL(options.url); if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('--url must use http or https'); }
   if (options.protocol !== undefined) throw new Error('--protocol requires --kind source');
-  if (options.kind === 'cat' && !options.live) throw new Error('Cat acceptance requires --live');
-  if (options.probeMedia && !options.live) throw new Error('Media probing requires --live');
   const output = options.output ?? defaultOutput;
   if (!isAbsolute(output)) throw new Error('Acceptance output must be absolute');
   const outputDelta = relative(join(root, 'tmp'), output);
@@ -39,13 +37,7 @@ if (options.kind === 'source') {
   let hook;
   if (options.payload) {
     const entry = `app/modules/${moduleFile}`;
-    const required = [entry, ...(options.kind === 'cat' ? ['app/modules/cat-probe.mjs'] : []),
-      'app/bootstrap.mjs', 'app/contracts.mjs',
-      'app/modules/source-candidates.mjs', 'node_modules/@meowfilm/runtime-bridge/src/index.js',
-      'node_modules/@meowfilm/script-host/src/index.js',
-      'node_modules/@meowfilm/storage/src/engine/database.js',
-      'node_modules/@meowfilm/storage/src/native-storage.js'];
-    const prepared = await preparePayloadRuntime(options.payload, required);
+    const prepared = await preparePayloadRuntime(options.payload);
     modulePath = join(prepared.payloadRoot, entry);
     hook = prepared.hook;
   }
@@ -77,9 +69,8 @@ if (options.kind === 'source') {
   const createCatScriptModule = runtimeModule.createCatScriptModule;
 
   const runtimeDirectory = dirname(dirname(modulePath));
-  const openAcceptanceHttp = await loadAcceptanceHttp(runtimeDirectory, Boolean(options.payload));
-  const openHttp = module => openAcceptanceHttp(module, { useAssemble: true });
-  const report = { kind: options.kind, mode: options.discoverOnly && options.live ? 'live-discover-only' : options.live ? 'live' : 'offline-init', modulePath, rows: [] };
+  const openHttp = await loadAcceptanceHttp(runtimeDirectory, Boolean(options.payload));
+  const report = { kind: options.kind, mode: options.discoverOnly ? 'live-discover-only' : 'live', modulePath, rows: [] };
   const saveReport = createReportWriter(output, report);
 
   function describe(value, action) {
@@ -189,37 +180,9 @@ if (options.kind === 'source') {
     const row = { file, actions: [] };
     let startupAuditEnd = 0, startupDiagnosticsEnd = 0;
     const startupPending = new Set();
-    const { createNodeNetwork, createScriptHost, ScriptHostError } = await import(pathToFileURL(
-      options.payload ? join(options.payload, 'node_modules/@meowfilm/script-host/src/index.js')
-        : join(root, 'packages/script-host/src/index.js')).href);
-    const network = createNodeNetwork();
-    const temporary = join(root, 'tmp/test-results/script-sources');
-    await mkdir(temporary, { recursive: true });
-    const dataRoot = await mkdtemp(join(temporary, 'lx-runtime-'));
-    const module = createMusicScriptModule({
-      dataRoot,
-      hostFactory: input => createScriptHost({ ...input, ...sourceDiagnosticObservers(diagnostics) }),
-      network: async input => {
-        const event = { requestId: input.scope.requestId, siteId: input.scope.siteId,
-          mode: options.live ? 'live' : 'blocked', finished: false };
-        audit.push(event);
-        try {
-          if (!options.live) throw new ScriptHostError('NETWORK_ERROR');
-          const reply = await network(input);
-          event.statusCode = reply.statusCode;
-          classifyJsonResponseBody(
-            reply.body,
-            event,
-            /密钥.*(?:无效|缺失|错误|过期)|(?:invalid|missing|expired).*api.?key|api.?key.*(?:required|missing|invalid)|token.*(?:expired|invalid)/i,
-          );
-          return reply;
-        } catch (error) { event.code = error.code ?? 'NETWORK_ERROR'; throw error; }
-        finally { event.finished = true; }
-      },
-    });
     let transport;
     try {
-      transport = await openHttp(module);
+      transport = await openHttp(input => createMusicScriptModule(input), { audit, diagnostics });
       const rpc = (name, params) => transport.client.call(`music.script.${name}`, params);
       const bytes = await readFile(join(directory, file));
       const installationId = randomUUID();
@@ -245,7 +208,7 @@ if (options.kind === 'source') {
       const selectedSites = options.site ? allSites.filter(([site]) => options.site.split(',').includes(site)) : allSites;
       if (options.site && !selectedSites.length) { process.stderr.write(`Error: No matching site: ${options.site}\n`); process.exitCode = 1; return; }
       let skippedActions = 0;
-      if (options.live && !options.discoverOnly) {
+      if (!options.discoverOnly) {
         for (const [siteId, cap] of selectedSites) {
           let recording = Array.isArray(records[siteId]) ? records[siteId][0] : records[siteId];
           const actions = [...cap.actions].sort((a, b) =>
@@ -260,7 +223,7 @@ if (options.kind === 'source') {
             }
             const before = audit.length, beforeDiagnostic = diagnostics.length, began = Date.now();
             const payload = search ? { keyword: '海阔天空', page: 1, limit: 10, pagesize: 10 }
-              : { musicInfo: recording, ...(operation === 'musicUrl' ? { quality:
+              : { musicInfo: recording, ...(operation === 'musicUrl' ? { type:
                 cap.qualitys.includes('128k') ? '128k' : cap.qualitys[0] ?? null } : {}) };
             const reply = await rpc('invoke', { installationId, siteId, operation, payload });
             entry.elapsedMs = Date.now() - began;
@@ -289,12 +252,8 @@ if (options.kind === 'source') {
       if (!unloaded.ok) row.unloadCode = unloaded.code;
     } catch (error) { row.initialization = 'failed'; row.code = error.code ?? 'HOST_ERROR'; }
     finally {
-      try {
-        const close = await module.close();
-        row.cleanup = close.ok ? 'complete' : close.code;
-      } catch (error) { row.cleanup = error.code ?? 'SCRIPT_CLEANUP'; }
-      try { await transport?.close(); } catch (error) { row.cleanup = error.code ?? 'SCRIPT_CLEANUP'; }
-      await rm(dataRoot, { recursive: true, force: true });
+      try { await transport?.close(); row.cleanup = 'complete'; }
+      catch (error) { row.cleanup = error.code ?? 'SCRIPT_CLEANUP'; }
       if (row.initialization === 'ready') {
         row.backgroundNetwork = audit.filter((event, index) => event.requestId === null &&
           (index >= startupAuditEnd || startupPending.has(event)))
@@ -320,37 +279,9 @@ if (options.kind === 'source') {
     const row = { file, actions: [] };
     let initializationAuditEnd, initializationDiagnosticsEnd, initializationNetwork;
     let progressAt = Date.now();
-    let dataRoot, module, instance, transport;
-    const { createCatRuntime } = await import(pathToFileURL(
-      options.payload ? join(options.payload, 'node_modules/@meowfilm/script-host/src/index.js')
-        : join(root, 'packages/script-host/src/index.js')).href);
-    const pendingNetwork = new Map();
-    const observeNetwork = input => {
-      const key = `${input.scope.installationId}/${input.scope.generation}/${input.networkId}`;
-      if (input.phase === 'request') {
-        const event = { requestId: input.scope.requestId, siteId: input.scope.siteId,
-          mode: 'live', finished: false };
-        audit.push(event);
-        pendingNetwork.set(key, event);
-        return;
-      }
-      const event = pendingNetwork.get(key);
-      if (!event) return;
-      if (input.phase === 'response') event.statusCode = input.statusCode;
-      else if (input.phase === 'error') event.code = input.code;
-      event.finished = true;
-      pendingNetwork.delete(key);
-    };
+    let instance, transport;
     try {
-      const temporary = join(root, 'tmp/test-results/script-sources');
-      await mkdir(temporary, { recursive: true });
-      dataRoot = await mkdtemp(join(temporary, 'cat-runtime-'));
-      module = createCatScriptModule({
-        dataRoot,
-        runtimeFactory: input => createCatRuntime({ ...input, onNetwork: observeNetwork,
-          ...sourceDiagnosticObservers(diagnostics) }),
-      });
-      transport = await openHttp(module);
+      transport = await openHttp(input => createCatScriptModule(input), { audit, diagnostics });
       const rpc = (name, params = {}) => transport.client.call(`cat.script.${name}`, params);
       const bytes = await readFile(join(directory, file));
       const uploaded = await transport.client.upload('cat', id, 1, bytes);
@@ -393,7 +324,7 @@ if (options.kind === 'source') {
             reason: observedEmpty ? 'no_registered_actions' : 'actions_undiscovered' });
           continue;
         }
-        if (!options.live || options.discoverOnly) { skippedSites++; skippedActions += actions.length; continue; }
+        if (options.discoverOnly) { skippedSites++; skippedActions += actions.length; continue; }
         const state = {};
         for (const operation of actions) {
           if (options.actions && !options.actions.split(',').includes(operation)) { skippedActions++; continue; }
@@ -447,14 +378,9 @@ if (options.kind === 'source') {
         diagnostics.slice(0, initializationDiagnosticsEnd ?? diagnostics.length));
     } finally {
       try {
-        await module?.close();
+        await transport?.close();
         row.cleanup = 'complete';
       } catch (error) { row.cleanup = error.code ?? 'SCRIPT_CLEANUP'; }
-      try { await transport?.close(); } catch (error) { row.cleanup = error.code ?? 'SCRIPT_CLEANUP'; }
-      if (dataRoot) {
-        try { await rm(dataRoot, { recursive: true, force: true }); }
-        catch { row.cleanup = 'SCRIPT_CLEANUP'; }
-      }
       row.initializationNetwork = initializationNetwork ?? audit.slice(0, initializationAuditEnd ?? audit.length)
         .map(({ finished, statusCode, code }) =>
           ({ state: finished ? 'completed' : 'pending', statusCode, code }));
@@ -489,6 +415,7 @@ if (options.kind === 'source') {
         Object.values(row.capabilities ?? {}).reduce((count, cap) => count + cap.actions.length, 0), 0),
       invokedActions: report.rows.flatMap(row => row.actions).filter(action => action.elapsedMs !== undefined).length,
       returned: report.rows.flatMap(row => row.actions).filter(action => action.state === 'returned').length,
+      unsupportedActions: report.rows.flatMap(row => row.actions).filter(action => action.state === 'unsupported').length,
       upstreamFailures: report.rows.flatMap(row => row.actions).filter(action => action.state === 'upstream_failure').length,
       requiresDiagnosis: report.rows.flatMap(row => row.actions).filter(action => action.state === 'requires_diagnosis').length,
       sitesWithoutActions: report.rows.flatMap(row => row.actions).filter(action => action.state === 'no_actions').length,

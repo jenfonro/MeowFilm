@@ -137,7 +137,7 @@ export async function packagePlatformRuntime({
     manifest.relocations = [];
     save();
     const occupied = inventory(output).occupied;
-    const sourceTree = discoverRuntimeSource(root, platform).platform;
+    const sourceTree = discoverRuntimeSource(root, platform, product).platform;
     function appendFile(filePath, bytes, documentation = false) {
       safeRelative(filePath);
       assertOutput();

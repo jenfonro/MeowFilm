@@ -17,8 +17,6 @@
 namespace meow {
 namespace {
 constexpr size_t kBlock = 64 * 1024;
-constexpr size_t kMaxRandomBytes = 16 * 1024 * 1024;
-constexpr size_t kMaxInflateBytes = 64 * 1024 * 1024;
 template<class T, auto Free> using Owned = std::unique_ptr<T, decltype(Free)>;
 OSSL_LIB_CTX* CryptoContext() {
   static Owned<OSSL_LIB_CTX, OSSL_LIB_CTX_free> context(OSSL_LIB_CTX_new(), OSSL_LIB_CTX_free);
@@ -200,7 +198,7 @@ Value NativeAlgorithm(const std::string& op, const Value& args, const std::funct
     return Decode(data, Encoding(args.At(1)), index(2, 0), index(3, data.size()), cancel);
   }
   if (op == "random") {
-    uint64_t size = args.At(0).Integer(); Check(size <= kMaxRandomBytes, "RESOURCE_LIMIT");
+    uint64_t size = args.At(0).Integer();
     Bytes out(static_cast<size_t>(size));
     for (size_t i = 0; i < out.size();) {
       cancel(); size_t n = std::min(kBlock, out.size() - i);
@@ -299,7 +297,6 @@ Value NativeAlgorithm(const std::string& op, const Value& args, const std::funct
         int result = isInflate ? ::inflate(&stream, Z_NO_FLUSH)
           : ::deflate(&stream, offset == data.size() ? Z_FINISH : Z_NO_FLUSH);
         size_t written = block.size() - stream.avail_out;
-        if (isInflate) Check(written <= kMaxInflateBytes - out.size(), "RESOURCE_LIMIT");
         out.insert(out.end(), block.data(), block.data() + written);
         if (result == Z_STREAM_END) break;
         if (result == Z_MEM_ERROR) throw Fault("RESOURCE_LIMIT");

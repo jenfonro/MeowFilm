@@ -155,7 +155,6 @@ export function kuwoLyrics(bytes) {
     integer(line.at + duration);
     return `[${line.at},${duration}]` + words.map(word => `(${line.at + word.start},${word.duration},0)${word.text}`).join('');
   });
-  if (!lines.length) fail('INVALID_RESPONSE');
   return { text: offset + converted.join('\n'),
     translation: translations.length ? offset + translations.map(line =>
       stamp(line.at) + literal(entities(line.text.replace(/<(-?\d+),(-?\d+)(?:,-?\d+)?>/g, '')))).join('\n') : '', romanization: '' };
@@ -201,6 +200,5 @@ export async function miguLyrics(bytes, signal) {
       return `(${at},${length},0)` + text;
     }).join('');
   }).filter(Boolean);
-  if (!lines.length) fail('INVALID_RESPONSE');
   return lines.join('\n');
 }

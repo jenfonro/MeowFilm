@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { compareCandidates } from './policy.js';
-import { providerFamily } from './rules.js';
+import { providerFamily, qualityKey } from './rules.js';
 import { parseShare } from '@meowfilm/runtime-bridge/pan-resource';
 import { clone, codeOf, fail, fields, identity, isIdentifier, object, requireValue, text } from './identity.js';
-import { cancelled, manualIdentity, replaceLine, samePlayIntent } from './session-helpers.js';
+import { manualIdentity, replaceLine, samePlayIntent } from './session-helpers.js';
 
 function sourceLabel(candidate) {
   const site = text(candidate?.source?.name) || text(candidate?.source?.key);
@@ -24,28 +24,28 @@ function isUnexpandedHostedShare(candidate) {
   return Boolean(candidate?.share && parseShare(candidate.playId) !== null);
 }
 
-export function createSessionSelection(ctx) {
-  const { data, library, streamCleaner, debug } = ctx;
+export function createSessionSelection({ runtime, metadata, candidates, browsing }) {
+  const { data, library, streamCleaner, debug } = runtime;
 
-  async function expandResultLines(session, result, detail, generation, preferredLineId = null) {
+  async function expandResultLines(session, result, detail, token, preferredLineId = null) {
     const indices = detail.lines.map((_, idx) => idx);
     if (preferredLineId !== null && preferredLineId !== undefined) {
       indices.sort((a, b) =>
         Number(detail.lines[b]?.id === preferredLineId) - Number(detail.lines[a]?.id === preferredLineId));
     }
     for (const index of indices) {
-      if (!ctx.valid(session, generation)) return false;
+      if (!runtime.isActive(session, 'playback', token)) return false;
       const line = result.baseDetail?.lines[index] ?? detail.lines[index];
       if (!line) continue;
-      if (session.playIntent.sourceFilter?.lineId !== undefined && line.id !== session.playIntent.sourceFilter.lineId) {
+      if (session.playback.playIntent.sourceFilter?.lineId !== undefined && line.id !== session.playback.playIntent.sourceFilter.lineId) {
         continue;
       }
       // Pre-filter blocked lines BEFORE issuing pan-list expand I/O!
-      if (ctx.candidates.isLineBlocked(session, result.source.key, result.source.detailId, line.id)) {
+      if (candidates.isLineBlocked(session, result.source.key, result.source.detailId, line.id)) {
         continue;
       }
-      if (session.constraint.action === 'pan' && providerFamily(line.provider) &&
-          providerFamily(line.provider) !== providerFamily(session.constraint.provider)) {
+      if (session.playback.constraint.action === 'pan' && providerFamily(line.provider) &&
+          providerFamily(line.provider) !== providerFamily(session.playback.constraint.provider)) {
         continue;
       }
       if (line.expanded || !line.episodes.some(item =>
@@ -53,136 +53,137 @@ export function createSessionSelection(ctx) {
         continue;
       }
       try {
-        const expanded = await ctx.runIO(session, generation, result.source, {
+        const expanded = await runtime.runIO(session, token, result.source, {
           accountProviders: line.episodes.map(item => item.share?.provider ?? item.provider ?? line.provider),
-        }, () => data.expand(result.source, line, { canSchedule: () => ctx.valid(session, generation) }));
-        if (!ctx.valid(session, generation)) return false;
+        }, () => data.expand(result.source, line, { canSchedule: () => runtime.isActive(session, 'playback', token) }));
+        if (!runtime.isActive(session, 'playback', token)) return false;
         const currentIndex = detail.lines.findIndex(value => value.id === line.id);
         if (currentIndex < 0) continue;
         detail = replaceLine(result, detail, currentIndex, expanded);
-        await ctx.candidates.ensureRecognized(session, result, 'playback');
-        if (!ctx.valid(session, generation)) return false;
-        ctx.publish(session);
-        if (await tryCandidate(session, generation, { refresh: session.refreshResolution })) return true;
+        await candidates.ensureRecognized(session, result, 'playback');
+        if (!runtime.isActive(session, 'playback', token)) return false;
+        runtime.publish(session);
+        if (await tryCandidate(session, token, { refresh: session.playback.refreshResolution })) return true;
       } catch (error) {
-        if (ctx.valid(session, generation)) {
-          result.error = session.selectionError = codeOf(error);
-          ctx.publish(session);
+        if (runtime.isActive(session, 'playback', token)) {
+      result.error = session.playback.selectionError = codeOf(error);
+          runtime.publish(session);
         }
       }
     }
     return false;
   }
 
-  async function installResolved(session, candidate, descriptor, play, generation, {
+  async function installResolved(session, candidate, descriptor, cleaned, token, {
     explicit = false, position, paused,
   } = {}) {
-    if (!ctx.valid(session, generation)) return false;
+    if (!runtime.isActive(session, 'playback', token)) { cleaned.release(); return false; }
+    const { play } = cleaned;
     // Update session affinity so subsequent episodes prefer the same (source, line) seamlessly!
-    session.affinity = {
+    session.playback.affinity = {
       sourceKey: candidate.source.key,
       detailId: candidate.detailId ?? candidate.source.detailId,
       lineId: candidate.lineId,
     };
-    session.currentSource = { ...session.affinity };
-    if (candidate.episode !== undefined && candidate.episode > 0 && session.kind === 'tv') {
-      session.playIntent = {
-        ...session.playIntent,
+    session.playback.currentSource = { ...session.playback.affinity };
+    if (candidate.episode !== undefined && candidate.episode > 0 && session.identity.kind === 'tv') {
+      session.playback.playIntent = {
+        ...session.playback.playIntent,
         kind: 'tv',
-        season: candidate.season ?? session.playIntent.season ?? 1,
+        season: candidate.season ?? session.playback.playIntent.season ?? 1,
         episode: candidate.episode,
         ...(candidate.globalEpisode !== undefined ? { globalEpisode: candidate.globalEpisode } : {}),
       };
     }
 
-    const continuation = samePlayIntent(session.activePlayIntent, session.playIntent);
+    const continuation = samePlayIntent(session.playback.activePlayIntent, session.playback.playIntent);
 
-    const previous = session.current;
+    const previous = session.playback.current;
     if (previous) {
-      ctx.lifecycle?.report(session, 'stopped', previous, true);
-      try { await ctx.lifecycle?.saveHistory(session, previous); }
-      catch (error) { session.reportError = codeOf(error); }
-      if (!ctx.valid(session, generation)) return false;
+      await runtime.onReplacingCurrent(session, previous);
+      previous.release?.();
+      if (!runtime.isActive(session, 'playback', token)) { cleaned.release?.(); return false; }
     }
     const occurrenceId = randomUUID();
-    session.current = {
+    session.playback.current = {
       id: occurrenceId,
       occurrenceId,
       candidate,
       descriptor,
       play,
-      generation,
+      token,
+      release: cleaned.release,
       explicit,
-      intent: clone(session.playIntent),
+      intent: clone(session.playback.playIntent),
       position: position !== undefined ? position
-        : continuation ? session.position
-        : (!session.resumeCandidateId || session.resumeCandidateId === candidate.id ? session.resumePosition : 0),
-      paused: paused !== undefined ? paused : continuation ? session.paused : false,
+        : continuation ? session.playback.position
+        : (!session.playback.resumeCandidateId || session.playback.resumeCandidateId === candidate.id ? session.playback.resumePosition : 0),
+      paused: paused !== undefined ? paused : continuation ? session.playback.paused : false,
     };
-    session.lastFailed = null;
-    session.activePlayIntent = clone(session.playIntent);
-    session.position = session.current.position;
-    session.paused = session.current.paused;
-    session.duration = 0;
-    session.stage = 'playing';
-    session.error = null;
+    session.playback.lastFailed = null;
+    session.playback.activePlayIntent = clone(session.playback.playIntent);
+    session.playback.position = session.playback.current.position;
+    session.playback.paused = session.playback.current.paused;
+    session.playback.duration = 0;
+    session.playback.stage = 'playing';
+    session.playback.error = null;
     debug?.emit({
       level: 'info', cat: 'film-playback', sub: 'film.playback', event: 'playback.resolved',
       data: {
-        sessionId: session.id, occurrenceId, candidateId: candidate.id,
-        sourceKey: candidate.source.key, provider: candidate.panProvider ?? candidate.provider ?? null,
+        sessionId: session.identity.id, occurrenceId, candidateId: candidate.id,
+        sourceKey: candidate.source.key, provider: candidate.panProvider ?? null,
         quality: candidate.quality ?? null, explicit, continuation,
       },
     });
-    ctx.publish(session);
+    runtime.publish(session);
     return true;
   }
 
-  async function tryCandidate(session, generation, { affinityOnly = false, refresh = false,
+  async function tryCandidate(session, token, { affinityOnly = false, refresh = false,
     skipCandidateIds = [] } = {}) {
     const attempted = new Set(skipCandidateIds);
-    const multiSeason = ctx.browsing.isMultiSeasonSession(session);
-    const preferSeason = session.playIntent.season ?? 0;
+    const multiSeason = browsing.isMultiSeasonSession(session);
+    const preferSeason = session.playback.playIntent.season ?? 0;
 
-    while (ctx.valid(session, generation)) {
-      let candidate = session.explicitCandidateId ? session.candidates.get(session.explicitCandidateId) : null;
+    while (runtime.isActive(session, 'playback', token)) {
+      let candidate = session.playback.explicitCandidateId ? session.candidates.items.get(session.playback.explicitCandidateId) : null;
       const explicit = Boolean(candidate);
-      if (candidate && !ctx.candidates.candidateAllowed(session, candidate, { explicit, intent: session.playIntent })) {
+      if (candidate && !candidates.candidateAllowed(session, candidate, { explicit, intent: session.playback.playIntent })) {
         candidate = null;
       }
-      if (session.explicitCandidateId && !candidate) return false;
+      if (session.playback.explicitCandidateId && !candidate) return false;
 
       if (!candidate) {
-        const available = [...session.candidates.values()].filter(value =>
+        const available = [...session.candidates.items.values()].filter(value =>
           !attempted.has(value.id) &&
-          !session.excluded.has(value.id) &&
-          !(value.fileIdentity && session.excluded.has(value.fileIdentity)) &&
-          ctx.candidates.candidateAllowed(session, value));
+          !session.candidates.excluded.has(value.id) &&
+          !(value.fileIdentity && session.candidates.excluded.has(value.fileIdentity)) &&
+          candidates.candidateAllowed(session, value));
 
-        const filtered = affinityOnly && session.affinity
+        const filtered = affinityOnly && session.playback.affinity
           ? available.filter(value =>
-            value.source.key === session.affinity.sourceKey &&
-            (value.detailId ?? value.source.detailId) === session.affinity.detailId &&
-            (session.affinity.lineId === undefined || value.lineId === session.affinity.lineId))
+            value.source.key === session.playback.affinity.sourceKey &&
+            (value.detailId ?? value.source.detailId) === session.playback.affinity.detailId &&
+            (session.playback.affinity.lineId === undefined || value.lineId === session.playback.affinity.lineId))
           : available;
 
         filtered.sort((a, b) => {
-          if (session.resumeCandidateId) {
-            const rDiff = Number(b.id === session.resumeCandidateId) - Number(a.id === session.resumeCandidateId);
+          if (session.playback.resumeCandidateId) {
+            const rDiff = Number(b.id === session.playback.resumeCandidateId) - Number(a.id === session.playback.resumeCandidateId);
             if (rDiff) return rDiff;
           }
           // Context affinity: keep continuous playback on the same (source, line) when default constraint!
-          if (session.affinity && session.constraint.action === 'default') {
-            const sameLine = c => c.source.key === session.affinity.sourceKey &&
-              (c.detailId ?? c.source.detailId) === session.affinity.detailId &&
-              (session.affinity.lineId === undefined || c.lineId === session.affinity.lineId);
+          if (session.playback.affinity && session.playback.constraint.action === 'default') {
+            const sameLine = c => c.source.key === session.playback.affinity.sourceKey &&
+              (c.detailId ?? c.source.detailId) === session.playback.affinity.detailId &&
+              (session.playback.affinity.lineId === undefined || c.lineId === session.playback.affinity.lineId);
             const aAff = Number(sameLine(a)), bAff = Number(sameLine(b));
             if (aAff !== bAff) return bAff - aAff;
           }
           return compareCandidates(a, b, {
-            preferences: ctx.preferences(),
-            constraint: session.constraint,
-            current: session.current?.candidate ?? session.actionCurrent,
+            preferences: runtime.preferences(),
+            constraint: session.playback.constraint,
+            current: session.playback.current?.candidate ?? session.playback.actionCurrent,
             multiSeason,
             preferSeason,
           });
@@ -190,97 +191,91 @@ export function createSessionSelection(ctx) {
         candidate = filtered[0];
       }
 
-      if (!ctx.valid(session, generation)) return false;
-      session.explicitCandidateId = null;
+      if (!runtime.isActive(session, 'playback', token)) return false;
+      session.playback.explicitCandidateId = null;
       if (!candidate) return false;
-      if (!ctx.currentSource(session, candidate.source)) {
+      if (!runtime.currentSource(session, candidate.source)) {
         attempted.add(candidate.id);
         continue;
       }
 
-      session.stage = 'resolving'; session.error = null; ctx.publish(session);
+      session.playback.stage = 'resolving'; session.playback.error = null; runtime.publish(session);
       try {
-        const resolved = await ctx.runIO(session, generation, candidate.source, candidate, async () => {
-          if (refresh) await data.invalidateResolvedAddress(candidate, { canSchedule: () => ctx.valid(session, generation) });
-          const descriptor = await data.resolve(candidate, { canSchedule: () => ctx.valid(session, generation) });
-          if (!ctx.candidates.candidateAllowed(session, candidate, { explicit })) {
+        const resolved = await runtime.runIO(session, token, candidate.source, candidate, async () => {
+          if (refresh) await data.invalidateResolvedAddress(candidate, { canSchedule: () => runtime.isActive(session, 'playback', token) });
+          const descriptor = await data.resolve(candidate, { canSchedule: () => runtime.isActive(session, 'playback', token) });
+          if (!candidates.candidateAllowed(session, candidate, { explicit })) {
             return false;
           }
-          if (!ctx.valid(session, generation)) return false;
-          const play = await streamCleaner.cleanPlayPayload(descriptor, { scope: descriptor.scope });
-          if (!ctx.valid(session, generation)) return false;
-          return installResolved(session, candidate, descriptor, play, generation, {
-            explicit, paused: session.requestedPaused,
+          if (!runtime.isActive(session, 'playback', token)) return false;
+          const cleaned = await streamCleaner.cleanPlayPayload(descriptor, { scope: descriptor.scope });
+          if (!runtime.isActive(session, 'playback', token)) { cleaned.release(); return false; }
+          return installResolved(session, candidate, descriptor, cleaned, token, {
+            explicit, paused: session.playback.requestedPaused,
           });
         });
         if (resolved) return true;
         attempted.add(candidate.id);
       } catch (error) {
-        if (!ctx.valid(session, generation)) return false;
-        session.lastFailed = {
+        if (!runtime.isActive(session, 'playback', token)) return false;
+        session.playback.lastFailed = {
           candidate,
-          intent: clone(session.playIntent),
-          position: session.current?.candidate.id === candidate.id ? session.position : session.resumePosition,
-          paused: session.paused,
+          intent: clone(session.playback.playIntent),
+          position: session.playback.current?.candidate.id === candidate.id ? session.playback.position : session.playback.resumePosition,
+          paused: session.playback.paused,
         };
-        ctx.excluded(session, candidate);
-        session.selectionError = codeOf(error);
-        ctx.publish(session);
+        runtime.excluded(session, candidate);
+        session.playback.selectionError = codeOf(error);
+        runtime.publish(session);
       }
     }
     return false;
   }
 
-  async function consumeResult(session, result, generation, preferredLineId = null) {
-    if (!ctx.valid(session, generation) || !result || !ctx.currentSource(session, result.source)) return false;
+  async function consumeResult(session, result, token, preferredLineId = null) {
+    if (!runtime.isActive(session, 'playback', token) || !result || !runtime.currentSource(session, result.source)) return false;
     if (result.source.engine === 'pan') return false;
-    const detail = await ctx.candidates.loadDetail(session, result, generation, false, false);
-    if (!detail || !ctx.valid(session, generation)) return false;
+    const detail = await candidates.loadDetail(session, result, token, false, false);
+    if (!detail || !runtime.isActive(session, 'playback', token)) return false;
     const skipCandidateIds = (result.recognitionCache?.candidates ?? [])
       .filter(isUnexpandedHostedShare).map(candidate => candidate.id);
-    if (await tryCandidate(session, generation, { refresh: session.refreshResolution, skipCandidateIds })) return true;
-    return expandResultLines(session, result, detail, generation, preferredLineId);
+    if (await tryCandidate(session, token, { refresh: session.playback.refreshResolution, skipCandidateIds })) return true;
+    return expandResultLines(session, result, detail, token, preferredLineId);
   }
 
   async function manualOutcome(row, error) {
-    if (error && cancelled(error)) return;
-    await library.update(document => {
-      const entry = document.manual.find(item => item?.id === row.id);
-      if (!entry || entry.enabled === false || manualIdentity(entry) !== manualIdentity(row)) return;
-      entry.failureCount = error ? entry.failureCount + 1 : 0;
-      if (entry.autoDisable && entry.failureCount >= 3) entry.enabled = false;
-    });
+    await library.recordManualOutcome(row, error);
   }
 
-  async function tryHistoryShareBootstrap(session, savedHistory, generation) {
+  async function tryHistoryShareBootstrap(session, savedHistory, token) {
     if (!savedHistory?.share?.provider || !savedHistory.share.url) return false;
-    if (ctx.candidates.isLineBlocked(session, savedHistory.sourceKey, savedHistory.detailId, savedHistory.lineId)) {
+    if (candidates.isLineBlocked(session, savedHistory.sourceKey, savedHistory.detailId, savedHistory.lineId)) {
       return false;
     }
     const source = savedHistory.sourceKey?.startsWith('manual:')
       ? { key: savedHistory.sourceKey, engine: 'pan', name: savedHistory.lineLabel || '历史网盘', detailId: savedHistory.detailId }
-      : session.sources.find(s => s.key === savedHistory.sourceKey);
-    if (!source || (source.engine !== 'pan' && !ctx.smartSourceAllowed(session, source))) return false;
+      : session.candidates.sources.find(s => s.key === savedHistory.sourceKey);
+    if (!source || (source.engine !== 'pan' && !runtime.smartSourceAllowed(session, source))) return false;
 
     try {
-      const line = await ctx.runIO(session, generation, source, { provider: savedHistory.share.provider }, () =>
+      const line = await runtime.runIO(session, token, source, { provider: savedHistory.share.provider }, () =>
         data.expand({ ...source, detailId: savedHistory.detailId }, {
           id: savedHistory.lineId,
           label: savedHistory.lineLabel || savedHistory.share.provider,
           provider: savedHistory.share.provider,
           episodes: [{
             id: savedHistory.lineId,
-            name: savedHistory.title || session.fallbackTitle,
+            name: savedHistory.title || session.identity.fallbackTitle,
             share: { ...savedHistory.share },
           }],
-        }, { canSchedule: () => ctx.valid(session, generation) }));
-      if (!ctx.valid(session, generation)) return false;
+        }, { canSchedule: () => runtime.isActive(session, 'playback', token) }));
+      if (!runtime.isActive(session, 'playback', token)) return false;
 
-      await ctx.candidates.addResults(session, source, [{ id: savedHistory.detailId, title: savedHistory.title }], {
+      await candidates.addResults(session, source, [{ id: savedHistory.detailId, title: savedHistory.title }], {
         kind: 'linked',
-        admitted: () => ctx.valid(session, generation),
+        admitted: () => runtime.isActive(session, 'playback', token),
       });
-      const result = session.results.find(r => r.source.key === source.key && r.source.detailId === savedHistory.detailId);
+      const result = session.candidates.results.find(r => r.source.key === source.key && r.source.detailId === savedHistory.detailId);
       if (!result) return false;
       result.linkedHistory = true;
       if (!result.detail) {
@@ -291,33 +286,35 @@ export function createSessionSelection(ctx) {
         if (idx >= 0) replaceLine(result, result.detail, idx, line);
         else result.detail = { ...result.detail, lines: [line, ...result.detail.lines] };
       }
-      await ctx.candidates.ensureRecognized(session, result, 'playback');
-      if (!ctx.valid(session, generation)) return false;
-      return await tryCandidate(session, generation, { refresh: session.refreshResolution });
-    } catch {
+      await candidates.ensureRecognized(session, result, 'playback');
+      if (!runtime.isActive(session, 'playback', token)) return false;
+      return await tryCandidate(session, token, { refresh: session.playback.refreshResolution });
+    } catch (error) {
+      debug?.emit({ level: 'warn', cat: 'film-playback', sub: 'film.playback', event: 'playback.history-restore-failed',
+        data: { sessionId: session.identity.id, error: codeOf(error) } });
       return false;
     }
   }
 
-  async function run(session, generation) {
+  async function run(session, token) {
     try {
-      await session.initialization;
-      if (!ctx.valid(session, generation)) return;
-      if (session.noSources) {
-        session.stage = 'unavailable'; session.error = 'NO_VIDEO_SOURCES'; ctx.publish(session); return;
+      await session.entry.initialization;
+      if (!runtime.isActive(session, 'playback', token)) return;
+      if (session.candidates.noSources) {
+        session.playback.stage = 'unavailable'; session.playback.error = 'NO_VIDEO_SOURCES'; runtime.publish(session); return;
       }
-      ctx.metadata.requireFreshMetadata(session);
+      metadata.requireFreshMetadata(session);
 
       // Direct file click or single-site Category entry (before user clicks "加载更多"):
-      if (session.playIntent.mode === 'direct' || session.playIntent.sourceFilter) {
-        if (await tryCandidate(session, generation, { refresh: session.refreshResolution })) return;
-        if (session.playIntent.mode === 'direct' && session.playIntent.candidateId) {
-          const candidate = session.candidates.get(session.playIntent.candidateId);
-          const result = candidate && session.results.find(value => value.source.key === candidate.source.key &&
+      if (session.playback.playIntent.mode === 'direct' || session.playback.playIntent.sourceFilter) {
+        if (await tryCandidate(session, token, { refresh: session.playback.refreshResolution })) return;
+        if (session.playback.playIntent.mode === 'direct' && session.playback.playIntent.candidateId) {
+          const candidate = session.candidates.items.get(session.playback.playIntent.candidateId);
+          const result = candidate && session.candidates.results.find(value => value.source.key === candidate.source.key &&
             value.source.detailId === candidate.detailId);
-          if (candidate && result && ctx.currentSource(session, result.source)) {
-            const detail = result.detail ?? await ctx.candidates.loadDetail(session, result, generation, false, false);
-            if (!detail || !ctx.valid(session, generation)) return;
+          if (candidate && result && runtime.currentSource(session, result.source)) {
+            const detail = result.detail ?? await candidates.loadDetail(session, result, token, false, false);
+            if (!detail || !runtime.isActive(session, 'playback', token)) return;
             const line = detail.lines.find(value => String(value.id) === String(candidate.lineId));
             requireValue(line, 'NOT_FOUND');
             if (!line.expanded) {
@@ -327,117 +324,117 @@ export function createSessionSelection(ctx) {
                 : line.episodes.some(item => item.share && parseShare(item.playId) !== null &&
                   panSettings.providers?.[item.share.provider] === true);
               if (shouldExpand) {
-                const expanded = await data.expand(result.source, line, { canSchedule: () => ctx.valid(session, generation), panSettings });
+                const expanded = await data.expand(result.source, line, { canSchedule: () => runtime.isActive(session, 'playback', token), panSettings });
                 replaceLine(result, detail, detail.lines.findIndex(value => value.id === line.id), expanded);
-                await ctx.candidates.ensureRecognized(session, result, 'playback');
+                await candidates.ensureRecognized(session, result, 'playback');
               }
             }
-            const refreshed = [...session.candidates.values()].find(value => value.source.key === result.source.key &&
+            const refreshed = [...session.candidates.items.values()].find(value => value.source.key === result.source.key &&
               value.detailId === result.source.detailId && String(value.lineId) === String(candidate.lineId) &&
               String(value.playId) === String(candidate.playId));
             if (refreshed) {
-              session.explicitCandidateId = refreshed.id;
-              if (await tryCandidate(session, generation, { refresh: session.refreshResolution })) return;
+              session.playback.explicitCandidateId = refreshed.id;
+              if (await tryCandidate(session, token, { refresh: session.playback.refreshResolution })) return;
             }
           }
-          if (!ctx.valid(session, generation)) return;
-          session.stage = 'unavailable';
-          session.error = ctx.selectionError(session, 'MEDIA_UNAVAILABLE');
-          ctx.publish(session);
+          if (!runtime.isActive(session, 'playback', token)) return;
+          session.playback.stage = 'unavailable';
+          session.playback.error = runtime.selectionError(session, 'MEDIA_UNAVAILABLE');
+          runtime.publish(session);
           return;
         }
-        const filter = session.playIntent.sourceFilter;
+        const filter = session.playback.playIntent.sourceFilter;
         if (filter) {
-          const result = session.results.find(r => r.source.key === filter.sourceKey && r.source.detailId === filter.detailId);
+          const result = session.candidates.results.find(r => r.source.key === filter.sourceKey && r.source.detailId === filter.detailId);
           if (result) {
-            const detail = await ctx.candidates.loadDetail(session, result, generation, false, false);
-            if (detail && ctx.valid(session, generation)) {
+            const detail = await candidates.loadDetail(session, result, token, false, false);
+            if (detail && runtime.isActive(session, 'playback', token)) {
               // If episode wasn't chosen yet on a single-site category card, pick first episode/file now!
-              if (session.kind === 'tv' && session.playIntent.episode === undefined && !session.explicitCandidateId) {
+              if (session.identity.kind === 'tv' && session.playback.playIntent.episode === undefined && !session.playback.explicitCandidateId) {
                 const cands = result.recognitionCache?.candidates ?? [];
                 const firstPlayable = cands[0];
                 if (firstPlayable) {
                   if (firstPlayable.episode > 0) {
-                    session.playIntent = { ...session.playIntent, season: firstPlayable.season ?? 1, episode: firstPlayable.episode };
+                    session.playback.playIntent = { ...session.playback.playIntent, season: firstPlayable.season ?? 1, episode: firstPlayable.episode };
                   } else {
-                    session.explicitCandidateId = firstPlayable.id;
+                    session.playback.explicitCandidateId = firstPlayable.id;
                   }
                 }
               }
-              if (await tryCandidate(session, generation, { refresh: session.refreshResolution })) return;
-              if (await expandResultLines(session, result, detail, generation, filter.lineId)) {
+              if (await tryCandidate(session, token, { refresh: session.playback.refreshResolution })) return;
+              if (await expandResultLines(session, result, detail, token, filter.lineId)) {
                 return;
               }
               // After expanding share line on single-site card, pick first playable candidate if needed:
-              if (session.kind === 'tv' && session.playIntent.episode === undefined && !session.explicitCandidateId) {
+              if (session.identity.kind === 'tv' && session.playback.playIntent.episode === undefined && !session.playback.explicitCandidateId) {
                 const cands = result.recognitionCache?.candidates ?? [];
                 const firstPlayable = cands[0];
                 if (firstPlayable) {
-                  session.explicitCandidateId = firstPlayable.id;
-                  if (await tryCandidate(session, generation, { refresh: session.refreshResolution })) return;
+                  session.playback.explicitCandidateId = firstPlayable.id;
+                  if (await tryCandidate(session, token, { refresh: session.playback.refreshResolution })) return;
                 }
               }
             }
           }
         }
-        if (!ctx.valid(session, generation)) return;
-        session.stage = 'unavailable';
-        session.error = ctx.selectionError(session, 'MEDIA_UNAVAILABLE');
-        ctx.publish(session);
+        if (!runtime.isActive(session, 'playback', token)) return;
+        session.playback.stage = 'unavailable';
+        session.playback.error = runtime.selectionError(session, 'MEDIA_UNAVAILABLE');
+        runtime.publish(session);
         return;
       }
 
       // Ensure TMDB season metadata is fresh when playing a TV episode with TMDB mounted
-      const primaryMeta = ctx.metadata.playbackMetadataSource(session);
-      if (session.kind === 'tv' && primaryMeta?.provider === 'tmdb' && session.playIntent.season !== undefined) {
-        await ctx.metadata.ensureSeasonLoaded(session, primaryMeta, session.playIntent.season, {
-          canSchedule: () => ctx.valid(session, generation),
+      const primaryMeta = metadata.playbackMetadataSource(session);
+      if (session.identity.kind === 'tv' && primaryMeta?.provider === 'tmdb' && session.playback.playIntent.season !== undefined) {
+        await metadata.ensureSeasonLoaded(session, primaryMeta, session.playback.playIntent.season, {
+          canSchedule: () => runtime.isActive(session, 'playback', token),
         });
-        if (!ctx.valid(session, generation)) return;
+        if (!runtime.isActive(session, 'playback', token)) return;
       }
 
       // Stage 0: Context affinity and session candidates.
-      session.stage = 'cached'; ctx.publish(session);
-      if (!ctx.valid(session, generation)) return;
-      if (session.affinity && session.constraint.action === 'default' &&
-          await tryCandidate(session, generation, { affinityOnly: true, refresh: session.refreshResolution })) {
+      session.playback.stage = 'cached'; runtime.publish(session);
+      if (!runtime.isActive(session, 'playback', token)) return;
+      if (session.playback.affinity && session.playback.constraint.action === 'default' &&
+          await tryCandidate(session, token, { affinityOnly: true, refresh: session.playback.refreshResolution })) {
         return;
       }
-      if (await tryCandidate(session, generation, { refresh: session.refreshResolution })) return;
+      if (await tryCandidate(session, token, { refresh: session.playback.refreshResolution })) return;
 
       // If an affine source (e.g. raw split card's Site 2) hasn't loaded its detail yet, consume ONLY it first!
       const visited = new Set();
-      if (session.affinity && session.constraint.action === 'default') {
-        const affineResult = session.results.find(r =>
-          r.source.key === session.affinity.sourceKey && r.source.detailId === session.affinity.detailId);
+      if (session.playback.affinity && session.playback.constraint.action === 'default') {
+        const affineResult = session.candidates.results.find(r =>
+          r.source.key === session.playback.affinity.sourceKey && r.source.detailId === session.playback.affinity.detailId);
         if (affineResult && !affineResult.attachedDisplayOnly) {
           visited.add(affineResult.id);
-          if (await consumeResult(session, affineResult, generation, session.affinity.lineId)) return;
+          if (await consumeResult(session, affineResult, token, session.playback.affinity.lineId)) return;
         }
       }
 
       // =========================================================================
       // Stage 1: Playback History (`history_list` direct pan share -> `history_detail`)
       // =========================================================================
-      const savedHistory = await library.history(session.targetId);
-      if (!ctx.valid(session, generation)) return;
+      const savedHistory = await library.history(session.identity.targetId);
+      if (!runtime.isActive(session, 'playback', token)) return;
       if (savedHistory) {
-        session.stage = 'history'; ctx.publish(session);
+        session.playback.stage = 'history'; runtime.publish(session);
         // 1a. history_list: direct pan share expansion without spider detail!
-        if (await tryHistoryShareBootstrap(session, savedHistory, generation)) return;
-        if (!ctx.valid(session, generation)) return;
+        if (await tryHistoryShareBootstrap(session, savedHistory, token)) return;
+        if (!runtime.isActive(session, 'playback', token)) return;
         // 1b. history_detail: load historical site detail prioritizing historical lineId!
-        const histSource = session.sources.find(s => s.key === savedHistory.sourceKey);
-        if (histSource && isIdentifier(savedHistory.detailId) && ctx.smartSourceAllowed(session, histSource)) {
-          await ctx.candidates.addResults(session, histSource, [{ id: savedHistory.detailId, title: savedHistory.title }], {
+        const histSource = session.candidates.sources.find(s => s.key === savedHistory.sourceKey);
+        if (histSource && isIdentifier(savedHistory.detailId) && runtime.smartSourceAllowed(session, histSource)) {
+          await candidates.addResults(session, histSource, [{ id: savedHistory.detailId, title: savedHistory.title }], {
             kind: 'linked',
-            admitted: () => ctx.valid(session, generation),
+            admitted: () => runtime.isActive(session, 'playback', token),
           });
-          const histResult = session.results.find(r => r.source.key === histSource.key && r.source.detailId === savedHistory.detailId);
+          const histResult = session.candidates.results.find(r => r.source.key === histSource.key && r.source.detailId === savedHistory.detailId);
           if (histResult && !visited.has(histResult.id)) {
             histResult.linkedHistory = true;
             visited.add(histResult.id);
-            if (await consumeResult(session, histResult, generation, savedHistory.lineId)) return;
+            if (await consumeResult(session, histResult, token, savedHistory.lineId)) return;
           }
         }
       }
@@ -445,13 +442,13 @@ export function createSessionSelection(ctx) {
       // =========================================================================
       // Stage 2: Manual Matches (`manual_list` pan share & `manual_detail` site)
       // =========================================================================
-      const manualRows = library.read().manual.filter(row => row?.targetId === session.targetId && row.enabled !== false);
+      const manualRows = library.read().manual.filter(row => row?.targetId === session.identity.targetId && row.enabled !== false);
       if (manualRows.length) {
-        session.stage = 'manual'; ctx.publish(session);
+        session.playback.stage = 'manual'; runtime.publish(session);
         for (const row of manualRows) {
-          if (!ctx.valid(session, generation)) return;
+          if (!runtime.isActive(session, 'playback', token)) return;
           if (row.errorCode) {
-            session.selectionError = row.errorCode;
+            session.playback.selectionError = row.errorCode;
             continue;
           }
           if (row.share) {
@@ -463,19 +460,19 @@ export function createSessionSelection(ctx) {
               ...(row.seasonHint !== undefined ? { manualSeasonHint: row.seasonHint } : {}),
             };
             try {
-              const line = await ctx.runIO(session, generation, source, { provider: row.provider }, () =>
+              const line = await runtime.runIO(session, token, source, { provider: row.provider }, () =>
                 data.expand(source, {
                   id: row.id,
                   label: row.name || row.provider,
                   provider: row.provider,
-                  episodes: [{ id: row.id, name: row.name || session.fallbackTitle, share: { ...row.share, provider: row.provider } }],
-                }, { canSchedule: () => ctx.valid(session, generation) }));
-              if (!ctx.valid(session, generation)) return;
-              await ctx.candidates.addResults(session, source, [{ id: row.id, title: row.title || session.fallbackTitle }], {
+                  episodes: [{ id: row.id, name: row.name || session.identity.fallbackTitle, share: { ...row.share, provider: row.provider } }],
+                }, { canSchedule: () => runtime.isActive(session, 'playback', token) }));
+              if (!runtime.isActive(session, 'playback', token)) return;
+              await candidates.addResults(session, source, [{ id: row.id, title: row.title || session.identity.fallbackTitle }], {
                 kind: 'linked',
-                admitted: () => ctx.valid(session, generation),
+                admitted: () => runtime.isActive(session, 'playback', token),
               });
-              const result = session.results.find(v => v.id === identity(source.key, row.id));
+              const result = session.candidates.results.find(v => v.id === identity(source.key, row.id));
               if (!result) continue;
               const detail = { lines: [line], detailId: row.id };
               Object.assign(result, {
@@ -486,34 +483,34 @@ export function createSessionSelection(ctx) {
                 baseDetail: detail,
                 detail: isDeepStrictEqual(result.detail, detail) ? result.detail : detail,
               });
-              await ctx.candidates.ensureRecognized(session, result, 'playback');
-              await ctx.tracked(manualOutcome(row, null));
-              if (!ctx.valid(session, generation)) return;
-              if (await tryCandidate(session, generation, { refresh: session.refreshResolution })) return;
+              await candidates.ensureRecognized(session, result, 'playback');
+              await runtime.tracked(manualOutcome(row, null));
+              if (!runtime.isActive(session, 'playback', token)) return;
+              if (await tryCandidate(session, token, { refresh: session.playback.refreshResolution })) return;
             } catch (error) {
-              if (!ctx.valid(session, generation)) return;
-              await ctx.tracked(manualOutcome(row, error));
-              session.selectionError = codeOf(error);
-              ctx.publish(session);
+              if (!runtime.isActive(session, 'playback', token)) return;
+              await runtime.tracked(manualOutcome(row, error));
+              session.playback.selectionError = codeOf(error);
+              runtime.publish(session);
             }
             continue;
           }
 
-          const source = session.sources.find(s => s.key === row.sourceKey);
+          const source = session.candidates.sources.find(s => s.key === row.sourceKey);
           if (!source || !isIdentifier(row.detailId) || source.enabled === false) continue;
-          await ctx.candidates.addResults(session, source, [{ id: row.detailId, title: row.title || session.fallbackTitle }], {
+          await candidates.addResults(session, source, [{ id: row.detailId, title: row.title || session.identity.fallbackTitle }], {
             kind: 'linked',
-            admitted: () => ctx.valid(session, generation),
+            admitted: () => runtime.isActive(session, 'playback', token),
           });
-          const result = session.results.find(r => r.source.key === source.key && r.source.detailId === row.detailId);
+          const result = session.candidates.results.find(r => r.source.key === source.key && r.source.detailId === row.detailId);
           if (!result || visited.has(result.id)) continue;
           result.manualId = row.id;
           result.manualIdentity = manualIdentity(row);
           if (row.seasonHint !== undefined) result.source.manualSeasonHint = row.seasonHint;
           visited.add(result.id);
-          const found = await consumeResult(session, result, generation);
-          if (ctx.valid(session, generation)) {
-            await ctx.tracked(manualOutcome(row, result.error ? fail(result.error) : null));
+          const found = await consumeResult(session, result, token);
+          if (runtime.isActive(session, 'playback', token)) {
+            await runtime.tracked(manualOutcome(row, result.error ? fail(result.error) : null));
           }
           if (found) return;
         }
@@ -522,76 +519,76 @@ export function createSessionSelection(ctx) {
       // =========================================================================
       // Stage 3: Smart Search (Lightweight Pre-Sorted Results -> Progressive Site Search)
       // =========================================================================
-      session.stage = 'searching'; ctx.publish(session);
-      let targetSeason = session.playIntent.season ?? 0;
-      let targetEpisode = session.playIntent.episode ?? 0;
+      session.playback.stage = 'searching'; runtime.publish(session);
+      let targetSeason = session.playback.playIntent.season ?? 0;
+      let targetEpisode = session.playback.playIntent.episode ?? 0;
 
       const trySortedResults = async candidatesList => {
-        const sorted = ctx.candidates.sortResultsForSmartSearch(session, candidatesList, targetSeason, targetEpisode);
+        const sorted = candidates.sortResultsForSmartSearch(session, candidatesList, targetSeason, targetEpisode);
         for (const result of sorted) {
-          if (!ctx.valid(session, generation)) return false;
+          if (!runtime.isActive(session, 'playback', token)) return false;
           if (visited.has(result.id)) continue;
-          if (!ctx.smartSourceAllowed(session, result.source)) continue;
-          if (!await ctx.candidates.smartResultEligible(session, result, targetSeason)) continue;
+          if (!runtime.smartSourceAllowed(session, result.source)) continue;
+          if (!await candidates.smartResultEligible(session, result, targetSeason)) continue;
           visited.add(result.id);
-          if (await consumeResult(session, result, generation)) return true;
+          if (await consumeResult(session, result, token)) return true;
         }
         return false;
       };
 
-      if (await trySortedResults(session.results)) return;
+      if (await trySortedResults(session.candidates.results)) return;
 
-      if (session.kind === 'tv' && !ctx.metadata.playbackMetadata(session) && ctx.browsing.hasSmartList(session)) {
-        const { orderedSeasons, seasonEpisodes } = ctx.browsing.smartListSeasons(session);
+      if (session.identity.kind === 'tv' && !metadata.playbackMetadata(session) && browsing.hasSmartList(session)) {
+        const { orderedSeasons, seasonEpisodes } = browsing.smartListSeasons(session);
         if (orderedSeasons.length > 0 && !orderedSeasons.includes(targetSeason)) {
           const nextSeason = orderedSeasons[0];
           const eps = [...(seasonEpisodes.get(nextSeason)?.keys() ?? [])].sort((a, b) => a - b);
           const nextEpisode = eps.length && !eps.includes(targetEpisode) ? eps[0] : (targetEpisode || 1);
           session.browsing.season = nextSeason;
-          session.playIntent = { ...session.playIntent, season: nextSeason, episode: nextEpisode };
+          session.playback.playIntent = { ...session.playback.playIntent, season: nextSeason, episode: nextEpisode };
           targetSeason = nextSeason;
           targetEpisode = nextEpisode;
-          ctx.publish(session);
-          if (await tryCandidate(session, generation, { refresh: session.refreshResolution })) return;
-          if (await trySortedResults(session.results)) return;
+          runtime.publish(session);
+          if (await tryCandidate(session, token, { refresh: session.playback.refreshResolution })) return;
+          if (await trySortedResults(session.candidates.results)) return;
         }
       }
 
-      for (const source of session.sources) {
-        if (!ctx.valid(session, generation)) return;
-        if (session.playIntent.sourceFilter && source.key !== session.playIntent.sourceFilter.sourceKey) continue;
-        if (!ctx.smartSourceAllowed(session, source)) continue;
-        const state = session.search.get(source.key);
-        while (ctx.valid(session, generation) && state && !state.completed && !state.error) {
-          const ok = await ctx.runIO(session, generation, source, null, () => ctx.candidates.searchPage(session, source));
-          if (!ok || !ctx.valid(session, generation)) break;
+      for (const source of session.candidates.sources) {
+        if (!runtime.isActive(session, 'playback', token)) return;
+        if (session.playback.playIntent.sourceFilter && source.key !== session.playback.playIntent.sourceFilter.sourceKey) continue;
+        if (!runtime.smartSourceAllowed(session, source)) continue;
+        const state = session.candidates.search.get(source.key);
+        while (runtime.isActive(session, 'playback', token) && state && !state.completed && !state.error) {
+          const ok = await runtime.runIO(session, token, source, null, () => candidates.searchPage(session, source));
+          if (!ok || !runtime.isActive(session, 'playback', token)) break;
           // Refresh Smart List / source menu if no metadata was mounted and >=2 results arrived!
-          if (session.metadataSources.length === 0 && session.browsing.sourceId === null && ctx.browsing.hasSmartList(session)) {
+          if (session.metadata.sources.length === 0 && session.browsing.sourceId === null && browsing.hasSmartList(session)) {
             session.browsing.sourceId = 'smart';
-            ctx.publish(session);
-          } else if (session.metadataSources.length === 0 && session.browsing.sourceId === null && session.results.length > 0) {
-            session.browsing.sourceId = session.results[0].id;
-            ctx.publish(session);
+            runtime.publish(session);
+          } else if (session.metadata.sources.length === 0 && session.browsing.sourceId === null && session.candidates.results.length > 0) {
+            session.browsing.sourceId = session.candidates.results[0].id;
+            runtime.publish(session);
           }
-          const siteResults = session.results.filter(r => r.source.key === source.key);
+          const siteResults = session.candidates.results.filter(r => r.source.key === source.key);
           if (await trySortedResults(siteResults)) return;
         }
       }
 
-      if (!ctx.valid(session, generation)) return;
-      session.discoveryComplete = true;
+      if (!runtime.isActive(session, 'playback', token)) return;
+      session.candidates.discoveryComplete = true;
       // Relax early-stop quality/pan gate once all sources have been searched & inspected.
-      if (await tryCandidate(session, generation, { refresh: session.refreshResolution })) return;
+      if (await tryCandidate(session, token, { refresh: session.playback.refreshResolution })) return;
 
-      session.stage = 'unavailable';
-      session.error = ctx.selectionError(session,
-        [...session.search.values()].find(v => v.error)?.error ?? 'NO_MATCH');
-      ctx.publish(session);
+      session.playback.stage = 'unavailable';
+      session.playback.error = runtime.selectionError(session,
+        [...session.candidates.search.values()].find(v => v.error)?.error ?? 'NO_MATCH');
+      runtime.publish(session);
     } catch (error) {
-      if (ctx.valid(session, generation)) {
-        session.stage = 'error';
-        session.error = ctx.selectionError(session, codeOf(error));
-        ctx.publish(session);
+      if (runtime.isActive(session, 'playback', token)) {
+        session.playback.stage = 'error';
+        session.playback.error = runtime.selectionError(session, codeOf(error));
+        runtime.publish(session);
       }
     }
   }
@@ -603,40 +600,40 @@ export function createSessionSelection(ctx) {
     paused,
     refresh = false,
   } = {}) {
-    const requestKey = identity(session.playIntent, constraint, explicitCandidateId, paused, refresh);
-    if (session.runKey === requestKey && session.runWork && !session.stopped) return session.runWork;
-    void ctx.cancelCalculations(session, 'playback');
-    session.generation++;
-    session.stopped = false;
-    session.explicitCandidateId = explicitCandidateId;
-    session.requestedPaused = paused;
-    session.refreshResolution = refresh;
-    session.feedbackFailure = feedbackFailure;
-    session.selectionError = null;
-    session.constraint = clone(constraint);
-    if (session.current) session.actionCurrent = session.current.candidate;
-    session.error = null;
-    session.stage = session.noSources ? 'unavailable' : 'cached';
-    if (session.noSources) session.error = 'NO_VIDEO_SOURCES';
-    ctx.publish(session);
-    if (session.noSources) return Promise.resolve();
+    const requestKey = identity(session.playback.playIntent, constraint, explicitCandidateId, paused, refresh);
+    if (session.playback.resolutionWork?.key === requestKey && runtime.isActive(session, 'playback', session.playback.activeResolution)) return session.playback.resolutionWork.promise;
+    const token = {};
+    session.playback.activeResolution = token;
+    session.playback.explicitCandidateId = explicitCandidateId;
+    session.playback.requestedPaused = paused;
+    session.playback.refreshResolution = refresh;
+    session.playback.feedbackFailure = feedbackFailure;
+    session.playback.stopped = false;
+    session.playback.selectionError = null;
+    session.playback.constraint = clone(constraint);
+    if (session.playback.current) session.playback.actionCurrent = session.playback.current.candidate;
+    session.playback.error = null;
+    session.playback.stage = session.candidates.noSources ? 'unavailable' : 'cached';
+    if (session.candidates.noSources) session.playback.error = 'NO_VIDEO_SOURCES';
+    runtime.publish(session);
+    if (session.candidates.noSources) return Promise.resolve();
 
-    const work = ctx.tracked(run(session, session.generation));
-    session.runKey = requestKey;
-    session.runWork = work;
-    session.runGeneration = session.generation;
-    void work.finally(() => { if (session.runWork === work) session.runWork = null; }).catch(() => {});
+    const work = runtime.tracked(run(session, token));
+    session.playback.resolutionWork = { key: requestKey, promise: work };
+    void work.finally(() => { if (session.playback.resolutionWork?.promise === work) session.playback.resolutionWork = null; }).catch(error => {
+      debug?.emit({ level: 'error', cat: 'film-playback', sub: 'film.playback', event: 'playback.resolution-failed', data: { error: codeOf(error) } });
+    });
     return work;
   }
 
   function adjacent(session, direction) {
-    if (session.kind === 'movie') return null;
-    const primaryMeta = ctx.metadata.playbackMetadata(session);
+    if (session.identity.kind === 'movie') return null;
+    const primaryMeta = metadata.playbackMetadata(session);
     if (primaryMeta) {
-      const visible = ctx.metadata.episodeProjection(session, primaryMeta).visible;
+      const visible = metadata.episodeProjection(session, primaryMeta).visible;
       const idx = visible.findIndex(v =>
-        (v.globalEpisode !== undefined && v.globalEpisode === session.playIntent.globalEpisode) ||
-        (v.season === session.playIntent.season && v.episode === session.playIntent.episode));
+        (v.globalEpisode !== undefined && v.globalEpisode === session.playback.playIntent.globalEpisode) ||
+        (v.season === session.playback.playIntent.season && v.episode === session.playback.playIntent.episode));
       const next = idx >= 0 ? visible[idx + direction] : null;
       if (!next) return null;
       return {
@@ -650,22 +647,22 @@ export function createSessionSelection(ctx) {
       };
     }
 
-    if (ctx.browsing.hasSmartList(session)) {
-      const { orderedSeasons, seasonEpisodes } = ctx.browsing.smartListSeasons(session);
+    if (browsing.hasSmartList(session)) {
+      const { orderedSeasons, seasonEpisodes } = browsing.smartListSeasons(session);
       const flat = [];
       for (const s of orderedSeasons) {
         const eps = [...(seasonEpisodes.get(s)?.keys() ?? [])].sort((a, b) => a - b);
         for (const ep of eps) flat.push({ season: s, episode: ep });
       }
-      const idx = flat.findIndex(v => v.season === session.playIntent.season && v.episode === session.playIntent.episode);
+      const idx = flat.findIndex(v => v.season === session.playback.playIntent.season && v.episode === session.playback.playIntent.episode);
       const next = idx >= 0 ? flat[idx + direction] : null;
       if (!next) return null;
       return { intent: { mode: 'smart', kind: 'tv', season: next.season, episode: next.episode } };
     }
 
-    const activeCand = session.current?.candidate ?? session.lastFailed?.candidate ?? session.actionCurrent;
+    const activeCand = session.playback.current?.candidate ?? session.playback.lastFailed?.candidate ?? session.playback.actionCurrent;
     if (!activeCand) return null;
-    const result = session.results.find(r => r.source.key === activeCand.source.key && r.source.detailId === activeCand.detailId);
+    const result = session.candidates.results.find(r => r.source.key === activeCand.source.key && r.source.detailId === activeCand.detailId);
     const line = result?.detail?.lines.find(l => l.id === activeCand.lineId);
     const episodes = line?.episodes ?? [];
     const idx = episodes.findIndex(ep => ep.id === activeCand.episodeId);
@@ -677,7 +674,7 @@ export function createSessionSelection(ctx) {
     return {
       intent: {
         mode: 'direct',
-        kind: session.kind,
+        kind: session.identity.kind,
         candidateId: nextCand.id,
         ...(nextCand.season ? { season: nextCand.season } : {}),
         ...(nextCand.episode ? { episode: nextCand.episode } : {}),
@@ -688,7 +685,7 @@ export function createSessionSelection(ctx) {
 
   async function selectItem(session, itemId) {
     requireValue(typeof itemId === 'string' && itemId.length > 0);
-    session.userSelected = true;
+    session.playback.userSelected = true;
 
     if (itemId.startsWith('ep:')) {
       const parts = itemId.slice(3).split(':').map(Number);
@@ -701,12 +698,12 @@ export function createSessionSelection(ctx) {
         episode,
         ...(Number.isSafeInteger(globalEpisode) && globalEpisode > 0 ? { globalEpisode } : {}),
       };
-      if (!samePlayIntent(session.playIntent, nextIntent)) {
-        session.excluded.clear();
-        session.resumePosition = 0;
-        session.resumeCandidateId = null;
+      if (!samePlayIntent(session.playback.playIntent, nextIntent)) {
+        session.candidates.excluded.clear();
+        session.playback.resumePosition = 0;
+        session.playback.resumeCandidateId = null;
       }
-      session.playIntent = nextIntent;
+      session.playback.playIntent = nextIntent;
       session.browsing.season = season;
       await start(session);
       return;
@@ -717,12 +714,12 @@ export function createSessionSelection(ctx) {
       const [season, episode] = parts;
       requireValue(Number.isSafeInteger(season) && season > 0 && Number.isSafeInteger(episode) && episode > 0);
       const nextIntent = { mode: 'smart', kind: 'tv', season, episode };
-      if (!samePlayIntent(session.playIntent, nextIntent)) {
-        session.excluded.clear();
-        session.resumePosition = 0;
-        session.resumeCandidateId = null;
+      if (!samePlayIntent(session.playback.playIntent, nextIntent)) {
+        session.candidates.excluded.clear();
+        session.playback.resumePosition = 0;
+        session.playback.resumeCandidateId = null;
       }
-      session.playIntent = nextIntent;
+      session.playback.playIntent = nextIntent;
       session.browsing.season = season;
       await start(session);
       return;
@@ -730,14 +727,14 @@ export function createSessionSelection(ctx) {
 
     if (itemId.startsWith('cand:')) {
       const candidateId = itemId.slice(5);
-      const candidate = session.candidates.get(candidateId);
+      const candidate = session.candidates.items.get(candidateId);
       requireValue(candidate, 'NOT_FOUND');
-      session.excluded.clear();
-      session.resumePosition = 0;
-      session.resumeCandidateId = null;
-      session.playIntent = {
+      session.candidates.excluded.clear();
+      session.playback.resumePosition = 0;
+      session.playback.resumeCandidateId = null;
+      session.playback.playIntent = {
         mode: 'direct',
-        kind: session.kind,
+        kind: session.identity.kind,
         candidateId: candidate.id,
         ...(candidate.season ? { season: candidate.season } : {}),
         ...(candidate.episode ? { episode: candidate.episode } : {}),
@@ -753,18 +750,18 @@ export function createSessionSelection(ctx) {
   async function moveEpisode(session, direction) {
     const next = adjacent(session, direction);
     requireValue(next, 'NO_MATCH');
-    session.userSelected = true;
-    session.excluded.clear();
-    session.resumePosition = 0;
-    session.resumeCandidateId = null;
-    session.playIntent = next.intent;
+    session.playback.userSelected = true;
+    session.candidates.excluded.clear();
+    session.playback.resumePosition = 0;
+    session.playback.resumeCandidateId = null;
+    session.playback.playIntent = next.intent;
     if (next.intent.season) session.browsing.season = next.intent.season;
     await start(session, { explicitCandidateId: next.candidateId ?? null });
   }
 
   async function waitForRun(session, signal) {
-    while (session.runWork) {
-      const work = session.runWork;
+    while (session.playback.resolutionWork?.promise) {
+      const work = session.playback.resolutionWork.promise;
       if (!signal) await work;
       else await new Promise((resolve, reject) => {
         const cancel = () => reject(fail('CANCELLED'));
@@ -772,7 +769,7 @@ export function createSessionSelection(ctx) {
         if (signal.aborted) cancel();
         work.then(resolve, reject).finally(() => signal.removeEventListener('abort', cancel));
       });
-      if (session.runWork === work) return;
+      if (session.playback.resolutionWork?.promise === work) return;
     }
   }
 
@@ -783,9 +780,9 @@ export function createSessionSelection(ctx) {
     moveEpisode,
     async resolvePlay(input, { signal } = {}) {
       requireValue(object(input) && text(input.sessionId), 'INVALID_REQUEST');
-      const session = ctx.get(input.sessionId);
-      await session.initialization;
-      requireValue(!signal?.aborted && ctx.valid(session, session.generation), 'CANCELLED');
+      const session = runtime.get(input.sessionId);
+      await session.entry.initialization;
+      requireValue(!signal?.aborted && runtime.isActive(session, 'playback', session.playback.activeResolution), 'CANCELLED');
       const action = input.action ?? (input.mode === 'direct' || input.direct || input.itemId ? 'direct' : 'play');
       requireValue(input.mode === undefined || ['direct', 'smart'].includes(input.mode), 'INVALID_REQUEST');
       requireValue(input.action === undefined || ['play', 'switch', 'retry', 'pan', 'quality', 'next', 'previous',
@@ -805,21 +802,21 @@ export function createSessionSelection(ctx) {
           requireValue(text(input.sourceKey) && isIdentifier(input.detailId) && isIdentifier(input.lineId) &&
             isIdentifier(input.playFlag) && isIdentifier(input.playId), 'INVALID_REQUEST');
         }
-        let candidate = itemId && (itemId.startsWith('cand:') || session.candidates.has(itemId))
-          ? session.candidates.get(itemId.startsWith('cand:') ? itemId.slice(5) : itemId)
+        let candidate = itemId && (itemId.startsWith('cand:') || session.candidates.items.has(itemId))
+          ? session.candidates.items.get(itemId.startsWith('cand:') ? itemId.slice(5) : itemId)
           : undefined;
         if (!candidate) {
           const sourceKey = direct?.sourceKey ?? input.sourceKey;
           const detailId = direct?.detailId ?? input.detailId;
           const result = sourceKey !== undefined && detailId !== undefined
-            ? session.results.find(value => value.source.key === sourceKey && value.source.detailId === detailId)
-            : session.results.find(value => value.id === session.browsing.sourceId);
+            ? session.candidates.results.find(value => value.source.key === sourceKey && value.source.detailId === detailId)
+            : session.candidates.results.find(value => value.id === session.browsing.sourceId);
           requireValue(result, 'NOT_FOUND');
           requireValue(!direct?.sourceKey || direct.sourceKey === result.source.key, 'NOT_FOUND');
           requireValue(direct?.detailId === undefined || direct.detailId === result.source.detailId, 'NOT_FOUND');
-          const generation = session.generation;
-          const detail = result.detail ?? await ctx.candidates.loadDetail(session, result, generation, false, false);
-          requireValue(detail, ctx.selectionError(session, 'NOT_FOUND'));
+          const token = session.playback.activeResolution;
+          const detail = result.detail ?? await candidates.loadDetail(session, result, token, false, false);
+          requireValue(detail, runtime.selectionError(session, 'NOT_FOUND'));
           const panSettings = await data.interceptionSettings({ signal });
           for (let index = 0; index < detail.lines.length; index++) {
             const currentLine = detail.lines[index];
@@ -833,12 +830,12 @@ export function createSessionSelection(ctx) {
                 panSettings.providers?.[episode.share.provider] === true);
             if (expand) {
               const expanded = await data.expand(result.source, line, {
-                canSchedule: () => ctx.valid(session, generation), panSettings,
+                canSchedule: () => runtime.isActive(session, 'playback', token), panSettings,
               });
               replaceLine(result, detail, index, expanded);
             }
           }
-          await ctx.candidates.ensureRecognized(session, result, 'playback');
+          await candidates.ensureRecognized(session, result, 'playback');
         const rawReference = itemId?.startsWith(`raw:${result.id}:`) ? itemId.slice(`raw:${result.id}:`.length) : null;
         const rawLine = rawReference === null ? null : [...detail.lines]
           .sort((left, right) => String(right.id).length - String(left.id).length)
@@ -861,13 +858,13 @@ export function createSessionSelection(ctx) {
             String(selectedPlayId) === String(episode.playId ?? episode.id) &&
             (direct?.fileName === undefined || direct.fileName === (episode.fileName ?? episode.name)) &&
             (direct?.pathName === undefined || direct.pathName === episode.path), 'NOT_FOUND');
-          candidate = [...session.candidates.values()].find(value => value.source.key === result.source.key &&
+          candidate = [...session.candidates.items.values()].find(value => value.source.key === result.source.key &&
             value.detailId === result.source.detailId && (direct?.lineId === undefined || value.lineId === direct.lineId) &&
             value.flag === (line.flag ?? line.id) && value.playId === selectedPlayId &&
             (episode.index === undefined || value.index === episode.index));
           if (!candidate) {
             requireValue(isIdentifier(selectedPlayId), 'NOT_FOUND');
-            const resource = episode.share ? identity('share', episode.share.provider,
+          const resource = episode.share ? identity('share', episode.share.provider,
               episode.share.shareId ?? episode.share.id ?? episode.share.url, selectedPlayId)
               : identity('script', result.source.key, result.source.detailId, line.id, selectedPlayId);
             candidate = {
@@ -881,7 +878,7 @@ export function createSessionSelection(ctx) {
               playId: selectedPlayId,
               episodeId: episode.id,
               index: episode.index,
-              kind: session.kind,
+              kind: session.identity.kind,
               eligible: true,
               name: episode.name,
               fileName: episode.fileName ?? episode.name,
@@ -893,28 +890,28 @@ export function createSessionSelection(ctx) {
           }
         }
         requireValue(candidate, 'NOT_FOUND');
-        session.candidates.set(candidate.id, candidate);
-        session.excluded.clear();
+        session.candidates.items.set(candidate.id, candidate);
+        session.candidates.excluded.clear();
         resultMode = 'direct';
-        const previousIntent = session.playIntent;
-        session.playIntent = { mode: 'direct', kind: session.kind, candidateId: candidate.id,
+        const previousIntent = session.playback.playIntent;
+        session.playback.playIntent = { mode: 'direct', kind: session.identity.kind, candidateId: candidate.id,
           ...(candidate.season ?? previousIntent.season ? { season: candidate.season ?? previousIntent.season } : {}),
           ...(candidate.episode ?? previousIntent.episode ? { episode: candidate.episode ?? previousIntent.episode } : {}),
           ...(candidate.globalEpisode ?? previousIntent.globalEpisode
             ? { globalEpisode: candidate.globalEpisode ?? previousIntent.globalEpisode } : {}) };
         await start(session, { explicitCandidateId: candidate.id, paused: input.paused });
-      } else if (action === 'retry' && session.playIntent.mode === 'direct' && session.current?.candidate) {
-        const candidate = session.current.candidate;
-        session.lastFailed = { ...session.current, position: session.position, paused: session.paused };
-        session.candidates.set(candidate.id, candidate);
+      } else if (action === 'retry' && session.playback.playIntent.mode === 'direct' && session.playback.current?.candidate) {
+        const candidate = session.playback.current.candidate;
+        session.playback.lastFailed = { ...session.playback.current, position: session.playback.position, paused: session.playback.paused };
+        session.candidates.items.set(candidate.id, candidate);
         resultMode = 'direct';
         await start(session, {
           explicitCandidateId: candidate.id,
-          paused: input.paused ?? session.paused,
+          paused: input.paused ?? session.playback.paused,
           refresh: true,
         });
-      } else if (action === 'play' && session.playIntent.mode === 'direct') {
-        const candidate = session.candidates.get(session.playIntent.candidateId);
+      } else if (action === 'play' && session.playback.playIntent.mode === 'direct') {
+        const candidate = session.candidates.items.get(session.playback.playIntent.candidateId);
         requireValue(candidate, 'NOT_FOUND');
         resultMode = 'direct';
         await start(session, { explicitCandidateId: candidate.id, paused: input.paused, refresh: true });
@@ -924,101 +921,101 @@ export function createSessionSelection(ctx) {
         'INVALID_REQUEST');
         requireValue(input.paused === undefined || typeof input.paused === 'boolean', 'INVALID_REQUEST');
         requireValue((input.season === undefined && input.episode === undefined) ||
-          session.kind === 'tv' && Number.isSafeInteger(input.season) && input.season > 0 &&
+          session.identity.kind === 'tv' && Number.isSafeInteger(input.season) && input.season > 0 &&
           Number.isSafeInteger(input.episode) && input.episode > 0, 'INVALID_REQUEST');
         requireValue(input.failedCandidateId === undefined || action === 'switch', 'INVALID_REQUEST');
         if (Number.isSafeInteger(input.season) && input.season > 0 ||
             Number.isSafeInteger(input.episode) && input.episode > 0) {
-          requireValue(session.kind === 'tv' && Number.isSafeInteger(input.season) && input.season > 0 &&
+          requireValue(session.identity.kind === 'tv' && Number.isSafeInteger(input.season) && input.season > 0 &&
             Number.isSafeInteger(input.episode) && input.episode > 0, 'INVALID_REQUEST');
-          session.playIntent = { mode: 'smart', kind: 'tv', season: input.season, episode: input.episode };
+          session.playback.playIntent = { mode: 'smart', kind: 'tv', season: input.season, episode: input.episode };
         }
-        if (action === 'reset_skip') session.excluded.clear();
+        if (action === 'reset_skip') session.candidates.excluded.clear();
         if ((action === 'switch' || action === 'pan' || action === 'quality') && input.failedCandidateId === undefined) {
-          if (session.current?.candidate) ctx.excluded(session, session.current.candidate);
-          session.affinity = null;
-          session.currentSource = null;
+          if (session.playback.current?.candidate) runtime.excluded(session, session.playback.current.candidate);
+          session.playback.affinity = null;
+          session.playback.currentSource = null;
         }
         if ((action === 'retry' || action === 'switch' || action === 'play') &&
-            !session.lastFailed?.candidate && session.current?.candidate) {
-          session.lastFailed = { ...session.current, position: session.position, paused: session.paused };
+            !session.playback.lastFailed?.candidate && session.playback.current?.candidate) {
+          session.playback.lastFailed = { ...session.playback.current, position: session.playback.position, paused: session.playback.paused };
         }
-        if ((action === 'switch' || action === 'pan' || action === 'quality') && session.playIntent.mode === 'direct') {
-          const active = session.current?.candidate ?? session.actionCurrent ?? session.lastFailed?.candidate;
-          session.playIntent = active?.episode > 0
-            ? { mode: 'smart', kind: 'tv', season: active.season ?? session.playIntent.season ?? 1,
+        if ((action === 'switch' || action === 'pan' || action === 'quality') && session.playback.playIntent.mode === 'direct') {
+          const active = session.playback.current?.candidate ?? session.playback.actionCurrent ?? session.playback.lastFailed?.candidate;
+          session.playback.playIntent = active?.episode > 0
+            ? { mode: 'smart', kind: 'tv', season: active.season ?? session.playback.playIntent.season ?? 1,
               episode: active.episode,
-              ...(active.globalEpisode ?? session.playIntent.globalEpisode
-                ? { globalEpisode: active.globalEpisode ?? session.playIntent.globalEpisode } : {}) }
-            : { mode: 'smart', kind: session.kind };
+              ...(active.globalEpisode ?? session.playback.playIntent.globalEpisode
+                ? { globalEpisode: active.globalEpisode ?? session.playback.playIntent.globalEpisode } : {}) }
+            : { mode: 'smart', kind: session.identity.kind };
         }
         if (input.failedCandidateId !== undefined) {
           requireValue(text(input.failedCandidateId), 'INVALID_REQUEST');
-          const selectedFailed = session.current?.candidate.id === input.failedCandidateId
-            ? session.current.candidate
-            : session.lastFailed?.candidate.id === input.failedCandidateId ? session.lastFailed.candidate : null;
+          const selectedFailed = session.playback.current?.candidate.id === input.failedCandidateId
+            ? session.playback.current.candidate
+            : session.playback.lastFailed?.candidate.id === input.failedCandidateId ? session.playback.lastFailed.candidate : null;
           requireValue(selectedFailed, 'NOT_FOUND');
-          ctx.excluded(session, selectedFailed);
-          if (session.current?.candidate.id === input.failedCandidateId) {
-            session.lastFailed = { ...session.current, position: session.position, paused: session.paused };
+          runtime.excluded(session, selectedFailed);
+          if (session.playback.current?.candidate.id === input.failedCandidateId) {
+            session.playback.lastFailed = { ...session.playback.current, position: session.playback.position, paused: session.playback.paused };
           }
           if (action === 'switch') {
-            if (!session.lastFailed?.candidate || session.lastFailed.candidate.id !== selectedFailed.id) {
-              session.lastFailed = {
+            if (!session.playback.lastFailed?.candidate || session.playback.lastFailed.candidate.id !== selectedFailed.id) {
+              session.playback.lastFailed = {
                 candidate: selectedFailed,
-                intent: clone(session.playIntent),
-                position: session.resumePosition,
-                paused: session.paused,
+                intent: clone(session.playback.playIntent),
+                position: session.playback.resumePosition,
+                paused: session.playback.paused,
               };
             }
-            session.refreshResolution = true;
-            session.resumePosition = 0;
-            session.resumeCandidateId = null;
+            session.playback.refreshResolution = true;
+            session.playback.resumePosition = 0;
+            session.playback.resumeCandidateId = null;
           }
         }
         if (action === 'retry') {
-          session.lastFailed ??= session.current ? {
-            ...session.current, position: session.position, paused: session.paused,
+          session.playback.lastFailed ??= session.playback.current ? {
+            ...session.playback.current, position: session.playback.position, paused: session.playback.paused,
           } : null;
-          const candidate = session.lastFailed?.candidate;
+          const candidate = session.playback.lastFailed?.candidate;
           if (candidate) {
-            const candidateIntent = session.lastFailed.intent ?? session.playIntent;
-            session.excluded.delete(candidate.id);
+            const candidateIntent = session.playback.lastFailed.intent ?? session.playback.playIntent;
+            session.candidates.excluded.delete(candidate.id);
             if (candidate.fileIdentity) {
-              const sharedCandidateRemains = [...session.candidates.values()].some(value =>
-                value.fileIdentity === candidate.fileIdentity && value.id !== candidate.id && !session.excluded.has(value.id));
-              if (!sharedCandidateRemains) session.excluded.delete(candidate.fileIdentity);
+              const sharedCandidateRemains = [...session.candidates.items.values()].some(value =>
+                value.fileIdentity === candidate.fileIdentity && value.id !== candidate.id && !session.candidates.excluded.has(value.id));
+              if (!sharedCandidateRemains) session.candidates.excluded.delete(candidate.fileIdentity);
             }
-            session.playIntent = candidateIntent.mode === 'direct' && candidate.episode > 0
+            session.playback.playIntent = candidateIntent.mode === 'direct' && candidate.episode > 0
               ? { ...candidateIntent, mode: 'smart' }
-              : candidateIntent.mode === 'direct' ? { mode: 'smart', kind: session.kind } : clone(candidateIntent);
-            session.resumePosition = session.lastFailed.position ?? session.resumePosition;
-            session.resumeCandidateId = candidate.id;
-            session.activePlayIntent = clone(session.playIntent);
-            session.position = session.resumePosition;
+              : candidateIntent.mode === 'direct' ? { mode: 'smart', kind: session.identity.kind } : clone(candidateIntent);
+            session.playback.resumePosition = session.playback.lastFailed.position ?? session.playback.resumePosition;
+            session.playback.resumeCandidateId = candidate.id;
+            session.playback.activePlayIntent = clone(session.playback.playIntent);
+            session.playback.position = session.playback.resumePosition;
           }
         }
-        if (action === 'play' && session.lastFailed?.candidate) {
-          const candidate = session.lastFailed.candidate;
-          session.excluded.delete(candidate.id);
+        if (action === 'play' && session.playback.lastFailed?.candidate) {
+          const candidate = session.playback.lastFailed.candidate;
+          session.candidates.excluded.delete(candidate.id);
           if (candidate.fileIdentity) {
-            const sharedCandidateRemains = [...session.candidates.values()].some(value =>
-              value.fileIdentity === candidate.fileIdentity && value.id !== candidate.id && !session.excluded.has(value.id));
-            if (!sharedCandidateRemains) session.excluded.delete(candidate.fileIdentity);
+            const sharedCandidateRemains = [...session.candidates.items.values()].some(value =>
+              value.fileIdentity === candidate.fileIdentity && value.id !== candidate.id && !session.candidates.excluded.has(value.id));
+            if (!sharedCandidateRemains) session.candidates.excluded.delete(candidate.fileIdentity);
           }
-          session.playIntent = clone(session.lastFailed.intent ?? session.playIntent);
-          session.resumePosition = session.lastFailed.position ?? session.resumePosition;
-          session.resumeCandidateId = candidate.id;
-          session.activePlayIntent = clone(session.playIntent);
-          session.position = session.resumePosition;
+          session.playback.playIntent = clone(session.playback.lastFailed.intent ?? session.playback.playIntent);
+          session.playback.resumePosition = session.playback.lastFailed.position ?? session.playback.resumePosition;
+          session.playback.resumeCandidateId = candidate.id;
+          session.playback.activePlayIntent = clone(session.playback.playIntent);
+          session.playback.position = session.playback.resumePosition;
         }
         if (action === 'next' || action === 'previous') {
           const next = adjacent(session, action === 'next' ? 1 : -1);
           requireValue(next, 'NO_MATCH');
-          session.excluded.clear();
-          session.resumePosition = 0;
-          session.resumeCandidateId = null;
-          session.playIntent = next.intent;
+          session.candidates.excluded.clear();
+          session.playback.resumePosition = 0;
+          session.playback.resumeCandidateId = null;
+          session.playback.playIntent = next.intent;
           if (next.intent.season) session.browsing.season = next.intent.season;
         }
         const constraint = action === 'pan' ? { action: 'pan', provider: input.pan }
@@ -1027,19 +1024,19 @@ export function createSessionSelection(ctx) {
         requireValue(action !== 'pan' || providerFamily(input.pan), 'INVALID_REQUEST');
         requireValue(action !== 'quality' || qualityKey(input.quality) || String(input.quality).toLowerCase() === '8k', 'INVALID_REQUEST');
         const restorePaused = input.paused ?? (action === 'retry' || action === 'play' || action === 'switch'
-          ? session.lastFailed?.paused : undefined);
+          ? session.playback.lastFailed?.paused : undefined);
         await start(session, { constraint, paused: restorePaused, refresh: action === 'retry' || action === 'switch' });
       }
       requireValue(!signal?.aborted, 'CANCELLED');
       await waitForRun(session, signal);
       requireValue(!signal?.aborted, 'CANCELLED');
-      const selected = session.current;
-      requireValue(selected?.play && selected.candidate && selected.generation === session.generation,
-        ctx.selectionError(session, 'MEDIA_UNAVAILABLE'));
+      const selected = session.playback.current;
+      requireValue(selected?.play && selected.candidate && selected.token === session.playback.activeResolution,
+        runtime.selectionError(session, 'MEDIA_UNAVAILABLE'));
       const play = fields(selected.play, ['parse', 'url', 'header', 'headers', 'format', 'drm', 'watchReport']);
-      const snapshot = ctx.snapshot.build(session);
+      
       return {
-        sessionId: session.id,
+        sessionId: session.identity.id,
         occurrenceId: selected.occurrenceId,
         candidateId: selected.candidate.id,
         mode: resultMode,
@@ -1050,13 +1047,11 @@ export function createSessionSelection(ctx) {
           lineId: selected.candidate.lineId,
           sourceLabel: sourceLabel(selected.candidate),
           episodeLabel: episodeLabel(selected.intent, selected.candidate),
-          title: ctx.metadata.buildWorkInfo(session).title,
+          title: metadata.buildWorkInfo(session).title,
           ...(selected.candidate.quality ? { quality: selected.candidate.quality } : {}),
-          ...(selected.candidate.panProvider ?? selected.candidate.provider
-            ? { pan: selected.candidate.panProvider ?? selected.candidate.provider } : {}),
+          ...(selected.candidate.panProvider ? { pan: selected.candidate.panProvider } : {}),
         },
         resumePosition: selected.position,
-        snapshot,
       };
     },
   };

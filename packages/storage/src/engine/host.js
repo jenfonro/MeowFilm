@@ -2,6 +2,7 @@ import { mkdir, stat } from 'node:fs/promises';
 import { resolve, join, isAbsolute } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { storageError } from './errors.js';
+export { storageError } from './errors.js';
 import { createLane } from './lane.js';
 import { loadSchemaIdentity, resolveDatabaseRole, resolveSchemaTarget, roleMetadata } from '../schema/loader.js';
 

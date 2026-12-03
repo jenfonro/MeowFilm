@@ -102,32 +102,31 @@ function errorCode(error) {
 }
 
 export function createSourceRuntimeModule({
-  hostFactory = createScriptHost,
-  network,
   platform = 'unknown',
   dataRoot,
+  openDatabase,
   configurationOwner = 'runtime',
   debug,
 } = {}) {
-  const activeNetwork = network ?? createNodeNetwork({
+  const activeNetwork = createNodeNetwork({
     debug,
     debugCategory: scope => scope?.protocol === 'cat' ? 'film-catalog' : 'novel',
     debugSub: 'source.http',
   });
-  requireValue(typeof hostFactory === 'function' &&
-    typeof activeNetwork === 'function' &&
+  requireValue(typeof activeNetwork === 'function' &&
     typeof platform === 'string' && platform.length > 0 &&
     ['runtime', 'native'].includes(configurationOwner));
-  let library;
   const web = createSourceWebBroker();
+  const stateListeners = new Set();
+  const notifyStateChanged = () => { for (const listener of stateListeners) { try { listener(); } catch {} } };
   const owner = createNodeSourceCapabilities({
     network: activeNetwork, web: input => web.interact(input),
     readStorage: input => library.readStorage(input),
-    onProfileChange: prefix => library?.profileChanged(prefix),
+    onProfileChange: prefix => library.profileChanged(prefix),
   });
   const capabilities = createCapabilityClient({
     invoke: (name, input, context) => {
-      try { library?.prepareCapability(name, input, context); }
+      try { library.prepareCapability(name, input, context); }
       catch (error) {
         throw new ScriptHostError(error?.code === 'STALE_SOURCE' ? 'STALE_SESSION' : error?.code);
       }
@@ -141,7 +140,7 @@ export function createSourceRuntimeModule({
     capabilities,
     metadata: { platform },
   });
-  const host = hostFactory({
+  const host = createScriptHost({
     adapters: { legado: adapter, qysg: adapter, cat: adapter },
     debug,
   });
@@ -161,9 +160,9 @@ export function createSourceRuntimeModule({
     requireValue(!closed, 'CLOSED');
     requireValue(!signal?.aborted, 'CANCELLED');
   };
-  library = createSourceLibrary({ dataRoot, host, owner, web, network: activeNetwork, configurationOwner,
+  const library = createSourceLibrary({ dataRoot, openDatabase, host, owner, web, network: activeNetwork, configurationOwner,
     fail: code => new Failure(code), errorCode, guard, lifetime,
-    externalInstallation: id => bindings.has(id) || operations.has(id), debug });
+    externalInstallation: id => bindings.has(id) || operations.has(id), operations, debug });
   const current = id => host.list().find(value => value.installationId === id);
   const instance = (binding, live = current(binding.installationId)) => {
     requireValue(live && live.generation === binding.generation, 'STALE_SOURCE');
@@ -270,6 +269,7 @@ export function createSourceRuntimeModule({
       catch { hostClosed = false; }
       finally {
         await operations.drain();
+        await activeNetwork.close?.();
         try { await rulesClosed; } catch { hostClosed = false; }
         try { await library.close(); } catch { profilesReleased = false; }
         for (const id of bindings.keys()) profileInstallations.add(id);
@@ -279,6 +279,7 @@ export function createSourceRuntimeModule({
         profilesReleased &&= released.every(value => value.status === 'fulfilled');
         bindings.clear();
         profileInstallations.clear();
+        notifyStateChanged();
       }
       requireValue(hostClosed && result?.cleanupComplete && profilesReleased, 'SOURCE_CLEANUP');
       return { closed: true, cleanupComplete: true };
@@ -394,6 +395,7 @@ export function createSourceRuntimeModule({
           const response = { instance: instance(binding, next) };
           if (initial) initial.binding = binding;
           bindings.set(id, binding);
+          notifyStateChanged();
           await releaseProfiles(id, next.generation);
           guard(signal);
           sources.finish(uploaded, true);
@@ -415,17 +417,18 @@ export function createSourceRuntimeModule({
                 recovered.contentHash === live.contentHash && recovered.version === live.version,
               'SOURCE_CLEANUP');
               bindings.set(id, { ...old, generation: recovered.generation, observe: host.observe(id) });
+              notifyStateChanged();
               cleanup(id);
               await releaseProfiles(id, recovered.generation);
             } catch {
-              bindings.delete(id); sources.retire(id);
+              bindings.delete(id); notifyStateChanged(); sources.retire(id);
               try { if (current(id)) await host.uninstall(id); }
               catch { /* Report the cleanup failure below. */ }
               await releaseProfiles(id);
               throw new Failure('SOURCE_CLEANUP');
             }
           } else {
-            bindings.delete(id); sources.retire(id);
+            bindings.delete(id); notifyStateChanged(); sources.retire(id);
             if (remaining) {
               try { await host.uninstall(id); }
               catch { throw new Failure('SOURCE_CLEANUP'); }
@@ -471,6 +474,7 @@ export function createSourceRuntimeModule({
           cleanup(params.installationId);
           await releaseProfiles(params.installationId);
           profileInstallations.delete(params.installationId);
+          notifyStateChanged();
           return { unloaded: true, cleanupComplete: true };
         });
       },
@@ -484,10 +488,6 @@ export function createSourceRuntimeModule({
       integer(params.revision, 1);
       integer(params.generation, 1);
       requireValue(object(params.payload));
-      if (params.timeoutMs !== undefined) {
-        integer(params.timeoutMs, 1);
-        requireValue(params.timeoutMs <= 60_000);
-      }
       const { binding, live } = await operations.run(params.installationId, async () => {
         guard(signal);
         const binding = bindings.get(params.installationId);
@@ -500,13 +500,21 @@ export function createSourceRuntimeModule({
         binding.generation === params.generation &&
         live.generation === params.generation, 'STALE_SOURCE');
       requireValue(live.state === 'ready', 'SOURCE_DISABLED');
-      const value = await host.invoke({
+      const invocation = host.invoke({
         installationId: params.installationId,
         generation: params.generation,
         siteId: 'source',
         operation: params.action,
         payload: params.payload,
-      }, { signal, timeoutMs: params.timeoutMs });
+      });
+      invocation.catch(() => {});
+      let onAbort, value;
+      try { value = signal ? await Promise.race([invocation, new Promise((_, reject) => {
+        onAbort = () => reject(new Failure('CANCELLED'));
+        if (signal.aborted) onAbort();
+        else signal.addEventListener('abort', onAbort, { once: true });
+      })]) : await invocation; }
+      finally { if (onAbort) signal.removeEventListener('abort', onAbort); }
       guard(signal);
       requireValue(bindings.get(params.installationId) === binding &&
         current(params.installationId)?.generation === params.generation, 'STALE_SOURCE');
@@ -636,7 +644,12 @@ export function createSourceRuntimeModule({
     try { guard(signal); return success(sources.put(input, bytes, signal)); }
     catch (error) { return failure(error); }
   }
-  return {
+  const port = Object.freeze({ ready: () => library.ready,
+    status: (params, context) => methods['source.runtime.status'](params, context),
+    invoke: (params, context) => methods['source.runtime.invoke'](params, context),
+    onStateChanged: listener => { stateListeners.add(listener); return () => stateListeners.delete(listener); } });
+  const immutableMethods = Object.freeze(methods);
+  return Object.freeze({
     id: 'source',
     ready: library.ready,
     version: contracts.source.version,
@@ -645,14 +658,27 @@ export function createSourceRuntimeModule({
       closed,
       bindings: bindings.size,
       webPending: web.pendingCount(),
+      activeEventStreams: web.activeEventStreams(),
       host: host.stats(),
       rules: rules.diagnostics(),
       library: library.diagnostics(),
     }),
     clearMemoryCache: () => library.clearMemoryCache(),
-    methods,
+    methods: immutableMethods,
+    port,
+    events(url, context) {
+      if (closed) throw new Failure('CLOSED');
+      if (context?.signal?.aborted) throw new Failure('CANCELLED');
+      const id = url.pathname.split('/')[4];
+      const raw = url.searchParams.get('after');
+      requireValue(url.searchParams.getAll('after').length <= 1);
+      const after = raw === null ? -1 : (/^(?:-1|0|[1-9][0-9]*)$/.test(raw) ? Number(raw) : NaN);
+      requireValue(Number.isSafeInteger(after) && after >= -1);
+      debug?.emit({ level: 'debug', cat: 'novel', sub: 'source.web.events', event: 'events.subscribe', data: { sessionId: id, after } });
+      return web.events(id, after, context?.signal);
+    },
     upload,
     close: () => close(),
     image: (reference, context) => library.image(reference, context),
-  };
+  });
 }

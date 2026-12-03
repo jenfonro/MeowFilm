@@ -12,24 +12,16 @@ import { packageNameFromSpecifier, sourceReferences, publicPackageImport,
 import { discoverRuntimeSource, runtimeOutputPath } from './runtime-source.mjs';
 import { discoverWorkspaces } from './verify-dependency-lock.mjs';
 import { nativeSourceInputs } from '../quickjs/native-inputs.mjs';
+import { resolveRuntimeAttributionLicenses } from './license-closure.mjs';
 import {
   NATIVE_POLICY_PATH, isSha256, validateNativePolicy,
 } from '../quickjs/native-policy.mjs';
 import { hostNativeCarriers } from './host-native-carrier.mjs';
-import { inside } from './build-utils.mjs';
+import { inside, treeHashSync } from './build-utils.mjs';
 
-const PRODUCTS = Object.freeze({
-  aggregate: ['music', 'cat', 'source', 'pan', 'tmdb', 'douban', 'film', 'netease', 'music-platform'],
-});
 const MANIFEST = 'runtime-manifest.json';
 const SHARED_SOURCE = 'apps/runtime';
 const NATIVE_POLICY = NATIVE_POLICY_PATH;
-// The common music recipes retain these upstream licenses and original notices.
-// They are central repository texts, independent of npm package files pruning.
-const MUSIC_LICENSES = [
-  'NOTICE.md', 'Apache-2.0.txt', 'GPL-3.0-only.txt', 'api-enhanced-MIT.txt',
-  'KuGouMusicApi-MIT.txt', 'iwebplus-NOTICE.txt', 'meowmusic-NOTICE.txt',
-];
 const OMIT_DIRECTORIES = new Set([
   'node_modules', 'test', 'tests', '__tests__', 'fixtures', '__fixtures__', '__mocks__',
   'coverage', 'benchmark', 'benchmarks', 'example', 'examples',
@@ -161,7 +153,7 @@ function bindReceipt(root, inputs, recorded, outputs, receiptPath, receiptHash) 
 function trustedScriptHostNative(root, inputs, carrier) {
   const { value: policy, hash: policyHash } = readJSON(root, NATIVE_POLICY);
   const { sources } = validateNativePolicy(policy);
-  const { receiptPath, artifactPath, sdkPath } = carrier;
+  const { receiptPath, artifactPath, sdkPath, portableRealmPath } = carrier;
   const { value: receipt, hash: receiptHash } = readJSON(root, receiptPath);
   for (const [name, source] of Object.entries(policy.sources)) {
     check(fileHash(root, source.license.path) === source.license.sha256,
@@ -174,6 +166,7 @@ function trustedScriptHostNative(root, inputs, carrier) {
     && isDeepStrictEqual(receipt.sources, sources)
     && isObject(receipt.sourceTrees)
     && isArtifact(receipt.artifact, artifactPath) && isArtifact(receipt.sdk, sdkPath)
+    && isArtifact(receipt.portableRealm, portableRealmPath)
     && Array.isArray(receipt.inputs) && receipt.inputs.length > 0,
   'INVALID_NATIVE_RECEIPT', 'Build receipt does not match the reviewed native policy');
   check(Number(process.versions.napi) >= receipt.napi,
@@ -182,8 +175,7 @@ function trustedScriptHostNative(root, inputs, carrier) {
   const required = [
     NATIVE_POLICY, 'packages/script-host/binding.gyp', 'scripts/quickjs/build-native.mjs',
     'scripts/quickjs/build-source-sdk.mjs', 'package.json', 'package-lock.json',
-    ...carrier.requiredInputs(policy),
-    ...policy.mandatoryInputs,
+    ...carrier.requiredInputs(policy, root),
     ...policy.patches.map(input => input.path),
     ...nativeSourceInputs(policy),
     ...policy.inputDirectories.flatMap(path => inputFiles(root, safeRelative(path))),
@@ -203,11 +195,10 @@ function trustedScriptHostNative(root, inputs, carrier) {
       && tree.files.every(path => typeof path === 'string' && path.startsWith(`${source.sourcePath}/`)
         && recorded.has(path)),
     'NATIVE_INPUT_MISMATCH', `Build receipt omits the native source inventory: ${name}`);
-    if (source.files) {
-      const pinned = Object.keys(source.files).map(file => `${source.sourcePath}/${file}`).sort();
-      check(isDeepStrictEqual([...tree.files].sort(), pinned) &&
-        pinned.every(path => recorded.get(path) === source.files[posix.basename(path)]),
-      'NATIVE_INPUT_MISMATCH', 'Shared QuickJS sources differ from the locked build');
+    if (source.treeSha256) {
+      check(treeHashSync(sourcePath(root, source.sourcePath)) === source.treeSha256, 'NATIVE_INPUT_MISMATCH', 'Shared QuickJS source tree differs');
+      const actual = inputFiles(root, safeRelative(source.sourcePath)).sort();
+      check(isDeepStrictEqual([...tree.files].sort(), actual) && actual.every(path => recorded.get(path) === fileHash(root, path)), 'NATIVE_INPUT_MISMATCH', 'Shared QuickJS source inventory differs');
     }
   }
   carrier.verifyReceipt({ root, receipt, policy, recorded, inputs,
@@ -216,7 +207,7 @@ function trustedScriptHostNative(root, inputs, carrier) {
   check(recorded.get(NATIVE_POLICY) === policyHash && policy.patches.every(patch =>
     recorded.get(patch.path) === patch.sha256),
   'NATIVE_INPUT_MISMATCH', 'Native policy or patches changed since the build');
-  bindReceipt(root, inputs, recorded, [receipt.artifact, receipt.sdk], receiptPath, receiptHash);
+  bindReceipt(root, inputs, recorded, [receipt.artifact, receipt.sdk, receipt.portableRealm], receiptPath, receiptHash);
   return { policy, receipt, receiptHash, receiptPath };
 }
 
@@ -233,7 +224,7 @@ function trustedStorageNative(root, inputs, carrier) {
     'NATIVE_TARGET_MISMATCH', 'Native build requires a newer N-API runtime');
   const recorded = recordedInputs(receipt);
   // Each carrier's build records the shared package manifests and its own build inputs.
-  const required = ['package.json', 'package-lock.json', ...carrier.requiredInputs(policy)];
+  const required = ['package.json', 'package-lock.json', ...carrier.requiredInputs(policy, root)];
   for (const path of required) {
     check(recorded.has(path), 'NATIVE_INPUT_MISMATCH', `Build receipt omits an input: ${path}`);
   }
@@ -252,6 +243,7 @@ function describeScriptHostNative(node, entry) {
     platform: receipt.platform, arch: receipt.arch, abi: receipt.abi, napi: receipt.napi,
     sources: receipt.sources, patches: policy.patches,
     sdk: { ...receipt.sdk, path: `${node.path}/build/Release/source-sdk.js` },
+    portableRealm: { ...receipt.portableRealm, path: `${node.path}/build/Release/portable-realm.js` },
     licenses: Object.values(policy.sources).flatMap(source =>
       [source.license, ...(source.unicodeLicense ? [source.unicodeLicense] : [])].map(license => ({ ...license,
         path: `licenses/${posix.basename(license.path)}` }))).concat(entry.licenses),
@@ -271,6 +263,7 @@ function copyScriptHostNative(copy, node, carrier) {
   carrier.copyOutputs(copy, receipt, node);
   copy(receiptPath, `${node.path}/build/Release/script-host-native.json`, receiptHash);
   copy(receipt.sdk.path, `${node.path}/build/Release/source-sdk.js`, receipt.sdk.sha256);
+  copy(receipt.portableRealm.path, `${node.path}/build/Release/portable-realm.js`, receipt.portableRealm.sha256);
   for (const source of Object.values(policy.sources)) {
     for (const license of [source.license, ...(source.unicodeLicense ? [source.unicodeLicense] : [])]) {
       copy(license.path, `licenses/${posix.basename(license.path)}`, license.sha256, undefined, true);
@@ -670,13 +663,13 @@ function includedFile(rel, node) {
  */
 export async function packageRuntime({ root = fileURLToPath(new URL('../../', import.meta.url)), product, output,
   profile = 'common-native', nativeCarriers, platform } = {}) {
-  check(Object.hasOwn(PRODUCTS, product), 'INVALID_PRODUCT', 'Only the App wire identity aggregate is supported');
+  check(typeof product === 'string' && /^[a-z][a-z0-9-]{0,63}$(?![\s\S])/.test(product), 'INVALID_PRODUCT', 'Invalid runtime product');
   check(profile === 'common-native', 'INVALID_PROFILE', 'Only common-native is supported');
   check(typeof root === 'string' && isAbsolute(root) && !/^(?:\\\\|\/\/)/.test(root),
     'INVALID_ROOT', 'Root must be a local absolute directory');
   root = realpathSync(root);
   check(lstatSync(root).isDirectory(), 'INVALID_ROOT', 'Root must be a directory');
-  const modules = PRODUCTS[product];
+  check(platform || product === 'aggregate', 'INVALID_PRODUCT', 'Standalone packaging requires aggregate product');
   output = newOutput(root, output);
   const outputIdentity = lstatSync(output);
   let manifestFD;
@@ -685,7 +678,6 @@ export async function packageRuntime({ root = fileURLToPath(new URL('../../', im
     schemaVersion: 1, status: 'building', product,
     entry: 'app/entry.mjs',
     assemblyProfile: profile,
-    modules,
     integrityScope: 'Build-input inventory only; not an upstream signature or tarball integrity verification.',
     files,
   };
@@ -793,7 +785,7 @@ export async function packageRuntime({ root = fileURLToPath(new URL('../../', im
   try {
     manifestFD = openSync(join(output, MANIFEST), 'wx', 0o644);
     saveManifest();
-    runtimeSource = discoverRuntimeSource(root, platform);
+    runtimeSource = discoverRuntimeSource(root, platform, product);
     const graph = buildGraph(root, product, nativeCarriers, runtimeSource);
     manifest.inputs = graph.inputs;
     manifest.omittedOptionalDependencies = graph.omitted;
@@ -805,7 +797,12 @@ export async function packageRuntime({ root = fileURLToPath(new URL('../../', im
     manifest.trustedNative = graph.nodes.filter(node => node.nativeBuild).map(node =>
       NATIVE_PACKAGES[node.name].describe(node, nativeCarriers[node.name].manifestEntry(node.nativeBuild.receipt, node)));
     copySharedRuntime();
-    for (const name of MUSIC_LICENSES) copy(`LICENSES/${name}`, `licenses/${name}`, undefined, undefined, true);
+    const nativePolicy = graph.nodes.find(node => node.name === '@meowfilm/script-host')?.nativeBuild?.policy;
+    const nativeLicenses = new Set(Object.values(nativePolicy?.sources ?? {}).flatMap(source => [source.license?.path, source.unicodeLicense?.path].filter(Boolean).map(path => posix.basename(path))));
+    for (const name of resolveRuntimeAttributionLicenses(root, graph.nodes)) {
+      if (!nativeLicenses.has(name)) copy(`LICENSES/${name}`, `licenses/${name}`, undefined, undefined, true);
+    }
+    addInput(manifest.inputs, { path: 'LICENSES/attribution.json', sha256: sha256(readFileSync(sourcePath(root, 'LICENSES/attribution.json'))) });
     for (const node of graph.nodes) {
       copyPackage(node);
       if (node.nativeBuild) NATIVE_PACKAGES[node.name].copyOutputs(copy, node, nativeCarriers[node.name]);

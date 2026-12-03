@@ -4,209 +4,171 @@ import { performance } from 'node:perf_hooks';
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 
 const redirects = new Set([301, 302, 303, 307, 308]);
+const hopOnlyHeaders = new Set(['referer', 'origin', 'lt', 'reqid']);
 const decompressors = { gzip: createGunzip, 'x-gzip': createGunzip, deflate: createInflate, br: createBrotliDecompress };
+const streamCompletions = new WeakMap();
 
-export function createTransport({ error, debug, debugCat, debugSub }) {
-  const sockets = new Map(), requests = new Set(), operations = new Set();
+export function createTransport({ error, timeoutMs = 0, keepAlive = true, strictEncoding = true, debug, debugCat, debugSub }) {
+  const sockets = new Map(), requests = new Set(), operations = new Set(), activeStreams = new Set();
   let closed = false, closing;
-
-  function address(value, code) {
+  const fault = (code, cause) => error(code, cause === undefined ? {} : { cause });
+  const address = (value, code = 'INVALID_REQUEST') => {
     let url;
-    try { url = new URL(value); }
-    catch (cause) { throw error(code, { cause }); }
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') throw error(code, {});
+    try { url = new URL(value); } catch (cause) { throw fault(code, cause); }
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw fault(code);
     url.hash = '';
     return url;
-  }
-
-  function headerObject(input) {
-    try {
-      return Object.fromEntries(Object.entries(input).map(([name, value]) => {
-        http.validateHeaderName(name);
-        http.validateHeaderValue(name, value);
-        return [name.toLowerCase(), value];
-      }));
-    } catch (cause) { throw error('INVALID_REQUEST', { cause }); }
-  }
-
+  };
+  const headerObject = input => {
+    try { return Object.fromEntries(Object.entries(input).map(([name, value]) => { http.validateHeaderName(name); http.validateHeaderValue(name, value); return [name.toLowerCase(), value]; })); }
+    catch (cause) { throw fault('INVALID_REQUEST', cause); }
+  };
   function track(socket) {
     if (socket.closed || sockets.has(socket)) return;
-    const drained = new Promise(resolve => socket.once('close', () => {
-      sockets.delete(socket);
-      resolve();
-    }));
-    sockets.set(socket, drained);
+    sockets.set(socket, new Promise(resolve => socket.once('close', () => { sockets.delete(socket); resolve(); })));
     if (closed) socket.destroy();
   }
-
   function agent(Type) {
-    const instance = new Type({ keepAlive: true });
+    const instance = new Type({ keepAlive });
     const create = instance.createConnection;
-    instance.createConnection = function (...args) {
-      const socket = create.apply(this, args);
-      if (socket) track(socket);
-      return socket;
-    };
+    instance.createConnection = function (...args) { const socket = create.apply(this, args); if (socket) track(socket); return socket; };
     return instance;
   }
   const agents = { 'http:': agent(http.Agent), 'https:': agent(https.Agent) };
 
-  function exchange(url, method, headers) {
+  function exchange(url, method, headers, body, responseMode, signal, sentState, dispatched) {
     return new Promise((resolve, reject) => {
-      let request, response, settled = false, requestClosed = false, responseClosed = true;
-      let ended = false, outcome, failure, socket, socketClosed = true;
-      let chunks = [], length = 0;
-      const streams = new Set();
-
+      let req, incoming, settled = false, reqClosed = false, responseClosed = true, ended = false, stopping = false;
+      let failure, socket, socketClosed = true, connected = false, completed = false;
+      const decoders = new Set(); let chunks = [], length = 0;
+      function markSent() { if (!sentState.sent && connected && (completed || incoming)) { sentState.sent = true; dispatched?.(); } }
       function finish() {
-        // On success, Node may return the socket to the agent before the exchange settles.
-        if (settled || !requestClosed || !responseClosed || streams.size ||
-            failure && !socketClosed || !failure && !ended) return;
-        settled = true;
-        socket?.removeListener('close', socketClose);
-        requests.delete(request);
-        chunks = [];
-        if (failure) reject(failure);
-        else resolve(outcome);
+        if (settled || !reqClosed || !responseClosed || decoders.size || ((failure || stopping) && !socketClosed) || !failure && !ended) return;
+        settled = true; socket?.removeListener('close', onSocketClose); requests.delete(req);
+        chunks = []; if (failure) reject(failure); else resolve(ended.value);
       }
-      function fail(fault) {
-        failure ??= fault;
-        chunks = [];
-        if (response?.readableEnded && response.socket === null) {
-          // Node has transferred this socket back to the keep-alive agent.
-          // A later decoder failure only owns the remaining exchange streams.
-          socket?.removeListener('close', socketClose);
-          socket = undefined;
-          socketClosed = true;
-        }
-        for (const stream of streams) stream.destroy();
-        response?.destroy();
-        request?.destroy();
-        socket?.destroy();
-        finish();
-      }
-      function socketClose() { socketClosed = true; finish(); }
-      const connectionError = cause => error(closed ? 'CLOSED' : 'NETWORK_ERROR', { cause });
-
+      function fail(problem) { failure ??= problem; chunks = []; for (const decoder of decoders) decoder.destroy(); incoming?.destroy(); req?.destroy(); socket?.destroy(); finish(); }
+      function onSocketClose() { socketClosed = true; finish(); }
+      const abort = () => fail(signal.reason ?? fault('CANCELLED'));
+      if (signal?.aborted) { reject(signal.reason ?? fault('CANCELLED')); return; }
       try {
-        request = (url.protocol === 'https:' ? https : http).request(url, {
-          method, headers, agent: agents[url.protocol],
-        });
-        requests.add(request);
-        request.on('socket', value => {
-          track(value);
-          socket = value;
-          socketClosed = value.closed;
-          if (!socketClosed) value.once('close', socketClose);
+        req = (url.protocol === 'https:' ? https : http).request(url, { method, headers, agent: agents[url.protocol] });
+        requests.add(req);
+        req.on('socket', value => {
+          track(value); socket = value; socketClosed = value.closed;
+          if (!socketClosed) {
+            value.once('close', onSocketClose);
+            const event = url.protocol === 'https:' ? 'secureConnect' : 'connect';
+            if (!value.connecting) { connected = true; markSent(); } else value.once(event, () => { connected = true; markSent(); });
+          }
           if (failure) value.destroy();
         });
-        request.on('error', cause => fail(connectionError(cause)));
-        request.once('close', () => {
-          requestClosed = true;
-          if (!response && !failure) fail(connectionError());
-          finish();
-        });
-        request.once('response', incoming => {
-          response = incoming;
-          responseClosed = false;
-          incoming.once('close', () => {
-            responseClosed = true;
-            if (!incoming.complete && !failure) fail(connectionError());
-            finish();
-          });
-          incoming.on('error', cause => fail(connectionError(cause)));
-          incoming.once('aborted', () => fail(connectionError()));
-          if (failure) { incoming.destroy(); return; }
-
-          let output = incoming;
-          const encoding = incoming.headers['content-encoding'];
-          const encodings = encoding === undefined || method === 'HEAD' ||
-            [204, 205, 304].includes(incoming.statusCode) ? [] :
-            String(encoding).split(',').map(value => value.trim().toLowerCase()).reverse();
-          try {
-            for (const name of encodings) {
-              if (name === 'identity') continue;
-              if (!Object.hasOwn(decompressors, name)) throw error('UPSTREAM_FORMAT', {});
-              const stream = decompressors[name]();
-              streams.add(stream);
-              stream.on('error', cause => fail(error('UPSTREAM_FORMAT', { cause })));
-              stream.once('close', () => { streams.delete(stream); finish(); });
-              output = output.pipe(stream);
-            }
-          } catch (cause) { fail(error('UPSTREAM_FORMAT', { cause })); return; }
-          const responseHeaders = { ...incoming.headers };
-          if (output !== incoming) {
-            delete responseHeaders['content-encoding'];
-            delete responseHeaders['content-length'];
+        req.on('finish', () => { completed = true; markSent(); });
+        req.on('error', cause => { if (!stopping) fail(fault('NETWORK_ERROR', cause)); });
+        req.once('close', () => { reqClosed = true; if (!incoming && !failure && !stopping) fail(fault('NETWORK_ERROR')); finish(); });
+        req.once('response', response => {
+          incoming = response; responseClosed = false; markSent();
+          response.once('close', () => { responseClosed = true; if (!response.complete && !failure && !stopping) fail(fault('NETWORK_ERROR')); finish(); });
+          response.on('error', cause => { if (!stopping) fail(fault('NETWORK_ERROR', cause)); });
+          response.once('aborted', () => { if (!stopping) fail(fault('NETWORK_ERROR')); });
+          const cookies = response.headers['set-cookie'] ?? [];
+          if (responseMode === 'headers') {
+            stopping = true; ended = { value: { status: response.statusCode, statusMessage: response.statusMessage, headers: response.headers, cookies, body: Buffer.alloc(0), url: url.href } };
+            response.destroy(); req.destroy(); socket?.destroy(); socketClosed = socket?.closed ?? true; finish(); return;
           }
-          output.on('data', bytes => {
-            if (failure) return;
-            chunks.push(bytes);
-            length += bytes.length;
-          });
-          output.once('end', () => {
-            if (failure) return;
-            ended = true;
-            outcome = { status: incoming.statusCode, headers: responseHeaders,
-              body: chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, length), url: url.href };
-            finish();
-          });
+          let output = response; const encoding = response.headers['content-encoding'];
+          const encodings = encoding === undefined || method === 'HEAD' || [204, 205, 304].includes(response.statusCode) ? [] : String(encoding).split(',').map(x => x.trim().toLowerCase()).reverse();
+          try { for (const name of encodings) { if (name === 'identity') continue; if (!Object.hasOwn(decompressors, name)) { if (!strictEncoding) continue; throw fault('UPSTREAM_FORMAT'); }
+            const decoder = decompressors[name](); decoders.add(decoder); decoder.on('error', cause => fail(fault('UPSTREAM_FORMAT', cause))); decoder.once('close', () => { decoders.delete(decoder); finish(); }); output = output.pipe(decoder); }
+          } catch (cause) { fail(cause); return; }
+          const responseHeaders = { ...response.headers };
+          if (output !== response) { delete responseHeaders['content-encoding']; delete responseHeaders['content-length']; }
+          const metadata = { status: response.statusCode, statusMessage: response.statusMessage, headers: responseHeaders, cookies, url: url.href };
+          if (responseMode === 'stream') {
+            let complete;
+            const completion = new Promise(resolve => { complete = resolve; });
+            const result = { ...metadata, stream: output, close: () => new Promise(resolveClose => {
+              if (response.complete && output.readableEnded && decoders.size === 0) { complete(); resolveClose(); return; }
+              stopping = true;
+              const wait = () => { if (reqClosed && responseClosed && decoders.size === 0 && socketClosed) resolveClose(); };
+              req.once('close', wait); response.once('close', wait);
+              for (const decoder of decoders) decoder.once('close', wait);
+              socket?.once('close', wait);
+              output.destroy(); for (const decoder of decoders) decoder.destroy(); response.destroy(); req.destroy(); socket?.destroy();
+              wait(); finish();
+            }) };
+            const entry = { completion, close: null };
+            entry.close = result.close;
+            activeStreams.add(entry);
+            streamCompletions.set(result, completion);
+            completion.then(() => activeStreams.delete(entry));
+            output.once('end', () => { complete(); });
+            output.once('close', () => { if (!output.readableEnded) { stopping = true; complete(); finish(); } });
+            output.once('error', () => { complete(); });
+            ended = { value: result };
+            resolve(ended.value); return;
+          }
+          output.on('data', bytes => { chunks.push(bytes); length += bytes.length; });
+          output.once('end', () => { ended = { value: { ...metadata, body: chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, length) } }; finish(); });
         });
-        request.end();
-      } catch (cause) {
-        if (request) fail(connectionError(cause));
-        else { requestClosed = true; fail(connectionError(cause)); }
-      }
+        signal?.addEventListener('abort', abort, { once: true });
+        req.once('close', () => signal?.removeEventListener('abort', abort));
+        req.end(body);
+      } catch (cause) { fail(fault('NETWORK_ERROR', cause)); }
     });
   }
-
-  async function requestUpstream({ url: initial, method = 'GET', headers: inputHeaders = {}, follow = 0 }) {
-    let url = address(initial, 'INVALID_REQUEST');
-    const headers = headerObject(inputHeaders);
-    for (let hop = 0; ; hop++) {
-      const startedAt = debug ? performance.now() : 0;
-      const target = url.href;
-      debug?.emit({ level: 'debug', cat: debugCat, sub: debugSub, event: 'http.request',
-        data: { url: target, method, headers, body: null } });
-      try {
-        if (closed) throw error('CLOSED', {});
-        const response = await exchange(url, method, headers);
-        debug?.emit({ level: 'debug', cat: debugCat, sub: debugSub, event: 'http.response',
-          durationMs: performance.now() - startedAt, data: { ...response, method } });
-        if (!follow || !redirects.has(response.status) || !response.headers.location) return response;
-        if (hop >= follow) throw error('UPSTREAM_HTTP', {});
-        let next;
-        try { next = new URL(response.headers.location, url); }
-        catch (cause) { throw error('UPSTREAM_FORMAT', { cause }); }
-        url = address(next, 'UPSTREAM_FORMAT');
-      } catch (failure) {
-        debug?.emit({ level: 'warn', cat: debugCat, sub: debugSub, event: 'http.error',
-          durationMs: performance.now() - startedAt, data: { url: target, method, code: failure.code }, error: failure });
-        throw failure;
+  async function requestUpstream(options) {
+    let { url: input, method = 'GET', headers: inputHeaders = {}, body, follow = 0, responseMode = 'body', jar, signal, timeoutMs: perRequestTimeout, expiresAt, expiredCode = 'TIMEOUT', validateURL, dispatched, debugCat: callCat = debugCat, debugSub: callSub = debugSub, debugMeta } = options;
+    if (!['body', 'headers', 'stream'].includes(responseMode)) throw fault('INVALID_REQUEST');
+    const duration = perRequestTimeout ?? timeoutMs, deadline = expiresAt ?? (duration > 0 ? Date.now() + duration : Infinity);
+    const controller = new AbortController(); let timer;
+    const abort = () => controller.abort(signal?.reason ?? fault('CANCELLED'));
+    signal?.addEventListener('abort', abort, { once: true });
+    if (signal?.aborted) abort();
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) controller.abort(fault(expiredCode)); else if (Number.isFinite(remaining)) timer = setTimeout(() => controller.abort(fault(expiredCode)), Math.min(remaining, 2147483647));
+    let url = address(input), currentMethod = method.toUpperCase(), headers = headerObject(inputHeaders), currentBody = body;
+    if (currentBody !== undefined && typeof currentBody !== 'string' && !(currentBody instanceof Uint8Array)) throw fault('INVALID_REQUEST');
+    if (currentBody !== undefined && headers['content-length'] === undefined && headers['transfer-encoding'] === undefined) headers['content-length'] = typeof currentBody === 'string' ? Buffer.byteLength(currentBody) : currentBody.byteLength;
+    const visited = new Set(); let previous;
+    try {
+      for (let hop = 0; ; hop++) {
+        if (controller.signal.aborted) throw controller.signal.reason;
+        if (closed) throw fault('CLOSED');
+        if (validateURL) await validateURL(url.href);
+        if (visited.has(url.href)) throw fault('UPSTREAM_HTTP'); visited.add(url.href);
+        if (previous) { for (const name of hopOnlyHeaders) delete headers[name]; if (previous.origin !== url.origin) delete headers.authorization; }
+        if (jar) { const cookie = jar.header(url.href); if (cookie) headers.cookie = cookie; else delete headers.cookie; }
+        const startedAt = performance.now();
+        debug?.emit({ level: 'debug', cat: callCat, sub: callSub, event: 'http.request', data: { url: url.href, method: currentMethod, headers, body: currentBody ?? null, ...debugMeta } });
+        const sentState = { sent: false };
+        try {
+          const result = await exchange(url, currentMethod, headers, currentBody, responseMode, controller.signal, sentState, dispatched);
+          if (jar && result.cookies.length) jar.set(url.href, result.cookies);
+          debug?.emit({ level: 'debug', cat: callCat, sub: callSub, event: 'http.response', durationMs: performance.now() - startedAt, data: { statusCode: result.status, url: result.url, body: responseMode === 'stream' ? null : result.body, ...debugMeta } });
+          if (!follow || !redirects.has(result.status) || !result.headers.location) return result;
+          if (hop >= follow) throw fault('UPSTREAM_HTTP');
+          previous = url; url = address(new URL(result.headers.location, url), 'UPSTREAM_FORMAT');
+          if ((result.status === 303 && currentMethod !== 'HEAD') || ([301, 302].includes(result.status) && currentMethod === 'POST')) { currentMethod = 'GET'; currentBody = undefined; for (const name of Object.keys(headers)) if (name === 'content-type' || name === 'content-length' || name.startsWith('content-') || name === 'transfer-encoding') delete headers[name]; }
+          if (responseMode === 'stream') await result.close();
+        } catch (problem) { problem.beforeSend = !sentState.sent; debug?.emit({ level: 'warn', cat: callCat, sub: callSub, event: 'http.error', durationMs: performance.now() - startedAt, data: { url: url.href, code: problem.code, ...debugMeta }, error: problem }); throw problem; }
       }
-    }
+    } finally { clearTimeout(timer); signal?.removeEventListener('abort', abort); }
   }
-
-  function request(options) {
-    if (closed) return Promise.reject(error('CLOSED', {}));
-    const work = requestUpstream(options);
-    operations.add(work);
-    work.then(() => operations.delete(work), () => operations.delete(work));
+  function request(options = {}) {
+    if (closed) return Promise.reject(fault('CLOSED'));
+    let work;
+    work = requestUpstream(options);
+    const tracked = work.then(result => streamCompletions.get(result) ?? result, () => {});
+    operations.add(tracked);
+    tracked.then(() => operations.delete(tracked), () => operations.delete(tracked));
     return work;
   }
-
+  function diagnostics() { return Object.freeze({ closed, activeOperations: operations.size, activeRequests: requests.size, activeSockets: sockets.size }); }
   function close() {
-    if (closing) return closing;
-    closed = true;
-    closing = (async () => {
-      for (const request of requests) request.destroy();
-      for (const instance of Object.values(agents)) instance.destroy();
-      for (const socket of sockets.keys()) socket.destroy();
-      await Promise.allSettled([...operations]);
-      while (sockets.size) await Promise.all(sockets.values());
-    })();
+    if (closing) return closing; closed = true;
+    closing = (async () => { for (const entry of [...activeStreams]) entry.close(); for (const req of requests) req.destroy(); for (const instance of Object.values(agents)) instance.destroy(); for (const socket of sockets.keys()) socket.destroy(); await Promise.allSettled([...operations, ...[...activeStreams].map(stream => stream.completion)]); while (sockets.size) await Promise.all(sockets.values()); })();
     return closing;
   }
-
-  return { request, close };
+  return Object.freeze({ request, diagnostics, close });
 }

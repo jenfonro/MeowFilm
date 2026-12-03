@@ -1,4 +1,4 @@
-import { executeHTTP } from './http-transport.js';
+import { createTransport } from '@meowfilm/runtime-bridge/transport';
 import { fault, requireValue } from './errors.js';
 
 const forbiddenHeaders = new Set([
@@ -53,22 +53,16 @@ export function createNodeNetwork({
   debugSub = 'script.http',
 } = {}) {
   requireValue(Number.isSafeInteger(maxRedirects) && maxRedirects >= 0 && maxRedirects <= 10);
-  return async ({ url: input, options = {}, signal, scope, validateURL }) => {
+  const transport = createTransport({ error: fault, timeoutMs: 15_000, debug, debugCat: debugCategory, debugSub });
+  const network = async ({ url: input, options = {}, signal, scope, validateURL }) => {
     requireValue(signal && typeof validateURL === 'function');
     requireValue(options.followRedirect === undefined || typeof options.followRedirect === 'boolean');
     const requestedFollow = options.followRedirect === false ? 0 : options.follow_max ?? maxRedirects;
     requireValue(Number.isSafeInteger(requestedFollow) && requestedFollow >= 0);
     const follow = Math.min(requestedFollow, maxRedirects);
-    return executeHTTP({
-      url: input,
-      request: prepare(options),
-      signal,
-      validateURL,
-      follow,
-      scope,
-      debug,
-      debugCategory,
-      debugSub,
-    });
+    const result = await transport.request({ url: input, ...prepare(options), signal, validateURL, follow, debugMeta: scope });
+    return { statusCode: result.status, statusMessage: result.statusMessage, headers: result.headers, body: result.body, url: result.url };
   };
+  network.close = () => transport.close();
+  return network;
 }

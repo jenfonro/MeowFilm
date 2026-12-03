@@ -165,7 +165,10 @@ function aggregateCounts(moduleDiagnostics) {
     activeFilmSessions: 0,
     filmCacheEntries: 0,
     filmCacheBytes: 0,
-    filmMediaCacheBytes: 0,
+    panActiveOperations: 0,
+    panActiveLogins: 0,
+    panActiveRequests: 0,
+    panActiveSockets: 0,
     musicPlatformActive: 0,
     musicPlatformCacheEntries: 0,
     musicPlatformCacheBytes: 0,
@@ -181,6 +184,7 @@ function aggregateCounts(moduleDiagnostics) {
       if (isPlainObject(diag.host)) counts.quickjsRuntimes += Number(diag.host.liveSessions) || 0;
       if (diag.rules?.program?.live) counts.quickjsRuntimes += 1;
       counts.imageStreams += Number(diag.library?.activeImageStreams) || 0;
+      counts.eventStreams += Number(diag.activeEventStreams) || 0;
     }
     if (id === 'cat') {
       counts.catWorkers += Number(diag.liveWorkers ?? diag.readyWorkers) || 0;
@@ -197,11 +201,16 @@ function aggregateCounts(moduleDiagnostics) {
       counts.activeFilmSessions += Number(diag.playback?.activeSessions) || 0;
       counts.filmCacheEntries += Number(diag.cache?.entries) || 0;
       counts.filmCacheBytes += Number(diag.cache?.retainedBytes) || 0;
-      counts.filmMediaCacheBytes += Number(diag.media?.cachePool?.allocatedBytes) || 0;
       counts.eventStreams += (Number(diag.search?.activeEventStreams) || 0) +
         (Number(diag.playback?.activeEventStreams) || 0);
       if (diag.rules?.program?.live) counts.quickjsRuntimes += 1;
       if (diag.search?.program?.live) counts.quickjsRuntimes += 1;
+    }
+    if (id === 'pan') {
+      counts.panActiveOperations += Number(diag.pendingOperations) || 0;
+      counts.panActiveLogins += Number(diag.activeLogins) || 0;
+      counts.panActiveRequests += Number(diag.transport?.activeRequests) || 0;
+      counts.panActiveSockets += Number(diag.transport?.activeSockets) || 0;
     }
     if (id === 'music-platform') {
       counts.musicPlatformActive += Number(diag.activeRequests) || 0;

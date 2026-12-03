@@ -4,9 +4,10 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { join, resolve } from 'node:path';
 import { isWindowsSource } from './source-scope.mjs';
-import { licenseFiles } from './package-licenses.mjs';
+import { resolveWindowsLicenses } from '../shared/license-closure.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
+const windowsLicenses = new Set([...resolveWindowsLicenses(root).map(name => `LICENSES/${name}`), 'LICENSES/attribution.json']);
 
 // Include the dependency graph, packaging/test scripts, build configuration and
 // shipped assets/licenses, not only language extensions. Ordinary Markdown is
@@ -18,7 +19,7 @@ export function isWindowsBuildInput(path) {
     || isWindowsSource(path)
     || path.startsWith('native/JavaScript/')
     || path.startsWith('apps/windows/native/MpvKernel/')
-    || licenseFiles.some(name => path === `LICENSES/${name}`)
+    || windowsLicenses.has(path)
     || path === 'scripts/script-host-native.json'
   );
 }

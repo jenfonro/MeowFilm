@@ -460,7 +460,7 @@ function executeSingleRule(expanded, content, context) {
     return queryJson(json, path);
   }
   const root = isDomNode(content)
-    ? content : parseMarkup(toText(content), context.maximumNodes, context.maximumParseBytes);
+    ? content : parseMarkup(toText(content));
   return queryDom(root, expanded);
 }
 
@@ -580,14 +580,14 @@ export async function readRuleString(rule, content, context = {}, { url = false,
   return result;
 }
 
-export function normalizeBook(book, source = {}, maximumNodes, maximumParseBytes) {
+export function normalizeBook(book, source = {}) {
   sourceObject(book);
   return {
     name: toText(book.name).replace(/[《》]/g, '').trim(),
     author: toText(book.author).replace(/^作者[:：\s]*/, '').trim(),
     kind: toText(book.kind),
     coverUrl: toText(book.coverUrl),
-    intro: htmlToText(book.intro, maximumNodes, maximumParseBytes),
+    intro: htmlToText(book.intro),
     bookUrl: toText(book.bookUrl || book.url),
     tocUrl: toText(book.tocUrl || book.bookUrl || book.url),
     wordCount: toText(book.wordCount),

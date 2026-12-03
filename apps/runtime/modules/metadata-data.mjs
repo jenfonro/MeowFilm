@@ -5,13 +5,15 @@ import { createMetadataRequest, createMetadataImageTransport } from './metadata/
 import { requestTMDB, tmdbImageTarget } from './metadata/tmdb.mjs';
 import { requestDouban, searchDouban, doubanImageTarget } from './metadata/douban.mjs';
 
-function createMetadataModule(id, { dataRoot, nativeSettings, debug } = {}) {
+function createMetadataModule(id, { dataRoot, openDatabase, nativeSettings, debug } = {}) {
   const requests = createMetadataRequest({ debug, provider: id }), activeRequest = requests.request;
-  const spec = contracts[id], store = createMetadataSettings(dataRoot, id, nativeSettings);
+  const spec = contracts[id], store = createMetadataSettings(dataRoot, id, nativeSettings, openDatabase);
   const lifetime = new AbortController(), active = new Set(), streams = new Set();
   let configuration = new AbortController();
   const images = createMetadataImageTransport();
   let closed = false, closing, cleanupFailure;
+  const stateListeners = new Set();
+  const notifyStateChanged = () => { if (!closed) for (const listener of [...stateListeners]) { try { listener(); } catch {} } };
   const failure = error => ({ ok: false, contract: spec.contract,
     code: typeof error?.code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(error.code) ? error.code : 'UPSTREAM_FORMAT' });
   function track(work) {
@@ -19,11 +21,11 @@ function createMetadataModule(id, { dataRoot, nativeSettings, debug } = {}) {
     work.finally(() => active.delete(work)).catch(() => {});
     return work;
   }
-  function signalFor(context, { configurationScoped = true } = {}) {
+  function signalFor(context, { configurationScoped = true, clientScoped = true } = {}) {
     if (closed) throw metadataFailure('CLOSED');
     const signals = [lifetime.signal];
     if (configurationScoped) signals.push(configuration.signal);
-    if (context?.signal) signals.push(context.signal);
+    if (clientScoped && context?.signal) signals.push(context.signal);
     const signal = signals.length === 1 ? signals[0] : AbortSignal.any(signals);
     if (signal.aborted) throw metadataFailure('CANCELLED');
     return signal;
@@ -69,19 +71,27 @@ function createMetadataModule(id, { dataRoot, nativeSettings, debug } = {}) {
     const value = await store.update(input);
     configuration.abort();
     configuration = new AbortController();
+    notifyStateChanged();
     return value;
   }, { configurationScoped: false });
   method('request', async (input, signal) => {
     const settings = await store.read();
     return (id === 'douban' ? requestDouban : requestTMDB)(input,
       { settings, request: activeRequest, signal });
-  });
+  }, { clientScoped: false });
   if (id === 'douban') method('search', async (input, signal) => {
     const settings = await store.read();
     return searchDouban(input, { settings, request: activeRequest, signal });
-  });
+  }, { clientScoped: false });
+  Object.freeze(methods);
+  const port = Object.freeze({ ready: () => store.ready,
+    'settings.get': (params, context) => methods[spec.prefix + 'settings.get'](params, context),
+    request: (params, context) => methods[spec.prefix + 'request'](params, context),
+    ...(id === 'douban' ? { search: (params, context) => methods[spec.prefix + 'search'](params, context) } : {}),
+    onStateChanged: listener => { stateListeners.add(listener); return () => stateListeners.delete(listener); } });
   return Object.freeze({
     id, version: spec.version, contract: spec.contract, methods, ready: store.ready,
+    port,
     diagnostics() {
       return {
         closed,
@@ -94,6 +104,7 @@ function createMetadataModule(id, { dataRoot, nativeSettings, debug } = {}) {
       store.invalidate();
       configuration.abort();
       configuration = new AbortController();
+      notifyStateChanged();
     },
     image(path, context) {
       return track((async () => {

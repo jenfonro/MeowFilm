@@ -192,15 +192,15 @@ function lxInfo(musicInfo) {
  * Native hosts supply the data root, file selection and presentation.
  * ScriptHost executes guest code in isolated QuickJS heaps.
  */
-export function createMusicScriptModule({ dataRoot, hostFactory = createScriptHost, network, debug } = {}) {
-  const activeNetwork = network ?? createNodeNetwork({ debug, debugCategory: 'music-playback', debugSub: 'music.script.http' });
+export function createMusicScriptModule({ dataRoot, openDatabase, debug } = {}) {
+  const activeNetwork = createNodeNetwork({ debug, debugCategory: 'music-playback', debugSub: 'music.script.http' });
   const download = createSourceDownload({ debug, debugCategory: 'music-playback', debugSub: 'music.script.download' });
-  requireValue(typeof dataRoot === 'string' && typeof hostFactory === 'function' &&
+  requireValue(typeof dataRoot === 'string' &&
     typeof activeNetwork === 'function');
   let sourceFiles;
   try { sourceFiles = new PrivateSources(dataRoot, 'music'); }
   catch { throw new Failure('INVALID_REQUEST'); }
-  const persistence = createMusicStorage(dataRoot);
+  const persistence = createMusicStorage(dataRoot, openDatabase);
   let catalogWrites = Promise.resolve();
   const ready = persistence.load().then(value => { cached = value; });
   ready.catch(() => {});
@@ -216,7 +216,7 @@ export function createMusicScriptModule({ dataRoot, hostFactory = createScriptHo
     promise.finally(() => adapterTasks.delete(task)).catch(() => {});
     return promise;
   }
-  const host = hostFactory({
+  const host = createScriptHost({
     network: input => track(input.scope, Promise.resolve().then(() => activeNetwork(input))),
     storage: Object.fromEntries(['get', 'set', 'delete'].map(operation =>
       [operation, input => storage(operation, input)])),
@@ -280,8 +280,35 @@ export function createMusicScriptModule({ dataRoot, hostFactory = createScriptHo
       const current = catalog();
       const next = {...current, installations:current.installations.map(item => ({...item}))};
       if (change(next) === false) return;
-      next.revision += 1;
-      await persistence.save(next);
+      const before = new Map(current.installations.map((item, index) => [item.id, { item, index }]));
+      const after = new Map(next.installations.map((item, index) => [item.id, { item, index }]));
+      const removed = [...before.keys()].filter(id => !after.has(id));
+      const mutations = [];
+      for (const id of removed) mutations.push(() => persistence.removeInstallation(id));
+      const reordered = removed.length === 0 && before.size === after.size &&
+        [...before.keys()].some(id => before.get(id).index !== after.get(id).index);
+      if (reordered) mutations.push(() => persistence.reorderInstallations([...after.keys()]));
+      for (const [id, value] of after) {
+        const old = before.get(id);
+        if (!old) mutations.push(() => persistence.upsertInstallation(value.item, value.index));
+        else if (old.item !== value.item) {
+          const previous = old.item, next = value.item;
+          const headerChanged = previous.name !== next.name || previous.enabled !== next.enabled ||
+            canonical(previous.origin) !== canonical(next.origin) ||
+            canonical(previous.current) !== canonical(next.current) ||
+            canonical(previous.previous) !== canonical(next.previous) || (!reordered && old.index !== value.index);
+          const declarationChanged = canonical(previous.declared) !== canonical(next.declared);
+          const checkChanged = canonical(previous.check) !== canonical(next.check);
+          if (headerChanged) mutations.push(() => persistence.updateHeader(id, next, value.index));
+          if (declarationChanged) mutations.push(() => persistence.upsertInstallation(next, value.index, {
+            updateDeclared: true, updateChecks: false,
+          }));
+          if (checkChanged) mutations.push(() => persistence.updateCheck(id, next.check));
+          if (!headerChanged && !declarationChanged && !checkChanged) continue;
+        } else if (!reordered && old.index !== value.index) mutations.push(() => persistence.updateHeader(id, value.item, value.index));
+      }
+      if (mutations.length) await persistence.applyMutations(mutations);
+      next.revision = current.revision + 1;
       cached = next;
     });
     catalogWrites = work.catch(() => {});
@@ -322,7 +349,6 @@ export function createMusicScriptModule({ dataRoot, hostFactory = createScriptHo
   }
   function readSource(version) {
     const bytes = sourceFiles.read(`sources/${version.contentHash}.js`);
-    requireValue(bytes && bytes.length === version.bytes, 'CORRUPT_STORAGE');
     return decode(bytes);
   }
   async function fetchSource(url, signal, id) {
@@ -478,7 +504,7 @@ export function createMusicScriptModule({ dataRoot, hostFactory = createScriptHo
         ? { kind: 'network', host: new URL(item.origin.url).hostname } : { kind: 'file' },
       enabled: item.enabled,
       state: !item.enabled ? 'disabled' : ready ? 'ready' : failed ? 'failed' : active.has(item.id) ? 'starting' : 'idle',
-      generation: ready ? record.generation : 0,
+      generation: ready ? Math.max(1, catalog().revision) : 0,
       contentHash: item.current.contentHash,
       executionHash: digest(canonical({ id: item.id, contentHash: item.current.contentHash,
         version: item.current.version })),
@@ -552,8 +578,16 @@ export function createMusicScriptModule({ dataRoot, hostFactory = createScriptHo
       await remember(item, loaded);
       return loaded;
     });
-    const value = await host.invoke({ installationId: id, generation: record.generation, siteId,
-      operation, payload }, { signal });
+    const invocation = host.invoke({ installationId: id, generation: record.generation, siteId,
+      operation, payload });
+    invocation.catch(() => {});
+    let onAbort, value;
+    try { value = signal ? await Promise.race([invocation, new Promise((_, reject) => {
+      onAbort = () => reject(new Failure('CANCELLED'));
+      if (signal.aborted) onAbort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+    })]) : await invocation; }
+    finally { if (onAbort) signal.removeEventListener('abort', onAbort); }
     guard(signal);
     const now = live(id), item = find(id);
     requireValue(item.enabled && now?.state === 'ready' && now.generation === record.generation &&
@@ -614,9 +648,24 @@ export function createMusicScriptModule({ dataRoot, hostFactory = createScriptHo
         const { name, singer, ...locator } = checkSamples[platform];
         const sample = `${platform}:${locator.songmid ?? locator.hash}`;
         try {
-          const value = await host.invoke({ installationId: id, generation: record.generation, siteId: platform,
+          const invocation = host.invoke({ installationId: id, generation: record.generation, siteId: platform,
             operation: 'musicUrl', payload: { type: quality, musicInfo: { name, singer, ...locator } } },
-          { signal, timeoutMs: checkTimeout });
+          );
+          invocation.catch(() => {});
+          invocation.catch(() => {});
+          let timer, onAbort;
+          const value = await Promise.race([
+            invocation,
+            new Promise((_, reject) => {
+              timer = setTimeout(() => reject(new Failure('TIMEOUT')), 15_000);
+              onAbort = () => reject(signal.reason ?? new Failure('CANCELLED'));
+              signal?.addEventListener('abort', onAbort, { once: true });
+              if (signal?.aborted) onAbort();
+            }),
+          ]).finally(() => {
+            clearTimeout(timer);
+            signal?.removeEventListener('abort', onAbort);
+          });
           mediaCandidate(value ?? null, { installationId: id, siteKey: platform, requestedQuality: quality });
           return [platform, { state: 'ok', quality, sample, code: null }];
         } catch (error) {
@@ -680,6 +729,7 @@ export function createMusicScriptModule({ dataRoot, hostFactory = createScriptHo
       try { result = await host.close(); } catch (error) { cleanupFailure = error; }
       finally {
         await operations.drain();
+        await download.close?.();
         // Downloads have no guest session to drain them; wait for the actual adapter.
         await Promise.allSettled([...adapterTasks].filter(task => task.kind === 'download').map(task => task.promise));
         await Promise.allSettled([ready,catalogWrites]);
@@ -872,7 +922,7 @@ export function createMusicScriptModule({ dataRoot, hostFactory = createScriptHo
         const musicInfo = lxInfo(lxValue(params.musicInfo));
         return run(params.installationId, params.platform, 'musicUrl',
           { type: params.quality, musicInfo }, signal, (value, record) => ({
-            installationId: params.installationId, generation: record.generation, contentHash: record.contentHash,
+            installationId: params.installationId, generation: Math.max(1, catalog().revision), contentHash: record.contentHash,
             platform: params.platform, quality: params.quality,
             ...mediaCandidate(value, expected, musicInfo.duration),
           }));
@@ -917,7 +967,7 @@ export function createMusicScriptModule({ dataRoot, hostFactory = createScriptHo
       };
     }
   }
-  return {
+  return Object.freeze({
     id: 'music',
     ready,
     version: contracts.music.version,
@@ -929,8 +979,8 @@ export function createMusicScriptModule({ dataRoot, hostFactory = createScriptHo
       pendingAdapterTasks: adapterTasks.size,
       host: host.stats(),
     }),
-    methods,
+    methods: Object.freeze(methods),
     upload,
     close,
-  };
+  });
 }

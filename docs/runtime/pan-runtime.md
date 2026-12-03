@@ -7,7 +7,8 @@
 ## 受信装配
 
 ```js
-import { createAppRuntime, createPanRuntimeModule } from './apps/runtime/entry.mjs';
+import { createAppRuntime } from './apps/runtime/entry.mjs';
+import { createPanRuntimeModule } from './apps/runtime/modules/pan-runtime.mjs';
 const runtime = createAppRuntime({
   sessionId,
   modules: [createPanRuntimeModule({ dataRoot })],
@@ -17,7 +18,7 @@ await runtime.start();
 await runtime.close();
 ```
 
-`sessionId` 是 [runtime.http.v1](runtime-bridge.md) 的生命周期代次；普通 HTTP 调用无需 session 或启动密钥。`dataRoot` 是由 App 指定的绝对目录，运行器管理其下的 pan 自有数据。通过公共 `apps/runtime/entry.mjs` 单独装配 `createPanRuntimeModule`（`@meowfilm/pan-runtime`）时不加载原生脚本引擎；同进程总装配 `createRuntime({sessionId,dataRoot,pan:{}})` 也可显式加入 pan，省略 `pan` 时默认三模块不变。
+`sessionId` 是 [runtime.http.v1](runtime-bridge.md) 的生命周期代次；普通 HTTP 调用无需 session 或启动密钥。`dataRoot` 是由 App 指定的绝对目录，运行器管理其下的 pan 自有数据。通过公共 `apps/runtime/entry.mjs` 单独装配 `createPanRuntimeModule`（`@meowfilm/pan-runtime`）时不加载原生脚本引擎；模块由正式 entry 显式装配。
 
 新模块没有源码上传接口。`describe` 中为 `pan@0.1.0/pan.runtime.v1`；所有业务请求是 `POST /v1/pan/{operation}`，完整 JSON body，不增加摘要、加密、分片或大小分类。Node 调用端用 `client.call('pan.' + operation, params)`。成功与错误信封复用现有 HTTP 契约。
 

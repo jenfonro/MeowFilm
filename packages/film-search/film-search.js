@@ -276,29 +276,6 @@ const parseChineseSeasonNo = (rawValue) => {
   return map[raw] || 0;
 };
 
-const DEFAULT_SEASON_RULES = [
-  {
-    pattern: '^.*?(?:[Ss](?:eason)?\\s*0*(\\d{1,2})(?=\\b|[Ee]|\\D)|第\\s*0*(\\d{1,2})\\s*(?:季|部|篇)|(?:^|\\s)0*(\\d{1,2})\\s*季(?![度节])).*$',
-    replace: 'S$1$2$3',
-    flags: 'i',
-  },
-  {
-    pattern: '^.*?(?<!新)年\\s*番\\s*0*(\\d{1,2}).*$',
-    replace: 'S$1',
-    flags: 'i',
-  },
-  {
-    pattern: '^.*?(?<!新)年\\s*番(?!\\s*\\d).*$',
-    replace: 'S1',
-    flags: 'i',
-  },
-  {
-    pattern: '^\\s*(.*(?:[^A-Za-z0-9\\s]|\\s))\\s*0*([1-9]\\d?)\\s*$',
-    replace: 'S$2',
-    flags: 'i',
-  },
-];
-
 const SEASON_BRACKET_RE = /\(([^()]*)\)|（([^（）]*)）|\[([^\[\]]*)\]|\{([^{}]*)\}|【([^【】]*)】/g;
 const SEASON_INNER_RE = /(?:[Ss](?:eason)?\s*0*\d{1,2}(?=\b|[Ee]|\D)|第\s*0*\d{1,2}\s*(?:季|部|篇)|(?<!新)年\s*番|(?:^|\s)0*\d{1,2}\s*季(?![度节]))/;
 const SEASON_NOISE_RE = /(?:更新\s*中|(?:更新(?:至|到)?|更(?:至|到)?|更|首\s*更)\s*(?:第\s*)?(?:EP?|E)?\s*(?:\d{1,4}|[一二三四五六七八九十百千万两零〇]{1,20})(?:\s*(?:\+|＋|多|余))?\s*(?:集|话|期|回)?|(?:全|共)\s*\d{1,4}\s*(?:集|话|期|回)|\b\d{1,4}\s*\/\s*\d{1,4}\b|最\s*新\s*(?:一\s*集|更\s*新)|(?:HD\s*)?(?:4[kK]|8[kK])|(?:4320|2160|1080|720|540|480)[pPiI]|\b(?:60|120)\s*(?:fps|帧)|10\s*[- ]?bit|\b(?:HDR(?:10\+?)?|DV|Dolby\s*Vision|x264|x265|h\.?264|h\.?265|hevc|avc|av1|vp9|mp4|mkv|aac\d*|ac3|eac3|ddp\s*\d(?:\.\d)?|dts(?:-hd)?|truehd|atmos|web-?dl|webrip|bluray|bdrip|remux)\b|杜\s*比\s*(?:视\s*界|音\s*效)|高\s*码\s*(?:率|资源|直链)?|国\s*漫|臻\s*彩|已\s*刮\s*削|连\s*载\s*中|完\s*结|未\s*删\s*减|(?:^|\s)(?:19\d{2}|20\d{2})(?=$|\s))/gi;
@@ -329,8 +306,7 @@ const cleanTitleForSeasonRules = (rawValue) => {
   return normalizeChineseMarkers(out.replace(/\s+/g, ' ').trim());
 };
 
-const compileSeasonRules = (rawRules) => {
-  const rows = Array.isArray(rawRules) && rawRules.length ? rawRules : DEFAULT_SEASON_RULES;
+const compileSeasonRules = (rows) => {
   return rows
     .map((rule) => {
       if (!rule || typeof rule !== 'object') return null;

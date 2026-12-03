@@ -7,7 +7,6 @@ import { normalizeBook } from './rules.js';
 import { contentBlocks } from './content.js';
 import { base64ToBytes } from './capabilities.js';
 
-const textEncoder = new TextEncoder();
 const standardActions = Object.freeze([
   'search',
   'exploreKinds',
@@ -31,10 +30,9 @@ const retryableDefinitionFailures = new Set([
   'INVALID_RESPONSE',
 ]);
 
-function remoteHtmlCandidates(value, maximum) {
+function remoteHtmlCandidates(value) {
   const entries = String(value ?? '').trim().split(/\s+/).filter(Boolean);
   sourceRequire(entries.length > 0, 'SCRIPT_PROTOCOL_ERROR');
-  sourceRequire(entries.length <= maximum, 'RESOURCE_LIMIT');
   return entries.map(entry => {
     let url;
     try { url = new URL(entry); }
@@ -59,7 +57,7 @@ function validItems(items) {
   return valid;
 }
 
-function bookValue(value, source, maximumNodes, baseUrl, maximumParseBytes) {
+function bookValue(value, source, baseUrl) {
   const parsed = parseValue(value);
   sourceRequire(parsed && typeof parsed === 'object' && !Array.isArray(parsed), 'SCRIPT_PROTOCOL_ERROR');
   const input = parsed;
@@ -68,7 +66,7 @@ function bookValue(value, source, maximumNodes, baseUrl, maximumParseBytes) {
     bookUrl: input.bookUrl ?? input.url,
     tocUrl: input.tocUrl ?? input.bookUrl ?? input.url,
     latestChapterTitle: input.latestChapterTitle ?? input.lastChapter,
-  }, source, maximumNodes, maximumParseBytes);
+  }, source);
   book.bookUrl = absolute(book.bookUrl, baseUrl);
   book.tocUrl = absolute(book.tocUrl, baseUrl);
   book.coverUrl = absolute(book.coverUrl, baseUrl);
@@ -98,8 +96,8 @@ function chapterValue(value, index, baseUrl) {
   };
 }
 
-function sourceProgram(html, maximumNodes, maximumParseBytes) {
-  const document = parseMarkup(html, maximumNodes, maximumParseBytes);
+function sourceProgram(html) {
+  const document = parseMarkup(html);
   const scripts = [...document.querySelectorAll('script')];
   const records = scripts.map(script => ({
     source: script.getAttribute('src') ?? '',
@@ -177,13 +175,9 @@ export class QysgAdapter {
 
   async prepareProgram(program, baseUrl, emptyCode = 'SCRIPT_PROTOCOL_ERROR') {
     const chunks = [];
-    let external = 0;
-    let scriptBytes = 0;
     const append = value => {
       const code = String(value);
       if (!code.trim()) return;
-      scriptBytes += (chunks.length ? 3 : 0) + textEncoder.encode(code).length;
-      sourceRequire(scriptBytes <= this.limits.maximumParseBytes, 'RESOURCE_LIMIT');
       chunks.push(code);
     };
     const records = program.records;
@@ -194,7 +188,6 @@ export class QysgAdapter {
       if (record.type.toLowerCase() === 'module') throw sourceFault('UNSUPPORTED_DEPENDENCY');
       if (record.source) {
         if (bundledExternal(record.source, externalCryptoJs)) continue;
-        sourceRequire(++external <= this.limits.maximumExternalScripts, 'RESOURCE_LIMIT');
         const response = await this.startupRequest({
           url: record.source,
           baseUrl,
@@ -217,18 +210,13 @@ export class QysgAdapter {
   async sourceDefinition() {
     const configured = String(this.source.html ?? '');
     sourceRequire(configured.length > 0);
-    sourceRequire(textEncoder.encode(configured).length <= this.limits.maximumParseBytes,
-      'RESOURCE_LIMIT');
     if (/<script\b/i.test(configured)) {
-      const program = sourceProgram(configured, this.limits.maximumNodes, this.limits.maximumParseBytes);
+      const program = sourceProgram(configured);
       const baseUrl = String(this.source.bookSourceUrl ?? '').trim();
       return { program, baseUrl, code: await this.prepareProgram(program, baseUrl) };
     }
 
-    const candidates = remoteHtmlCandidates(
-      configured,
-      this.limits.maximumSourceCandidates,
-    );
+    const candidates = remoteHtmlCandidates(configured);
     let failure = sourceFault('INVALID_RESPONSE');
     for (const url of candidates) {
       try {
@@ -240,9 +228,7 @@ export class QysgAdapter {
         }
         sourceRequire(typeof response.data === 'string' && /<script\b/i.test(response.data),
           'INVALID_RESPONSE');
-        sourceRequire(textEncoder.encode(response.data).length <= this.limits.maximumParseBytes,
-          'RESOURCE_LIMIT');
-        const program = sourceProgram(response.data, this.limits.maximumNodes, this.limits.maximumParseBytes);
+        const program = sourceProgram(response.data);
         sourceRequire(executableProgram(program.records), 'INVALID_RESPONSE');
         const code = await this.prepareProgram(program, response.url, 'INVALID_RESPONSE');
         return { program, baseUrl: response.url, code };
@@ -290,7 +276,7 @@ export class QysgAdapter {
     const baseUrl = absolute(payload.baseUrl, this.baseUrl) || this.baseUrl;
     return {
       books: validItems(listValue(value, ['books', 'list']))
-        .map(item => bookValue(item, this.source, this.limits.maximumNodes, baseUrl, this.limits.maximumParseBytes)),
+        .map(item => bookValue(item, this.source, baseUrl)),
       page: Number(payload.page ?? 1),
     };
   }
@@ -314,7 +300,7 @@ export class QysgAdapter {
     const baseUrl = absolute(payload.url ?? payload.baseUrl, this.baseUrl) || this.baseUrl;
     return {
       books: validItems(listValue(value, ['books', 'list']))
-        .map(item => bookValue(item, this.source, this.limits.maximumNodes, baseUrl, this.limits.maximumParseBytes)),
+        .map(item => bookValue(item, this.source, baseUrl)),
       page: Number(payload.page ?? 1),
     };
   }
@@ -323,7 +309,7 @@ export class QysgAdapter {
     const value = await this.guest('info', payload, invocation);
     const baseUrl = absolute(payload.bookUrl ?? payload.url ?? payload.book?.bookUrl ??
       payload.baseUrl, this.baseUrl) || this.baseUrl;
-    return { book: bookValue(value, this.source, this.limits.maximumNodes, baseUrl, this.limits.maximumParseBytes) };
+    return { book: bookValue(value, this.source, baseUrl) };
   }
 
   async toc(payload, invocation) {

@@ -1,11 +1,12 @@
-import { isDeepStrictEqual } from 'node:util';
-import { openDatabase } from '@meowfilm/storage';
 import { upsert, readOwnerRevision, commitOwnerRevision } from '@meowfilm/storage/statements';
-import { defaultPreferences } from './policy.js';
+import { defaultPreferences, normalizePreferences } from './policy.js';
+import { manualIdentity } from './session-helpers.js';
+import { normalizeDoubanImageURL } from './douban-image.js';
 import { cloneJSONValue } from '@meowfilm/runtime-bridge/json';
 import { identity, fields, freeze, isIdentifier, normalizeWorkKey, object, requireValue, text, fail, workTargetId } from './identity.js';
 
 const OWNER = 'film.library';
+const parseURL = value => { try { return new URL(value); } catch { return null; } };
 const optional = value => value ?? null;
 const detailKind = value => typeof value === 'number' ? 'integer' : value == null ? null : 'text';
 const detailText = value => value == null ? null : String(value);
@@ -19,7 +20,7 @@ const failure = error => fail(error?.code === 'STORAGE_CONFLICT' ? 'STORAGE_CHAN
     ['CORRUPT_STORAGE', 'STORAGE_SCHEMA', 'STORAGE_CORRUPT'].includes(error?.code) ? 'CORRUPT_STORAGE' :
       ['STORAGE_BUSY', 'STORAGE_FULL', 'STORAGE_READONLY', 'STORAGE_IO',
         'STORAGE_ERROR', 'STORAGE_RESULT_LIMIT'].includes(error?.code) ? 'STORAGE_ERROR' :
-        ['INVALID_REQUEST', 'STORAGE_CHANGED'].includes(error?.code)
+        ['INVALID_REQUEST', 'INVALID_PREFERENCES', 'PERMISSION_DENIED', 'STORAGE_CHANGED'].includes(error?.code)
           ? error.code : 'LIBRARY_UPDATE_FAILED');
 
 const preferenceLists = ['ruleOrder', 'panOrder', 'keywords', 'siteCleanKeywords'];
@@ -175,146 +176,13 @@ export function validateBlock(row, code = 'INVALID_REQUEST') {
     isIdentifier(row.detailId) && (row.lineId === undefined || row.lineId === null || isIdentifier(row.lineId)), code);
 }
 
-function controlInput(value, previous, native) {
-  requireValue(object(value) && value.version === 1 && ['history', 'manual', 'blocks', 'previewTargets'].every(key =>
-    Array.isArray(value[key])) && !value.history.length && (!native || value.preferences === undefined));
-  const unique = (values, key) => requireValue(new Set(values.map(key)).size === values.length);
-  const oldManual = new Map(previous.manual.map(row => [row.id, row]));
-  const blockKey = row => row.id ?? identity(fields(row, ['targetId', 'sourceKey', 'detailId', 'lineId']));
-  const oldBlocks = new Map(previous.blocks.map(row => [blockKey(row), row]));
-  const oldPreviews = new Set(previous.previewTargets);
-  const result = {
-    version: 1,
-    history: [],
-    manual: value.manual.map(row => {
-      requireValue(object(row));
-      if (row.errorCode && row.id !== undefined) {
-        const old = oldManual.get(row.id);
-        if (old?.errorCode) return old;
-      }
-      const item = fields(row, manualFields);
-      if (item.share !== undefined) item.share = fields(item.share, ['url', 'password']);
-      const old = oldManual.get(item.id);
-      if (old && !old.errorCode && isDeepStrictEqual(old, item)) return old;
-      validateManual(item);
-      return item;
-    }),
-    blocks: value.blocks.map(row => {
-      requireValue(object(row));
-      if (row.id !== undefined) {
-        const old = oldBlocks.get(row.id);
-        if (old) return old;
-      }
-      const item = fields(row, ['targetId', 'sourceKey', 'detailId', 'lineId']);
-      if (item.lineId === null) delete item.lineId;
-      const old = oldBlocks.get(identity(item));
-      if (old && !old.errorCode && isDeepStrictEqual(fields(old, ['targetId', 'sourceKey', 'detailId', 'lineId']), item)) return old;
-      validateBlock(item);
-      return item;
-    }),
-    previewTargets: value.previewTargets,
-  };
-  unique(result.manual, row => row.id);
-  unique(result.blocks, blockKey);
-  for (const id of result.previewTargets) if (!oldPreviews.has(id)) requireValue(text(id));
-  unique(result.previewTargets, row => row);
-  if (!native) {
-    result.preferences = fields(value.preferences, [...preferenceLists, 'iosAutoPrepare', 'metadataViewProvider']);
-    if (!isDeepStrictEqual(result.preferences, previous.preferences)) requireValue(
-      ['tmdb', 'douban'].includes(result.preferences.metadataViewProvider) && typeof result.preferences.iosAutoPrepare === 'boolean' &&
-      preferenceLists.every(key => Array.isArray(result.preferences[key]) && result.preferences[key].every(item => typeof item === 'string')));
-  }
-  return result;
-}
-
-function buildMutations(previous, next) {
-  const changes = [];
-
-  if (!isDeepStrictEqual(previous.manual, next.manual)) {
-    const oldMap = new Map(previous.manual.map((row, idx) => [row.id, { row, idx }]));
-    const nextIds = new Set(next.manual.map(row => row.id));
-    for (const id of oldMap.keys()) {
-      if (!nextIds.has(id)) changes.push({ sql: 'DELETE FROM film_manual_matches WHERE match_id=?', params: [id] });
-    }
-    for (let i = 0; i < next.manual.length; i++) {
-      const row = next.manual[i];
-      const old = oldMap.get(row.id);
-      if (old && old.idx === i && isDeepStrictEqual(old.row, row)) continue;
-      if (old && isDeepStrictEqual(old.row, row)) {
-        changes.push({ sql: 'UPDATE film_manual_matches SET position_order=? WHERE match_id=?', params: [i, row.id] });
-      } else {
-        changes.push(upsert('film_manual_matches', manualColumns, manualRowValues(row, i), ['match_id']));
-      }
-    }
-  }
-
-  if (!isDeepStrictEqual(previous.blocks, next.blocks)) {
-    const keyOf = row => row.id ?? identity(fields(row, ['targetId', 'sourceKey', 'detailId', 'lineId']));
-    const oldMap = new Map(previous.blocks.map((row, idx) => [keyOf(row), { row, idx }]));
-    const nextIds = new Set(next.blocks.map(keyOf));
-    for (const id of oldMap.keys()) {
-      if (!nextIds.has(id)) changes.push({ sql: 'DELETE FROM film_blocked_sources WHERE block_id=?', params: [id] });
-    }
-    for (let i = 0; i < next.blocks.length; i++) {
-      const row = next.blocks[i];
-      const id = keyOf(row);
-      const old = oldMap.get(id);
-      if (old && old.idx === i && isDeepStrictEqual(old.row, row)) continue;
-      if (old && isDeepStrictEqual(old.row, row)) {
-        changes.push({ sql: 'UPDATE film_blocked_sources SET position_order=? WHERE block_id=?', params: [i, id] });
-      } else {
-        changes.push(upsert('film_blocked_sources', blockColumns, blockRowValues(row, i), ['block_id']));
-      }
-    }
-  }
-
-  if (!isDeepStrictEqual(previous.previewTargets, next.previewTargets)) {
-    const oldPos = new Map(previous.previewTargets.map((id, idx) => [id, idx]));
-    const nextIds = new Set(next.previewTargets);
-    for (const id of oldPos.keys()) {
-      if (!nextIds.has(id)) changes.push({ sql: 'DELETE FROM film_preview_targets WHERE target_id=?', params: [id] });
-    }
-    for (let i = 0; i < next.previewTargets.length; i++) {
-      const id = next.previewTargets[i];
-      if (oldPos.get(id) === i) continue;
-      changes.push(upsert('film_preview_targets', ['position_order', 'target_id'], [i, id], ['target_id']));
-    }
-  }
-
-  if (next.preferences && !isDeepStrictEqual(previous.preferences, next.preferences)) {
-    changes.push(upsert(
-      'film_preferences',
-      ['singleton', 'ios_auto_prepare', 'metadata_view_provider'],
-      [1, Number(next.preferences.iosAutoPrepare), next.preferences.metadataViewProvider],
-      ['singleton'],
-    ));
-    for (const kind of preferenceLists) {
-      const oldList = previous.preferences?.[kind] ?? [];
-      const nextList = next.preferences[kind];
-      if (isDeepStrictEqual(oldList, nextList)) continue;
-      if (nextList.length < oldList.length) {
-        changes.push({ sql: 'DELETE FROM film_preference_items WHERE list_kind=? AND position>=?', params: [kind, nextList.length] });
-      }
-      for (let i = 0; i < nextList.length; i++) {
-        if (i < oldList.length && oldList[i] === nextList[i]) continue;
-        changes.push(upsert('film_preference_items', ['list_kind', 'position', 'item_value'], [kind, i, nextList[i]], ['list_kind', 'position']));
-      }
-    }
-  }
-
-  return changes;
-}
-
-/** Control state is small; history is queried by unified keyword targetId or bounded window. */
-export function createPlaybackLibrary({ dataRoot, nativePreferences } = {}) {
+/** Playback library uses owner-revision CAS for each targeted mutation. */
+export function createPlaybackLibrary({ dataRoot, openDatabase, nativePreferences, configurationOwner, debug } = {}) {
+  requireValue(typeof dataRoot === 'string' && dataRoot.length > 0 && typeof openDatabase === 'function', 'INVALID_REQUEST');
   const database = openDatabase(dataRoot);
-  let closed = false, editing = false, disposal, tail = Promise.resolve(), revision = 0;
-  let committed = freeze({
-    version: 1, history: [], manual: [], blocks: [], previewTargets: [],
-    ...(nativePreferences ? {} : { preferences: defaultPreferences() }),
-  });
-
-  const ready = (async () => {
+  let closed = false, disposal, tail = Promise.resolve(), revision = 0;
+  let committed = freeze({ version: 1, manual: [], blocks: [], previewTargets: [], ...(nativePreferences ? {} : { preferences: defaultPreferences() }) });
+  async function reload() {
     const [state, manual, blocks, preview, prefs, items] = await database.snapshot([
       readOwnerRevision(OWNER),
       { sql: `SELECT ${manualColumns.join(',')} FROM film_manual_matches ORDER BY position_order`, rows: true },
@@ -326,7 +194,6 @@ export function createPlaybackLibrary({ dataRoot, nativePreferences } = {}) {
     revision = state[0]?.revision ?? 0;
     const value = {
       version: 1,
-      history: [],
       manual: manual.map(row => {
         const item = { id: row.match_id, targetId: row.target_id, failureCount: row.failure_count };
         for (const [key, column] of [['kind', 'match_kind'], ['title', 'title'], ['name', 'name'], ['sourceKey', 'source_key'], ['provider', 'provider'], ['seasonHint', 'season_hint']])
@@ -363,8 +230,10 @@ export function createPlaybackLibrary({ dataRoot, nativePreferences } = {}) {
         }
       }
     }
-    committed = freeze(value);
-  })();
+    const { history, ...stateValue } = value;
+    committed = freeze(stateValue);
+  }
+  const ready = reload();
   ready.catch(() => {});
 
   function open() { if (closed) throw Object.assign(new Error('CLOSED'), { code: 'CLOSED' }); }
@@ -375,104 +244,93 @@ export function createPlaybackLibrary({ dataRoot, nativePreferences } = {}) {
     return work;
   }
   function snapshot() {
-    if (!nativePreferences) return committed;
+    if (!nativePreferences) return freeze({ preferences: committed.preferences, manual: committed.manual, blocks: committed.blocks, previewTargets: committed.previewTargets });
     const preferences = nativePreferences();
     requireValue(object(preferences), 'CORRUPT_STORAGE');
-    return freeze({ ...committed, preferences: cloneJSONValue(preferences) });
+    return freeze({ preferences: cloneJSONValue(preferences), manual: committed.manual, blocks: committed.blocks, previewTargets: committed.previewTargets });
   }
   function read() { open(); return snapshot(); }
-  function history(targetIdOrKeyword) {
-    const id = text(targetIdOrKeyword).startsWith('work:')
-      ? text(targetIdOrKeyword)
-      : workTargetId(targetIdOrKeyword);
-    return serialize(async () => {
-      const [row] = await database.query(`SELECT ${historyColumns.join(',')} FROM film_history WHERE target_id=?`, [id]);
-      return row ? historyProjection(row) : undefined;
-    });
+  function history(targetId) {
+    const id = text(targetId).startsWith('work:') ? text(targetId) : workTargetId(targetId);
+    open();
+    return ready.then(async () => { const [row] = await database.query(`SELECT ${historyColumns.join(',')} FROM film_history WHERE target_id=?`, [id]); return row ? historyProjection(row) : undefined; }).catch(error => { throw failure(error); });
   }
-
+  async function mutate(statements, result) {
+    await ready;
+    const gate = commitOwnerRevision(OWNER, revision);
+    try { await database.transaction([gate, ...statements]); }
+    catch (error) {
+      if (error?.code === 'STORAGE_CONFLICT') {
+        await reload();
+        throw fail('STORAGE_CHANGED');
+      }
+      throw error;
+    }
+    await reload();
+    return typeof result === 'function' ? result() : result;
+  }
+  const targetId = value => { const raw = text(value); requireValue(raw.length > 0); return raw.startsWith('work:') ? `work:${normalizeWorkKey(raw.slice(5))}` : workTargetId(raw); };
+  function removeBlock({ id = null, block = null }) {
+    id ??= block?.id;
+    if (id == null && block == null) return mutate([{ sql: 'DELETE FROM film_blocked_sources' }]);
+    return mutate([{ sql: 'DELETE FROM film_blocked_sources WHERE block_id=?',
+      params: [id ?? identity(fields(block, ['targetId', 'sourceKey', 'detailId', 'lineId']))] }]);
+  }
   return {
-    ready, read, history, configurationOwner: nativePreferences ? 'native' : 'runtime',
-    normalizeTargetId(targetIdOrKeyword) {
-      const raw = text(targetIdOrKeyword);
-      requireValue(raw.length > 0);
-      return raw.startsWith('work:') ? `work:${normalizeWorkKey(raw.slice(5))}` : workTargetId(raw);
-    },
-    update(mutator) {
-      if (editing || typeof mutator !== 'function' || mutator.constructor?.name === 'AsyncFunction')
-        throw Object.assign(new Error('INVALID_REQUEST'), { code: 'INVALID_REQUEST' });
-      return serialize(async () => {
-        const draft = cloneJSONValue(committed);
-        let result;
-        editing = true;
-        try { result = mutator(draft); } finally { editing = false; }
-        if (result?.then) throw fail('INVALID_REQUEST');
-        const next = cloneJSONValue(controlInput(draft, committed, !!nativePreferences));
-        const changes = buildMutations(committed, next);
-        if (!changes.length) return snapshot();
-        const gate = commitOwnerRevision(OWNER, revision);
-        try { await database.transaction([gate, ...changes]); }
-        catch (error) {
-          let current;
-          const { sql, params } = readOwnerRevision(OWNER);
-          try { [current] = await database.query(sql, params); }
-          catch { throw error; }
-          if ((current?.revision ?? 0) !== revision) throw fail('STORAGE_CHANGED');
-          throw error;
-        }
-        ++revision;
-        committed = freeze(next);
-        return snapshot();
-      });
-    },
+    ready, read, history, configurationOwner: configurationOwner ?? (nativePreferences ? 'native' : 'runtime'),
+    normalizeTargetId: targetId,
     saveHistory(value) {
       return serialize(async () => {
         value = historyInput(value);
+        const posterURL = parseURL(value.poster.startsWith('//') ? 'https:' + value.poster : value.poster);
+        if (value.poster.startsWith('/v1/douban/images/') || posterURL &&
+            /^img[a-z0-9-]*\.(?:(?:doubanio|douban)\.com|doubanio\.(?:cmliussss\.(?:net|com)|ee))$/.test(posterURL.hostname)) {
+          value.poster = normalizeDoubanImageURL(value.poster);
+        }
         validateHistory(value);
         const [old] = await database.query('SELECT row_revision FROM film_history WHERE target_id=?', [value.targetId]);
         const values = historyValues(value, (old?.row_revision ?? 0) + 1);
-        const statement = old
-          ? {
-            sql: `UPDATE film_history SET ${historyColumns.slice(1).map(key => key + '=?').join(',')} WHERE target_id=? AND row_revision=?`,
-            params: [...values.slice(1), value.targetId, old.row_revision],
-            expectChanges: 1,
-          }
-          : {
-            sql: `INSERT INTO film_history(${historyColumns.join(',')}) VALUES(${values.map(() => '?').join(',')}) ON CONFLICT(target_id) DO NOTHING`,
-            params: values,
-            expectChanges: 1,
-          };
-        await database.transaction([statement]);
+        return database.transaction([old ? { sql: `UPDATE film_history SET ${historyColumns.slice(1).map(key => key + '=?').join(',')} WHERE target_id=? AND row_revision=?`, params: [...values.slice(1), value.targetId, old.row_revision], expectChanges: 1 } : { sql: `INSERT INTO film_history(${historyColumns.join(',')}) VALUES(${values.map(() => '?').join(',')}) ON CONFLICT(target_id) DO NOTHING`, params: values, expectChanges: 1 }]);
       });
     },
-    removeHistory(targetId) {
-      return serialize(() => database.execute('DELETE FROM film_history' +
-        (targetId == null ? '' : ' WHERE target_id=?'), targetId == null ? [] : [targetId]));
-    },
-    list({ limit = 100, historyAfter } = {}) {
+    removeLibraryEntries(input) { return serialize(async () => {
+      requireValue(['history', 'blocks'].includes(input.kind));
+      if (input.kind === 'blocks') return removeBlock(input);
+      return mutate([{ sql: input.id == null ? 'DELETE FROM film_history' : 'DELETE FROM film_history WHERE target_id=?', params: input.id == null ? [] : [input.id] }]);
+    }); },
+    upsertManual(item) { return serialize(async () => { validateManual(item); const [previous] = await database.query(`SELECT ${manualColumns.join(',')} FROM film_manual_matches WHERE match_id=?`, [item.id]); const value = manualRowValues(item, 0); await mutate([upsert('film_manual_matches', manualColumns, value, ['match_id'])]); return { previous, updated: item }; }); },
+    removeManual(id) { return serialize(async () => { const [previous] = await database.query(`SELECT ${manualColumns.join(',')} FROM film_manual_matches WHERE match_id=?`, [id]); await mutate([{ sql: 'DELETE FROM film_manual_matches WHERE match_id=?', params: [id] }]); return { previous }; }); },
+    recordManualOutcome(row, error) {
+      if (error?.code === 'CANCELLED') return Promise.resolve();
       return serialize(async () => {
-        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500 || historyAfter &&
-            (!Number.isSafeInteger(historyAfter.updatedAt) || typeof historyAfter.targetId !== 'string'))
-          throw Object.assign(new Error('INVALID_REQUEST'), { code: 'INVALID_REQUEST' });
-        const window = (historyAfter ? ' WHERE (updated_at_ms,target_id)<(?,?)' : '') +
-          ' ORDER BY updated_at_ms DESC,target_id DESC LIMIT ?';
-        const params = historyAfter ? [historyAfter.updatedAt, historyAfter.targetId] : [];
-        const rows = await database.query(`SELECT ${historyColumns.join(',')} FROM film_history` + window, [...params, limit + 1]);
-        const selected = rows.slice(0, limit);
-        const last = selected.at(-1);
-        return {
-          ...snapshot(),
-          history: selected.map(row => {
-            try {
-              return historyProjection(row);
-            } catch (error) {
-              if (error?.code !== 'CORRUPT_STORAGE') throw error;
-              return { id: row.target_id, targetId: row.target_id, errorCode: 'CORRUPT_STORAGE' };
-            }
-          }),
-          historyAfter: rows.length > limit ? { updatedAt: last.updated_at_ms, targetId: last.target_id } : null,
-        };
+        const current = committed.manual.find(item => item.id === row.id);
+        if (!current || current.enabled === false || manualIdentity(current) !== manualIdentity(row)) return;
+        await mutate([{ sql: error
+          ? 'UPDATE film_manual_matches SET failure_count=failure_count+1, enabled=CASE WHEN auto_disable=1 AND failure_count+1>=3 THEN 0 ELSE enabled END WHERE match_id=?'
+          : 'UPDATE film_manual_matches SET failure_count=0 WHERE match_id=?', params: [row.id] }]);
       });
+    },
+    addBlock(block) { return serialize(async () => { validateBlock(block); const rows = await database.query('SELECT MAX(position_order) AS position FROM film_blocked_sources'); await mutate([upsert('film_blocked_sources', blockColumns, blockRowValues(block, (rows[0]?.position ?? -1) + 1), ['block_id'])]); }); },
+    removeBlock(input) { return serialize(() => removeBlock(input)); },
+    setPreviewTarget(id, enabled) { return serialize(async () => { const key = targetId(id); await mutate([enabled ? { sql: 'INSERT INTO film_preview_targets(position_order,target_id) SELECT COALESCE(MAX(position_order),-1)+1,? FROM film_preview_targets WHERE true ON CONFLICT(target_id) DO NOTHING', params: [key] } : { sql: 'DELETE FROM film_preview_targets WHERE target_id=?', params: [key] }]); }); },
+    setPreferences(next) { return serialize(async () => { requireValue(!nativePreferences, 'PERMISSION_DENIED'); next = normalizePreferences(next); const statements = [{ sql: 'INSERT INTO film_preferences(singleton,ios_auto_prepare,metadata_view_provider) VALUES(1,?,?) ON CONFLICT(singleton) DO UPDATE SET ios_auto_prepare=excluded.ios_auto_prepare,metadata_view_provider=excluded.metadata_view_provider', params: [Number(next.iosAutoPrepare), next.metadataViewProvider] }]; for (const key of preferenceLists) { statements.push({ sql: 'DELETE FROM film_preference_items WHERE list_kind=?', params: [key] }); next[key].forEach((item, position) => statements.push({ sql: 'INSERT INTO film_preference_items(list_kind,position,item_value) VALUES(?,?,?)', params: [key, position, item] })); } await mutate(statements); }); },
+    list({ limit = 100, historyAfter } = {}) {
+      open();
+      return ready.then(async () => {
+        requireValue(Number.isSafeInteger(limit) && limit >= 1 && limit <= 500 &&
+          (historyAfter == null || object(historyAfter) && Number.isSafeInteger(historyAfter.updatedAt) && typeof historyAfter.targetId === 'string'));
+        const cursor = historyAfter ? ' WHERE (updated_at_ms,target_id)<(?,?)' : '';
+        const params = historyAfter ? [historyAfter.updatedAt, historyAfter.targetId] : [];
+        const rows = await database.query(`SELECT ${historyColumns.join(',')} FROM film_history${cursor} ORDER BY updated_at_ms DESC,target_id DESC LIMIT ?`, [...params, limit + 1]);
+        const selected = rows.slice(0, limit), last = selected.at(-1);
+        return { ...snapshot(), history: selected.map(row => {
+          try { return historyProjection(row); }
+          catch (error) {
+            if (error?.code !== 'CORRUPT_STORAGE') throw error;
+            return { id: row.target_id, targetId: row.target_id, errorCode: 'CORRUPT_STORAGE' };
+          }
+        }), historyAfter: rows.length > limit ? { updatedAt: last.updated_at_ms, targetId: last.target_id } : null };
+      }).catch(error => { throw failure(error); });
     },
     close() {
       return disposal ??= (async () => {

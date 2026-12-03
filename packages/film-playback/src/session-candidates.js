@@ -6,8 +6,8 @@ import { clone, codeOf, fields, identity, isIdentifier, normalizeWorkKey, object
   resultDetailId, text } from './identity.js';
 import { extractMaxEpisodeFromRemark, manualIdentity } from './session-helpers.js';
 
-export function createSessionCandidates(ctx) {
-  const { data, library, sourceRegistry, debug } = ctx;
+export function createSessionCandidates({ runtime, metadata }) {
+  const { data, library, sourceRegistry, debug } = runtime;
 
   function computeMatchScore(query, rawTitle) {
     const q = normalizeWorkKey(query);
@@ -30,36 +30,34 @@ export function createSessionCandidates(ctx) {
     let acceptedSet = null;
     if (unchecked.length) {
       const target = {
-        kind: session.kind === 'movie' ? 'movie' : 'tv',
-        title: session.keyword,
-        ...(session.tmdbSlot ? { metadataProvider: 'tmdb', metadataId: String(session.tmdbSlot.id) } : {}),
+        kind: session.identity.kind === 'movie' ? 'movie' : 'tv',
+        title: session.identity.keyword,
+        ...(session.metadata.tmdbSlot ? { metadataProvider: 'tmdb', metadataId: String(session.metadata.tmdbSlot.id) } : {}),
       };
-      const matching = await ctx.calculate(session, signal =>
-        contentResults(unchecked, { target, rules: session.rules, signal }), 'session');
-      if (ctx.isClosed() || session.released || !admitted()) return false;
+      const matching = await contentResults(unchecked, { target, rules: session.candidates.rules });
+      if (runtime.isClosed() || session.playback.released || !admitted()) return false;
       acceptedSet = new Set(unchecked.filter((_, idx) => matching[idx]));
     }
 
-    const recognition = createRecognitionRules(session.rules);
+    const recognition = createRecognitionRules(session.candidates.rules);
     for (const raw of items) {
       const detailId = resultDetailId(raw);
       if (!isIdentifier(detailId)) continue;
-      if (kind === 'search') session.search.get(source.key)?.seen.add(detailId);
+      if (kind === 'search') session.candidates.search.get(source.key)?.seen.add(detailId);
       if (acceptedSet && !acceptedSet.has(raw)) continue;
 
       const id = identity(source.key, detailId);
-      const rawTitle = text(raw.rawTitle ?? raw.vod_name ?? raw.title ?? raw.name) || session.fallbackTitle;
+      const rawTitle = text(raw.rawTitle ?? raw.vod_name ?? raw.title ?? raw.name) || session.identity.fallbackTitle;
       const remark = text(raw.textBadge ?? raw.vod_remarks ?? raw.remark);
       let seasonHint = Number.isSafeInteger(raw.seasonHint) && raw.seasonHint > 0 ? raw.seasonHint : undefined;
-      if (seasonHint === undefined && session.kind !== 'movie' && rawTitle) {
-        const extracted = await ctx.calculate(session, signal =>
-          recognition.season({ rawTitle, vod_remarks: remark }, { signal }), 'session').catch(() => null);
+      if (seasonHint === undefined && session.identity.kind !== 'movie' && rawTitle) {
+        const extracted = await recognition.season({ rawTitle, vod_remarks: remark });
         if (Number.isSafeInteger(extracted) && extracted > 0) seasonHint = extracted;
       }
-      if (ctx.isClosed() || session.released || !admitted()) return false;
+      if (runtime.isClosed() || session.playback.released || !admitted()) return false;
 
-      if (session.resultKeys.has(id)) {
-        const existing = session.results.find(item => item.id === id);
+      if (session.candidates.resultKeys.has(id)) {
+        const existing = session.candidates.results.find(item => item.id === id);
         if (existing) {
           if (!attachedDisplayOnly) existing.attachedDisplayOnly = false;
           if (rawTitle && !existing.rawTitle) existing.rawTitle = rawTitle;
@@ -72,8 +70,8 @@ export function createSessionCandidates(ctx) {
         continue;
       }
 
-      session.resultKeys.add(id);
-      session.results.push({
+      session.candidates.resultKeys.add(id);
+      session.candidates.results.push({
         id,
         source: { ...source, detailId, rawTitle, remark },
         title: rawTitle,
@@ -82,7 +80,7 @@ export function createSessionCandidates(ctx) {
         raw: clone(raw.raw ?? raw),
         seasonHint: seasonHint ?? 0,
         remarkMaxEpisode: extractMaxEpisodeFromRemark(`${remark} ${rawTitle}`),
-        matchScore: Number.isFinite(raw.score) ? raw.score : computeMatchScore(session.keyword, rawTitle),
+        matchScore: Number.isFinite(raw.score) ? raw.score : computeMatchScore(session.identity.keyword, rawTitle),
         attachedDisplayOnly,
         state: 'idle',
         error: null,
@@ -95,25 +93,25 @@ export function createSessionCandidates(ctx) {
    * Single-pass recognition cache shared by directory browsing, `智能列表`, and smart playback.
    */
   async function ensureRecognized(session, result, lifetime = 'session') {
-    if (!result?.detail || ctx.isClosed() || session.released || !ctx.currentSource(session, result.source)) {
+    if (!result?.detail || runtime.isClosed() || session.playback.released || !runtime.currentSource(session, result.source)) {
       return [];
     }
     const detail = result.detail;
     const linesRef = detail.lines;
-    const metadata = ctx.metadata.playbackMetadata(session);
-    const baseline = ctx.metadata.baselineMetadata(session);
+    const playbackMetadata = metadata.playbackMetadata(session);
+    const baseline = metadata.baselineMetadata(session);
     const panInfo = sourceRegistry.panMappingsInfo();
     const interceptionInfo = await data.interceptionSettings();
-    const manual = result.manualId ? ctx.currentManual(session, result) : null;
+    const manual = result.manualId ? runtime.currentManual(session, result) : null;
     const manualKey = manual ? manualIdentity(manual) : '';
     const effectiveManualSeason = manual?.seasonHint ?? result.source.manualSeasonHint;
     const titleSeasonHint = result.seasonHint > 0 ? result.seasonHint : undefined;
 
     const cacheSig = {
       linesRef,
-      rulesRev: session.rules.revision,
-      kind: session.kind,
-      metadataRef: metadata,
+      rulesRev: session.candidates.rules.revision,
+      kind: session.identity.kind,
+      metadataRef: playbackMetadata,
       baselineRef: baseline,
       panRev: panInfo.revision,
       interceptionRev: interceptionInfo.revision,
@@ -140,40 +138,38 @@ export function createSessionCandidates(ctx) {
     if (effectiveManualSeason !== undefined) source.manualSeasonHint = effectiveManualSeason;
     else delete source.manualSeasonHint;
 
-    const baseCandidates = (await ctx.calculate(session, signal =>
-      recognizeCandidates(detail, {
-        kind: session.kind,
+    const baseCandidates = (await recognizeCandidates(detail, {
+        kind: session.identity.kind,
         source,
-        metadata,
+        metadata: playbackMetadata,
         baselineMetadata: baseline,
-        rules: session.rules,
+        rules: session.candidates.rules,
       panMappings: panInfo.mappings,
         panSettings: interceptionInfo,
         titleSeasonHint,
         rawTitle: result.rawTitle || result.title,
-        signal,
         completeDirectory: true,
-      }), lifetime))
+      }))
       .map(cand => manual ? { ...cand, manualId: manual.id, manualIdentity: manualKey } : cand);
 
-    if (ctx.isClosed() || session.released || result.detail?.lines !== linesRef) return [];
+    if (runtime.isClosed() || session.playback.released || result.detail?.lines !== linesRef) return [];
 
     const expanded = baseCandidates;
-    if (ctx.isClosed() || session.released || result.detail?.lines !== linesRef) return [];
+    if (runtime.isClosed() || session.playback.released || result.detail?.lines !== linesRef) return [];
 
     const frozen = Object.freeze(expanded.map(c => Object.freeze({ ...c })));
     // Update session.candidates in place for this result without wiping other results!
-    for (const [id, cand] of session.candidates) {
+    for (const [id, cand] of session.candidates.items) {
       if (cand.source.key === result.source.key && cand.detailId === result.source.detailId) {
-        session.candidates.delete(id);
+        session.candidates.items.delete(id);
       }
     }
-    for (const cand of frozen) session.candidates.set(cand.id, cand);
+    for (const cand of frozen) session.candidates.items.set(cand.id, cand);
 
     result.recognitionCache = { ...cacheSig, candidates: frozen };
     debug?.emit({
       level: 'debug', cat: 'film-playback', sub: 'film.playback', event: 'playback.candidates.recognized',
-      data: { sessionId: session.id, sourceKey: result.source.key, detailId: result.source.detailId, count: frozen.length },
+      data: { sessionId: session.identity.id, sourceKey: result.source.key, detailId: result.source.detailId, count: frozen.length },
     });
     return frozen;
   }
@@ -181,29 +177,28 @@ export function createSessionCandidates(ctx) {
   async function smartResultEligible(session, result, targetSeason) {
     if (!result || result.attachedDisplayOnly) return false;
     const blocks = library.read().blocks;
-    if (isItemBlocked(blocks, session.targetId, result.source.key, result.source.detailId)) return false;
-    if (result.manualId) return Boolean(ctx.currentManual(session, result));
+    if (isItemBlocked(blocks, session.identity.targetId, result.source.key, result.source.detailId)) return false;
+    if (result.manualId) return Boolean(runtime.currentManual(session, result));
     if (result.linkedHistory) return true;
     // If the site card explicitly specifies a different season (e.g. 第2季 when playing 第1季), skip in smart match!
-    if (session.kind === 'tv' && targetSeason > 0 && result.seasonHint > 0 && result.seasonHint !== targetSeason) {
-      const metadata = ctx.metadata.playbackMetadata(session);
-      const seasons = metadata?.doubanSeasons ?? metadata?.seasons ?? [];
-      if (!metadata || seasons.filter(s => (s.season_number ?? s.season) > 0).length !== 1) {
+    if (session.identity.kind === 'tv' && targetSeason > 0 && result.seasonHint > 0 && result.seasonHint !== targetSeason) {
+      const metadataValue = metadata.playbackMetadata(session);
+      const seasons = metadataValue?.doubanSeasons ?? metadataValue?.seasons ?? [];
+      if (!metadataValue || seasons.filter(s => (s.season_number ?? s.season) > 0).length !== 1) {
         return false;
       }
     }
-    const metadata = ctx.metadata.playbackMetadata(session);
-    if (!metadata) return true;
+    const metadataValue = metadata.playbackMetadata(session);
+    if (!metadataValue) return true;
     const target = {
-      ...metadata,
-      kind: session.kind,
-      title: session.keyword,
+      ...metadataValue,
+      kind: session.identity.kind,
+      title: session.identity.keyword,
       ...(targetSeason > 0 ? { season: targetSeason } : {}),
     };
-    const cacheKey = identity(result.raw, session.rules.revision, session.kind, session.keyword, targetSeason);
+    const cacheKey = identity(result.raw, session.candidates.rules.revision, session.identity.kind, session.identity.keyword, targetSeason);
     if (result.smartMatchCache?.key === cacheKey) return result.smartMatchCache.value;
-    const matched = await ctx.calculate(session, signal =>
-      matchesResult(result.raw, { target, rules: session.rules, signal }), 'playback');
+    const matched = await matchesResult(result.raw, { target, rules: session.candidates.rules });
     result.smartMatchCache = { key: cacheKey, value: matched };
     return matched;
   }
@@ -211,86 +206,85 @@ export function createSessionCandidates(ctx) {
   function candidateAllowed(session, candidate, {
     gate = true,
     explicit = false,
-    intent = session.playIntent,
+    intent = session.playback.playIntent,
     retry = false,
   } = {}) {
     if (!candidate) return false;
-    if (!retry && (session.excluded.has(candidate.id) ||
-        candidate.fileIdentity !== undefined && session.excluded.has(candidate.fileIdentity))) {
+    if (!retry && (session.candidates.excluded.has(candidate.id) ||
+        candidate.fileIdentity !== undefined && session.candidates.excluded.has(candidate.fileIdentity))) {
       return false;
     }
-    if (!ctx.currentSource(session, candidate.source)) return false;
+    if (!runtime.currentSource(session, candidate.source)) return false;
 
-    const result = session.results.find(r => r.source.key === candidate.source.key &&
+    const result = session.candidates.results.find(r => r.source.key === candidate.source.key &&
       r.source.detailId === (candidate.detailId ?? candidate.source.detailId));
     if (!explicit && result?.attachedDisplayOnly) return false;
-    if (candidate.manualId && !ctx.currentManual(session, candidate)) return false;
+    if (candidate.manualId && !runtime.currentManual(session, candidate)) return false;
 
     if (!explicit) {
       if (intent.sourceFilter) {
-        if (!ctx.sourceAllowed(session, candidate.source)) return false;
-      } else if (!candidate.manualId && !result?.linkedHistory && !ctx.smartSourceAllowed(session, candidate.source)) {
+        if (!runtime.sourceAllowed(session, candidate.source)) return false;
+      } else if (!candidate.manualId && !result?.linkedHistory && !runtime.smartSourceAllowed(session, candidate.source)) {
         return false;
       }
     }
 
-    const blocks = library.read().blocks.filter(row => row?.targetId === session.targetId && !row.errorCode);
-    const constraint = explicit ? { action: 'default' } : session.constraint;
+    const blocks = library.read().blocks.filter(row => row?.targetId === session.identity.targetId && !row.errorCode);
+    const constraint = explicit ? { action: 'default' } : session.playback.constraint;
 
     const sourceFilter = explicit
       ? { candidateId: candidate.id }
       : (intent.mode === 'direct' && intent.candidateId ? { candidateId: intent.candidateId } : intent.sourceFilter);
     if (!isCandidateAllowed(candidate, {
-      targetId: session.targetId,
-      kind: explicit ? 'source' : (intent.kind === 'source' ? 'source' : intent.kind ?? session.kind),
+      targetId: session.identity.targetId,
+      kind: explicit ? 'source' : (intent.kind === 'source' ? 'source' : intent.kind ?? session.identity.kind),
       season: intent.season,
       episode: intent.episode,
       globalEpisode: intent.globalEpisode,
       constraint,
-      excluded: retry ? new Set() : session.excluded,
+      excluded: retry ? new Set() : session.candidates.excluded,
       blocks,
       sourceFilter,
     })) {
       return false;
     }
 
-    if (session.kind === 'tv' && !explicit) {
-      const metadata = ctx.metadata.playbackMetadata(session);
-      if (metadata) {
-        const projection = ctx.metadata.episodeProjection(session, metadata);
+    if (session.identity.kind === 'tv' && !explicit) {
+      const metadataValue = metadata.playbackMetadata(session);
+      if (metadataValue) {
+        const projection = metadata.episodeProjection(session, metadataValue);
         const key = `${candidate.season}:${candidate.episode}`;
         if (projection.keys.has(key) && !projection.visibleKeys.has(key)) return false;
       }
     }
 
-    if (!gate || explicit || session.discoveryComplete) return true;
-    if (session.constraint.action === 'pan') {
+    if (!gate || explicit || session.candidates.discoveryComplete) return true;
+    if (session.playback.constraint.action === 'pan') {
       return ['8k', '4k', '4k_hdr', '4k_fps'].includes(qualityKey(candidate.quality) || String(candidate.quality || '').toLowerCase());
     }
-    if (session.constraint.action === 'quality') {
-      const currentCand = session.current?.candidate ?? session.actionCurrent;
-      const family = providerFamily(currentCand?.panProvider ?? currentCand?.provider);
-      return !family || providerFamily(candidate.panProvider ?? candidate.provider) === family;
+    if (session.playback.constraint.action === 'quality') {
+      const currentCand = session.playback.current?.candidate;
+      const family = providerFamily(currentCand?.panProvider);
+      return !family || providerFamily(candidate.panProvider) === family;
     }
     return true;
   }
 
-  async function loadDetail(session, result, generation, browsing = false, refresh = false) {
+  async function loadDetail(session, result, token, forBrowse = false, refresh = false) {
     const blocks = library.read().blocks;
-    if (!browsing && isItemBlocked(blocks, session.targetId, result.source.key, result.source.detailId)) {
+    if (!forBrowse && isItemBlocked(blocks, session.identity.targetId, result.source.key, result.source.detailId)) {
       return null;
     }
-    const admitted = () => !ctx.isClosed() && !session.released &&
-      ctx.currentSource(session, result.source) &&
-      (browsing ? session.browseGeneration === generation : ctx.valid(session, generation));
+    const admitted = () => runtime.isActive(session, forBrowse ? 'browsing' : 'playback', token) &&
+      runtime.currentSource(session, result.source);
     if (!refresh && result.detail && result.detailEntry) {
-      await ensureRecognized(session, result, browsing ? 'session' : 'playback');
+      await ensureRecognized(session, result);
       return result.detail;
     }
-    result.state = 'loading'; result.error = null; ctx.publish(session);
+    result.state = 'loading'; result.error = null; runtime.publish(session);
     try {
       const read = () => data.detailEntry(result.source, result.source.detailId, { canSchedule: admitted, refresh });
-      const value = await (browsing ? read() : ctx.runIO(session, generation, result.source, null, read));
+      const value = await read();
       if (!admitted()) return null;
       if (!result.detail || result.detailEntry !== value &&
           !isDeepStrictEqual(result.detailEntry?.value, value.value)) {
@@ -304,32 +298,31 @@ export function createSessionCandidates(ctx) {
         }
       }
       result.detailEntry = value;
-      await ensureRecognized(session, result, browsing ? 'session' : 'playback');
+      await ensureRecognized(session, result);
       if (!admitted()) return null;
-      result.state = 'ready'; result.error = null; ctx.publish(session);
+      result.state = 'ready'; result.error = null; runtime.publish(session);
       return result.detail;
     } catch (error) {
       if (admitted()) {
         result.state = 'error'; result.error = codeOf(error);
-        if (!browsing) session.selectionError = result.error;
-        ctx.publish(session);
+        if (!forBrowse) session.playback.selectionError = result.error;
+        runtime.publish(session);
       }
       return null;
     }
   }
 
-  async function searchPage(session, source) {
+  async function searchPage(session, source, searchToken = session.candidates.activeSearch) {
     if (!source || source.enabled === false || source.searchable === false) return false;
-    const state = session.search.get(source.key);
+    const state = session.candidates.search.get(source.key);
     if (!state || state.completed) return false;
     if (state.work) return state.work;
-    const epoch = session.searchGeneration;
-    const admitted = () => !session.released && !ctx.isClosed() && epoch === session.searchGeneration &&
-      session.search.get(source.key) === state && ctx.currentSource(session, source);
+    const admitted = () => runtime.isActive(session, 'search', searchToken) &&
+      session.candidates.search.get(source.key) === state && runtime.currentSource(session, source);
     const work = (async () => {
-      state.loading = true; state.error = null; ctx.publish(session);
+      state.loading = true; state.error = null; runtime.publish(session);
       try {
-        const page = await data.search(source, session.keyword, state.page + 1, { canSchedule: admitted });
+        const page = await data.search(source, session.identity.keyword, state.page + 1, { canSchedule: admitted });
         if (!admitted()) return false;
         const alreadyConfirmed = page.page <= state.page;
         const hasNewRaw = page.items.some(raw => {
@@ -357,7 +350,7 @@ export function createSessionCandidates(ctx) {
         return false;
       } finally {
         state.loading = false; delete state.work;
-        if (epoch === session.searchGeneration) ctx.publish(session);
+        if (admitted()) runtime.publish(session);
       }
     })();
     state.work = work;
@@ -368,8 +361,8 @@ export function createSessionCandidates(ctx) {
    * Pre-sorts candidate site results before fetching detail (aligned with playback.go:smartBuildCandidates).
    */
   function sortResultsForSmartSearch(session, results, targetSeason, targetEpisode) {
-    const queryKey = normalizeWorkKey(session.keyword);
-    const multiSeason = ctx.browsing.isMultiSeasonSession(session);
+    const queryKey = normalizeWorkKey(session.identity.keyword);
+    const multiSeason = metadata.isMultiSeasonSession(session);
     return [...results].sort((a, b) => {
       // 1. Cached ready detail first, error cooldown last
       const aReady = a.detail && a.state !== 'error' ? 1 : 0;
@@ -380,13 +373,13 @@ export function createSessionCandidates(ctx) {
       if (aFailed !== bFailed) return aFailed - bFailed;
 
       // 2. Season hint alignment when multi-season
-      if (session.kind === 'tv' && targetSeason > 0 && multiSeason) {
+      if (session.identity.kind === 'tv' && targetSeason > 0 && multiSeason) {
         const sRank = item => item.seasonHint === targetSeason ? 2 : item.seasonHint === 0 ? 1 : 0;
         if (sRank(a) !== sRank(b)) return sRank(b) - sRank(a);
       }
 
       // 3. Update progress badge >= requested episode
-      if (session.kind === 'tv' && targetEpisode > 0) {
+      if (session.identity.kind === 'tv' && targetEpisode > 0) {
         const epOk = item => item.remarkMaxEpisode === 0 || item.remarkMaxEpisode >= targetEpisode ? 1 : 0;
         if (epOk(a) !== epOk(b)) return epOk(b) - epOk(a);
       }
@@ -409,6 +402,6 @@ export function createSessionCandidates(ctx) {
     searchPage,
     sortResultsForSmartSearch,
     isLineBlocked: (session, sourceKey, detailId, lineId) =>
-      isLineBlocked(library.read().blocks, session.targetId, sourceKey, detailId, lineId),
+      isLineBlocked(library.read().blocks, session.identity.targetId, sourceKey, detailId, lineId),
   };
 }

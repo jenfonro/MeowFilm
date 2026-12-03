@@ -5,7 +5,7 @@ const paragraphTags = new Set(['P', 'DIV', 'SECTION', 'ARTICLE', 'LI', 'UL', 'OL
 const ignoredTags = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE']);
 
 /** Ordered native reading blocks, with image URLs bound to the page they came from. */
-export function contentBlocks(value, { baseUrl = '', maximumNodes, maximumParseBytes } = {}) {
+export function contentBlocks(value, { baseUrl = '' } = {}) {
   const input = String(value ?? '');
   const blocks = [];
   let buffer = '';
@@ -19,7 +19,7 @@ export function contentBlocks(value, { baseUrl = '', maximumNodes, maximumParseB
   if (!/<\/?[A-Za-z][^>]*>/.test(input)) {
     buffer = input; flush(); return blocks;
   }
-  const document = parseMarkup(`<html><body>${input}</body></html>`, maximumNodes, maximumParseBytes);
+  const document = parseMarkup(`<html><body>${input}</body></html>`);
   const stack = [...document.body.childNodes].reverse().map(node => ({ node, end: false }));
   while (stack.length) {
     const { node, end } = stack.pop();
@@ -45,9 +45,9 @@ export function contentBlocks(value, { baseUrl = '', maximumNodes, maximumParseB
   return blocks;
 }
 
-export function resolveContentImages(value, { baseUrl, maximumNodes, maximumParseBytes } = {}) {
+export function resolveContentImages(value, { baseUrl } = {}) {
   if (!/<img\b/i.test(value)) return value;
-  const document = parseMarkup(`<html><body>${value}</body></html>`, maximumNodes, maximumParseBytes);
+  const document = parseMarkup(`<html><body>${value}</body></html>`);
   for (const image of document.querySelectorAll('img')) {
     for (const attribute of ['src', 'data-src', 'data-original']) {
       const input = image.getAttribute(attribute);

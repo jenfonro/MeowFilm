@@ -4,12 +4,11 @@
 
 ## 装配与会话
 
-从 `apps/runtime/entry.mjs` 导入：
+从 `apps/runtime/entry.mjs` 导入运行器工厂，并从 `apps/runtime/modules/metadata-data.mjs` 导入模块工厂：
 
 ```js
-import {
-  createAppRuntime, createTMDBDataModule, createDoubanDataModule,
-} from './apps/runtime/entry.mjs';
+import { createAppRuntime } from './apps/runtime/entry.mjs';
+import { createTMDBDataModule, createDoubanDataModule } from './apps/runtime/modules/metadata-data.mjs';
 
 const runtime = createAppRuntime({
   sessionId, // 宿主生命周期代次；不是 HTTP 或上游 API 凭据
@@ -22,7 +21,7 @@ await runtime.start();
 // 宿主结束会话时：await runtime.close();
 ```
 
-也可与既有业务模块一并传给 `createAppRuntime`，每个模块只能出现一次。通用默认 `createRuntime`／`startRuntime` 仍装配 music、cat、source。iOS／Windows 正式 App entry 在同一会话中按 music、cat、source、pan、tmdb、douban、film、netease、music-platform 顺序精确装配九模块；`connectFilmPlayback` 复用两份元数据 owner，并连接配置变更撤权。[网易 token](netease-token.md)随后追加，[音乐平台](music-platform.md)借用其能力，二者不参与元数据取数；provider 本身不创建业务缓存，[影视播放业务](film-playback.md)持有唯一业务数据缓存。模块源文件已纳入公共打包闭包；搜索交接见[共同契约](../common/film/search.md)，端侧事实分别见 [iOS 影视搜索](../ios/film-search.md)和 [Windows 影视搜索](../windows/film-search.md)。
+也可与既有业务模块一并传给 `createAppRuntime`，每个模块只能出现一次。模块由调用方显式装配。iOS／Windows 正式 App entry 在同一会话中按 music、cat、source、pan、tmdb、douban、film、netease、music-platform 顺序精确装配九模块；film 通过窄端口消费元数据能力。[网易 token](netease-token.md)随后追加，[音乐平台](music-platform.md)借用其能力，二者不参与元数据取数；provider 本身不创建业务缓存，[影视播放业务](film-playback.md)持有唯一业务数据缓存。模块源文件已纳入公共打包闭包；搜索交接见[共同契约](../common/film/search.md)，端侧事实分别见 [iOS 影视搜索](../ios/film-search.md)和 [Windows 影视搜索](../windows/film-search.md)。
 
 | 模块 | 版本 | contract | 逻辑方法前缀 |
 | --- | --- | --- | --- |
@@ -44,7 +43,7 @@ await runtime.start();
 
 `revision` 是设置 owner 从完整有效配置生成的不透明稳定身份；包括凭据在内的有效配置改变才换代，无变化更新和冷启动保持不变。调用方只比较是否相等，不解析其内容。影视业务缓存以此隔离配置，不复制或用明文凭据充当缓存身份。身份不另写第二套持久配置，也不包含明文凭据；业务元数据的持久化、组件完整度和定向刷新由 [film data owner](film-playback.md)统一处理。
 
-无 `nativeSettings` 注入时，独立运行器的 settings owner 将 TMDB／豆瓣配置字段和 revision 写入共享 SQLite schema 的 `metadata_standalone_tmdb` 与 `metadata_standalone_douban` 关系。首次缺少设置行时使用代码默认值；配置变更按字段更新和 revision 事务提交，不生成独立 JSON 文件。损坏或未知 schema 明确失败，不当成缺失、不静默重置。
+无 `nativeSettings` 注入时，独立运行器的 settings owner 将 TMDB／豆瓣配置字段和 revision 写入共享 SQLite schema 的 `tmdb_settings` 与 `douban_settings` 关系。首次缺少设置行时使用代码默认值；配置变更按字段更新和 revision 事务提交，不生成独立 JSON 文件。损坏或未知 schema 明确失败，不当成缺失、不静默重置。
 
 此独立模式的凭据由运行器保存和使用，调用方不另建持久化事实来源或每次启动回灌；不向外部脚本实例授予此目录。
 

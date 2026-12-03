@@ -72,12 +72,12 @@ export const runtime = Object.freeze({
     return session.start();
   },
   activate() { session.activate(); return null; },
-  async invoke(action, payload, timeoutMs) {
+  async invoke(action, payload) {
     const scope = taskContext();
     const controller = new AbortController();
     operations.set(scope, controller);
     try {
-      return await session.invoke(action, payload, { signal: controller.signal, timeoutMs });
+      return await session.invoke(action, payload, { signal: controller.signal });
     } catch (error) {
       throw sourceSafeError(error);
     } finally {

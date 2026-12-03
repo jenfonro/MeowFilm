@@ -53,10 +53,10 @@ function previewRequest({ section, text, query }) {
 }
 
 /** The standalone rule owner publishes only after its typed-row transaction commits. */
-export function createFilmRulesService({ dataRoot, nativeSettings, debug = null } = {}) {
+export function createFilmRulesService({ dataRoot, openDatabase, nativeSettings, debug = null } = {}) {
   if (typeof dataRoot !== 'string' || !isAbsolute(dataRoot) || dataRoot.includes('\0') ||
       dataRoot.split(/[\\/]/).includes('..')) throw fault('INVALID_REQUEST');
-  const storage = nativeSettings ? null : openRuleStorage(dataRoot);
+  const storage = nativeSettings ? null : openRuleStorage(dataRoot, openDatabase);
   const program = new NativeJsonProgram(filmRuleSource, { debug, name: 'film-rules' }), jobs = new Set();
   let closed = false, closing, initialized, committed, defaults, basis, stale = false;
   let writes = Promise.resolve();

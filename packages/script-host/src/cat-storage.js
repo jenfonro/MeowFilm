@@ -1,9 +1,7 @@
-import { isDeepStrictEqual } from 'node:util';
-import { openDatabase } from '@meowfilm/storage';
 import { encodeValueNodes, decodeValueNodes } from '@meowfilm/storage/values';
 import { upsert, nodeInserts, readOwnerRevision, commitOwnerRevision } from '@meowfilm/storage/statements';
-import { cloneJSONValue, isRawJSON, rawJSON } from '@meowfilm/runtime-bridge/json';
-import { fault } from './errors.js';
+import { isRawJSON, rawJSON } from '@meowfilm/runtime-bridge/json';
+import { fault, requireValue } from './errors.js';
 
 const nodeCols = ['node_id', 'parent_id', 'prop_key', 'item_index', 'kind',
   'bool_value', 'int_value', 'real_value', 'text_value'];
@@ -43,79 +41,26 @@ function installationRow(mode, script, position) {
   })];
 }
 
-function scriptHeaderEqual(mode, a, b) {
-  return scriptFields.every((field, index) => {
-    if (mode === 'native' && index < 7) return true;
-    return (a[field] ?? null) === (b[field] ?? null);
-  });
-}
-
-function buildStatements(mode, previous, next) {
+function installationStatements(mode, upserts, removedIds, orderedIds) {
   const statements = [];
-  if (mode === 'standalone') {
-    if (previous.port !== next.port) {
-      statements.push(upsert('cat_settings', ['singleton', 'port'], [1, next.port], ['singleton']));
-    }
-    if (!isDeepStrictEqual(previous.providers, next.providers)) {
-      const oldProviders = Object.entries(previous.providers);
-      const nextEntries = Object.entries(next.providers);
-      const nextKeys = new Set(nextEntries.map(([k]) => k));
-      for (const [provider] of oldProviders) {
-        if (!nextKeys.has(provider)) {
-          statements.push({ sql: 'DELETE FROM cat_providers WHERE provider=?', params: [provider] });
-        }
-      }
-      for (let i = 0; i < nextEntries.length; i++) {
-        const [provider, enabled] = nextEntries[i];
-        statements.push(upsert('cat_providers', ['provider', 'position', 'enabled'], [provider, i, Number(enabled)], ['provider']));
-      }
-    }
-    if (!isDeepStrictEqual(previous.mappings, next.mappings)) {
-      if (next.mappings.length < previous.mappings.length) {
-        statements.push({ sql: 'DELETE FROM cat_mappings WHERE position>=?', params: [next.mappings.length] });
-      }
-      for (let i = 0; i < next.mappings.length; i++) {
-        const mapping = next.mappings[i];
-        const old = previous.mappings[i];
-        if (old && isDeepStrictEqual(old, mapping)) continue;
-        statements.push(upsert('cat_mappings', ['position', 'provider'], [i, mapping.provider], ['position']));
-        if (old) statements.push({ sql: 'DELETE FROM cat_mapping_aliases WHERE mapping_position=?', params: [i] });
-        for (let a = 0; a < mapping.aliases.length; a++) {
-          statements.push({
-            sql: 'INSERT INTO cat_mapping_aliases(mapping_position,position,alias) VALUES(?,?,?)',
-            params: [i, a, mapping.aliases[a]],
-          });
-        }
-      }
-    }
+  for (const id of removedIds) {
+    statements.push({ sql: 'DELETE FROM cat_installations WHERE mode=? AND installation_id=?', params: [mode, id] });
   }
-
-  const oldById = new Map(previous.scripts.map((s, idx) => [s.installationId, { script: s, idx }]));
-  const nextIds = new Set(next.scripts.map(s => s.installationId));
-  for (const id of oldById.keys()) {
-    if (!nextIds.has(id)) {
-      statements.push({ sql: 'DELETE FROM cat_installations WHERE mode=? AND installation_id=?', params: [mode, id] });
+  for (const [i, id] of orderedIds.entries()) {
+    const script = upserts.find(item => item.installationId === id);
+    if (!script) {
+      statements.push({ sql: 'UPDATE cat_installations SET position=? WHERE mode=? AND installation_id=?', params: [i, mode, id] });
+      continue;
     }
-  }
-
-  for (let i = 0; i < next.scripts.length; i++) {
-    const script = next.scripts[i];
-    const id = script.installationId;
-    const old = oldById.get(id);
-    if (!old || old.idx !== i || !scriptHeaderEqual(mode, old.script, script)) {
-      statements.push(upsert('cat_installations', installColumns, installationRow(mode, script, i), ['mode', 'installation_id']));
-    }
+    statements.push(upsert('cat_installations', installColumns, installationRow(mode, script, i), ['mode', 'installation_id']));
     const nextNodes = catConfigNodes(script);
-    if (!old || !isDeepStrictEqual(old.script.configNodes, nextNodes)) {
-      statements.push({ sql: 'DELETE FROM cat_installation_config_nodes WHERE mode=? AND installation_id=?', params: [mode, id] });
-      const encoded = nextNodes.map(n => ({
+    statements.push({ sql: 'DELETE FROM cat_installation_config_nodes WHERE mode=? AND installation_id=?', params: [mode, id] });
+    const encoded = nextNodes.map(n => ({
         nodeId: n.node_id, parentId: n.parent_id, propKey: n.prop_key, itemIndex: n.item_index,
         kind: n.kind, boolValue: n.bool_value, intValue: n.int_value, realValue: n.real_value, textValue: n.text_value,
       }));
-      statements.push(...nodeInserts('cat_installation_config_nodes', ['mode', 'installation_id'], [mode, id], encoded));
-    }
-    if (!old || !isDeepStrictEqual(old.script.sites ?? [], script.sites ?? [])) {
-      statements.push({ sql: 'DELETE FROM cat_installation_sites WHERE mode=? AND installation_id=?', params: [mode, id] });
+    statements.push(...nodeInserts('cat_installation_config_nodes', ['mode', 'installation_id'], [mode, id], encoded));
+    statements.push({ sql: 'DELETE FROM cat_installation_sites WHERE mode=? AND installation_id=?', params: [mode, id] });
       for (const [sIdx, site] of (script.sites ?? []).entries()) {
         statements.push({
           sql: 'INSERT INTO cat_installation_sites(mode,installation_id,position,site_key,site_name,site_api,discovery) VALUES(?,?,?,?,?,?,?)',
@@ -134,21 +79,19 @@ function buildStatements(mode, previous, next) {
           });
         }
       }
-    }
   }
   return statements;
 }
 
 /** Runtime installation facts, not a second copy of native source intent. */
 export class CatStorage {
-  constructor(root, mode) {
+  constructor(root, mode, openDatabase) {
     this.db = openDatabase(root);
     this.mode = mode;
     this.owner = `cat.${mode}`;
     this.revision = 0;
     this.value = empty();
     this.tail = Promise.resolve();
-    this.pending = 0;
     this.ready = this.reload();
     this.ready.catch(() => {});
   }
@@ -156,11 +99,11 @@ export class CatStorage {
     await this.db.ready;
     const queries = [
       readOwnerRevision(this.owner),
-      { sql: `SELECT ${installColumns.join(',')} FROM cat_installations WHERE mode=? ORDER BY position`, params: [this.mode], rows: true, maxRows: 65536 },
-      { sql: `SELECT installation_id,${nodeCols.join(',')} FROM cat_installation_config_nodes WHERE mode=? ORDER BY installation_id,node_id`, params: [this.mode], rows: true, maxRows: 65536 },
-      { sql: 'SELECT installation_id,position,site_key,site_name,site_api,discovery FROM cat_installation_sites WHERE mode=? ORDER BY installation_id,position', params: [this.mode], rows: true, maxRows: 65536 },
-      { sql: 'SELECT installation_id,site_key,position,action FROM cat_site_actions WHERE mode=? ORDER BY installation_id,site_key,position', params: [this.mode], rows: true, maxRows: 65536 },
-      { sql: 'SELECT installation_id,site_key,method_key,method_name FROM cat_site_methods WHERE mode=?', params: [this.mode], rows: true, maxRows: 65536 },
+      { sql: `SELECT ${installColumns.join(',')} FROM cat_installations WHERE mode=? ORDER BY position`, params: [this.mode], rows: true },
+      { sql: `SELECT installation_id,${nodeCols.join(',')} FROM cat_installation_config_nodes WHERE mode=? ORDER BY installation_id,node_id`, params: [this.mode], rows: true },
+      { sql: 'SELECT installation_id,position,site_key,site_name,site_api,discovery FROM cat_installation_sites WHERE mode=? ORDER BY installation_id,position', params: [this.mode], rows: true },
+      { sql: 'SELECT installation_id,site_key,position,action FROM cat_site_actions WHERE mode=? ORDER BY installation_id,site_key,position', params: [this.mode], rows: true },
+      { sql: 'SELECT installation_id,site_key,method_key,method_name FROM cat_site_methods WHERE mode=?', params: [this.mode], rows: true },
     ];
     if (this.mode === 'standalone') {
       queries.push(
@@ -210,15 +153,12 @@ export class CatStorage {
     this.tail = work.catch(() => {});
     return work;
   }
-  save(change) {
-    if (this.pending >= 64) return Promise.reject(fault('RESOURCE_LIMIT'));
-    ++this.pending;
+  async write(build, apply) {
     const work = this.tail.then(async () => {
       await this.ready;
       for (;;) {
-        const value = change(cloneJSONValue(this.value));
-        const statements = buildStatements(this.mode, this.value, value);
-        if (!statements.length) return this.value;
+        const operation = build(this.value);
+        const statements = operation.statements;
         statements.unshift(commitOwnerRevision(this.owner, this.revision));
         try { await this.db.transaction(statements); }
         catch (error) {
@@ -229,18 +169,38 @@ export class CatStorage {
           continue;
         }
         ++this.revision;
-        this.value = {
-          ...value,
-          scripts: value.scripts.map(script => {
-            const { config, configNodes, ...fields } = script;
-            return { ...fields, configNodes: catConfigNodes(script) };
-          }),
-        };
+        this.value = apply(this.value, operation);
         return this.value;
       }
-    }).finally(() => { --this.pending; });
+    });
     this.tail = work.catch(() => {});
     return work;
+  }
+  saveStandaloneConfig({ port, providers, mappings }) {
+    requireValue(this.mode === 'standalone', 'INVALID_ARGUMENT');
+    return this.write(() => {
+      const statements = [upsert('cat_settings', ['singleton', 'port'], [1, port], ['singleton']),
+        { sql: 'DELETE FROM cat_providers' }];
+      for (const [position, [provider, enabled]] of Object.entries(providers).entries())
+        statements.push(upsert('cat_providers', ['provider', 'position', 'enabled'], [provider, position, Number(enabled)], ['provider']));
+      statements.push({ sql: 'DELETE FROM cat_mapping_aliases' }, { sql: 'DELETE FROM cat_mappings' });
+      for (const [position, mapping] of mappings.entries()) {
+        statements.push(upsert('cat_mappings', ['position', 'provider'], [position, mapping.provider], ['position']));
+        for (const [aliasPosition, alias] of mapping.aliases.entries()) statements.push({
+          sql: 'INSERT INTO cat_mapping_aliases(mapping_position,position,alias) VALUES(?,?,?)', params: [position, aliasPosition, alias],
+        });
+      }
+      return { statements, config: { port, providers, mappings } };
+    }, (current, operation) => ({ ...current, ...operation.config }));
+  }
+  saveInstallations({ upserts = [], removedIds = [], orderedIds }) {
+    return this.write(current => ({ statements: installationStatements(this.mode, upserts, removedIds, orderedIds), upserts, removedIds, orderedIds }),
+      (current, operation) => {
+        const byId = new Map(current.scripts.map(script => [script.installationId, script]));
+        for (const id of operation.removedIds) byId.delete(id);
+        for (const script of operation.upserts) byId.set(script.installationId, { ...script, configNodes: catConfigNodes(script) });
+        return { ...current, scripts: operation.orderedIds.map(id => byId.get(id)) };
+      });
   }
   async close() { await this.tail; await this.db.close(); }
 }

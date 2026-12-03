@@ -12,8 +12,6 @@
 namespace meow {
 constexpr unsigned kDataDepth = 64;
 constexpr double kSafeInteger = 9007199254740991.0;
-constexpr size_t kMaxBridgeNodes = 1048576;
-constexpr size_t kMaxBridgeBytes = 64 * 1024 * 1024;
 using Bytes = std::vector<uint8_t>;
 
 struct Fault : std::runtime_error {
@@ -21,10 +19,9 @@ struct Fault : std::runtime_error {
 };
 struct BridgeBudget {
   size_t nodes = 0;
-  size_t bytes = 0;
   void (*check)(void*) = nullptr;
   void* opaque = nullptr;
-  void Consume(size_t addNodes, size_t addBytes = 0);
+  void Consume();
 };
 void Check(bool ok, const char* code = "INVALID_ARGUMENT");
 void NCheck(napi_status status);

@@ -1,8 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import { posix } from 'node:path';
 import { PanError, requireValue } from '../errors.js';
-import { followRedirects, requestJSON } from '../http.js';
-import { CookieJar, mergeCookie } from '../cookies.js';
+import { CookieJar, mergeCookie } from '@meowfilm/runtime-bridge/cookies';
+import { VIDEO_FILE_PATTERN as video, active, requireRecord as record, httpAddress as address, joinPath, fileSize, requestJSON, requestText, followRedirects, delay } from './shared.js';
 import { jsonObject, parseJSON, text } from '../values.js';
 
 const pan = 'https://pan.baidu.com';
@@ -13,16 +13,6 @@ const netdiskUA = 'netdisk;12.11.9;V2238A;android-android;12;JSbridge4.4.0;joint
 const playUA = 'com.android.chrome/131.0.6778.200 (Linux;Android 10) AndroidXMedia3/1.5.1';
 const pageSize = 10000;
 const directory = '/MeowFilm';
-const video = /\.(?:mp4|mkv|mov|iso|flv|ts|m2ts|avi|wmv|rmvb|webm|m4v|mpg|mpeg)$/i;
-
-function active(ctx) {
-  if (ctx.signal?.aborted) throw new PanError('CANCELLED');
-}
-
-function record(value) {
-  requireValue(value !== null && typeof value === 'object' && !Array.isArray(value), 'UPSTREAM_FORMAT');
-  return value;
-}
 
 function id(value) {
   const result = text(value).trim();
@@ -44,20 +34,6 @@ function entryName(item) {
 
 function entryPath(item) {
   return typeof item.path === 'string' && item.path.trim() ? item.path : item.server_path;
-}
-
-function joinPath(parent, name) {
-  return `${parent === '/' ? '' : parent}/${name}`;
-}
-
-function address(value, base, code = 'UPSTREAM_FORMAT') {
-  try {
-    const url = new URL(value, base);
-    requireValue(['https:', 'http:'].includes(url.protocol), code);
-    return url;
-  } catch {
-    throw new PanError(code);
-  }
 }
 
 function persistentSetCookies(headers) {
@@ -129,39 +105,18 @@ async function verify(ctx, auth, surl, password) {
   });
 }
 
-function size(value) {
-  if (value === undefined || value === null) return {};
-  const raw = text(value);
-  requireValue(/^\d+$/.test(raw), 'UPSTREAM_FORMAT');
-  return { size: BigInt(raw) <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(raw) : raw };
-}
-
-function morePages(root, content, length, consumed, limit, previousTotal) {
+function morePages(root, content, length, limit) {
   const signal = root.has_more ?? content.has_more;
   let more;
   if (signal !== undefined) {
     requireValue([true, false, 0, 1, '0', '1'].includes(signal), 'UPSTREAM_FORMAT');
     more = signal === true || signal === 1 || signal === '1';
   }
-  let total = previousTotal;
-  const declared = root.total ?? content.total;
-  if (declared !== undefined) {
-    requireValue(/^\d+$/.test(text(declared)), 'UPSTREAM_FORMAT');
-    const count = BigInt(text(declared));
-    if (total === undefined || count > total) total = count;
-  }
-  if (total !== undefined) {
-    const remaining = total > BigInt(consumed);
-    requireValue(more !== false || !remaining, 'UPSTREAM_FORMAT');
-    more ??= remaining;
-  }
-  return { more: more ?? length >= limit, declared: more === true, total };
+  return more ?? length >= limit;
 }
 
 async function pages(ctx, auth, path, query, limit, consume, options = {}) {
   const seen = new Set();
-  let expected = false;
-  let total;
   for (let page = 1; ; page++) {
     const root = await api(ctx, auth, path, { ...query, page: String(page), num: String(limit) }, options);
     let content = root;
@@ -185,10 +140,7 @@ async function pages(ctx, auth, path, query, limit, consume, options = {}) {
       }
     }
     if (!content.list.length || !added) return root;
-    const next = morePages(pagination, content, content.list.length, seen.size, limit, total);
-    total = next.total;
-    if (!next.more) return root;
-    expected = next.declared;
+    if (!morePages(pagination, content, content.list.length, limit)) return root;
   }
 }
 
@@ -263,10 +215,10 @@ async function resolveMedia(ctx, value) {
   return response.url;
 }
 
-function qrRequest(ctx, session, value, timeout = 30000) {
+function qrRequest(ctx, session, value, { timeoutMs = 30000 } = {}) {
   return followRedirects(ctx, address(value).href, {
     jar: session.jar,
-    timeout,
+    timeoutMs,
     expiresAt: session.expiresAt,
     persistentHeaders: { 'User-Agent': qrUA },
     headers: { Referer: `${pan}/` },
@@ -363,7 +315,7 @@ export const baidu = {
           files.push({
             name, rawName: name, path: itemPath, playId: baiduPlayId({
               fileId: itemId, shareId, uk, surl: parsed.id, password: parsed.password, name,
-            }), ...size(item.size),
+            }), ...(item.size === undefined ? {} : { size: fileSize(item.size) }),
           });
         }
       }, { headers: { 'User-Agent': qrUA } });
@@ -433,7 +385,7 @@ export const baidu = {
       channel_id: session.sign, tpl: 'netdisk', apiver: 'v3', tt: String(ctx.now()),
       gid: session.gid, callback: session.callback,
     }).toString();
-    const response = await qrRequest(ctx, session, url, 40000);
+    const response = await qrRequest(ctx, session, url, { timeoutMs: 40_000 });
     const value = record(jsonObject(response.body));
     if (text(value.errno) === '1') return { status: 'pending' };
     success(value);
