@@ -282,6 +282,7 @@ Control HTTP 监听就绪后以「写临时文件 + 原子替换」写入 `<debu
      - `packages/storage` → `storage.jsonl`
 4. **仅 Debug 注册的 Node 内部诊断端点**（复用同一 session 鉴权，由原生 Control Server 转发调用）：
    - `GET /v1/debug/diagnostics`：返回 `process.pid`、`uptimeSec`、`nodeVersion`、`process.memoryUsage()`、`v8.getHeapStatistics()`、`v8.getHeapSpaceStatistics()`、活跃 HTTP 请求数、活跃 QuickJS/Worker/代理流/事件流计数、当前 debug 配置。
+     聚合诊断计数中的 `eventStreams` 汇总 `film` 与 `source` 活跃事件流；网盘操作计数分别为 `panActiveOperations`、`panActiveLogins`、`panActiveRequests` 与 `panActiveSockets`。
    - `POST /v1/debug/config`：动态更新 Node 侧 `modules`、`inlineLimit`、`eventBytesLimit`。
    - `POST /v1/debug/gc`：若可用触发 `globalThis.gc()`，返回 GC 前后内存与 V8 heap 对比。
    - `POST /v1/debug/heapsnapshot`：调用 `v8.writeHeapSnapshot()` 写入 `<sessionDir>/dumps/<timestamp>-node.heapsnapshot`，返回文件路径与字节数。

@@ -105,8 +105,6 @@ function shareFor(provider, url, data, shares, bindings, current) {
   return share;
 }
 
-const MAX_SITES = 64;
-const MAX_SHARES_PER_SITE = 256;
 
 /** Request-local protocol placeholders, never a provider client or account owner. */
 export class PanPlaceholders {
@@ -126,29 +124,9 @@ export class PanPlaceholders {
       this.sites.set(scope.siteId, site);
       return site;
     }
-    while (this.sites.size >= MAX_SITES) {
-      const oldest = this.sites.keys().next().value;
-      this.sites.delete(oldest);
-    }
     site = { shares: new Map(), bindings: new Map(), references: new Map(), shareKeys: new Map() };
     this.sites.set(scope.siteId, site);
     return site;
-  }
-
-  #evictShare(site, shareKey) {
-    site.shares.delete(shareKey);
-    const owned = site.shareKeys.get(shareKey);
-    if (!owned) return;
-    site.shareKeys.delete(shareKey);
-    for (const bindingKey of owned.bindings) {
-      if (site.bindings.get(bindingKey) === shareKey) site.bindings.delete(bindingKey);
-    }
-    for (const token of owned.tokens) {
-      const refs = site.references.get(token);
-      if (!refs) continue;
-      refs.delete(shareKey);
-      if (!refs.size) site.references.delete(token);
-    }
   }
 
   reference(scope, value, label) {
@@ -202,10 +180,6 @@ export class PanPlaceholders {
       shares.delete(shareKey);
       shares.set(shareKey, updated);
     } else {
-      while (shares.size >= MAX_SHARES_PER_SITE) {
-        const oldestKey = shares.keys().next().value;
-        this.#evictShare(site, oldestKey);
-      }
       shares.set(shareKey, share);
     }
     let tracked = shareKeys.get(shareKey);

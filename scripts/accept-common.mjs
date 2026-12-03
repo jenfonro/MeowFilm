@@ -1,9 +1,10 @@
-import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, realpath, rename, writeFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { createRequire, registerHooks } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { inside } from './shared/build-utils.mjs';
+import { createSourceDiagnostics } from './source-acceptance-diagnostics.mjs';
 
 export function createReportWriter(output, report) {
   let writing = Promise.resolve();
@@ -46,7 +47,7 @@ export function classifyJsonResponseBody(rawBody, event, configurationPattern) {
   }
 }
 
-export async function preparePayloadRuntime(payloadPath, required, {
+export async function preparePayloadRuntime(payloadPath, {
   incompleteError = 'Incomplete runtime payload',
   escapeError = 'Runtime dependency escaped payload',
 } = {}) {
@@ -54,9 +55,14 @@ export async function preparePayloadRuntime(payloadPath, required, {
   let manifest;
   try { manifest = JSON.parse(await readFile(join(payloadRoot, 'runtime-manifest.json'), 'utf8')); }
   catch { throw new Error(incompleteError); }
-  if (manifest?.status !== 'complete' || !Array.isArray(manifest.files) ||
-      required.some(path => !manifest.files.some(file => file.path === path))) {
+  if (manifest?.status !== 'complete' || !Array.isArray(manifest.files)) {
     throw new Error(incompleteError);
+  }
+  for (const file of manifest.files) {
+    const path = resolve(payloadRoot, file.path);
+    if (!inside(payloadRoot, path) || !inside(payloadRoot, await realpath(path))) throw new Error(escapeError);
+    const bytes = await readFile(path);
+    if (createHash('sha256').update(bytes).digest('hex') !== file.sha256) throw new Error(incompleteError);
   }
   const hook = registerHooks({
     resolve(specifier, context, next) {
@@ -76,13 +82,13 @@ export async function preparePayloadRuntime(payloadPath, required, {
 export async function loadAcceptanceHttp(runtimeDirectory, hasPayload) {
   const load = specifier => import(hasPayload
     ? pathToFileURL(createRequire(join(runtimeDirectory, 'package.json')).resolve(specifier)).href : specifier);
-  const [{ createStorageHost, installStorageHost }, { createDesktopStorageDriver }] = await Promise.all([
+  const [{ createStorageHost }, { createDesktopStorageDriver }] = await Promise.all([
     load('@meowfilm/storage'), load('@meowfilm/storage/native'),
   ]);
-  installStorageHost(createStorageHost({ driver: createDesktopStorageDriver, target: 'standalone' }));
-  const [{ createAppRuntime }, { contracts }] = await Promise.all([
+  const [{ createAppRuntime }, { contracts }, { createNodeDebug }] = await Promise.all([
     import(pathToFileURL(join(runtimeDirectory, 'bootstrap.mjs')).href),
     import(pathToFileURL(join(runtimeDirectory, 'contracts.mjs')).href),
+    import(pathToFileURL(join(runtimeDirectory, 'debug.mjs')).href),
   ]);
   function createAcceptanceClient(baseUrl) {
     const prefixes = Object.entries(contracts);
@@ -108,23 +114,41 @@ export async function loadAcceptanceHttp(runtimeDirectory, hasPayload) {
       },
     };
   }
-  return async function openHttp(module, { useAssemble = false } = {}) {
+  return async function openHttp(createModule, { audit, diagnostics } = {}) {
     const sessionId = randomUUID();
+    const temporary = fileURLToPath(new URL('../tmp/test-results/script-sources/', import.meta.url));
+    await mkdir(temporary, { recursive: true });
+    const dataRoot = await mkdtemp(join(temporary, 'runtime-'));
+    const sessionDir = join(dataRoot, 'debug');
+    const debug = createNodeDebug({ enabled: true, sessionId, sessionDir,
+      inlineLimit: 0, eventBytesLimit: 0, modules: ['all'] });
+    const storageHost = createStorageHost({ driver: createDesktopStorageDriver, target: 'standalone' });
+    const collect = createSourceDiagnostics(sessionDir, audit, diagnostics);
     let runtime;
+    async function close() {
+      try { await runtime?.close(); }
+      finally {
+        try { await storageHost.close(); }
+        finally {
+          try { await debug?.close?.(); await collect(); }
+          finally { await rm(dataRoot, { recursive: true, force: true }); }
+        }
+      }
+    }
     try {
-      runtime = createAppRuntime(useAssemble
-        ? { sessionId, assemble: () => [module] }
-        : { sessionId, modules: [module] });
+      const module = createModule({ dataRoot, openDatabase: storageHost.openDatabase, debug });
+      runtime = createAppRuntime({ sessionId, modules: [module], debug, storageHost });
       await runtime.start();
+      const client = createAcceptanceClient(runtime.baseUrl);
       return {
-        client: createAcceptanceClient(runtime.baseUrl),
-        async close() {
-          try { await runtime.close(); }
-          catch { throw Object.assign(new Error(), { code: 'SCRIPT_CLEANUP' }); }
+        client: {
+          async call(...args) { try { return await client.call(...args); } finally { await collect(); } },
+          async upload(...args) { try { return await client.upload(...args); } finally { await collect(); } },
         },
+        close,
       };
     } catch (error) {
-      await Promise.allSettled([runtime?.close()]);
+      await close();
       throw error;
     }
   };

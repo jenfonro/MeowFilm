@@ -57,7 +57,7 @@ async function ensureState(device, context) {
   return state;
 }
 
-export async function xeapiRequest(path, params, context) {
+async function xeapiRequest(path, params, context) {
   const { transport, client, account, signal, dispatched, keyState } = context;
   const cookies = { ...client.cookies, ...cookieFields(account?.cookie) };
   const device = required(cookies.deviceId);
@@ -111,4 +111,21 @@ export async function xeapiRequest(path, params, context) {
     if (keyState.current === state) delete keyState.current;
   }
   return result;
+}
+
+export function createXeapiClient({ transport, clients }) {
+  const states = new Map();
+  let closed = false;
+  return Object.freeze({
+    request(path, params, context) {
+      if (closed) return Promise.reject(new Error('CLOSED'));
+      const account = context.account;
+      const key = account?.scope ?? account?.cookie ?? 'anonymous';
+      let keyState = states.get(key);
+      if (!keyState) { keyState = {}; states.set(key, keyState); }
+      return xeapiRequest(path, params, { ...context, transport: context.transport ?? transport, client: context.client ?? clients.get('wy'), keyState });
+    },
+    invalidate() { states.clear(); },
+    async close() { closed = true; states.clear(); },
+  });
 }

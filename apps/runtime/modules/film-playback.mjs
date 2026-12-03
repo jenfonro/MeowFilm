@@ -18,11 +18,11 @@ import {
 import { tmdbQuery } from './metadata/tmdb-query.mjs';
 
 /** App-owned business module, borrowing already-assembled provider owners. */
-export function createFilmPlaybackModule({ dataRoot, providers, nativeSettings, debug }) {
+export function createFilmPlaybackModule({ dataRoot, openDatabase, providers, nativeSettings, debug }) {
   requireValue(object(providers) && ['cat', 'source', 'pan', 'tmdb', 'douban'].every(id => providers[id]));
   const providerPorts = Object.freeze(providers);
   const cache = createPlaybackCache();
-  const library = createPlaybackLibrary({ dataRoot, ...(nativeSettings ? {
+  const library = createPlaybackLibrary({ dataRoot, openDatabase, ...(nativeSettings ? {
     nativePreferences: () => {
       const document = nativeSettings.read('film.preferences');
       if (document === null) return {};
@@ -33,8 +33,8 @@ export function createFilmPlaybackModule({ dataRoot, providers, nativeSettings, 
   const sourceRegistry = createFilmSourceRegistry({ providerPorts, nativeSettings });
   const catalog = createFilmCatalog();
   const streamCleaner = createStreamCleaner({ debug });
-  const data = createPlaybackData({ providerPorts, normalizeTmdbQuery: tmdbQuery, cache, dataRoot, debug, sourceRegistry });
-  const rules = createFilmRulesService({ dataRoot, nativeSettings, debug });
+  const data = createPlaybackData({ providerPorts, normalizeTmdbQuery: tmdbQuery, cache, dataRoot, openDatabase, debug, sourceRegistry });
+  const rules = createFilmRulesService({ dataRoot, openDatabase, nativeSettings, debug });
   const search = createFilmSearchService({ data, rules, catalog, sourceRegistry, debug });
   const service = createPlaybackService({ data, library, streamCleaner, rules, sourceRegistry, catalog, debug });
   const spec = contracts.film;
@@ -51,7 +51,8 @@ export function createFilmPlaybackModule({ dataRoot, providers, nativeSettings, 
     return ['tmdb', 'douban'].includes(moduleId) ? { revision: reply.value?.revision } : reply.value;
   }
 
-  const providerStates = new Map(['source', 'tmdb', 'douban'].map(id => [id, providerState(id).catch(() => null)]));
+  const settledStates = new Map();
+  let stateQueue = Promise.resolve();
   const subscriptions = [];
   const pendingInvalidations = new Set();
   const trackInvalidation = promise => { pendingInvalidations.add(promise); promise.finally(() => pendingInvalidations.delete(promise)).catch(() => {}); return promise; };
@@ -114,15 +115,22 @@ export function createFilmPlaybackModule({ dataRoot, providers, nativeSettings, 
   }
 
   function observeProviderChange(moduleId, before, change) {
-    const previous = providerStates.get(moduleId) ?? Promise.resolve(before);
-    const work = previous.then(async state => {
-      const prior = before ?? state;
+    const work = stateQueue.then(async () => {
+      const prior = before ?? settledStates.get(moduleId);
       const after = await providerState(moduleId);
       await applyProviderChange(moduleId, prior, after, change);
-      return after;
+      settledStates.set(moduleId, after);
     });
-    providerStates.set(moduleId, work.catch(() => previous));
+    stateQueue = work.catch(error => {
+      debug?.emit({ level: 'warn', cat: 'film-playback', sub: 'film.providers', event: 'provider.state.error', data: { moduleId }, error });
+    }).catch(() => {});
     return work;
+  }
+  for (const moduleId of ['source', 'tmdb', 'douban']) {
+    const work = stateQueue.then(async () => settledStates.set(moduleId, await providerState(moduleId)));
+    stateQueue = work.catch(error => {
+      debug?.emit({ level: 'warn', cat: 'film-playback', sub: 'film.providers', event: 'provider.state.error', data: { moduleId }, error });
+    }).catch(() => {});
   }
 
   const operations = {
@@ -199,14 +207,14 @@ export function createFilmPlaybackModule({ dataRoot, providers, nativeSettings, 
         await library.ready;
         if (closed) throw fail('CLOSED');
         if (context?.signal?.aborted) throw fail('CANCELLED');
-        if (!debug) return { ok: true, contract: spec.contract, value: await handler(input, context?.signal) };
+        if (!debug) return { ok: true, contract: spec.contract, value: await handler(input) };
         const startedAt = performance.now();
         const cat = operation.startsWith('search.') || operation === 'data.search' ? 'search'
           : operation.startsWith('data.') ? 'film-catalog' : 'film-playback';
         const sub = `film.${operation}`;
         debug.emit({ level: 'debug', cat, sub, event: 'film.call.start', data: { operation, input } });
         try {
-          const value = await handler(input, context?.signal);
+          const value = await handler(input);
           debug.emit({ level: 'debug', cat, sub, event: 'film.call.end', durationMs: performance.now() - startedAt, data: { operation, value } });
           return { ok: true, contract: spec.contract, value };
         } catch (error) {
@@ -268,7 +276,7 @@ export function createFilmPlaybackModule({ dataRoot, providers, nativeSettings, 
           service.close(), search.close(), streamCleaner.close(), rules.close(),
         ]);
         const stage2 = await Promise.allSettled([
-          data.close(), cache.close(), ...providerStates.values(), ...pendingInvalidations,
+          data.close(), cache.close(), stateQueue, ...pendingInvalidations,
         ]);
         const stage3 = await Promise.allSettled([library.close()]);
         const failure = [...stage1, ...stage2, ...stage3].find(result => result.status === 'rejected');

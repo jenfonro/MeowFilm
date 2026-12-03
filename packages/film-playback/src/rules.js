@@ -2,13 +2,18 @@ import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { qualityKey } from '@meowfilm/film-rules/quality';
+import { cleanKeywordFallback, normalizeTitleKey, extractMaxEpisodeFromRemark } from '@meowfilm/film-rules/text';
 import { nativeKernelIdentity } from '@meowfilm/script-host/native-json';
 
-export { qualityKey };
+export { qualityKey, formatQualityBadge } from '@meowfilm/film-rules/quality';
+export { cleanKeywordFallback, normalizeTitleKey, extractMaxEpisodeFromRemark };
 
 const require = createRequire(import.meta.url);
 export const filmRuleSource = [
+  `globalThis.__meowfilmRuleDefaults = ${JSON.stringify(require('@meowfilm/film-rules/defaults'))};`,
   `globalThis.__meowfilmQualityKey = ${qualityKey.toString()};`,
+  `globalThis.__meowfilmRuleText = { ${[cleanKeywordFallback, normalizeTitleKey, extractMaxEpisodeFromRemark]
+    .map(fn => `${fn.name}: ${fn.toString()}`).join(',\n')} };`,
   readFileSync(require.resolve('@meowfilm/film-rules'), 'utf8'),
   readFileSync(require.resolve('@meowfilm/film-rules/playback'), 'utf8'),
 ].join('\n');
@@ -111,3 +116,5 @@ export function providerFamily(provider) {
     default: return undefined;
   }
 }
+
+export { normalizeDoubanImageURL } from './douban-image.js';

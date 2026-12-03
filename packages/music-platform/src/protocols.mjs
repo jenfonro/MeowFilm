@@ -2,37 +2,53 @@
 // Fixed api-enhanced / KuGouMusicApi / QQMusicApi recipes; see LICENSES/NOTICE.md.
 import { createHash, createCipheriv, createDecipheriv, publicEncrypt, constants, randomBytes, randomInt } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
-import { fail } from './errors.mjs';
+import { fail, MusicPlatformError } from './errors.mjs';
 import { decodeJSON, encodeProtocolJSON, protocolInteger, required, scalar } from './model.mjs';
+import { parseCookieHeader, formatCookieHeader, parseSetCookie, mergeCookie } from '@meowfilm/runtime-bridge/cookies';
+import { createTransport } from '@meowfilm/runtime-bridge/transport';
 
 export const md5 = value => createHash('md5').update(value).digest('hex');
 export const hex = size => randomBytes(size).toString('hex');
 const formValue = value => typeof value === 'boolean' ? String(value) : scalar(value);
 export const form = fields => new URLSearchParams(Object.entries(fields).map(([key, value]) => [key, formValue(value)])).toString();
-export const cookieFields = header => Object.fromEntries((header ?? '').split(';').filter(part => part.includes('='))
-  .map(part => { const at = part.indexOf('='); return [part.slice(0, at).trim(), part.slice(at + 1).trim()]; }));
-export const cookieHeader = fields => Object.entries(fields).map(([key, value]) => `${key}=${value}`).join('; ');
+export const cookieFields = header => Object.fromEntries(parseCookieHeader(header).map(({ name, value }) => [name, value]));
+export const cookieHeader = fields => formatCookieHeader(Object.entries(fields).map(([name, value]) => ({ name, value: String(value) })));
 export function responseCookies(rows, allowed, previous = {}, host) {
   const result = { ...previous };
   for (const row of rows) {
-    const fields = row.split(';'), at = fields[0].indexOf('=');
-    if (at <= 0) continue;
-    const name = fields[0].slice(0, at).trim();
-    if (!allowed.includes(name)) continue;
-    const value = fields[0].slice(at + 1).trim();
-    const attributes = Object.fromEntries(fields.slice(1).map(item => {
-      const eq = item.indexOf('=');
-      return eq < 0 ? [item.trim().toLowerCase(), ''] : [item.slice(0, eq).trim().toLowerCase(), item.slice(eq + 1).trim()];
-    }));
-    if (host && attributes.domain) {
-      const domain = attributes.domain.replace(/^\./, '').toLowerCase();
-      if (domain !== host && !host.endsWith('.' + domain)) continue;
-    }
-    const expired = attributes['max-age'] != null && Number(attributes['max-age']) <= 0 ||
-      attributes.expires && Date.parse(attributes.expires) <= Date.now();
-    if (!value || expired) delete result[name]; else result[name] = value;
+    const cookie = parseSetCookie(row);
+    if (!cookie || !allowed.includes(cookie.name) || host && cookie.domain && host !== cookie.domain.replace(/^\./, '') && !host.endsWith('.' + cookie.domain.replace(/^\./, ''))) continue;
+    const merged = cookieFields(mergeCookie(cookieHeader(result), row,
+      { filter: item => allowed.includes(item.name) && (!host || !item.domain || host === item.domain.replace(/^\./, '') || host.endsWith('.' + item.domain.replace(/^\./, ''))) }));
+    if (Object.hasOwn(merged, cookie.name)) result[cookie.name] = merged[cookie.name];
+    else delete result[cookie.name];
   }
   return result;
+}
+
+export function createMusicTransport({ debug } = {}) {
+  const inner = createTransport({ error: (code, meta) => { const err = new MusicPlatformError(code); if (meta?.cause !== undefined) err.cause = meta.cause; return err; }, strictEncoding: false, timeoutMs: 25_000, debug });
+  async function request(options = {}) {
+    const { long, json = true, ...requestOptions } = options;
+    const response = await inner.request({ ...requestOptions, timeoutMs: requestOptions.timeoutMs ?? (long ? 60_000 : 25_000), follow: 0 });
+    if (!(response.status >= 200 && response.status < 300 || options.allowRedirect && response.status >= 300 && response.status < 400)) {
+      const error = new MusicPlatformError(({401:'AUTH_REQUIRED',403:'FORBIDDEN',429:'RATE_LIMITED'})[response.status] ?? 'UPSTREAM_ERROR');
+      error.status = response.status;
+      throw error;
+    }
+    const headers = {
+      get(name) {
+        const key = String(name).toLowerCase();
+        if (!Object.hasOwn(response.headers, key)) return null;
+        const value = response.headers[key];
+        return Array.isArray(value) ? value.join(', ') : value ?? null;
+      },
+    };
+    return { ...response, headers, value: json ? decodeJSON(response.body) : response.body };
+  }
+  request.close = () => inner.close();
+  request.diagnostics = () => inner.diagnostics();
+  return request;
 }
 export function aes(value, key, mode = 'ecb', iv = null) {
   const cipher = createCipheriv(`aes-${Buffer.byteLength(key) * 8}-${mode}`, Buffer.from(key), iv && Buffer.from(iv));
@@ -122,6 +138,10 @@ export function txRequest(module, method, params, client, account, options = {})
       ...(account ? { Cookie: cookieHeader({ uin: cookies.musicid ?? cookies.str_musicid,
         qqmusic_uin: cookies.musicid ?? cookies.str_musicid, qm_keyst: cookies.musickey, qqmusic_key: cookies.musickey }) } : {}) },
     body: encodeProtocolJSON({ comm, req_0: { module, method, param: params } }) };
+}
+export function txComm(client, account) {
+  const request = txRequest('', '', {}, client, account);
+  return decodeJSON(Buffer.from(request.body)).comm;
 }
 export function txSuccess(data) {
   for (const value of [data.code, data.req_0?.code]) {

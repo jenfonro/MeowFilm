@@ -1,12 +1,15 @@
 import { decodeJSON, image, number, rows, scalar, text } from './model.mjs';
 import { fail } from './errors.mjs';
-import { createSyncOperations, settleWrite } from './sync.mjs';
+import { createSyncReadOperations } from './sync/read.mjs';
+import { createSyncWriteOperations } from './sync/write.mjs';
+import { settleWrite } from './write.mjs';
 import { createFeedbackOperations } from './feedback.mjs';
 
 export function createMutations() {
-  const feedback = createFeedbackOperations(), sync = createSyncOperations();
+  const feedback = createFeedbackOperations(), prepared = new Map();
+  const syncRead = createSyncReadOperations(), syncWrite = createSyncWriteOperations(prepared);
   return { operations: {
-    ...sync.operations, ...feedback.operations,
+    ...syncRead, ...syncWrite, ...feedback.operations,
     async 'vip.signCard'(c) {
       if (c.platform !== 'wy') fail('UNSUPPORTED');
       c.accountRequired();
@@ -39,5 +42,5 @@ export function createMutations() {
         return {};
       });
     },
-  }, invalidate(platform) { sync.invalidate(platform); feedback.invalidate(platform); }, close() { sync.close(); feedback.close(); } };
+  }, invalidate(platform) { for (const [key, entry] of prepared) if (entry.platform === platform) prepared.delete(key); feedback.invalidate(platform); }, close() { prepared.clear(); feedback.close(); } };
 }

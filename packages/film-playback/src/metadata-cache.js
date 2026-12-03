@@ -6,97 +6,58 @@ import { fail, identity, object, requireValue } from './identity.js';
 
 /** The data owner shares its bounded memory cache with process-only data.
  * Metadata alone has durable entity rows; there is no second response Map. */
-export function createMetadataCache({ dataRoot, cache, owner, normalizeError, decodeValue, debug }) {
+export function createMetadataCache({ dataRoot, openDatabase, cache, owner, normalizeError, decodeValue, debug }) {
   requireValue(dataRoot === undefined || typeof dataRoot === 'string' && isAbsolute(dataRoot));
-  const storage = dataRoot === undefined ? undefined : createMetadataStorage(dataRoot);
-  const writes = new Map(), reads = new Map(), generations = new Map(), publications = new Map();
+  const storage = dataRoot === undefined ? undefined : createMetadataStorage(dataRoot, openDatabase);
+  const writes = new Map(), reads = new Map(), providerTokens = new Map([['tmdb', {}], ['douban', {}]]);
   const invalidated = new Set();
   let closed = false, closing;
-  const generation = provider => generations.get(provider) ?? 0;
-  const accepting = (provider, epoch) => !closed && !closing && generation(provider) === epoch;
-  const publicationValid = (provider, epoch) => !closed && generation(provider) === epoch;
-  function check(provider, epoch) { requireValue(accepting(provider, epoch), closed || closing ? 'CLOSED' : 'CANCELLED'); }
+  const tokenFor = provider => providerTokens.get(provider);
+  const aborts = new Map([['tmdb', new AbortController()], ['douban', new AbortController()]]);
+  const accepting = (provider, token) => !closed && !closing && tokenFor(provider) === token;
+  function check(provider, token) { requireValue(accepting(provider, token), closed || closing ? 'CLOSED' : 'CANCELLED'); }
   const keyOf = request => identity('film-metadata', canonicalMetadataRequest(request));
   const dependencies = request => [owner, { kind: 'metadata', domain: request.provider,
     revision: request.settings.revision }];
   const retention = state => Math.max(0, ...Object.values(state.components).map(row => row.expiresAt ?? 0));
   const readMemory = request => cache.read(keyOf(request), { allowStale: true });
 
-  const pendingPublications = new Map();
-  const pendingByProvider = new Map();
-  let pendingBytes = 0, inFlightWriteBytes = 0, flushWork;
-  function adjustPendingProvider(provider, delta) {
-    const next = (pendingByProvider.get(provider) ?? 0) + delta;
-    if (next <= 0) pendingByProvider.delete(provider);
-    else pendingByProvider.set(provider, next);
-  }
-  function cost(value) {
-    if (typeof value === 'string') return Buffer.byteLength(value) + 32;
-    if (value && typeof value === 'object') return 64 + Object.entries(value).reduce((sum, [key, item]) => sum + cost(key) + cost(item), 0);
-    return 16;
-  }
-  function enqueue(provider, run) {
+  function enqueue(provider, run, { observe = true } = {}) {
     const work = (writes.get(provider) ?? Promise.resolve()).then(run);
-    const observed = work.catch(error => {
-      debug?.emit({ level: 'warn', cat: 'film-catalog', sub: 'film.metadata.cache', event: 'cache.io.error',
+    const tracked = work.catch(error => {
+      if (observe) debug?.emit({ level: 'warn', cat: 'film-catalog', sub: 'film.metadata.cache', event: 'cache.io.error',
         data: { provider, code: error?.code ?? null }, error });
-    });
-    writes.set(provider, observed);
-    observed.then(() => { if (writes.get(provider) === observed) writes.delete(provider); });
+    }).catch(() => {}).finally(() => { if (writes.get(provider) === tracked) writes.delete(provider); });
+    writes.set(provider, tracked);
     return work;
   }
   function publish(state) {
     if (!storage || closed || closing) return;
-    const provider = state.request.provider, epoch = generation(provider), key = keyOf(state.request);
-    const bytes = cost(state), previous = pendingPublications.get(key);
-    if (bytes > 16 * 1024 * 1024 || pendingPublications.size >= 64 && !previous ||
-        pendingBytes + inFlightWriteBytes - (previous?.bytes ?? 0) + bytes > 16 * 1024 * 1024) {
-      debug?.emit({ level: 'warn', cat: 'film-catalog', sub: 'film.metadata.cache', event: 'cache.publish.budget_exceeded',
-        data: { provider, path: state.request.path, bytes, pendingBytes, inFlightWriteBytes } });
-      return;
-    }
-    pendingBytes += bytes - (previous?.bytes ?? 0);
-    if (!previous) adjustPendingProvider(provider, 1);
-    else if (previous.provider !== provider) {
-      adjustPendingProvider(previous.provider, -1);
-      adjustPendingProvider(provider, 1);
-    }
-    pendingPublications.set(key, { state, provider, epoch, bytes });
-    publications.set(provider, (publications.get(provider) ?? 0) + 1);
-    flushWork ??= Promise.resolve().then(async () => {
-      while (pendingPublications.size) {
-        const [itemKey, item] = pendingPublications.entries().next().value;
-        pendingPublications.delete(itemKey);
-        adjustPendingProvider(item.provider, -1);
-        pendingBytes -= item.bytes;
-        inFlightWriteBytes += item.bytes;
-        try {
-          if (publicationValid(item.provider, item.epoch)) {
-            await enqueue(item.provider, () => storage.save(itemKey, item.state, item.bytes));
-          }
-        } catch { /* enqueue retains the observable cache I/O failure. */ }
-        finally { inFlightWriteBytes -= item.bytes; }
-      }
-    }).finally(() => { flushWork = undefined; });
-    return flushWork;
+    const provider = state.request.provider, token = tokenFor(provider), key = keyOf(state.request);
+    const publication = enqueue(provider, async () => {
+      if (!accepting(provider, token)) return;
+      await storage.save(key, state);
+    }, { observe: false });
+    publication.catch(error => debug?.emit({ level: 'warn', cat: 'film-catalog', sub: 'film.metadata.cache',
+      event: 'cache.io.error', data: { provider, code: error?.code ?? null }, error }));
+    return publication;
   }
   async function read(request) {
     if (closed || closing) return undefined;
     const retained = readMemory(request);
     const key = keyOf(request);
     if (retained || !storage || invalidated.has(request.provider) ||
-        writes.has(request.provider) || pendingPublications.has(key)) return retained;
-    const epoch = generation(request.provider), publication = publications.get(request.provider);
+        writes.has(request.provider)) return retained;
+    const token = tokenFor(request.provider);
     const work = (async () => {
       try {
         const saved = await storage.read(key);
         if (!saved || !object(saved.components)) return undefined;
         const state = { ...saved, request: canonicalMetadataRequest(request) };
-        if (!accepting(request.provider, epoch)) return undefined;
+        if (!accepting(request.provider, token)) return undefined;
         // A producer/seed may have completed while the read was in flight.
         const memory = readMemory(request);
         if (memory) return memory;
-        if (publications.get(request.provider) !== publication) return undefined;
         return cache.seed(key, state, { completeness: 'complete', expiresAt: retention(state),
           retainStale: true, dependencies: dependencies(request), supersede: false });
       } catch (error) {
@@ -105,10 +66,7 @@ export function createMetadataCache({ dataRoot, cache, owner, normalizeError, de
             data: { provider: request.provider, path: request.path, code: error.code } });
           return undefined;
         }
-        if (['STORAGE_IO', 'STORAGE_CLOSED', 'STORAGE_SCHEMA'].includes(error?.code)) {
-          throw fail(closed || closing ? 'CLOSED' : 'STORAGE_ERROR');
-        }
-        return undefined;
+        throw fail(closed || closing ? 'CLOSED' : 'STORAGE_ERROR');
       }
     })();
     reads.set(work, request.provider);
@@ -131,13 +89,13 @@ export function createMetadataCache({ dataRoot, cache, owner, normalizeError, de
   async function load(request, producer, { signal, completeness, refresh = false, requestedEpisode,
     checkSchedule, parent: checkedParent } = {}) {
     const required = requestedComponents(request, completeness);
-    const epoch = generation(request.provider);
+    const token = tokenFor(request.provider);
     const cacheKey = keyOf(request);
-    check(request.provider, epoch);
+    check(request.provider, token);
     let state = await read(request);
-    check(request.provider, epoch);
+    check(request.provider, token);
     let parent = memoryParentOf(request) ?? checkedParent ?? await parentOf(request);
-    check(request.provider, epoch);
+    check(request.provider, token);
     const attempted = new Set();
     let selected = dueComponents(state, required, Date.now(), { refresh, parent, requestedEpisode });
     if (!selected.length) {
@@ -145,7 +103,7 @@ export function createMetadataCache({ dataRoot, cache, owner, normalizeError, de
         data: { provider: request.provider, path: request.path, completeness } });
     }
     while (selected.length) {
-      check(request.provider, epoch);
+      check(request.provider, token);
       checkSchedule?.();
       if (signal?.aborted) throw normalizeError(Object.assign(new Error('CANCELLED'), { code: 'CANCELLED' }));
       debug?.emit({ level: 'debug', cat: 'film-catalog', sub: 'film.metadata.cache', event: 'cache.miss',
@@ -156,7 +114,7 @@ export function createMetadataCache({ dataRoot, cache, owner, normalizeError, de
         dispatched = true;
         let previous = readMemory(request) ?? state;
         parent = memoryParentOf(request) ?? parent;
-        check(request.provider, epoch);
+        check(request.provider, token);
         selected = dueComponents(previous, required, Date.now(), { refresh, parent, requestedEpisode });
         if (!selected.length) {
           meta.unchanged = true;
@@ -181,7 +139,7 @@ export function createMetadataCache({ dataRoot, cache, owner, normalizeError, de
           return failedMetadata(previous, selected, normalized.code);
         }
       }, { ttl: value => Math.max(0, retention(value) - Date.now()), completeness: 'complete', refresh: true,
-        retainStale: true, dependencies: dependencies(request), signal, publish,
+        retainStale: true, dependencies: dependencies(request), signal: AbortSignal.any([signal, aborts.get(request.provider).signal]), publish,
         onFlight: meta => { flightMeta = meta; } });
       // A caller for different append components or refresh:true may have joined
       // another flight. Re-evaluate due components preserving refresh while
@@ -219,13 +177,13 @@ export function createMetadataCache({ dataRoot, cache, owner, normalizeError, de
 
   async function entry(request, { minimumCompleteness = 'partial' } = {}) {
     requireValue(['partial', 'complete'].includes(minimumCompleteness));
-    const epoch = generation(request.provider);
-    check(request.provider, epoch);
+    const token = tokenFor(request.provider);
+    check(request.provider, token);
     const state = await read(request);
-    check(request.provider, epoch);
+    check(request.provider, token);
     if (!state) return undefined;
     const at = Date.now(), context = { parent: await parentOf(request) };
-    check(request.provider, epoch);
+    check(request.provider, token);
     let record = metadataRecord(state, request, requestedComponents(request, 'complete'), at, context);
     if (record.cache.status !== 'fresh' && minimumCompleteness === 'partial') {
       record = metadataRecord(state, request, requestedComponents(request, 'partial'), at, context);
@@ -237,10 +195,10 @@ export function createMetadataCache({ dataRoot, cache, owner, normalizeError, de
   }
 
   function seed(request, value, { completeness, fetchedAt, expiresAt }) {
-    const epoch = generation(request.provider);
-    check(request.provider, epoch);
+    const token = tokenFor(request.provider);
+    check(request.provider, token);
     const previous = readMemory(request);
-    check(request.provider, epoch);
+    check(request.provider, token);
     const required = requestedComponents(request, completeness);
     if (previous) {
       if (required.length === 1 && required[0] === 'summary') {
@@ -254,7 +212,7 @@ export function createMetadataCache({ dataRoot, cache, owner, normalizeError, de
       }
     }
     const parent = memoryParentOf(request);
-    check(request.provider, epoch);
+    check(request.provider, token);
     const state = mergeMetadata(previous, request, value, required, fetchedAt, completeness, parent);
     state.components = Object.fromEntries(Object.entries(state.components).map(([name, row]) =>
       [name, required.includes(name) && row.fetchedAt === fetchedAt
@@ -268,20 +226,17 @@ export function createMetadataCache({ dataRoot, cache, owner, normalizeError, de
     const cleanup = [], selectedReads = [];
     for (const provider of ['tmdb', 'douban']) {
       if (!matches({ kind: 'metadata', domain: provider })) continue;
-      const epoch = generation(provider) + 1;
-      generations.set(provider, epoch);
+      providerTokens.set(provider, {});
+      aborts.get(provider).abort(fail('CANCELLED'));
+      aborts.set(provider, new AbortController());
+      const token = tokenFor(provider);
       selectedReads.push(...[...reads].filter(([, domain]) => domain === provider).map(([work]) => work));
       // Even failed deletion must not make a revoked disk value eligible again
       // until cleanup succeeds. New results still use the shared bounded memory cache.
       invalidated.add(provider);
-      for (const [key, item] of pendingPublications) if (item.provider === provider) {
-        pendingPublications.delete(key);
-        adjustPendingProvider(provider, -1);
-        pendingBytes -= item.bytes;
-      }
       if (storage) cleanup.push(enqueue(provider, async () => {
         await storage.invalidate(provider);
-        if (accepting(provider, epoch)) invalidated.delete(provider);
+        if (accepting(provider, token)) invalidated.delete(provider);
       }));
     }
     return Promise.allSettled([...cleanup, ...selectedReads]).then(results => {
@@ -295,7 +250,7 @@ export function createMetadataCache({ dataRoot, cache, owner, normalizeError, de
     // and in-flight reads/writes with Promise.allSettled, then always close SQLite.
     closing = (async () => {
       try {
-        await Promise.allSettled([flushWork, ...writes.values(), ...reads.keys()].filter(Boolean));
+        await Promise.allSettled([...writes.values(), ...reads.keys()].filter(Boolean));
       } finally {
         closed = true;
         await storage?.close();
@@ -307,10 +262,6 @@ export function createMetadataCache({ dataRoot, cache, owner, normalizeError, de
     return {
       hasStorage: Boolean(storage),
       closed,
-      pendingPublications: pendingPublications.size,
-      pendingBytes,
-      inFlightWriteBytes,
-      pendingByProvider: Object.fromEntries(pendingByProvider),
       activeWrites: writes.size,
       activeReads: reads.size,
       invalidatedProviders: [...invalidated],

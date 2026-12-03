@@ -28,12 +28,12 @@ const failure = error => {
 const success = value => ({ ok: true, contract: catScriptContract, value: value ?? null });
 
 /** Passive Cat protocol owner; the caller owns its data-root and session. */
-export function createCatScriptModule({ dataRoot, runtimeFactory = createCatRuntime, configuration, accounts, debug } = {}) {
-  requireValue(typeof dataRoot === 'string' && typeof runtimeFactory === 'function');
+export function createCatScriptModule({ dataRoot, openDatabase, configuration, accounts, debug } = {}) {
+  requireValue(typeof dataRoot === 'string');
   const sources = new SourceCandidates({ module: 'cat', fail: code => new ScriptHostError(code) });
   const lifetime = new AbortController();
   const pending = new Set();
-  const runtime = runtimeFactory({ dataRoot, configuration, accounts, debug });
+  const runtime = createCatRuntime({ dataRoot, openDatabase, configuration, accounts, debug });
   let closing, closed = false;
   const ready = runtime.ensureReady();
   ready.catch(() => {});

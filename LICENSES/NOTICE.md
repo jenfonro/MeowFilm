@@ -118,7 +118,7 @@ Adapted portions:
   and `src/kugou.ts::{accountProfile,kugouMembershipSnapshot,membershipDeadline,accountMembership,cachedAccount}`;
   QR lifecycles from `src/qq.ts`, `static/{qq-client,kugou-client,browse-settings}.js`,
   `src/kugou.ts::{anonymous,login,setupKugouRoutes}` and `src/kugou-module.ts`.
-- Platforms: `packages/music-platform/src/providers/{wy,tx,kg,wy-discovery,kg-discovery}.mjs`
+- Platforms: `packages/music-platform/src/providers/wy/{index,dsl,browse,charts,details,search,recommendations}.mjs`, `packages/music-platform/src/providers/{tx,kg,kg-discovery}.mjs`
   adapt `static/discovery-normalize.js`, metadata, content dispatch and personal reads from
   `static/netease-client.js`, `src/netease.ts`, `src/qq-library.ts`, `src/qq-music.ts`,
   `src/kugou.ts` and `src/kugou-play.ts`. Adapted Apache-2.0 portions retain that
@@ -197,12 +197,12 @@ Adapted portions:
   profile/entitlement via `module/vip_info_v2.js`.
 - Platforms: `packages/music-platform/src/protocols.mjs` translates the WEAPI/EAPI recipes from `util/crypto.js`,
   checked against `util/request.js` and `util/config.json`, with endpoint fields from the
-  corresponding `module/*.js`; `src/providers/wy.mjs` uses `module/artists.js`
+  corresponding `module/*.js`; `src/providers/wy/index.mjs` uses `module/artists.js`
   (blob `e403fe8512f85565d4113e0fc54584bf4b17f33e`); `src/xeapi.mjs` translates
   `module/register_xeapikey.js`, `util/xeapiKey.js`, `util/crypto.js` and `util/request.js`
-  using Node cryptography; `src/providers/wy.mjs` adapts `module/song_music_detail.js` and
+  using Node cryptography; `src/providers/wy/index.mjs` adapts `module/song_music_detail.js` and
   `module/song_url_v1.js`; chorus metadata uses `module/song_chorus.js`.
-- Lyrics: `src/providers/wy.mjs` adapts `module/lyric_new.js`.
+- Lyrics: `src/providers/wy/index.mjs` adapts `module/lyric_new.js`.
 - Feedback reuses the WY request encryption above.
 - Subscription/token integration additionally follows the inspected `v4.41.1`
   reference's `module/playlist_subscribe.js`, `module/register_checktoken_v2.js`
@@ -271,7 +271,7 @@ Adapted portions:
   with the iWebPlus `src/kugou-feedback.ts` attribution above. Reference pin
   `e19a52a91b9ceb78d9acce768c357b61be9586d5` remains a separately inspected API source,
   not a bundled dependency. Node implementation does not imply native integration or
-  verified upstream availability; the Windows adapter currently refuses KG feedback.
+  verified upstream availability; native playback feedback is controlled by the user's platform setting.
 
 ## SkiaSharp and Skia — MIT and bundled third-party notices
 

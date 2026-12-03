@@ -8,9 +8,6 @@ const sourceName = /^sources\/[a-f0-9]{64}\.js$/;
 function storageFailure(error) {
   return error instanceof ScriptHostError ? error : fault('STORAGE_ERROR');
 }
-function regularFile(path) {
-  requireValue(fs.statSync(path).isFile(), 'STORAGE_ERROR');
-}
 
 /**
  * Immutable installed JavaScript source bytes. All host-owned catalog and KV
@@ -30,7 +27,6 @@ export class PrivateSources {
     requireValue(typeof name === 'string' && sourceName.test(name));
     const path = resolve(this.#root, name);
     try {
-      regularFile(path);
       return fs.readFileSync(path);
     } catch (error) {
       if (error.code === 'ENOENT') return null;

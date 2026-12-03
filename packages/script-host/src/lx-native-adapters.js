@@ -1,58 +1,31 @@
 import { ResourceScope, raceSignal, waitWithTimeout } from './scope.js';
-import { deferred, fault, requireValue, safeError } from './errors.js';
+import { fault, requireValue, safeError } from './errors.js';
 import { lxCapabilities, parseLXHeader } from './lx-capabilities.js';
 import { describeScriptError } from './script-diagnostic.js';
 
 class AdapterTaskTracker {
   constructor() {
     this.tasks = new Set();
-    this.waiter = null;
-    this.version = 0;
-    this.idleCheckScheduled = false;
-    this.idleVersion = null;
+    this.waiters = new Set();
   }
 
   track(input) {
     const task = Promise.resolve(input);
     this.tasks.add(task);
-    this.version++;
-    this.idleVersion = null;
     const settled = () => {
       if (!this.tasks.delete(task)) return;
-      this.version++;
-      this.idleVersion = null;
-      this.scheduleIdleCheck();
+      if (!this.tasks.size) {
+        for (const resolve of this.waiters) resolve();
+        this.waiters.clear();
+      }
     };
     task.then(settled, settled);
     return task;
   }
 
   whenIdle() {
-    this.waiter ??= deferred();
-    this.scheduleIdleCheck();
-    return this.waiter.promise;
-  }
-
-  scheduleIdleCheck() {
-    if (this.idleCheckScheduled) return;
-    this.idleCheckScheduled = true;
-    setImmediate(() => {
-      this.idleCheckScheduled = false;
-      if (!this.waiter) return;
-      if (this.tasks.size) {
-        this.idleVersion = null;
-        return;
-      }
-      if (this.idleVersion !== this.version) {
-        this.idleVersion = this.version;
-        this.scheduleIdleCheck();
-        return;
-      }
-      const waiter = this.waiter;
-      this.waiter = null;
-      this.idleVersion = null;
-      waiter.resolve();
-    });
+    if (!this.tasks.size) return Promise.resolve();
+    return new Promise(resolve => this.waiters.add(resolve));
   }
 }
 

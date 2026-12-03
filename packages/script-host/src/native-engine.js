@@ -20,8 +20,8 @@ export class NativeEngine {
   }
 
   constructor({
-    source, guestSource, guestHelpers = [], maxStackBytes = 256 * 1024, maxHeapBytes = 0,
-    allowDeadlineControl = false, onHostCall, onEvent, signal, timeoutMs = 60_000, cleanupTimeoutMs = 100,
+    source, guestSource, guestHelpers = [],
+    allowDeadlineControl = false, onHostCall, onEvent, signal, timeoutMs = 0, cleanupTimeoutMs = 100,
   }) {
     this.pending = new Map();
     this.hostTasks = new Set();
@@ -37,7 +37,7 @@ export class NativeEngine {
     this.exited = new Promise(resolve => { this.resolveExit = resolve; });
     try {
       this.native = loadBinding().create({
-        source, guestSource, guestHelpers, maxStackBytes, maxHeapBytes,
+        source, guestSource, guestHelpers,
         allowDeadlineControl: Boolean(allowDeadlineControl), timeoutMs, cleanupTimeoutMs,
       }, message => this.receive(message));
     } catch (error) {

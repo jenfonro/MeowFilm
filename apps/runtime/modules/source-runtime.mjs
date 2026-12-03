@@ -102,34 +102,31 @@ function errorCode(error) {
 }
 
 export function createSourceRuntimeModule({
-  hostFactory = createScriptHost,
-  network,
   platform = 'unknown',
   dataRoot,
+  openDatabase,
   configurationOwner = 'runtime',
   debug,
 } = {}) {
-  const activeNetwork = network ?? createNodeNetwork({
+  const activeNetwork = createNodeNetwork({
     debug,
     debugCategory: scope => scope?.protocol === 'cat' ? 'film-catalog' : 'novel',
     debugSub: 'source.http',
   });
-  requireValue(typeof hostFactory === 'function' &&
-    typeof activeNetwork === 'function' &&
+  requireValue(typeof activeNetwork === 'function' &&
     typeof platform === 'string' && platform.length > 0 &&
     ['runtime', 'native'].includes(configurationOwner));
-  let library;
   const web = createSourceWebBroker();
   const stateListeners = new Set();
   const notifyStateChanged = () => { for (const listener of stateListeners) { try { listener(); } catch {} } };
   const owner = createNodeSourceCapabilities({
     network: activeNetwork, web: input => web.interact(input),
     readStorage: input => library.readStorage(input),
-    onProfileChange: prefix => library?.profileChanged(prefix),
+    onProfileChange: prefix => library.profileChanged(prefix),
   });
   const capabilities = createCapabilityClient({
     invoke: (name, input, context) => {
-      try { library?.prepareCapability(name, input, context); }
+      try { library.prepareCapability(name, input, context); }
       catch (error) {
         throw new ScriptHostError(error?.code === 'STALE_SOURCE' ? 'STALE_SESSION' : error?.code);
       }
@@ -143,7 +140,7 @@ export function createSourceRuntimeModule({
     capabilities,
     metadata: { platform },
   });
-  const host = hostFactory({
+  const host = createScriptHost({
     adapters: { legado: adapter, qysg: adapter, cat: adapter },
     debug,
   });
@@ -163,9 +160,9 @@ export function createSourceRuntimeModule({
     requireValue(!closed, 'CLOSED');
     requireValue(!signal?.aborted, 'CANCELLED');
   };
-  library = createSourceLibrary({ dataRoot, host, owner, web, network: activeNetwork, configurationOwner,
+  const library = createSourceLibrary({ dataRoot, openDatabase, host, owner, web, network: activeNetwork, configurationOwner,
     fail: code => new Failure(code), errorCode, guard, lifetime,
-    externalInstallation: id => bindings.has(id) || operations.has(id), debug });
+    externalInstallation: id => bindings.has(id) || operations.has(id), operations, debug });
   const current = id => host.list().find(value => value.installationId === id);
   const instance = (binding, live = current(binding.installationId)) => {
     requireValue(live && live.generation === binding.generation, 'STALE_SOURCE');
@@ -272,6 +269,7 @@ export function createSourceRuntimeModule({
       catch { hostClosed = false; }
       finally {
         await operations.drain();
+        await activeNetwork.close?.();
         try { await rulesClosed; } catch { hostClosed = false; }
         try { await library.close(); } catch { profilesReleased = false; }
         for (const id of bindings.keys()) profileInstallations.add(id);
@@ -490,10 +488,6 @@ export function createSourceRuntimeModule({
       integer(params.revision, 1);
       integer(params.generation, 1);
       requireValue(object(params.payload));
-      if (params.timeoutMs !== undefined) {
-        integer(params.timeoutMs, 1);
-        requireValue(params.timeoutMs <= 60_000);
-      }
       const { binding, live } = await operations.run(params.installationId, async () => {
         guard(signal);
         const binding = bindings.get(params.installationId);
@@ -506,13 +500,21 @@ export function createSourceRuntimeModule({
         binding.generation === params.generation &&
         live.generation === params.generation, 'STALE_SOURCE');
       requireValue(live.state === 'ready', 'SOURCE_DISABLED');
-      const value = await host.invoke({
+      const invocation = host.invoke({
         installationId: params.installationId,
         generation: params.generation,
         siteId: 'source',
         operation: params.action,
         payload: params.payload,
-      }, { signal, timeoutMs: params.timeoutMs });
+      });
+      invocation.catch(() => {});
+      let onAbort, value;
+      try { value = signal ? await Promise.race([invocation, new Promise((_, reject) => {
+        onAbort = () => reject(new Failure('CANCELLED'));
+        if (signal.aborted) onAbort();
+        else signal.addEventListener('abort', onAbort, { once: true });
+      })]) : await invocation; }
+      finally { if (onAbort) signal.removeEventListener('abort', onAbort); }
       guard(signal);
       requireValue(bindings.get(params.installationId) === binding &&
         current(params.installationId)?.generation === params.generation, 'STALE_SOURCE');

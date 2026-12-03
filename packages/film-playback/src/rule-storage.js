@@ -1,5 +1,4 @@
 import { isDeepStrictEqual } from 'node:util';
-import { openDatabase } from '@meowfilm/storage';
 import { upsert } from '@meowfilm/storage/statements';
 
 const columns = ['group_name', 'position', 'pattern', 'replacement', 'flags'];
@@ -36,7 +35,7 @@ function decode([groups, entries], defaults) {
 }
 
 /** A standalone owner updates only edited groups with direct targeted SQL mutations. */
-export function openRuleStorage(root) {
+export function openRuleStorage(root, openDatabase) {
   const db = openDatabase(root);
   const translate = error => failure(error.code === 'STORAGE_CONFLICT' ? 'STORAGE_CHANGED' :
     ['CORRUPT_STORAGE', 'STORAGE_SCHEMA', 'STORAGE_CORRUPT'].includes(error.code) ? 'CORRUPT_STORAGE' : 'STORAGE_ERROR');

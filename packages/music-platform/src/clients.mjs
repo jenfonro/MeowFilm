@@ -66,8 +66,8 @@ function kgRegistration(seed) {
 }
 const chinaDay = time => Math.floor((time + 8 * 3600000) / 86400000);
 /** Credentials are native-owned; only anonymous protocol state is durable here. */
-export function createClientContexts({ dataRoot, transport }) {
-  const store = createAnonymousClientStore(dataRoot);
+export function createClientContexts({ dataRoot, openDatabase, transport }) {
+  const store = createAnonymousClientStore(dataRoot, openDatabase);
   let state, loading, uncertain = false, writes = Promise.resolve();
   const flights = new Map(), lifetime = new AbortController();
   function ready() {
@@ -210,9 +210,9 @@ export function createClientContexts({ dataRoot, transport }) {
     acceptWy(headers, account, host) {
       if (account) return;
       return save('wy', client => {
-        const cookies = responseCookies(headers,
+        const received = responseCookies(headers,
           ['deviceId', '_ntes_nuid', '_ntes_nnid', 'WNMCID', 'NMTID', 'MUSIC_A'], client.cookies, host);
-        if (cookies.deviceId && cookies.deviceId !== client.cookies.deviceId) fail('VERIFICATION_REQUIRED');
+        const cookies = { ...received, deviceId: client.cookies.deviceId };
         for (const key of requiredWyCookies) {
           if (!cookies[key]) cookies[key] = client.cookies[key];
         }

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Watchman Web protocol: NeteaseCloudMusicApiEnhanced v4.41.1 register_checktoken_v2 (MIT).
 import { JSDOM, VirtualConsole } from 'jsdom';
-import http from 'node:http';
-import https from 'node:https';
+import { createTransport } from '@meowfilm/runtime-bridge/transport';
 import { validToken } from './token.js';
 
 const toolURL = 'https://acstatic-dun.126.net/tool.min.js';
@@ -10,41 +9,22 @@ const productNumber = 'YD00000558929251';
 const businessId = 'bd5d2f973ef74cd2a61325a412ae54d9';
 const failure = code => Object.assign(new Error(code), { code });
 
-function downloadTool(target = toolURL, signal = AbortSignal.timeout(10_000), redirects = 0) {
-  return new Promise((resolve, reject) => {
-    const url = new URL(target);
-    const transport = url.protocol === 'http:' ? http : https;
-    const request = transport.get(url, { signal }, response => {
-      response.on('error', reject);
-      if ([301, 302, 303, 307, 308].includes(response.statusCode) && response.headers.location && redirects < 5) {
-        const next = new URL(response.headers.location, url).href;
-        response.resume();
-        resolve(downloadTool(next, signal, redirects + 1));
-        return;
-      }
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        response.resume(); reject(failure('UPSTREAM_HTTP')); return;
-      }
-      let code = '';
-      response.setEncoding('utf8');
-      response.on('data', chunk => { code += chunk; });
-      response.on('end', () => resolve(code));
-    });
-    request.on('error', reject);
-  });
-}
-
 /** Constructed only inside the disposable worker; JSDOM is not a security sandbox. */
 export function createWatchman() {
   let dom, instance;
   async function initialize() {
     if (instance) return instance;
     let code;
+    const transport = createTransport({ error: code => failure(code), timeoutMs: 10_000, keepAlive: false });
     try {
-      code = await downloadTool();
+      const response = await transport.request({ url: toolURL, follow: 5 });
+      if (response.status < 200 || response.status >= 300) throw failure('UPSTREAM_HTTP');
+      code = response.body.toString('utf8');
     } catch (error) {
-      throw failure(error.code === 'UPSTREAM_HTTP' ? 'UPSTREAM_HTTP'
+      throw failure(error.code === 'UPSTREAM_HTTP' ? 'UPSTREAM_HTTP' : error?.code === 'TIMEOUT' ? 'TIMEOUT'
         : error.name === 'TimeoutError' || error.name === 'AbortError' ? 'TIMEOUT' : 'NETWORK_ERROR');
+    } finally {
+      await transport.close();
     }
     if (typeof code !== 'string' || !code.trim()) throw failure('UPSTREAM_FORMAT');
     const options = {

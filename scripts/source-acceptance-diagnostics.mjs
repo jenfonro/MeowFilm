@@ -1,3 +1,7 @@
+import { readFile, readdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { classifyJsonResponseBody } from './accept-common.mjs';
+
 /** Acceptance-only text attribution. Product diagnostics report stable
  * JavaScript/Node evidence; this layer may classify known script messages but
  * never persists their text. */
@@ -16,20 +20,59 @@ export function classifyGuestMessage(message) {
   return 'script';
 }
 
-/** Raw messages exist only during this opt-in observation call. Reports keep
- * the same scoped structural fields, with text attribution owned here. */
-export function sourceDiagnosticObservers(diagnostics) {
-  const guestKinds = ['Error', 'TypeError', 'ReferenceError', 'SyntaxError', 'RangeError', 'InternalError'];
-  return {
-    onDiagnostic(event) {
-      if (!guestKinds.includes(event.kind)) diagnostics.push(event);
-    },
-    onScriptError({ message, ...event }) {
-      const classified = classifyGuestMessage(message);
-      const reason = event.code || event.reason === 'reference'
-        ? event.reason : classified;
-      diagnostics.push({ ...event, reason });
-    },
+/** Consume only the product's persisted diagnostics; raw evidence stays in the temporary session. */
+export function createSourceDiagnostics(sessionDir, network, diagnostics) {
+  let sequence = 0;
+  const pending = new Map();
+  return async function collect() {
+    let files;
+    try { files = await readdir(join(sessionDir, 'logs')); }
+    catch (error) { if (error.code === 'ENOENT') return; throw error; }
+    const records = [];
+    for (const file of files.filter(file => file.endsWith('.jsonl'))) {
+      for (const line of (await readFile(join(sessionDir, 'logs', file), 'utf8')).split('\n')) {
+        if (line) { const record = JSON.parse(line); if (record.seq > sequence) records.push(record); }
+      }
+    }
+    records.sort((a, b) => a.seq - b.seq);
+    for (const record of records) {
+      sequence = record.seq;
+      const data = record.data ?? {};
+      if (['script.error', 'script.diagnostic'].includes(record.event)) {
+        const { message, raw, ...entry } = data;
+        if (record.event === 'script.error') {
+          entry.reason = entry.code || entry.reason === 'reference' ? entry.reason
+            : classifyGuestMessage(message ?? record.error?.message);
+        }
+        diagnostics.push(entry);
+      }
+      const worker = record.event === 'worker.network';
+      if (!worker && (!['music.script.http', 'script.http', 'source.http'].includes(record.sub) ||
+          !['http.request', 'http.response', 'http.error'].includes(record.event))) continue;
+      const scope = worker ? data.scope : data;
+      const key = JSON.stringify([data?.installationId ?? scope?.installationId,
+        data?.generation ?? scope?.generation, scope?.requestId,
+        worker ? data.networkId : data.url]);
+      const phase = worker ? data.phase : record.event.slice(5);
+      if (phase === 'request') {
+        const entry = { requestId: scope?.requestId, siteId: scope?.siteId,
+          scope: scope?.requestId === null ? 'session' : 'request', mode: 'live', finished: false };
+        network.push(entry);
+        const queue = pending.get(key) ?? []; queue.push(entry); pending.set(key, queue);
+      } else {
+        const queue = pending.get(key);
+        const entry = queue?.shift();
+        if (!entry) continue;
+        entry.finished = true;
+        if (phase === 'response') {
+          entry.statusCode = data.statusCode;
+          if (data.body?.$blob) {
+            classifyJsonResponseBody(await readFile(join(sessionDir, data.body.$blob)), entry,
+              /密钥|api.?key|token.*(?:expired|invalid|missing)|(?:login|account|region).*(?:required|restricted)/i);
+          }
+        } else entry.code = data.code ?? record.error?.code;
+      }
+    }
   };
 }
 

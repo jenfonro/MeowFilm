@@ -10,8 +10,23 @@ export function qualityKey(value) {
   }
   if (/^4k[· _-]?hdr$/.test(text)) return '4k_hdr';
   if (/^4k[· _-]?(?:fps|60(?:fps|帧)?)$/.test(text)) return '4k_fps';
+  if (text === '8k' || text === '4320p') return '8k';
   if (text === '4k' || text === '2160p' || text === 'uhd') return '4k';
   if (text === '1080p' || text === '1080i' || text === 'fhd') return '1080p';
   if (text === '720p' || text === 'hd') return '720p';
   return '';
+}
+
+export function formatQualityBadge(rawQuality) {
+  if (typeof rawQuality !== 'string') return '';
+  const text = rawQuality.trim();
+  switch (text.toLowerCase()) {
+    case '8k': return '8K';
+    case '4k_hdr': return '4K·HDR';
+    case '4k_fps': return '4K·60帧';
+    case '4k': return '4K';
+    case '1080p': return '1080P';
+    case '720p': return '720P';
+    default: return text;
+  }
 }

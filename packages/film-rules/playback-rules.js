@@ -3,6 +3,7 @@
   'use strict';
   const processRules = globalThis.meowfilmProcess;
   const defaults = processRules({ operation: 'defaults' }).rules;
+  const qualityKey = globalThis.__meowfilmQualityKey;
   const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
   const coordinate = value => Number.isSafeInteger(value) && value >= 0 ? value : undefined;
   const positiveCoordinate = value => Number.isSafeInteger(value) && value > 0 ? value : undefined;
@@ -61,7 +62,6 @@
     };
   }
 
-  const qualityKey = globalThis.__meowfilmQualityKey;
 
   function stripDisplayMetaPrefix(value) {
     let rest = typeof value === 'string' ? value.trim() : '';
@@ -83,10 +83,9 @@
       if (!matched || !matched[1]) break;
       const token = matched[1].trim().toUpperCase();
       if (!quality) {
-        if (token === '8K' || token === '4320P') quality = '8K';
-        else if (token === '4K' || token === '2160P' || token === 'UHD') quality = '4k';
-        else if (token === '1080P' || token === '1080I' || token === 'FHD') quality = '1080p';
-        else if (token === '720P' || token === 'HD') quality = '720p';
+        quality = qualityKey(token);
+        if (quality === '8k') quality = '8K';
+        else if (quality === '4k') quality = '4k';
       }
       if (/(?:HDR|DV|DOLBY)/i.test(token)) hdr = true;
       if (/60\s*(?:FPS|帧)/i.test(token)) fps60 = true;
@@ -97,7 +96,7 @@
 
   function extractFolderQuality(text) {
     if (typeof text !== 'string' || !text.trim()) return '';
-    if (/(?:^|[^a-z0-9])(?:8k|4320p)(?=$|[^a-z0-9])/i.test(text)) return '8K';
+    if (/(?:^|[^a-z0-9])(?:8k|4320p)(?=$|[^a-z0-9])/i.test(text)) return '8k';
     if (/(?:^|[^a-z0-9])(?:4k|2160p|uhd)(?=$|[^a-z0-9])/i.test(text)) return '4k';
     if (/(?:^|[^a-z0-9])(?:1080[pi]|fhd)(?=$|[^a-z0-9])/i.test(text)) return '1080p';
     if (/(?:^|[^a-z0-9])720p(?=$|[^a-z0-9])/i.test(text)) return '720p';
@@ -174,7 +173,7 @@
       const normalized = explicitProvider.trim().toLowerCase();
       if (normalized === '139') return 'yidong';
       if (normalized === '189') return 'tianyi';
-      if (DEFAULT_PAN_ALIASES[normalized]) return normalized;
+      if (Object.hasOwn(DEFAULT_PAN_ALIASES, normalized)) return normalized;
     }
     for (const label of labels) {
       const hay = normalizePanLabelText(label);
@@ -183,32 +182,25 @@
         if (matcher.probes.some(probe => probe && hay.includes(probe))) return matcher.provider;
       }
     }
-    return undefined;
+    return null;
   }
 
   const titleText = value => typeof value === 'string' ? value.normalize('NFKC').trim() : '';
-  const titleKey = value => titleText(value).toLowerCase().replace(/[\p{Cf}\s.\-_,，:：;；!！?？·•/\\|]+/gu, '');
+  const { cleanKeywordFallback, normalizeTitleKey } = globalThis.__meowfilmRuleText;
   const yearValue = value => /^(?:18|19|20|21)\d{2}$/.test(String(value)) ? Number(value) : undefined;
 
   function stripSeriesTitleMarkers(value) {
-    return titleText(value)
-      .replace(/[（(]\s*(?:18|19|20|21)\d{2}\s*[)）]\s*$/, '')
-      .replace(/第\s*(?:\d+|[０-９]+|[一二三四五六七八九十百千两零〇]+)\s*(?:季|部|篇)/gi, ' ')
-      .replace(/(?:^|\s)(?:\d+|[０-９]+)\s*季(?![度节])/gi, ' ')
-      .replace(/\b(?:s|season)\s*\d{1,3}\b/gi, ' ')
-      .replace(/(?<!新)年\s*番\s*(?:\d+|[０-９]+|[一二三四五六七八九十百千两零〇]+)?/gi, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
+    return cleanKeywordFallback(titleText(value), 'tv', { stripTrailingDigits: false });
   }
 
   function canonicalEntry(value, kind, recognition, query) {
     const raw = titleText(value);
     if (!raw) return { keyword: '', sessionKey: '', season: null };
-    const baseNoYear = raw.replace(/[（(]\s*(?:18|19|20|21)\d{2}\s*[)）]\s*$/, '').trim() || raw;
+    const baseNoYear = cleanKeywordFallback(raw, 'movie') || raw;
     if (kind === 'movie') {
       const tailDigits = baseNoYear.match(/\d+/g)?.at(-1) ?? baseNoYear;
       const cleaned = recognition.search(baseNoYear, tailDigits).text || baseNoYear;
-      return { keyword: cleaned, sessionKey: titleKey(cleaned) || titleKey(baseNoYear), season: null };
+      return { keyword: cleaned, sessionKey: normalizeTitleKey(cleaned) || normalizeTitleKey(baseNoYear), season: null };
     }
     const season = recognition.titleSeason(raw) ?? null;
     const stripped = stripSeriesTitleMarkers(baseNoYear) || baseNoYear;
@@ -222,7 +214,7 @@
     if (strippedDigits) cleaned = strippedDigits;
     return {
       keyword: cleaned || stripped,
-      sessionKey: titleKey(cleaned) || titleKey(stripped),
+      sessionKey: normalizeTitleKey(cleaned) || normalizeTitleKey(stripped),
       season,
     };
   }

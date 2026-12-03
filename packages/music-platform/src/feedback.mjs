@@ -2,11 +2,12 @@
 // Fixed QQMusicApi, meowmusic and NetEase official playback-log recipes.
 import { constants, publicEncrypt, randomUUID } from 'node:crypto';
 import { deflateSync, gzipSync, inflateSync } from 'node:zlib';
-import { aes, cookieFields, cookieHeader, decrypt, form, hex, md5, txRequest } from './protocols.mjs';
+import { aes, cookieFields, cookieHeader, decrypt, form, hex, md5, txComm } from './protocols.mjs';
 import { decodeJSON, encodeProtocolJSON, first, input, number, object, protocolInteger, required, rows, scalar, text } from './model.mjs';
 import { fail } from './errors.mjs';
 import { playbackLog } from './playback-log.mjs';
-import { settleWrite } from './sync.mjs';
+import { settleWrite } from './write.mjs';
+import { kgMixRow } from './providers/kg.mjs';
 
 const csccSalt = 'LnT6xpN3khm36zse0QzvmgTZ3waWdRSA';
 const csccKey = `-----BEGIN PUBLIC KEY-----
@@ -70,7 +71,7 @@ async function cscc(c, path, data, body, callbacks) {
 async function prepareKG(c, p, duration) {
   const client = c.client(), fields = cookieFields(c.accountRequired().cookie), uuid = fields.KUGOU_API_GUID ?? client.seed,
     mid = fields.KUGOU_API_MID ?? client.mid, model = fields.KUGOU_API_DEV ?? uuid.slice(0, 10).toUpperCase();
-  const row = await c.kgMixRow(targetID(p).toUpperCase(), scalar(p.target?.mixsongId));
+  const row = await kgMixRow(c, targetID(p).toUpperCase(), scalar(p.target?.mixsongId));
   const mix = required(row.base?.album_audio_id);
   const time = String(Math.floor(Date.now() / 1000)), body = Buffer.from(JSON.stringify({ machine: model, mid, uuid, wh: [1920, 1080] }));
   const firstReply = await cscc(c, '/v3/qrydid', { appid: 'and02', _t: time,
@@ -138,15 +139,14 @@ export function createFeedbackOperations() {
     pruneSessions(now);
     const sessionId = randomUUID();
     sessions.set(sessionId, { platform: c.platform, scope: c.account.scope ?? c.account.cookie,
-      generation: c.account.generation ?? 0, expiresAt: now + SESSION_TTL_MS, state });
+      expiresAt: now + SESSION_TTL_MS, state });
     return sessionId;
   }
   function take(c, sessionId) {
     pruneSessions(Date.now());
     const id = input(sessionId);
     const entry = sessions.get(id);
-    if (!entry || entry.platform !== c.platform || entry.scope !== (c.account?.scope ?? c.account?.cookie) ||
-      entry.generation !== (c.account?.generation ?? 0)) fail('STALE_SESSION');
+    if (!entry || entry.platform !== c.platform || entry.scope !== (c.account?.scope ?? c.account?.cookie)) fail('STALE_SESSION');
     return { id, entry };
   }
   async function upload(c, bytes) {
@@ -210,7 +210,7 @@ export function createFeedbackOperations() {
           await c.verifyTxFeedback();
           const client = await c.prepareTx(), account = c.account, cookies = cookieFields(account.cookie);
           const now = Math.floor(Date.now() / 1000);
-          const comm = JSON.parse(txRequest('', '', {}, client, account).body).comm;
+          const comm = txComm(client, account);
           const attributes = { cmd: '1', optime: String(now), QQ: account.userId, uid: client.session.uid,
             songtype: '1', playtype: '5', time: String(listened), play_duration_mi: String(listened * 1000),
             audiotime: String(state.duration * 1000), songid: state.songId, singerid: state.singerId, vkey: state.vkey,
@@ -241,8 +241,7 @@ export function createFeedbackOperations() {
         const id = input(sessionId);
         const entry = sessions.get(id);
         if (entry) {
-          if (entry.platform !== c.platform || entry.scope !== (c.account?.scope ?? c.account?.cookie) ||
-              entry.generation !== (c.account?.generation ?? 0)) fail('STALE_SESSION');
+          if (entry.platform !== c.platform || entry.scope !== (c.account?.scope ?? c.account?.cookie)) fail('STALE_SESSION');
           sessions.delete(id);
         }
       }

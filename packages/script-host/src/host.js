@@ -7,37 +7,19 @@ function cloneJSONValue(value) {
   try { return copyJSON(value); } catch { throw fault('INVALID_ARGUMENT'); }
 }
 
-/** Stack contract shared by every protocol. */
-const SCRIPT_LIMITS = Object.freeze({
-  maxStackBytes: 256 * 1024,
-});
-
 /** Per-protocol wait/init/cleanup deadlines. No synchronous execution deadline. */
 const protocolLimits = Object.freeze({
-  lx: Object.freeze({
-    initTimeoutMs: 5_000,
-    requestTimeoutMs: 60_000,
-    cleanupTimeoutMs: 100,
-  }),
+  lx: Object.freeze({ cleanupTimeoutMs: 3_000 }),
   cat: Object.freeze({
     initTimeoutMs: 60_000,
     requestTimeoutMs: 60_000,
     cleanupTimeoutMs: 3_000,
   }),
-  legado: Object.freeze({
-    initTimeoutMs: 60_000,
-    requestTimeoutMs: 60_000,
-    cleanupTimeoutMs: 3_000,
-  }),
-  qysg: Object.freeze({
-    initTimeoutMs: 60_000,
-    requestTimeoutMs: 60_000,
-    cleanupTimeoutMs: 3_000,
-  }),
+  legado: Object.freeze({ cleanupTimeoutMs: 3_000 }),
+  qysg: Object.freeze({ cleanupTimeoutMs: 3_000 }),
 });
 
 const defaults = Object.freeze({
-  ...SCRIPT_LIMITS,
   ...protocolLimits.lx,
 });
 
@@ -139,8 +121,7 @@ export class ScriptHost {
 
   #open() { requireValue(!this.#closed, 'HOST_CLOSED'); }
   #limitsFor(protocol) {
-    return Object.freeze({ ...SCRIPT_LIMITS,
-      ...protocolLimits.lx, ...(protocolLimits[protocol] ?? {}), ...this.limitOverrides });
+    return Object.freeze({ ...protocolLimits[protocol], ...this.limitOverrides });
   }
   #record(id) {
     identifier(id);
@@ -533,9 +514,10 @@ export class ScriptHost {
       target.siteId.length <= 1024 && !/[\u0000-\u001f\u007f]/.test(target.siteId));
     identifier(target.operation);
     const record = this.#target(target);
-    if (timeoutMs !== undefined) {
+    const limits = this.#limitsFor(record.revision.protocol);
+    if (timeoutMs !== undefined && limits.requestTimeoutMs !== undefined) {
       requireValue(Number.isSafeInteger(timeoutMs) && timeoutMs > 0 &&
-        timeoutMs <= this.#limitsFor(record.revision.protocol).requestTimeoutMs);
+        timeoutMs <= limits.requestTimeoutMs);
     }
     const release = this.#reserveRequest();
     try {

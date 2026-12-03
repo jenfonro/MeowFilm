@@ -1,11 +1,44 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Pinned KuGouMusicApi / meowmusic recipes; see LICENSES/NOTICE.md.
-import { array, record, collection, first, hasMoreFlag, images, input, kgSong, mediaURL, number, optionalNumber, page, pageNumber, required, scalar, text } from '../model.mjs';
-import { form, kgSuccess, kgSalt, md5 } from '../protocols.mjs';
+import { array, record, collection, first, hasMoreFlag, images, input, kgSong, mediaURL, number, optionalNumber, page, pageNumber, protocolInteger, required, rows, scalar, text } from '../model.mjs';
+import { cookieFields, form, kgSuccess, kgSalt, md5 } from '../protocols.mjs';
 import { krcLyrics } from '../lyrics.mjs';
 import { fail } from '../errors.mjs';
 import { kgIdentity } from './kg-identity.mjs';
 import { kgHome, kgChannels, kgChannel } from './kg-discovery.mjs';
+
+// This exact hash/MixSongID association is consumed only by remote
+// mutations and CSCC feedback, never by ordinary catalog reads.
+export async function kgMixRow(c, hash, mix) {
+  let mapped;
+  if (!mix || mix === '0') {
+    const client = c.client(), cookies = cookieFields(c.accountRequired().cookie),
+      time = Math.floor(Date.now() / 1000);
+    const raw = kgSuccess(await c.read({ url: 'https://gateway.kugou.com/v2/album_audio/audio',
+      method: 'POST', headers: { 'Content-Type': 'application/json;charset=utf-8',
+        'x-router': 'kmr.service.kugou.com', 'Cache-Control': 'no-store',
+        mid: cookies.KUGOU_API_MID ?? client.mid, dfid: cookies.dfid ?? client.dfid ?? '-', clienttime: String(time),
+        'User-Agent': 'Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi',
+        'kg-rc': '1', 'kg-thash': '5d816a0', 'kg-rec': '1', 'kg-rf': 'B9EDA08A64250DEFFBCADDEE00F8F25F' },
+      body: JSON.stringify({ appid: 1005, clienttime: time, clientver: 20489, data: [{ hash: hash.toLowerCase() }],
+        dfid: cookies.dfid ?? client.dfid ?? '-', key: md5('1005' + kgSalt + '20489' + time),
+        mid: cookies.KUGOU_API_MID ?? client.mid, show_privilege: 0, show_author_alias: 0,
+        show_rel_album_audio_info: 0, show_remarks: 0 }) }));
+    let values = rows(raw.data);
+    if (values.length === 1 && Array.isArray(values[0])) values = values[0];
+    if (values.length !== 1) fail('REMOTE_CHANGED');
+    mix = required(values[0].album_audio_id);
+    mapped = required(values[0].audio_info?.hash ?? values[0].hash).toUpperCase();
+  }
+  const raw = await c.kg('/kmr/v2/audio', {}, 'openapi.kugou.com',
+    { data: [{ entity_id: protocolInteger(mix) }], fields: 'base,audio_info,album_info,authors.base' },
+    undefined, undefined, { headers: { 'KG-TID': '238', 'Cache-Control': 'no-store' } });
+  const values = rows(raw.data), row = values[0], audio = row?.audio_info;
+  if (values.length !== 1 || Number(row?.__status) !== 1 || scalar(row.base?.album_audio_id) !== mix ||
+      !['hash', 'hash_320', 'hash_flac', 'hash_high'].some(key => scalar(audio?.[key]).toUpperCase() === hash) ||
+      mapped && mapped !== scalar(audio?.hash).toUpperCase()) fail('REMOTE_CHANGED');
+  return row;
+}
 
 const flagNumber = value => typeof value === 'boolean' ? Number(value) :
   value === 'false' ? 0 : value === 'true' ? 1 : number(required(value));
@@ -14,7 +47,6 @@ async function details(c, id) {
   const raw = await c.kg('/v1/audio/audio', {}, 'kmr.service.kugou.com', {
     appid: 1005, clientver: 20489, clienttime: time, data: [{ hash: id, audio_id: 0 }], dfid,
     key: md5('1005' + kgSalt + '20489' + time), mid, ...(uid ? { userid: uid } : {}), ...(token ? { token } : {}) });
-  c.observe('data', raw?.data);
   return kgSong(array(raw?.data)[0]);
 }
 async function playlist(c, p) {
@@ -25,7 +57,6 @@ async function playlist(c, p) {
     const raw = await c.kg('/v4/get_list_all_file_v3', {}, 'cloudlist.service.kugou.com', {
       listid, userid: uid, type: 0, page: current, pagesize: Math.min(30, limit), area_code: 1, allplatform: 1, show_cover: 1, token });
     const data = record(raw?.data ?? raw), info = record(data.list_info), values = first(data.info, data.songs, raw?.info);
-    c.observe('members', values);
     const source = array(values), total = optionalNumber(first(data.count, data.total, info.count, raw?.count, raw?.total));
     return page('kg', source.map(kgSong), { page: current, limit: Math.min(30, limit) },
       { id, name: text(first(info.name, p.personal?.name)), cover: images(info.cover, info.imgurl),
@@ -37,7 +68,6 @@ async function playlist(c, p) {
   const raw = await c.kg('/pubsongs/v2/get_other_list_file_nofilt', { area_code: 1, begin_idx: offset,
     plat: 1, type: 1, mode: 1, personal_switch: 1, extend_fields: 'abtags,hot_cmt,popularization', pagesize: limit, global_collection_id: id });
   const data = record(raw?.data), info = record(data.list_info), values = first(data.songs, data.info);
-  c.observe('members', values);
   const source = array(values), total = optionalNumber(first(info.count, data.count));
   const more = hasMoreFlag(data.has_more, offset + source.length < total);
   return { ...page('kg', source.map(kgSong), { page: current, limit }, { id: scalar(info.global_collection_id) || id,
@@ -52,7 +82,6 @@ export const kgProvider = {
     const songs = kind === 'songs', args = { keyword: input(keyword), page: current, pagesize: limit,
       platform: 'AndroidFilter', iscorrection: 1, area_code: 1, ...(songs ? { privilegefilter: 0, dopicfull: 1 } : { albumhide: 0, nocollect: 0 }) };
     const raw = await c.kg(songs ? '/v2/search/song' : '/v1/search/special', args, 'complexsearch.kugou.com'), data = record(raw?.data);
-    c.observe('members', first(data.lists, data.info));
     const source = array(first(data.lists, data.info)), total = optionalNumber(data.total);
     return page('kg', source.map(songs ? kgSong : row => collection('kg', row)), { page: current, limit },
       { total, more: hasMoreFlag(data.has_next, current * limit < total), consumed: source.length });
@@ -97,7 +126,6 @@ export const kgProvider = {
     const raw = await c.kg('/v7/get_all_list', { plat: 1, userid: uid, token }, 'cloudlist.service.kugou.com',
       { userid: uid, token, total_ver: 979, type: 2, page: current, pagesize: limit });
     const data = record(raw?.data ?? raw), values = first(data.info, data.songs, raw?.info);
-    c.observe('members', values);
     const source = array(values).map(record);
     const total = optionalNumber(first(data.count, data.total, raw?.count, raw?.total)) ??
       (['list_count', 'collect_count', 'album_count'].some(key => data[key] != null) ?
@@ -133,7 +161,6 @@ export const kgProvider = {
       is_overplay: 0, mode: 'normal', fakem: 'ca981cfc583a4c37f28d2d49000013c16a0a',
       key: md5('1005' + kgSalt + '20489' + time), userid: uid, kguid: uid, token });
     else fail('UNSUPPORTED');
-    c.observe('data.song_list', raw?.data?.song_list);
     const source = array(raw?.data?.song_list).map(record);
     return { platform: 'kg', kind, items: source.map(row => kgSong({ ...row, name: row.filename,
       Duration: row.time_length, AlbumName: row.album_name, cover: images(row.sizable_cover, row.trans_param?.union_cover),
@@ -190,7 +217,7 @@ export const kgProvider = {
       key: md5(resourceHash.toLowerCase() + '57ae12eb6890223e355ccfcb74edf70d' + '1005' + mid + uid) }, 'trackercdn.kugou.com');
     const result = raw.url == null ? raw.data : raw;
     if (!result) fail('MEDIA_UNAVAILABLE');
-    let full = false;
+    let full = true;
     for (const record of [raw, result, raw.trans_param, result.trans_param].filter(Boolean)) {
       for (const key of ['is_free_part', 'IsFreePart', 'free_part']) if (record[key] != null) {
         if (flagNumber(record[key]) !== 0) fail('TRIAL_ONLY');
@@ -206,7 +233,6 @@ export const kgProvider = {
     }
     const url = Array.isArray(result.url) ? result.url[0] : result.url;
     if (!url) fail('MEDIA_UNAVAILABLE');
-    if (!full) fail('INVALID_RESPONSE');
     return { url: mediaURL(url), headers: {}, requestQuality: quality, actualQuality: '', qualityVerified: false,
       duration: info.duration ?? null, size: number(first(result.fileSize, result.filesize)), expiresAt: null, full };
   },

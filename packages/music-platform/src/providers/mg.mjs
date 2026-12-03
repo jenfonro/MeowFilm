@@ -71,7 +71,6 @@ async function listPage(c, id, batch, previousTotal) {
   const raw = await read(c, request('https://app.c.nf.migu.cn/MIGUM3.0/resource/playlist/song/v2.0',
     { playlistId: id, pageNo: batch + 1, pageSize: 50 }, true));
   const total = optionalNumber(raw.totalCount) ?? previousTotal;
-  c.observe('songList', raw.songList);
   return {
     members: array(raw.songList),
     total,
@@ -91,7 +90,6 @@ export const mgProvider = {
       sign: md5(keyword + '6cdc72a439cef99a3418d2a78aa28c73' + 'yyapp2d16148780a1dcc7408e06336b98cfd50' + device + timestamp) });
     const raw = await read(c, recipe), result = record(raw[songs ? 'songResultData' : 'songListResultData']);
     const total = optionalNumber(result.totalCount);
-    c.observe(songs ? 'songResultData.resultList' : 'songListResultData.result', songs ? result.resultList : result.result);
     if (!songs) return page('mg', array(result.result).map(mgCollection), { page: current, limit }, { total, more: current * limit < total });
     const groups = array(result.resultList), items = [];
     for (const [index, group] of groups.entries()) for (const row of array(group))
@@ -104,7 +102,6 @@ export const mgProvider = {
     return c.cached(['song', id], async fc => {
       const data = await read(fc, request('https://c.musicapp.migu.cn/MIGUM2.0/v1.0/content/resourceinfo.do',
         { resourceType: 2 }, false, { resourceId: id }));
-      fc.observe('resource', data.resource);
       return mgSong(array(data.resource)[0]);
     }, 3600000);
   },

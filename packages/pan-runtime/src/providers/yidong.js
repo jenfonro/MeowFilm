@@ -2,6 +2,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:
 import { parseShare as parseBridgeShare } from '@meowfilm/runtime-bridge/pan-resource';
 import { PanError, requireValue } from '../errors.js';
 import { decodeUTF8, object, parseJSON, text } from '../values.js';
+import { VIDEO_FILE_PATTERN as videoName, active, httpAddress, fileSize } from './shared.js';
 
 const outlinkBase = 'https://share-kd-njs.yun.139.com/yun-share/richlifeApp/devapp/IOutLink/';
 const refreshURL = 'https://aas.caiyun.feixin.10086.cn:443/tellin/authTokenRefresh.do';
@@ -12,7 +13,6 @@ const accountDevice = '||9|12.27.0|chrome|143.0.0.0|pda50460feabd10141fb59a3ba78
 const pageSize = 200;
 const refreshPeriod = 12 * 60 * 60 * 1000;
 const shareID = /^[A-Za-z0-9_-]+$/;
-const videoName = /\.(?:mp4|mkv|mov|iso|flv|ts|m2ts|avi|wmv|rmvb|webm|m4v|mpg|mpeg)$/i;
 
 function parseShare(share) {
   requireValue(object(share) && typeof share.url === 'string');
@@ -177,16 +177,6 @@ async function* directoryPages(ctx, share, parentId) {
   }
 }
 
-function fileSize(value) {
-  if (value == null) return undefined;
-  if (typeof value === 'number') {
-    requireValue(Number.isSafeInteger(value) && value >= 0, 'UPSTREAM_FORMAT');
-    return value;
-  }
-  requireValue(typeof value === 'string' && /^\d+$/.test(value), 'UPSTREAM_FORMAT');
-  return BigInt(value) <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(value) : value;
-}
-
 async function list({ share: input }, ctx) {
   const share = parseShare(input);
   const queue = [{ id: 'root', path: '' }], visited = new Set(['root']), files = [];
@@ -222,14 +212,6 @@ function parsePlayId(id) {
   return { coID, shareId, contentId, password, name };
 }
 
-function mediaURL(value) {
-  requireValue(typeof value === 'string' && value.trim(), 'UPSTREAM_FORMAT');
-  let url;
-  try { url = new URL(value.trim()); } catch { throw new PanError('UPSTREAM_FORMAT'); }
-  requireValue(['http:', 'https:'].includes(url.protocol) && !url.username && !url.password, 'UPSTREAM_FORMAT');
-  return value.trim();
-}
-
 async function currentAuthorization(ctx) {
   let credentials = ctx.credentials;
   authorizationParts(credentials.authorization);
@@ -243,7 +225,7 @@ async function currentAuthorization(ctx) {
 function downloadURL(value) {
   const data = object(value.data) ? value.data : value;
   for (const key of ['redrUrl', 'redrUrlNew', 'downloadUrl', 'url', 'dlUrl']) {
-    if (typeof data[key] === 'string' && data[key].trim().startsWith('http')) return mediaURL(data[key]);
+    if (typeof data[key] === 'string' && data[key].trim().startsWith('http')) return httpAddress(data[key], undefined).href;
   }
   return '';
 }
@@ -259,7 +241,7 @@ async function play({ id }, ctx) {
       assertResult(value, file.password);
       const info = value.data?.contentInfo;
       requireValue(object(info), 'UPSTREAM_FORMAT');
-      return mediaURL(text(info.presentURL).trim() || text(info.presentUrl).trim());
+      return httpAddress(text(info.presentURL).trim() || text(info.presentUrl).trim(), undefined).href;
     }
     return '';
   };
@@ -322,7 +304,7 @@ async function refresh(_, ctx) {
     headers: { 'Content-Type': 'application/xml', Accept: 'application/xml', 'User-Agent': userAgent },
     body: `<root><token>${escapeXML(auth.token)}</token><account>${escapeXML(auth.account)}</account><clienttype>656</clienttype></root>`,
   });
-  if (ctx.signal?.aborted) throw new PanError('CANCELLED');
+  active(ctx);
   requireValue(response.status >= 200 && response.status < 300,
     response.status === 401 ? 'AUTH_REQUIRED' : 'UPSTREAM_HTTP');
   const token = refreshToken(response.body);

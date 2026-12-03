@@ -7,7 +7,7 @@ import {
 } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
-  classifyJsonResponseBody, createReportWriter, loadAcceptanceHttp, preparePayloadRuntime, probeMedia,
+  createReportWriter, loadAcceptanceHttp, preparePayloadRuntime, probeMedia,
 } from './accept-common.mjs';
 import { inside } from './shared/build-utils.mjs';
 
@@ -44,7 +44,7 @@ function parseArguments(argv) {
     }
     result[argument.slice(2)] = argv[++index];
   }
-  if (!result.scripts || result.probeMedia && !result.live ||
+  if (!result.scripts ||
       result.kind !== undefined && result.kind !== 'source') throw new Error('CLI_USAGE');
   result.protocol = String(result.protocol ?? 'auto').toLowerCase();
   if (!protocols.has(result.protocol)) throw new Error('CLI_USAGE');
@@ -70,7 +70,7 @@ const excludedSourcePaths = new Set([
 const report = {
   schema: 2,
   kind: 'source',
-  mode: options.live ? 'live' : 'offline-init',
+  mode: 'live',
   runtime: options.payload ? 'payload' : 'workspace',
   protocolOverride: options.protocol,
   rows: [],
@@ -166,37 +166,22 @@ async function inventory(input) {
 let payloadRoot;
 let hook;
 let sourceModulePath = join(root, 'apps/runtime/modules/source-runtime.mjs');
-let hostModulePath = join(root, 'packages/script-host/src/index.js');
 let sourceRuntimePackagePath = join(root, 'packages/source-runtime/src/index.js');
 if (options.payload) {
-  const required = [
-    'app/modules/source-runtime.mjs',
-    'node_modules/@meowfilm/script-host/src/index.js',
-    'node_modules/@meowfilm/source-runtime/src/index.js',
-    'app/bootstrap.mjs', 'app/contracts.mjs',
-    'app/modules/source-candidates.mjs', 'app/modules/source-library.mjs', 'app/modules/source-web.mjs',
-    'app/modules/source-rules.mjs', 'node_modules/@meowfilm/novel-rules/novel-rules.js',
-    'node_modules/@meowfilm/runtime-bridge/src/index.js',
-    'node_modules/@meowfilm/storage/src/engine/database.js',
-    'node_modules/@meowfilm/storage/src/native-storage.js',
-  ];
-  const prepared = await preparePayloadRuntime(options.payload, required, {
+  const prepared = await preparePayloadRuntime(options.payload, {
     incompleteError: 'INCOMPLETE_RUNTIME_PAYLOAD',
     escapeError: 'RUNTIME_DEPENDENCY_ESCAPED',
   });
   payloadRoot = prepared.payloadRoot;
   hook = prepared.hook;
-  sourceModulePath = join(payloadRoot, required[0]);
-  hostModulePath = join(payloadRoot, required[1]);
-  sourceRuntimePackagePath = join(payloadRoot, required[2]);
+  sourceModulePath = join(payloadRoot, 'app/modules/source-runtime.mjs');
+  sourceRuntimePackagePath = join(payloadRoot, 'node_modules/@meowfilm/source-runtime/src/index.js');
 }
 
-const [{ createSourceRuntimeModule }, hostExports, { detectSourceProtocol }] = await Promise.all([
+const [{ createSourceRuntimeModule }, { detectSourceProtocol }] = await Promise.all([
   import(pathToFileURL(sourceModulePath).href),
-  import(pathToFileURL(hostModulePath).href),
   import(pathToFileURL(sourceRuntimePackagePath).href),
 ]);
-const { createNodeNetwork, createScriptHost, ScriptHostError } = hostExports;
 const modulePath = sourceModulePath;
 
 const runtimeDirectory = dirname(dirname(modulePath));
@@ -413,35 +398,6 @@ function orderedActions(item, actions) {
   });
 }
 
-function networkAdapter(audit) {
-  const network = createNodeNetwork();
-  return async input => {
-    const event = {
-      scope: input.scope?.requestId === null ? 'session' :
-        input.scope?.requestId === undefined ? 'capability' : 'request',
-      mode: options.live ? 'live' : 'blocked',
-      finished: false,
-    };
-    audit.push(event);
-    try {
-      if (!options.live) throw new ScriptHostError('NETWORK_ERROR');
-      const response = await network(input);
-      event.statusCode = response.statusCode;
-      classifyJsonResponseBody(
-        response.body,
-        event,
-        /密钥.*(?:无效|缺失|错误|过期)|(?:invalid|missing|expired).*api.?key|api.?key.*(?:required|missing|invalid)|token.*(?:expired|invalid)|(?:login|account|region).*(?:required|restricted)/i,
-      );
-      return response;
-    } catch (error) {
-      event.code = typeof error?.code === 'string' ? error.code : 'NETWORK_ERROR';
-      throw error;
-    } finally {
-      event.finished = true;
-    }
-  };
-}
-
 function sanitizedNetwork(events) {
   return events.map(({ scope, statusCode, code, bodyKind, businessCode, responseReason }) => ({
     scope, ...(statusCode === undefined ? {} : { statusCode }),
@@ -468,22 +424,12 @@ async function accept(item, index) {
   let failureAuditStart = 0;
   let failureDiagnosticsStart = 0;
   let instance;
-  let module;
   let transport;
   let rpc;
   const id = `accept-${index}-${row.contentHash.slice(0, 8)}`;
   try {
-    const network = networkAdapter(audit);
-    const hostFactory = input => createScriptHost({
-      ...input,
-      onDiagnostic: event => diagnostics.push(safeDiagnostic(event)),
-    });
-    module = createSourceRuntimeModule({
-      hostFactory,
-      network,
-      platform: 'acceptance',
-    });
-    transport = await openHttp(module);
+    transport = await openHttp(input => createSourceRuntimeModule({ ...input, platform: 'acceptance' }),
+      { audit, diagnostics });
     rpc = (name, params) => transport.client.call(`source.runtime.${name}`, params);
     const uploaded = await transport.client.upload('source', id, 1, item.bytes, { basename: item.basename });
     if (!uploaded.ok) throw Object.assign(new Error(), { code: uploaded.code });
@@ -524,7 +470,7 @@ async function accept(item, index) {
     }));
     row.initializationDiagnostics = diagnostics.map(safeDiagnostic);
 
-    if (options.live) {
+    {
       const capability = instance.capabilities.source;
       const state = { protocol: item.protocol };
       if (!capability.actions.some(operation => !['init', 'destroy'].includes(operation))) {
@@ -587,18 +533,8 @@ async function accept(item, index) {
     row.failure = classify(code, sanitizedNetwork(audit.slice(failureAuditStart)),
       diagnostics.slice(failureDiagnosticsStart));
   } finally {
-    if (module) {
-      try {
-        const closed = await module.close();
-        row.cleanup = closed.ok ? 'complete' : 'cleanup_failure';
-        if (!closed.ok) row.cleanupCode = closed.code;
-      } catch {
-        row.cleanup = 'cleanup_failure';
-      }
-    } else {
-      row.cleanup = 'cleanup_failure';
-    }
-    try { await transport?.close(); } catch { row.cleanup = 'cleanup_failure'; }
+    try { await transport?.close(); row.cleanup = 'complete'; }
+    catch { row.cleanup = 'cleanup_failure'; }
     if (row.initialization === 'ready') {
       row.backgroundNetwork = audit.filter((event, at) =>
         (at >= startupAuditEnd && event.scope === 'session') || startupPending.has(event))
@@ -672,7 +608,7 @@ try {
   if (report.summary.initialized !== report.summary.sources ||
       report.summary.unloadFailures || report.summary.cleanupFailures ||
       fatalStates.some(state => report.summary[state]) ||
-      options.live && report.summary.not_exercised) {
+      report.summary.not_exercised) {
     process.exitCode = 1;
   }
 } finally {

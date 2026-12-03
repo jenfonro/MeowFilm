@@ -6,11 +6,6 @@ import { formatQualityBadge, panDisplayLabel } from './session-helpers.js';
 const QUALITY_ORDER = ['8k', '4k_hdr', '4k_fps', '4k', '1080p', '720p'];
 const PAN_ORDER = ['yidong', 'tianyi', 'quark', 'uc', 'baidu'];
 
-function normalizeQualityKey(raw) {
-  if (typeof raw === 'string' && raw.trim().toLowerCase() === '8k') return '8k';
-  return qualityKey(raw);
-}
-
 function formatEpisodeLabel(intent, candidate) {
   const season = candidate?.season ?? intent?.season;
   const episode = candidate?.episode ?? intent?.episode;
@@ -28,13 +23,13 @@ function formatSourceLabel(candidate) {
   return siteName || lineLabel;
 }
 
-export function createSessionSnapshot(ctx) {
-  const { library } = ctx;
+export function createSessionSnapshot({ runtime, metadata, browsing, selection }) {
+  const { library } = runtime;
 
   function buildSourceMenu(session) {
     // Requirement 1.1: When no video sources & no manual shares exist, source dropdown
     // must display "暂无可用视频源" and be disabled — metadata items must NOT masquerade as video sources!
-    if (session.noSources) {
+    if (session.candidates.noSources) {
       return {
         selectedId: null,
         placeholder: '暂无可用视频源',
@@ -46,7 +41,7 @@ export function createSessionSnapshot(ctx) {
     }
 
     const options = [];
-    for (const row of session.metadataSources) {
+    for (const row of session.metadata.sources) {
       options.push({
         id: row.id,
         kind: row.provider,
@@ -57,7 +52,7 @@ export function createSessionSnapshot(ctx) {
       });
     }
 
-    if (ctx.browsing.hasSmartList(session)) {
+    if (browsing.hasSmartList(session)) {
       options.push({
         id: 'smart',
         kind: 'smart',
@@ -69,13 +64,13 @@ export function createSessionSnapshot(ctx) {
     }
 
     const blocks = library.read().blocks;
-    for (const result of session.results) {
-      if (!ctx.currentSource(session, result.source)) continue;
-      if (isItemBlocked(blocks, session.targetId, result.source.key, result.source.detailId)) continue;
+    for (const result of session.candidates.results) {
+      if (!runtime.currentSource(session, result.source)) continue;
+      if (isItemBlocked(blocks, session.identity.targetId, result.source.key, result.source.detailId)) continue;
       const isManual = result.source.engine === 'pan' || Boolean(result.manualId);
       const siteName = text(result.source.name) || result.source.key;
       const itemTitle = text(result.rawTitle || result.title);
-      const label = itemTitle && itemTitle !== session.keyword
+      const label = itemTitle && itemTitle !== session.identity.keyword
         ? `${siteName} · ${itemTitle}`
         : siteName;
       options.push({
@@ -88,8 +83,8 @@ export function createSessionSnapshot(ctx) {
       });
     }
 
-    const loadingMore = [...session.search.values()].some(st => st.loading);
-    const canLoadMore = ctx.browsing.canLoadMoreSources(session);
+    const loadingMore = [...session.candidates.search.values()].some(st => st.loading);
+    const canLoadMore = browsing.canLoadMoreSources(session);
     const selectedId = options.some(opt => opt.id === session.browsing.sourceId)
       ? session.browsing.sourceId
       : (options[0]?.id ?? null);
@@ -109,7 +104,7 @@ export function createSessionSnapshot(ctx) {
     if (!selectedId || selectedId === 'smart' || selectedId.startsWith('meta:')) {
       return { visible: false, selectedId: null, options: [] };
     }
-    const result = session.results.find(r => r.id === selectedId);
+    const result = session.candidates.results.find(r => r.id === selectedId);
     const lines = result?.detail?.lines ?? [];
     if (!lines.length) {
       return { visible: false, selectedId: null, options: [] };
@@ -127,25 +122,25 @@ export function createSessionSnapshot(ctx) {
   }
 
   function buildPlayerState(session, work) {
-    const active = session.current ?? null;
+    const active = session.playback.current ?? null;
     const activeCand = active?.candidate ?? null;
-    const activeQuality = normalizeQualityKey(activeCand?.quality);
-    const activePan = providerFamily(activeCand?.panProvider ?? activeCand?.provider) ?? '';
+    const activeQuality = qualityKey(activeCand?.quality);
+    const activePan = providerFamily(activeCand?.panProvider) ?? '';
 
     const qualitySet = new Set();
     const panSet = new Set();
-    for (const cand of session.candidates.values()) {
-      if (session.kind === 'tv' && session.playIntent.episode > 0) {
-        if (cand.episode !== session.playIntent.episode) continue;
-        if (session.playIntent.season > 0 && cand.season !== session.playIntent.season) continue;
+    for (const cand of session.candidates.items.values()) {
+      if (session.identity.kind === 'tv' && session.playback.playIntent.episode > 0) {
+        if (cand.episode !== session.playback.playIntent.episode) continue;
+        if (session.playback.playIntent.season > 0 && cand.season !== session.playback.playIntent.season) continue;
       }
-      if (session.playIntent.sourceFilter &&
-          (cand.source.key !== session.playIntent.sourceFilter.sourceKey ||
-           cand.detailId !== session.playIntent.sourceFilter.detailId ||
-           session.playIntent.sourceFilter.lineId !== undefined && cand.lineId !== session.playIntent.sourceFilter.lineId)) continue;
-      const qk = normalizeQualityKey(cand.quality);
+      if (session.playback.playIntent.sourceFilter &&
+          (cand.source.key !== session.playback.playIntent.sourceFilter.sourceKey ||
+           cand.detailId !== session.playback.playIntent.sourceFilter.detailId ||
+           session.playback.playIntent.sourceFilter.lineId !== undefined && cand.lineId !== session.playback.playIntent.sourceFilter.lineId)) continue;
+      const qk = qualityKey(cand.quality);
       if (qk) qualitySet.add(qk);
-      const pf = providerFamily(cand.panProvider ?? cand.provider);
+      const pf = providerFamily(cand.panProvider);
       if (pf) panSet.add(pf);
     }
 
@@ -154,8 +149,8 @@ export function createSessionSnapshot(ctx) {
       .map(key => ({
         key,
         label: formatQualityBadge(key),
-        active: session.constraint.action === 'quality'
-          ? normalizeQualityKey(session.constraint.quality) === key
+        active: session.playback.constraint.action === 'quality'
+          ? qualityKey(session.playback.constraint.quality) === key
           : activeQuality === key,
       }));
 
@@ -164,38 +159,38 @@ export function createSessionSnapshot(ctx) {
       .map(provider => ({
         provider,
         label: panDisplayLabel(provider),
-        active: session.constraint.action === 'pan'
-          ? providerFamily(session.constraint.provider) === provider
+        active: session.playback.constraint.action === 'pan'
+          ? providerFamily(session.playback.constraint.provider) === provider
           : activePan === provider,
       }));
 
-    const canPrevious = !session.noSources && Boolean(ctx.selection.adjacent(session, -1));
-    const canNext = !session.noSources && Boolean(ctx.selection.adjacent(session, 1));
+    const canPrevious = !session.candidates.noSources && Boolean(selection.adjacent(session, -1));
+    const canNext = !session.candidates.noSources && Boolean(selection.adjacent(session, 1));
     const hasActiveMedia = Boolean(active);
 
     return {
-      shortVideo: session.shortVideo,
-      mode: session.playIntent.mode,
-      canRetry: hasActiveMedia || Boolean(session.lastFailed),
+      shortVideo: session.playback.shortVideo,
+      mode: session.playback.playIntent.mode,
+      canRetry: hasActiveMedia || Boolean(session.playback.lastFailed),
       canPrevious,
       canNext,
-      canSwitchSource: hasActiveMedia && !session.noSources,
-      canBlockSource: hasActiveMedia && !session.noSources,
+      canSwitchSource: hasActiveMedia && !session.candidates.noSources,
+      canBlockSource: hasActiveMedia && !session.candidates.noSources,
       activeSourceLabel: formatSourceLabel(activeCand),
-      activeEpisodeLabel: formatEpisodeLabel(session.playIntent, activeCand),
+      activeEpisodeLabel: formatEpisodeLabel(session.playback.playIntent, activeCand),
       activeQuality,
       activePan,
-      constraint: clone(session.constraint),
+      constraint: clone(session.playback.constraint),
       availableQualities,
       availablePans,
-      preferences: clone(ctx.preferences()),
+      preferences: clone(runtime.preferences()),
       current: active ? {
         id: active.occurrenceId,
         occurrenceId: active.occurrenceId,
-        candidateId: session.current.candidate.id,
-        position: session.position,
-        duration: session.duration,
-        paused: session.paused,
+        candidateId: active.candidate.id,
+        position: session.playback.position,
+        duration: session.playback.duration,
+        paused: session.playback.paused,
         title: work.title,
         season: active.intent?.season ?? active.candidate.season ?? null,
         episode: active.intent?.episode ?? active.candidate.episode ?? null,
@@ -203,29 +198,32 @@ export function createSessionSnapshot(ctx) {
         episodeLabel: formatEpisodeLabel(active.intent, active.candidate),
         sourceLabel: formatSourceLabel(active.candidate),
         quality: formatQualityBadge(active.candidate.quality),
-        provider: providerFamily(active.candidate.panProvider ?? active.candidate.provider) ?? null,
+        provider: providerFamily(active.candidate.panProvider) ?? null,
       } : null,
     };
   }
 
   function build(session) {
-    const work = ctx.metadata.buildWorkInfo(session);
+    const work = metadata.buildWorkInfo(session);
     const sourceMenu = buildSourceMenu(session);
     const lineMenu = buildLineMenu(session);
-    const directory = ctx.browsing.buildDirectorySnapshot(session);
+    const directory = browsing.buildDirectorySnapshot(session);
     const player = buildPlayerState(session, work);
 
     return {
-      sessionId: session.id,
-      sequence: session.sequence,
-      rulesRevision: session.rules.revision,
-      targetId: session.targetId,
-      keyword: session.keyword,
-      stage: session.stage,
-      error: session.error,
-      errorStage: session.error && session.error === session.feedbackFailure?.code ? session.feedbackFailure.stage : null,
-      reportError: session.reportError,
-      noSources: session.noSources,
+      sessionId: session.identity.id,
+      sequence: session.sse.sequence,
+      rulesRevision: session.candidates.rules.revision,
+      targetId: session.identity.targetId,
+      keyword: session.identity.keyword,
+      stage: session.playback.stage,
+      error: session.playback.error,
+      errorStage: session.playback.error && session.playback.error === session.playback.feedbackFailure?.code ? session.playback.feedbackFailure.stage : null,
+      reportError: session.playback.reportError,
+      noSources: session.candidates.noSources,
+      entryResolution: session.entry.resolution,
+      initializationError: session.entry.initializationError,
+      metadataError: session.metadata.error,
       work,
       sourceMenu,
       lineMenu,

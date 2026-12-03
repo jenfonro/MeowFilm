@@ -7,13 +7,8 @@
 namespace meow {
 void Check(bool ok, const char* code) { if (!ok) throw Fault(code); }
 void NCheck(napi_status status) { Check(status == napi_ok); }
-void BridgeBudget::Consume(size_t addNodes, size_t addBytes) {
-  Check(addNodes <= kMaxBridgeNodes - nodes, "RESOURCE_LIMIT");
-  Check(addBytes <= kMaxBridgeBytes - bytes, "RESOURCE_LIMIT");
-  size_t previous = nodes;
-  nodes += addNodes;
-  bytes += addBytes;
-  if (check && ((nodes >> 10) != (previous >> 10) || addBytes >= 65536)) check(opaque);
+void BridgeBudget::Consume() {
+  if ((++nodes & 255) == 0 && check) check(opaque);
 }
 bool SafeCode(const std::string& s) {
   if (s.empty() || s.size() > 80) return false;
@@ -208,7 +203,7 @@ static std::u16string NodeString(napi_env env, napi_value v) {
 }
 static Value CopyBytes(const void* data, size_t size, BridgeBudget& budget) {
   Check(data || !size);
-  budget.Consume(1, size);
+  budget.Consume();
   Bytes b(size);
   if (size) std::memcpy(b.data(), data, size);
   return Value::Bin(std::move(b));
@@ -218,16 +213,16 @@ Value FromNode(napi_env env, napi_value v, unsigned depth, BridgeBudget* budget)
   if (!budget) budget = &local;
   Check(depth <= kDataDepth);
   napi_valuetype type; NCheck(napi_typeof(env, v, &type));
-  if (type == napi_undefined || type == napi_null) { budget->Consume(1); return {}; }
-  if (type == napi_boolean) { budget->Consume(1); bool b; NCheck(napi_get_value_bool(env, v, &b)); return Value::Bool(b); }
+  if (type == napi_undefined || type == napi_null) { budget->Consume(); return {}; }
+  if (type == napi_boolean) { budget->Consume(); bool b; NCheck(napi_get_value_bool(env, v, &b)); return Value::Bool(b); }
   if (type == napi_number) {
-    budget->Consume(1);
+    budget->Consume();
     double n; NCheck(napi_get_value_double(env, v, &n));
     Check(std::isfinite(n)); return Value::Num(n);
   }
   if (type == napi_string) {
     Value r; r.kind = Value::String; r.string = NodeString(env, v);
-    budget->Consume(1, r.string.size() * 2);
+    budget->Consume();
     return r;
   }
   Check(type == napi_object);
@@ -258,12 +253,11 @@ Value FromNode(napi_env env, napi_value v, unsigned depth, BridgeBudget* budget)
     void* p; size_t n; NCheck(napi_get_arraybuffer_info(env, v, &p, &n)); return CopyBytes(p, n, *budget);
   }
   NCheck(napi_is_array(env, v, &yes));
-  budget->Consume(1);
+  budget->Consume();
   Value out;
   if (yes) {
     out.kind = Value::Array;
     uint32_t length; NCheck(napi_get_array_length(env, v, &length));
-    Check(length <= kMaxBridgeNodes - budget->nodes, "RESOURCE_LIMIT");
     out.array.reserve(std::min<size_t>(length, 4096));
     for (uint32_t i = 0; i < length; ++i) {
       napi_value item; NCheck(napi_get_element(env, v, i, &item));
@@ -276,12 +270,11 @@ Value FromNode(napi_env env, napi_value v, unsigned depth, BridgeBudget* budget)
       static_cast<napi_key_filter>(napi_key_enumerable | napi_key_skip_symbols),
       napi_key_numbers_to_strings, &keys));
     uint32_t length; NCheck(napi_get_array_length(env, keys, &length));
-    Check(length <= kMaxBridgeNodes - budget->nodes, "RESOURCE_LIMIT");
     out.object.reserve(std::min<size_t>(length, 4096));
     for (uint32_t i = 0; i < length; ++i) {
       napi_value key, item; NCheck(napi_get_element(env, keys, i, &key));
       auto keyText = NodeString(env, key);
-      budget->Consume(0, keyText.size() * 2);
+      budget->Consume();
       NCheck(napi_get_property(env, v, key, &item));
       out.object.emplace_back(std::move(keyText), FromNode(env, item, depth + 1, budget));
     }
@@ -294,7 +287,6 @@ Value ArgsFromNode(napi_env env, napi_value args, BridgeBudget* budget) {
   bool array; NCheck(napi_is_array(env, args, &array)); Check(array);
   Value out; out.kind = Value::Array;
   uint32_t length; NCheck(napi_get_array_length(env, args, &length));
-  Check(length <= kMaxBridgeNodes - budget->nodes, "RESOURCE_LIMIT");
   out.array.reserve(std::min<size_t>(length, 4096));
   for (uint32_t i = 0; i < length; ++i) {
     napi_value item; NCheck(napi_get_element(env, args, i, &item));
@@ -340,16 +332,16 @@ Value FromQuick(JSContext* ctx, JSValueConst v, unsigned depth, BridgeBudget* bu
   BridgeBudget local;
   if (!budget) budget = &local;
   Check(depth <= kDataDepth);
-  if (JS_IsUndefined(v) || JS_IsNull(v)) { budget->Consume(1); return {}; }
-  if (JS_IsBool(v)) { budget->Consume(1); return Value::Bool(JS_ToBool(ctx, v)); }
+  if (JS_IsUndefined(v) || JS_IsNull(v)) { budget->Consume(); return {}; }
+  if (JS_IsBool(v)) { budget->Consume(); return Value::Bool(JS_ToBool(ctx, v)); }
   if (JS_IsNumber(v)) {
-    budget->Consume(1);
+    budget->Consume();
     double n; Check(JS_ToFloat64(ctx, &n, v) == 0);
     Check(std::isfinite(n)); return Value::Num(n);
   }
   if (JS_IsString(v)) {
     Value out; out.kind = Value::String; out.string = QString(ctx, v);
-    budget->Consume(1, out.string.size() * 2);
+    budget->Consume();
     return out;
   }
   Check(JS_IsObject(v) && !JS_IsFunction(ctx, v) && !JS_IsPromise(v));
@@ -366,21 +358,12 @@ Value FromQuick(JSContext* ctx, JSValueConst v, unsigned depth, BridgeBudget* bu
     Check(offset <= n && length <= n - offset);
     return CopyBytes(p ? p + offset : p, length, *budget);
   }
-  budget->Consume(1);
+  budget->Consume();
   Value out;
   if (JS_IsArray(v)) {
     out.kind = Value::Array;
     QValue len(ctx, QCheck(ctx, JS_GetPropertyStr(ctx, v, "length")));
     uint32_t n; Check(JS_ToUint32(ctx, &n, len.value) == 0);
-    Check(n <= kMaxBridgeNodes - budget->nodes, "RESOURCE_LIMIT");
-    if (n > 1024) {
-      // Reject huge sparse arrays without scanning millions of holes.
-      JSPropertyEnum* ownKeys = nullptr; uint32_t ownLength = 0;
-      if (JS_GetOwnPropertyNames(ctx, &ownKeys, &ownLength, v, JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) < 0)
-        throw Fault(ExceptionCode(ctx));
-      JS_FreePropertyEnum(ctx, ownKeys, ownLength);
-      Check(ownLength >= n / 2, "RESOURCE_LIMIT");
-    }
     out.array.reserve(std::min<size_t>(n, 4096));
     for (uint32_t i = 0; i < n; ++i) {
       if (!(i & 1023) && budget->check) budget->check(budget->opaque);
@@ -397,13 +380,12 @@ Value FromQuick(JSContext* ctx, JSValueConst v, unsigned depth, BridgeBudget* bu
   if (JS_GetOwnPropertyNames(ctx, &keys, &length, v, JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) < 0)
     throw Fault(ExceptionCode(ctx));
   try {
-    Check(length <= kMaxBridgeNodes - budget->nodes, "RESOURCE_LIMIT");
     out.object.reserve(std::min<size_t>(length, 4096));
     for (uint32_t i = 0; i < length; ++i) {
       if (!(i & 1023) && budget->check) budget->check(budget->opaque);
       QValue key(ctx, QCheck(ctx, JS_AtomToString(ctx, keys[i].atom)));
       auto keyText = QString(ctx, key.value);
-      budget->Consume(0, keyText.size() * 2);
+      budget->Consume();
       QValue item(ctx, QCheck(ctx, JS_GetProperty(ctx, v, keys[i].atom)));
       out.object.emplace_back(std::move(keyText), FromQuick(ctx, item.value, depth + 1, budget));
     }
@@ -418,7 +400,6 @@ Value ArgsFromQuick(JSContext* ctx, JSValueConst args, BridgeBudget* budget) {
   Value out; out.kind = Value::Array;
   QValue length(ctx, QCheck(ctx, JS_GetPropertyStr(ctx, args, "length")));
   uint32_t n; Check(JS_ToUint32(ctx, &n, length.value) == 0);
-  Check(n <= kMaxBridgeNodes - budget->nodes, "RESOURCE_LIMIT");
   out.array.reserve(std::min<size_t>(n, 4096));
   for (uint32_t i = 0; i < n; ++i) {
     if (!(i & 1023) && budget->check) budget->check(budget->opaque);

@@ -34,7 +34,6 @@ const transportHeaders = new Set(['connection', 'content-length', 'host', 'keep-
 const responseHeaders = ['accept-ranges', 'content-encoding', 'content-length', 'content-range',
   'content-type', 'date', 'etag', 'expires', 'last-modified'];
 const forwardedRequestHeaders = ['if-modified-since', 'if-none-match', 'if-range', 'range'];
-const idleMilliseconds = 30 * 60_000;
 const maxRedirects = 10;
 
 function failure(code) { return Object.assign(new Error(code), { code }); }
@@ -129,7 +128,7 @@ function signalError(signal, fallback = 'MEDIA_CANCELLED') {
 function requestUpstream(record, source, method, forwarded = {}) {
   return new Promise((resolve, reject) => {
     const client = source.protocol === 'https:' ? https : http;
-    const request = client.request(source, { method, agent: false,
+    const request = client.request(source, { method, agent: record.owner.agents[source.protocol],
       headers: { ...record.headers, 'accept-encoding': 'identity', ...forwarded } });
     const timer = setTimeout(() => request.destroy(failure('MEDIA_UPSTREAM_TIMEOUT')), 30_000);
     timer.unref?.();
@@ -350,11 +349,12 @@ function sendDocument(request, response, bytes, headers) {
 function createOwner(input) {
   return { ...input, id: randomBytes(24).toString('base64url'), resources: new Map(), routes: new Map(),
     operations: new Set(), controller: new AbortController(), tracksByRoute: new Map(),
-    revoked: false, expiresAt: Date.now() + idleMilliseconds, timer: null, revoking: null };
+    revoked: false, revoking: null };
 }
 
 export function createStreamCleaner({ debug } = {}) {
   const owners = new Map(), sockets = new Set(), active = new Set();
+  const agents = { 'http:': new http.Agent({ keepAlive: true }), 'https:': new https.Agent({ keepAlive: true }) };
   let server, starting, closing, closed = false, origin;
 
   function trackOperation(owner, response) {
@@ -398,12 +398,7 @@ export function createStreamCleaner({ debug } = {}) {
     if (closed) throw failure('MEDIA_CLOSED');
   }
 
-  function refresh(owner) {
-    owner.expiresAt = Date.now() + idleMilliseconds;
-    clearTimeout(owner.timer);
-    owner.timer = setTimeout(() => { void revoke(owner); }, idleMilliseconds);
-    owner.timer.unref?.();
-  }
+  function refresh(_owner) {}
 
   function token(owner) { return randomBytes(24).toString('base64url'); }
 
@@ -583,7 +578,7 @@ export function createStreamCleaner({ debug } = {}) {
     const cencStream = /^\/cenc\/([A-Za-z0-9_-]{32})\/stream\.mp4$/.exec(path);
     const cencChild = /^\/cenc\/([A-Za-z0-9_-]{32})\/([A-Za-z0-9_-]{32})(?:\/(.*))?$/.exec(path);
     const owner = owners.get(hls?.[1] ?? cencRoot?.[1] ?? cencStream?.[1] ?? cencChild?.[1]);
-    if (!owner || owner.revoked || owner.expiresAt <= Date.now()) { writeError(response, 404, 'MEDIA_NOT_FOUND'); return; }
+    if (!owner || owner.revoked) { writeError(response, 404, 'MEDIA_NOT_FOUND'); return; }
     refresh(owner);
     const resource = hls ? resolveResource(owner, hls[2]) : cencRoot
       ? { url: owner.root.url, format: 'dash', kind: 'cenc-manifest', route: 'mpd' }
@@ -617,7 +612,6 @@ export function createStreamCleaner({ debug } = {}) {
   async function revoke(owner) {
     if (!owner.revoking) {
       owner.revoked = true;
-      clearTimeout(owner.timer);
       owner.controller.abort(failure('MEDIA_CANCELLED'));
       for (const operation of owner.operations) {
         operation.controller.abort(failure('MEDIA_CANCELLED'));
@@ -637,18 +631,19 @@ export function createStreamCleaner({ debug } = {}) {
     const candidates = normalizedCandidates(play);
     const drm = play.drm;
     const isClearKey = clearKeyType(drm);
-    if (drm != null && !isClearKey) return { ...play, headers: playableHeaders(headers) };
+    if (drm != null && !isClearKey) return { play: { ...play, headers: playableHeaders(headers) }, release() {} };
     const rootIndex = candidates.findIndex(candidate => {
       const format = formatOf(candidate.url, play.format);
       return format === 'hls' ? !isClearKey : isClearKey;
     });
-    if (rootIndex < 0) return { ...play, url: play.url, headers: playableHeaders(headers) };
+    if (rootIndex < 0) return { play: { ...play, url: play.url, headers: playableHeaders(headers) }, release() {} };
     const clearKeys = isClearKey ? parseClearKeys(drm) : undefined;
     await start();
     if (closed) throw failure('MEDIA_CLOSED');
     const selected = candidates[rootIndex];
     const owner = createOwner({ headers, scope: scope && typeof scope === 'object' ? Object.freeze({ ...scope }) : Object.freeze({ }),
       drm, url: selected.url, root: { url: selected.url, format: play.format }, format: play.format, clearKeys });
+    owner.agents = agents;
     owners.set(owner.id, owner);
     refresh(owner);
     let localUrl;
@@ -661,7 +656,12 @@ export function createStreamCleaner({ debug } = {}) {
     const remaining = candidates.filter((_, index) => index !== rootIndex);
     const url = [selected.name || (format === 'hls' ? '清洗m3u8' : '解密流'), localUrl,
       'raw', selected.url, ...remaining.flatMap((row, index) => [row.name || `原始${index + 2}`, row.url])];
-    return { ...play, url, headers: playableHeaders(headers) };
+    let released = false;
+    return { play: { ...play, url, headers: playableHeaders(headers) }, release() {
+      if (released) return Promise.resolve();
+      released = true;
+      return revoke(owner);
+    } };
   }
 
   return {
@@ -676,6 +676,7 @@ export function createStreamCleaner({ debug } = {}) {
         closed = true;
         if (starting) await starting.catch(() => {});
         await Promise.all([...owners.values()].map(revoke));
+        for (const agent of Object.values(agents)) agent.destroy();
         if (server?.listening) {
           const done = new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
           for (const socket of sockets) socket.destroy();

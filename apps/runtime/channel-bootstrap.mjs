@@ -1,7 +1,7 @@
 import { isAbsolute, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { BridgeError, HTTP_PROTOCOL, decodeJSONValue, validateSession } from '@meowfilm/runtime-bridge';
-import { createStorageHost, installStorageHost } from '@meowfilm/storage';
+import { createStorageHost } from '@meowfilm/storage';
 import { createAppRuntime, closeModulesInOrder } from './bootstrap.mjs';
 import { createNodeDebug, parseDebugHandshake, serializeDebugError } from './debug.mjs';
 import { assembleAppModules } from './entry.mjs';
@@ -201,7 +201,6 @@ export async function startRuntimeOnChannel(stream, {
       target: platform,
       observer: debug,
     });
-    installStorageHost(storageHost);
     if (settings) {
       await Promise.race([settings.initialize(), interrupted]);
       if (stopped) throw stopError;
@@ -209,6 +208,7 @@ export async function startRuntimeOnChannel(stream, {
     recordStage('assembly');
     assembling = assembleAppModules({
       dataRoot: configuration.dataRoot,
+      openDatabase: storageHost.openDatabase,
       settings,
       debug,
       platform,

@@ -71,7 +71,6 @@ export function createPlaybackCache() {
   const flights = new Map();
   const pending = new Set();
   let retainedBytes = 0;
-  let memoryEpoch = 0;
   let hits = 0;
   let misses = 0;
   let evictions = 0;
@@ -175,7 +174,7 @@ export function createPlaybackCache() {
     // A seed can be evicted for capacity while its earlier producer is still
     // draining. That producer must not repopulate the cache with the old value.
     if (flight.seeded) return result.value;
-    if (flight.memoryEpoch !== memoryEpoch) {
+    if (flight.discardMemory) {
       publish?.(result.value);
       return result.value;
     }
@@ -238,7 +237,7 @@ export function createPlaybackCache() {
 
     const flight = {
       key, completeness, dependencyBytes: dependency.bytes, controller: new AbortController(),
-      authorized: true, memoryEpoch, meta: Object.create(null),
+      authorized: true, discardMemory: false, meta: Object.create(null),
       info: Object.freeze({ key, completeness, dependencies: dependency.value }),
     };
     flights.set(key, flight);
@@ -350,7 +349,7 @@ export function createPlaybackCache() {
   }
 
   function clearMemory() {
-    memoryEpoch++;
+    for (const flight of pending) flight.discardMemory = true;
     const clearedEntries = entries.size;
     const clearedBytes = retainedBytes;
     entries.clear();

@@ -1,4 +1,3 @@
-import { openDatabase } from '@meowfilm/storage';
 import { createHash } from 'node:crypto';
 import { stringifyJSONValue, isRawJSON } from '@meowfilm/runtime-bridge/json';
 
@@ -16,20 +15,20 @@ const columns = {
 };
 
 /** Native settings are a projection, not a second writable fact source. */
-export function createMetadataSettings(dataRoot, id, nativeSettings) {
+export function createMetadataSettings(dataRoot, id, nativeSettings, openDatabase) {
   if (!Object.hasOwn(defaults, id)) throw metadataFailure('INVALID_REQUEST');
   const database = nativeSettings ? null : openDatabase(dataRoot), keys = Object.keys(defaults[id]);
   const table = `${id}_settings`;
-  let snapshot, rowRevision = 0, dirty = true, readEpoch = 0, tail = Promise.resolve();
+  let snapshot, rowRevision = 0, dirty = true, activeRead, tail = Promise.resolve();
   const resettableBases = id === 'tmdb' ? ['apiBase', 'imageBase'] : ['apiBase', 'searchBase', 'imageBase'];
   const isCorruptError = error => ['STORAGE_CORRUPT', 'STORAGE_SCHEMA', 'CORRUPT_STORAGE'].includes(error?.code);
   const revision = value => createHash('sha256').update(stringifyJSONValue([id,
     keys.map(key => [key, value[key]])])).digest('hex');
   const visible = value => ({...value, revision:revision(value)});
-  async function read() {
+  function read() {
     if (!dirty && snapshot) return snapshot;
-    const epoch = readEpoch;
-    try {
+    if (activeRead) return activeRead;
+    const task = Promise.resolve().then(async () => { try {
       let nextSnapshot, nextRowRevision = rowRevision;
       if (nativeSettings) {
         const document = nativeSettings.read(id);
@@ -51,7 +50,7 @@ export function createMetadataSettings(dataRoot, id, nativeSettings) {
         nextSnapshot = row ? Object.fromEntries(keys.map((key,index) => [key,
           key === 'includeAdult' ? Boolean(row[columns[id][index]]) : row[columns[id][index]]])) : {...defaults[id]};
       }
-      if (epoch === readEpoch) {
+      if (activeRead === task) {
         rowRevision = nextRowRevision;
         snapshot = nextSnapshot;
         dirty = false;
@@ -59,13 +58,15 @@ export function createMetadataSettings(dataRoot, id, nativeSettings) {
       return nextSnapshot;
     } catch (error) {
       throw metadataFailure(isCorruptError(error) ? 'CORRUPT_STORAGE' : 'STORAGE_ERROR');
-    }
+    } finally { if (activeRead === task) activeRead = undefined; } });
+    activeRead = task;
+    return task;
   }
   const ready = read(); ready.catch(() => {});
   let disposal;
   return {
     ready, read,
-    invalidate() { ++readEpoch; dirty = true; },
+    invalidate() { activeRead = undefined; dirty = true; },
     async get() { return visible(await read()); },
     update(patch) {
       const work = tail.then(async () => {
@@ -87,12 +88,12 @@ export function createMetadataSettings(dataRoot, id, nativeSettings) {
           else await database.execute(`INSERT INTO ${table}(singleton,${columns[id].join(',')},row_revision) VALUES(1,` +
             values.map(() => '?').join(',') + ',1) ON CONFLICT(singleton) DO NOTHING', values, {expectChanges:1});
         } catch (error) {
-          ++readEpoch;
+          activeRead = undefined;
           dirty = true;
           throw metadataFailure(error?.code === 'STORAGE_CONFLICT' ? 'STORAGE_CONFLICT'
             : isCorruptError(error) ? 'CORRUPT_STORAGE' : 'STORAGE_ERROR');
         }
-        ++readEpoch; ++rowRevision; snapshot = value; dirty = false;
+        activeRead = undefined; ++rowRevision; snapshot = value; dirty = false;
         return visible(value);
       });
       tail = work.catch(() => {});

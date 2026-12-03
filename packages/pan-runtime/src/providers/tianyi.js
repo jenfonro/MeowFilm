@@ -1,34 +1,15 @@
 import { constants, publicEncrypt } from 'node:crypto';
 import { PanError, requireValue } from '../errors.js';
-import { CookieJar } from '../cookies.js';
-import { followRedirects } from '../http.js';
+import { CookieJar } from '@meowfilm/runtime-bridge/cookies';
+import { VIDEO_FILE_PATTERN as video, active, requireRecord as record, httpAddress as url, joinPath, fileSize, requestJSON, requestText, followRedirects, delay } from './shared.js';
 import { parseJSON, text } from '../values.js';
 
 const cloud = 'https://cloud.189.cn';
 const authOrigin = 'https://open.e.189.cn';
 const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36';
-const video = /\.(?:mp4|mkv|mov|iso|flv|ts|m2ts|avi|wmv|rmvb|webm|m4v|mpg|mpeg)$/i;
 const pageSize = 200;
 const authFailureCodes = new Set(['-2', '-10101', '-10102', '-10103', '-10104', '10002', '10003']);
 
-function active(ctx) {
-  if (ctx.signal?.aborted) throw new PanError('CANCELLED');
-}
-
-function record(value) {
-  requireValue(value !== null && typeof value === 'object' && !Array.isArray(value), 'UPSTREAM_FORMAT');
-  return value;
-}
-
-function url(value, base, code = 'UPSTREAM_FORMAT') {
-  try {
-    const result = new URL(value, base);
-    requireValue(['https:', 'http:'].includes(result.protocol), code);
-    return result;
-  } catch {
-    throw new PanError(code);
-  }
-}
 
 function identity(value) {
   const result = text(value).trim();
@@ -45,10 +26,6 @@ function clientType(value) {
   if (typeof value === 'number') return String(Math.trunc(value));
   const raw = text(value).trim();
   return /^[+-]?\d+$/.test(raw) ? BigInt(raw).toString() : '10020';
-}
-
-function joinPath(parent, name) {
-  return `${parent === '/' ? '' : parent}/${name}`;
 }
 
 function resultOK(value) {
@@ -111,9 +88,8 @@ async function ensureCookie(ctx) {
 async function api(ctx, path, query, { mode, referer = `${cloud}/` } = {}) {
   const target = new URL(path, cloud);
   target.search = new URLSearchParams(query).toString();
-  for (let attempt = 0; ; attempt++) {
+  const sendApiRequest = async cookie => {
     active(ctx);
-    const cookie = await ensureCookie(ctx);
     const response = await ctx.http.request({
       url: target.href, method: 'GET', signal: ctx.signal,
       headers: { 'User-Agent': ua, Accept: 'application/json;charset=UTF-8', 'Accept-Encoding': 'identity', Referer: referer, Cookie: cookie },
@@ -133,11 +109,17 @@ async function api(ctx, path, query, { mode, referer = `${cloud}/` } = {}) {
       ? (!httpOK || parseError || mode === 'streaming' ? response.body.toString('utf8')
         : [code, value.res_message, ...(mode ? [value.resMessage] : [])].map(text).join(' '))
       : '';
+    return { response, value, parseError, httpOK, code, success, failed, message };
+  };
+  const usedCookie = await ensureCookie(ctx);
+  let result = await sendApiRequest(usedCookie);
+  if (result.failed && (result.response.status === 401 || /invalidsessionkey|usersessionbo is null|session expired|session失效|会话失效/i.test(result.message)) && canLogin(ctx.credentials)) {
+    const cookie = ctx.credentials.cookie !== usedCookie ? ctx.credentials.cookie : (await ctx.refresh(), ctx.credentials.cookie);
+    result = await sendApiRequest(cookie);
+  }
+  {
+    const { response, value, parseError, httpOK, code, success, failed, message } = result;
     if (failed && (response.status === 401 || /invalidsessionkey|usersessionbo is null|session expired|session失效|会话失效/i.test(message))) {
-      if (attempt === 0 && canLogin(ctx.credentials)) {
-        await ctx.refresh();
-        continue;
-      }
       throw new PanError('AUTH_REQUIRED');
     }
     if (failed && /captcha|验证码|validatecode|challenge/i.test(message)) {
@@ -193,13 +175,6 @@ function encrypt(publicKey, value) {
   } catch {
     throw new PanError('UPSTREAM_FORMAT');
   }
-}
-
-function size(value) {
-  if (value === undefined || value === null) return {};
-  const raw = text(value);
-  requireValue(/^\d+$/.test(raw), 'UPSTREAM_FORMAT');
-  return { size: BigInt(raw) <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(raw) : raw };
 }
 
 async function mediaURL(ctx, value) {
@@ -291,7 +266,7 @@ export const tianyi = {
       files.push({
         name: item.name, rawName: item.name, path,
         playId: `${fileId}*${parsed.id}*${shareId}*${parsed.password}***${item.name}`,
-        ...size(item.size),
+        ...(item.size === undefined ? {} : { size: fileSize(item.size) }),
       });
     };
     if (info.isFolder === false || info.isFolder === 0 || info.isFolder === '0' || info.isFolder === 'false') {

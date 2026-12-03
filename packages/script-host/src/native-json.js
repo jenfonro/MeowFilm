@@ -127,7 +127,6 @@ export class NativeJsonProgram {
           if (!engine) {
             engine = NativeEngine.create({
               source: this.#source,
-              maxHeapBytes: 64 * 1024 * 1024, maxStackBytes: 512 * 1024,
               allowDeadlineControl: this.#allowDeadlineControl,
               timeoutMs: entry.timeoutMs, cleanupTimeoutMs: 1,
               onEvent: (eventName, eventValue) => {

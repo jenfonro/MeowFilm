@@ -5,7 +5,6 @@ import { isDeepStrictEqual } from 'node:util';
 import { readFileSync, existsSync, mkdirSync, statSync, rmSync } from 'node:fs';
 import { resolve, join, isAbsolute } from 'node:path';
 import { parse } from 'acorn';
-import { ScriptHost } from './host.js';
 import { WorkerSession, workerResult } from './worker-session.js';
 import { CatStorage, catConfig, catConfigNodes } from './cat-storage.js';
 import { CatNativeSettings } from './cat-native-settings.js';
@@ -45,15 +44,16 @@ function normalizeCatConfig(input) {
   requireValue(value && typeof value === 'object' && !Array.isArray(value));
   return value;
 }
-function createStandaloneCatSettings(dataRoot) {
-  const storage = new CatStorage(dataRoot, 'standalone');
-  const store = {
+function createStandaloneCatSettings(dataRoot, openDatabase) {
+  const storage = new CatStorage(dataRoot, 'standalone', openDatabase);
+    const store = {
     value: storage.value,
     ready: storage.ready.then(value => { store.value = value; }),
     read: () => cloneJSONValue(storage.value),
     reload: async () => { await storage.reload(); return cloneJSONValue(storage.value); },
     publish: value => { store.value = cloneJSONValue(value); },
-    save: change => storage.save(value => jsonShape(change(cloneJSONValue(value)))),
+    saveStandaloneConfig: value => storage.saveStandaloneConfig(value),
+    saveInstallations: value => storage.saveInstallations(value),
     close: () => storage.close(),
   };
   return store;
@@ -86,14 +86,20 @@ async function downloadCatSource(url, { signal, timeoutMs, debug } = {}) {
 /** Shared execution owner. A platform may supply native source intent; actual
  * source files, installation facts, sandbox and routing remain in this package. */
 export class CatRuntime {
-  constructor({ dataRoot, onDiagnostic, onScriptError, onNetwork, limits, configuration, accounts, debug } = {}) {
+  constructor({ dataRoot, openDatabase, onDiagnostic, onScriptError, onNetwork, limits, configuration, accounts, debug } = {}) {
     requireValue(typeof dataRoot === 'string' && isAbsolute(dataRoot));
     this.productRoot = resolve(dataRoot);
+    requireValue(typeof openDatabase === 'function');
+    this.openDatabase = openDatabase;
     this.dataRoot = join(this.productRoot, 'cat');
     this.onDiagnostic = onDiagnostic; this.onScriptError = onScriptError;
     this.configuration = configuration;
     this.readyPromise = null;
     this.onNetwork = onNetwork; this.limits = limits;
+    this.catLimits = Object.freeze({ initTimeoutMs: 60_000, requestTimeoutMs: 60_000,
+      cleanupTimeoutMs: 3_000, ...this.limits });
+    this.states = new Map();
+    this.initializingWorkers = new Map();
     this.debug = debug ?? null;
     this.sessions = new Map(); this.snapshots = new Map(); this.proxies = new Map();
     this.candidates = new Map();
@@ -107,7 +113,6 @@ export class CatRuntime {
     this.proxyCloseFailures = new WeakMap();
     this.proxyCloseFailure = null;
     this.transactions = new Map(); this.pending = new Set(); this.closed = false;
-    this.settled = new Set();
     this.initialStartSignal = new AbortController();
     this.initialization = null;
     this.applied = new Map();
@@ -166,14 +171,10 @@ export class CatRuntime {
         mkdirSync(this.dataRoot, { recursive: true });
         this.sourcesRoot = join(this.dataRoot, 'sources');
         mkdirSync(this.sourcesRoot, { recursive: true });
-        this.settings = this.configuration ? new CatNativeSettings(this.productRoot, this.configuration)
-          : createStandaloneCatSettings(this.productRoot);
+        this.settings = this.configuration ? new CatNativeSettings(this.productRoot, this.configuration, this.openDatabase)
+          : createStandaloneCatSettings(this.productRoot, this.openDatabase);
         await this.settings.ready;
         requireValue(!this.closed, 'HOST_CLOSED');
-        this.host = new ScriptHost({ adapters: {
-          cat: input => this.workerSession(input),
-        }, onDiagnostic: this.onDiagnostic,
-        onScriptError: this.onScriptError, limits: this.limits, debug: this.debug });
         this.aggregatePort = 0;
     })();
   }
@@ -183,6 +184,42 @@ export class CatRuntime {
     if (!this.initialization) this.initialization = this.apply(this.settings.read(), { background: true });
     await this.initialization;
     return this.statusSnapshot();
+  }
+  hostState(installationId) {
+    return this.states.get(installationId) ?? null;
+  }
+  async startWorkerSession(id, spec, source, { contentHash, signal } = {}) {
+    contentHash ??= hash(Buffer.from(source, 'utf8'));
+    const generation = Math.max(1, Number(spec.sourceRevision || spec.inputRevision || 1));
+    const version = spec.version ?? '0.0.0';
+    const candidate = this.workerSession({ installationId: id, generation,
+      revision: { source, version, protocol: 'cat', hash: contentHash,
+        config: catConfig(spec), metadata: {}, protocolOptions: {}, permissions: { storage: [] } },
+      limits: this.catLimits, onDiagnostic: this.onDiagnostic, onScriptError: this.onScriptError,
+      startSignal: signal });
+    const state = { state: 'initializing', enabled: true, generation, version,
+      contentHash, capabilities: {}, lastFailure: null };
+    this.initializingWorkers.set(id, candidate);
+    this.states.set(id, state);
+    try {
+      await candidate.start({ signal });
+      requireValue(!signal?.aborted, 'CANCELLED');
+      await candidate.activate({ signal });
+      requireValue(!signal?.aborted, 'CANCELLED');
+      this.states.set(id, { ...state, state: 'ready', capabilities: candidate.capabilities ?? {} });
+      return candidate;
+    } catch (error) {
+      await this.stopWorker(candidate).catch(() => {});
+      this.states.set(id, { ...state, state: 'failed', lastFailure: safeError(error).code });
+      throw error;
+    } finally {
+      if (this.initializingWorkers.get(id) === candidate) this.initializingWorkers.delete(id);
+    }
+  }
+  disableState(id, spec) {
+    this.states.set(id, { state: 'disabled', enabled: false, generation: 0,
+      version: spec.version ?? '0.0.0', contentHash: spec.sourceHash ?? null,
+      capabilities: {}, lastFailure: null });
   }
   serial(installationId, body) {
     requireValue(!this.closed, 'HOST_CLOSED');
@@ -282,6 +319,10 @@ export class CatRuntime {
           this.workers.delete(session);
         }
         if (this.sessions.get(session.installationId) !== session) return;
+        const state = this.states.get(session.installationId);
+        if (state?.generation === session.generation && state.state === 'ready')
+          this.states.set(session.installationId, { ...state, state: 'failed',
+            lastFailure: session.failure?.code ?? 'STALE_SESSION' });
         this.sessions.delete(session.installationId);
         this.snapshots.delete(session.installationId);
         this.sweepProxies();
@@ -347,7 +388,6 @@ export class CatRuntime {
   queueAccountSync(session, { provider, credentials }, { signal, automatic = false } = {}) {
     requireValue(this.accounts || credentials !== null && typeof credentials === 'object' && !Array.isArray(credentials));
     const input = this.accounts ? null : cloneJSONValue(credentials);
-    provider = provider === '189' ? 'tianyi' : provider === '139' ? 'yidong' : provider;
     let state = this.accountSync.get(session);
     if (!state) {
       state = { tail: Promise.resolve(), records: new Map(), savedRevisions: new Map() };
@@ -434,8 +474,7 @@ export class CatRuntime {
         });
         if (!session.live) {
           this.failures.set(session.installationId, code);
-          try { await this.stopWorker(session); }
-          finally { this.settled.add(session.installationId); }
+          await this.stopWorker(session);
         }
         throw error;
       }
@@ -550,14 +589,13 @@ export class CatRuntime {
   }
   publishSettingsSnapshot(next) {
     const aggregate = { port: this.aggregatePort };
-    const sessions = new Set([...(this.host?.initializingSessions?.() ?? []),
+    const sessions = new Set([...this.initializingWorkers.values(),
       ...this.sessions.values(), ...this.candidates.values()]);
     for (const session of sessions) {
       // Guest caches contain responses produced by this execution mode. Retire
       // that execution before publishing another mode, rather than changing
       // the meaning of its cached tokens and file IDs in place.
       if (!this.sessionRoutingMatches(session, next)) {
-        this.settled.delete(session.installationId);
         if (!session.stopRequested) {
           const stopping = session.stop(fault('STALE_SESSION'));
           this.pending.add(stopping);
@@ -573,7 +611,7 @@ export class CatRuntime {
     }
   }
   limit(name) {
-    return this.limits?.[name] ?? this.host.limits[name];
+    return this.catLimits[name];
   }
   sourcePath(sourceHash) {
     requireValue(typeof sourceHash === 'string' && /^[a-f0-9]{64}$/.test(sourceHash), 'CORRUPT_STORAGE');
@@ -592,7 +630,7 @@ export class CatRuntime {
       requireValue(/^[a-f0-9]{64}$/.test(sourceHash), 'CORRUPT_STORAGE');
       if (this.configuration && this.settings.read().scripts.some(script => script.localHash === sourceHash)) return;
       const file = this.sourcePath(sourceHash);
-      rmSync(file, { maxRetries: 3, retryDelay: 100 });
+      rmSync(file);
     } catch (error) {
       if (error.code === 'ENOENT') return;
       throw safeError(error, 'STORAGE_ERROR');
@@ -620,11 +658,9 @@ export class CatRuntime {
         let failure;
         try { await this.stopInstance(installationId); }
         catch (error) { failure = safeError(error, 'SERVICE_ERROR'); }
-        try { if (state) await this.host.uninstall(installationId); }
-        catch (error) { failure ??= safeError(error, 'SERVICE_ERROR'); }
+        this.states.delete(installationId);
         this.applied.delete(installationId); this.failures.delete(installationId);
         this.sessions.delete(installationId); this.snapshots.delete(installationId);
-        this.settled.delete(installationId);
         if (![...this.workers].some(worker => worker.installationId === installationId &&
           (worker.worker || worker.live))) {
           try { removePrivateVolume(this.dataRoot, installationId); }
@@ -659,7 +695,6 @@ export class CatRuntime {
       for (const id of ids) {
         const spec = next.scripts.find(value => value.installationId === id);
         if (!spec?.enabled) { await applyOne(id); continue; }
-        this.settled.delete(id);
         this.serial(id, () => applyOne(id)).finally(() => this.sweepProxies()).catch(() => {});
       }
     } else {
@@ -681,7 +716,6 @@ export class CatRuntime {
       return this.applyConfiguredSource(spec, signal);
     }
     const id = spec.installationId;
-    this.settled.delete(id);
     this.candidateSpecs.set(id, spec);
     try {
       requireValue(typeof spec.enabled === 'boolean', 'CORRUPT_STORAGE');
@@ -690,21 +724,19 @@ export class CatRuntime {
       await this.stopInstance(id);
       requireValue(!signal?.aborted, 'CANCELLED');
       if (!spec.enabled) {
+        this.disableState(id, spec);
         this.failures.delete(id);
         return;
       }
       const source = decodeSource(this.readSource(spec.sourceHash));
-      if (existing) await this.host.update(id, { source,
-        config: catConfig(spec), version: spec.version }, { signal });
-      else await this.host.install({ ...spec, config: catConfig(spec), source, protocol: 'cat', enabled: false }, { signal });
-      await this.host.enable(id, { signal });
+      await this.startWorkerSession(id, spec, source, { contentHash: spec.sourceHash, signal });
       const sites = this.hostSites(id);
       if (!same(sites, spec.sites)) {
-        const next = await this.settings.save(value => ({ ...value, scripts: value.scripts.map(script => {
+        const next = await this.settings.saveInstallations({ upserts: this.settings.read().scripts.map(script => {
           if (script.installationId !== id) return script;
           requireValue(sameExecution(script, spec), 'STORAGE_CONFLICT');
           return { ...script, sites };
-        }) }));
+        }), orderedIds: this.settings.read().scripts.map(script => script.installationId) });
         spec.sites = sites;
         this.settings.publish(next);
         this.publishSettingsSnapshot(next);
@@ -714,7 +746,6 @@ export class CatRuntime {
     finally {
       this.publishCandidate(id);
       this.candidateSpecs.delete(id);
-      this.settled.add(id);
       this.applied.set(id, spec);
     }
   }
@@ -737,7 +768,6 @@ export class CatRuntime {
     const id = spec.installationId, scope = new ResourceScope(signal);
     const task = { installationId: id, scope, restore: false };
     this.managementTasks.add(task);
-    this.settled.delete(id);
     try {
       await this.stopInstance(id);
       scope.assertOpen();
@@ -759,28 +789,23 @@ export class CatRuntime {
         await this.saveSpec(current, { ...current, updateState: 'failed', updateError: code });
         this.failures.set(id, code);
         this.applied.set(id, current);
-        this.settled.add(id);
       }
     } finally {
       this.managementTasks.delete(task);
       scope.close();
     }
   }
-  hostState(installationId) {
-    try { return this.host.get(installationId); }
-    catch (error) {
-      if (safeError(error).code === 'NOT_FOUND') return null;
-      throw error;
-    }
-  }
-  stopInitializingSessions() {
-    this.host?.stopInitializingSessions?.();
-    this.initialStartSignal.abort(fault('HOST_CLOSED'));
-  }
   captureInitialization(installationId) {
     identifier(installationId);
     requireValue(!this.closed, 'HOST_CLOSED');
-    return this.host?.captureInitialization(installationId) ?? (() => {});
+    const worker = this.initializingWorkers.get(installationId);
+    return () => {
+      if (worker) {
+        const stopping = this.stopWorker(worker);
+        this.pending.add(stopping);
+        stopping.finally(() => this.pending.delete(stopping)).catch(() => {});
+      }
+    };
   }
   async refresh({ signal, onSettingsPublished } = {}) {
     requireValue(signal === undefined || signal instanceof AbortSignal);
@@ -796,7 +821,6 @@ export class CatRuntime {
       if (!sameExecution(previousSettings.get(id), diskScripts.get(id))) {
         this.cancelManagement(id, fault('STALE_SESSION'));
         this.captureInitialization(id)();
-        if (this.configuration) this.settled.delete(id);
       }
     }
     // Publishing settings also updates gateway/worker snapshots. It does not
@@ -864,8 +888,9 @@ export class CatRuntime {
   }
   async stopInstance(installationId) {
     let failure;
-    if (!this.closed && this.hostState(installationId)) {
-      try { await this.host.disable(installationId); }
+    const initializing = this.initializingWorkers.get(installationId);
+    if (initializing) {
+      try { await this.stopWorker(initializing); }
       catch (error) { failure = error; }
     }
     // Worker failure can detach the public session before its thread exits.
@@ -874,6 +899,8 @@ export class CatRuntime {
       if (worker.installationId !== installationId) continue;
       try { await this.stopWorker(worker); } catch (error) { failure ??= error; }
     }
+    const state = this.states.get(installationId);
+    if (state) this.disableState(installationId, { version: state.version, sourceHash: state.contentHash });
     if (failure) throw failure;
   }
   cancelManagement(installationId, reason = fault('CANCELLED')) {
@@ -942,13 +969,13 @@ export class CatRuntime {
   async saveSpec(previous, spec) {
     let next, failure;
     try {
-      next = await this.settings.save(value => {
-        const current = value.scripts.find(script => script.installationId === spec.installationId);
+      const value = this.settings.read();
+      const current = value.scripts.find(script => script.installationId === spec.installationId);
         requireValue(same(current, previous), 'STORAGE_CONFLICT');
-        return { ...value, scripts: current
-          ? value.scripts.map(script => script.installationId === spec.installationId ? spec : script)
-          : [...value.scripts, spec] };
-      });
+      const scripts = current
+        ? value.scripts.map(script => script.installationId === spec.installationId ? spec : script)
+        : [...value.scripts, spec];
+      next = await this.settings.saveInstallations({ upserts: [spec], orderedIds: scripts.map(script => script.installationId) });
     } catch (error) {
       next = this.settings.read();
       if (!same(next.scripts.find(script => script.installationId === spec.installationId), spec)) throw error;
@@ -1111,14 +1138,11 @@ export class CatRuntime {
       await this.stopInstance(installationId);
       task.scope.assertOpen();
       if (!previous) removePrivateVolume(this.dataRoot, installationId);
-      if (this.hostState(installationId)) await this.host.update(installationId, { source,
-        contentHash: spec.sourceHash, config: catConfig(spec), version: spec.version }, { signal: task.scope.signal });
-      else await this.host.install({ ...spec, config: catConfig(spec), source, contentHash: spec.sourceHash, protocol: 'cat', enabled: false }, { signal: task.scope.signal });
-      task.scope.assertOpen();
       if (spec.enabled) {
-        await this.host.enable(installationId, { signal: task.scope.signal });
+        await this.startWorkerSession(installationId, spec, source,
+          { contentHash: spec.sourceHash, signal: task.scope.signal });
         spec.sites = this.hostSites(installationId);
-      }
+      } else this.disableState(installationId, spec);
       task.scope.assertOpen();
       requireValue(!this.closed, 'HOST_CLOSED');
       const now = Date.now();
@@ -1160,17 +1184,15 @@ export class CatRuntime {
           }
           if (!this.closed && (!this.configuration || task.restore)) {
             if (previous && previousSource !== null) {
-              if (this.hostState(installationId)) await this.host.update(installationId, {
-                source: previousSource, config: catConfig(previous), version: previous.version });
-              else await this.host.install({ ...previous, config: catConfig(previous), source: previousSource, protocol: 'cat', enabled: false });
               if (previous.enabled && task.restore) {
                 const recovery = task.recovery = new ResourceScope();
-                try { await this.host.enable(installationId, { signal: recovery.signal }); }
+                try { await this.startWorkerSession(installationId, previous, previousSource,
+                  { contentHash: previous.sourceHash, signal: recovery.signal }); }
                 finally { task.recovery = null; recovery.close(); }
-              }
+              } else this.disableState(installationId, previous);
               this.failures.delete(installationId);
             } else {
-              if (this.hostState(installationId)) await this.host.uninstall(installationId);
+              this.states.delete(installationId);
               if (previous?.enabled) this.failures.set(installationId, 'CORRUPT_STORAGE');
             }
           }
@@ -1186,7 +1208,6 @@ export class CatRuntime {
         this.applied.set(installationId, spec);
         this.failures.delete(installationId);
       }
-      this.settled.add(installationId);
       this.replacements.delete(installationId);
       this.candidateSpecs.delete(installationId);
       this.publishCandidate(installationId);
@@ -1248,8 +1269,11 @@ export class CatRuntime {
     return this.manage(installationId, signal, async task => {
       requireValue(this.settings.read().scripts.some(script => script.installationId === installationId), 'NOT_FOUND');
       let next, failure;
-      try { next = await this.settings.save(value => ({ ...value, scripts: value.scripts.map(script =>
-        script.installationId === installationId ? { ...script, enabled } : script) })); }
+      try {
+        const scripts = this.settings.read().scripts.map(script =>
+          script.installationId === installationId ? { ...script, enabled } : script);
+        next = await this.settings.saveInstallations({ upserts: scripts.filter(script => script.installationId === installationId), orderedIds: scripts.map(script => script.installationId) });
+      }
       catch (error) {
         if (error.code !== 'COMMIT_UNKNOWN') throw error;
         next = this.settings.read(); failure = error;
@@ -1264,8 +1288,10 @@ export class CatRuntime {
   async uninstall(installationId, { signal } = {}) {
     return this.manage(installationId, signal, async task => {
       let next, failure;
-      try { next = await this.settings.save(value => ({ ...value,
-        scripts: value.scripts.filter(script => script.installationId !== installationId) })); }
+      try {
+        const scripts = this.settings.read().scripts.filter(script => script.installationId !== installationId);
+        next = await this.settings.saveInstallations({ removedIds: [installationId], orderedIds: scripts.map(script => script.installationId) });
+      }
       catch (error) {
         if (error.code !== 'COMMIT_UNKNOWN') throw error;
         next = this.settings.read(); failure = error;
@@ -1285,7 +1311,7 @@ export class CatRuntime {
     const session = this.sessions.get(installationId);
     if (session && (!session.live || !this.sessionRoutingMatches(session))) return true;
     if (this.configuration && spec.loadedIdentity !== spec.inputIdentity) return true;
-    if (!this.settled.has(installationId) || !state) return true;
+    if (!state || state.state === 'initializing') return true;
     if (!state.enabled) return false;
     return state.state === 'ready' && !snapshot;
   }
@@ -1301,7 +1327,7 @@ export class CatRuntime {
       : this.starting(installationId, state, snapshot) ? 'starting'
         : !state ? 'disabled'
           : !state.enabled ? 'disabled' : state.state;
-    return { installationId, generation: status === 'ready' ? state.generation : state?.generation ?? 0, state: status,
+    return { installationId, generation: status === 'ready' ? state.generation : 0, state: status,
       name: spec?.name ?? installationId, sourceType: spec?.sourceType ?? 'local',
       sourceUrl: spec?.sourceUrl ?? null, enabled: spec?.enabled ?? false,
       importedAt: spec?.importedAt ?? null, updatedAt: spec?.updatedAt ?? null,
@@ -1321,8 +1347,8 @@ export class CatRuntime {
     requireValue(this.settings.value.scripts.find(script =>
       script.installationId === installationId)?.enabled !== false, 'DISABLED');
     requireValue(!this.starting(installationId), 'STARTING');
-    const state = this.host.get(installationId), snapshot = this.snapshots.get(installationId);
-    requireValue(state.state === 'ready' && snapshot, 'DISABLED');
+    const state = this.hostState(installationId), snapshot = this.snapshots.get(installationId);
+    requireValue(state?.state === 'ready' && snapshot, 'DISABLED');
     requireValue(generation === undefined || state.generation === generation, 'STALE_SESSION');
     const session = this.sessions.get(installationId);
     requireValue(session, 'DISABLED');
@@ -1343,7 +1369,8 @@ export class CatRuntime {
     assertCurrent();
     let result;
     // Both successful and failed receipts must still belong to this session.
-    try { result = await this.host.invoke(target, options); }
+    try { result = await session.invoke(target,
+      { ...options, timeoutMs: options?.timeoutMs ?? this.catLimits.requestTimeoutMs }); }
     finally { assertCurrent(); }
     return result;
   }
@@ -1376,11 +1403,10 @@ export class CatRuntime {
       installations: this.sessions.size,
       totalWorkers: this.workers.size,
       liveWorkers,
-      readyWorkers: this.host?.list().filter(entry => entry.state === 'ready').length ?? 0,
+      readyWorkers: [...this.states.values()].filter(entry => entry.state === 'ready').length,
       activeProxies: this.proxies.size,
       pendingRequests: this.pending.size,
       failures: this.failures.size,
-      host: this.host?.stats?.() ?? null,
     };
   }
   async close() {
@@ -1395,31 +1421,27 @@ export class CatRuntime {
         task.scope.close(fault('HOST_CLOSED'));
         task.recovery?.close(fault('HOST_CLOSED'));
       }
-      this.stopInitializingSessions();
-      const host = this.host;
-      const hostClosing = Promise.resolve().then(() => host?.close()).then(
-        result => ({ result }),
-        error => ({ error: safeError(error, 'SERVICE_ERROR') }),
-      );
+      this.initialStartSignal.abort(fault('HOST_CLOSED'));
+      for (const worker of this.initializingWorkers.values()) {
+        const stopping = this.stopWorker(worker);
+        this.pending.add(stopping);
+        stopping.finally(() => this.pending.delete(stopping)).catch(error => {
+          failure ??= safeError(error, 'SERVICE_ERROR');
+        });
+      }
       // Stop workers before waiting for serialized runtime work that may be
       // waiting on one of those workers to initialize or answer an RPC.
+      const workersClosing = Promise.all([...this.workers].map(worker =>
+        this.stopWorker(worker).catch(error => { failure ??= safeError(error, 'SERVICE_ERROR'); })));
       await Promise.allSettled([this.initialization, this.gatewayPending, ...this.pending, ...this.accountTasks]);
       await this.readyPromise?.catch(() => {});
-      try {
-        const outcome = await hostClosing;
-        if (outcome.error) failure ??= outcome.error;
-        const result = outcome.result;
-        if (result?.cleanupComplete === false) {
-          const timedOut = result.pendingAdapterTasks > 0 ||
-            result.cleanupIssues?.some(issue => issue.code === 'TIMEOUT');
-          failure ??= fault(timedOut ? 'TIMEOUT' : 'SERVICE_ERROR');
-        }
-      } catch (error) { failure ??= safeError(error, 'SERVICE_ERROR'); }
+      await workersClosing;
       for (const worker of this.workers) {
         try { await this.stopWorker(worker); }
         catch (error) { failure ??= safeError(error, 'SERVICE_ERROR'); }
       }
       await proxyClosing;
+      try { await this.downloadSource?.close?.(); } catch (error) { failure ??= error; }
       this.sessions.clear();
       this.candidates.clear();
       this.candidateSpecs.clear(); this.replacements.clear();
@@ -1433,13 +1455,13 @@ export class CatRuntime {
       this.serverCloseFailure = null;
       this.proxies.clear();
       this.applied.clear(); this.failures.clear();
-      this.settled.clear();
+      this.states.clear(); this.initializingWorkers.clear();
       this.accountSavedListeners.clear(); this.stateChangedListeners.clear(); this.accounts = null;
       this.transactions.clear(); this.pending.clear();
       this.initialization = null;
       this.readyPromise = null;
       try { await this.settings?.close(); } catch (error) { failure ??= error; }
-      this.host = null; this.settings = null;
+      this.settings = null;
       this.onDiagnostic = null; this.onScriptError = null; this.onNetwork = null;
       if (failure) throw failure;
     })();

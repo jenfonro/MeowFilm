@@ -8,7 +8,7 @@
     "node": "^18.20.4 || ^24.0.0"
   },
   "exports": {
-    ".": "./src/engine/database.js",
+    ".": "./src/engine/host.js",
     "./native": "./src/native-storage.js",
     "./schema": "./src/schema/loader.js",
     "./values": "./src/values/value-nodes.js",

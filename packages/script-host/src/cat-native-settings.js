@@ -17,8 +17,8 @@ const sameInput = (a, b) => inputKeys.filter(key => a.sourceType === 'network'
 
 /** Native owns source intent; only runtime installation facts are persisted here. */
 export class CatNativeSettings {
-  constructor(dataRoot, configuration) {
-    this.storage = new CatStorage(dataRoot, 'native');
+  constructor(dataRoot, configuration, openDatabase) {
+    this.storage = new CatStorage(dataRoot, 'native', openDatabase);
     this.configuration = configuration;
     this.value = empty();
     this.ready = this.storage.ready.then(() => { this.value = this.read(); });
@@ -46,32 +46,18 @@ export class CatNativeSettings {
     return this.read();
   }
   publish(value) { this.value = clone(value); }
-  async save(change) {
-    await this.storage.save(latest => {
-      const inputs = this.inputs();
-      const current = { ...inputs, scripts: inputs.scripts.map(input => {
-        const installed = latest.scripts.find(fact => fact.installationId === input.installationId);
-        return { sourceHash: null, version: '0.0.0', loadedIdentity: null,
-          importedAt: null, updatedAt: null, updateState: 'idle', updateError: null, sites: [],
-          ...installed, ...input, inputIdentity: identity(input) };
-      }) };
-      const next = change(clone(current));
-      requireValue(next.scripts.length === current.scripts.length && next.scripts.every(script =>
-        current.scripts.some(input => sameInput(input, script))), 'PERMISSION_DENIED');
-      for (const script of next.scripts) {
-        const installed = Object.fromEntries(factsKeys.filter(key => script[key] !== undefined).map(key => [key, script[key]]));
-        const index = latest.scripts.findIndex(value => value.installationId === script.installationId);
-        if (index < 0) latest.scripts.push(installed);
-        else latest.scripts[index] = installed;
-      }
-      return latest;
-    });
+  async saveInstallations({ upserts = [], removedIds = [], orderedIds }) {
+    await this.ready;
+    const inputs = this.inputs();
+    requireValue(upserts.every(script => inputs.scripts.some(input => sameInput(input, script))), 'PERMISSION_DENIED');
+    const facts = upserts.map(script => Object.fromEntries(factsKeys.filter(key => script[key] !== undefined).map(key => [key, script[key]])));
+    await this.storage.saveInstallations({ upserts: facts, removedIds, orderedIds });
     return this.read();
   }
   async prune(installationId) {
     requireValue(!this.inputs().scripts.some(script => script.installationId === installationId), 'STORAGE_CONFLICT');
-    await this.storage.save(facts => ({ ...facts,
-      scripts: facts.scripts.filter(script => script.installationId !== installationId) }));
+    const scripts = this.storage.value.scripts.filter(script => script.installationId !== installationId);
+    await this.storage.saveInstallations({ removedIds: [installationId], orderedIds: scripts.map(script => script.installationId) });
   }
   close() { return this.storage.close(); }
 }

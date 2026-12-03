@@ -1,22 +1,7 @@
 import { cloneJSONValue } from '@meowfilm/runtime-bridge/json';
+import { cleanKeywordFallback } from '@meowfilm/film-rules/text';
+import { normalizeDoubanImageURL } from './douban-image.js';
 import { checkSource, clone, isIdentifier, normalizeWorkKey, object, requireValue, resultDetailId, text, workTargetId } from './identity.js';
-
-function cleanKeywordFallback(title, kind) {
-  let base = text(title)
-    .replace(/[（(]\s*(?:18|19|20|21)\d{2}\s*[)）]\s*$/, '')
-    .trim();
-  if (!base) return '';
-  if (kind === 'movie') return base;
-  base = base
-    .replace(/第\s*(?:\d+|[０-９]+|[一二三四五六七八九十百千两零〇]+)\s*(?:季|部|篇)/gi, ' ')
-    .replace(/(?:^|\s)(?:\d+|[０-９]+)\s*季(?![度节])/gi, ' ')
-    .replace(/\b(?:s|season)\s*\d{1,3}\b/gi, ' ')
-    .replace(/(?<!新)年\s*番\s*(?:\d+|[０-９]+|[一二三四五六七八九十百千两零〇]+)?/gi, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  const strippedDigits = base.replace(/^(.*(?:[^A-Za-z0-9\s]|\s))\s*0*[1-9]\d?\s*$/, '$1').trim();
-  return strippedDigits || base || text(title);
-}
 
 function formatScore(value) {
   const num = typeof value === 'number' ? value : Number(value);
@@ -26,9 +11,8 @@ function formatScore(value) {
 
 function pickDoubanPoster(record) {
   if (!object(record)) return '';
-  const pic = record.pic;
-  if (object(pic)) return text(pic.large) || text(pic.normal) || '';
-  return text(record.cover_url) || text(record.cover?.url) || text(record.poster) || '';
+  return text(record.cover?.image?.large?.url) || text(record.cover?.image?.normal?.url) ||
+    text(record.pic?.large) || text(record.pic?.normal) || text(record.cover_url) || text(record.poster) || '';
 }
 
 function pickTMDBLogo(metadata) {
@@ -38,6 +22,17 @@ function pickTMDBLogo(metadata) {
   const en = logos.find(item => item?.iso_639_1 === 'en');
   const chosen = zh ?? en ?? logos[0];
   return text(chosen?.file_path);
+}
+
+function normalizeCatalogPoster(value) {
+  const raw = text(value);
+  if (!raw) return '';
+  if (raw.startsWith('/v1/douban/images/')) return normalizeDoubanImageURL(raw);
+  const url = URL.parse(raw.startsWith('//') ? `https:${raw}` : raw);
+  if (url && /^img[a-z0-9-]*\.(?:(?:doubanio|douban)\.com|doubanio\.(?:cmliussss\.(?:net|com)|ee))$/i.test(url.hostname)) {
+    return normalizeDoubanImageURL(raw);
+  }
+  return raw;
 }
 
 function formatMinutes(value) {
@@ -76,7 +71,7 @@ export function createFilmCatalog() {
     const keyword = cleanKeywordFallback(title, kind) || title;
     const targetId = workTargetId(keyword);
     const year = parseYear(record);
-    const poster = provider === 'tmdb' ? text(record.poster_path) : pickDoubanPoster(record);
+  const poster = provider === 'tmdb' ? text(record.poster_path) : normalizeDoubanImageURL(pickDoubanPoster(record));
     const backdrop = provider === 'tmdb' ? text(record.backdrop_path) : '';
     const score = provider === 'tmdb'
       ? formatScore(record.vote_average)
@@ -134,7 +129,7 @@ export function createFilmCatalog() {
         sourceKind: card.sourceKind,
         title,
         subtitle: text(card.textBadge),
-        poster: text(card.poster),
+        poster: card.sourceKind === 'tmdb' ? text(card.poster) : normalizeCatalogPoster(text(card.poster)),
         backdrop: text(card.backdrop),
         score: '',
         textBadge: text(card.textBadge),
@@ -239,7 +234,7 @@ export function createFilmCatalog() {
     const kind = primary?.kind ?? fallbackKind ?? 'tv';
     const title = text(raw?.title ?? raw?.name) || text(doubanRaw?.title ?? doubanRaw?.name) || text(fallbackTitle);
     const poster = (tmdbRow ? text(tmdbRow.metadata?.poster_path) : '') ||
-      (doubanRow ? pickDoubanPoster(doubanRow.metadata) : '') ||
+      (doubanRow ? normalizeDoubanImageURL(pickDoubanPoster(doubanRow.metadata)) : '') ||
       text(fallbackPoster);
     const backdrop = (tmdbRow ? text(tmdbRow.metadata?.backdrop_path) : '') || poster;
     const logo = tmdbRow ? pickTMDBLogo(tmdbRow.metadata) : '';
@@ -319,7 +314,7 @@ export function createFilmCatalog() {
           id: `douban-cast:${person.id ?? idx}`,
           name: text(person.name),
           role: text(person.character ?? (Array.isArray(person.roles) ? person.roles[0] : '')),
-          avatar: text(person.avatar?.large ?? person.avatar?.normal ?? person.cover_url),
+          avatar: normalizeDoubanImageURL(text(person.avatar?.large ?? person.avatar?.normal ?? person.cover_url)),
         }))
         : [];
     const cast = castSource.filter(item => item.name);
@@ -377,7 +372,7 @@ export function createFilmCatalog() {
         keyword: cloned.keyword,
         title: cloned.title,
         subtitle: episodeText,
-        poster: cloned.poster ?? '',
+        poster: normalizeCatalogPoster(cloned.poster ?? ''),
         backdrop: '',
         score: '',
         textBadge: episodeText,
@@ -392,7 +387,6 @@ export function createFilmCatalog() {
   }
 
   return {
-    cleanKeywordFallback,
     buildCardFromMetadata,
     searchCards,
     metadata,

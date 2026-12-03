@@ -17,35 +17,37 @@ export async function assembleAppModules({
   settings = null,
   debug = null,
   platform,
+  openDatabase,
   sourceConfigurationOwner = 'runtime',
   onStage,
 }) {
+  if (typeof openDatabase !== 'function') throw new TypeError('openDatabase must be a function');
   const created = [];
   const own = module => (created.push(module), module);
   let stage = 'music';
   const mark = value => { stage = value; onStage?.(value); };
   try {
     mark('music');
-    const music = own(createMusicScriptModule({ dataRoot, debug }));
+    const music = own(createMusicScriptModule({ dataRoot, openDatabase, debug }));
     mark('pan');
-    const pan = own(createPanRuntimeModule({ dataRoot, ...(settings ? { store: settings.accounts('pan.accounts') } : {}), debug }));
+    const pan = own(createPanRuntimeModule({ dataRoot, openDatabase, ...(settings ? { store: settings.accounts('pan.accounts') } : {}), debug }));
     mark('cat');
     const cat = own(createCatScriptModule({ dataRoot,
       ...(settings ? { configuration: { read: () => settings.read('cat.sources'), reload: () => settings.reload('cat.sources') } } : {}),
-      accounts: pan.accounts, debug }));
+      accounts: pan.accounts, openDatabase, debug }));
     mark('source');
-    const source = own(createSourceRuntimeModule({ dataRoot, platform, configurationOwner: sourceConfigurationOwner, debug }));
+    const source = own(createSourceRuntimeModule({ dataRoot, openDatabase, platform, configurationOwner: sourceConfigurationOwner, debug }));
     mark('tmdb');
-    const tmdb = own(createTMDBDataModule({ dataRoot, nativeSettings: settings, debug }));
+    const tmdb = own(createTMDBDataModule({ dataRoot, openDatabase, nativeSettings: settings, debug }));
     mark('douban');
-    const douban = own(createDoubanDataModule({ dataRoot, nativeSettings: settings, debug }));
+    const douban = own(createDoubanDataModule({ dataRoot, openDatabase, nativeSettings: settings, debug }));
     mark('film');
     const film = own(createFilmPlaybackModule({ dataRoot, providers: Object.freeze({ cat: cat.port, source: source.port,
-      pan: pan.port, tmdb: tmdb.port, douban: douban.port }), nativeSettings: settings, debug }));
+      pan: pan.port, tmdb: tmdb.port, douban: douban.port }), nativeSettings: settings, openDatabase, debug }));
     mark('netease');
     const netease = own(createNeteaseTokenModule({ debug }));
     mark('music-platform');
-    const musicPlatform = own(createMusicPlatformModule({ dataRoot, tokenProvider: netease.tokenProvider, debug }));
+    const musicPlatform = own(createMusicPlatformModule({ dataRoot, openDatabase, tokenProvider: netease.tokenProvider, debug }));
     const modules = [music, cat, source, pan, tmdb, douban, film, netease, musicPlatform];
     const owners = new Map(modules.map(module => [module.id, module]));
     return { modules, owners, settingsChanged: settings ? createAppSettingsChanged(owners, settings, debug, platform) : undefined };

@@ -1,9 +1,34 @@
 import { isDeepStrictEqual } from 'node:util';
 import { fields, identity, requireValue } from './identity.js';
+import { formatQualityBadge, extractMaxEpisodeFromRemark, normalizeTitleKey } from './rules.js';
+
+export { formatQualityBadge, extractMaxEpisodeFromRemark, normalizeTitleKey };
 
 export const addressLifetime = 3 * 60_000;
-export const IDLE_SESSION_TTL_MS = 15 * 60_000;
 export const MAX_IDLE_SESSIONS = 24;
+
+export function createSessionRecord({ id, registryKey, sessionKey, targetId, keyword, fallbackTitle,
+  fallbackPoster, kind, year, requestedSeason, requestedEpisode, restoreOnly, rules: capturedRules,
+  sources: liveSources, playIntent }) {
+  return {
+    identity: { id, registryKey, sessionKey, targetId, keyword, fallbackTitle, fallbackPoster, kind, year,
+      requestedSeason, requestedEpisode, restoreOnly },
+    entry: { resolution: 'loading', initializationError: null, activeInit: null, initialization: null },
+    metadata: { tmdbSlot: null, doubanSlot: null, sources: [], views: new Map(), playbackSourceId: null,
+      error: null, activeTask: null },
+    browsing: { sourceId: null, lineId: null, season: requestedSeason ?? null, loading: true, refreshing: false,
+      loadingMoreEpisodes: false, error: null, userBrowsedSource: false, activeBrowse: null, browseWork: null },
+    candidates: { rules: capturedRules, sources: liveSources, noSources: false, results: [], resultKeys: new Set(),
+      items: new Map(), excluded: new Set(), search: new Map(), discoveryComplete: false, activeSearch: null },
+    playback: { stage: 'loading', error: null, errorStage: null, selectionError: null, reportError: null,
+      feedbackFailure: null, userSelected: false, playIntent, activePlayIntent: null, affinity: null,
+      currentSource: null, stopped: false, released: false, current: null, lastFailed: null,
+      constraint: { action: 'default' }, resumePosition: 0, resumeCandidateId: null, position: 0, duration: 0,
+      paused: false, shortVideo: false, previewEpisodes: false, reportQueue: Promise.resolve(), runActivity: null,
+      refreshResolution: false, activeResolution: null, resolutionWork: null },
+    sse: { attached: true, detachedAt: 0, sequence: 0, listeners: new Set() },
+  };
+}
 
 export const cancelled = error =>
   ['CLOSED', 'CANCELLED', 'STALE_ACCOUNT', 'STALE_SOURCE', 'STALE_SESSION', 'STALE_METADATA'].includes(error?.code);
@@ -46,35 +71,6 @@ export function replaceLine(result, detail, index, line) {
   const lines = [...detail.lines];
   lines[index] = line;
   return result.detail = { ...detail, lines };
-}
-
-export function extractMaxEpisodeFromRemark(textValue) {
-  const raw = typeof textValue === 'string' ? textValue.trim() : '';
-  if (!raw) return 0;
-  const mUp = /(?:更新至|更至|更)\s*(\d{1,5})\s*(?:集|话|回|期|EP|E)?/i.exec(raw);
-  if (mUp?.[1]) return Number.parseInt(mUp[1], 10) || 0;
-  const mRange = /(\d{1,4})\s*\/\s*(\d{1,4})/.exec(raw);
-  if (mRange?.[1] && mRange?.[2]) {
-    const left = Number.parseInt(mRange[1], 10) || 0;
-    const right = Number.parseInt(mRange[2], 10) || 0;
-    if (left > 0 && right >= left) return left;
-  }
-  const mFull = /(?:全|共)\s*(\d{1,4})\s*(?:集|话|回|期)/i.exec(raw);
-  if (mFull?.[1]) return Number.parseInt(mFull[1], 10) || 0;
-  return 0;
-}
-
-export function formatQualityBadge(rawQuality) {
-  if (typeof rawQuality !== 'string' || !rawQuality.trim()) return '';
-  switch (rawQuality.trim().toLowerCase()) {
-    case '8k': return '8K';
-    case '4k_hdr': return '4K·HDR';
-    case '4k_fps': return '4K·60帧';
-    case '4k': return '4K';
-    case '1080p': return '1080P';
-    case '720p': return '720P';
-    default: return rawQuality.trim();
-  }
 }
 
 export function panDisplayLabel(provider) {

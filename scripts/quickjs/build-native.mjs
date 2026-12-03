@@ -400,7 +400,10 @@ async function buildNative() {
   await run(process.execPath, [gyp, 'build', devdir, '--jobs', parallel], packageRoot, false, gypCache.environment);
   const sdkResult = await buildSourceSDK();
   const sdk = await artifact(pathOf(sdkResult.path));
+  const portableRealm = await artifact(pathOf(sdkResult.portableRealm.outputPath));
   if (sdk.path !== 'packages/script-host/build/Release/source-sdk.js') throw new Error('Unexpected source SDK output');
+  if (portableRealm.path !== 'packages/script-host/build/Release/portable-realm.js'
+      || portableRealm.sha256 !== sdkResult.portableRealm.sha256) throw new Error('Unexpected portable realm output');
   if (sdkResult.bytes !== sdk.bytes || sdkResult.sha256 !== sdk.sha256) {
     throw new Error('Source SDK output changed after bundling');
   }
@@ -443,7 +446,7 @@ async function buildNative() {
     schemaVersion: 1, abi: 1, napi: 8, platform: process.platform, arch: process.arch,
     sources: Object.fromEntries(Object.entries(policy.sources).map(([name, { version, commit, url, sha256 }]) =>
       [name, { version, commit, url, sha256 }])),
-    inputs, artifact: await artifact(policy.artifact.path), sdk,
+    inputs, artifact: await artifact(policy.artifact.path), sdk, portableRealm,
     nodeHeaders,
     nodeHeaderFiles: headers.inputs,
     sourceTrees: Object.fromEntries(Object.entries(policy.sources).map(([name, source]) =>

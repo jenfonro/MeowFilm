@@ -610,6 +610,6 @@ export function removePrivateVolume(dataRoot, installationId) {
   catch (error) { if (error.code === 'ENOENT') return false; throw error; }
   requireValue(!targetState.isSymbolicLink() &&
     inside(fs.realpathSync(volumes), fs.realpathSync(target)), 'PERMISSION_DENIED');
-  fs.rmSync(target, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  fs.rmSync(target, { recursive: true, force: true });
   return true;
 }

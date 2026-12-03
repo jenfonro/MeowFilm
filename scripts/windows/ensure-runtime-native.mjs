@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { nativeSourceInputs, nativeBuildScriptInputs } from '../quickjs/native-inputs.mjs';
 import {
-  NATIVE_POLICY_PATH, NATIVE_ARTIFACT_PATH, NATIVE_RECEIPT_PATH, SOURCE_SDK_PATH,
+  NATIVE_POLICY_PATH, NATIVE_ARTIFACT_PATH, NATIVE_RECEIPT_PATH, SOURCE_SDK_PATH, PORTABLE_REALM_PATH,
   STORAGE_ARTIFACT_PATH, STORAGE_RECEIPT_PATH, validateNativePolicy,
 } from '../quickjs/native-policy.mjs';
 
@@ -58,8 +58,9 @@ async function scriptHostNeedsBuild(root) {
     for (const directory of policy.inputDirectories) await inventory(root, directory, required);
     if (recorded.size !== receipt.inputs.length || required.some(path => !recorded.has(path))) return true;
     if (policy.patches.some(patch => recorded.get(patch.path) !== patch.sha256)) return true;
-    const inputs = [...receipt.inputs, receipt.artifact, receipt.sdk];
-    if (receipt.artifact?.path !== NATIVE_ARTIFACT_PATH || receipt.sdk?.path !== SOURCE_SDK_PATH) return true;
+    const inputs = [...receipt.inputs, receipt.artifact, receipt.sdk, receipt.portableRealm];
+    if (receipt.artifact?.path !== NATIVE_ARTIFACT_PATH || receipt.sdk?.path !== SOURCE_SDK_PATH
+        || receipt.portableRealm?.path !== PORTABLE_REALM_PATH) return true;
     return await filesStale(root, inputs);
   } catch { return true; }
 }

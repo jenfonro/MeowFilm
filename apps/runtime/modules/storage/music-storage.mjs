@@ -1,5 +1,3 @@
-import { isDeepStrictEqual } from 'node:util';
-import { openDatabase } from '@meowfilm/storage';
 import { upsert, nodeInserts, readOwnerRevision, commitOwnerRevision } from '@meowfilm/storage/statements';
 import { encodeValueNodes, decodeValueNodes } from '@meowfilm/storage/values';
 import { isRawJSON, rawJSON } from '@meowfilm/runtime-bridge/json';
@@ -23,16 +21,6 @@ function installationRow(row, position) {
     row.check?.checkedAt ?? null,
     row.check?.failure ?? null,
   ];
-}
-
-function installationHeaderEqual(a, b) {
-  return a.name === b.name && a.enabled === b.enabled &&
-    a.origin.kind === b.origin.kind && (a.origin.url ?? null) === (b.origin.url ?? null) &&
-    isDeepStrictEqual(a.current, b.current) && isDeepStrictEqual(a.previous, b.previous) &&
-    (a.declared?.contentHash ?? null) === (b.declared?.contentHash ?? null) &&
-    (a.check?.contentHash ?? null) === (b.check?.contentHash ?? null) &&
-    (a.check?.checkedAt ?? null) === (b.check?.checkedAt ?? null) &&
-    (a.check?.failure ?? null) === (b.check?.failure ?? null);
 }
 
 function declarationStatements(id, declared) {
@@ -73,10 +61,11 @@ function checkStatements(id, check) {
   return statements;
 }
 
-export function createMusicStorage(dataRoot) {
+export function createMusicStorage(dataRoot, openDatabase) {
   const database = openDatabase(dataRoot);
   const declarations = new WeakMap();
-  let previous = { schema: 1, revision: 0, installations: [] };
+  let revision = 0;
+  let batchStatements = null;
 
   async function load() {
     const [state, installations, sites, actions, qualities, checks, nodes] = await database.snapshot([
@@ -88,9 +77,10 @@ export function createMusicStorage(dataRoot) {
       { sql: 'SELECT installation_id,site_id,state,quality,sample,code FROM music_script_checks', rows: true },
       { sql: 'SELECT installation_id,site_id,node_id,parent_id,prop_key,item_index,kind,bool_value,int_value,real_value,text_value FROM music_script_declared_nodes ORDER BY installation_id,site_id,node_id', rows: true, maxRows: Number.MAX_SAFE_INTEGER },
     ]);
-    return previous = {
+    revision = state[0]?.revision ?? 0;
+    return {
       schema: 1,
-      revision: state[0]?.revision ?? 0,
+      revision,
       installations: installations.map(row => {
         const version = prefix => Object.fromEntries(versionKeys.map((key, index) => [key, row[prefix + '_' + versionColumns[index]]]));
         const declared = row.declared_hash === null ? null : { contentHash: row.declared_hash };
@@ -136,42 +126,41 @@ export function createMusicStorage(dataRoot) {
     return { contentHash: declared.contentHash, capabilities };
   }
 
-  async function save(next) {
-    const oldById = new Map(previous.installations.map((row, idx) => [row.id, { row, idx }]));
-    const nextIds = new Set(next.installations.map(row => row.id));
-    const statements = [commitOwnerRevision(OWNER, previous.revision)];
-
-    for (const [id] of oldById) {
-      if (!nextIds.has(id)) {
-        statements.push(
-          { sql: 'DELETE FROM music_script_kv_entries WHERE installation_id=?', params: [id] },
-          { sql: 'DELETE FROM music_script_installations WHERE installation_id=?', params: [id] },
-        );
-      }
+  async function transact(statements) {
+    if (batchStatements !== null) {
+      batchStatements.push(...statements);
+      return;
     }
-
-    for (let i = 0; i < next.installations.length; i++) {
-      const row = next.installations[i];
-      const old = oldById.get(row.id);
-      if (!old || old.idx !== i || !installationHeaderEqual(old.row, row)) {
-        statements.push(upsert('music_script_installations', catalogColumns, installationRow(row, i), ['installation_id']));
-      }
-      if (!old || (row.declared !== old.row.declared && !declarations.has(row.declared))) {
-        if (row.declared === null) {
-          if (old?.row.declared !== null) {
-            statements.push({ sql: 'DELETE FROM music_script_declared_sites WHERE installation_id=?', params: [row.id] });
-          }
-        } else {
-          statements.push(...declarationStatements(row.id, row.declared));
-        }
-      }
-      if (!old || !isDeepStrictEqual(old.row.check?.sites ?? null, row.check?.sites ?? null)) {
-        statements.push(...checkStatements(row.id, row.check));
-      }
-    }
-
-    await database.transaction(statements);
-    previous = next;
+    await database.transaction([commitOwnerRevision(OWNER, revision), ...statements]);
+    revision += 1;
+  }
+  async function upsertInstallation(entry, position, { updateDeclared = true, updateChecks = true } = {}) {
+    const statements = [upsert('music_script_installations', catalogColumns, installationRow(entry, position), ['installation_id'])];
+    if (updateDeclared) statements.push(...declarationStatements(entry.id, entry.declared));
+    if (updateChecks) statements.push(...checkStatements(entry.id, entry.check));
+    await transact(statements);
+  }
+  async function updateCheck(id, check) {
+    await transact([
+      ...checkStatements(id, check),
+      { sql: 'UPDATE music_script_installations SET check_hash=?,checked_at_ms=?,check_failure=? WHERE installation_id=?',
+        params: [check?.contentHash ?? null, check?.checkedAt ?? null, check?.failure ?? null, id] },
+    ]);
+  }
+  async function updateHeader(id, row, position) {
+    await transact([upsert('music_script_installations', catalogColumns, installationRow(row, position), ['installation_id'])]);
+  }
+  async function reorderInstallations(orderedIds) {
+    const statements = orderedIds.map((id, position) => ({
+      sql: 'UPDATE music_script_installations SET position=? WHERE installation_id=?', params: [position, id],
+    }));
+    await transact(statements);
+  }
+  async function removeInstallation(id) {
+    await transact([
+      { sql: 'DELETE FROM music_script_kv_entries WHERE installation_id=?', params: [id] },
+      { sql: 'DELETE FROM music_script_installations WHERE installation_id=?', params: [id] },
+    ]);
   }
 
   const queues = new Map();
@@ -205,8 +194,20 @@ export function createMusicStorage(dataRoot) {
     return work;
   }
 
+  async function applyMutations(mutations) {
+    if (mutations.length === 0) return;
+    const collected = [];
+    batchStatements = collected;
+    try { for (const mutation of mutations) await mutation(); }
+    finally { batchStatements = null; }
+    if (collected.length > 0) {
+      await database.transaction([commitOwnerRevision(OWNER, revision), ...collected]);
+      revision += 1;
+    }
+  }
+
   return {
-    load, save, readDeclaration, kv,
+    load, upsertInstallation, updateCheck, updateHeader, reorderInstallations, removeInstallation, applyMutations, readDeclaration, kv,
     async close() { await Promise.allSettled([...queues.values()]); await database.close(); },
   };
 }

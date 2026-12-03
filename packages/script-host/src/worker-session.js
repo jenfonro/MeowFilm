@@ -447,10 +447,7 @@ export class WorkerSession {
 
   #scheduleFailureTermination() {
     if (this.live || !this.failure || this.pending.size) return;
-    setImmediate(() => {
-      if (!this.live && this.failure && !this.pending.size)
-        this.#terminate().catch(() => {});
-    });
+    if (!this.live && this.failure && !this.pending.size) this.#terminate().catch(() => {});
   }
 
   #notifyFailure(error, state) {

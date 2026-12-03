@@ -60,13 +60,13 @@ function verifyFramework({ root, receipt, policy, recorded, inputs, helpers }, {
 function iosScriptHostCarrier(target) {
   const ios = iosArtifacts(target), paths = ios.scriptHost, carrier = IOS_CARRIERS.scriptHost;
   return {
-    receiptPath: paths.receipt, artifactPath: paths.artifact, sdkPath: paths.sdk,
+    receiptPath: paths.receipt, artifactPath: paths.artifact, sdkPath: paths.sdk, portableRealmPath: paths.portableRealm,
     requiredInputs(_policy, root) {
       return nativeBuildScriptInputs(root, ['scripts/ios/build-ios.mjs'], ['scripts/ios/prepare-ios-runtime.py', 'scripts/ios/ios-node-mobile.json', 'packages/script-host/binding.gyp']);
     },
     verifyReceipt(context) {
       verifyFramework(context, { target, carrier, paths,
-        extraIdentity: receipt => ({ sources: receipt.sources, sdk: receipt.sdk, catWebValues: receipt.catWebValues }) });
+        extraIdentity: receipt => ({ sources: receipt.sources, sdk: receipt.sdk, portableRealm: receipt.portableRealm, catWebValues: receipt.catWebValues }) });
       const { root, receipt, recorded, policy, helpers } = context;
       const { check, fileHash, sourcePath, isObject,
         isSha256: digest, artifactRecord: artifact } = helpers;

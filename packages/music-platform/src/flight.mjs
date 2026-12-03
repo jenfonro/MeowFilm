@@ -16,7 +16,6 @@ export function waitForFlight(flight, signal) {
       const reason = signal.reason instanceof MusicPlatformError
         ? signal.reason : new MusicPlatformError('CANCELLED');
       finish(reason);
-      if (!flight.waiters.size && !flight.controller.signal.aborted) flight.controller.abort(reason);
     };
     signal?.addEventListener('abort', onAbort, { once: true });
     if (signal?.aborted) { onAbort(); return; }

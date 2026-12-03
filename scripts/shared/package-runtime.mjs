@@ -153,7 +153,7 @@ function bindReceipt(root, inputs, recorded, outputs, receiptPath, receiptHash) 
 function trustedScriptHostNative(root, inputs, carrier) {
   const { value: policy, hash: policyHash } = readJSON(root, NATIVE_POLICY);
   const { sources } = validateNativePolicy(policy);
-  const { receiptPath, artifactPath, sdkPath } = carrier;
+  const { receiptPath, artifactPath, sdkPath, portableRealmPath } = carrier;
   const { value: receipt, hash: receiptHash } = readJSON(root, receiptPath);
   for (const [name, source] of Object.entries(policy.sources)) {
     check(fileHash(root, source.license.path) === source.license.sha256,
@@ -166,6 +166,7 @@ function trustedScriptHostNative(root, inputs, carrier) {
     && isDeepStrictEqual(receipt.sources, sources)
     && isObject(receipt.sourceTrees)
     && isArtifact(receipt.artifact, artifactPath) && isArtifact(receipt.sdk, sdkPath)
+    && isArtifact(receipt.portableRealm, portableRealmPath)
     && Array.isArray(receipt.inputs) && receipt.inputs.length > 0,
   'INVALID_NATIVE_RECEIPT', 'Build receipt does not match the reviewed native policy');
   check(Number(process.versions.napi) >= receipt.napi,
@@ -206,7 +207,7 @@ function trustedScriptHostNative(root, inputs, carrier) {
   check(recorded.get(NATIVE_POLICY) === policyHash && policy.patches.every(patch =>
     recorded.get(patch.path) === patch.sha256),
   'NATIVE_INPUT_MISMATCH', 'Native policy or patches changed since the build');
-  bindReceipt(root, inputs, recorded, [receipt.artifact, receipt.sdk], receiptPath, receiptHash);
+  bindReceipt(root, inputs, recorded, [receipt.artifact, receipt.sdk, receipt.portableRealm], receiptPath, receiptHash);
   return { policy, receipt, receiptHash, receiptPath };
 }
 
@@ -242,6 +243,7 @@ function describeScriptHostNative(node, entry) {
     platform: receipt.platform, arch: receipt.arch, abi: receipt.abi, napi: receipt.napi,
     sources: receipt.sources, patches: policy.patches,
     sdk: { ...receipt.sdk, path: `${node.path}/build/Release/source-sdk.js` },
+    portableRealm: { ...receipt.portableRealm, path: `${node.path}/build/Release/portable-realm.js` },
     licenses: Object.values(policy.sources).flatMap(source =>
       [source.license, ...(source.unicodeLicense ? [source.unicodeLicense] : [])].map(license => ({ ...license,
         path: `licenses/${posix.basename(license.path)}` }))).concat(entry.licenses),
@@ -261,6 +263,7 @@ function copyScriptHostNative(copy, node, carrier) {
   carrier.copyOutputs(copy, receipt, node);
   copy(receiptPath, `${node.path}/build/Release/script-host-native.json`, receiptHash);
   copy(receipt.sdk.path, `${node.path}/build/Release/source-sdk.js`, receipt.sdk.sha256);
+  copy(receipt.portableRealm.path, `${node.path}/build/Release/portable-realm.js`, receipt.portableRealm.sha256);
   for (const source of Object.values(policy.sources)) {
     for (const license of [source.license, ...(source.unicodeLicense ? [source.unicodeLicense] : [])]) {
       copy(license.path, `licenses/${posix.basename(license.path)}`, license.sha256, undefined, true);

@@ -56,12 +56,7 @@ export function isSmartSiteAllowed(source, preferences = defaultPreferences()) {
 }
 
 function candidatePanFamily(candidate) {
-  return providerFamily(candidate?.panProvider ?? candidate?.provider);
-}
-
-function normalizedQualityKey(value) {
-  if (typeof value === 'string' && value.trim().toLowerCase() === '8k') return '8k';
-  return qualityKey(value);
+  return providerFamily(candidate?.panProvider);
 }
 
 function matchesConstraint(candidate, constraint) {
@@ -71,8 +66,8 @@ function matchesConstraint(candidate, constraint) {
     return family !== undefined && candidatePanFamily(candidate) === family;
   }
   if (constraint.action === 'quality') {
-    const quality = normalizedQualityKey(constraint.quality);
-    return quality !== '' && normalizedQualityKey(candidate.quality) === quality;
+    const quality = qualityKey(constraint.quality);
+    return quality !== '' && qualityKey(candidate.quality) === quality;
   }
   return true;
 }
@@ -110,7 +105,7 @@ export function compareCandidates(a, b, {
 
   const compare = dimension => {
     if (dimension === 'quality') {
-      return (qualityRanks[normalizedQualityKey(b.quality)] ?? 0) - (qualityRanks[normalizedQualityKey(a.quality)] ?? 0);
+      return (qualityRanks[qualityKey(b.quality)] ?? 0) - (qualityRanks[qualityKey(a.quality)] ?? 0);
     }
     if (dimension === 'pan') return panRank(a, preferences) - panRank(b, preferences);
     if (dimension === 'keyword') return keywordRank(a, preferences.keywords) - keywordRank(b, preferences.keywords);
@@ -120,11 +115,11 @@ export function compareCandidates(a, b, {
   if (constraint.action === 'pan' || constraint.action === 'quality') {
     const dimension = constraint.action === 'pan' ? 'quality' : 'pan';
     const currentValue = dimension === 'quality'
-      ? normalizedQualityKey(current?.quality)
+      ? qualityKey(current?.quality)
       : candidatePanFamily(current);
     if (currentValue) {
       const value = candidate => dimension === 'quality'
-        ? normalizedQualityKey(candidate.quality)
+        ? qualityKey(candidate.quality)
         : candidatePanFamily(candidate);
       const preferred = Number(value(b) === currentValue) - Number(value(a) === currentValue);
       if (preferred) return preferred;

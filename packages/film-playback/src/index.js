@@ -6,5 +6,6 @@ export { createPlaybackService } from './service.js';
 export { createFilmRulesService } from './rules-service.js';
 export { createFilmSearchService } from './search.js';
 export { createFilmCatalog } from './catalog.js';
+export { normalizeDoubanImageURL } from './douban-image.js';
 export { createFilmSourceRegistry } from './sources.js';
 export { fail, object, requireValue } from './identity.js';

@@ -4,6 +4,7 @@ import { isUtf8 } from 'node:buffer';
 import { ScriptHostError } from '@meowfilm/script-host';
 import { normalizeSourceDefinition } from '@meowfilm/source-runtime';
 import { parseJSONText, stringifyJSONValue, cloneJSONValue, isRawJSON } from '@meowfilm/runtime-bridge/json';
+import { parseCookieHeader } from '@meowfilm/runtime-bridge/cookies';
 import { InstallationOperations } from './source-candidates.mjs';
 import { SourceStorage } from './storage/source-storage.mjs';
 
@@ -20,18 +21,17 @@ const installationId = value => typeof value === 'string' &&
 const sameConfiguration = (left, right, revision = true) => left && right &&
   configurationKeys.every(key => !revision && key === 'revision' || left[key] === right[key]);
 
-const MAX_CACHED_IMAGES = 128;
-const MAX_CACHED_IMAGE_BYTES = 64 * 1024 * 1024;
 const PNG_MAGIC = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const isCorruptStorage = error => ['STORAGE_CORRUPT', 'STORAGE_SCHEMA', 'CORRUPT_STORAGE'].includes(error?.code);
 
 /** Source sessions and private state; the default mode also owns permanent definitions. */
-export function createSourceLibrary({ dataRoot, host, owner, web, network,
-  fail, errorCode, guard, lifetime, configurationOwner, externalInstallation = () => false, debug }) {
+export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web, network,
+  fail, errorCode, guard, lifetime, configurationOwner, externalInstallation = () => false, operations, debug }) {
   const native = configurationOwner === 'native';
-  const disk = dataRoot === undefined ? null : new SourceStorage(dataRoot, native);
+  if (dataRoot !== undefined && typeof openDatabase !== 'function') throw new TypeError('openDatabase must be a function');
+  const disk = dataRoot === undefined ? null : new SourceStorage(dataRoot, native, openDatabase);
   const records = new Map(), states = new Map(), images = new Map(), streams = new Set();
-  const operations = new InstallationOperations();
+  operations ??= new InstallationOperations();
   const memoryReaderValues = disk ? null : new Map();
   let privateRecords = new Map(), nativeConfiguration = new Map(), nativeRevision = 0;
   let readFailure, imageBytes = 0;
@@ -78,21 +78,48 @@ export function createSourceLibrary({ dataRoot, host, owner, web, network,
     if (readFailure) throw readFailure;
     if (!disk) return;
     const nextPrivate = new Map(basePrivate);
-    if (native) {
+    {
       for (const id of removed) nextPrivate.delete(id);
       for (const item of next.values()) nextPrivate.set(item.installationId, item.private);
     }
     const proposed = native ? new Map([...nextPrivate].map(([installationId, privateState]) =>
       [installationId, { installationId, private: privateState }])) : next;
     try {
-      await disk.save(proposed);
+      if (native) {
+        for (const id of removed) await disk.removeInstallationState(id);
+      } else {
+        const upserts = [...next.values()].filter(item => {
+          const prior = records.get(item.installationId);
+          return !prior || !sameConfiguration(prior, item) || prior.actions?.join('\0') !== item.actions?.join('\0') ||
+            prior.definition !== item.definition;
+        });
+        await disk.saveCatalog({ upserts, removedIds: removed, orderedIds: [...next.keys()] });
+      }
+      for (const id of nextPrivate.keys()) {
+        const before = privateRecords.get(id), after = nextPrivate.get(id);
+        if (same(before, after)) continue;
+        const oldCookies = new Map(before?.cookies ?? []), newCookies = new Map(after.cookies ?? []);
+        const oldStorage = new Map(before?.storage ?? []), newStorage = new Map(after.storage ?? []);
+        for (const suffix of new Set([...oldCookies.keys(), ...newCookies.keys(), ...oldStorage.keys(), ...newStorage.keys()])) {
+          const a = new Map(oldCookies.get(suffix) ?? []), b = new Map(newCookies.get(suffix) ?? []);
+          await disk.savePrivateProfile({ installationId: id, suffix,
+            cookieUpserts: [...b.values()].filter(cookie => !same(a.get(`${cookie.domain}\0${cookie.path}\0${cookie.name}`), cookie)),
+            cookieRemovals: [...a.values()].filter(cookie => !b.has(`${cookie.domain}\0${cookie.path}\0${cookie.name}`)),
+            kvUpserts: (newStorage.get(suffix) ?? []).map((entry, position) => ({ entry, position }))
+              .filter(({ entry }) => entry.length >= 2)
+              .map(({ entry: [key, value], position }) => ({ key, value, position })),
+            kvRemovals: (oldStorage.get(suffix) ?? []).map(([key]) => key).filter(key => !new Map(newStorage.get(suffix) ?? []).has(key)),
+          });
+        }
+      }
     }
     catch (error) {
       if (error.code === 'STORAGE_CONFLICT') readFailure = fail('STORAGE_ERROR');
       throw fail(isCorruptStorage(error) ? 'CORRUPT_STORAGE' : 'STORAGE_ERROR');
     }
-    if (native) privateRecords = nextPrivate;
+    privateRecords = nextPrivate;
   }
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   function parseDefinition(definition) {
     require(typeof definition === 'string' && definition.trim().length > 0);
     const normalized = normalizeSourceDefinition(definition.replace(/^\uFEFF/, ''));
@@ -443,14 +470,23 @@ export function createSourceLibrary({ dataRoot, host, owner, web, network,
       require(state?.accepting && current?.state === 'ready' &&
         state.generation === current.generation, state?.errorCode ?? 'STALE_SOURCE');
       return { item, state, generation: current.generation,
-        signal: AbortSignal.any([signal, state.controller.signal]) };
+        signal: AbortSignal.any([state.controller.signal, lifetime.signal]) };
     });
   }
   async function invoke(params, signal) {
     const admittedCall = await admitted(params.installationId, params.revision, signal);
     const { item, state, generation, signal: active } = admittedCall;
-    const value = await host.invoke({ installationId: item.installationId, generation,
+    const invocation = host.invoke({ installationId: item.installationId, generation,
       siteId: 'source', operation: params.action, payload: params.payload }, { signal: active });
+    invocation.catch(() => {});
+    let onAbort;
+    let value;
+    try { value = signal ? await Promise.race([invocation, new Promise((_, reject) => {
+      onAbort = () => reject(fail('CANCELLED'));
+      if (signal.aborted) onAbort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+    })]) : await invocation; }
+    finally { if (onAbort) signal.removeEventListener('abort', onAbort); }
     guard(active);
     require(records.get(item.installationId) === item && states.get(item.installationId) === state &&
       state.accepting && live(item.installationId)?.generation === generation, 'STALE_SOURCE');
@@ -609,7 +645,7 @@ export function createSourceLibrary({ dataRoot, host, owner, web, network,
         guard(signal);
         await release(old.installationId);
         const next = new Map(records); next.delete(old.installationId);
-        await persist(next);
+        await persist(next, [old.installationId]);
         records.delete(old.installationId); states.delete(old.installationId);
         memoryReaderValues?.delete(old.installationId);
         return { removed: true };
@@ -670,7 +706,7 @@ export function createSourceLibrary({ dataRoot, host, owner, web, network,
         if (!suffixes) grouped.set(targetId, suffixes = new Map());
         let map = suffixes.get(suffix);
         if (!map) suffixes.set(suffix, map = new Map());
-        map.set(JSON.stringify([cookie.domain, cookie.path, cookie.name]), cookie);
+        map.set(`${cookie.domain}\0${cookie.path}\0${cookie.name}`, cookie);
         applied++;
       };
       for (const entry of params.items) {
@@ -688,9 +724,9 @@ export function createSourceLibrary({ dataRoot, host, owner, web, network,
         } catch { /* Source URL may be a non-HTTP QYSG origin. */ }
         for (const raw of entry.cookies) {
           if (!object(raw)) continue;
-          const name = typeof raw.name === 'string' ? raw.name.trim() : '';
-          const value = typeof raw.value === 'string' ? raw.value : '';
-          if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(name) || /[\u0000-\u001f\u007f;]/.test(value)) continue;
+          const [cookie] = parseCookieHeader(`${typeof raw.name === 'string' ? raw.name.trim() : ''}=${typeof raw.value === 'string' ? raw.value : ''}`);
+          if (!cookie) continue;
+          const { name, value } = cookie;
           const domain = (typeof raw.domain === 'string' ? raw.domain.trim().replace(/^\./, '').toLowerCase() : '') ||
             defaultDomain;
           if (!domain || /[\u0000-\u001f\u007f/;:\s]/.test(domain)) continue;
@@ -699,8 +735,8 @@ export function createSourceLibrary({ dataRoot, host, owner, web, network,
           const hostOnly = typeof raw.hostOnly === 'boolean' ? raw.hostOnly : true;
           const secure = typeof raw.secure === 'boolean' ? raw.secure : false;
           const httpOnly = typeof raw.httpOnly === 'boolean' ? raw.httpOnly : false;
-          const sameSite = typeof raw.sameSite === 'string' && ['Lax', 'Strict', 'None'].includes(raw.sameSite)
-            ? raw.sameSite : null;
+          const normalizedSameSite = typeof raw.sameSite === 'string' ? raw.sameSite.trim().toLowerCase() : '';
+          const sameSite = ['lax', 'strict', 'none'].includes(normalizedSameSite) ? normalizedSameSite : null;
           const expires = typeof raw.expires === 'number' && Number.isSafeInteger(raw.expires) ? raw.expires : null;
           const sequence = typeof raw.sequence === 'number' && Number.isSafeInteger(raw.sequence) && raw.sequence >= 0
             ? raw.sequence : nextSeq++;
@@ -762,13 +798,7 @@ export function createSourceLibrary({ dataRoot, host, owner, web, network,
       const bytes = Buffer.from(body);
       const type = imageContentType(bytes);
       require(type, 'INVALID_RESPONSE');
-      require(bytes.byteLength <= MAX_CACHED_IMAGE_BYTES, 'LIMIT');
       guard(call.signal);
-      while (images.size >= MAX_CACHED_IMAGES || imageBytes + bytes.byteLength > MAX_CACHED_IMAGE_BYTES) {
-        const oldest = images.keys().next().value;
-        if (oldest === undefined) break;
-        dropImage(oldest);
-      }
       const reference = `/v1/source/images/${randomUUID()}`;
       images.set(reference, { installationId: params.installationId,
         generation: call.generation, body: bytes, type, controller: new AbortController() });

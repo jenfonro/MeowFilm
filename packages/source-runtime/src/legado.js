@@ -123,7 +123,6 @@ export class LegadoAdapter {
         library = chunks.join('\n;\n');
       }
     }
-    sourceRequire(textEncoder.encode(library).length <= this.limits.maximumParseBytes, 'RESOURCE_LIMIT');
     this.library = library;
     await this.kernel.loadSandbox('legado', '', {
       entries: [],
@@ -214,8 +213,6 @@ export class LegadoAdapter {
       }, this.kernel.invocationContext(invocation)),
       getVariable: key => this.kernel.ruleVariableGet(key, invocation.id),
       setVariable: (key, value) => this.kernel.ruleVariableSet(key, value, invocation.id),
-      maximumNodes: this.limits.maximumNodes,
-      maximumParseBytes: this.limits.maximumParseBytes,
     };
   }
 
@@ -346,7 +343,7 @@ export class LegadoAdapter {
       latestChapterTitle: await read('lastChapter'),
       type: fallback.type,
       variable: fallback.variable,
-    }, this.source, this.limits.maximumNodes, this.limits.maximumParseBytes);
+    }, this.source);
     result.bookUrl = absolute(result.bookUrl || fallback.url, baseUrl);
     result.tocUrl = absolute(result.tocUrl || result.bookUrl, baseUrl);
     result.coverUrl = absolute(result.coverUrl, baseUrl);
@@ -364,7 +361,7 @@ export class LegadoAdapter {
       const contentType = Object.entries(response.headers)
         .find(([name]) => name.toLowerCase() === 'content-type')?.[1];
       if (/^text\/html(?:\s*;|$)/i.test(String(contentType ?? '').trim())) {
-        const document = parseMarkup(response.data, this.limits.maximumNodes, this.limits.maximumParseBytes);
+        const document = parseMarkup(response.data);
         const body = document.querySelector('body');
         const scriptOnly = body && [...body.childNodes].every(node =>
           node.nodeType === 8 || node.nodeType === 3 && !node.textContent.trim() ||

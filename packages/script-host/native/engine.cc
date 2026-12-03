@@ -74,17 +74,6 @@ class FlagScope {
   explicit FlagScope(bool& value) : flag(value), previous(value) { flag = true; }
   ~FlagScope() { flag = previous; }
 };
-class PreprocessStackScope {
-  JSRuntime* runtime;
-  size_t previous;
- public:
-  PreprocessStackScope(JSRuntime* rt, size_t stack) : runtime(rt), previous(stack) {
-    // The existing stack top remains the origin: this is a finite total budget,
-    // not an extra allowance on each call. No guest code may enter this scope.
-    JS_SetMaxStackSize(runtime, JS_DEFAULT_STACK_SIZE);
-  }
-  ~PreprocessStackScope() { JS_SetMaxStackSize(runtime, previous); }
-};
 Value Snapshot::Read() const {
   Value out = Value::Obj();
 #define FIELD(name) out.Set(#name, Value::Num(static_cast<double>(name.load(std::memory_order_relaxed))))
@@ -98,9 +87,6 @@ Value Snapshot::Read() const {
 Engine::Engine(Value options) : spec(std::move(options)), initialization(std::make_shared<Control>()) {
   Check(spec.Get("source").kind == Value::String);
   Check(spec.Get("guestSource").kind == Value::String || spec.Get("guestSource").kind == Value::Null);
-  auto stack = spec.Get("maxStackBytes").Integer();
-  Check(stack > 0 && stack <= 1024 * 1024);  // Independent execution-stack contract.
-  maxStackBytes = static_cast<size_t>(stack);
   auto ms = spec.Get("timeoutMs").Integer();
   if (ms) initialization->deadline = Now() + static_cast<int64_t>(ms);
   cleanupTimeoutMs = static_cast<int64_t>(spec.Get("cleanupTimeoutMs").Integer());
@@ -238,7 +224,7 @@ void Engine::BudgetCheck(void* opaque) {
   static_cast<Engine*>(opaque)->CheckCancelled();
 }
 BridgeBudget Engine::MakeBudget() {
-  return BridgeBudget{0, 0, BudgetCheck, this};
+  return BridgeBudget{0, BudgetCheck, this};
 }
 bool Engine::ShouldInterrupt() {
   if (interrupted) return true;
@@ -306,10 +292,7 @@ std::string Engine::CurrentError(JSContext* ctx) {
 void Engine::Initialize() {
   runtime = JS_NewRuntime();
   Check(runtime != nullptr, "RESOURCE_LIMIT"); snapshot.runtimeCount = 1;
-  const auto& heap = spec.Get("maxHeapBytes");
-  if (heap.kind != Value::Null && heap.Integer())
-    JS_SetMemoryLimit(runtime, static_cast<size_t>(heap.Integer()));
-  JS_SetMaxStackSize(runtime, maxStackBytes);
+  JS_SetMaxStackSize(runtime, kThreadStackBytes - 512 * 1024);
   JS_SetInterruptHandler(runtime, Interrupt, this);
   JS_SetHostExecutionOwnerSelector(runtime, JobExecutionTask);
   auto* initTask = NewTask(runtime, initialization);
@@ -896,7 +879,6 @@ JSValue Engine::Bridge(JSContext* ctx, JSValueConst, int argc, JSValueConst* arg
         QValue result(ctx, JS_UNDEFINED);
         {
           FlagScope active(engine.preprocessing);
-          PreprocessStackScope stack(engine.runtime, engine.maxStackBytes);
           result.value = JS_Call(ctx, argv[0], JS_UNDEFINED, 0, nullptr);
         }
         // Restore before inspecting errors or returning to any caller. Never

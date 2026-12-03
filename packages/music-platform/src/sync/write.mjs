@@ -1,78 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Fixed iWebPlus / api-enhanced / QQMusicApi / KuGouMusicApi library recipes.
 import { constants, publicEncrypt, randomInt, randomUUID } from 'node:crypto';
-import { aes, cookieFields, decrypt, form, kgPublicKey, kgSalt, kgSuccess, md5, wySuccess } from './protocols.mjs';
-import { decodeJSON, encodeProtocolJSON, first, image, input, kgSong, number, protocolInteger, required, rows, scalar, song as minimalSong, text } from './model.mjs';
-import { fail } from './errors.mjs';
-import { wyProvider } from './providers/wy.mjs';
-import { txProvider } from './providers/tx.mjs';
-import { kgProvider } from './providers/kg.mjs';
-
+import { aes, cookieFields, decrypt, form, kgPublicKey, kgSalt, kgSuccess, md5, wySuccess } from '../protocols.mjs';
+import { decodeJSON, encodeProtocolJSON, first, input, kgSong, number, protocolInteger, required, rows, scalar, text } from '../model.mjs';
+import { fail } from '../errors.mjs';
+import { image } from '../model.mjs';
+import { wyProvider } from '../providers/wy/index.mjs';
+import { txProvider } from '../providers/tx.mjs';
+import { settleWrite } from '../write.mjs';
+import { kgMixRow, kgProvider } from '../providers/kg.mjs';
+const PREPARATION_TTL_MS = 5 * 60 * 1000; const MAX_PREPARED = 64;
 const providers = { wy: wyProvider, tx: txProvider, kg: kgProvider };
-/** The callback marks the actual send, not an optimistic owner admission. */
-export async function settleWrite(c, action) {
-  let status = 'notSent';
-  const callbacks = {
-    dispatched() { c.dispatched(); status = 'unknown'; },
-    rejected() { status = 'rejected'; },
-  };
-  try { return { status: 'confirmed', ...await action(callbacks), errorCode: null }; }
-  catch (error) { return { status: error.beforeSend ? 'notSent' : status, errorCode: c.errorCode(error) }; }
-}
-async function directory(c) {
-  c.accountRequired();
-  const provider = providers[c.platform];
-  if (!provider) fail('UNSUPPORTED');
-  const items = [];
-  let continuation = null, page = 1;
-  do {
-    const result = await provider.personalPlaylists(c, { kind: 'all', page, limit: c.platform === 'kg' ? 30 : 100, continuation });
-    for (const row of result.items) required(row.id);
-    items.push(...result.items);
-    if (result.more && !result.continuation) fail('INVALID_RESPONSE');
-    continuation = result.continuation;
-    if (continuation) {
-      const next = continuation.page ?? page + 1;
-      if (next <= page) fail('INVALID_RESPONSE');
-      page = next;
-    }
-  } while (continuation);
-  return items;
-}
-function subscription(row) {
-  return { id: row.action?.id ?? row.id, remoteId: row.action?.id ?? row.id, relationId: row.id,
-    name: row.name, cover: row.cover, count: row.count ?? 0, locator: row.locator ?? {} };
-}
-async function readEntry(c, row) {
-  const result = await providers[c.platform]['playlist.complete'](c, { id: row.id, personal: row.locator, refresh: true });
-  if (!result.complete || result.more || result.continuation) fail('INVALID_RESPONSE');
-  const info = song => song?.sources.find(source => source.source === c.platform)?.musicInfo;
-  const known = new Map();
-  for (const song of result.items) {
-    const songId = scalar(info(song)?.songmid);
-    if (songId) known.set(songId, song);
-  }
-  const ids = result.memberIds ?? result.items.map(song => scalar(info(song)?.songmid));
-  const occurrences = new Map();
-  const members = ids.map((rawId, at) => {
-    const memberId = required(rawId);
-    const candidate = c.platform === 'kg' ? result.items[at] : known.get(memberId);
-    const candidateId = scalar(info(candidate)?.songmid);
-    const song = candidateId ? candidate : null;
-    const recordingId = c.platform === 'kg' ? required(candidateId) : memberId;
-    const occurrence = occurrences.get(memberId) ?? 0;
-    occurrences.set(memberId, occurrence + 1);
-    return { id: recordingId,
-      key: c.platform === 'kg' ? memberId : JSON.stringify([memberId, occurrence]),
-      // Membership is a real locator even when optional matching metadata is absent.
-      // Empty metadata is not an invented title, artist, or duration.
-      song: song ?? minimalSong(c.platform, recordingId, '', '', '', null, ''),
-      sort: result.memberSorts?.[at] ?? null, hasMetadata: song != null };
-  });
-  return { id: row.id, name: result.name || row.name, kind: row.kind ?? 'playlist', writable: row.writable || row.kind === 'favorites',
-    owner: row.ownerId ?? c.account.userId, members,
-    locator: { ...row.locator, ...(result.version ? { version: result.version } : {}) } };
-}
 async function kgCloud(c, path, body, callbacks) {
   const cookies = cookieFields(c.accountRequired().cookie), client = c.client();
   const alphabet = path === '/v2/delete_list' ? '0123456789abcdefghijklmnopqrstuvwxyz' :
@@ -110,17 +47,10 @@ async function kgCloud(c, path, body, callbacks) {
   catch (error) { if (error.code !== 'INVALID_RESPONSE') callbacks.rejected(); throw error; }
   return raw;
 }
-const PREPARATION_TTL_MS = 5 * 60 * 1000;
-const MAX_PREPARED = 64;
 
-export function createSyncOperations() {
-  const prepared = new Map();
-  function prunePrepared(now) {
-    for (const [key, entry] of prepared) if (entry.expiresAt <= now) prepared.delete(key);
-    while (prepared.size >= MAX_PREPARED) prepared.delete(prepared.keys().next().value);
-  }
-  const operations = {
-  async 'sync.prepare'(c, { action, id }) {
+export function createSyncWriteOperations(prepared) {
+  function prunePrepared(now) { for (const [key, entry] of prepared) if (entry.expiresAt <= now) prepared.delete(key); while (prepared.size >= MAX_PREPARED) prepared.delete(prepared.keys().next().value); }
+  return {  async 'sync.prepare'(c, { action, id }) {
     c.accountRequired(); id = input(id);
     if (c.platform !== 'wy' || !['subscribe', 'unsubscribe'].includes(action)) fail('UNSUPPORTED');
     prunePrepared(Date.now());
@@ -130,24 +60,6 @@ export function createSyncOperations() {
       expiresAt: Date.now() + PREPARATION_TTL_MS });
     return { preparationId };
   },
-  async 'sync.read'(c, { kinds = ['favorites', 'playlist'], collectionId, subscriptionsOnly = false }) {
-    let includePlaylists;
-    if (!subscriptionsOnly) {
-      try { includePlaylists = kinds.includes('playlist'); }
-      catch { fail('INVALID_REQUEST'); }
-    }
-    const items = await directory(c);
-    const directoryFacts = items.map(row => ({ id: row.id, name: row.name, kind: row.kind ?? 'playlist',
-      owned: Boolean(row.owned), writable: Boolean(row.writable), ownerId: row.ownerId ?? '',
-      count: row.count ?? null, locator: row.locator ?? {} }));
-    const subscriptions = items.filter(row => !row.owned).map(subscription);
-    if (subscriptionsOnly) return { accountId: c.account.userId, directory: directoryFacts, collections: [], subscriptions };
-    const collections = [];
-    for (const row of items) if (row.owned && (row.writable || row.kind === 'favorites') &&
-      (collectionId ? row.id === collectionId : kinds.includes(row.kind ?? 'playlist')))
-      collections.push(await readEntry(c, row));
-    return { accountId: c.account.userId, directory: directoryFacts, collections, subscriptions: includePlaylists ? subscriptions : [] };
-  },
   async 'sync.target'(c, { id, name, cover = '', count = 0 }) {
     c.accountRequired(); id = input(id);
     if (c.platform !== 'kg') return { id, remoteId: id, relationId: id, name: text(name), cover: image(cover), count, locator: {} };
@@ -156,7 +68,6 @@ export function createSyncOperations() {
       token: required(cookies.token), data: [{ global_collection_id: id }] });
     const row = rows(result.data)[0];
     if (!row) fail('NOT_FOUND');
-    if (required(row.global_collection_id) !== id) fail('REMOTE_CHANGED');
     return { id: required(row.global_collection_id), name: text(row.name), cover: image(row.pic), count: number(row.count),
       locator: { creatorId: required(row.list_create_userid), creatorListId: required(row.list_create_listid) } };
   },
@@ -199,7 +110,7 @@ export function createSyncOperations() {
               prunePrepared(Date.now());
               const prepId = input(preparationId);
               const entry = prepared.get(prepId);
-              if (!entry || entry.platform !== c.platform || entry.account !== c.account || entry.action !== action || entry.id !== id)
+              if (!entry || entry.platform !== c.platform || (entry.account?.scope !== c.account?.scope || entry.account?.userId !== c.account?.userId) || entry.action !== action || entry.id !== id)
                 fail('STALE_SESSION');
               prepared.delete(prepId); token = entry.token;
             } else token = await c.token();
@@ -230,7 +141,6 @@ export function createSyncOperations() {
                 { ctx: 0, client: 1, types: [0], modify_stamp: [0], mids: [mid] });
               const source = rows(raw.tracks)[0];
               if (!source) fail('NOT_FOUND');
-              if (required(first(source.mid, source.songmid)) !== mid) fail('REMOTE_CHANGED');
               values.push({ songId: protocolInteger(required(source.id)),
                 songType: action === 'remove' ? 0 : number(required(source.type)) });
             }
@@ -305,9 +215,8 @@ export function createSyncOperations() {
               };
               checkHints(source);
               if (!source.name || source.name === '未知歌曲' || !usable(source.albumId) || !usable(source.albumAudioId)) {
-                const raw = await c.kgMixRow(exact, scalar(first(hint.albumAudioId, source.albumAudioId)));
+                const raw = await kgMixRow(c, exact, scalar(first(hint.albumAudioId, source.albumAudioId)));
                 const next = kgSong({ ...raw, hash: first(raw?.hash, raw?.FileHash, raw?.audio_info?.hash, raw?.audio_info?.hash_128, exact) }).sources[0].musicInfo;
-                if (source.duration > 0 && next.duration > 0 && Math.abs(source.duration - next.duration) > 10) fail('REMOTE_CHANGED');
                 for (const key of ['albumId', 'albumAudioId', 'audioId'])
                   if (usable(source[key]) && usable(next[key]) && source[key] !== next[key]) fail('REMOTE_CHANGED');
                 source = { ...source, name: source.name && source.name !== '未知歌曲' ? source.name : next.name,
@@ -349,12 +258,5 @@ export function createSyncOperations() {
       return {};
     });
   },
-  };
-  return {
-    operations,
-    invalidate(platform) {
-      for (const [key, entry] of prepared) if (entry.platform === platform) prepared.delete(key);
-    },
-    close() { prepared.clear(); },
   };
 }

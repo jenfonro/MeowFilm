@@ -66,6 +66,7 @@ export function hostNativeCarriers({ platform = process.platform, arch = process
     '@meowfilm/script-host': {
       ...hostCarrier({ platform, arch, artifactPath: NATIVE_ARTIFACT_PATH, file: 'script_host_native.node' }),
       receiptPath: NATIVE_RECEIPT_PATH, sdkPath: SOURCE_SDK_PATH,
+      portableRealmPath: 'packages/script-host/build/Release/portable-realm.js',
     },
     '@meowfilm/storage': {
       ...hostCarrier({ platform, arch, artifactPath: STORAGE_ARTIFACT_PATH, file: 'storage_native.node' }),

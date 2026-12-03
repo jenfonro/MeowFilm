@@ -146,6 +146,10 @@ export async function buildIOSNative(target) {
   }
   const sdkPath = sdk.path;
   if (sdkPath !== host.sdk) throw new Error('Unexpected iOS SDK output');
+  const portableRealm = await artifact(sdk.portableRealm.outputPath);
+  if (portableRealm.path !== host.portableRealm || portableRealm.sha256 !== sdk.portableRealm.sha256) {
+    throw new Error('Unexpected iOS portable realm output');
+  }
   for (const input of catWebValues.inputs) {
     if (beforeMap.get(input.path) !== input.sha256) throw new Error(`Untracked/changed Cat Web value input: ${input.path}`);
   }
@@ -165,7 +169,7 @@ export async function buildIOSNative(target) {
   const identity = iosIdentity({
     schemaVersion: 1, abi: policy.abi, napi: policy.napi, platform: 'ios', target,
     inputs: before, nodeMobile: mobile.identity, nodeHeaderFiles: mobile.headers, toolchain,
-  }, { sources, sdk, catWebValues });
+  }, { sources, sdk, portableRealm, catWebValues });
   const bindingIdentity = hash(JSON.stringify(identity));
   await writeFile(resolve(directory, 'binding-identity.h'), bindingIdentityHeader(bindingIdentity, target));
   const arch = target.xcframeworkArchitecture;
@@ -258,7 +262,7 @@ export async function buildIOSNative(target) {
   await rename(temporary, resolve(root, host.artifact));
   const receipt = {
     ...identity, arch: target.arch, bindingIdentity,
-    artifact: await artifact(host.artifact), sdk,
+    artifact: await artifact(host.artifact), sdk, portableRealm,
     frameworkInfo: await artifact(host.info), exports: await artifact(host.exports),
     sourceTrees: Object.fromEntries(Object.entries(policy.sources).map(([name, source]) =>
       [name, { path: source.sourcePath, files: sourceInputs.filter(path => path.startsWith(source.sourcePath + '/')) }])),

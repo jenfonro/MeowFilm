@@ -41,17 +41,15 @@ export async function closeModulesInOrder(modules, { debug } = {}) {
 
 /** Lifecycle session configuration; no platform bootstrap or persistent identity. */
 export function createAppRuntime({ sessionId,
-  product = 'aggregate', modules, assemble, settingsChanged, debug: rawDebug, storageHost } = {}) {
+  product = 'aggregate', modules, settingsChanged, debug: rawDebug, storageHost } = {}) {
   validateSession({ sessionId });
   if (typeof product !== 'string' || !/^[a-z][a-z0-9-]{0,63}$(?![\s\S])/.test(product) ||
-      assemble !== undefined && (modules !== undefined || typeof assemble !== 'function') ||
       settingsChanged !== undefined && typeof settingsChanged !== 'function') invalid();
   const debug = rawDebug !== undefined ? createNodeDebug(rawDebug) : null;
   let disposed = false, disposal, shutdown, closing;
   const dispose = () => disposal ??= closeModulesInOrder(modules, { debug });
   const descriptors = [], methods = new Map(), owners = new Map();
   try {
-    if (assemble) modules = assemble();
     if (!Array.isArray(modules) || !modules.length) invalid();
     for (const module of modules) {
       const contract = contracts[module?.id];

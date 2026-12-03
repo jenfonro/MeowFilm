@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Fixed NetEase recipes from api-enhanced / iWebPlus / meowmusic; see LICENSES/NOTICE.md.
-import { array, record, images, collection, encodeProtocolJSON, first, hasMoreFlag, image, input, mediaURL, number, optionalNumber, page, pageNumber, protocolInteger, required, rows, scalar, text, wySong } from '../model.mjs';
-import { browseCard, browsePage, browseSection, channelDescriptor, songCard } from '../content.mjs';
-import { fail } from '../errors.mjs';
+import { array, record, images, collection, encodeProtocolJSON, first, hasMoreFlag, image, input, mediaURL, number, optionalNumber, page, pageNumber, protocolInteger, required, rows, scalar, text, wySong, decodeJSON } from '../../model.mjs';
+import { browseCard, browsePage, browseSection, channelDescriptor, songCard } from '../../content.mjs';
+import { fail } from '../../errors.mjs';
 import { randomInt } from 'node:crypto';
-import { wyDetails } from './wy-details.mjs';
-import { wyHome, wyChannels, wyChannelPage, wyCharts } from './wy-discovery.mjs';
-import { wySearchDiscovery } from './wy-search-discovery.mjs';
+import { wyDetails } from './details.mjs';
+import { wyHome, wyChannels, wyChannelPage } from './browse.mjs';
+import { wyCharts } from './charts.mjs';
+import { wySearchDiscovery } from './search.mjs';
+import { wyRecommendations } from './recommendations.mjs';
 
 const levelMap = { '128k': 'standard', '192k': 'higher', '320k': 'exhigh', flac: 'lossless',
   flac24bit: 'hires', master: 'jymaster', jyeffect: 'jyeffect', dolby: 'dolby', sky: 'sky', vivid: 'vivid' };
@@ -32,7 +34,6 @@ async function wyPlaylist(c, { id, page: current = 1, limit = 100 }, complete = 
   return c.cached(['playlist', id, current, limit, complete], async fc => {
     const data = await fc.wy('/api/v6/playlist/detail', { id, n: complete ? 100 : limit, s: 8 });
     const list = record(data?.playlist), info = collection('wy', list);
-    fc.observe('playlist.tracks', list.tracks);
     const tracks = array(list.tracks), ids = array(list.trackIds ?? tracks);
     const offset = complete ? 0 : (current - 1) * limit;
     const members = (complete ? ids : ids.slice(offset, current * limit)).map(row => scalar(row?.id));
@@ -69,7 +70,6 @@ async function favorite(c) {
   const account = c.accountRequired();
   for (let offset = 0;;) {
     const data = await c.wy('/api/user/playlist', { uid: account.userId, limit: 100, offset, includeVideo: true });
-    c.observe('playlist', data?.playlist);
     const lists = array(data?.playlist).map(record);
     const list = lists.find(row => scalar(row.creator?.userId) === account.userId && optionalNumber(row.specialType) === 5);
     if (list) return collection('wy', list);
@@ -77,24 +77,15 @@ async function favorite(c) {
     offset += lists.length;
   }
 }
-const wySceneRuleIds = {
-  CHINESE: '1370000', SWEET: '575000', JINGDIAN: '24002', ENGLISH: '1372000',
-  ELECTRONIC: '40000', YINGSHI: '1373000', RAP: '37002', MANYAO: '38000',
-  YUEYU: '32000', EXERCISE: '34000', GUOFENG: '39000', RHYTHM_BLUES: '28000',
-  FOLK: '27000', ROCK: '27001', ACG: '27002', K_POP: '1371000',
-  COMMUTE: '579001', GUDIAN: '37001', JAZZ: '29000', COUNTRY: '577000',
-  PUNK: '579000', BLUE: '578000', GAMES: '566000', LIGHT: '41000',
-  RELAX: '568000', JAPANESE: '37003', FRANCH: '567000', DANCE: '569000',
-  LATIN: '43000', GLOBAL: '574000', FOCUS: '29001', SLEEP_HELP: '37000',
-};
+
 
 export const wyProvider = {
+  ...wyRecommendations,
   async search(c, { keyword, kind = 'songs', page: current = 1, limit = 30, pages = 1 }) {
     keyword = input(keyword); current = pageNumber(current); limit = pageNumber(limit, 30); pages = pageNumber(pages);
     const songs = kind === 'songs', offset = (current - 1) * limit, count = limit * pages;
     const data = await c.wy('/api/cloudsearch/pc', { s: keyword, type: songs ? 1 : 1000, limit: count, offset, total: true });
     const result = record(data?.result), total = optionalNumber(result[songs ? 'songCount' : 'playlistCount']);
-    c.observe(songs ? 'result.songs' : 'result.playlists', result[songs ? 'songs' : 'playlists']);
     return page('wy', array(result[songs ? 'songs' : 'playlists'] ?? []).map(songs ? wySong : row => collection('wy', row)),
       { page: current, limit: count }, { total, more: result.hasMore == null ? offset + count < total : Boolean(result.hasMore),
         next: current + pages, ...(pages > 1 ? { offset } : {}) });
@@ -119,7 +110,6 @@ export const wyProvider = {
       const data = await c.wy('/api/tag/tab/playlists', { ids: requested.slice(at, at + 100).join(',') }, false,
         { dataStatus: raw => first(raw.data) !== undefined || first(raw.playlists) === undefined });
       const source = first(data?.data, data?.playlists);
-      c.observe('playlists', source);
       items.push(...array(source).map(row => collection('wy', row)));
     }
     return { platform: 'wy', items };
@@ -131,7 +121,6 @@ export const wyProvider = {
       startTimestamp: before == null ? Date.now() : input(before),
     }, false, { dataStatus: true });
     const body = record(data?.data ?? data), works = array(body.newWorks).map(record);
-    c.observe('newWorks', body.newWorks);
     const items = [], avatars = [];
     for (const [index, work] of works.entries()) {
       const info = work.info, meta = info?.blockTitle ?? {};
@@ -216,7 +205,6 @@ export const wyProvider = {
     current = pageNumber(current); limit = pageNumber(limit, 30);
     const account = c.accountRequired(), offset = number(continuation?.offset, (current - 1) * limit, 'INVALID_REQUEST');
     const data = await c.wy('/api/user/playlist', { uid: account.userId, offset, limit, includeVideo: true });
-    c.observe('playlist', data?.playlist);
     const source = array(data?.playlist).map(record), items = source.filter(row => kind === 'all' ||
       (scalar(row.creator?.userId) === account.userId) === (kind === 'created')).map(row => {
       const ownerId = scalar(row.creator?.userId), owned = ownerId === account.userId;
@@ -229,67 +217,6 @@ export const wyProvider = {
     const more = Boolean(data?.more);
     return { ...page('wy', items, { page: current, limit }, { total: optionalNumber(data?.total), more, consumed: source.length }),
       continuation: more && source.length ? { page: current + 1, offset: offset + source.length } : null };
-  },
-  async daily(c, { branch = 'default' }) {
-    c.accountRequired();
-    return c.cached(['daily', branch], async fc => {
-      const data = await fc.xeapi(branch === 'style' ? '/api/homepage/category/daily/song/list' : '/api/v3/discovery/recommend/songs',
-        branch === 'style' ? {} : { ispush: false },
-        { dataStatus: raw => first(raw.data?.dailySongs, raw.data?.tags) !== undefined || first(raw.recommend) === undefined });
-      const body = record(data?.data ?? data);
-      const source = array(first(body.dailySongs, data?.recommend));
-      fc.observe('dailySongs', first(body.dailySongs, data?.recommend));
-      const now = Date.now(), local = new Date(now + 8 * 3600000), next = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate(), 6) - 8 * 3600000;
-      const expiry = branch === 'style' ? now + 60000 : next > now ? next : next + 86400000;
-      return wyBatch(fc, 'daily', source, { branch }, { id: 'daily:' + branch, branch,
-        name: branch === 'style' ? '风格推荐' : '每日推荐', source: 'wy',
-        engine: 'NeteaseCollection', more: false, cover: image(source[0]?.al?.picUrl), expiresAt: expiry,
-        category: scalar(body.tags?.categoryId),
-        tags: array(body.tags?.tagVOList).map(record).map(tag => ({ id: scalar(first(tag.id, tag.tagId)), name: text(first(tag.name, tag.tagName)) })) },
-      {}, {}, branch === 'style' ? '' : 'dailySongRecommend');
-    }, branch === 'style' ? 60000 : 600000);
-  },
-  async fm(c, { mode = 'default', submode = '', preview = false, ruleId = '', tabTagId = '', unplaySongIds = [] }) {
-    const isContinuation = !preview && unplaySongIds.length > 0;
-    const protocolMode = { default: 'DEFAULT', familiar: 'FAMILIAR', explore: 'EXPLORE', puzzle: 'PUZZLE_MODE_RCMD', scene: 'SCENE_RCMD' }[mode] ?? input(mode);
-    const sub = text(submode), explicitRule = Boolean(ruleId || tabTagId);
-    const rule = scalar(ruleId) || (!c.account && protocolMode === 'SCENE_RCMD' ? wySceneRuleIds[sub] ?? '' : '');
-    const tab = scalar(tabTagId);
-    if (rule || tab) {
-      const cacheKey = explicitRule ? ['fm', 'rule', rule, tab] : ['fm', 'mode', protocolMode, sub];
-      const context = explicitRule ? { provider: 'rule', ruleId: rule, tabTagId: tab } : { mode: protocolMode, submode: sub };
-      const unplaySet = isContinuation ? new Set(unplaySongIds.map(scalar).filter(Boolean)) : null;
-      const load = async fc => {
-        const requestLimit = unplaySet?.size ? Math.min(25, 5 + unplaySet.size) : 5;
-        const data = await fc.wy('/api/tag/tab/fm/recommends', { ruleType: 1, ruleId: rule, tabTagId: tab,
-          firstSongId: '', firstSongAlg: '', limit: requestLimit }, false, { dataStatus: true });
-        let rawRows = array(data?.data).map(record);
-        if (unplaySet?.size) rawRows = rawRows.filter(row => !unplaySet.has(scalar(row.id))).slice(0, 5);
-        const ids = [...new Set(rawRows.map(row => scalar(row.id)).filter(Boolean))];
-        const byId = new Map((ids.length ? await wyDetails(fc, ids) : []).map(song => [idOf(song), song]));
-        const matched = rawRows.filter(row => byId.has(scalar(row.id)));
-        const items = matched.map(row => byId.get(scalar(row.id)));
-        return wyBatch(fc, 'fm', matched, context,
-          { cover: image(items[0]?.cover_url) }, {}, {}, '', items);
-      };
-      return isContinuation ? load(c) : c.cached(cacheKey, load, 3600000);
-    }
-    const unplay = integerArray(unplaySongIds);
-    const load = async fc => {
-      const data = await fc.wy('/api/v1/radio/get', { mode: protocolMode, subMode: sub, limit: '3',
-        openAidj: 'false', aidjReqTimes: '0', unplaySongIds: unplay }, false, { dataStatus: true });
-      const rawRows = array(Array.isArray(data?.data) ? data.data : data?.data?.songs);
-      const items = rawRows.map(wySong);
-      return wyBatch(fc, 'fm', rawRows, { mode: protocolMode, submode: sub },
-        { cover: image(items[0]?.cover_url) }, {}, {}, 'userfm', items);
-    };
-    return isContinuation ? load(c) : c.cached(['fm', 'mode', protocolMode, sub], load, 3600000);
-  },
-  async similar(c, { sourceIds, sourceType = 'song', unplaySongIds = [] }) {
-    if (!Array.isArray(sourceIds) || !sourceIds.length) fail('INVALID_REQUEST');
-    const data = await c.wy('/api/v1/radio/get', { limit: '3', mode: 'SIMILAR', sourceType,
-      sourceIds: integerArray(sourceIds), unplaySonIds: integerArray(unplaySongIds) }, true, { dataStatus: true });
-    return wyBatch(c, 'similar', array(Array.isArray(data?.data) ? data.data : data?.data?.songs), { sourceIds, sourceType });
   },
   async heartbeat(c, { entry = 'favorites', songId, playlistId, continuation }) {
     const account = c.accountRequired();
@@ -308,7 +235,6 @@ export const wyProvider = {
     const currentSong = input(songId ?? seed), fromHome = entry === 'favorites';
     const data = await c.wy('/api/playmode/intelligence/list', { songId: currentSong, playlistId: input(listId),
       startMusicId: seed, count, type: fromHome ? 'fromPlayAll' : 'fromPlayOne' }, false, { dataStatus: true });
-    c.observe('data', data?.data);
     const source = array(data?.data);
     const result = wyBatch(c, 'heartbeat', source,
       { entry, playlistId: listId, startMusicId: seed, songId: currentSong, fromHome, count, accountId: account.userId },
@@ -340,12 +266,11 @@ export const wyProvider = {
       songIds: integerArray([seedSongId]), songCount: '1', offset: scalar(offset),
       source: 'curlist_more_rcmd', extJson: '{}' }, false, { dataStatus: true });
     const map = value => {
-      try { return typeof value === 'string' ? JSON.parse(value) : value; }
+      try { return typeof value === 'string' ? decodeJSON(Buffer.from(value)) : value; }
       catch { fail('INVALID_RESPONSE'); }
     };
     const body = record(data?.data), next = optionalNumber(body.offset);
     const more = hasMoreFlag(body.hasMore);
-    c.observe('songList', body.songList);
     const result = wyBatch(c, 'queue-recommendations', array(body.songList), { seedSongId },
       { offset: next, hasMore: more }, map(body.algMap), map(body.sourceMap));
     for (const row of result.recommendations) row.source = 'moreRcmd';
@@ -402,39 +327,5 @@ export const wyProvider = {
   async 'audio.options'(c) {
     return { qualities: c.account ? Object.keys(levelMap) : ['128k'] };
   },
-  async 'dailyStyle.get'(c) {
-    c.accountRequired();
-    const root = await c.xeapi('/api/homepage/daily/song/config/get', {}, { dataStatus: true }), data = record(root?.data ?? root);
-    return { categories: array(data.categorys).map(record).map(row => ({ id: scalar(row.categoryId), name: text(row.categoryName),
-      tags: array(row.tagVOList).map(record).map(tag => ({ id: scalar(tag.tagId), name: text(tag.tagName) })) })) };
-  },
-  async 'dailyStyle.save'(c, { tagIds, categoryId = '' }) {
-    c.accountRequired();
-    if (!Array.isArray(tagIds)) fail('INVALID_REQUEST');
-    const encodedTags = encodeProtocolJSON({ categoryId: protocolInteger(categoryId), tagIds: tagIds.map(protocolInteger) });
-    const expectedCategory = scalar(categoryId);
-    const expectedTagIds = tagIds.map(scalar);
-    let status = 'notSent', error = null;
-    c.invalidateCache();
-    try {
-      await c.xeapi('/api/homepage/daily/song/tag/save', { tags: encodedTags },
-        { dataStatus: true, dispatched: () => { status = 'unknown'; }, rejected: () => { status = 'rejected'; } });
-      status = 'confirmed';
-    } catch (failure) { if (failure.beforeSend) status = 'notSent'; error = c.errorCode(failure); }
-    c.invalidateCache();
-    let readback = null;
-    const receipt = { status, readback: null, selectionMatches: null, errorCode: error };
-    if (c.isCurrent()) {
-      try {
-        const value = await c.readback(receipt, () => wyProvider.daily(c, { branch: 'style' }));
-        if (c.isCurrent()) readback = value;
-      } catch (failure) {
-        const code = c.errorCode(failure);
-        if (!['STALE_SESSION', 'CANCELLED', 'CLOSED'].includes(code)) error ??= code;
-      }
-    }
-    return { status, readback, selectionMatches: readback ? readback.category === expectedCategory &&
-      new Set(readback.tags.map(tag => tag.id)).size === new Set(expectedTagIds).size &&
-      expectedTagIds.every(id => readback.tags.some(tag => tag.id === id)) : null, errorCode: error };
-  },
 };
+

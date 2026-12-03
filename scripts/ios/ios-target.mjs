@@ -26,6 +26,7 @@ export function iosArtifacts(target) {
       info: `${directory}/MeowScriptHost.framework/Info.plist`,
       receipt: `${directory}/build/Release/script-host-native.json`,
       sdk: `${directory}/build/Release/source-sdk.js`,
+      portableRealm: `${directory}/build/Release/portable-realm.js`,
       catWebValues: `${directory}/build/Release/cat-web-values.cjs`,
       exports: `${directory}/exports.json`,
     },

@@ -4,8 +4,8 @@ import * as https from 'node:https';
 import { randomBytes } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createNodeRealm } from './node-realm.js';
-import { NodeCapabilities } from './node-capabilities.js';
-import { ScriptServices } from './script-services.js';
+import { NodeCapabilities } from './node-capabilities/index.js';
+import { ScriptServices } from './script-services/index.js';
 import { PanInterceptor } from './pan-interceptor.js';
 import { ResourceScope, raceSignal } from './scope.js';
 import { clone, deferred, fault, requireValue, safeError } from './errors.js';
@@ -191,12 +191,7 @@ export class CatSession {
     return task;
   }
   async waitForAdapters() {
-    // Check after dispatch, so completion callbacks can register their actual
-    // follow-up I/O before the owner is declared idle.
-    do {
-      await Promise.allSettled([...this.adapterTasks]);
-      await new Promise(resolve => setImmediate(resolve));
-    } while (this.adapterTasks.size);
+    while (this.adapterTasks.size) await Promise.allSettled([...this.adapterTasks]);
   }
   async drainAdapters() {
     let timer;

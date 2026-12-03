@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Fixed api-enhanced / iWebPlus search-discovery recipes; see LICENSES/NOTICE.md.
-import { array, record, collection, optionalNumber, text } from '../model.mjs';
-import { fail } from '../errors.mjs';
+import { array, record, collection, optionalNumber, text } from '../../model.mjs';
+import { fail } from '../../errors.mjs';
 
 export async function wySearchDiscovery(c, { components = ['hot', 'charts', 'suggestions'] }) {
   if (!Array.isArray(components) || !components.every(item => typeof item === 'string')) fail('INVALID_REQUEST');
@@ -20,13 +20,11 @@ export async function wySearchDiscovery(c, { components = ['hot', 'charts', 'sug
     const [hot, top, suggested] = await Promise.all([
       wantHot ? capture('hot', null, async () => {
         const root = await fc.wy('/api/search/pc/chart/list', {}, false, { dataStatus: true }), data = record(root?.data);
-        fc.observe('tabInfo.list', data.tabInfo?.list);
         const selected = array(data.tabInfo?.list).find(row => row?.id === 'HOT_SEARCH_SONG#@#');
         if (!selected) return { items: [], canPlay: false };
         let source = data.items?.[selected.id];
         if (source == null || Array.isArray(source) && !source.length)
           source = (await fc.wy('/api/search/pc/chart/detail', { id: selected.id }, false, { dataStatus: true }))?.data?.itemList;
-        fc.observe('hot.items', source);
         const items = array(source).map(record).map((row, index) => ({
           keyword: text(row.searchWord), rank: index + 1, score: optionalNumber(row.score),
         }));
@@ -34,7 +32,6 @@ export async function wySearchDiscovery(c, { components = ['hot', 'charts', 'sug
       }) : { value: null, failure: null },
       wantCharts ? capture('charts', null, async () => {
         const data = await fc.wy('/api/toplist', {});
-        fc.observe('list', data?.list);
         return array(data?.list).map(row => ({ ...collection('wy', row), songs: [] }));
       }) : { value: null, failure: null },
       wantSuggestions ? capture('default', null, async () =>

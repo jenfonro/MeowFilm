@@ -14,7 +14,6 @@ const channelAction = (id, channelKind, pageCode = '') => ({
 async function tags(c) {
   return c.cached(['tags'], async fc => {
     const raw = await fc.kg('/pubsongs/v1/get_tags_by_type', {}, null, { tag_type: 'collection', tag_id: 0, source: 3 });
-    fc.observe('data', raw?.data);
     return array(raw?.data).map(record).map(row => ({ id: scalar(row.tag_id), name: text(row.tag_name),
       tags: array(row.son).map(record).map(tag => ({ id: scalar(tag.tag_id), name: text(tag.tag_name), group: text(row.tag_name) })) }));
   });
@@ -23,7 +22,6 @@ async function tags(c) {
 async function ranks(c) {
   return c.cached(['ranks'], async fc => {
     const raw = await fc.kg('/ocean/v6/rank/list', { plat: 2, withsong: 1, parentid: 0 });
-    fc.observe('data.info', raw?.data?.info);
     return array(raw?.data?.info).map(record).map(row => {
       const rankId = scalar(row.rankid);
       const id = rankId ? 'rank-' + rankId : '';
@@ -49,7 +47,6 @@ async function playlists(c, page, tag, size) {
       is_selected: 0, withrecommend: 1, area_code: 1, categoryid: protocolInteger(tag) },
     req_multi: 1, retrun_min: 5, return_special_falg: 1 });
   const more = hasMoreFlag(raw?.data?.has_next);
-  c.observe('data.special_list', raw?.data?.special_list);
   return {
     items: array(raw?.data?.special_list).map(record).map(row => {
       const info = collection('kg', row);
@@ -68,12 +65,13 @@ async function playlists(c, page, tag, size) {
 }
 
 async function songs(c, current, size, rank, cid) {
-  const raw = rank ? await c.kgRank({ show_portrait_mv: 1, show_type_total: 1, filter_original_remarks: 1, area_code: 1,
-    pagesize: size, rank_cid: protocolInteger(cid), type: 1, page: current, rank_id: protocolInteger(rank) }) :
+  const raw = rank ? await c.kg('/openapi/kmr/v2/rank/audio', {}, null, {
+      show_portrait_mv: 1, show_type_total: 1, filter_original_remarks: 1, area_code: 1, pagesize: size,
+      rank_cid: protocolInteger(cid), type: 1, page: current, rank_id: protocolInteger(rank) },
+    undefined, undefined, { headers: { 'kg-tid': '369' } }) :
     await c.kg('/musicadservice/container/v1/newsong_publish', {}, null, { rank_id: 21608, userid: kgIdentity(c).uid,
       page: current, pagesize: size, tags: [] });
   const values = rank ? raw?.data?.songlist : raw?.data;
-  c.observe(rank ? 'data.songlist' : 'data', values);
   const source = array(values), total = optionalNumber(rank ? raw?.data?.total : raw?.total);
   return { items: source.map(row => songCard('kg', kgSong(row))), more: current * size < total };
 }

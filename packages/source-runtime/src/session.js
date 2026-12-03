@@ -1,9 +1,7 @@
 import {
   base64ToBytes, bytesToBase64, hostApiVersion,
 } from './capabilities.js';
-import {
-  countDomNodes, DocumentRegistry, domHTML, htmlToText, isDomNode, parseMarkup,
-} from './dom.js';
+import { DocumentRegistry, domHTML, htmlToText, isDomNode, parseMarkup } from './dom.js';
 import {
   sourceClone, sourceFault, sourceIdentifier, sourceObject, sourcePreprocessError,
   sourceRequire, sourceSafeError, waitForSignal as waitFor,
@@ -16,22 +14,14 @@ import { QysgAdapter } from './qysg.js';
 import { readStaticRuleString, readStaticRuleValues } from './rules.js';
 import { transformCapabilityScript } from './script-transform.js';
 import { stringifyJSONValue } from '@meowfilm/runtime-bridge/json';
+import { parseCookieHeader } from '@meowfilm/runtime-bridge/cookies';
 
 const adapters = Object.freeze({
   legado: LegadoAdapter,
   qysg: QysgAdapter,
   cat: CatAdapter,
 });
-export const DEFAULT_SOURCE_LIMITS = Object.freeze({
-  maximumParseBytes: 256 * 1024 * 1024,
-  requestTimeoutMs: 60_000,
-  maximumDocuments: 64,
-  maximumNodes: 20_000,
-  maximumExternalScripts: 8,
-  maximumSourceCandidates: 8,
-  cleanupTimeoutMs: 3_000,
-});
-const defaults = DEFAULT_SOURCE_LIMITS;
+const defaults = { cleanupTimeoutMs: 3_000 };
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
@@ -57,25 +47,20 @@ class SessionState {
   clear() { this.#entries.clear(); }
 }
 
-function mapSourceValue(value, budget) {
+function mapSourceValue(value) {
   const ancestors = new Set(), frames = [];
   const visit = input => {
     if (!input || typeof input !== 'object' || input instanceof Uint8Array) return input;
-    if (!budget && isDomNode(input)) {
+    if (isDomNode(input)) {
       return { __meowMarkup: domHTML(input, true), __meowNodeType: input.nodeType };
     }
     const array = Array.isArray(input);
-    if (budget && !array) {
+    if (!array) {
       const keys = Object.keys(input);
       const encodedNode = typeof input.__meowMarkup === 'string' &&
         keys.every(key => key === '__meowMarkup' || key === '__meowNodeType');
       if (encodedNode) {
-        const bytes = textEncoder.encode(input.__meowMarkup).length;
-        sourceRequire(bytes <= budget.bytes, 'RESOURCE_LIMIT');
-        sourceRequire(budget.nodes > 0, 'RESOURCE_LIMIT');
-        const document = parseMarkup(input.__meowMarkup, budget.nodes, budget.bytes);
-        budget.nodes -= countDomNodes(document, budget.nodes);
-        budget.bytes -= bytes;
+        const document = parseMarkup(input.__meowMarkup);
         if (Number.isInteger(input.__meowNodeType) && input.__meowNodeType !== 9) {
           return [...(document.childNodes ?? [])]
             .find(node => node.nodeType === input.__meowNodeType) ?? document;
@@ -110,18 +95,15 @@ function guestValue(value) {
   return mapSourceValue(value);
 }
 
-function hostValue(value, maximumNodes, maximumParseBytes) {
-  return mapSourceValue(value, { nodes: maximumNodes, bytes: maximumParseBytes });
-}
+function hostValue(value) { return mapSourceValue(value); }
 
 function aborted(signal, fallback = 'CANCELLED') {
   if (!signal?.aborted) return null;
   return sourceSafeError(signal.reason, fallback);
 }
 
-function operationSignal(parents, timeoutMs) {
+function operationSignal(parents) {
   const controller = new AbortController();
-  let timedOut = false;
   const listeners = [];
   for (const parent of parents.filter(Boolean)) {
     const abort = () => {
@@ -135,15 +117,9 @@ function operationSignal(parents, timeoutMs) {
       listeners.push([parent, abort]);
     }
   }
-  const timer = setTimeout(() => {
-    timedOut = true;
-    if (!controller.signal.aborted) controller.abort(sourceFault('TIMEOUT'));
-  }, timeoutMs);
   return {
     signal: controller.signal,
-    timedOut: () => timedOut,
     close() {
-      clearTimeout(timer);
       for (const [parent, abort] of listeners) parent.removeEventListener('abort', abort);
     },
   };
@@ -178,17 +154,12 @@ class SessionKernel {
   }
 
   createRegistry() {
-    return new DocumentRegistry({
-      maximumDocuments: this.limits.maximumDocuments,
-      maximumNodes: this.limits.maximumNodes,
-      maximumParseBytes: this.limits.maximumParseBytes,
-    });
+    return new DocumentRegistry();
   }
 
   setInitialDocument(markup) {
     sourceRequire(this.protocol === 'qysg' && this.initialDocument === undefined);
     const value = String(markup ?? '');
-    sourceRequire(textEncoder.encode(value).length <= this.limits.maximumParseBytes, 'RESOURCE_LIMIT');
     this.initialDocument = value;
   }
 
@@ -326,7 +297,6 @@ class SessionKernel {
   async invokeGuest(action, payload, invocation) {
     const result = await this.sandbox.invoke(action, payload, {
       signal: invocation.signal,
-      timeoutMs: invocation.timeoutMs,
       context: {
         invocationId: invocation.id,
         action,
@@ -334,7 +304,7 @@ class SessionKernel {
       },
     });
     await this.flushVirtualRoutes(invocation);
-    return hostValue(result, this.limits.maximumNodes, this.limits.maximumParseBytes);
+    return hostValue(result);
   }
 
   preprocess(operation) {
@@ -351,7 +321,6 @@ class SessionKernel {
     const transformed = this.preprocess(() => transformCapabilityScript(text, options));
     const result = await this.sandbox.evaluate(transformed, guestValue(bindings), {
       signal: invocation.signal,
-      timeoutMs: invocation.timeoutMs,
       context: {
         invocationId: invocation.id,
         action: invocation.action,
@@ -359,7 +328,7 @@ class SessionKernel {
       },
     });
     await this.flushVirtualRoutes(invocation);
-    return hostValue(result, this.limits.maximumNodes, this.limits.maximumParseBytes);
+    return hostValue(result);
   }
 
   sync(name, input, context) {
@@ -370,17 +339,17 @@ class SessionKernel {
       case 'legado.ruleValues':
         return guestValue(readStaticRuleValues(
           String(input.rule ?? ''),
-          hostValue(input.content, this.limits.maximumNodes, this.limits.maximumParseBytes),
-          { maximumNodes: this.limits.maximumNodes, maximumParseBytes: this.limits.maximumParseBytes },
+          hostValue(input.content),
+          {},
         ));
       case 'legado.ruleString':
         return readStaticRuleString(
           String(input.rule ?? ''),
-          hostValue(input.content, this.limits.maximumNodes, this.limits.maximumParseBytes),
-          { maximumNodes: this.limits.maximumNodes, maximumParseBytes: this.limits.maximumParseBytes },
+          hostValue(input.content),
+          {},
         );
       case 'legado.htmlToText':
-        return htmlToText(String(input.value ?? ''), this.limits.maximumNodes, this.limits.maximumParseBytes);
+        return htmlToText(String(input.value ?? ''));
       case 'legado.requestParts':
         return parseLegadoRequestParts(input.value);
       case 'legado.runtimeInfo':
@@ -582,9 +551,7 @@ class SessionKernel {
           profile: `${this.profile}:http`, url: String(args[0] ?? this.source.bookSourceUrl),
         });
         const key = String(args[1] ?? '');
-        const pair = String(header).split(';').map(value => value.trim())
-          .find(value => value.startsWith(`${key}=`));
-        return pair ? pair.slice(key.length + 1) : '';
+        return parseCookieHeader(header).find(cookie => cookie.name === key)?.value ?? '';
       }
       case 'cookie': {
         const operation = String(args[0] ?? '').toLowerCase();
@@ -644,7 +611,7 @@ class SessionKernel {
           value: args[1],
         });
       case 'htmlToText':
-        return htmlToText(String(args[0] ?? ''), this.limits.maximumNodes, this.limits.maximumParseBytes);
+        return htmlToText(String(args[0] ?? ''));
       case 'base64encode':
         return bytesToBase64(textEncoder.encode(String(args[0] ?? '')));
       case 'base64decode':
@@ -856,9 +823,7 @@ export class SourceSession {
     this.createSandbox = createSandbox;
     this.preprocess = preprocess;
     this.metadata = sourceClone(metadata);
-    this.limits = Object.freeze(Object.fromEntries(Object.entries(defaults)
-      .map(([key, value]) => [key, limits[key] === undefined ? value : limits[key]])));
-    for (const value of Object.values(this.limits)) sourceRequire(Number.isSafeInteger(value) && value > 0);
+    this.limits = Object.freeze({ ...defaults, ...limits });
     sourceRequire(onDiagnostic === undefined || typeof onDiagnostic === 'function');
     this.onDiagnostic = onDiagnostic;
     this.lifetime = new AbortController();
@@ -869,7 +834,7 @@ export class SourceSession {
 
   async start() {
     sourceRequire(this.live && !this.adapter, 'STALE_SESSION');
-    const startup = operationSignal([this.lifetime.signal], this.limits.requestTimeoutMs);
+    const startup = operationSignal([this.lifetime.signal]);
     try {
       const normalized = normalizeSourceDefinition(this.input, this.requestedProtocol);
       const Adapter = adapters[normalized.protocol];
@@ -905,11 +870,10 @@ export class SourceSession {
         Promise.resolve().then(() => this.adapter.start()),
       );
       await waitFor(task, startup.signal);
-      if (startup.timedOut()) throw sourceFault('TIMEOUT');
       this.actions = Object.freeze([...this.adapter.actions]);
       return this.describe();
     } catch (error) {
-      const failure = startup.timedOut() ? sourceFault('TIMEOUT') : sourceSafeError(error);
+      const failure = sourceSafeError(error);
       await this.close();
       throw failure;
     } finally {
@@ -933,27 +897,23 @@ export class SourceSession {
 
   async invoke(action, payload = {}, {
     signal,
-    timeoutMs = this.limits.requestTimeoutMs,
   } = {}) {
     sourceRequire(this.live, 'STALE_SESSION');
     sourceRequire(this.active, 'PERMISSION_DENIED');
     sourceRequire(typeof action === 'string' && this.actions.includes(action), 'UNSUPPORTED_ACTION');
     sourceObject(payload);
     sourceRequire(signal === undefined || signal instanceof AbortSignal);
-    sourceRequire(Number.isSafeInteger(timeoutMs) && timeoutMs > 0 &&
-      timeoutMs <= this.limits.requestTimeoutMs);
-    const operation = operationSignal([signal, this.lifetime.signal], timeoutMs);
+    const operation = operationSignal([signal, this.lifetime.signal]);
     let task;
     try {
       task = (async () => {
-        const failure = aborted(operation.signal, operation.timedOut() ? 'TIMEOUT' : 'CANCELLED');
+        const failure = aborted(operation.signal);
         if (failure) throw failure;
         const id = ++this.nextInvocation;
         const invocation = {
           id,
           action,
           signal: operation.signal,
-          timeoutMs,
           bookIdentity: String(payload.bookUrl ?? payload.book?.bookUrl ?? payload.book?.url ??
             payload.tocUrl ?? payload.url ?? ''),
         };
@@ -970,7 +930,6 @@ export class SourceSession {
         this.kernel.beginInvocation(id, captured);
         try {
           const value = await this.adapter.invoke(action, captured, invocation);
-          if (operation.timedOut()) throw sourceFault('TIMEOUT');
           const cancelled = aborted(operation.signal);
           if (cancelled) throw cancelled;
           await this.kernel.flushSourceValues(invocation);
@@ -980,7 +939,6 @@ export class SourceSession {
       this.kernel.trackAdapterTask(task);
       return await waitFor(task, operation.signal);
     } catch (error) {
-      if (operation.timedOut()) throw sourceFault('TIMEOUT');
       throw sourceSafeError(error);
     } finally {
       operation.close();

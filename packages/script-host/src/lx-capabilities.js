@@ -50,7 +50,7 @@ export function lxPayload(capabilities, { siteId, operation, payload = {} }) {
   if (!capability?.actions.includes(operation)) throw fault('CAPABILITY_UNAVAILABLE');
   const info = { ...payload };
   if (operation === 'musicUrl') {
-    info.type = payload.type ?? payload.quality ?? null;
+    info.type = payload.type ?? null;
     delete info.quality;
     info.musicInfo ??= {};
     if (siteId !== 'local' && !capability.qualitys.includes(info.type)) throw fault('CAPABILITY_UNAVAILABLE');
