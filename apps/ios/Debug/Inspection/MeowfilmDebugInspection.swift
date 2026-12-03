@@ -144,7 +144,7 @@ extension MeowfilmDebugNavigator {
     }
 
     private func collectUIImages(_ view: UIView, into result: inout [DebugJSONValue]) {
-        guard !view.isHidden, view.alpha > 0.001, view.window != nil else { return }
+        guard !view.isHidden, view.alpha > 0.001, (view is UIWindow || view.window != nil) else { return }
         if let item = view as? any DebugImageInspectable {
             let snap = item.debugDescribeImage()
             let rect = view.convert(view.bounds, to: nil)

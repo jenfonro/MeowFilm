@@ -1,4 +1,4 @@
-import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { readFileSync, mkdirSync, writeFileSync, existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { runCli } from '../debug.mjs';
 import { launch } from './launcher.mjs';
@@ -16,16 +16,23 @@ function interpolate(value, vars) {
 }
 function test(actual, assertions, vars) {
   for (const [path, rule] of Object.entries(assertions ?? {})) {
-    const value=at(actual,path), expected=interpolate(rule.value,vars);
-    const ok=rule.op==='eq'?value===expected:rule.op==='ne'?value!==expected:rule.op==='gt'?value>expected:rule.op==='gte'?value>=expected:rule.op==='lt'?value<expected:rule.op==='lte'?value<=expected:rule.op==='in'?expected.includes(value):rule.op==='contains'?value?.includes(expected):rule.op==='exists'?value!==undefined:rule.op==='notEmpty'?value!=null&&value!==''&&value.length!==0:false;
-    if(!ok)return false;
+    const value = at(actual, path);
+    const check = (op, rawExpected) => {
+      const expected = interpolate(rawExpected, vars);
+      return op === 'eq' ? value === expected : op === 'ne' ? value !== expected : op === 'gt' ? value > expected : op === 'gte' ? value >= expected : op === 'lt' ? value < expected : op === 'lte' ? value <= expected : op === 'in' ? expected.includes(value) : op === 'contains' ? value?.includes(expected) : op === 'exists' ? (expected ? value !== undefined : value === undefined) : op === 'notEmpty' ? (expected ? value != null && value !== '' && value.length !== 0 : value == null || value === '' || value.length === 0) : false;
+    };
+    if (rule && typeof rule === 'object' && !('op' in rule)) {
+      if (!Object.entries(rule).every(([op, expected]) => check(op, expected))) return false;
+    } else if (!check(rule?.op, rule?.value)) return false;
   }
   return true;
 }
 async function command(step, vars, global = {}, session = null) {
   if(step.cmd==='poll') {
     const deadline=Date.now()+step.timeoutMs; let result;
-    do { result=await command(step.step,vars,global,session); if(test(result,step.assert,vars))return result; if(step.failFast&&typeof step.failFast==='object'&&Object.keys(step.failFast).length>0&&test(result,step.failFast,vars))throw new Error('Batch poll fail-fast condition matched'); await new Promise(r=>setTimeout(r,step.intervalMs??250)); } while(Date.now()<deadline);
+    const targetStep = step.step ?? { cmd: step.subcmd, args: step.args };
+    if (!targetStep?.cmd) throw new Error('Batch poll requires step.cmd or subcmd');
+    do { result=await command(targetStep,vars,global,session); if(test(result,step.assert,vars))return result; if(step.failFast&&typeof step.failFast==='object'&&Object.keys(step.failFast).length>0&&test(result,step.failFast,vars))throw new Error('Batch poll fail-fast condition matched'); await new Promise(r=>setTimeout(r,step.intervalMs??250)); } while(Date.now()<deadline);
     throw new Error('Batch poll timed out');
   }
   const old=process.stdout.write; let text=''; process.stdout.write=function(chunk){text+=String(chunk);return true;};
@@ -33,7 +40,10 @@ async function command(step, vars, global = {}, session = null) {
   try {const code=await runCli(args);if(code!==0)throw new Error(`Batch command failed: ${step.cmd}`);}finally{process.stdout.write=old;}
   try{return JSON.parse(text);}catch{return text;}
 }
-export function readBatch(argument) { return JSON.parse(argument==='-'?readFileSync(0,'utf8'):argument.startsWith('@')?readFileSync(argument.slice(1),'utf8'):argument); }
+export function readBatch(argument) {
+  const input = argument === '-' ? readFileSync(0, 'utf8') : argument.startsWith('@') ? readFileSync(argument.slice(1), 'utf8') : !argument.trim().startsWith('{') && !argument.trim().startsWith('[') && existsSync(argument) ? readFileSync(argument, 'utf8') : argument;
+  return JSON.parse(input);
+}
 export async function runBatch(configuration,{out,evidenceDir,pullOnExit=false,pullOnFail=true,quitOnExit=Boolean(configuration.launch),cleanTemp=false,redactUrls=false,launchJson,global={}}={}) {
   const config=Array.isArray(configuration)?{steps:configuration}:configuration; const vars={...(config.vars??{})}; const results=[]; let failure, launchResult;
   if(config.launch||launchJson) { const cliLaunch=launchJson?readBatch(launchJson):{}; launchResult=await launch({target:cliLaunch.target??config.launch?.target??global.target,options:{...(config.launch??{}),...cliLaunch}}); }
