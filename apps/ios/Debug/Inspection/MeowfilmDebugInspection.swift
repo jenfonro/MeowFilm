@@ -130,31 +130,8 @@ extension MeowfilmDebugNavigator {
     }
 
     func uiImages() -> DebugJSONValue {
-        let images = window.map { root -> [DebugJSONValue] in
-            var result: [DebugJSONValue] = []
-            func walk(_ view: UIView) {
-                guard !view.isHidden, view.alpha > 0.001 else { return }
-                guard view.window != nil else { return }
-                if let item = view as? any DebugImageInspectable {
-                    let snap = item.debugDescribeImage()
-                    let rect = view.convert(view.bounds, to: nil)
-                    let x = (Double(rect.minX) * 10).rounded() / 10, y = (Double(rect.minY) * 10).rounded() / 10
-                    let w = (Double(rect.width) * 10).rounded() / 10, h = (Double(rect.height) * 10).rounded() / 10
-                    let entry = DebugJSONValue.object([
-                        "state": .string(snap.state), "address": .string(snap.address ?? ""), "slot": .optional(snap.slot),
-                        "admitted": .bool(snap.admitted), "hasSource": .bool(snap.hasSource),
-                        "pixelWidth": .int(snap.pixelWidth ?? 0), "pixelHeight": .int(snap.pixelHeight ?? 0),
-                        "canRetry": .bool(snap.canRetry), "errorCode": .optional(snap.errorCode),
-                        "name": .optional(view.accessibilityIdentifier?.isEmpty == false ? view.accessibilityIdentifier : nil),
-                        "automationName": .optional(view.accessibilityLabel?.isEmpty == false ? view.accessibilityLabel : nil),
-                        "bounds": .object(["x": .number(x), "y": .number(y), "w": .number(w), "h": .number(h)])
-                    ])
-                    result.append(entry)
-                }
-                view.subviews.forEach(walk)
-            }
-            walk(root); return result
-        } ?? []
+        var images: [DebugJSONValue] = []
+        if let root = window { collectUIImages(root, into: &images) }
         let byState = Dictionary(grouping: images, by: { $0["state"]?.stringValue ?? "idle" }).mapValues { $0.count }
         let loadingCount = byState["loading"] ?? 0, loadedCount = byState["loaded"] ?? 0, failedCount = byState["failed"] ?? 0
         let failed = images.filter { $0["state"]?.stringValue == "failed" }
@@ -164,6 +141,26 @@ extension MeowfilmDebugNavigator {
              (image["bounds"]?["w"]?.doubleValue ?? 0) <= 0 || (image["bounds"]?["h"]?.doubleValue ?? 0) <= 0)
         }
         return .object(["total": .int(images.count), "settled": .bool(loadingCount == 0), "byState": .object(["idle": .int(byState["idle"] ?? 0), "loading": .int(loadingCount), "loaded": .int(loadedCount), "failed": .int(failedCount)]), "loadingCount": .int(loadingCount), "loadedCount": .int(loadedCount), "failedCount": .int(failedCount), "zeroSizeAnomalyCount": .int(zero.count), "zeroSizeAnomalies": .array(zero), "failedItems": .array(failed), "items": .array(images)])
+    }
+
+    private func collectUIImages(_ view: UIView, into result: inout [DebugJSONValue]) {
+        guard !view.isHidden, view.alpha > 0.001, view.window != nil else { return }
+        if let item = view as? any DebugImageInspectable {
+            let snap = item.debugDescribeImage()
+            let rect = view.convert(view.bounds, to: nil)
+            let x = (Double(rect.minX) * 10).rounded() / 10, y = (Double(rect.minY) * 10).rounded() / 10
+            let w = (Double(rect.width) * 10).rounded() / 10, h = (Double(rect.height) * 10).rounded() / 10
+            result.append(.object([
+                "state": .string(snap.state), "address": .string(snap.address ?? ""), "slot": .optional(snap.slot),
+                "admitted": .bool(snap.admitted), "hasSource": .bool(snap.hasSource),
+                "pixelWidth": .int(snap.pixelWidth ?? 0), "pixelHeight": .int(snap.pixelHeight ?? 0),
+                "canRetry": .bool(snap.canRetry), "errorCode": .optional(snap.errorCode),
+                "name": .optional(view.accessibilityIdentifier?.isEmpty == false ? view.accessibilityIdentifier : nil),
+                "automationName": .optional(view.accessibilityLabel?.isEmpty == false ? view.accessibilityLabel : nil),
+                "bounds": .object(["x": .number(x), "y": .number(y), "w": .number(w), "h": .number(h)])
+            ]))
+        }
+        for child in view.subviews { collectUIImages(child, into: &result) }
     }
 
     func uiTree(maxDepth: Int, visibleOnly: Bool) -> DebugJSONValue {
