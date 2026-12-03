@@ -25,7 +25,7 @@ FM 封面需求使用既有 `operation:"fm", params:{preview:true,...}`：网易
 
 网易 `playlist` 先选择当前成员再消费详情；`tracks` 中只有定位字段、没有歌曲字段的成员引用不作为已取得的歌曲记录，仍按选中成员执行既有每批 100 个 ID 的详情读取。已包含歌曲字段的稀疏记录保持上游实际值，不因歌手、专辑、封面或时长等可选字段为空补读；详情未返回的成员不伪造为空歌曲。`memberIds`／`consumed` 保持真实成员顺序和重复 occurrence；`sourcePositions` 只对已关联成员给出位置，canonical 别名返回的未知关联仍为 null。`playlist.complete` 消费全集，不借分页清理省略完整成员。
 
-两端 aggregate 按 `music, cat, source, pan, tmdb, douban, film, netease, music-platform` 顺序装配九模块。`connectMusicPlatform` 从已装配 netease 的真实 `netease.token.get` 能力借用 token；不创建第二个 SDK owner。通用 `createRuntime` 默认仍三模块，仅显式 `musicPlatform` 选项连接此模块。
+两端 aggregate 按 `music, cat, source, pan, tmdb, douban, film, netease, music-platform` 顺序装配九模块。音乐平台通过 netease 的 tokenProvider 能力获取 token；不创建第二个 SDK owner。
 
 ## 数据与生命周期
 
@@ -41,6 +41,6 @@ request 将 HTTP `context.signal` 交给 owner。普通目录读取退订与物�
 
 ## 打包与许可
 
-公共打包器从实际静态导入和根 workspace lock 解析 `@meowfilm/music-platform`，复制 `src` 和薄模块；两端 wrapper 仅加入自己的启动文件。中央音乐许可和原始 notices 随公共载荷保存，实际文件及哈希进入 manifest；iOS 另携带现有 Node 兼容许可，Windows App 中央许可清单保持原安全复制门禁。来源路径见 `LICENSES/NOTICE.md` 和[许可说明](../licenses.md)。
+公共打包器从实际静态导入和根 workspace lock 解析 `@meowfilm/music-platform`，复制 `src` 和薄模块；两端 wrapper 仅加入自己的启动文件。中央音乐许可和原始 notices 随公共载荷保存，实际文件及哈希进入 manifest。来源路径见 `LICENSES/NOTICE.md` 和[许可说明](../licenses.md)。
 
 普通 HTTP 响应、歌词解压、歌单同步和播放反馈上传不设人为字节配额；API 缓存采用 LRU（128 项 / 4 MiB 上限），按平台与当前会话代次隔离并在 `session.update` 时失效。网易 NCBL 播放日志按 Zstandard 128 KiB raw block 和 NCBL 32 KiB frame 分块，保留 UInt16/UInt32 字段的真实可表达范围，不按单条或总日志字节门槛截断业务内容。

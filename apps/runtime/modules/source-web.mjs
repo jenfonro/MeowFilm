@@ -1,10 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { ScriptHostError } from '@meowfilm/script-host';
 import { cloneJSONValue } from '@meowfilm/runtime-bridge/json';
+import { validateSession } from '@meowfilm/runtime-bridge';
+import { createSnapshotStream } from '@meowfilm/runtime-bridge/sse';
 
 /** Pending native presentation belongs to the exact request signal and profile. */
 export function createSourceWebBroker() {
   const pending = new Map();
+  const listeners = new Set();
+  let sequence = 1;
+  const notify = () => { sequence += 1; for (const listener of [...listeners]) listener(); };
   let closed = false;
   return {
     interact({ profile, mode, request, signal, scope }) {
@@ -13,6 +18,7 @@ export function createSourceWebBroker() {
         const id = randomUUID();
         const finish = (error, value) => {
           if (!pending.delete(id)) return;
+          if (!closed) notify();
           signal.removeEventListener('abort', abort);
           if (error) reject(error);
           else resolve(value);
@@ -23,6 +29,7 @@ export function createSourceWebBroker() {
           finish });
         signal.addEventListener('abort', abort, { once: true });
         if (signal.aborted) abort();
+        else notify();
       });
     },
     pending() {
@@ -30,6 +37,13 @@ export function createSourceWebBroker() {
     },
     pendingCount() {
       return pending.size;
+    },
+    activeEventStreams: () => listeners.size,
+    events(sessionId, after, signal) {
+      validateSession({ sessionId });
+      if (closed) throw new ScriptHostError('HOST_CLOSED');
+      return createSnapshotStream({ listeners, isClosed: () => closed, getSequence: () => sequence,
+        getSnapshot: () => ({ sessionId, sequence, requests: [...pending.values()].map(item => cloneJSONValue(item.value)) }), after, signal });
     },
     respond({ id, result, cancelled }) {
       const item = pending.get(id);
@@ -47,7 +61,8 @@ export function createSourceWebBroker() {
     },
     close() {
       closed = true;
-      for (const item of pending.values()) item.finish(new ScriptHostError('CANCELLED'));
+      for (const item of [...pending.values()]) item.finish(new ScriptHostError('CANCELLED'));
+      for (const listener of [...listeners]) listener();
     },
   };
 }

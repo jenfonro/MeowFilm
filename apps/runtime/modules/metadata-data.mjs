@@ -12,6 +12,8 @@ function createMetadataModule(id, { dataRoot, nativeSettings, debug } = {}) {
   let configuration = new AbortController();
   const images = createMetadataImageTransport();
   let closed = false, closing, cleanupFailure;
+  const stateListeners = new Set();
+  const notifyStateChanged = () => { if (!closed) for (const listener of [...stateListeners]) { try { listener(); } catch {} } };
   const failure = error => ({ ok: false, contract: spec.contract,
     code: typeof error?.code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(error.code) ? error.code : 'UPSTREAM_FORMAT' });
   function track(work) {
@@ -69,6 +71,7 @@ function createMetadataModule(id, { dataRoot, nativeSettings, debug } = {}) {
     const value = await store.update(input);
     configuration.abort();
     configuration = new AbortController();
+    notifyStateChanged();
     return value;
   }, { configurationScoped: false });
   method('request', async (input, signal) => {
@@ -80,8 +83,15 @@ function createMetadataModule(id, { dataRoot, nativeSettings, debug } = {}) {
     const settings = await store.read();
     return searchDouban(input, { settings, request: activeRequest, signal });
   });
+  Object.freeze(methods);
+  const port = Object.freeze({ ready: () => store.ready,
+    'settings.get': (params, context) => methods[spec.prefix + 'settings.get'](params, context),
+    request: (params, context) => methods[spec.prefix + 'request'](params, context),
+    ...(id === 'douban' ? { search: (params, context) => methods[spec.prefix + 'search'](params, context) } : {}),
+    onStateChanged: listener => { stateListeners.add(listener); return () => stateListeners.delete(listener); } });
   return Object.freeze({
     id, version: spec.version, contract: spec.contract, methods, ready: store.ready,
+    port,
     diagnostics() {
       return {
         closed,
@@ -94,6 +104,7 @@ function createMetadataModule(id, { dataRoot, nativeSettings, debug } = {}) {
       store.invalidate();
       configuration.abort();
       configuration = new AbortController();
+      notifyStateChanged();
     },
     image(path, context) {
       return track((async () => {

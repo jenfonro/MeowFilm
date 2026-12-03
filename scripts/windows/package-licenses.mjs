@@ -3,34 +3,13 @@ import { createHash } from 'node:crypto';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { tmpRoot } from '../shared/build-utils.mjs';
+import { resolveWindowsLicenses, verifyLicenseInventory } from '../shared/license-closure.mjs';
 
 const MANIFEST = 'licenses-manifest.json';
 const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 
-// Explicit list of the reviewed files in LICENSES. No directory
-// glob copying, inferred licensing or execution of application code.
 const SOURCE = 'LICENSES';
-export const licenseFiles = [
-  'NOTICE.md', 'Apache-2.0.txt', 'GPL-3.0-only.txt', 'api-enhanced-MIT.txt', 'KuGouMusicApi-MIT.txt',
-  'iwebplus-NOTICE.txt', 'meowmusic-NOTICE.txt', 'node-LICENSE.txt', 'qr-code-generator-LICENSE.txt',
-  'quickjs-ng-LICENSE.txt', 'openssl-LICENSE.txt', 'zlib-LICENSE.txt',
-  'Unicode-3.0.txt', 'catpawrunner-MIT.txt',
-  'npm-node-compat-BSD-3-Clause.txt', 'npm-node-compat-ISC.txt', 'npm-node-compat-MIT.txt',
-  'SkiaSharp-MIT.txt', 'SkiaSharp-THIRD-PARTY-NOTICES.txt',
-  'GPL-2.0-only.txt', 'LGPL-2.1-only.txt', 'LGPL-3.0-only.txt',
-  'FFmpeg-LICENSE.md', 'FFmpeg-IJG-NOTICE.txt', 'libxml2-MIT.txt',
-  'MpvKernel-THIRD-PARTY-NOTICES.txt', 'bzip2-LICENSE.txt', 'dav1d-BSD-2-Clause.txt',
-  'GCC-Runtime-Library-Exception-3.1.txt',
-  'MinGW-w64-runtime-NOTICE.txt', 'winpthreads-LICENSE.txt',
-  'WebView2-LICENSE.txt', 'WebView2-NOTICE.txt',
-  'WindowsAppSDK-LICENSE.txt', 'WindowsAppSDK-NOTICE.txt',
-  'Win2D-MIT.txt',
-  'NAudio-MIT.txt', 'FFmpeg.AutoGen-MIT.txt', 'dotnet-runtime-MIT.txt', 'FFmpeg-audio-NOTICES.txt',
-  'sqlite-LICENSE.md',
-];
-const INPUTS = licenseFiles.map(name => ({ sourcePath: `${SOURCE}/${name}`, path: name }));
-
 function need(condition, code) {
   if (!condition) throw Object.assign(new Error(code), { code });
 }
@@ -56,7 +35,8 @@ export async function packageLicenses({
   need(existsSync(dirname(output)), 'OUTPUT_PARENT_MISSING');
   need(!existsSync(output), 'OUTPUT_EXISTS');
 
-  const records = [...INPUTS].sort((a, b) => compare(a.path, b.path));
+  verifyLicenseInventory(root);
+  const records = resolveWindowsLicenses(root).map(name => ({ sourcePath: `${SOURCE}/${name}`, path: name })).sort((a, b) => compare(a.path, b.path));
   const buffers = records.map(record => {
     const source = join(root, record.sourcePath);
     need(existsSync(source), 'MISSING_SOURCE');

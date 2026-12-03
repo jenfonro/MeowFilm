@@ -1,7 +1,7 @@
-import { iosTargetPolicy, lockedNodeHeaders } from './native-inputs.mjs';
+import { iosTargetPolicy, lockedNodeHeaders, NATIVE_POLICY_PATH } from './native-inputs.mjs';
 import { isDeepStrictEqual } from 'node:util';
 
-export const NATIVE_POLICY_PATH = 'scripts/script-host-native.json';
+export { NATIVE_POLICY_PATH };
 export const NATIVE_ARTIFACT_PATH = 'packages/script-host/build/Release/script_host_native.node';
 export const NATIVE_RECEIPT_PATH = 'packages/script-host/build/Release/script-host-native.json';
 export const STORAGE_ARTIFACT_PATH = 'packages/storage/build/Release/storage_native.node';
@@ -45,9 +45,7 @@ export function validateNativePolicy(policy) {
     sources[name] = { version: source.version, commit: source.commit, url: source.url, sha256: source.sha256 };
   }
   const quickjs = policy.sources.quickjs;
-  check(isObject(quickjs.files) && Object.keys(quickjs.files).length > 0
-    && Object.entries(quickjs.files).every(([file, hash]) => /^[a-z0-9-]+\.[ch]$/.test(file) && isSha256(hash)),
-  'INVALID_NATIVE_POLICY', 'QuickJS policy must pin the shared source files');
+  check(isSha256(quickjs.treeSha256), 'INVALID_NATIVE_POLICY', 'QuickJS policy must pin the shared source tree');
   const unicode = quickjs.unicodeLicense;
   check(unicode?.path === 'LICENSES/Unicode-3.0.txt' && unicode.source === 'libunicode-table.h'
     && isSha256(unicode.sha256),
@@ -62,16 +60,11 @@ export function validateNativePolicy(policy) {
     'INVALID_NATIVE_POLICY', `Invalid native patch policy: ${String(patch?.path)}`);
     seenPatches.add(patch.path);
   }
-  check(Array.isArray(policy.mandatoryInputs)
-    && policy.mandatoryInputs.every(path => typeof path === 'string' && path.length > 0)
-    && Array.isArray(policy.inputDirectories)
+  check(Array.isArray(policy.inputDirectories)
     && policy.inputDirectories.includes('packages/script-host/native'),
   'INVALID_NATIVE_POLICY', 'Native policy must list mandatory inputs and native input directories');
   check(policy.storage?.artifact?.path === STORAGE_ARTIFACT_PATH
     && policy.storage.artifact.manifest === STORAGE_RECEIPT_PATH
-    && Array.isArray(policy.storage.mandatoryInputs)
-    && policy.storage.mandatoryInputs.every(path => typeof path === 'string' && path.length > 0)
-    && policy.storage.mandatoryInputs.includes('packages/storage/binding.gyp')
     && Array.isArray(policy.storage.inputDirectories)
     && policy.storage.inputDirectories.join() === 'packages/storage/native',
   'INVALID_NATIVE_POLICY', 'Native policy must pin the storage artifact, manifest, binding and native input directory');

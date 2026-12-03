@@ -1,0 +1,26 @@
+{
+  "project": ["NOTICE.md", "GPL-3.0-only.txt"],
+  "workspaces": {
+    "@meowfilm/music-platform": ["Apache-2.0.txt", "GPL-3.0-only.txt", "api-enhanced-MIT.txt", "KuGouMusicApi-MIT.txt", "iwebplus-NOTICE.txt", "meowmusic-NOTICE.txt"],
+    "@meowfilm/runtime-bridge": ["Unicode-3.0.txt"],
+    "@meowfilm/script-host": ["Apache-2.0.txt", "catpawrunner-MIT.txt"]
+  },
+  "npm": {
+    "abstract-logging": ["npm-node-compat-MIT.txt"],
+    "node-rsa": ["npm-node-compat-MIT.txt", "npm-node-compat-BSD-3-Clause.txt"],
+    "saxes": ["npm-node-compat-ISC.txt"],
+    "boolbase": ["npm-node-compat-ISC.txt"]
+  },
+  "nuget": {
+    "FFmpeg.AutoGen": ["FFmpeg.AutoGen-MIT.txt"],
+    "Microsoft.Data.Sqlite": ["sqlite-LICENSE.md"],
+    "Microsoft.Graphics.Win2D": ["Win2D-MIT.txt"],
+    "Microsoft.Web.WebView2": ["WebView2-LICENSE.txt", "WebView2-NOTICE.txt"],
+    "Microsoft.WindowsAppSDK": ["WindowsAppSDK-LICENSE.txt", "WindowsAppSDK-NOTICE.txt"],
+    "NAudio.Core": ["NAudio-MIT.txt"], "NAudio.Wasapi": ["NAudio-MIT.txt"],
+    "Net.Codecrete.QrCodeGenerator": ["qr-code-generator-LICENSE.txt"],
+    "SkiaSharp": ["SkiaSharp-MIT.txt", "SkiaSharp-THIRD-PARTY-NOTICES.txt"],
+    "ZXing.Net": ["Apache-2.0.txt"]
+  },
+  "windowsRuntime": {"dotnet": ["dotnet-runtime-MIT.txt"]}
+}

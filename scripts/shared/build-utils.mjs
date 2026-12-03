@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { lstatSync } from 'node:fs';
+import { lstatSync, readFileSync, readdirSync } from 'node:fs';
 import { readFile, readdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
@@ -69,6 +69,24 @@ export async function treeHash(directory) {
   const hash = createHash('sha256');
   for (const name of await orderedFilePaths(directory))
     hash.update(name).update('\0').update(await readFile(join(directory, name))).update('\0');
+  return hash.digest('hex');
+}
+
+export function treeHashSync(directory) {
+  const hash = createHash('sha256');
+  const files = [];
+  function visit(folder) {
+    for (const entry of readdirSync(folder, { withFileTypes: true })) {
+      const path = join(folder, entry.name);
+      if (entry.isSymbolicLink()) throw new Error(`Links are not allowed in locked inputs: ${path}`);
+      if (entry.isDirectory()) visit(path);
+      else if (entry.isFile()) files.push(relative(directory, path).replaceAll('\\', '/'));
+      else throw new Error(`Special file in locked inputs: ${path}`);
+    }
+  }
+  visit(directory);
+  for (const name of files.sort((a, b) => a < b ? -1 : a > b ? 1 : 0))
+    hash.update(name).update('\0').update(readFileSync(join(directory, name))).update('\0');
   return hash.digest('hex');
 }
 

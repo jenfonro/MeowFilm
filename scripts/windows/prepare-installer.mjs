@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { licenseFiles } from './package-licenses.mjs';
+import { resolveWindowsLicenses } from '../shared/license-closure.mjs';
 import { verifyRuntimeConfiguration } from './verify-projects.mjs';
 
 const inventoryName = 'meowfilm-install-files.txt';
@@ -86,8 +86,10 @@ export function prepareWindowsInstaller({ payload, output }) {
   for (const [path, hash] of [['node.exe', runtime.node.sha256], ['node-LICENSE.txt', runtime.node.licenseSha256]]) {
     need(digest(readFileSync(join(payload, 'runtime', path))) === hash, `bundled ${path} differs from its Node lock`);
   }
+  const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
   const licenses = verifyManifest(join(payload, 'licenses'), 'licenses-manifest.json',
     files.filter(path => path.startsWith('licenses/')).map(path => path.slice(9)));
+  const licenseFiles = resolveWindowsLicenses(repoRoot);
   need(licenses.files.length === licenseFiles.length &&
     licenseFiles.every(path => licenses.files.some(file => file.path === path)),
   'license closure is incomplete');

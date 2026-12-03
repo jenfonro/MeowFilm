@@ -17,9 +17,7 @@ TMDB 有效查询归一化 `tmdbQuery` 归 `apps/runtime/modules/metadata/tmdb-q
 见[存储](../ios/storage.md#数据模型与-owner)，Windows 接线见[原生设置](../windows/native-settings.md)。
 HTTP `settings.set` 及规则写入在注入模式返回 `PERMISSION_DENIED`，不形成第二个配置写 owner。
 
-双端 aggregate entry 显式装配九个模块（顺序见[音乐平台运行器](music-platform.md)）；通用 `createRuntime` 未显式启用
-pan／metadata／film 时保持原默认三个模块。`connectFilmPlayback` 在 provider
-变更前后比较真实 generation／revision，再通知数据、会话及媒体 owner 撤权。
+双端 aggregate entry 显式装配九个模块（顺序见[音乐平台运行器](music-platform.md)）；film 在构造时消费显式窄端口；变更前后比较真实 generation／revision，再通知数据、会话及媒体 owner 撤权。
 失败回执不证明磁盘变更回滚；仅展示名称变化不使有效媒体失效。
 
 稳定身份与搜索交接的共同语义见[影视契约](../common/film/search.md)，流规整边界、`libmpv` 清洗基准及底层标准猫源与业务协议的分层关系见[影视播放架构与会话协议](../common/film/playback.md)，原生展示保留与

@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import plistlib
+import re
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -14,16 +15,7 @@ RUNTIME_PAYLOAD = "../../.cache/ios-runtime/$(MEOW_RUNTIME_SDK)-$(MEOW_RUNTIME_A
 NATIVE_FRAMEWORKS = tuple(item.split(".framework/")[0] for item in
     json.loads((ROOT / "scripts/script-host-native.json").read_text(encoding="utf-8"))["ios"]["frameworks"])
 NATIVE_FRAMEWORK_DIRECTORY = "../../.cache/ios-native/$(MEOW_RUNTIME_SDK)-$(MEOW_RUNTIME_ARCH)"
-NODE_MOBILE_LICENSE = "../../LICENSES/nodejs-mobile-LICENSE.txt"
-NATIVE_JAVASCRIPT_LICENSE = "../../LICENSES/quickjs-ng-LICENSE.txt"
-NATIVE_UNICODE_LICENSE = "../../LICENSES/Unicode-3.0.txt"
-PROJECT_NOTICES = "../../LICENSES/NOTICE.md"
-PROJECT_LICENSE = "../../LICENSES/GPL-3.0-only.txt"
-VIDEO_LICENSES = ("LGPL-2.1-only.txt", "LGPL-3.0-only.txt", "FFmpeg-LICENSE.md", "FFmpeg-IJG-NOTICE.txt")
-AUDIO_LICENSES = ("FFmpeg-audio-NOTICES.txt",)
-AETHER_LICENSES = ("AetherEngine-EXCEPTION.txt", "Aether-THIRD-PARTY-NOTICES.txt",
-                   "WTFPL-2.0.txt", "Aether-libzvbi-ure-MIT.txt",
-                   "libxml2-MIT.txt", "dav1d-BSD-2-Clause.txt")
+
 
 
 def source_paths(root, directories):
@@ -54,6 +46,22 @@ def write_lf(path, text):
     with path.open("w", encoding="utf-8", newline="\n") as stream:
         stream.write(text)
 
+def parse_package_products(package_swift_path):
+    source = package_swift_path.read_text(encoding="utf-8")
+    source = re.sub(r"/\*.*?\*/|//[^\n]*", "", source, flags=re.S)
+    start = re.search(r"products\s*:\s*\[", source)
+    if not start:
+        raise ValueError("Package.swift products declaration is missing")
+    depth, end = 1, start.end()
+    while depth and end < len(source):
+        depth += (source[end] == "[") - (source[end] == "]")
+        end += 1
+    products = re.findall(r'\.library\s*\(\s*name:\s*"([^"]+)"', source[start.end():end - 1])
+    if not products or len(products) != len(set(products)):
+        raise ValueError("Package.swift library products must be non-empty and unique")
+    return products
+
+
 def generate():
     product, name = "meowfilm", "Meowfilm"
     app_sources = source_paths(ROOT, APPLICATION_DIRECTORIES)
@@ -73,15 +81,23 @@ def generate():
     ]}
     ids.update({key: identifier(f"{product}:{key}") for key in [
         "nodeFramework", "nodeFrameworkLink", "nodeFrameworkEmbed", "embedFrameworks",
-        "runtimePayload", "runtimePayloadBuild", "nodeLicense", "nodeLicenseBuild",
-        "javascriptLicense", "javascriptLicenseBuild",
-        "unicodeLicense", "unicodeLicenseBuild",
-        "projectNotices", "projectNoticesBuild", "projectLicense", "projectLicenseBuild",
+        "runtimePayload", "runtimePayloadBuild",
     ]})
     ids.update({f"{kind}{name}": identifier(f"{product}:{kind}{name}")
                 for name in NATIVE_FRAMEWORKS for kind in ("framework", "frameworkEmbed")})
-    libraries = ["MeowContracts", "MeowDebug", "MeowStorage", "MeowPlayback", "MeowPlaybackVideo", "MeowAccounts", "MeowUI", "MeowRuntime",
-                 "MeowMusicFeature", "MeowMusicPlatform", "MeowMusicNativeService", "MeowFilmFeature", "MeowNovelFeature"]
+    libraries = parse_package_products(ROOT / "native/MeowKit/Package.swift")
+    license_map = json.loads((ROOT / "LICENSES/attribution.json").read_text(encoding="utf-8"))
+    native_policy = json.loads((ROOT / "scripts/script-host-native.json").read_text(encoding="utf-8"))
+    licenses = list(license_map["project"])
+    licenses += [native_policy["sources"]["quickjs"]["license"]["path"].split("/")[-1], native_policy["sources"]["quickjs"]["unicodeLicense"]["path"].split("/")[-1]]
+    licenses += [json.loads((ROOT / "scripts/ios/ios-node-mobile.json").read_text(encoding="utf-8"))["license"]["path"].split("/")[-1]]
+    for file in ("ios-video-kernel", "ios-audio-kernel"):
+        licenses += json.loads((ROOT / f"scripts/ios/{file}.json").read_text(encoding="utf-8")).get("licenseFiles", [])
+    licenses += list(json.loads((ROOT / "scripts/ios/ios-aether-kernel.json").read_text(encoding="utf-8")).get("licenses", {}))
+    sqlite = json.loads((ROOT / "native/SQLite/sqlite.json").read_text(encoding="utf-8"))
+    licenses.append(sqlite["licensePath"].split("/")[-1])
+    license_files = list(dict.fromkeys(name for name in licenses if name))
+
     objects = []
     def obj(key, content):
         objects.append(f"\t\t{ids[key]} = {{ {content} }};")
@@ -110,18 +126,8 @@ def generate():
     obj("embedFrameworks", f'isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = ""; dstSubfolderSpec = 10; files = ({ids["nodeFrameworkEmbed"]}, {", ".join(ids[f"frameworkEmbed{framework_name}"] for framework_name in NATIVE_FRAMEWORKS)},); name = "Embed Frameworks"; runOnlyForDeploymentPostprocessing = 0;')
     obj("runtimePayload", f'isa = PBXFileReference; lastKnownFileType = folder; name = Runtime; path = {quoted(RUNTIME_PAYLOAD)}; sourceTree = "<group>";')
     obj("runtimePayloadBuild", f"isa = PBXBuildFile; fileRef = {ids['runtimePayload']};")
-    obj("nodeLicense", f'isa = PBXFileReference; lastKnownFileType = text; name = nodejs-mobile-LICENSE.txt; path = {quoted(NODE_MOBILE_LICENSE)}; sourceTree = "<group>";')
-    obj("javascriptLicense", f'isa = PBXFileReference; lastKnownFileType = text; name = quickjs-ng-LICENSE.txt; path = {quoted(NATIVE_JAVASCRIPT_LICENSE)}; sourceTree = "<group>";')
-    obj("javascriptLicenseBuild", f"isa = PBXBuildFile; fileRef = {ids['javascriptLicense']};")
-    obj("unicodeLicense", f'isa = PBXFileReference; lastKnownFileType = text; name = Unicode-3.0.txt; path = {quoted(NATIVE_UNICODE_LICENSE)}; sourceTree = "<group>";')
-    obj("unicodeLicenseBuild", f"isa = PBXBuildFile; fileRef = {ids['unicodeLicense']};")
-    obj("projectNotices", f'isa = PBXFileReference; lastKnownFileType = text; name = NOTICE.md; path = {quoted(PROJECT_NOTICES)}; sourceTree = "<group>";')
-    obj("projectNoticesBuild", f"isa = PBXBuildFile; fileRef = {ids['projectNotices']};")
-    obj("projectLicense", f'isa = PBXFileReference; lastKnownFileType = text; name = GPL-3.0-only.txt; path = {quoted(PROJECT_LICENSE)}; sourceTree = "<group>";')
-    obj("projectLicenseBuild", f"isa = PBXBuildFile; fileRef = {ids['projectLicense']};")
-    obj("nodeLicenseBuild", f"isa = PBXBuildFile; fileRef = {ids['nodeLicense']};")
     media_license_references, media_license_builds = [], []
-    for filename in VIDEO_LICENSES + AUDIO_LICENSES + AETHER_LICENSES + ("sqlite-LICENSE.md",):
+    for filename in license_files:
         reference, build = identifier(f"{product}:license:{filename}"), identifier(f"{product}:license-build:{filename}")
         media_license_references.append(reference)
         media_license_builds.append(build)
@@ -129,7 +135,7 @@ def generate():
         objects.append(f"\t\t{build} = {{ isa = PBXBuildFile; fileRef = {reference}; }};")
     obj("app", f'isa = PBXFileReference; explicitFileType = wrapper.application; path = {name}.app; sourceTree = BUILT_PRODUCTS_DIR;')
     obj("productsGroup", f'isa = PBXGroup; children = ({ids["app"]},); name = Products; sourceTree = "<group>";')
-    obj("mainGroup", f'isa = PBXGroup; children = {seq(app_references + media_license_references + [ids["assets"], ids["nodeFramework"], *[ids[f"framework{framework_name}"] for framework_name in NATIVE_FRAMEWORKS], ids["runtimePayload"], ids["nodeLicense"], ids["javascriptLicense"], ids["unicodeLicense"], ids["projectNotices"], ids["projectLicense"], ids["productsGroup"]])}; sourceTree = "<group>";')
+    obj("mainGroup", f'isa = PBXGroup; children = {seq(app_references + media_license_references + [ids["assets"], ids["nodeFramework"], *[ids[f"framework{framework_name}"] for framework_name in NATIVE_FRAMEWORKS], ids["runtimePayload"], ids["productsGroup"]])}; sourceTree = "<group>";')
     obj("sources", f'isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = {seq(app_builds)}; runOnlyForDeploymentPostprocessing = 0;')
     package_ids, framework_ids = [], []
     for library in libraries:
@@ -140,7 +146,7 @@ def generate():
         objects.append(f"\t\t{dependency_id} = {{ isa = XCSwiftPackageProductDependency; package = {ids['package']}; productName = {library}; }};")
         objects.append(f"\t\t{build_id} = {{ isa = PBXBuildFile; productRef = {dependency_id}; }};")
     obj("frameworks", f"isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = {seq(framework_ids + [ids['nodeFrameworkLink']])}; runOnlyForDeploymentPostprocessing = 0;")
-    obj("resources", f'isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = {seq([ids["assetsBuild"], ids["runtimePayloadBuild"], ids["nodeLicenseBuild"], ids["javascriptLicenseBuild"], ids["unicodeLicenseBuild"], ids["projectNoticesBuild"], ids["projectLicenseBuild"]] + media_license_builds)}; runOnlyForDeploymentPostprocessing = 0;')
+    obj("resources", f'isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = {seq([ids["assetsBuild"], ids["runtimePayloadBuild"]] + media_license_builds)}; runOnlyForDeploymentPostprocessing = 0;')
     obj("package", 'isa = XCLocalSwiftPackageReference; relativePath = ../../native/MeowKit;')
     common_project = "CLANG_ENABLE_MODULES = YES; IPHONEOS_DEPLOYMENT_TARGET = 18.0; SDKROOT = iphoneos; SWIFT_VERSION = 5.0;"
     app_info = plistlib.loads(plistlib.dumps(base_info))

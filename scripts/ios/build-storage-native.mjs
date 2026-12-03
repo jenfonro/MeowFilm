@@ -4,14 +4,11 @@ import { basename, dirname, resolve } from 'node:path';
 import { root, policy, commands, run, files, hashInputs, artifact, unchanged, loadedBuildInputs } from '../quickjs/build-native.mjs';
 import { IOS_CARRIERS, checkIOSMachO, checkIOSSymbols, frameworkInfoPlist, bindingIdentityHeader, iosIdentity } from './ios-target.mjs';
 import { sqliteBuildInputs } from './sqlite-inputs.mjs';
+import { nativeBuildScriptInputs } from '../quickjs/native-inputs.mjs';
 
 const hash = data => createHash('sha256').update(data).digest('hex');
 const exists = path => access(path).then(() => true, () => false);
-const loadedStorageInputs = await hashInputs([
-  'scripts/ios/build-storage-native.mjs', 'scripts/ios/build-ios.mjs', 'scripts/ios/ios-target.mjs',
-  'scripts/ios/sqlite-inputs.mjs', 'scripts/ios/prepare-ios-sqlite.py', 'native/SQLite/sqlite.json',
-  'scripts/script-host-native.json', 'packages/storage/binding.gyp',
-]);
+const loadedStorageInputs = await hashInputs(nativeBuildScriptInputs(root, ['scripts/ios/build-storage-native.mjs', 'scripts/ios/build-ios.mjs'], ['packages/storage/binding.gyp', 'scripts/ios/prepare-ios-sqlite.py', 'native/SQLite/sqlite.json', 'scripts/ios/ios-node-mobile.json']));
 
 export async function buildStorageNative({ target, paths, mobile, toolchain, compiler, sdkRoot, flags }) {
   const directory = resolve(root, paths.directory);

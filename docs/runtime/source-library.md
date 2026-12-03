@@ -94,7 +94,7 @@ content 返回 `{title,chapter,chapterUrl,content,blocks,imageStyle,nextUrls,typ
 
 ## Web 待办与购章
 
-`web.pending {}` → `{requests:[{id,installationId,mode,request}]}`；`web.respond {id,result?,cancelled?}` → `{accepted:true}`。取消用 `{id,cancelled:true}`，完成用 `{id,result}`，两者互斥。只有存在源调用／登录活动时原生客户端轮询。pending 不公开 generation、profile 或 host scope。
+`web.pending {}` → `{requests:[{id,installationId,mode,request}]}`；`web.respond {id,result?,cancelled?}` → `{accepted:true}`。取消用 `{id,cancelled:true}`，完成用 `{id,result}`，两者互斥。`GET /v1/source/events/{sessionId}` 以 SSE 推送 `web.pending` 快照；pending 不公开 generation、profile 或 host scope。
 
 mode/request 严格沿用 [capability ABI](source-capability-abi.md)，没有第二个 Web 格式：
 

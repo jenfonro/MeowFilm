@@ -86,12 +86,13 @@ async function downloadCatSource(url, { signal, timeoutMs, debug } = {}) {
 /** Shared execution owner. A platform may supply native source intent; actual
  * source files, installation facts, sandbox and routing remain in this package. */
 export class CatRuntime {
-  constructor({ dataRoot, onDiagnostic, onScriptError, onNetwork, limits, configuration, debug } = {}) {
+  constructor({ dataRoot, onDiagnostic, onScriptError, onNetwork, limits, configuration, accounts, debug } = {}) {
     requireValue(typeof dataRoot === 'string' && isAbsolute(dataRoot));
     this.productRoot = resolve(dataRoot);
     this.dataRoot = join(this.productRoot, 'cat');
     this.onDiagnostic = onDiagnostic; this.onScriptError = onScriptError;
     this.configuration = configuration;
+    this.readyPromise = null;
     this.onNetwork = onNetwork; this.limits = limits;
     this.debug = debug ?? null;
     this.sessions = new Map(); this.snapshots = new Map(); this.proxies = new Map();
@@ -114,6 +115,7 @@ export class CatRuntime {
     this.accountSync = new WeakMap(); this.accountTasks = new Set();
     this.accountSavedListeners = new Set();
     this.stateChangedListeners = new Set();
+    if (accounts) this.connectAccounts(accounts);
   }
   serverClosure(server, timeoutMs = 3000) {
     let state = this.serverClosures.get(server);
@@ -158,24 +160,27 @@ export class CatRuntime {
     if (timeout) throw fault('TIMEOUT');
     if (this.serverCloseFailure) throw this.serverCloseFailure;
   }
-  async start() {
+  async ensureReady() {
     requireValue(!this.closed, 'HOST_CLOSED');
-    if (!this.initialization) {
-      this.initialization = (async () => {
+    return this.readyPromise ??= (async () => {
         mkdirSync(this.dataRoot, { recursive: true });
         this.sourcesRoot = join(this.dataRoot, 'sources');
         mkdirSync(this.sourcesRoot, { recursive: true });
         this.settings = this.configuration ? new CatNativeSettings(this.productRoot, this.configuration)
           : createStandaloneCatSettings(this.productRoot);
         await this.settings.ready;
+        requireValue(!this.closed, 'HOST_CLOSED');
         this.host = new ScriptHost({ adapters: {
           cat: input => this.workerSession(input),
         }, onDiagnostic: this.onDiagnostic,
         onScriptError: this.onScriptError, limits: this.limits, debug: this.debug });
         this.aggregatePort = 0;
-        await this.apply(this.settings.read(), { background: true });
-      })();
-    }
+    })();
+  }
+  async start() {
+    requireValue(!this.closed, 'HOST_CLOSED');
+    await this.ensureReady();
+    if (!this.initialization) this.initialization = this.apply(this.settings.read(), { background: true });
     await this.initialization;
     return this.statusSnapshot();
   }
@@ -314,8 +319,9 @@ export class CatRuntime {
     requireValue(!this.accounts && typeof accounts?.read === 'function' &&
       typeof accounts.subscribe === 'function' && Array.isArray(accounts.providers));
     this.accounts = accounts;
-    this.releaseAccounts = accounts.subscribe(provider => {
-      for (const session of this.sessions.values()) this.scheduleAccountSync(session, [provider]);
+    this.releaseAccounts = accounts.subscribe(event => {
+      if (event.kind === 'status-expired') return;
+      for (const session of this.sessions.values()) this.scheduleAccountSync(session, [event.provider]);
     });
     for (const session of this.sessions.values()) this.scheduleAccountSync(session);
   }
@@ -814,6 +820,7 @@ export class CatRuntime {
     requireValue(!signal?.aborted, 'CANCELLED');
     const failed = results.find(result => result.status === 'rejected');
     if (failed) throw failed.reason;
+    this.notifyStateChanged();
     return this.applyResult();
   }
 
@@ -924,6 +931,7 @@ export class CatRuntime {
       this.managementTasks.delete(task);
       signal?.removeEventListener('abort', cancel);
       scope.close();
+      this.notifyStateChanged();
     }
   }
   installedSpec(installationId) {
@@ -1396,6 +1404,7 @@ export class CatRuntime {
       // Stop workers before waiting for serialized runtime work that may be
       // waiting on one of those workers to initialize or answer an RPC.
       await Promise.allSettled([this.initialization, this.gatewayPending, ...this.pending, ...this.accountTasks]);
+      await this.readyPromise?.catch(() => {});
       try {
         const outcome = await hostClosing;
         if (outcome.error) failure ??= outcome.error;
@@ -1428,6 +1437,7 @@ export class CatRuntime {
       this.accountSavedListeners.clear(); this.stateChangedListeners.clear(); this.accounts = null;
       this.transactions.clear(); this.pending.clear();
       this.initialization = null;
+      this.readyPromise = null;
       try { await this.settings?.close(); } catch (error) { failure ??= error; }
       this.host = null; this.settings = null;
       this.onDiagnostic = null; this.onScriptError = null; this.onNetwork = null;

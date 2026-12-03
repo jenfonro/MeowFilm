@@ -9,12 +9,14 @@ export function createSnapshotStream({ listeners, isClosed, getSequence, getSnap
   let demand = false;
   let disposed = false;
   let lastSequence = after;
+  const observers = new Set();
 
   const detach = () => {
     if (disposed) return false;
     disposed = true;
     signal?.removeEventListener('abort', onAbort);
     listeners.delete(changed);
+    observers.clear();
     return true;
   };
 
@@ -29,7 +31,9 @@ export function createSnapshotStream({ listeners, isClosed, getSequence, getSnap
     if (!demand || sequence <= lastSequence) return;
     demand = false;
     lastSequence = sequence;
-    body.push(Buffer.from(`id: ${lastSequence}\nevent: snapshot\ndata: ${stringifyJSONValue(getSnapshot())}\n\n`));
+    const frame = `id: ${lastSequence}\nevent: snapshot\ndata: ${stringifyJSONValue(getSnapshot())}\n\n`;
+    body.push(Buffer.from(frame));
+    for (const observer of [...observers]) observer(frame);
   };
 
   const body = new Readable({
@@ -60,6 +64,7 @@ export function createSnapshotStream({ listeners, isClosed, getSequence, getSnap
     status: 200,
     headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-store' },
     body,
+    observe(listener) { if (!disposed && typeof listener === 'function') observers.add(listener); },
     async dispose() {
       detach();
       body.destroy();

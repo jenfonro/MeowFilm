@@ -1,4 +1,4 @@
-import { createAppRuntime } from './bootstrap.mjs';
+import { createAppRuntime, closeModulesInOrder } from './bootstrap.mjs';
 import { APP_SETTINGS_BLOCKS } from './native-settings.mjs';
 import { createMusicScriptModule } from './modules/music-script.mjs';
 import { createCatScriptModule } from './modules/cat-script.mjs';
@@ -9,61 +9,7 @@ import { createFilmPlaybackModule } from './modules/film-playback.mjs';
 import { createMusicPlatformModule } from './modules/music-platform.mjs';
 import { createNeteaseTokenModule } from './modules/netease-token.mjs';
 
-export { createMusicScriptModule, createCatScriptModule, createSourceRuntimeModule, createPanRuntimeModule };
-export { createNeteaseTokenModule };
-export { createTMDBDataModule, createDoubanDataModule };
-export { createMusicPlatformModule };
 export { createAppRuntime } from './bootstrap.mjs';
-
-/** Account ownership stays with pan; Cat receives only a trusted live capability. */
-function connectPanAccounts(modules) {
-  const cat = modules.find(module => module.id === 'cat');
-  const pan = modules.find(module => module.id === 'pan');
-  if (cat && pan) cat.ready = cat.connectAccounts(pan.accounts);
-}
-
-/** Reuses the existing token owner through its actual local module capability. */
-function connectMusicPlatform(modules, options) {
-  const netease = modules.find(module => module.id === 'netease');
-  const tokenProvider = netease ? { async get({ signal }) {
-    const reply = await netease.methods['netease.token.get']({}, { signal });
-    if (!reply.ok) throw Object.assign(new Error(reply.code), { code: reply.code });
-    return reply.value.token;
-  } } : undefined;
-  const module = createMusicPlatformModule({ ...options, tokenProvider });
-  modules.push(module);
-  return module;
-}
-
-/** Assembly connects invalidation explicitly; provider modules do not import film business. */
-function connectFilmPlayback(modules, options) {
-  const film = createFilmPlaybackModule({ ...options, modules });
-  const cat = modules.find(module => module.id === 'cat');
-  cat?.onAccountSaved?.(input => film.accountSaved(input));
-  cat?.onStateChanged?.(() => { void film.providerStateChanged('cat').catch(() => {}); });
-  for (const module of modules) {
-    const prefix = { cat: 'cat.script.', source: 'source.runtime.', pan: 'pan.',
-      tmdb: 'tmdb.data.', douban: 'douban.data.' }[module.id];
-    if (!prefix) continue;
-    for (const [name, handler] of Object.entries(module.methods)) {
-      const operation = name.slice(prefix.length);
-      if (!film.observesMutation(module.id, operation)) continue;
-      module.methods[name] = async (input, context) => {
-        const before = await film.beforeMutation(module.id);
-        let reply, failure;
-        try { reply = await handler(input, context); } catch (error) { failure = error; }
-        // A durable provider change may have committed even when its final
-        // receipt failed. Compare actual state rather than assuming rollback.
-        try { await film.afterMutation(module.id, operation, input, reply?.value, before, reply?.ok === true); }
-        catch (error) { failure ??= error; }
-        if (failure) throw failure;
-        return reply;
-      };
-    }
-  }
-  modules.push(film);
-  return film;
-}
 
 /** Shared nine-module App assembly used by both iOS and Windows aggregate entries. */
 export async function assembleAppModules({
@@ -74,57 +20,38 @@ export async function assembleAppModules({
   sourceConfigurationOwner = 'runtime',
   onStage,
 }) {
-  const modules = [];
+  const created = [];
+  const own = module => (created.push(module), module);
   let stage = 'music';
   const mark = value => { stage = value; onStage?.(value); };
   try {
     mark('music');
-    modules.push(createMusicScriptModule({ dataRoot, debug }));
-    mark('cat');
-    modules.push(createCatScriptModule({
-      dataRoot,
-      ...(settings ? {
-        configuration: { read: () => settings.read('cat.sources'), reload: () => settings.reload('cat.sources') },
-      } : {}),
-      debug,
-    }));
-    mark('source');
-    modules.push(createSourceRuntimeModule({
-      dataRoot, platform, configurationOwner: sourceConfigurationOwner, debug,
-    }));
+    const music = own(createMusicScriptModule({ dataRoot, debug }));
     mark('pan');
-    modules.push(createPanRuntimeModule({
-      dataRoot,
-      ...(settings ? { store: settings.accounts('pan.accounts') } : {}),
-      debug,
-    }));
-    connectPanAccounts(modules);
+    const pan = own(createPanRuntimeModule({ dataRoot, ...(settings ? { store: settings.accounts('pan.accounts') } : {}), debug }));
+    mark('cat');
+    const cat = own(createCatScriptModule({ dataRoot,
+      ...(settings ? { configuration: { read: () => settings.read('cat.sources'), reload: () => settings.reload('cat.sources') } } : {}),
+      accounts: pan.accounts, debug }));
+    mark('source');
+    const source = own(createSourceRuntimeModule({ dataRoot, platform, configurationOwner: sourceConfigurationOwner, debug }));
     mark('tmdb');
-    modules.push(createTMDBDataModule({ dataRoot, nativeSettings: settings, debug }));
+    const tmdb = own(createTMDBDataModule({ dataRoot, nativeSettings: settings, debug }));
     mark('douban');
-    modules.push(createDoubanDataModule({ dataRoot, nativeSettings: settings, debug }));
+    const douban = own(createDoubanDataModule({ dataRoot, nativeSettings: settings, debug }));
     mark('film');
-    connectFilmPlayback(modules, { dataRoot, nativeSettings: settings, debug });
+    const film = own(createFilmPlaybackModule({ dataRoot, providers: Object.freeze({ cat: cat.port, source: source.port,
+      pan: pan.port, tmdb: tmdb.port, douban: douban.port }), nativeSettings: settings, debug }));
     mark('netease');
-    modules.push(createNeteaseTokenModule({ debug }));
+    const netease = own(createNeteaseTokenModule({ debug }));
     mark('music-platform');
-    connectMusicPlatform(modules, { dataRoot, debug });
+    const musicPlatform = own(createMusicPlatformModule({ dataRoot, tokenProvider: netease.tokenProvider, debug }));
+    const modules = [music, cat, source, pan, tmdb, douban, film, netease, musicPlatform];
     const owners = new Map(modules.map(module => [module.id, module]));
-    return {
-      modules,
-      owners,
-      settingsChanged: settings ? createAppSettingsChanged(owners, settings, debug, platform) : undefined,
-    };
+    return { modules, owners, settingsChanged: settings ? createAppSettingsChanged(owners, settings, debug, platform) : undefined };
   } catch (error) {
-    debug?.emit({
-      level: 'error',
-      cat: 'runtime-node',
-      sub: `${platform}.aggregate`,
-      event: 'aggregate.assembly.error',
-      data: { stage, dataRoot },
-      error,
-    });
-    await Promise.allSettled([...modules].reverse().map(module => Promise.resolve().then(() => module.close())));
+    debug?.emit({ level: 'error', cat: 'runtime-node', sub: `${platform}.aggregate`, event: 'aggregate.assembly.error', data: { stage, dataRoot }, error });
+    await closeModulesInOrder(created, { debug }).catch(() => {});
     throw error;
   }
 }
@@ -148,6 +75,7 @@ function createAppSettingsChanged(owners, settings, debug, platform) {
       await settings.reload(block);
       if (block === 'tmdb' || block === 'douban') owners.get(block).settingsChanged();
     }
-    await owners.get('film').settingsChanged(block);
+    if (['film.rules', 'film.preferences', 'film.video-sources', 'cat.sources'].includes(block))
+      await owners.get('film').settingsChanged(block);
   };
 }

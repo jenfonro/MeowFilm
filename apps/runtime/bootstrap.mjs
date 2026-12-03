@@ -20,6 +20,25 @@ function failureReply(error, contract, moduleId) {
 }
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
+export async function closeModulesInOrder(modules, { debug } = {}) {
+  const startedAt = debug ? performance.now() : 0;
+  const list = Array.isArray(modules) ? [...new Set(modules)] : [];
+  const stage1 = list.filter(module => module?.id === 'film' || module?.id === 'music-platform');
+  const stage3 = list.filter(module => ['pan', 'tmdb', 'douban', 'netease'].includes(module?.id));
+  const staged = new Set([...stage1, ...stage3]);
+  const stage2 = list.filter(module => !staged.has(module));
+  const results = [];
+  for (const group of [stage1, stage2, stage3]) {
+    if (group.length) results.push(...await Promise.allSettled(group.map(module => Promise.resolve().then(() => module?.close?.()))));
+  }
+  const failed = results.filter(result => result.status === 'rejected' || result.value?.ok === false);
+  debug?.emit({ level: failed.length ? 'error' : 'info', cat: 'runtime-node', sub: 'runtime.dispose',
+    event: failed.length ? 'runtime.dispose.error' : 'runtime.dispose.end', durationMs: debug ? performance.now() - startedAt : undefined,
+    data: { moduleCount: list.length, failedCount: failed.length }, error: failed.find(result => result.status === 'rejected')?.reason });
+  if (failed.length)
+    throw new BridgeError('INVALID_RESPONSE');
+}
+
 /** Lifecycle session configuration; no platform bootstrap or persistent identity. */
 export function createAppRuntime({ sessionId,
   product = 'aggregate', modules, assemble, settingsChanged, debug: rawDebug, storageHost } = {}) {
@@ -29,37 +48,7 @@ export function createAppRuntime({ sessionId,
       settingsChanged !== undefined && typeof settingsChanged !== 'function') invalid();
   const debug = rawDebug !== undefined ? createNodeDebug(rawDebug) : null;
   let disposed = false, disposal, shutdown, closing;
-  const dispose = () => disposal ??= (async () => {
-    disposed = true;
-    const startedAt = debug ? performance.now() : 0;
-    const list = Array.isArray(modules) ? [...new Set(modules)] : [];
-    // Close consumer modules before their dependencies so final watch reports
-    // and in-flight requests drain cleanly while provider modules stay live.
-    const stage1 = list.filter(module => module?.id === 'film' || module?.id === 'music-platform');
-    const stage3 = list.filter(module => ['pan', 'tmdb', 'douban', 'netease'].includes(module?.id));
-    const staged = new Set([...stage1, ...stage3]);
-    const stage2 = list.filter(module => !staged.has(module));
-    const results = [];
-    for (const group of [stage1, stage2, stage3]) {
-      if (!group.length) continue;
-      results.push(...await Promise.allSettled(group.map(module => Promise.resolve().then(() => module?.close?.()))));
-    }
-    if (debug) {
-      const failed = results.filter(result => result.status === 'rejected' || result.value?.ok === false);
-      debug.emit({
-        level: failed.length ? 'error' : 'info',
-        cat: 'runtime-node',
-        sub: 'runtime.dispose',
-        event: failed.length ? 'runtime.dispose.error' : 'runtime.dispose.end',
-        durationMs: performance.now() - startedAt,
-        data: { moduleCount: results.length, failedCount: failed.length },
-        error: failed[0]?.status === 'rejected' ? failed[0].reason : undefined,
-      });
-    }
-    if (results.some(result => result.status === 'rejected' || result.value?.ok === false)) {
-      throw new BridgeError('INVALID_RESPONSE');
-    }
-  })();
+  const dispose = () => disposal ??= closeModulesInOrder(modules, { debug });
   const descriptors = [], methods = new Map(), owners = new Map();
   try {
     if (assemble) modules = assemble();
@@ -90,7 +79,6 @@ export function createAppRuntime({ sessionId,
     if (debug) {
       debug.emit({ level: 'error', cat: 'runtime-node', sub: 'runtime.assembly', event: 'runtime.assembly.error', data: { product, sessionId }, error });
     }
-    void dispose().catch(() => {});
     throw error;
   }
   function collectModuleDiagnostics() {
@@ -132,7 +120,9 @@ export function createAppRuntime({ sessionId,
             requestId: context?.requestId,
             ...(meta.moduleId ? { moduleId: meta.moduleId } : {}),
             ...(meta.rpcMethod ? { rpcMethod: meta.rpcMethod } : {}),
-            ...(meta.inputSummary ? meta.inputSummary(input) : input !== null && input !== undefined ? { input } : {}),
+            ...(meta.inputSummary ? meta.inputSummary(input) : meta.rpcMethod
+              ? { inputKeys: input && typeof input === 'object' ? Object.keys(input) : [], inputType: typeof input }
+              : input !== null && input !== undefined ? { input } : {}),
           };
           debug.emit({ level: 'debug', cat: 'runtime-bridge', sub: meta.sub, event: 'http.request', data: startData });
           try {
@@ -162,15 +152,8 @@ export function createAppRuntime({ sessionId,
                   const contentType = String(reply?.headers?.['content-type'] ?? reply?.headers?.['Content-Type'] ?? '');
                   const isSse = contentType.toLowerCase().startsWith('text/event-stream');
                   let sseEvents = 0;
-                  if (isSse && typeof body.push === 'function') {
-                    const originalPush = body.push.bind(body);
-                    body.push = (chunk, encoding) => {
-                      if (chunk !== null && chunk !== undefined) {
-                        const text = Buffer.isBuffer(chunk)
-                          ? chunk.toString('utf8')
-                          : typeof chunk === 'string'
-                            ? chunk
-                            : Buffer.from(chunk).toString('utf8');
+                  if (isSse && typeof reply?.observe === 'function') {
+                    reply.observe(chunk => {
                         debug.emit({
                           level: 'debug',
                           cat: 'runtime-bridge',
@@ -178,11 +161,9 @@ export function createAppRuntime({ sessionId,
                           event: 'http.sse.event',
                           opId,
                           traceId,
-                          data: { path: meta.path, index: ++sseEvents, chunk: text },
+                          data: { path: meta.path, index: ++sseEvents, chunk },
                         });
-                      }
-                      return originalPush(chunk, encoding);
-                    };
+                    });
                   }
                   let streamDone = false;
                   const finishStream = (reason, streamError) => {
@@ -223,7 +204,7 @@ export function createAppRuntime({ sessionId,
                 path: meta.path,
                 ...(meta.rpcMethod ? { rpcMethod: meta.rpcMethod } : {}),
                 ok: reply?.ok,
-                ...(reply?.ok === false ? { code: reply.code } : { value: reply?.value }),
+                ...(reply?.ok === false ? { code: reply.code } : meta.rpcMethod ? {} : { value: reply?.value }),
               },
             });
             return reply;
@@ -351,9 +332,11 @@ export function createAppRuntime({ sessionId,
           if (input === null || typeof input !== 'object' || Array.isArray(input)) invalid();
         }, handler: async (_input, context) => {
         await (shutdown ??= (async () => {
-          const drained = server.abortActive(context.requestId);
-          const results = await Promise.allSettled([dispose(), drained]);
-          if (results.some(result => result.status === 'rejected')) throw new BridgeError('INVALID_RESPONSE');
+          disposed = true;
+          let abortError;
+          try { await server.abortActive(context.requestId); } catch (error) { abortError = error; }
+          await dispose();
+          if (abortError) throw new BridgeError('INVALID_RESPONSE');
         })());
         return success({ closed: true, cleanupComplete: true });
       } }, { httpMethod: method, path: url.pathname, sub: 'runtime.close' });
@@ -443,7 +426,6 @@ export function createAppRuntime({ sessionId,
     if (debug) {
       debug.emit({ level: 'error', cat: 'runtime-node', sub: 'runtime.assembly', event: 'runtime.server.error', data: { product, sessionId }, error });
     }
-    void dispose().catch(() => {});
     throw error;
   }
   const runtime = Object.freeze({
@@ -493,7 +475,11 @@ export function createAppRuntime({ sessionId,
         if (debug) {
           debug.emit({ level: 'info', cat: 'runtime-node', sub: 'runtime.close', event: 'runtime.close.begin', data: { product } });
         }
-        const results = await Promise.allSettled([server.close(), dispose()]);
+        let serverError, disposeError;
+        disposed = true;
+        try { await server.close(); } catch (error) { serverError = error; }
+        try { await dispose(); } catch (error) { disposeError = error; }
+        const results = [serverError, disposeError].filter(Boolean).map(reason => ({ status: 'rejected', reason }));
         if (debug) {
           const failed = results.filter(result => result.status === 'rejected');
           debug.emit({

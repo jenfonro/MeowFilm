@@ -12,19 +12,27 @@ const revision = value => Number.isSafeInteger(value) && value >= 0;
 /** An in-memory read capability over an App-owned private stream, never a settings store. */
 export function createNativeSettings(stream, stop, { debug } = {}) {
   const snapshots = new Map(), pending = new Map();
-  let sequence = 0, chunks = [], length = 0, closed = false;
+  let sequence = 0, chunks = [], length = 0, closed = false, channelClosed = false;
   const log = (level, event, data, extra = {}) => {
     if (!debug) return;
     debug.emit({ level, cat: 'runtime-bridge', sub: 'native-settings', event, data, ...extra });
   };
   function close() {
     if (closed) return;
-    closed = true; chunks = []; length = 0; snapshots.clear();
+    closed = true; channelClosed = true; chunks = []; length = 0; snapshots.clear();
     for (const exchange of pending.values()) {
       clearTimeout(exchange.timer);
       exchange.reject(new BridgeError('CLOSED'));
     }
     pending.clear();
+  }
+  function abortPending() {
+    channelClosed = true;
+    for (const [id, exchange] of pending) {
+      clearTimeout(exchange.timer);
+      pending.delete(id);
+      exchange.reject(new BridgeError('CLOSED'));
+    }
   }
   function fail(code) {
     if (closed) return;
@@ -33,7 +41,7 @@ export function createNativeSettings(stream, stop, { debug } = {}) {
     stop(code);
   }
   function request(kind, block, extra = {}) {
-    if (closed) return Promise.reject(new BridgeError('CLOSED'));
+    if (closed || channelClosed) return Promise.reject(new BridgeError('CLOSED'));
     if (!APP_SETTINGS_BLOCKS.has(block)) return Promise.reject(new BridgeError('INVALID_REQUEST'));
     const id = ++sequence;
     const line = stringifyJSONValue({ kind, id, block, ...extra }, -2) + '\n';
@@ -53,7 +61,7 @@ export function createNativeSettings(stream, stop, { debug } = {}) {
   }
   return {
     accept(bytes) {
-      if (closed) return;
+      if (closed || channelClosed) return;
       let offset = 0;
       while (offset < bytes.length) {
         const newline = bytes.indexOf(10, offset);
@@ -105,6 +113,7 @@ export function createNativeSettings(stream, stop, { debug } = {}) {
       return snapshots.get(block).document;
     },
     update,
+    abortPending,
     accounts(block) {
       if (closed) throw new BridgeError('CLOSED');
       if (block !== 'pan.accounts' || !snapshots.has(block)) throw new BridgeError('INVALID_REQUEST');

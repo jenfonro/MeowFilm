@@ -6,6 +6,7 @@ import {
 } from './ios-target.mjs';
 import { sqliteBuildInputs } from './sqlite-inputs.mjs';
 import { validateNodeMobilePolicy } from '../quickjs/native-policy.mjs';
+import { nativeBuildScriptInputs } from '../quickjs/native-inputs.mjs';
 import { lstatSync, readFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -60,9 +61,8 @@ function iosScriptHostCarrier(target) {
   const ios = iosArtifacts(target), paths = ios.scriptHost, carrier = IOS_CARRIERS.scriptHost;
   return {
     receiptPath: paths.receipt, artifactPath: paths.artifact, sdkPath: paths.sdk,
-    requiredInputs() {
-      return ['scripts/ios/build-ios.mjs', 'scripts/ios/ios-target.mjs',
-        'scripts/ios/prepare-ios-runtime.py', 'scripts/ios/ios-node-mobile.json'];
+    requiredInputs(_policy, root) {
+      return nativeBuildScriptInputs(root, ['scripts/ios/build-ios.mjs'], ['scripts/ios/prepare-ios-runtime.py', 'scripts/ios/ios-node-mobile.json', 'packages/script-host/binding.gyp']);
     },
     verifyReceipt(context) {
       verifyFramework(context, { target, carrier, paths,
@@ -108,13 +108,8 @@ function iosStorageCarrier(target) {
   const ios = iosArtifacts(target), paths = ios.storage, carrier = IOS_CARRIERS.storage;
   return {
     receiptPath: paths.receipt, artifactPath: paths.artifact,
-    requiredInputs() {
-      return ['scripts/quickjs/build-native.mjs', 'scripts/quickjs/native-inputs.mjs',
-        'scripts/quickjs/native-policy.mjs', 'scripts/shared/dependency-download.mjs',
-        'scripts/shared/build-utils.mjs', 'scripts/ios/build-storage-native.mjs', 'scripts/ios/build-ios.mjs',
-        'scripts/ios/ios-target.mjs', 'scripts/ios/prepare-ios-runtime.py', 'scripts/ios/ios-node-mobile.json',
-        'scripts/ios/sqlite-inputs.mjs', 'scripts/ios/prepare-ios-sqlite.py', 'native/SQLite/sqlite.json',
-        'scripts/script-host-native.json', 'packages/storage/binding.gyp'];
+    requiredInputs(_policy, root) {
+      return nativeBuildScriptInputs(root, ['scripts/ios/build-storage-native.mjs', 'scripts/ios/build-ios.mjs'], ['packages/storage/binding.gyp', 'scripts/ios/prepare-ios-runtime.py', 'scripts/ios/ios-node-mobile.json', 'scripts/ios/prepare-ios-sqlite.py', 'native/SQLite/sqlite.json']);
     },
     verifyReceipt(context) {
       const { root, receipt, recorded, helpers } = context, { check, inputFiles } = helpers;
@@ -160,10 +155,6 @@ export async function packageIOSRuntime({
       '@meowfilm/storage': iosStorageCarrier(target),
     },
     manifestFields: { target },
-    extraFiles: [
-      { source: 'LICENSES/npm-node-compat-MIT.txt', path: 'licenses/npm-node-compat-MIT.txt', documentation: true },
-      { source: 'LICENSES/npm-node-compat-ISC.txt', path: 'licenses/npm-node-compat-ISC.txt', documentation: true },
-    ],
   });
 }
 

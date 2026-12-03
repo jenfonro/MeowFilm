@@ -97,9 +97,11 @@ export function createPanService({ dataRoot, store: suppliedStore, debug } = {})
     throw error instanceof PanError ? error : new PanError(error?.code === 'CLOSED' ? 'CLOSED' : 'STORAGE_ERROR');
   });
   ready.catch(() => {});
-  function accountChanged(id) {
+  function accountChanged(provider, kind) {
+    const current = accounts.get(provider);
+    const event = Object.freeze({ kind, provider, accountRevision: current.revision, rowRevision: current.rowRevision });
     for (const listener of accountListeners) {
-      try { listener(id); } catch { /* Observation cannot undo an already committed account. */ }
+      try { listener(event); } catch { /* Observation cannot undo an already committed account. */ }
     }
   }
 
@@ -150,7 +152,7 @@ export function createPanService({ dataRoot, store: suppliedStore, debug } = {})
       if (sameAccount(old, next)) continue;
       accounts.set(id, next);
       invalidate(id, old);
-      accountChanged(id);
+      accountChanged(id, next.revision !== old.revision ? 'account-changed' : 'credentials-rotated');
     }
     document = latest;
   }
@@ -187,7 +189,7 @@ export function createPanService({ dataRoot, store: suppliedStore, debug } = {})
       if (sameAccount(current, latest)) continue;
       accounts.set(other, latest);
       invalidate(other, current);
-      accountChanged(other);
+      accountChanged(other, latest.revision !== current.revision ? 'account-changed' : 'credentials-rotated');
     }
   }
   function replace(id, credentials, signal, expected, completedLogin) {
@@ -199,7 +201,7 @@ export function createPanService({ dataRoot, store: suppliedStore, debug } = {})
       await persist(id, next);
       accounts.set(id, next);
       invalidate(id, old, completedLogin);
-      accountChanged(id);
+      accountChanged(id, 'account-changed');
       return accountStatus(id);
     });
   }
@@ -239,7 +241,7 @@ export function createPanService({ dataRoot, store: suppliedStore, debug } = {})
           await persist(id, { revision: account.revision, credentials });
           account.credentials = credentials;
           account.rowRevision = accountValue(document, id).rowRevision;
-          accountChanged(id);
+          accountChanged(id, 'credentials-rotated');
         });
         assertCurrent(id, account, signal);
       },
@@ -251,12 +253,12 @@ export function createPanService({ dataRoot, store: suppliedStore, debug } = {})
             await provider.refresh({}, ctx);
             assertCurrent(id, account, ctx.signal);
             account.status = 'signedIn';
-            if (account.rowRevision === rowRevision) accountChanged(id);
+            if (account.rowRevision === rowRevision) accountChanged(id, 'credentials-rotated');
           } catch (error) {
             assertCurrent(id, account, ctx.signal);
             if (error?.code === 'AUTH_REQUIRED' || error?.code === 'AUTH_FAILED') {
               account.status = 'expired';
-              accountChanged(id);
+              accountChanged(id, 'status-expired');
             }
             throw error;
           }

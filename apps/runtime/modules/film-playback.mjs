@@ -17,27 +17,10 @@ import {
 } from '@meowfilm/film-playback';
 import { tmdbQuery } from './metadata/tmdb-query.mjs';
 
-const providerSurface = {
-  cat: { prefix: 'cat.script.', state: 'status', operations: ['status', 'invoke'] },
-  source: { prefix: 'source.runtime.', state: 'status', operations: ['status', 'invoke'] },
-  pan: { prefix: 'pan.', state: 'settings.get', operations: ['settings.get', 'list', 'play'] },
-  tmdb: { prefix: 'tmdb.data.', state: 'settings.get', operations: ['settings.get', 'request'] },
-  douban: { prefix: 'douban.data.', state: 'settings.get', operations: ['settings.get', 'request', 'search'] },
-};
-
-function createProviderPorts(modules) {
-  return Object.freeze(Object.fromEntries(modules.filter(owner => Object.hasOwn(providerSurface, owner.id)).map(owner => {
-    const { prefix, operations } = providerSurface[owner.id];
-    return [owner.id, Object.freeze({ ready: () => owner.ready,
-      ...Object.fromEntries(operations.map(operation =>
-        [operation, (params, context) => owner.methods[prefix + operation](params, context)])) })];
-  })));
-}
-
 /** App-owned business module, borrowing already-assembled provider owners. */
-export function createFilmPlaybackModule({ dataRoot, modules, nativeSettings, debug }) {
-  requireValue(Array.isArray(modules));
-  const providerPorts = createProviderPorts(modules);
+export function createFilmPlaybackModule({ dataRoot, providers, nativeSettings, debug }) {
+  requireValue(object(providers) && ['cat', 'source', 'pan', 'tmdb', 'douban'].every(id => providers[id]));
+  const providerPorts = Object.freeze(providers);
   const cache = createPlaybackCache();
   const library = createPlaybackLibrary({ dataRoot, ...(nativeSettings ? {
     nativePreferences: () => {
@@ -57,34 +40,29 @@ export function createFilmPlaybackModule({ dataRoot, modules, nativeSettings, de
   const spec = contracts.film;
   let closed = false, closing;
 
-  const sourceMutations = {
-    cat: new Set(['refresh', 'install', 'import', 'edit', 'update', 'restart', 'enable', 'uninstall']),
-    source: new Set(['load', 'unload', 'close']),
-  };
-  const panMutations = new Set(['settings.set', 'settings.clear', 'refresh', 'login.poll']);
-  const observesMutation = (moduleId, operation) => sourceMutations[moduleId]?.has(operation) ||
-    moduleId === 'pan' && panMutations.has(operation) ||
-    ['tmdb', 'douban'].includes(moduleId) && operation === 'settings.update';
+  const stateMethod = { cat: 'status', source: 'status', tmdb: 'settings.get', douban: 'settings.get' };
 
   async function providerState(moduleId) {
     const port = providerPorts[moduleId];
     await port.ready();
-    const reply = await port[providerSurface[moduleId].state]({});
+    const reply = await port[stateMethod[moduleId]]({});
+    if (moduleId === 'source' && reply?.ok === false && reply.code === 'CLOSED') return { instances: [] };
     if (reply?.ok !== true) return null;
     return ['tmdb', 'douban'].includes(moduleId) ? { revision: reply.value?.revision } : reply.value;
   }
 
-  const providerStates = new Map(nativeSettings ? ['cat', 'source', 'pan', 'tmdb', 'douban']
-    .filter(id => Object.hasOwn(providerPorts, id)).map(id => [id, providerState(id).catch(() => null)]) : []);
-
-  async function refreshCatRouting() {
-    const before = providerStates.get('cat') ? await providerStates.get('cat') : null;
-    const after = await providerState('cat');
-    const providersChanged = !isDeepStrictEqual(before?.routing?.providers, after?.routing?.providers) ||
-      !isDeepStrictEqual(before?.routing?.mappings, after?.routing?.mappings);
-    providerStates.set('cat', Promise.resolve(after));
-    if (providersChanged) await data.invalidateInterception();
-  }
+  const providerStates = new Map(['source', 'tmdb', 'douban'].map(id => [id, providerState(id).catch(() => null)]));
+  const subscriptions = [];
+  const pendingInvalidations = new Set();
+  const trackInvalidation = promise => { pendingInvalidations.add(promise); promise.finally(() => pendingInvalidations.delete(promise)).catch(() => {}); return promise; };
+  subscriptions.push(providerPorts.cat.onAccountSaved(input => trackInvalidation(invalidate({ kind: 'script-account', ...input }))));
+  subscriptions.push(providerPorts.cat.onStateChanged(() => { trackInvalidation(observeProviderChange('cat')); }));
+  subscriptions.push(providerPorts.source.onStateChanged(() => { trackInvalidation(observeProviderChange('source')); }));
+  subscriptions.push(providerPorts.pan.accounts.subscribe(event => {
+    if (event.kind === 'account-changed') trackInvalidation(invalidate(event.provider));
+  }));
+  subscriptions.push(providerPorts.tmdb.onStateChanged(() => { trackInvalidation(observeProviderChange('tmdb', undefined, { succeeded: true })); }));
+  subscriptions.push(providerPorts.douban.onStateChanged(() => { trackInvalidation(observeProviderChange('douban', undefined, { succeeded: true })); }));
 
   const sourceChanged = (a, b) => ['generation', 'revision', 'state', 'enabled', 'sourceHash', 'contentHash']
     .some(key => a?.[key] !== b?.[key]) || Boolean(a) !== Boolean(b);
@@ -116,21 +94,17 @@ export function createFilmPlaybackModule({ dataRoot, modules, nativeSettings, de
     if (moduleId === 'cat' || moduleId === 'source') {
       const old = before?.instances ?? [], next = after?.instances ?? [];
       instances = next;
-      const ids = new Set([...old, ...next].map(row => row.installationId));
       const routingChanged = moduleId === 'cat' && !isDeepStrictEqual(before?.routing, after?.routing);
+      const interceptionChanged = moduleId === 'cat' && (!isDeepStrictEqual(before?.routing?.providers, after?.routing?.providers) || !isDeepStrictEqual(before?.routing?.mappings, after?.routing?.mappings));
+      if (interceptionChanged) work.push(data.invalidateInterception());
+      const ids = new Set([...old, ...next].map(row => row.installationId));
       for (const installationId of ids) {
         if (routingChanged || sourceChanged(old.find(row => row.installationId === installationId),
             next.find(row => row.installationId === installationId))) {
           work.push(invalidate({ kind: 'source', engine: moduleId, installationId }, next));
         }
       }
-    } else if (moduleId === 'pan') {
-      const providers = new Set([...(before?.accounts ?? []), ...(after?.accounts ?? [])].map(row => row.provider));
-      for (const provider of providers) {
-        if (before?.accounts?.find(row => row.provider === provider)?.revision !==
-            after?.accounts?.find(row => row.provider === provider)?.revision) work.push(invalidate(provider));
-      }
-    } else if (after?.revision !== before?.revision || succeeded && after?.revision === undefined) {
+    } else if (moduleId !== 'pan' && (after?.revision !== before?.revision || succeeded && after?.revision === undefined)) {
       work.push(invalidate(moduleId, undefined, true));
     }
     const results = await Promise.allSettled(work);
@@ -142,8 +116,8 @@ export function createFilmPlaybackModule({ dataRoot, modules, nativeSettings, de
   function observeProviderChange(moduleId, before, change) {
     const previous = providerStates.get(moduleId) ?? Promise.resolve(before);
     const work = previous.then(async state => {
-      const prior = moduleId === 'cat' ? before ?? state : state;
-      const after = change?.operation === 'close' ? { instances: [] } : await providerState(moduleId);
+      const prior = before ?? state;
+      const after = await providerState(moduleId);
       await applyProviderChange(moduleId, prior, after, change);
       return after;
     });
@@ -217,7 +191,31 @@ export function createFilmPlaybackModule({ dataRoot, modules, nativeSettings, de
     },
   };
 
-  return {
+  const methods = Object.freeze(Object.fromEntries(Object.entries(operations).map(([operation, handler]) =>
+      [spec.prefix + operation, async (input, context) => {
+        if (closed) throw fail('CLOSED');
+        if (context?.signal?.aborted) throw fail('CANCELLED');
+        requireValue(object(input));
+        await library.ready;
+        if (closed) throw fail('CLOSED');
+        if (context?.signal?.aborted) throw fail('CANCELLED');
+        if (!debug) return { ok: true, contract: spec.contract, value: await handler(input, context?.signal) };
+        const startedAt = performance.now();
+        const cat = operation.startsWith('search.') || operation === 'data.search' ? 'search'
+          : operation.startsWith('data.') ? 'film-catalog' : 'film-playback';
+        const sub = `film.${operation}`;
+        debug.emit({ level: 'debug', cat, sub, event: 'film.call.start', data: { operation, input } });
+        try {
+          const value = await handler(input, context?.signal);
+          debug.emit({ level: 'debug', cat, sub, event: 'film.call.end', durationMs: performance.now() - startedAt, data: { operation, value } });
+          return { ok: true, contract: spec.contract, value };
+        } catch (error) {
+          debug.emit({ level: 'warn', cat, sub, event: 'film.call.error', durationMs: performance.now() - startedAt,
+            data: { operation, input, code: error?.code ?? null }, error });
+          throw error;
+        }
+      }])));
+  return Object.freeze({
     id: 'film',
     ready: library.ready,
     version: spec.version,
@@ -239,58 +237,11 @@ export function createFilmPlaybackModule({ dataRoot, modules, nativeSettings, de
       if (block === 'film.rules') await rules.settingsChanged();
       else if (block === 'film.preferences') await service.settingsChanged();
       else if (block === 'film.video-sources') await invalidate('film.video-sources');
-      else if (block === 'pan.accounts') await observeProviderChange('pan');
-      else if (block === 'tmdb' || block === 'douban') await observeProviderChange(block);
       else if (block === 'cat.sources') {
         await observeProviderChange('cat');
-        await refreshCatRouting();
       }
     },
-    observesMutation,
-    providerStateChanged: moduleId => observeProviderChange(moduleId),
-    accountSaved: ({ installationId, generation, provider }) =>
-      invalidate({ kind: 'script-account', installationId, generation, provider }),
-    methods: Object.fromEntries(Object.entries(operations).map(([operation, handler]) =>
-      [spec.prefix + operation, async (input, context) => {
-        if (closed) throw fail('CLOSED');
-        if (context?.signal?.aborted) throw fail('CANCELLED');
-        requireValue(object(input));
-        await library.ready;
-        if (closed) throw fail('CLOSED');
-        if (context?.signal?.aborted) throw fail('CANCELLED');
-        if (!debug) {
-          return { ok: true, contract: spec.contract, value: await handler(input, context?.signal) };
-        }
-        const startedAt = performance.now();
-        const cat = operation.startsWith('search.') || operation === 'data.search'
-          ? 'search'
-          : operation.startsWith('data.') ? 'film-catalog' : 'film-playback';
-        const sub = `film.${operation}`;
-        debug.emit({ level: 'debug', cat, sub, event: 'film.call.start', data: { operation, input } });
-        try {
-          const value = await handler(input, context?.signal);
-          debug.emit({
-            level: 'debug',
-            cat,
-            sub,
-            event: 'film.call.end',
-            durationMs: performance.now() - startedAt,
-            data: { operation, value },
-          });
-          return { ok: true, contract: spec.contract, value };
-        } catch (error) {
-          debug.emit({
-            level: 'warn',
-            cat,
-            sub,
-            event: 'film.call.error',
-            durationMs: performance.now() - startedAt,
-            data: { operation, input, code: error?.code ?? null },
-            error,
-          });
-          throw error;
-        }
-      }])),
+    methods,
     events(path, context) {
       if (closed) throw fail('CLOSED');
       if (context?.signal?.aborted) throw fail('CANCELLED');
@@ -309,26 +260,20 @@ export function createFilmPlaybackModule({ dataRoot, modules, nativeSettings, de
       });
       return isSearch ? search.events(id, after, context?.signal) : service.events(id, after, context?.signal);
     },
-    async beforeMutation(moduleId) {
-      return providerState(moduleId);
-    },
-    async afterMutation(moduleId, operation, input, value, before, succeeded) {
-      if (before === undefined) return;
-      await observeProviderChange(moduleId, before, { operation, input, value, succeeded });
-    },
     close() {
       return closing ??= (async () => {
         closed = true;
+        for (const unsubscribe of subscriptions.splice(0)) unsubscribe?.();
         const stage1 = await Promise.allSettled([
           service.close(), search.close(), streamCleaner.close(), rules.close(),
         ]);
         const stage2 = await Promise.allSettled([
-          data.close(), cache.close(), ...providerStates.values(),
+          data.close(), cache.close(), ...providerStates.values(), ...pendingInvalidations,
         ]);
         const stage3 = await Promise.allSettled([library.close()]);
         const failure = [...stage1, ...stage2, ...stage3].find(result => result.status === 'rejected');
         if (failure) throw failure.reason;
       })();
     },
-  };
+  });
 }

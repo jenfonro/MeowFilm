@@ -288,5 +288,20 @@
   "licenses": {
     "freetypeLicenseSelection": "FTL.TXT",
     "freetypeLicenseSha256": "5a5ee54c5001bbad1cdc1a57cc3dd4c42199b2da09d39c7ee41fab002d02967f"
-  }
+  },
+  "licenseFiles": [
+    "Apache-2.0.txt",
+    "FFmpeg-IJG-NOTICE.txt",
+    "FFmpeg-LICENSE.md",
+    "GPL-2.0-only.txt",
+    "GPL-3.0-only.txt",
+    "LGPL-2.1-only.txt",
+    "LGPL-3.0-only.txt",
+    "MinGW-w64-runtime-NOTICE.txt",
+    "MpvKernel-THIRD-PARTY-NOTICES.txt",
+    "bzip2-LICENSE.txt",
+    "dav1d-BSD-2-Clause.txt",
+    "libxml2-MIT.txt",
+    "winpthreads-LICENSE.txt"
+  ]
 }

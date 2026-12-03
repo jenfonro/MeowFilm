@@ -37,7 +37,7 @@ Windows 构建设置了 `MEOWFILM_BUILD_NODE` 时只使用该文件；未设置�
 
 ## 输入闭包与信任边界
 
-Windows 平台模块按序为 `music@0.8.0`、`cat@0.2.0`、`source@0.3.0`、`pan@0.1.0`、`tmdb@0.1.0`、`douban@0.1.0`、`film@0.1.0`、`netease@0.1.0`、`music-platform@0.1.0`，契约分别为 `music.script.v3`、`cat.script.v2`、`source.runtime.v2`、`pan.runtime.v1`、`tmdb.data.v1`、`douban.data.v1`、`film.playback.v1`、`netease.token.v1`、`music.platform.v1`；构造与连接顺序由实际 entry 的依赖保证。manifest 的 modules 是交付描述，不作为启动数量、顺序或唯一性镜像；原生 live describe 仍核对所需模块身份、唯一性及契约。通用默认 `createRuntime` 仍为原三模块。完整 HTTP 源码/JSON 不使用平台业务分片。
+Windows 平台模块按序为 `music@0.8.0`、`cat@0.2.0`、`source@0.3.0`、`pan@0.1.0`、`tmdb@0.1.0`、`douban@0.1.0`、`film@0.1.0`、`netease@0.1.0`、`music-platform@0.1.0`，契约分别为 `music.script.v3`、`cat.script.v2`、`source.runtime.v2`、`pan.runtime.v1`、`tmdb.data.v1`、`douban.data.v1`、`film.playback.v1`、`netease.token.v1`、`music.platform.v1`；构造顺序由窄端口依赖决定。原生 live describe 仍核对所需模块身份、唯一性及契约。完整 HTTP 源码/JSON 不使用平台业务分片。
 
 载荷包含公共 `app/` 入口及九模块（另含 source 内部的 `modules/source-rules.mjs`）、`app/windows/` 平台包装及其实际导入依赖，以及 `@meowfilm/{runtime-bridge,script-host,storage,source-runtime,novel-rules,pan-runtime,film-playback,film-rules,film-search,netease-token,music-platform}` 和根锁解析的运行依赖。`source-rules.mjs` 只借用公开的 `@meowfilm/novel-rules` 与 `@meowfilm/script-host/native-json` 入口。`script-host/build/Release/` 的原生 addon、SDK、构建回执只按公共策略精确路径及哈希放行；`storage/build/Release/` 的 `storage_native.node` 与 `storage-native.json` 同样只按策略 `storage` 段精确路径及哈希放行。不加载 WASM/asm.js 或任意附加 native binary。
 

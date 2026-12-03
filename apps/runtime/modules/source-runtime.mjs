@@ -120,6 +120,8 @@ export function createSourceRuntimeModule({
     ['runtime', 'native'].includes(configurationOwner));
   let library;
   const web = createSourceWebBroker();
+  const stateListeners = new Set();
+  const notifyStateChanged = () => { for (const listener of stateListeners) { try { listener(); } catch {} } };
   const owner = createNodeSourceCapabilities({
     network: activeNetwork, web: input => web.interact(input),
     readStorage: input => library.readStorage(input),
@@ -279,6 +281,7 @@ export function createSourceRuntimeModule({
         profilesReleased &&= released.every(value => value.status === 'fulfilled');
         bindings.clear();
         profileInstallations.clear();
+        notifyStateChanged();
       }
       requireValue(hostClosed && result?.cleanupComplete && profilesReleased, 'SOURCE_CLEANUP');
       return { closed: true, cleanupComplete: true };
@@ -394,6 +397,7 @@ export function createSourceRuntimeModule({
           const response = { instance: instance(binding, next) };
           if (initial) initial.binding = binding;
           bindings.set(id, binding);
+          notifyStateChanged();
           await releaseProfiles(id, next.generation);
           guard(signal);
           sources.finish(uploaded, true);
@@ -415,17 +419,18 @@ export function createSourceRuntimeModule({
                 recovered.contentHash === live.contentHash && recovered.version === live.version,
               'SOURCE_CLEANUP');
               bindings.set(id, { ...old, generation: recovered.generation, observe: host.observe(id) });
+              notifyStateChanged();
               cleanup(id);
               await releaseProfiles(id, recovered.generation);
             } catch {
-              bindings.delete(id); sources.retire(id);
+              bindings.delete(id); notifyStateChanged(); sources.retire(id);
               try { if (current(id)) await host.uninstall(id); }
               catch { /* Report the cleanup failure below. */ }
               await releaseProfiles(id);
               throw new Failure('SOURCE_CLEANUP');
             }
           } else {
-            bindings.delete(id); sources.retire(id);
+            bindings.delete(id); notifyStateChanged(); sources.retire(id);
             if (remaining) {
               try { await host.uninstall(id); }
               catch { throw new Failure('SOURCE_CLEANUP'); }
@@ -471,6 +476,7 @@ export function createSourceRuntimeModule({
           cleanup(params.installationId);
           await releaseProfiles(params.installationId);
           profileInstallations.delete(params.installationId);
+          notifyStateChanged();
           return { unloaded: true, cleanupComplete: true };
         });
       },
@@ -636,7 +642,12 @@ export function createSourceRuntimeModule({
     try { guard(signal); return success(sources.put(input, bytes, signal)); }
     catch (error) { return failure(error); }
   }
-  return {
+  const port = Object.freeze({ ready: () => library.ready,
+    status: (params, context) => methods['source.runtime.status'](params, context),
+    invoke: (params, context) => methods['source.runtime.invoke'](params, context),
+    onStateChanged: listener => { stateListeners.add(listener); return () => stateListeners.delete(listener); } });
+  const immutableMethods = Object.freeze(methods);
+  return Object.freeze({
     id: 'source',
     ready: library.ready,
     version: contracts.source.version,
@@ -645,14 +656,27 @@ export function createSourceRuntimeModule({
       closed,
       bindings: bindings.size,
       webPending: web.pendingCount(),
+      activeEventStreams: web.activeEventStreams(),
       host: host.stats(),
       rules: rules.diagnostics(),
       library: library.diagnostics(),
     }),
     clearMemoryCache: () => library.clearMemoryCache(),
-    methods,
+    methods: immutableMethods,
+    port,
+    events(url, context) {
+      if (closed) throw new Failure('CLOSED');
+      if (context?.signal?.aborted) throw new Failure('CANCELLED');
+      const id = url.pathname.split('/')[4];
+      const raw = url.searchParams.get('after');
+      requireValue(url.searchParams.getAll('after').length <= 1);
+      const after = raw === null ? -1 : (/^(?:-1|0|[1-9][0-9]*)$/.test(raw) ? Number(raw) : NaN);
+      requireValue(Number.isSafeInteger(after) && after >= -1);
+      debug?.emit({ level: 'debug', cat: 'novel', sub: 'source.web.events', event: 'events.subscribe', data: { sessionId: id, after } });
+      return web.events(id, after, context?.signal);
+    },
     upload,
     close: () => close(),
     image: (reference, context) => library.image(reference, context),
-  };
+  });
 }

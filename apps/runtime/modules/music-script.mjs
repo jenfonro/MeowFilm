@@ -917,7 +917,7 @@ export function createMusicScriptModule({ dataRoot, hostFactory = createScriptHo
       };
     }
   }
-  return {
+  return Object.freeze({
     id: 'music',
     ready,
     version: contracts.music.version,
@@ -929,8 +929,8 @@ export function createMusicScriptModule({ dataRoot, hostFactory = createScriptHo
       pendingAdapterTasks: adapterTasks.size,
       host: host.stats(),
     }),
-    methods,
+    methods: Object.freeze(methods),
     upload,
     close,
-  };
+  });
 }

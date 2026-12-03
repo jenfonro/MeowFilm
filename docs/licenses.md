@@ -20,7 +20,6 @@
 | `node-LICENSE.txt` | Windows 随应用发布的 Node.js |
 | `nodejs-mobile-LICENSE.txt` | 仅 iOS 内嵌的 Node Mobile 18.20.4 及其第三方声明 |
 | `qr-code-generator-LICENSE.txt` | QR Code generator |
-| `quickjs-emscripten-LICENSE.txt` | 旧平台接入保留的 QuickJS／quickjs-emscripten MIT／版权声明，不进入当前 Windows 运行器 |
 | `quickjs-ng-LICENSE.txt`、`openssl-LICENSE.txt`、`zlib-LICENSE.txt` | 通用运行器原生引擎及算法依赖，按 `scripts/script-host-native.json` 固定 |
 | `Unicode-3.0.txt` | 原生引擎 Unicode 表与 runtime-bridge NFKC 数据（UCD 17.0.0）共用的完整 Unicode License V3／版权声明；原生表头提取并独立锁定 |
 | `catpawrunner-MIT.txt` | Cat 兼容实现所参考 catpawrunner 的 MIT 正文 |
@@ -28,21 +27,21 @@
 | `npm-node-compat-BSD-3-Clause.txt`、`npm-node-compat-ISC.txt` | 对应 Node 兼容传递依赖的原始许可文本及缺失文件的版权补充 |
 | `WebView2-LICENSE.txt`、`WebView2-NOTICE.txt` | Windows 书源交互使用的 Microsoft.Web.WebView2 1.0.4314.35 SDK 原始许可与第三方声明，不包括浏览器 Runtime 分发 |
 
-每种许可正文只保留一份。代码与上游的对应关系记录在 `NOTICE.md`，不在代码目录中另放许可文件。
+每种许可正文只保留一份。代码与上游的对应关系记录在 `NOTICE.md`，包归属与平台锁文件许可由 `LICENSES/attribution.json` 和受控锁文件共同确定。
 
 ## 打包
 
 `scripts/windows/build.ps1` 调用 `scripts/windows/package-licenses.mjs`，按固定清单把 Windows 使用的文件逐字节复制到 `build/windows/licenses`，并写入 `licenses-manifest.json`（源路径、输出路径、字节数、SHA-256）；`build-result.json` 记录该清单的哈希。`scripts/windows/package-runtime.mjs` 将 Node 及其许可分别放在 `runtime/node.exe`、`runtime/node-LICENSE.txt`，核对锁定哈希并在打包完成前写入 runtime manifest。仅 iOS 使用的 Node Mobile 许可由 Xcode 资源阶段随 App 携带，不加入 Windows 清单；其哈希由 `scripts/ios/ios-node-mobile.json` 固定并在准备构建输入时校验。
 
-影视搜索的纯计算程序改编来源记录在 `NOTICE.md`，随运行器业务闭包打包，不携带参考服务器程序。共同音乐平台的 Node 改编路径同样归入 `NOTICE.md`；公共打包器携带现有 `NOTICE.md`、Apache-2.0、GPL-3.0、api-enhanced／KuGou MIT 正文及 iWebPlus／MeowMusic 原始 NOTICE，两端 wrapper 复用该清单产物。iOS 工程资源继续携带项目许可，Windows App 中央清单继续逐字节复制原有必要正文；不新建重复许可文件。来源声明不等于对没有独立许可声明的参考树另授分发许可。
+影视搜索的纯计算程序改编来源记录在 `NOTICE.md`，随运行器业务闭包打包，不携带参考服务器程序。共同音乐平台的 Node 改编路径同样归入 `NOTICE.md`；公共打包器按依赖图、原生锁文件与 `LICENSES/attribution.json` 推导许可闭包；iOS 工程资源与 Windows App 中央清单消费同一声明来源。来源声明不等于对没有独立许可声明的参考树另授分发许可。
 
-runtime-bridge／script-host 及其运行依赖的原始声明由公共打包器保留；iOS runtime 另携带 `npm-node-compat-MIT.txt` 与 `npm-node-compat-ISC.txt`，Windows App 中央许可按固定清单复制同一兼容声明。当前 Windows 使用受信原生 QuickJS-NG／OpenSSL／zlib 与 source SDK，来源、补丁、构建输入、ABI／架构、产物和中央许可哈希按 `scripts/script-host-native.json` 复核；不复制旧 QuickJS WASM/asm.js。普通 npm 依赖按根 lock 解析并保留各包许可，中央归属及 catpawrunner 改编范围见 `NOTICE.md`。
+runtime-bridge／script-host 及其运行依赖的归属许可由锁文件与 `LICENSES/attribution.json` 确定性推导并由公共打包器保留；Windows App 中央许可由相同依赖闭包推导。当前 Windows 使用受信原生 QuickJS-NG／OpenSSL／zlib 与 source SDK，来源、补丁、构建输入、ABI／架构、产物和中央许可哈希按 `scripts/script-host-native.json` 复核；不复制旧 QuickJS WASM/asm.js。普通 npm 依赖按根 lock 解析并保留各包许可，中央归属及 catpawrunner 改编范围见 `NOTICE.md`。
 
 公共来源运行时的 npm 依赖 `acorn@8.19.0`、`fontoxpath@3.34.0`、`linkedom@0.18.14`、`iconv-lite@0.6.3` 及其锁定的传递依赖随 runtime 闭包打包；打包器保留每个包的 `package.json` 与原始许可文件。完整包名、版本和许可类型见 `NOTICE.md`，实际发布闭包以 `runtime-manifest.json` 为准。
 
 .NET、音频与影片静态／共享依赖及其他传递组件的发行义务需单独核对。清单中的 `redistributionPermissionVerified` 始终为 false，文件哈希或许可清单不等于分发授权。
 
-新增或删除 Windows 使用的许可文件时，同步修改 `package-licenses.mjs` 的清单；仅 iOS 使用的许可同步工程资源与 iOS 构建输入策略。
+许可归属由 `LICENSES/attribution.json`、依赖锁文件和原生构建锁文件确定性推导，并核验仓库许可文件集合与双端闭包一致。
 
 ## 文件安全
 

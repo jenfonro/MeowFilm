@@ -3,6 +3,7 @@ import { lstatSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { NATIVE_POLICY_PATH, validateNativePolicy } from './quickjs/native-policy.mjs';
+import { treeHashSync } from './shared/build-utils.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const digest = value => createHash('sha256').update(value).digest('hex');
@@ -13,17 +14,13 @@ export function verifyNativeJavaScript(directory = root) {
   validateNativePolicy(policy);
   const manifest = policy.sources.quickjs;
   const base = resolve(directory, manifest.sourcePath);
-  const names = Object.keys(manifest.files).sort();
-  if (names.join() !== readdirSync(base).sort().join()) {
-    throw new Error('Native JavaScript source inventory differs');
-  }
+  const names = readdirSync(base).sort();
   for (const name of names) {
-    const path = resolve(base, name);
-    const stat = lstatSync(path);
-    if (!stat.isFile() || stat.isSymbolicLink() || digest(readFileSync(path)) !== manifest.files[name]) {
-      throw new Error('Native JavaScript source hash differs: ' + name);
-    }
+    if (!/^[a-z0-9-]+\.[ch]$/.test(name)) throw new Error('Invalid Native JavaScript source filename: ' + name);
+    const stat = lstatSync(resolve(base, name));
+    if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('Invalid Native JavaScript source file: ' + name);
   }
+  if (treeHashSync(base) !== manifest.treeSha256) throw new Error('Native JavaScript source tree hash differs');
   const quickjsPatches = policy.patches.filter(patch => patch.source === 'quickjs');
   if (!quickjsPatches.length) throw new Error('Invalid native JavaScript patch manifest');
   for (const patch of quickjsPatches) {

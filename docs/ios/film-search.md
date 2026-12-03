@@ -25,7 +25,7 @@ SSE 重连仍走 snapshot／观察，旧会话失效才新建搜索执行。新�
 
 ## 真实 TMDB 接线
 
-HTTP／设置／图片的唯一协议见[元数据运行器](../runtime/metadata-data.md)，本端不复制其上游路由规则。`apps/ios/runtime/entries/aggregate.mjs` 保留现有 dataRoot 和 Cat 目录布局，显式装配 music／cat／source／pan／tmdb／douban／film／netease／music-platform 九模块。`RuntimePayload` 校验载荷身份和入口，App launcher 通过真实 describe 按 ID 核对所依赖模块的唯一身份、版本和 contract，见[公共 HTTP 契约](../runtime/runtime-bridge.md)；通用 runtime 默认三模块不变。
+HTTP／设置／图片的唯一协议见[元数据运行器](../runtime/metadata-data.md)，本端不复制其上游路由规则。`apps/ios/runtime/entries/aggregate.mjs` 保留现有 dataRoot 和 Cat 目录布局，显式装配 music／cat／source／pan／tmdb／douban／film／netease／music-platform 九模块。`RuntimePayload` 校验载荷身份和入口，App launcher 通过真实 describe 按 ID 核对所依赖模块的唯一身份、版本和 contract，见[公共 HTTP 契约](../runtime/runtime-bridge.md)；运行器由正式 entry 构造九模块。
 
 TMDB 的 `/3/search/multi`（`page=1`、`w500`）与 `/3/{movie|tv}/{id}`（`original`、`append_to_response=credits,similar,images`，与智能播放完整详情同键）请求及查询回退均由运行器 `film.playback.v1` 从当前配置补全语言／地区／成人选项后执行，不请求 configuration。空凭据允许代理端认证，错误按运行器回执保留。`FilmTMDBService` 直接经 `FilmSettingsRepository` 读写原生 SQLite 类型行并通知当前运行器；只有成功保存使旧查询及 Node 详情缓存失效，下次显式同词创建新会话，已打开详情保留原展示数据。
 

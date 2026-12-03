@@ -5,7 +5,7 @@ import { isBuiltin } from 'node:module';
 import { resolve, basename, dirname, extname, isAbsolute, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
-import { nativeSourceInputs } from '../quickjs/native-inputs.mjs';
+import { nativeSourceInputs, nativeBuildScriptInputs } from '../quickjs/native-inputs.mjs';
 import {
   root, policy, loadedBuildInputs, commands, run, files, hashInputs, prepareSource, verifySourceInventory,
   artifact, unchanged, sdkDependencyInputs,
@@ -19,9 +19,7 @@ import { buildStorageNative } from './build-storage-native.mjs';
 
 const hash = data => createHash('sha256').update(data).digest('hex');
 const exists = path => access(path).then(() => true, () => false);
-const loadedIOSInputs = await hashInputs([
-  'scripts/ios/build-ios.mjs', 'scripts/ios/ios-target.mjs', 'scripts/quickjs/build-source-sdk.mjs',
-]);
+const loadedIOSInputs = await hashInputs(nativeBuildScriptInputs(root, ['scripts/ios/build-ios.mjs']));
 
 export async function buildCatWebValues(directory, projectRoot = root) {
   const captured = new Map();
@@ -123,7 +121,7 @@ export async function buildIOSNative(target) {
   ];
   const catWebValues = await buildCatWebValues(resolve(directory, 'build/Release'));
   const before = await hashInputs([
-    'package.json', 'package-lock.json', ...policy.mandatoryInputs,
+    'package.json', 'package-lock.json', ...nativeBuildScriptInputs(root, ['scripts/ios/build-ios.mjs', 'scripts/quickjs/build-native.mjs', 'scripts/quickjs/build-source-sdk.mjs'], ['packages/script-host/binding.gyp']),
     'scripts/ios/build-ios.mjs', 'scripts/ios/ios-target.mjs',
     'scripts/quickjs/build-source-sdk.mjs', 'scripts/ios/prepare-ios-runtime.py',
     'scripts/ios/ios-node-mobile.json', ...nativeInputs, ...sourceInputs, ...sdkCandidates,
