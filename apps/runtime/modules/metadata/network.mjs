@@ -80,7 +80,8 @@ async function readPrefix(stream, maximum, signal) {
   let length = 0;
   while (length < maximum) {
     if (signal?.aborted) throw metadataFailure('CANCELLED');
-    const chunk = stream.read(maximum - length);
+    const needed = maximum - length;
+    const chunk = stream.read(Math.min(needed, stream.readableLength) || needed);
     if (chunk !== null) { chunks.push(chunk); length += chunk.length; continue; }
     if (stream.readableEnded) break;
     if (stream.destroyed) throw metadataFailure(signal?.aborted ? 'CANCELLED' : 'NETWORK_ERROR');
