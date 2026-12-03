@@ -3,6 +3,8 @@ import { cleanKeywordFallback } from '@meowfilm/film-rules/text';
 import { normalizeDoubanImageURL } from './douban-image.js';
 import { checkSource, clone, isIdentifier, normalizeWorkKey, object, requireValue, resultDetailId, text, workTargetId } from './identity.js';
 
+const parseURL = value => { try { return new URL(value); } catch { return null; } };
+
 function formatScore(value) {
   const num = typeof value === 'number' ? value : Number(value);
   if (!Number.isFinite(num) || num <= 0) return '';
@@ -28,7 +30,7 @@ function normalizeCatalogPoster(value) {
   const raw = text(value);
   if (!raw) return '';
   if (raw.startsWith('/v1/douban/images/')) return normalizeDoubanImageURL(raw);
-  const url = URL.parse(raw.startsWith('//') ? `https:${raw}` : raw);
+  const url = parseURL(raw.startsWith('//') ? `https:${raw}` : raw);
   if (url && /^img[a-z0-9-]*\.(?:(?:doubanio|douban)\.com|doubanio\.(?:cmliussss\.(?:net|com)|ee))$/i.test(url.hostname)) {
     return normalizeDoubanImageURL(raw);
   }

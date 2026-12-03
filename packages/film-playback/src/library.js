@@ -6,6 +6,7 @@ import { cloneJSONValue } from '@meowfilm/runtime-bridge/json';
 import { identity, fields, freeze, isIdentifier, normalizeWorkKey, object, requireValue, text, fail, workTargetId } from './identity.js';
 
 const OWNER = 'film.library';
+const parseURL = value => { try { return new URL(value); } catch { return null; } };
 const optional = value => value ?? null;
 const detailKind = value => typeof value === 'number' ? 'integer' : value == null ? null : 'text';
 const detailText = value => value == null ? null : String(value);
@@ -281,7 +282,7 @@ export function createPlaybackLibrary({ dataRoot, openDatabase, nativePreference
     saveHistory(value) {
       return serialize(async () => {
         value = historyInput(value);
-        const posterURL = URL.parse(value.poster.startsWith('//') ? 'https:' + value.poster : value.poster);
+        const posterURL = parseURL(value.poster.startsWith('//') ? 'https:' + value.poster : value.poster);
         if (value.poster.startsWith('/v1/douban/images/') || posterURL &&
             /^img[a-z0-9-]*\.(?:(?:doubanio|douban)\.com|doubanio\.(?:cmliussss\.(?:net|com)|ee))$/.test(posterURL.hostname)) {
           value.poster = normalizeDoubanImageURL(value.poster);

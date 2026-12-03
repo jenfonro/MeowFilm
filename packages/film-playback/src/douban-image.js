@@ -2,6 +2,7 @@ const imageRoute = '/v1/douban/images/';
 const imageHost = /^img[a-z0-9-]*\.(?:(?:doubanio|douban)\.com|doubanio\.(?:cmliussss\.(?:net|com)|ee))$/;
 const control = /[\u0000-\u0020\u007f\\]/;
 const failure = () => Object.assign(new Error('UPSTREAM_FORMAT'), { code: 'UPSTREAM_FORMAT' });
+const parseURL = value => { try { return new URL(value); } catch { return null; } };
 
 function relativeImage(path) {
   const source = path.startsWith(imageRoute) ? path.slice(imageRoute.length) : path.slice(1);
@@ -13,7 +14,7 @@ function relativeImage(path) {
 
 function sourceURL(value) {
   const address = value.startsWith('//') ? 'https:' + value : value;
-  const url = !control.test(address) && /^https?:\/\//i.test(address) ? URL.parse(address) : null;
+  const url = !control.test(address) && /^https?:\/\//i.test(address) ? parseURL(address) : null;
   if (!url) throw failure();
   return url;
 }
@@ -45,7 +46,7 @@ export function normalizeDoubanImageURL(value, { origin, prefix = '', proxy } = 
     try { wrapped.push(decodeURIComponent(nested)); } catch (error) { if (!(error instanceof URIError)) throw error; }
   }
   for (const address of wrapped) {
-    const source = !control.test(address) && /^https?:\/\//i.test(address) ? URL.parse(address) : null;
+    const source = !control.test(address) && /^https?:\/\//i.test(address) ? parseURL(address) : null;
     if (!source || !imageHost.test(source.hostname)) continue;
     return relativeImage(source.pathname);
   }
