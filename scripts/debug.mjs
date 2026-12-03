@@ -294,6 +294,16 @@ function offlineSession(global, sessionOverride, { allowNonExited = false } = {}
   return { debugDir, sessionId, sessionDir: join(debugDir, 'sessions', sessionId) };
 }
 
+function cleanDebugTemp({ global, runEntry, localSessionDir }) {
+  const developerRoot = process.env.MEOWFILM_DEVELOPER_ROOT || (process.platform === 'win32' ? 'E:/Developer' : join(homedir(), 'Developer'));
+  const tempRoot = resolve(join(developerRoot, 'temp/meowfilm-debug'));
+  const activeDebugDir = global.debugDir || runEntry?.debugDir || (localSessionDir ? dirname(dirname(localSessionDir)) : null);
+  const resolvedDebugDir = activeDebugDir ? resolve(activeDebugDir) : null;
+  const rel = resolvedDebugDir ? relative(tempRoot, resolvedDebugDir) : '';
+  if (!resolvedDebugDir || !rel || rel.startsWith('..') || isAbsolute(rel)) throw new CliError('--clean-temp requires a debug directory inside temp/meowfilm-debug');
+  rmSync(dirname(resolvedDebugDir), { recursive: true, force: true });
+}
+
 async function requestJson(endpoint, method, path, body) {
   const url = `${endpoint}${path}`;
   const init = {
@@ -652,8 +662,13 @@ export async function runCli(argv = process.argv.slice(2)) {
 
   let offline = (command === 'logs' || command === 'blob') ? offlineSession(global, getOpt('session')) : null;
   let endpoint;
+  let endpointUnavailable = false;
   try { endpoint = offline ? null : discoverEndpoint(global); }
-  catch (error) { if (!global.debugDir || !['logs','blob'].includes(command)) throw error; offline = offlineSession(global, getOpt('session'), { allowNonExited: true }); if (!offline) throw error; endpoint = null; }
+  catch (error) {
+    if (global.debugDir && ['logs','blob'].includes(command)) { offline = offlineSession(global, getOpt('session'), { allowNonExited: true }); if (!offline) throw error; endpoint = null; }
+    else if (command === 'quit' && (getOpt('run-id') || getOpt('execution-id') || getOpt('clean-temp'))) { endpointUnavailable = true; endpoint = null; }
+    else throw error;
+  }
   if ((command === 'logs' || command === 'blob') && !offline && global.debugDir) {
     try { await fetch(`${endpoint}/debug/v1/health`); }
     catch { offline = offlineSession(global, getOpt('session'), { allowNonExited: true }); endpoint = offline ? null : endpoint; }
@@ -945,7 +960,7 @@ export async function runCli(argv = process.argv.slice(2)) {
           printResult({ ok: true, data: categories }, { jsonOutput: global.jsonOutput }); return 0;
         }
         const path = join(directory, `${cat}.jsonl`);
-        let entries = readFileSync(path, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
+        let entries = existsSync(path) ? readFileSync(path, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)) : [];
         if (getOpt('since-seq') !== undefined) entries = entries.filter(x => x.seq > Number(getOpt('since-seq')));
         if (getOpt('level')) entries = entries.filter(x => x.level === getOpt('level'));
         if (getOpt('sub')) entries = entries.filter(x => x.sub === getOpt('sub'));
@@ -1216,12 +1231,44 @@ export async function runCli(argv = process.argv.slice(2)) {
       return 0;
     }
     case 'quit': {
+      const hasCleanup = Boolean(getOpt('run-id') || getOpt('execution-id') || getOpt('clean-temp'));
       const timeoutMs = getOpt('timeout') !== undefined
         ? parseIntFlag(getOpt('timeout'), '--timeout', { min: 1 })
         : 10000;
-      const healthRes = await requestJson(endpoint, 'GET', '/debug/v1/health');
-      const health = healthRes.data ?? {};
-      const localSessionDir = typeof health.sessionDir === 'string' && existsSync(health.sessionDir) ? resolve(health.sessionDir) : null;
+      let health = {}, localSessionDir = null, alreadyExited = endpointUnavailable;
+      if (!endpointUnavailable) {
+        try {
+          const healthRes = await requestJson(endpoint, 'GET', '/debug/v1/health');
+          health = healthRes.data ?? {};
+          localSessionDir = typeof health.sessionDir === 'string' && existsSync(health.sessionDir) ? resolve(health.sessionDir) : null;
+        } catch (error) {
+          if (!hasCleanup) throw error;
+          alreadyExited = true;
+        }
+      }
+      if (alreadyExited) {
+        const runEntry = getOpt('run-id') ? (await listWindowsSessions()).sessions.find(item => item.runId === getOpt('run-id')) : null;
+        const activeDebugDir = global.debugDir || runEntry?.debugDir;
+        let exitSummary, sessionId;
+        if (activeDebugDir) {
+          try {
+            const active = JSON.parse(readFileSync(join(activeDebugDir, 'active-session.json'), 'utf8'));
+            sessionId = getOpt('session') ?? active.sessionId;
+            exitSummary = JSON.parse(readFileSync(join(activeDebugDir, 'sessions', sessionId, 'session.json'), 'utf8')).exitSummary;
+          } catch {}
+        }
+        try {
+          if (getOpt('run-id')) {
+            try { if (runEntry?.taskName && process.platform === 'win32') execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '-'], { input: `$n = '${runEntry.taskName.replaceAll("'", "''")}'\nStop-ScheduledTask -TaskName $n -ErrorAction SilentlyContinue\nUnregister-ScheduledTask -TaskName $n -Confirm:$false -ErrorAction SilentlyContinue`, stdio: ['pipe', 'ignore', 'pipe'] }); } finally { await releaseWindowsSession(getOpt('run-id')); }
+          }
+          if (getOpt('execution-id')) {
+            try { if (global.udid && process.platform === 'darwin') terminateApp(global.udid, global.bundleId); } finally { if (process.platform === 'darwin') releaseSimulator(getOpt('execution-id')); }
+          }
+          if (getOpt('clean-temp')) cleanDebugTemp({ global, runEntry, localSessionDir });
+        } catch (error) { if (!hasCleanup) throw error; }
+        printResult({ ok: true, data: { alreadyExited: true, exited: true, exitSummary: exitSummary ?? null } }, { jsonOutput: global.jsonOutput, outputOptions: { ...outputOptions, out: undefined } });
+        return 0;
+      }
       const platform = health.platform;
       const pid = typeof health.pid === 'number' && health.pid > 0 ? health.pid : null;
       const host = (() => {
@@ -1299,21 +1346,14 @@ export async function runCli(argv = process.argv.slice(2)) {
         }
       }
       try {
+      const runEntry = getOpt('run-id') ? (await listWindowsSessions()).sessions.find(item => item.runId === getOpt('run-id')) : null;
       if (getOpt('run-id')) {
-        const entry = (await listWindowsSessions()).sessions.find(item => item.runId === getOpt('run-id'));
-        try { if (entry?.taskName && process.platform === 'win32') execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '-'], { input: `$n = '${entry.taskName.replaceAll("'", "''")}'\nStop-ScheduledTask -TaskName $n -ErrorAction SilentlyContinue\nUnregister-ScheduledTask -TaskName $n -Confirm:$false -ErrorAction SilentlyContinue`, stdio: ['pipe', 'ignore', 'pipe'] }); } finally { await releaseWindowsSession(getOpt('run-id')); }
+        try { if (runEntry?.taskName && process.platform === 'win32') execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '-'], { input: `$n = '${runEntry.taskName.replaceAll("'", "''")}'\nStop-ScheduledTask -TaskName $n -ErrorAction SilentlyContinue\nUnregister-ScheduledTask -TaskName $n -Confirm:$false -ErrorAction SilentlyContinue`, stdio: ['pipe', 'ignore', 'pipe'] }); } finally { await releaseWindowsSession(getOpt('run-id')); }
       }
       if (getOpt('execution-id')) {
         try { if (global.udid && process.platform === 'darwin') terminateApp(global.udid, global.bundleId); } finally { if (process.platform === 'darwin') releaseSimulator(getOpt('execution-id')); }
       }
-      if (getOpt('clean-temp')) {
-        const developerRoot = process.env.MEOWFILM_DEVELOPER_ROOT || (process.platform === 'win32' ? 'E:/Developer' : join(homedir(), 'Developer'));
-        const tempRoot = resolve(join(developerRoot, 'temp/meowfilm-debug'));
-        const activeDebugDir = global.debugDir ? resolve(global.debugDir) : null;
-        const rel = activeDebugDir ? relative(tempRoot, activeDebugDir) : '';
-        if (!activeDebugDir || !rel || rel.startsWith('..') || isAbsolute(rel)) throw new CliError('--clean-temp requires --debug-dir inside temp/meowfilm-debug');
-        rmSync(dirname(activeDebugDir), { recursive: true, force: true });
-      }
+      if (getOpt('clean-temp')) cleanDebugTemp({ global, runEntry, localSessionDir });
       } catch (cleanupError) { if (!exitSummary || (exitSummary.clean !== false && exitSummary.cleanDrain !== false)) throw cleanupError; }
       if (exitSummary && (exitSummary.clean === false || exitSummary.cleanDrain === false) && !getOpt('allow-dirty-exit')) throw new CliError(`Session exited with unclean drain: ${JSON.stringify(exitSummary)}`);
       printResult({

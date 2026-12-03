@@ -7,10 +7,15 @@ async function invoke(endpoint, method, input) {
 export async function waitSearch({ endpoint, sessionId, minCards = 0, settled = true, timeout = 90000, release = false }) {
   const deadline = Date.now() + timeout; let snapshot;
   if (!sessionId) {
-    const response = await fetch(`${endpoint}/debug/v1/logs/tail?cat=search&event=search.open&limit=5`); const body = await response.json();
-    const logs = body.data?.events ?? body.data?.entries ?? body.data?.items ?? body.data ?? [];
-    const latest = Array.isArray(logs) ? logs.toReversed() : [];
-    sessionId = latest.find(item => item?.event === 'search.open')?.data?.sessionId ?? latest.find(item => item?.data?.sessionId)?.data?.sessionId;
+    const logDeadline = Math.min(deadline, Date.now() + Math.min(timeout, 15000));
+    while (!sessionId && Date.now() < logDeadline) {
+      const response = await fetch(`${endpoint}/debug/v1/logs/tail?cat=search&limit=20`); const body = await response.json();
+      const logs = body.data?.events ?? body.data?.entries ?? body.data?.items ?? body.data ?? [];
+      const latest = Array.isArray(logs) ? logs.toReversed() : [];
+      sessionId = latest.find(item => item?.event === 'search.open')?.data?.sessionId ??
+        latest.find(item => (item?.event === 'open.ok' || ['film.search', 'session'].includes(item?.sub)) && item?.data?.sessionId)?.data?.sessionId;
+      if (!sessionId) await new Promise(r => setTimeout(r, 250));
+    }
     if (!sessionId) throw new Error('Unable to find sessionId in recent search.open logs');
   }
   try {
@@ -23,6 +28,6 @@ export async function waitSearch({ endpoint, sessionId, minCards = 0, settled = 
     await new Promise(r => setTimeout(r, 250));
   } while (Date.now() < deadline);
   throw new Error('Timed out waiting for film search to settle');
-  } finally { if (release) await invoke(endpoint, 'film.search.release', { sessionId }); }
+  } finally { if (release && sessionId) await invoke(endpoint, 'film.search.release', { sessionId }); }
 }
 
