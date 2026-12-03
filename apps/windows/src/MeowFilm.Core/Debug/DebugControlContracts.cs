@@ -111,6 +111,7 @@ public interface IDebugShellHost
     Task<object> GetUiStateAsync(CancellationToken cancellationToken);
     Task<object> GetUiContentAsync(int maxItems, bool includeRaw, CancellationToken cancellationToken);
     Task<object> GetUiTreeAsync(int maxDepth, bool visibleOnly, CancellationToken cancellationToken);
+    Task<object> GetUiTreeAsync(int maxDepth, bool visibleOnly, string? window, CancellationToken cancellationToken) => GetUiTreeAsync(maxDepth, visibleOnly, cancellationToken);
     Task<object> GetUiImagesAsync(CancellationToken cancellationToken);
     Task<byte[]> CaptureScreenshotPngAsync(CancellationToken cancellationToken);
     Task<byte[]> CaptureScreenshotPngAsync(string? window, CancellationToken cancellationToken) =>
@@ -151,6 +152,7 @@ public interface IDebugModuleAdapterSource
 
 public interface IDebugModuleAdapter
 {
+    object? GetDebugAuxiliaryWindowRoot(string window) => null;
     string DebugModuleId { get; }
     IReadOnlyList<string> SupportedDebugTargets { get; }
     string? DescribeCurrentTarget(bool settingsOpen, out string? settingsSection);

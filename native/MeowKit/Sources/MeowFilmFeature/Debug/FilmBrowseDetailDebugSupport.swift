@@ -8,7 +8,7 @@ import MeowUI
 
 @MainActor
 public extension FilmPlaybackModel {
-    func debugPlaybackState() -> DebugJSONValue {
+    func debugPlaybackState(activePanel: String = "none", controlsVisible: Bool = false, panOptions: [String] = [], qualityOptions: [String] = []) -> DebugJSONValue {
         let stateStr: String
         switch playbackStatus {
         case .idle: stateStr = "stopped"
@@ -91,7 +91,10 @@ public extension FilmPlaybackModel {
             "diagnostics": diagJSON,
             "sourcesCount": .int(snapshot?.sourceOptions.count ?? 0),
             "episodesCount": .int(snapshot?.directoryItems.count ?? 0),
-            "lastError": .optional(lastErrorCode)
+            "lastError": .optional(lastErrorCode),
+            "activePanel": .string(activePanel),
+            "controlsVisible": .bool(controlsVisible),
+            "panelOptions": .object(["pan": .array(panOptions.map(DebugJSONValue.string)), "quality": .array(qualityOptions.map(DebugJSONValue.string))])
         ])
     }
 
@@ -205,7 +208,8 @@ public extension FilmPlaybackModel {
             }
             await send("quality", parameters: ["quality": .string(quality.rawValue)])?.value
         case "select_episode", "select_candidate":
-            let items = snapshot?.directoryItems ?? []
+            let snap = presentation ?? snapshot
+            let items = snap?.directoryItems ?? []
             let chosen: FilmDirectoryItem
             if let idx = params["index"]?.intValue {
                 guard items.indices.contains(idx) else {
@@ -222,7 +226,8 @@ public extension FilmPlaybackModel {
             }
             await selectItem(chosen.id)?.value
         case "select_source":
-            let sources = snapshot?.sourceOptions ?? []
+            let snap = presentation ?? snapshot
+            let sources = snap?.sourceOptions ?? []
             let chosen: FilmSelectionOption
             if let idx = params["index"]?.intValue {
                 guard sources.indices.contains(idx) else {
@@ -239,7 +244,8 @@ public extension FilmPlaybackModel {
             }
             browseSource(chosen.id)
         case "select_line":
-            let lines = snapshot?.lineOptions ?? []
+            let snap = presentation ?? snapshot
+            let lines = snap?.lineOptions ?? []
             let chosen: FilmSelectionOption
             if let idx = params["index"]?.intValue {
                 guard lines.indices.contains(idx) else {
@@ -256,7 +262,8 @@ public extension FilmPlaybackModel {
             }
             browseLine(chosen.id)
         case "select_season":
-            let seasons = snapshot?.directorySeasons ?? []
+            let snap = presentation ?? snapshot
+            let seasons = snap?.directorySeasons ?? []
             let chosenSeason: Int
             if let season = params["season"]?.intValue, season > 0 {
                 chosenSeason = season
@@ -581,6 +588,7 @@ extension FilmDetailViewController: DebugPageInspectable, DebugPageActionable, D
                 "index": .int(idx),
                 "id": .string(s.id),
                 "title": .string(s.displayTitle),
+                "label": .string(s.displayTitle),
                 "kind": .string(s.kind),
                 "state": .optional(s.state),
                 "error": .optional(s.error)
@@ -757,7 +765,7 @@ extension FilmPlayerViewController: DebugPageInspectable {
             kind: "player",
             loading: model.playbackStatus.busy,
             error: debugPageStatus.errorText,
-            player: model.debugPlaybackState()
+            player: model.debugPlaybackState(activePanel: debugActivePanel, controlsVisible: debugControlsVisible, panOptions: debugPanOptionTitles, qualityOptions: debugQualityOptionTitles)
         )
     }
 }

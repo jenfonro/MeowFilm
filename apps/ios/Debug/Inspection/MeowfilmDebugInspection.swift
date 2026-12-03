@@ -129,6 +129,40 @@ extension MeowfilmDebugNavigator {
         ).toJSON()
     }
 
+    func uiImages() -> DebugJSONValue {
+        var images: [DebugJSONValue] = []
+        if let root = window { collectUIImages(root, into: &images) }
+        let byState = Dictionary(grouping: images, by: { $0["state"]?.stringValue ?? "idle" }).mapValues { $0.count }
+        let loadingCount = byState["loading"] ?? 0, loadedCount = byState["loaded"] ?? 0, failedCount = byState["failed"] ?? 0
+        let failed = images.filter { $0["state"]?.stringValue == "failed" }
+        let zero = images.filter { image in
+            (image["state"]?.stringValue == "loaded" || image["hasSource"]?.boolValue == true) &&
+            ((image["pixelWidth"]?.intValue ?? 0) <= 0 || (image["pixelHeight"]?.intValue ?? 0) <= 0 ||
+             (image["bounds"]?["w"]?.doubleValue ?? 0) <= 0 || (image["bounds"]?["h"]?.doubleValue ?? 0) <= 0)
+        }
+        return .object(["total": .int(images.count), "settled": .bool(loadingCount == 0), "byState": .object(["idle": .int(byState["idle"] ?? 0), "loading": .int(loadingCount), "loaded": .int(loadedCount), "failed": .int(failedCount)]), "loadingCount": .int(loadingCount), "loadedCount": .int(loadedCount), "failedCount": .int(failedCount), "zeroSizeAnomalyCount": .int(zero.count), "zeroSizeAnomalies": .array(zero), "failedItems": .array(failed), "items": .array(images)])
+    }
+
+    private func collectUIImages(_ view: UIView, into result: inout [DebugJSONValue]) {
+        guard !view.isHidden, view.alpha > 0.001, (view is UIWindow || view.window != nil) else { return }
+        if let item = view as? any DebugImageInspectable {
+            let snap = item.debugDescribeImage()
+            let rect = view.convert(view.bounds, to: nil)
+            let x = (Double(rect.minX) * 10).rounded() / 10, y = (Double(rect.minY) * 10).rounded() / 10
+            let w = (Double(rect.width) * 10).rounded() / 10, h = (Double(rect.height) * 10).rounded() / 10
+            result.append(.object([
+                "state": .string(snap.state), "address": .string(snap.address ?? ""), "slot": .optional(snap.slot),
+                "admitted": .bool(snap.admitted), "hasSource": .bool(snap.hasSource),
+                "pixelWidth": .int(snap.pixelWidth ?? 0), "pixelHeight": .int(snap.pixelHeight ?? 0),
+                "canRetry": .bool(snap.canRetry), "errorCode": .optional(snap.errorCode),
+                "name": .optional(view.accessibilityIdentifier?.isEmpty == false ? view.accessibilityIdentifier : nil),
+                "automationName": .optional(view.accessibilityLabel?.isEmpty == false ? view.accessibilityLabel : nil),
+                "bounds": .object(["x": .number(x), "y": .number(y), "w": .number(w), "h": .number(h)])
+            ]))
+        }
+        for child in view.subviews { collectUIImages(child, into: &result) }
+    }
+
     func uiTree(maxDepth: Int, visibleOnly: Bool) -> DebugJSONValue {
         guard let window else {
             return .object(["error": .string("window not attached"), "children": .array([])])
@@ -188,7 +222,7 @@ extension MeowfilmDebugNavigator {
         if condition == "log_event" {
             return try await waitForLogEvent(params: params, timeoutMs: timeoutMs)
         }
-        let supportedConditions: Set<String> = ["idle", "route", "section_count", "row_count", "playback_state", "dialog"]
+        let supportedConditions: Set<String> = ["idle", "route", "section_count", "row_count", "playback_state", "dialog", "images_settled"]
         guard supportedConditions.contains(condition) else {
             throw DebugAPIError.invalidArgument("Unknown ui/wait condition: \(condition)")
         }
@@ -230,6 +264,16 @@ extension MeowfilmDebugNavigator {
 
     private func evaluateWaitCondition(condition: String, params: [String: DebugJSONValue]) -> DebugJSONValue? {
         switch condition {
+        case "images_settled":
+            let snapshot = uiImages()
+            let list = snapshot["items"]?.arrayValue ?? []
+            let minLoaded = params["minLoaded"]?.intValue ?? 0
+            let allowFailed = params["allowFailed"]?.boolValue ?? true
+            let loaded = list.filter { $0["state"]?.stringValue == "loaded" }.count
+            let pending = list.contains { $0["state"]?.stringValue == "loading" }
+            let failed = list.contains { $0["state"]?.stringValue == "failed" }
+            guard loaded >= minLoaded, !pending, allowFailed || !failed else { return nil }
+            return .object(["matched": .bool(true), "condition": .string(condition), "images": snapshot])
         case "idle":
             let state = uiState()
             let busy = state["isBusy"]?.boolValue ?? true

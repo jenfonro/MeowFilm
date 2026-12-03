@@ -1,5 +1,7 @@
 # Windows 端 Debug 模式实现说明
 
+Windows 支持 `GET /debug/v1/ui/tree?window=<name>` 检查影视播放器与桌面歌词辅助窗；播放快照含 `activeWindow`，并支持影视 playback `panel` 面板命令及 `video.list` / `video.set_enabled` 视频源动作。
+
 共同契约、启动参数全集、16 类 JSONL 结构、`$blob` 不脱敏外置规则及 `/debug/v1/*` 全部接口规范以 [跨端 Debug 模式与调试接口](../common/debug-mode.md) 为唯一来源；本文仅记录 Windows 端的具体分层、现行实现事实与本端差异。
 
 ## 1. 启动入口与零副作用边界

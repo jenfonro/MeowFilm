@@ -1,5 +1,6 @@
 #if os(iOS)
 import UIKit
+import MeowDebug
 
 /// Three complete posters and a small part of the next poster fit in the viewport.
 public struct PosterCatalogMetrics: Sendable {
@@ -104,7 +105,7 @@ public struct PosterCatalogSection: Equatable {
 }
 
 @MainActor
-public final class PosterCatalogCell: UICollectionViewCell, PageThemeable {
+public final class PosterCatalogCell: UICollectionViewCell, PageThemeable, DebugImageInspectable {
     public static let reuseIdentifier = "PosterCatalogCell"
 
     private let posterContainer = UIView()
@@ -115,6 +116,12 @@ public final class PosterCatalogCell: UICollectionViewCell, PageThemeable {
     private var displayedArtworkID: AnyHashable?
     private var loadToken = UUID()
     private nonisolated(unsafe) var pendingLoad: Task<Void, Never>?
+    private var lastLoadFailed = false
+
+    public func debugDescribeImage() -> DebugImageSnapshot {
+        let loading = pendingLoad != nil
+        return DebugImageSnapshot(state: loading ? "loading" : lastLoadFailed ? "failed" : imageView.image != nil ? "loaded" : "idle", address: artworkSpec?.id.map(String.init(describing:)) ?? "", slot: nil, admitted: imageView.image != nil, hasSource: artworkSpec?.id != nil, pixelWidth: imageView.image?.cgImage?.width ?? 0, pixelHeight: imageView.image?.cgImage?.height ?? 0, canRetry: lastLoadFailed, errorCode: lastLoadFailed ? "IMAGE_LOAD_FAILED" : nil)
+    }
 
     private let titleLabel = UILabel()
     private let badge = UILabel(), sourceLabel = UILabel()
@@ -191,6 +198,7 @@ public final class PosterCatalogCell: UICollectionViewCell, PageThemeable {
     }
 
     private func configureArtwork(_ spec: PosterCatalogArtwork, loadImmediately: Bool, retainExisting: Bool) {
+        lastLoadFailed = false
         guard let id = spec.id else {
             cancelPendingLoad()
             artworkSpec = nil
@@ -224,7 +232,7 @@ public final class PosterCatalogCell: UICollectionViewCell, PageThemeable {
             let image = await loader()
             guard !Task.isCancelled, let self, self.loadToken == token, self.artworkSpec?.id == expectedID else { return }
             self.pendingLoad = nil
-            guard let image else { return }
+            guard let image else { self.lastLoadFailed = true; return }
             self.displayedArtworkID = expectedID
             if self.imageView.image == nil {
                 self.imageView.image = image
@@ -273,6 +281,7 @@ public final class PosterCatalogCell: UICollectionViewCell, PageThemeable {
         super.prepareForReuse()
         resetPressFeedback()
         cancelPendingLoad()
+        lastLoadFailed = false
         artworkSpec = nil
         cardID = nil
         displayedArtworkID = nil
@@ -281,6 +290,7 @@ public final class PosterCatalogCell: UICollectionViewCell, PageThemeable {
     }
 
     public func cancelPendingLoad() {
+        lastLoadFailed = false
         loadToken = UUID()
         pendingLoad?.cancel()
         pendingLoad = nil

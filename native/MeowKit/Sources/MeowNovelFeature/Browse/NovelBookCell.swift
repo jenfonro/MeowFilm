@@ -4,7 +4,7 @@ import MeowDebug
 import MeowUI
 
 @MainActor
-final class NovelBookCell: UITableViewCell, PageThemeable {
+final class NovelBookCell: UITableViewCell, PageThemeable, DebugImageInspectable {
     static let reuseIdentifier = "novel.book"
 
     private let coverContainer = UIView(), cover = UIImageView(), placeholder = UIImageView(image: UIImage(systemName: "book.closed"))
@@ -15,6 +15,10 @@ final class NovelBookCell: UITableViewCell, PageThemeable {
     private nonisolated(unsafe) var pending: Task<Void, Never>?
     private var key = UUID()
     private var representedCoverKey: NovelImageStore.Key?
+    private var lastLoadFailed = false
+    func debugDescribeImage() -> DebugImageSnapshot {
+        DebugImageSnapshot(state: pending != nil ? "loading" : lastLoadFailed ? "failed" : cover.image != nil ? "loaded" : "idle", address: representedCoverKey?.url ?? "", slot: nil, admitted: cover.image != nil, hasSource: representedCoverKey != nil, pixelWidth: cover.image?.cgImage?.width ?? 0, pixelHeight: cover.image?.cgImage?.height ?? 0, canRetry: lastLoadFailed, errorCode: lastLoadFailed ? "IMAGE_LOAD_FAILED" : nil)
+    }
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: .default, reuseIdentifier: reuseIdentifier)
@@ -89,6 +93,7 @@ final class NovelBookCell: UITableViewCell, PageThemeable {
     override func prepareForReuse() {
         super.prepareForReuse()
         cancelPendingLoad()
+        lastLoadFailed = false
         representedCoverKey = nil
         cover.image = nil
         placeholder.isHidden = false
@@ -99,9 +104,11 @@ final class NovelBookCell: UITableViewCell, PageThemeable {
         key = UUID()
         pending?.cancel()
         pending = nil
+        lastLoadFailed = false
     }
 
     func configure(_ book: NovelBook, sourceCount: Int = 1, isCurrentSource: Bool = false, feature: NovelFeature, theme: PageTheme, loadCover: Bool) {
+        lastLoadFailed = false
         title.text = book.name
         let authorName = book.author.trimmingCharacters(in: .whitespacesAndNewlines)
         setText(authorName.isEmpty ? nil : "作者：" + authorName, on: author)
@@ -142,11 +149,16 @@ final class NovelBookCell: UITableViewCell, PageThemeable {
         pending = Task { [weak self] in
             do {
                 let image = try await feature.images.read(source: source, book: book, url: book.coverUrl, kind: "cover")
-                guard !Task.isCancelled, self?.key == token, self?.representedCoverKey == coverKey,
-                      feature.accepts(source) else { return }
+                guard !Task.isCancelled, self?.key == token, self?.representedCoverKey == coverKey else { return }
+                self?.pending = nil
+                guard feature.accepts(source) else { return }
                 self?.cover.image = image
                 self?.placeholder.isHidden = true
             } catch {
+                if !(error is CancellationError) && !Task.isCancelled && self?.key == token && self?.representedCoverKey == coverKey {
+                    self?.pending = nil
+                    self?.lastLoadFailed = true
+                }
                 if (error as? NovelError) == .imageReleaseFailed { feature.error = error.localizedDescription }
                 if !(error is CancellationError) && !Task.isCancelled {
                     DebugRuntime.logError(.novel, sub: "cover", event: "load.failed", error: error, data: .object([

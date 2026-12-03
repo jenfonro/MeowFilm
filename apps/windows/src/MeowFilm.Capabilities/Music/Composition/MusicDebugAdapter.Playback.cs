@@ -6,6 +6,8 @@ namespace MeowFilm.Capabilities;
 
 internal sealed partial class MusicDebugAdapter
 {
+    public object? GetDebugAuxiliaryWindowRoot(string window) => window.Trim().ToLowerInvariant() is "desktop-lyrics" or "desktop_lyrics" or "desktoplyrics"
+        ? capability.Lyrics.DebugDesktopLyricsWindowRoot : null;
     public Task<object?> BuildDebugOverlayContentAsync(string target, int maxItems, bool includeRaw, CancellationToken cancellationToken)
     {
         var lyrics = capability.Lyrics;

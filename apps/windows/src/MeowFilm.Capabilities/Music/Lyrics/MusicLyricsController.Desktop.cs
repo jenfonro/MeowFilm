@@ -14,6 +14,7 @@ public sealed partial class MusicLyricsController
     private bool showLyricTranslation = true;
 
     public bool IsDesktopLyricsOpen => desktopLyricsWindow is { IsClosePending: false };
+    internal UIElement? DebugDesktopLyricsWindowRoot => desktopLyricsWindow is { IsWindowClosed: false, IsClosePending: false } w ? w.LyricsSurface : null;
     public bool CanToggleDesktopLyrics => !stopping && !disposed && desktopLyricsOwner is not null;
     public string DesktopLyricsLabel => IsDesktopLyricsOpen ? "关闭桌面歌词" : "打开桌面歌词";
     public bool ShowLyricTranslation => showLyricTranslation;
