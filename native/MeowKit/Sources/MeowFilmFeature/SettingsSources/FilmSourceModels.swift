@@ -146,6 +146,7 @@ public struct FilmSourceSnapshot: Equatable, Sendable {
 
 public struct FilmSourceError: Error, Equatable, Sendable, LocalizedError {
     public let code: String
-    public init(code: String) { self.code = code }
-    public var errorDescription: String? { code }
+    public let message: String
+    public init(code: String, message: String? = nil) { self.code = code; self.message = message ?? code }
+    public var errorDescription: String? { message }
 }

@@ -1,5 +1,5 @@
-import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, readdir, stat, mkdtemp, realpath, rm } from 'node:fs/promises';
+import { randomUUID, createHash } from 'node:crypto';
+import { mkdir, readFile, readdir, stat, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { classifySourceFailure, sourceDiagnosticObservers } from './source-acceptance-diagnostics.mjs';
@@ -14,16 +14,20 @@ for (let i = 0; i < args.length; i++) {
   const arg = args[i];
   if (arg === '--live') { options.live = true; continue; }
   if (arg === '--probe-media') { options.probeMedia = true; continue; }
-  if (!['--kind', '--scripts', '--records', '--payload', '--output', '--protocol'].includes(arg) || !args[i + 1]) throw new Error('Invalid acceptance arguments');
+  if (arg === '--discover-only') { options.discoverOnly = true; continue; }
+  if (!['--kind', '--scripts', '--records', '--payload', '--output', '--protocol', '--site', '--actions', '--url'].includes(arg) || !args[i + 1]) throw new Error('Invalid acceptance arguments');
   options[arg.slice(2)] = args[++i];
 }
 options.kind ??= 'lx';
 if (!['lx', 'cat', 'source'].includes(options.kind)) throw new Error('Acceptance kind must be lx, cat or source');
 if (options.kind === 'source') {
+  if (options.site || options.actions || options.discoverOnly || options.url) throw new Error('Source acceptance does not accept --site, --actions, --discover-only or --url');
   await import('./accept-reader-sources.mjs');
 } else {
+  if (options.url && options.scripts) throw new Error('--url and --scripts are mutually exclusive');
+  if (!options.url && !options.scripts) throw new Error('Specify --scripts or --url');
+  if (options.url) { const parsed = new URL(options.url); if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('--url must use http or https'); }
   if (options.protocol !== undefined) throw new Error('--protocol requires --kind source');
-  if (!options.scripts) throw new Error('Use --kind <lx|cat|source> --scripts <directory> [--live] [--records <json>] [--payload <runtime>]');
   if (options.kind === 'cat' && !options.live) throw new Error('Cat acceptance requires --live');
   if (options.probeMedia && !options.live) throw new Error('Media probing requires --live');
   const output = options.output ?? defaultOutput;
@@ -46,18 +50,27 @@ if (options.kind === 'source') {
     hook = prepared.hook;
   }
   let runtimeModule, records, directory, files;
+  let remoteTemp;
   try {
+    if (options.url) {
+      const tempRoot = join(root, 'tmp/test-results/script-sources'); await mkdir(tempRoot, { recursive: true });
+      remoteTemp = await mkdtemp(join(tempRoot, 'remote-'));
+      const response = await fetch(options.url); if (!response.ok) throw new Error(`Remote source download failed: ${response.status}`);
+      const bytes = Buffer.from(await response.arrayBuffer()); const filename = `remote-${createHash('sha256').update(bytes).digest('hex').slice(0, 12)}.js`;
+      await writeFile(join(remoteTemp, filename), bytes); options.scripts = join(remoteTemp, filename); options.remoteName = filename;
+    }
     runtimeModule = await import(pathToFileURL(modulePath).href);
     records = options.records ? JSON.parse(await readFile(options.records, 'utf8')) : {};
     const sourcePath = await realpath(options.scripts);
     const singleFile = (await stat(sourcePath)).isFile();
     directory = singleFile ? dirname(sourcePath) : sourcePath;
-    files = singleFile ? [basename(sourcePath)].filter(file => file.endsWith('.js'))
+    files = singleFile ? [options.remoteName ?? basename(sourcePath)].filter(file => file.endsWith('.js'))
       : (await readdir(directory, { withFileTypes: true }))
         .filter(file => file.isFile() && file.name.endsWith('.js')).map(file => file.name).sort();
     if (!files.length) throw new Error('No JS sources to accept');
   } catch (error) {
     hook?.deregister();
+    if (remoteTemp) await rm(remoteTemp, { recursive: true, force: true });
     throw error;
   }
   const createMusicScriptModule = runtimeModule.createMusicScriptModule;
@@ -66,7 +79,7 @@ if (options.kind === 'source') {
   const runtimeDirectory = dirname(dirname(modulePath));
   const openAcceptanceHttp = await loadAcceptanceHttp(runtimeDirectory, Boolean(options.payload));
   const openHttp = module => openAcceptanceHttp(module, { useAssemble: true });
-  const report = { kind: options.kind, mode: options.live ? 'live' : 'offline-init', modulePath, rows: [] };
+  const report = { kind: options.kind, mode: options.discoverOnly && options.live ? 'live-discover-only' : options.live ? 'live' : 'offline-init', modulePath, rows: [] };
   const saveReport = createReportWriter(output, report);
 
   function describe(value, action) {
@@ -91,6 +104,17 @@ if (options.kind === 'source') {
     const list = Array.isArray(value) ? value : value?.list ?? value?.data?.list ?? value?.data;
     if (!Array.isArray(list) || !list[0] || typeof list[0] !== 'object') return null;
     return list[0].source_data ?? list[0].musicInfo ?? list[0];
+  }
+
+  function countPanPlaceholders(value) {
+    let count = 0; const stack = [value];
+    while (stack.length) {
+      const item = stack.pop();
+      if (typeof item === 'string') { const matches = item.match(/_meow|pan:\/\/|quark|\buc\b|\bali\b|baidu|\b115\b/gi); count += matches?.length ?? 0; }
+      else if (Array.isArray(item)) stack.push(...item);
+      else if (item && typeof item === 'object') { for (const [key, child] of Object.entries(item)) { if (/_meow|pan|quark|uc|ali|baidu|115/i.test(key)) count++; stack.push(child); } }
+    }
+    return count;
   }
 
   function diagnostic({ kind, reason, reference, member, dependency, line, column, operation, code, statusCode }) {
@@ -217,12 +241,18 @@ if (options.kind === 'source') {
       row.initialization = 'ready';
       row.capabilities = Object.fromEntries(Object.entries(instance.capabilities).map(([site, cap]) =>
         [site, { actions: cap.actions, qualitys: cap.qualitys }]));
-      if (options.live) {
-        for (const [siteId, cap] of Object.entries(instance.capabilities)) {
+      const allSites = Object.entries(instance.capabilities);
+      const selectedSites = options.site ? allSites.filter(([site]) => options.site.split(',').includes(site)) : allSites;
+      if (options.site && !selectedSites.length) { process.stderr.write(`Error: No matching site: ${options.site}\n`); process.exitCode = 1; return; }
+      let skippedActions = 0;
+      if (options.live && !options.discoverOnly) {
+        for (const [siteId, cap] of selectedSites) {
           let recording = Array.isArray(records[siteId]) ? records[siteId][0] : records[siteId];
           const actions = [...cap.actions].sort((a, b) =>
             Number(!['search', 'musicSearch'].includes(a)) - Number(!['search', 'musicSearch'].includes(b)));
+          const selectedActions = options.actions ? new Set(options.actions.split(',')) : null;
           for (const operation of actions) {
+            if (selectedActions && !selectedActions.has(operation)) { skippedActions++; continue; }
             const entry = { siteId, operation };
             const search = ['search', 'musicSearch'].includes(operation);
             if (!search && !recording) {
@@ -241,6 +271,7 @@ if (options.kind === 'source') {
               .map(diagnostic);
             if (reply.ok) {
               entry.state = 'returned';
+              row.panPlaceholders = (row.panPlaceholders ?? 0) + countPanPlaceholders(reply.value);
               entry.result = describe(reply.value, operation);
               if (options.probeMedia && operation === 'musicUrl' && entry.result.kind === 'url')
                 entry.media = await probeMedia(reply.value);
@@ -252,7 +283,8 @@ if (options.kind === 'source') {
             row.actions.push(entry);
           }
         }
-      }
+      } else { row.skippedSites = allSites.length - selectedSites.length + (options.discoverOnly ? selectedSites.length : 0); row.skippedActions = selectedSites.reduce((n,[,cap])=>n+cap.actions.length,0); }
+      row.skippedActions = (row.skippedActions ?? 0) + skippedActions;
       const unloaded = await rpc('sources.disable', { installationId });
       if (!unloaded.ok) row.unloadCode = unloaded.code;
     } catch (error) { row.initialization = 'failed'; row.code = error.code ?? 'HOST_ERROR'; }
@@ -344,22 +376,27 @@ if (options.kind === 'source') {
           discovery: site.discovery, name: site.name }]));
       const priority = ['init', 'home', 'homeVod', 'homeVideo', 'search', 'category', 'detail', 'play',
         'proxy', 'report', 'watchReport'];
-      for (const site of instance.sites ?? []) {
+      const allSites = instance.sites ?? [];
+      const anySiteHasActions = allSites.some(candidate => candidate.actions?.length);
+      const selectedSites = options.site ? allSites.filter(site => options.site.split(',').includes(site.key)) : allSites;
+      if (options.site && selectedSites.length === 0) { process.stderr.write(`Error: No matching site: ${options.site}\n`); process.exitCode = 1; return; }
+      let skippedSites = allSites.length - selectedSites.length, skippedActions = 0;
+      for (const site of selectedSites) {
         const actions = [...new Set(site.actions ?? [])].sort((left, right) => {
           const a = priority.indexOf(left), b = priority.indexOf(right);
           return (a < 0 ? priority.length : a) - (b < 0 ? priority.length : b) || left.localeCompare(right);
         });
         if (!actions.length) {
-          const observedEmpty = site.discovery === 'registered-routes' &&
-            (instance.sites ?? []).some(candidate => candidate.actions?.length);
+          const observedEmpty = site.discovery === 'registered-routes' && anySiteHasActions;
           row.actions.push({ siteId: site.key, operation: 'discover',
             state: observedEmpty ? 'no_actions' : 'requires_diagnosis',
             reason: observedEmpty ? 'no_registered_actions' : 'actions_undiscovered' });
           continue;
         }
-        if (!options.live) continue;
+        if (!options.live || options.discoverOnly) { skippedSites++; skippedActions += actions.length; continue; }
         const state = {};
         for (const operation of actions) {
+          if (options.actions && !options.actions.split(',').includes(operation)) { skippedActions++; continue; }
           const entry = { siteId: site.key, operation };
           const payload = catRecord(records, file, site.key, operation) ?? deriveCatPayload(operation, state);
           if (!payload) {
@@ -381,7 +418,7 @@ if (options.kind === 'source') {
           entry.diagnostics = diagnostics.slice(beforeDiagnostic).filter(event => event.requestId !== null)
             .map(diagnostic);
           if (reply.ok) {
-            entry.state = 'returned'; entry.result = describe(reply.value, operation);
+            entry.state = 'returned'; row.panPlaceholders = (row.panPlaceholders ?? 0) + countPanPlaceholders(reply.value); entry.result = describe(reply.value, operation);
             state.categoryId ??= catCategoryId(reply.value);
             state.detailId ??= catItemId(reply.value);
             state.play ??= catPlaySeed(reply.value);
@@ -398,6 +435,7 @@ if (options.kind === 'source') {
           }
         }
       }
+      row.skippedSites = skippedSites; row.skippedActions = skippedActions;
       const removed = await rpc('uninstall', { installationId: id });
       if (!removed.ok) row.unloadCode = removed.code;
     } catch (error) {
@@ -442,6 +480,9 @@ if (options.kind === 'source') {
     await Promise.all(batches);
     report.rows.sort((a, b) => a.file.localeCompare(b.file));
     report.summary = {
+      discoverOnly: Boolean(options.discoverOnly), skippedSites: report.rows.reduce((n, row) => n + (row.skippedSites ?? 0), 0), skippedActions: report.rows.reduce((n, row) => n + (row.skippedActions ?? 0), 0),
+      discoveryModes: report.rows.flatMap(row => Object.values(row.capabilities ?? {}).map(cap => cap.discovery ?? 'unknown')).reduce((acc, mode) => { acc[mode] = (acc[mode] ?? 0) + 1; return acc; }, {}),
+      panPlaceholders: report.rows.reduce((count, row) => count + (row.panPlaceholders ?? 0), 0),
       scripts: report.rows.length,
       initialized: report.rows.filter(row => row.initialization === 'ready').length,
       declaredActions: report.rows.reduce((sum, row) => sum +
@@ -470,5 +511,6 @@ if (options.kind === 'source') {
     await Promise.allSettled([...batches]);
     await Promise.allSettled([saveReport.flush()]);
     hook?.deregister();
+    if (remoteTemp) await rm(remoteTemp, { recursive: true, force: true });
   }
 }

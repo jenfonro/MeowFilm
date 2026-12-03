@@ -410,6 +410,36 @@ public actor FilmSourceService {
         try await commit(cats: snapshot.cats, videos: videos, deleted: Set(document.deleted))
     }
 
+    public func setVideosEnabled(installationId: String?, onlySiteKeys: Set<String>?, enableSiteKeys: Set<String>?, disableSiteKeys: Set<String>?) async throws -> [FilmVideoSource] {
+        try await run { try await self.managed { try await self.setVideosEnabledCore(
+            installationId: installationId,
+            onlySiteKeys: onlySiteKeys,
+            enableSiteKeys: enableSiteKeys,
+            disableSiteKeys: disableSiteKeys
+        ) } }
+    }
+
+    private func setVideosEnabledCore(installationId: String?, onlySiteKeys: Set<String>?, enableSiteKeys: Set<String>?, disableSiteKeys: Set<String>?) async throws -> [FilmVideoSource] {
+        let videos = snapshot.videos
+        let scopedVideos = installationId.map { id in videos.filter { $0.key.installationId == id } } ?? videos
+        guard !scopedVideos.isEmpty else { throw FilmSourceError(code: "NOT_FOUND", message: "No film video sources found for installation.") }
+        let scopedKeys = Set(scopedVideos.map(\.key.siteKey))
+        for keys in [onlySiteKeys, enableSiteKeys, disableSiteKeys].compactMap({ $0 }) {
+            for key in keys where !scopedKeys.contains(key) { throw FilmSourceError(code: "NOT_FOUND", message: "Unknown siteKey: \(key)") }
+        }
+        let updated = videos.map { original -> FilmVideoSource in
+            var video = original
+            guard installationId == nil || video.key.installationId == installationId else { return video }
+            var nextEnabled = onlySiteKeys.map { $0.contains(video.key.siteKey) } ?? video.options.enabled
+            if enableSiteKeys?.contains(video.key.siteKey) == true { nextEnabled = true }
+            if disableSiteKeys?.contains(video.key.siteKey) == true { nextEnabled = false }
+            video.options.enabled = nextEnabled; video.options.searchEnabled = nextEnabled
+            return video
+        }
+        try await commit(cats: snapshot.cats, videos: updated, deleted: Set(document.deleted))
+        return updated.filter { installationId == nil || $0.key.installationId == installationId }
+    }
+
     private func synchronize(using observedTransport: CatScriptTransport? = nil) async throws {
         let epoch = configurationEpoch
         let incoming: [FilmCatSource]

@@ -16,6 +16,27 @@ namespace MeowFilm.Capabilities;
 
 public partial class FilmPlaybackView
 {
+    internal bool DebugControlsVisible => PlayerChrome is not null && PlayerChrome.Visibility == Visibility.Visible && PlayerChrome.Opacity > 0.01 && (!shortVideoMode || ShortVideoChrome.Visibility == Visibility.Visible);
+    internal string DebugActivePlayerPanel => SettingsPanel.Visibility == Visibility.Visible ? "settings" : ExtraMenuPanel.Visibility == Visibility.Visible && ReferenceEquals(extraMenuAnchor, PanButton) ? "pan" : ExtraMenuPanel.Visibility == Visibility.Visible && ReferenceEquals(extraMenuAnchor, QualityButton) ? "quality" : "none";
+
+    internal void DebugSetPlayerPanel(string panel, bool? open)
+    {
+        if (boundPage is null) throw new InvalidOperationException("NO_ACTIVE_FILM_PAGE");
+        bool wantOpen = panel != "none" && (open ?? (DebugActivePlayerPanel != panel));
+        if (!wantOpen) { ClosePlayerMenus(); ShowPlayerControls(); return; }
+        if (panel == "settings")
+        {
+            ClosePlayerMenus(); SettingsPanel.Visibility = Visibility.Visible;
+            SetPlayerButtonActive(SettingsButton, true);
+            AutomationProperties.SetItemStatus(SettingsButton, "已展开");
+            PositionPlayerMenus(); ShowPlayerControls(); return;
+        }
+        var options = panel == "pan" ? boundPage.PlayerPanOptions : boundPage.PlayerQualityOptions;
+        if (options.Count == 0) throw new InvalidOperationException("NO_PLAYER_PANEL_OPTIONS");
+        if (DebugActivePlayerPanel != panel) ShowMenu(panel == "pan" ? PanButton : QualityButton, options, panel);
+        else { PositionPlayerMenus(); ShowPlayerControls(); }
+    }
+
     private readonly DispatcherTimer controlsTimer = new() { Interval = TimeSpan.FromMilliseconds(2200) };
     private readonly DispatcherTimer pictureClickTimer = new() { Interval = TimeSpan.FromMilliseconds(220) };
     private Button? extraMenuAnchor;

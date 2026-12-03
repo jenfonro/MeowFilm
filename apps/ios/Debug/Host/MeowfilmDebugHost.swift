@@ -138,7 +138,7 @@ final class MeowfilmDebugHost: DebugControlDelegate, @unchecked Sendable {
         ]
         let waitConditions = [
             "idle", "route", "section_count", "row_count",
-            "playback_state", "dialog", "log_event"
+            "playback_state", "dialog", "log_event", "images_settled"
         ]
         let diagnostics = [
             "summary", "threads", "gc", "dump",
@@ -155,6 +155,7 @@ final class MeowfilmDebugHost: DebugControlDelegate, @unchecked Sendable {
             "platformFeatures": .object([
                 "navForward": .bool(false),
                 "screenshot": .bool(true),
+                "uiImages": .bool(true), "imagesSettled": .bool(true),
                 "fileDownload": .bool(true),
                 "readonlyStorageQuery": .bool(true),
                 "runtimeInvoke": .bool(true),
@@ -256,6 +257,8 @@ final class MeowfilmDebugHost: DebugControlDelegate, @unchecked Sendable {
     func debugUIContent(maxItems: Int, includeRaw: Bool) async throws -> DebugJSONValue {
         await navigator.uiContent(maxItems: maxItems, includeRaw: includeRaw)
     }
+
+    func debugUIImages() async throws -> DebugJSONValue { await navigator.uiImages() }
 
     func debugUITree(maxDepth: Int, visibleOnly: Bool) async throws -> DebugJSONValue {
         await navigator.uiTree(maxDepth: maxDepth, visibleOnly: visibleOnly)

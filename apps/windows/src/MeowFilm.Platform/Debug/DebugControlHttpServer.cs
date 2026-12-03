@@ -287,7 +287,8 @@ public sealed class DebugControlHttpServer : IAsyncDisposable
         {
             int maxDepth = ParseQueryInt(req.Query, "maxDepth", 8, 1, 32);
             bool visibleOnly = ParseQueryBool(req.Query, "visibleOnly", true);
-            await WriteOkAsync(stream, traceId, await RequireShell().GetUiTreeAsync(maxDepth, visibleOnly, token).ConfigureAwait(false), token).ConfigureAwait(false);
+            string? window = req.Query.GetValueOrDefault("window")?.Trim();
+            await WriteOkAsync(stream, traceId, await RequireShell().GetUiTreeAsync(maxDepth, visibleOnly, window, token).ConfigureAwait(false), token).ConfigureAwait(false);
             return;
         }
         if (method == "GET" && path == "/debug/v1/ui/images")

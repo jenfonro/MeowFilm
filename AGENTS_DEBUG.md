@@ -1,5 +1,7 @@
 # 排查与实跑手册
 
+当前 Debug 验收还支持 iOS 图像巡检与 `images_settled`、播放器 `panel`、Windows 辅助窗口 `tree --window`，以及影视 `video.list` / `video.set_enabled`；平台能力与参数以共同 Debug 契约为准。
+
 这份文件记录**把 MeowFilm 跑起来排查缺陷与做真实验收的通用实操方法**，避免后续开发者或 Agent 靠猜构建产物、猜命令行、猜端口、猜控件或写残缺测试交差。单次任务的排查日志、截图、转储与临时环境只能保存在被 Git 忽略的 `tmp/` 或平台 `temp/` 目录，绝不入库。协作规则与目录边界在 [`AGENTS.md`](AGENTS.md)，完整协议 Schema 在 [`docs/common/debug-mode.md`](docs/common/debug-mode.md)，双端实现细节见 [`docs/windows/debug-mode.md`](docs/windows/debug-mode.md) 与 [`docs/ios/debug-mode.md`](docs/ios/debug-mode.md)。
 
 每一条都来自 Windows / iOS / 共用 Node 真实联调踩过的坑并写明原因，不靠推理。
@@ -36,6 +38,8 @@
 
 ### iOS：增删源码或改 JS / 内核必须同步工程与构建输入
 
+- iOS Simulator 增量构建使用 `bash scripts/ios/build-simulator.sh`；完整原生检查仍使用 `bash scripts/verify-native.sh`。
+
 - 增删 `apps/ios/` 下的 Swift 文件或资源后，必须重跑 `python3 -I -B scripts/ios/generate-ios-project.py`，否则新文件不会进入 `apps/ios/Meowfilm.xcodeproj`。
 - 改动 `apps/runtime/`、`apps/ios/runtime/` 或 `packages/*` 后，必须重跑 `python3 -I -B scripts/ios/prepare-ios-runtime.py`（模拟器传 `--sdk iphonesimulator --arch arm64`，真机传 `--sdk iphoneos --arch arm64`），再重新编译安装，否则 `.app` 内嵌的仍是旧运行器。
 - 改动音视频或 Aether 内核源码/补丁后，必须先运行对应的 `scripts/ios/prepare-ios-{audio,video,aether}-kernel.py`。
@@ -71,6 +75,8 @@ node scripts/debug.mjs --debug-dir <临时绝对路径>\debug status
 3. **启动前后确认没有残留实例抢端口或写乱 `active-session.json`**：先检查当前是否存在旧 `meowfilm.exe` 进程占用同一数据目录或端口，启动后再查 `status` 核对 `pid`、`windowReady` 与 `runtimeConnected`。
 
 ### iOS 模拟器启动（Mac 宿主机直连 `127.0.0.1`）
+
+标准 `node scripts/debug.mjs launch --target ios-sim` / `--target windows` 负责隔离目录、`--seed-from`、启动就绪与登记清理；先通过 `registry` 确认占用。iOS 模拟器操作前必须依照共享 `~/Developer/temp/simulator-usage` 协议登记并持锁，避免多工作区串包。
 
 遵循 `AGENTS.md` 的模拟器限额（全机运行中最多 1 台，登记在 `~/Developer/temp/simulator-usage`）。
 
@@ -167,6 +173,8 @@ node scripts/debug.mjs wait log_event --param cat=runtime-bridge --timeout 15000
 
 ### 4. 按分类读日志 + 拉 `$blob` 原文 + `opId`/`traceId` 跨进程追链
 
+`logs --expand-blobs` 可在需要时展开引用；HTTP 会话退出后，提供本地 `--debug-dir` 可直接读取会话日志与 Blob。
+
 日志按固定 16 个分类写入 `<sessionDir>/logs/<cat>.jsonl`，排查时只看相关分类，不要一次性翻全量：
 
 | 排查问题 | 优先看哪几个分类 |
@@ -200,6 +208,8 @@ node scripts/debug.mjs blob <sha256> --session <sessionId> --out tmp/prev-payloa
 
 ### 5. 分离定位「UI 问题」还是「Node / 存储问题」
 
+猫源导入和影视站点控制使用 `cat-import`、`cat-wait`、`film-sites`；不要对空库假定已有来源。具有条件状态时使用 `wait-search`、`wait-playback`，通过 `playback panel settings|pan|quality|none` 操控播放器内面板。`tree --window` / `screenshot --window` 可检查支持的辅助窗口；`images` 和 `wait images_settled` 检查图片完成。`--select` 可裁剪结构化输出，`--redact-urls` 用于报告 URL 脱敏；截图可用 `--max-bytes` 限制大小。
+
 - **直调 Node 运行器模块**（跳过 UI，直接看真实内嵌 Node 返回的 HTTP 状态码和载荷）：
   ```bash
   node scripts/debug.mjs invoke music.platform.describe --json '{}'
@@ -218,6 +228,8 @@ node scripts/debug.mjs blob <sha256> --session <sessionId> --out tmp/prev-payloa
   `--db` 可选 `data`（默认，`meowfilm-data.sqlite3`）或 `cache`（`meowfilm-cache.sqlite3`），`--max-rows` 默认 `200`（范围 `1..5000`）。两端均在独立只读连接（`ReadOnly` + `PRAGMA query_only = ON`）上执行只读查询；任何写语句或修改型 `PRAGMA` 都会被 SQLite 引擎原生拒绝。
 
 ### 6. 底层诊断：内存泄漏、线程卡顿、异常与 V8 剖析
+
+复杂流程可用动态 `batch` 串联动作、等待与证据收集；`quit` 应等待退出排空并核对 `session.json` 的 `exitSummary`。`nativeSettings` 是宿主所有权边界：猫源必须经 `action setting.action`，不得绕过原生 owner 直调 `invoke cat.script.import`。
 
 ```bash
 # 1. 先看聚合快照（原生内存/句柄/活跃媒体与图片租约 + Node 堆内存/Worker 数）

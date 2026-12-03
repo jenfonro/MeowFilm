@@ -32,8 +32,8 @@ internal sealed partial class FilmDebugAdapter
                 canSearchMore = playback.CanSearchMore,
                 metadataSources = playback.MetadataSources.Select((m, i) => new { index = i, id = m.Id, label = m.Label, kind = m.Kind }).ToArray(),
                 seasons = playback.Seasons.Select((s, i) => new { index = i, id = s.Id, season = s.Season, label = s.Label, selected = playback.Season == s.Season }).ToArray(),
-                sources = playback.Sources.Select((s, i) => new { index = i, id = s.Id, label = s.Label, selected = ReferenceEquals(s, playback.SelectedSource) }).ToArray(),
-                lines = playback.Lines.Select((l, i) => new { index = i, id = l.Id, label = l.Label, selected = ReferenceEquals(l, playback.SelectedLine) }).ToArray(),
+                sources = playback.Sources.Select((s, i) => new { index = i, id = s.Id, title = s.Label, label = s.Label, selected = ReferenceEquals(s, playback.SelectedSource) }).ToArray(),
+                lines = playback.Lines.Select((l, i) => new { index = i, id = l.Id, title = l.Label, label = l.Label, selected = ReferenceEquals(l, playback.SelectedLine) }).ToArray(),
                 episodes = playback.Episodes.Take(maxItems).Select((e, i) => new { index = i, id = e.Identity, title = e.Title, number = e.Number, selected = e.IsSelected }).ToArray()
             },
             player = pb,
@@ -94,6 +94,10 @@ internal sealed partial class FilmDebugAdapter
 
         return new
         {
+            activePanel = playerView.DebugActivePlayerPanel,
+            controlsVisible = playerView.DebugControlsVisible,
+            activeWindow = (playerView.IsPipActive || playerView.IsFullscreenActive) ? "film-player" : "main",
+            panelOptions = new { pan = (page?.PlayerPanOptions ?? []).Select(o => o.Label).ToArray(), quality = (page?.PlayerQualityOptions ?? []).Select(o => o.Label).ToArray() },
             state,
             stage = page?.CurrentStage,
             engine = "libmpv",
@@ -166,6 +170,15 @@ internal sealed partial class FilmDebugAdapter
         var filmPlayback = capability.DebugFilmPlayback;
         switch (command)
         {
+            case "panel":
+            {
+                string panel = DebugParams.GetString(parameters, "panel") ?? throw DebugApiException.InvalidArgument("panel requires 'panel'.");
+                if (panel is not ("settings" or "pan" or "quality" or "none")) throw DebugApiException.InvalidArgument($"Unknown player panel '{panel}'.");
+                bool? open = DebugParams.GetBool(parameters, "open");
+                try { capability.DebugView.PlaybackViewControl.DebugSetPlayerPanel(panel, open); }
+                catch (InvalidOperationException ex) { throw DebugApiException.InvalidState(ex.Message); }
+                return BuildFilmPlayerSnapshot();
+            }
             case "play":
                 if (filmPlayback.HasOutput)
                     await filmPlayback.SetPausedAsync(false);
