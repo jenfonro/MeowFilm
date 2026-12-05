@@ -10,34 +10,32 @@ extension MeowfilmAssembly {
     /// Account preparation is local only; the service retains the pre-read home for the first page.
     func prepareMusic(_ service: NativeMusicService,
                       prepareAccounts: () async throws -> Void,
-                      makeModel: () async throws -> MusicViewModel) async {
-        guard !closed, !Task.isCancelled else { await service.close(); return }
+                      makeModel: () async throws -> MusicViewModel) async -> MusicViewModel? {
+        guard !closed, !Task.isCancelled else { await service.close(); return nil }
         self.service = service
         do {
             try await service.preparePlaybackFeedback()
             try await prepareAccounts()
             try Task.checkCancellation()
-            guard !closed else { return }
+            guard !closed else { return nil }
             _ = try await service.homeSourceSelection()
             _ = try await service.restoredHome()
-            guard !closed, !Task.isCancelled else { return }
+            guard !closed, !Task.isCancelled else { return nil }
             let model = try await makeModel()
+            guard !closed, !Task.isCancelled else { await model.close(); return nil }
             systemMetadata = MusicSystemMetadataCoordinator(model: model, playback: playback, appearance: appearance)
             automaticSync = MusicAutomaticLibrarySync(service: service, onLibraryChanged: { [weak model] in
                 await model?.load()
             })
             bindPlayback(model)
             closeMusic = { await model.close() }
-            music = model
-            guard !closed else { return }
-            refreshCommands()
-            refreshAutomaticSync()
-            loading = Task { await model.load() }
+            return model
         } catch {
             if !Task.isCancelled {
                 DebugRuntime.logError(.lifecycle, sub: "assembly.music", event: "prepare.failed", error: error)
             }
             failedStartup()
+            return nil
         }
     }
 

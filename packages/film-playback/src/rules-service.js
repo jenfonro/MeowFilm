@@ -53,10 +53,10 @@ function previewRequest({ section, text, query }) {
 }
 
 /** The standalone rule owner publishes only after its typed-row transaction commits. */
-export function createFilmRulesService({ dataRoot, openDatabase, nativeSettings, debug = null } = {}) {
+export function createFilmRulesService({ dataRoot, openDatabase, configurationOwner = 'runtime', debug = null } = {}) {
   if (typeof dataRoot !== 'string' || !isAbsolute(dataRoot) || dataRoot.includes('\0') ||
       dataRoot.split(/[\\/]/).includes('..')) throw fault('INVALID_REQUEST');
-  const storage = nativeSettings ? null : openRuleStorage(dataRoot, openDatabase);
+  const storage = openRuleStorage(dataRoot, openDatabase);
   const program = new NativeJsonProgram(filmRuleSource, { debug, name: 'film-rules' }), jobs = new Set();
   let closed = false, closing, initialized, committed, defaults, basis, stale = false;
   let writes = Promise.resolve();
@@ -87,14 +87,9 @@ export function createFilmRulesService({ dataRoot, openDatabase, nativeSettings,
     return initialized ??= tracked((async () => {
       defaults ??= (await invokeNative({ operation: 'defaults' })).rules;
       open();
-      if (storage) {
-        basis = await storage.read(defaults);
-        committed = snapshotOf(basis.rules);
-        stale = false;
-      } else {
-        const value = nativeSettings.read('film.rules');
-        committed = snapshotOf(value === null ? defaults : copyRules({ ...defaults, ...value.rules }));
-      }
+      basis = await storage.read(defaults, { nativeOwner: configurationOwner === 'native' });
+      committed = snapshotOf(basis.rules);
+      stale = false;
     })().catch(error => {
       initialized = undefined;
       throw error;
@@ -110,7 +105,7 @@ export function createFilmRulesService({ dataRoot, openDatabase, nativeSettings,
   }
   function mutate(operation, { signal } = {}) {
     open(signal);
-    if (nativeSettings) return Promise.reject(fault('PERMISSION_DENIED'));
+    if (configurationOwner === 'native') return Promise.reject(fault('PERMISSION_DENIED'));
     const work = writes.then(async () => {
       open(signal);
       if (stale) initialized = undefined;
@@ -123,13 +118,15 @@ export function createFilmRulesService({ dataRoot, openDatabase, nativeSettings,
   }
   return {
     get: snapshot, snapshot,
-    async settingsChanged() {
-      if (!nativeSettings) return;
+    async settingsChanged(change) {
+      if (configurationOwner !== 'native') return;
       await writes;
       await initialize();
-      const value = nativeSettings.read('film.rules');
+      const groups = change?.groups;
+      basis = groups?.length ? await storage.readGroups(groups, basis.rules, defaults)
+        : await storage.read(defaults, { nativeOwner: true });
       open();
-      committed = snapshotOf(value === null ? defaults : copyRules({ ...defaults, ...value.rules }));
+      committed = snapshotOf(basis.rules);
     },
     set({ rules }, options) {
       const draft = copyRules(rules);

@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 using System.Text;
 using System.Text.Json;
 using MeowFilm.Core.Debug;
@@ -27,16 +29,52 @@ public sealed class NodeRuntime : IRuntimeSession, IRuntimeConnectionSource
     private readonly IDisposable? leaseRegistration;
     private Task? disposal;
 
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipe, out uint clientProcessId);
+
+    private static async Task<Uri> ReadReadyAsync(Stream stream, CancellationToken token)
+    {
+        var buffer = new byte[PipeBufferBytes];
+        int count = 0;
+        while (count < buffer.Length)
+        {
+            int read = await stream.ReadAsync(buffer.AsMemory(count), token).ConfigureAwait(false);
+            if (read == 0) throw new BridgeException("CLOSED");
+            int newline = Array.IndexOf(buffer, (byte)'\n', count, read);
+            count += read;
+            if (newline < 0) continue;
+            if (newline != count - 1) throw new BridgeException("INVALID_RESPONSE");
+            using var document = JsonDocument.Parse(buffer.AsMemory(0, newline));
+            var value = document.RootElement;
+            if (value.GetProperty("protocol").GetString() != RuntimeHttpProtocol.Name)
+                throw new BridgeException("INVALID_RESPONSE");
+            return RuntimeHttpProtocol.ValidateEndpoint(value.GetProperty("baseUrl").GetString()!);
+        }
+        throw new BridgeException("INVALID_RESPONSE");
+    }
+
+    private async Task<string> ReadPipeEndAsync()
+    {
+        try
+        {
+            if (await pipe.ReadAsync(new byte[1]).ConfigureAwait(false) == 0) return "CLOSED";
+            DebugLog.Warn(DebugCategories.RuntimeBridge, "node.pipe", "protocol.violation");
+            return "INVALID_RESPONSE";
+        }
+        catch (IOException) { return "CLOSED"; }
+        catch (ObjectDisposedException) { return "CLOSED"; }
+    }
+
     private NodeRuntime(Process process, NamedPipeServerStream pipe, RuntimeHttpClient client,
-        Task output, Task error, Task processExit, OwnedProcessJob job, Uri businessOrigin, CancellationToken ownerRevoked,
-        RuntimeSettingsPipe settingsPipe)
+        Task output, Task error, Task processExit, OwnedProcessJob job, Uri businessOrigin, CancellationToken ownerRevoked)
     {
         this.process = process; processId = process.Id; this.pipe = pipe; this.client = client;
         outputDrain = output; errorDrain = error; this.processExit = processExit; this.job = job;
         this.businessOrigin = businessOrigin;
         capability = CancellationTokenSource.CreateLinkedTokenSource(ownerRevoked);
         revoked = capability.Token;
-        pipeEnd = settingsPipe.RunAsync();
+        pipeEnd = ReadPipeEndAsync();
         if (DebugLog.IsEnabled)
         {
             leaseRegistration = DebugLeaseRegistry.Register("runtime.node", () => new
@@ -82,8 +120,7 @@ public sealed class NodeRuntime : IRuntimeSession, IRuntimeConnectionSource
 
     public static async Task<NodeRuntime> StartAsync(string nodeExecutable, RuntimeBundle bundle,
         IReadOnlyList<RuntimeModule> expectedModules, string scriptDataRoot,
-        CancellationToken cancellationToken = default, CancellationToken ownerRevoked = default,
-        IRuntimeSettingsStore? settingsStore = null)
+        CancellationToken cancellationToken = default, CancellationToken ownerRevoked = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         string node, dataRoot;
@@ -140,6 +177,8 @@ public sealed class NodeRuntime : IRuntimeSession, IRuntimeConnectionSource
                 throw new BridgeException("CLOSED");
             }
             await connect.ConfigureAwait(false);
+            if (!GetNamedPipeClientProcessId(server.SafePipeHandle, out var clientPid) || clientPid != (uint)child.Id)
+                throw new BridgeException("PERMISSION_DENIED");
             object handshakePayload;
             if (debugLogger is not null)
             {
@@ -153,25 +192,20 @@ public sealed class NodeRuntime : IRuntimeSession, IRuntimeConnectionSource
                     eventBytesLimit = h.EventBytesLimit,
                     modules = h.Modules
                 };
-                handshakePayload = settingsStore is null
-                    ? new { sessionId, dataRoot, debug = debugObj }
-                    : (object)new { sessionId, dataRoot, nativeSettings = true, debug = debugObj };
+                handshakePayload = new { sessionId, dataRoot, debug = debugObj };
             }
             else
             {
-                handshakePayload = settingsStore is null
-                    ? new { sessionId, dataRoot }
-                    : (object)new { sessionId, dataRoot, nativeSettings = true };
+                handshakePayload = new { sessionId, dataRoot };
             }
             var config = BridgeCodec.EncodeJSONValue(handshakePayload);
             await server.WriteAsync(config, deadline.Token).ConfigureAwait(false);
             await server.WriteAsync(NewLine, deadline.Token).ConfigureAwait(false);
             await server.FlushAsync(deadline.Token).ConfigureAwait(false);
-            var settingsPipe = new RuntimeSettingsPipe(server, settingsStore);
-            var ready = await settingsPipe.ReadyAsync(deadline.Token).ConfigureAwait(false);
+            var ready = await ReadReadyAsync(server, deadline.Token).ConfigureAwait(false);
             client = new RuntimeHttpClient(ready);
             runtime = new NodeRuntime(child, server, client, output, error, exited, job,
-                ready, ownerRevoked, settingsPipe);
+                ready, ownerRevoked);
             var description = await client.DescribeAsync(deadline.Token).ConfigureAwait(false);
             if (!description.GetProperty("ok").GetBoolean())
                 throw new BridgeException(description.GetProperty("code").GetString()!);

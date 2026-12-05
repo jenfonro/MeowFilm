@@ -84,9 +84,16 @@ public sealed class FilmRuleService : IAsyncDisposable
         var normalized = NormalizeForSave(candidate);
         if (saved is { } current && SameRules(current, normalized))
             return Copy(current);
+        var before = saved is null ? null : Copy(saved);
         storageRevision = await FilmRulesStore.SaveAsync(database, normalized, storageRevision, token).ConfigureAwait(false);
         var committed = AcceptLocal(normalized);
-        notifications?.SettingsChanged("film.rules");
+        var changedGroups = new List<string>();
+        if (before is null || !before.EpisodeCleanRegexRules.SequenceEqual(committed.EpisodeCleanRegexRules)) changedGroups.Add("episodeCleanRegexRules");
+        if (before is null || !before.EpisodeRules.SequenceEqual(committed.EpisodeRules)) changedGroups.Add("episodeRules");
+        if (before is null || !before.MovieRules.SequenceEqual(committed.MovieRules)) changedGroups.Add("movieRules");
+        if (before is null || !before.AggregateRegexRules.SequenceEqual(committed.AggregateRegexRules)) changedGroups.Add("aggregateRegexRules");
+        if (before is null || !before.SeasonRules.SequenceEqual(committed.SeasonRules)) changedGroups.Add("seasonRules");
+        if (changedGroups.Count > 0) notifications?.NotifySettingsChanged(RuntimeSettingsChange.FilmRules(changedGroups));
         return committed;
     }
 

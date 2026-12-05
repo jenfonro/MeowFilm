@@ -36,7 +36,7 @@ public struct RuntimePayload: Sendable, Equatable {
     }
 }
 
-/// A private socketpair transfers trusted startup and native settings frames.
+/// A private socketpair transfers trusted startup configuration.
 /// EOF requests shutdown; business calls use ordinary HTTP.
 public final class RuntimeEmbeddedLauncher: @unchecked Sendable {
     public typealias Start = @Sendable (_ arguments: [String]) -> Int32
@@ -44,7 +44,6 @@ public final class RuntimeEmbeddedLauncher: @unchecked Sendable {
     private let dataDirectory: URL
     private let stackSize: Int
     private let start: Start
-    private let settings: RuntimeSettingsAccess?
     private let debugHandshake: DebugNodeHandshake?
     private let lock = NSLock()
     private var started = false
@@ -56,26 +55,24 @@ public final class RuntimeEmbeddedLauncher: @unchecked Sendable {
     private var exitWaiters: [CheckedContinuation<Void, Never>] = []
 
     public init(payload: @escaping @Sendable () throws -> RuntimePayload, dataDirectory: URL,
-                stackSize: Int = 8 * 1024 * 1024, settings: RuntimeSettingsAccess? = nil,
-                debugHandshake: DebugNodeHandshake? = nil, start: @escaping Start) {
+                debugHandshake: DebugNodeHandshake? = nil, stackSize: Int = 8 * 1_024 * 1_024,
+                start: @escaping Start) {
         self.payload = payload; self.dataDirectory = dataDirectory
-        self.stackSize = stackSize; self.settings = settings
+        self.stackSize = stackSize
         self.debugHandshake = debugHandshake; self.start = start
     }
 
     public func connect() async throws -> RuntimeHTTPClient {
-        if let existing = try reserveLaunch() {
-            let replacement = try RuntimeHTTPClient(baseURL: existing)
-            guard publish(replacement) else {
-                await replacement.close()
-                throw RuntimeHTTPError.closed
-            }
-            return replacement
-        }
+        if let existing = try reserveLaunch() { return try await connect(to: existing) }
+        var threadStarted = false
+        defer { if !threadStarted { resetUnstarted() } }
         let payload: RuntimePayload
         do { payload = try self.payload() } catch { throw RuntimeLaunchError.payloadUnavailable }
         var descriptors: [Int32] = [-1, -1]
         guard socketpair(AF_UNIX, SOCK_STREAM, 0, &descriptors) == 0 else { throw RuntimeLaunchError.descriptorUnavailable }
+        defer {
+            if !threadStarted { for descriptor in descriptors { _ = Darwin.close(descriptor) } }
+        }
         var enabled: Int32 = 1
         _ = setsockopt(descriptors[0], SOL_SOCKET, SO_NOSIGPIPE, &enabled, socklen_t(MemoryLayout<Int32>.size))
         _ = setsockopt(descriptors[1], SOL_SOCKET, SO_NOSIGPIPE, &enabled, socklen_t(MemoryLayout<Int32>.size))
@@ -84,7 +81,6 @@ public final class RuntimeEmbeddedLauncher: @unchecked Sendable {
             "sessionId": .string(sessionID),
             "dataRoot": .string(dataDirectory.path)
         ]
-        if settings != nil { fields["nativeSettings"] = .bool(true) }
         if let debugHandshake, debugHandshake.enabled {
             fields["debug"] = .object([
                 "enabled": .bool(true),
@@ -99,13 +95,10 @@ public final class RuntimeEmbeddedLauncher: @unchecked Sendable {
         DebugRuntime.log(.runtimeBridge, sub: "launcher", event: "handshake.start", data: .object([
             "sessionId": .string(sessionID),
             "dataRoot": .string(dataDirectory.path),
-            "nativeSettings": .bool(settings != nil),
             "debugAttached": .bool(debugHandshake?.enabled == true)
         ]))
-        let channel = RuntimeBootstrapChannel(descriptor: descriptors[0], settings: settings) { [weak self] in self?.bootstrapEnded() }
+        let channel = RuntimeBootstrapChannel(descriptor: descriptors[0]) { [weak self] in self?.bootstrapEnded() }
         guard admit(channel) else {
-            channel.disposeUnstarted()
-            _ = Darwin.close(descriptors[1])
             throw RuntimeHTTPError.closed
         }
         // descriptors[1] belongs to the Node runtime from node_start on: its Socket closes it. No data paths enter argv.
@@ -122,21 +115,46 @@ public final class RuntimeEmbeddedLauncher: @unchecked Sendable {
         }
         thread.name = "meowfilm.runtime"
         thread.stackSize = stackSize
+        threadStarted = true
         thread.start()
+        let baseURL: URL
+        do { baseURL = try await channel.endpoint(configuration: configuration) }
+        catch { await close(); throw error }
+        recordEndpoint(baseURL)
+        return try await connect(to: baseURL)
+    }
+
+    private func connect(to baseURL: URL) async throws -> RuntimeHTTPClient {
+        let client = try RuntimeHTTPClient(baseURL: baseURL)
         do {
-            let baseURL = try await channel.endpoint(configuration: configuration)
-            let client = try RuntimeHTTPClient(baseURL: baseURL)
-            guard publish(client, endpoint: baseURL) else { await client.close(); throw RuntimeHTTPError.closed }
+            try Self.verifyDescription(try await client.describe())
+            guard publish(client) else { throw RuntimeHTTPError.closed }
             DebugRuntime.current?.session.updateRuntimeEndpoint(baseURL)
             DebugRuntime.log(.runtimeBridge, sub: "launcher", event: "handshake.ready", data: .object([
                 "baseUrl": .string(baseURL.absoluteString)
             ]))
             return client
         } catch {
+            await client.close()
             DebugRuntime.logError(.runtimeBridge, sub: "launcher", event: "handshake.failed", error: error)
-            await close()
+            if error as? RuntimeHTTPError == .invalidResponse || !canReconnect { await close() }
             throw error
         }
+    }
+
+    private var canReconnect: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return !closed && running && endpoint != nil
+    }
+
+    private func resetUnstarted() {
+        lock.lock(); defer { lock.unlock() }
+        started = false
+    }
+
+    private func recordEndpoint(_ endpoint: URL) {
+        lock.lock(); defer { lock.unlock() }
+        self.endpoint = endpoint
     }
 
     public func close() async {
@@ -158,11 +176,26 @@ public final class RuntimeEmbeddedLauncher: @unchecked Sendable {
         }
     }
 
+    private static func verifyDescription(_ value: RuntimeValue) throws {
+        guard value["protocol"].stringValue == "runtime.http.v1",
+              let modules = value["modules"].arrayValue else { throw RuntimeHTTPError.invalidResponse }
+        let required: [(RuntimeModule, String)] = [
+            (.music, "0.8.0"), (.cat, "0.2.0"), (.source, "0.3.0"), (.pan, "0.1.0"),
+            (.tmdb, "0.1.0"), (.douban, "0.1.0"), (.film, "0.1.0"),
+            (.netease, "0.1.0"), (.musicPlatform, "0.1.0")
+        ]
+        for (module, version) in required {
+            guard let item = modules.first(where: { $0["id"].stringValue == module.rawValue }),
+                  item["version"].stringValue == version,
+                  item["contract"].stringValue == module.contract else { throw RuntimeHTTPError.invalidResponse }
+        }
+    }
+
     private func reserveLaunch() throws -> URL? {
         lock.lock(); defer { lock.unlock() }
         guard !closed else { throw RuntimeHTTPError.closed }
         if started {
-            guard running, client?.isClosed == true, let endpoint else { throw RuntimeLaunchError.alreadyStarted }
+            guard running, client == nil || client?.isClosed == true, let endpoint else { throw RuntimeLaunchError.alreadyStarted }
             return endpoint
         }
         started = true
@@ -226,18 +259,16 @@ public final class RuntimeEmbeddedLauncher: @unchecked Sendable {
 }
 
 /// The sole reader retains its descriptor until EOF. Shutdown never closes a
-/// descriptor under a blocked read or admits further native settings requests.
+/// descriptor under a blocked read. Only one readiness line is admitted.
 private final class RuntimeBootstrapChannel: @unchecked Sendable {
     private let lock = NSLock()
     private var descriptor: Int32
     private var finished = false
     private var closeWaiters: [CheckedContinuation<Void, Never>] = []
     private let onClose: @Sendable () -> Void
-    private let settings: RuntimeSettingsAccess?
-    private var closing = false
 
-    init(descriptor: Int32, settings: RuntimeSettingsAccess?, onClose: @escaping @Sendable () -> Void) {
-        self.descriptor = descriptor; self.settings = settings; self.onClose = onClose
+    init(descriptor: Int32, onClose: @escaping @Sendable () -> Void) {
+        self.descriptor = descriptor; self.onClose = onClose
     }
 
     func endpoint(configuration: Data) async throws -> URL {
@@ -261,20 +292,19 @@ private final class RuntimeBootstrapChannel: @unchecked Sendable {
                             }
                             return
                         }
+                        guard !ready else { throw RuntimeHTTPError.invalidResponse }
                         received.append(contentsOf: bytes.prefix(count))
-                        while let newline = received.dropFirst(searched).firstIndex(of: 10) {
-                            guard case .object(let reply) = try RuntimeJSON.decode(received.prefix(upTo: newline)) else {
-                                throw RuntimeHTTPError.invalidResponse
-                            }
-                            received.removeSubrange(...newline)
-                            searched = 0
-                            if case .string(let address)? = reply["baseUrl"],
-                               !ready, let url = URL(string: address) {
-                                ready = true
-                                continuation.resume(returning: url)
-                            } else {
-                                try respond(reply, descriptor: descriptor)
-                            }
+                        if let newline = received.dropFirst(searched).firstIndex(of: 10) {
+                            guard newline == received.index(before: received.endIndex),
+                                  case .object(let reply) = try RuntimeJSON.decode(received.prefix(upTo: newline)),
+                                  reply["protocol"] == .string("runtime.http.v1"),
+                                  case .string(let address)? = reply["baseUrl"],
+                                  let url = URL(string: address),
+                                  let scheme = url.scheme, ["http", "https"].contains(scheme),
+                                  let host = url.host, !host.isEmpty else { throw RuntimeHTTPError.invalidResponse }
+                            ready = true
+                            received.removeAll()
+                            continuation.resume(returning: url)
                         }
                         searched = received.count
                     }
@@ -288,7 +318,6 @@ private final class RuntimeBootstrapChannel: @unchecked Sendable {
 
     func requestClose() {
         lock.lock(); defer { lock.unlock() }
-        closing = true
         if descriptor >= 0 { _ = Darwin.shutdown(descriptor, SHUT_WR) }
     }
 
@@ -323,49 +352,6 @@ private final class RuntimeBootstrapChannel: @unchecked Sendable {
     private func currentDescriptor() -> Int32 {
         lock.lock(); defer { lock.unlock() }
         return descriptor
-    }
-
-    private func respond(_ request: RuntimeObject, descriptor: Int32) throws {
-        lock.lock()
-        let closing = closing
-        lock.unlock()
-        guard !closing, let settings,
-              case .string(let kind)? = request["kind"],
-              case .string(let block)? = request["block"], settings.blocks.contains(block),
-              case .number(let id)? = request["id"], id >= 1, id <= 9_007_199_254_740_991,
-              id.rounded(.towardZero) == id,
-              kind == "settings.read" ||
-                kind == "settings.pan.update" && block == "pan.accounts" && settings.writableBlocks.contains(block),
-              kind != "settings.pan.update" || request["command"] != nil else {
-            throw RuntimeHTTPError.invalidResponse
-        }
-        var reply: RuntimeObject = ["kind": .string("settings.result"), "id": .number(id)]
-        do {
-            let snapshot: RuntimeSettingsSnapshot
-            if kind == "settings.read" { snapshot = try settings.read(block) }
-            else {
-                guard case .object? = request["command"] else {
-                    throw RuntimeHTTPError.invalidResponse
-                }
-                snapshot = try settings.update(block, request["command"]!)
-            }
-            reply["ok"] = .bool(true)
-            reply["document"] = snapshot.document ?? .null
-            reply["revision"] = .number(Double(snapshot.revision))
-        } catch let error as RuntimeSettingsAccessError {
-            reply["ok"] = .bool(false)
-            let code: String
-            switch error {
-            case .conflict: code = "STORAGE_CONFLICT"
-            case .invalidRequest: code = "INVALID_REQUEST"
-            case .corruptStorage: code = "CORRUPT_STORAGE"
-            case .closed: code = "CLOSED"
-            case .storageFailure: code = "STORAGE_ERROR"
-            }
-            reply["code"] = .string(code)
-        }
-        let bytes = try RuntimeJSON.encode(.object(reply))
-        try write(bytes + Data([10]), descriptor: descriptor)
     }
 
     private func write(_ data: Data, descriptor: Int32) throws {

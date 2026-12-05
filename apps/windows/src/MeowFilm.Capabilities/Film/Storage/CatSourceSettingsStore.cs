@@ -12,7 +12,7 @@ internal sealed record CatSettingsState(
 
 internal static class CatSourceSettingsStore
 {
-    internal const string Owner = "film.cat-sources.v1";
+    internal const string Owner = "cat.sources";
 
     internal static CatSettingsState? Read(DatabaseSession db)
     {

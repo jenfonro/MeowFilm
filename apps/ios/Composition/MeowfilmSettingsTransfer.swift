@@ -9,6 +9,7 @@ import MeowMusicPlatform
 import MeowMusicNativeService
 import MeowFilmFeature
 import MeowNovelFeature
+import MeowJSON
 import MeowRuntime
 import MeowStorage
 import MeowUI
@@ -66,13 +67,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         guard let assembly, !assembly.closed, let resources = assembly.resources else {
             throw MeowfilmSettingsTransferError.unavailable
         }
-        var data = rawData
-        if data.starts(with: [0xEF, 0xBB, 0xBF]) {
-            data.removeFirst(3)
-        }
-        guard String(data: data, encoding: .utf8) != nil,
-              let parsed = try? JSONSerialization.jsonObject(with: data, options: []),
-              let root = parsed as? [String: Any] else {
+        guard let root = try? MeowJSON.JSONObject.decode(rawData) else {
             throw MeowfilmSettingsTransferError.invalidFile
         }
 
@@ -87,9 +82,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         guard !trimmed.isEmpty else { throw MeowfilmSettingsTransferError.invalidFile }
         let bytes = try await exportData()
         let url = URL(fileURLWithPath: trimmed).standardizedFileURL
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try bytes.write(to: url, options: [.atomic])
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        try AtomicFileWriter.write(bytes, to: url)
         return url
     }
 
@@ -113,11 +106,11 @@ final class MeowfilmSettingsTransfer: ObservableObject {
 
         let tmdb = try await resources.filmMetadata.settings()
         let douban = try await resources.filmDoubanSettings.settings()
-        let filmPrefs = try await resources.filmSettings.repository.exportPreferencesRecord()
+        let filmPrefs = try await resources.filmSettings.exportPreferencesRecord()
         try? await resources.filmRules.initialize()
         let filmRules = (try? await resources.filmRules.savedSnapshot()) ?? FilmRuleSet()
         let (catSettings, videoSources) = try await resources.filmSourceSettings.exportSettings()
-        let panAccounts = try await resources.filmSettings.repository.exportPanAccountRecords()
+        let panAccounts = try await resources.filmSettings.exportPanAccountRecords()
 
         let musicAccounts = (try? await resources.musicAccounts?.exportOfflineAccounts()) ?? []
         let playbackState = (try? await assembly.service?.state()) ?? MusicPlaybackState()
@@ -614,34 +607,38 @@ final class MeowfilmSettingsTransfer: ObservableObject {
                 refreshedAtMs: refreshedAt
             ) : nil
         }
-        await resources.filmSettings.repository.replaceImportedPanAccounts(map)
+        await resources.filmSettings.replaceImportedPanAccounts(map)
     }
 
     private func applyFilmBlock(_ block: [String: Any], assembly: MeowfilmAssembly, resources: MeowfilmResources) async {
         if let tmdbObj = Self.dict(block["tmdb"]) {
-            var changed = false
+            var patch: [String: RuntimeValue] = [:]
             for key in ["apiBase", "imageBase", "apiKey", "accessToken", "language", "region", "includeAdult"] {
                 guard let raw = tmdbObj[key] else { continue }
                 let rv: RuntimeValue? = key == "includeAdult"
                     ? Self.bool(raw).map(RuntimeValue.bool)
                     : Self.str(raw).map(RuntimeValue.string)
                 guard let rv else { continue }
-                if (try? await resources.filmMetadata.updateSettings([key: rv])) != nil {
-                    changed = true
-                }
+                patch[key] = rv
             }
-            if changed { assembly.filmSearch?.metadataSettingsChanged() }
+            if !patch.isEmpty, (try? await resources.filmMetadata.updateSettings(patch)) != nil {
+                assembly.filmSearch?.metadataSettingsChanged()
+            }
         }
 
         if let doubanObj = Self.dict(block["douban"]) {
+            var patch: [String: RuntimeValue] = [:]
             for key in ["apiBase", "searchBase", "imageBase", "apiProxy", "imageProxy", "cookie"] {
                 guard let s = Self.str(doubanObj[key]) else { continue }
-                _ = try? await resources.filmDoubanSettings.updateSettings([key: .string(s)])
+                patch[key] = .string(s)
+            }
+            if !patch.isEmpty {
+                _ = try? await resources.filmDoubanSettings.updateSettings(patch)
             }
         }
 
         if let prefsObj = Self.dict(block["preferences"]) {
-            try? await resources.filmSettings.repository.saveImportedPreferences(
+            try? await resources.filmSettings.saveImportedPreferences(
                 ruleOrder: Self.strArray(prefsObj["ruleOrder"]),
                 panOrder: Self.strArray(prefsObj["panOrder"]),
                 keywords: Self.strArray(prefsObj["keywords"]),

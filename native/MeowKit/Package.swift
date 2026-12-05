@@ -31,7 +31,7 @@ let package = Package(
         .binaryTarget(name: "MeowSQLite", path: "../SQLite/.cache/Artifacts/MeowSQLite.xcframework"),
         .target(name: "MeowContracts", dependencies: []),
         .target(name: "MeowJSON", dependencies: []),
-        .target(name: "MeowDebug", dependencies: []),
+        .target(name: "MeowDebug", dependencies: ["MeowJSON"]),
         .target(name: "MeowStorage", dependencies: ["MeowDebug", "MeowSQLite"],
                 resources: [
                     .copy("Resources/storage-data-schema.sql"),

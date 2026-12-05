@@ -1,60 +1,62 @@
 import { checkSource, fail, identity, object, requireValue, sourceIdentity, text } from './identity.js';
+import { readOwnerRevision } from '@meowfilm/storage/statements';
 
 /**
  * Self-contained live source & pan-alias resolver inside the Node film owner.
  * Combines `film.video-sources` + `cat.sources` native settings with live
  * `cat` / `source` runtime instances so clients never pass installationId/generation/sources.
  */
-export function createFilmSourceRegistry({ providerPorts, nativeSettings } = {}) {
+export function createFilmSourceRegistry({ providerPorts, dataRoot, openDatabase, configurationOwner = 'runtime' } = {}) {
   requireValue(object(providerPorts));
-
-  function readConfiguredVideoSources() {
-    if (!nativeSettings) return null;
-    const document = nativeSettings.read('film.video-sources');
-    if (document === null) return null;
-    if (!object(document) || document.version !== 1 || !Array.isArray(document.sources)) {
-      throw fail('CORRUPT_STORAGE');
+  const native = configurationOwner === 'native';
+  const db = native ? openDatabase(dataRoot) : null;
+  let videoSources = null;
+  let catEnabled = native ? new Map() : null;
+  let panMappings = [];
+  let panProviders = { baidu: true, quark: true, uc: true, tianyi: true, yidong: true };
+  async function reloadVideoSources() {
+    if (!native) return;
+    const [videoRevision, catRevision, scripts, rows] = await db.snapshot([
+      readOwnerRevision('film.video-sources'), readOwnerRevision('cat.sources'),
+      { sql: 'SELECT installation_id,enabled FROM cat_scripts', rows: true },
+      { sql: 'SELECT installation_id,site_key,name,enabled,home_visible,search_enabled,aggregate_images,sort_order,position FROM film_video_sources ORDER BY sort_order ASC, position ASC, installation_id ASC, site_key ASC', rows: true },
+    ]);
+    catEnabled = new Map((catRevision?.[0]?.revision ?? 0) > 0 ? scripts.map(row => [row.installation_id, row.enabled === 1]) : []);
+    videoSources = (videoRevision?.[0]?.revision ?? 0) === 0 ? null : rows.map(row => ({
+      installationId: row.installation_id, siteKey: row.site_key, name: row.name, enabled: row.enabled === 1,
+      homeVisible: row.home_visible === 1, searchEnabled: row.search_enabled === 1,
+      aggregateImages: row.aggregate_images === 1, sortOrder: row.sort_order, position: row.position,
+    }));
+  }
+  async function reloadCatRouting() {
+    if (!native) return;
+    const [revision, scripts, providers, mappings, aliases] = await db.snapshot([
+      readOwnerRevision('cat.sources'),
+      { sql: 'SELECT installation_id,enabled FROM cat_scripts', rows: true },
+      { sql: 'SELECT provider,enabled FROM cat_providers', rows: true },
+      { sql: 'SELECT position,provider FROM cat_mappings ORDER BY position', rows: true },
+      { sql: 'SELECT mapping_position,alias FROM cat_mapping_aliases ORDER BY mapping_position,position', rows: true },
+    ]);
+    catEnabled = new Map((revision?.[0]?.revision ?? 0) > 0 ? scripts.map(row => [row.installation_id, row.enabled === 1]) : []);
+    panProviders = { baidu: true, quark: true, uc: true, tianyi: true, yidong: true };
+    if ((revision?.[0]?.revision ?? 0) > 0) for (const row of providers) panProviders[row.provider] = row.enabled === 1;
+    const grouped = new Map();
+    if ((revision?.[0]?.revision ?? 0) > 0) for (const mapping of mappings) {
+      grouped.set(mapping.provider, aliases.filter(row => row.mapping_position === mapping.position).map(row => row.alias));
     }
-    return document.sources;
+    panMappings = [...grouped].map(([provider, values]) => ({ provider, aliases: values }));
   }
-
-  function readConfiguredCatEnabledMap() {
-    if (!nativeSettings) return null;
-    const document = nativeSettings.read('cat.sources');
-    if (!object(document) || !Array.isArray(document.scripts)) return null;
-    const map = new Map();
-    for (const row of document.scripts) {
-      if (object(row) && text(row.installationId)) map.set(row.installationId, row.enabled !== false);
-    }
-    return map;
-  }
-
-  function readPanMappings() {
-    if (!nativeSettings) return [];
-    const document = nativeSettings.read('cat.sources');
-    if (!object(document) || !Array.isArray(document.mappings)) return [];
-    return document.mappings
-      .filter(row => object(row) && text(row.provider) && Array.isArray(row.aliases))
-      .map(row => ({
-        provider: text(row.provider).toLowerCase(),
-        aliases: row.aliases.filter(alias => typeof alias === 'string' && alias.trim()).map(alias => alias.trim()),
-      }));
-  }
+  const ready = native ? Promise.all([reloadVideoSources(), reloadCatRouting()]) : Promise.resolve();
+  const close = native ? () => db.close() : async () => {};
 
   function panMappingsInfo() {
-    const mappings = readPanMappings();
+    const mappings = panMappings;
     return { mappings, revision: identity('pan-mappings', mappings) };
   }
 
   async function panInterceptionInfo() {
-    const document = nativeSettings?.read('cat.sources');
-    if (!document) return catRoutingInfo();
-    requireValue(object(document) && object(document.providers), 'CORRUPT_STORAGE');
-    const providers = Object.fromEntries(Object.entries(document.providers).map(([provider, enabled]) => {
-      requireValue(['baidu', 'quark', 'uc', 'tianyi', 'yidong'].includes(provider) && typeof enabled === 'boolean', 'CORRUPT_STORAGE');
-      return [provider, enabled];
-    }));
-    return { providers, revision: identity('pan-interception', providers) };
+    if (!native) return catRoutingInfo();
+    return { providers: panProviders, revision: identity('pan-interception', panProviders) };
   }
 
   async function catRoutingInfo({ signal } = {}) {
@@ -79,7 +81,7 @@ export function createFilmSourceRegistry({ providerPorts, nativeSettings } = {})
     if (Array.isArray(explicitSources)) {
       return explicitSources.map((src, order) => ({ ...checkSource(src), order: src.order ?? order }));
     }
-    const configured = readConfiguredVideoSources();
+    const configured = videoSources;
     const [catInstances, sourceInstances] = await Promise.all([
       readProviderInstances('cat', signal),
       readProviderInstances('source', signal),
@@ -100,6 +102,7 @@ export function createFilmSourceRegistry({ providerPorts, nativeSettings } = {})
       const seenKeys = new Set();
       for (const row of ordered) {
         if (!object(row) || !text(row.installationId) || !text(row.siteKey)) continue;
+        if (catEnabled && catEnabled.get(row.installationId) !== true) continue;
         const inst = catByInstall.get(row.installationId);
         const site = inst?.sites?.find(item => item?.key === row.siteKey);
         if (!inst || !site) continue;
@@ -123,9 +126,8 @@ export function createFilmSourceRegistry({ providerPorts, nativeSettings } = {})
       return resolved;
     }
 
-    // Uninitialized `film.video-sources` (revision === 0) or standalone non-nativeSettings fallback:
+    // Uninitialized `film.video-sources` (revision === 0) or configurationOwner === 'runtime':
     // enumerate ready enabled instances directly using default options.
-    const catEnabled = readConfiguredCatEnabledMap();
     const resolved = [];
     for (const inst of catInstances) {
       if (inst?.state !== 'ready' || !Number.isSafeInteger(inst.generation) || inst.generation <= 0) continue;
@@ -200,6 +202,7 @@ export function createFilmSourceRegistry({ providerPorts, nativeSettings } = {})
   }
 
   return {
+    ready, close, reloadVideoSources, reloadCatRouting,
     liveSources,
     resolveSingleSource,
     panMappingsInfo,

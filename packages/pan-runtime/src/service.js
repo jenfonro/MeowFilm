@@ -50,7 +50,7 @@ function select(id) {
   return providers.get(id);
 }
 function failure(error) {
-  return error instanceof PanError ? error : new PanError('PAN_FAILURE');
+  return error instanceof PanError || error?.code === 'PERMISSION_DENIED' ? error : new PanError('PAN_FAILURE');
 }
 function capabilities(provider) {
   return {
@@ -69,7 +69,10 @@ function readDocument(value) {
 function accountValue(document, id) {
   const present = Object.hasOwn(document.accounts, id);
   const record = present ? document.accounts[id] : { revision: 0, rowRevision: 0, credentials: {} };
-  return { present, revision: record?.revision, rowRevision: record?.rowRevision, credentials: record?.credentials };
+  return freezeAccount({ present, revision: record?.revision, rowRevision: record?.rowRevision, credentials: record?.credentials, status: record?.status });
+}
+function freezeAccount(account) {
+  return Object.freeze({ ...account, credentials: Object.freeze({ ...account.credentials }) });
 }
 function accountRevision(account) {
   requireValue(integer(account.revision) && (account.present ? account.revision > 0 : account.revision === 0),
@@ -78,20 +81,19 @@ function accountRevision(account) {
 }
 
 /** One in-process owner. Neither script engines nor platform credential bridges are required. */
-export function createPanService({ dataRoot, openDatabase, store: suppliedStore, debug } = {}) {
-  const store = suppliedStore ?? new PanStore(dataRoot, openDatabase);
-  requireValue(typeof store.read === 'function' && typeof store.update === 'function' &&
-    typeof store.close === 'function' && (store.reload === undefined || typeof store.reload === 'function'));
+export function createPanService({ dataRoot, openDatabase, configurationOwner = 'runtime', debug } = {}) {
+  requireValue(['runtime', 'native'].includes(configurationOwner), 'INVALID_REQUEST');
+  const native = configurationOwner === 'native';
+  const store = new PanStore(dataRoot, openDatabase);
   const now = Date.now;
-  let document = { version: 1, accounts: {} };
   const transport = createTransport({ timeoutMs: 30_000, debug, debugCat: 'film-playback', debugSub: 'pan.http',
     error: (code, meta) => { const err = new PanError(code); if (debug && meta?.cause !== undefined) err.cause = meta.cause; return err; } });
-  const accounts = new Map([...providers.keys()].map(id => [id, accountValue(document, id)]));
+  const accounts = new Map([...providers.keys()].map(id => [id, freezeAccount({ present: false, revision: 0, rowRevision: 0, credentials: {} })]));
   const pending = new Set(), controllers = new Set(), shared = new Map(), logins = new Map(), loginStarts = new Map();
   const accountListeners = new Set();
   let closed = false, closing, settingsError, changes = Promise.resolve();
   const ready = Promise.resolve().then(async () => {
-    document = readDocument(await store.read());
+    const document = readDocument(await store.read());
     for (const id of providers.keys()) accounts.set(id, accountValue(document, id));
     debug?.emit({ level: 'debug', cat: 'film-playback', sub: 'pan', event: 'pan.ready' });
   }).catch(error => {
@@ -109,7 +111,8 @@ export function createPanService({ dataRoot, openDatabase, store: suppliedStore,
   function assertCurrent(id, account, signal) {
     requireValue(!closed, 'CLOSED');
     if (settingsError) throw settingsError;
-    requireValue(accounts.get(id) === account, 'STALE_ACCOUNT');
+    const current = accounts.get(id);
+    requireValue(Boolean(current) && current.present === account.present && current.revision === account.revision, 'STALE_ACCOUNT');
     requireValue(!signal?.aborted, 'CANCELLED');
     accountRevision(account);
   }
@@ -129,22 +132,22 @@ export function createPanService({ dataRoot, openDatabase, store: suppliedStore,
   function invalidate(id, old, completedLogin) {
     const draining = [];
     for (const owner of controllers) {
-      if (owner.id === id && owner.account === old && (!completedLogin || owner.login !== completedLogin)) {
+      if (owner.id === id && owner.account.present === old.present && owner.account.revision === old.revision && (!completedLogin || owner.login !== completedLogin)) {
         owner.controller.abort();
         draining.push(owner.done);
       }
     }
     for (const login of logins.values()) {
-      if (login !== completedLogin && login.provider.id === id && login.account === old)
+      if (login !== completedLogin && login.provider.id === id && login.account.revision === old.revision)
         draining.push(terminateLogin(login, 'cancelled'));
     }
     debug?.emit({ level: 'debug', cat: 'film-playback', sub: `pan.${id}`, event: 'pan.invalidate', data: { provider: id } });
     return draining;
   }
-  async function reload() {
+  async function reload(change = {}) {
     const draining = [];
     let latest;
-    try { latest = readDocument(await (store.reload ? store.reload() : store.read())); }
+    try { latest = readDocument(change.providers?.length ? await store.readProviders(change.providers) : await store.read()); }
     catch (error) {
       settingsError = error instanceof PanError ? error : new PanError(error?.code === 'CLOSED' ? 'CLOSED' : 'STORAGE_ERROR');
       for (const owner of controllers) owner.controller.abort();
@@ -152,7 +155,7 @@ export function createPanService({ dataRoot, openDatabase, store: suppliedStore,
       throw settingsError;
     }
     settingsError = undefined;
-    for (const id of providers.keys()) {
+    for (const id of change.providers?.length ? change.providers : providers.keys()) {
       const next = accountValue(latest, id);
       const old = accounts.get(id);
       if (sameAccount(old, next)) continue;
@@ -160,7 +163,6 @@ export function createPanService({ dataRoot, openDatabase, store: suppliedStore,
       draining.push(...invalidate(id, old));
       accountChanged(id, next.revision !== old.revision ? 'account-changed' : 'credentials-rotated');
     }
-    document = latest;
     debug?.emit({ level: 'debug', cat: 'film-playback', sub: 'pan', event: 'pan.reload' });
     return draining;
   }
@@ -173,35 +175,25 @@ export function createPanService({ dataRoot, openDatabase, store: suppliedStore,
     changes = work.catch(() => {});
     return track(work);
   }
+  const changeQueue = run => change(run);
   async function persist(id, next) {
-    const draining = [];
     if (settingsError) throw settingsError;
     const old = accounts.get(id);
     let saved;
     try {
-      saved = readDocument(await store.update({ provider: id, mode: next.revision === old.revision ? 'refresh' : 'replace',
-        accountRevision: old.revision, rowRevision: old.rowRevision, credentials: clone(next.credentials) }));
+      saved = await store.update({ provider: id, mode: next.revision === old.revision ? 'refresh' : 'replace',
+        accountRevision: old.revision, rowRevision: old.rowRevision, credentials: clone(next.credentials) });
     }
     catch (error) {
       if (error?.code === 'STORAGE_CONFLICT') {
-        await reload();
+        await reload({ providers: [id] });
         throw new PanError('STALE_ACCOUNT');
       }
       throw error instanceof PanError ? error : new PanError(error?.code === 'CLOSED' ? 'CLOSED' : 'STORAGE_ERROR');
     }
-    const receipt = accountValue(saved, id);
-    accountRevision(receipt);
-    next.rowRevision = receipt.rowRevision;
-    document = saved;
-    for (const other of providers.keys()) {
-      if (other === id) continue;
-      const current = accounts.get(other), latest = accountValue(saved, other);
-      if (sameAccount(current, latest)) continue;
-      accounts.set(other, latest);
-      draining.push(...invalidate(other, current));
-      accountChanged(other, latest.revision !== current.revision ? 'account-changed' : 'credentials-rotated');
-    }
-    return draining;
+    const record = freezeAccount({ ...next, rowRevision: saved.rowRevision });
+    accountRevision(record);
+    return record;
   }
   function replace(id, credentials, signal, expected, completedLogin) {
     return change(async () => {
@@ -209,9 +201,9 @@ export function createPanService({ dataRoot, openDatabase, store: suppliedStore,
       assertCurrent(id, expected ?? old, signal);
       requireValue(Number.isSafeInteger(old.revision + 1), 'STORAGE_ERROR');
       const next = { present: true, revision: old.revision + 1, credentials };
-      const persistedDraining = await persist(id, next);
-      accounts.set(id, next);
-      const draining = [...persistedDraining, ...invalidate(id, old, completedLogin)];
+      const persisted = await persist(id, next);
+      accounts.set(id, persisted);
+      const draining = invalidate(id, old, completedLogin);
       accountChanged(id, 'account-changed');
       return { status: accountStatus(id), draining };
     }).then(async ({ status, draining }) => { await Promise.allSettled(draining); return status; });
@@ -222,6 +214,7 @@ export function createPanService({ dataRoot, openDatabase, store: suppliedStore,
     return promise;
   }
   function scope(id, account, external, login = null) {
+    assertCurrent(id, account, external);
     const controller = new AbortController();
     const cancel = () => controller.abort();
     const owner = { id, account, controller, login };
@@ -240,24 +233,27 @@ export function createPanService({ dataRoot, openDatabase, store: suppliedStore,
     const id = provider.id;
     return {
       signal, http: transport, now,
-      get credentials() { assertCurrent(id, account, signal); return credentialView(provider, account.credentials); },
-      async updateCredentials(patch) {
+      get credentials() { assertCurrent(id, account, signal); return credentialView(provider, accounts.get(id).credentials); },
+      async updateCredentials(patchOrTransform) {
         assertCurrent(id, account, signal);
-        const update = credentialInput(provider, patch);
         const work = change(async () => {
           requireValue(!signal?.aborted, 'CANCELLED');
           assertCurrent(id, account, signal);
-          requireValue(object(account.credentials) && !isRawJSON(account.credentials), 'CORRUPT_STORAGE');
+          const latest = accounts.get(id);
+          requireValue(object(latest.credentials) && !isRawJSON(latest.credentials), 'CORRUPT_STORAGE');
+          const computed = typeof patchOrTransform === 'function' ? patchOrTransform(credentialView(provider, latest.credentials)) : patchOrTransform;
+          if (computed === null) return [];
+          const update = credentialInput(provider, computed);
           const projected = Object.fromEntries(
             Object.keys(provider.credentialFields)
-              .filter(key => Object.hasOwn(account.credentials, key))
-              .map(key => [key, account.credentials[key]]));
+              .filter(key => Object.hasOwn(latest.credentials, key))
+              .map(key => [key, latest.credentials[key]]));
           const credentials = { ...projected, ...update };
-          const draining = await persist(id, { revision: account.revision, credentials });
-          account.credentials = credentials;
-          account.rowRevision = accountValue(document, id).rowRevision;
+          if (stable(credentials) === stable(latest.credentials)) return [];
+          const persisted = await persist(id, { present: latest.present, revision: latest.revision, credentials });
+          accounts.set(id, persisted);
           accountChanged(id, 'credentials-rotated');
-          return draining;
+          return [];
         });
         let cancel;
         const aborted = new Promise((_, reject) => { cancel = () => reject(new PanError('CANCELLED')); });
@@ -275,12 +271,12 @@ export function createPanService({ dataRoot, openDatabase, store: suppliedStore,
             const rowRevision = account.rowRevision;
             await provider.refresh({}, ctx);
             assertCurrent(id, account, ctx.signal);
-            account.status = 'signedIn';
-            if (account.rowRevision === rowRevision) accountChanged(id, 'credentials-rotated');
+            accounts.set(id, freezeAccount({ ...accounts.get(id), status: 'signedIn' }));
+            if (accounts.get(id).rowRevision === rowRevision) accountChanged(id, 'credentials-rotated');
           } catch (error) {
             assertCurrent(id, account, ctx.signal);
             if (error?.code === 'AUTH_REQUIRED' || error?.code === 'AUTH_FAILED') {
-              account.status = 'expired';
+              accounts.set(id, freezeAccount({ ...accounts.get(id), status: 'expired' }));
               accountChanged(id, 'status-expired');
             }
             throw error;
@@ -322,7 +318,7 @@ export function createPanService({ dataRoot, openDatabase, store: suppliedStore,
         if (error) reject(error); else resolve(clone(value));
       };
       const cancel = () => {
-        finish(new PanError(closed ? 'CLOSED' : accounts.get(provider.id) !== account ? 'STALE_ACCOUNT' : 'CANCELLED'));
+        finish(new PanError(closed ? 'CLOSED' : accounts.get(provider.id).revision !== account.revision ? 'STALE_ACCOUNT' : 'CANCELLED'));
         if (!work.waiters.size && login) work.task.controller.abort();
       };
       signal?.addEventListener('abort', cancel, { once: true });
@@ -398,8 +394,8 @@ export function createPanService({ dataRoot, openDatabase, store: suppliedStore,
   }
   async function pollLogin(login, sessionId, signal) {
     if (login.status === 'confirmed') return { sessionId, provider: login.provider.id,
-      status: accounts.get(login.provider.id) === login.account ? 'confirmed' : 'cancelled',
-      ...(accounts.get(login.provider.id) === login.account ? { account: accountStatus(login.provider.id) } : {}) };
+      status: accounts.get(login.provider.id).revision === login.account.revision ? 'confirmed' : 'cancelled',
+      ...(accounts.get(login.provider.id).revision === login.account.revision ? { account: accountStatus(login.provider.id) } : {}) };
     if (['cancelled', 'expired'].includes(login.status)) return { sessionId, status: login.status };
     assertCurrent(login.provider.id, login.account, signal);
     const result = await together(login.provider, login.account, 'login:' + sessionId, signal, async ctx => {
@@ -438,7 +434,7 @@ export function createPanService({ dataRoot, openDatabase, store: suppliedStore,
     }, login);
     requireValue(!closed, 'CLOSED');
     requireValue(!signal?.aborted, 'CANCELLED');
-    if (result.status === 'confirmed') requireValue(accounts.get(login.provider.id) === login.account, 'STALE_ACCOUNT');
+    if (result.status === 'confirmed') requireValue(accounts.get(login.provider.id).revision === login.account.revision, 'STALE_ACCOUNT');
     else assertCurrent(login.provider.id, login.account, signal);
     return result;
   }
@@ -453,6 +449,7 @@ export function createPanService({ dataRoot, openDatabase, store: suppliedStore,
       return { accounts: [...providers.keys()].map(accountStatus) };
     }
     if (operation === 'settings.set' || operation === 'settings.clear') {
+      if (native) throw Object.assign(new Error('PERMISSION_DENIED'), { code: 'PERMISSION_DENIED' });
       const provider = select(params.provider);
       const credentials = operation === 'settings.set' ? credentialInput(provider, params.credentials) : {};
       return replace(provider.id, credentials, signal);
@@ -556,7 +553,7 @@ export function createPanService({ dataRoot, openDatabase, store: suppliedStore,
         return () => accountListeners.delete(listener);
       },
     }),
-    settingsChanged: () => ready.then(() => change(reload)).then(draining => Promise.allSettled(draining ?? [])).then(() => undefined),
+    settingsChanged: change => ready.then(() => changeQueue(() => reload(change))).then(draining => Promise.allSettled(draining ?? [])).then(() => undefined),
     diagnostics() {
       return {
         closed,

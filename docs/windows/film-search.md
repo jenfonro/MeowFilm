@@ -20,7 +20,7 @@
 - Node 唯一执行规则、识别、相关度、分页、聚合与排序，持有来源原始响应和规则快照。客户端只显示选定数组并转发动作，不再直接发搜索内容请求、执行 JS、排序或从卡片生成缓存 seed。
 - Capabilities 无规则／搜索 JS 内嵌资源；Platform 不再构建或复制独立规则 DLL。实际执行由运行器载荷的公共 script-host addon 提供，缺失运行器或方法时显示真实错误，无原生回退。
 - 正式 entry、manifest 与原生 describe 精确装配 `music,cat,source,pan,tmdb,douban,film,netease,music-platform` 九模块。模块由正式 entry 显式装配；加入豆瓣模块不扩展搜索范围。运行器装配与依赖分别见[平台接入](app-runtime.md)、[打包](runtime-packaging.md)。
-- `FilmMetadataService` 直接读写 TMDB／豆瓣[原生唯一设置关系](native-settings.md)，提交运行器清缓存动作并维护这些操作的关闭排空；`ResolveImage` 保留供装配使用的原引用投影。搜索与详情内容由 Node 搜索／播放会话提供，图片经 `IRuntimeImageClient` 和 `ArtworkService` 消费。有效配置消费、内容缓存、完整度与同 key producer 合并归 [Node 数据 owner](../runtime/film-playback.md)；原生图片缓存与解码预算不等于搜索结果条数限制。原生保存回执与 Node 实际应用分开确认。
+- `FilmMetadataService` 直接读写 TMDB／豆瓣[原生唯一设置关系](../common/settings-storage.md)，提交运行器清缓存动作并维护这些操作的关闭排空；`ResolveImage` 保留供装配使用的原引用投影。搜索与详情内容由 Node 搜索／播放会话提供，图片经 `IRuntimeImageClient` 和 `ArtworkService` 消费。有效配置消费、内容缓存、完整度与同 key producer 合并归 [Node 数据 owner](../runtime/film-playback.md)；原生图片缓存与解码预算不等于搜索结果条数限制。原生保存回执与 Node 实际应用分开确认。
 
 ## 搜索生命周期
 
@@ -38,7 +38,7 @@ Dispatcher 仅提交仍有效的 revision 及必要字段／集合操作；命�
 
 仅切换视频源聚合图片来源时，运行器在当前搜索会话原位重算封面并发布新快照；新词、来源增删／启停／搜索资格／顺序变化或 TMDB 设置成功保存才撤销旧会话发布资格，不自动搜索。退役会话先 stop 再 release，已建立卡片的打开不依赖搜索会话存活。晚到响应不能改写新查询，设置保存失败保留有效查询。
 
-事件连接失败保留当前显示并报告真实错误，同时显式发送 stop 禁止后续新调度；运行器 epoch 撤权后不向替代 owner 重放旧命令。普通 stop、取消等待及 release 不撤销共享 producer；有限在途内容可按原身份完成并入 Node 缓存。真正运行器关闭／来源撤权由对应 owner 取消并排空。
+事件连接失败保留当前显示并报告真实错误，同时显式发送 stop 禁止后续新调度；运行器连接退役后不向替代 owner 重放旧命令。普通 stop、取消等待及 release 不撤销共享 producer；有限在途内容可按原身份完成并入 Node 缓存。真正运行器关闭／来源撤权由对应 owner 取消并排空。
 
 进程内退役停止准入，等待已接纳 open／command／handoff／release 和本端事件订阅结算；不恢复已退役消费者。关闭消费者不接管 App 运行器生命周期，物理进程排空仍由 App owner 负责。
 

@@ -4,7 +4,7 @@ namespace MeowFilm.Capabilities;
 
 internal static class FilmPreferencesStore
 {
-    internal const string Owner = "film.preferences.v1";
+    internal const string Owner = "film.preferences";
 
     internal static FilmPreferences? Read(DatabaseSession db)
     {

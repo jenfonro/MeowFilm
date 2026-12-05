@@ -28,7 +28,7 @@ public sealed class DebugBlobStore(string blobsDirectory)
             node = data switch
             {
                 JsonNode existing => existing.DeepClone(),
-                JsonElement element => JsonNode.Parse(element.GetRawText()),
+                JsonElement element => ConvertElement(element),
                 _ => JsonSerializer.SerializeToNode(data, SerializerOptions)
             };
         }
@@ -55,6 +55,35 @@ public sealed class DebugBlobStore(string blobsDirectory)
             ["bytes"] = rawBytes.Length,
             ["summary"] = summary
         };
+    }
+
+    private static JsonNode? ConvertElement(JsonElement element)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+                var obj = new JsonObject();
+                foreach (var property in element.EnumerateObject())
+                    obj[property.Name] = ConvertElement(property.Value);
+                return obj;
+            case JsonValueKind.Array:
+                var array = new JsonArray();
+                foreach (var item in element.EnumerateArray()) array.Add(ConvertElement(item));
+                return array;
+            case JsonValueKind.String:
+                return JsonValue.Create(element.GetString());
+            case JsonValueKind.Number:
+                // Keep the original JSON numeric literal, without rounding through a CLR number.
+                return JsonValue.Create(element.Clone());
+            case JsonValueKind.True:
+                return JsonValue.Create(true);
+            case JsonValueKind.False:
+                return JsonValue.Create(false);
+            case JsonValueKind.Null:
+                return null;
+            default:
+                throw new JsonException($"Unsupported JSON value kind: {element.ValueKind}.");
+        }
     }
 
     public static bool TryReadBlob(string sessionDir, string sha256, out byte[] bytes, out string contentType, out string fileName)

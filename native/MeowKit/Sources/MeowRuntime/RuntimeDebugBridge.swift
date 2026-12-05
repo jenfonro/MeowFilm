@@ -198,6 +198,8 @@ extension RuntimeHTTPClient {
             return (mod, op)
         }
         let contractPrefixes: [(prefix: String, module: String)] = [
+            ("film.playback.", "film"),
+            ("pan.runtime.", "pan"),
             ("music.platform.", "music-platform"),
             ("music.script.", "music"),
             ("cat.script.", "cat"),

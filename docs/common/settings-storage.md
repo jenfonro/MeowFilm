@@ -35,17 +35,41 @@ iOS 原生客户端、Windows 原生客户端及同一 App 内的 Node 运行器
 
 ## Owner 与并发写入
 
+影视设置的七个规范 owner key 为 `cat.sources`、`pan.accounts`、`tmdb`、`douban`、`film.rules`、`film.preferences`、`film.video-sources`；键名不带版本后缀。
+
 | 数据类别 | 目标库 | 唯一业务 owner | 可写参与方与协作 |
 | --- | --- | --- | --- |
-| 通用和平台设置 | `data` | 端侧原生设置 owner | UI 直接写 `data` 库；Node 只取得 capability 授予的块读取/有限字段更新。设置事务成功后可通知当前运行器重新读取，通知不承载设置值 |
-| TMDB／豆瓣设置与元数据缓存 | 设置→`data`；缓存→`cache` | 设置归端侧或独立运行器 owner；缓存归 Node metadata owner | App 注入模式由客户端写 `data` 库设置表，运行器读取；运行时元数据缓存由运行器 cache owner 写 `cache` 库 `metadata_cache_*` |
-| 网盘凭据 | `data` | 原生 Pan credential owner | UI 原生保存，Node 登录/刷新后经 provider 单项 revision CAS 回写。换号、撤销与自动刷新在对应业务事务中校验账号及行 revision |
+| 通用和平台设置 | `data` | 端侧原生设置 owner | iOS、Windows 与 Node 直接读取同一 SQLite；UI 写设置后向运行器发送仅含块名和可选细分目标的变更通知，驱动定向更新，不做全局重载 |
+| TMDB／豆瓣设置与元数据缓存 | 设置→`data`；缓存→`cache` | 设置归端侧或独立运行器 owner；缓存归 Node metadata owner | App 模式由客户端写 `data` 库设置表，运行器读取；运行时元数据缓存由运行器 cache owner 写 `cache` 库 `metadata_cache_*` |
+| 网盘凭据 | `data` | 原生 Pan credential owner | UI 原生保存，Node 登录/刷新后经 provider 单项 revision CAS 回写；`pan_accounts` 行 CAS 与 `owner_revisions('pan.accounts')` 递增同处原子事务 |
 | 音乐账号凭据与详情缓存 | 凭据→`data`；详情缓存→`cache` | 原生账号 owner | Node 执行外部认证/刷新配方但不另存账号；原生 owner 对同一 SQLite 行提交并发布授权 lease。外部 JSON 账号导出仍由用户显式触发 |
 | 运行器脚本安装/私有数据 | `data` | 每个脚本/runtime owner | 运行器持有安装关系、每键 typed KV 与源码身份；宿主 private volume 文件 API 只代表第三方脚本自管文件，不等于其业务 JSON 成为数据库 payload |
 | 音乐/影视/小说持久业务 | `data` | 对应平台业务 owner | 共享 SQLite 强类型事务入口，不保留 JSON-AST 投影或整表回读 Diff |
 | 可重建展示/媒体/取址/首页缓存 | `cache` | 对应平台缓存 owner | 独立写 `meowfilm-cache.sqlite3`，按表大小/TTL/owner policy 回收，不与永久业务争抢写锁或检查点，不另设文件 JSON cache store |
 
 SQLite 写事务序列化物理修改；跨 owner 的 stale-write 防护由 `owner_revisions(owner TEXT PRIMARY KEY NOT NULL, revision INTEGER NOT NULL CHECK (revision >= 1))` 纯整数 CAS 与具体行 revision 实现。不得用全库一个共享内存快照覆盖其他 writer；禁止跨文件双写和把两个 owner 合并成一个无边界 writer。仅已授权 owner 可获得对应 repository/capability；这是应用层权限，不声称 SQLite 表级 ACL。
+
+`PanStore.update` 在一个 `BEGIN IMMEDIATE` 事务中按 provider、`account_revision` 和 `row_revision` 执行行 CAS，推进 `row_revision`，随后原子递增 `owner_revisions('pan.accounts')` 并返回目标单行；任何失败回滚整笔事务。owner revision 使用 `INSERT ... ON CONFLICT ... revision=revision+1`，不预读、不重试。账号替换推进 account revision，自动刷新保持账号身份；CAS 冲突后只重读目标 provider 并返回 `STALE_ACCOUNT`，不覆盖新账号。
+
+## 共享设置直读与变更通知
+
+Windows C#、iOS Swift 和 Node 使用各平台本机 `<dataRoot>/storage-v1/meowfilm-data.sqlite3` 中相同的 typed 关系作为设置事实源，通过独立连接与 WAL 读写分离协作。App 模式由原生宿主初始化双库，Node 以 `storageInitialize: false` 打开并校验，不经启动通道传输设置快照。两台设备不共享数据库文件。
+
+| `owner_revisions.owner` | 关系 | App 中的写入所有权 |
+| --- | --- | --- |
+| `cat.sources` | `cat_settings`、`cat_providers`、`cat_mappings`、`cat_mapping_aliases`、`cat_scripts` | 原生写入来源意图；Node 直读并与 `cat_installations(mode='native')` 安装事实合并，安装事实归 `cat.native` |
+| `pan.accounts` | `pan_accounts` | 原生手动保存／清空；Node 扫码及刷新凭据按账号与行 revision CAS 回写 |
+| `tmdb` | `tmdb_settings` | 原生写入，Node 直读 |
+| `douban` | `douban_settings` | 原生写入，Node 直读 |
+| `film.rules` | `film_rule_groups`、`film_rules` | 原生写入；Node 将 `overridden=1` 的组与内置规则合并编译 |
+| `film.preferences` | `film_preferences`、`film_preference_items` | 原生写入；Node 读取选源策略 |
+| `film.video-sources` | `film_video_sources`、`film_video_actions`、`film_video_methods`、`film_video_probe_steps` | 原生写入；Node 读取配置并按当前猫源启用状态筛选 |
+
+七块 key 均不带版本后缀。`film.video-sources` owner revision 为 0 表示尚未初始化，此时运行器枚举启用且就绪的猫源站点；初始化后的配置行保留原始内容，在读取可用源时按最新 `catEnabled` 动态过滤，停用再启用猫源不会丢失已有视频源设置。
+
+装配以 `configurationOwner: 'native' | 'runtime'` 显式选择设置所有权。App 使用 `native`，独立运行器使用 `runtime` 和独立 schema；App 模式的猫源意图、网盘手动设置、元数据、影视规则和偏好 HTTP 写接口返回 `PERMISSION_DENIED`。iOS 书源仍单独使用 `sourceConfigurationOwner: 'runtime'`，Windows 书源使用 `native`。
+
+原生保存完成后，通过 `POST /v1/settings/changed` 发送块名及细分目标，不发送设置值、密码、Cookie 或 Token。具体字段与绑定行为以 [HTTP 通知契约](../runtime/runtime-bridge.md#设置变更通知) 为唯一来源。普通保存与运行器应用分别结算，通知失败不回滚已提交值；未启动时不为通知启动运行器，下次启动直接读取最终关系行。需要同步猫源状态的操作等待单次通知发布屏障后再读取状态，不重复发送仓储通知。通知仅更新受影响的设置与绑定逻辑，不执行全局重载；设置修改不打断已发出的普通短请求，新请求使用新配置。账号切换／失效仍按账号所有者完成权限撤销与物理排空。
 
 ## 事务、耐久与故障
 
@@ -63,6 +87,6 @@ SQLite 写事务序列化物理修改；跨 owner 的 stale-write 防护由 `own
 - 空间不足、只读、锁竞争、I/O、损坏、并发冲突与约束冲突以稳定错误分类返回；业务记录损坏不得伪装为空配置。缓存可按所属表的明确边界重新生成，且 `meowfilm-cache.sqlite3` 异常不得破坏或删除永久数据库 `meowfilm-data.sqlite3`。
 - 真实性能须用目标设备、正式平台 driver 和代表性数据验证；schema、编译或内存 driver 测试不证明设备 I/O 时延。
 
-端侧数据库结构、driver、启动生命周期与已实测行为分别见 [iOS 存储](../ios/storage.md)、[Windows 本地存储](../windows/protected-storage.md)；运行器所需的配置投影和私密通道见 [Runtime bridge](../runtime/runtime-bridge.md)。
+端侧数据库结构、driver、启动生命周期与已实测行为分别见 [iOS 存储](../ios/storage.md)、[Windows 本地存储](../windows/protected-storage.md)；运行器的启动通道和具体变更通知见 [Runtime bridge](../runtime/runtime-bridge.md)。
 
 普通开库只核对当前数据库身份、schema hash 与连接配置，不执行全库 `foreign_key_check` 或业务关系扫描；写事务启用外键约束，所选业务关系在实际消费处解析。

@@ -347,10 +347,7 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
   }
   async function invalidateInterception({ signal, canSchedule } = {}) {
     return execute([{ domain: 'cat.interception' }], { signal, canSchedule }, async (_ownedSignal, checkSchedule) => {
-      const selected = [...pending].filter(work => work.dependencies.some(dep => dep.kind === 'pan-interception'));
-      for (const work of selected) work.controller.abort();
       await cache.invalidate(entry => entry.dependencies?.some(dep => dep.kind === 'pan-interception'));
-      await Promise.allSettled(selected.map(work => work.done));
       checkSchedule();
     });
   }
@@ -935,10 +932,9 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
     const selected = [...pending].filter(work => work.dependencies.some(matches));
     debug?.emit({ level: 'info', cat: 'film-catalog', sub: 'film.data', event: 'data.invalidate',
       data: { scope, abortedJobs: selected.length } });
-    for (const work of selected) work.controller.abort();
     const drained = cache.invalidate(entry => entry.dependencies?.some(matches));
     const disk = metadataCache.invalidate(matches);
-    const results = await Promise.allSettled([drained, disk, ...selected.map(work => work.done)]);
+    const results = await Promise.allSettled([drained, disk]);
     for (const result of results.slice(0, 2)) if (result.status === 'rejected') throw result.reason;
   }
   function close() {

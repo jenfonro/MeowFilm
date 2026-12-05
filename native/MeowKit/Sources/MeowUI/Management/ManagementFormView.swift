@@ -6,6 +6,7 @@ import UIKit
 @MainActor
 public final class ManagementFormView: UIScrollView, PageThemeable {
     public let fields = UIStackView()
+    weak var interactiveBackOwner: PageViewController?
     private lazy var fieldsTop = fields.topAnchor.constraint(equalTo: contentLayoutGuide.topAnchor, constant: 12)
     private var themeables = ThemeableRegistry()
     private var checkRows: [(row: UIStackView, spacer: UIView)] = []
@@ -101,6 +102,7 @@ public final class ManagementFormView: UIScrollView, PageThemeable {
             text.addAction(UIAction { [weak text] _ in changed(text?.text ?? "") }, for: .editingChanged)
             input = text
         }
+        interactiveBackOwner?.registerInteractiveBackExclusion(input)
         let section = SettingsInputSection(title: label, input: input)
         section.spacing = boxedInputs ? 8 : 5
         section.isLayoutMarginsRelativeArrangement = true

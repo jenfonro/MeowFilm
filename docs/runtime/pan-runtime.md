@@ -54,19 +54,17 @@ await runtime.close();
 
 五个 provider 均支持 `refresh`。Cookie-only 账号使用只读账号接口检测，不列分享、不转存；支持密码或 token 的账号按其协议刷新。天翼只有 Cookie 时也可检测；用户名与密码仍用于普通登录，不绕过验证码。本地保存凭据不等于验证成功；需要验证时显式刷新，只有真实在线回执才报告已验证。
 
-运行器 standalone owner 和 App 注入模式均使用同一 SQLite schema 的 `pan_accounts` 行（配合 `owner_revisions` 的 `pan.accounts` owner CAS）；App 模式原生 UI 直接写 `pan_accounts` 对应 provider 行，Node 扫码／刷新只能经受信 provider revision CAS 回写当前账号。凭据为所属关系字段内的纯明文值，不使用 DPAPI、Keychain、应用层加密或第二凭据库。每个 provider 的 account revision、row revision 和凭据在同一事务提交。RPC、上游响应和显式用户账号导入／导出仍可使用 JSON，但内部不生成 `accounts.json`，不把整份账号 JSON 存入数据库。
+运行器 standalone owner 和 App 模式均使用同一 SQLite schema 的 `pan_accounts` 行（配合 `owner_revisions` 的 `pan.accounts` owner CAS）；App 模式原生 UI 直接写 `pan_accounts` 对应 provider 行，Node 扫码／刷新只能经受信 provider revision CAS 回写当前账号。凭据为所属关系字段内的纯明文值，不使用 DPAPI、Keychain、应用层加密或第二凭据库。每个 provider 的 account revision、row revision 和凭据在同一事务提交。RPC、上游响应和显式用户账号导入／导出仍可使用 JSON，但内部不生成 `accounts.json`，不把整份账号 JSON 存入数据库。
 
 手动换号／clear 撤销旧代次的进行中网络、登录和文件引用，旧结果不得覆盖新配置。自动刷新只 patch 当前代次，轮换凭据持久化成功后才报告成功。
 
 aggregate 装配还将该 owner 的账号变更连接到 Cat 管理同步：保存、扫码确认、刷新／轮换及清除后主动安排；原生 owner 重读及脚本新 generation 同样同步当前事实。此同步与五盘接管开关独立，脚本管理保存失败不回滚本端账号提交。只有脚本实际支持的管理协议、字段和端点才会接收凭据，并以脚本管理 HTTP 成功回执为准判定写入完成；不支持与失败分别报告，未配置过的空账号不擦除脚本自行管理的账号。同账号代次的凭据轮换不会因脚本同步而取消内置 pan 的请求或媒体；真实换号／退出仍按账号 revision 撤销旧权限。同步完成状态及缓存／关闭边界见 [Cat 管理同步](cat-script-runtime.md#管理同步与生命周期)。
 
-### 原生凭据 store
+### 共享账号读取与变更
 
-`createPanService`／`createPanRuntimeModule` 可接收受信 typed `store`，提供 `read/write/close` 和可选 `reload`；注入后不会建立第二份账号存储。`settingsChanged()` 通过串行变更边界重读同一原生 owner，撤销旧账号代次的请求、登录及引用。
+`createPanService`／`createPanRuntimeModule` 接收 `dataRoot`、`openDatabase` 和 `configurationOwner: 'native' | 'runtime'`，通过 `PanStore` 直接访问 `pan_accounts`。App 使用 native 所有权，HTTP `settings.set/clear` 返回 `PERMISSION_DENIED`；扫码及刷新仍由运行器执行，并以单行 CAS 和 owner revision 同事务写回，详见[共享存储](../common/settings-storage.md#owner-与并发写入)。
 
-重读时仅撤销 revision 或凭据材料发生变化的账号，不因坏兄弟中止健康账号；坏根／读取失败则撤销依赖该文档的进行中操作，并等待后续有效通知恢复。CAS 冲突仍重读最新文档、向原请求返回 `STALE_ACCOUNT`，不自动重试覆盖。原生 capability 传递当前业务值和 revision；数据库使用 typed fields，不经 JSON 文档 clone 作为持久边界。
-
-`settings.set/clear` HTTP 接口仍保留，但实际写入也必须经过 supplied store；它们不绕过原生 CAS。iOS／Windows 普通页面直接调用原生 owner，运行器通过私密 `pan.accounts` 单 provider CAS 写回扫码及刷新所得凭据。新凭据持久化成功才发布 confirmed／refreshed；手动换号、清除或其他块内容变化导致provider 的 account／row revision 冲突时，旧请求不能覆盖新值。共同规则见[原生设置契约](../common/settings-storage.md#owner-与并发写入)，iOS 私密能力见[存储](../ios/storage.md)，Windows 接线见[原生设置](../windows/native-settings.md#网盘凭据回写)。
+`settingsChanged(change)` 根据可选 `providers` 仅读取目标账号，缺省时在块内比较差异；只有实际变化的账号触发关联更新。内存账号与 credentials 为不可变快照，同一账号的 Cookie 轮换保持 account revision，真实换号／清除撤销旧权限并排空操作。`ctx.updateCredentials` 在串行变更队列内基于最新凭据计算补丁，避免并发 Cookie 回写覆盖。CAS 冲突只重读目标 provider 后报告 `STALE_ACCOUNT`，不重试覆盖；confirmed／refreshed 只能在持久化成功后发布。
 
 ## 分享与播放
 
@@ -103,7 +101,7 @@ aggregate 装配还将该 owner 的账号变更连接到 Cat 管理同步：保�
 
 百度、夸克和 UC 默认扫码，可切换手动 Cookie；其余 provider 按其凭据字段手动登录。手动输入只持有当前浮层草稿，不读取或回显已有秘密，提交采用账号配置的整份替换语义。二维码 `url` 使用客户端二维码编码能力，`image` 解码运行器交付的 data URI，不套用音乐平台的域名约束。
 
-Windows 表格直接读取原生设置，不自动请求 refresh，手动提交与退出等待原生 CAS 回执；二维码及显式验证仍调用运行器，配置读取不显示顶部进度条。页面及单行操作代次隔离迟到结果，关闭浮层不清除已保存账号；保护与回写见[原生设置](../windows/native-settings.md#网盘凭据回写)。
+Windows 表格直接读取原生设置，不自动请求 refresh，手动提交与退出等待原生 CAS 回执；二维码及显式验证仍调用运行器，配置读取不显示顶部进度条。页面及单行操作代次隔离迟到结果，关闭浮层不清除已保存账号；保护与回写见[原生设置](../common/settings-storage.md#owner-与并发写入)。
 
 iOS 的 `PanAccountService(document:request:)`／`PanAccountService(document:connection:)` 直接读取原生配置；`providers/accounts/replace/clear` 不请求运行器，页面进入不自动 refresh。已有凭据但无匹配当前内容的在线观察显示「未验证」，不把 configured 当作 signedIn。手动保存及退出在原生事务完成后结算，不等待验证或旧在线工作排空；扫码、显式刷新仍请求运行器，离线真实失败。关闭浮层不清除已保存账号，手动保存完成不冒充扫码 confirmed。文件保护与状态接线见[iOS 设置](../ios/film-settings.md#网盘账号)。
 

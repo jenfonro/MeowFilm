@@ -5,13 +5,12 @@ import { createStorageHost } from '@meowfilm/storage';
 import { createAppRuntime, closeModulesInOrder } from './bootstrap.mjs';
 import { createNodeDebug, parseDebugHandshake, serializeDebugError } from './debug.mjs';
 import { assembleAppModules } from './entry.mjs';
-import { createNativeSettings } from './native-settings.mjs';
 
 const DEBUG_ERROR_SYMBOL = Symbol.for('meowfilm.platformBootstrapDebug');
 
 function parseChannelConfiguration(bytes, { expectedSessionId } = {}) {
   const value = decodeJSONValue(bytes);
-  if (value === null || typeof value !== 'object' || Array.isArray(value) ||
+  if (value === null || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !['sessionId', 'dataRoot', 'debug'].includes(key)) ||
       !Object.hasOwn(value, 'sessionId') ||
       !Object.hasOwn(value, 'dataRoot') ||
       typeof value.dataRoot !== 'string' || !isAbsolute(value.dataRoot)) {
@@ -33,7 +32,7 @@ function parseChannelConfiguration(bytes, { expectedSessionId } = {}) {
 
 /**
  * Shared private-channel bootstrap used by both iOS (socketpair) and Windows (Named Pipe).
- * Protocol: one JSON configuration line in, optional coalesced native-settings frames,
+ * Protocol: one JSON configuration line in,
  * one JSON ready line (`{ protocol, baseUrl }`) out, then lifetime EOF/error drain.
  */
 export async function startRuntimeOnChannel(stream, {
@@ -54,7 +53,7 @@ export async function startRuntimeOnChannel(stream, {
   const sub = `${platform}.bootstrap`;
   let debug = null;
   let activeSessionId = expectedSessionId;
-  let runtime, assembling, startingRuntime, settings, closing, stopError, storageHost;
+  let runtime, assembling, startingRuntime, settingsChanged, closing, stopError, storageHost;
   let started = false, stopped = false, configured = false;
   let length = 0, chunks = [];
   let acceptConfig, rejectConfig, rejectStopped;
@@ -91,7 +90,6 @@ export async function startRuntimeOnChannel(stream, {
     log('info', 'bootstrap.close.begin', activeSessionId ? { sessionId: activeSessionId } : undefined);
     closing = (async () => {
       try {
-        settings?.abortPending();
         const assembled = await assembling?.catch(() => null);
         await startingRuntime?.catch(() => {});
         if (runtime) await runtime.close();
@@ -99,7 +97,7 @@ export async function startRuntimeOnChannel(stream, {
           await closeModulesInOrder(assembled.modules, { debug });
         }
       } finally {
-        try { settings?.close(); await storageHost?.close(); }
+        try { await storageHost?.close(); }
         finally {
           stream.off('data', data);
           stream.off('end', ended);
@@ -141,11 +139,7 @@ export async function startRuntimeOnChannel(stream, {
 
   const data = bytes => {
     if (stopped) return;
-    if (configured) {
-      if (!settings) stop('INVALID_REQUEST');
-      else settings.accept(bytes);
-      return;
-    }
+    if (configured) { stop('INVALID_REQUEST'); return; }
     const newline = bytes.indexOf(10);
     if (newline === -1) {
       chunks.push(bytes); length += bytes.length;
@@ -165,15 +159,10 @@ export async function startRuntimeOnChannel(stream, {
         log('info', 'bootstrap.configured', {
           sessionId: value.sessionId,
           dataRoot: value.dataRoot,
-          nativeSettings: value.nativeSettings === true,
           debug: debug.getConfig(),
         });
       }
-      if (value.nativeSettings === true) settings = createNativeSettings(stream, stop, { debug });
-      if (remainder.length > 0) {
-        if (!settings) throw new BridgeError('INVALID_REQUEST');
-        settings.accept(remainder);
-      }
+      if (remainder.length > 0) throw new BridgeError('INVALID_REQUEST');
       acceptConfig(value);
     } catch (error) {
       log('error', 'bootstrap.config.invalid', activeSessionId ? { sessionId: activeSessionId } : undefined, { error });
@@ -201,21 +190,18 @@ export async function startRuntimeOnChannel(stream, {
       target: platform,
       observer: debug,
     });
-    if (settings) {
-      await Promise.race([settings.initialize(), interrupted]);
-      if (stopped) throw stopError;
-    }
     recordStage('assembly');
     assembling = assembleAppModules({
       dataRoot: configuration.dataRoot,
       openDatabase: storageHost.openDatabase,
-      settings,
+      configurationOwner,
       debug,
       platform,
       sourceConfigurationOwner,
       onStage: recordStage,
     });
-    const { modules, settingsChanged } = await Promise.race([assembling, interrupted]);
+    const { modules, settingsChanged: onSettingsChanged } = await Promise.race([assembling, interrupted]);
+    settingsChanged = onSettingsChanged;
     if (stopped) throw stopError;
     runtime = createAppRuntime({
         product,
@@ -223,7 +209,7 @@ export async function startRuntimeOnChannel(stream, {
         debug,
         storageHost,
         modules,
-        ...(settings && settingsChanged ? { settingsChanged } : {}),
+        ...(settingsChanged ? { settingsChanged } : {}),
       });
     recordStage('listen');
     startingRuntime = Promise.resolve(runtime.start());

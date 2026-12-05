@@ -6,16 +6,18 @@
 CatNode／source／pan／TMDB／豆瓣模块，借用经装配期窄端口（`ready` 与固定操作集，不暴露模块表或方法名），负责规则、搜索聚合、匹配、候选排序、会话、数据缓存、
 历史、人工匹配、错误片源屏蔽、偏好及稳定内容身份注册。业务不连接 meowfilm-server 的登录、
 数据库或播放 API。收藏仍由现有客户端 owner 保存。规则执行与业务会话归 Node；
-规则配置及偏好的存储归属依是否注入原生设置区分。
+规则配置及偏好的存储归属由 `configurationOwner: 'native' | 'runtime'` 明确区分。
 
 TMDB 有效查询归一化 `tmdbQuery` 归 `apps/runtime/modules/metadata/tmdb-query.mjs`，由装配注入 `PlaybackData`。网盘分享解析、媒体清单纯函数与 NFKC 来自 `@meowfilm/runtime-bridge`。
 
-未注入 `nativeSettings` 时，影视规则、偏好、历史、人工匹配和屏蔽由 `packages/film-playback` 的 Node owner 写入唯一 SQLite 数据库中的 typed 关系；规则、偏好、library 各按所属 owner revision/CAS 更新。每条历史与成员关系独立存储，分页读取不要求整库 JSON 物化。schema 不匹配或数据库损坏返回明确存储错误，不写入空库。
+`configurationOwner: 'runtime'` 时，影视规则、偏好、历史、人工匹配和屏蔽由 `packages/film-playback` 的 Node owner 写入唯一 SQLite 数据库中的 typed 关系；规则、偏好、library 各按所属 owner revision/CAS 更新。每条历史与成员关系独立存储，分页读取不要求整库 JSON 物化。schema 不匹配或数据库损坏返回明确存储错误，不写入空库。
 
-注入 `nativeSettings` 后，规则与偏好由原生设置 owner 写入其 typed 关系；Node 仅读取被授权快照，不另存第二份规则或偏好。影视业务资料库仍由 Node owner 持有历史、人工匹配、屏蔽及点映选择关系。
+`configurationOwner: 'native'` 时，规则与偏好由原生设置 owner 写入其 typed 关系；Node 经 `openDatabase` 直接读取同一 SQLite 关系，不另存第二份规则或偏好。影视业务资料库仍由 Node owner 持有历史、人工匹配、屏蔽及点映选择关系。
 普通原生保存与按块通知见[共同契约](../common/settings-storage.md)，iOS 设置及保护
-见[存储](../ios/storage.md#数据模型与-owner)，Windows 接线见[原生设置](../windows/native-settings.md)。
-HTTP `settings.set` 及规则写入在注入模式返回 `PERMISSION_DENIED`，不形成第二个配置写 owner。
+见[存储](../ios/storage.md#数据模型与-owner)，Windows 接线见[原生设置](../common/settings-storage.md)。
+HTTP `settings.set` 及规则写入在 native 所有权模式返回 `PERMISSION_DENIED`，不形成第二个配置写 owner。
+
+`settingsChanged(change)` 按块更新：规则只重读并编译目标 groups；偏好先重读策略再更新会话；视频源重读配置；猫源先完成发布屏障再刷新 `catEnabled` 与网盘接管。视频源保存原始配置行，`liveSources()` 才按当前猫源启用和就绪状态动态过滤，因此重新启用猫源即可恢复其已有视频源。owner revision 为 0 时自动枚举可用猫源站点。设置变更仅影响后续请求与配置消费，不取消已在途普通短请求。
 
 双端 aggregate entry 显式装配九个模块（顺序见[音乐平台运行器](music-platform.md)）；film 在构造时消费显式窄端口；变更前后比较真实 generation／revision，再通知数据、会话及媒体 owner 撤权。
 失败回执不证明磁盘变更回滚；仅展示名称变化不使有效媒体失效。
@@ -95,8 +97,8 @@ iOS `FilmPlaybackChapterModel` 与 Windows `FilmPlaybackClient` 借用现有 Run
 
 ### 规则与搜索
 
-无原生注入时，规则文档由 `createFilmRulesService` 唯一读写，默认初始化、保存、恢复及清除
-均通过同一 owner。注入时此服务只消费当前原生快照；`rules.get`、默认值及预览仍可读取，
+runtime 所有权模式下，规则文档由 `createFilmRulesService` 唯一读写，默认初始化、保存、恢复及清除
+均通过同一 owner。native 所有权模式下此服务直读当前共享关系；`rules.get`、默认值及预览仍可读取，
 `rules.set/group.set/restore/clear` 拒绝写入。iOS 的普通读取、分组保存、默认值与纯文本
 规范化在原生完成，不经这些 HTTP 写入方法；正则编译／执行仍只在 Node。
 分组接口的 `group` 为 `episodeClean`／`episode`／`season`／`movie`／`search`，分别对应
@@ -104,7 +106,7 @@ iOS `FilmPlaybackChapterModel` 与 Windows `FilmPlaybackClient` 借用现有 Run
 净化组 `rules` 是字符串数组，匹配组是 `{pattern,replace,flags}` 数组。空数组表示清空该组。
 组预览的 `request.section` 须与组一致（`episodeClean` 对应 `episode`）；关联的另一剧集组
 只取 Node 已保存配置，客户端其他组草稿不参与。分组保存仅归一化本组，其他组原样保留；
-写入失败不发布新快照。未注入模式的 `rules.set`／`rules.restore` 保留整份提交语义。
+写入失败不发布新快照。runtime 所有权模式的 `rules.set`／`rules.restore` 保留整份提交语义。
 Windows 页面整份草稿由原生服务提交，不调用这两个运行器写入方法。
 保存仅投影当前定义的规则字段；预览和识别直接消费实际使用的规则组，不在调用前或
 每次复用不可变快照时重新校验整棵规则树。未使用的组、查询及普通扩展不阻断本次计算；
@@ -127,7 +129,7 @@ Node 执行快照的 `revision` 包含共享 QuickJS-NG 0.18.0／Unicode 身份�
 
 ### 关键字固定会话、智能列表与四阶段智能播放
 
-- **自包含视频源与映射读取**：运行器通过 `nativeSettings` 的 `film.video-sources` 与 `cat.sources` 块实时读取启用视频源、搜索开关、排序、聚合封面站点与网盘别名映射（`mappings`），客户端不再在 `search.open`／`session.open` 上传 `sources`、`installationId`、`generation`、`cacheEntries` 或爬虫 `raw` 行。
+- **自包含视频源与映射读取**：运行器在 native 所有权模式下直接读取 SQLite 中 `film.video-sources` 与 `cat.sources` 对应关系，取得启用视频源、搜索开关、排序、聚合封面站点与网盘别名映射（`mappings`），客户端不再在 `search.open`／`session.open` 上传 `sources`、`installationId`、`generation`、`cacheEntries` 或爬虫 `raw` 行。
 - **统一作品身份与固定关键字会话**：作品持久身份统一为 `targetId = "work:<sessionKey>"`（以净化后标准作品词 `keyword` 锚定），历史、人工匹配、错误片源屏蔽与点映偏好全部绑定该主键。会话以内存容量 LRU 管理，最多保留 24 个脱离活跃态的会话，并在新会话准入或脱离活跃态时同步淘汰；离开播放页解绑媒体租约并即时释放清洗流；TMDB 与豆瓣作为会话元数据槽位挂载。搜索页与播放会话共用 `data.search(source, query, page)` 缓存与 in-flight 合并；从搜索词 `Q1` 进入关键词为 `Q2` 的卡片时，`Q1` 已缓存结果以 `attachedDisplayOnly` 挂入 `sourceMenu` 供展示切换，而 `search.more` 按 `Q2` 扩搜。
 - **未配置免请求与豆瓣游客态边界**：未配置 TMDB 时跳过官方 TMDB 请求；未配置豆瓣 Cookie（游客态）时仅允许对携带豆瓣 ID 的入口卡片调用 `/rexxar/api/v2/{movie|tv}/{id}` 读取简介与 `episodes_count`（生成 `1..N` 剧集列表，不复制主剧简介到单集，单季剧默认归第 1 季，单独第 2 季初始化至首个可用季集），绝不调用 `searchDouban`。当可用视频源与人工匹配源均为 0 时，发布 `noSources: true` 与 `error: "NO_VIDEO_SOURCES"`（双端统一显示 `暂无可用视频源`）。
 - **单次识别复用与网盘凭据边界**：每个站点结果按签名经 `ensureRecognized` 执行一次识别并缓存不可变快照，浏览、`智能列表`、切集与智能播放共用同一结果，切集不清空 `session.candidates`。`pan-list` 保持 5 分钟鉴权凭据 TTL 与站点作用域；客户端快照绝不暴露 `fileId`/`stoken`/`fileToken` 等网盘凭据，真正取流时凭据按 data owner 的有效性判定处理。
@@ -136,7 +138,7 @@ Node 执行快照的 `revision` 包含共享 QuickJS-NG 0.18.0／Unicode 身份�
 
 资料库启动不预检全部控制记录的业务语义；普通更新只校验实际新增或修改的记录，未改的坏兄弟保留原存储行，实际选用坏记录仍明确失败。history、manual、block、group 与偏好输入只投影已有 typed 字段，普通扩展不拒绝操作，也不进入永久存储；人工匹配保存省略的分享口令、季提示和来源字段按本次选择清空。
 
-资料库和元数据缓存采用关系表、typed columns 与有序子关系，单次变更只更新所属实体和关系；metadata owner 保留上游扩展需要的 typed value-tree，不保存完整 JSON 文档。原生配置注入时只使用原生 owner 的偏好事实，缓存与收藏仍按各自 owner 管理。
+资料库和元数据缓存采用关系表、typed columns 与有序子关系，单次变更只更新所属实体和关系；metadata owner 保留上游扩展需要的 typed value-tree，不保存完整 JSON 文档。native 所有权模式下只使用原生 owner 的偏好事实，缓存与收藏仍按各自 owner 管理。
 
 source 包含 `key,engine:'cat'|'source',installationId,siteId,generation,name`；
 portable source 另带 `revision`。原始详情、线路、集数标识保留 string／安全整数

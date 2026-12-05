@@ -24,7 +24,7 @@ iOS 专属双库关系模式按数据库角色与职责分层位于 `packages/st
 | 数据 | 目标库 | 唯一 owner 与存储 |
 | --- | --- | --- |
 | UI 外观、音量、搜索、播放器与影视偏好 | `data` | 对应原生设置 owner 写永久库共享表（`music_appearance` / `ios_music_appearance_extras`、`playback_volume`、`music_search_*`、`ios_film_player_preferences`）；不使用 UserDefaults JSON 持久化 |
-| 影视规则、猫源设置、TMDB／豆瓣设置、网盘账号 | `data` | `FilmSettingsRepository` 与 `PanSettingsStore` 直接提交 typed rows 与 revision；受信 Node 只经 `MeowfilmNativeSettings.access` 投影获得所需设置能力，在线网盘登录／刷新以 provider revision CAS 回写同一账号行 |
+| 影视规则、猫源设置、TMDB／豆瓣设置、网盘账号 | `data` | `MeowfilmResources` 直接持有 `FilmSettingsRepository`，提交 typed rows 与 revision；Node 直接读取相同 SQLite 关系，在线网盘登录／刷新以 provider revision CAS 回写同一账号行 |
 | 小说书架、进度、变量、阅读设置、净化规则与影视收藏／影视源 | `data` | iOS 原生业务 owner 写永久库共享关系表（`novel_*`、`film_favorites`、`film_source_*`、`film_video_*`） |
 | 音乐账号、歌曲、来源、上下文、队列、历史、播放反馈设置与出站箱 | `data` | 音乐原生 owner 写永久库音乐关系表（`music_songs`、`music_play_contexts`、`ios_music_feedback_settings`、`ios_music_*`）；Node 执行外部配方，不持久化第二份账号或歌曲事实 |
 | 歌曲调色板、图片索引、在线歌词、高潮缓存、音频文件/URL 缓存、来源发现与首页快照 | `cache` | 对应缓存 owner 写缓存库（`cached_images`、`cached_music_lyrics*`（共享 `cached_music_lyric_lines` 含 `romanization` 列）、`cached_music_chorus`、`ios_music_song_palettes`、`ios_music_audio_*`、`ios_music_source_discovery*`、`ios_music_home_*`） |
@@ -34,9 +34,11 @@ iOS 专属双库关系模式按数据库角色与职责分层位于 `packages/st
 | 用户主动导入／导出的交换文件 | 外部文件 | 由用户选择的文件流程处理；JSON 是允许的外部交换格式，不是内部数据库 payload |
 | 第三方脚本私有卷 | 外部文件 | 由脚本及宿主现有文件 capability 管理；格式由第三方决定，应用不扫描或禁止其自管 JSON |
 
-原生设置提交和运行器应用是两个独立结果。设置页写入成功不等待网络、脚本装载或运行器通知；正在运行的 owner 收到不携带值的变更通知后，重新读取永久库中的最新行。SQLite WAL 事务串行化物理写入并天然保证原子性；业务 stale-write 通过纯整数 `owner_revisions` CAS 与具体行 revision 判定，不以整库内存快照覆盖其他 writer。受信 capability 限制可写 owner 和字段，但 SQLite 本身不提供表级应用 ACL。
+原生设置提交和运行器应用是两个独立结果。普通设置保存成功不等待网络或脚本装载；需要同步猫源状态的操作在本地提交后等待单次通知发布屏障；正在运行的 owner 收到不携带值的变更通知后，重新读取永久库中的最新行。SQLite WAL 事务串行化物理写入并天然保证原子性；业务 stale-write 通过纯整数 `owner_revisions` CAS 与具体行 revision 判定，不以整库内存快照覆盖其他 writer。受信 owner 契约限定可写关系和字段，但 SQLite 本身不提供表级应用 ACL。
 
 凭据与所属业务同库、同事务，以明文 typed fields 保存于 `meowfilm-data.sqlite3`。当前设计不使用 Keychain 凭据副本、应用层加密、密钥文件或解锁口令。系统沙盒权限、账号 owner 授权、撤销、HTTPS 与日志脱敏仍生效。
+
+`FilmSettingsRepository` 以具体 `RuntimeSettingsChange` 通知 `RuntimeSession`，后者对当前已连接或正在启动的会话发送 `POST /v1/settings/changed`；不为离线通知新建运行器。共享的七块 owner key 与关系映射见[共享存储契约](../common/settings-storage.md#共享设置直读与变更通知)，iOS 同样使用 `film.video-sources`。猫源管理等待一次通知发布后再同步状态；纯客户端偏好和测速结果不产生运行器通知。
 
 ## 事务、性能与生命周期
 
@@ -53,7 +55,7 @@ JSON 仍用于 HTTP、运行器私密 IPC、脚本 API、源码／构建元数�
 
 ## 本机数据清除
 
-显式清除先持久记录重置请求、立即发起本代业务和运行器停止并显示需重新打开应用，不等待后台释放才返回操作；实际删除仅在下一次冷启动、任何数据库或 Node owner 创建前执行，不在前台恢复时删除。删除覆盖应用自有数据根（含其内脚本私有卷），不会调用云端删除或触碰外部文件及其他应用数据。清除不是数据库格式不匹配时的恢复方式；损坏或旧格式不会被自动当作空库删除。
+显式清除先持久记录重置请求，再完整等待音乐、小说、影视、存储与 `RuntimeSession.close()` 物理排空，最后切换 `.restartRequired`；`reset_user_data` 调试动作也在该顺序完成后才返回回执；实际删除仅在下一次冷启动、任何数据库或 Node owner 创建前执行，不在前台恢复时删除。删除覆盖应用自有数据根（含其内脚本私有卷），不会调用云端删除或触碰外部文件及其他应用数据。清除不是数据库格式不匹配时的恢复方式；损坏或旧格式不会被自动当作空库删除。
 
 系统强制终止不保证发送或等待 `willTerminateNotification`。已确认的保存依赖运行期间的 COMMIT；终止通知仅停止音乐，不承担全量异步保存和资源排空。
 

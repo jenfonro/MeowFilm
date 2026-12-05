@@ -28,12 +28,14 @@ const failure = error => {
 const success = value => ({ ok: true, contract: catScriptContract, value: value ?? null });
 
 /** Passive Cat protocol owner; the caller owns its data-root and session. */
-export function createCatScriptModule({ dataRoot, openDatabase, configuration, accounts, debug } = {}) {
+export function createCatScriptModule({ dataRoot, openDatabase, configurationOwner = 'runtime', accounts, debug } = {}) {
   requireValue(typeof dataRoot === 'string');
+  requireValue(['runtime', 'native'].includes(configurationOwner));
+  const native = configurationOwner === 'native';
   const sources = new SourceCandidates({ module: 'cat', fail: code => new ScriptHostError(code) });
   const lifetime = new AbortController();
   const pending = new Set();
-  const runtime = createCatRuntime({ dataRoot, openDatabase, configuration, accounts, debug });
+  const runtime = createCatRuntime({ dataRoot, openDatabase, configurationOwner, accounts, debug });
   let closing, closed = false;
   const ready = runtime.ensureReady();
   ready.catch(() => {});
@@ -49,7 +51,7 @@ export function createCatScriptModule({ dataRoot, openDatabase, configuration, a
         debug?.emit({ level: 'debug', cat, sub, event: 'cat.call.start', data: { name, input } });
         try {
           if (closed) throw new ScriptHostError('HOST_CLOSED');
-          if (configuration && nativeWrites.has(name)) throw new ScriptHostError('PERMISSION_DENIED');
+          if (native && nativeWrites.has(name)) throw new ScriptHostError('PERMISSION_DENIED');
           requireValue(object(input));
           requireValue(context.signal === undefined || context.signal instanceof AbortSignal);
           if (context.signal?.aborted) throw new ScriptHostError('CANCELLED');
@@ -128,9 +130,9 @@ export function createCatScriptModule({ dataRoot, openDatabase, configuration, a
     if (input.sourceUrl !== undefined) sourceURL(input.sourceUrl);
     return runtime.edit(input, { signal });
   });
-  method('update', configuration ? ['installationId'] : ['installationId', 'sourceRevision'], async (input, signal) => {
+  method('update', native ? ['installationId'] : ['installationId', 'sourceRevision'], async (input, signal) => {
     identifier(input.installationId);
-    if (configuration) {
+    if (native) {
       return runtime.updateConfigured(input.installationId, { signal });
     }
     if (input.sourceRevision !== undefined) integer(input.sourceRevision);
@@ -234,8 +236,8 @@ export function createCatScriptModule({ dataRoot, openDatabase, configuration, a
         ...(runtimeDiag ?? { installations: 0, liveWorkers: 0, readyWorkers: 0 }),
       };
     },
-    async settingsChanged() {
-      if (!configuration || closed) throw new ScriptHostError('HOST_CLOSED');
+    async settingsChanged(change) {
+      if (!native || closed) throw new ScriptHostError('HOST_CLOSED');
       // Applying a saved input is owned by the module lifetime, not the short notification HTTP request.
       let published, failed, settled = false;
       const resolvePublication = () => { settled = true; published(); };
@@ -243,7 +245,7 @@ export function createCatScriptModule({ dataRoot, openDatabase, configuration, a
       const publication = new Promise((resolve, reject) => { published = resolve; failed = reject; });
       const abort = () => rejectPublication(new ScriptHostError('CANCELLED'));
       lifetime.signal.addEventListener('abort', abort, { once: true });
-      const work = runtime.refresh({ signal: lifetime.signal, onSettingsPublished: resolvePublication });
+      const work = runtime.refresh({ signal: lifetime.signal, onSettingsPublished: resolvePublication, change });
       pending.add(work);
       work.finally(() => pending.delete(work)).catch(() => {});
       work.then(resolvePublication, error => {

@@ -14,9 +14,9 @@ public sealed class OwnerDispatcher
         this.queue = queue;
         queue.ShutdownStarting += ShutdownStarting;
     }
-    public static OwnerDispatcher Current => Owners.GetValue(
-        DispatcherQueue.GetForCurrentThread() ?? throw new InvalidOperationException("OWNER_QUEUE_UNAVAILABLE"),
-        queue => new(queue));
+    public static OwnerDispatcher Current => FromQueue(
+        DispatcherQueue.GetForCurrentThread() ?? throw new InvalidOperationException("OWNER_QUEUE_UNAVAILABLE"));
+    public static OwnerDispatcher FromQueue(DispatcherQueue queue) => Owners.GetValue(queue, value => new(value));
     public bool HasThreadAccess => queue.HasThreadAccess;
     public bool IsClosing => shutdown.IsCancellationRequested;
     public void VerifyAccess()

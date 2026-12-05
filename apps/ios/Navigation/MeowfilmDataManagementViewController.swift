@@ -13,6 +13,7 @@ final class MeowfilmDataManagementViewController: SettingsListViewController, UI
     }
 
     private let transferProvider: @MainActor () -> MeowfilmSettingsTransfer?
+    private let tempDirectory: AppTempDirectory?
     private let resetUserData: (@MainActor () async throws -> Void)?
     private weak var filePicker: UIDocumentPickerViewController?
     private var activePicker: ActivePicker?
@@ -21,9 +22,11 @@ final class MeowfilmDataManagementViewController: SettingsListViewController, UI
     init(
         themeProvider: any PageThemeProviding,
         transferProvider: @escaping @MainActor () -> MeowfilmSettingsTransfer?,
+        tempDirectory: AppTempDirectory?,
         resetUserData: (@MainActor () async throws -> Void)? = nil
     ) {
         self.transferProvider = transferProvider
+        self.tempDirectory = tempDirectory
         self.resetUserData = resetUserData
         super.init(themeProvider: themeProvider)
         pageTitle = "数据管理"
@@ -133,11 +136,10 @@ final class MeowfilmDataManagementViewController: SettingsListViewController, UI
             let bytes = try await transfer.exportData()
             guard let self, self.isPageActive else { return }
             self.clearActivePicker()
-            let root = AppTempDirectory.rootURL()
+            guard let root = self.tempDirectory?.rootURL else { throw MeowfilmSettingsTransferError.unavailable }
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
             let url = root.appendingPathComponent("meowfilm-settings.json", isDirectory: false)
-            try bytes.write(to: url, options: [.atomic])
-            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            try AtomicFileWriter.write(bytes, to: url)
             self.presentExportPicker(url)
         }
         renderSections()
@@ -222,7 +224,7 @@ final class MeowfilmDataManagementViewController: SettingsListViewController, UI
         guard resetUserData != nil, !requestingReset, !isTransferBusy, canPresentPageAlert else { return false }
         return presentPageConfirmation(
             title: "清空所有数据？",
-            message: "将删除本机登录凭据、设备身份和密钥、本地歌单、收藏与书架、历史与阅读进度、导入音源与书源、偏好及缓存，无法撤销。云端数据和 App 外的原始文件不受影响。\n\n确认后需从多任务列表关闭 App，再重新打开才能完成清除。",
+            message: "重置后将清空本地书架、歌单、观看记录、缓存与设置，并在下次打开应用时生效。",
             confirmTitle: "清除并等待重启",
             cancelTitle: "取消",
             destructive: true,
@@ -231,16 +233,21 @@ final class MeowfilmDataManagementViewController: SettingsListViewController, UI
     }
 
     func requestUserDataReset() {
-        guard let resetUserData, !requestingReset else { return }
+        runPageTask(key: "data.reset") { [weak self] in
+            try await self?.performUserDataReset()
+        }
+    }
+
+    private func performUserDataReset() async throws {
+        guard let resetUserData else { throw MeowfilmUserDataReset.Failure.request }
+        guard !requestingReset else { throw MeowfilmSettingsTransferError.busy }
         requestingReset = true
         renderSections()
-        Task { [weak self] in
-            do { try await resetUserData() }
-            catch {
-                self?.requestingReset = false
-                self?.renderSections()
-                self?.enqueueError("无法记录清除请求，请重试")
-            }
+        do { try await resetUserData() }
+        catch {
+            requestingReset = false
+            renderSections()
+            throw error
         }
     }
 }
@@ -315,8 +322,10 @@ extension MeowfilmDataManagementViewController: DebugPageInspectable, DebugPageA
             switch cmd {
             case "export_settings":
                 guard let transfer else { throw DebugAPIError.invalidState("Settings transfer unavailable") }
-                let path = request.params["path"]?.stringValue ??
-                    AppTempDirectory.rootURL().appendingPathComponent("meowfilm-settings.json").path
+                guard let path = request.params["path"]?.stringValue ??
+                    tempDirectory?.rootURL.appendingPathComponent("meowfilm-settings.json").path else {
+                    throw MeowfilmSettingsTransferError.unavailable
+                }
                 let saved = try await transfer.exportToFile(path: path)
                 renderSections()
                 return .object(["executed": .bool(true), "command": .string(cmd), "path": .string(saved.path)])
@@ -332,7 +341,7 @@ extension MeowfilmDataManagementViewController: DebugPageInspectable, DebugPageA
                 guard request.params["confirm"]?.stringValue == "RESET_ALL_USER_DATA" else {
                     throw DebugAPIError.invalidState("reset_user_data requires confirm == 'RESET_ALL_USER_DATA'")
                 }
-                requestUserDataReset()
+                try await performUserDataReset()
                 return .object(["requested": .bool(true)])
             default:
                 throw DebugAPIError.invalidArgument("Unsupported setting.action command: \(cmd)")

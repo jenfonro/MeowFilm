@@ -16,6 +16,7 @@ public actor FilmSourceService {
     private var revision = 0
     private var document = FilmSourceState()
     private let observeConnection: @Sendable () async -> RuntimeHTTPClient?
+    private let notifySettingsChanged: @Sendable (RuntimeSettingsChange) async -> Void
     private var runtimeObservation: (UUID, Task<Void, Never>)?
     private var configurationEpoch = UUID()
     private var initialized = false
@@ -32,12 +33,14 @@ public actor FilmSourceService {
 
     public init(transport: CatScriptTransport, database: SQLiteDatabase,
                 settingsRepository: FilmSettingsRepository, runtimeSourceRoot: URL,
-                observeConnection: @escaping @Sendable () async -> RuntimeHTTPClient? = { nil }) {
+                observeConnection: @escaping @Sendable () async -> RuntimeHTTPClient? = { nil },
+                notifySettingsChanged: @escaping @Sendable (RuntimeSettingsChange) async -> Void = { _ in }) {
         self.transport = transport; self.repository = FilmSourceRepository(database: database)
         self.settingsRepository = settingsRepository
         self.settings = CatSourceSettings(repository: settingsRepository)
         self.localInput = CatLocalSourceInput(runtimeRoot: runtimeSourceRoot)
         self.observeConnection = observeConnection
+        self.notifySettingsChanged = notifySettingsChanged
     }
 
     public func snapshots() -> AsyncStream<FilmSourceSnapshot> {
@@ -70,8 +73,9 @@ public actor FilmSourceService {
     public func savePanInterception(_ provider: PanProviderID, enabled: Bool) async throws -> [PanProviderID: Bool] {
         try await run {
             let saved = try await self.settings.savePanInterception(provider, enabled: enabled)
+            if let change = saved.change { await self.notifySettingsChanged(change) }
             await self.panInterceptionChanged()
-            return saved
+            return saved.value
         }
     }
 
@@ -95,18 +99,36 @@ public actor FilmSourceService {
             runtimeError: snapshot.runtimeError))
     }
 
-    private func commit(cats: [FilmCatSource], videos: [FilmVideoSource], deleted: Set<FilmSourceKey>) async throws {
+    private func videoSettingsEqual(_ a: [FilmVideoSource], _ b: [FilmVideoSource]) -> Bool {
+        a.count == b.count && zip(a, b).allSatisfy { lhs, rhs in
+            lhs.key == rhs.key && lhs.name == rhs.name && lhs.order == rhs.order && lhs.options == rhs.options
+        }
+    }
+
+    private func commit(cats: [FilmCatSource], videos: [FilmVideoSource], deleted: Set<FilmSourceKey>,
+                        videoAction: String? = nil, videoKeys: [RuntimeVideoSourceKey]? = nil) async throws {
         try Task.checkCancellation()
         let candidate = FilmSourceState(cats: cats.map(StoredFilmCat.init), videos: videos,
             deleted: deleted.sorted(by: FilmSourceKey.ordered))
-        let videosChanged = candidate.videos != document.videos
+        let videosChanged = !videoSettingsEqual(document.videos, candidate.videos)
         if candidate != document {
             do { revision = try await repository.save(candidate, previous: document, expected: revision) }
             catch {
                 initialized = false
                 throw error
             }
-            if videosChanged { settingsRepository.notifyVideoSourcesChanged() }
+            if videosChanged {
+                let changedKeys = videoKeys ?? Set(document.videos.map(\.key) + candidate.videos.map(\.key))
+                    .filter { key in
+                        let before = document.videos.filter { $0.key == key }
+                        let after = candidate.videos.filter { $0.key == key }
+                        return !videoSettingsEqual(before, after) ||
+                            document.videos.firstIndex(where: { $0.key == key }) != candidate.videos.firstIndex(where: { $0.key == key })
+                    }
+                    .sorted(by: FilmSourceKey.ordered)
+                    .map { RuntimeVideoSourceKey(installationId: $0.installationId, siteKey: $0.siteKey) }
+                settingsRepository.notifyVideoSourcesChanged(action: videoAction, keys: changedKeys)
+            }
         }
         document = candidate; initialized = true
         publish(.init(cats: cats, videos: videos, runtimeError: snapshot.runtimeError))
@@ -320,23 +342,25 @@ public actor FilmSourceService {
     private func saveConfiguration(_ id: String,
                                    edit: @escaping @Sendable ([CatSourceConfiguration]) throws -> [CatSourceConfiguration]) async throws -> FilmCatSource {
         try available(); try Task.checkCancellation()
-        let configured = try await settings.change(edit)
+        let saved = try await settings.change(edit)
         configurationEpoch = UUID()
         // A failed cache write or runtime request cannot revoke this native commit.
-        applyConfiguration(configured, received: snapshot.cats)
-        let saved = try findCat(id)
+        applyConfiguration(saved.value, received: snapshot.cats)
+        let cat = try findCat(id)
+        if let change = saved.change { await notifySettingsChanged(change) }
         observeStartedRuntime()
-        return saved
+        return cat
     }
 
     private func removeConfiguration(_ id: String) async throws {
         try available(); try Task.checkCancellation()
-        let configured = try await settings.change { inputs in
+        let saved = try await settings.change { inputs in
             guard inputs.contains(where: { $0.installationId == id }) else { throw FilmSourceError(code: "NOT_FOUND") }
             return inputs.filter { $0.installationId != id }
         }
         configurationEpoch = UUID()
-        applyConfiguration(configured, received: snapshot.cats)
+        applyConfiguration(saved.value, received: snapshot.cats)
+        if let change = saved.change { await notifySettingsChanged(change) }
         observeStartedRuntime()
     }
 
@@ -388,7 +412,8 @@ public actor FilmSourceService {
         _ = try findVideo(key)
         cancelDetection(key)
         var deleted = Set(document.deleted); deleted.insert(key)
-        try await commit(cats: snapshot.cats, videos: snapshot.videos.filter { $0.key != key }, deleted: deleted)
+        try await commit(cats: snapshot.cats, videos: snapshot.videos.filter { $0.key != key }, deleted: deleted,
+            videoAction: "remove", videoKeys: [.init(installationId: key.installationId, siteKey: key.siteKey)])
     }
 
     public func saveVideoOptions(_ key: FilmSourceKey, options: FilmVideoOptions, order: Int? = nil) async throws {
@@ -396,7 +421,7 @@ public actor FilmSourceService {
     }
 
     private func saveVideoOptionsCore(_ key: FilmSourceKey, options: FilmVideoOptions, order: Int?) async throws {
-        _ = try findVideo(key)
+        let previous = try findVideo(key)
         var videos = snapshot.videos.map { original in
             var video = original
             if video.key == key { video.options = options; video.order = order ?? video.order }
@@ -407,7 +432,8 @@ public actor FilmSourceService {
             if a.order != b.order { return a.order < b.order }
             return order != nil && a.key == key && b.key != key
         }
-        try await commit(cats: snapshot.cats, videos: videos, deleted: Set(document.deleted))
+        try await commit(cats: snapshot.cats, videos: videos, deleted: Set(document.deleted),
+            videoAction: order != nil && previous.options == options ? "reorder" : "upsert")
     }
 
     public func setVideosEnabled(installationId: String?, onlySiteKeys: Set<String>?, enableSiteKeys: Set<String>?, disableSiteKeys: Set<String>?) async throws -> [FilmVideoSource] {
@@ -436,7 +462,7 @@ public actor FilmSourceService {
             video.options.enabled = nextEnabled; video.options.searchEnabled = nextEnabled
             return video
         }
-        try await commit(cats: snapshot.cats, videos: updated, deleted: Set(document.deleted))
+        try await commit(cats: snapshot.cats, videos: updated, deleted: Set(document.deleted), videoAction: "upsert")
         return updated.filter { installationId == nil || $0.key.installationId == installationId }
     }
 
@@ -491,7 +517,7 @@ public actor FilmSourceService {
                 }
             }
         }
-        try await commit(cats: cats, videos: sorted(videos), deleted: deleted)
+        try await commit(cats: cats, videos: sorted(videos), deleted: deleted, videoAction: "sync")
         publish(.init(cats: snapshot.cats, videos: snapshot.videos, runtimeError: nil))
     }
 
@@ -661,7 +687,7 @@ public actor FilmSourceService {
         scripts: [ExportedFilmCatScript]?
     ) async throws {
         try await run {
-            try await self.managed {
+            let change = try await self.managed {
                 try await self.replaceImportedCatSettingsCore(
                     port: port,
                     providers: providers,
@@ -669,6 +695,8 @@ public actor FilmSourceService {
                     scripts: scripts
                 )
             }
+            if let change { await self.notifySettingsChanged(change) }
+            await self.observeStartedRuntime()
         }
     }
 
@@ -740,8 +768,8 @@ public actor FilmSourceService {
         providers: [String: Bool]?,
         mappings: [ExportedFilmCatMapping]?,
         scripts: [ExportedFilmCatScript]?
-    ) async throws {
-        let saved = try await settingsRepository.updateCatSources { current in
+    ) async throws -> RuntimeSettingsChange? {
+        let saved = try await settingsRepository.updateCatSources({ current in
             var next = current ?? .empty
             if let port, (0...65535).contains(port) {
                 next.port = port
@@ -794,12 +822,12 @@ public actor FilmSourceService {
                 next.scripts = normalized
             }
             return next
-        }
+        }, notify: false)
         let configured = saved.value.scripts.map(CatSourceConfiguration.init)
         configurationEpoch = UUID()
         cancelDetections()
         applyConfiguration(configured, received: snapshot.cats)
-        observeStartedRuntime()
+        return saved.change
     }
 
     private func replaceImportedVideoSourcesCore(
@@ -910,7 +938,7 @@ public actor FilmSourceService {
         }
 
         cancelDetections()
-        try await commit(cats: nextCats, videos: nextVideos, deleted: deletedSet)
+        try await commit(cats: nextCats, videos: nextVideos, deleted: deletedSet, videoAction: "sync")
         observeStartedRuntime()
     }
 

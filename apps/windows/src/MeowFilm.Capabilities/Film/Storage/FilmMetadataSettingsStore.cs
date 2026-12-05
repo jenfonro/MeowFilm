@@ -4,8 +4,8 @@ namespace MeowFilm.Capabilities;
 
 internal static class FilmMetadataSettingsStore
 {
-    internal const string TmdbOwner = "film.tmdb.v1";
-    internal const string DoubanOwner = "film.douban.v1";
+    internal const string TmdbOwner = "tmdb";
+    internal const string DoubanOwner = "douban";
 
     internal static readonly FilmMetadataSettings TmdbDefaults = new(
         "https://api.themoviedb.org/3",

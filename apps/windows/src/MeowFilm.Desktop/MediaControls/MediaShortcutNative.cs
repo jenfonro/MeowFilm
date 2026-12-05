@@ -7,15 +7,9 @@ namespace MeowFilm.Desktop;
 internal static class MediaShortcutNative
 {
     internal const int HotKeyMessage = 0x0312;
-    internal const uint DestroyMessage = 0x0082;
     internal const uint NoRepeat = 0x4000;
     internal static readonly int RetirementMessage =
         unchecked((int)NativeWin32.RegisterWindowMessageW("MeowFilm.Desktop.MediaShortcut.RetireRegistration"));
-
-    internal static bool Attach(nint hwnd, NativeWin32.SubclassProc callback, nuint id) => NativeWin32.SetWindowSubclass(hwnd, callback, id, 0);
-    internal static bool Detach(nint hwnd, NativeWin32.SubclassProc callback, nuint id) => NativeWin32.RemoveWindowSubclass(hwnd, callback, id);
-    internal static nint Continue(nint hwnd, uint message, nuint wParam, nint lParam) =>
-        NativeWin32.DefSubclassProc(hwnd, message, wParam, lParam);
 
     internal static (int Id, int Error) AllocateId()
     {

@@ -2,29 +2,31 @@ import Foundation
 
 /// App-owned ephemeral staging directory under `<dataRoot>/tmp`.
 /// Swept automatically on startup so interrupted exports never linger outside `--data-root`.
-public enum AppTempDirectory {
+public struct AppTempDirectory: Sendable {
+    public let rootURL: URL
+
+    public init(dataRoot: URL) throws {
+        self.rootURL = try Self.configure(dataRoot: dataRoot)
+    }
+
+    private static func prepare(dataRoot: URL) throws -> URL {
+        let root = dataRoot.standardizedFileURL.appendingPathComponent("tmp", isDirectory: true)
+        let fm = FileManager.default
+        if fm.fileExists(atPath: root.path) {
+            for child in try fm.contentsOfDirectory(atPath: root.path) {
+                try fm.removeItem(at: root.appendingPathComponent(child))
+            }
+        } else { try fm.createDirectory(at: root, withIntermediateDirectories: true) }
+        var mutable = root
+        var values = URLResourceValues(); values.isExcludedFromBackup = true
+        try mutable.setResourceValues(values)
+        return root
+    }
     private static let lock = NSLock()
     private static var configuredRoot: URL?
 
     public static func configure(dataRoot: URL) throws -> URL {
-        let root = dataRoot.standardizedFileURL.appendingPathComponent("tmp", isDirectory: true)
-        let fm = FileManager.default
-        if fm.fileExists(atPath: root.path) {
-            // Sweep leftover export/staging artifacts from previous runs.
-            if let children = try? fm.contentsOfDirectory(atPath: root.path) {
-                for child in children {
-                    try? fm.removeItem(at: root.appendingPathComponent(child))
-                }
-            }
-        } else {
-            try fm.createDirectory(at: root, withIntermediateDirectories: true)
-        }
-        #if os(iOS)
-        var mutable = root
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try? mutable.setResourceValues(values)
-        #endif
+        let root = try prepare(dataRoot: dataRoot)
         lock.withLock { configuredRoot = root }
         return root
     }

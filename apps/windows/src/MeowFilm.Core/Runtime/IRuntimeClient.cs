@@ -35,9 +35,15 @@ public sealed class RuntimeStartupCleanupException : Exception
 }
 
 /// <summary>An App-owned script connection; callers never own its lifetime.</summary>
-public interface IRuntimeSession : IRuntimeClient, IRuntimeImageClient, IAsyncDisposable
+public interface IRuntimeSession : IRuntimeClient, IRuntimeImageClient, IRuntimeConnectionSource, IAsyncDisposable
 {
-    bool IsConnected => true;
+    bool IsConnected { get; }
+    int ProcessId { get; }
+    string BaseUrl { get; }
+    Task<MeowFilm.Core.Debug.DebugNodeInvokeResult> InvokeDebugRawAsync(string path, JsonElement? input,
+        TimeSpan timeout, CancellationToken cancellationToken);
+    Task<MeowFilm.Core.Debug.DebugNodeForwardResult> SendNodeDebugRequestAsync(HttpMethod method, string path,
+        object? body, TimeSpan timeout, CancellationToken cancellationToken);
 }
 
 /// <summary>

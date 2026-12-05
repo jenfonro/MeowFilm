@@ -257,7 +257,6 @@ public partial class MediaControlSettingsView : UserControl
 [Microsoft.UI.Xaml.Data.Bindable]
 public sealed class MediaShortcutRow(MediaShortcutAction action) : INotifyPropertyChanged
 {
-    private bool dirty;
     public MediaShortcutAction Action { get; } = action;
     public string Label => MediaControlDefaults.Label(Action);
     public bool HasGlobal => Action != MediaShortcutAction.ToggleTranslation;
@@ -280,21 +279,22 @@ public sealed class MediaShortcutRow(MediaShortcutAction action) : INotifyProper
 
     internal void SetDraftErrors(string localError, string draftGlobalError)
     {
-        if (LocalError != localError) { LocalError = localError; dirty = true; }
-        if (DraftGlobalError != draftGlobalError) { DraftGlobalError = draftGlobalError; dirty = true; }
+        var previousGlobalError = GlobalError;
+        if (LocalError != localError) { LocalError = localError; PropertyChanged?.Invoke(this, new(nameof(LocalError))); }
+        if (DraftGlobalError != draftGlobalError) { DraftGlobalError = draftGlobalError; PropertyChanged?.Invoke(this, new(nameof(DraftGlobalError))); }
+        if (previousGlobalError != GlobalError) PropertyChanged?.Invoke(this, new(nameof(GlobalError)));
     }
 
     internal void Apply(string localText, string globalText, string registrationError,
         bool localEditorEnabled, bool globalEditorEnabled, bool canClear)
     {
-        if (LocalText != localText) { LocalText = localText; dirty = true; }
-        if (GlobalText != globalText) { GlobalText = globalText; dirty = true; }
-        if (RegistrationError != registrationError) { RegistrationError = registrationError; dirty = true; }
-        if (LocalEditorEnabled != localEditorEnabled) { LocalEditorEnabled = localEditorEnabled; dirty = true; }
-        if (GlobalEditorEnabled != globalEditorEnabled) { GlobalEditorEnabled = globalEditorEnabled; dirty = true; }
-        if (CanClear != canClear) { CanClear = canClear; dirty = true; }
-        if (!dirty) return;
-        dirty = false;
-        PropertyChanged?.Invoke(this, new(""));
+        var previousGlobalError = GlobalError;
+        if (LocalText != localText) { LocalText = localText; PropertyChanged?.Invoke(this, new(nameof(LocalText))); }
+        if (GlobalText != globalText) { GlobalText = globalText; PropertyChanged?.Invoke(this, new(nameof(GlobalText))); }
+        if (RegistrationError != registrationError) { RegistrationError = registrationError; PropertyChanged?.Invoke(this, new(nameof(RegistrationError))); }
+        if (LocalEditorEnabled != localEditorEnabled) { LocalEditorEnabled = localEditorEnabled; PropertyChanged?.Invoke(this, new(nameof(LocalEditorEnabled))); }
+        if (GlobalEditorEnabled != globalEditorEnabled) { GlobalEditorEnabled = globalEditorEnabled; PropertyChanged?.Invoke(this, new(nameof(GlobalEditorEnabled))); }
+        if (CanClear != canClear) { CanClear = canClear; PropertyChanged?.Invoke(this, new(nameof(CanClear))); }
+        if (previousGlobalError != GlobalError) PropertyChanged?.Invoke(this, new(nameof(GlobalError)));
     }
 }

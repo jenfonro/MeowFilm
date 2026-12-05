@@ -1,5 +1,4 @@
 using System.ComponentModel;
-using System.Runtime.InteropServices;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Input;
 using Key = Windows.System.VirtualKey;
@@ -15,14 +14,10 @@ public sealed class MediaShortcutWindowAttachment : IAsyncDisposable
         internal bool Posted;
     }
 
-    private readonly Window window;
+    private readonly DesktopWindow window;
     private readonly FrameworkElement root;
     private readonly nint hwnd;
-    private static long nextSubclassId;
-    private readonly nuint subclassId = (nuint)Interlocked.Increment(ref nextSubclassId);
-    private readonly NativeWin32.SubclassProc callback;
     private readonly KeyEventHandler keyUpHandler;
-    private GCHandle callbackRoot;
     private readonly IDesktopMediaControlSettings settings;
     private readonly Func<MediaShortcutAction, Task> execute;
     private readonly Dictionary<int, Registration> owned = [];
@@ -35,21 +30,15 @@ public sealed class MediaShortcutWindowAttachment : IAsyncDisposable
     private bool stopped, finished, destroyed;
     private Task? disposing;
 
-    public MediaShortcutWindowAttachment(Window window, IDesktopMediaControlSettings settings,
+    public MediaShortcutWindowAttachment(DesktopWindow window, IDesktopMediaControlSettings settings,
         Func<MediaShortcutAction, Task> execute)
     {
         if (!window.DispatcherQueue.HasThreadAccess) throw new InvalidOperationException("MEDIA_SHORTCUT_THREAD_ACCESS");
         this.window = window; this.settings = settings; this.execute = execute;
         root = window.Content as FrameworkElement ?? throw new InvalidOperationException("MEDIA_SHORTCUT_ROOT_UNAVAILABLE");
         hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
-        callback = WindowMessage;
         keyUpHandler = KeyUp;
-        callbackRoot = GCHandle.Alloc(callback);
-        if (!MediaShortcutNative.Attach(hwnd, callback, subclassId))
-        {
-            callbackRoot.Free();
-            throw new InvalidOperationException("MEDIA_SHORTCUT_WINDOW_UNAVAILABLE");
-        }
+        window.NativeMessage += WindowMessage;
         root.PreviewKeyDown += KeyDown;
         root.AddHandler(UIElement.PreviewKeyUpEvent, keyUpHandler, true);
         window.Activated += Activated;
@@ -140,22 +129,10 @@ public sealed class MediaShortcutWindowAttachment : IAsyncDisposable
         retirement.Done.TrySetResult();
     }
 
-    private nint WindowMessage(nint target, uint message, nuint wParam, nint lParam, nuint id, nuint data)
+    private nint WindowMessage(nint target, int message, nint wParam, nint lParam, ref bool handled)
     {
-        if (message == MediaShortcutNative.DestroyMessage)
-        {
-            destroyed = true;
-            Stop();
-            ReleaseRegistrations();
-            foreach (int registration in retiring.Keys.ToArray()) CompleteRetirement(registration);
-            MediaShortcutNative.Detach(hwnd, callback, subclassId);
-            if (callbackRoot.IsAllocated) callbackRoot.Free();
-        }
-        else if (Message((int)message, (nint)wParam, lParam))
-        {
-            return 0;
-        }
-        return MediaShortcutNative.Continue(target, message, wParam, lParam);
+        if (Message(message, wParam, lParam)) handled = true;
+        return 0;
     }
 
     private bool Message(int message, nint wParam, nint lParam)
@@ -231,7 +208,14 @@ public sealed class MediaShortcutWindowAttachment : IAsyncDisposable
 
     private void Notify(string message) => NoticeOutlet.Post(root, message, this);
 
-    private void Closed(object sender, WindowEventArgs args) => Stop();
+    private void Closed(object sender, WindowEventArgs args)
+    {
+        destroyed = true;
+        Stop();
+        ReleaseRegistrations();
+        foreach (int registration in retiring.Keys.ToArray()) CompleteRetirement(registration);
+        window.NativeMessage -= WindowMessage;
+    }
 
     private void Stop()
     {
@@ -241,7 +225,6 @@ public sealed class MediaShortcutWindowAttachment : IAsyncDisposable
         root.PreviewKeyDown -= KeyDown;
         root.RemoveHandler(UIElement.PreviewKeyUpEvent, keyUpHandler);
         window.Activated -= Activated;
-        window.Closed -= Closed;
         settings.PropertyChanged -= SettingsChanged;
         settings.RegistrationRefreshRequested -= RefreshRequested;
         ReleaseRegistrations();
@@ -272,9 +255,8 @@ public sealed class MediaShortcutWindowAttachment : IAsyncDisposable
             }
         }
         await Task.WhenAll(retiring.Values.Select(item => item.Done.Task).ToArray());
-        if (!destroyed && !MediaShortcutNative.Detach(hwnd, callback, subclassId))
-            throw new InvalidOperationException("MEDIA_SHORTCUT_RELEASE_FAILED");
-        if (callbackRoot.IsAllocated) callbackRoot.Free();
+        window.NativeMessage -= WindowMessage;
+        window.Closed -= Closed;
         finished = true;
     }
 }

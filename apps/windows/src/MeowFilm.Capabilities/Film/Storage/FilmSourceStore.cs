@@ -47,7 +47,7 @@ internal sealed record StoredFilmSourceState(
 
 internal static class FilmSourceStore
 {
-    internal const string Owner = "film.video-sources.v1";
+    internal const string Owner = "film.video-sources";
 
     internal static (StoredFilmSourceState State, StorageRevision Revision) Read(DatabaseSession db)
     {

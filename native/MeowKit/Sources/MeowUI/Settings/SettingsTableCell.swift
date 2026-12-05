@@ -26,6 +26,9 @@ public final class SettingsTableCell: UITableViewCell {
     private let detailLabel = UILabel()
     private let valueLabel = UILabel()
     private let switchView = SettingsSwitch()
+    func registerInteractiveControls(on page: PageViewController) {
+        page.registerInteractiveBackExclusion(switchView)
+    }
     private let menuButton = UIButton(type: .system)
     private let actionButton = UIButton(type: .system)
     private let loadingSpinner = UIActivityIndicatorView(style: .medium)

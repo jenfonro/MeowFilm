@@ -15,6 +15,9 @@ public final class MusicChannelsViewController: MusicPageViewController, UIPageV
     /// A scroll pager cannot hold an empty controller list while the catalogue is empty.
     private let emptyPage = UIViewController()
     var pages: [String: MusicBrowseViewController] = [:]
+    public override var noticeHost: (any PageNoticeHost)? {
+        didSet { for page in pages.values { page.noticeHost = noticeHost } }
+    }
     var channels: [MusicPublicBrowseChannel] = []
     private var isPaging = false
     private var observingHome = false
@@ -285,6 +288,7 @@ public final class MusicChannelsViewController: MusicPageViewController, UIPageV
             router: router, embedded: true
         )
         page.lifetimeOwner = self
+        page.noticeHost = noticeHost
         pages[channel.identity] = page
         return page
     }

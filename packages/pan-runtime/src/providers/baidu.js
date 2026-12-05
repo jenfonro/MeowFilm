@@ -90,8 +90,10 @@ async function api(ctx, auth, path, query = {}, { allowed = [], optionalErrno = 
     auth.cookie = mergeCookie(auth.cookie, cookies);
     const permanent = persistentSetCookies(cookies);
     if (permanent.length) {
-      const updated = mergeCookie(ctx.credentials.cookie, permanent);
-      if (updated && updated !== ctx.credentials.cookie) await ctx.updateCredentials({ cookie: updated });
+      await ctx.updateCredentials(current => {
+        const updated = mergeCookie(current.cookie || '', permanent);
+        return updated && updated !== (current.cookie || '') ? { cookie: updated } : null;
+      });
     }
   }
   return value;
@@ -265,8 +267,10 @@ export const baidu = {
     requireValue(typeof info.bdstoken === 'string' && info.bdstoken.trim(), 'UPSTREAM_FORMAT');
     const permanent = persistentSetCookies(response.headers['set-cookie']);
     if (permanent.length) {
-      const cookie = mergeCookie(ctx.credentials.cookie, permanent);
-      if (cookie && cookie !== ctx.credentials.cookie) await ctx.updateCredentials({ cookie });
+      await ctx.updateCredentials(current => {
+        const cookie = mergeCookie(current.cookie || '', permanent);
+        return cookie && cookie !== (current.cookie || '') ? { cookie } : null;
+      });
     }
     return { refreshed: true };
   },

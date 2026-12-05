@@ -41,7 +41,7 @@ sealed partial class MusicDesktopLyricsWindow : Window
     internal object? DescribeDebugBounds()
     {
         if (closed) return null;
-        var children = childHost.EnumerateChildHwnds().Select(c => new
+        var children = NativeWin32.EnumerateChildHwnds(handle).Select(c => new
         {
             hwnd = c.Hwnd,
             className = c.ClassName,

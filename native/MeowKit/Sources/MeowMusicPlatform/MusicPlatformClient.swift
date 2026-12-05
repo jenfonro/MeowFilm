@@ -124,7 +124,7 @@ public actor MusicPlatformClient {
             let id = UUID(), payload = RuntimeValue.object(fields)
             // This operation waits for the existing token owner's 45s worker.
             // It is not an extension of ordinary platform-request budgets.
-            let timeout: TimeInterval? = platform == "wy" && operation == "sync.prepare" ? 60 : nil
+            let timeout: RuntimeCallTimeout = platform == "wy" && operation == "sync.prepare" ? .seconds(60) : .standard
             let task = Task { try await runtime.call(module: .musicPlatform, operation: "request", parameters: payload,
                 timeout: timeout, onDispatch: { try authorize?(); try dispatch.begin() }) }
             work[id] = (task, writing)

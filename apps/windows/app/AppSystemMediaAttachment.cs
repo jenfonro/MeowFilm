@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using MeowFilm.Threading;
 using MeowFilm.Capabilities;
 using MeowFilm.Desktop;
 using MeowFilm.Media;
@@ -11,13 +12,13 @@ internal sealed class AppSystemMediaAttachment : IAsyncDisposable
     private readonly SystemMediaWindowAttachment session;
 
     internal AppSystemMediaAttachment(DesktopWindow window, NativeAudioPlayback music, FilmPlayback video, FilmCapability film,
-        AppPlaybackCoordinator coordinator, SystemPlaybackOwner[] owners, bool enabled = true)
+        AppPlaybackCoordinator coordinator, SystemPlaybackOwner[] owners, bool enabled = true, OwnerDispatcher? dispatcher = null)
     {
         var backend = new WindowsSystemMediaBackend(window);
         source = new(new AudioSource(music), video, film, coordinator);
         try { source.Attach(); }
         catch { source.Dispose(); backend.Dispose(); throw; }
-        try { session = new(window, source, backend, owners, enabled); }
+        try { session = new(window, source, backend, owners, enabled, dispatcher ?? OwnerDispatcher.FromQueue(window.DispatcherQueue)); }
         catch { source.Dispose(); throw; }
     }
 

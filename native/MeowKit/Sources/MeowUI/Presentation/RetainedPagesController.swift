@@ -5,6 +5,9 @@ import UIKit
 /// Only the selected child receives the container's appearance callbacks.
 @MainActor
 public final class RetainedPagesController: UIViewController {
+    public weak var noticeHost: (any PageNoticeHost)? {
+        didSet { for page in pages.compactMap({ $0 as? PageViewController }) { page.noticeHost = noticeHost } }
+    }
     public private(set) var selectedIndex: Int
     public var didSelect: ((Int) -> Void)?
     /// Called when a selection starts, after its page is loaded and before the
@@ -74,6 +77,7 @@ public final class RetainedPagesController: UIViewController {
 
     public override func didMove(toParent parent: UIViewController?) {
         super.didMove(toParent: parent)
+        if let host = parent as? PageViewController { noticeHost = host.noticeHost }
         if parent == nil {
             finishSwitchAppearance()
             finishContainerAppearance()
@@ -142,6 +146,7 @@ public final class RetainedPagesController: UIViewController {
     private func loadPage(at index: Int) -> UIViewController {
         if let page = pages[index] { return page }
         let page = pageFactories[index]()
+        (page as? PageViewController)?.noticeHost = noticeHost
         pages[index] = page
         addChild(page)
         page.view.frame = view.bounds

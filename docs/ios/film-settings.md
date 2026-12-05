@@ -2,7 +2,7 @@
 
 设置首页提供音乐设置、影视设置、小说设置，以及通用分组的偏好设置、缓存管理、数据管理（内含导入全部数据、导出全部数据与清空所有数据）。影视下提供搜索净化设置、智能匹配设置、猫源、视频源、刮削设置、网盘账号、内置网盘接管、播放器设置和智能播放设置。智能播放设置收纳偏好、自动准备、Manual 匹配源管理和匹配禁用管理，与本端播放器控制分开；iOS 本地读取自动准备偏好，会话打开后按需发起暂停态取址准备，不会自动开始播放。智能匹配下为剧集列表净化规则、集数匹配规则、电影匹配规则、原始标题季度提取、站点净化设置；后者仍编辑站点名关键词，不是正则。历史继续由 Node 记录，但不在设置显示入口。播放设置及资料遵循[统一播放契约](../runtime/film-playback.md)。
 
-普通配置直接读写原生设置文档，不以运行器在线为前提；唯一 owner、离线提交及通知规则见[共同设置契约](../common/settings-storage.md)，实际存储归属与保护见[存储](storage.md#数据模型与-owner)。本文保留 iOS 现有界面，不套用 Windows 列表或弹框调整。
+普通配置直接读写共享 SQLite 关系，不以运行器在线为前提；唯一 owner、离线提交及通知规则见[共同设置契约](../common/settings-storage.md)，实际存储归属与保护见[存储](storage.md#数据模型与-owner)。本文保留 iOS 现有界面，不套用 Windows 列表或弹框调整。
 
 手机一般三级，智能匹配规则和来源详情可到第四级；规则测试直接更新当前卡片标题，不进入独立页面。当前标题放 App 自有页头，内容只保留实际分组。分组采用公共设置卡片、动态字体与至少 44 pt 点击区；字段、选择与开关遵循[设置语义配色](architecture.md#设置语义配色)，背景／页头继续跟随主题。返回保持位置；规则草稿由 App 持有的 `FilmSettingsModel.rules` 保留，不随页面销毁。
 
@@ -64,11 +64,11 @@ Node 统一处理结果的传输表示：正常文本保持 JSON 字符串，含
 
 ## 猫源与公共宿主
 
-契约见 [cat.script.v2 原生来源意图](../runtime/cat-script-runtime.md#原生来源意图注入)。只有本地／网络，无内置猫源和版本副标题。`FilmSourceService(transport:database:settingsRepository:runtimeSourceRoot:observeConnection:)` 读取原生来源意图，runtimeSourceRoot 指向同一运行器的 `cat` 根，App 的 observeConnection 注入 `RuntimeSession.connectionIfStarted()`。本地通过系统文件选择及既有 `ImportedFileReader` 读取严格 UTF-8 安全快照（分块读至 EOF，不设总字节上限），按 SHA-256 原子交接至 `cat/sources/<hash>.js`；意图只写 `localHash`，不保存 picker URL、内联源码或另一安装索引。网络输入由 Node 下载；执行内存、栈与截止由运行器单独控制。
+契约见 [cat.script.v2 原生来源意图](../runtime/cat-script-runtime.md#原生来源意图直读)。只有本地／网络，无内置猫源和版本副标题。`FilmSourceService(transport:database:settingsRepository:runtimeSourceRoot:observeConnection:notifySettingsChanged:)` 读取原生来源意图，runtimeSourceRoot 指向同一运行器的 `cat` 根，App 的 observeConnection 注入 `RuntimeSession.connectionIfStarted()`。本地通过系统文件选择及既有 `ImportedFileReader` 读取严格 UTF-8 安全快照（分块读至 EOF，不设总字节上限），按 SHA-256 原子交接至 `cat/sources/<hash>.js`；意图只写 `localHash`，不保存 picker URL、内联源码或另一安装索引。网络输入由 Node 下载；执行内存、栈与截止由运行器单独控制。
 
 页头右侧的导入菜单提供本地／网络导入，列表工具行仅保留搜索。导入受页面可见性及忙碌状态约束；本地导入进入编辑页，网络导入浮层保留原列表，取消不提交。现有选择目标的界面保留：选择已有项时保存同一 ID 的来源替换，不另建安装。列表显示名称、启停、运行及更新状态，并提供直接编辑；低频动作收进单一更多菜单。未知 `updateState` 按原文字展示，不作为整批 status 失败。类型和修改时间放在详情，详情保留启用开关、编辑、更新和单实例重启；删除通过选择模式勾选后批量确认。本地更新重新选文件，网络更新重新下载。首次来源保存默认启用；停用保留本地清单但禁止重启／检测；父源删除清除关联本地视频、配置与删除记录。时间取实际更新时间，否则导入时间；失败、无变化、重启不改时间，失败更新不冒充新版本就绪。
 
-App 的 `RuntimeSession` 唯一持有共享 HTTP 客户端和宿主生命周期；装配显式启动音乐薄适配器并调用 `FilmSourceService.start()`。普通来源读取、添加、编辑、启停及移除先提交原生意图；保存后只异步通知当前活跃／启动中代次，离线不启动运行器。返回已保存意图不是安装／ready 回执；实际文件、版本、sites、私有卷和更新结果仍属于 Node。启动恢复启用猫源，不执行音乐脚本、不自动检测。运行器不可用时普通设置仍可读取和保存，规则测试、检测、重启及网络更新等业务真实失败。音乐使用 `music.script.v3`，其安装、来源地址、源码和请求私有存储继续由 Node 管理，不迁入影视原生设置。每进程只启动一次，宿主退出／不可恢复失败不重放命令或启动第二个 Node。
+App 的 `RuntimeSession` 唯一持有共享 HTTP 客户端和宿主生命周期；装配显式启动音乐薄适配器并调用 `FilmSourceService.start()`。普通来源读取、添加、编辑、启停及移除先提交原生意图；猫源保存后等待当前活跃／启动中会话的单次具体变更通知完成发布，再同步状态；离线不启动运行器。返回已保存意图不是安装／ready 回执；实际文件、版本、sites、私有卷和更新结果仍属于 Node。启动恢复启用猫源，不执行音乐脚本、不自动检测。运行器不可用时普通设置仍可读取和保存，规则测试、检测、重启及网络更新等业务真实失败。音乐使用 `music.script.v3`，其安装、来源地址、源码和请求私有存储继续由 Node 管理，不迁入影视原生设置。每进程只启动一次，宿主退出／不可恢复失败不重放命令或启动第二个 Node。
 
 `initialize()` 同步读取原生意图与本地目录，随后只调度独立观察，不等待连接或 status；`run` 登记可取消的业务任务，并非把所有操作排在同一在线 tail 后。显式运行器管理及状态合并通过 `managed` 串行，本地配置 CAS 不等待该队列或观察回执。
 
@@ -102,7 +102,7 @@ App 的 `RuntimeSession` 唯一持有共享 HTTP 客户端和宿主生命周期�
 
 通用设置的缓存管理提供豆瓣、TMDB、两者三个动作，由 `FilmPlaybackSettingsModel` 调用运行器 `data.invalidate`，不直接清文件、不重启或清用户资料；两项都结算后才解除 busy，部分失败仍报告失败。它不触发配置保存或自动搜索。
 
-两供应商只有原生提交成功才调用 `FilmSearchService.metadataSettingsChanged()`，撤销旧会话和共享详情缓存的复用资格，取消并跟踪旧工作到物理结算；不自动搜索。此回执不等待运行器通知或上游请求。实际旧详情继续持有原快照，下一次显式同词使用新会话。相对图片缓存身份不因设置或运行器端口改变；接线见[影视搜索](film-search.md)。
+两供应商只有原生提交成功才调用 `FilmSearchService.metadataSettingsChanged()`，撤销旧会话和共享详情缓存的复用资格，已在途普通短请求按正常流程完成，不自动搜索。此回执不等待运行器通知或上游请求。实际旧详情继续持有原快照，下一次显式同词使用新会话。相对图片缓存身份不因设置或运行器端口改变；接线见[影视搜索](film-search.md)。
 
 ### 内置网盘接管
 

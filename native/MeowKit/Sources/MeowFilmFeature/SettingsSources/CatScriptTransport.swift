@@ -9,7 +9,7 @@ public struct CatScriptTransport: Sendable {
     public init(connectionProvider: @escaping @Sendable () async throws -> RuntimeHTTPClient) {
         request = { operation, parameters in
             let client = try await connectionProvider()
-            let timeout: TimeInterval? = operation == "probe" ? Self.probeTimeout : nil
+            let timeout: RuntimeCallTimeout = operation == "probe" ? .seconds(Self.probeTimeout) : .standard
             return try await client.call(module: .cat, operation: operation, parameters: parameters, timeout: timeout)
         }
     }

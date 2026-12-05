@@ -1,48 +1,59 @@
 import UIKit
+import Combine
 import MeowUI
 
-/// No business models, preferences or runtime are opened on this surface.
+/// The cold-launch fence and post-SQLite settlement share one loading surface.
 @MainActor
-final class MeowfilmLaunchViewController: UIViewController {
-    private let phase: MeowfilmLaunchController.Phase
+final class MeowfilmLaunchViewController: PageViewController {
+    private let phase: MeowfilmLaunchController.Phase?
     private let retry: () -> Void
-    private let statusLabel = UILabel()
+    private let activity = UIActivityIndicatorView(style: .medium)
+    var openSettings: (() -> Void)?
+    var isLoading = true { didSet { if isViewLoaded { updateLoading() } } }
+    override var usesPageHeader: Bool { phase == nil }
 
     init(phase: MeowfilmLaunchController.Phase, retry: @escaping () -> Void) {
         self.phase = phase; self.retry = retry
-        super.init(nibName: nil, bundle: nil)
+        super.init(themeProvider: LaunchTheme())
+        isLoading = phase == .loading
+    }
+
+    override init(themeProvider: any PageThemeProviding) {
+        phase = nil
+        retry = {}
+        super.init(themeProvider: themeProvider)
     }
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        statusLabel.font = UIFontMetrics(forTextStyle: .headline).scaledFont(for: .systemFont(ofSize: 17), compatibleWith: traitCollection)
-        statusLabel.adjustsFontForContentSizeCategory = true
-        statusLabel.textAlignment = .center; statusLabel.numberOfLines = 0
-        switch phase {
-        case .loading, .ready: statusLabel.text = "加载中"
-        case .restartRequired: statusLabel.text = "等待重新启动"
-        case .failed: statusLabel.text = "本机数据不可用"
+        if phase == nil {
+            let settings = PageHeaderTextButton(title: "设置") { [weak self] in self?.openSettings?() }
+            settings.accessibilityIdentifier = "startup.settings"
+            pageHeader.setTrailing([settings])
+            pageHeader.applyTheme(theme)
         }
-        statusLabel.accessibilityIdentifier = "app.launch.status"
-        statusLabel.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(statusLabel)
+        activity.accessibilityIdentifier = phase == nil ? "startup.loading" : "app.launch.loading"
+        activity.accessibilityLabel = "加载中"
+        activity.isAccessibilityElement = true
+        activity.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(activity)
         NSLayoutConstraint.activate([
-            statusLabel.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            statusLabel.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 24),
-            statusLabel.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -24)
+            activity.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            activity.centerXAnchor.constraint(equalTo: view.centerXAnchor),
         ])
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (page: MeowfilmLaunchViewController, _: UITraitCollection) in
-            page.applyLaunchTheme()
-        }
-        applyLaunchTheme()
+        updateLoading()
     }
 
-    private func applyLaunchTheme() {
-        let theme = PageTheme(dark: traitCollection.userInterfaceStyle == .dark)
-        view.backgroundColor = UIColor(theme.settings.surface)
-        statusLabel.textColor = UIColor(theme.settings.ink)
+    override func applyTheme() {
+        super.applyTheme()
+        activity.color = UIColor(theme.muted)
+    }
+
+    private func updateLoading() {
+        if isLoading { activity.startAnimating() }
+        else { activity.stopAnimating() }
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -68,7 +79,14 @@ final class MeowfilmLaunchViewController: UIViewController {
                     PageAlertAction(title: "稍后", style: .cancel),
                 ]
             )
-        case .loading, .ready: return
+        case .loading, .ready, nil: return
         }
+    }
+
+    /// Phase A must not construct any persistent preference owner.
+    private final class LaunchTheme: PageThemeProviding {
+        let pagePalette: PagePalette = .preset(.lilac)
+        let animatesPageColorway = false
+        var pageThemeChanges: AnyPublisher<Void, Never> { Empty().eraseToAnyPublisher() }
     }
 }

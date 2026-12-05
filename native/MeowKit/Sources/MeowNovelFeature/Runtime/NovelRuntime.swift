@@ -18,7 +18,8 @@ public actor NovelRuntime {
     public func setActivityHandler(_ handler: (@Sendable (Bool) -> Void)?) {
         activityHandler = handler; handler?(!activeCalls.isEmpty)
     }
-    public func call(_ operation: String, _ parameters: RuntimeValue = .object([:])) async throws -> RuntimeValue {
+    public func call(_ operation: String, _ parameters: RuntimeValue = .object([:]),
+                     timeout: RuntimeCallTimeout = .standard, preservingAcceptedReceipt: Bool = false) async throws -> RuntimeValue {
         let releasing = operation == "library.releaseImage"
         let reference = parameters["reference"].string
         if releasing, let reference {
@@ -29,7 +30,8 @@ public actor NovelRuntime {
         try Task.checkCancellation()
         let id = UUID(), connection = connection
         let task = Task {
-            let value = try await connection().call(module: .source, operation: operation, parameters: parameters)
+            let value = try await connection().call(module: .source, operation: operation, parameters: parameters,
+                                                    timeout: timeout, preservingAcceptedReceipt: preservingAcceptedReceipt)
             // Once HTTP has returned an accepted receipt, the lease must become
             // owned before cancellation or close can discard the caller.
             if operation == "library.image", let reference = value["reference"].string { references.insert(reference) }
@@ -202,13 +204,13 @@ public struct NovelSourceClient: Sendable {
         var fields = RuntimeObject()
         if let text { fields["text"] = .string(text) }; if let url { fields["url"] = .string(url) }
         if let fileName { fields["fileName"] = .string(fileName) }
-        return try await runtime.call("library.import", .object(fields)).decoding(NovelImportReceipt.self)
+        return try await runtime.call("library.import", .object(fields), timeout: .unlimited).decoding(NovelImportReceipt.self)
     }
     public func previewImport(text: String? = nil, url: String? = nil, fileName: String? = nil) async throws -> NovelSourceImportPreview {
         var fields = RuntimeObject()
         if let text { fields["text"] = .string(text) }; if let url { fields["url"] = .string(url) }
         if let fileName { fields["fileName"] = .string(fileName) }
-        return try await runtime.call("library.previewImport", .object(fields)).decoding(NovelSourceImportPreview.self)
+        return try await runtime.call("library.previewImport", .object(fields), timeout: .unlimited).decoding(NovelSourceImportPreview.self)
     }
     public func save(_ source: NovelSource, definition: String) async throws -> NovelSource {
         let receipt = try await runtime.call("library.save", .object(["installationId": .string(source.id),
@@ -229,7 +231,7 @@ public struct NovelSourceClient: Sendable {
     }
     public func readImage(source: NovelSource, book: NovelBook, url: String, kind: String) async throws -> Data {
         let receipt = try await runtime.call("library.image", .object(["installationId": .string(source.id),
-            "revision": .number(Double(source.revision)), "url": .string(url), "bookUrl": .string(book.bookUrl), "kind": .string(kind)]))
+            "revision": .number(Double(source.revision)), "url": .string(url), "bookUrl": .string(book.bookUrl), "kind": .string(kind)]), preservingAcceptedReceipt: true)
         guard let reference = receipt["reference"].string else { throw NovelError.invalidResponse }
         let result: Result<Data, Error>
         do { try Task.checkCancellation(); result = .success(try await runtime.image(reference)) }

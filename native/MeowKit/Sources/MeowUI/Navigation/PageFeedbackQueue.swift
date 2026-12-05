@@ -37,8 +37,7 @@ final class PageFeedbackQueue {
         acknowledged: (@MainActor () -> Void)? = nil,
         presenter: PageViewController
     ) {
-        guard presenter.isPageActive,
-              let text = message?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty,
+        guard let text = message?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty,
               let host = presenter.noticeHost else { return }
         let wrappedRetry: (@MainActor () -> Void)? = retry.map { action in
             { [weak self] in
@@ -55,7 +54,7 @@ final class PageFeedbackQueue {
         acknowledged: (@MainActor () -> Void)? = nil,
         presenter: PageViewController
     ) {
-        guard presenter.isPageActive, let host = presenter.noticeHost else { return }
+        guard let host = presenter.noticeHost else { return }
         let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let m = message?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let text = (m.isEmpty || m == t) ? t : ((t.isEmpty || t == "错误") ? m : "\(t)：\(m)")
@@ -71,7 +70,6 @@ final class PageFeedbackQueue {
         acknowledged: (@MainActor () -> Void)?,
         presenter: PageViewController
     ) {
-        guard presenter.isPageActive else { return }
         guard let message, !message.isEmpty else {
             presentedErrorSources.removeValue(forKey: sourceKey)
             return
@@ -93,7 +91,7 @@ public final class PageNoticeBannerView: UIView, PageThemeable {
     private let retryButton = UIButton(type: .system)
     private var queue: [PageNoticeItem] = []
     private var current: PageNoticeItem?
-    private var timer: Timer?
+    private var dismissTask: Task<Void, Never>?
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
@@ -183,16 +181,18 @@ public final class PageNoticeBannerView: UIView, PageThemeable {
             self.alpha = 1
             self.transform = .identity
         }
-        timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: item.retry == nil ? 2.4 : 3.6, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated { self?.settle(runRetry: false) }
+        dismissTask?.cancel()
+        dismissTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(item.retry == nil ? 2.4 : 3.6))
+            guard !Task.isCancelled else { return }
+            self?.settle(runRetry: false)
         }
     }
 
     private func settle(runRetry: Bool) {
         guard let item = current else { return }
-        timer?.invalidate()
-        timer = nil
+        dismissTask?.cancel()
+        dismissTask = nil
         current = nil
         let callback = runRetry ? item.retry : item.acknowledged
         if !queue.isEmpty {
@@ -211,6 +211,6 @@ public final class PageNoticeBannerView: UIView, PageThemeable {
         }
     }
 
-    deinit { timer?.invalidate() }
+    deinit { dismissTask?.cancel() }
 }
 #endif

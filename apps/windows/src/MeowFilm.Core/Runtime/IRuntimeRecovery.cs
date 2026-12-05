@@ -8,7 +8,6 @@ public enum RuntimeConnectionState { Dormant, Starting, Ready, Failed, Recoverin
 /// </summary>
 public interface IRuntimeRecovery
 {
-    long Generation { get; }
     RuntimeConnectionState State { get; }
     bool CanRetry { get; }
     void RegisterRecoveryScope(IRuntimeRecoveryScope scope);

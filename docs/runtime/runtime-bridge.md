@@ -17,10 +17,10 @@
 | `GET /v1/describe` | 无 body | `{protocol:"runtime.http.v1",product:"aggregate",modules:[{id,version,contract,methods}]}` |
 | `PUT /v1/{music\|cat\|source}/sources/{installationId}/{sourceRevision}?basename=...` | `application/octet-stream` 原始源码；Cat 无 basename | `{installationId,sourceRevision,sourceBytes,contentHash}` |
 | `POST /v1/{module}/{operation}` | `application/json`，body 即业务参数 | 业务值；`sources.list`、`management.describe` 等是字面 operation 段 |
-| `POST /v1/settings/changed` | `{block}`，仅显式注入 `settingsChanged` 的装配提供 | `{notified:true}`；重读已保存配置，不提交设置值 |
+| `POST /v1/settings/changed` | `{block, ...details}`（字段见下文），仅显式注入 `settingsChanged` 的装配提供 | `{notified:true}`；重读已保存配置，不提交设置值 |
 | `POST /v1/close` | `{}` | 停止全部模块、取消其他交换并等待实际排空，成功值为 `{closed:true,cleanupComplete:true}` |
 
-设置通知不传设置值或凭据，不授予 HTTP 客户端原生读写能力，也不声明异步装载完成。现行消费者为 [Windows 原生设置适配](../windows/native-settings.md#私密配置能力)与 iOS 原生设置 socketpair 通道；通用默认入口未装配此通知路由，模块版本与 describe 方法清单不因此改变。
+设置通知由原生客户端通过 HTTP 发送，不传设置值或凭据；对应运行器 owner 直接读取共享 SQLite，具体格式与生效边界见下文。
 
 成功统一 `{ok:true,contract,value}`，失败统一 `{ok:false,contract,code}`。只读取信封实际所需成员，不因额外字段拒绝响应。value 是直接对象、数组、标量或 null，不是另一份序列化 JSON。iOS／Windows 正式 App 按 `music@0.8.0/music.script.v3`、`cat@0.2.0/cat.script.v2`、`source@0.3.0/source.runtime.v2`、`pan@0.1.0/pan.runtime.v1`、`tmdb@0.1.0/tmdb.data.v1`、`douban@0.1.0/douban.data.v1`、`film@0.1.0/film.playback.v1`、`netease@0.1.0/netease.token.v1`、`music-platform@0.1.0/music.platform.v1` 的顺序精确装配九模块；元数据见[元数据契约](metadata-data.md)，影视会话与媒体见[影视播放契约](film-playback.md)，实时 token 见[网易订阅 token](netease-token.md)，共同音乐配方见[音乐平台](music-platform.md)。
 
@@ -34,15 +34,29 @@
 
 旧长度帧、stage/control/blob、Base64 传输、随机 token、offset、TTL 和 checksum 协议均已删除，没有兼容回退、续传或旧分块传输的 release 方法。影视 `session.release` 只释放业务会话；`play.resolve` 返回标准 `play` 数据，非标 HLS／ClearKey CENC 清洗资源由 Node owner 内部管理并随失效／关闭排空，见[影视播放契约](film-playback.md)。底层 HTTP 分段读写属于标准流传输。媒体代理沿独立入口流式转发，不经控制 JSON 聚合。
 
-## 原生设置注入
+## 启动控制通道
 
-普通设置的唯一存储、离线提交与通知语义见[共同契约](../common/settings-storage.md)。`createAppRuntime({settingsChanged})` 可选提供上述通知路由，使用 `runtime.http.v1` 信封；它不增加业务模块、describe 方法或设置值传输接口。正文只消费 `block` 字段，附加成员不参与设置写入；具体块名由装配分派，非法或未知块不作为配置保存受理。
+App 与 Node 的受信通道只交换单行 UTF-8 JSON 配置 `{sessionId,dataRoot,debug?}` 与单行就绪结果 `{protocol:"runtime.http.v1",baseUrl}`，两行均以 `\n` 结束。任一方向在该行结束后收到任何额外字节均视为协议违规并关闭会话；通道不承载设置读取或凭据写回。Windows 使用经过 PID 核对的 Named Pipe，iOS 使用 socketpair；iOS 启动描述符自 `node_start` 起由 Node 独占关闭。
 
-`apps/runtime/native-settings.mjs` 为受信启动通道提供设置快照适配，完整设置帧不设字节配额，仍验证 UTF-8、JSON、块身份及 CAS 指纹：启动时读齐七块（`cat.sources`、`pan.accounts`、`tmdb`、`douban`、`film.rules`、`film.preferences`、`film.video-sources`），业务模块只读该原生值；后续通知重新读取对应块。元数据、影视规则和偏好的 HTTP 写设置方法在注入模式返回 `PERMISSION_DENIED`，Cat 来源意图也不由 HTTP 安装／编辑接口写入。pan 的在线凭据通过受限私密 CAS 能力写回同一原生 owner，不在公开 HTTP 增加读秘密的接口。各模块的确切读写接口见对应契约。
+收到就绪行后还须完成 `GET /v1/describe` 的 `runtime.http.v1` 与九个内置模块 id／version／contract 核对，才发布可用连接。双端冷启动等待首次尝试结算；数据库正常而运行器失败时仍进入主界面，以非阻塞通知报告，保留离线资源与显式恢复入口。
 
-该能力不由公共 HTTP 授予，不向脚本提供；原生密钥及存储路径不进入公开通知。iOS 使用既有受信 socketpair；启动描述符自 `node_start` 起归 Node 所有并由其关闭。私密帧按完整 JSON 行传输，不设字节配额，也不恢复旧分块协议。
+## 设置变更通知
 
-未注入时，通用独立入口保持原有 Node 设置文档和管理接口，不探测原生目录、不隐式迁移，也不静默从原生失败回退到 Node 文件。平台接入情况及验证分别记录，不能由可选公共能力推断全部平台已切换。
+设置存储与读写所有权见[共享 SQLite 契约](../common/settings-storage.md#共享设置直读与变更通知)。App 装配提供 `POST /v1/settings/changed`，使用 `runtime.http.v1` 信封，成功值为 `{notified:true}`；独立默认入口不装配该路由，不改变业务模块的 describe 方法清单。
+
+请求为扁平 JSON 对象，必填 `block`，其余仅允许下表对应块的可选字段。未知 block、额外键、错误类型或非空标识符约束不满足均返回 `400 INVALID_REQUEST`。字段只描述变化目标，绝不携带设置值或凭据。普通 UI 保存给出具体目标；导入或手动通知省略细分字段时，在该块范围内读取并按实际差异更新。
+
+| `block` | 可选字段 | 绑定行为 |
+| --- | --- | --- |
+| `cat.sources` | `sections?: ('port' \| 'providers' \| 'mappings' \| 'scripts')[]`；`scripts?: string[]`（非空 installationId）；`providers?: ('baidu' \| 'quark' \| 'uc' \| 'tianyi' \| 'yidong')[]` | 读取对应意图表／脚本，更新 `CatStorage.disk`；发布网关和路由屏障后调用 film 的 `settingsChanged(change)` 更新 `catEnabled` 与网盘接管；未变 Worker 不重启 |
+| `pan.accounts` | `providers?: ('baidu' \| 'quark' \| 'uc' \| 'tianyi' \| 'yidong')[]`；`action?: 'replace' \| 'clear'` | 仅读取目标 provider，替换不可变账号快照；真实账号变更排空旧身份并以 `accountChanged` 联动 cat／film |
+| `tmdb` | `fields?: ('apiBase' \| 'imageBase' \| 'apiKey' \| 'accessToken' \| 'language' \| 'region' \| 'includeAdult')[]` | 重读该设置行，发布配置 revision 变更供 film 使用 |
+| `douban` | `fields?: ('apiBase' \| 'searchBase' \| 'imageBase' \| 'apiProxy' \| 'imageProxy' \| 'cookie')[]` | 重读该设置行，发布配置 revision 变更供 film 使用 |
+| `film.rules` | `groups?: ('episodeCleanRegexRules' \| 'episodeRules' \| 'movieRules' \| 'aggregateRegexRules' \| 'seasonRules')[]` | 重读并编译目标规则组，更新会话 |
+| `film.preferences` | `fields?: ('ruleOrder' \| 'panOrder' \| 'keywords' \| 'siteCleanKeywords')[]` | 重读偏好策略后更新选源逻辑；仅 `iosAutoPrepare`／`metadataViewProvider` 改变不发通知 |
+| `film.video-sources` | `action?: 'upsert' \| 'remove' \| 'reorder' \| 'sync'`；`keys?: {installationId:string,siteKey:string}[]`（两者均非空） | 重读视频源配置与 owner revision，更新可用源快照；纯 `detection` 测速落盘不发通知 |
+
+通知执行目标绑定更新，不让运行器全局重载，不取消已在途普通短请求。猫源通知等待配置与路由发布，不等待后续慢下载或实例装载完成，`notified:true` 不能作为脚本 ready 的证明。客户端需要读取新状态时等待同一次通知完成，再请求状态。
 
 ## 原始流响应
 

@@ -2,12 +2,9 @@ using System.Globalization;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
-using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using MeowFilm.Core.Debug;
-
-[assembly: InternalsVisibleTo("MeowFilm.Platform")]
 
 namespace MeowFilm.Core.Runtime;
 
@@ -21,12 +18,12 @@ public sealed partial class RuntimeHttpClient : IRuntimeClient, IRuntimeImageCli
     private readonly object gate = new();
     private readonly HashSet<TaskCompletionSource> pending = [];
     private Task? disposal;
-    internal string EndpointUrl => endpoint.AbsoluteUri;
-    internal int ActiveRequestCount { get { lock (gate) return pending.Count; } }
+    public string EndpointUrl => endpoint.AbsoluteUri;
+    public int ActiveRequestCount { get { lock (gate) return pending.Count; } }
 
     public RuntimeHttpClient(string baseUrl) : this(RuntimeHttpProtocol.ValidateEndpoint(baseUrl)) { }
 
-    internal RuntimeHttpClient(Uri endpoint)
+    public RuntimeHttpClient(Uri endpoint)
     {
         this.endpoint = endpoint;
         client = new(new SocketsHttpHandler
@@ -69,9 +66,7 @@ public sealed partial class RuntimeHttpClient : IRuntimeClient, IRuntimeImageCli
         RuntimeHttpProtocol.ModuleContract contract, TimeSpan? timeout, CancellationToken token)
     {
         var bytes = BridgeCodec.EncodeJSONValue(parameters);
-        TimeSpan? defaultTimeout = contract.Name == "netease.token.v1" ? TimeSpan.FromSeconds(60)
-            : path == "/v1/cat/probe" ? TimeSpan.FromSeconds(180)
-            : null;
+        TimeSpan? defaultTimeout = null;
         return RequestAsync(HttpMethod.Post, path, bytes, false, contract.Name, token,
             timeout: timeout ?? defaultTimeout);
     }
@@ -236,7 +231,7 @@ public sealed partial class RuntimeHttpClient : IRuntimeClient, IRuntimeImageCli
         return request;
     }
 
-    internal async Task<DebugNodeForwardResult> SendNodeDebugRequestAsync(HttpMethod method, string path,
+    public async Task<DebugNodeForwardResult> SendNodeDebugRequestAsync(HttpMethod method, string path,
         object? body, TimeSpan timeout, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -299,7 +294,7 @@ public sealed partial class RuntimeHttpClient : IRuntimeClient, IRuntimeImageCli
         finally { EndPending(owner); }
     }
 
-    internal async Task<DebugNodeInvokeResult> InvokeDebugRawAsync(string path, JsonElement? input,
+    public async Task<DebugNodeInvokeResult> InvokeDebugRawAsync(string path, JsonElement? input,
         TimeSpan timeout, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -392,39 +387,6 @@ public sealed partial class RuntimeHttpClient : IRuntimeClient, IRuntimeImageCli
         string? opId, string? traceId, double? durationMs = null, Exception? error = null)
     {
         DebugLog.Write(level, DebugCategories.RuntimeBridge, sub, ev, payload, opId, traceId, durationMs, error);
-        foreach (var domainCat in DomainCategoriesFromSub(sub))
-            DebugLog.Write(level, domainCat, sub, ev, payload, opId, traceId, durationMs, error);
-    }
-
-    private static IReadOnlyList<string> DomainCategoriesFromSub(string sub)
-    {
-        if (sub.StartsWith("settings.", StringComparison.Ordinal)) return [DebugCategories.Storage];
-        if (sub.StartsWith("netease.", StringComparison.Ordinal)) return [DebugCategories.MusicPlatform];
-        if (sub.StartsWith("music-platform.", StringComparison.Ordinal))
-        {
-            var op = sub["music-platform.".Length..].ToLowerInvariant();
-            if (op.Contains("account") || op.Contains("login") || op.Contains("qr") || op.Contains("sms") || op.Contains("auth") || op.Contains("vip") || op.Contains("cookie"))
-                return [DebugCategories.MusicPlatform, DebugCategories.MusicAccount];
-            if (op.Contains("search"))
-                return [DebugCategories.MusicPlatform, DebugCategories.Search];
-            if (op.Contains("playlist") || op.Contains("favorite") || op.Contains("library") || op.Contains("lyric") || op.Contains("history") || op.Contains("sync"))
-                return [DebugCategories.MusicPlatform, DebugCategories.MusicLibrary];
-            if (op.Contains("play") || op.Contains("track") || op.Contains("media") || op.Contains("url") || op.Contains("quality"))
-                return [DebugCategories.MusicPlatform, DebugCategories.MusicPlayback];
-            if (op.Contains("home") || op.Contains("channel") || op.Contains("discover") || op.Contains("daily") || op.Contains("fm") || op.Contains("recommend") || op.Contains("rank") || op.Contains("catalog"))
-                return [DebugCategories.MusicPlatform, DebugCategories.MusicCatalog];
-            return [DebugCategories.MusicPlatform];
-        }
-        if (sub.StartsWith("music.", StringComparison.Ordinal)) return [DebugCategories.MusicPlayback];
-        if (sub.StartsWith("tmdb.", StringComparison.Ordinal) || sub.StartsWith("douban.", StringComparison.Ordinal) || sub.StartsWith("cat.", StringComparison.Ordinal))
-            return sub.Contains("search", StringComparison.OrdinalIgnoreCase)
-                ? [DebugCategories.FilmCatalog, DebugCategories.Search]
-                : [DebugCategories.FilmCatalog];
-        if (sub.StartsWith("pan.", StringComparison.Ordinal) || sub.StartsWith("film.", StringComparison.Ordinal))
-            return [DebugCategories.FilmPlayback];
-        if (sub.StartsWith("source.", StringComparison.Ordinal))
-            return [DebugCategories.Novel];
-        return [];
     }
 
     private async Task<T> ExchangeAsync<T>(HttpClient transport, HttpMethod method, string path, ReadOnlyMemory<byte> body,

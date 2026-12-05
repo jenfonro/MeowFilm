@@ -15,11 +15,9 @@ public sealed class DebugDiagnostics : IDisposable
     private readonly object exceptionGate = new();
     private readonly Queue<CapturedException> exceptionRing = new(ExceptionRingCapacity);
     private readonly SemaphoreSlim dumpGate = new(1, 1);
-    private readonly object dumpLifetimeGate = new();
     private long exceptionCounter;
     private int dumpCounter;
     private volatile bool firstChanceEnabled;
-    private bool dumpInFlight;
     private int disposed;
 
     public DebugDiagnostics(DebugSession session)
@@ -60,7 +58,7 @@ public sealed class DebugDiagnostics : IDisposable
                 new { kind, source = item.Source, threadId = item.ThreadId, exceptionSeq = item.Seq },
                 opId: item.OpId, traceId: item.TraceId, error: exception);
         }
-        catch { }
+        catch (Exception diagnosticError) { Console.Error.WriteLine($"Debug diagnostics failed: {diagnosticError}"); }
         finally { inExceptionHandler = false; }
     }
 
@@ -143,10 +141,10 @@ public sealed class DebugDiagnostics : IDisposable
                 try
                 {
                 string? waitReason = null;
-                try { if (t.ThreadState == System.Diagnostics.ThreadState.Wait) waitReason = t.WaitReason.ToString(); } catch { }
+                try { if (t.ThreadState == System.Diagnostics.ThreadState.Wait) waitReason = t.WaitReason.ToString(); } catch (Exception diagnosticError) { Console.Error.WriteLine($"Debug diagnostics failed: {diagnosticError}"); }
                 double userMs = 0, totalMs = 0;
-                try { userMs = Math.Round(t.UserProcessorTime.TotalMilliseconds, 2); } catch { }
-                try { totalMs = Math.Round(t.TotalProcessorTime.TotalMilliseconds, 2); } catch { }
+                try { userMs = Math.Round(t.UserProcessorTime.TotalMilliseconds, 2); } catch (Exception diagnosticError) { Console.Error.WriteLine($"Debug diagnostics failed: {diagnosticError}"); }
+                try { totalMs = Math.Round(t.TotalProcessorTime.TotalMilliseconds, 2); } catch (Exception diagnosticError) { Console.Error.WriteLine($"Debug diagnostics failed: {diagnosticError}"); }
                 osThreads.Add(new
                 {
                     id = t.Id,
@@ -158,7 +156,7 @@ public sealed class DebugDiagnostics : IDisposable
                     totalProcessorTimeMs = totalMs
                 });
                 }
-                catch { }
+                catch (Exception diagnosticError) { Console.Error.WriteLine($"Debug diagnostics failed: {diagnosticError}"); }
             }
         }
 
@@ -264,12 +262,8 @@ public sealed class DebugDiagnostics : IDisposable
         bool releaseOnThread = false;
         try
         {
-            lock (dumpLifetimeGate)
-            {
-                if (Volatile.Read(ref disposed) != 0)
-                    throw new ObjectDisposedException(nameof(DebugDiagnostics));
-                dumpInFlight = true;
-            }
+            if (Volatile.Read(ref disposed) != 0)
+                throw new ObjectDisposedException(nameof(DebugDiagnostics));
             Directory.CreateDirectory(session.DumpsDir);
             var seqNum = Interlocked.Increment(ref dumpCounter);
             var fileName = $"{DateTimeOffset.UtcNow:yyyyMMdd'T'HHmmssfff'Z'}-{seqNum:D3}-{normalized}.dmp";
@@ -300,7 +294,7 @@ public sealed class DebugDiagnostics : IDisposable
                 }
                 catch (Exception ex)
                 {
-                    try { if (File.Exists(fullPath)) File.Delete(fullPath); } catch { }
+                    try { if (File.Exists(fullPath)) File.Delete(fullPath); } catch (Exception diagnosticError) { Console.Error.WriteLine($"Debug diagnostics failed: {diagnosticError}"); }
                     tcs.TrySetException(ex);
                 }
                 finally
@@ -335,20 +329,7 @@ public sealed class DebugDiagnostics : IDisposable
         }
     }
 
-    private void ReleaseDumpGate()
-    {
-        bool shouldDispose;
-        lock (dumpLifetimeGate)
-        {
-            dumpInFlight = false;
-            shouldDispose = Volatile.Read(ref disposed) != 0;
-        }
-        try { dumpGate.Release(); } catch (ObjectDisposedException) { }
-        if (shouldDispose)
-        {
-            try { dumpGate.Dispose(); } catch (ObjectDisposedException) { }
-        }
-    }
+    private void ReleaseDumpGate() => dumpGate.Release();
 
     private static object CaptureNativeMemorySnapshot()
     {
@@ -399,9 +380,8 @@ public sealed class DebugDiagnostics : IDisposable
         AppDomain.CurrentDomain.FirstChanceException -= OnFirstChanceException;
         AppDomain.CurrentDomain.UnhandledException -= OnUnhandledException;
         TaskScheduler.UnobservedTaskException -= OnUnobservedTaskException;
-        bool disposeGateNow;
-        lock (dumpLifetimeGate) disposeGateNow = !dumpInFlight;
-        if (disposeGateNow) dumpGate.Dispose();
+        // The managed-only semaphore stays valid for admitted callers and the dump thread
+        // to release it after shutdown; no AvailableWaitHandle is created.
     }
 
     private const uint MiniDumpNormal = 0x00000000;

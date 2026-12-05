@@ -1,4 +1,5 @@
 import Foundation
+import MeowRuntime
 
 /// Editable intent only. Source bytes and installation facts belong to CatRuntime.
 struct CatSourceConfiguration: Equatable, Sendable {
@@ -71,15 +72,15 @@ struct CatSourceSettings: Sendable {
         return Self.panInterception(value)
     }
 
-    func savePanInterception(_ provider: PanProviderID, enabled: Bool) async throws -> [PanProviderID: Bool] {
-        let saved = try await repository.updateCatSources { original in
+    func savePanInterception(_ provider: PanProviderID, enabled: Bool) async throws -> (value: [PanProviderID: Bool], change: RuntimeSettingsChange?) {
+        let saved = try await repository.updateCatSources({ original in
             var value = original ?? .empty
             var providers = Dictionary(uniqueKeysWithValues: value.providers.map { ($0.provider, $0.enabled) })
             providers[provider.rawValue] = enabled
             value.providers = providers.keys.sorted().map { FilmCatProviderRecord(provider: $0, enabled: providers[$0]!) }
             return value
-        }
-        return Self.panInterception(saved.value)
+        }, notify: false)
+        return (Self.panInterception(saved.value), saved.change)
     }
 
     private static func panInterception(_ value: FilmCatSourcesRecord) -> [PanProviderID: Bool] {
@@ -89,15 +90,15 @@ struct CatSourceSettings: Sendable {
         })
     }
 
-    func change(_ edit: @escaping @Sendable ([CatSourceConfiguration]) throws -> [CatSourceConfiguration]) async throws -> [CatSourceConfiguration] {
-        let saved = try await repository.updateCatSources { original in
+    func change(_ edit: @escaping @Sendable ([CatSourceConfiguration]) throws -> [CatSourceConfiguration]) async throws -> (value: [CatSourceConfiguration], change: RuntimeSettingsChange?) {
+        let saved = try await repository.updateCatSources({ original in
             var value = original ?? .empty
             let previous = value.scripts.map(CatSourceConfiguration.init)
             let next = try edit(previous)
             value.scripts = next.map(\.record)
             return value
-        }
-        return saved.value.scripts.map(CatSourceConfiguration.init)
+        }, notify: false)
+        return (saved.value.scripts.map(CatSourceConfiguration.init), saved.change)
     }
 
     static func validateSource(name: String, type: String, url: String?) throws {

@@ -297,6 +297,7 @@ public sealed class DebugSession : IDebugLogger, IDisposable
                         0);
                     if (handle.IsInvalid)
                     {
+                        Console.Error.WriteLine($"Debug log open failed ({path}): Win32 error {Marshal.GetLastWin32Error()}.");
                         handle.Dispose();
                         handle = null;
                     }
@@ -307,17 +308,18 @@ public sealed class DebugSession : IDebugLogger, IDisposable
                 }
                 if (handle is not null && !WriteFile(handle, utf8, (uint)utf8.Length, out _, 0))
                 {
+                    Console.Error.WriteLine($"Debug log write failed ({category}): Win32 error {Marshal.GetLastWin32Error()}.");
                     handle.Dispose();
                     logHandles.Remove(category);
                 }
             }
-            catch
+            catch (Exception ex)
             {
-                // Logging must never crash business execution.
+                Console.Error.WriteLine($"Debug log write failed ({category}): {ex}");
             }
         }
 
-        NotifyWaiters(category, sub, @event, eventSeq, line);
+        NotifyWaiters();
         return eventSeq;
     }
 
@@ -326,40 +328,112 @@ public sealed class DebugSession : IDebugLogger, IDisposable
     {
         var normalizedCat = category.Trim().ToLowerInvariant();
         long floor = sinceSeq ?? CurrentSeq;
-        // Register in-process waiter BEFORE scanning disk so no app event is lost in between.
-        var waiter = new LogWaiter(normalizedCat, sub, @event, floor);
-        lock (waiterGate) waiters.Add(waiter);
-        using var reg = cancellationToken.Register(() => waiter.Completion.TrySetCanceled(cancellationToken));
+        var baselineTs = sinceSeq is null
+            ? DateTimeOffset.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture) : null;
+        var waiter = new LogWaiter();
+        var offsets = new Dictionary<string, long>(StringComparer.Ordinal);
+        using var watcher = new FileSystemWatcher(LogsDir, "*.jsonl")
+        {
+            NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size
+        };
+        void Wake(object sender, FileSystemEventArgs args)
+        {
+            lock (waiterGate) waiter.Completion.TrySetResult();
+        }
+        watcher.Created += Wake;
+        watcher.Changed += Wake;
+        watcher.Error += (_, args) =>
+        {
+            lock (waiterGate) waiter.Completion.TrySetException(args.GetException());
+        };
+        lock (waiterGate)
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
+            waiters.Add(waiter);
+        }
         try
         {
-            if (sinceSeq is not null)
-            {
-                var existing = FindFirstMatchingEventOnDisk(normalizedCat, sinceSeq, sub, @event);
-                if (existing is { } hit) return hit;
-            }
-
-            // Poll disk periodically as well so events appended directly by the Node child process are also observed.
-            var baselineTs = sinceSeq is null ? DateTimeOffset.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture) : null;
+            watcher.EnableRaisingEvents = true;
+            bool firstScan = true;
             while (true)
             {
-                using var delayCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                var delay = Task.Delay(150, delayCts.Token);
-                var finished = await Task.WhenAny(waiter.Completion.Task, delay).ConfigureAwait(false);
-                if (finished == waiter.Completion.Task)
-                {
-                    delayCts.Cancel();
-                    return await waiter.Completion.Task.ConfigureAwait(false);
-                }
                 cancellationToken.ThrowIfCancellationRequested();
-                var fromDisk = FindFirstMatchingEventOnDisk(normalizedCat, sinceSeq, sub, @event, baselineTs,
-                    excludeAppSeqAtOrBelow: sinceSeq is null ? floor : null);
-                if (fromDisk is { } diskHit) return diskHit;
+                Task signal;
+                lock (waiterGate) signal = waiter.Completion.Task;
+                var perFile = new List<List<ParsedLogLine>>();
+                foreach (var file in Directory.EnumerateFiles(LogsDir, "*.jsonl").OrderBy(f => f, StringComparer.Ordinal))
+                {
+                    if (normalizedCat != "all" && !string.Equals(Path.GetFileNameWithoutExtension(file), normalizedCat, StringComparison.Ordinal))
+                        continue;
+                    offsets.TryGetValue(file, out var offset);
+                    var (entries, nextOffset) = ReadAppendedLines(file, offset);
+                    offsets[file] = nextOffset;
+                    perFile.Add(entries);
+                }
+                var hit = FindFirstMatchingEvent(perFile, firstScan ? sinceSeq : null, sub, @event,
+                    baselineTs, floor);
+                if (hit is not null) return hit;
+                firstScan = false;
+                await signal.WaitAsync(cancellationToken).ConfigureAwait(false);
+                lock (waiterGate)
+                {
+                    ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
+                    waiter.Completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                }
             }
         }
         finally
         {
             lock (waiterGate) waiters.Remove(waiter);
         }
+    }
+
+    private static (List<ParsedLogLine> Entries, long Offset) ReadAppendedLines(string file, long offset)
+    {
+        var entries = new List<ParsedLogLine>();
+        try
+        {
+            using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (stream.Length < offset) offset = 0;
+            stream.Position = offset;
+            using var line = new MemoryStream();
+            var buffer = new byte[8192];
+            int read;
+            while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                int start = 0;
+                for (int i = 0; i < read; i++)
+                {
+                    if (buffer[i] != (byte)'\n') continue;
+                    line.Write(buffer, start, i - start);
+                    offset += line.Length + 1;
+                    var text = Encoding.UTF8.GetString(line.GetBuffer(), 0, (int)line.Length);
+                    if (!string.IsNullOrWhiteSpace(text))
+                    {
+                        try
+                        {
+                            using var doc = JsonDocument.Parse(text);
+                            var root = doc.RootElement;
+                            long itemSeq = root.TryGetProperty("seq", out var s) && s.ValueKind == JsonValueKind.Number && s.TryGetInt64(out var sv) ? sv : 0;
+                            string ts = root.TryGetProperty("ts", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString()! : "";
+                            bool isApp = !root.TryGetProperty("proc", out var p) ||
+                                (p.ValueKind == JsonValueKind.String && string.Equals(p.GetString(), "app", StringComparison.OrdinalIgnoreCase));
+                            entries.Add(new(text, ts, itemSeq, isApp, root.Clone()));
+                        }
+                        catch (JsonException ex) { Console.Error.WriteLine($"Debug log parse failed ({file}): {ex}"); }
+                    }
+                    line.SetLength(0);
+                    start = i + 1;
+                }
+                line.Write(buffer, start, read - start);
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Debug log read failed ({file}): {ex}");
+            throw;
+        }
+        return (entries, offset);
     }
 
     private static (List<List<ParsedLogLine>> PerFile, bool AnyAppAcrossFiles, string? AppCutoffTs) ReadLogFilesWithCutoff(
@@ -388,27 +462,19 @@ public sealed class DebugSession : IDebugLogger, IDisposable
                     }
                 }
             }
-            catch { }
+            catch (Exception ex) { Console.Error.WriteLine($"Debug log read failed ({file}): {ex}"); }
         }
         return (perFile, anyAppAcrossFiles, appCutoffTs);
     }
 
-    private JsonElement? FindFirstMatchingEventOnDisk(string cat, long? sinceSeq, string? sub, string? eventName,
-        string? minTimestamp = null, long? excludeAppSeqAtOrBelow = null)
+    private static JsonElement? FindFirstMatchingEvent(List<List<ParsedLogLine>> perFile,
+        long? sinceSeq, string? sub, string? eventName, string? minTimestamp, long excludeAppSeqAtOrBelow)
     {
-        var files = new List<string>();
-        if (cat == "all")
-        {
-            if (Directory.Exists(LogsDir))
-                files.AddRange(Directory.EnumerateFiles(LogsDir, "*.jsonl").OrderBy(f => f, StringComparer.Ordinal));
-        }
-        else
-        {
-            var path = Path.Combine(LogsDir, cat + ".jsonl");
-            if (File.Exists(path)) files.Add(path);
-        }
-
-        var (perFile, anyAppAcrossFiles, appCutoffTs) = ReadLogFilesWithCutoff(files, sinceSeq);
+        bool anyAppAcrossFiles = perFile.Any(entries => entries.Any(entry => entry.IsApp));
+        string? appCutoffTs = sinceSeq is { } floorSeq
+            ? perFile.SelectMany(entries => entries).Where(entry => entry.IsApp && entry.Seq <= floorSeq && entry.Ts.Length > 0)
+                .Select(entry => entry.Ts).OrderByDescending(ts => ts, StringComparer.Ordinal).FirstOrDefault()
+            : null;
         foreach (var parsed in perFile)
         {
             bool fileHasApp = parsed.Any(e => e.IsApp);
@@ -426,7 +492,7 @@ public sealed class DebugSession : IDebugLogger, IDisposable
                         !string.IsNullOrEmpty(entry.Ts) && string.CompareOrdinal(entry.Ts, appCutoffTs) < 0)
                         continue;
                 }
-                if (excludeAppSeqAtOrBelow is { } appFloor && entry.IsApp && entry.Seq <= appFloor) continue;
+                if (entry.IsApp && entry.Seq <= excludeAppSeqAtOrBelow) continue;
                 if (minTimestamp is not null && (string.IsNullOrEmpty(entry.Ts) || string.CompareOrdinal(entry.Ts, minTimestamp) < 0))
                     continue;
                 if (!string.IsNullOrEmpty(sub) && !MatchesField(root, "sub", sub)) continue;
@@ -531,7 +597,7 @@ public sealed class DebugSession : IDebugLogger, IDisposable
                     catch { }
                 }
             }
-            catch { }
+            catch (Exception ex) { Console.Error.WriteLine($"Debug log inspection failed: {ex}"); }
             items.Add(new
             {
                 category = cat,
@@ -644,7 +710,7 @@ public sealed class DebugSession : IDebugLogger, IDisposable
                     if (r.TryGetProperty("status", out var st) && st.ValueKind == JsonValueKind.String) status = st.GetString();
                     if (r.TryGetProperty("pid", out var p) && p.ValueKind == JsonValueKind.Number && p.TryGetInt32(out var pv)) sessionPid = pv;
                 }
-                catch { }
+                catch (Exception ex) { Console.Error.WriteLine($"Debug session metadata read failed: {ex}"); }
             }
             long totalBytes = 0;
             int fileCount = 0;
@@ -688,7 +754,7 @@ public sealed class DebugSession : IDebugLogger, IDisposable
                     }
                 }
             }
-            catch { }
+            catch (Exception ex) { Console.Error.WriteLine($"Debug session inspection failed: {ex}"); }
             list.Add(new
             {
                 sessionId = id,
@@ -763,32 +829,10 @@ public sealed class DebugSession : IDebugLogger, IDisposable
         }
     }
 
-    private void NotifyWaiters(string category, string sub, string @event, long eventSeq, string rawLine)
+    private void NotifyWaiters()
     {
-        List<LogWaiter>? matched = null;
         lock (waiterGate)
-        {
-            if (waiters.Count == 0) return;
-            foreach (var w in waiters)
-            {
-                if (eventSeq > w.SinceSeq &&
-                    (string.Equals(w.Category, "all", StringComparison.OrdinalIgnoreCase) || string.Equals(w.Category, category, StringComparison.OrdinalIgnoreCase)) &&
-                    (w.Sub is null || string.Equals(w.Sub, sub, StringComparison.OrdinalIgnoreCase)) &&
-                    (w.Event is null || string.Equals(w.Event, @event, StringComparison.OrdinalIgnoreCase)))
-                {
-                    matched ??= [];
-                    matched.Add(w);
-                }
-            }
-        }
-        if (matched is null) return;
-        try
-        {
-            using var doc = JsonDocument.Parse(rawLine);
-            var clone = doc.RootElement.Clone();
-            foreach (var w in matched) w.Completion.TrySetResult(clone);
-        }
-        catch { }
+            foreach (var waiter in waiters) waiter.Completion.TrySetResult();
     }
 
     private void WriteSessionFiles()
@@ -893,12 +937,12 @@ public sealed class DebugSession : IDebugLogger, IDisposable
             File.WriteAllText(temp, json + "\n", Utf8NoBom);
             File.Move(temp, path, overwrite: true);
         }
-        catch { }
+        catch (Exception ex) { Console.Error.WriteLine($"Debug session metadata write/cleanup failed ({path}): {ex}"); }
         finally
         {
             if (temp is not null && File.Exists(temp))
             {
-                try { File.Delete(temp); } catch { }
+                try { File.Delete(temp); } catch (Exception ex) { Console.Error.WriteLine($"Debug session metadata write/cleanup failed ({path}): {ex}"); }
             }
         }
     }
@@ -967,12 +1011,8 @@ public sealed class DebugSession : IDebugLogger, IDisposable
         return entry?.GetName().Version?.ToString() ?? "0.1.0";
     }
 
-    private sealed class LogWaiter(string category, string? sub, string? @event, long sinceSeq)
+    private sealed class LogWaiter
     {
-        public string Category { get; } = category;
-        public string? Sub { get; } = sub;
-        public string? Event { get; } = @event;
-        public long SinceSeq { get; } = sinceSeq;
-        public TaskCompletionSource<JsonElement?> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Completion { get; set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 }

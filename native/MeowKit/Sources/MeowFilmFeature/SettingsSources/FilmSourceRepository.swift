@@ -3,7 +3,7 @@ import MeowStorage
 
 /// Native editable video intent and read-only runtime probe facts.
 struct FilmSourceRepository: Sendable {
-    private static let ownerKey = "film.sources"
+    private static let ownerKey = "film.video-sources"
     let database: SQLiteDatabase
 
     func load() async throws -> (FilmSourceState, Int) {

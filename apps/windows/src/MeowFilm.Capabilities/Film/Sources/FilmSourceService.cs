@@ -54,12 +54,13 @@ public sealed record ExportedFilmPreferences(
 
 public sealed partial class FilmSourceService : IAsyncDisposable
 {
-    public const string StorageOwner = "film.video-sources.v1";
+    public const string StorageOwner = "film.video-sources";
     private static readonly TimeSpan StartupConvergenceTimeout = TimeSpan.FromSeconds(30);
     private readonly IStorageDatabase database;
     private readonly CatScriptTransport transport;
     private readonly CatSourceSettings settings;
     private readonly IRuntimeRecovery? recovery;
+    private readonly IRuntimeSettingsNotifications? notifications;
     private readonly SemaphoreSlim stateGate = new(1, 1), managementGate = new(1, 1);
     private readonly CancellationTokenSource lifetime = new();
     private CancellationTokenSource pending = new();
@@ -84,6 +85,7 @@ public sealed partial class FilmSourceService : IAsyncDisposable
         transport = new(runtime);
         settings = new(database);
         recovery = runtime as IRuntimeRecovery;
+        notifications = runtime as IRuntimeSettingsNotifications;
         this.database = database;
     }
 
@@ -108,19 +110,23 @@ public sealed partial class FilmSourceService : IAsyncDisposable
         CancellationToken cancellationToken = default) => RunAsync(async token =>
     {
         IReadOnlyDictionary<string, bool> saved = null!;
+        RuntimeSettingsChange? change = null;
         await InStateAsync(async ct =>
         {
+            var previous = await settings.ReadPanInterceptionAsync(ct).ConfigureAwait(false);
             saved = await settings.SavePanInterceptionAsync(provider, enabled, ct).ConfigureAwait(false);
+            if (previous[provider] != saved[provider])
+                change = RuntimeSettingsChange.CatSources(sections: ["providers"], providers: [provider]);
             foreach (var key in probes.Keys.ToArray()) InvalidateProbe(key);
-            ConfigurationChanged();
         }, token).ConfigureAwait(false);
+        if (change is not null) await NotifyAndConvergeCatConfigurationAsync(change, token).ConfigureAwait(false);
         return saved;
     }, cancellationToken);
 
     public Task<IReadOnlyList<FilmVideoSource>> SetVideosEnabledAsync(string? installationId, IReadOnlySet<string>? onlySiteKeys,
         IReadOnlySet<string>? enableSiteKeys, IReadOnlySet<string>? disableSiteKeys, CancellationToken cancellationToken = default) => RunAsync(async token => {
             IReadOnlyList<FilmVideoSource> result = [];
-            await InStateAsync(async ct => {
+            await InStateAndNotifyAsync(async ct => {
             await LoadAsync(ct).ConfigureAwait(false);
             var cats = Cats;
             var videosSnapshot = Videos;
@@ -139,8 +145,10 @@ public sealed partial class FilmSourceService : IAsyncDisposable
                 if (disableSiteKeys?.Contains(v.Key.SiteKey) == true) nextEnabled = false;
                 return FreezeVideo(v with { Options = v.Options with { Enabled = nextEnabled, SearchEnabled = nextEnabled } });
             }).ToArray();
-            await CommitAsync(state.Cats, updated, state.Deleted, ct).ConfigureAwait(false);
+            var change = await CommitAsync(state.Cats, updated, state.Deleted, ct, "upsert",
+                videos.Where((v, index) => v.Options != updated[index].Options).Select(v => v.Key).ToArray()).ConfigureAwait(false);
             result = updated.Where(v => installationId is null || v.Key.InstallationId == installationId).ToArray();
+            return change;
         }, token).ConfigureAwait(false);
         return result;
         }, cancellationToken);
@@ -251,29 +259,32 @@ public sealed partial class FilmSourceService : IAsyncDisposable
     public Task DeleteCatAsync(string installationId, CancellationToken cancellationToken = default) =>
         RunAsync(async token =>
         {
+            RuntimeSettingsChange change = null!;
             await InStateAsync(async ct =>
             {
                 await LoadAsync(ct).ConfigureAwait(false);
                 var configured = await settings.RemoveAsync(installationId, ct)
                     .ConfigureAwait(false);
                 ApplyConfiguration(configured);
+                change = RuntimeSettingsChange.CatSources(sections: ["scripts"], scripts: [installationId]);
             }, token).ConfigureAwait(false);
-            await NotifyAndConvergeCatConfigurationAsync(token).ConfigureAwait(false);
+            await NotifyAndConvergeCatConfigurationAsync(change, token).ConfigureAwait(false);
         }, cancellationToken);
 
     public Task DeleteVideoAsync(FilmSourceKey key, CancellationToken cancellationToken = default) =>
-        RunAsync(token => InStateAsync(async ct =>
+        RunAsync(token => InStateAndNotifyAsync(async ct =>
         {
             await LoadAsync(ct).ConfigureAwait(false);
             FindVideo(key);
             InvalidateProbe(key);
             var deleted = document.Deleted.ToHashSet();
             deleted.Add(key);
-            await CommitAsync(Cats, Sorted(Videos.Where(video => video.Key != key)), deleted, ct).ConfigureAwait(false);
+            return await CommitAsync(Cats, Sorted(Videos.Where(video => video.Key != key)), deleted, ct,
+                "remove", [key]).ConfigureAwait(false);
         }, token), cancellationToken);
 
     public Task SaveVideoOptionsAsync(FilmSourceKey key, FilmVideoOptions options, int? order = null,
-        CancellationToken cancellationToken = default) => RunAsync(token => InStateAsync(async ct =>
+        CancellationToken cancellationToken = default) => RunAsync(token => InStateAndNotifyAsync(async ct =>
     {
         ArgumentNullException.ThrowIfNull(options);
         await LoadAsync(ct).ConfigureAwait(false);
@@ -281,22 +292,24 @@ public sealed partial class FilmSourceService : IAsyncDisposable
         var videos = Videos.Select(video => video.Key == key ? video with { Options = options, Order = order ?? video.Order } :
             options.AggregateImages && video.Options.AggregateImages
                 ? video with { Options = video.Options with { AggregateImages = false } } : video)
-            .OrderBy(video => video.Order).ThenBy(video => order is not null && video.Key == key ? 0 : 1);
-        await CommitAsync(Cats, videos, document.Deleted, ct).ConfigureAwait(false);
+            .OrderBy(video => video.Order).ThenBy(video => order is not null && video.Key == key ? 0 : 1).ToArray();
+        return await CommitAsync(Cats, videos, document.Deleted, ct, "upsert",
+            ChangedVideoKeys(Videos, videos)).ConfigureAwait(false);
     }, token), cancellationToken);
 
     public Task ReorderVideosAsync(IReadOnlyList<FilmSourceKey> order, CancellationToken cancellationToken = default)
     {
         var keys = order.ToArray();
-        return RunAsync(token => InStateAsync(async ct =>
+        return RunAsync(token => InStateAndNotifyAsync(async ct =>
         {
             await LoadAsync(ct).ConfigureAwait(false);
             var byKey = Videos.ToDictionary(video => video.Key);
             if (keys.Length != byKey.Count || keys.Distinct().Count() != keys.Length ||
                 keys.Any(key => !byKey.ContainsKey(key))) throw new FilmSourceException("STORAGE_CONFLICT");
-            if (keys.SequenceEqual(Videos.Select(video => video.Key))) return;
-            await CommitAsync(Cats, keys.Select((key, index) => byKey[key] with { Order = index }),
-                document.Deleted, ct).ConfigureAwait(false);
+            if (keys.SequenceEqual(Videos.Select(video => video.Key))) return null;
+            var reordered = keys.Select((key, index) => byKey[key] with { Order = index }).ToArray();
+            return await CommitAsync(Cats, reordered, document.Deleted, ct, "reorder",
+                ChangedVideoKeys(Videos, reordered)).ConfigureAwait(false);
         }, token), cancellationToken);
     }
 
@@ -321,14 +334,14 @@ public sealed partial class FilmSourceService : IAsyncDisposable
             {
                 var result = await new FilmSourceProbe(transport, cat, video)
                     .RunAsync(probe.Token).ConfigureAwait(false);
-                await InStateAsync(async ct =>
+                await InStateAndNotifyAsync(async ct =>
                 {
                     probe.Token.ThrowIfCancellationRequested();
                     var current = FindCat(key.InstallationId);
                     if (!probes.TryGetValue(key, out var running) || running != probe ||
                         !current.CanDetect || current.Generation != cat.Generation ||
                         !Videos.Any(item => item.Key == key)) throw new OperationCanceledException(probe.Token);
-                    await CommitAsync(Cats, Videos.Select(item => item.Key == key
+                    return await CommitAsync(Cats, Videos.Select(item => item.Key == key
                         ? item with { Detection = result } : item), document.Deleted, ct).ConfigureAwait(false);
                 }, probe.Token).ConfigureAwait(false);
                 return result;
@@ -579,82 +592,88 @@ public sealed partial class FilmSourceService : IAsyncDisposable
         IReadOnlyList<ExportedCatMapping>? mappings,
         IReadOnlyList<ExportedCatScript>? scripts,
         CancellationToken cancellationToken = default) =>
-        RunAsync(token => InStateAsync(async ct =>
+        RunAsync(async token =>
         {
-            await LoadAsync(ct).ConfigureAwait(false);
-            var saved = await CatSourceSettingsStore.UpdateAsync(database, current =>
+            RuntimeSettingsChange? change = null;
+            await InStateAsync(async ct =>
             {
-                int nextPort = port is >= 0 and <= 65535 ? port.Value : current.Port;
-
-                IReadOnlyList<(string Provider, bool Enabled)> nextProviders = current.Providers;
-                if (providers is not null)
+                await LoadAsync(ct).ConfigureAwait(false);
+                var saved = await CatSourceSettingsStore.UpdateAsync(database, current =>
                 {
-                    var list = new List<(string Provider, bool Enabled)>();
-                    foreach (var descriptor in PanSettingsStore.Providers)
+                    int nextPort = port is >= 0 and <= 65535 ? port.Value : current.Port;
+
+                    IReadOnlyList<(string Provider, bool Enabled)> nextProviders = current.Providers;
+                    if (providers is not null)
                     {
-                        bool enabled = !providers.TryGetValue(descriptor.Provider, out bool flag) || flag;
-                        list.Add((descriptor.Provider, enabled));
+                        var list = new List<(string Provider, bool Enabled)>();
+                        foreach (var descriptor in PanSettingsStore.Providers)
+                        {
+                            bool enabled = !providers.TryGetValue(descriptor.Provider, out bool flag) || flag;
+                            list.Add((descriptor.Provider, enabled));
+                        }
+                        nextProviders = list;
                     }
-                    nextProviders = list;
-                }
 
-                IReadOnlyList<CatProviderMapping> nextMappings = current.Mappings;
-                if (mappings is not null)
-                {
-                    var validMappings = new List<CatProviderMapping>();
-                    foreach (var m in mappings)
+                    IReadOnlyList<CatProviderMapping> nextMappings = current.Mappings;
+                    if (mappings is not null)
                     {
-                        if (PanSettingsStore.FindProvider(m.Provider) is null) continue;
-                        var aliases = m.Aliases
-                            .Where(a => !string.IsNullOrWhiteSpace(a) && !a.Any(char.IsControl))
-                            .Select(a => a.Trim())
-                            .Distinct(StringComparer.Ordinal)
-                            .ToArray();
-                        validMappings.Add(new CatProviderMapping(m.Provider, aliases));
+                        var validMappings = new List<CatProviderMapping>();
+                        foreach (var m in mappings)
+                        {
+                            if (PanSettingsStore.FindProvider(m.Provider) is null) continue;
+                            var aliases = m.Aliases
+                                .Where(a => !string.IsNullOrWhiteSpace(a) && !a.Any(char.IsControl))
+                                .Select(a => a.Trim())
+                                .Distinct(StringComparer.Ordinal)
+                                .ToArray();
+                            validMappings.Add(new CatProviderMapping(m.Provider, aliases));
+                        }
+                        nextMappings = validMappings;
                     }
-                    nextMappings = validMappings;
-                }
 
-                IReadOnlyList<CatSourceConfiguration> nextScripts = current.Scripts;
-                if (scripts is not null)
-                {
-                    var seenIds = new HashSet<string>(StringComparer.Ordinal);
-                    var normalizedScripts = new List<CatSourceConfiguration>();
-                    foreach (var item in scripts)
+                    IReadOnlyList<CatSourceConfiguration> nextScripts = current.Scripts;
+                    if (scripts is not null)
                     {
-                        string name = (item.Name ?? "").Trim();
-                        string url = (item.SourceUrl ?? "").Trim();
-                        if (name.Length == 0 || name.Any(char.IsControl)) continue;
-                        if (url.Length == 0 || url.Any(char.IsControl) ||
-                            !Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
-                            uri.Scheme is not ("http" or "https"))
-                            continue;
-                        string id = !string.IsNullOrWhiteSpace(item.InstallationId) &&
-                                    Regex.IsMatch(item.InstallationId, @"\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z") &&
-                                    !seenIds.Contains(item.InstallationId)
-                            ? item.InstallationId
-                            : Guid.NewGuid().ToString("N");
-                        seenIds.Add(id);
-                        long rev = item.InputRevision is >= 1 and <= BridgeCodec.MaximumSafeInteger ? item.InputRevision : 1;
-                        normalizedScripts.Add(new CatSourceConfiguration(id, name, "network", url, null, null, item.Enabled, rev));
+                        var seenIds = new HashSet<string>(StringComparer.Ordinal);
+                        var normalizedScripts = new List<CatSourceConfiguration>();
+                        foreach (var item in scripts)
+                        {
+                            string name = (item.Name ?? "").Trim();
+                            string url = (item.SourceUrl ?? "").Trim();
+                            if (name.Length == 0 || name.Any(char.IsControl)) continue;
+                            if (url.Length == 0 || url.Any(char.IsControl) ||
+                                !Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
+                                uri.Scheme is not ("http" or "https"))
+                                continue;
+                            string id = !string.IsNullOrWhiteSpace(item.InstallationId) &&
+                                        Regex.IsMatch(item.InstallationId, @"\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z") &&
+                                        !seenIds.Contains(item.InstallationId)
+                                ? item.InstallationId
+                                : Guid.NewGuid().ToString("N");
+                            seenIds.Add(id);
+                            long rev = item.InputRevision is >= 1 and <= BridgeCodec.MaximumSafeInteger ? item.InputRevision : 1;
+                            normalizedScripts.Add(new CatSourceConfiguration(id, name, "network", url, null, null, item.Enabled, rev));
+                        }
+                        nextScripts = normalizedScripts;
                     }
-                    nextScripts = normalizedScripts;
-                }
 
-                return new CatSettingsState(nextPort, nextProviders, nextMappings, nextScripts);
-            }, ct).ConfigureAwait(false);
+                    var next = new CatSettingsState(nextPort, nextProviders, nextMappings, nextScripts);
+                    change = CatSettingsChange(current, next);
+                    return next;
+                }, ct).ConfigureAwait(false);
 
-            foreach (var key in probes.Keys.ToArray()) InvalidateProbe(key);
-            ApplyConfiguration(saved.Scripts);
-            ConfigurationChanged();
-        }, token), cancellationToken);
+                foreach (var key in probes.Keys.ToArray()) InvalidateProbe(key);
+                ApplyConfiguration(saved.Scripts);
+            }, token).ConfigureAwait(false);
+            if (change is not null) await NotifyAndConvergeCatConfigurationAsync(change, token).ConfigureAwait(false);
+        }, cancellationToken);
 
     public Task ReplaceVideoSourcesAsync(
         IReadOnlyList<ExportedFilmProbe>? importedProbes,
         IReadOnlyList<FilmVideoSource>? importedVideos,
         IReadOnlyList<FilmSourceKey>? importedDeleted,
         CancellationToken cancellationToken = default) =>
-        RunAsync(token => InStateAsync(async ct =>
+        RunAsync(token => InStateAndNotifyAsync(async ct =>
         {
             await LoadAsync(ct).ConfigureAwait(false);
             var configured = await settings.ReadAsync(ct).ConfigureAwait(false);
@@ -715,6 +734,6 @@ public sealed partial class FilmSourceService : IAsyncDisposable
                 nextVideos = Sorted(normalized);
             }
 
-            await CommitAsync(nextCats, nextVideos, deletedSet, ct).ConfigureAwait(false);
+            return await CommitAsync(nextCats, nextVideos, deletedSet, ct).ConfigureAwait(false);
         }, token), cancellationToken);
 }

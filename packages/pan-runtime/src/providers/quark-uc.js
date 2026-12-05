@@ -83,9 +83,10 @@ function webHeaders(config, cookie) {
 }
 
 async function persistCookie(ctx, headers) {
-  const current = ctx.credentials.cookie || '';
-  const next = mergeCookie(current, headers['set-cookie'] || []);
-  if (next && next !== current) await ctx.updateCredentials({ cookie: next });
+  if ((headers['set-cookie'] || []).length > 0) await ctx.updateCredentials(current => {
+    const next = mergeCookie(current.cookie || '', headers['set-cookie']);
+    return next && next !== (current.cookie || '') ? { cookie: next } : null;
+  });
 }
 
 async function webJSON(config, ctx, url, options = {}) {
