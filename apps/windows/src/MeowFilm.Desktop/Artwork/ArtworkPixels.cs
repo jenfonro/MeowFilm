@@ -72,26 +72,19 @@ public sealed unsafe class ArtworkPixels
         CheckThread(uiDispatcher);
         if (mipmap is not null) return mipmap;
 
-        IntPtr ptr = Interlocked.Exchange(ref stagingPtr, IntPtr.Zero);
+        IntPtr ptr = Volatile.Read(ref stagingPtr);
         if (ptr == IntPtr.Zero)
             throw new InvalidOperationException("Artwork pixels are unavailable.");
 
-        try
-        {
-            var device = CompositionGraphicsHost.ForCompositor(compositor);
-            var surface = device.CreateMipmapSurface(
-                new SizeInt32(PixelWidth, PixelHeight),
-                DirectXPixelFormat.B8G8R8A8UIntNormalized,
-                DirectXAlphaMode.Premultiplied);
-            UploadMipmapChain(device, surface, (byte*)ptr, PixelWidth, PixelHeight);
-            Volatile.Write(ref mipmap, surface);
-            return surface;
-        }
-        finally
-        {
-            NativeMemory.Free((void*)ptr);
-            GC.SuppressFinalize(this);
-        }
+        var device = CompositionGraphicsHost.ForCompositor(compositor);
+        var surface = device.CreateMipmapSurface(
+            new SizeInt32(PixelWidth, PixelHeight),
+            DirectXPixelFormat.B8G8R8A8UIntNormalized,
+            DirectXAlphaMode.Premultiplied);
+        UploadMipmapChain(device, surface, (byte*)ptr, PixelWidth, PixelHeight);
+        Volatile.Write(ref mipmap, surface);
+        ReleaseStaging();
+        return surface;
     }
 
     private static void UploadMipmapChain(
@@ -216,11 +209,9 @@ internal sealed unsafe class CompositionGraphicsHost
     private static readonly Guid IidCompositorInterop = new("fab19398-6d19-4d8a-b752-8f096c396069");
     private static readonly Guid IidCompositionGraphicsDeviceInterop = new("4afa8030-bc70-4b0c-b1c7-6e69f933dc83");
     private static readonly Guid IidCompositionDrawingSurfaceInterop = new("2d6355c2-ad57-4eae-92e4-4c3eff65d578");
-    private static readonly Guid IidDxgiDevice = new("54ec77fa-1377-44e6-8c32-88fd5f44c84c");
     private static readonly Guid IidDxgiSurface = new("cafcb56c-6ac3-4889-bf47-9e23bbd260ec");
     private static readonly Guid IidDxgiSurface2 = new("aba496dd-b617-4cb8-a866-bc44d7eb1fa2");
     private static readonly Guid IidD3D11Texture2D = new("6f15aaf2-d208-4e89-9ab4-489535d34f9c");
-    private static readonly Guid IidD2D1Factory1 = new("bb12d362-daee-4b9a-aa1d-14ba401cfa1f");
 
     private static readonly ConditionalWeakTable<Compositor, CompositionGraphicsHost> Hosts = new();
 
@@ -228,13 +219,11 @@ internal sealed unsafe class CompositionGraphicsHost
     private readonly List<WeakReference<ArtworkImage>> mountedImages = [];
     private IntPtr d3dDevice;
     private IntPtr d3dContext;
-    private IntPtr d2dFactory;
-    private IntPtr d2dDevice;
 
     private CompositionGraphicsHost(Compositor compositor)
     {
-        CreateNativeDevices(out d3dDevice, out d3dContext, out d2dFactory, out d2dDevice);
-        graphicsDevice = CreateCompositionGraphicsDevice(compositor, d2dDevice);
+        CreateNativeDevices(out d3dDevice, out d3dContext);
+        graphicsDevice = CreateCompositionGraphicsDevice(compositor, d3dDevice);
         graphicsDevice.RenderingDeviceReplaced += OnRenderingDeviceReplaced;
     }
 
@@ -340,7 +329,7 @@ internal sealed unsafe class CompositionGraphicsHost
     private void OnRenderingDeviceReplaced(CompositionGraphicsDevice sender, RenderingDeviceReplacedEventArgs args)
     {
         ReleaseNativeDevices();
-        CreateNativeDevices(out d3dDevice, out d3dContext, out d2dFactory, out d2dDevice);
+        CreateNativeDevices(out d3dDevice, out d3dContext);
 
         if (sender is IWinRTObject { NativeObject.ThisPtr: var gdPtr } && gdPtr != IntPtr.Zero)
         {
@@ -350,7 +339,7 @@ internal sealed unsafe class CompositionGraphicsHost
                 try
                 {
                     Marshal.ThrowExceptionForHR(
-                        ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, int>)(*(IntPtr**)gdInterop)[4])(gdInterop, d2dDevice));
+                        ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, int>)(*(IntPtr**)gdInterop)[4])(gdInterop, d3dDevice));
                 }
                 finally { Marshal.Release(gdInterop); }
             }
@@ -380,13 +369,11 @@ internal sealed unsafe class CompositionGraphicsHost
 
     private void ReleaseNativeDevices()
     {
-        if (d2dDevice != IntPtr.Zero) { Marshal.Release(d2dDevice); d2dDevice = IntPtr.Zero; }
-        if (d2dFactory != IntPtr.Zero) { Marshal.Release(d2dFactory); d2dFactory = IntPtr.Zero; }
         if (d3dContext != IntPtr.Zero) { Marshal.Release(d3dContext); d3dContext = IntPtr.Zero; }
         if (d3dDevice != IntPtr.Zero) { Marshal.Release(d3dDevice); d3dDevice = IntPtr.Zero; }
     }
 
-    private static CompositionGraphicsDevice CreateCompositionGraphicsDevice(Compositor compositor, IntPtr d2dDevicePtr)
+    private static CompositionGraphicsDevice CreateCompositionGraphicsDevice(Compositor compositor, IntPtr d3dDevicePtr)
     {
         if (compositor is not IWinRTObject { NativeObject.ThisPtr: var compPtr } || compPtr == IntPtr.Zero)
             throw new InvalidOperationException("Compositor native pointer is unavailable.");
@@ -398,7 +385,7 @@ internal sealed unsafe class CompositionGraphicsHost
             IntPtr gdPtr = IntPtr.Zero;
             Marshal.ThrowExceptionForHR(
                 ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr*, int>)(*(IntPtr**)interop)[3])(
-                    interop, d2dDevicePtr, &gdPtr));
+                    interop, d3dDevicePtr, &gdPtr));
             try
             {
                 return MarshalInspectable<CompositionGraphicsDevice>.FromAbi(gdPtr);
@@ -408,7 +395,7 @@ internal sealed unsafe class CompositionGraphicsHost
         finally { Marshal.Release(interop); }
     }
 
-    private static void CreateNativeDevices(out IntPtr d3dDev, out IntPtr d3dCtx, out IntPtr factory, out IntPtr d2dDev)
+    private static void CreateNativeDevices(out IntPtr d3dDev, out IntPtr d3dCtx)
     {
         uint[] levels = [0xb100, 0xb000, 0xa100, 0xa000];
         int hr = D3D11CreateDevice(0, D3DDriverTypeHardware, 0, D3D11CreateDeviceBgraSupport,
@@ -419,37 +406,6 @@ internal sealed unsafe class CompositionGraphicsHost
                 levels, (uint)levels.Length, D3D11SdkVersion, out d3dDev, out _, out d3dCtx);
         }
         Marshal.ThrowExceptionForHR(hr);
-
-        try
-        {
-            Guid dxgiIid = IidDxgiDevice;
-            Marshal.ThrowExceptionForHR(Marshal.QueryInterface(d3dDev, in dxgiIid, out IntPtr dxgiDev));
-            try
-            {
-                Guid d2dFactoryIid = IidD2D1Factory1;
-                Marshal.ThrowExceptionForHR(D2D1CreateFactory(0, in d2dFactoryIid, IntPtr.Zero, out factory));
-                try
-                {
-                    IntPtr localD2dDev = IntPtr.Zero;
-                    Marshal.ThrowExceptionForHR(
-                        ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr*, int>)(*(IntPtr**)factory)[17])(
-                            factory, dxgiDev, &localD2dDev));
-                    d2dDev = localD2dDev;
-                }
-                catch
-                {
-                    Marshal.Release(factory);
-                    throw;
-                }
-            }
-            finally { Marshal.Release(dxgiDev); }
-        }
-        catch
-        {
-            Marshal.Release(d3dCtx);
-            Marshal.Release(d3dDev);
-            throw;
-        }
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -470,8 +426,4 @@ internal sealed unsafe class CompositionGraphicsHost
         nint adapter, uint driverType, nint software, uint flags,
         uint[] featureLevels, uint featureLevelsCount, uint sdkVersion,
         out IntPtr device, out uint featureLevel, out IntPtr immediateContext);
-
-    [DllImport("d2d1.dll")]
-    private static extern int D2D1CreateFactory(
-        uint factoryType, in Guid riid, IntPtr pFactoryOptions, out IntPtr ppIFactory);
 }

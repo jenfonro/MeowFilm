@@ -22,9 +22,7 @@ internal sealed class NativeCaption : IDisposable
     private XamlRoot? root;
     private bool queued, disposed;
 
-    private RectInt32[] topBorderRegions = [];
-    private RectInt32[] captionRegions = [];
-    private RectInt32[] passthroughRegions = [];
+    private RectInt32[]? topBorderRegions, captionRegions, passthroughRegions;
     private PassthroughControlSnapshot[] passthroughControls = [];
     private int captionHeightPx;
     private int resizeBorderPx = 6;
@@ -79,7 +77,7 @@ internal sealed class NativeCaption : IDisposable
         Update();
     }
 
-    internal (RectInt32[] Caption, RectInt32[] Passthrough) InspectRegions() => (captionRegions, passthroughRegions);
+    internal (RectInt32[] Caption, RectInt32[] Passthrough) InspectRegions() => (captionRegions ?? [], passthroughRegions ?? []);
 
     internal object InspectDebugState()
     {
@@ -216,12 +214,11 @@ internal sealed class NativeCaption : IDisposable
         SyncRegion(NonClientRegionKind.Passthrough, ref passthroughRegions, nextPassthrough.ToArray());
     }
 
-    private void SyncRegion(NonClientRegionKind kind, ref RectInt32[] current, RectInt32[] next)
+    private void SyncRegion(NonClientRegionKind kind, ref RectInt32[]? current, RectInt32[] next)
     {
-        if (current.SequenceEqual(next)) return;
+        if (current is not null && current.SequenceEqual(next)) return;
         current = next;
-        if (next.Length == 0) nonClientInput.ClearRegionRects(kind);
-        else nonClientInput.SetRegionRects(kind, next);
+        nonClientInput.SetRegionRects(kind, next);
     }
 
     private static IEnumerable<FrameworkElement> ResolveInteractiveTargets(FrameworkElement rootControl) => rootControl switch
