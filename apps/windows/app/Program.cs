@@ -41,7 +41,7 @@ internal static class Program
         AppMediaWindowAttachment? pendingMediaAttachment = null;
         MusicLibraryDatabase? musicLibraryStore = null;
         AppLauncher.Run(new(AppIdentity.RuntimeId, AppIdentity.ScriptModules),
-            (runtime, dataStorage, cacheStorage, capabilities) =>
+            (runtime, dataStorage, cacheStorage, artworkDiskStore, clearGlobalImages, capabilities) =>
             {
                 playbackCoordinator = new(
                     stopMusic: () => musicPlayback?.StopAsync() ?? Task.CompletedTask,
@@ -65,7 +65,7 @@ internal static class Program
                 var cacheRoot = effectivePaths.Caches;
                 musicLibraryStore = new(dataStorage);
                 capabilities.Add(new MusicCapability(runtime, dataStorage, cacheStorage, musicLibraryStore, musicPlayback,
-                    Path.Combine(cacheRoot, "music-audio")));
+                    Path.Combine(cacheRoot, "music-audio"), artworkDiskStore, clearGlobalImages));
                 pendingRules = new FilmRuleService(runtime, dataStorage);
                 pendingSources = new FilmSourceService(runtime, dataStorage);
                 pendingMetadata = new FilmMetadataService(runtime, dataStorage);
@@ -78,7 +78,9 @@ internal static class Program
                 pendingRules = null;
                 pendingSources = null;
                 pendingMetadata = null;
-                capabilities.Add(new NovelCapability(runtime, dataStorage, effectivePaths.Temp));
+                var novelCapability = new NovelCapability(runtime, dataStorage, effectivePaths.Temp);
+                novelCapability.Sources.AttachArtworkDiskStore(artworkDiskStore);
+                capabilities.Add(novelCapability);
             },
             launch => new NativeApplication(launch),
             async () =>
@@ -189,15 +191,26 @@ internal static class Program
             stopPlayback: () => Task.WhenAll(musicPlayback?.StopAsync() ?? Task.CompletedTask,
                 filmCapability?.PrepareShutdownAsync() ?? filmPlayback?.StopAsync() ?? Task.CompletedTask),
             debugOptions: debugOptions.Enabled ? debugOptions : null,
-            createDataManagement: (database, appearance, closePreferences, mediaControls, capabilities) =>
-                new AppSettingsTransfer(
+            createDataManagement: (database, appearance, closePreferences, mediaControls, cachePreferences, capabilities) =>
+            {
+                var music = capabilities.OfType<MusicCapability>().Single();
+                var film = capabilities.OfType<FilmCapability>().Single();
+                var novel = capabilities.OfType<NovelCapability>().Single();
+                cachePreferences.RegisterDomainMemoryCacheClear(() =>
+                {
+                    music.ClearArtworkMemoryCache();
+                    novel.Sources.ClearCoverCache();
+                });
+                return new AppSettingsTransfer(
                     database,
                     appearance,
                     closePreferences,
                     mediaControls,
-                    capabilities.OfType<MusicCapability>().Single(),
-                    capabilities.OfType<FilmCapability>().Single(),
-                    capabilities.OfType<NovelCapability>().Single()));
+                    cachePreferences,
+                    music,
+                    film,
+                    novel);
+            });
     }
     [DllImport("user32.dll", EntryPoint = "MessageBoxW", CharSet = CharSet.Unicode)]
     private static extern int MessageBox(nint window, string text, string caption, uint flags);

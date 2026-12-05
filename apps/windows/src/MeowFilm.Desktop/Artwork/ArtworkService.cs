@@ -1,6 +1,5 @@
 using System.Net.Http;
 using System.Text.Json.Serialization;
-using MeowFilm.Platform.Storage;
 
 namespace MeowFilm.Desktop.Artwork;
 
@@ -8,19 +7,6 @@ public interface IArtworkLease : IDisposable
 {
     ArtworkPixels Image { get; }
 }
-
-/// <summary>Optional original-byte persistence, owned by the consuming domain.
-/// Epoch fences late writes; acquisition never prolongs persistence lifetime.</summary>
-public interface IArtworkByteCache
-{
-    long Epoch { get; }
-    TimeSpan Lifetime { get; }
-    Task<ArtworkBytes?> ReadAsync(string address, CancellationToken cancellationToken);
-    Task WriteAsync(string address, ReadOnlyMemory<byte> bytes, long epoch, CancellationToken cancellationToken);
-    Task RemoveAsync(string address, long epoch, CancellationToken cancellationToken);
-}
-
-public sealed record ArtworkBytes(byte[] Content, DateTimeOffset ExpiresAt);
 
 public sealed record ArtworkCacheStats(
     [property: JsonPropertyName("memoryEntryCount")] int MemoryEntryCount,
@@ -44,41 +30,44 @@ public sealed class ArtworkService : IAsyncDisposable
     public const int MaximumCacheEntryBytes = 4 * 1024 * 1024, CacheBytes = 64 * 1024 * 1024;
     private readonly object gate = new();
     private readonly ArtworkHttp http;
-    private readonly ArtworkDiskCache? disk;
+    private readonly SQLiteArtworkDiskStore? diskStore;
     private readonly Func<string, CancellationToken, Task<byte[]>>? readTrusted;
-    private readonly IArtworkByteCache? byteCache;
     private readonly Func<string, bool, Task>? loadCompleted;
     private readonly CancellationTokenSource lifetime = new();
-    private readonly SemaphoreSlim execution = new(4, 4);
+    private CancellationTokenSource activeScope;
     private readonly Dictionary<string, Flight> flights = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Entry> cache = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Entry> leased = new(StringComparer.Ordinal);
     private readonly LinkedList<Entry> lru = new();
     private TaskCompletionSource drained = Completed(), released = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int pending;
-    private long bytes, epoch;
+    private long bytes;
     private bool closed;
-    private sealed class Flight(CancellationToken lifetime, long epoch, long diskEpoch)
+
+    private sealed class Flight(CancellationToken scopeToken)
     {
-        internal readonly CancellationTokenSource Cancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
+        internal readonly CancellationTokenSource Cancellation = CancellationTokenSource.CreateLinkedTokenSource(scopeToken);
         internal Task<Entry> Work = null!;
-        internal int Readers;
-        internal readonly long Epoch = epoch, DiskEpoch = diskEpoch;
+        internal bool Retired;
     }
+
     private sealed class Entry
     {
         internal readonly string Key;
         internal readonly ArtworkPixels Image;
-        internal readonly long Cost, Epoch, DiskEpoch;
-        internal readonly DateTimeOffset? ExpiresAt;
+        internal readonly long Cost;
         internal readonly LinkedListNode<Entry> Node;
         internal int Leases;
-        internal Entry(string key, ArtworkPixels image, long cost, long epoch, long diskEpoch, DateTimeOffset? expiresAt)
+
+        internal Entry(string key, ArtworkPixels image, long cost)
         {
-            Key = key; Image = image; Cost = cost; Epoch = epoch; DiskEpoch = diskEpoch; ExpiresAt = expiresAt;
+            Key = key;
+            Image = image;
+            Cost = cost;
             Node = new LinkedListNode<Entry>(this);
         }
     }
+
     private sealed class Lease(ArtworkService owner, string key, Entry entry) : IArtworkLease
     {
         private Entry? value = entry;
@@ -90,14 +79,36 @@ public sealed class ArtworkService : IAsyncDisposable
                 Interlocked.Exchange(ref service, null)!.Release(key, prior);
         }
     }
-    public ArtworkService(HttpMessageHandler? handler = null,
+
+    public ArtworkService(
+        HttpMessageHandler? handler = null,
         Func<string, CancellationToken, Task<byte[]>>? readTrusted = null,
-        IArtworkByteCache? byteCache = null,
-        Func<string, bool, Task>? loadCompleted = null, string? cacheDirectory = null)
+        SQLiteArtworkDiskStore? diskStore = null,
+        Func<string, bool, Task>? loadCompleted = null)
     {
-        http = new(handler); this.readTrusted = readTrusted; this.byteCache = byteCache;
+        http = new(handler);
+        this.readTrusted = readTrusted;
+        this.diskStore = diskStore;
         this.loadCompleted = loadCompleted;
-        disk = byteCache is null && cacheDirectory is not null ? new(cacheDirectory) : null;
+        activeScope = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+    }
+
+    public IArtworkLease? TryAcquireCached(string address)
+    {
+        if (string.IsNullOrWhiteSpace(address)) return null;
+        bool trusted = address.StartsWith("/", StringComparison.Ordinal);
+        if (trusted && readTrusted is null) return null;
+        Uri? uri;
+        try { uri = trusted ? null : ArtworkHttp.Parse(address); }
+        catch (ArtworkException) { return null; }
+        string key = uri?.AbsoluteUri ?? address;
+        lock (gate)
+        {
+            if (closed) return null;
+            if (cache.TryGetValue(key, out var hit) || leased.TryGetValue(key, out hit))
+                return Own(key, hit);
+            return null;
+        }
     }
 
     public async Task<IArtworkLease> AcquireAsync(string address, CancellationToken cancellationToken = default)
@@ -106,8 +117,6 @@ public sealed class ArtworkService : IAsyncDisposable
         bool trusted = address.StartsWith("/", StringComparison.Ordinal);
         if (trusted && readTrusted is null) throw new ArtworkException("ARTWORK_ADDRESS");
         var uri = trusted ? null : ArtworkHttp.Parse(address);
-        if (byteCache is not null && (uri is null || uri.UserInfo.Length > 0))
-            throw new ArtworkException("ARTWORK_ADDRESS");
         string key = uri?.AbsoluteUri ?? address;
         for (;;)
         {
@@ -117,80 +126,53 @@ public sealed class ArtworkService : IAsyncDisposable
             {
                 CheckOpen();
                 if (cache.TryGetValue(key, out var hit) || leased.TryGetValue(key, out hit))
-                {
-                    bool freshDisk = IsDiskEpochCurrent(hit.DiskEpoch);
-                    if (freshDisk && (hit.ExpiresAt is null || hit.ExpiresAt > DateTimeOffset.UtcNow)) return Own(key, hit);
-                    RemoveFromCache(key);
-                    leased.Remove(key);
-                }
+                    return Own(key, hit);
+
                 bool registered = flights.TryGetValue(key, out flight!);
-                retiring = registered && (flight.Readers == 0 || flight.Epoch != epoch ||
-                    !IsDiskEpochCurrent(flight.DiskEpoch));
+                retiring = registered && flight.Retired;
                 if (retiring && flight.Work.IsCompleted)
                 {
                     flights.Remove(key);
                     registered = retiring = false;
                 }
-                if (!retiring)
+                if (!retiring && !registered)
                 {
-                    if (!registered)
+                    flight = new(activeScope.Token);
+                    flights.Add(key, flight);
+                    if (pending++ == 0) drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    flight.Work = Task.Run(() => LoadAsync(key, uri, flight));
+                    _ = flight.Work.ContinueWith(t =>
                     {
-                        flight = new(lifetime.Token, epoch, CurrentDiskEpoch);
-                        flights.Add(key, flight);
-                        if (pending++ == 0) drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                        flight.Work = Task.Run(() => LoadAsync(key, uri, flight));
-                        _ = flight.Work.ContinueWith(t =>
+                        _ = t.Exception;
+                        lock (gate)
                         {
-                            _ = t.Exception;
-                            lock (gate)
-                            {
-                                if (flight.Readers == 0 && flights.TryGetValue(key, out var current) && ReferenceEquals(current, flight))
-                                    flights.Remove(key);
-                                flight.Cancellation.Dispose();
-                                if (--pending == 0) drained.TrySetResult();
-                            }
-                        }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-                    }
-                    flight.Readers++;
+                            if (flights.TryGetValue(key, out var current) && ReferenceEquals(current, flight))
+                                flights.Remove(key);
+                            flight.Cancellation.Dispose();
+                            if (--pending == 0) drained.TrySetResult();
+                        }
+                    }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
                 }
             }
             if (retiring)
             {
-                // A successor owns neither the retired result nor its failure.
-                // It waits for the actual work to end before reading this key again.
                 try { await flight.Work.WaitAsync(cancellationToken).ConfigureAwait(false); }
                 catch (Exception) when (!cancellationToken.IsCancellationRequested) { }
                 cancellationToken.ThrowIfCancellationRequested();
                 continue;
             }
-            try
+            var entry = await flight.Work.WaitAsync(cancellationToken).ConfigureAwait(false);
+            lock (gate)
             {
-                var entry = await flight.Work.WaitAsync(cancellationToken).ConfigureAwait(false);
-                lock (gate)
-                {
-                    CheckOpen(); cancellationToken.ThrowIfCancellationRequested();
-                    return Own(key, entry);
-                }
-            }
-            finally
-            {
-                bool cancel;
-                lock (gate)
-                {
-                    cancel = --flight.Readers == 0 && !flight.Work.IsCompleted;
-                    if (flight.Readers == 0 && flight.Work.IsCompleted &&
-                        flights.TryGetValue(key, out var current) && ReferenceEquals(current, flight))
-                        flights.Remove(key);
-                }
-                if (cancel) Cancel(flight.Cancellation);
+                CheckOpen();
+                cancellationToken.ThrowIfCancellationRequested();
+                return Own(key, entry);
             }
         }
     }
 
     private async Task<Entry> LoadAsync(string key, Uri? uri, Flight flight)
     {
-        // Waiting owns no image bytes and does not consume the request timeout.
-        await execution.WaitAsync(flight.Cancellation.Token).ConfigureAwait(false);
         try
         {
             var result = await LoadCoreAsync(key, uri, flight).ConfigureAwait(false);
@@ -202,15 +184,11 @@ public sealed class ArtworkService : IAsyncDisposable
             await CompleteAsync(false).ConfigureAwait(false);
             throw;
         }
-        finally { execution.Release(); }
         async Task CompleteAsync(bool succeeded)
         {
             if (loadCompleted is null) return;
             lock (gate)
-                if (closed || flight.Readers == 0 || flight.Epoch != epoch ||
-                    !IsDiskEpochCurrent(flight.DiskEpoch)) return;
-            // Resource observation is optional. A metadata save cannot reverse
-            // successful decoding or change the real image-load failure.
+                if (closed || flight.Retired) return;
             try { await loadCompleted(key, succeeded).ConfigureAwait(false); }
             catch { }
         }
@@ -226,21 +204,9 @@ public sealed class ArtworkService : IAsyncDisposable
         try
         {
             request.Token.ThrowIfCancellationRequested();
-            DateTimeOffset? expiresAt = null;
-            if (byteCache is not null)
+            if (diskStore is not null)
             {
-                try
-                {
-                    var stored = await byteCache.ReadAsync(key, request.Token).ConfigureAwait(false);
-                    cached = stored?.Content;
-                    expiresAt = stored?.ExpiresAt;
-                }
-                catch (OperationCanceledException) when (request.IsCancellationRequested) { throw; }
-                catch { }
-            }
-            else if (disk is not null)
-            {
-                try { cached = await disk.ReadAsync(key, request.Token).ConfigureAwait(false); }
+                try { cached = await diskStore.ReadAsync(key, request.Token).ConfigureAwait(false); }
                 catch (OperationCanceledException) when (request.IsCancellationRequested) { throw; }
                 catch { }
             }
@@ -256,8 +222,8 @@ public sealed class ArtworkService : IAsyncDisposable
                 {
                     try
                     {
-                        if (byteCache is not null) await byteCache.RemoveAsync(key, flight.DiskEpoch, request.Token).ConfigureAwait(false);
-                        else if (disk is not null) await disk.RemoveAsync(key, flight.DiskEpoch, request.Token).ConfigureAwait(false);
+                        if (diskStore is not null)
+                            await diskStore.RemoveAsync(key, request.Token).ConfigureAwait(false);
                     }
                     catch (OperationCanceledException) when (request.IsCancellationRequested) { throw; }
                     catch { }
@@ -270,27 +236,12 @@ public sealed class ArtworkService : IAsyncDisposable
                     : await http.ReadAsync(uri, request.Token).ConfigureAwait(false);
                 image = Decode(encoded, request.Token);
                 request.Token.ThrowIfCancellationRequested();
-                if (byteCache is not null)
+                if (diskStore is not null && encoded.Length <= MaximumCacheEntryBytes)
                 {
-                    expiresAt = DateTimeOffset.UtcNow + byteCache.Lifetime;
-                    try
-                    {
-                        if (encoded.Length <= MaximumCacheEntryBytes)
-                            await byteCache.WriteAsync(key, encoded, flight.DiskEpoch, request.Token).ConfigureAwait(false);
-                    }
-                    catch (OperationCanceledException) when (request.IsCancellationRequested) { throw; }
-                    catch { }
-                }
-                else if (disk is not null)
-                {
-                    bool persist;
-                    lock (gate) persist = !closed && flight.Epoch == epoch && flight.Readers > 0 && IsDiskEpochCurrent(flight.DiskEpoch);
-                    if (persist)
-                    {
-                        try { await disk.WriteAsync(key, encoded, flight.DiskEpoch, request.Token).ConfigureAwait(false); }
-                        catch (OperationCanceledException) when (request.IsCancellationRequested) { throw; }
-                        catch { }
-                    }
+                    bool shouldPersist;
+                    lock (gate) shouldPersist = !closed && !flight.Retired;
+                    if (shouldPersist)
+                        diskStore.EnqueueWrite(key, encoded);
                 }
             }
             request.Token.ThrowIfCancellationRequested();
@@ -298,24 +249,20 @@ public sealed class ArtworkService : IAsyncDisposable
             long cost = decoded.Cost;
             lock (gate)
             {
-                CheckOpen(); request.Token.ThrowIfCancellationRequested();
-                if (flight.Readers == 0) throw new OperationCanceledException(request.Token);
-                var entry = new Entry(key, decoded, cost, flight.Epoch, flight.DiskEpoch, expiresAt);
-                if (flight.Epoch == epoch && IsDiskEpochCurrent(flight.DiskEpoch))
+                CheckOpen();
+                request.Token.ThrowIfCancellationRequested();
+                var entry = new Entry(key, decoded, cost);
+                if (!flight.Retired)
                 {
                     RemoveFromCache(key);
-                    if (bytes + cost > CacheBytes)
+                    while (bytes + cost > CacheBytes && lru.Last is { } oldest)
+                        RemoveFromCache(oldest.Value.Key);
+                    if (cost <= CacheBytes)
                     {
-                        var now = DateTimeOffset.UtcNow;
-                        for (var cur = lru.Last; cur is not null;)
-                        {
-                            var prev = cur.Previous;
-                            if (cur.Value.ExpiresAt is { } exp && exp <= now) RemoveFromCache(cur.Value.Key);
-                            cur = prev;
-                        }
+                        cache.Add(key, entry);
+                        lru.AddFirst(entry.Node);
+                        bytes += cost;
                     }
-                    while (bytes + cost > CacheBytes && lru.Last is { } oldest) RemoveFromCache(oldest.Value.Key);
-                    if (cost <= CacheBytes) { cache.Add(key, entry); lru.AddFirst(entry.Node); bytes += cost; }
                 }
                 ownedByEntry = true;
                 return entry;
@@ -323,7 +270,7 @@ public sealed class ArtworkService : IAsyncDisposable
         }
         catch (OperationCanceledException)
         {
-            lock (gate) if (closed || flight.Readers == 0) throw;
+            lock (gate) if (closed) throw new ArtworkException("ARTWORK_CLOSED");
             throw new ArtworkException(request.IsCancellationRequested ? "ARTWORK_TIMEOUT" : "ARTWORK_FAILED");
         }
         catch (ArtworkException) { throw; }
@@ -339,7 +286,14 @@ public sealed class ArtworkService : IAsyncDisposable
 
     public void ClearMemory()
     {
-        lock (gate) { CheckOpen(); epoch++; lru.Clear(); cache.Clear(); leased.Clear(); bytes = 0; }
+        lock (gate)
+        {
+            CheckOpen();
+            lru.Clear();
+            cache.Clear();
+            leased.Clear();
+            bytes = 0;
+        }
     }
 
     private void TouchLru(Entry entry)
@@ -360,14 +314,32 @@ public sealed class ArtworkService : IAsyncDisposable
 
     public async Task ClearDiskAsync(CancellationToken cancellationToken = default)
     {
-        ClearMemory();
-        if (disk is not null)
-            await disk.ClearAsync(cancellationToken).ConfigureAwait(false);
+        CancellationTokenSource priorScope;
+        Task drain;
+        lock (gate)
+        {
+            CheckOpen();
+            foreach (var flight in flights.Values)
+                flight.Retired = true;
+            priorScope = activeScope;
+            activeScope = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+            drain = drained.Task;
+            lru.Clear();
+            cache.Clear();
+            leased.Clear();
+            bytes = 0;
+        }
+        Cancel(priorScope);
+        await drain.WaitAsync(cancellationToken).ConfigureAwait(false);
+        priorScope.Dispose();
+
+        if (diskStore is not null)
+            await diskStore.ClearAsync(cancellationToken).ConfigureAwait(false);
     }
 
     public ArtworkCacheStats GetStats()
     {
-        var diskStats = disk?.GetStats();
+        var diskStats = diskStore?.GetStats();
         lock (gate)
         {
             return new ArtworkCacheStats(
@@ -382,19 +354,15 @@ public sealed class ArtworkService : IAsyncDisposable
                 Closed: closed);
         }
     }
-    private long CurrentDiskEpoch => byteCache?.Epoch ?? disk?.CurrentEpoch ?? 0;
-
-    private bool IsDiskEpochCurrent(long diskEpoch) =>
-        byteCache is not null ? diskEpoch == byteCache.Epoch :
-        disk is null || diskEpoch == disk.CurrentEpoch;
 
     private IArtworkLease Own(string key, Entry entry)
     {
         TouchLru(entry);
         entry.Leases++;
-        if (entry.Epoch == epoch && IsDiskEpochCurrent(entry.DiskEpoch)) leased[key] = entry;
+        leased[key] = entry;
         return new Lease(this, key, entry);
     }
+
     private void Release(string key, Entry entry)
     {
         lock (gate)
@@ -403,29 +371,42 @@ public sealed class ArtworkService : IAsyncDisposable
                 leased.Remove(key);
         }
     }
+
     private static void Cancel(CancellationTokenSource source)
     {
         try { source.Cancel(); }
         catch (ObjectDisposedException) { }
         catch (AggregateException) { }
     }
+
     private void CheckOpen() { if (closed) throw new ArtworkException("ARTWORK_CLOSED"); }
+
     private static TaskCompletionSource Completed()
-    { var result = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously); result.SetResult(); return result; }
+    {
+        var result = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        result.SetResult();
+        return result;
+    }
 
     public async ValueTask DisposeAsync()
     {
-        Task drain; bool owner;
-        lock (gate) { owner = !closed; closed = true; drain = drained.Task; }
+        Task drain;
+        bool owner;
+        lock (gate)
+        {
+            owner = !closed;
+            closed = true;
+            drain = drained.Task;
+        }
         if (!owner) { await released.Task.ConfigureAwait(false); return; }
         try
         {
             Cancel(lifetime);
             await drain.ConfigureAwait(false);
             http.Dispose();
-            if (disk is not null) await disk.DisposeAsync().ConfigureAwait(false);
-            execution.Dispose();
+            if (diskStore is not null) await diskStore.DisposeAsync().ConfigureAwait(false);
             lock (gate) { lru.Clear(); cache.Clear(); leased.Clear(); bytes = 0; }
+            activeScope.Dispose();
             lifetime.Dispose();
             released.TrySetResult();
         }

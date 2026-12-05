@@ -841,6 +841,13 @@ CREATE TABLE playback_volume (
     volume REAL NOT NULL CHECK (volume BETWEEN 0 AND 1)
 ) STRICT;
 
+-- module: data/shared/28_shared_cache_settings.sql
+-- Shared native App image cache capacity settings (Windows & iOS).
+CREATE TABLE app_cache_settings (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    image_cache_limit_mb INTEGER NOT NULL DEFAULT 0 CHECK (image_cache_limit_mb BETWEEN 0 AND 1048576)
+) STRICT;
+
 -- module: data/music/30_music_songs.sql
 -- Shared native music permanent song identities and platform source facts (owner CAS uses owner_revisions).
 CREATE TABLE music_songs (

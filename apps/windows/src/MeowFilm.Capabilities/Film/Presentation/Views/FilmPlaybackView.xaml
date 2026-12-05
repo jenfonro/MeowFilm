@@ -404,9 +404,9 @@
         <Button x:Name="Tile" Style="{StaticResource Film.Tile}" Width="156" Margin="0,0,16,0" local:CardMotion.Enabled="True" local:CardMotion.HoverScale="0.03" Tag="{x:Bind}" Click="Recommendation_Click" AutomationProperties.Name="{x:Bind Title}">
          <StackPanel>
           <Grid Height="234" local:CardClip.Radius="10" Background="{ThemeResource MeowFilm.Brush.Hover}">
-           <local:FilmPlaybackPoster Address="{x:Bind Poster}" AutomationProperties.Name="{x:Bind Title}" RenderTransformOrigin=".5,.5" local:CardMotion.HoverScale="0.05" />
-           <local:FilmHoverShade Opacity="0" local:CardMotion.HoverOpacity="True" />
-           <local:FilmPlayMark Opacity="0" local:CardMotion.HoverOpacity="True" />
+           <local:FilmPlaybackPoster Address="{x:Bind Poster}" AutomationProperties.Name="{x:Bind Title}" RenderTransformOrigin=".5,.5" local:CardMotion.Host="{Binding ElementName=Tile}" local:CardMotion.HoverScale="0.05" />
+           <local:FilmHoverShade Opacity="0" local:CardMotion.Host="{Binding ElementName=Tile}" local:CardMotion.HoverOpacity="True" />
+           <local:FilmPlayMark Opacity="0" local:CardMotion.Host="{Binding ElementName=Tile}" local:CardMotion.HoverOpacity="True" />
            <Border Background="#B8000000" CornerRadius="5" Padding="6,3" Margin="8" HorizontalAlignment="Right" VerticalAlignment="Top" Visibility="{x:Bind HasScore, Converter={StaticResource MeowFilm.Visible}}">
             <TextBlock Text="{x:Bind Score}" Foreground="White" FontSize="{StaticResource MeowFilm.Font.Size.Caption}" />
            </Border>

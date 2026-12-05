@@ -1,0 +1,15 @@
+<UserControl x:Class="MeowFilm.Desktop.NetworkSourceDialogView"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ UseLayoutRounding="True">
+ <StackPanel Spacing="12" MinWidth="340">
+  <StackPanel Spacing="6">
+   <TextBlock Text="名称" Style="{StaticResource MeowFilm.FormFieldLabel}"/>
+   <TextBox x:Name="NameBox" PlaceholderText="可选" TextChanged="OnFieldTextChanged" AutomationProperties.Name="名称"/>
+  </StackPanel>
+  <StackPanel Spacing="6">
+   <TextBlock Text="地址" Style="{StaticResource MeowFilm.FormFieldLabel}"/>
+   <TextBox x:Name="SourceBox" PlaceholderText="https:// 或本地路径" TextChanged="OnFieldTextChanged" AutomationProperties.Name="地址"/>
+  </StackPanel>
+ </StackPanel>
+</UserControl>

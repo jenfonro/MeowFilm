@@ -243,22 +243,67 @@ extension MeowfilmDebugNavigator {
             }
         }
 
-        let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1000.0)
-        while true {
-            if let matched = evaluateWaitCondition(condition: condition, params: params) {
-                return matched
+        if let matched = evaluateWaitCondition(condition: condition, params: params) {
+            return matched
+        }
+
+        return try await withCheckedThrowingContinuation { continuation in
+            var resumed = false
+            var lifecycleToken: UUID?
+            var loggerToken: UUID?
+            var timeoutTask: Task<Void, Never>?
+
+            func finish(_ result: Result<DebugJSONValue, Error>) {
+                guard !resumed else { return }
+                resumed = true
+                if let token = lifecycleToken {
+                    PageViewController.removeLifecycleObserver(token)
+                    lifecycleToken = nil
+                }
+                if let token = loggerToken {
+                    DebugRuntime.current?.logger.unsubscribe(token)
+                    loggerToken = nil
+                }
+                timeoutTask?.cancel()
+                timeoutTask = nil
+                continuation.resume(with: result)
             }
-            if Date() >= deadline {
+
+            func evaluateNow() {
+                guard !resumed else { return }
+                if let matched = self.evaluateWaitCondition(condition: condition, params: params) {
+                    finish(.success(matched))
+                }
+            }
+
+            lifecycleToken = PageViewController.addLifecycleObserver { _ in
+                evaluateNow()
+            }
+            loggerToken = DebugRuntime.current?.logger.subscribe { _ in
+                Task { @MainActor in
+                    evaluateNow()
+                }
+            }
+            timeoutTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(timeoutMs))
+                guard !resumed else { return }
+                if let self, let matched = self.evaluateWaitCondition(condition: condition, params: params) {
+                    finish(.success(matched))
+                    return
+                }
                 var details: [String: DebugJSONValue] = [
                     "condition": .string(condition),
-                    "state": uiState()
+                    "state": self?.uiState() ?? .null
                 ]
-                if condition == "playback_state" {
-                    details["playback"] = playbackState()
+                if condition == "playback_state", let self {
+                    details["playback"] = self.playbackState()
                 }
-                throw DebugAPIError.timeout("ui/wait timed out after \(timeoutMs)ms waiting for '\(condition)'", details: .object(details))
+                finish(.failure(DebugAPIError.timeout(
+                    "ui/wait timed out after \(timeoutMs)ms waiting for '\(condition)'",
+                    details: .object(details)
+                )))
             }
-            try? await Task.sleep(nanoseconds: 50_000_000)
+            evaluateNow()
         }
     }
 

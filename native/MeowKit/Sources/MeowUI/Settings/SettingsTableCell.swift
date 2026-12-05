@@ -10,7 +10,7 @@ public final class SettingsTableCell: UITableViewCell {
 
     private let cardBackground = SettingsRowBackgroundView(selected: false)
     private var heightConstraint: NSLayoutConstraint?
-    private var currentTheme = PageTheme()
+    private var currentTheme: PageTheme?
     private var isFirstRow = true
     private var isLastRow = true
     private var currentUsesSettingsColors = true
@@ -201,7 +201,8 @@ public final class SettingsTableCell: UITableViewCell {
     public override func updateConfiguration(using state: UICellConfigurationState) {
         super.updateConfiguration(using: state)
         let active = currentUsesSettingsColors && selectionStyle != .none && (state.isHighlighted || state.isSelected)
-        cardBackground.update(theme: currentTheme, first: isFirstRow, last: isLastRow,
+        let resolved = currentTheme ?? PageTheme(dark: traitCollection.userInterfaceStyle == .dark)
+        cardBackground.update(theme: resolved, first: isFirstRow, last: isLastRow,
                               selected: active, settings: currentUsesSettingsColors)
     }
 
@@ -222,7 +223,7 @@ public final class SettingsTableCell: UITableViewCell {
                               settings: usesSettingsColors)
         backgroundView = cardBackground
         tintColor = UIColor(usesSettingsColors ? theme.settings.accent : theme.accent)
-        heightConstraint?.constant = usesSettingsColors ? SettingsVisualMetrics.rowHeight : 56
+        heightConstraint?.constant = SettingsVisualMetrics.rowHeight
 
         let margins = NSDirectionalEdgeInsets(
             top: SettingsVisualMetrics.rowVerticalPadding,

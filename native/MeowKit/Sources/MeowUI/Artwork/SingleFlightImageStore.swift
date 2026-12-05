@@ -3,32 +3,38 @@ import UIKit
 import ImageIO
 import MeowDebug
 
-/// Shared off-main-thread `ImageIO` thumbnail decoder used by all image stores.
+/// Shared off-main-thread `ImageIO` decoder used by all image stores.
 public enum ArtworkImageDecoder {
     public nonisolated static func decode(
         _ data: Data,
-        maxPixelSize: Int = 600,
+        maxPixelSize: Int? = 600,
         requireCompleteContainer: Bool = true
     ) -> UIImage? {
         if requireCompleteContainer, !hasCompleteImageContainer(data) { return nil }
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceShouldCacheImmediately: true,
-        ]
-        if let thumb = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
-            if requireCompleteContainer {
-                guard CGImageSourceGetStatus(source) == .statusComplete,
-                      CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete else { return nil }
+        if let maxPixelSize {
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+            ]
+            if let thumb = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+                if requireCompleteContainer {
+                    guard CGImageSourceGetStatus(source) == .statusComplete,
+                          CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete else { return nil }
+                }
+                return UIImage(cgImage: thumb)
             }
-            return UIImage(cgImage: thumb)
         }
-        guard !requireCompleteContainer,
+        guard maxPixelSize == nil || !requireCompleteContainer,
               let full = CGImageSourceCreateImageAtIndex(
                 source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
               ) else { return nil }
+        if requireCompleteContainer {
+            guard CGImageSourceGetStatus(source) == .statusComplete,
+                  CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete else { return nil }
+        }
         return UIImage(cgImage: full)
     }
 
@@ -78,9 +84,8 @@ public enum ArtworkImageDecoder {
     }
 }
 
-/// Single shared single-flight, bounded-concurrency, cancellation-draining image cache engine.
-/// Owned explicitly by domain stores (`ArtworkImages` for Film/Music, `NovelImageStore` for Novel)
-/// so continuation safety, producer draining, memory reuse, and shutdown are never duplicated.
+/// Shared single-flight, non-cancelling-on-scroll, drainable image cache engine.
+/// Owned explicitly by domain stores (`ArtworkImages` for Film/Music, `NovelImageStore` for Novel).
 @MainActor
 public final class SingleFlightImageStore<Key: Hashable & Sendable> {
     public struct LoadOutput: @unchecked Sendable {
@@ -116,13 +121,11 @@ public final class SingleFlightImageStore<Key: Hashable & Sendable> {
         let key: Key
         let image: UIImage
         let expiresAt: Date?
-        let generation: UUID?
 
-        init(key: Key, image: UIImage, expiresAt: Date?, generation: UUID?) {
+        init(key: Key, image: UIImage, expiresAt: Date?) {
             self.key = key
             self.image = image
             self.expiresAt = expiresAt
-            self.generation = generation
         }
     }
 
@@ -138,8 +141,6 @@ public final class SingleFlightImageStore<Key: Hashable & Sendable> {
         let id = UUID()
         let key: Key
         let storeRevision: UUID
-        let memoryCacheRevision: UUID
-        let generation: UUID?
         let producer: @Sendable () async throws -> LoadOutput
         var consumers: [UUID: CheckedContinuation<LoadOutput, Error>] = [:]
         var task: Task<Void, Never>?
@@ -148,29 +149,22 @@ public final class SingleFlightImageStore<Key: Hashable & Sendable> {
         init(
             key: Key,
             storeRevision: UUID,
-            memoryCacheRevision: UUID,
-            generation: UUID?,
             producer: @escaping @Sendable () async throws -> LoadOutput
         ) {
             self.key = key
             self.storeRevision = storeRevision
-            self.memoryCacheRevision = memoryCacheRevision
-            self.generation = generation
             self.producer = producer
         }
     }
 
-    private let maxConcurrentLoads: Int
     private let cache = NSCache<KeyBox, Entry>()
     private let evictionTracker = EvictionTracker()
     private var cachedEntryCosts: [Key: Int] = [:]
     private var estimatedMemoryBytes: Int64 = 0
-    private nonisolated(unsafe) var flights: [Key: Flight] = [:]
-    private nonisolated(unsafe) var producers: [UUID: Flight] = [:]
-    private nonisolated(unsafe) var pending: [Flight] = []
+    private var flights: [Key: Flight] = [:]
+    private var producers: [UUID: Flight] = [:]
     private var storeRevision = UUID()
-    private var memoryCacheRevision = UUID()
-    private nonisolated(unsafe) var closed = false
+    private var closed = false
     private var memoryHits: Int64 = 0
     private var memoryMisses: Int64 = 0
 
@@ -178,10 +172,8 @@ public final class SingleFlightImageStore<Key: Hashable & Sendable> {
 
     public init(
         countLimit: Int = 128,
-        totalCostLimit: Int = 24 * 1_024 * 1_024,
-        maxConcurrentLoads: Int = 4
+        totalCostLimit: Int = 24 * 1_024 * 1_024
     ) {
-        self.maxConcurrentLoads = max(1, maxConcurrentLoads)
         cache.countLimit = countLimit
         cache.totalCostLimit = totalCostLimit
         cache.delegate = evictionTracker
@@ -192,9 +184,9 @@ public final class SingleFlightImageStore<Key: Hashable & Sendable> {
         }
     }
 
-    public func cached(_ key: Key, expectedGeneration: UUID? = nil) -> UIImage? {
+    public func cached(_ key: Key) -> UIImage? {
         guard !closed, let entry = cache.object(forKey: KeyBox(key)) else { return nil }
-        if entry.expiresAt.map({ $0 <= Date() }) == true || entry.generation != expectedGeneration {
+        if let expiresAt = entry.expiresAt, expiresAt <= Date() {
             cache.removeObject(forKey: KeyBox(key))
             if let oldCost = cachedEntryCosts.removeValue(forKey: key) {
                 estimatedMemoryBytes = max(0, estimatedMemoryBytes - Int64(oldCost))
@@ -207,24 +199,19 @@ public final class SingleFlightImageStore<Key: Hashable & Sendable> {
 
     public func read(
         _ key: Key,
-        expectedGeneration: UUID? = nil,
         bypassMemoryCache: Bool = false,
         producer: @escaping @Sendable () async throws -> LoadOutput
     ) async throws -> LoadOutput {
         try Task.checkCancellation()
         guard !closed else { throw CancellationError() }
 
-        // A replacement subscriber cannot overlap a cancelled/stale producer for
-        // the same key while that producer is still physically draining.
-        while let previous = flights[key],
-              previous.abandoned || previous.generation != expectedGeneration {
-            abandon(previous)
+        while let previous = flights[key], previous.abandoned {
             await previous.task?.value
             try Task.checkCancellation()
             guard !closed else { throw CancellationError() }
         }
 
-        if !bypassMemoryCache, let image = cached(key, expectedGeneration: expectedGeneration) {
+        if !bypassMemoryCache, let image = cached(key) {
             return LoadOutput(image: image)
         }
         memoryMisses += 1
@@ -238,21 +225,18 @@ public final class SingleFlightImageStore<Key: Hashable & Sendable> {
                     continuation.resume(throwing: CancellationError())
                     return
                 }
-                if let flight = flights[key], !flight.abandoned, flight.generation == expectedGeneration {
+                if let flight = flights[key], !flight.abandoned {
                     flight.consumers[consumerID] = continuation
                     return
                 }
                 let flight = Flight(
                     key: key,
                     storeRevision: storeRevision,
-                    memoryCacheRevision: memoryCacheRevision,
-                    generation: expectedGeneration,
                     producer: producer
                 )
                 flight.consumers[consumerID] = continuation
                 flights[key] = flight
-                pending.append(flight)
-                startPending()
+                startProducer(flight)
             }
         } onCancel: {
             Task { @MainActor [weak self] in
@@ -265,16 +249,9 @@ public final class SingleFlightImageStore<Key: Hashable & Sendable> {
 
     public func invalidateAll() {
         storeRevision = UUID()
-        memoryCacheRevision = UUID()
         cache.removeAllObjects()
         cachedEntryCosts.removeAll()
         estimatedMemoryBytes = 0
-        let waiting = pending
-        pending.removeAll()
-        for flight in waiting {
-            flight.abandoned = true
-            complete(flight, with: .failure(CancellationError()))
-        }
         for flight in producers.values {
             flight.abandoned = true
             flight.task?.cancel()
@@ -312,7 +289,6 @@ public final class SingleFlightImageStore<Key: Hashable & Sendable> {
             "estimatedMemoryBytes": .integer(estimatedMemoryBytes),
             "activeFlights": .int(flights.count),
             "activeProducers": .int(producers.count),
-            "pending": .int(pending.count),
             "memoryHits": .integer(memoryHits),
             "memoryMisses": .integer(memoryMisses),
             "countLimit": .int(cache.countLimit),
@@ -322,9 +298,6 @@ public final class SingleFlightImageStore<Key: Hashable & Sendable> {
     }
 
     public func debugClearMemoryCache() {
-        // Advance memoryCacheRevision so in-flight loads still deliver to visible UI
-        // without refilling the freshly cleared NSCache.
-        memoryCacheRevision = UUID()
         cache.removeAllObjects()
         cachedEntryCosts.removeAll()
         estimatedMemoryBytes = 0
@@ -338,40 +311,32 @@ public final class SingleFlightImageStore<Key: Hashable & Sendable> {
         }
     }
 
-    private func startPending() {
-        while !closed, producers.count < maxConcurrentLoads, !pending.isEmpty {
-            let flight = pending.removeFirst()
-            guard !flight.abandoned, flight.storeRevision == storeRevision, !flight.consumers.isEmpty else {
-                complete(flight, with: .failure(CancellationError()))
-                continue
+    private func startProducer(_ flight: Flight) {
+        producers[flight.id] = flight
+        let producer = flight.producer
+        flight.task = Task { [weak self] in
+            let outcome: Result<LoadOutput, Error>
+            do {
+                let output = try await producer()
+                try Task.checkCancellation()
+                outcome = .success(output)
+            } catch {
+                outcome = .failure(error)
             }
-            producers[flight.id] = flight
-            let producer = flight.producer
-            flight.task = Task { [weak self] in
-                let outcome: Result<LoadOutput, Error>
-                do {
-                    let output = try await producer()
-                    try Task.checkCancellation()
-                    outcome = .success(output)
-                } catch {
-                    outcome = .failure(error)
-                }
-                if let self {
-                    self.complete(flight, with: outcome)
-                    self.startPending()
-                } else {
-                    flight.task = nil
-                    let consumers = Array(flight.consumers.values)
-                    flight.consumers.removeAll()
-                    for continuation in consumers {
-                        continuation.resume(throwing: CancellationError())
-                    }
+            if let self {
+                self.complete(flight, with: outcome)
+            } else {
+                flight.task = nil
+                let consumers = Array(flight.consumers.values)
+                flight.consumers.removeAll()
+                for continuation in consumers {
+                    continuation.resume(throwing: CancellationError())
                 }
             }
         }
     }
 
-    private func store(_ image: UIImage, for key: Key, expiresAt: Date?, generation: UUID?) {
+    private func store(_ image: UIImage, for key: Key, expiresAt: Date?) {
         let pixelWidth = image.cgImage?.width ?? Int(image.size.width * image.scale)
         let pixelHeight = image.cgImage?.height ?? Int(image.size.height * image.scale)
         let cost = max(1, pixelWidth * pixelHeight * 4)
@@ -380,7 +345,7 @@ public final class SingleFlightImageStore<Key: Hashable & Sendable> {
         }
         estimatedMemoryBytes += Int64(cost)
         cache.setObject(
-            Entry(key: key, image: image, expiresAt: expiresAt, generation: generation),
+            Entry(key: key, image: image, expiresAt: expiresAt),
             forKey: KeyBox(key),
             cost: cost
         )
@@ -391,9 +356,8 @@ public final class SingleFlightImageStore<Key: Hashable & Sendable> {
         producers[flight.id] = nil
         flight.task = nil
         let isCurrent = !closed && !flight.abandoned && flight.storeRevision == storeRevision
-        if isCurrent, flight.memoryCacheRevision == memoryCacheRevision,
-           case .success(let output) = outcome, output.cacheInMemory {
-            store(output.image, for: flight.key, expiresAt: output.expiresAt, generation: flight.generation)
+        if isCurrent, case .success(let output) = outcome, output.cacheInMemory {
+            store(output.image, for: flight.key, expiresAt: output.expiresAt)
         }
         let delivered: Result<LoadOutput, Error> = isCurrent ? outcome : .failure(CancellationError())
         let consumers = Array(flight.consumers.values)
@@ -404,47 +368,13 @@ public final class SingleFlightImageStore<Key: Hashable & Sendable> {
     private func cancelConsumer(_ consumerID: UUID, for key: Key) {
         guard let flight = flights[key],
               let continuation = flight.consumers.removeValue(forKey: consumerID) else { return }
-        guard flight.consumers.isEmpty else {
-            continuation.resume(throwing: CancellationError())
-            return
-        }
-        // An active last consumer settles only after the physical read stops.
-        // Queued demand has no byte work to drain.
-        flight.consumers[consumerID] = continuation
-        abandon(flight)
+        // Detach only this UI consumer; let the in-flight producer finish and populate caches.
+        continuation.resume(throwing: CancellationError())
     }
 
     private func abandon(_ flight: Flight) {
         flight.abandoned = true
-        if let task = flight.task {
-            task.cancel()
-        } else {
-            pending.removeAll { $0 === flight }
-            complete(flight, with: .failure(CancellationError()))
-        }
-    }
-
-    nonisolated deinit {
-        closed = true
-        let allFlights = Array(flights.values) + producers.values.filter { flight in flights[flight.key] !== flight }
-        flights.removeAll()
-        pending.removeAll()
-        producers.removeAll()
-        guard !allFlights.isEmpty else { return }
-        let cleanup: @MainActor @Sendable () -> Void = {
-            for flight in allFlights {
-                flight.abandoned = true
-                flight.task?.cancel()
-                flight.task = nil
-                let consumers = Array(flight.consumers.values)
-                flight.consumers.removeAll()
-                for continuation in consumers {
-                    continuation.resume(throwing: CancellationError())
-                }
-            }
-        }
-        if Thread.isMainThread { MainActor.assumeIsolated(cleanup) }
-        else { DispatchQueue.main.async { MainActor.assumeIsolated(cleanup) } }
+        flight.task?.cancel()
     }
 }
 #endif

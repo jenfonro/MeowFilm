@@ -206,13 +206,13 @@ Node 保管匿名设备及 prepare；Swift 账号 owner 保留明文 SQLite type
 
 ## 缓存
 
-共同归属、清理和换图规则见[共享图片与展示资源](../common/music/presentation-resources.md)。iOS 音乐 `ArtworkImages` 借用 `MusicNativePresentationCache` 的图片字节 port，图片原始字节保存在应用数据根 `resources-v1/music-images`（经 `RawResourceDirectory` 管理），索引与在线展示歌词保存在缓存库 `meowfilm-cache.sqlite3` 的共享强类型表 `cached_images`、`cached_music_lyrics`、`cached_music_lyric_lines`（含共享音译列 `romanization`）与 `cached_music_lyric_words`（歌词保留 `source_key`，不包含图片）；不探测、迁移或自动删除旧缓存，影视／小说入口不使用这个音乐磁盘 port。
+共同归属、清理和换图规则见[共享图片与展示资源](../common/music/presentation-resources.md)。三域图片（影视、音乐、小说）统一由 `SQLiteArtworkByteCache` 持有：图片原始字节保存在应用数据根单层 `resources-v1/artwork/`（经 `RawResourceDirectory` 管理），索引保存在缓存库 `meowfilm-cache.sqlite3` 的共享强类型表 `cached_images`；`MusicNativePresentationCache` 仅负责在线歌词缓存（`cached_music_lyrics`、`cached_music_lyric_lines` 含共享音译列 `romanization` 与 `cached_music_lyric_words`，保留 `source_key`，不包含图片）；不探测、迁移或自动删除旧缓存。
 
-首用写盘时按当前 SQLite 索引执行一次孤立文件恢复，清扫未引用或中断的临时文件。30 天期限与淘汰排序以缓存库 `updated_at_ms` 为准，普通显示读取不续期，实际播放只 touch 当前歌曲歌词和当前完整图片 URL，同值或更早的播放时间不写库。单条丢失／损坏自动自愈并视为本条未命中，临时存储失败仍可恢复；图片写盘失败不逆转已成功解码的网络结果。
+首用写盘时按当前 SQLite 索引执行一次孤立文件恢复，清扫未引用或中断的临时文件。在线歌词保留 30 天 TTL（单条歌词上限 `1 MiB`，取消图文混合 `128 MiB` 预算）；`SQLiteArtworkByteCache` 不设固定 30 天 TTL，默认 `0`（不限制），支持通过「通用 → 缓存管理」配置的字节上限对 `cached_images` 执行全局 LRU 淘汰（单图落盘上限 `4 MiB`）。普通显示读取不续期，实际播放仅刷新当前歌曲歌词 `updated_at_ms`，同值或更早的播放时间不写库。单条丢失／损坏自动自愈并视为本条未命中，临时存储失败仍可恢复；图片写盘失败不逆转已成功解码的网络结果。
 
-图片与歌词共用与 Windows 对齐的 `128 MiB`／`30 天`原始资源预算（编码图片单条 `4 MiB`、歌词单条 `1 MiB`），磁盘文件读写、原子替换与清理均在 SQLite 事务外执行；普通图片传输与编码输入解码不设该总字节配额，较大完整图片仍可显示但不进入内存图片缓存或磁盘字节缓存；图片内存仍为 24 MiB／128 项，ImageIO 缩略与完整容器尾部校验（PNG/JPEG/GIF/WebP）生效，坏缓存字节自动剔除并回源。定向清理在等待 actor I/O 前撤销对应 revision，显式清空向调用方传播真实失败；歌词实际读取和写入受 `MusicQueueAuthorization.perform` 保护。普通业务文档的 CAS／fsync 不因此改变。
+图片磁盘文件读写、原子替换与清理均在 SQLite 事务外执行；普通图片传输与编码输入解码不设该总字节配额，较大完整图片仍可显示但不进入内存图片缓存或磁盘字节缓存；图片内存仍为 24 MiB／128 项，ImageIO 缩略与完整容器尾部校验（PNG/JPEG/GIF/WebP）生效，坏缓存字节自动剔除并回源。定向清理在等待 actor I/O 前撤销对应 revision，显式清空向调用方传播真实失败；歌词实际读取和写入受 `MusicQueueAuthorization.perform` 保护。普通业务文档的 CAS／fsync 不因此改变。
 
-共享 `ArtworkImages` 最多同时执行 4 项实际字节读取、解码及保存，等待中的 URL 不提前发起字节工作。同 URL 的消费者共享执行并独立取消；排队的最后需求取消后直接移除，已执行的最后需求取消及关闭须等真实 producer 完成才归还槽。同键继任不与退役执行重叠，已显示图片与页面内容数量不受执行槽限制。
+`SingleFlightImageStore` 与 `ArtworkImages` 不设客户端 4 并发排队槽限制，仅保留同资源键单飞合并。离页、滚出或切换 URL 时仅解绑本地 UI 等待者，不取消已在途的上游图片下载，让其完成解码并写入内存与 `SQLiteArtworkByteCache`；仅显式清空缓存、重置或关闭实例时物理取消并等待在途任务排空。同键继任不与退役执行重叠，已显示图片与页面内容数量不受执行槽限制。
 
 `MusicNativeAccountURLCache` 是可重建的地址缓存：单条不可解码或过期只导致该项未命中，健康兄弟继续可读；坏文档不把后续健康写入永久禁用。磁盘读写失败仍不冒充持久成功，缓存内当前可用地址可继续服务播放。账号 scope、实际媒体 URL、期限与迟到失败不能淘汰新地址的判断保持在各自消费处。
 
@@ -220,7 +220,7 @@ Node 保管匿名设备及 prepare；Swift 账号 owner 保留明文 SQLite type
 
 播放与缓存完整解码共用[独立音乐核心](music-audio-core.md)。缓存检查保留源结构、AudioFile 元数据及每个编码包的完整性核对，再由同一 FFmpeg decoder 消耗全部 PCM 至实际 EOF；不创建输出，不把重采样后的 float 精度冒充源位深。
 
-音频文件缓存与展示图片均位于应用数据根 `resources-v1/` 下（音频为 `resources-v1/music-audio`，展示图片为 `resources-v1/music-images`），目录与缓存文件均设置 `isExcludedFromBackup = true`（不进 iCloud 备份），采用同目录临时文件写入 `fsync` 后原子 `rename` 发布，启动时自动清扫未完成临时文件与孤立残留；HTTP 缓存传输接受合法 HTTP／HTTPS 媒体地址并在重定向中保留调用方请求头（不硬编码窄域名白名单或强制 HTTPS），同时保留单文件 256 MiB 上限与真实 EOF 核对。
+音频文件缓存与统一图片目录均位于应用数据根 `resources-v1/` 下（音频为 `resources-v1/music-audio`，统一图片为 `resources-v1/artwork`），目录与缓存文件均设置 `isExcludedFromBackup = true`（不进 iCloud 备份），采用同目录临时文件写入 `fsync` 后原子 `rename` 发布，启动时自动清扫未完成临时文件与孤立残留；HTTP 缓存传输接受合法 HTTP／HTTPS 媒体地址并在重定向中保留调用方请求头（不硬编码窄域名白名单或强制 HTTPS），同时保留单文件 256 MiB 上限与真实 EOF 核对。
 
 清理先撤销资源 revision，晚在途不回填；正常重绑不续期。
 

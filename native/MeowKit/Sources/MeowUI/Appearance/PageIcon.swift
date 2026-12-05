@@ -6,7 +6,7 @@ import UIKit
 @MainActor
 public enum PageIcon {
     public enum Kind: Hashable, Sendable {
-        case home, channels, film, person, menu, search, recognize, plus, append, more, play, pause, queue, down
+        case home, channels, film, novel, person, menu, search, recognize, plus, append, more, play, pause, queue, down
         case playerDown, playerPlay, playerPause, lyricPlay, previous, next
         case heart, translation, image, remove, playing, miniResume, reorder, multiSelect
         case back, close, list, grid
@@ -89,6 +89,11 @@ public enum PageIcon {
             line([(7,3),(7,21)]); line([(17,3),(17,21)])
             for y in [8.0, 16.0] { line([(3,y),(7,y)]); line([(17,y),(21,y)]) }
             line([(7,12),(17,12)])
+        case .novel:
+            p.addRoundedRect(in: .init(x: 4, y: 3, width: 16, height: 18), cornerSize: .init(width: 2, height: 2))
+            line([(8,3),(8,21)])
+            line([(11,8),(17,8)])
+            line([(11,12),(17,12)])
         case .person:
             p.addEllipse(in: .init(x: 8, y: 3, width: 8, height: 8))
             p.move(to: .init(x: 4, y: 22)); p.addLine(to: .init(x: 4, y: 19))

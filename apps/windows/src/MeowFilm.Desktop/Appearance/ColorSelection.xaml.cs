@@ -24,15 +24,12 @@ public partial class ColorSelection : UserControl
     public string Label { get => (string)GetValue(LabelProperty); set => SetValue(LabelProperty, value); }
     public event EventHandler<ColorSelectionEventArgs>? ValueCommitted;
     private bool updating;
-    private IDisposable? visibility;
 
     public ColorSelection()
     {
         InitializeComponent();
         SyncPresets();
         RestoreSelection();
-        Loaded += (_, _) => { visibility?.Dispose(); visibility = DesktopVisual.ObserveVisibility(this, visible => { if (visible) RestoreSelection(); }); };
-        Unloaded += (_, _) => { if (IsLoaded) return; visibility?.Dispose(); visibility = null; };
     }
     private static void PresetsChanged(DependencyObject owner, DependencyPropertyChangedEventArgs e)
     {

@@ -25,6 +25,7 @@ internal sealed class AppSettingsTransfer(
     AppAppearance appearance,
     AppClosePreferences closePreferences,
     AppMediaControlSettings mediaControls,
+    AppCachePreferences cachePreferences,
     MusicCapability music,
     FilmCapability film,
     NovelCapability novel) : IDesktopDataManagement, IAsyncDisposable
@@ -381,7 +382,8 @@ internal sealed class AppSettingsTransfer(
                     ["colorPalette"] = musicAppearance.ColorPalette
                 },
                 ["musicCatalogSource"] = catalogSource.Platform,
-                ["playbackVolumes"] = volumesObj
+                ["playbackVolumes"] = volumesObj,
+                ["imageCacheLimitMb"] = cachePreferences.ImageCacheLimitMb
             },
             ["windows"] = new JsonObject
             {
@@ -737,6 +739,16 @@ internal sealed class AppSettingsTransfer(
             {
                 try { await SaveOwnerPlaybackVolumeAsync("film", filmVol, ct); } catch { }
             }
+        }
+
+        if (TryGetInt32(block, "imageCacheLimitMb", out int limitMb) && limitMb is >= 0 and <= 1048576)
+        {
+            try
+            {
+                if (!cachePreferences.CanEdit) await cachePreferences.LoadAsync();
+                await cachePreferences.SaveImageCacheLimitAsync(limitMb);
+            }
+            catch { }
         }
 
         return musicTouched;

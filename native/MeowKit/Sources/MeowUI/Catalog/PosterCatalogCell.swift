@@ -114,8 +114,7 @@ public final class PosterCatalogCell: UICollectionViewCell, PageThemeable, Debug
     private var artworkSpec: PosterCatalogArtwork?
     private var cardID: String?
     private var displayedArtworkID: AnyHashable?
-    private var loadToken = UUID()
-    private nonisolated(unsafe) var pendingLoad: Task<Void, Never>?
+    private var pendingLoad: Task<Void, Never>?
     private var lastLoadFailed = false
 
     public func debugDescribeImage() -> DebugImageSnapshot {
@@ -226,11 +225,9 @@ public final class PosterCatalogCell: UICollectionViewCell, PageThemeable, Debug
     }
 
     private func startLoad(expectedID: AnyHashable, loader: @escaping @MainActor () async -> UIImage?) {
-        let token = UUID()
-        loadToken = token
         pendingLoad = Task { [weak self] in
             let image = await loader()
-            guard !Task.isCancelled, let self, self.loadToken == token, self.artworkSpec?.id == expectedID else { return }
+            guard !Task.isCancelled, let self, self.artworkSpec?.id == expectedID else { return }
             self.pendingLoad = nil
             guard let image else { self.lastLoadFailed = true; return }
             self.displayedArtworkID = expectedID
@@ -289,9 +286,9 @@ public final class PosterCatalogCell: UICollectionViewCell, PageThemeable, Debug
         placeholder.isHidden = false
     }
 
+    /// Detaches only the local UI task without cancelling upstream image downloads.
     public func cancelPendingLoad() {
         lastLoadFailed = false
-        loadToken = UUID()
         pendingLoad?.cancel()
         pendingLoad = nil
     }
@@ -316,12 +313,10 @@ public final class PosterCatalogCell: UICollectionViewCell, PageThemeable, Debug
         isHighlighted = false
         feedback.reset()
     }
-
-    nonisolated deinit { pendingLoad?.cancel() }
 }
 
 @MainActor
-final class PosterSectionHeaderView: UICollectionReusableView {
+final class PosterSectionHeaderView: UICollectionReusableView, PageThemeable {
     static let reuseIdentifier = "PosterSectionHeaderView"
     private static let chevronImage = UIImage(
         systemName: "chevron.forward",
@@ -397,6 +392,13 @@ final class PosterSectionHeaderView: UICollectionReusableView {
         setNeedsLayout()
     }
 
+    func applyTheme(_ theme: PageTheme) {
+        var configuration = titleButton.configuration ?? .plain()
+        configuration.baseForegroundColor = UIColor(theme.ink)
+        titleButton.configuration = configuration
+        actionButton.setTitleColor(UIColor(theme.muted), for: .normal)
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         let actionWidth: CGFloat = actionButton.isHidden
@@ -410,10 +412,15 @@ final class PosterSectionHeaderView: UICollectionReusableView {
 }
 
 @MainActor
-final class PosterEmptyCell: UICollectionViewCell {
+final class PosterEmptyCell: UICollectionViewCell, PageThemeable {
     static let reuseIdentifier = "PosterEmptyCell"
     let label = UILabel()
     let activity = UIActivityIndicatorView(style: .medium)
+
+    func applyTheme(_ theme: PageTheme) {
+        label.textColor = UIColor(theme.muted)
+        activity.color = UIColor(theme.muted)
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)

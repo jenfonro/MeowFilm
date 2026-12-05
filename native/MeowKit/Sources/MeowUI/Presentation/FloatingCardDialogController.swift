@@ -37,14 +37,13 @@ open class FloatingCardDialogController: UIViewController, DebugDialogControllab
     private var mutedLabels = WeakLabelRegistry()
     private var dangerLabels = WeakLabelRegistry()
     private var themeObservation: AnyCancellable?
-    private var dialogTasks: [UUID: Task<Void, Never>] = [:]
-    private var keyedDialogTaskIDs: [String: UUID] = [:]
+    private let taskScope = KeyedTaskScope()
     private var didNotifyClose = false
     private var leadingHeaderView: UIView?
     private var trailingHeaderView: UIView?
     private let errorWrapper = UIView()
 
-    public var hasActiveDialogTask: Bool { !dialogTasks.isEmpty }
+    public var hasActiveDialogTask: Bool { !taskScope.isEmpty }
 
     public var theme: PageTheme {
         PageTheme(colors: themeProvider.pagePalette,
@@ -309,20 +308,7 @@ open class FloatingCardDialogController: UIViewController, DebugDialogControllab
         key: String? = nil,
         _ operation: @escaping @MainActor () async -> Void
     ) {
-        if let key, let existingID = keyedDialogTaskIDs.removeValue(forKey: key) {
-            dialogTasks.removeValue(forKey: existingID)?.cancel()
-        }
-        let id = UUID()
-        if let key { keyedDialogTaskIDs[key] = id }
-        dialogTasks[id] = Task { [weak self] in
-            defer {
-                if let self {
-                    self.dialogTasks[id] = nil
-                    if let key, self.keyedDialogTaskIDs[key] == id {
-                        self.keyedDialogTaskIDs[key] = nil
-                    }
-                }
-            }
+        taskScope.run(key: key) {
             guard !Task.isCancelled else { return }
             await operation()
         }
@@ -352,23 +338,20 @@ open class FloatingCardDialogController: UIViewController, DebugDialogControllab
     }
 
     public func cancelDialogTask(key: String) {
-        guard let existingID = keyedDialogTaskIDs.removeValue(forKey: key) else { return }
-        dialogTasks.removeValue(forKey: existingID)?.cancel()
+        taskScope.cancel(key: key)
     }
 
     public func cancelDialogTasks() {
-        for task in dialogTasks.values { task.cancel() }
-        dialogTasks.removeAll()
-        keyedDialogTaskIDs.removeAll()
+        taskScope.cancelAll()
     }
 
     public func hasActiveDialogTask(key: String) -> Bool {
-        keyedDialogTaskIDs[key] != nil
+        taskScope.hasActiveTask(key: key)
     }
 
     nonisolated deinit {
         MainActor.assumeIsolated {
-            for task in dialogTasks.values { task.cancel() }
+            taskScope.cancelAll()
         }
     }
 

@@ -18,7 +18,7 @@ public interface IDesktopMediaControlSettings : INotifyPropertyChanged
     MediaControlPreferences Preferences { get; }
     bool IsAvailable { get; }
     bool CanEdit { get; }
-    string Status { get; }
+    bool HasLoadError { get; }
     bool IsRecording { get; }
     IReadOnlyDictionary<MediaShortcutAction, string> GlobalErrors { get; }
     Task LoadAsync();

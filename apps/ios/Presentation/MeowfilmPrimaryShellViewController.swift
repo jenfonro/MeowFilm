@@ -11,6 +11,7 @@ final class MeowfilmPrimaryShellViewController: PageViewController, UIGestureRec
 
     var onSelectionChanged: ((MeowfilmPrimaryPage, TimeInterval) -> Void)?
     private let pageFactories: [@MainActor () -> UIViewController]
+    private let headerDescriptor: (MeowfilmPrimaryPage) -> PageHeaderDescriptor
     private lazy var pages = RetainedPagesController(
         pageFactories: zip(MeowfilmPrimaryPage.allCases, pageFactories).map { page, factory in
             { [weak self] in self?.makePage(page, content: factory()) ?? UIViewController() }
@@ -20,15 +21,25 @@ final class MeowfilmPrimaryShellViewController: PageViewController, UIGestureRec
     private let openSearch: () -> Void
     private let channelBackGesture = UIScreenEdgePanGestureRecognizer()
 
-    init(pageFactories: [@MainActor () -> UIViewController], themeProvider: any PageThemeProviding,
-         openMenu: @escaping () -> Void, openSearch: @escaping () -> Void) {
+    init(
+        pageFactories: [@MainActor () -> UIViewController],
+        headerDescriptor: @escaping (MeowfilmPrimaryPage) -> PageHeaderDescriptor,
+        themeProvider: any PageThemeProviding,
+        openMenu: @escaping () -> Void,
+        openSearch: @escaping () -> Void
+    ) {
         self.pageFactories = pageFactories
+        self.headerDescriptor = headerDescriptor
         self.openMenu = openMenu
         self.openSearch = openSearch
         super.init(themeProvider: themeProvider)
     }
 
-    var selectedPage: MeowfilmPrimaryPage { MeowfilmPrimaryPage.allCases[pages.selectedIndex] }
+    var selectedPage: MeowfilmPrimaryPage {
+        MeowfilmPrimaryPage.allCases.indices.contains(pages.selectedIndex)
+            ? MeowfilmPrimaryPage.allCases[pages.selectedIndex]
+            : .recommend
+    }
 
     var activeContentViewController: UIViewController? {
         (pages.page(at: pages.selectedIndex) as? MeowfilmPrimaryPageViewController)?.content
@@ -89,24 +100,32 @@ final class MeowfilmPrimaryShellViewController: PageViewController, UIGestureRec
             )
             return primary
         }
-        let placeholder: String
-        switch page {
-        case .novel: placeholder = "搜索小说"
-        case .film: placeholder = "搜索影视"
-        default: placeholder = "搜索歌曲、歌手、歌单"
+        let descriptor = headerDescriptor(page)
+        if let titleView = descriptor.titleView {
+            header.setTitleView(titleView)
+        } else if let placeholder = descriptor.searchPlaceholder {
+            let search = PageHeaderSearchButton(
+                placeholder: placeholder,
+                accessibilityID: descriptor.searchAccessibilityID ?? "search.open"
+            ) { [weak self] in
+                (descriptor.onSearchTap ?? self?.openSearch)?()
+            }
+            header.setTitleView(search)
         }
-        let search = PageHeaderSearchButton(placeholder: placeholder) { [weak self] in self?.openSearch() }
-        header.setTitleView(search)
-        if page == .recommend {
-            let feature = PageHeaderButton(image: PageIcon.image(.recognize), accessibilityLabel: "更多功能")
-            feature.accessibilityIdentifier = "app.feature"
-            header.setTrailing([feature])
+        if !descriptor.trailingActions.isEmpty {
+            let buttons = descriptor.trailingActions.map { item in
+                let button = PageHeaderButton(image: PageIcon.image(item.icon), accessibilityLabel: item.accessibilityLabel, action: item.handler)
+                button.accessibilityIdentifier = item.accessibilityID
+                button.isEnabled = item.isEnabled
+                return button
+            }
+            header.setTrailing(buttons)
         }
         return primary
     }
 
     private func index(of page: MeowfilmPrimaryPage) -> Int {
-        MeowfilmPrimaryPage.allCases.firstIndex(of: page)!
+        MeowfilmPrimaryPage.allCases.firstIndex(of: page) ?? 0
     }
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
@@ -187,7 +206,7 @@ private final class PageHeaderSearchButton: UIButton, PageThemeable {
         set {}
     }
 
-    init(placeholder: String, action: @escaping @MainActor () -> Void) {
+    init(placeholder: String, accessibilityID: String = "search.open", action: @escaping @MainActor () -> Void) {
         super.init(frame: .zero)
         var configuration = UIButton.Configuration.plain()
         configuration.title = placeholder
@@ -205,7 +224,7 @@ private final class PageHeaderSearchButton: UIButton, PageThemeable {
         tintAdjustmentMode = .normal
         layer.cornerRadius = PageLayoutMetrics.searchControl / 2
         layer.borderWidth = 0.5
-        accessibilityIdentifier = "search.open"
+        accessibilityIdentifier = accessibilityID
         accessibilityLabel = placeholder
         setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         addAction(UIAction { _ in action() }, for: .touchUpInside)

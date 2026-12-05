@@ -75,6 +75,30 @@ public sealed class RawResourceDirectory
         }
     }
 
+    /// <summary>Atomically stages and commits rebuildable cache bytes without flushing to disk.</summary>
+    public string Write(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.IsEmpty) throw new StorageException(StorageError.InvalidRequest);
+        Directory.CreateDirectory(directory);
+        var id = Guid.NewGuid().ToString("N");
+        var target = PathFor(id);
+        var stage = Path.Combine(directory, $".{id}.stage");
+        try
+        {
+            using (var stream = new FileStream(stage, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, useAsync: false))
+            {
+                stream.Write(bytes);
+            }
+            File.Move(stage, target, overwrite: true);
+            stage = null!;
+            return id;
+        }
+        finally
+        {
+            if (stage is not null) TryDeletePath(stage);
+        }
+    }
+
     public void Delete(string id)
     {
         if (id.Length is 32 or 64 && id.AsSpan().IndexOfAnyExcept("0123456789abcdef") < 0)

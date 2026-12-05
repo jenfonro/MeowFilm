@@ -3,12 +3,12 @@
   <StackPanel>
    <local:AspectRatioDecorator AspectRatio="176,264">
     <Grid>
-     <Grid x:Name="PosterFrame" Background="{ThemeResource MeowFilm.Brush.InputSurface}" local:CardClip.Radius="14" RenderTransformOrigin=".5,0" local:CardMotion.HoverScale="0.03">
-      <local:FilmPlaybackPoster x:Name="Poster" DisplayIdentity="{x:Bind CardId}" Address="{x:Bind PosterAddress}" Visibility="{x:Bind FilmPosterVisibility}" RenderTransformOrigin=".5,.5" local:CardMotion.HoverScale="0.05" />
-      <local:NovelImage x:Name="BookPoster" Sources="{x:Bind NovelSources}" Book="{x:Bind NovelBook}" ShowPlaceholder="True" Visibility="{x:Bind NovelPosterVisibility}" RenderTransformOrigin=".5,.5" local:CardMotion.HoverScale="0.05" />
-      <local:FilmHoverShade x:Name="HoverShade" Opacity="0" local:CardMotion.HoverOpacity="True" />
-      <local:FilmPlayMark x:Name="PlayMark" Opacity="0" Visibility="{x:Bind PlayMarkVisibility}" local:CardMotion.HoverOpacity="True" />
-      <Border x:Name="ScoreBadge" Background="{ThemeResource Film.Brush.ScoreBadge}" Width="32" Height="32" CornerRadius="16" Margin="8" HorizontalAlignment="Right" VerticalAlignment="Top" local:CardMotion.HoverScale="0.1" Visibility="{x:Bind ScoreBadgeVisibility}">
+     <Grid x:Name="PosterFrame" Background="{ThemeResource MeowFilm.Brush.InputSurface}" local:CardClip.Radius="14" RenderTransformOrigin=".5,0" local:CardMotion.Host="{Binding ElementName=HitButton}" local:CardMotion.HoverScale="0.03">
+      <local:FilmPlaybackPoster x:Name="Poster" DisplayIdentity="{x:Bind CardId}" Address="{x:Bind PosterAddress}" Visibility="{x:Bind FilmPosterVisibility}" RenderTransformOrigin=".5,.5" local:CardMotion.Host="{Binding ElementName=HitButton}" local:CardMotion.HoverScale="0.05" />
+      <local:NovelImage x:Name="BookPoster" Sources="{x:Bind NovelSources}" Book="{x:Bind NovelBook}" ShowPlaceholder="True" Visibility="{x:Bind NovelPosterVisibility}" RenderTransformOrigin=".5,.5" local:CardMotion.Host="{Binding ElementName=HitButton}" local:CardMotion.HoverScale="0.05" />
+      <local:FilmHoverShade x:Name="HoverShade" Opacity="0" local:CardMotion.Host="{Binding ElementName=HitButton}" local:CardMotion.HoverOpacity="True" />
+      <local:FilmPlayMark x:Name="PlayMark" Opacity="0" Visibility="{x:Bind PlayMarkVisibility}" local:CardMotion.Host="{Binding ElementName=HitButton}" local:CardMotion.HoverOpacity="True" />
+      <Border x:Name="ScoreBadge" Background="{ThemeResource Film.Brush.ScoreBadge}" Width="32" Height="32" CornerRadius="16" Margin="8" HorizontalAlignment="Right" VerticalAlignment="Top" local:CardMotion.Host="{Binding ElementName=HitButton}" local:CardMotion.HoverScale="0.1" Visibility="{x:Bind ScoreBadgeVisibility}">
        <TextBlock x:Name="ScoreText" Text="{x:Bind CardScore}" Foreground="{ThemeResource Film.Brush.BadgeForeground}" FontSize="12" HorizontalAlignment="Center" VerticalAlignment="Center" />
       </Border>
      </Grid>

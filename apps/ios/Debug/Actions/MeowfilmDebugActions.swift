@@ -177,13 +177,42 @@ extension MeowfilmDebugNavigator {
     }
 
     private func waitForTransitionIfNeeded(of controller: UIViewController, expectDismissed: Bool = false) async {
-        var spins = 0
-        while spins < 75 {
+        func isSettled() -> Bool {
             let transitioning = controller.isBeingPresented || controller.isBeingDismissed
             let stillPresented = expectDismissed && controller.presentingViewController != nil
-            if !transitioning && !stillPresented { break }
-            spins += 1
-            try? await Task.sleep(nanoseconds: 20_000_000)
+            return !transitioning && !stillPresented
+        }
+        if isSettled() { return }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            var resumed = false
+            var lifecycleToken: UUID?
+            var timeoutTask: Task<Void, Never>?
+
+            func finish() {
+                guard !resumed else { return }
+                resumed = true
+                if let token = lifecycleToken {
+                    PageViewController.removeLifecycleObserver(token)
+                    lifecycleToken = nil
+                }
+                timeoutTask?.cancel()
+                timeoutTask = nil
+                continuation.resume()
+            }
+
+            lifecycleToken = PageViewController.addLifecycleObserver { _ in
+                if isSettled() { finish() }
+            }
+            if let coordinator = controller.transitionCoordinator {
+                coordinator.animate(alongsideTransition: nil) { _ in
+                    finish()
+                }
+            }
+            timeoutTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(1500))
+                finish()
+            }
+            if isSettled() { finish() }
         }
     }
 
@@ -216,6 +245,12 @@ extension MeowfilmDebugNavigator {
                     }
                     let saved = await assembly.appearance.set(\.playlistView, v)
                     return .object(["key": .string(key), "value": .string(v.rawValue), "saved": .bool(saved)])
+                case "imageCacheLimitMb":
+                    guard let mb = val.intValue, (0...AppCachePreferencesStore.maximumLimitMegabytes).contains(mb) else {
+                        throw DebugAPIError.invalidArgument("imageCacheLimitMb must be an integer in 0...\(AppCachePreferencesStore.maximumLimitMegabytes)")
+                    }
+                    try await assembly.cachePreferences.saveImageCacheLimitMb(mb)
+                    return .object(["key": .string(key), "value": .int(mb), "saved": .bool(true)])
                 default:
                     return nil
                 }
@@ -430,10 +465,7 @@ extension MeowfilmDebugNavigator {
                 return .object(["executed": .bool(true), "command": .string(cmd)])
             }
             if domain == "general" && cmd == "clear_artwork_cache" {
-                URLCache.shared.removeAllCachedResponses()
-                assembly.initializedFilmImagesForDiagnostics?.debugClearMemoryCache()
-                assembly.musicImages.debugClearMemoryCache()
-                assembly.novel?.images.debugClearMemoryCache()
+                try await assembly.clearAllImageCaches()
                 return .object(["executed": .bool(true), "command": .string(cmd)])
             }
         }

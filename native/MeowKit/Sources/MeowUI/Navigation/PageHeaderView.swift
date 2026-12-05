@@ -132,6 +132,7 @@ public final class PageHeaderView: UIView {
     private var titleContent: UIView?
     private var trailing: [UIView] = []
     private var currentTheme: PageTheme?
+    private var themeables = ThemeableRegistry()
 
     public init(themeProvider: any PageThemeProviding) {
         background = WindowGradientView(themeProvider: themeProvider)
@@ -211,6 +212,7 @@ public final class PageHeaderView: UIView {
         guard let view else { return }
         view.translatesAutoresizingMaskIntoConstraints = false
         leadingStack.addArrangedSubview(view)
+        if let themeable = view as? any PageThemeable { themeables.register(themeable) }
         if let currentTheme { applyTheme(currentTheme, to: view) }
     }
 
@@ -223,6 +225,7 @@ public final class PageHeaderView: UIView {
         guard let view else { return }
         titleContainer.addSubview(view)
         view.pinEdges(to: titleContainer)
+        if let themeable = view as? any PageThemeable { themeables.register(themeable) }
         if let currentTheme { applyTheme(currentTheme, to: view) }
     }
 
@@ -238,6 +241,7 @@ public final class PageHeaderView: UIView {
         for view in views {
             view.translatesAutoresizingMaskIntoConstraints = false
             trailingStack.addArrangedSubview(view)
+            if let themeable = view as? any PageThemeable { themeables.register(themeable) }
             if let currentTheme { applyTheme(currentTheme, to: view) }
         }
     }
@@ -245,8 +249,11 @@ public final class PageHeaderView: UIView {
     public func applyTheme(_ theme: PageTheme) {
         currentTheme = theme
         titleLabel.textColor = UIColor(theme.ink)
-        for item in [leading, titleContent].compactMap({ $0 }) + trailing {
-            applyTheme(theme, to: item)
+        themeables.apply(theme)
+        for item in [leading, titleContent].compactMap({ $0 }) + trailing where !(item is any PageThemeable) {
+            if let button = item as? UIButton {
+                button.tintColor = UIColor(theme.ink)
+            }
         }
         background.applyTheme()
     }

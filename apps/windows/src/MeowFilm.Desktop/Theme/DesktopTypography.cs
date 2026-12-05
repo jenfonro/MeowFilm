@@ -23,8 +23,11 @@ public static class DesktopTypography
         if (!resources.MergedDictionaries.Any(dictionary => dictionary.Source == Source))
             resources.MergedDictionaries.Add(new ResourceDictionary { Source = Source });
     }
-    internal static void Apply(FrameworkElement root)
+    internal static void Apply(DependencyObject root)
     {
+        Microsoft.UI.Xaml.Documents.TextElement.SetFontFamily(root, AutoFontFamily);
+        Microsoft.UI.Xaml.Documents.TextElement.SetFontSize(root, 14);
+        Microsoft.UI.Xaml.Documents.TextElement.SetFontWeight(root, Microsoft.UI.Text.FontWeights.Normal);
         if (root is Control control)
         {
             control.FontFamily = AutoFontFamily;

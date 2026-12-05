@@ -11,6 +11,7 @@ open class ManagementDialog: FloatingCardDialogController {
     public var cancelled: (() -> Void)?
     public let acceptButton = UIButton(type: .system)
     public let cancelButton = UIButton(type: .system)
+    private let submitIndicator = UIActivityIndicatorView(style: .medium)
     private let actionTitle: String
     private let buttonSpacer = UIView()
     private var cancelling = false
@@ -43,6 +44,8 @@ open class ManagementDialog: FloatingCardDialogController {
         acceptButton.accessibilityIdentifier = "management.dialog.confirm"
         acceptButton.addAction(UIAction { [weak self] _ in self?.commit() }, for: .touchUpInside)
 
+        submitIndicator.hidesWhenStopped = true
+
         for button in [cancelButton, acceptButton] {
             button.titleLabel?.adjustsFontForContentSizeCategory = true
             button.titleLabel?.numberOfLines = 0
@@ -52,19 +55,22 @@ open class ManagementDialog: FloatingCardDialogController {
             button.heightAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
         }
         footerStack.spacing = 18
-        for child in [buttonSpacer, cancelButton, acceptButton] {
+        for child in [buttonSpacer, submitIndicator, cancelButton, acceptButton] {
             footerStack.addArrangedSubview(child)
         }
         applyTypography()
         applyTheme()
     }
 
-    open override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        let width = footerStack.bounds.width
-        guard width > 0 else { return }
-        let vertical = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ||
-            cancelButton.intrinsicContentSize.width + acceptButton.intrinsicContentSize.width + footerStack.spacing > width
+    open override func viewWillTransition(to size: CGSize, with coordinator: any UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        coordinator.animate(alongsideTransition: { _ in
+            self.updateFooterAxis()
+        })
+    }
+
+    private func updateFooterAxis() {
+        let vertical = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
         buttonSpacer.isHidden = vertical
         footerStack.axis = vertical ? .vertical : .horizontal
         footerStack.alignment = vertical ? .fill : .center
@@ -76,6 +82,8 @@ open class ManagementDialog: FloatingCardDialogController {
             .scaledFont(for: .systemFont(ofSize: 14, weight: .regular), compatibleWith: traitCollection)
         cancelButton.titleLabel?.font = buttonFont
         acceptButton.titleLabel?.font = buttonFont
+        errorLabel.font = .preferredFont(forTextStyle: .subheadline, compatibleWith: traitCollection)
+        updateFooterAxis()
         view.setNeedsLayout()
     }
 
@@ -85,6 +93,7 @@ open class ManagementDialog: FloatingCardDialogController {
         let settings = theme.settings
         cancelButton.setTitleColor(UIColor(settings.muted), for: .normal)
         acceptButton.setTitleColor(UIColor(settings.accent), for: .normal)
+        submitIndicator.color = UIColor(settings.muted)
     }
 
     open override func dialogWillClose() {
@@ -130,7 +139,9 @@ open class ManagementDialog: FloatingCardDialogController {
         view.endEditing(true)
         setErrorMessage(nil)
         acceptButton.isEnabled = false
+        submitIndicator.startAnimating()
         guard let submit else {
+            submitIndicator.stopAnimating()
             didResolve = true
             let onAccept = accepted
             accepted = nil
@@ -142,6 +153,7 @@ open class ManagementDialog: FloatingCardDialogController {
             key: "submit",
             onFinally: { [weak self] in
                 guard let self else { return }
+                self.submitIndicator.stopAnimating()
                 self.acceptButton.isEnabled = true
                 if self.cancelling {
                     self.cancelling = false

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using MeowFilm.Core.Debug;
 using MeowFilm.Core.Runtime;
+using MeowFilm.Desktop.Artwork;
 using MeowFilm.Platform.Storage;
 
 namespace MeowFilm.Capabilities;
@@ -145,6 +146,7 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
     private readonly LinkedList<CoverCacheNode> coverCacheLru = [];
     private readonly Dictionary<CoverCacheKey, CoverInFlight> coverInFlight = [];
     private long coverCacheBytes;
+    private SQLiteArtworkDiskStore? artworkDiskStore;
     private readonly HashSet<string> imageReferences = [];
     private readonly SemaphoreSlim changes = new(1, 1);
     private readonly Dictionary<string, SourceLease> leases = [];
@@ -727,35 +729,11 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
         }
         finally
         {
-            bool cancelShared = false;
             CancellationTokenSource? toDispose = null;
             lock (coverCacheGate)
             {
                 inFlight.Waiters--;
-                if (inFlight.Waiters == 0 && !inFlight.Completed)
-                {
-                    cancelShared = true;
-                    inFlight.ActiveCancels++;
-                    if (coverInFlight.TryGetValue(key, out var current) && ReferenceEquals(current, inFlight))
-                        coverInFlight.Remove(key);
-                }
-                else
-                {
-                    inFlight.TryDisposeLocked(out toDispose);
-                }
-            }
-            if (cancelShared)
-            {
-                try { inFlight.Cancellation.Cancel(); }
-                catch (ObjectDisposedException) { }
-                finally
-                {
-                    lock (coverCacheGate)
-                    {
-                        inFlight.ActiveCancels--;
-                        inFlight.TryDisposeLocked(out toDispose);
-                    }
-                }
+                inFlight.TryDisposeLocked(out toDispose);
             }
             toDispose?.Dispose();
         }
@@ -767,35 +745,66 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
         CoverInFlight entry)
     {
         NovelImagePixels? decoded = null;
+        string diskKey = $"novel:{key.InstallationId}:{key.Revision}:{key.Slot}:{book.BookUrl}:{book.CoverUrl}";
+        var store = Volatile.Read(ref artworkDiskStore);
         try
         {
             await Task.Yield();
             entry.Cancellation.Token.ThrowIfCancellationRequested();
-            await VisualAsync(book, async ct =>
+            if (store is not null)
             {
-                byte[] bytes;
-                string? reference = null;
-                try
+                byte[]? cachedBytes = null;
+                try { cachedBytes = await store.ReadAsync(diskKey, entry.Cancellation.Token); }
+                catch (OperationCanceledException) when (entry.Cancellation.IsCancellationRequested) { throw; }
+                catch { }
+                if (cachedBytes is not null)
                 {
-                    reference = await ImageAsync(source, book.CoverUrl, book.BookUrl, key.Slot, ct);
-                    bytes = await ReadImageAsync(reference, ct);
-                }
-                finally
-                {
-                    if (reference is not null)
+                    try
                     {
-                        try { await ReleaseImageAsync(reference); }
-                        catch (Exception releaseError)
-                        {
-                            DebugLog.Warn(DebugCategories.Novel, "cover.image", "release.failed",
-                                new { reference, url = book.CoverUrl, slot = key.Slot }, error: releaseError);
-                        }
+                        decoded = await Task.Run(() => NovelImagePixels.Decode(cachedBytes, 240), entry.Cancellation.Token);
+                    }
+                    catch (OperationCanceledException) when (entry.Cancellation.IsCancellationRequested) { throw; }
+                    catch
+                    {
+                        decoded = null;
+                        try { await store.RemoveAsync(diskKey, entry.Cancellation.Token); }
+                        catch (OperationCanceledException) when (entry.Cancellation.IsCancellationRequested) { throw; }
+                        catch { }
                     }
                 }
-                decoded = await Task.Run(() => NovelImagePixels.Decode(bytes, 240), ct);
-                ct.ThrowIfCancellationRequested();
-            }, entry.Cancellation.Token);
-            if (decoded is null) throw new OperationCanceledException(entry.Cancellation.Token);
+            }
+            if (decoded is null)
+            {
+                byte[]? fetchedBytes = null;
+                await VisualAsync(book, async ct =>
+                {
+                    byte[] bytes;
+                    string? reference = null;
+                    try
+                    {
+                        reference = await ImageAsync(source, book.CoverUrl, book.BookUrl, key.Slot, ct);
+                        bytes = await ReadImageAsync(reference, ct);
+                    }
+                    finally
+                    {
+                        if (reference is not null)
+                        {
+                            try { await ReleaseImageAsync(reference); }
+                            catch (Exception releaseError)
+                            {
+                                DebugLog.Warn(DebugCategories.Novel, "cover.image", "release.failed",
+                                    new { reference, url = book.CoverUrl, slot = key.Slot }, error: releaseError);
+                            }
+                        }
+                    }
+                    decoded = await Task.Run(() => NovelImagePixels.Decode(bytes, 240), ct);
+                    ct.ThrowIfCancellationRequested();
+                    fetchedBytes = bytes;
+                }, entry.Cancellation.Token);
+                if (decoded is null) throw new OperationCanceledException(entry.Cancellation.Token);
+                if (store is not null && fetchedBytes is { Length: > 0 and <= ArtworkService.MaximumCacheEntryBytes } && IsCurrent(source))
+                    store.EnqueueWrite(diskKey, fetchedBytes);
+            }
             if (IsCurrent(source)) PutCoverCache(key, decoded);
             return decoded;
         }
@@ -863,7 +872,9 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
         }
         CancelCoverInFlights(toCancel);
     }
-    private void ClearCoverCache()
+    public void AttachArtworkDiskStore(SQLiteArtworkDiskStore? store) => Volatile.Write(ref artworkDiskStore, store);
+
+    public void ClearCoverCache()
     {
         List<CoverInFlight>? toCancel = null;
         lock (coverCacheGate)

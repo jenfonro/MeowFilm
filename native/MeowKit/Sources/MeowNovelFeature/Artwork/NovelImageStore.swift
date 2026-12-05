@@ -4,8 +4,8 @@ import MeowDebug
 import MeowUI
 
 /// Novel image cache and loader (covers + reader illustrations), delegating all
-/// single-flight dedup, bounded concurrency, memory caching, and drain lifecycle
-/// to the shared `MeowUI.SingleFlightImageStore`.
+/// single-flight dedup, memory caching, and drain lifecycle to `MeowUI.SingleFlightImageStore`
+/// and persistent byte storage to the shared `SQLiteArtworkByteCache`.
 @MainActor
 public final class NovelImageStore {
     public struct Key: Hashable, Sendable {
@@ -22,17 +22,27 @@ public final class NovelImageStore {
             self.url = url
             self.kind = kind
         }
+
+        var resourceKey: String {
+            "novel:\(installationId):\(revision):\(kind):\(bookUrl):\(url)"
+        }
     }
 
     private let sourcesClient: NovelSourceClient
     private let store = SingleFlightImageStore<Key>(
         countLimit: 128,
-        totalCostLimit: 24 * 1_024 * 1_024,
-        maxConcurrentLoads: 4
+        totalCostLimit: 24 * 1_024 * 1_024
     )
+    private var byteCache: SQLiteArtworkByteCache?
 
-    public init(sourcesClient: NovelSourceClient) {
+    public init(sourcesClient: NovelSourceClient, byteCache: SQLiteArtworkByteCache? = nil) {
         self.sourcesClient = sourcesClient
+        self.byteCache = byteCache
+    }
+
+    public func setByteCache(_ cache: SQLiteArtworkByteCache?) {
+        store.reopen()
+        byteCache = cache
     }
 
     public func cached(source: NovelSource, bookUrl: String, url: String, kind: String) -> UIImage? {
@@ -41,8 +51,29 @@ public final class NovelImageStore {
 
     public func read(source: NovelSource, book: NovelBook, url: String, kind: String) async throws -> UIImage {
         let key = Key(source: source, bookUrl: book.bookUrl, url: url, kind: kind)
+        let resourceKey = key.resourceKey
+        let maxPixelSize = kind == "cover" ? 360 : 1_440
         let client = sourcesClient
+        let byteCache = self.byteCache
+        let revision = byteCache?.revision
         let output = try await store.read(key) {
+            if let byteCache {
+                if let saved = await byteCache.read(resourceKey: resourceKey) {
+                    try Task.checkCancellation()
+                    guard byteCache.revision == revision else { throw CancellationError() }
+                    if saved.data.count <= SQLiteArtworkByteCache.maximumImageBytes,
+                       let decoded = ArtworkImageDecoder.decode(
+                        saved.data,
+                        maxPixelSize: maxPixelSize,
+                        requireCompleteContainer: false
+                       ) {
+                        return .init(image: decoded, data: saved.data, expiresAt: saved.expiresAt, cacheInMemory: true)
+                    }
+                    if let revision {
+                        await byteCache.remove(resourceKey: resourceKey, revision: revision)
+                    }
+                }
+            }
             let bytes = try await client.readImage(
                 source: source,
                 book: book,
@@ -50,12 +81,20 @@ public final class NovelImageStore {
                 kind: kind
             )
             try Task.checkCancellation()
+            if let byteCache, byteCache.revision != revision { throw CancellationError() }
             guard let decoded = ArtworkImageDecoder.decode(
                 bytes,
-                maxPixelSize: kind == "cover" ? 360 : 1_440,
+                maxPixelSize: maxPixelSize,
                 requireCompleteContainer: false
             ) else { throw NovelError.invalidResponse }
-            return .init(image: decoded)
+            if bytes.count <= SQLiteArtworkByteCache.maximumImageBytes,
+               let byteCache,
+               let revision {
+                _ = await byteCache.store(bytes, forResourceKey: resourceKey, revision: revision)
+                try Task.checkCancellation()
+                guard byteCache.revision == revision else { throw CancellationError() }
+            }
+            return .init(image: decoded, data: bytes, expiresAt: nil, cacheInMemory: true)
         }
         return output.image
     }

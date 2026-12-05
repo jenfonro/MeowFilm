@@ -15,7 +15,6 @@ public partial class MediaControlSettingsView : UserControl
     private readonly KeyEventHandler keyDownHandler, keyUpHandler;
     private DesktopWindow? window;
     private FrameworkElement? inputRoot;
-    private IDisposable? visibility;
     private Button? recordingButton;
     private MediaShortcutRow? recordingRow;
     private bool recordingGlobal, subscribed, refreshing, refreshQueued;
@@ -35,8 +34,6 @@ public partial class MediaControlSettingsView : UserControl
     {
         if (subscribed) return;
         subscribed = true;
-        visibility?.Dispose();
-        visibility = DesktopVisual.ObserveVisibility(this, visible => { if (!visible) EndRecording(); });
         settings.PropertyChanged += Settings_Changed;
         inputRoot = XamlRoot.Content as FrameworkElement;
         if (inputRoot is not null)
@@ -53,8 +50,6 @@ public partial class MediaControlSettingsView : UserControl
     {
         if (IsLoaded) return;
         EndRecording();
-        visibility?.Dispose();
-        visibility = null;
         refreshQueued = false;
         if (!subscribed) return;
         settings.PropertyChanged -= Settings_Changed;
@@ -79,8 +74,6 @@ public partial class MediaControlSettingsView : UserControl
         if (!settings.IsAvailable || !settings.IsRecording) EndRecording();
         if (e.PropertyName == nameof(IDesktopMediaControlSettings.Preferences))
             foreach (var row in rows) row.SetDraftErrors("", "");
-        if (e.PropertyName == nameof(IDesktopMediaControlSettings.Status))
-            NoticeOutlet.Post(this, settings.Status, settings);
         QueueRefresh();
     }
     private void QueueRefresh()
@@ -112,7 +105,7 @@ public partial class MediaControlSettingsView : UserControl
                 settings.CanEdit);
         }
         RefreshButton.IsEnabled = settings.CanEdit && settings.Preferences.GlobalEnabled && !settings.IsRecording;
-        ReloadButton.Visibility = string.IsNullOrWhiteSpace(settings.Status) ? Visibility.Collapsed : Visibility.Visible;
+        ReloadButton.Visibility = settings.HasLoadError ? Visibility.Visible : Visibility.Collapsed;
         refreshing = true;
         try
         {
@@ -139,6 +132,7 @@ public partial class MediaControlSettingsView : UserControl
         EndRecording();
         await SaveGesture(row, column == "global", null);
     }
+    internal void NotifyHidden() => EndRecording();
     private void EndRecording()
     {
         if (recordingButton is null) return;
@@ -214,9 +208,11 @@ public partial class MediaControlSettingsView : UserControl
     }
     private async Task RunActionAsync(Func<Task> action, string failureMessage)
     {
+        var windowRoot = XamlRoot?.Content as UIElement;
         try
         {
             await action();
+            NoticeOutlet.Clear(windowRoot, settings);
         }
         catch (OperationCanceledException)
         {
@@ -224,11 +220,11 @@ public partial class MediaControlSettingsView : UserControl
         }
         catch (ArgumentException)
         {
-            if (subscribed) NoticeOutlet.Post(this, "快捷键设置无效");
+            NoticeOutlet.PostPersistent(windowRoot, "快捷键设置无效", settings);
         }
         catch
         {
-            if (subscribed) NoticeOutlet.Post(this, failureMessage);
+            NoticeOutlet.PostPersistent(windowRoot, failureMessage, settings);
         }
         if (subscribed) Refresh();
     }

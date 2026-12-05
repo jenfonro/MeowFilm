@@ -110,6 +110,10 @@ internal sealed partial class DesktopModalDialogView : UserControl
         if (request.OnPrimaryAsync is not null)
         {
             busy = true;
+            ErrorSlot.Text = "";
+            ErrorSlot.Visibility = Visibility.Collapsed;
+            SubmitRing.IsActive = true;
+            SubmitRing.Visibility = Visibility.Visible;
             PrimaryButton.IsEnabled = false;
             SecondaryButton.IsEnabled = false;
             CloseButton.IsEnabled = false;
@@ -118,10 +122,17 @@ internal sealed partial class DesktopModalDialogView : UserControl
                 if (!await request.OnPrimaryAsync()) return;
             }
             catch (OperationCanceledException) { return; }
-            catch { return; }
+            catch (Exception ex)
+            {
+                ErrorSlot.Text = string.IsNullOrWhiteSpace(ex.Message) ? "操作失败" : ex.Message;
+                ErrorSlot.Visibility = Visibility.Visible;
+                return;
+            }
             finally
             {
                 busy = false;
+                SubmitRing.IsActive = false;
+                SubmitRing.Visibility = Visibility.Collapsed;
                 PrimaryButton.IsEnabled = request.IsPrimaryEnabled;
                 SecondaryButton.IsEnabled = true;
                 CloseButton.IsEnabled = true;

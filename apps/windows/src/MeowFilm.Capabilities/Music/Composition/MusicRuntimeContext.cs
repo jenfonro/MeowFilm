@@ -45,14 +45,14 @@ internal sealed class MusicRuntimeContext
 
     internal MusicRuntimeContext(MusicNativeApplication application, IStorageDatabase dataStore,
         IStorageDatabase cacheStore, NativeAudioPlayback playback, string? playbackCacheRoot,
-        MusicPresentation presentation, MusicCapability shell)
+        MusicPresentation presentation, MusicCapability shell, SQLiteArtworkDiskStore? artworkDiskStore = null)
     {
         Application = application;
         PlaybackDevice = playback;
         DataDatabase = dataStore;
         CacheDatabase = cacheStore;
         PresentationCache = application.PresentationCache;
-        ArtworkLoader = new(byteCache: PresentationCache, loadCompleted: application.ArtworkLoadCompletedAsync);
+        ArtworkLoader = new(diskStore: artworkDiskStore, loadCompleted: application.ArtworkLoadCompletedAsync);
         AudioFileCache = playbackCacheRoot is null ? null : new PlaybackCache.MusicAudioFileCache(playbackCacheRoot, cacheStore);
         PersistentChorus = new(cacheStore);
         Files = new(dataStore, [".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".wma"]);

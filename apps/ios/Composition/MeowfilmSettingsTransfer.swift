@@ -301,6 +301,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
             "format": "meowfilm.settings",
             "version": 1,
             "general": [
+                "imageCacheLimitMb": assembly.cachePreferences.imageCacheLimitMb,
                 "musicAppearance": [
                     "playlistView": appearancePrefs.playlistView.rawValue,
                     "playerTheme": appearancePrefs.playerTheme.rawValue,
@@ -513,6 +514,17 @@ final class MeowfilmSettingsTransfer: ObservableObject {
                 if let lockLyric { prefs.lockLyric = lockLyric }
                 if let lyricTrans { prefs.lyricTranslation = lyricTrans }
                 if let lyricBg { prefs.lyricBackground = lyricBg }
+            }
+        }
+
+        if let rawLimit = general?["imageCacheLimitMb"] as? NSNumber,
+           CFGetTypeID(rawLimit) != CFBooleanGetTypeID() {
+            let d = rawLimit.doubleValue
+            if d.isFinite,
+               d.rounded(.towardZero) == d,
+               d >= 0,
+               d <= Double(AppCachePreferencesStore.maximumLimitMegabytes) {
+                try? await assembly.cachePreferences.saveImageCacheLimitMb(Int(d))
             }
         }
 

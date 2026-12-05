@@ -79,6 +79,7 @@ public final class PageNavigationController: UINavigationController,
         }
         didShowPage?(viewController)
         PageViewController.finishAppearance(in: viewController, transition: transition)
+        PageViewController.postLifecycleEvent(.navigationDidShow)
     }
 
     public func navigationController(

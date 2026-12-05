@@ -21,11 +21,11 @@ public sealed class DesktopModalHost : Grid
     {
         public required FrameworkElement Owner;
         public required FrameworkElement Content;
+        public DesktopModalPriority Priority;
         public Action? Closed;
         public Action? CloseRequested;
         public Func<bool>? CanRestoreFocus;
         public UIElement? PriorFocus;
-        public IDisposable? VisibilityObserver;
         public bool DismissOnOutside;
         public bool ShowScrim;
         public bool PropagatedDataContext;
@@ -87,13 +87,13 @@ public sealed class DesktopModalHost : Grid
         Action? onCloseRequested = null,
         Func<bool>? canRestoreFocus = null,
         bool stack = false,
-        bool showScrim = true)
+        bool showScrim = true,
+        DesktopModalPriority priority = DesktopModalPriority.Normal)
     {
-        if (!stack) CloseAll();
-        else if (active is { } previous)
+        if (!stack)
         {
-            previous.Content.IsHitTestVisible = false;
-            previous.Content.Opacity = 0.45;
+            for (int i = modals.Count - 1; i >= 0; i--)
+                if (modals[i].Priority == priority) CloseAt(i, restoreFocus: false);
         }
         bool propagated = false;
         if (content.ReadLocalValue(DataContextProperty) == DependencyProperty.UnsetValue && owner.DataContext is not null)
@@ -105,6 +105,7 @@ public sealed class DesktopModalHost : Grid
         {
             Owner = owner,
             Content = content,
+            Priority = priority,
             Closed = onClosed,
             CloseRequested = onCloseRequested,
             CanRestoreFocus = canRestoreFocus,
@@ -115,24 +116,23 @@ public sealed class DesktopModalHost : Grid
             OriginalMaxWidth = content.ReadLocalValue(MaxWidthProperty),
             OriginalMaxHeight = content.ReadLocalValue(MaxHeightProperty)
         };
-        modals.Add(modal);
+        int insertIndex = modals.Count;
+        while (insertIndex > 0 && modals[insertIndex - 1].Priority > priority)
+            insertIndex--;
+        modals.Insert(insertIndex, modal);
         content.HorizontalAlignment = HorizontalAlignment.Center;
         content.VerticalAlignment = VerticalAlignment.Center;
-        Children.Add(content);
+        Children.Insert(insertIndex, content);
+        for (int i = 0; i < modals.Count; i++)
+        {
+            bool isTop = i == modals.Count - 1;
+            modals[i].Content.IsHitTestVisible = isTop;
+            modals[i].Content.Opacity = isTop ? 1 : 0.45;
+        }
         SyncBackdrop();
         Visibility = Visibility.Visible;
         ConstrainPanel();
-        var observation = DesktopVisual.ObserveVisibility(owner, visible =>
-        {
-            if (!visible && modals.Contains(modal)) Close(content);
-        });
-        if (modals.Contains(modal))
-        {
-            modal.VisibilityObserver = observation;
-            OpenStateChanged?.Invoke(this, EventArgs.Empty);
-        }
-        else
-            observation.Dispose();
+        OpenStateChanged?.Invoke(this, EventArgs.Empty);
     }
 
     public static Task ShowSurfaceAsync(
@@ -143,10 +143,11 @@ public sealed class DesktopModalHost : Grid
         Func<bool>? canRestoreFocus = null,
         CancellationToken cancellationToken = default,
         bool stack = false,
-        Action? onCloseRequested = null)
+        Action? onCloseRequested = null,
+        DesktopModalPriority priority = DesktopModalPriority.Normal)
     {
         if (Find(owner) is not { } host) return Task.CompletedTask;
-        return host.PresentSurfaceAsync(owner, content, dismissOnOutside, onOpened, canRestoreFocus, cancellationToken, stack, onCloseRequested);
+        return host.PresentSurfaceAsync(owner, content, dismissOnOutside, onOpened, canRestoreFocus, cancellationToken, stack, onCloseRequested, priority);
     }
 
     public Task PresentSurfaceAsync(
@@ -157,7 +158,8 @@ public sealed class DesktopModalHost : Grid
         Func<bool>? canRestoreFocus = null,
         CancellationToken cancellationToken = default,
         bool stack = false,
-        Action? onCloseRequested = null)
+        Action? onCloseRequested = null,
+        DesktopModalPriority priority = DesktopModalPriority.Normal)
     {
         if (cancellationToken.IsCancellationRequested) return Task.CompletedTask;
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -166,7 +168,7 @@ public sealed class DesktopModalHost : Grid
         {
             registration.Dispose();
             completion.TrySetResult();
-        }, dismissOnOutside: dismissOnOutside, onCloseRequested: onCloseRequested, canRestoreFocus: canRestoreFocus, stack: stack);
+        }, dismissOnOutside: dismissOnOutside, onCloseRequested: onCloseRequested, canRestoreFocus: canRestoreFocus, stack: stack, priority: priority);
         if (cancellationToken.CanBeCanceled && !completion.Task.IsCompleted)
         {
             registration = cancellationToken.Register(() => DispatcherQueue?.TryEnqueue(() => Close(content)));
@@ -212,7 +214,8 @@ public sealed class DesktopModalHost : Grid
                 canRestoreFocus: request.CanRestoreFocus,
                 cancellationToken: cancellationToken,
                 stack: stack,
-                onCloseRequested: () => { if (!dialog.IsBusy) Close(dialog); });
+                onCloseRequested: () => { if (!dialog.IsBusy) Close(dialog); },
+                priority: request.Priority);
             return dialog.Result;
         }
         finally
@@ -336,7 +339,6 @@ public sealed class DesktopModalHost : Grid
         dismissPointer = null;
         var current = modals[index];
         modals.RemoveAt(index);
-        current.VisibilityObserver?.Dispose();
         Children.Remove(current.Content);
         current.Content.IsHitTestVisible = true;
         current.Content.Opacity = 1;
@@ -363,15 +365,14 @@ public sealed class DesktopModalHost : Grid
             Visibility = Visibility.Collapsed;
         }
         if (restoreFocus &&
-            modals.Count == 0 &&
             current.PriorFocus is FrameworkElement focusTarget &&
             focusTarget.IsLoaded &&
-            DesktopVisual.IsVisible(current.Owner) &&
             current.CanRestoreFocus?.Invoke() != false)
         {
+            var expectedTop = active?.Content;
             DispatcherQueue?.TryEnqueue(() =>
             {
-                if (modals.Count == 0 && focusTarget.IsLoaded && DesktopVisual.IsVisible(focusTarget) &&
+                if (ReferenceEquals(active?.Content, expectedTop) && focusTarget.IsLoaded &&
                     (focusTarget is not Control ctrl || ctrl.IsEnabled))
                     focusTarget.Focus(FocusState.Programmatic);
             });

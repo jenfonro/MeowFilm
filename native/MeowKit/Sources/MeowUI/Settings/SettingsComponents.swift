@@ -17,7 +17,7 @@ public final class SettingsDividerView: UIView, PageThemeable {
             heightAnchor.constraint(equalToConstant: SettingsVisualMetrics.separatorHeight).isActive = true
         }
         if let theme { applyTheme(theme) }
-        else { backgroundColor = UIColor(PageTheme().settings.separator) }
+        else { backgroundColor = .separator }
     }
 
     @available(*, unavailable)

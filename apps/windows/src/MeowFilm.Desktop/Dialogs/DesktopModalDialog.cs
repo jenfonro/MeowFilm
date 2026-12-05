@@ -3,10 +3,12 @@ using Microsoft.UI.Xaml;
 namespace MeowFilm.Desktop;
 
 public enum DesktopDialogDefaultButton { None, Primary, Secondary, Close }
+public enum DesktopModalPriority { Normal = 0, System = 1 }
 
 public sealed class DesktopDialogRequest
 {
     private bool isPrimaryEnabled = true;
+    public DesktopModalPriority Priority { get; init; } = DesktopModalPriority.Normal;
     public string Title { get; init; } = "";
     public string? Message { get; init; }
     public UIElement? Content { get; init; }

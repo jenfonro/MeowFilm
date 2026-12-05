@@ -2,7 +2,6 @@ using System.Collections.Specialized;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
-using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Foundation;
 using MeowFilm.Desktop;
@@ -13,136 +12,177 @@ internal sealed record SettingsReorderMove(object Source, object Target);
 
 internal sealed class SettingsReorderDrag
 {
+    private sealed class DragSession(
+        Thumb grip,
+        ListView list,
+        ListViewItem sourceContainer,
+        object[] rows,
+        Rect[] rowBounds,
+        int sourceIndex,
+        Point start,
+        double sourceOpacity,
+        bool highContrast,
+        INotifyCollectionChanged? collection)
+    {
+        internal readonly Thumb Grip = grip;
+        internal readonly ListView List = list;
+        internal readonly ListViewItem SourceContainer = sourceContainer;
+        internal readonly object[] Rows = rows;
+        internal readonly Rect[] RowBounds = rowBounds;
+        internal readonly int SourceIndex = sourceIndex;
+        internal readonly Point Start = start;
+        internal readonly double SourceOpacity = sourceOpacity;
+        internal readonly bool HighContrast = highContrast;
+        internal readonly INotifyCollectionChanged? Collection = collection;
+        internal Point Position = start;
+        internal int Destination = -1;
+        internal bool Moved;
+        internal Image? Preview;
+    }
+
     private readonly FrameworkElement viewport;
     private readonly Canvas overlay;
-    private readonly DispatcherTimer scrolling = new() { Interval = TimeSpan.FromMilliseconds(32) };
     private readonly SettingsReorderShift shifts = new();
-    private ScrollViewer? scroller;
-    private Thumb? grip;
-    private ListView? list;
-    private ListViewItem? sourceContainer;
-    private INotifyCollectionChanged? collection;
-    private object[] rows = [];
-    private Rect[] rowBounds = [];
-    private int sourceIndex, destination = -1, generation;
-    private Point start, position;
-    private double sourceOpacity;
-    private bool moved, highContrast;
-    private Image? preview;
+    private DragSession? active;
+
     internal SettingsReorderDrag(FrameworkElement viewport, Canvas overlay)
     {
-        this.viewport = viewport; this.overlay = overlay;
-        scrolling.Tick += (_, _) => ScrollTick();
+        this.viewport = viewport;
+        this.overlay = overlay;
     }
-    internal bool IsActive => grip is not null;
+
+    internal bool IsActive => active is not null;
+    internal Point Position => active?.Position ?? default;
+
     internal void Begin(Thumb handle, ListView owner, Point point)
     {
         Cancel();
         if (!owner.IsEnabled || !DesktopVisual.IsVisible(owner) ||
             owner.ContainerFromItem(handle.DataContext) is not ListViewItem container) return;
-        grip = handle; list = owner; sourceContainer = container;
-        rows = owner.Items.Cast<object>().ToArray(); rowBounds = new Rect[rows.Length];
+
+        var rows = owner.Items.Cast<object>().ToArray();
+        var rowBounds = new Rect[rows.Length];
         for (int index = 0; index < rows.Length; index++)
         {
             if (owner.ContainerFromIndex(index) is not ListViewItem row) { Cancel(); return; }
             rowBounds[index] = row.TransformToVisual(owner).TransformBounds(new Rect(0, 0, row.ActualWidth, row.ActualHeight));
         }
-        sourceIndex = Array.IndexOf(rows, handle.DataContext); start = position = point; sourceOpacity = container.Opacity;
-        highContrast = DesktopTheme.GetIsHighContrast(owner);
-        collection = owner.ItemsSource as INotifyCollectionChanged;
+
+        var collection = owner.ItemsSource as INotifyCollectionChanged;
         if (collection is not null) collection.CollectionChanged += RowsChanged;
-        for (DependencyObject? parent = VisualTreeHelper.GetParent(viewport); parent is not null; parent = VisualTreeHelper.GetParent(parent))
-            if (parent is ScrollViewer scroll) { scroller = scroll; break; }
+
+        active = new DragSession(
+            handle,
+            owner,
+            container,
+            rows,
+            rowBounds,
+            Array.IndexOf(rows, handle.DataContext),
+            point,
+            container.Opacity,
+            DesktopTheme.GetIsHighContrast(owner),
+            collection);
     }
-    internal void Delta(double x, double y) => Update(new(position.X + x, position.Y + y));
-    internal Point Position => position;
+
+    internal void Delta(double x, double y)
+    {
+        if (active is null) return;
+        Update(new(active.Position.X + x, active.Position.Y + y));
+    }
+
     internal void Update(Point point)
     {
-        position = point;
-        if (!Current()) { Cancel(); return; }
-        if (!moved && Math.Abs(point.X - start.X) < 4 && Math.Abs(point.Y - start.Y) < 4) return;
-        if (!moved)
+        if (active is not { } session) return;
+        session.Position = point;
+        if (!Current(session)) { Cancel(); return; }
+        if (!session.Moved && Math.Abs(point.X - session.Start.X) < 4 && Math.Abs(point.Y - session.Start.Y) < 4) return;
+        if (!session.Moved)
         {
-            moved = true; scrolling.Start();
-            _ = CapturePreview(generation);
+            session.Moved = true;
+            _ = CapturePreviewAsync(session);
         }
-        var owner = list!; var local = viewport.TransformToVisual(owner).TransformPoint(point);
-        destination = -1;
-        if (InsideViewport(point) && local.X >= 0 && local.X <= owner.ActualWidth && local.Y >= 0 && local.Y <= owner.ActualHeight)
+
+        var owner = session.List;
+        var local = viewport.TransformToVisual(owner).TransformPoint(point);
+        session.Destination = -1;
+        if (local.X >= 0 && local.X <= owner.ActualWidth && local.Y >= 0 && local.Y <= owner.ActualHeight)
         {
-            int slot = rows.Length;
-            double center = local.Y - (start.Y - rowBounds[sourceIndex].Top) + rowBounds[sourceIndex].Height / 2;
-            for (int index = 0; index < rows.Length; index++)
-                if (center < rowBounds[index].Top + rowBounds[index].Height / 2) { slot = index; break; }
-            destination = Math.Clamp(slot - (sourceIndex < slot ? 1 : 0), 0, rows.Length - 1);
+            int slot = session.Rows.Length;
+            double center = local.Y - (session.Start.Y - session.RowBounds[session.SourceIndex].Top) + session.RowBounds[session.SourceIndex].Height / 2;
+            for (int index = 0; index < session.Rows.Length; index++)
+                if (center < session.RowBounds[index].Top + session.RowBounds[index].Height / 2) { slot = index; break; }
+            session.Destination = Math.Clamp(slot - (session.SourceIndex < slot ? 1 : 0), 0, session.Rows.Length - 1);
         }
-        for (int index = 0; index < rows.Length; index++)
+
+        for (int index = 0; index < session.Rows.Length; index++)
             if (owner.ContainerFromIndex(index) is ListViewItem row)
-                shifts.Apply(row, index, sourceIndex, destination < 0 ? sourceIndex : destination, rowBounds[sourceIndex].Height,
-                    SystemAppearance.AnimationsEnabled && !highContrast);
-        if (preview is not null)
+                shifts.Apply(row, index, session.SourceIndex, session.Destination < 0 ? session.SourceIndex : session.Destination,
+                    session.RowBounds[session.SourceIndex].Height, SystemAppearance.AnimationsEnabled && !session.HighContrast);
+
+        if (session.Preview is not null)
         {
-            Canvas.SetLeft(preview, 0);
-            Canvas.SetTop(preview, Math.Clamp(point.Y - start.Y + rowBounds[sourceIndex].Top, 0,
-                Math.Max(0, viewport.ActualHeight - preview.Height)));
+            Canvas.SetLeft(session.Preview, 0);
+            Canvas.SetTop(session.Preview, Math.Clamp(point.Y - session.Start.Y + session.RowBounds[session.SourceIndex].Top, 0,
+                Math.Max(0, viewport.ActualHeight - session.Preview.Height)));
         }
     }
-    private bool InsideViewport(Point point)
+
+    private async Task CapturePreviewAsync(DragSession session)
     {
-        for (DependencyObject? parent = viewport; parent is not null; parent = VisualTreeHelper.GetParent(parent))
-            if (parent is ScrollViewer scroll)
-            {
-                var local = viewport.TransformToVisual(scroll).TransformPoint(point);
-                if (local.X < 0 || local.Y < 0 || local.X > scroll.ActualWidth || local.Y > scroll.ActualHeight) return false;
-            }
-        return true;
-    }
-    private async Task CapturePreview(int current)
-    {
-        var row = sourceContainer!;
+        var row = session.SourceContainer;
         var bitmap = new RenderTargetBitmap();
         try { await bitmap.RenderAsync(row); }
-        catch { if (current == generation) Cancel(); return; }
-        if (current != generation || !Current()) return;
-        preview = new Image { Source = bitmap, Width = row.ActualWidth, Height = row.ActualHeight, IsHitTestVisible = false };
-        overlay.Children.Add(preview); row.Opacity = 0; Update(position);
+        catch { if (ReferenceEquals(active, session)) Cancel(); return; }
+        if (!ReferenceEquals(active, session) || !Current(session)) return;
+        session.Preview = new Image { Source = bitmap, Width = row.ActualWidth, Height = row.ActualHeight, IsHitTestVisible = false };
+        overlay.Children.Add(session.Preview);
+        row.Opacity = 0;
+        Update(session.Position);
     }
+
     internal SettingsReorderMove? Complete(Point point, bool cancelled)
     {
+        if (active is not { } session) return null;
         if (!cancelled) Update(point);
-        var result = !cancelled && moved && Current() && destination >= 0 && destination != sourceIndex
-            ? new SettingsReorderMove(rows[sourceIndex], rows[destination]) : null;
-        Reset(); return result;
+        var result = !cancelled && session.Moved && Current(session) && session.Destination >= 0 && session.Destination != session.SourceIndex
+            ? new SettingsReorderMove(session.Rows[session.SourceIndex], session.Rows[session.Destination])
+            : null;
+        Reset();
+        return result;
     }
-    internal void Cancel() { var handle = grip; Reset(); if (handle?.IsDragging == true) handle.CancelDrag(); }
-    private bool Current() => grip is not null && list is { IsEnabled: true } && DesktopVisual.IsVisible(list) &&
-        DesktopTheme.GetIsHighContrast(list) == highContrast && list.Items.Count == rows.Length &&
-        list.Items.Cast<object>().Zip(rows).All(pair => ReferenceEquals(pair.First, pair.Second));
-    private void ScrollTick()
+
+    internal void Cancel()
     {
-        if (!Current()) { Cancel(); return; }
-        if (scroller is null) return;
-        var local = viewport.TransformToVisual(scroller).TransformPoint(position);
-        double next = ScrollOffset(scroller.VerticalOffset, scroller.ScrollableHeight, scroller.ViewportHeight, local.Y);
-        double delta = next - scroller.VerticalOffset;
-        if (delta == 0) return;
-        scroller.ChangeView(null, next, null, true); Update(new(position.X, position.Y + delta));
+        var handle = active?.Grip;
+        Reset();
+        if (handle?.IsDragging == true) handle.CancelDrag();
     }
+
+    private static bool Current(DragSession session) =>
+        session.List is { IsEnabled: true } &&
+        DesktopVisual.IsVisible(session.List) &&
+        DesktopTheme.GetIsHighContrast(session.List) == session.HighContrast &&
+        session.List.Items.Count == session.Rows.Length &&
+        session.List.Items.Cast<object>().Zip(session.Rows).All(pair => ReferenceEquals(pair.First, pair.Second));
+
     internal static double ScrollOffset(double current, double maximum, double height, double y) =>
         y < 28 ? Math.Max(0, current - 12) : y > height - 28 ? Math.Min(maximum, current + 12) : current;
+
     internal static object? KeyboardTarget(ListView list, object source, int direction)
     {
         int from = list.Items.IndexOf(source), to = from + direction;
         return list.IsEnabled && from >= 0 && direction is -1 or 1 && to >= 0 && to < list.Items.Count ? list.Items[to] : null;
     }
+
     private void RowsChanged(object? sender, NotifyCollectionChangedEventArgs e) => Cancel();
+
     private void Reset()
     {
-        generation++; scrolling.Stop();
-        if (collection is not null) collection.CollectionChanged -= RowsChanged;
-        if (sourceContainer is not null) sourceContainer.Opacity = sourceOpacity;
-        shifts.Clear(); overlay.Children.Clear();
-        grip = null; list = null; sourceContainer = null; collection = null; rows = []; rowBounds = [];
-        scroller = null; moved = false; destination = -1; preview = null;
+        if (active is not { } session) return;
+        active = null;
+        if (session.Collection is not null) session.Collection.CollectionChanged -= RowsChanged;
+        session.SourceContainer.Opacity = session.SourceOpacity;
+        shifts.Clear();
+        overlay.Children.Clear();
     }
 }

@@ -100,9 +100,11 @@ internal sealed partial class ShellDebugAdapter
                 }
                 else if (string.Equals(cmd, "clear_artwork_cache", StringComparison.OrdinalIgnoreCase))
                 {
+                    var cachePrefs = shell.CachePreferences
+                        ?? throw DebugApiException.InvalidState("Cache preferences are not attached.");
                     var loader = Artwork.ArtworkScope.GetLoader(shell.Root)
                         ?? throw DebugApiException.InvalidState("Global artwork loader is not attached.");
-                    await loader.ClearDiskAsync(cancellationToken);
+                    await cachePrefs.ClearImageCacheAsync(cancellationToken);
                     outcome = new { executed = true, command = cmd, stats = loader.GetStats() };
                 }
                 else if (string.Equals(cmd, "export_settings", StringComparison.OrdinalIgnoreCase) ||
@@ -301,22 +303,8 @@ internal sealed partial class ShellDebugAdapter
         return targetIndex >= 0 && targetIndex < combos.Count ? combos[targetIndex] : null;
     }
 
-    private List<ComboBox> CollectVisibleComboBoxes()
-    {
-        var list = new List<ComboBox>();
-        void Walk(DependencyObject node)
-        {
-            if (node is UIElement { Visibility: Visibility.Collapsed }) return;
-            if (node is ComboBox combo && combo.IsLoaded && DesktopVisual.IsVisible(combo))
-            {
-                list.Add(combo);
-                return;
-            }
-            int count = VisualTreeHelper.GetChildrenCount(node);
-            for (int i = 0; i < count; i++)
-                Walk(VisualTreeHelper.GetChild(node, i));
-        }
-        Walk(shell.Root);
-        return list;
-    }
+    private List<ComboBox> CollectVisibleComboBoxes() =>
+        DropdownPlacement.GetMountedComboBoxes(shell.Root)
+            .Where(combo => combo.IsLoaded && DesktopVisual.IsVisible(combo))
+            .ToList();
 }

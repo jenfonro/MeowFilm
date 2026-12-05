@@ -198,7 +198,10 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
     private var projection = IndexedDiffableProjection<Int, String, Row>()
     fileprivate var projectedRows: [Row] { projection.items }
     private var total = 0
-    private var currentTheme = PageTheme()
+    private var currentTheme: PageTheme?
+    private var resolvedTheme: PageTheme {
+        currentTheme ?? PageTheme(dark: traitCollection.userInterfaceStyle == .dark)
+    }
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
@@ -279,7 +282,7 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
         for button in [inverse, deleteButton, footerMore] { batchActions.addArrangedSubview(button) }
         for child in [count, batchActions] { footer.addArrangedSubview(child) }
         for button in [inverse, deleteButton, footerMore] {
-            button.backgroundColor = UIColor(currentTheme.settings.input); button.layer.cornerRadius = 12
+            button.backgroundColor = UIColor(resolvedTheme.settings.input); button.layer.cornerRadius = 12
             button.heightAnchor.constraint(greaterThanOrEqualToConstant: 32).isActive = true
         }
         inverse.widthAnchor.constraint(greaterThanOrEqualToConstant: 60).isActive = true
@@ -319,6 +322,7 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
     public override func didMoveToWindow() {
         super.didMoveToWindow()
         applyFonts()
+        updateFooterLayout()
     }
 
     public override func layoutSubviews() {
@@ -326,6 +330,9 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
         if !search.isHidden {
             search.layer.cornerRadius = min(search.bounds.width, search.bounds.height) / 2
         }
+    }
+
+    private func updateFooterLayout() {
         if footer.isHidden {
             if abs(table.contentInset.bottom) > 0.5 {
                 table.contentInset.bottom = 0
@@ -377,7 +384,8 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
         }
         toolButtons = buttons
         buttons.forEach {
-            $0.backgroundColor = UIColor(currentTheme.settings.surface)
+            $0.backgroundColor = UIColor(resolvedTheme.settings.surface)
+            $0.tintColor = UIColor(resolvedTheme.settings.ink)
             tools.addArrangedSubview($0)
         }
         accessories.forEach { tools.addArrangedSubview($0) }
@@ -433,13 +441,15 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
         }
         for button in toolButtons {
             button.backgroundColor = UIColor(settings.surface)
+            button.tintColor = UIColor(settings.ink)
         }
         updateCount()
+        updateFooterLayout()
         reconfigureVisibleRows()
     }
 
     private func configureCell(_ cell: ManagementRowCell, row: Row) {
-        cell.configure(row, selected: selected.contains(row.id), theme: currentTheme) { [weak self] in
+        cell.configure(row, selected: selected.contains(row.id), theme: resolvedTheme) { [weak self] in
             guard let self else { return }
             if self.selected.contains(row.id) { self.selected.remove(row.id) }
             else { self.selected.insert(row.id) }
@@ -471,7 +481,7 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
         let showsFooter = total > 0 || !selectableIDs.isEmpty
         footer.isHidden = !showsFooter
         let checked = !selectableIDs.isEmpty && selectableIDs.isSubset(of: selected)
-        let settings = currentTheme.settings
+        let settings = resolvedTheme.settings
         count.setImage(
             UIImage(systemName: checked ? "checkmark.circle.fill" : "circle")?
                 .withTintColor(UIColor(checked ? settings.accent : settings.muted), renderingMode: .alwaysOriginal),
@@ -503,7 +513,7 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
         button.widthAnchor.constraint(equalToConstant: 38).isActive = true
         button.heightAnchor.constraint(equalToConstant: 38).isActive = true
         button.layer.cornerRadius = 19
-        button.backgroundColor = UIColor(PageTheme().settings.surface)
+        button.backgroundColor = .clear
         if let action { button.addAction(UIAction { _ in action() }, for: .touchUpInside) }
         return button
     }
@@ -540,7 +550,7 @@ private final class ManagementRowCell: UITableViewCell {
         edit.backgroundColor = .clear; more.backgroundColor = .clear
         edit.addAction(UIAction { [weak self] _ in self?.row?.edit?() }, for: .touchUpInside)
         more.showsMenuAsPrimaryAction = true
-        let line = UIStackView(arrangedSubviews: [select, labels, toggleSwitch, edit, more])
+        let line = UIStackView(arrangedSubviews: [select, labels, edit, more, toggleSwitch])
         line.alignment = .center; line.spacing = 4
         contentView.addSubview(line); line.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([

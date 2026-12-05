@@ -49,11 +49,11 @@ open class PosterCategoryViewController: PageViewController, UICollectionViewDel
     private var filterHeights: [String: NSLayoutConstraint] = [:]
     private let empty = UILabel()
 
-    private var renderedCards: [PosterCatalogCard] = []
     private var renderedFilterRows: [PosterCategoryFilterRowModel] = []
     private var isCategoryLoading = false
     private var categoryHasMore = true
     private var categoryHasError = false
+    private var themeables = ThemeableRegistry()
 
     private var projection = IndexedDiffableProjection<Int, String, PosterCatalogCard>()
     private var dataSource: UICollectionViewDiffableDataSource<Int, String>!
@@ -82,7 +82,10 @@ open class PosterCategoryViewController: PageViewController, UICollectionViewDel
         dataSource = UICollectionViewDiffableDataSource(collectionView: collection) { [weak self] view, path, id in
             guard let self, let card = self.projection[id] else { return nil }
             let cell = view.dequeueReusableCell(withReuseIdentifier: PosterCatalogCell.reuseIdentifier, for: path)
-            (cell as? PosterCatalogCell)?.configure(card: card, theme: self.theme, loadArtwork: self.isPageVisible)
+            if let poster = cell as? PosterCatalogCell {
+                poster.configure(card: card, theme: self.theme, loadArtwork: self.isPageVisible)
+                self.themeables.register(poster)
+            }
             return cell
         }
         dataSource.supplementaryViewProvider = { [weak self] view, kind, path in
@@ -94,6 +97,7 @@ open class PosterCategoryViewController: PageViewController, UICollectionViewDel
             )
             if let footer = footer as? PosterCategoryFooterView {
                 self.configureFooter(footer)
+                self.themeables.register(footer)
             }
             return footer
         }
@@ -133,20 +137,20 @@ open class PosterCategoryViewController: PageViewController, UICollectionViewDel
     }
 
     open override func pageDidBecomeInactive() {
-        cancelVisibleArtworks()
         super.pageDidBecomeInactive()
     }
 
     open override func pageDidBecomeHidden() {
         collection.refreshControl?.endRefreshing()
         resetPressFeedback()
-        cancelVisibleArtworks()
         super.pageDidBecomeHidden()
     }
 
-    open override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        updateFilterHeights()
+    open override func viewWillTransition(to size: CGSize, with coordinator: any UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        coordinator.animate(alongsideTransition: { _ in
+            self.updateFilterHeights()
+        })
     }
 
     open override func applyTheme() {
@@ -154,10 +158,16 @@ open class PosterCategoryViewController: PageViewController, UICollectionViewDel
         guard isViewLoaded, dataSource != nil else { return }
         empty.textColor = UIColor(theme.muted)
         collection.refreshControl?.tintColor = UIColor(theme.accent)
-        renderFilters(rows: renderedFilterRows)
-        updateVisibleFooters()
-        for cell in collection.visibleCells {
-            (cell as? PosterCatalogCell)?.applyTheme(theme)
+        themeables.apply(theme)
+        for (_, row) in filterViews {
+            let selectedID = renderedFilterRows.first(where: { row.tags.accessibilityIdentifier == "\(configuration.filterIdentifierPrefix).\($0.id)" })?.selectedID
+            if let model = renderedFilterRows.first(where: { filterViews[$0.id] === row }) {
+                row.tags.configure(filters: model.options, selectedID: selectedID ?? model.selectedID, theme: theme) { [weak self] value in
+                    guard let self else { return }
+                    self.didSelectFilter(rowID: model.id, value: value)
+                    self.collection.setContentOffset(.zero, animated: false)
+                }
+            }
         }
     }
 
@@ -174,10 +184,9 @@ open class PosterCategoryViewController: PageViewController, UICollectionViewDel
         categoryHasMore = hasMore
         categoryHasError = hasError
         renderFilters(rows: filterRows)
-        if renderedCards != cards || dataSource.snapshot().sectionIdentifiers.isEmpty {
-            let reset = !renderedCards.isEmpty && cards.isEmpty
+        if projection.items != cards || dataSource.snapshot().sectionIdentifiers.isEmpty {
+            let reset = !projection.items.isEmpty && cards.isEmpty
             let update = projection.update(section: 0, items: cards, id: { $0.id })
-            renderedCards = projection.items
             dataSource.applyIfNeeded(update, animatingDifferences: false)
             if reset { collection.setContentOffset(.zero, animated: false) }
         }
@@ -196,7 +205,7 @@ open class PosterCategoryViewController: PageViewController, UICollectionViewDel
             moreAccessibilityID: configuration.moreButtonAccessibilityID,
             loadingAccessibilityID: configuration.loadingAccessibilityID,
             isLoading: isCategoryLoading,
-            hasItems: !renderedCards.isEmpty,
+            hasItems: !projection.items.isEmpty,
             hasMore: categoryHasMore,
             hasError: categoryHasError,
             theme: theme,
@@ -232,6 +241,7 @@ open class PosterCategoryViewController: PageViewController, UICollectionViewDel
                     themeProvider: themeProvider
                 )
                 filterViews[row.id] = rowView
+                themeables.register(rowView)
                 filters.insertArrangedSubview(rowView, at: index)
                 let height = rowView.heightAnchor.constraint(equalToConstant: rowView.tags.collapsedHeight)
                 height.isActive = true
@@ -305,7 +315,6 @@ open class PosterCategoryViewController: PageViewController, UICollectionViewDel
     ) {
         guard let poster = cell as? PosterCatalogCell else { return }
         poster.resetPressFeedback()
-        poster.cancelPendingLoad()
     }
 
     public func scrollViewDidScroll(_ scrollView: UIScrollView) {
@@ -326,12 +335,6 @@ open class PosterCategoryViewController: PageViewController, UICollectionViewDel
         }
     }
 
-    private func cancelVisibleArtworks() {
-        for cell in collection.visibleCells.compactMap({ $0 as? PosterCatalogCell }) {
-            cell.cancelPendingLoad()
-        }
-    }
-
     private func resumeVisibleArtworks() {
         for cell in collection.visibleCells.compactMap({ $0 as? PosterCatalogCell }) {
             cell.resumePendingLoad()
@@ -340,11 +343,16 @@ open class PosterCategoryViewController: PageViewController, UICollectionViewDel
 }
 
 @MainActor
-private final class PosterCategoryFooterView: UICollectionReusableView {
+private final class PosterCategoryFooterView: UICollectionReusableView, PageThemeable {
     static let reuseIdentifier = "PosterCategoryFooterView"
     private let more = UIButton(type: .system)
     private let activity = UIActivityIndicatorView(style: .medium)
     private var onLoadMore: (() -> Void)?
+
+    func applyTheme(_ theme: PageTheme) {
+        activity.color = UIColor(theme.muted)
+        more.tintColor = UIColor(theme.accent)
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -404,10 +412,14 @@ private final class PosterCategoryFooterView: UICollectionReusableView {
 }
 
 @MainActor
-private final class PosterCategoryFilterRow: UIView {
+private final class PosterCategoryFilterRow: UIView, PageThemeable {
     static let labelWidth: CGFloat = 52
     let label = UILabel()
     let tags: FilterTagsView
+
+    func applyTheme(_ theme: PageTheme) {
+        label.textColor = UIColor(theme.muted)
+    }
 
     init(title: String, identifier: String, themeProvider: any PageThemeProviding) {
         tags = FilterTagsView(themeProvider: themeProvider, identifier: identifier)

@@ -55,10 +55,11 @@ extension MusicViewModel {
             metadataState.artworkURL = value.artwork; metadataState.track = value.track
         }
     }
-    public func setPresentationCache(_ cache: MusicNativePresentationCache?) {
+    public func setPresentationCache(_ cache: MusicNativePresentationCache?,
+                                     artworkByteCache: (any ArtworkByteCaching)? = nil) {
         playbackMetadata.setDisplayCache(cache)
         #if os(iOS)
-        if let cache { artworkImages.configure(cache: cache, selector: service) }
+        artworkImages.configure(byteCache: artworkByteCache, selector: service)
         #endif
     }
     public func artworkFailed(_ url: URL?) { playbackMetadata.artworkFailed(url) }

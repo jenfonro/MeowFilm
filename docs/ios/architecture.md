@@ -99,7 +99,8 @@ iOS 端所有页面、设置表单、浮窗、列表、播放器与阅读器均�
 
 - 主题刷新通过显式 `PageThemeable` 协议与类型化控件引用向下分发（`SettingsDividerView`、`SettingsSectionHeaderView`、`SettingsSegmentedControl` 等），禁止递归遍历 `subviews` 猜测叶子视图或分割线刷色。
 - 子视图不得反向调用 `superview?.layoutIfNeeded()` 或 `window?.layoutIfNeeded()`，容器布局动画统一由拥有者协调。
-- `PageViewController` 通过声明式 `PageChromePolicy` 暴露底部栏／迷你播放器／沉浸态／设置根分支能力，`MeowfilmCoordinator` 与 `MeowfilmRootContainerViewController` 只消费该策略；主页面自定义页头通过中性协议 `PrimaryPageHeaderConfiguring` 注入，`MeowfilmPrimaryShellViewController` 不依赖或强转具体业务控制器类型。
+- `PageViewController` 通过声明式 `PageChromePolicy` 暴露底部栏／迷你播放器／沉浸态／设置根分支能力，`MeowfilmCoordinator` 与 `MeowfilmRootContainerViewController` 只消费该策略；主页面自定义页头通过中性协议 `PrimaryPageHeaderConfiguring` 注入，`MeowfilmPrimaryShellViewController` 消费 `PageHeaderDescriptor`，`MeowfilmRootContainerViewController`／`MeowfilmDockView` 消费 `PageDockPlayerHosting`，主壳与底座由 `PageAppearanceStore` 驱动，均不依赖或强转具体业务控制器类型。
+- 系统深浅色跟随系统外观（已移除工程与窗口 `.light` 硬锁）；停靠迷你播放栏（`MusicPlayerSurface` 胶囊与 `.card` 展开态）、`MusicPlaybackControlsView` 非全屏态及全局搜索子页均响应 `UITraitUserInterfaceStyle` 动态切换深浅色（仅全屏 `MusicFullPlayerViewController`／`MusicFMSettingsViewController` 暂保留 `.light`）。
 
 ### 三层浮层与唯一反馈通道
 
@@ -111,7 +112,7 @@ iOS 端所有页面、设置表单、浮窗、列表、播放器与阅读器均�
 
 ### 图片／取色缓存、虚拟化列表、高频渲染与音频管线解耦边界
 
-- 三域图片存储均由 `MeowfilmAssembly` 显式持有并注入，无全局 `.shared` 单例，共享唯一泛型单飞引擎 `MeowUI/Artwork/SingleFlightImageStore.swift`（`ArtworkImages`、`MusicArtworkImages` 与 `NovelImageStore` 均为薄适配）。图像解码、音乐推荐卡色板采样与全屏播放器背景高斯模糊均在后台执行并按资源身份缓存；滚出视口仅归还视图借用、不释放已准入资源，同页滚回直接命中缓存零重载，页面隐藏停止新准入、卸载／关闭排空租约。目录海报单元（`PosterCatalogCell`）随可见单元配置与页面可见态启动、暂停或恢复封面读取，同一卡片稳定身份更换封面地址时保留当前已显示图像直至新图解码就绪后替换，复用重置时清空身份与旧图。
+- 三域图片存储均由 `MeowfilmAssembly` 显式持有并注入（统一共享 `SQLiteArtworkByteCache`，读写 `meowfilm-cache.sqlite3` 的 `cached_images` 表与 `<dataRoot>/resources-v1/artwork/`，由 `AppCachePreferencesStore` 持久化 `app_cache_settings.image_cache_limit_mb` 并在「设置 → 通用 → 缓存管理」`MeowfilmCacheManagementViewController` 统一提供图片缓存上限、清空图片缓存、清空播放缓存与影视数据缓存管理），无全局 `.shared` 单例，共享唯一泛型单飞引擎 `MeowUI/Artwork/SingleFlightImageStore.swift`（`ArtworkImages`、`MusicArtworkImages` 与 `NovelImageStore` 均为薄适配）。图像解码、音乐推荐卡色板采样与全屏播放器背景高斯模糊均在后台执行并按资源身份缓存；滚出视口仅归还视图借用、不释放已准入资源，同页滚回直接命中缓存零重载，页面隐藏停止新准入、卸载／关闭排空租约。目录海报单元（`PosterCatalogCell`）随可见单元配置与页面可见态启动、暂停或恢复封面读取，同一卡片稳定身份更换封面地址时保留当前已显示图像直至新图解码就绪后替换，复用重置时清空身份与旧图。
 - 全部业务列表启用 `UITableViewCell` / `UICollectionViewCell` 复用与 `prepareForReuse()`，统一使用 `MeowUI/List/`（`DiffableSnapshotBuilder`／`IndexedDiffableProjection`／`applyIfNeeded`）完成保序去重、增量 `reconfigureItems` 与无变化跳过，内容列表默认关闭差异过渡动画，禁止在外部手写原始 `NSDiffableDataSourceSnapshot`、禁止业务整表 `table.reloadData()` 与非虚拟化 `UIStackView` 承载长选集／列表（影视详情选集／演职／相似列表由 `UICollectionView` 虚拟化承载）。
 - 高频播放状态与低频浏览／详情状态物理隔离（如 `FilmMediaStateStore` 与 `FilmPresentationStateStore`），宽 `ObservableObject`（>5 `@Published`）在 UI 层全部按消费字段切片观察；`PageViewController` 在页面隐藏期间自动暂挂主题刷新与 `whenVisible: true` 观察回调并于回前台时合并生效，避免后台页面被播放进度或无关状态唤醒重绘或触发 `applyTheme()`；逐字歌词由连续单调时钟驱动，仅在播放态／倍速／seek／活跃行／尺寸变化或漂移超阈值时重新校准动画。
 - 音频实时解码与 PCM 喂流（`AudioOutputPipeline`）运行在独立 `.high` 优先级任务并脱离 `@MainActor`，配合 `.userInitiated` 解码队列、24 块（~2s）无缝 FIFO 缓冲、`maximumFramesToRender = 4096` 与 1.0x `timePitch.bypass` 抵御前台转场与退后台 CoreAudio 切片切换；`PlaybackSystemSession` 对 `MPNowPlayingInfoCenter` 做状态差分与时间推算防抖（杜绝高频 XPC 洪泛）；全屏播放器将 `AVRoutePickerView` 延后至转场落稳后挂载，并按尺寸缓存唱片径向遮罩、玻璃底盘与默认封面位图。
@@ -130,9 +131,9 @@ iOS 端所有页面、设置表单、浮窗、列表、播放器与阅读器均�
 - 有未保存修改的歌单编辑器在返回前请求确认，确认后仍走同一条返回路径。
 - 推荐、频道、影视、小说、我的由主页面外壳保留，首次切换到时创建并加载。
 - 推荐／频道／影视／小说／我的是五个独立页面；切换时各页连同自己的页头按页面顺序左右滑动，页头不在页面间移动或共用，底部栏选中态在切换开始时同步；减少动态效果时直接切换。底部入口为「首页／影视／小说／我的」，「首页」进入推荐页；频道页也高亮「首页」，但仍保持真实频道页面身份和不透明 dock 背景。
-- 推荐页头依次为菜单、搜索胶囊与原功能按钮；频道页头依次为菜单、频道滚动条、频道选择及圆形搜索按钮，不再提供「推荐／频道」页面切换控件。频道切换条在频道数据到达后显示，搜索进入既有搜索页。频道通过现有内容入口或侧边栏「频道」进入；底部「首页」、音乐侧边栏「首页」及屏幕左边缘右滑均返回推荐。边缘返回沿用统一距离／速度规则，短滑或取消保留当前频道；频道内容区横滑切换频道，分页、栏目、轮播和列表滚动都等待边缘手势失败后才接管触摸。
+- 推荐页头依次为菜单与搜索胶囊（由 `PageHeaderDescriptor` 声明）；频道页头依次为菜单、频道滚动条、频道选择及圆形搜索按钮，不再提供「推荐／频道」页面切换控件。频道切换条在频道数据到达后显示，搜索进入既有搜索页。频道通过现有内容入口或侧边栏「频道」进入；底部「首页」、音乐侧边栏「首页」及屏幕左边缘右滑均返回推荐。边缘返回沿用统一距离／速度规则，短滑或取消保留当前频道；频道内容区横滑切换频道，分页、栏目、轮播和列表滚动都等待边缘手势失败后才接管触摸。
 - 影视页头为菜单与占据其余标题区域的搜索胶囊；菜单打开影视侧边栏，胶囊进入统一搜索页（默认选中影视目标），返回保留原影视页面与滚动位置。影视侧边栏「首页」返回影视首页。播放器与底部栏固定在屏幕底部，不随键盘升起，键盘只增加内容的底部避让。进入／返回非主页面时底部栏只做上下收放，按钮行保持固定高度与横向位置，不随页面左右滑动；这是既定效果。
-- 音乐、影视与小说共用侧边栏框架：保留原窗口底色和顶部居中 App 图标，菜单按内容高度排列，图标槽与文字列统一对齐，选中项使用圆角底色与主题强调色；普通文字保持系统 Regular。菜单区域可独立滚动，带图标、左对齐文字和尾部箭头的“设置”固定在底部安全区上方，不随列表滚动。音乐主菜单为首页／频道；“我的”（`MeowfilmLibraryViewController`）页头居中展示「音乐／影视／小说」三标签，随下方 `UIPageViewController` 横向滑动与点击连续插值下划线及文字颜色，右侧仅在「音乐」页显示视图切换与新建歌单按钮，左侧菜单按当前激活子标签打开音乐／影视／小说侧边栏，其中「影视」与「小说」子页复用 `PosterHomeViewController` 固定呈现「我的收藏」「历史记录」两栏及二级网格。影视主菜单为首页／视频源（视频源行当前仅展示，不接入首页切源）。音乐与影视侧边栏均不提供数据源快捷切换。小说主菜单为首页／已添加书源（可发现书源切换同一发现会话，详见[小说](novel.md)）；二级页仍使用返回入口。
+- 音乐、影视与小说共用侧边栏框架：保留原窗口底色和顶部居中 App 图标，菜单按内容高度排列，图标槽与文字列统一对齐，选中项使用圆角底色与主题强调色；普通文字保持系统 Regular。菜单区域可独立滚动，带图标、左对齐文字和尾部箭头的“设置”固定在底部安全区上方，不随列表滚动。音乐主菜单为首页／频道；“我的”（`MeowfilmLibraryViewController`）页头居中展示「音乐／影视／小说」三标签，复用 `MeowUI.RetainedPagesController`（开启横向分页与 `onScrollProgress` 连续插值下划线及文字颜色，子页首次访问按需懒建并常驻内存直至父容器卸载），右侧仅在「音乐」页显示视图切换与新建歌单按钮，左侧菜单按当前激活子标签打开音乐／影视／小说侧边栏，其中「影视」与「小说」子页复用 `PosterHomeViewController` 固定呈现「我的收藏」「历史记录」两栏及二级网格。影视主菜单为首页／视频源（视频源行当前仅展示，不接入首页切源）。音乐与影视侧边栏均不提供数据源快捷切换。小说主菜单为首页／已添加书源（可发现书源切换同一发现会话，详见[小说](novel.md)）；二级页仍使用返回入口。
 - 页面跳转由路由显式调用，不通过业务状态标志触发。
 - 上层呈现通过视图层级阻挡下层触摸。
 - 资源活跃、页面可见及浮层呈现时机分别管理；待处理的错误在页面稳定出现或导航／呈现转场完成后处理，不因此重新加载业务。

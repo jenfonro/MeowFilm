@@ -15,20 +15,21 @@ public sealed partial class ShellWindow
     private readonly StackPanel _settingsTabs = new()
     {
         Orientation = Orientation.Horizontal,
-        VerticalAlignment = VerticalAlignment.Center,
-        Margin = new(0, 6, 0, 0)
+        VerticalAlignment = VerticalAlignment.Bottom,
+        Margin = new(0)
     };
     private bool _updatingSettingsTabs;
 
     private void InitializeGeneralSettings(IDesktopAppearance? appearance, IDesktopClosePreferences? closePreferences,
-        IDesktopDataManagement? dataManagement = null)
+        IDesktopDataManagement? dataManagement = null, IDesktopCachePreferences? cachePreferences = null)
     {
         if (appearance is null) return;
         _generalSettingsHost.Content = new GeneralSettingsView(appearance,
             Sessions.Select(session => session.Module).OfType<IDesktopGeneralSettingsSource>(),
             closePreferences, mediaControls: MediaControls,
             resetUserData: _resetUserData is null ? null : ConfirmUserDataReset,
-            dataManagement: dataManagement);
+            dataManagement: dataManagement,
+            cachePreferences: cachePreferences);
         ContentDeck.Children.Add(_generalSettingsHost);
         string? appliedColor = null;
         void Apply(bool refreshAccessibility)

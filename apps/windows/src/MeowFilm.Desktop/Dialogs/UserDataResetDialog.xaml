@@ -19,8 +19,8 @@
                 VerticalAlignment="Center" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
     </local:DockPanel>
     <TextBlock x:Name="ConfirmationText" Margin="0,0,0,16" TextWrapping="Wrap"
-               Text="将删除本机登录凭据、设备身份、本地歌单、收藏和历史、导入音源、偏好及缓存，无法撤销。云端数据和 App 外的原始文件不受影响。"/>
-    <local:NoticeStack x:Name="FailureNotice"/>
+               Text="将删除本机登录凭据、本地歌单、收藏和历史、导入音源、偏好及缓存，无法撤销。云端数据和 App 外的原始文件不受影响。"/>
+    <TextBlock x:Name="FailureText" Style="{StaticResource MeowFilm.ErrorText}" Margin="0,0,0,12" TextWrapping="Wrap" Visibility="Collapsed"/>
     <local:WrapPanel HorizontalAlignment="Right">
      <Button x:Name="ConfirmChoice" Content="清除全部数据" Margin="0,0,8,8"
              Click="OnConfirmClick" AutomationProperties.Name="清除全部数据"/>

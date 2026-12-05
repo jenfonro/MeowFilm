@@ -27,6 +27,9 @@ final class MeowfilmAssembly: ObservableObject {
         return created
     }
     let appearance = MusicAppearancePreferencesStore()
+    let pageAppearance = PageAppearanceStore()
+    let cachePreferences = AppCachePreferencesStore()
+    private var appearanceBridge: AnyCancellable?
     lazy var settingsTransfer = MeowfilmSettingsTransfer(assembly: self)
     let filmLibrary = FilmLibrary()
     lazy var filmSources: [DoubanFilmSource] = [DoubanFilmSource { [weak self] in
@@ -37,7 +40,10 @@ final class MeowfilmAssembly: ObservableObject {
     private var initializedFilmImages: ArtworkImages?
     var filmImages: ArtworkImages {
         if let existing = initializedFilmImages { return existing }
-        let created = ArtworkImages(maximumBytes: 4 * 1_024 * 1_024) { [weak self, filmHTTP] in
+        let created = ArtworkImages(
+            maximumBytes: 4 * 1_024 * 1_024,
+            byteCache: resources?.artworkByteCache
+        ) { [weak self, filmHTTP] in
             if $0.scheme == nil {
                 guard let metadata = await self?.resources?.filmMetadata else { throw FilmSearchError.unavailable }
                 return try await metadata.readImage($0)
@@ -110,6 +116,19 @@ final class MeowfilmAssembly: ObservableObject {
 
     init(dataRootOverride: URL? = nil) {
         self.dataRootOverride = dataRootOverride
+        pageAppearance.applySnapshot(
+            palette: appearance.effectivePalette,
+            colorMode: .system,
+            animates: appearance.animatesPageColorway
+        )
+        appearanceBridge = appearance.pageThemeChanges.sink { [weak self] in
+            guard let self else { return }
+            self.pageAppearance.applySnapshot(
+                palette: self.appearance.effectivePalette,
+                colorMode: .system,
+                animates: self.appearance.animatesPageColorway
+            )
+        }
         let center = NotificationCenter.default
         observers.append(center.addObserver(
             forName: UIApplication.willTerminateNotification, object: nil, queue: .main
@@ -211,6 +230,7 @@ final class MeowfilmAssembly: ObservableObject {
         async let runtimeError = Self.settleRuntimeStartup(resources.scriptSession)
         do {
             try await appearance.bind(database: resources.database, cacheDatabase: resources.cacheDatabase)
+            try await cachePreferences.bind(database: resources.database, artworkByteCache: resources.artworkByteCache)
             try await volumePreferences.bind(database: resources.database)
             await playerPreferences.bind(database: resources.database)
             try await filmLibrary.bind(database: resources.database)
@@ -233,6 +253,8 @@ final class MeowfilmAssembly: ObservableObject {
         filmSearch = FilmSearchService(sources: resources.filmSourceSettings,
             connection: { try await resources.scriptSession.connection() })
         let novel = NovelFeature(library: resources.novelLibrary, rules: resources.novelRules, runtime: resources.novelRuntime)
+        novel.images.setByteCache(resources.artworkByteCache)
+        filmImages.setByteCache(resources.artworkByteCache)
         closeNovel = { await novel.close() }
         self.novel = novel
         let tmdb = FilmTMDBSettingsModel(service: resources.filmMetadata) { [weak filmSearch = self.filmSearch] in
@@ -270,7 +292,7 @@ final class MeowfilmAssembly: ObservableObject {
         }, makeModel: {
             let model = MusicViewModel(service: service, playback: playback, accounts: resources.musicAccounts,
                                        scriptSources: resources.musicScripts, artworkImages: self.musicImages)
-            model.setPresentationCache(resources.musicPresentationCache)
+            model.setPresentationCache(resources.musicPresentationCache, artworkByteCache: resources.artworkByteCache)
             try await model.bindPreferences(database: resources.database)
             return model
         })
@@ -308,10 +330,24 @@ final class MeowfilmAssembly: ObservableObject {
         }
     }
 
+    /// Unified explicit clear across all persistent and in-memory artwork caches.
+    func clearAllImageCaches() async throws {
+        URLCache.shared.removeAllCachedResponses()
+        initializedFilmImages?.debugClearMemoryCache()
+        musicImages.debugClearMemoryCache()
+        novel?.images.debugClearMemoryCache()
+        if let resources {
+            try await resources.artworkByteCache.clear()
+        }
+    }
+
     /// Unified explicit clear across all persistent and in-memory music cache domains.
     func clearAllMusicCaches() async throws {
         guard let resources else { throw MusicServiceError.unavailable }
+        URLCache.shared.removeAllCachedResponses()
+        initializedFilmImages?.debugClearMemoryCache()
         musicImages.debugClearMemoryCache()
+        novel?.images.debugClearMemoryCache()
         await service?.clearCachedHome()
         try await resources.clearMusicCaches()
         try await appearance.clearSongPalettes()
@@ -349,6 +385,7 @@ final class MeowfilmAssembly: ObservableObject {
         let filmImages = initializedFilmImages
         let musicImages = self.musicImages
         let appearance = self.appearance
+        let cachePreferences = self.cachePreferences
         let playerPreferences = self.playerPreferences
         let volumePreferences = self.volumePreferences
         let filmLibrary = self.filmLibrary
@@ -369,6 +406,7 @@ final class MeowfilmAssembly: ObservableObject {
                 musicImages: musicImages,
                 closeStores: {
                     await appearance.close()
+                    await cachePreferences.close()
                     await playerPreferences.close()
                     await volumePreferences.close()
                     await filmLibrary.close()
@@ -414,6 +452,7 @@ final class MeowfilmAssembly: ObservableObject {
         await executor
         await resources.musicAudioCache?.close()
         await resources.musicPresentationCache.close()
+        await resources.artworkByteCache.close()
         do { try resources.musicLibrary.close() } catch { NSLog("Music repository shutdown failed") }
         do { try await resources.cacheDatabase.close() } catch { NSLog("Cache database shutdown failed") }
         do { try await resources.database.close() } catch { NSLog("Database shutdown failed") }
@@ -477,6 +516,7 @@ final class MeowfilmAssembly: ObservableObject {
         await resources?.scriptSession.close()
         await resources?.musicAudioCache?.close()
         await resources?.musicPresentationCache.close()
+        await resources?.artworkByteCache.close()
         await closeStores?()
         do { try await resources?.cacheDatabase.close() }
         catch { record("缓存数据库关闭失败") }
@@ -496,7 +536,7 @@ final class MeowfilmAssembly: ObservableObject {
         let closeNovel = closeNovel
         let musicImages = musicImages, filmImages = initializedFilmImages
         let playback = initializedPlayback
-        let appearance = appearance, playerPreferences = playerPreferences
+        let appearance = appearance, cachePreferences = cachePreferences, playerPreferences = playerPreferences
         let volumePreferences = volumePreferences, filmLibrary = filmLibrary
         Task { @MainActor in
             if let stopping { await stopping.value; return }
@@ -520,6 +560,7 @@ final class MeowfilmAssembly: ObservableObject {
                 musicImages: musicImages,
                 closeStores: {
                     await appearance.close()
+                    await cachePreferences.close()
                     await playerPreferences.close()
                     await volumePreferences.close()
                     await filmLibrary.close()

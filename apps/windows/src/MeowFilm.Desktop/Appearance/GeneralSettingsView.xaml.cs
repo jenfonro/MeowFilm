@@ -1,5 +1,7 @@
+using System.Globalization;
 using System.Text.Json;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Windows.System;
@@ -11,33 +13,35 @@ public partial class GeneralSettingsView : UserControl
     private readonly IDesktopAppearance appearance;
     private readonly IDesktopClosePreferences? closePreferences;
     private readonly IDesktopDataManagement? dataManagement;
+    private readonly IDesktopCachePreferences? cachePreferences;
     private readonly Action? resetUserData;
+    private ComboBoxItem? customImageCacheLimitItem;
+    private bool restoringImageCacheLimit;
     private string currentArea = "appearance";
     internal string CurrentArea => currentArea;
     internal IDesktopDataManagement? DataManagement => dataManagement;
     public GeneralSettingsView(IDesktopAppearance appearance, IEnumerable<IDesktopGeneralSettingsSource> sources,
         IDesktopClosePreferences? closePreferences = null, IDesktopMediaControlSettings? mediaControls = null,
-        Action? resetUserData = null, IDesktopDataManagement? dataManagement = null)
+        Action? resetUserData = null, IDesktopDataManagement? dataManagement = null,
+        IDesktopCachePreferences? cachePreferences = null)
     {
         this.appearance = appearance;
         this.closePreferences = closePreferences;
         this.dataManagement = dataManagement;
+        this.cachePreferences = cachePreferences;
         this.resetUserData = resetUserData;
         InitializeComponent();
         DataArea.Visibility = dataManagement is not null || resetUserData is not null
             ? Visibility.Visible : Visibility.Collapsed;
         DataTransferSection.Visibility = dataManagement is not null ? Visibility.Visible : Visibility.Collapsed;
         UserDataSection.Visibility = resetUserData is not null ? Visibility.Visible : Visibility.Collapsed;
+        ImageCacheSection.Visibility = cachePreferences is not null ? Visibility.Visible : Visibility.Collapsed;
         ThemeSelection.Presets = [new(AppearanceColors.DefaultColor, "浅蓝", AppearanceColors.DefaultColor)];
         WindowBehaviorPage.DataContext = closePreferences;
-        Loaded += (_, _) =>
-        {
-            appearance.PropertyChanged -= AppearanceChanged;
-            appearance.PropertyChanged += AppearanceChanged;
-        };
         Unloaded += (_, _) =>
         {
-            if (!IsLoaded) appearance.PropertyChanged -= AppearanceChanged;
+            if (!IsLoaded && ShortcutsPage.Content is MediaControlSettingsView mediaView)
+                mediaView.NotifyHidden();
         };
         if (closePreferences is not null)
         {
@@ -54,6 +58,20 @@ public partial class GeneralSettingsView : UserControl
             };
             WindowArea.Visibility = Visibility.Visible;
         }
+        if (cachePreferences is not null)
+        {
+            Unloaded += (_, _) =>
+            {
+                if (IsLoaded) return;
+                cachePreferences.PropertyChanged -= CachePreferenceChanged;
+            };
+            Loaded += (_, _) =>
+            {
+                cachePreferences.PropertyChanged -= CachePreferenceChanged;
+                cachePreferences.PropertyChanged += CachePreferenceChanged;
+                RestoreImageCacheLimit();
+            };
+        }
         DataContext = appearance;
         if (mediaControls is not null)
         {
@@ -68,24 +86,53 @@ public partial class GeneralSettingsView : UserControl
             if (source.CacheSettingsView is { } cacheView) CacheContributions.Children.Add(cacheView);
         }
     }
-    private void AppearanceChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
-    {
-        if (args.PropertyName == nameof(IDesktopAppearance.Status))
-            NoticeOutlet.Post(this, appearance.Status, appearance);
-    }
     private void ClosePreferenceChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
     {
         if (closePreferences is null) return;
         if (args.PropertyName is null or "" or nameof(IDesktopClosePreferences.Behavior))
             RestoreCloseBehavior();
-        if (args.PropertyName == nameof(IDesktopClosePreferences.Status))
-            NoticeOutlet.Post(this, closePreferences.Status, closePreferences);
+    }
+    private void CachePreferenceChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
+    {
+        if (cachePreferences is null) return;
+        if (args.PropertyName is null or "" or nameof(IDesktopCachePreferences.ImageCacheLimitMb))
+            RestoreImageCacheLimit();
     }
     private void RestoreCloseBehavior() => CloseBehaviorSelection.SelectedItem = CloseBehaviorSelection.Items
         .OfType<ComboBoxItem>().Single(item => Equals(item.Tag, closePreferences!.Behavior.ToString()));
+    private void RestoreImageCacheLimit()
+    {
+        if (cachePreferences is null) return;
+        restoringImageCacheLimit = true;
+        try
+        {
+            int limit = cachePreferences.ImageCacheLimitMb;
+            if (customImageCacheLimitItem is not null)
+            {
+                ImageCacheLimitSelection.Items.Remove(customImageCacheLimitItem);
+                customImageCacheLimitItem = null;
+            }
+            string tag = limit.ToString(CultureInfo.InvariantCulture);
+            var match = ImageCacheLimitSelection.Items.OfType<ComboBoxItem>()
+                .FirstOrDefault(item => Equals(item.Tag, tag));
+            if (match is null)
+            {
+                string label = $"{limit} MB";
+                customImageCacheLimitItem = new ComboBoxItem { Content = label, Tag = tag };
+                AutomationProperties.SetName(customImageCacheLimitItem, label);
+                ImageCacheLimitSelection.Items.Add(customImageCacheLimitItem);
+                match = customImageCacheLimitItem;
+            }
+            ImageCacheLimitSelection.SelectedItem = match;
+        }
+        finally { restoringImageCacheLimit = false; }
+    }
     private void Area_Checked(object sender, RoutedEventArgs e)
     {
         if (AppearancePage is null || sender is not RadioButton { Tag: string area }) return;
+        if (currentArea == "shortcuts" && area != "shortcuts" &&
+            ShortcutsPage.Content is MediaControlSettingsView mediaView)
+            mediaView.NotifyHidden();
         currentArea = area;
         AppearancePage.Visibility = area == "appearance" ? Visibility.Visible : Visibility.Collapsed;
         HomeSourceContributions.Visibility = area == "sources" ? Visibility.Visible : Visibility.Collapsed;
@@ -146,13 +193,19 @@ public partial class GeneralSettingsView : UserControl
             {
                 themeColor = appearance.ThemeColor,
                 canEdit = appearance.CanEdit,
-                status = appearance.Status
+                hasLoadError = appearance.HasLoadError
+            },
+            cache = cachePreferences is null ? null : new
+            {
+                imageCacheLimitMb = cachePreferences.ImageCacheLimitMb,
+                canEdit = cachePreferences.CanEdit,
+                hasLoadError = cachePreferences.HasLoadError
             },
             windowBehavior = closePreferences is null ? null : new
             {
                 behavior = closePreferences.Behavior.ToString(),
                 canEdit = closePreferences.CanEdit,
-                status = closePreferences.Status
+                hasLoadError = closePreferences.HasLoadError
             },
             dataManagement = dataManagement is null ? null : new
             {
@@ -173,16 +226,23 @@ public partial class GeneralSettingsView : UserControl
                 if (!appearance.CanEdit) await appearance.LoadAsync();
                 await appearance.SaveAsync(value.GetString()!);
                 ThemeSelection.RestoreSelection();
-                return string.Equals(appearance.ThemeColor, AppearanceColors.Hex(parsed), StringComparison.OrdinalIgnoreCase) &&
-                       string.IsNullOrEmpty(appearance.Status);
+                return string.Equals(appearance.ThemeColor, AppearanceColors.Hex(parsed), StringComparison.OrdinalIgnoreCase);
             case "closebehavior" or "close_behavior":
                 if (closePreferences is null || value.ValueKind != JsonValueKind.String ||
                     !Enum.TryParse<WindowCloseBehavior>(value.GetString(), ignoreCase: true, out var behavior))
                     return false;
                 if (!closePreferences.CanEdit) await closePreferences.LoadAsync();
-                bool saved = await closePreferences.SaveAsync(behavior);
+                await closePreferences.SaveAsync(behavior);
                 RestoreCloseBehavior();
-                return saved;
+                return closePreferences.Behavior == behavior;
+            case "imagecachelimitmb" or "image_cache_limit_mb":
+                if (cachePreferences is null || value.ValueKind != JsonValueKind.Number ||
+                    !value.TryGetInt32(out int limitMb) || limitMb is < 0 or > 1048576)
+                    return false;
+                if (!cachePreferences.CanEdit) await cachePreferences.LoadAsync();
+                await cachePreferences.SaveImageCacheLimitAsync(limitMb);
+                RestoreImageCacheLimit();
+                return cachePreferences.ImageCacheLimitMb == limitMb;
             default:
                 return false;
         }
@@ -202,19 +262,68 @@ public partial class GeneralSettingsView : UserControl
         tabs[next].IsChecked = true; tabs[next].Focus(FocusState.Programmatic);
         return true;
     }
-    private void View_Loaded(object sender, RoutedEventArgs e) =>
-        _ = RunGuardedAsync(() => Task.WhenAll(appearance.LoadAsync(), closePreferences?.LoadAsync() ?? Task.CompletedTask));
+    private void View_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (!appearance.CanEdit)
+            _ = RunPersistentAsync(appearance.LoadAsync, appearance, "主题设置读取失败");
+        if (closePreferences is not null && !closePreferences.CanEdit)
+            _ = RunPersistentAsync(closePreferences.LoadAsync, closePreferences, "窗口行为读取失败");
+        if (cachePreferences is not null && !cachePreferences.CanEdit)
+            _ = RunPersistentAsync(cachePreferences.LoadAsync, cachePreferences, "图片缓存设置读取失败");
+    }
     private void Reload_Click(object sender, RoutedEventArgs e) =>
-        _ = RunGuardedAsync(appearance.LoadAsync);
+        _ = RunPersistentAsync(appearance.LoadAsync, appearance, "主题设置读取失败");
     private void Theme_Committed(object? sender, ColorSelectionEventArgs e) =>
-        _ = RunGuardedAsync(async () =>
+        _ = RunPersistentAsync(async () =>
         {
             await appearance.SaveAsync(e.Value);
             if (IsLoaded) ThemeSelection.RestoreSelection();
-        });
+        }, appearance, "主题设置保存失败");
     private void CloseReload_Click(object sender, RoutedEventArgs e)
     {
-        if (closePreferences is not null) _ = RunGuardedAsync(closePreferences.LoadAsync);
+        if (closePreferences is not null)
+            _ = RunPersistentAsync(closePreferences.LoadAsync, closePreferences, "窗口行为读取失败");
+    }
+    private void CacheReload_Click(object sender, RoutedEventArgs e)
+    {
+        if (cachePreferences is not null)
+            _ = RunPersistentAsync(cachePreferences.LoadAsync, cachePreferences, "图片缓存设置读取失败");
+    }
+    private void ImageCacheLimit_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (restoringImageCacheLimit || cachePreferences is null ||
+            ImageCacheLimitSelection.SelectedItem is not ComboBoxItem { Tag: string tag } ||
+            !int.TryParse(tag, NumberStyles.Integer, CultureInfo.InvariantCulture, out int limitMb) ||
+            limitMb == cachePreferences.ImageCacheLimitMb)
+            return;
+        _ = RunPersistentAsync(async () =>
+        {
+            await cachePreferences.SaveImageCacheLimitAsync(limitMb);
+            if (IsLoaded) RestoreImageCacheLimit();
+        }, cachePreferences, "图片缓存设置保存失败");
+    }
+    private async void ClearImageCache_Click(object sender, RoutedEventArgs e)
+    {
+        if (cachePreferences is null) return;
+        var windowRoot = XamlRoot?.Content as UIElement;
+        var request = new DesktopDialogRequest
+        {
+            Title = "清空图片缓存",
+            Message = "确定清空音乐、影视与小说的全部已缓存图片吗？",
+            PrimaryButtonText = "清空",
+            CloseButtonText = "取消",
+            DefaultButton = DesktopDialogDefaultButton.Close,
+            OnPrimaryAsync = async () =>
+            {
+                await cachePreferences.ClearImageCacheAsync();
+                return true;
+            }
+        };
+        if (await DesktopModalHost.ShowDialogAsync(this, request) == DesktopDialogResult.Primary)
+        {
+            NoticeOutlet.Clear(windowRoot, cachePreferences);
+            NoticeOutlet.Post(this, "已清空图片缓存");
+        }
     }
     private void SetDataTransferEnabled(bool enabled)
     {
@@ -234,6 +343,7 @@ public partial class GeneralSettingsView : UserControl
                 {
                     ThemeSelection.RestoreSelection();
                     if (closePreferences is not null) RestoreCloseBehavior();
+                    if (cachePreferences is not null) RestoreImageCacheLimit();
                     NoticeOutlet.Post(this, "已导入全部设置数据");
                 }
             },
@@ -270,19 +380,24 @@ public partial class GeneralSettingsView : UserControl
     {
         if (closePreferences is null || CloseBehaviorSelection.SelectedItem is not ComboBoxItem { Tag: string choice } || !Enum.TryParse<WindowCloseBehavior>(choice, out var behavior) ||
             behavior == closePreferences.Behavior) return;
-        _ = RunGuardedAsync(async () =>
+        _ = RunPersistentAsync(async () =>
         {
             await closePreferences.SaveAsync(behavior);
             if (IsLoaded) RestoreCloseBehavior();
-        });
+        }, closePreferences, "窗口行为保存失败");
     }
-    private async Task RunGuardedAsync(Func<Task> action)
+    private async Task RunPersistentAsync(Func<Task> action, object identity, string failureMessage)
     {
-        try { await action(); }
+        var windowRoot = XamlRoot?.Content as UIElement;
+        try
+        {
+            await action();
+            NoticeOutlet.Clear(windowRoot, identity);
+        }
         catch (OperationCanceledException) { }
         catch
         {
-            if (IsLoaded) NoticeOutlet.Post(this, "设置操作失败，请重试");
+            NoticeOutlet.PostPersistent(windowRoot, failureMessage, identity);
         }
     }
 }

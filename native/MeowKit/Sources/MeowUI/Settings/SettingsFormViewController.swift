@@ -11,8 +11,8 @@ open class SettingsFormViewController: PageViewController {
     open var formFooter: UIView? { nil }
     open var usesFormCardSurface: Bool { true }
     private let headerHost = UIView()
-    private var formViewportSize = CGSize.zero
-    private var needsFocusedFieldReveal = false
+    private let bottomBarContainer = UIView()
+    private let loadingIndicator = UIActivityIndicatorView(style: .medium)
     private weak var activeField: UIView?
     private var formThemeables = ThemeableRegistry()
     private var mutedLabels = WeakLabelRegistry()
@@ -69,8 +69,7 @@ open class SettingsFormViewController: PageViewController {
                 MainActor.assumeIsolated {
                     guard let self, let field = note.object as? UIView, field.isDescendant(of: self.form) else { return }
                     self.activeField = field
-                    self.needsFocusedFieldReveal = true
-                    self.view.setNeedsLayout()
+                    self.revealFocusedField(field)
                 }
             },
             center.addObserver(forName: UITextView.textDidEndEditingNotification, object: nil, queue: .main) { [weak self] note in
@@ -80,6 +79,13 @@ open class SettingsFormViewController: PageViewController {
                 }
             },
         ]
+        loadingIndicator.hidesWhenStopped = true
+        loadingIndicator.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(loadingIndicator)
+        NSLayoutConstraint.activate([
+            loadingIndicator.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            loadingIndicator.centerYAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerYAnchor),
+        ])
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
             (page: SettingsFormViewController, _: UITraitCollection) in
             page.setNeedsThemeUpdate()
@@ -109,23 +115,79 @@ open class SettingsFormViewController: PageViewController {
         }
         formThemeables.apply(theme)
         mutedLabels.applyColor(UIColor(theme.settings.muted))
-        needsFocusedFieldReveal = true
-        view.setNeedsLayout()
+        loadingIndicator.color = UIColor(theme.settings.muted)
     }
 
     public func revealFocusedField(_ field: UIView, inset: CGFloat = 8) {
-        view.layoutIfNeeded()
         form.scrollRectToVisible(field.convert(field.bounds, to: form).insetBy(dx: 0, dy: -inset), animated: false)
     }
 
-    open override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        let changed = formViewportSize != form.bounds.size
-        formViewportSize = form.bounds.size
-        guard needsFocusedFieldReveal || changed else { return }
-        needsFocusedFieldReveal = false
-        if let field = activeField, field.isFirstResponder {
-            form.scrollRectToVisible(field.convert(field.bounds, to: form).insetBy(dx: 0, dy: -8), animated: false)
+    public func setBottomBar(_ barView: UIView) {
+        for subview in bottomBarContainer.subviews { subview.removeFromSuperview() }
+        if bottomBarContainer.superview == nil {
+            bottomBarContainer.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(bottomBarContainer)
+            NSLayoutConstraint.activate([
+                bottomBarContainer.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
+                bottomBarContainer.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+                bottomBarContainer.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -12),
+            ])
+        }
+        bottomBarContainer.addSubview(barView)
+        barView.pinEdges(to: bottomBarContainer)
+        if let themeable = barView as? any PageThemeable { registerThemeable(themeable) }
+    }
+
+    public func setLoading(_ loading: Bool) {
+        form.isHidden = loading
+        if loading { loadingIndicator.startAnimating() } else { loadingIndicator.stopAnimating() }
+    }
+
+    @discardableResult
+    public func addOptionRow(
+        title: String,
+        value: String? = nil,
+        accessibilityID: String? = nil,
+        onTap: @escaping @MainActor () -> Void
+    ) -> UIButton {
+        let button = UIButton(type: .system)
+        button.accessibilityIdentifier = accessibilityID
+        button.contentHorizontalAlignment = .leading
+        var config = UIButton.Configuration.plain()
+        config.title = value.map { "\(title)  \($0)" } ?? title
+        config.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14)
+        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var attrs = incoming
+            attrs.font = .systemFont(ofSize: 15, weight: .regular)
+            return attrs
+        }
+        button.configuration = config
+        button.heightAnchor.constraint(greaterThanOrEqualToConstant: SettingsVisualMetrics.rowHeight).isActive = true
+        button.addAction(UIAction { _ in onTap() }, for: .touchUpInside)
+        form.addSection(button)
+        return button
+    }
+
+    /// Commits an async operation without strongly retaining `self` after leaving the page.
+    public func commitAsync(
+        noticeKey: String? = nil,
+        successMessage: String? = nil,
+        _ operation: @escaping @Sendable () async throws -> Void
+    ) {
+        let host = noticeHost
+        Task { @MainActor [weak self] in
+            do {
+                try await operation()
+                if let noticeKey {
+                    host?.clearNotice(key: noticeKey)
+                }
+                if let successMessage {
+                    host?.enqueueNotice(PageNoticeItem(key: noticeKey ?? "commit:\(successMessage)", text: successMessage))
+                }
+            } catch is CancellationError {
+            } catch {
+                self?.enqueueError(error.localizedDescription, key: noticeKey)
+            }
         }
     }
 
@@ -139,9 +201,9 @@ open class SettingsFormViewController: PageViewController {
         let field = form.text(title, value: value, id: id, theme: theme, in: container, changed: changed) as! UITextField
         registerInteractiveBackExclusion(field)
         field.addAction(UIAction { [weak self, weak field] _ in
-            self?.activeField = field
-            self?.needsFocusedFieldReveal = true
-            self?.view.setNeedsLayout()
+            guard let self, let field else { return }
+            self.activeField = field
+            self.revealFocusedField(field)
         }, for: .editingDidBegin)
         field.addAction(UIAction { [weak self, weak field] _ in
             if self?.activeField === field { self?.activeField = nil }

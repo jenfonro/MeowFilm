@@ -10,9 +10,9 @@
      <StackPanel>
       <local:AspectRatioDecorator AspectRatio="16,9">
        <Grid local:CardClip.Radius="10">
-        <local:FilmPlaybackPoster Address="{x:Bind Image, Mode=OneWay}" AutomationProperties.Name="{x:Bind Label, Mode=OneWay}" RenderTransformOrigin=".5,.5" local:CardMotion.HoverScale="0.05" />
-        <local:FilmHoverShade Opacity="0" local:CardMotion.HoverOpacity="True" />
-        <local:FilmPlayMark Opacity="0" local:CardMotion.HoverOpacity="True" />
+        <local:FilmPlaybackPoster Address="{x:Bind Image, Mode=OneWay}" AutomationProperties.Name="{x:Bind Label, Mode=OneWay}" RenderTransformOrigin=".5,.5" local:CardMotion.Host="{Binding ElementName=Tile}" local:CardMotion.HoverScale="0.05" />
+        <local:FilmHoverShade Opacity="0" local:CardMotion.Host="{Binding ElementName=Tile}" local:CardMotion.HoverOpacity="True" />
+        <local:FilmPlayMark Opacity="0" local:CardMotion.Host="{Binding ElementName=Tile}" local:CardMotion.HoverOpacity="True" />
         <Border Style="{StaticResource Film.CurrentBadge}" Margin="10" Visibility="{x:Bind IsSelected, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}">
          <StackPanel Orientation="Horizontal">
           <Path Style="{StaticResource Film.CurrentGlyph}" />
@@ -47,8 +47,8 @@
        <local:AspectRatioDecorator AspectRatio="176,264">
         <Grid local:CardClip.Radius="10">
          <local:FilmPlaybackPoster Address="{x:Bind Image}" AutomationProperties.Name="{x:Bind Name}" />
-         <local:FilmHoverShade Opacity="0" local:CardMotion.HoverOpacity="True" />
-         <local:FilmPlayMark Opacity="0" local:CardMotion.HoverOpacity="True" />
+         <local:FilmHoverShade Opacity="0" local:CardMotion.Host="{Binding ElementName=MovieTile}" local:CardMotion.HoverOpacity="True" />
+         <local:FilmPlayMark Opacity="0" local:CardMotion.Host="{Binding ElementName=MovieTile}" local:CardMotion.HoverOpacity="True" />
          <Border Style="{StaticResource Film.CurrentBadge}" Margin="10" Visibility="{x:Bind IsSelected, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}">
           <StackPanel Orientation="Horizontal">
            <Path Style="{StaticResource Film.CurrentGlyph}" />
@@ -81,11 +81,11 @@
         <ColumnDefinition Width="20" />
         <ColumnDefinition />
        </Grid.ColumnDefinitions>
-       <Border x:Name="RowHover" Background="{ThemeResource MeowFilm.Brush.Hover}" Grid.ColumnSpan="3" Margin="-10" CornerRadius="14" IsHitTestVisible="False" Opacity="0" local:CardMotion.HoverOpacity="True" />
+       <Border x:Name="RowHover" Background="{ThemeResource MeowFilm.Brush.Hover}" Grid.ColumnSpan="3" Margin="-10" CornerRadius="14" IsHitTestVisible="False" Opacity="0" local:CardMotion.Host="{Binding ElementName=Tile}" local:CardMotion.HoverOpacity="True" />
        <Grid Height="99" local:CardClip.Radius="8" VerticalAlignment="Center">
-        <local:FilmPlaybackPoster Address="{x:Bind Image, Mode=OneWay}" AutomationProperties.Name="{x:Bind Label, Mode=OneWay}" RenderTransformOrigin=".5,.5" local:CardMotion.HoverScale="0.05" />
-        <local:FilmHoverShade Opacity="0" local:CardMotion.HoverOpacity="True" />
-        <local:FilmPlayMark Opacity="0" local:CardMotion.HoverOpacity="True" />
+        <local:FilmPlaybackPoster Address="{x:Bind Image, Mode=OneWay}" AutomationProperties.Name="{x:Bind Label, Mode=OneWay}" RenderTransformOrigin=".5,.5" local:CardMotion.Host="{Binding ElementName=Tile}" local:CardMotion.HoverScale="0.05" />
+        <local:FilmHoverShade Opacity="0" local:CardMotion.Host="{Binding ElementName=Tile}" local:CardMotion.HoverOpacity="True" />
+        <local:FilmPlayMark Opacity="0" local:CardMotion.Host="{Binding ElementName=Tile}" local:CardMotion.HoverOpacity="True" />
         <Border Style="{StaticResource Film.CurrentBadge}" Margin="8" Visibility="{x:Bind IsSelected, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}">
          <StackPanel Orientation="Horizontal">
           <Path Style="{StaticResource Film.CurrentGlyph}" />

@@ -12,7 +12,7 @@ public sealed partial class ShellWindow
         if (_resetUserData is null || _isClosing || _isClosed || _closeCoordinator.IsSessionEnding ||
             _closeCoordinator.IsChoiceQueued || IsSystemModalOpen) return;
         _resetDialog.PrepareOpen();
-        ShowSystemModal(_resetDialog, zIndex: 110, onCloseRequested: CancelUserDataReset);
+        ShowSystemModal(_resetDialog, onCloseRequested: CancelUserDataReset);
         _resetDialog.FocusInitial();
     }
 
@@ -22,14 +22,15 @@ public sealed partial class ShellWindow
         DismissSystemModal(_resetDialog, restoreFocus: true);
     }
 
-    private async void OnUserDataResetConfirmed()
+    private void OnUserDataResetConfirmed() => _ = ConfirmUserDataResetAsync();
+
+    private async Task ConfirmUserDataResetAsync()
     {
         if (_resetUserData is null || _userDataResetBusy || _isClosed || _closeCoordinator.IsSessionEnding || !_resetDialog.IsOpen) return;
         _userDataResetBusy = _userDataResetStarted = true;
         _isClosing = true;
         _state.IsInteractive = false;
         _modules.RetryPlan = null;
-        _modules.IncrementGeneration();
         RetireHeaderPresentation();
         SetStatus();
         CancelActive();
@@ -56,7 +57,6 @@ public sealed partial class ShellWindow
     private void ShowUserDataResetFailure(string message)
     {
         if (_isClosed || _closeCoordinator.IsSessionEnding) return;
-        SetModalGatesEnabled(false);
         _resetDialog.ShowFailure(message);
     }
 }

@@ -5,7 +5,7 @@ import MeowUI
 
 /// One dock element morphs between capsule and card. It never enters a page.
 @MainActor
-public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate {
+public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, PageDockPlayerHosting {
     public enum Form { case compact, card }
     public private(set) var form = Form.compact
     public var onPresent: ((MusicPlaybackDestination) -> Void)?
@@ -13,6 +13,17 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate {
     public var onSources: (() -> Void)?
     public var onPrepareSizeChange: (() -> Void)?
     public var onSizeChanged: (() -> Void)?
+    public var onDockLayoutChange: (() -> Void)?
+    public var dockView: UIView { self }
+    public var isDockVisible: Bool { !isHidden && hostVisible }
+    public override var isHidden: Bool {
+        didSet {
+            if oldValue != isHidden {
+                updateVisibility()
+                onDockLayoutChange?()
+            }
+        }
+    }
     private let content: MusicPlayerContentModel
     private let cover = UIButton(type: .custom)
     private let cardCover = UIButton(type: .custom)
@@ -38,16 +49,18 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate {
     public init(content: MusicPlayerContentModel) {
         self.content = content
         controls = MusicPlaybackControlsView(content: content, layout: .compact)
-        cardBackground = MusicPlayerBackgroundView(style: .card, palette: content.appearance.effectivePalette)
+        cardBackground = MusicPlayerBackgroundView(
+            style: .card,
+            palette: content.appearance.effectivePalette,
+            dark: UITraitCollection.current.userInterfaceStyle == .dark
+        )
         super.init(frame: .zero)
         foreground = UIApplication.shared.applicationState == .active
-        backgroundColor = .white
         isOpaque = true
         layer.shadowColor = UIColor.black.cgColor
         layer.shadowOpacity = 0.12
         layer.shadowRadius = 12
         layer.shadowOffset = CGSize(width: 0, height: 3)
-        overrideUserInterfaceStyle = .light
         accessibilityIdentifier = "music.miniPlayer.surface"
         cardBackground.alpha = 0
         cardBackground.isUserInteractionEnabled = false
@@ -61,7 +74,6 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate {
             button.contentHorizontalAlignment = .fill
             button.contentVerticalAlignment = .fill
             button.clipsToBounds = true
-            button.backgroundColor = UIColor.white.withAlphaComponent(0.18)
             button.accessibilityLabel = "打开播放器"
             button.accessibilityIdentifier = "music.miniPlayer." + name
             button.addAction(UIAction { [weak self] _ in self?.presentPlayer() }, for: .touchUpInside)
@@ -78,6 +90,9 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate {
         controls.onCollapse = { [weak self] in self?.collapse() }
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
             (view: MusicPlayerSurface, _: UITraitCollection) in view.updateFontLayout()
+        }
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
+            (view: MusicPlayerSurface, _: UITraitCollection) in view.updateBackground()
         }
         bodyTap.addTarget(self, action: #selector(presentPlayer))
         bodyTap.delegate = self
@@ -104,6 +119,7 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate {
             })
         }
         updateArtwork()
+        updateBackground()
         updateForm()
     }
 
@@ -113,6 +129,8 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate {
     public var dockHeight: CGFloat {
         CGFloat(form == .card ? controls.miniLayout.expandedHeight : controls.miniLayout.compactHeight)
     }
+
+    public func collapseDockIfExpanded() { collapse() }
 
     public func collapse() { content.collapseDock() }
 
@@ -331,7 +349,10 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate {
         guard form != target else { return }
         cancelTitleSwipe()
         let interrupted = morphAnimator != nil
-        if !interrupted { onPrepareSizeChange?() }
+        if !interrupted {
+            onPrepareSizeChange?()
+            onDockLayoutChange?()
+        }
         let shadow = layer.presentation()?.shadowPath ?? layer.shadowPath
         interruptDockMorph()
         let curve = MusicMiniPlayerMorph(expanded: target == .card)
@@ -351,6 +372,7 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate {
             }
             self.cardBackground.alpha = target == .card ? 1 : 0
             self.onSizeChanged?()
+            self.onDockLayoutChange?()
             self.setNeedsLayout()
             self.layoutIfNeeded()
             if duration > 0, let shadow {
@@ -394,12 +416,23 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate {
         cancelTitleSwipe()
         controls.updateFonts(compatibleWith: traitCollection)
         onSizeChanged?()
+        onDockLayoutChange?()
         setNeedsLayout()
     }
 
     private func updateBackground() {
-        cardBackground.apply(palette: content.appearance.effectivePalette,
-                             animated: foreground && window != nil && content.appearance.animatesPaletteChanges)
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        let palette = content.appearance.effectivePalette
+        let theme = PageTheme(colors: palette, dark: isDark)
+        backgroundColor = isDark ? UIColor(theme.surface) : .white
+        let placeholder = UIColor(theme.ink).withAlphaComponent(isDark ? 0.12 : 0.06)
+        cover.backgroundColor = placeholder
+        cardCover.backgroundColor = placeholder
+        cardBackground.apply(
+            palette: palette,
+            dark: isDark,
+            animated: foreground && window != nil && content.appearance.animatesPaletteChanges
+        )
     }
 
     nonisolated deinit {

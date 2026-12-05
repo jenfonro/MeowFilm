@@ -9,6 +9,7 @@ import MeowMusicNativeService
 import MeowFilmFeature
 import MeowRuntime
 import MeowNovelFeature
+import MeowUI
 
 /// Filesystem preparation is off MainActor. Music and Cat borrow the App's
 /// script session; their installations and private data belong to Node.
@@ -22,6 +23,7 @@ struct MeowfilmResources: Sendable {
     let musicAccounts: NativeMusicAccountService?
     let musicAudioCache: NativeMusicAudioFileCache?
     let musicPresentationCache: MusicNativePresentationCache
+    let artworkByteCache: SQLiteArtworkByteCache
     let musicSourceDiscoveryCache: MusicNativePersistentSourceDiscoveryCache
     let musicHomeSnapshot: MusicNativeHomeSnapshotStorage
     let musicPlatform: MusicPlatformClient
@@ -67,6 +69,14 @@ struct MeowfilmResources: Sendable {
         try? resources.setResourceValues(backupValues)
         #endif
         musicLibrary = MusicNativeLibraryDatabase(database: database)
+        let initialImageCacheLimitMb = try database.readSync { db in
+            try db.queryOne(
+                "SELECT image_cache_limit_mb FROM app_cache_settings WHERE singleton = 1",
+                [],
+                map: { Int(try $0.int64(0)) }
+            ) ?? 0
+        }
+        artworkByteCache = SQLiteArtworkByteCache(database: cacheDatabase, limitMegabytes: initialImageCacheLimitMb)
         musicPresentationCache = MusicNativePresentationCache(database: cacheDatabase)
         musicAudioCache = NativeMusicAudioFileCache(database: cacheDatabase,
             rootURL: resources.appendingPathComponent("music-audio", isDirectory: true))
@@ -140,6 +150,7 @@ struct MeowfilmResources: Sendable {
 
     /// Unified explicit clear across all music cache domains; propagates real errors.
     func clearMusicCaches() async throws {
+        try await artworkByteCache.clear()
         try await musicPresentationCache.clear()
         try await musicAudioCache?.clear()
         if let musicAccounts {

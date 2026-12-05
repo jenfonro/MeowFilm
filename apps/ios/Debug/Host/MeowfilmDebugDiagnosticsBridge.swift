@@ -114,6 +114,12 @@ final class MeowfilmDebugDiagnosticsBridge: @unchecked Sendable {
         let memory = runtime.diagnostics.memorySnapshot()
         let nativeLeases = await collectActiveLeases()
         let nodeDiag = await fetchNodeDiagnostics()
+        let artworkCacheStats: DebugJSONValue
+        if let cache = await MainActor.run(body: { appDelegate?.assembly?.resources?.artworkByteCache }) {
+            artworkCacheStats = await cache.debugStats()
+        } else {
+            artworkCacheStats = .null
+        }
         let meta = runtime.session.currentMetadata
         return .object([
             "platform": .string("ios"),
@@ -123,7 +129,8 @@ final class MeowfilmDebugDiagnosticsBridge: @unchecked Sendable {
                 "memory": memory.toJSON(),
                 "threadCount": .int(memory.threadCount),
                 "fdCount": .int(memory.fdCount),
-                "leases": nativeLeases
+                "leases": nativeLeases,
+                "artworkByteCache": artworkCacheStats
             ]),
             "node": nodeDiag
         ])

@@ -106,9 +106,6 @@ internal sealed class ShellInputCoordinator(ShellWindow shell)
             ProtectModalKeyboard(activeModal, e);
     }
 
-    public void OnChannelHeaderPointerPressed(PointerRoutedEventArgs e) => OnChannelHeaderPointer(e, pressed: true);
-    public void OnChannelHeaderPointerReleased(PointerRoutedEventArgs e) => OnChannelHeaderPointer(e, pressed: false);
-
     private bool HasOpenPopup() => shell.Root.XamlRoot is { } xamlRoot &&
         VisualTreeHelper.GetOpenPopupsForXamlRoot(xamlRoot).Any(popup => popup.IsOpen && popup.Child is not ToolTip);
 
@@ -116,14 +113,5 @@ internal sealed class ShellInputCoordinator(ShellWindow shell)
     {
         if (e.OriginalSource is not DependencyObject target ||
             !DesktopVisual.Contains(modal, target)) e.Handled = true;
-    }
-
-    private void OnChannelHeaderPointer(PointerRoutedEventArgs e, bool pressed)
-    {
-        if (!ReferenceEquals(shell.ActiveModalHost, shell.ChannelDialogHostElement)) return;
-        bool In(FrameworkElement control) => e.OriginalSource is DependencyObject target && DesktopVisual.Contains(control, target);
-        if (shell.ChannelDialogHostElement.HasOutsidePress || In(shell.SearchChromeElement) || In(shell.SearchInputElement) ||
-            In(shell.SettingsButtonElement) || In(shell.PlayerDetailBackButtonElement) || In(shell.PageHeaderHostElement))
-            shell.ChannelDialogHostElement.HandleOutsidePointer(e, shell.RootLayoutElement, pressed);
     }
 }

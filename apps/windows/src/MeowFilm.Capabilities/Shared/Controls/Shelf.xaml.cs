@@ -3,6 +3,7 @@ using System.Collections.Specialized;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Media;
 using Windows.Foundation;
 using Windows.System;
 using MeowFilm.Desktop;
@@ -59,7 +60,6 @@ public partial class Shelf : UserControl
     private INotifyCollectionChanged? observedItems;
     private double? targetOffset;
     private DesktopWindow? deactivatedWindow;
-    private IDisposable? visibility;
     internal ScrollViewer? ScrollHost => rail;
 
     internal void SetArtworkItemKeySelector(Func<object, object> selector) =>
@@ -84,27 +84,19 @@ public partial class Shelf : UserControl
         Loaded += (_, _) =>
         {
             if (rail is not null) rail.ViewChanged -= Scrolled;
-            rail = DesktopVisual.Descendant<ScrollViewer>(ItemsHost);
+            rail = VisualTreeHelper.GetChildrenCount(ItemsHost) > 0
+                ? (VisualTreeHelper.GetChild(ItemsHost, 0) as FrameworkElement)?.FindName("ScrollViewer") as ScrollViewer
+                : null;
             if (rail is not null) rail.ViewChanged += Scrolled;
             SetSettled(IsSettled);
             ObserveItemsSource();
-            visibility?.Dispose();
-            visibility = DesktopVisual.ObserveVisibility(this, visible =>
-            {
-                if (visible) { UpdateLayoutMetrics(); Restore(); }
-                else
-                {
-                    CommitOffset();
-                    rail?.ChangeView(HorizontalOffset, null, null, true);
-                    targetOffset = null; SetSettled(true); UpdateButtons();
-                }
-            });
+            UpdateLayoutMetrics();
+            Restore();
         };
         Unloaded += (_, _) =>
         {
             if (IsLoaded) return;
             CommitOffset();
-            visibility?.Dispose(); visibility = null;
             UnsubscribeItemsSource();
             if (rail is not null) rail.ViewChanged -= Scrolled;
             SetSettled(true);
@@ -152,12 +144,6 @@ public partial class Shelf : UserControl
 
     internal static (int Count, double Width) MeasureCards(double width, double target, double gap, bool banner = false)
     { int count = banner ? 2 : Math.Max(1, (int)Math.Floor((width + gap) / (target + gap))); return (count, Math.Max(1, (width + gap) / count)); }
-
-    protected override Size MeasureOverride(Size availableSize)
-    {
-        if (double.IsFinite(availableSize.Width) && availableSize.Width > 0) ApplyCardMetrics(availableSize.Width);
-        return base.MeasureOverride(availableSize);
-    }
 
     private bool ApplyCardMetrics(double hostWidth)
     {

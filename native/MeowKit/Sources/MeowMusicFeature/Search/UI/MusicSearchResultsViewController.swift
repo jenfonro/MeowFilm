@@ -103,6 +103,9 @@ public final class MusicSearchResultsViewController: SearchPageViewController,
             additionalCategories.map { ($0.target.id, $0.makeContent()) },
             uniquingKeysWith: { first, _ in first }
         )
+        for content in additionalContents.values {
+            content.applyTheme(theme)
+        }
         for (index, kind) in Kind.music.enumerated() {
             let page = MusicSearchTableController()
             page.table.tag = index

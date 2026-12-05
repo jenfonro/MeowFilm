@@ -7,6 +7,37 @@ namespace MeowFilm.Desktop;
 
 public sealed class ColorCommittedEventArgs(string color) : EventArgs { public string Color { get; } = color; }
 
+public static class ColorPickerDialog
+{
+    public static async Task<string?> ShowAsync(
+        FrameworkElement owner,
+        string title,
+        string initialColor,
+        CancellationToken cancellationToken = default)
+    {
+        if (!AppearanceColors.TryParse(initialColor, out var color))
+            AppearanceColors.TryParse(AppearanceColors.DefaultColor, out color);
+        var picker = new Microsoft.UI.Xaml.Controls.ColorPicker
+        {
+            Color = color,
+            IsAlphaEnabled = false,
+            IsHexInputVisible = true,
+            IsColorSpectrumVisible = true
+        };
+        var request = new DesktopDialogRequest
+        {
+            Title = title,
+            Content = picker,
+            PrimaryButtonText = "确定",
+            CloseButtonText = "取消",
+            DefaultButton = DesktopDialogDefaultButton.Close
+        };
+        return await DesktopModalHost.ShowDialogAsync(owner, request, cancellationToken) == DesktopDialogResult.Primary
+            ? AppearanceColors.Hex(picker.Color)
+            : null;
+    }
+}
+
 public partial class ColorPicker : UserControl
 {
     public static readonly DependencyProperty SelectedColorProperty = DependencyProperty.Register(nameof(SelectedColor), typeof(string), typeof(ColorPicker), new PropertyMetadata(AppearanceColors.DefaultColor, SelectedChanged));
@@ -15,12 +46,10 @@ public partial class ColorPicker : UserControl
     public string Label { get => (string)GetValue(LabelProperty); set => SetValue(LabelProperty, value); }
     public event EventHandler<ColorCommittedEventArgs>? ColorCommitted;
     private bool editing;
-    private IDisposable? visibility;
     public ColorPicker()
     {
         InitializeComponent(); UpdateSelected();
-        Loaded += (_, _) => { visibility?.Dispose(); visibility = DesktopVisual.ObserveVisibility(this, visible => { if (!visible && editing) DesktopModalHost.CloseFor(this); }); };
-        Unloaded += (_, _) => { if (IsLoaded) return; visibility?.Dispose(); visibility = null; if (editing) DesktopModalHost.CloseFor(this); };
+        Unloaded += (_, _) => { if (!IsLoaded && editing) DesktopModalHost.CloseFor(this); };
         IsEnabledChanged += (_, _) => { if (!IsEnabled && editing) DesktopModalHost.CloseFor(this); };
     }
     private static void SelectedChanged(DependencyObject owner, DependencyPropertyChangedEventArgs args) => ((ColorPicker)owner).UpdateSelected();
@@ -42,21 +71,13 @@ public partial class ColorPicker : UserControl
     }
     private async void Open_Click(object sender, RoutedEventArgs args)
     {
-        if (editing || !AppearanceColors.TryParse(SelectedColor, out var color)) return;
-        var picker = new Microsoft.UI.Xaml.Controls.ColorPicker { Color = color, IsAlphaEnabled = false, IsHexInputVisible = true, IsColorSpectrumVisible = true };
-        var request = new DesktopDialogRequest
-        {
-            Title = Label,
-            Content = picker,
-            PrimaryButtonText = "确定",
-            CloseButtonText = "取消",
-            DefaultButton = DesktopDialogDefaultButton.Close
-        };
+        if (editing) return;
         editing = true;
         try
         {
-            if (await DesktopModalHost.ShowDialogAsync(this, request) == DesktopDialogResult.Primary && IsEnabled && DesktopVisual.IsVisible(this))
-                ColorCommitted?.Invoke(this, new(AppearanceColors.Hex(picker.Color)));
+            if (await ColorPickerDialog.ShowAsync(this, Label, SelectedColor) is { } hex &&
+                IsEnabled && DesktopVisual.IsVisible(this))
+                ColorCommitted?.Invoke(this, new(hex));
         }
         catch (Exception) { NoticeOutlet.Post(this, "暂时无法打开颜色设置", this); }
         finally { editing = false; }

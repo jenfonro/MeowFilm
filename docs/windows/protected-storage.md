@@ -11,7 +11,7 @@ Node 侧桌面驱动使用 `node:sqlite` 双 worker；跨进程文件锁由独�
 
 Windows 平台表定义按数据库角色与域组织在 `packages/storage/schema/{data,cache}/`，由 `scripts/storage/generate-schema.py` 生成两份独立产物并嵌入 `MeowFilm.Platform.csproj`：
 
-- `packages/storage/generated/schema-data-windows.sql`（124 张 `STRICT` 表、45 个索引，嵌入逻辑名 `MeowFilm.Storage.data-schema.sql`）
+- `packages/storage/generated/schema-data-windows.sql`（125 张 `STRICT` 表、45 个索引，嵌入逻辑名 `MeowFilm.Storage.data-schema.sql`）
 - `packages/storage/generated/schema-cache-windows.sql`（29 张 `STRICT` 表、22 个索引，嵌入逻辑名 `MeowFilm.Storage.cache-schema.sql`）
 
 两份产物均不含任何 `ios_*` 表，同时由 Windows 聚合 Node runtime 以 `target: 'windows'` 校验同一对 schema identity。所有表均为手写强类型 `STRICT` 关系表，时间点列统一为 `INTEGER` UTC 毫秒（`*_at_ms`），零 `shape_mask`/`null_mask`/泛化内部扩展槽；仅对第三方来源/规则定义等真正动态结构使用纯强类型 `StorageValue` + `TypedValueNodes` 有界节点表。当前 schema identity／版本／hash 不匹配、损坏或孤立 journal 失败关闭，不执行升级或旧数据转换。
@@ -27,11 +27,12 @@ Windows 平台表定义按数据库角色与域组织在 `packages/storage/schem
 
 | 数据 | 目标库 | 写入 owner |
 | --- | --- | --- |
-| Windows 外观、窗口、关闭、媒体控制、字幕、语言等 App 设置 | `data` | 对应原生 AppHost owner，写永久库 |
+| Windows 外观、窗口、关闭、媒体控制、字幕、语言、图片缓存容量上限（`app_cache_settings`）等 App 设置 | `data` | 对应原生 AppHost owner，写永久库 |
 | 影视规则、来源意图、TMDB／豆瓣设置、小说来源配置、网盘凭据 | `data` | 原生领域 owner 写 typed rows；Node 只获得 capability 指定的读取或 provider 行回写 |
 | TMDB／豆瓣 runtime metadata cache | `cache` | Node metadata cache owner 写缓存库 `metadata_cache_*` |
 | 音乐账号与凭据、曲库、队列、历史、收藏、排除、同步、手工本地歌词、播放反馈设置与出站箱、FM 偏好 | `data` | Windows 原生音乐 owner 写永久库；Node 执行协议请求但不另存账号、曲库或第二事实源 |
-| 音乐展示图片索引、在线歌词缓存、高潮缓存、音频文件/取址缓存、源匹配缓存、账号详情缓存与首页展示快照 | `cache` | Windows 原生音乐缓存 owner 写缓存库（`cached_images`、`cached_music_lyrics*`、`cached_music_chorus`、`windows_music_*`） |
+| 全局图片缓存索引（音乐、影视、小说统一归属 `SQLiteArtworkDiskStore`） | `cache` | 全局 `SQLiteArtworkDiskStore` 写缓存库 `cached_images`（原字节在 `resources-v1/artwork/`） |
+| 音乐在线歌词缓存、高潮缓存、音频文件/取址缓存、源匹配缓存、账号详情缓存与首页展示快照 | `cache` | Windows 原生音乐缓存 owner 写缓存库（`cached_music_lyrics*`、`cached_music_chorus`、`windows_music_*`） |
 | 小说书架、阅读位置、变量、阅读设置与净化规则 | `data` | Windows 原生 Novel owner 写永久库共享 `novel_*` 表；Node runtime 管理被授权的来源执行状态，不复制原生书架 |
 | Cat/source/music 脚本安装、来源 Cookie、脚本 KV 与影视播放历史/匹配/屏蔽 | `data` | Node owner 写永久库对应关系表；源码文件仍留在对应 runtime 源码目录 |
 | 原始图片、音频和其他二进制资源 | 文件目录 | 各资源 owner 使用 `resources-v1` 下的文件目录；SQLite 仅保存强类型身份、索引、时间和状态 |

@@ -111,7 +111,10 @@ public final class MusicPlayerContentModel {
         artworkIdentity?.url.flatMap { images[$0] } ??
             (retainedSongID == model.displayTrack?.songId ? retainedArtwork : nil)
     }
-    var controlTheme: PageTheme { .init(colors: appearance.preferences.colorPalette, dark: false) }
+    var controlTheme: PageTheme { controlTheme(dark: false) }
+    func controlTheme(dark: Bool) -> PageTheme {
+        .init(colors: appearance.effectivePalette, dark: dark)
+    }
     var fence: MusicReferencePlayerFence {
         .init(occurrence: model.current?.id, attempt: model.activeNativeAttemptID,
               access: model.searchAccessGeneration, queueRevision: model.state.revision,

@@ -39,7 +39,6 @@ public partial class SettingsPriorityList : UserControl
     private readonly HashSet<Image> mountedLogos = [];
     private readonly HashSet<CheckBox> mountedToggles = [];
     private INotifyCollectionChanged? subscribed;
-    private IDisposable? visibility;
     private sealed record KeyboardMove(object Row);
     private KeyboardMove? keyboardMove;
     private bool Ready => IsLoaded && DesktopVisual.IsVisible(this) && IsEnabled && CanEdit;
@@ -52,16 +51,10 @@ public partial class SettingsPriorityList : UserControl
         {
             ObserveCollection();
             RefreshRowPresentation();
-            visibility?.Dispose();
-            visibility = DesktopVisual.ObserveVisibility(this, visible =>
-            {
-                if (!visible) { drag.Cancel(); keyboardMove = null; }
-            });
         };
         Unloaded += (_, _) =>
         {
             if (IsLoaded) return;
-            visibility?.Dispose(); visibility = null;
             drag.Cancel(); keyboardMove = null; Unsubscribe();
             mountedLogos.Clear(); mountedToggles.Clear();
         };
@@ -156,8 +149,8 @@ public partial class SettingsPriorityList : UserControl
             { keyboardMove = null; return; }
             if (!CanEdit || !PriorityItems.IsEnabled) return;
             keyboardMove = null;
-            if (PriorityItems.ContainerFromItem(move.Row) is ListViewItem container &&
-                DesktopVisual.Descendant<Thumb>(container) is { IsLoaded: true, Visibility: Visibility.Visible, IsEnabled: true } handle &&
+            if (PriorityItems.ContainerFromItem(move.Row) is ListViewItem { ContentTemplateRoot: Border { Child: Grid rowGrid } } &&
+                rowGrid.Children.OfType<Thumb>().FirstOrDefault() is { IsLoaded: true, Visibility: Visibility.Visible, IsEnabled: true } handle &&
                 ReferenceEquals(handle.DataContext, move.Row)) handle.Focus(FocusState.Keyboard);
         });
     }
@@ -192,7 +185,6 @@ public partial class SettingsPriorityList : UserControl
     private void Grip_Completed(object sender, DragCompletedEventArgs e) => CompleteDrag(drag.Position, e.Canceled);
     internal void CompleteDrag(Point point, bool cancelled)
     {
-        PriorityItems.UpdateLayout();
         var move = drag.Complete(point, cancelled);
         if (Ready && move is not null) MoveRequested?.Invoke(this, new(move.Source, move.Target));
     }
