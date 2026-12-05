@@ -612,7 +612,12 @@ public final class MusicPlaybackCoordinator: ObservableObject {
         guard activeMedia === media, activeToken == token else { return }
         await session.setVolume(Float(controlsVolume))
         let info = media.information
-        let pos = initialPosition ?? (await session.confirmedPosition)
+        let pos: Double
+        if let initialPosition {
+            pos = initialPosition
+        } else {
+            pos = await session.confirmedPosition
+        }
         let frames = await session.bufferedFrames
         let seconds = await session.bufferedSeconds
         let underruns = await session.underrunCount
