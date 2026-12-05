@@ -176,43 +176,30 @@ extension MeowfilmDebugNavigator {
         await waitForTransitionIfNeeded(of: controller, expectDismissed: true)
     }
 
-    private func waitForTransitionIfNeeded(of controller: UIViewController, expectDismissed: Bool = false) async {
-        func isSettled() -> Bool {
+    func waitForTransitionIfNeeded(of controller: UIViewController, expectDismissed: Bool = false) async {
+        @MainActor func isSettled() -> Bool {
             let transitioning = controller.isBeingPresented || controller.isBeingDismissed
             let stillPresented = expectDismissed && controller.presentingViewController != nil
             return !transitioning && !stillPresented
         }
         if isSettled() { return }
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            var resumed = false
-            var lifecycleToken: UUID?
-            var timeoutTask: Task<Void, Never>?
-
-            func finish() {
-                guard !resumed else { return }
-                resumed = true
-                if let token = lifecycleToken {
-                    PageViewController.removeLifecycleObserver(token)
-                    lifecycleToken = nil
+            MainActor.assumeIsolated {
+                let box = TransitionWaitBox(continuation: continuation)
+                box.lifecycleToken = PageViewController.addLifecycleObserver { _ in
+                    if isSettled() { box.finish() }
                 }
-                timeoutTask?.cancel()
-                timeoutTask = nil
-                continuation.resume()
-            }
-
-            lifecycleToken = PageViewController.addLifecycleObserver { _ in
-                if isSettled() { finish() }
-            }
-            if let coordinator = controller.transitionCoordinator {
-                coordinator.animate(alongsideTransition: nil) { _ in
-                    finish()
+                if let coordinator = controller.transitionCoordinator {
+                    coordinator.animate(alongsideTransition: nil) { _ in
+                        box.finish()
+                    }
                 }
+                box.timeoutTask = Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(1500))
+                    box.finish()
+                }
+                if isSettled() { box.finish() }
             }
-            timeoutTask = Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(1500))
-                finish()
-            }
-            if isSettled() { finish() }
         }
     }
 
@@ -677,5 +664,29 @@ extension MeowfilmDebugNavigator {
             return found
         }
         return nil
+    }
+}
+
+@MainActor
+private final class TransitionWaitBox {
+    let continuation: CheckedContinuation<Void, Never>
+    var resumed = false
+    var lifecycleToken: UUID?
+    var timeoutTask: Task<Void, Never>?
+
+    init(continuation: CheckedContinuation<Void, Never>) {
+        self.continuation = continuation
+    }
+
+    func finish() {
+        guard !resumed else { return }
+        resumed = true
+        if let token = lifecycleToken {
+            PageViewController.removeLifecycleObserver(token)
+            lifecycleToken = nil
+        }
+        timeoutTask?.cancel()
+        timeoutTask = nil
+        continuation.resume()
     }
 }

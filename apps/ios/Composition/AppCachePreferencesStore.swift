@@ -5,7 +5,7 @@ import MeowUI
 
 @MainActor
 final class AppCachePreferencesStore: ObservableObject {
-    static let ownerKey = "app.cache"
+    nonisolated static let ownerKey = "app.cache"
     static let maximumLimitMegabytes = 1_048_576
     static let presetMegabytes = [0, 128, 256, 512, 1024, 2048]
 

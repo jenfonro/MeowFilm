@@ -670,36 +670,8 @@ final class MeowfilmDebugNavigator {
         if coordinator.player != nil { return }
         await dismissAllModalsAndSidebar()
         coordinator.showPlayer(.player)
-        if let player = coordinator.player, player.isBeingPresented {
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                var resumed = false
-                var lifecycleToken: UUID?
-                var timeoutTask: Task<Void, Never>?
-
-                func finish() {
-                    guard !resumed else { return }
-                    resumed = true
-                    if let token = lifecycleToken {
-                        PageViewController.removeLifecycleObserver(token)
-                        lifecycleToken = nil
-                    }
-                    timeoutTask?.cancel()
-                    timeoutTask = nil
-                    continuation.resume()
-                }
-
-                lifecycleToken = PageViewController.addLifecycleObserver { _ in
-                    if !player.isBeingPresented { finish() }
-                }
-                player.transitionCoordinator?.animate(alongsideTransition: nil) { _ in
-                    finish()
-                }
-                timeoutTask = Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(1500))
-                    finish()
-                }
-                if !player.isBeingPresented { finish() }
-            }
+        if let player = coordinator.player {
+            await waitForTransitionIfNeeded(of: player)
         }
     }
 
