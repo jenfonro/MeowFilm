@@ -612,7 +612,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
 
     private func applyFilmBlock(_ block: [String: Any], assembly: MeowfilmAssembly, resources: MeowfilmResources) async {
         if let tmdbObj = Self.dict(block["tmdb"]) {
-            var patch: [String: RuntimeValue] = [:]
+            var patch: RuntimeObject = [:]
             for key in ["apiBase", "imageBase", "apiKey", "accessToken", "language", "region", "includeAdult"] {
                 guard let raw = tmdbObj[key] else { continue }
                 let rv: RuntimeValue? = key == "includeAdult"
@@ -627,7 +627,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         }
 
         if let doubanObj = Self.dict(block["douban"]) {
-            var patch: [String: RuntimeValue] = [:]
+            var patch: RuntimeObject = [:]
             for key in ["apiBase", "searchBase", "imageBase", "apiProxy", "imageProxy", "cookie"] {
                 guard let s = Self.str(doubanObj[key]) else { continue }
                 patch[key] = .string(s)
