@@ -5,7 +5,8 @@ using MeowFilm.Capabilities.Library;
 using MeowFilm.Capabilities.PlaybackCache;
 using MeowFilm.Capabilities.Recommendations;
 using MeowFilm.Core.Debug;
-using MeowFilm.Media;
+using MeowFilm.Audio;
+using MeowFilm.Core.Media;
 
 namespace MeowFilm.Capabilities;
 
@@ -38,7 +39,7 @@ public sealed partial class MusicPlaybackController
     public bool CanChangePlaybackRate => CanSeek;
 
     public double? AcceptedPlaybackRate => OwnsCurrent && playback.HasMedia &&
-        playbackRateReceipt is { } receipt && receipt.Scope.Identity == current?.EntryId &&
+        playbackRateReceipt is { } receipt && receipt.Identity == current?.EntryId &&
         Math.Abs(receipt.RequestedRate - playbackRate) <= 0.001 ? receipt.RequestedRate : null;
 
     private void ChorusBindings()
@@ -166,12 +167,12 @@ public sealed partial class MusicPlaybackController
     }
 
     private double FeedbackPlaybackRate(string? entry) => playbackRateReceipt is { } receipt &&
-        receipt.Scope.OwnerId == Id && receipt.Scope.Identity == entry ? receipt.RequestedRate : double.NaN;
+        receipt.Identity == entry ? receipt.RequestedRate : double.NaN;
 
     private void SampleFeedback(bool? running = null)
     {
         if (!recorded || openedEntry is null || musicRecovery?.Pending is { Reopening: true }) return;
-        if (playback.OwnerId != Id || playback.Identity != openedEntry)
+        if (playback.Identity != openedEntry)
         { CompleteFeedback("interrupt"); return; }
         if (!feedbackStarted && playback.HasMedia && playback.IsPlaying && musicRecovery?.Pending is null)
             StartFeedback();
@@ -251,7 +252,7 @@ public sealed partial class MusicPlaybackController
 
     private bool CurrentRateTarget(SongRow song, long epoch) =>
         !stopping && !disposed && epoch == playbackEpoch && ReferenceEquals(song, current) &&
-        playback.OwnerId == Id && playback.Identity == song.EntryId && playback.HasMedia;
+        playback.Identity == song.EntryId && playback.HasMedia;
 
     private async Task<AudioPlaybackRate> ApplyRateToCurrentAsync(SongRow song, long epoch,
         double rate, CancellationToken token)
@@ -260,13 +261,12 @@ public sealed partial class MusicPlaybackController
         if (!CurrentRateTarget(song, epoch)) throw new OperationCanceledException();
         var snapshot = await playback.ReadRateAsync(token);
         token.ThrowIfCancellationRequested();
-        if (!CurrentRateTarget(song, epoch) || snapshot is null || snapshot.Scope.OwnerId != Id ||
-            snapshot.Scope.Identity != song.EntryId || snapshot.Scope.Generation <= 0)
+        if (!CurrentRateTarget(song, epoch) || snapshot is null || snapshot.Identity != song.EntryId)
             throw new OperationCanceledException();
         playbackRateReceipt = double.IsFinite(snapshot.RequestedRate) && snapshot.RequestedRate > 0 ? snapshot : null;
-        var receipt = await playback.SetRateAsync(snapshot.Scope, rate, token);
+        var receipt = await playback.SetRateAsync(snapshot.Identity, rate, token);
         token.ThrowIfCancellationRequested();
-        if (!CurrentRateTarget(song, epoch) || receipt.Scope != snapshot.Scope)
+        if (!CurrentRateTarget(song, epoch) || receipt.Identity != snapshot.Identity)
             throw new OperationCanceledException();
         playbackRateReceipt = double.IsFinite(receipt.RequestedRate) && receipt.RequestedRate > 0 ? receipt : null;
         if (!double.IsFinite(receipt.RequestedRate) || Math.Abs(receipt.RequestedRate - rate) > 0.001)

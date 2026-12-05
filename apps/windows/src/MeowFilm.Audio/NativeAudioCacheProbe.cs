@@ -1,10 +1,11 @@
 using System.IO;
+using MeowFilm.Core.Media;
 
-namespace MeowFilm.Media;
+namespace MeowFilm.Audio;
 
 /// <summary>
 /// On-demand silent local-file validation. No system media session, network input, audible output
-/// or persistent player. The caller serializes work and validates complete container structure first.
+/// or persistent player. Decodes raw frames to EOF with zero intermediate PCM buffer allocation.
 /// </summary>
 public static class NativeAudioCacheProbe
 {
@@ -15,31 +16,25 @@ public static class NativeAudioCacheProbe
         token.ThrowIfCancellationRequested();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(TimeSpan.FromSeconds(10));
-        var decoder = await AudioDecoder.OpenAsync(new Uri(Path.GetFullPath(file)),
-            new Dictionary<string, string>(), deadline.Token).ConfigureAwait(false);
-        return await AudioWorkerQueue.RunAsync(() =>
+        var decoder = await AudioDecoder.OpenAsync(
+            new Uri(Path.GetFullPath(file)),
+            new Dictionary<string, string>(),
+            deadline.Token,
+            prime: false).ConfigureAwait(false);
+        return await Task.Run(() =>
         {
             using (decoder)
             {
                 double duration = decoder.DurationSeconds;
-                if (!double.IsFinite(duration) || duration <= 0 || expectedDuration > 0 && Math.Abs(duration - expectedDuration) > 10)
+                if (!double.IsFinite(duration) || duration <= 0 ||
+                    (expectedDuration > 0 && Math.Abs(duration - expectedDuration) > 10))
                     throw new PlaybackException(PlaybackError.ReadFailed);
-                _ = decoder.Seek(Math.Max(0, duration - .5), deadline.Token);
-                // Silence is intentional: no output device or media session is created.
-                // Drain all three stages, not just the first frame accepted by a decoder.
-                var samples = new float[8192];
-                long decoded = 0;
-                while (true)
-                {
-                    deadline.Token.ThrowIfCancellationRequested();
-                    int count = decoder.Read(samples, 0, samples.Length, deadline.Token);
-                    if (count == 0) break;
-                    decoded += count;
-                }
+                decoder.SeekRawForProbe(Math.Max(0, duration - 0.5), deadline.Token);
+                long decodedFrames = decoder.DecodeRawFramesToEof(deadline.Token);
                 deadline.Token.ThrowIfCancellationRequested();
-                if (decoded == 0) throw new PlaybackException(PlaybackError.ReadFailed);
+                if (decodedFrames <= 0) throw new PlaybackException(PlaybackError.ReadFailed);
                 return duration;
             }
-        }).ConfigureAwait(false);
+        }, deadline.Token).ConfigureAwait(false);
     }
 }

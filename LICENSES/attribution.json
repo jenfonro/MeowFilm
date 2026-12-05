@@ -17,7 +17,6 @@
     "Microsoft.Graphics.Win2D": ["Win2D-MIT.txt"],
     "Microsoft.Web.WebView2": ["WebView2-LICENSE.txt", "WebView2-NOTICE.txt"],
     "Microsoft.WindowsAppSDK": ["WindowsAppSDK-LICENSE.txt", "WindowsAppSDK-NOTICE.txt"],
-    "NAudio.Core": ["NAudio-MIT.txt"], "NAudio.Wasapi": ["NAudio-MIT.txt"],
     "Net.Codecrete.QrCodeGenerator": ["qr-code-generator-LICENSE.txt"],
     "SkiaSharp": ["SkiaSharp-MIT.txt", "SkiaSharp-THIRD-PARTY-NOTICES.txt"],
     "ZXing.Net": ["Apache-2.0.txt"]

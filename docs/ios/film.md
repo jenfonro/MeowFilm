@@ -1,6 +1,6 @@
 # iOS 影视
 
-`MeowFilmFeature` 持有影视目录模型、豆瓣首页适配、搜索、原生收藏、播放快照模型和 UIKit 页面。App 在 `MeowfilmAssembly.filmSources` 装配首页数据源，并通过 `FilmPlaybackTransport` 借用唯一 RuntimeSession 的 film 业务；智能播放会话、业务缓存与新增播放资料由 Node 持有，具体见[影视播放契约](../runtime/film-playback.md)。原生媒体复用共享 MeowPlayback／VideoKernel，不依赖音乐业务模块。页面请求遵守[共同契约](../common/pages/data-requests.md)。规则、猫源和视频源设置见[影视设置](film-settings.md)；管理清单已接入影视搜索，侧边栏中的视频源行仅用于列表展示，尚不作为源内容首页或独立搜索入口。
+`MeowFilmFeature` 持有影视目录模型、豆瓣首页适配、搜索、原生收藏、播放快照模型和 UIKit 页面。App 在 `MeowfilmAssembly.filmSources` 装配首页数据源，并通过 `FilmPlaybackTransport` 借用唯一 RuntimeSession 的 film 业务；智能播放会话、业务缓存与新增播放资料由 Node 持有，具体见[影视播放契约](../runtime/film-playback.md)。原生媒体复用共享 `MeowPlayback`／`KSPlayer`（或可选 `MeowAetherKernel`），不依赖音乐业务模块。页面请求遵守[共同契约](../common/pages/data-requests.md)。规则、猫源和视频源设置见[影视设置](film-settings.md)；管理清单已接入影视搜索，侧边栏中的视频源行仅用于列表展示，尚不作为源内容首页或独立搜索入口。
 
 ## 首页和数据源
 
@@ -32,9 +32,9 @@
 
 `MeowfilmAssembly.makeFilmPlayback` 直接消费条目携带的非空 `FilmEntry`（`targetId = "work:<sessionKey>"`）或搜索上下文的 `FilmPlaybackRequest`（`entry` 与可选活跃 `searchReference`）；缺少有效 `targetId` 明确失败，不按旧条目 provider／ID 补造目标。运行器内部按 `entry` 建立或复用关键字固定会话，活跃 `searchReference` 仅用于同步同词搜索游标、已匹配成员及跨词附加展示项。
 
-`FilmPlaybackModel`／`MeowfilmFilmMedia` 将 Node `play.resolve` 返回的 `occurrenceId`、`candidateId` 和标准 `play` 包交给共享 MeowPlayback 的两阶段 prepare／commit；客户端按地址顺序消费字符串、`[label,url,...]`、`name`／`url` 或 `name`／`playUrl` 地址描述及标签到 URL 映射，并将 `headers` 直接交给原生内核请求。播放状态来自实际内核输出，不用本地计时模拟。`MeowPlayback` 内部仍用 `PlayAttempt` 与 `PlaybackVideoMediaLease` 管理原生引擎、轨道和关闭；这些是播放器内部身份，不是 Node `film.play.*` 请求或媒体资源回执。默认主核 `MeowVideoKernel` 基于锁定 FFmpeg 8.1.2 与自研异步 VideoToolbox／`AVSampleBufferDisplayLayer`／实时 SPSC 音频管线，可选 `MeowAetherKernel` 保留相同的 prepare、实际首帧、命令及关闭协议，具体选择与回退见下文。核心关闭等待真实输入、解码、轨道、音频与渲染工作退出。直连输入的 HTTP headers／Cookie 通过每实例内核选项注入。Node 拥有作品会话、取址与当前 occurrence，不持有平台媒体字节资源授权，见[共同原生播放契约](../common/film/playback.md)。影片收藏由稳定 `FilmLibrary` 经 `FilmFavoriteRepository`（`film.library.v1` revision）持久化于共享表 `film_favorites`；重复主键或非法列值按存储损坏拒绝并保留原库行，它与 Node 持有的历史／人工匹配／屏蔽／偏好库及音乐曲库各自独立。
+`FilmPlaybackModel`／`FilmPlaybackMedia` 将 Node `play.resolve` 返回的 `occurrenceId`、`candidateId` 和标准 `play` 包交给共享 `MeowPlayback`（`VideoPlaybackCoordinator`）的两阶段 prepare／commit；客户端按地址顺序消费字符串、`[label,url,...]`、`name`／`url` 或 `name`／`playUrl` 地址描述及标签到 URL 映射，并将 `header` 与 `headers` 经 `PlaybackHTTPHeaderPolicy` 归一化合并后直接交给原生内核请求。播放状态来自实际内核输出，不用本地计时模拟。`MeowPlayback` 内部仍用 `PlayAttempt` 与 `PlaybackVideoMediaLease` 管理原生引擎、轨道和关闭；这些是播放器内部身份，不是 Node `film.play.*` 请求或媒体资源回执。默认主核 `KSPlayer`（`KSPlayerVideoSession`）基于锁定 Core-only `KSPlayer` + 静态 FFmpeg 8.1.2（含 `libavfilter`）与内置原生 `AssParse`+`PGS` 字幕容器，可选 `MeowAetherKernel` 保留相同的 prepare、实际首帧、命令及关闭协议，具体选择与回退见下文。核心关闭等待真实输入、解码、轨道、音频与渲染工作退出。直连输入的 HTTP headers／Cookie 通过每实例内核选项注入；首帧提交后流式 Seek 失败或取消锁定 `confirmedPosition` 并单次报错，不触发 `smart` 换源。Node 拥有作品会话、取址与当前 occurrence，不持有平台媒体字节资源授权，见[共同原生播放契约](../common/film/playback.md)。影片收藏由稳定 `FilmLibrary` 经 `FilmFavoriteRepository`（`film.library.v1` revision）持久化于共享表 `film_favorites`；重复主键或非法列值按存储损坏拒绝并保留原库行，它与 Node 持有的历史／人工匹配／屏蔽／偏好库及音乐曲库各自独立。
 
-视频定位能力由对应 session 经 `PlaybackVideoDecoding → PlaybackController` 透传：原生主核准备后的有限 HLS／DASH 时间线使用实际探测到的 demuxer 时间定位能力，不要求主清单支持 HTTP Range；普通 progressive 输入使用核心的字节定位能力。Aether 使用真实引擎的 `canSeek`，候选回退后改为透传实际原生主核能力。未准备、失败或已撤销的 session 不接受 seek，已知时长不等于可定位。不按 URL 后缀或调用方 format hint 推断能力，也不新增 live／DVR 时间线支持。
+视频定位能力由对应 session 经 `PlaybackVideoDecoding → VideoPlaybackCoordinator` 透传：`KSPlayer` 准备后的有限 HLS／DASH 时间线使用实际探测到的 demuxer 时间定位能力，不要求主清单支持 HTTP Range；普通 progressive 输入使用核心的字节定位能力。Aether 使用真实引擎的 `canSeek`，候选回退后改为透传实际 `KSPlayer` 主核能力。未准备、失败或已撤销的 session 不接受 seek，已知时长不等于可定位。不按 URL 后缀或调用方 format hint 推断能力，也不新增 live／DVR 时间线支持。
 
 媒体准备或播放失败由 iOS 原生 owner 按实际错误更新页面状态，不发送 `media.failed` 或 `media.started` 回执。同一 `play` 包内的多个地址按顺序交给原生媒体 owner 尝试；包内地址均失败后，仅 `smart` 模式使用当前 occurrence 对应的 `candidateId` 发起新的智能 `play.resolve`，`direct` 模式保留错误供用户重试。底层过程中间错误不伪装为 Node 的媒体反馈。客户端仍以内部 `PlayAttempt` 管理引擎命令和取消，但跨端业务协议以 Node 的 `occurrenceId`／`candidateId` 为准。
 
@@ -68,7 +68,7 @@ iOS 影视只使用共享原生媒体 owner，不提供外部播放器入口、U
 
 ## 内核选择与候选回退
 
-先由 Node 返回 occurrence、候选身份和标准播放包，再由原生播放器选择地址内的媒体输入并按设置使用内核；不让用户退出播放页或重新匹配取址。首选原生内核（`native`）／AetherEngine（`aether`）的选择、生效时机与倍率校正见[播放器设置](film-settings.md#播放器设置)。`PlaybackVideoEvent` 携带实际 `engine`、`chapters`、`tracks`、缓冲、分辨率与诊断遥测，`MeowfilmFilmMedia` 投影为 `FilmMediaState`，播放页与 `--debug` 据此反映真实运行态。
+先由 Node 返回 occurrence、候选身份和标准播放包，再由原生播放器选择地址内的媒体输入并按设置使用内核；不让用户退出播放页或重新匹配取址。首选 `KSPlayer`（`ksplayer`）／AetherEngine（`aether`）的选择、生效时机与倍率校正见[播放器设置](film-settings.md#播放器设置)。`PlaybackVideoEvent` 携带实际 `engine`、`chapters`、`tracks`、缓冲、分辨率与诊断遥测，`FilmPlaybackMedia` 投影为 `FilmMediaState`，播放页与 `--debug` 据此反映真实运行态。
 
 `makePlaybackVideoDecoder(engine:)` 直接返回对应主核（`VideoSession`）或可选核（`AetherVideoSession`），不再使用多层包装视图壳。未提交阶段的 `.unsupportedFormat` 一次 Aether → 原生内核回退由 `PlaybackVideoLease.play(...)` 显式编排：覆盖 prepare、提交位置对齐或首帧渲染阶段；先记录 `film-playback` 的 `decoder.fallback` 结构化日志，撤出旧视图并等待 Aether 本地排空（`closeLocal()`），再为同一业务 occurrence 创建原生主核，按最新 donor 位置重新对齐、渲染首帧与提交。回退只发生在原生播放器内部，不触发第二次 `play.resolve`，也不产生 Node 侧的 `media.failed`／`media.started`／release 回执。
 

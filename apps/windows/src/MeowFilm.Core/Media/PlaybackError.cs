@@ -1,4 +1,4 @@
-namespace MeowFilm.Media;
+namespace MeowFilm.Core.Media;
 
 /// <summary>Stable, non-sensitive contract codes. Native messages are never exposed.</summary>
 public static class PlaybackError
@@ -49,7 +49,6 @@ public static class PlaybackError
     public const string DispatcherUnavailable = "MEDIA_DISPATCHER_UNAVAILABLE";
     public const string WrongThread = "MEDIA_WRONG_THREAD";
     public const string Disposed = "MEDIA_DISPOSED";
-    public const string Superseded = "MEDIA_SUPERSEDED";
 
     public const string FilmFormatUnsupported = "FILM_FORMAT_UNSUPPORTED";
     public const string FilmEncryptionUnsupported = "FILM_ENCRYPTION_UNSUPPORTED";
@@ -65,5 +64,6 @@ public sealed class PlaybackException : Exception
 {
     public string Code { get; }
 
-    internal PlaybackException(string code) : base(code) => Code = code;
+    public PlaybackException(string code, Exception? innerException = null)
+        : base(code, innerException) => Code = code;
 }

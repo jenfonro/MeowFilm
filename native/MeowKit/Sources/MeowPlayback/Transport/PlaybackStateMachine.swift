@@ -48,6 +48,7 @@ struct PlaybackStateMachine {
     }
 
     private(set) var snapshot = PlaybackSnapshot()
+    private(set) var position: TimeInterval = 0
     private(set) var title = ""
     private(set) var error: Error?
     private(set) var attempt: PlayAttempt?
@@ -131,6 +132,7 @@ struct PlaybackStateMachine {
         let token = UUID()
         attempt = PlayAttempt(id: token, owner: owner, resourceID: resourceID)
         snapshot = PlaybackSnapshot(owner: owner, resourceID: resourceID, phase: .preparing)
+        position = 0
         self.title = title
         error = nil
         wantsPlayback = autoplay
@@ -173,7 +175,7 @@ struct PlaybackStateMachine {
         guard accepts(token) else { return }
         snapshot.duration = Self.validDuration(duration)
         if let duration = snapshot.duration {
-            snapshot.position = min(snapshot.position, duration)
+            position = min(position, duration)
         }
     }
 
@@ -294,13 +296,20 @@ struct PlaybackStateMachine {
             return
         }
         finishOutstandingSeek(.completed, actualPosition: actualPosition)
-        snapshot.position = boundedPosition(actualPosition)
-        if let duration = snapshot.duration, snapshot.position >= duration {
+        self.position = boundedPosition(actualPosition)
+        if let duration = snapshot.duration, self.position >= duration {
             end(generation: seek.generation, naturally: true)
         } else {
             updatePendingPhase()
         }
         recordProgress(discontinuity: true)
+    }
+
+    mutating func failSeek(_ seek: Seek, outcome: PlaybackSeekResult.Outcome = .failed) {
+        guard acceptsSeek(seek) else { return }
+        finishOutstandingSeek(outcome)
+        updatePendingPhase()
+        recordProgress(force: true, discontinuity: true)
     }
 
     mutating func seekTimedOut(generation token: UUID, id: UUID) {
@@ -311,11 +320,11 @@ struct PlaybackStateMachine {
     mutating func progress(generation token: UUID, position: TimeInterval) {
         guard accepts(token), isReady, snapshot.phase != .ended, position.isFinite, position >= 0,
               outstandingSeek == nil else { return }
-        snapshot.position = boundedPosition(position)
+        self.position = boundedPosition(position)
         recordProgress()
     }
 
-    /// Observes native output state forwarded by PlaybackController.
+    /// Observes native output state forwarded by the playback coordinator.
     /// Preparation/seek/interruption pauses do not overwrite user intent.
     mutating func transport(generation token: UUID, state: ObservedTransport, rate: Double = 1) {
         guard accepts(token), isReady, outstandingSeek == nil,
@@ -353,7 +362,7 @@ struct PlaybackStateMachine {
         guard accepts(token), isReady, outstandingSeek == nil,
               rate.isFinite, rate > 0, rate != acceptedRate,
               position.isFinite, position >= 0 else { return }
-        snapshot.position = boundedPosition(position)
+        self.position = boundedPosition(position)
         acceptedRate = rate
         recordProgress(discontinuity: true)
     }
@@ -411,7 +420,7 @@ struct PlaybackStateMachine {
         }
         // The UI may settle at the end, but its immutable event retains the
         // actually observed media position, not a synthesized full duration.
-        if let duration = snapshot.duration { snapshot.position = duration }
+        if let duration = snapshot.duration { self.position = duration }
         return true
     }
 
@@ -460,7 +469,7 @@ struct PlaybackStateMachine {
     private mutating func record(_ kind: PlaybackEvent.Kind, discontinuity: Bool = false) {
         guard let attempt else { return }
         events.append(PlaybackEvent(attempt: attempt, kind: kind, snapshot: snapshot,
-                                    wantsPlayback: wantsPlayback, error: error,
+                                    position: position, wantsPlayback: wantsPlayback, error: error,
                                     rate: acceptedRate, discontinuity: discontinuity))
     }
 
@@ -477,9 +486,9 @@ struct PlaybackStateMachine {
     }
 
     private mutating func recordProgress(force: Bool = false, discontinuity: Bool = false) {
-        if !force, !discontinuity, let lastProgress, lastProgress.position == snapshot.position,
+        if !force, !discontinuity, let lastProgress, lastProgress.position == position,
            lastProgress.duration == snapshot.duration { return }
-        lastProgress = (snapshot.position, snapshot.duration)
+        lastProgress = (position, snapshot.duration)
         record(.progress, discontinuity: discontinuity)
     }
 

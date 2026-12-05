@@ -20,7 +20,7 @@ final class PlaybackSystemSession {
     private let audioSession = AVAudioSession.sharedInstance()
     private nonisolated let audioOperations = PlaybackAudioSessionOperations()
     private let onAudioChange: @MainActor () -> Void
-    private var audioRevision = UUID()
+    private var logCategory: DebugLogCategory = .musicPlayback
     private var activation: Task<NativePlaybackError?, Never>?
     private var deactivation: Task<NativePlaybackError?, Never>?
     private nonisolated let notificationObservers = PlaybackObservationScope()
@@ -36,32 +36,8 @@ final class PlaybackSystemSession {
     private var outputObservationID: UUID?
     private var navigation = PlaybackNavigationRoutes()
     private var playPause: PlaybackPlayPauseRoute?
-    private var playPauseRevision: UUID?
     private nonisolated(unsafe) var generation: UUID?
     private var notificationGeneration: UUID?
-
-    /// Thread-safe fence mirrored for non-main remote command validation without `DispatchQueue.main.sync`.
-    private let commandFence = CommandFence()
-
-    private final class CommandFence: @unchecked Sendable {
-        private let lock = NSLock()
-        private nonisolated(unsafe) var generation: UUID?
-        private var playPauseRevision: UUID?
-
-        func update(generation: UUID?, playPauseRevision: UUID?) {
-            lock.lock()
-            self.generation = generation
-            self.playPauseRevision = playPauseRevision
-            lock.unlock()
-        }
-
-        func matches(generation expectedGeneration: UUID, playPauseRevision expectedPlayPause: UUID?) -> Bool {
-            lock.lock(); defer { lock.unlock() }
-            guard generation == expectedGeneration else { return false }
-            if let expectedPlayPause { return playPauseRevision == expectedPlayPause }
-            return true
-        }
-    }
 
     private struct PublishedNowPlaying {
         let attemptID: UUID
@@ -76,7 +52,6 @@ final class PlaybackSystemSession {
     private var artworkData: Data?
     private var artwork: MPMediaItemArtwork?
     private nonisolated(unsafe) var artworkDecodeTask: Task<Void, Never>?
-    private var artworkDecodeGeneration = UUID()
     private var publishedNowPlaying: PublishedNowPlaying?
     private var lastNowPlayingInfo: [String: Any]?
     private nonisolated(unsafe) var hasPublishedNowPlaying = false
@@ -97,28 +72,19 @@ final class PlaybackSystemSession {
         self.onOutputUnavailable = onOutputUnavailable
     }
 
-    private func setFencedState(generation: UUID?, playPauseRevision: UUID?) {
-        commandFence.update(generation: generation, playPauseRevision: playPauseRevision)
-    }
-
-    nonisolated private func matchesFence(generation: UUID, playPauseRevision: UUID? = nil) -> Bool {
-        commandFence.matches(generation: generation, playPauseRevision: playPauseRevision)
-    }
-
-    func beginSession(generation: UUID) {
-        audioRevision = UUID(); activation = nil; deactivation = nil; lastError = nil
+    func beginSession(generation: UUID, owner: String = "music") {
+        logCategory = owner == "film" ? .filmPlayback : .musicPlayback
+        activation = nil; deactivation = nil; lastError = nil
         self.generation = nil
-        setFencedState(generation: nil, playPauseRevision: nil)
         notificationObservers.cancel()
         commandObservers.cancel()
         navigationObservers.cancel()
         playPauseObservers.cancel()
         navigation = PlaybackNavigationRoutes()
-        playPause = nil; playPauseRevision = nil
+        playPause = nil
         cancelArtworkDecode(); artworkData = nil; artwork = nil
         publishedNowPlaying = nil; lastNowPlayingInfo = nil; hasPublishedNowPlaying = false; lastCanSeek = false
         self.generation = generation
-        setFencedState(generation: generation, playPauseRevision: nil)
         refreshOutputObservation()
         notificationGeneration = generation
         installNotifications(generation: generation)
@@ -156,21 +122,24 @@ final class PlaybackSystemSession {
         notificationObservers.cancel()
     }
 
-    func activate() -> Task<NativePlaybackError?, Never> {
+    func activate(owner: String? = nil) -> Task<NativePlaybackError?, Never> {
+        if let owner {
+            logCategory = owner == "film" ? .filmPlayback : .musicPlayback
+        }
         if let activation { return activation }
         deactivation = nil
-        let revision = UUID(); audioRevision = revision
+        let category = logCategory
         let operation = audioOperations.enqueue(active: true)
         let task = Task { [weak self] in
             let failure = await operation.value
-            guard let self, self.audioRevision == revision else { return failure }
+            guard let self else { return failure }
             self.activation = nil
             self.isActive = failure == nil
             if failure == nil {
                 self.lastError = nil
-                DebugRuntime.log(.musicPlayback, sub: "system.session", event: "activate.ok", level: .debug)
+                DebugRuntime.log(category, sub: "system.session", event: "activate.ok", level: .debug)
             } else {
-                DebugRuntime.log(.musicPlayback, sub: "system.session", event: "activate.failed", level: .warn,
+                DebugRuntime.log(category, sub: "system.session", event: "activate.failed", level: .warn,
                                  data: .object(["error": .optional(failure?.localizedDescription)]))
             }
             self.onAudioChange()
@@ -183,15 +152,15 @@ final class PlaybackSystemSession {
     @discardableResult
     func deactivate() -> Task<NativePlaybackError?, Never> {
         if let deactivation { return deactivation }
-        let revision = UUID(); audioRevision = revision
         activation = nil; isActive = false
+        let category = logCategory
         let operation = audioOperations.enqueue(active: false)
         let task = Task { [weak self] in
             let failure = await operation.value
-            guard let self, self.audioRevision == revision else { return failure }
+            guard let self else { return failure }
             self.deactivation = nil
             self.lastError = failure
-            DebugRuntime.log(.musicPlayback, sub: "system.session", event: "deactivate", level: .debug,
+            DebugRuntime.log(category, sub: "system.session", event: "deactivate", level: .debug,
                              data: .object(["ok": .bool(failure == nil)]))
             self.onAudioChange()
             return failure
@@ -201,14 +170,14 @@ final class PlaybackSystemSession {
     }
 
     private func audioWasLost() {
-        audioRevision = UUID(); activation = nil; deactivation = nil; isActive = false
+        activation = nil; deactivation = nil; isActive = false
         // Do NOT call AVAudioSession.setActive(false) during a system interruption;
         // mark local tracking inactive so the next resume/activation reacquires cleanly.
         audioOperations.markExternallyDeactivated()
     }
 
     func update(
-        snapshot: PlaybackSnapshot, attempt: PlayAttempt?, metadata: PlaybackNowPlayingMetadata?,
+        snapshot: PlaybackSnapshot, position: Double, attempt: PlayAttempt?, metadata: PlaybackNowPlayingMetadata?,
         rate: Float, canSeek: Bool,
         navigation: PlaybackNavigationRoutes, playPause: PlaybackPlayPauseRoute?,
         showsNowPlaying: Bool = true,
@@ -217,6 +186,7 @@ final class PlaybackSystemSession {
         guard let attempt, attempt.id == generation,
               snapshot.owner == attempt.owner, snapshot.resourceID == attempt.resourceID,
               snapshot.phase != .idle, snapshot.phase != .failed else { return }
+        logCategory = attempt.owner == "film" ? .filmPlayback : .musicPlayback
         if lastCanSeek != canSeek {
             lastCanSeek = canSeek
             MPRemoteCommandCenter.shared().changePlaybackPositionCommand.isEnabled = canSeek
@@ -243,13 +213,13 @@ final class PlaybackSystemSession {
            last.effectiveRate == effectiveRate {
             let expectedPosition = last.elapsedPosition + Double(last.effectiveRate) * max(0, now - last.publishedUptime)
             let tolerance = effectiveRate == 0 ? 0.01 : 1.0
-            if abs(snapshot.position - expectedPosition) <= tolerance {
+            if abs(position - expectedPosition) <= tolerance {
                 return
             }
         }
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: metadata.title,
-            MPNowPlayingInfoPropertyElapsedPlaybackTime: snapshot.position,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: position,
             MPNowPlayingInfoPropertyPlaybackRate: effectiveRate,
             MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0
         ]
@@ -272,7 +242,7 @@ final class PlaybackSystemSession {
             metadata: metadata,
             duration: snapshot.duration,
             effectiveRate: effectiveRate,
-            elapsedPosition: snapshot.position,
+            elapsedPosition: position,
             publishedUptime: now
         )
         DebugUIMetrics.shared.increment("nowPlaying.writes")
@@ -284,18 +254,15 @@ final class PlaybackSystemSession {
     private func cancelArtworkDecode() {
         artworkDecodeTask?.cancel()
         artworkDecodeTask = nil
-        artworkDecodeGeneration = UUID()
     }
 
     private func scheduleArtworkDecode(_ data: Data, sessionGeneration: UUID) {
-        let decodeGeneration = artworkDecodeGeneration
         artworkDecodeTask = Task { [weak self] in
             let cgImage = await Task.detached(priority: .utility) {
                 Self.decodeArtworkImage(data)
             }.value
             guard let self, !Task.isCancelled,
                   self.generation == sessionGeneration,
-                  self.artworkDecodeGeneration == decodeGeneration,
                   self.artworkData == data,
                   self.hasPublishedNowPlaying,
                   var current = self.lastNowPlayingInfo else { return }
@@ -361,11 +328,8 @@ final class PlaybackSystemSession {
     func updatePlayPause(_ route: PlaybackPlayPauseRoute?) {
         guard let generation else { return }
         let next = route?.attempt.id == generation ? route : nil
-        guard playPauseRevision == nil || playPause != next else { return }
+        guard playPause != next else { return }
         playPause = next
-        let revision = UUID()
-        playPauseRevision = revision
-        setFencedState(generation: generation, playPauseRevision: revision)
         playPauseObservers.cancel()
         let center = MPRemoteCommandCenter.shared()
         for (command, action) in [
@@ -374,7 +338,7 @@ final class PlaybackSystemSession {
         ] {
             command.isEnabled = true
             let target = command.addTarget { [weak self] _ in
-                self?.dispatchRemoteCommand(generation: generation, playPauseRevision: revision) { session in
+                self?.dispatchRemoteCommand(generation: generation) { session in
                     session.onCommand(action, generation, next)
                 } ?? .noSuchContent
             }
@@ -387,13 +351,12 @@ final class PlaybackSystemSession {
         let ownedMetadata = generation != nil
         generation = nil
         notificationGeneration = nil
-        setFencedState(generation: nil, playPauseRevision: nil)
         notificationObservers.cancel()
         commandObservers.cancel()
         navigationObservers.cancel()
         playPauseObservers.cancel()
         navigation = PlaybackNavigationRoutes()
-        playPause = nil; playPauseRevision = nil
+        playPause = nil
         cancelArtworkDecode()
         artworkData = nil; artwork = nil
         publishedNowPlaying = nil; lastNowPlayingInfo = nil; lastCanSeek = nil
@@ -434,7 +397,7 @@ final class PlaybackSystemSession {
                 guard let self, self.outputObservationID == id,
                       let raw = (notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? NSNumber)?.uintValue,
                       let reason = AVAudioSession.RouteChangeReason(rawValue: raw) else { return }
-                DebugRuntime.log(.musicPlayback, sub: "system.session", event: "route_change", level: .info,
+                DebugRuntime.log(self.logCategory, sub: "system.session", event: "route_change", level: .info,
                                  data: .object(["reason": .integer(Int64(raw))]))
                 if reason == .oldDeviceUnavailable {
                     self.onOutputUnavailable()
@@ -472,20 +435,13 @@ final class PlaybackSystemSession {
         }
     }
 
-    /// Executes synchronously when already on MainThread (normal iOS MediaPlayer delivery).
-    /// Never uses `DispatchQueue.main.sync` from off-main threads, eliminating deadlock risk.
     nonisolated private func dispatchRemoteCommand(
         generation expectedGeneration: UUID,
-        playPauseRevision expectedPlayPause: UUID? = nil,
         _ action: @escaping @MainActor (PlaybackSystemSession) -> Bool
     ) -> MPRemoteCommandHandlerStatus {
-        guard matchesFence(generation: expectedGeneration, playPauseRevision: expectedPlayPause) else {
-            return .noSuchContent
-        }
         if Thread.isMainThread {
             return MainActor.assumeIsolated {
-                guard self.generation == expectedGeneration,
-                      expectedPlayPause == nil || self.playPauseRevision == expectedPlayPause else {
+                guard self.generation == expectedGeneration else {
                     return .noSuchContent
                 }
                 return action(self) ? .success : .commandFailed
@@ -493,8 +449,7 @@ final class PlaybackSystemSession {
         }
         DispatchQueue.main.async { [weak self] in
             MainActor.assumeIsolated {
-                guard let self, self.generation == expectedGeneration,
-                      expectedPlayPause == nil || self.playPauseRevision == expectedPlayPause else { return }
+                guard let self, self.generation == expectedGeneration else { return }
                 _ = action(self)
             }
         }
@@ -507,7 +462,7 @@ final class PlaybackSystemSession {
                   let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
             switch type {
             case .began:
-                DebugRuntime.log(.musicPlayback, sub: "system.session", event: "interruption.began", level: .info)
+                DebugRuntime.log(session.logCategory, sub: "system.session", event: "interruption.began", level: .info)
                 session.audioWasLost()
                 session.onEvent(.interruptionBegan, generation)
             case .ended:
@@ -515,19 +470,19 @@ final class PlaybackSystemSession {
                 let rawOptions = (notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? NSNumber)?.uintValue ?? 0
                 let options = AVAudioSession.InterruptionOptions(rawValue: rawOptions)
                 let shouldResume = options.contains(.shouldResume)
-                DebugRuntime.log(.musicPlayback, sub: "system.session", event: "interruption.ended", level: .info,
+                DebugRuntime.log(session.logCategory, sub: "system.session", event: "interruption.ended", level: .info,
                                  data: .object(["shouldResume": .bool(shouldResume)]))
                 session.onEvent(.interruptionEnded(shouldResume: shouldResume), generation)
             @unknown default: break
             }
         }
         observe(AVAudioSession.mediaServicesWereLostNotification, generation: generation) { session, _ in
-            DebugRuntime.log(.musicPlayback, sub: "system.session", event: "media_services_lost", level: .warn)
+            DebugRuntime.log(session.logCategory, sub: "system.session", event: "media_services_lost", level: .warn)
             session.audioWasLost()
             session.onEvent(.mediaServicesReset, generation)
         }
         observe(AVAudioSession.mediaServicesWereResetNotification, generation: generation) { session, _ in
-            DebugRuntime.log(.musicPlayback, sub: "system.session", event: "media_services_reset", level: .warn)
+            DebugRuntime.log(session.logCategory, sub: "system.session", event: "media_services_reset", level: .warn)
             session.audioWasLost()
             session.onEvent(.mediaServicesReset, generation)
         }

@@ -11,7 +11,7 @@ import MeowPlayback
 // Translation and player/background visibility do not affect system metadata.
 @MainActor public final class MusicSystemMetadataCoordinator {
     private let model: MusicViewModel
-    private let playback: PlaybackController
+    private let playback: MusicPlaybackCoordinator
     private let appearance: MusicAppearancePreferencesStore
     private let favorites: MusicMiniPlayerFavorites
     private nonisolated let lifetime: Lifetime
@@ -44,7 +44,7 @@ import MeowPlayback
 
     /// Hold one per music product owner, alongside the same model, shared
     /// playback controller and appearance instance used by mini/player/settings.
-    public init(model: MusicViewModel, playback: PlaybackController,
+    public init(model: MusicViewModel, playback: MusicPlaybackCoordinator,
                 appearance: MusicAppearancePreferencesStore) {
         self.model = model; self.playback = playback; self.appearance = appearance
         self.lifetime = Lifetime(playback: playback, appearance: appearance)
@@ -176,7 +176,7 @@ import MeowPlayback
 
     @MainActor
     private final class Lifetime {
-        let playback: PlaybackController
+        let playback: MusicPlaybackCoordinator
         let appearance: MusicAppearancePreferencesStore
         var observations = Set<AnyCancellable>()
         var pendingUpdate: Task<Void, Never>?
@@ -185,7 +185,7 @@ import MeowPlayback
         var publishedAttempt: PlayAttempt?
         var publishedMetadata: PlaybackNowPlayingMetadata?
 
-        init(playback: PlaybackController, appearance: MusicAppearancePreferencesStore) {
+        init(playback: MusicPlaybackCoordinator, appearance: MusicAppearancePreferencesStore) {
             self.playback = playback
             self.appearance = appearance
         }

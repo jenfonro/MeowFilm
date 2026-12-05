@@ -1,4 +1,5 @@
 using MeowFilm.Core.Debug;
+using MeowFilm.Core.Media;
 using MeowFilm.Core.Runtime;
 using MeowFilm.Media;
 using MeowFilm.Threading;
@@ -25,14 +26,15 @@ internal sealed partial class FilmPlaybackSession : IAsyncDisposable
         internal readonly string OccurrenceId = occurrenceId;
         internal readonly string CandidateId = candidateId;
         internal readonly FilmSourceInfo SourceInfo = sourceInfo;
-        internal NativePlaybackScope? NativeScope;
         internal IReadOnlyList<FilmMediaChapter> Chapters = [];
+        internal double LastConfirmedPosition;
         internal bool Started, TerminalReported;
     }
 
     private const long ProgressIntervalMs = 2000;
     private readonly Func<bool, CancellationToken, Task<RuntimeConnection>> connectRuntime;
     private readonly FilmPlayback media;
+    private readonly FilmVideoSurface videoSurface;
     private readonly OwnerDispatcher dispatcher;
     private readonly IDisposable? leaseRegistration;
     private readonly object debugStateGate = new();
@@ -66,6 +68,7 @@ internal sealed partial class FilmPlaybackSession : IAsyncDisposable
     internal string ExecutionError { get; private set; } = "";
     private double rate = 1;
     private string? aspect;
+    private int progressQueued;
     private TaskCompletionSource browseChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     internal FilmPlaybackSession(FilmPlayback media,
@@ -74,7 +77,10 @@ internal sealed partial class FilmPlaybackSession : IAsyncDisposable
         this.media = media;
         this.connectRuntime = connectRuntime;
         dispatcher = OwnerDispatcher.Current;
-        media.PropertyChanged += MediaChanged;
+        videoSurface = new FilmVideoSurface();
+        media.AttachTarget(videoSurface);
+        media.StateChanged += MediaStateChangedHandler;
+        media.ProgressChanged += MediaProgressChangedHandler;
         media.Failed += MediaFailed;
         media.Ended += MediaEnded;
         if (DebugLog.IsEnabled)
@@ -109,14 +115,14 @@ internal sealed partial class FilmPlaybackSession : IAsyncDisposable
     }
 
     internal event EventHandler<string>? OperationFailed;
-    internal FrameworkElement? MediaView => media.VideoView;
+    internal FrameworkElement? MediaView => videoSurface;
     internal bool IsPlaying => HasOutput && !MediaPaused;
     internal bool IsBuffering => HasOutput && media.IsBuffering;
     internal bool HasOutput => current is { TerminalReported: false } input && HoldsNativeScope(input) && media.HasOutput;
     internal bool OwnsNativeMedia => current is { TerminalReported: false } input && HoldsNativeScope(input);
-    private bool HoldsNativeScope(Input input) => input.NativeScope is { } scope && media.Scope == scope;
+    private bool HoldsNativeScope(Input input) => media.Identity == input.OccurrenceId;
     private bool MediaPaused => media.IsPaused;
-    internal double Position => HasOutput ? media.PositionSeconds : 0;
+    internal double Position => HasOutput ? media.PositionSeconds : (current is { Started: true } input ? input.LastConfirmedPosition : 0);
     internal double Duration => HasOutput ? media.DurationSeconds : 0;
     internal double BufferedUntil => HasOutput ? media.BufferedUntilSeconds : 0;
     internal int VideoWidth => HasOutput ? media.VideoWidth : 0;
@@ -455,8 +461,8 @@ internal sealed partial class FilmPlaybackSession : IAsyncDisposable
         {
             if (expectedGeneration is { } generation &&
                 (generation != ownerGeneration || expectedIntent != intentGeneration)) return false;
-            if (current?.NativeScope is { } scope && media.Scope == scope)
-                await media.StopAsync(scope);
+            if (current is { } active && media.Identity == active.OccurrenceId)
+                await media.StopAsync(active.OccurrenceId);
             current = null;
             pending = null;
             NotifyMedia();
@@ -468,8 +474,8 @@ internal sealed partial class FilmPlaybackSession : IAsyncDisposable
     private void StopNativeOutput()
     {
         pendingPublication?.Cancel();
-        if (current?.NativeScope is { } scope && media.Scope == scope)
-            Track(media.StopAsync(scope), notifyError: false);
+        if (current is { } active && media.Identity == active.OccurrenceId)
+            Track(media.StopAsync(active.OccurrenceId), notifyError: false);
         current = null;
         pending = null;
         NotifyMedia();
@@ -550,7 +556,7 @@ internal sealed partial class FilmPlaybackSession : IAsyncDisposable
                         DebugLog.Info(DebugCategories.FilmPlayback, "session", "session.close",
                             new { sessionId = closingSnap.SessionId.ToString(), hadOutput = current is not null });
                     await ReleaseRuntime(FlushProgressLockedAsync);
-                    if (current?.NativeScope is { } scope && media.Scope == scope) await Drain(media.StopAsync(scope));
+                    if (current is { } active && media.Identity == active.OccurrenceId) await Drain(media.StopAsync(active.OccurrenceId));
                     if (snapshot is { } state && rpc is { } client && connection is { } activeConnection)
                         await ReleaseRuntime(() => client.ReleaseAsync(state.SessionId, token: activeConnection.Revoked));
                     pending = null; current = null; processingId = "";
@@ -614,7 +620,12 @@ internal sealed partial class FilmPlaybackSession : IAsyncDisposable
         }
         finally
         {
-            media.PropertyChanged -= MediaChanged; media.Failed -= MediaFailed; media.Ended -= MediaEnded;
+            media.StateChanged -= MediaStateChangedHandler;
+            media.ProgressChanged -= MediaProgressChangedHandler;
+            media.Failed -= MediaFailed;
+            media.Ended -= MediaEnded;
+            media.AttachTarget(null);
+            videoSurface.Dispose();
             control.Dispose();
             nativeWork.Dispose();
             lifecycle.Dispose();

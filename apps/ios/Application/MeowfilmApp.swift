@@ -56,6 +56,7 @@ final class MeowfilmAppDelegate: UIResponder, UIApplicationDelegate {
     }
 
     func applicationWillTerminate(_ application: UIApplication) {
+        assembly?.stopPlaybackForTerminate()
         debugHost?.shutdown(code: 0, clean: true)
     }
 

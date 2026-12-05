@@ -1,5 +1,5 @@
 using System.IO;
-using MeowFilm.Media;
+using MeowFilm.Core.Media;
 
 namespace MeowFilm.Capabilities.PlaybackCache;
 
@@ -11,6 +11,7 @@ internal sealed partial class MusicAudioFileCache
         private readonly TaskCompletionSource<(string Path, long Length)?> Available =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         private TaskCompletionSource changed = NewSignal();
+        private readonly ManualResetEventSlim dataSignal = new(false);
         private string? path;
         private string? publishedName;
         private string? leasedFinalName;
@@ -127,6 +128,7 @@ internal sealed partial class MusicAudioFileCache
             TaskCompletionSource previous;
             lock (bytesGate) { previous = changed; changed = NewSignal(); }
             previous.TrySetResult();
+            dataSignal.Set();
             ProgressChanged?.Invoke();
         }
 
@@ -146,12 +148,10 @@ internal sealed partial class MusicAudioFileCache
             }
         }
         private sealed class GrowingStream(PreparedFile owner, FileStream file, long length,
-            CancellationToken revoked) : Stream
+            CancellationToken revoked) : Stream, ICancellableMediaReadStream
         {
             private long position;
             private bool disposed;
-            private CancellationToken cachedToken;
-            private CancellationTokenSource? cachedLinked;
             public override bool CanRead => !disposed;
             public override bool CanSeek => !disposed;
             public override bool CanWrite => false;
@@ -167,73 +167,80 @@ internal sealed partial class MusicAudioFileCache
                 position = next;
                 return position;
             }
-            private CancellationToken GetLinkedToken(CancellationToken cancellationToken)
-            {
-                if (cachedLinked is null || cachedToken != cancellationToken)
-                {
-                    cachedLinked?.Dispose();
-                    cachedToken = cancellationToken;
-                    cachedLinked = cancellationToken.CanBeCanceled
-                        ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, revoked, owner.SourceToken)
-                        : CancellationTokenSource.CreateLinkedTokenSource(revoked, owner.SourceToken);
-                }
-                return cachedLinked.Token;
-            }
-            private int ReadAvailable(Span<byte> buffer, long available, CancellationToken readToken)
+            private int ReadAvailable(Span<byte> buffer, long available, CancellationToken cancellationToken)
             {
                 int count = (int)Math.Min(buffer.Length, Math.Min(available, length - position));
                 int read = RandomAccess.Read(file.SafeFileHandle, buffer[..count], position);
-                readToken.ThrowIfCancellationRequested(); owner.CheckSource();
+                cancellationToken.ThrowIfCancellationRequested();
+                revoked.ThrowIfCancellationRequested();
+                owner.CheckSource();
                 if (read <= 0) throw new IOException(PlaybackError.ReadTruncated);
                 position += read;
                 return read;
             }
-            public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+            public int Read(Span<byte> destination, CancellationToken cancellationToken)
             {
                 ObjectDisposedException.ThrowIf(disposed, this);
-                var readToken = GetLinkedToken(cancellationToken);
-                readToken.ThrowIfCancellationRequested(); owner.CheckSource();
-                if (buffer.Length == 0 || position == length) return ValueTask.FromResult(0);
-                long available;
-                lock (owner.bytesGate) available = owner.received - position;
-                return available > 0 ? ValueTask.FromResult(ReadAvailable(buffer.Span, available, readToken)) : WaitAndReadAsync(buffer, readToken);
-            }
-            private async ValueTask<int> WaitAndReadAsync(Memory<byte> buffer, CancellationToken readToken)
-            {
+                cancellationToken.ThrowIfCancellationRequested();
+                revoked.ThrowIfCancellationRequested();
+                owner.CheckSource();
+                if (destination.Length == 0 || position == length) return 0;
+
                 while (true)
                 {
-                    readToken.ThrowIfCancellationRequested(); owner.CheckSource();
-                    if (buffer.Length == 0 || position == length) return 0;
+                    cancellationToken.ThrowIfCancellationRequested();
+                    revoked.ThrowIfCancellationRequested();
+                    owner.CheckSource();
+                    long available;
+                    lock (owner.bytesGate)
+                    {
+                        available = owner.received - position;
+                        if (available <= 0) owner.dataSignal.Reset();
+                    }
+                    if (available > 0) return ReadAvailable(destination, available, cancellationToken);
+
+                    WaitHandle[] handles = cancellationToken.CanBeCanceled
+                        ? [owner.dataSignal.WaitHandle, cancellationToken.WaitHandle, revoked.WaitHandle, owner.SourceToken.WaitHandle]
+                        : [owner.dataSignal.WaitHandle, revoked.WaitHandle, owner.SourceToken.WaitHandle];
+                    WaitHandle.WaitAny(handles);
+                }
+            }
+            public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+            {
+                ObjectDisposedException.ThrowIf(disposed, this);
+                cancellationToken.ThrowIfCancellationRequested();
+                revoked.ThrowIfCancellationRequested();
+                owner.CheckSource();
+                if (buffer.Length == 0 || position == length) return 0;
+                while (true)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    revoked.ThrowIfCancellationRequested();
+                    owner.CheckSource();
                     long available;
                     Task signal;
                     lock (owner.bytesGate) { available = owner.received - position; signal = owner.changed.Task; }
-                    if (available > 0) return ReadAvailable(buffer.Span, available, readToken);
-                    await signal.WaitAsync(readToken).ConfigureAwait(false);
+                    if (available > 0) return ReadAvailable(buffer.Span, available, cancellationToken);
+                    using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, revoked, owner.SourceToken);
+                    await signal.WaitAsync(linked.Token).ConfigureAwait(false);
                 }
             }
             public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
                 ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
             public override int Read(byte[] buffer, int offset, int count) =>
-                throw new NotSupportedException("Use ReadAsync on GrowingStream.");
+                Read(buffer.AsSpan(offset, count), CancellationToken.None);
             public override void Flush() { }
             public override void SetLength(long value) => throw new NotSupportedException();
             public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
             protected override void Dispose(bool disposing)
             {
                 disposed = true;
-                if (disposing)
-                {
-                    cachedLinked?.Dispose();
-                    cachedLinked = null;
-                    file.Dispose();
-                }
+                if (disposing) file.Dispose();
                 base.Dispose(disposing);
             }
             public override async ValueTask DisposeAsync()
             {
                 disposed = true;
-                cachedLinked?.Dispose();
-                cachedLinked = null;
                 await file.DisposeAsync().ConfigureAwait(false);
                 GC.SuppressFinalize(this);
             }

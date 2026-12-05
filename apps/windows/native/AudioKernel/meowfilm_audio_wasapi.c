@@ -1,0 +1,845 @@
+#define MEOW_AUDIO_WASAPI_EXPORTS
+#define COBJMACROS
+
+#include "meowfilm_audio_wasapi.h"
+
+#include <audioclient.h>
+#include <audiopolicy.h>
+#include <avrt.h>
+#include <malloc.h>
+#include <mmdeviceapi.h>
+#include <process.h>
+#include <stdatomic.h>
+#include <stdlib.h>
+#include <string.h>
+#include <windows.h>
+
+#ifndef MEOW_AUDIO_WASAPI_BUILD_IDENTITY
+#define MEOW_AUDIO_WASAPI_BUILD_IDENTITY "dev"
+#endif
+
+#ifndef AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
+#define AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM 0x80000000
+#endif
+
+#ifndef AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY
+#define AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY 0x08000000
+#endif
+
+static const GUID MEOW_IID_IUnknown = {
+    0x00000000, 0x0000, 0x0000, { 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46 }
+};
+
+static const GUID MEOW_CLSID_MMDeviceEnumerator = {
+    0xBCDE0395, 0xE52F, 0x467C, { 0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E }
+};
+
+static const GUID MEOW_IID_IMMDeviceEnumerator = {
+    0xA95664D2, 0x9614, 0x4F35, { 0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6 }
+};
+
+static const GUID MEOW_IID_IMMNotificationClient = {
+    0x7991EEC9, 0x7E89, 0x4D85, { 0x83, 0x90, 0x6C, 0x70, 0x3C, 0xEC, 0x60, 0xC0 }
+};
+
+static const GUID MEOW_IID_IAudioClient = {
+    0x1CB9AD4C, 0xDBFA, 0x4C32, { 0xB1, 0x78, 0xC2, 0xF5, 0x68, 0xA7, 0x03, 0xB2 }
+};
+
+static const GUID MEOW_IID_IAudioClient2 = {
+    0x726778CD, 0xF60A, 0x4EDA, { 0x82, 0xDE, 0xE4, 0x76, 0x10, 0xCD, 0x78, 0xAA }
+};
+
+static const GUID MEOW_IID_IAudioRenderClient = {
+    0xF294ACFC, 0x3146, 0x4483, { 0xA7, 0xBF, 0xAD, 0xDC, 0xA7, 0xC2, 0x60, 0xE2 }
+};
+
+static const GUID MEOW_IID_IAudioClock = {
+    0xCD63314F, 0x3FBA, 0x4A1B, { 0x81, 0x2C, 0xEF, 0x96, 0x35, 0x87, 0x28, 0xE7 }
+};
+
+static const GUID MEOW_IID_ISimpleAudioVolume = {
+    0x87CE5498, 0x68D6, 0x44E5, { 0x92, 0x15, 0x6D, 0xA4, 0x7E, 0xF8, 0x83, 0xD8 }
+};
+
+static const GUID MEOW_IID_IAudioSessionControl = {
+    0xF4B1A599, 0x7266, 0x4319, { 0xA8, 0xCA, 0xE7, 0x0A, 0xCB, 0x11, 0xE8, 0xCD }
+};
+
+static const GUID MEOW_KSDATAFORMAT_SUBTYPE_IEEE_FLOAT = {
+    0x00000003, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71 }
+};
+
+static int meow_guid_eq(const GUID* a, const GUID* b) {
+    return memcmp(a, b, sizeof(GUID)) == 0;
+}
+
+static int64_t meow_unix_ms_now(void) {
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    ULARGE_INTEGER uli;
+    uli.LowPart = ft.dwLowDateTime;
+    uli.HighPart = ft.dwHighDateTime;
+    return (int64_t)((uli.QuadPart - 116444736000000000ULL) / 10000ULL);
+}
+
+uint32_t meow_audio_wasapi_abi_version(void) {
+    return MEOW_AUDIO_WASAPI_ABI_VERSION;
+}
+
+const char* meow_audio_wasapi_build_identity(void) {
+    return MEOW_AUDIO_WASAPI_BUILD_IDENTITY;
+}
+
+/* ---------------- CoreAudio Endpoint Monitor ---------------- */
+
+typedef struct meow_notification_client {
+    IMMNotificationClient iface;
+    atomic_long ref_count;
+    meow_audio_endpoint_callback callback;
+    void* user_data;
+} meow_notification_client;
+
+struct meow_audio_endpoint_monitor {
+    IMMDeviceEnumerator* enumerator;
+    meow_notification_client* client;
+    bool com_initialized;
+};
+
+static HRESULT STDMETHODCALLTYPE meow_nc_query_interface(
+    IMMNotificationClient* This,
+    REFIID riid,
+    void** ppvObject) {
+    if (!ppvObject) return E_POINTER;
+    if (meow_guid_eq(riid, &MEOW_IID_IUnknown) || meow_guid_eq(riid, &MEOW_IID_IMMNotificationClient)) {
+        *ppvObject = This;
+        This->lpVtbl->AddRef(This);
+        return S_OK;
+    }
+    *ppvObject = NULL;
+    return E_NOINTERFACE;
+}
+
+static ULONG STDMETHODCALLTYPE meow_nc_add_ref(IMMNotificationClient* This) {
+    meow_notification_client* self = (meow_notification_client*)This;
+    return (ULONG)atomic_fetch_add(&self->ref_count, 1) + 1u;
+}
+
+static ULONG STDMETHODCALLTYPE meow_nc_release(IMMNotificationClient* This) {
+    meow_notification_client* self = (meow_notification_client*)This;
+    ULONG next = (ULONG)atomic_fetch_sub(&self->ref_count, 1) - 1u;
+    if (next == 0u) {
+        free(self);
+    }
+    return next;
+}
+
+static HRESULT STDMETHODCALLTYPE meow_nc_on_device_state_changed(
+    IMMNotificationClient* This,
+    LPCWSTR pwstrDeviceId,
+    DWORD dwNewState) {
+    (void)dwNewState;
+    meow_notification_client* self = (meow_notification_client*)This;
+    if (self->callback) {
+        self->callback(MEOW_AUDIO_ENDPOINT_STATE_CHANGED, pwstrDeviceId, self->user_data);
+    }
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE meow_nc_on_device_added(
+    IMMNotificationClient* This,
+    LPCWSTR pwstrDeviceId) {
+    meow_notification_client* self = (meow_notification_client*)This;
+    if (self->callback) {
+        self->callback(MEOW_AUDIO_ENDPOINT_ADDED, pwstrDeviceId, self->user_data);
+    }
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE meow_nc_on_device_removed(
+    IMMNotificationClient* This,
+    LPCWSTR pwstrDeviceId) {
+    meow_notification_client* self = (meow_notification_client*)This;
+    if (self->callback) {
+        self->callback(MEOW_AUDIO_ENDPOINT_REMOVED, pwstrDeviceId, self->user_data);
+    }
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE meow_nc_on_default_device_changed(
+    IMMNotificationClient* This,
+    EDataFlow flow,
+    ERole role,
+    LPCWSTR pwstrDefaultDeviceId) {
+    if (flow == eRender && role == eMultimedia) {
+        meow_notification_client* self = (meow_notification_client*)This;
+        if (self->callback) {
+            self->callback(MEOW_AUDIO_ENDPOINT_DEFAULT_CHANGED, pwstrDefaultDeviceId, self->user_data);
+        }
+    }
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE meow_nc_on_property_value_changed(
+    IMMNotificationClient* This,
+    LPCWSTR pwstrDeviceId,
+    const PROPERTYKEY key) {
+    (void)This;
+    (void)pwstrDeviceId;
+    (void)key;
+    return S_OK;
+}
+
+static const IMMNotificationClientVtbl MEOW_NC_VTBL = {
+    meow_nc_query_interface,
+    meow_nc_add_ref,
+    meow_nc_release,
+    meow_nc_on_device_state_changed,
+    meow_nc_on_device_added,
+    meow_nc_on_device_removed,
+    meow_nc_on_default_device_changed,
+    meow_nc_on_property_value_changed
+};
+
+int32_t meow_audio_endpoint_monitor_create(
+    meow_audio_endpoint_callback callback,
+    void* user_data,
+    meow_audio_endpoint_monitor** out_monitor) {
+    if (!out_monitor) return E_POINTER;
+    *out_monitor = NULL;
+
+    meow_audio_endpoint_monitor* monitor = (meow_audio_endpoint_monitor*)calloc(1, sizeof(meow_audio_endpoint_monitor));
+    if (!monitor) return E_OUTOFMEMORY;
+
+    HRESULT com_hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    if (SUCCEEDED(com_hr)) {
+        monitor->com_initialized = true;
+    } else if (com_hr != RPC_E_CHANGED_MODE) {
+        free(monitor);
+        return (int32_t)com_hr;
+    }
+
+    HRESULT hr = CoCreateInstance(
+        &MEOW_CLSID_MMDeviceEnumerator,
+        NULL,
+        CLSCTX_ALL,
+        &MEOW_IID_IMMDeviceEnumerator,
+        (void**)&monitor->enumerator);
+    if (FAILED(hr) || !monitor->enumerator) {
+        meow_audio_endpoint_monitor_destroy(monitor);
+        return (int32_t)hr;
+    }
+
+    meow_notification_client* client = (meow_notification_client*)calloc(1, sizeof(meow_notification_client));
+    if (!client) {
+        meow_audio_endpoint_monitor_destroy(monitor);
+        return E_OUTOFMEMORY;
+    }
+    client->iface.lpVtbl = &MEOW_NC_VTBL;
+    atomic_init(&client->ref_count, 1L);
+    client->callback = callback;
+    client->user_data = user_data;
+    monitor->client = client;
+
+    hr = IMMDeviceEnumerator_RegisterEndpointNotificationCallback(monitor->enumerator, &client->iface);
+    if (FAILED(hr)) {
+        meow_audio_endpoint_monitor_destroy(monitor);
+        return (int32_t)hr;
+    }
+
+    *out_monitor = monitor;
+    return S_OK;
+}
+
+void meow_audio_endpoint_monitor_destroy(meow_audio_endpoint_monitor* monitor) {
+    if (!monitor) return;
+    if (monitor->enumerator && monitor->client) {
+        IMMDeviceEnumerator_UnregisterEndpointNotificationCallback(monitor->enumerator, &monitor->client->iface);
+    }
+    if (monitor->client) {
+        monitor->client->iface.lpVtbl->Release(&monitor->client->iface);
+        monitor->client = NULL;
+    }
+    if (monitor->enumerator) {
+        IMMDeviceEnumerator_Release(monitor->enumerator);
+        monitor->enumerator = NULL;
+    }
+    if (monitor->com_initialized) {
+        CoUninitialize();
+    }
+    free(monitor);
+}
+
+/* ---------------- Lock-Free SPSC + WASAPI Event Pump ---------------- */
+
+struct meow_audio_output {
+    uint32_t sample_rate;
+    uint32_t channels;
+    uint32_t ring_capacity_frames;
+    float* ring_buffer;
+
+    _Alignas(64) atomic_uint_fast64_t write_frames;
+    _Alignas(64) atomic_uint_fast64_t read_frames;
+
+    atomic_bool eof_marked;
+    atomic_bool playing_requested;
+    atomic_bool stop_requested;
+    atomic_bool volume_dirty;
+    atomic_uint_fast32_t requested_volume_bits;
+
+    _Alignas(64) atomic_uint_fast32_t state;
+    atomic_uint_fast32_t is_buffering;
+    atomic_uint_fast32_t first_frame_rendered;
+    atomic_int_fast32_t last_hresult;
+    atomic_uint_fast64_t underrun_count;
+    atomic_int_fast64_t last_underrun_unix_ms;
+    atomic_uint_fast64_t rendered_frames;
+    atomic_uint_fast64_t buffered_frames;
+    atomic_uint_fast64_t media_position_bits;
+    atomic_uint_fast64_t buffered_seconds_bits;
+
+    HANDLE state_event_handle;
+    HANDLE stop_event;
+    HANDLE sample_ready_event;
+    HANDLE render_thread;
+
+    wchar_t* device_id;
+    IAudioClient* audio_client;
+    IAudioRenderClient* render_client;
+    IAudioClock* audio_clock;
+    ISimpleAudioVolume* session_volume;
+    uint32_t buffer_frame_count;
+    uint64_t clock_frequency;
+    bool com_initialized;
+};
+
+static uint64_t meow_double_to_bits(double v) {
+    uint64_t bits = 0;
+    memcpy(&bits, &v, sizeof(bits));
+    return bits;
+}
+
+static double meow_bits_to_double(uint64_t bits) {
+    double v = 0.0;
+    memcpy(&v, &bits, sizeof(v));
+    return v;
+}
+
+static uint32_t meow_float_to_bits(float v) {
+    uint32_t bits = 0;
+    memcpy(&bits, &v, sizeof(bits));
+    return bits;
+}
+
+static float meow_bits_to_float(uint32_t bits) {
+    float v = 0.0f;
+    memcpy(&v, &bits, sizeof(v));
+    return v;
+}
+
+static void meow_signal_state_if_needed(
+    meow_audio_output* output,
+    uint32_t prev_state,
+    uint32_t prev_buffering,
+    uint32_t prev_first_frame) {
+    uint32_t cur_state = (uint32_t)atomic_load_explicit(&output->state, memory_order_acquire);
+    uint32_t cur_buffering = (uint32_t)atomic_load_explicit(&output->is_buffering, memory_order_acquire);
+    uint32_t cur_first = (uint32_t)atomic_load_explicit(&output->first_frame_rendered, memory_order_acquire);
+    if (output->state_event_handle &&
+        (cur_state != prev_state || cur_buffering != prev_buffering || cur_first != prev_first_frame)) {
+        SetEvent(output->state_event_handle);
+    }
+}
+
+static void meow_ring_read(meow_audio_output* output, float* dst, uint32_t frames) {
+    uint64_t r = atomic_load_explicit(&output->read_frames, memory_order_relaxed);
+    uint32_t cap = output->ring_capacity_frames;
+    uint32_t ch = output->channels;
+    uint32_t idx = (uint32_t)(r % cap);
+    uint32_t first = cap - idx;
+    if (first > frames) first = frames;
+    memcpy(dst, output->ring_buffer + (size_t)idx * ch, (size_t)first * ch * sizeof(float));
+    if (frames > first) {
+        memcpy(dst + (size_t)first * ch, output->ring_buffer, (size_t)(frames - first) * ch * sizeof(float));
+    }
+    atomic_store_explicit(&output->read_frames, r + frames, memory_order_release);
+}
+
+static unsigned __stdcall meow_render_thread_proc(void* arg) {
+    meow_audio_output* output = (meow_audio_output*)arg;
+    bool thread_com = SUCCEEDED(CoInitializeEx(NULL, COINIT_MULTITHREADED));
+    DWORD task_index = 0;
+    HANDLE mmcss = AvSetMmThreadCharacteristicsW(L"Audio", &task_index);
+
+    uint64_t silence_frames = 0;
+    uint32_t prev_state = (uint32_t)atomic_load_explicit(&output->state, memory_order_acquire);
+    uint32_t prev_buffering = (uint32_t)atomic_load_explicit(&output->is_buffering, memory_order_acquire);
+    uint32_t prev_first = (uint32_t)atomic_load_explicit(&output->first_frame_rendered, memory_order_acquire);
+
+    HANDLE waits[2] = { output->stop_event, output->sample_ready_event };
+
+    for (;;) {
+        DWORD wait_res = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+        if (wait_res == WAIT_OBJECT_0 || atomic_load_explicit(&output->stop_requested, memory_order_acquire)) {
+            break;
+        }
+        if (wait_res != WAIT_OBJECT_0 + 1) {
+            atomic_store_explicit(&output->last_hresult, (int32_t)HRESULT_FROM_WIN32(GetLastError()), memory_order_release);
+            atomic_store_explicit(&output->state, MEOW_AUDIO_STATE_FAILED, memory_order_release);
+            meow_signal_state_if_needed(output, prev_state, prev_buffering, prev_first);
+            break;
+        }
+
+        if (atomic_exchange_explicit(&output->volume_dirty, false, memory_order_acq_rel) && output->session_volume) {
+            float vol = meow_bits_to_float((uint32_t)atomic_load_explicit(&output->requested_volume_bits, memory_order_acquire));
+            ISimpleAudioVolume_SetMasterVolume(output->session_volume, vol, NULL);
+        }
+
+        UINT32 padding = 0;
+        HRESULT hr = IAudioClient_GetCurrentPadding(output->audio_client, &padding);
+        if (FAILED(hr)) {
+            atomic_store_explicit(&output->last_hresult, (int32_t)hr, memory_order_release);
+            atomic_store_explicit(&output->state,
+                hr == AUDCLNT_E_DEVICE_INVALIDATED ? MEOW_AUDIO_STATE_DEVICE_INVALIDATED : MEOW_AUDIO_STATE_FAILED,
+                memory_order_release);
+            meow_signal_state_if_needed(output, prev_state, prev_buffering, prev_first);
+            break;
+        }
+
+        UINT32 available = output->buffer_frame_count > padding ? (output->buffer_frame_count - padding) : 0;
+        if (available > 0) {
+            BYTE* raw_dst = NULL;
+            hr = IAudioRenderClient_GetBuffer(output->render_client, available, &raw_dst);
+            if (FAILED(hr)) {
+                atomic_store_explicit(&output->last_hresult, (int32_t)hr, memory_order_release);
+                atomic_store_explicit(&output->state,
+                    hr == AUDCLNT_E_DEVICE_INVALIDATED ? MEOW_AUDIO_STATE_DEVICE_INVALIDATED : MEOW_AUDIO_STATE_FAILED,
+                    memory_order_release);
+                meow_signal_state_if_needed(output, prev_state, prev_buffering, prev_first);
+                break;
+            }
+
+            float* dst = (float*)raw_dst;
+            uint64_t w = atomic_load_explicit(&output->write_frames, memory_order_acquire);
+            uint64_t r = atomic_load_explicit(&output->read_frames, memory_order_relaxed);
+            uint64_t ring_avail = w > r ? (w - r) : 0;
+            bool playing = atomic_load_explicit(&output->playing_requested, memory_order_acquire);
+            bool eof = atomic_load_explicit(&output->eof_marked, memory_order_acquire);
+
+            if (!playing) {
+                memset(dst, 0, (size_t)available * output->channels * sizeof(float));
+                silence_frames += available;
+            } else if (ring_avail >= available) {
+                meow_ring_read(output, dst, available);
+                atomic_store_explicit(&output->is_buffering, 0u, memory_order_release);
+                atomic_store_explicit(&output->first_frame_rendered, 1u, memory_order_release);
+            } else {
+                uint32_t copy_frames = (uint32_t)ring_avail;
+                if (copy_frames > 0) {
+                    meow_ring_read(output, dst, copy_frames);
+                    atomic_store_explicit(&output->first_frame_rendered, 1u, memory_order_release);
+                }
+                uint32_t zero_frames = available - copy_frames;
+                memset(dst + (size_t)copy_frames * output->channels, 0, (size_t)zero_frames * output->channels * sizeof(float));
+                silence_frames += zero_frames;
+
+                if (eof && ring_avail == 0) {
+                    IAudioRenderClient_ReleaseBuffer(output->render_client, available, 0);
+                    IAudioClient_Stop(output->audio_client);
+                    atomic_store_explicit(&output->is_buffering, 0u, memory_order_release);
+                    atomic_store_explicit(&output->buffered_frames, 0u, memory_order_release);
+                    atomic_store_explicit(&output->buffered_seconds_bits, meow_double_to_bits(0.0), memory_order_release);
+                    atomic_store_explicit(&output->state, MEOW_AUDIO_STATE_DRAINED, memory_order_release);
+                    meow_signal_state_if_needed(output, prev_state, prev_buffering, prev_first);
+                    prev_state = MEOW_AUDIO_STATE_DRAINED;
+                    prev_buffering = 0u;
+                    prev_first = (uint32_t)atomic_load_explicit(&output->first_frame_rendered, memory_order_acquire);
+                    continue;
+                } else {
+                    atomic_store_explicit(&output->is_buffering, 1u, memory_order_release);
+                    atomic_fetch_add_explicit(&output->underrun_count, 1u, memory_order_relaxed);
+                    atomic_store_explicit(&output->last_underrun_unix_ms, meow_unix_ms_now(), memory_order_release);
+                }
+            }
+
+            hr = IAudioRenderClient_ReleaseBuffer(output->render_client, available, 0);
+            if (FAILED(hr)) {
+                atomic_store_explicit(&output->last_hresult, (int32_t)hr, memory_order_release);
+                atomic_store_explicit(&output->state,
+                    hr == AUDCLNT_E_DEVICE_INVALIDATED ? MEOW_AUDIO_STATE_DEVICE_INVALIDATED : MEOW_AUDIO_STATE_FAILED,
+                    memory_order_release);
+                meow_signal_state_if_needed(output, prev_state, prev_buffering, prev_first);
+                break;
+            }
+        }
+
+        uint64_t w_now = atomic_load_explicit(&output->write_frames, memory_order_acquire);
+        uint64_t r_now = atomic_load_explicit(&output->read_frames, memory_order_relaxed);
+        uint64_t ring_now = w_now > r_now ? (w_now - r_now) : 0;
+        uint64_t total_buffered = ring_now + padding;
+        atomic_store_explicit(&output->buffered_frames, total_buffered, memory_order_release);
+        atomic_store_explicit(
+            &output->buffered_seconds_bits,
+            meow_double_to_bits((double)total_buffered / (double)output->sample_rate),
+            memory_order_release);
+
+        if (output->audio_clock && output->clock_frequency > 0) {
+            UINT64 dev_pos = 0;
+            if (SUCCEEDED(IAudioClock_GetPosition(output->audio_clock, &dev_pos, NULL))) {
+                double dev_frames = ((double)dev_pos * (double)output->sample_rate) / (double)output->clock_frequency;
+                double media_frames = dev_frames > (double)silence_frames ? (dev_frames - (double)silence_frames) : 0.0;
+                uint64_t rendered = (uint64_t)media_frames;
+                double media_sec = media_frames / (double)output->sample_rate;
+                atomic_store_explicit(&output->rendered_frames, rendered, memory_order_release);
+                atomic_store_explicit(&output->media_position_bits, meow_double_to_bits(media_sec), memory_order_release);
+            }
+        }
+
+        uint32_t cur_state = (uint32_t)atomic_load_explicit(&output->state, memory_order_acquire);
+        uint32_t cur_buffering = (uint32_t)atomic_load_explicit(&output->is_buffering, memory_order_acquire);
+        uint32_t cur_first = (uint32_t)atomic_load_explicit(&output->first_frame_rendered, memory_order_acquire);
+        if (cur_state != prev_state || cur_buffering != prev_buffering || cur_first != prev_first) {
+            if (output->state_event_handle) {
+                SetEvent(output->state_event_handle);
+            }
+            prev_state = cur_state;
+            prev_buffering = cur_buffering;
+            prev_first = cur_first;
+        }
+    }
+
+    if (mmcss) AvRevertMmThreadCharacteristics(mmcss);
+    if (thread_com) CoUninitialize();
+    return 0;
+}
+
+int32_t meow_audio_output_create(
+    uint32_t sample_rate,
+    uint32_t channels,
+    uint32_t ring_capacity_frames,
+    const wchar_t* display_name,
+    const wchar_t* icon_path,
+    void* state_event_handle,
+    meow_audio_output** out_output) {
+    if (!out_output) return E_POINTER;
+    *out_output = NULL;
+    if (sample_rate != 48000u || channels != 2u || ring_capacity_frames < 48000u) {
+        return E_INVALIDARG;
+    }
+
+    meow_audio_output* output = (meow_audio_output*)calloc(1, sizeof(meow_audio_output));
+    if (!output) return E_OUTOFMEMORY;
+
+    output->sample_rate = sample_rate;
+    output->channels = channels;
+    output->ring_capacity_frames = ring_capacity_frames;
+    output->state_event_handle = (HANDLE)state_event_handle;
+
+    size_t ring_bytes = (size_t)ring_capacity_frames * channels * sizeof(float);
+    output->ring_buffer = (float*)_aligned_malloc(ring_bytes, 64);
+    if (!output->ring_buffer) {
+        meow_audio_output_destroy(output);
+        return E_OUTOFMEMORY;
+    }
+    memset(output->ring_buffer, 0, ring_bytes);
+
+    atomic_init(&output->write_frames, 0u);
+    atomic_init(&output->read_frames, 0u);
+    atomic_init(&output->eof_marked, false);
+    atomic_init(&output->playing_requested, false);
+    atomic_init(&output->stop_requested, false);
+    atomic_init(&output->volume_dirty, false);
+    atomic_init(&output->requested_volume_bits, meow_float_to_bits(1.0f));
+    atomic_init(&output->state, MEOW_AUDIO_STATE_PAUSED);
+    atomic_init(&output->is_buffering, 0u);
+    atomic_init(&output->first_frame_rendered, 0u);
+    atomic_init(&output->last_hresult, S_OK);
+    atomic_init(&output->underrun_count, 0u);
+    atomic_init(&output->last_underrun_unix_ms, 0);
+    atomic_init(&output->rendered_frames, 0u);
+    atomic_init(&output->buffered_frames, 0u);
+    atomic_init(&output->media_position_bits, meow_double_to_bits(0.0));
+    atomic_init(&output->buffered_seconds_bits, meow_double_to_bits(0.0));
+
+    HRESULT com_hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    if (SUCCEEDED(com_hr)) {
+        output->com_initialized = true;
+    } else if (com_hr != RPC_E_CHANGED_MODE) {
+        meow_audio_output_destroy(output);
+        return (int32_t)com_hr;
+    }
+
+    IMMDeviceEnumerator* enumerator = NULL;
+    IMMDevice* device = NULL;
+    IAudioClient2* audio_client2 = NULL;
+    IAudioSessionControl* session_control = NULL;
+    LPWSTR raw_device_id = NULL;
+
+    HRESULT hr = CoCreateInstance(
+        &MEOW_CLSID_MMDeviceEnumerator,
+        NULL,
+        CLSCTX_ALL,
+        &MEOW_IID_IMMDeviceEnumerator,
+        (void**)&enumerator);
+    if (FAILED(hr)) goto fail;
+
+    hr = IMMDeviceEnumerator_GetDefaultAudioEndpoint(enumerator, eRender, eMultimedia, &device);
+    if (FAILED(hr)) goto fail;
+
+    if (SUCCEEDED(IMMDevice_GetId(device, &raw_device_id)) && raw_device_id) {
+        size_t len = wcslen(raw_device_id);
+        output->device_id = (wchar_t*)calloc(len + 1, sizeof(wchar_t));
+        if (output->device_id) {
+            memcpy(output->device_id, raw_device_id, (len + 1) * sizeof(wchar_t));
+        }
+        CoTaskMemFree(raw_device_id);
+    }
+
+    hr = IMMDevice_Activate(device, &MEOW_IID_IAudioClient, CLSCTX_ALL, NULL, (void**)&output->audio_client);
+    if (FAILED(hr)) goto fail;
+
+    if (SUCCEEDED(IAudioClient_QueryInterface(output->audio_client, &MEOW_IID_IAudioClient2, (void**)&audio_client2)) &&
+        audio_client2) {
+        AudioClientProperties props;
+        memset(&props, 0, sizeof(props));
+        props.cbSize = sizeof(props);
+        props.eCategory = AudioCategory_Media;
+        IAudioClient2_SetClientProperties(audio_client2, &props);
+        IAudioClient2_Release(audio_client2);
+        audio_client2 = NULL;
+    }
+
+    WAVEFORMATEXTENSIBLE fmt;
+    memset(&fmt, 0, sizeof(fmt));
+    fmt.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+    fmt.Format.nChannels = (WORD)channels;
+    fmt.Format.nSamplesPerSec = sample_rate;
+    fmt.Format.wBitsPerSample = 32;
+    fmt.Format.nBlockAlign = (WORD)(channels * sizeof(float));
+    fmt.Format.nAvgBytesPerSec = sample_rate * fmt.Format.nBlockAlign;
+    fmt.Format.cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
+    fmt.Samples.wValidBitsPerSample = 32;
+    fmt.dwChannelMask = 0x3u; /* SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT */
+    fmt.SubFormat = MEOW_KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
+
+    DWORD flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK |
+                  AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
+                  AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+    REFERENCE_TIME duration = 160 * 10000; /* 160 ms */
+
+    hr = IAudioClient_Initialize(
+        output->audio_client,
+        AUDCLNT_SHAREMODE_SHARED,
+        flags,
+        duration,
+        0,
+        &fmt.Format,
+        NULL);
+    if (FAILED(hr)) goto fail;
+
+    hr = IAudioClient_GetBufferSize(output->audio_client, &output->buffer_frame_count);
+    if (FAILED(hr)) goto fail;
+
+    hr = IAudioClient_GetService(output->audio_client, &MEOW_IID_IAudioRenderClient, (void**)&output->render_client);
+    if (FAILED(hr)) goto fail;
+
+    if (SUCCEEDED(IAudioClient_GetService(output->audio_client, &MEOW_IID_IAudioClock, (void**)&output->audio_clock)) &&
+        output->audio_clock) {
+        UINT64 freq = 0;
+        if (SUCCEEDED(IAudioClock_GetFrequency(output->audio_clock, &freq))) {
+            output->clock_frequency = freq;
+        }
+    }
+
+    IAudioClient_GetService(output->audio_client, &MEOW_IID_ISimpleAudioVolume, (void**)&output->session_volume);
+
+    if (SUCCEEDED(IAudioClient_GetService(output->audio_client, &MEOW_IID_IAudioSessionControl, (void**)&session_control)) &&
+        session_control) {
+        if (display_name && display_name[0] != L'\0') {
+            IAudioSessionControl_SetDisplayName(session_control, display_name, NULL);
+        }
+        if (icon_path && icon_path[0] != L'\0') {
+            IAudioSessionControl_SetIconPath(session_control, icon_path, NULL);
+        }
+        IAudioSessionControl_Release(session_control);
+        session_control = NULL;
+    }
+
+    output->stop_event = CreateEventW(NULL, TRUE, FALSE, NULL);
+    output->sample_ready_event = CreateEventW(NULL, FALSE, FALSE, NULL);
+    if (!output->stop_event || !output->sample_ready_event) {
+        hr = HRESULT_FROM_WIN32(GetLastError());
+        goto fail;
+    }
+
+    hr = IAudioClient_SetEventHandle(output->audio_client, output->sample_ready_event);
+    if (FAILED(hr)) goto fail;
+
+    output->render_thread = (HANDLE)_beginthreadex(NULL, 0, meow_render_thread_proc, output, 0, NULL);
+    if (!output->render_thread) {
+        hr = E_FAIL;
+        goto fail;
+    }
+
+    IMMDevice_Release(device);
+    IMMDeviceEnumerator_Release(enumerator);
+    *out_output = output;
+    return S_OK;
+
+fail:
+    if (device) IMMDevice_Release(device);
+    if (enumerator) IMMDeviceEnumerator_Release(enumerator);
+    meow_audio_output_destroy(output);
+    return (int32_t)hr;
+}
+
+const wchar_t* meow_audio_output_device_id(const meow_audio_output* output) {
+    return output ? output->device_id : NULL;
+}
+
+uint32_t meow_audio_output_write(
+    meow_audio_output* output,
+    const float* interleaved_frames,
+    uint32_t frame_count) {
+    if (!output || !interleaved_frames || frame_count == 0u) return 0u;
+    uint64_t w = atomic_load_explicit(&output->write_frames, memory_order_relaxed);
+    uint64_t r = atomic_load_explicit(&output->read_frames, memory_order_acquire);
+    uint64_t used = w > r ? (w - r) : 0u;
+    uint64_t free_frames = output->ring_capacity_frames > used ? (output->ring_capacity_frames - used) : 0u;
+    uint32_t to_write = frame_count < free_frames ? frame_count : (uint32_t)free_frames;
+    if (to_write == 0u) return 0u;
+
+    uint32_t cap = output->ring_capacity_frames;
+    uint32_t ch = output->channels;
+    uint32_t idx = (uint32_t)(w % cap);
+    uint32_t first = cap - idx;
+    if (first > to_write) first = to_write;
+    memcpy(output->ring_buffer + (size_t)idx * ch, interleaved_frames, (size_t)first * ch * sizeof(float));
+    if (to_write > first) {
+        memcpy(output->ring_buffer, interleaved_frames + (size_t)first * ch, (size_t)(to_write - first) * ch * sizeof(float));
+    }
+    atomic_store_explicit(&output->write_frames, w + to_write, memory_order_release);
+    return to_write;
+}
+
+void meow_audio_output_mark_eof(meow_audio_output* output) {
+    if (!output) return;
+    atomic_store_explicit(&output->eof_marked, true, memory_order_release);
+}
+
+int32_t meow_audio_output_start(meow_audio_output* output) {
+    if (!output || !output->audio_client) return E_INVALIDARG;
+    atomic_store_explicit(&output->playing_requested, true, memory_order_release);
+    atomic_store_explicit(&output->state, MEOW_AUDIO_STATE_PLAYING, memory_order_release);
+    HRESULT hr = IAudioClient_Start(output->audio_client);
+    if (FAILED(hr) && hr != AUDCLNT_E_NOT_STOPPED) {
+        atomic_store_explicit(&output->last_hresult, (int32_t)hr, memory_order_release);
+        atomic_store_explicit(&output->state, MEOW_AUDIO_STATE_FAILED, memory_order_release);
+        return (int32_t)hr;
+    }
+    if (output->state_event_handle) {
+        SetEvent(output->state_event_handle);
+    }
+    return S_OK;
+}
+
+int32_t meow_audio_output_pause(meow_audio_output* output) {
+    if (!output || !output->audio_client) return E_INVALIDARG;
+    atomic_store_explicit(&output->playing_requested, false, memory_order_release);
+    atomic_store_explicit(&output->state, MEOW_AUDIO_STATE_PAUSED, memory_order_release);
+    HRESULT hr = IAudioClient_Stop(output->audio_client);
+    if (FAILED(hr) && hr != AUDCLNT_E_NOT_STOPPED) {
+        atomic_store_explicit(&output->last_hresult, (int32_t)hr, memory_order_release);
+        return (int32_t)hr;
+    }
+    if (output->state_event_handle) {
+        SetEvent(output->state_event_handle);
+    }
+    return S_OK;
+}
+
+int32_t meow_audio_output_set_volume(meow_audio_output* output, float volume) {
+    if (!output) return E_INVALIDARG;
+    if (volume < 0.0f) volume = 0.0f;
+    if (volume > 1.0f) volume = 1.0f;
+    atomic_store_explicit(&output->requested_volume_bits, meow_float_to_bits(volume), memory_order_release);
+    atomic_store_explicit(&output->volume_dirty, true, memory_order_release);
+    return S_OK;
+}
+
+void meow_audio_output_get_status(const meow_audio_output* output, meow_audio_output_status* out_status) {
+    if (!out_status) return;
+    memset(out_status, 0, sizeof(*out_status));
+    if (!output) return;
+    out_status->state = (uint32_t)atomic_load_explicit(&output->state, memory_order_acquire);
+    out_status->is_buffering = (uint32_t)atomic_load_explicit(&output->is_buffering, memory_order_acquire);
+    out_status->first_frame_rendered = (uint32_t)atomic_load_explicit(&output->first_frame_rendered, memory_order_acquire);
+    out_status->last_hresult = (int32_t)atomic_load_explicit(&output->last_hresult, memory_order_acquire);
+    out_status->underrun_count = (uint64_t)atomic_load_explicit(&output->underrun_count, memory_order_acquire);
+    out_status->last_underrun_unix_ms = (int64_t)atomic_load_explicit(&output->last_underrun_unix_ms, memory_order_acquire);
+    out_status->written_frames = (uint64_t)atomic_load_explicit(&output->write_frames, memory_order_acquire);
+    out_status->rendered_frames = (uint64_t)atomic_load_explicit(&output->rendered_frames, memory_order_acquire);
+    out_status->buffered_frames = (uint64_t)atomic_load_explicit(&output->buffered_frames, memory_order_acquire);
+    out_status->media_position_seconds = meow_bits_to_double(
+        (uint64_t)atomic_load_explicit(&output->media_position_bits, memory_order_acquire));
+    out_status->buffered_seconds = meow_bits_to_double(
+        (uint64_t)atomic_load_explicit(&output->buffered_seconds_bits, memory_order_acquire));
+}
+
+void meow_audio_output_stop_immediate(meow_audio_output* output) {
+    if (!output) return;
+    atomic_store_explicit(&output->playing_requested, false, memory_order_release);
+    atomic_store_explicit(&output->stop_requested, true, memory_order_release);
+    if (output->stop_event) {
+        SetEvent(output->stop_event);
+    }
+    if (output->audio_client) {
+        IAudioClient_Stop(output->audio_client);
+    }
+    if (output->render_thread) {
+        WaitForSingleObject(output->render_thread, INFINITE);
+        CloseHandle(output->render_thread);
+        output->render_thread = NULL;
+    }
+}
+
+void meow_audio_output_destroy(meow_audio_output* output) {
+    if (!output) return;
+    meow_audio_output_stop_immediate(output);
+    if (output->session_volume) {
+        ISimpleAudioVolume_Release(output->session_volume);
+        output->session_volume = NULL;
+    }
+    if (output->audio_clock) {
+        IAudioClock_Release(output->audio_clock);
+        output->audio_clock = NULL;
+    }
+    if (output->render_client) {
+        IAudioRenderClient_Release(output->render_client);
+        output->render_client = NULL;
+    }
+    if (output->audio_client) {
+        IAudioClient_Release(output->audio_client);
+        output->audio_client = NULL;
+    }
+    if (output->sample_ready_event) {
+        CloseHandle(output->sample_ready_event);
+        output->sample_ready_event = NULL;
+    }
+    if (output->stop_event) {
+        CloseHandle(output->stop_event);
+        output->stop_event = NULL;
+    }
+    if (output->device_id) {
+        free(output->device_id);
+        output->device_id = NULL;
+    }
+    if (output->ring_buffer) {
+        _aligned_free(output->ring_buffer);
+        output->ring_buffer = NULL;
+    }
+    if (output->com_initialized) {
+        CoUninitialize();
+    }
+    free(output);
+}

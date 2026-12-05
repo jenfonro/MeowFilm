@@ -1,9 +1,11 @@
 import UIKit
 import Combine
+import MeowAudio
 import MeowContracts
 import MeowDebug
 import MeowPlayback
 import MeowPlaybackVideo
+import MeowStorage
 import MeowMusicFeature
 import MeowMusicPlatform
 import MeowMusicNativeService
@@ -16,15 +18,63 @@ import MeowNovelFeature
 final class MeowfilmAssembly: ObservableObject {
     let dataRootOverride: URL?
     let playerPreferences = FilmPlayerPreferencesStore()
-    let volumePreferences = PlaybackVolumePreferences()
-    private var initializedPlayback: PlaybackController?
-    var playback: PlaybackController {
-        if let existing = initializedPlayback { return existing }
-        let created = PlaybackController(volumePreferences: volumePreferences, videoDecoderFactory: {
-            [playerPreferences] engine in try makePlaybackVideoDecoder(engine: engine ?? playerPreferences.preferences.engine)
-        })
-        initializedPlayback = created
+    let volumeStore = PlaybackVolumeStore()
+    private var initializedOwnership: PlaybackOwnershipCoordinator?
+    var playbackOwnership: PlaybackOwnershipCoordinator {
+        if let existing = initializedOwnership { return existing }
+        let created = PlaybackOwnershipCoordinator(volumeStore: volumeStore)
+        initializedOwnership = created
         return created
+    }
+    private var initializedMusicPlayback: MusicPlaybackCoordinator?
+    var musicPlayback: MusicPlaybackCoordinator {
+        if let existing = initializedMusicPlayback { return existing }
+        installPlaybackDebugLogHandlersIfNeeded()
+        let created = MusicPlaybackCoordinator(ownership: playbackOwnership)
+        initializedMusicPlayback = created
+        return created
+    }
+    private var initializedVideoPlayback: VideoPlaybackCoordinator?
+    var videoPlayback: VideoPlaybackCoordinator {
+        if let existing = initializedVideoPlayback { return existing }
+        installPlaybackDebugLogHandlersIfNeeded()
+        let created = VideoPlaybackCoordinator(ownership: playbackOwnership, decoderFactory: {
+            [playerPreferences] engine in
+            let logHandler: (@Sendable (_ category: String, _ message: String) -> Void)? = DebugRuntime.current != nil
+                ? { category, message in
+                    DebugRuntime.log(.filmPlayback, sub: "aether.\(category)", event: "log", level: .debug, data: .object([
+                        "message": .string(message)
+                    ]))
+                }
+                : nil
+            return try makePlaybackVideoDecoder(
+                engine: engine ?? playerPreferences.preferences.engine,
+                aetherLogHandler: logHandler
+            )
+        })
+        initializedVideoPlayback = created
+        return created
+    }
+    private var playbackDebugLogsInstalled = false
+
+    private func installPlaybackDebugLogHandlersIfNeeded() {
+        guard !playbackDebugLogsInstalled, DebugRuntime.current != nil else { return }
+        playbackDebugLogsInstalled = true
+        AudioDecoder.setDebugLogHandler { level, message in
+            let debugLevel: DebugLogLevel
+            if level <= 16 { debugLevel = .error }
+            else if level <= 24 { debugLevel = .warn }
+            else { debugLevel = .debug }
+            DebugRuntime.log(.musicPlayback, sub: "audio.ffmpeg", event: "log", level: debugLevel, data: .object([
+                "avLevel": .int(Int(level)),
+                "message": .string(message)
+            ]))
+        }
+    }
+
+    func stopPlaybackForTerminate() {
+        initializedMusicPlayback?.stop()
+        initializedVideoPlayback?.stop()
     }
     let appearance = MusicAppearancePreferencesStore()
     let pageAppearance = PageAppearanceStore()
@@ -231,7 +281,7 @@ final class MeowfilmAssembly: ObservableObject {
         do {
             try await appearance.bind(database: resources.database, cacheDatabase: resources.cacheDatabase)
             try await cachePreferences.bind(database: resources.database, artworkByteCache: resources.artworkByteCache)
-            try await volumePreferences.bind(database: resources.database)
+            try await volumeStore.bind(database: resources.database)
             await playerPreferences.bind(database: resources.database)
             try await filmLibrary.bind(database: resources.database)
         } catch {
@@ -290,7 +340,7 @@ final class MeowfilmAssembly: ObservableObject {
             guard let accounts = resources.musicAccounts else { throw MusicServiceError.accessUnavailable }
             try await accounts.prepareLocalAccounts()
         }, makeModel: {
-            let model = MusicViewModel(service: service, playback: playback, accounts: resources.musicAccounts,
+            let model = MusicViewModel(service: service, playback: musicPlayback, accounts: resources.musicAccounts,
                                        scriptSources: resources.musicScripts, artworkImages: self.musicImages)
             model.setPresentationCache(resources.musicPresentationCache, artworkByteCache: resources.artworkByteCache)
             try await model.bindPreferences(database: resources.database)
@@ -374,11 +424,14 @@ final class MeowfilmAssembly: ObservableObject {
         // Deliver terminal media facts before closing the same business owner.
         // Film's async stop delivers the captured native facts before closing
         // its Node session. Stopping only music here must not bypass that drain.
-        initializedPlayback?.stop(owner: "music")
+        initializedMusicPlayback?.stop()
         endFilmBackgroundTask()
         let closeMusic = closeMusic, service = service
         let resources = resources, pendingScripts = scriptStartup, lease = lease
-        let pendingStartup = startup, playback = initializedPlayback
+        let pendingStartup = startup
+        let ownership = initializedOwnership
+        let musicPlayback = initializedMusicPlayback
+        let videoPlayback = initializedVideoPlayback
         let filmSearch = filmSearch, films = filmModels, filmMedia = filmMedia, filmBackground = filmBackground
         filmPlayback = nil
         let novel = novel
@@ -387,7 +440,7 @@ final class MeowfilmAssembly: ObservableObject {
         let appearance = self.appearance
         let cachePreferences = self.cachePreferences
         let playerPreferences = self.playerPreferences
-        let volumePreferences = self.volumePreferences
+        let volumeStore = self.volumeStore
         let filmLibrary = self.filmLibrary
         stopping = Task { [weak self] in
             let firstError = await Self.drainResources(
@@ -400,7 +453,9 @@ final class MeowfilmAssembly: ObservableObject {
                 filmBackground: filmBackground,
                 films: films,
                 filmMedia: filmMedia,
-                playback: playback,
+                ownership: ownership,
+                musicPlayback: musicPlayback,
+                videoPlayback: videoPlayback,
                 pendingScripts: pendingScripts,
                 filmImages: filmImages,
                 musicImages: musicImages,
@@ -408,7 +463,7 @@ final class MeowfilmAssembly: ObservableObject {
                     await appearance.close()
                     await cachePreferences.close()
                     await playerPreferences.close()
-                    await volumePreferences.close()
+                    await volumeStore.close()
                     await filmLibrary.close()
                 },
                 lease: lease
@@ -468,7 +523,9 @@ final class MeowfilmAssembly: ObservableObject {
         filmBackground: Task<Void, Never>?,
         films: [FilmPlaybackModel],
         filmMedia: FilmPlaybackMedia?,
-        playback: PlaybackController?,
+        ownership: PlaybackOwnershipCoordinator?,
+        musicPlayback: MusicPlaybackCoordinator?,
+        videoPlayback: VideoPlaybackCoordinator?,
         pendingScripts: Task<Void, Never>?,
         filmImages: ArtworkImages?,
         musicImages: MusicArtworkImages,
@@ -495,8 +552,11 @@ final class MeowfilmAssembly: ObservableObject {
         }
         do { try await filmMedia?.close() }
         catch { record(error.localizedDescription) }
-        do { try await playback?.close() }
+        do { try await musicPlayback?.close() }
         catch { record(error.localizedDescription) }
+        do { try await videoPlayback?.close() }
+        catch { record(error.localizedDescription) }
+        await ownership?.close()
         if let resources {
             async let rules: Void = resources.filmRules.close()
             async let sources: Void = resources.filmSourceSettings.close()
@@ -535,9 +595,11 @@ final class MeowfilmAssembly: ObservableObject {
         let film = filmPlayback, filmMedia = filmMedia, filmBackground = filmBackground
         let closeNovel = closeNovel
         let musicImages = musicImages, filmImages = initializedFilmImages
-        let playback = initializedPlayback
+        let ownership = initializedOwnership
+        let musicPlayback = initializedMusicPlayback
+        let videoPlayback = initializedVideoPlayback
         let appearance = appearance, cachePreferences = cachePreferences, playerPreferences = playerPreferences
-        let volumePreferences = volumePreferences, filmLibrary = filmLibrary
+        let volumeStore = volumeStore, filmLibrary = filmLibrary
         Task { @MainActor in
             if let stopping { await stopping.value; return }
             var identities = Set<ObjectIdentifier>()
@@ -554,7 +616,9 @@ final class MeowfilmAssembly: ObservableObject {
                 filmBackground: filmBackground,
                 films: films,
                 filmMedia: filmMedia,
-                playback: playback,
+                ownership: ownership,
+                musicPlayback: musicPlayback,
+                videoPlayback: videoPlayback,
                 pendingScripts: pendingScripts,
                 filmImages: filmImages,
                 musicImages: musicImages,
@@ -562,7 +626,7 @@ final class MeowfilmAssembly: ObservableObject {
                     await appearance.close()
                     await cachePreferences.close()
                     await playerPreferences.close()
-                    await volumePreferences.close()
+                    await volumeStore.close()
                     await filmLibrary.close()
                 },
                 lease: lease

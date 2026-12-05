@@ -4,23 +4,23 @@
 
 ## 内核与构建
 
-- Windows 电影内核锁定 mpv/libmpv 0.42.0，公开 C ABI 通过 `MpvNative` 调用。`MpvD3D11Renderer` 使用 D3D11 render API，将画面交给现有 WinUI `SwapChainPanel` 合成树；不启动外部 mpv 进程或 child-HWND 播放窗口。
+- Windows 电影内核锁定 mpv/libmpv 0.42.0，公开 C ABI 通过 `MpvNative` 调用。`MeowFilm.Media` 不依赖 WinUI 或 `MeowFilm.Threading`，通过中性 `IFilmVideoTarget` 端口将 `MpvD3D11Renderer` D3D11 render API 输出交给上层 `FilmVideoSurface`（WinUI `SwapChainPanel` 合成树）；不启动外部 mpv 进程或 child-HWND 播放窗口。
 - `apps/windows/native/MpvKernel/mpv-kernel.lock.json` 固定 mpv、FFmpeg 8.1.2、libplacebo、libass、dav1d、shaderc/SPIR-V 工具链及各源码归档、树和许可证身份。`scripts/windows/prepare-mpv-kernel.mjs` 检查锁定输入，`build-mpv-kernel.ps1` 驱动固定依赖和 libmpv 构建；`MeowFilm.Media.csproj` 将 `libmpv-2.dll`、生成身份与构建回执纳入应用输出。
 - 该内核不属于 Node 载荷，不替换独立音乐内核。静态与打包检查见 `npm run verify`、`node scripts/windows/verify-projects.mjs` 和完整 `build-windows.ps1`；Windows 原生依赖与许可闭包以锁及实际 build receipt 为准。
 
 ## 播放输入与生命周期
 
-`FilmPlaybackSession` 对运行器发起 `play.resolve`，收到 occurrence、候选、resume position、来源资料及 Cat 标准 `play` 包后，将地址按原顺序交给 `FilmPlayback`。`PlayPayloadResolver` 接受字符串 URL、URL 数组、`[label,url,...]` 数组、`{label|name,url}` 单对象或对象数组，并合并 `header`／`headers` 为媒体请求头。非 ClearKey DRM 且没有本地 `/cenc/` 清洗候选时直接返回 `MEDIA_DRM_UNSUPPORTED`；ClearKey 的首候选已是本地 `/cenc/.../stream.mp4` 明文流时移除后续 `raw` 密文候选。libmpv 原生完成 HTTP(S)、清单和媒体读取，不经过通用媒体代理。智能模式只在播放包的全部地址耗尽后以运行器 `candidateId` 发起新的智能 `play.resolve`；直接指定文件失败时保留该目标和真实错误，等待用户重试或显式换源，不自动跨源播放。跨集及换源后，`FilmPlaybackSession` 将当前 rate 和 aspect 重设到新内核 occurrence。
+`FilmPlaybackSession` 对运行器发起 `play.resolve`，收到 occurrence、候选、resume position、来源资料及 Cat 标准 `play` 包后，将地址按原顺序交给 `FilmPlayback`。`PlayPayloadResolver` 接受字符串 URL、URL 数组、`[label,url,...]` 数组、`{label|name,url}` 单对象或对象数组，按 `header`（默认）与 `headers`（覆盖）顺序交由 `NativeHttpMediaPolicy.NormalizeHeaders` 完成 RFC 9110 头名校验、控制字符防注入与同名键覆盖；`FilmPlayback.Configure` 在装配 `libmpv` 请求头前再经 `NativeHttpMediaPolicy.ValidateRequest` 校验并大小写无关提取 `user-agent`/`referer`。非 ClearKey DRM 且没有本地 `/cenc/` 清洗候选时直接返回 `MEDIA_DRM_UNSUPPORTED`；ClearKey 的首候选已是本地 `/cenc/.../stream.mp4` 明文流时移除后续 `raw` 密文候选。libmpv 原生完成 HTTP(S)、清单和媒体读取，不经过通用媒体代理。智能模式只在首帧提交前的初始选源或非 Seek 播放失败时以运行器 `candidateId` 发起新的智能 `play.resolve`；一旦首帧已提交进入播放，用户流式 Seek 被取消或失败（含上游断流触发 `MPV_EVENT_END_FILE`）时锁定保持在 `LastConfirmedPosition` 并单次报错，即使 `smart` 模式也不自动换源或重试；直接指定文件失败时保留该目标和真实错误，等待用户重试或显式换源，不自动跨源播放。跨集及换源后，`FilmPlaybackSession` 将当前 rate 和 aspect 重设到新内核 occurrence。
 
-`FilmPlayback` 为当前原生 occurrence 持有 libmpv handle、D3D11 render context 与帧事件循环。候选加载时保持暂停和静音；视频首帧成功 present 后取得 App 输出切换准入，应用解析快照中当前 occurrence 的暂停状态，再发布 `HasOutput`。准入只串行化切换提交；后续其他媒体取得准入前，协调器先停止并排空当前输出。`play.progress` 将真实位置、时长和暂停状态报告到 Node。页面携带当前 `occurrenceId` 调用 `play.block`；运行器以 `{blocked:true,snapshot}` 回执确认屏蔽，客户端随后按原失败 `candidateId` 请求智能换源。`play.chapters` 使用同一 occurrence，底层章节通过 libmpv 的 typed `mpv_node` 读取。停止、候选替换与关闭先取消并唤醒事件线程，等待其结束后释放 render context 和 mpv handle。
+`FilmPlayback` 为当前原生 occurrence 持有 libmpv handle、D3D11 render context 与帧事件循环，所有命令运行在非 UI 后台串行通道。事件循环通过 `mpv_set_wakeup_callback` 驱动 `AutoResetEvent` 唤醒，并使用类型化 `mpv_observe_property` 将高频进度（`ProgressChanged`：`time-pos`/`duration`/`demuxer-cache-time`）与低频状态（`StateChanged`：`pause`/`paused-for-cache`/`seekable`/`video-params/*`/`hwdec-current`/`video-params/gamma`/`track-list`/`chapter-list`）分流。候选加载时保持暂停和静音；视频首帧成功 present 后取得 App 输出切换准入，应用解析快照中当前 occurrence 的暂停状态，再发布 `HasOutput`。准入只串行化切换提交；后续其他媒体取得准入前，协调器先停止并排空当前输出。`play.progress` 将真实位置、时长和暂停状态报告到 Node。页面携带当前 `occurrenceId` 调用 `play.block`；运行器以 `{blocked:true,snapshot}` 回执确认屏蔽，客户端随后按原失败 `candidateId` 请求智能换源。`play.chapters` 使用同一 occurrence，底层章节通过 libmpv 的 typed `mpv_node` 读取。停止、候选替换与关闭先取消并唤醒事件线程，等待其结束后释放 render context 和 mpv handle；正常进程退出调用 `StopForProcessExitAsync()` 在后台快速停止输出而不阻塞 UI 队列。
 
-音乐与电影共用 scope 身份类型，但这不授予跨域读取、运行器来源权限或音乐输入权限。影视直接使用运行器播放地址和请求头，不经媒体字节桥接；音乐仍保留 `MeowFilm.Core.Media` 中它实际使用的输入与读取能力。
+影视与音乐共用 `MeowFilm.Core.Media` 的错误契约与请求头校验策略，但不共享解码、输出或运行器来源权限。影视直接使用运行器播放地址和请求头，不经媒体字节桥接；音乐仍保留 `MeowFilm.Core.Media` 中它实际使用的输入与读取能力。
 
 ## D3D11 与画面输出
 
-`FilmVideoSurface` 是承载 `SwapChainPanel` 与控制 Overlay 的 WinUI Grid。SwapChain 绑定、解绑与尺寸查询在 UI dispatcher 上执行；D3D11 render／present 在其专用线程执行，并以设备 multithread protection 同步 libmpv 和 GPU 调用。窗口尺寸、composition scale、跨屏和 DPI 变化触发缓冲目标重建。
+`MeowFilm.Capabilities.FilmVideoSurface` 实现 `IFilmVideoTarget`，是承载 `SwapChainPanel` 与控制 Overlay 的 WinUI Grid，通过宿主 `DesktopWindow.NativeMessage` 接收 `WM_DISPLAYCHANGE`/`WM_DPICHANGED`/`WM_SETTINGCHANGE`。SwapChain 绑定、解绑与尺寸计算在 UI 队列执行并缓存最新 `FilmSurfaceDescription`；D3D11 render／present 在专用后台线程由事件唤醒执行，不与 UI 缩放共抢 GPU 锁。渲染线程在每帧渲染前原子追平目标尺寸变化（`ResizeBuffers`）与显示器 HDR 状态变化。
 
-按当前显示器高级颜色状态选择输出格式：启用 HDR 的显示器使用 FP16 scRGB SwapChain；SDR 显示器使用 BGRA8，并由 `libmpv`／`libplacebo` 输出映射。实现不请求开启 Windows HDR。
+显示器高级颜色状态通过 Win32 `MonitorFromWindow` 与 DXGI `IDXGIOutput6::GetDesc1()`（`DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020`）实时查询：启用 HDR 的显示器使用 FP16 scRGB SwapChain；SDR 显示器使用 BGRA8，并由 `libmpv`／`libplacebo` 输出映射。跨屏或系统 HDR 开关切换时，渲染线程重建 SwapChain 并同步更新 `mpv` 的 `target-colorspace-hint` 与 `target-trc`。实现不请求开启 Windows HDR。
 
 ## 控制与诊断
 

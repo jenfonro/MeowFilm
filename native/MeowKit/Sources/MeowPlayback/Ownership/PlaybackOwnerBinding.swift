@@ -26,6 +26,7 @@ public struct PlaybackEvent {
     public let attempt: PlayAttempt
     public let kind: Kind
     public let snapshot: PlaybackSnapshot
+    public let position: Double
     /// User intent at this event's identity/time, not inferred from transport
     /// phase (buffering, seek and interruption can pause actual output).
     public let wantsPlayback: Bool
@@ -36,12 +37,12 @@ public struct PlaybackEvent {
     public let error: Error?
 
     public init(attempt: PlayAttempt, kind: Kind, snapshot: PlaybackSnapshot,
-                wantsPlayback: Bool, error: Error? = nil,
+                position: Double = 0, wantsPlayback: Bool, error: Error? = nil,
                 observedAt: TimeInterval = ProcessInfo.processInfo.systemUptime,
                 occurredAt: TimeInterval = Date().timeIntervalSince1970,
                 rate: Double = 1, discontinuity: Bool = false) {
-        self.attempt = attempt; self.kind = kind; self.snapshot = snapshot; self.error = error
-        self.wantsPlayback = wantsPlayback
+        self.attempt = attempt; self.kind = kind; self.snapshot = snapshot; self.position = position
+        self.error = error; self.wantsPlayback = wantsPlayback
         self.observedAt = observedAt; self.occurredAt = occurredAt
         self.rate = rate; self.discontinuity = discontinuity
     }

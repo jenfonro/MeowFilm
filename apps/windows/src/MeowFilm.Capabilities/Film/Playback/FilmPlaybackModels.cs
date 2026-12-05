@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using MeowFilm.Core.Media;
 using MeowFilm.Core.Runtime;
 using MeowFilm.Media;
 
@@ -114,7 +115,6 @@ internal static class FilmPlaybackError
         PlaybackError.UnsupportedHeaders or PlaybackError.InvalidHeaders => "媒体请求头不受支持",
         PlaybackError.InvalidResourceLease or PlaybackError.InvalidReadLease => "媒体资源租约无效",
         PlaybackError.DispatcherUnavailable or PlaybackError.WrongThread => "播放器线程状态异常",
-        PlaybackError.Superseded => "播放已被新操作替代",
         _ => failure
     };
 }

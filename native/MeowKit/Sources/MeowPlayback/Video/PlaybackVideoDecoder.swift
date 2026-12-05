@@ -3,21 +3,12 @@ import Foundation
 import CoreGraphics
 import MeowContracts
 @preconcurrency import AVFoundation
-#if os(iOS)
-import UIKit
-#else
-import AppKit
-#endif
 
 @MainActor
 public protocol PlaybackVideoOutput: AnyObject {
     var volume: Float { get set }
     var rate: Float { get }
-    #if os(iOS)
-    var presentationView: UIView { get }
-    #else
-    var presentationView: NSView { get }
-    #endif
+    var presentationViewObject: AnyObject { get }
     var displayLayer: AVSampleBufferDisplayLayer? { get }
     var playerLayer: AVPlayerLayer? { get }
     var onDisplayLayerChanged: (() -> Void)? { get set }
@@ -51,7 +42,7 @@ public protocol PlaybackVideoDecoding: AnyObject {
     func renderFirstVideoFrame() async throws
     func validateForCommit() throws
     func commit(rate: Float, volume: Float)
-    func setRate(_ rate: Float)
+    func setRate(_ rate: Float) throws
     func seek(to position: Double) async throws -> Double
     func selectTrack(_ id: Int, kind: PlaybackVideoTrack.Kind) async throws
     func disableSubtitle() throws
@@ -60,6 +51,6 @@ public protocol PlaybackVideoDecoding: AnyObject {
 }
 
 /// nil selects the user's configured engine; non-nil selects a specific engine
-/// (used by explicit pre-commit fallback from Aether to the native kernel).
+/// (used by explicit pre-commit fallback from Aether to KSPlayer).
 public typealias PlaybackVideoDecoderFactory = @MainActor (_ engine: PlaybackVideoEngine?) throws -> any PlaybackVideoDecoding
 #endif

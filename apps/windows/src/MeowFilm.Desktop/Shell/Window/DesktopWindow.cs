@@ -24,7 +24,7 @@ public class DesktopWindow : Window
     public event EventHandler? SessionEnding;
     public event EventHandler<CancelEventArgs>? Closing;
     private DesktopWindowMessageHandler[] nativeMessageHandlers = [];
-    internal event DesktopWindowMessageHandler? NativeMessage
+    public event DesktopWindowMessageHandler? NativeMessage
     {
         add
         {
@@ -225,4 +225,4 @@ public class DesktopWindow : Window
     private const uint SwpNoActivate = 0x0010;
 }
 public enum DesktopWindowState { Normal, Minimized, Maximized }
-internal delegate nint DesktopWindowMessageHandler(nint hwnd, int message, nint wParam, nint lParam, ref bool handled);
+public delegate nint DesktopWindowMessageHandler(nint hwnd, int message, nint wParam, nint lParam, ref bool handled);

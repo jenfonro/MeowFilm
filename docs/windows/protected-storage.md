@@ -48,7 +48,7 @@ Windows 平台表定义按数据库角色与域组织在 `packages/storage/schem
 
 Node 侧维护锁由 `storage_native.node` 的 `acquireStorageLock` 获取，锁文件名与 `NativeDatabase.cs:62-63` 一致。
 
-缓存按所属表／记录策略失效，`meowfilm-cache.sqlite3` 故障不破坏或删除永久库 `meowfilm-data.sqlite3`。图片、音频、源码等原始 bytes 不进入数据库（在线展示歌词保存在缓存库 `cached_music_lyrics*`，手工本地歌词保存在永久库 `windows_music_local_lyrics*`）。`resources-v1` 是资源文件目录，不是第二份结构化数据库；`RawResourceDirectory` 读取时按文件存在性与记录字节长度 O(1) 校验（不做每读每写 SHA-256），`windows_music_audio_files` 仅保留长度与时间戳等实际消费列；所有运行期临时文件（含小说 WebView2 临时 profile）统一落在 `<dataRoot>/tmp` 并在启动时自动清扫。正常退出统一走 `AppShutdown` 并受 5 秒排空超时保护（超时强杀残留 Node 子进程并记录告警）。
+缓存按所属表／记录策略失效，`meowfilm-cache.sqlite3` 故障不破坏或删除永久库 `meowfilm-data.sqlite3`。图片、音频、源码等原始 bytes 不进入数据库（在线展示歌词保存在缓存库 `cached_music_lyrics*`，手工本地歌词保存在永久库 `windows_music_local_lyrics*`）。`resources-v1` 是资源文件目录，不是第二份结构化数据库；`RawResourceDirectory` 读取时按文件存在性与记录字节长度 O(1) 校验（不做每读每写 SHA-256），`windows_music_audio_files` 仅保留长度与时间戳等实际消费列；所有运行期临时文件（含小说 WebView2 临时 profile）统一落在 `<dataRoot>/tmp` 并在启动时自动清扫。正常进程退出立即隐藏窗口并释放窗口附着、并行停止音视频内核、关闭 `NodeRuntime` 所属 Job 终止子进程树，并仅排空已入队受理的 SQLite 写事务后关闭双库句柄（不等待业务模块排空，不补存退出进度，不设秒数盲等）；同进程重置则经 `AppShutdown` 完成全量拓扑排空后再清除 `<dataRoot>`。
 
 JSON 仍允许用于 HTTP/IPC、脚本 API、构建元数据、源码与锁文件，以及用户主动导入／导出的交换文件。第三方脚本自建 private volume 由其脚本和现有宿主文件 capability 管理，应用不按 `.json` 扩展名禁止或接管。仅禁止应用自身内部运行期业务／缓存 JSON 文档直接落盘或整文档 JSON 入数据库。
 

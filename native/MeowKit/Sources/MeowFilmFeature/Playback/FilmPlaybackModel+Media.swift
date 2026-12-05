@@ -161,6 +161,11 @@ extension FilmPlaybackModel {
                     ])
                 }
             }
+        case .seekFailed(let occurrenceID, let error):
+            // Decision 4: post-commit seek failure preserves occurrenceID & confirmedPosition,
+            // reports single error, and never triggers smart source switch.
+            guard occurrenceID == resolution.occurrenceID else { return }
+            actionError = error
         case .ended(let occurrenceID):
             guard occurrenceID == resolution.occurrenceID else { return }
             nativeStatus = .ended
@@ -262,9 +267,9 @@ extension FilmPlaybackModel {
     }
     public func seekByStep(forward: Bool) { seek(to: mediaState.position + (forward ? 1 : -1) * playerPreferences.seekStep) }
     public func setRate(_ value: Double) {
-        guard value.isFinite, (0.5...3).contains(value), let identity = controlIdentity else { return }
+        guard value.isFinite, (0.5...actualEngine.maximumRate).contains(value), let identity = controlIdentity else { return }
         cancelTemporaryRate(); guard identity == controlIdentity else { return }
-        media.setRate(sessionID: identity.sessionID, rate: min(value, actualEngine.maximumRate))
+        media.setRate(sessionID: identity.sessionID, rate: value)
     }
     public func setVolume(_ value: Double) {
         guard value.isFinite, let identity = controlIdentity else { return }

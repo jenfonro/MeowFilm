@@ -14,12 +14,14 @@ final class PlaybackAudioMedia {
     private var failure: Error?
     private var prepared = false
     private(set) var inputRoute = "unknown"
+    private(set) var information: AudioStreamInformation?
+    private(set) var lastPosition: Double = 0
     nonisolated(unsafe) var session: AudioPlaybackSession?
     private nonisolated(unsafe) var input: (any AudioByteInput)?
     private nonisolated(unsafe) var route: HLSLoopbackRoute?
     var onFailure: (@MainActor (Error) -> Void)?
-    var duration: Double? { session?.information?.duration }
-    var position: Double { session?.position ?? 0 }
+    var duration: Double? { information?.duration }
+    var position: Double { lastPosition }
     var isReady: Bool { prepared && !cancelled && failure == nil }
 
     init(resource: PlaybackResource, options: PlaybackNetworkOptions = .init()) {
@@ -53,9 +55,11 @@ final class PlaybackAudioMedia {
                 try check()
                 let session = AudioPlaybackSession(input: activeInput)
                 self.session = session
-                session.onFailure = { [weak self] error in self?.report(error) }
-                do { try await session.prepare() }
-                catch where error as? PlaybackNetworkError == .hlsRequiresExplicitFormat && options.format == .automatic {
+                do {
+                    let info = try await session.prepare()
+                    self.information = info
+                    self.lastPosition = await session.confirmedPosition
+                } catch where error as? PlaybackNetworkError == .hlsRequiresExplicitFormat && options.format == .automatic {
                     try await session.close()
                     self.session = nil
                     self.input = nil
@@ -69,8 +73,9 @@ final class PlaybackAudioMedia {
                     guard let hlsInput = self.input else { throw NativePlaybackError.preparationFailed }
                     let classified = AudioPlaybackSession(input: hlsInput)
                     self.session = classified
-                    classified.onFailure = { [weak self] in self?.report($0) }
-                    try await classified.prepare()
+                    let info = try await classified.prepare()
+                    self.information = info
+                    self.lastPosition = await classified.confirmedPosition
                 }
                 try check()
                 prepared = true
@@ -80,6 +85,12 @@ final class PlaybackAudioMedia {
             try await preparing!.value
             try check()
         } onCancel: { Task { @MainActor [weak self] in self?.cancel() } }
+    }
+
+    func updateObservedPosition(_ value: Double) {
+        if value.isFinite, value >= 0 {
+            lastPosition = value
+        }
     }
 
     private func prepareHLS(plan: PlaybackNetworkPlan,
@@ -118,7 +129,6 @@ final class PlaybackAudioMedia {
         try Task.checkCancellation()
         if cancelled { throw CancellationError() }
         if let failure { throw failure }
-        try session?.check()
     }
 
     func report(_ error: Error) {
@@ -128,7 +138,6 @@ final class PlaybackAudioMedia {
     }
 
     private func cancelResources() {
-        session?.cancel()
         input?.cancelReads()
         resource.byteSource?.retire()
         route?.invalidate()
@@ -176,17 +185,11 @@ final class PlaybackAudioMedia {
         activeInput?.cancelReads()
         activeSource?.retire()
         activeRoute?.invalidate()
-        let cleanup: @MainActor @Sendable () -> Void = {
-            activeSession?.cancel()
-            guard activeSession != nil || activeInput != nil || activeRoute != nil else { return }
-            Task {
-                if let activeSession { try? await activeSession.close() }
-                else { try? await activeInput?.close() }
-                await activeRoute?.close()
-            }
+        Task {
+            if let activeSession { try? await activeSession.close() }
+            else { try? await activeInput?.close() }
+            await activeRoute?.close()
         }
-        if Thread.isMainThread { MainActor.assumeIsolated(cleanup) }
-        else { DispatchQueue.main.async { MainActor.assumeIsolated(cleanup) } }
     }
 }
 #endif

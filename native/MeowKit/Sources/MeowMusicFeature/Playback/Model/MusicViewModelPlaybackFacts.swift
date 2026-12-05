@@ -228,7 +228,7 @@ extension MusicViewModel {
         // protected-file admission.
         if event.kind == .failed {
             let failure = MusicPlaybackFact(attemptId: candidate.attemptId, occurrenceId: candidate.occurrenceId,
-                resourceId: candidate.resourceId, kind: .failed, position: event.snapshot.position, duration: event.snapshot.duration)
+                resourceId: candidate.resourceId, kind: .failed, position: event.position, duration: event.snapshot.duration)
             if recoverSourceAudio(failure) {
                 feedbackConsumer.consume(event, candidate: candidate, automatic: feedbackAutomatic,
                                          continuing: true, after: eventTail)
@@ -253,7 +253,7 @@ extension MusicViewModel {
         if event.kind == .played { completePrimaryPlaybackIfPlaying() }
         if let kind {
             recordPlaybackFact(MusicPlaybackFact(attemptId: candidate.attemptId, occurrenceId: candidate.occurrenceId,
-                resourceId: candidate.resourceId, kind: kind, position: event.snapshot.position,
+                resourceId: candidate.resourceId, kind: kind, position: event.position,
                 duration: event.snapshot.duration), after: observed)
         }
     }

@@ -54,58 +54,112 @@ $RuntimeVersion = (@('MAJOR','MINOR','BUGFIX') | ForEach-Object {
     $Matches[1]
 }) -join '.'
 if ($RuntimeVersion -cne $Lock.toolchain.mingwRuntimeVersion) { throw 'Audio FFmpeg MinGW runtime version mismatch.' }
-$Inputs = [ordered]@{
-    schema = 1; architecture = $Lock.architecture; lock = $Lock; prepared = $Prepared.prepared
+
+$FfmpegLockSubset = [ordered]@{
+    schema = $Lock.schema; architecture = $Lock.architecture; binding = $Lock.binding
+    source = $Lock.source; toolchain = $Lock.toolchain; libraries = $Lock.libraries
+    configure = $Lock.configure
+}
+$FfmpegInputs = [ordered]@{
+    schema = 1; architecture = $Lock.architecture; lock = $FfmpegLockSubset; prepared = $Prepared.prepared
     downloadRecipe = $Prepared.downloadRecipe; target = $Triple; gccVersion = $Version
-    # Third-party FFmpeg uses one optimized configuration for both managed Debug and Release.
     nativeConfiguration = 'Release'; tools = [ordered]@{}; runtimeLibraries = [ordered]@{}; recipes = [ordered]@{}
 }
 foreach ($Pair in @(@('gcc',$Gcc),@('nasm',$Nasm),@('objdump',$Objdump),@('make',$Make.Source),@('bash',$Bash))) {
-    $Inputs.tools[$Pair[0]] = [ordered]@{ path = $Pair[1]; sha256 = Hash $Pair[1] }
+    $FfmpegInputs.tools[$Pair[0]] = [ordered]@{ path = $Pair[1]; sha256 = Hash $Pair[1] }
 }
 foreach ($Name in @('cc1','collect2','ld','as')) {
     $Path = [IO.Path]::GetFullPath((Text $Gcc @("-print-prog-name=$Name")))
-    $Inputs.tools[$Name] = [ordered]@{ path = $Path; sha256 = Hash $Path }
+    $FfmpegInputs.tools[$Name] = [ordered]@{ path = $Path; sha256 = Hash $Path }
 }
 foreach ($Name in @('libgcc.a','libgcc_eh.a','libmingw32.a','libmingwex.a','libmoldname.a','libucrt.a',
     'libwinpthread.a','libkernel32.a','libadvapi32.a','libbcrypt.a','libole32.a','libuser32.a','libpsapi.a','libshell32.a','libshlwapi.a')) {
     $Path = [IO.Path]::GetFullPath((Text $Gcc @("-print-file-name=$Name")))
-    $Inputs.runtimeLibraries[$Name] = [ordered]@{ path = $Path; sha256 = Hash $Path }
+    $FfmpegInputs.runtimeLibraries[$Name] = [ordered]@{ path = $Path; sha256 = Hash $Path }
 }
-$Inputs.runtimeHeader = Hash $RuntimeHeader
+$FfmpegInputs.runtimeHeader = Hash $RuntimeHeader
 foreach ($Name in @('prepare-audio-kernel.mjs','build-audio-kernel.ps1','build-audio-kernel-ffmpeg.sh')) {
-    $Inputs.recipes[$Name] = Hash (Join-Path $PSScriptRoot $Name)
+    $FfmpegInputs.recipes[$Name] = Hash (Join-Path $PSScriptRoot $Name)
 }
+
+$AudioSourceDir = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\apps\windows\native\AudioKernel'))
+$WasapiHeader = Join-Path $AudioSourceDir 'meowfilm_audio_wasapi.h'
+$WasapiSource = Join-Path $AudioSourceDir 'meowfilm_audio_wasapi.c'
+$WasapiInputs = [ordered]@{
+    schema = 1; architecture = $Lock.architecture; wasapi = $Lock.wasapi
+    target = $Triple; gccVersion = $Version; runtimeVersion = $RuntimeVersion
+    header = Hash $WasapiHeader; source = Hash $WasapiSource
+    tools = [ordered]@{ gcc = $FfmpegInputs.tools['gcc']; cc1 = $FfmpegInputs.tools['cc1']; collect2 = $FfmpegInputs.tools['collect2']; ld = $FfmpegInputs.tools['ld']; as = $FfmpegInputs.tools['as'] }
+    runtimeLibraries = [ordered]@{}
+    recipe = Hash (Join-Path $PSScriptRoot 'build-audio-kernel.ps1')
+}
+foreach ($Name in @('libgcc.a','libmingw32.a','libmingwex.a','libmoldname.a','libucrt.a','libole32.a','libavrt.a','libkernel32.a','libuser32.a')) {
+    $Path = [IO.Path]::GetFullPath((Text $Gcc @("-print-file-name=$Name")))
+    $WasapiInputs.runtimeLibraries[$Name] = [ordered]@{ path = $Path; sha256 = Hash $Path }
+}
+
 [IO.Directory]::CreateDirectory($Cache) | Out-Null
 $InputPath = Join-Path $Cache 'inputs.json'
-Save $InputPath (($Inputs | ConvertTo-Json -Depth 16 -Compress) + "`n")
-$Identity = Hash $InputPath
-$Shared = Join-Path $Prepared.shared $Identity
+Save $InputPath (($FfmpegInputs | ConvertTo-Json -Depth 16 -Compress) + "`n")
+$FfmpegIdentity = Hash $InputPath
+
+$WasapiInputPath = Join-Path $Cache 'wasapi-inputs.json'
+Save $WasapiInputPath (($WasapiInputs | ConvertTo-Json -Depth 16 -Compress) + "`n")
+$WasapiIdentity = Hash $WasapiInputPath
+
+$Shared = Join-Path $Prepared.shared $FfmpegIdentity
 [IO.Directory]::CreateDirectory($Prepared.shared) | Out-Null
 $LockPath = $Shared + '.lock'
 $Claim = Enter-WindowsLock $LockPath
 $StageCreated = $false
 
 try {
-    $Dlls = @($Lock.libraries | ForEach-Object { "$($_.name)-$($_.major).dll" })
+    $FfmpegDlls = @($Lock.libraries | ForEach-Object { "$($_.name)-$($_.major).dll" })
+    $WasapiDll = $Lock.wasapi.file
+    $AllDlls = @($FfmpegDlls) + @($WasapiDll)
+
     $Stage = $Shared + ".stage-$PID"
     if (-not (Test-Path -LiteralPath $Shared)) {
-        $Build = Join-Path $Cache "build\$Identity"
-        $Prefix = Join-Path $Cache "install\$Identity"
+        $Build = Join-Path $Cache "build\$FfmpegIdentity"
+        $Prefix = Join-Path $Cache "install\$FfmpegIdentity"
         [IO.Directory]::CreateDirectory($Build) | Out-Null
         $Flags = Join-Path $Build 'configure-flags.txt'
         Save $Flags (($Lock.configure -join "`n") + "`n")
         Run $Bash @((Join-Path $PSScriptRoot 'build-audio-kernel-ffmpeg.sh'),$Prepared.source,$Build,$Prefix,
-            $Gcc,$Make.Source,$Nasm,$Flags,$Identity,"$Jobs")
+            $Gcc,$Make.Source,$Nasm,$Flags,$FfmpegIdentity,"$Jobs")
         if (Test-Path -LiteralPath $Stage) { throw 'Audio artifact staging directory is already occupied.' }
         [IO.Directory]::CreateDirectory($Stage) | Out-Null
         $StageCreated = $true
-        foreach ($Dll in $Dlls) { Copy-Item -LiteralPath (Join-Path $Prefix "bin\$Dll") -Destination $Stage }
+        foreach ($Dll in $FfmpegDlls) { Copy-Item -LiteralPath (Join-Path $Prefix "bin\$Dll") -Destination $Stage }
         $Artifact = $Stage
     } else { $Artifact = $Shared }
     $null = Assert-WindowsPath -Owner $Prepared.shared -Path $Artifact
-    if ((@(Get-ChildItem -LiteralPath $Artifact -File -Filter '*.dll').Name | Sort-Object) -join ',' -cne
-        (($Dlls | Sort-Object) -join ',')) { throw 'Audio artifact DLL inventory mismatch.' }
+    $PresentFfmpegDlls = @(Get-ChildItem -LiteralPath $Artifact -File -Filter '*.dll' | Where-Object { $_.Name -cne $WasapiDll }).Name | Sort-Object
+    if (($PresentFfmpegDlls -join ',') -cne (($FfmpegDlls | Sort-Object) -join ',')) { throw 'Audio artifact DLL inventory mismatch.' }
+
+    $WasapiCacheDir = Join-Path $Cache "wasapi\$WasapiIdentity"
+    $WasapiCacheDll = Join-Path $WasapiCacheDir $WasapiDll
+    if (-not (Test-Path -LiteralPath $WasapiCacheDll)) {
+        $WasapiStageDir = $WasapiCacheDir + ".stage-$PID"
+        if (Test-Path -LiteralPath $WasapiStageDir) { Remove-Item -LiteralPath $WasapiStageDir -Recurse -Force }
+        [IO.Directory]::CreateDirectory($WasapiStageDir) | Out-Null
+        try {
+            $WasapiOut = Join-Path $WasapiStageDir $WasapiDll
+            Run $Gcc @(
+                '-shared','-O2','-std=c11','-Wall','-Wextra','-Werror',
+                '-DUNICODE','-D_UNICODE','-DWIN32_LEAN_AND_MEAN','-DCOBJMACROS',
+                "-DMEOW_AUDIO_WASAPI_BUILD_IDENTITY=`"$WasapiIdentity`"",
+                '-fno-ident','-Wl,--no-insert-timestamp','-Wl,--gc-sections','-static-libgcc',
+                '-o',$WasapiOut,$WasapiSource,
+                '-lole32','-lavrt','-lkernel32','-luser32'
+            )
+            [IO.Directory]::CreateDirectory((Split-Path -Parent $WasapiCacheDir)) | Out-Null
+            if (Test-Path -LiteralPath $WasapiCacheDir) { Remove-Item -LiteralPath $WasapiCacheDir -Recurse -Force }
+            [IO.Directory]::Move($WasapiStageDir, $WasapiCacheDir)
+        } finally {
+            if (Test-Path -LiteralPath $WasapiStageDir) { Remove-Item -LiteralPath $WasapiStageDir -Recurse -Force }
+        }
+    }
 
     if (-not ('MeowAudioNativeAudit' -as [type])) {
         Add-Type -TypeDefinition @'
@@ -120,7 +174,7 @@ public static class MeowAudioNativeAudit {
     public static extern bool FreeLibrary(IntPtr module);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate uint VersionFunction();
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate IntPtr TextFunction();
-    private static IntPtr Export(IntPtr module, string name) {
+    public static IntPtr Export(IntPtr module, string name) {
         var result = GetProcAddress(module, name);
         if (result == IntPtr.Zero) throw new EntryPointNotFoundException(name);
         return result;
@@ -134,6 +188,7 @@ public static class MeowAudioNativeAudit {
 }
 '@
     }
+
     $Files = [ordered]@{}; $Handles = [Collections.Generic.List[IntPtr]]::new()
     $NativeConfiguration = $null
     try {
@@ -145,7 +200,7 @@ public static class MeowAudioNativeAudit {
             $Imports = @([regex]::Matches($Pe, 'DLL Name:\s+([^\r\n]+)') |
                 ForEach-Object { $_.Groups[1].Value.Trim().ToLowerInvariant() } | Sort-Object -Unique)
             foreach ($Import in $Imports) {
-                if ($Import -notin $Dlls -and $Import -notin $Lock.systemImports -and
+                if ($Import -notin $AllDlls -and $Import -notin $Lock.systemImports -and
                     $Import -notmatch '^api-ms-win-crt-[a-z0-9-]+\.dll$') { throw "Unshipped audio DLL dependency: $Import" }
             }
             $Handle = [MeowAudioNativeAudit]::LoadLibraryEx($Path, [IntPtr]::Zero, 0x900)
@@ -165,53 +220,99 @@ public static class MeowAudioNativeAudit {
             } elseif ($LibraryConfiguration -cne $NativeConfiguration) { throw 'Mixed audio DLL build configurations.' }
             $Files[$Dll] = [ordered]@{ sha256 = Hash $Path; version = $ExpectedVersion; imports = $Imports }
         }
+
+        $WasapiPe = Text $Objdump @('-p',$WasapiCacheDll)
+        if ($WasapiPe -notmatch 'file format pei-x86-64') { throw "Audio WASAPI DLL is not Windows x64: $WasapiDll" }
+        $WasapiImports = @([regex]::Matches($WasapiPe, 'DLL Name:\s+([^\r\n]+)') |
+            ForEach-Object { $_.Groups[1].Value.Trim().ToLowerInvariant() } | Sort-Object -Unique)
+        foreach ($Import in $WasapiImports) {
+            if ($Import -notin $AllDlls -and $Import -notin $Lock.systemImports -and
+                $Import -notmatch '^api-ms-win-crt-[a-z0-9-]+\.dll$') { throw "Unshipped audio WASAPI DLL dependency: $Import" }
+        }
+        $WasapiHandle = [MeowAudioNativeAudit]::LoadLibraryEx($WasapiCacheDll, [IntPtr]::Zero, 0x900)
+        if ($WasapiHandle -eq [IntPtr]::Zero) { throw "Unable to load verified audio WASAPI DLL: $WasapiDll" }
+        $Handles.Add($WasapiHandle)
+        if ([MeowAudioNativeAudit]::Version($WasapiHandle, 'meow_audio_wasapi_abi_version') -ne [uint32]$Lock.wasapi.abiVersion) {
+            throw 'Audio WASAPI DLL ABI version mismatch.'
+        }
+        if ([MeowAudioNativeAudit]::Text($WasapiHandle, 'meow_audio_wasapi_build_identity') -cne $WasapiIdentity) {
+            throw 'Audio WASAPI DLL build identity mismatch.'
+        }
+        foreach ($ExportName in $Lock.wasapi.exports) {
+            $null = [MeowAudioNativeAudit]::Export($WasapiHandle, $ExportName)
+        }
+        $Files[$WasapiDll] = [ordered]@{ sha256 = Hash $WasapiCacheDll; version = [uint32]$Lock.wasapi.abiVersion; imports = $WasapiImports }
     } finally {
         for ($Index = $Handles.Count - 1; $Index -ge 0; $Index--) { $null = [MeowAudioNativeAudit]::FreeLibrary($Handles[$Index]) }
     }
+
     $ConfigurationHash = [Security.Cryptography.SHA256]::Create()
     try { $ConfigurationSha256 = ([BitConverter]::ToString($ConfigurationHash.ComputeHash(
         [Text.Encoding]::UTF8.GetBytes($NativeConfiguration)))).Replace('-','').ToLowerInvariant() }
     finally { $ConfigurationHash.Dispose() }
-    $ReceiptName = 'build-receipt.json'
+
+    $FfmpegReceiptName = 'ffmpeg-receipt.json'
     if ($Artifact -ceq $Stage) {
-        $Receipt = [ordered]@{
-            schema = 1; identity = $Identity; architecture = $Lock.architecture; source = $Lock.source
-            binding = $Lock.binding; inputs = $Inputs; configuration = $NativeConfiguration
-            configurationSha256 = $ConfigurationSha256; files = $Files
+        $FfmpegReceipt = [ordered]@{
+            schema = 1; identity = $FfmpegIdentity; architecture = $Lock.architecture; source = $Lock.source
+            binding = $Lock.binding; inputs = $FfmpegInputs; configuration = $NativeConfiguration
+            configurationSha256 = $ConfigurationSha256
+            files = ([ordered]@{})
         }
-        Save (Join-Path $Stage $ReceiptName) (($Receipt | ConvertTo-Json -Depth 20) + "`n")
+        foreach ($Dll in $FfmpegDlls) { $FfmpegReceipt.files[$Dll] = $Files[$Dll] }
+        Save (Join-Path $Stage $FfmpegReceiptName) (($FfmpegReceipt | ConvertTo-Json -Depth 20) + "`n")
         [IO.Directory]::Move($Stage, $Shared)
     } else {
-        $Receipt = [IO.File]::ReadAllText((Join-Path $Shared $ReceiptName)) | ConvertFrom-Json
-        if ($Receipt.identity -cne $Identity -or $Receipt.configurationSha256 -cne $ConfigurationSha256 -or
-            @($Receipt.files.PSObject.Properties).Count -ne $Dlls.Count) { throw 'Audio shared artifact receipt mismatch.' }
-        foreach ($Dll in $Dlls) {
-            if ($Receipt.files.$Dll.sha256 -cne $Files[$Dll].sha256 -or
-                $Receipt.files.$Dll.version -ne $Files[$Dll].version) { throw "Audio shared artifact changed: $Dll" }
+        $FfmpegReceipt = [IO.File]::ReadAllText((Join-Path $Shared $FfmpegReceiptName)) | ConvertFrom-Json
+        if ($FfmpegReceipt.identity -cne $FfmpegIdentity -or $FfmpegReceipt.configurationSha256 -cne $ConfigurationSha256 -or
+            @($FfmpegReceipt.files.PSObject.Properties).Count -ne $FfmpegDlls.Count) { throw 'Audio shared artifact receipt mismatch.' }
+        foreach ($Dll in $FfmpegDlls) {
+            if ($FfmpegReceipt.files.$Dll.sha256 -cne $Files[$Dll].sha256 -or
+                $FfmpegReceipt.files.$Dll.version -ne $Files[$Dll].version) { throw "Audio shared artifact changed: $Dll" }
         }
     }
+
     $Output = Join-Path $Cache 'output'
     [IO.Directory]::CreateDirectory($Output) | Out-Null
-    foreach ($Name in @($Dlls) + @($ReceiptName)) {
+    foreach ($Name in $FfmpegDlls) {
         $SourcePath = Join-Path $Shared $Name; $Destination = Join-Path $Output $Name
         if (-not (Test-Path -LiteralPath $Destination) -or (Hash $SourcePath) -cne (Hash $Destination)) {
             Copy-Item -LiteralPath $SourcePath -Destination $Destination -Force
         }
         if ((Hash $SourcePath) -cne (Hash $Destination)) { throw 'Audio artifact copy verification failed.' }
     }
+    $WasapiDestination = Join-Path $Output $WasapiDll
+    if (-not (Test-Path -LiteralPath $WasapiDestination) -or (Hash $WasapiCacheDll) -cne (Hash $WasapiDestination)) {
+        Copy-Item -LiteralPath $WasapiCacheDll -Destination $WasapiDestination -Force
+    }
+    if ((Hash $WasapiCacheDll) -cne (Hash $WasapiDestination)) { throw 'Audio WASAPI artifact copy verification failed.' }
+
+    $ReceiptName = 'build-receipt.json'
+    $CombinedReceipt = [ordered]@{
+        schema = 1; identity = $FfmpegIdentity; wasapiIdentity = $WasapiIdentity
+        architecture = $Lock.architecture; source = $Lock.source; binding = $Lock.binding
+        wasapi = $Lock.wasapi; configuration = $NativeConfiguration
+        configurationSha256 = $ConfigurationSha256; files = $Files
+    }
+    Save (Join-Path $Output $ReceiptName) (($CombinedReceipt | ConvertTo-Json -Depth 20) + "`n")
+
     $Rows = @($Lock.libraries | ForEach-Object {
         $Dll = "$($_.name)-$($_.major).dll"
         "        new(`"$($_.name)`", `"$Dll`", $($Files[$Dll].version)u, `"$($Files[$Dll].sha256)`"),"
     }) -join "`n"
-    Save (Join-Path $Output 'AudioKernelBuild.g.cs') ("namespace MeowFilm.Media;`ninternal static class AudioKernelBuild`n{`n" +
-        "    internal const string Identity = `"$Identity`";`n" +
+    Save (Join-Path $Output 'AudioKernelBuild.g.cs') ("namespace MeowFilm.Audio;`ninternal static class AudioKernelBuild`n{`n" +
+        "    internal const string Identity = `"$FfmpegIdentity`";`n" +
+        "    internal const string WasapiIdentity = `"$WasapiIdentity`";`n" +
+        "    internal const string WasapiFile = `"$WasapiDll`";`n" +
+        "    internal const uint WasapiAbiVersion = $($Lock.wasapi.abiVersion)u;`n" +
+        "    internal const string WasapiSha256 = `"$($Files[$WasapiDll].sha256)`";`n" +
         "    internal const string Version = `"$($Lock.source.version)`";`n" +
         "    internal const string ReceiptSha256 = `"$(Hash (Join-Path $Output $ReceiptName))`";`n" +
         "    internal const string ConfigurationSha256 = `"$ConfigurationSha256`";`n" +
         "    internal const string License = `"$($Lock.toolchain.license)`";`n" +
         "    internal readonly record struct Library(string Name, string File, uint Version, string Sha256);`n" +
         "    internal static readonly Library[] Libraries =`n    [`n$Rows`n    ];`n}`n")
-    Write-Output "audio_kernel_ready=$Identity"
+    Write-Output "audio_kernel_ready=$FfmpegIdentity+$WasapiIdentity"
     Write-Output 'audio_kernel_exit=0'
 } finally {
     try {

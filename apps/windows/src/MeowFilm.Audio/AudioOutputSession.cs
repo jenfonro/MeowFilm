@@ -1,140 +1,285 @@
 using System.Runtime.InteropServices;
-using MeowFilm.Core.Debug;
-using NAudio.CoreAudioApi;
-using NAudio.Effects;
-using NAudio.Wave;
-using NAudio.Wave.SampleProviders;
+using MeowFilm.Core.Media;
 
-namespace MeowFilm.Media;
+namespace MeowFilm.Audio;
 
-// Producer decodes and runs DSP on an AboveNormal thread; WASAPI initializes and renders in MTA.
-internal sealed class AudioOutputSession : IAsyncDisposable
+/// <summary>
+/// Manages one native WASAPI output instance, its AutoResetEvent state monitor,
+/// and the dedicated decode feeder thread writing 48 kHz stereo float PCM into the native SPSC ring.
+/// </summary>
+internal sealed unsafe class AudioOutputSession : IAsyncDisposable
 {
-    private readonly AudioDecoder decoder;
-    private readonly AudioPcmBuffer buffer;
-    private readonly DecoderSource source;
-    private readonly CancellationTokenSource production = new();
-    private readonly TaskCompletionSource producerDone = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private readonly Thread producerThread;
-    private WasapiPlayer? player;
-    private MMDevice? device;
-    private double observedDevicePosition;
-    private int deviceInvalidatedSignaled;
-    private bool disposed;
-    private Task? renderRetirement;
+    private const uint RingCapacityFrames = 96000;
+    private const uint StatePaused = 0;
+    private const uint StatePlaying = 1;
+    private const uint StateDrained = 2;
+    private const uint StateDeviceInvalidated = 3;
+    private const uint StateFailed = 4;
 
-    internal EffectChain Effects { get; }
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct NativeStatus
+    {
+        public uint State;
+        public uint IsBuffering;
+        public uint FirstFrameRendered;
+        public int LastHresult;
+        public ulong UnderrunCount;
+        public long LastUnderrunUnixMs;
+        public ulong WrittenFrames;
+        public ulong RenderedFrames;
+        public ulong BufferedFrames;
+        public double MediaPositionSeconds;
+        public double BufferedSeconds;
+    }
+
+    [DllImport("meowfilm_audio_wasapi", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int meow_audio_output_create(
+        uint sampleRate,
+        uint channels,
+        uint ringCapacityFrames,
+        [MarshalAs(UnmanagedType.LPWStr)] string? displayName,
+        [MarshalAs(UnmanagedType.LPWStr)] string? iconPath,
+        IntPtr stateEventHandle,
+        out IntPtr output);
+
+    [DllImport("meowfilm_audio_wasapi", CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr meow_audio_output_device_id(IntPtr output);
+
+    [DllImport("meowfilm_audio_wasapi", CallingConvention = CallingConvention.Cdecl)]
+    private static extern uint meow_audio_output_write(
+        IntPtr output,
+        float* interleavedFrames,
+        uint frameCount);
+
+    [DllImport("meowfilm_audio_wasapi", CallingConvention = CallingConvention.Cdecl)]
+    private static extern void meow_audio_output_mark_eof(IntPtr output);
+
+    [DllImport("meowfilm_audio_wasapi", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int meow_audio_output_start(IntPtr output);
+
+    [DllImport("meowfilm_audio_wasapi", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int meow_audio_output_pause(IntPtr output);
+
+    [DllImport("meowfilm_audio_wasapi", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int meow_audio_output_set_volume(IntPtr output, float volume);
+
+    [DllImport("meowfilm_audio_wasapi", CallingConvention = CallingConvention.Cdecl)]
+    private static extern void meow_audio_output_get_status(IntPtr output, out NativeStatus status);
+
+    [DllImport("meowfilm_audio_wasapi", CallingConvention = CallingConvention.Cdecl)]
+    private static extern void meow_audio_output_stop_immediate(IntPtr output);
+
+    [DllImport("meowfilm_audio_wasapi", CallingConvention = CallingConvention.Cdecl)]
+    private static extern void meow_audio_output_destroy(IntPtr output);
+
+    private readonly AudioDecoder _decoder;
+    private readonly CancellationTokenSource _production = new();
+    private readonly TaskCompletionSource _producerDone = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _prebufferReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly AutoResetEvent _stateEvent = new(false);
+    private readonly object _gate = new();
+
+    private IntPtr _output;
+    private Thread? _producerThread;
+    private RegisteredWaitHandle? _stateWaitHandle;
+    private TaskCompletionSource? _renderWaiter;
+    private int _deviceInvalidatedSignaled;
+    private int _stoppedSignaled;
+    private bool _lastBuffering;
+    private bool _disposed;
+
     internal string? ActiveDeviceId { get; private set; }
-    internal double BufferedSeconds => buffer.BufferedSeconds;
-    internal bool IsBuffering => buffer.IsBuffering;
-    internal long UnderrunCount => buffer.UnderrunCount;
-    internal double MediaPositionSeconds => buffer.MediaSecondsAt(DevicePositionSeconds);
-    internal bool IsDrained => buffer.IsDrained;
+    internal double BufferedSeconds => GetStatus().BufferedSeconds;
+    internal bool IsBuffering => GetStatus().IsBuffering != 0;
+    internal long UnderrunCount => (long)GetStatus().UnderrunCount;
+    internal long LastUnderrunUnixMs => GetStatus().LastUnderrunUnixMs;
+    internal double MediaPositionSeconds => GetStatus().MediaPositionSeconds;
+    internal bool IsDrained => GetStatus().State == StateDrained;
+
     internal event Action<Exception?>? Stopped;
     internal event Action<string?>? DeviceInvalidated;
     internal event Action<bool>? BufferingChanged;
 
     internal AudioOutputSession(AudioDecoder decoder)
     {
-        this.decoder = decoder;
-        buffer = new(decoder.SampleRate, decoder.Channels, decoder.CheckAuthorization);
-        buffer.BufferingChanged += state => BufferingChanged?.Invoke(state);
-        source = new(decoder, production.Token);
-        Effects = new(source);
-        producerThread = new Thread(Produce)
-        {
-            Name = "MeowFilm.AudioDecode",
-            IsBackground = true,
-            Priority = ThreadPriority.AboveNormal
-        };
-        producerThread.Start();
+        _decoder = decoder;
     }
 
-    private void Produce()
+    internal NativeStatus GetStatus()
     {
-        var samples = new float[4096];
-        try
-        {
-            while (!production.IsCancellationRequested)
-            {
-                source.EndOfStream = false;
-                int count = Effects.Read(samples);
-                if (count > 0) buffer.Write(samples.AsSpan(0, count), production.Token);
-                if (count == 0 || source.EndOfStream) { buffer.Complete(null); return; }
-            }
-        }
-        catch (OperationCanceledException) when (production.IsCancellationRequested) { }
-        catch (Exception error) { buffer.Complete(error); }
-        finally { producerDone.TrySetResult(); }
+        IntPtr handle = Volatile.Read(ref _output);
+        if (handle == IntPtr.Zero) return default;
+        meow_audio_output_get_status(handle, out var status);
+        return status;
     }
 
     internal async Task PrepareAsync(CancellationToken token)
     {
-        await buffer.Ready.Task.WaitAsync(token).ConfigureAwait(false);
-        // Always initialize MMDevice and WasapiPlayer on a ThreadPool MTA worker so COM interfaces
-        // never bind to the WinUI STA apartment or marshal across the UI message pump during scroll.
+        token.ThrowIfCancellationRequested();
         await Task.Run(() =>
         {
             token.ThrowIfCancellationRequested();
-            try
+            AudioNativeLibrary.EnsureLoaded();
+            int hr = meow_audio_output_create(
+                (uint)_decoder.SampleRate,
+                (uint)_decoder.Channels,
+                RingCapacityFrames,
+                "meowfilm",
+                Environment.ProcessPath,
+                _stateEvent.SafeWaitHandle.DangerousGetHandle(),
+                out var handle);
+            if (hr < 0 || handle == IntPtr.Zero)
             {
-                using var devices = new MMDeviceEnumerator();
-                device = devices.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
-                ActiveDeviceId = device.ID;
-                player = new WasapiPlayerBuilder().WithDevice(device).WithLatency(160)
-                    .WithCategory(AudioStreamCategory.Media).WithMmcssThreadPriority("Audio").Build();
-                player.Init(new SampleToWaveProvider(buffer));
-                try
-                {
-                    device.AudioSessionManager.AudioSessionControl.DisplayName = "meowfilm";
-                    if (Environment.ProcessPath is { } path)
-                        device.AudioSessionManager.AudioSessionControl.IconPath = path;
-                }
-                catch (Exception ex)
-                {
-                    if (DebugLog.IsEnabled)
-                        DebugLog.Warn(DebugCategories.MusicPlayback, "audiokernel", "session_label.failed",
-                            new { deviceId = ActiveDeviceId }, error: ex);
-                }
-                player.PlaybackStopped += PlaybackStopped;
-            }
-            catch (Exception ex)
-            {
-                if (AudioEndpointMonitor.IsDeviceInvalidation(ex))
+                if (AudioEndpointMonitor.IsDeviceInvalidation(hr))
                     throw new PlaybackException(PlaybackError.AudioDeviceUnavailable);
                 throw new PlaybackException(PlaybackError.NativeUnavailable);
             }
+
+            lock (_gate)
+            {
+                if (_disposed || token.IsCancellationRequested)
+                {
+                    meow_audio_output_destroy(handle);
+                    token.ThrowIfCancellationRequested();
+                    throw new PlaybackException(PlaybackError.Disposed);
+                }
+                _output = handle;
+                IntPtr idPtr = meow_audio_output_device_id(handle);
+                ActiveDeviceId = idPtr == IntPtr.Zero ? null : Marshal.PtrToStringUni(idPtr);
+                _stateWaitHandle = ThreadPool.RegisterWaitForSingleObject(
+                    _stateEvent,
+                    (_, _) => PollNativeState(),
+                    null,
+                    Timeout.Infinite,
+                    executeOnlyOnce: false);
+                _producerThread = new Thread(ProduceLoop)
+                {
+                    Name = "MeowFilm.AudioDecode",
+                    IsBackground = true,
+                    Priority = ThreadPriority.AboveNormal
+                };
+                _producerThread.Start();
+            }
         }, token).ConfigureAwait(false);
+
+        await _prebufferReady.Task.WaitAsync(token).ConfigureAwait(false);
     }
 
-    private void PlaybackStopped(object? sender, StoppedEventArgs args)
+    private void ProduceLoop()
     {
-        buffer.CompleteRenderWaiter(args.Exception);
-        if (AudioEndpointMonitor.IsDeviceInvalidation(args.Exception)) { NotifyDeviceInvalidated(); return; }
-        Stopped?.Invoke(args.Exception);
-    }
-
-    private void NotifyDeviceInvalidated()
-    {
-        if (Interlocked.Exchange(ref deviceInvalidatedSignaled, 1) == 0)
-            DeviceInvalidated?.Invoke(ActiveDeviceId);
-    }
-
-    internal double DevicePositionSeconds
-    {
-        get
+        var scratch = new float[4096];
+        int prebufferFrames = _decoder.SampleRate / 10;
+        long totalWrittenFrames = 0;
+        bool readySignaled = false;
+        try
         {
-            if (player is not { } active) return observedDevicePosition;
-            try
+            while (!_production.IsCancellationRequested)
             {
-                double clock = active.GetPosition() / (double)active.OutputWaveFormat.AverageBytesPerSecond;
-                return observedDevicePosition = Math.Max(observedDevicePosition, clock);
+                int count = _decoder.Read(scratch, _production.Token);
+                if (count == 0)
+                {
+                    IntPtr h = Volatile.Read(ref _output);
+                    if (h != IntPtr.Zero) meow_audio_output_mark_eof(h);
+                    if (!readySignaled)
+                    {
+                        readySignaled = true;
+                        _prebufferReady.TrySetResult();
+                    }
+                    return;
+                }
+
+                int framesRemaining = count / _decoder.Channels;
+                int frameOffset = 0;
+                while (framesRemaining > 0 && !_production.IsCancellationRequested)
+                {
+                    IntPtr h = Volatile.Read(ref _output);
+                    if (h == IntPtr.Zero) return;
+                    uint written;
+                    fixed (float* pScratch = scratch)
+                    {
+                        written = meow_audio_output_write(
+                            h,
+                            pScratch + (frameOffset * _decoder.Channels),
+                            (uint)framesRemaining);
+                    }
+                    if (written > 0)
+                    {
+                        frameOffset += (int)written;
+                        framesRemaining -= (int)written;
+                        totalWrittenFrames += written;
+                        if (!readySignaled && totalWrittenFrames >= prebufferFrames)
+                        {
+                            readySignaled = true;
+                            _prebufferReady.TrySetResult();
+                        }
+                    }
+                    else
+                    {
+                        Thread.Sleep(5);
+                    }
+                }
             }
-            catch (Exception ex) when (ex is COMException or ObjectDisposedException)
+        }
+        catch (OperationCanceledException) when (_production.IsCancellationRequested)
+        {
+            _prebufferReady.TrySetCanceled();
+        }
+        catch (Exception error)
+        {
+            _prebufferReady.TrySetException(error);
+            if (Interlocked.Exchange(ref _stoppedSignaled, 1) == 0)
+                Stopped?.Invoke(error);
+        }
+        finally
+        {
+            _producerDone.TrySetResult();
+        }
+    }
+
+    private void PollNativeState()
+    {
+        if (Volatile.Read(ref _disposed)) return;
+        var status = GetStatus();
+
+        bool buffering = status.IsBuffering != 0;
+        if (buffering != _lastBuffering)
+        {
+            _lastBuffering = buffering;
+            BufferingChanged?.Invoke(buffering);
+        }
+
+        if (status.FirstFrameRendered != 0 || status.State == StateDrained)
+        {
+            Interlocked.Exchange(ref _renderWaiter, null)?.TrySetResult();
+        }
+
+        if (status.State == StateDeviceInvalidated)
+        {
+            Interlocked.Exchange(ref _renderWaiter, null)?.TrySetException(
+                new PlaybackException(PlaybackError.AudioDeviceUnavailable));
+            if (Interlocked.Exchange(ref _deviceInvalidatedSignaled, 1) == 0)
+                DeviceInvalidated?.Invoke(ActiveDeviceId);
+        }
+        else if (status.State == StateFailed)
+        {
+            var err = new PlaybackException(AudioEndpointMonitor.IsDeviceInvalidation(status.LastHresult)
+                ? PlaybackError.AudioDeviceUnavailable
+                : PlaybackError.PlaybackFailed);
+            Interlocked.Exchange(ref _renderWaiter, null)?.TrySetException(err);
+            if (err.Code == PlaybackError.AudioDeviceUnavailable)
             {
-                if (AudioEndpointMonitor.IsDeviceInvalidation(ex)) NotifyDeviceInvalidated();
-                return observedDevicePosition;
+                if (Interlocked.Exchange(ref _deviceInvalidatedSignaled, 1) == 0)
+                    DeviceInvalidated?.Invoke(ActiveDeviceId);
             }
+            else if (Interlocked.Exchange(ref _stoppedSignaled, 1) == 0)
+            {
+                Stopped?.Invoke(err);
+            }
+        }
+        else if (status.State == StateDrained)
+        {
+            if (Interlocked.Exchange(ref _stoppedSignaled, 1) == 0)
+                Stopped?.Invoke(null);
         }
     }
 
@@ -142,220 +287,103 @@ internal sealed class AudioOutputSession : IAsyncDisposable
     {
         set
         {
-            if (player is not { } active) return;
-            try { active.Volume = Math.Clamp(value, 0, 100) / 100f; }
-            catch (Exception ex) when (ex is COMException or ObjectDisposedException)
-            {
-                if (AudioEndpointMonitor.IsDeviceInvalidation(ex)) NotifyDeviceInvalidated();
-            }
+            IntPtr h = Volatile.Read(ref _output);
+            if (h == IntPtr.Zero) return;
+            meow_audio_output_set_volume(h, Math.Clamp(value, 0, 100) / 100f);
         }
     }
 
     internal async Task PlayAsync(CancellationToken token)
     {
-        var active = player ?? throw new PlaybackException(PlaybackError.NativeUnavailable);
-        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        buffer.ArmRenderWaiter(started);
-        try { active.Play(); }
-        catch (Exception ex) when (ex is COMException or ObjectDisposedException)
+        IntPtr h = Volatile.Read(ref _output);
+        if (h == IntPtr.Zero) throw new PlaybackException(PlaybackError.NativeUnavailable);
+        var waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Volatile.Write(ref _renderWaiter, waiter);
+
+        int hr = meow_audio_output_start(h);
+        if (hr < 0)
         {
-            buffer.CompleteRenderWaiter(canceled: true);
-            if (AudioEndpointMonitor.IsDeviceInvalidation(ex))
+            Interlocked.Exchange(ref _renderWaiter, null)?.TrySetCanceled();
+            if (AudioEndpointMonitor.IsDeviceInvalidation(hr))
             {
-                NotifyDeviceInvalidated();
+                if (Interlocked.Exchange(ref _deviceInvalidatedSignaled, 1) == 0)
+                    DeviceInvalidated?.Invoke(ActiveDeviceId);
                 throw new PlaybackException(PlaybackError.AudioDeviceUnavailable);
             }
             throw new PlaybackException(PlaybackError.PlaybackFailed);
         }
-        try { await started.Task.WaitAsync(token).ConfigureAwait(false); }
-        catch (OperationCanceledException) { buffer.CompleteRenderWaiter(canceled: true); throw; }
-        catch (COMException ex) when (AudioEndpointMonitor.IsDeviceInvalidation(ex))
+
+        var status = GetStatus();
+        if (status.FirstFrameRendered != 0 || status.State == StateDrained)
         {
-            NotifyDeviceInvalidated();
-            throw new PlaybackException(PlaybackError.AudioDeviceUnavailable);
+            Interlocked.Exchange(ref _renderWaiter, null)?.TrySetResult();
+            return;
+        }
+
+        try
+        {
+            await waiter.Task.WaitAsync(token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            Interlocked.Exchange(ref _renderWaiter, null)?.TrySetCanceled();
+            throw;
         }
     }
 
     internal void Pause()
     {
-        if (player is not { } active) return;
-        try { active.Pause(); }
-        catch (Exception ex) when (ex is COMException or ObjectDisposedException)
+        IntPtr h = Volatile.Read(ref _output);
+        if (h == IntPtr.Zero) return;
+        int hr = meow_audio_output_pause(h);
+        if (hr < 0 && AudioEndpointMonitor.IsDeviceInvalidation(hr))
         {
-            if (AudioEndpointMonitor.IsDeviceInvalidation(ex)) NotifyDeviceInvalidated();
+            if (Interlocked.Exchange(ref _deviceInvalidatedSignaled, 1) == 0)
+                DeviceInvalidated?.Invoke(ActiveDeviceId);
         }
     }
 
-    internal Task StopRenderingAsync() => renderRetirement ??= StopRenderingCoreAsync();
-
-    private async Task StopRenderingCoreAsync()
+    internal void StopImmediate()
     {
-        buffer.CompleteRenderWaiter(canceled: true);
-        if (Interlocked.Exchange(ref player, null) is { } active)
-        {
-            active.PlaybackStopped -= PlaybackStopped;
-            try { await active.DisposeAsync().ConfigureAwait(false); }
-            catch (Exception ex) when (ex is COMException or ObjectDisposedException) { }
-        }
+        _production.Cancel();
+        IntPtr h = Volatile.Read(ref _output);
+        if (h != IntPtr.Zero) meow_audio_output_stop_immediate(h);
     }
 
     public async ValueTask DisposeAsync()
     {
-        if (disposed) return;
-        disposed = true;
-        production.Cancel();
-        buffer.Wake();
-        try { await StopRenderingAsync().ConfigureAwait(false); }
-        finally
+        RegisteredWaitHandle? waitHandle;
+        bool hadProducer;
+        lock (_gate)
         {
-            try { await producerDone.Task.ConfigureAwait(false); }
-            finally { Effects.Reset(); device?.Dispose(); device = null; production.Dispose(); }
+            if (_disposed) return;
+            _disposed = true;
+            waitHandle = _stateWaitHandle;
+            _stateWaitHandle = null;
+            hadProducer = _producerThread is not null;
         }
-    }
 
-    private sealed class DecoderSource(AudioDecoder decoder, CancellationToken token) : ISampleProvider
-    {
-        private readonly float[] scratch = new float[4096];
-        public WaveFormat WaveFormat { get; } = WaveFormat.CreateIeeeFloatWaveFormat(decoder.SampleRate, decoder.Channels);
-        internal bool EndOfStream;
-        public int Read(Span<float> destination)
+        _production.Cancel();
+        Interlocked.Exchange(ref _renderWaiter, null)?.TrySetCanceled();
+        _prebufferReady.TrySetCanceled();
+
+        IntPtr h = Interlocked.Exchange(ref _output, IntPtr.Zero);
+        if (h != IntPtr.Zero)
         {
-            int copied = 0;
-            while (copied < destination.Length)
-            {
-                int read = decoder.Read(scratch, 0, Math.Min(destination.Length - copied, scratch.Length), token);
-                if (read == 0) { EndOfStream = true; break; }
-                scratch.AsSpan(0, read).CopyTo(destination[copied..]);
-                copied += read;
-            }
-            return copied;
+            meow_audio_output_stop_immediate(h);
         }
-    }
-}
 
-internal sealed class AudioPcmBuffer(int sampleRate, int channels, Action? validateRead = null) : ISampleProvider
-{
-    private readonly object gate = new();
-    private readonly float[] samples = new float[sampleRate * channels * 2];
-    private readonly int refillWatermark = sampleRate * channels * 3 / 2;
-    private readonly List<(long Start, long Count)> silence = [];
-    private int silenceHead, head, count;
-    private long submittedFrames, retiredSilence, underrunCount;
-    private bool complete, producerWaiting, buffering, readySignaled;
-    private Exception? failure;
-    private TaskCompletionSource? renderWaiter;
-    internal event Action<bool>? BufferingChanged;
-    internal TaskCompletionSource Ready { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    public WaveFormat WaveFormat { get; } = WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, channels);
-    internal bool IsDrained { get { lock (gate) return complete && count == 0; } }
-    internal double BufferedSeconds { get { lock (gate) return count / (double)(sampleRate * channels); } }
-    internal bool IsBuffering { get { lock (gate) return buffering; } }
-    internal long UnderrunCount { get { lock (gate) return underrunCount; } }
-
-    internal void ArmRenderWaiter(TaskCompletionSource waiter) => Volatile.Write(ref renderWaiter, waiter);
-
-    internal void CompleteRenderWaiter(Exception? error = null, bool canceled = false)
-    {
-        if (Interlocked.Exchange(ref renderWaiter, null) is not { } waiter) return;
-        if (canceled) waiter.TrySetCanceled();
-        else if (error is not null) waiter.TrySetException(error);
-        else waiter.TrySetResult();
-    }
-
-    internal void Write(ReadOnlySpan<float> data, CancellationToken token)
-    {
-        bool? bufferingUpdate = null;
-        lock (gate)
+        if (hadProducer)
         {
-            while (!data.IsEmpty)
-            {
-                token.ThrowIfCancellationRequested();
-                while (count == samples.Length)
-                {
-                    producerWaiting = true;
-                    try { Monitor.Wait(gate); } finally { producerWaiting = false; }
-                    token.ThrowIfCancellationRequested();
-                }
-                int tail = (head + count) % samples.Length;
-                int size = Math.Min(data.Length, Math.Min(samples.Length - count, samples.Length - tail));
-                data[..size].CopyTo(samples.AsSpan(tail));
-                data = data[size..];
-                count += size;
-                if (count >= sampleRate * channels / 10)
-                {
-                    if (!readySignaled) { readySignaled = true; Ready.TrySetResult(); }
-                    if (buffering) { buffering = false; bufferingUpdate = false; }
-                }
-            }
+            try { await _producerDone.Task.ConfigureAwait(false); } catch { }
         }
-        if (bufferingUpdate is { } state) BufferingChanged?.Invoke(state);
-    }
 
-    internal void Wake() { lock (gate) Monitor.PulseAll(gate); }
-
-    internal void Complete(Exception? error)
-    {
-        bool clearedBuffering = false;
-        lock (gate)
+        waitHandle?.Unregister(null);
+        if (h != IntPtr.Zero)
         {
-            complete = true; failure = error;
-            if (buffering) { buffering = false; clearedBuffering = true; }
-            if (error is not null) Ready.TrySetException(error); else Ready.TrySetResult();
-            Monitor.PulseAll(gate);
+            meow_audio_output_destroy(h);
         }
-        if (clearedBuffering) BufferingChanged?.Invoke(false);
-    }
-
-    public int Read(Span<float> destination)
-    {
-        validateRead?.Invoke();
-        bool? bufferingUpdate = null;
-        int returned;
-        lock (gate)
-        {
-            if (failure is not null) throw failure;
-            int copied = 0, wanted = destination.Length / channels * channels;
-            while (copied < wanted && count > 0)
-            {
-                int size = Math.Min(wanted - copied, Math.Min(count, samples.Length - head));
-                samples.AsSpan(head, size).CopyTo(destination[copied..]);
-                head = (head + size) % samples.Length;
-                copied += size;
-                count -= size;
-            }
-            returned = complete ? copied : wanted;
-            if (returned > copied)
-            {
-                destination[copied..returned].Clear();
-                long silenceStart = submittedFrames + copied / channels, silenceFrames = (returned - copied) / channels;
-                if (silence.Count > silenceHead && silence[^1].Start + silence[^1].Count == silenceStart)
-                    silence[^1] = (silence[^1].Start, silence[^1].Count + silenceFrames);
-                else silence.Add((silenceStart, silenceFrames));
-                underrunCount++;
-                if (!buffering) { buffering = true; bufferingUpdate = true; }
-            }
-            else if (buffering && copied == wanted) { buffering = false; bufferingUpdate = false; }
-            submittedFrames += returned / channels;
-            if (producerWaiting && count <= refillWatermark) Monitor.Pulse(gate);
-        }
-        if (returned > 0 && Volatile.Read(ref renderWaiter) is not null)
-            Interlocked.Exchange(ref renderWaiter, null)?.TrySetResult();
-        if (bufferingUpdate is { } state) BufferingChanged?.Invoke(state);
-        return returned;
-    }
-
-    internal double MediaSecondsAt(double deviceSeconds)
-    {
-        lock (gate)
-        {
-            long frame = Math.Clamp((long)(Math.Max(0, deviceSeconds) * sampleRate), 0, submittedFrames);
-            while (silenceHead < silence.Count && silence[silenceHead].Start + silence[silenceHead].Count <= frame)
-                retiredSilence += silence[silenceHead++].Count;
-            if (silenceHead >= 32 && silenceHead * 2 >= silence.Count) { silence.RemoveRange(0, silenceHead); silenceHead = 0; }
-            long omitted = retiredSilence;
-            if (silenceHead < silence.Count && frame > silence[silenceHead].Start)
-                omitted += frame - silence[silenceHead].Start;
-            return Math.Max(0, frame - omitted) / (double)sampleRate;
-        }
+        _stateEvent.Dispose();
+        _production.Dispose();
     }
 }

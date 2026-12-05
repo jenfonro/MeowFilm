@@ -1,19 +1,21 @@
 import Foundation
 
-public enum PlaybackVideoEngine: String, Codable, CaseIterable, Sendable {
-    case native = "native"
+public enum PlaybackVideoEngine: String, Codable, CaseIterable, Sendable, Equatable {
+    case ksplayer = "ksplayer"
     case aether = "aether"
+
+    public static let defaultEngine: Self = .ksplayer
 
     public var title: String {
         switch self {
-        case .native: "原生内核"
+        case .ksplayer: "KSPlayer"
         case .aether: "AetherEngine"
         }
     }
 
     public var maximumRate: Double {
         switch self {
-        case .native: 8
+        case .ksplayer: 8
         case .aether: 2
         }
     }

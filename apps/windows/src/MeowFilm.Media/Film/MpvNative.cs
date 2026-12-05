@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text.Json;
+using MeowFilm.Core.Media;
 
 namespace MeowFilm.Media;
 

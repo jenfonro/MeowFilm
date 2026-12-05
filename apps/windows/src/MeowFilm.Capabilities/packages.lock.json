@@ -160,22 +160,6 @@
           "Microsoft.WindowsAppSDK.InteractiveExperiences": "1.8.260708001"
         }
       },
-      "NAudio.Core": {
-        "type": "Transitive",
-        "resolved": "3.3.0",
-        "contentHash": "xU3f1/5jBTfdjauhcPbjo0O1Ow+PVTPnjMo0KbV7twkWRcoY3GnVmA3mbUXxAePtJ2eUbWgteHWfFjOAvGovLg==",
-        "dependencies": {
-          "System.Numerics.Tensors": "9.0.0"
-        }
-      },
-      "NAudio.Wasapi": {
-        "type": "Transitive",
-        "resolved": "3.3.0",
-        "contentHash": "wUFqmyrTHde79yzt68g/akvtVG9KDnOVFJ0Aawr07zlbwcGOQo/IWO/NTw9YJTuESl9WGgncZitx/Q7JWQaaBA==",
-        "dependencies": {
-          "NAudio.Core": "3.3.0"
-        }
-      },
       "SkiaSharp": {
         "type": "Transitive",
         "resolved": "4.155.0",
@@ -225,10 +209,7 @@
         "type": "Project",
         "dependencies": {
           "FFmpeg.AutoGen": "[9.0.1.1, 9.0.1.1]",
-          "MeowFilm.Core": "[1.0.0, )",
-          "MeowFilm.Threading": "[1.0.0, )",
-          "NAudio.Core": "[3.3.0, 3.3.0]",
-          "NAudio.Wasapi": "[3.3.0, 3.3.0]"
+          "MeowFilm.Core": "[1.0.0, )"
         }
       },
       "meowfilm.core": {
@@ -248,9 +229,7 @@
       "meowfilm.media": {
         "type": "Project",
         "dependencies": {
-          "MeowFilm.Core": "[1.0.0, )",
-          "MeowFilm.Threading": "[1.0.0, )",
-          "Microsoft.WindowsAppSDK": "[1.8.260921001, 1.8.260921001]"
+          "MeowFilm.Core": "[1.0.0, )"
         }
       },
       "meowfilm.platform": {

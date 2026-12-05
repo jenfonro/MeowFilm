@@ -1,6 +1,6 @@
 # 系统媒体控制
 
-音乐沿用 `AVAudioSession` 的 playback category 和 App 的 audio 后台声明。[独立音乐核心](music-audio-core.md)只负责解码及 AVAudioEngine 输出；`PlaybackController` 管理当前播放尝试，`PlaybackSystemSession` 负责 `MPNowPlayingInfoCenter`、`MPMediaItemArtwork` 与 `MPRemoteCommandCenter`；`MusicSystemMetadataCoordinator` 将音乐资料映射到该会话，不另建播放器或系统信息写入者。
+音乐沿用 `AVAudioSession` 的 playback category 和 App 的 audio 后台声明。[独立音乐核心](music-audio-core.md)只负责解码及 `AVAudioEngine` 输出；`PlaybackOwnershipCoordinator` 统一管理活跃媒体 owner、`AVAudioSession` 串行准入与音量持久化，`MusicPlaybackCoordinator` 管理当前音乐播放尝试，`PlaybackSystemSession` 负责 `MPNowPlayingInfoCenter`、`MPMediaItemArtwork` 与 `MPRemoteCommandCenter`；`MusicSystemMetadataCoordinator` 将音乐资料映射到该会话，不另建播放器或系统信息写入者。
 
 ## 锁屏、控制中心与灵动岛
 
@@ -29,7 +29,7 @@
 
 EarPods 和部分 AirPods 的单次、双次、三次操作由耳机与系统解释；App 接收语义命令，不计数物理点击。其他耳机或用户设置可能采用不同映射。播放恢复仍遵守[音源排除与准入](music-sources.md#错源)。
 
-`PlaybackController.pause(attempt:)` 的 Bool 表示当前尝试是否接受暂停意图，不表示媒体已可用或一定发生状态切换。当前 failed 尝试仍接收暂停，以撤销待交接媒体的自动播放；没有待交接媒体时保留失败、错误和身份，不发布新的暂停／播放事实。旧尝试不接受命令，失败媒体的 resume／seek 也不因此变为可用。
+`MusicPlaybackCoordinator.pause(attempt:)` 的 Bool 表示当前尝试是否接受暂停意图，不表示媒体已可用或一定发生状态切换。当前 failed 尝试仍接收暂停，以撤销待交接媒体的自动播放；没有待交接媒体时保留失败、错误和身份，不发布新的暂停／播放事实。旧尝试不接受命令，失败媒体的 resume／seek 也不因此变为可用。
 
 音乐与视频的定位命令均要求当前 decoder 的定位能力和有限时长，不能仅凭 duration 启用系统 seek。自然 EOF 后的被动尾帧采样不撤销 ended，也不发布暂停／播放事实；用户显式 resume 必须先完成回零定位才允许重播，无法定位则沿既有失败及释放路径终结。
 
@@ -44,13 +44,13 @@ EarPods 和部分 AirPods 的单次、双次、三次操作由耳机与系统解
 控制器的状态与清理资源由私有 MainActor lifetime holder 持有，正常停止和最终清理复用同一资源移除路径。控制器使用 nonisolated 析构，避开旧系统 runtime 的 isolated-deinit 回部署路径：主线程最后释放时同步清理；其他线程最后释放时，只把 holder 交给主队列，不捕获或保活控制器、不阻塞等待主线程。观察移除、媒体／系统会话释放提交先于未完成 seek 的单次终态回调，并在同一 MainActor 执行段内完成；内部会话、观察集合和 seek 回调集合也在 MainActor 同步释放并校验执行器。
 owner lease 同样使用 nonisolated 析构：只转交初始化时建立的 MainActor 单次取消动作，弱引用路由器且按绑定身份移除；显式取消保持同步，迟到清理不能移除同 owner 的新绑定。
 
-停止和关闭清理音乐命令、元数据与媒体资源。音乐与影视共用 `PlaybackController` 和同一个系统媒体会话。视频先静默准备，真实首帧及音频准入成功后才接管音乐；准备、准入失败或取消时，音乐保持原播放尝试及播放／暂停意图，不提前停止。
+停止和关闭清理音乐命令、元数据与媒体资源。音乐（`MusicPlaybackCoordinator`）与影视（`VideoPlaybackCoordinator`）共用 `PlaybackOwnershipCoordinator` 和同一个系统媒体会话。视频先静默准备，真实首帧及音频准入成功后才接管音乐；准备、准入失败或取消时，音乐保持原播放尝试及播放／暂停意图，不提前停止。
 
 成功接管时撤销旧音乐待播放、恢复及导航请求，防止残留命令或迟到结果夺回视频的播放所有权。音乐队列保留，已接受的播放及退出事实继续按原身份和授权记账，但不能触发旧选择的自动续播。用户可随后明确播放音乐；视频关闭后不自动恢复音乐。
 
 ## 影视卡片与内核边界
 
-影视无论使用原生内核还是 Aether，都复用上述唯一 `PlaybackController`／`PlaybackSystemSession`。`PlaybackVideoTransport.showsNowPlaying` 提供候选接管时的卡片可见值；共享播放器偏好的后续变化经 `MeowfilmFilmMedia` 调用 `setNowPlayingVisible(_:attempt:)`，只对准确的当前影视 attempt 生效。
+影视无论使用 `KSPlayer` 还是 `AetherEngine`，都复用上述唯一 `PlaybackOwnershipCoordinator`／`PlaybackSystemSession`。`PlaybackVideoTransport.showsNowPlaying` 提供候选接管时的卡片可见值；共享播放器偏好的后续变化经 `FilmPlaybackMedia` 调用 `setNowPlayingVisible(_:attempt:)`，只对准确的当前影视 attempt 生效。
 
 「控制中心显示」默认开启；关闭只清除影视 Now Playing 卡片，内部授权元数据和耳机／系统语义命令保留，不停止音频、不撤销播放 owner，也不改音乐歌词设置。重新显示仍核对当前 attempt 与授权，停止或撤权后的迟到设置不能复活旧卡片。屏幕播放栏显隐是独立 UIKit 控制，开关不增加后台权限，系统最终外观仍由 iOS 决定。
 

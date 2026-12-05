@@ -52,17 +52,80 @@ struct MeowAudioDecoder {
 };
 
 static pthread_once_t log_once = PTHREAD_ONCE_INIT;
+static void (*_Atomic audio_log_callback)(int, const char *) = NULL;
 
-static void discard_log(void *context, int level, const char *format, va_list arguments)
+static int is_url_boundary(char c)
 {
-    (void)context; (void)level; (void)format; (void)arguments;
+    return c == '\0' || c == ' ' || c == '\t' || c == '\r' || c == '\n' ||
+           c == '"' || c == '\'' || c == '<' || c == '>' || c == ')' || c == ']';
 }
 
-static void install_discard_log(void)
+static void sanitize_log_message(const char *src, char *dst, size_t dst_size)
+{
+    if (!dst || dst_size == 0) return;
+    size_t out = 0;
+    const char *p = src ? src : "";
+    while (*p && out + 1 < dst_size) {
+        if ((strncmp(p, "http://", 7) == 0) || (strncmp(p, "https://", 8) == 0)) {
+            size_t scheme_len = (p[4] == ':') ? 7 : 8;
+            for (size_t i = 0; i < scheme_len && out + 1 < dst_size; i++) dst[out++] = p[i];
+            p += scheme_len;
+            const char *authority_end = p;
+            const char *at_sign = NULL;
+            while (!is_url_boundary(*authority_end) && *authority_end != '/' &&
+                   *authority_end != '?' && *authority_end != '#') {
+                if (*authority_end == '@') at_sign = authority_end;
+                authority_end++;
+            }
+            if (at_sign) {
+                const char *redacted = "***@";
+                for (size_t i = 0; redacted[i] && out + 1 < dst_size; i++) dst[out++] = redacted[i];
+                p = at_sign + 1;
+            }
+            while (!is_url_boundary(*p) && out + 1 < dst_size) {
+                if (*p == '?') {
+                    const char *q = "?redacted";
+                    for (size_t i = 0; q[i] && out + 1 < dst_size; i++) dst[out++] = q[i];
+                    while (!is_url_boundary(*p) && *p != '#') p++;
+                } else {
+                    dst[out++] = *p++;
+                }
+            }
+        } else {
+            dst[out++] = *p++;
+        }
+    }
+    while (out > 0 && (dst[out - 1] == '\n' || dst[out - 1] == '\r' || dst[out - 1] == ' ')) {
+        out--;
+    }
+    dst[out] = '\0';
+}
+
+static void audio_log_bridge(void *context, int level, const char *format, va_list arguments)
+{
+    void (*callback)(int, const char *) = atomic_load_explicit(&audio_log_callback, memory_order_acquire);
+    if (!callback || level > AV_LOG_WARNING) return;
+    char raw[1024];
+    int print_prefix = 1;
+    av_log_format_line(context, level, format, arguments, raw, sizeof(raw), &print_prefix);
+    char sanitized[1024];
+    sanitize_log_message(raw, sanitized, sizeof(sanitized));
+    if (sanitized[0] != '\0') callback(level, sanitized);
+}
+
+static void install_log_bridge(void)
 {
     /* Confined to this two-level dynamic FFmpeg image; installed once process-wide. */
-    av_log_set_callback(discard_log);
-    av_log_set_level(AV_LOG_QUIET);
+    av_log_set_callback(audio_log_bridge);
+    void (*callback)(int, const char *) = atomic_load_explicit(&audio_log_callback, memory_order_acquire);
+    av_log_set_level(callback ? AV_LOG_WARNING : AV_LOG_QUIET);
+}
+
+void meow_audio_set_log_callback(void (*callback)(int level, const char *message))
+{
+    atomic_store_explicit(&audio_log_callback, callback, memory_order_release);
+    pthread_once(&log_once, install_log_bridge);
+    av_log_set_level(callback ? AV_LOG_WARNING : AV_LOG_QUIET);
 }
 
 static int interrupted(void *opaque)
@@ -197,7 +260,7 @@ MeowAudioDecoder *meow_audio_decoder_create(MeowAudioInput input, int sample_rat
     int result = INVALID_MEDIA;
     if (error) *error = result;
     if (!input.read || sample_rate <= 0 || sample_rate > MAX_SAMPLE_RATE) return NULL;
-    pthread_once(&log_once, install_discard_log);
+    pthread_once(&log_once, install_log_bridge);
     MeowAudioDecoder *d = calloc(1, sizeof(*d));
     if (!d) { if (error) *error = NO_MEMORY; return NULL; }
     d->input = input;

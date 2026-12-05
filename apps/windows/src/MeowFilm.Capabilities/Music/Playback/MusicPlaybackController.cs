@@ -2,7 +2,8 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using Microsoft.UI.Xaml.Media;
 using MeowFilm.Capabilities.Library;
-using MeowFilm.Media;
+using MeowFilm.Audio;
+using MeowFilm.Core.Media;
 
 namespace MeowFilm.Capabilities;
 
@@ -53,7 +54,8 @@ public sealed partial class MusicPlaybackController : MusicController
     internal bool QueueSaved => queueSaved;
     internal string? OpenedEntry => openedEntry;
     internal bool Recorded => recorded;
-    internal bool OwnsCurrent => current is not null && playback.OwnerId == Id && playback.Identity == current.EntryId;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? positionTimer;
+    internal bool OwnsCurrent => current is not null && playback.Identity == current.EntryId;
 
     public string CurrentSongId => current?.Id ?? "";
     public string CurrentTitle => current?.Title ?? "未在播放";
@@ -183,7 +185,9 @@ public sealed partial class MusicPlaybackController : MusicController
         application.Library.SourceExclusionsChanged += OnLibrarySourceExclusionsChanged;
         application.Library.MetadataPolicyChanged += OnMetadataPolicyChanged;
         application.Library.LocalCollectionsChanged += OnLocalCollectionsChanged;
-        playback.PropertyChanged += PlaybackChanged;
+        positionTimer ??= ctx.Dispatcher.CreateTimer(TimeSpan.FromMilliseconds(200), OnPositionTimerTick);
+        positionTimer.Stop();
+        playback.StateChanged += PlaybackChanged;
         playback.Started += PlaybackStarted; playback.Ended += PlaybackEnded; playback.Failed += PlaybackFailed;
         playbackSubscribed = true;
     }
@@ -191,6 +195,7 @@ public sealed partial class MusicPlaybackController : MusicController
     internal void UnsubscribePlayback()
     {
         if (!playbackSubscribed) return;
+        positionTimer?.Stop();
         if (current is not null) current.PropertyChanged -= CurrentSongChanged;
         application.ChorusInvalidated -= OnChorusAccountChanged;
         application.Accounts.SessionChanged -= OnOfficialAccountChanged;
@@ -201,7 +206,7 @@ public sealed partial class MusicPlaybackController : MusicController
         application.Library.MetadataPolicyChanged -= OnMetadataPolicyChanged;
         application.Library.LocalCollectionsChanged -= OnLocalCollectionsChanged;
         ClearChorus();
-        playback.PropertyChanged -= PlaybackChanged;
+        playback.StateChanged -= PlaybackChanged;
         playback.Started -= PlaybackStarted; playback.Ended -= PlaybackEnded; playback.Failed -= PlaybackFailed;
         playbackSubscribed = false;
     }
@@ -352,7 +357,7 @@ public sealed partial class MusicPlaybackController : MusicController
     public Task TogglePlaybackAsync()
     {
         ctx.InvalidateCatalogAction();
-        if (!stopping && current is not null && playback.OwnerId == Id && playback.Identity == current.EntryId &&
+        if (!stopping && current is not null && playback.Identity == current.EntryId &&
             (playback.HasMedia || musicRecovery?.Recovering == true))
         {
             if (!playback.PauseRequested) ctx.ObserveExplicitRecommendationPause();
@@ -364,7 +369,7 @@ public sealed partial class MusicPlaybackController : MusicController
         return RunPlaybackActionAsync(async generation =>
         {
             if (current is null || !queueSaved) return;
-            if (playback.OwnerId == Id && playback.Identity == current.EntryId && playback.HasMedia)
+            if (playback.Identity == current.EntryId && playback.HasMedia)
             {
                 if (playback.IsPlaying) await playback.PauseAsync(); else await ResumePlaybackAsync();
             }
@@ -441,7 +446,7 @@ public sealed partial class MusicPlaybackController : MusicController
 
     internal async Task SeekWithFeedbackGuardAsync(double seconds, long epoch)
     {
-        if (epoch != playbackEpoch || playback.OwnerId != Id || !playback.HasMedia) return;
+        if (epoch != playbackEpoch || !OwnsCurrent || !playback.HasMedia) return;
         SuspendFeedback();
         try { await playback.SeekAsync(seconds); }
         finally { ResumeFeedback(epoch); }
@@ -533,11 +538,12 @@ public sealed partial class MusicPlaybackController : MusicController
     {
         if (admission is not null && !admission()) return false;
         var epoch = playbackEpoch; var entry = openedEntry;
-        var outputIdentity = playback.OwnerId == Id ? playback.Identity : null;
+        var outputIdentity = playback.Identity;
         await RetireMusicRecovery();
         if (epoch != playbackEpoch || openedEntry != entry || admission is not null && !admission() ||
-            playback.OwnerId == Id && playback.Identity != outputIdentity && playback.Identity != entry)
+            playback.Identity != outputIdentity && playback.Identity != entry)
             return false;
+        positionTimer?.Stop();
         FinishFeedback("ui");
         ClearChorus();
         CancelOnline();
@@ -548,7 +554,7 @@ public sealed partial class MusicPlaybackController : MusicController
         playbackInstallation = null;
         ctx.ClearLyricsForPlaybackStop();
         if (hadInstallation) PlaybackSourceBindings();
-        if (playback.OwnerId == Id) await playback.StopAsync();
+        if (playback.Identity is not null) await playback.StopAsync();
         return true;
     }
 
@@ -581,57 +587,62 @@ public sealed partial class MusicPlaybackController : MusicController
             if (stopping || epoch != playbackEpoch || selected != current || admission is not null && !admission())
                 throw new OperationCanceledException();
             openedEntry = selected.EntryId; recorded = false;
-            await playback.OpenAsync(Id, selected.EntryId, media.Uri!, selected.Title, media.Headers, request.Token);
+            await playback.OpenAsync(selected.EntryId, media.Uri!, selected.Title, media.Headers, request.Token);
             await RestorePlaybackRateAsync(selected, epoch, request.Token);
             if (epoch == playbackEpoch) ctx.RestoreLyricsIfNeeded();
         }
         finally { EndLocalOnlineRequest(request); }
     }
 
-    private void PlaybackChanged(object? sender, PropertyChangedEventArgs args)
+    private void OnPositionTimerTick()
     {
-        if (stopping) return;
-        if (string.IsNullOrEmpty(args.PropertyName) ||
-            args.PropertyName is nameof(NativeAudioPlayback.DurationSeconds) or nameof(NativeAudioPlayback.HasMedia))
-            CheckMediaDuration();
-        if (string.IsNullOrEmpty(args.PropertyName) ||
-            args.PropertyName is nameof(NativeAudioPlayback.PositionSeconds) or nameof(NativeAudioPlayback.DurationSeconds) or
-            nameof(NativeAudioPlayback.IsPlaying) or nameof(NativeAudioPlayback.HasMedia) or
-            nameof(NativeAudioPlayback.OwnerId) or nameof(NativeAudioPlayback.Identity))
-            SampleFeedback();
-        if (!OwnsCurrent || !playback.HasMedia) ClearRateReceipt();
-        if ((!OwnsCurrent || !playback.HasMedia) && musicRecovery is not { Opening: true } ||
-            args.PropertyName == nameof(NativeAudioPlayback.OwnerId) && playback.OwnerId is not null && playback.OwnerId != Id)
-            ctx.ClearSearchRecommendationStart();
-        if (args.PropertyName == nameof(NativeAudioPlayback.OwnerId) && playback.OwnerId != Id &&
-            musicRecovery is { Opening: false })
-            TrackMusicRecovery(RetireMusicRecovery());
-        ObserveMusicPreload();
-        if (args.PropertyName == nameof(NativeAudioPlayback.PositionSeconds))
-            playbackPresentation.RefreshPosition();
-        else
+        if (stopping || disposed || !OwnsCurrent || !playback.IsPlaying)
         {
-            if (args.PropertyName != nameof(NativeAudioPlayback.Volume) &&
-                args.PropertyName != nameof(NativeAudioPlayback.IsBuffering))
-                SyncChorus();
-            playbackPresentation.Refresh();
+            positionTimer?.Stop();
+            return;
         }
+        SampleFeedback();
+        ObserveMusicPreload();
+        playbackPresentation.RefreshPosition();
+    }
+
+    private void PlaybackChanged(object? sender, EventArgs args)
+    {
+        if (stopping || disposed || ctx.Dispatcher.IsClosing) return;
+        _ = ctx.Dispatcher.EnqueueAsync(() =>
+        {
+            if (stopping || disposed) return;
+            if (OwnsCurrent && playback.IsPlaying) positionTimer?.Start();
+            else positionTimer?.Stop();
+            CheckMediaDuration();
+            SampleFeedback();
+            if (!OwnsCurrent || !playback.HasMedia) ClearRateReceipt();
+            if ((!OwnsCurrent || !playback.HasMedia) && musicRecovery is not { Opening: true })
+                ctx.ClearSearchRecommendationStart();
+            ObserveMusicPreload();
+            SyncChorus();
+            playbackPresentation.Refresh();
+        });
     }
 
     private void PlaybackStarted(object? sender, EventArgs args)
     {
-        if (stopping || playback.OwnerId != Id || playback.Identity != openedEntry || openedEntry is null) return;
-        var state = musicRecovery;
-        if (state is not null)
+        if (stopping || disposed || ctx.Dispatcher.IsClosing) return;
+        _ = ctx.Dispatcher.EnqueueAsync(() =>
         {
-            if (!CurrentRecovery(state)) return;
-            if (state.Pending is { } pending)
+            if (stopping || disposed || playback.Identity != openedEntry || openedEntry is null) return;
+            var state = musicRecovery;
+            if (state is not null)
             {
-                if (CurrentPendingMedia(state, pending)) pending.SourceStarted = true;
-                return;
+                if (!CurrentRecovery(state)) return;
+                if (state.Pending is { } pending)
+                {
+                    if (CurrentPendingMedia(state, pending)) pending.SourceStarted = true;
+                    return;
+                }
             }
-        }
-        AcceptPlaybackStarted(state);
+            AcceptPlaybackStarted(state);
+        });
     }
 
     private void AcceptPlaybackStarted(MusicRecovery? state)
@@ -676,31 +687,42 @@ public sealed partial class MusicPlaybackController : MusicController
 
     private void PlaybackEnded(object? sender, EventArgs args)
     {
-        if (stopping || playback.OwnerId != Id || openedEntry is null || playback.Identity != openedEntry || endedEpoch == playbackEpoch) return;
-        TrackMusicRecovery(RetireMusicRecovery());
-        FinishFeedback("end");
-        var epoch = endedEpoch = playbackEpoch; var entry = openedEntry;
-        _ = RunPlaybackActionAsync(async _ =>
+        if (stopping || disposed || ctx.Dispatcher.IsClosing) return;
+        _ = ctx.Dispatcher.EnqueueAsync(() =>
         {
-            if (!stopping && epoch == playbackEpoch && current?.EntryId == entry && playback.OwnerId == Id && playback.Identity == entry)
-                await StepCore(true, "ended");
-        }, supersede: false);
+            if (stopping || disposed || openedEntry is null || playback.Identity != openedEntry || endedEpoch == playbackEpoch) return;
+            positionTimer?.Stop();
+            TrackMusicRecovery(RetireMusicRecovery());
+            FinishFeedback("end");
+            var epoch = endedEpoch = playbackEpoch; var entry = openedEntry;
+            _ = RunPlaybackActionAsync(async _ =>
+            {
+                if (!stopping && epoch == playbackEpoch && current?.EntryId == entry && playback.Identity == entry)
+                    await StepCore(true, "ended");
+            }, supersede: false);
+        });
     }
 
     private void PlaybackFailed(object? sender, EventArgs args)
     {
-        if (playback.OwnerId == Id && playback.Identity == openedEntry && !recorded)
-            ctx.ClearSearchRecommendationStart();
-        if (TryRecover()) return;
-        if (musicRecovery is { Opening: false })
-            TrackMusicRecovery(RetireMusicRecovery());
-        if (!stopping && playback.OwnerId == Id && playback.Identity == openedEntry)
+        if (stopping || disposed || ctx.Dispatcher.IsClosing) return;
+        _ = ctx.Dispatcher.EnqueueAsync(() =>
         {
-            FinishFeedback("error");
-            ctx.SetStatus(playback.LastErrorCode == PlaybackError.AudioDeviceUnavailable
-                ? ErrorText(new MusicOperationException(PlaybackError.AudioDeviceUnavailable))
-                : "播放失败");
-        }
+            if (stopping || disposed) return;
+            positionTimer?.Stop();
+            if (playback.Identity == openedEntry && !recorded)
+                ctx.ClearSearchRecommendationStart();
+            if (TryRecover()) return;
+            if (musicRecovery is { Opening: false })
+                TrackMusicRecovery(RetireMusicRecovery());
+            if (!stopping && playback.Identity == openedEntry)
+            {
+                FinishFeedback("error");
+                ctx.SetStatus(playback.LastErrorCode == PlaybackError.AudioDeviceUnavailable
+                    ? ErrorText(new MusicOperationException(PlaybackError.AudioDeviceUnavailable))
+                    : "播放失败");
+            }
+        });
     }
 
     internal void RefreshSongsFromRepository(IReadOnlySet<string> ids, Func<string, MusicSongRecord?> read, long publication)

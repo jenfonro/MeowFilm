@@ -4,7 +4,7 @@
 
 ## 依赖与数据流
 
-音乐解码依赖链为 `MeowMusicFeature → MeowPlayback → MeowAudio → CMeowAudioKernel`；音乐目标的依赖闭包不包含 `MeowPlaybackVideo` 或 `MeowVideoKernel`。应用显式注入 `makePlaybackVideoDecoder`，视频经 `MeowPlaybackVideo → MeowVideoKernel`（或可选 `MeowAetherKernel`）使用现行核心，不共享音乐解码器或输出图。
+音乐解码依赖链为 `MeowMusicFeature → MeowPlayback → MeowAudio → CMeowAudioKernel`；音乐目标的依赖闭包不包含 `MeowPlaybackVideo` 或 `KSPlayer`。应用显式注入 `makePlaybackVideoDecoder`，视频经 `MeowPlaybackVideo → KSPlayer`（或可选 `MeowAetherKernel`）使用现行核心，不共享音乐解码器或输出图。
 
 音乐播放链为：
 
@@ -12,10 +12,10 @@
 受控本地文件 / PlaybackByteSource / HTTP / scoped HLS
 → custom AVIO → FFmpeg 音频解码与 swresample
 → 48 kHz 双声道 float PCM
-→ AVAudioPlayerNode → AVAudioUnitTimePitch → AVAudioEngine mixer / 系统输出
+→ 无锁 planar float SPSC 环形缓冲 → AVAudioSourceNode → AVAudioUnitVarispeed → AVAudioEngine mixer / 系统输出
 ```
 
-`AudioDecoder` 是独立串行 worker，AVIO 块大小为 64 KiB，网络与解码不在主线程或实时 render callback 上执行；FFmpeg 日志回调经 `pthread_once` 进程级初始化一次。C ABI `meow_audio_decoder_read` 直接输出 48 kHz 非交织双声道 float PCM（planar `left`/`right`，缓存校验可传空指针零分配计数），由后台 `AudioOutputPipeline`（24 块 FIFO、4096 帧块上限）向 `AVAudioPlayerNode` 喂流。TimePitch 在 0.5…3 倍速度内保留音高；媒体进度由 4 Hz 采样器取实际源 PCM 的渲染 sample time，不以墙钟伪造播放。音量属于原生输出图。
+`AudioDecoder` 是独立串行 worker，AVIO 块大小为 64 KiB，网络与解码不在主线程或实时 render callback 上执行；`meow_audio_set_log_callback` 仅在 `--debug` 时显式注册脱敏日志回调。C ABI `meow_audio_decoder_read` 直接输出 48 kHz 非交织双声道 float PCM（planar `left`/`right`，`validateToEOF()` 可传空指针零拷贝计数校验），由后台 `actor AudioPlaybackSession` 写入预分配无锁 planar float SPSC 环形缓冲并驱动 `AVAudioSourceNode` 实时渲染（实时音频线程零锁、零 ARC、零堆分配）。`AVAudioUnitVarispeed` 在 0.5…3 倍速度内调整速率；媒体进度由原子渲染帧计数精确推进，不以墙钟伪造播放。音量属于原生输出图。
 
 `native/AudioKernel` 按[构建与发布](release.md)锁定 FFmpeg 9.0.1 音频闭包。四个静态库在独立动态 framework 内隐藏上游符号，仅导出项目 C ABI；与现行视频 FFmpeg 8.1.2 共存，不升级视频来规避符号问题。没有 NAudio／WASAPI、AVPlayer 音乐回退或第二套音乐 decoder。
 

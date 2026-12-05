@@ -2,10 +2,11 @@ using System.Collections.Frozen;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using FFmpeg.AutoGen;
+using MeowFilm.Core.Media;
 
-namespace MeowFilm.Media;
+namespace MeowFilm.Audio;
 
-// The playback owner serializes Read/Seek/SetRate/Dispose. Cancel has a separate,
+// The playback owner serializes Read/Seek/Reconfigure/Dispose. Cancel has a separate,
 // lock-free path so an owner can abort a blocked AVIO callback before joining it.
 internal unsafe sealed class AudioDecoder : IDisposable
 {
@@ -19,8 +20,8 @@ internal unsafe sealed class AudioDecoder : IDisposable
         "pcm_s16le_planar,pcm_s24le_planar,pcm_s32le_planar";
     private static readonly FrozenSet<string> DecoderSet = Decoders.Split(',').ToFrozenSet(StringComparer.Ordinal);
     private static readonly AVRational SampleTimeBase = new() { num = 1, den = 48000 };
+
     private readonly AudioDecoderInput _input;
-    // These delegates must outlive the format/AVIO contexts, including close_input.
     private readonly avio_alloc_context_read_packet _read;
     private readonly avio_alloc_context_seek _seek;
     private readonly AVIOInterruptCB_callback _interrupt;
@@ -43,9 +44,10 @@ internal unsafe sealed class AudioDecoder : IDisposable
     private long _startTimestamp, _dropBefore, _convertedPosition;
     private bool _positionKnown, _requireTimestamp, _drainSent, _decoderEnded, _resamplerEnded, _filterClosed, _ended;
     private bool _convertedReady;
-    private float[] _pending = [];
-    private int _pendingOffset, _pendingCount, _disposed;
+    private AVFrame* _activeFrame;
+    private int _activeFrameOffset, _activeFrameCount, _disposed;
     private string? _error;
+
     internal int SampleRate => 48000;
     internal int Channels => 2;
     internal double DurationSeconds { get; private set; }
@@ -64,17 +66,17 @@ internal unsafe sealed class AudioDecoder : IDisposable
         _rejectOpen = (_, _, _, _, _) =>
         {
             _input.Fail(PlaybackError.ReadFormatUnsupported);
-            return -13; // EACCES; never permit a demuxer to open an external reference.
+            return -13;
         };
     }
 
-    internal static Dictionary<string, string> ValidateRequest(Uri uri, IReadOnlyDictionary<string, string> headers)
+    internal static Dictionary<string, string> ValidateRequest(Uri uri, IEnumerable<KeyValuePair<string, string>>? headers)
     {
         if (uri is null || !uri.IsAbsoluteUri || uri.Scheme is not ("file" or "http" or "https"))
             throw new PlaybackException(PlaybackError.UnsupportedUri);
         if (uri.IsFile)
         {
-            if (headers is null || headers.Count != 0)
+            if (headers is not null && headers.Any())
                 throw new PlaybackException(PlaybackError.UnsupportedHeaders);
             if (uri.Query.Length != 0 || uri.Fragment.Length != 0)
                 throw new PlaybackException(PlaybackError.UnsupportedUri);
@@ -83,37 +85,41 @@ internal unsafe sealed class AudioDecoder : IDisposable
         return NativeHttpMediaPolicy.ValidateRequest(uri, headers, allowAdaptive: false);
     }
 
-    internal static Task<AudioDecoder> OpenAsync(Uri uri, IReadOnlyDictionary<string, string> headers,
-        CancellationToken token) => OpenValidatedAsync(uri, ValidateRequest(uri, headers), token);
+    internal static Task<AudioDecoder> OpenAsync(Uri uri, IEnumerable<KeyValuePair<string, string>>? headers,
+        CancellationToken token, bool prime = true) =>
+        OpenValidatedAsync(uri, ValidateRequest(uri, headers), token, prime);
 
     internal static Task<AudioDecoder> OpenValidatedAsync(Uri uri, Dictionary<string, string> validatedHeaders,
-        CancellationToken token)
+        CancellationToken token, bool prime = true)
     {
-        // Always schedule on dedicated audio worker so pre-cancelled calls still retire their input.
-        return AudioWorkerQueue.RunAsync(() =>
+        return Task.Factory.StartNew(() =>
         {
             token.ThrowIfCancellationRequested();
             AudioDecoderInput input;
             if (uri.IsFile)
             {
-                try { input = new(new AudioDecoderFileLease(uri.LocalPath), token); }
+                try { input = new AudioDecoderInput(new AudioDecoderFileLease(uri.LocalPath), token); }
                 catch (Exception error) when (error is not PlaybackException and not OperationCanceledException)
                 { throw new PlaybackException(PlaybackError.OpenFailed); }
             }
-            else input = new(uri, validatedHeaders, token);
-            return OpenOwned(input, uri, token);
-        });
+            else
+            {
+                input = new AudioDecoderInput(uri, validatedHeaders, token);
+            }
+            return OpenOwned(input, token, prime);
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
     }
 
     internal static Task<AudioDecoder> OpenReadAsync(INativeMediaReadLease lease, CancellationToken token)
     {
         if (lease is null)
             return Task.FromException<AudioDecoder>(new PlaybackException(PlaybackError.InvalidReadLease));
-        var input = new AudioDecoderInput(lease, token); // Transfer ownership before queuing work.
-        return AudioWorkerQueue.RunAsync(() => OpenOwned(input, null, token));
+        var input = new AudioDecoderInput(lease, token);
+        return Task.Factory.StartNew(() => OpenOwned(input, token, prime: true),
+            CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
     }
 
-    private static AudioDecoder OpenOwned(AudioDecoderInput input, Uri? address, CancellationToken token)
+    private static AudioDecoder OpenOwned(AudioDecoderInput input, CancellationToken token, bool prime)
     {
         var decoder = new AudioDecoder(input);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
@@ -122,11 +128,9 @@ internal unsafe sealed class AudioDecoder : IDisposable
         {
             input.CheckAvailable();
             AudioNativeLibrary.EnsureLoaded();
-            input.Open(address);
+            input.Open();
             decoder.Initialize();
-            // Confirm real PCM, but do not feed a tempo filter until Read. The owner
-            // may select a rate before first output without seeking a non-Range stream.
-            decoder.Prime();
+            if (prime) decoder.Prime();
             abort.Dispose();
             input.CheckAvailable();
             return decoder;
@@ -148,9 +152,9 @@ internal unsafe sealed class AudioDecoder : IDisposable
     {
         _format = ffmpeg.avformat_alloc_context();
         if (_format == null) throw new PlaybackException(PlaybackError.NativeUnavailable);
-        byte* buffer = (byte*)ffmpeg.av_malloc(FFmpegHttpTransport.BufferCapacity);
+        byte* buffer = (byte*)ffmpeg.av_malloc(NativeAvioHttpTransport.BufferCapacity);
         if (buffer == null) throw new PlaybackException(PlaybackError.NativeUnavailable);
-        _avio = ffmpeg.avio_alloc_context(buffer, FFmpegHttpTransport.BufferCapacity, 0, null,
+        _avio = ffmpeg.avio_alloc_context(buffer, NativeAvioHttpTransport.BufferCapacity, 0, null,
             _read, default, _seek);
         if (_avio == null)
         {
@@ -171,7 +175,7 @@ internal unsafe sealed class AudioDecoder : IDisposable
         Check(ffmpeg.av_opt_set(_format, "protocol_whitelist", "none", 0));
         var format = _format;
         int result = ffmpeg.avformat_open_input(&format, "", null, null);
-        _format = format; // FFmpeg may free and null the context on a rejected open.
+        _format = format;
         Check(result, PlaybackError.ReadFormatUnsupported);
         Check(ffmpeg.avformat_find_stream_info(_format, null), PlaybackError.ReadFormatUnsupported);
         _streamIndex = ffmpeg.av_find_best_stream(_format, AVMediaType.AVMEDIA_TYPE_AUDIO, -1, -1, null, 0);
@@ -209,55 +213,72 @@ internal unsafe sealed class AudioDecoder : IDisposable
         EnsureFilter();
     }
 
-    internal int Read(float[] buffer, int offset, int count, CancellationToken token = default)
+    internal int Read(Span<float> destination, CancellationToken token = default)
     {
-        if (buffer is null || offset < 0 || count < 0 || offset > buffer.Length - count)
-            throw new PlaybackException(PlaybackError.InvalidRequest);
         _input.OperationToken = token;
         try
         {
             CheckAvailable();
             if (!_ended && _avio != null && _avio->error == ffmpeg.AVERROR_EXIT)
             {
-                // A previous output session may have cancelled its producer token cleanly.
                 _avio->error = 0;
                 _avio->eof_reached = 0;
             }
             int copied = 0;
-            while (copied < count)
+            while (copied < destination.Length)
             {
-                if (_pendingCount == 0 && !FillPending()) break;
-                int take = Math.Min(_pendingCount, count - copied);
-                Array.Copy(_pending, _pendingOffset, buffer, offset + copied, take);
-                _pendingOffset += take;
-                _pendingCount -= take;
+                if (_activeFrameCount == 0 && !FillActiveFrame()) break;
+                int take = Math.Min(_activeFrameCount, destination.Length - copied);
+                var src = new ReadOnlySpan<float>((float*)_activeFrame->data[0] + _activeFrameOffset, take);
+                src.CopyTo(destination.Slice(copied, take));
+                _activeFrameOffset += take;
+                _activeFrameCount -= take;
                 copied += take;
+                if (_activeFrameCount == 0)
+                {
+                    ffmpeg.av_frame_unref(_activeFrame);
+                    _activeFrame = null;
+                }
             }
-            CheckAvailable(); // Never deliver queued PCM after authorization loss.
+            CheckAvailable();
             return copied;
         }
         catch (PlaybackException error) { RecordError(error.Code); throw; }
         finally { _input.OperationToken = default; }
     }
 
-    private bool FillPending()
+    internal long DecodeRawFramesToEof(CancellationToken token)
+    {
+        _input.OperationToken = token;
+        try
+        {
+            CheckAvailable();
+            long totalFrames = 0;
+            while (DecodeFrame())
+            {
+                totalFrames += _decoded->nb_samples;
+                ffmpeg.av_frame_unref(_decoded);
+            }
+            CheckAvailable();
+            return totalFrames;
+        }
+        catch (PlaybackException error) { RecordError(error.Code); throw; }
+        finally { _input.OperationToken = default; }
+    }
+
+    private bool FillActiveFrame()
     {
         if (_graph == null)
         {
-            // 1.0x fast path: swresample already produces 48 kHz stereo float PCM,
-            // so bypass AVFilterGraph completely (zero extra frame copy or graph overhead).
             if (_convertedReady)
             {
                 _convertedReady = false;
-                try
+                if (_converted->nb_samples > 0)
                 {
-                    if (_converted->nb_samples > 0)
-                    {
-                        CopyFrameToPending(_converted);
-                        return true;
-                    }
+                    BindActiveFrame(_converted);
+                    return true;
                 }
-                finally { ffmpeg.av_frame_unref(_converted); }
+                ffmpeg.av_frame_unref(_converted);
             }
             while (!_ended)
             {
@@ -268,9 +289,10 @@ internal unsafe sealed class AudioDecoder : IDisposable
                     finally { ffmpeg.av_frame_unref(_decoded); }
                     if (_converted->nb_samples > 0)
                     {
-                        try { CopyFrameToPending(_converted); return true; }
-                        finally { ffmpeg.av_frame_unref(_converted); }
+                        BindActiveFrame(_converted);
+                        return true;
                     }
+                    ffmpeg.av_frame_unref(_converted);
                     continue;
                 }
                 if (!_resamplerEnded)
@@ -279,9 +301,10 @@ internal unsafe sealed class AudioDecoder : IDisposable
                     {
                         if (_converted->nb_samples > 0)
                         {
-                            try { CopyFrameToPending(_converted); return true; }
-                            finally { ffmpeg.av_frame_unref(_converted); }
+                            BindActiveFrame(_converted);
+                            return true;
                         }
+                        ffmpeg.av_frame_unref(_converted);
                         continue;
                     }
                     _resamplerEnded = true;
@@ -303,13 +326,13 @@ internal unsafe sealed class AudioDecoder : IDisposable
             int result = ffmpeg.av_buffersink_get_frame(_sink, _filtered);
             if (result >= 0)
             {
-                try
+                if (_filtered->nb_samples == 0)
                 {
-                    if (_filtered->nb_samples == 0) continue;
-                    CopyFrameToPending(_filtered);
-                    return true;
+                    ffmpeg.av_frame_unref(_filtered);
+                    continue;
                 }
-                finally { ffmpeg.av_frame_unref(_filtered); }
+                BindActiveFrame(_filtered);
+                return true;
             }
             if (result == ffmpeg.AVERROR_EOF) { _ended = true; return false; }
             if (result != ffmpeg.AVERROR(ffmpeg.EAGAIN)) Check(result);
@@ -331,17 +354,17 @@ internal unsafe sealed class AudioDecoder : IDisposable
         return false;
     }
 
-    private void CopyFrameToPending(AVFrame* frame)
+    private void BindActiveFrame(AVFrame* frame)
     {
         if (frame->format != (int)AVSampleFormat.AV_SAMPLE_FMT_FLT ||
             frame->sample_rate != SampleRate || frame->ch_layout.nb_channels != Channels)
+        {
+            ffmpeg.av_frame_unref(frame);
             throw new PlaybackException(PlaybackError.ReadFailed);
-        _pendingCount = checked(frame->nb_samples * Channels);
-        _pendingOffset = 0;
-        if (_pending.Length < _pendingCount) _pending = new float[_pendingCount];
-        Marshal.Copy((IntPtr)frame->data[0], _pending, 0, _pendingCount);
-        for (int i = 0; i < _pendingCount; i++)
-            if (!float.IsFinite(_pending[i])) throw new PlaybackException(PlaybackError.ReadFailed);
+        }
+        _activeFrame = frame;
+        _activeFrameOffset = 0;
+        _activeFrameCount = checked(frame->nb_samples * Channels);
     }
 
     private void Prime()
@@ -466,9 +489,6 @@ internal unsafe sealed class AudioDecoder : IDisposable
                 ? frame->best_effort_timestamp : frame->pts;
             if (timestamp != ffmpeg.AV_NOPTS_VALUE)
             {
-                // Resampling can retain samples from the previous frame. Attribute
-                // this output block to its actual first timestamp, not the new
-                // input frame's timestamp or an accumulated byte/sample estimate.
                 _convertedPosition = ffmpeg.av_rescale_q(timestamp - _startTimestamp,
                     _streamTimeBase, SampleTimeBase) - ffmpeg.swr_get_delay(_resampler, SampleRate);
                 _positionKnown = true;
@@ -488,8 +508,6 @@ internal unsafe sealed class AudioDecoder : IDisposable
         Check(capacity);
         _converted->nb_samples = Math.Max(1, capacity);
         Check(ffmpeg.av_frame_get_buffer(_converted, 0));
-        // swr_init canonicalizes unspecified input layouts. Pass the already
-        // validated samples, not a frame-layout comparison against that rewrite.
         int samples = ffmpeg.swr_convert(_resampler, _converted->extended_data, capacity,
             frame == null ? null : frame->extended_data, frame == null ? 0 : frame->nb_samples);
         Check(samples);
@@ -497,8 +515,6 @@ internal unsafe sealed class AudioDecoder : IDisposable
         _converted->pts = _convertedPosition;
         _convertedPosition += samples;
         int skip = (int)Math.Clamp(_dropBefore - _converted->pts, 0, samples);
-        // Trim in output sample units before atempo sees the frame, preserving
-        // FFmpeg's 32-byte SIMD buffer alignment by shifting within data[0].
         int remaining = samples - skip;
         if (skip > 0 && remaining > 0)
         {
@@ -522,7 +538,6 @@ internal unsafe sealed class AudioDecoder : IDisposable
         if (_graph == null) throw new PlaybackException(PlaybackError.NativeUnavailable);
         _graph->nb_threads = 1;
         _source = AddFilter("abuffer", "input", "time_base=1/48000:sample_rate=48000:sample_fmt=flt:channel_layout=stereo");
-        // Both stages stay within 0.5..2.0; a single 3x atempo can skip samples.
         string tempo = Math.Sqrt(Rate).ToString("R", CultureInfo.InvariantCulture);
         AVFilterContext* tempo1 = AddFilter("atempo", "tempo1", "tempo=" + tempo);
         AVFilterContext* tempo2 = AddFilter("atempo", "tempo2", "tempo=" + tempo);
@@ -545,7 +560,6 @@ internal unsafe sealed class AudioDecoder : IDisposable
         return context;
     }
 
-    /// <summary>Updates rate and optionally seeks in a single pass, building atempo graph at most once.</summary>
     internal double Reconfigure(double rate, double? seekSeconds, CancellationToken token = default)
     {
         CheckAvailable();
@@ -566,7 +580,7 @@ internal unsafe sealed class AudioDecoder : IDisposable
                 Rate = rate;
                 FreeFilter();
                 EnsureFilter();
-                _pendingOffset = _pendingCount = 0;
+                ClearActiveFrame();
                 _filterClosed = _ended = false;
             }
             catch (PlaybackException error) { RecordError(error.Code); throw; }
@@ -585,8 +599,6 @@ internal unsafe sealed class AudioDecoder : IDisposable
             CheckAvailable();
             long sample = (long)Math.Ceiling(seconds * SampleRate);
             long timestamp = checked(_startTimestamp + ffmpeg.av_rescale_q(sample, SampleTimeBase, _streamTimeBase));
-            // A cancelled producer read is not a cancelled input lifetime. Clear
-            // AVIO's sticky interrupt result before the owner's explicit seek.
             _avio->error = 0;
             _avio->eof_reached = 0;
             Check(ffmpeg.av_seek_frame(_format, _streamIndex, timestamp, ffmpeg.AVSEEK_FLAG_BACKWARD),
@@ -598,7 +610,7 @@ internal unsafe sealed class AudioDecoder : IDisposable
             ffmpeg.av_frame_unref(_filtered);
             FreeResampler();
             FreeFilter();
-            _pendingOffset = _pendingCount = 0;
+            ClearActiveFrame();
             _convertedReady = false;
             _dropBefore = sample;
             _positionKnown = false;
@@ -611,6 +623,41 @@ internal unsafe sealed class AudioDecoder : IDisposable
         }
         catch (PlaybackException error) { RecordError(error.Code); throw; }
         finally { _input.OperationToken = default; }
+    }
+
+    internal void SeekRawForProbe(double seconds, CancellationToken token)
+    {
+        if (!double.IsFinite(seconds) || seconds < 0)
+            throw new PlaybackException(PlaybackError.InvalidSeek);
+        if (!_input.CanSeek) throw new PlaybackException(PlaybackError.NotSeekable);
+        _input.OperationToken = token;
+        try
+        {
+            CheckAvailable();
+            long sample = (long)Math.Ceiling(seconds * SampleRate);
+            long timestamp = checked(_startTimestamp + ffmpeg.av_rescale_q(sample, SampleTimeBase, _streamTimeBase));
+            _avio->error = 0;
+            _avio->eof_reached = 0;
+            Check(ffmpeg.av_seek_frame(_format, _streamIndex, timestamp, ffmpeg.AVSEEK_FLAG_BACKWARD),
+                PlaybackError.NotSeekable);
+            ffmpeg.avcodec_flush_buffers(_codec);
+            ffmpeg.av_packet_unref(_packet);
+            ffmpeg.av_frame_unref(_decoded);
+            _drainSent = _decoderEnded = false;
+        }
+        catch (PlaybackException error) { RecordError(error.Code); throw; }
+        finally { _input.OperationToken = default; }
+    }
+
+    private void ClearActiveFrame()
+    {
+        if (_activeFrame != null)
+        {
+            ffmpeg.av_frame_unref(_activeFrame);
+            _activeFrame = null;
+        }
+        _activeFrameOffset = 0;
+        _activeFrameCount = 0;
     }
 
     private int ReadPacket(void* opaque, byte* buffer, int count)
@@ -629,7 +676,7 @@ internal unsafe sealed class AudioDecoder : IDisposable
         {
             _input.CheckAvailable();
             if ((whence & ffmpeg.AVSEEK_SIZE) != 0) return _input.Length >= 0 ? _input.Length : -38;
-            if (!_input.CanSeek) return -38; // ENOSYS is a capability answer, not an input failure.
+            if (!_input.CanSeek) return -38;
             return _input.Seek(offset, whence & ~ffmpeg.AVSEEK_FORCE);
         }
         catch { return _input.Interrupted ? ffmpeg.AVERROR_EXIT : -5; }
@@ -691,6 +738,7 @@ internal unsafe sealed class AudioDecoder : IDisposable
         Cancel();
         try
         {
+            ClearActiveFrame();
             FreeFilter();
             FreeResampler();
             var packet = _packet;
@@ -713,8 +761,6 @@ internal unsafe sealed class AudioDecoder : IDisposable
             _format = null;
             if (_avio != null)
             {
-                // avformat_close_input does not free a custom AVIO buffer. FFmpeg
-                // can replace the original allocation, so free the current pointer.
                 ffmpeg.av_free(_avio->buffer);
                 _avio->buffer = null;
                 var avio = _avio;

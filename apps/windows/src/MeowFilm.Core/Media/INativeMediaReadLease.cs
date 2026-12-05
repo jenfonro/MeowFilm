@@ -1,6 +1,6 @@
 using System.IO;
 
-namespace MeowFilm.Media;
+namespace MeowFilm.Core.Media;
 
 /// <summary>
 /// An already-authorized, immutable, read-only, seekable representation, not a path.

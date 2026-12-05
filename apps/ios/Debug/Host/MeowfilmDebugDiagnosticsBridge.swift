@@ -272,7 +272,7 @@ final class MeowfilmDebugDiagnosticsBridge: @unchecked Sendable {
         let (playbackSnap, filmMediaSnap, filmImagesStats, musicImagesStats, novelImagesStats, filmModelsCount, resources, musicModel, appearance) = await MainActor.run {
             let assembly = appDelegate?.assembly
             return (
-                assembly?.playback.debugSnapshot(),
+                assembly?.musicPlayback.debugSnapshot(),
                 assembly?.filmMedia?.debugSnapshot(),
                 assembly?.initializedFilmImagesForDiagnostics?.debugCacheStats(),
                 assembly?.musicImages.debugCacheStats(),

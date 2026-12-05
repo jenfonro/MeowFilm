@@ -8,7 +8,7 @@ import MeowUI
 
 @MainActor
 public extension MusicViewModel {
-    func debugPlaybackState(playback: PlaybackController) -> DebugJSONValue {
+    func debugPlaybackState(playback: MusicPlaybackCoordinator) -> DebugJSONValue {
         let currentEntry = current
         let currentIndex = currentEntry.flatMap { entry in queue.firstIndex(where: { $0.id == entry.id }) }
         let selection = activePlaybackSelection
@@ -82,7 +82,7 @@ public extension MusicViewModel {
     func debugPerformPlaybackCommand(
         _ command: String,
         params: [String: DebugJSONValue],
-        playback: PlaybackController
+        playback: MusicPlaybackCoordinator
     ) async throws -> DebugJSONValue {
         DebugRuntime.log(.musicPlayback, sub: "debug.command", event: command, data: .object(params))
         switch command {

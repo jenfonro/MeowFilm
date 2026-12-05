@@ -85,7 +85,7 @@ internal sealed partial class FilmPlaybackSession
 
     internal Task SetPausedAsync(bool paused) => Track(ControlMediaAsync(async input =>
     {
-        await media.SetPausedAsync(input.NativeScope!, paused);
+        await media.SetPausedAsync(input.OccurrenceId, paused);
         await FlushProgressLockedAsync();
         NotifyMedia();
     }));
@@ -96,7 +96,7 @@ internal sealed partial class FilmPlaybackSession
             throw new FilmPlaybackException("INVALID_REQUEST");
         return Track(ControlMediaAsync(async input =>
         {
-            await media.SeekAsync(input.NativeScope!, position);
+            await media.SeekAsync(input.OccurrenceId, position);
             await FlushProgressLockedAsync();
             NotifyMedia();
         }));
@@ -107,7 +107,7 @@ internal sealed partial class FilmPlaybackSession
         if (!double.IsFinite(value) || value <= 0) throw new FilmPlaybackException("INVALID_REQUEST");
         return Track(ControlMediaAsync(async input =>
         {
-            await media.RateAsync(input.NativeScope!, value);
+            await media.RateAsync(input.OccurrenceId, value);
             rate = value; NotifyMedia();
         }));
     }
@@ -117,24 +117,24 @@ internal sealed partial class FilmPlaybackSession
         if (value is not (null or "16:9" or "4:3")) throw new FilmPlaybackException("INVALID_REQUEST");
         return Track(ControlMediaAsync(async input =>
         {
-            await media.AspectAsync(input.NativeScope!, value);
+            await media.AspectAsync(input.OccurrenceId, value);
             aspect = value; NotifyMedia();
         }));
     }
 
     internal Task SetMutedAsync(bool muted) => Track(ControlMediaAsync(async input =>
     {
-        await media.SetMutedAsync(input.NativeScope!, muted);
+        await media.SetMutedAsync(input.OccurrenceId, muted);
         NotifyMedia();
     }));
 
     internal Task<FilmMediaTracks> ReadTracksAsync() =>
-        ControlMediaResultAsync(input => media.ReadTracksAsync(input.NativeScope!));
+        ControlMediaResultAsync(input => media.ReadTracksAsync(input.OccurrenceId));
 
     internal Task<IReadOnlyList<FilmMediaChapter>> ReadChaptersAsync() =>
         ControlMediaResultAsync(async input =>
         {
-            var chapters = await media.ReadChaptersAsync(input.NativeScope!);
+            var chapters = await media.ReadChaptersAsync(input.OccurrenceId);
             input.Chapters = chapters;
             if (snapshot is { } state && rpc is { } client && connection is { Revoked.IsCancellationRequested: false } active)
             {
@@ -147,24 +147,24 @@ internal sealed partial class FilmPlaybackSession
     internal Task<MpvDiagnostics> ReadDiagnosticsAsync() =>
         ControlMediaResultAsync(async input =>
         {
-            var diagnostics = await media.ReadDiagnosticsAsync(input.NativeScope!);
+            var diagnostics = await media.ReadDiagnosticsAsync(input.OccurrenceId);
             page?.ApplyDiagnostics(diagnostics);
             return diagnostics;
         });
 
     internal Task SelectVideoTrackAsync(int index) => Track(ControlMediaAsync(async input =>
     {
-        await media.SelectVideoTrackAsync(input.NativeScope!, index); NotifyMedia();
+        await media.SelectVideoTrackAsync(input.OccurrenceId, index); NotifyMedia();
     }));
 
     internal Task SelectAudioTrackAsync(int index) => Track(ControlMediaAsync(async input =>
     {
-        await media.SelectAudioTrackAsync(input.NativeScope!, index); NotifyMedia();
+        await media.SelectAudioTrackAsync(input.OccurrenceId, index); NotifyMedia();
     }));
 
     internal Task SelectSubtitleTrackAsync(int? index) => Track(ControlMediaAsync(async input =>
     {
-        await media.SelectSubtitleTrackAsync(input.NativeScope!, index); NotifyMedia();
+        await media.SelectSubtitleTrackAsync(input.OccurrenceId, index); NotifyMedia();
     }));
 
     private async Task<T> ControlMediaResultAsync<T>(Func<Input, Task<T>> operation)

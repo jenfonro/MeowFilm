@@ -58,7 +58,7 @@ public final class MusicPlaybackFeedbackConsumer {
         sequence += 1
         let sample = MusicPlaybackFeedbackSample(attemptID: candidate.attemptId, occurrenceID: candidate.occurrenceId,
             resourceID: candidate.resourceId, nativeAttemptID: event.attempt.id, sequence: sequence,
-            observedAt: event.observedAt, kind: kind, position: event.snapshot.position,
+            observedAt: event.observedAt, kind: kind, position: event.position,
             duration: event.snapshot.duration ?? 0, rate: event.rate,
             running: event.snapshot.phase == .playing, hasPlayed: played,
             discontinuity: isDiscontinuity, automatic: automatic, occurredAt: event.occurredAt,

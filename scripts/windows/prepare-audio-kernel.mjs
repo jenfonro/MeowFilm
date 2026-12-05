@@ -17,6 +17,9 @@ export async function readAudioLock() {
   const lock = JSON.parse(await readFile(join(audioSource, 'audio-kernel.lock.json'), 'utf8'));
   if (lock.schema !== 1 || lock.architecture !== 'win-x64' || lock.source.version !== '9.0.1' ||
       lock.binding.version !== '9.0.1.1' ||
+      lock.wasapi?.file !== 'meowfilm_audio_wasapi.dll' ||
+      lock.wasapi?.abiVersion !== 1 ||
+      !Array.isArray(lock.wasapi?.exports) || lock.wasapi.exports.length === 0 ||
       JSON.stringify(lock.libraries.map(item => [item.name, item.major])) !==
         JSON.stringify([['avutil', 61], ['swresample', 7], ['avcodec', 63], ['avformat', 63], ['avfilter', 12]]))
     throw new Error('Unsupported audio-kernel lock');

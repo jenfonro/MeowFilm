@@ -133,19 +133,12 @@ struct PlaybackNetworkPlan {
         return Int64(value)
     }
 
-    private static let managedHeaders: Set<String> = ["host", "content-length", "range", "if-range", "accept-encoding"]
-
     static func validate(_ input: [String: String]) throws -> [String: String] {
-        var result: [String: String] = [:]
-        for (name, value) in input {
-            let key = name.trimmingCharacters(in: .whitespaces).lowercased()
-            guard !key.isEmpty, !value.utf8.contains(where: { $0 == 0 || $0 == 10 || $0 == 13 }) else {
-                throw PlaybackNetworkError.invalidHeaders
-            }
-            if managedHeaders.contains(key) { continue }
-            result[key] = value
+        do {
+            return try PlaybackHTTPHeaderPolicy.normalize(input)
+        } catch {
+            throw PlaybackNetworkError.invalidHeaders
         }
-        return result
     }
 }
 

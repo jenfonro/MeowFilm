@@ -34,9 +34,9 @@ Shell 的公共搜索页用 `Destination.PageId` 进入与播放相同的历史�
 
 运行器在 `work` 中提供独立作品资料，在 `sourceMenu` 提供可选择的 TMDB／豆瓣资料入口。资料入口通过 `browse.source` 切换，不额外发送 `browse.metadata`，从 `directory` 读取其真实季度与选集。菜单仍只在投影变化时更新；目录缓存按页面、来源、typed 线路和季度管理，不随播放 occurrence 变化销毁。
 
-关闭询问或取消不退休 App typed 系统媒体会话。仅 Shell 的准确入托盘隐藏保留已有实际 Film 输出、当前 occurrence 与暂停进度；恢复不重开或双播，准备中没有实际输出则照旧取消并排空。普通影视离页或切换模块仍停止普通 native 输出，只有显式 PiP 可继续保留。托盘退出和其他真正退出立即请求停止输出并结束进程。页面离开、进程内重置和重新装配仍等待实际原生输出及其事件处理排空，见[App生命周期](app-runtime.md)。
+关闭询问或取消不退休 App typed 系统媒体会话。仅 Shell 的准确入托盘隐藏保留已有实际 Film 输出、当前 occurrence 与暂停进度；恢复不重开或双播，准备中没有实际输出则照旧取消并排空。普通影视离页或切换模块仍停止普通 native 输出，只有显式 PiP 可继续保留。托盘退出和其他真正退出直接调用 `FilmPlayback.StopForProcessExitAsync()` 立即停止输出并结束进程，不等待业务会话排空；页面离开、进程内重置和重新装配仍等待实际原生输出及其事件处理排空，见[App生命周期](app-runtime.md)。
 
-原生准备或输出失败以本地 `FilmPlayback.LastErrorCode` 和页面状态呈现；`play.resolve` 返回 `mode:'smart'` 时仅在完整播放包的多地址都失败后，才以运行器 `candidateId` 发送 `failedCandidateId` 并自动续选。`mode:'direct'` 失败保留真实错误和重试入口，不自动跨源。终止观察者在真实关闭后读取当前 occurrence 的范围与时钟；旧输出事件不能改变新 occurrence。最终原生错误优先于无关资料加载提示，候选过程失败不反复作为最终错误通知。目录状态与原生 handle／renderer 分别管理，播放替换等待旧原生工作排空；停止路径的原生控制与关闭共用现有命令锁。
+原生准备或输出失败以本地 `FilmPlayback.LastErrorCode` 和页面状态呈现；`play.resolve` 返回 `mode:'smart'` 时仅在首帧提交前的完整播放包多地址都失败、或非 Seek 播放失败后，才以运行器 `candidateId` 发送 `failedCandidateId` 并自动续选；一旦首帧已提交，用户流式 Seek 被取消或失败时锁定保持在 `LastConfirmedPosition` 并单次报错，即使 `smart` 模式也不自动触发 `switch` 跨源换源。`mode:'direct'` 失败保留真实错误和重试入口，不自动跨源。终止观察者在真实关闭后读取当前 occurrence 的身份与时钟；旧输出事件不能改变新 occurrence。最终原生错误优先于无关资料加载提示，候选过程失败不反复作为最终错误通知。目录状态与原生 handle／renderer 分别管理，播放替换等待旧原生工作排空；停止路径的原生控制与关闭共用现有命令锁。
 
 业务命令阻挡提交时保留同一有效候选，待命令回执后重新准入；原生已停止／替换的候选由客户端作用域检查拒绝，不能当作暂缓重试或失败片源。同内容交接采用当前 donor 的最新暂停／恢复状态，准备期间到达的用户控制不能被旧取址回执覆盖；不同内容不继承该状态。
 
@@ -48,7 +48,7 @@ Shell 的公共搜索页用 `Destination.PageId` 进入与播放相同的历史�
 
 播放器控件按服务器版桌面前端布置在视频画面内部：内嵌态视频框 `12px` 圆角，全屏／独立窗口为 `0`；底栏为渐变背景，播放中空闲 `2200ms` 后隐藏，悬停、键盘焦点、暂停、缓冲或菜单打开时保持显示。进度条下方为 `#73141414` 左右双胶囊；左侧依次为播放／暂停、上一集、下一集、静音（悬停展开 `86px` 音量条）和等宽数字时间。进度交互区高 `14px`，`8px` 轨道使用 `#40FFFFFF`，缓冲层绑定 `Page.BufferedFraction` 并使用 `#99FFFFFF`，已播轨道和 `14×14` 实心滑块为 `#FFFF0033`。内部圆形按钮常态描边 `#14FFFFFF`、文字按钮 `#1FFFFFFF`、菜单／设置选项 `#1AFFFFFF`；悬停／按下不替换其所属按钮样式，选中／展开态使用服务版绿色高亮。右侧按智能播放或实际媒体信息显示当前网盘、画质、换源、片源错误、画中画、设置及全屏；宽度不足保持单行，严格依次收起网盘、画质、换源、片源错误、画中画，始终保留设置与全屏。设置内是三列六档倍速（0.5／0.75／1／1.25／1.5／2）与三列默认／16:9／4:3 比例，并在内核上报多轨或章节时按需提供视频轨、音轨、字幕（含“关闭”）与章节选择。网盘／画质菜单及设置面板均为向上浮出的深色圆角卡片；片头／片尾章节命中时在右胶囊上方显示跳过项。菜单打开只读取当前快照，不搜索／请求详情，媒体替换时收起旧菜单；网盘标准名由运行器归一，未识别线路不由客户端猜别名。浏览某站点列表不改变正在播放目标的智能模式。
 
-`FilmPlayback.VideoView` 与 `FilmPlaybackPage.MediaView` 均使用 `Microsoft.UI.Xaml.FrameworkElement`；目录视图缓存由 `FilmPlaybackView` 通过弱键表持有，`FilmEpisodeDirectory` 领域模型不持有 XAML 控件。正式 `FilmVideoSurface` 是包含 `SwapChainPanel` 的 WinUI Grid；页面把唯一 `PlayerOverlay` 直接赋给它的 `Content`，画面、控制条与外壳覆盖使用同一 XAML 呈现树。没有 picture child HWND、外置控制窗口、`LayoutUpdated` 追位、屏幕坐标换算或复制裁剪；滚动、尺寸和层叠由共同树处理。原始目录浏览由声明式 `Film/Presentation/Dialogs/FilmDirectoryDialogView.xaml(.cs)` 经 `DesktopModalHost.ShowDialogAsync` 居中呈现。
+`FilmPlaybackSession.MediaView` 与 `FilmPlaybackPage.MediaView` 均使用 `Microsoft.UI.Xaml.FrameworkElement`；目录视图缓存由 `FilmPlaybackView` 通过弱键表持有，`FilmEpisodeDirectory` 领域模型不持有 XAML 控件。正式 `FilmVideoSurface` 归属 `MeowFilm.Capabilities`，由 `FilmPlaybackSession` 持有并通过 `AttachTarget` 注入 `FilmPlayback`；它是包含 `SwapChainPanel` 的 WinUI Grid，页面把唯一 `PlayerOverlay` 直接赋给它的 `Content`，画面、控制条与外壳覆盖使用同一 XAML 呈现树。没有 picture child HWND、外置控制窗口、`LayoutUpdated` 追位、屏幕坐标换算或复制裁剪；滚动、尺寸和层叠由共同树处理。原始目录浏览由声明式 `Film/Presentation/Dialogs/FilmDirectoryDialogView.xaml(.cs)` 经 `DesktopModalHost.ShowDialogAsync` 居中呈现。
 
 页面加载后即挂载稳定 surface，不等待 `HasOutput` 才挂载；未挂载时不使用 parking 窗口。页面使用共享 `AspectRatioDecorator` 在布局测量中确定 16:9 画面尺寸，浮窗期间保留同尺寸的页面占位，避免内容高度坍塌改变浏览位置。实际 Loaded／XamlRoot 可见性与提交等待、尺寸／合成缩放、swapchain 绑定和资源退休由 Media owner 负责。全屏／画中画移动同一 `PlayerFrame`、surface 和控件树，不新建播放实例、不重发媒体 commit；PiP 继续保留显式媒体 owner，关闭浮窗把同一树归还页面。真实缩放连续帧、应用覆盖及 HDR 输出分别记录验证结果。Windows 外部播放器与 mpv 进程／IPC 调用链不在本实现内。
 

@@ -3,7 +3,7 @@ using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
 
-namespace MeowFilm.Media;
+namespace MeowFilm.Core.Media;
 
 /// <summary>HTTP resource deadlines and redirect budget for native media input.</summary>
 public sealed class NativeHttpMediaOptions

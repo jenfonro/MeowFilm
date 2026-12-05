@@ -53,7 +53,7 @@ Windows 平台模块按序为 `music@0.8.0`、`cat@0.2.0`、`source@0.3.0`、`pa
 
 影视规则与搜索程序、小说纯规则程序属于 Node 载荷，由公共 script-host 原生 addon 执行并使用独立 Runtime／Context。Windows Capabilities 不再内嵌规则或搜索 JS 资源，Platform 不再构建／复制独立规则 DLL，App 不登记客户端影视规则文档。影视规则唯一存储、预览及搜索投影通过现有 film HTTP／SSE 访问；小说规则配置仍由原生持有，完整快照交给 source 的固定规则 RPC 执行。缺失运行器时返回真实错误，不保留旧引擎依赖或回退。源码与许可使用 `scripts/script-host-native.json` 的共同锁和构建回执。
 
-Windows 电影内核不属于 Node 载荷。`MeowFilm.Media.csproj` 通过 `scripts/windows/build-mpv-kernel.ps1` 增量构建锁定的 mpv/libmpv 0.42.0 和 `libmpv-2.dll`，并将生成身份与 build receipt 随 App 一并输出；完整依赖闭包及许可来源见 `apps/windows/native/MpvKernel/mpv-kernel.lock.json` 与 `LICENSES/NOTICE.md`。libmpv 使用 D3D11 render API 接入 WinUI `SwapChainPanel`，不构建自定义 FFmpeg 网络桥或 VLC 播放器。音乐仍经 `scripts/windows/build-audio-kernel.ps1` 准备独立 FFmpeg 9.0.1 共享 DLL，随 App 放在 `audio-kernel/win-x64/`，具体见[音乐核心](music-audio-core.md)。MpvKernel 的锁、receipt 与打包清单均不代替真实媒体输出验收或许可分发核对；不得手动替换 DLL 或放宽运行器 native scope。
+Windows 电影内核不属于 Node 载荷。`MeowFilm.Media.csproj` 通过 `scripts/windows/build-mpv-kernel.ps1` 增量构建锁定的 mpv/libmpv 0.42.0 和 `libmpv-2.dll`，并将生成身份与 build receipt 随 App 一并输出；完整依赖闭包及许可来源见 `apps/windows/native/MpvKernel/mpv-kernel.lock.json` 与 `LICENSES/NOTICE.md`。libmpv 使用 D3D11 render API 接入 WinUI `SwapChainPanel`，不构建自定义 FFmpeg 网络桥或 VLC 播放器。音乐仍经 `scripts/windows/build-audio-kernel.ps1` 准备独立 FFmpeg 9.0.1 共享 DLL 与原生 WASAPI 渲染泵 `meowfilm_audio_wasapi.dll`（共 6 个原生 DLL），随 App 放在 `audio-kernel/win-x64/`，具体见[音乐核心](music-audio-core.md)。MpvKernel 的锁、receipt 与打包清单均不代替真实媒体输出验收或许可分发核对；不得手动替换 DLL 或放宽运行器 native scope。
 
 ## 验证入口
 

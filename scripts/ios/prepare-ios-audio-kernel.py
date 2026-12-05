@@ -147,7 +147,8 @@ def version_tuple(value):
 
 
 def ffmpeg_inputs(target, tools, sources, lock):
-    return {'lockSHA256': digest(LOCK_PATH), 'prepareSHA256': digest(Path(__file__)),
+    recipe = {'source': lock['source'], 'libraries': lock['libraries'], 'configure': lock['configure']}
+    return {'lockSHA256': identity(recipe), 'prepareSHA256': digest(Path(__file__)),
             'source': sources, 'target': target, 'toolchain': tools, 'configure': lock['configure']}
 
 

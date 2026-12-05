@@ -301,7 +301,7 @@ def check(root):
             closure(dependency, seen)
         return seen
     for name in (target for target in sources if target in {"MeowAudio", "MeowPlayback"} or target.startswith("MeowMusic")):
-        if name in sources and closure(name) & {"MeowVideoKernel", "MeowPlaybackVideo", "MeowAetherKernel"}:
+        if name in sources and closure(name) & {"KSPlayer", "MeowPlaybackVideo", "MeowAetherKernel"}:
             failures.append("Music/audio closure depends on video: " + name)
     if "MeowAetherKernel" in external:
         try:

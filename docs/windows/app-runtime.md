@@ -30,7 +30,7 @@ App 通过已验证管道发送单行 UTF-8 JSON `{sessionId,dataRoot,debug?}`�
 
 App 装配后等待 `AppRuntimeClient.StartAsync()` 的首次连接尝试结算；九模块 `/v1/describe` 校验成功置 `Ready`，失败置 `Failed`。SQLite 基线正常时均进入主界面，失败通过非阻塞顶部提示报告，本地歌单、已缓存歌曲、本地历史与离线设置仍可使用；业务页可显式恢复连接。只有数据库初始化失败或用户数据擦除栅栏阻断启动；`FilmCapability` 随后恢复已启用猫源。宿主启动不执行音乐音源脚本，停用猫源不执行，不批量检测。原生音乐页面、曲库、共享缓存和播放器不依赖单个音源脚本；官方联网配方、账号认证和平台歌词通过共同 `music-platform` owner 执行，需要该运行器可用，不保留原生 HTTP 回退。影视智能会话、业务数据缓存和新增本地播放资料则由同一 Node 的 film owner 持有，原生媒体依据 `occurrenceId` 消费其取址结果，边界见[影视播放契约](../runtime/film-playback.md)。
 
-Windows 宿主关闭直接撤销 HTTP／管道并关闭所属 Job，终止其 Node 进程树；不请求 `/v1/close`，不等待 HTTP 默认时限或额外 grace timer。进程内重置／恢复以子进程实际退出及 I/O 结束为释放事实；旧业务或协议错误不重复作为成功释放后的错误。异常或启动失败同样释放已取得的资源。CLI 只输出固定 `WINDOWS_RUNTIME_START_FAILED`，不输出来源、凭据或底层异常；不自动重启。
+Windows 正常进程退出立即隐藏窗口并释放窗口附着、并行停止音视频内核、直接撤销 HTTP／管道并关闭 `NodeRuntime` 所属 Job 终止其 Node 进程树，并仅排空已入队受理的 SQLite 写事务后关闭数据库；不调用 `AppShutdown` 业务排空，不请求 `/v1/close`，不等待 HTTP 默认时限、后台下载或额外 grace timer。同进程用户数据重置／启动失败回滚则经 `AppShutdown` 按拓扑逆序完整排空全部业务模块、共享参与者、运行器与双库（无秒数盲等超时），以子进程实际退出及 I/O 结束为释放事实后再清除 `<dataRoot>`；旧业务或协议错误不重复作为成功释放后的错误。异常或启动失败同样释放已取得的资源。CLI 只输出固定 `WINDOWS_RUNTIME_START_FAILED`，不输出来源、凭据或底层异常；不自动重启。
 
 `AppRuntimeClient` 通过只读 `IRuntimeLifetime.ShutdownCompletion` 暴露最终关闭的同一物理排空任务：未开始时为 `null`，开始后无论成功或失败均保留原任务，不授予消费者关闭运行器的权限。进程内释放同时停止共享运行器和原生所有者；音乐平台客户端的最终会话重置、小说图片引用释放此时等待该任务，不再向已关闭的宿主发送 RPC。正常运行时仍要求各自 RPC 回执；关闭竞态中收到 `CLOSED` 也必须取得并等待最终关闭任务，单纯 `Closed` 状态、连接撤权或未确认的传输失败不能充当资源释放成功。
 

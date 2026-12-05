@@ -23,7 +23,7 @@ let package = Package(
         .library(name: "MeowNovelFeature", targets: ["MeowNovelFeature"])
     ],
     dependencies: [
-        .package(path: "../VideoKernel"),
+        .package(path: "../KSPlayer"),
         .package(path: "../AetherKernel"),
         .package(path: "../AudioKernel")
     ],
@@ -32,7 +32,7 @@ let package = Package(
         .target(name: "MeowContracts", dependencies: []),
         .target(name: "MeowJSON", dependencies: []),
         .target(name: "MeowDebug", dependencies: ["MeowJSON"]),
-        .target(name: "MeowStorage", dependencies: ["MeowDebug", "MeowSQLite"],
+        .target(name: "MeowStorage", dependencies: ["MeowContracts", "MeowDebug", "MeowSQLite"],
                 resources: [
                     .copy("Resources/storage-data-schema.sql"),
                     .copy("Resources/storage-cache-schema.sql")
@@ -40,9 +40,9 @@ let package = Package(
         .target(name: "MeowAccounts", dependencies: ["MeowContracts", "MeowStorage"]),
         .target(name: "MeowAudio", dependencies: ["MeowDebug",
             .product(name: "CMeowAudioKernel", package: "audiokernel")]),
-        .target(name: "MeowPlayback", dependencies: ["MeowContracts", "MeowDebug", "MeowAudio", "MeowStorage"]),
+        .target(name: "MeowPlayback", dependencies: ["MeowContracts", "MeowDebug", "MeowAudio"]),
         .target(name: "MeowPlaybackVideo", dependencies: ["MeowContracts", "MeowDebug", "MeowPlayback",
-            .product(name: "MeowVideoKernel", package: "videokernel"),
+            .product(name: "KSPlayer", package: "KSPlayer"),
             .product(name: "MeowAetherKernel", package: "aetherkernel")]),
         .target(name: "MeowUI", dependencies: ["MeowDebug", "MeowStorage"]),
         .target(name: "MeowRuntime", dependencies: ["MeowDebug", "MeowJSON", "MeowStorage"]),

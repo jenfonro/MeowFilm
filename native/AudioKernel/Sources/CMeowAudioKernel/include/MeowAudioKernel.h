@@ -39,6 +39,7 @@ typedef struct MeowAudioInfo {
  * Info distinguishes source samples from output PCM; its actual decoded source
  * frame count resets on seek and complete requires codec/resampler EOF.
  */
+MEOW_AUDIO_API void meow_audio_set_log_callback(void (*callback)(int level, const char *message));
 MEOW_AUDIO_API MeowAudioDecoder *meow_audio_decoder_create(MeowAudioInput input, int sample_rate,
     const char *format_hint, const char *loopback_root, const char *primary_url, int *error);
 MEOW_AUDIO_API int meow_audio_decoder_info(MeowAudioDecoder *, MeowAudioInfo *);
