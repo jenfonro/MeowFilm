@@ -247,67 +247,32 @@ extension MeowfilmDebugNavigator {
             return matched
         }
 
-        return try await withCheckedThrowingContinuation { continuation in
-            var resumed = false
-            var lifecycleToken: UUID?
-            var loggerToken: UUID?
-            var timeoutTask: Task<Void, Never>?
-
-            func finish(_ result: Result<DebugJSONValue, Error>) {
-                guard !resumed else { return }
-                resumed = true
-                if let token = lifecycleToken {
-                    PageViewController.removeLifecycleObserver(token)
-                    lifecycleToken = nil
+        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<DebugJSONValue, Error>) in
+            MainActor.assumeIsolated {
+                let box = UIWaitBox(
+                    navigator: self,
+                    condition: condition,
+                    params: params,
+                    continuation: continuation
+                )
+                box.lifecycleToken = PageViewController.addLifecycleObserver { _ in
+                    box.evaluateNow()
                 }
-                if let token = loggerToken {
-                    DebugRuntime.current?.logger.unsubscribe(token)
-                    loggerToken = nil
+                box.loggerToken = DebugRuntime.current?.logger.subscribe { _ in
+                    Task { @MainActor in
+                        box.evaluateNow()
+                    }
                 }
-                timeoutTask?.cancel()
-                timeoutTask = nil
-                continuation.resume(with: result)
+                box.timeoutTask = Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(timeoutMs))
+                    box.handleTimeout(timeoutMs: timeoutMs)
+                }
+                box.evaluateNow()
             }
-
-            func evaluateNow() {
-                guard !resumed else { return }
-                if let matched = self.evaluateWaitCondition(condition: condition, params: params) {
-                    finish(.success(matched))
-                }
-            }
-
-            lifecycleToken = PageViewController.addLifecycleObserver { _ in
-                evaluateNow()
-            }
-            loggerToken = DebugRuntime.current?.logger.subscribe { _ in
-                Task { @MainActor in
-                    evaluateNow()
-                }
-            }
-            timeoutTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(timeoutMs))
-                guard !resumed else { return }
-                if let self, let matched = self.evaluateWaitCondition(condition: condition, params: params) {
-                    finish(.success(matched))
-                    return
-                }
-                var details: [String: DebugJSONValue] = [
-                    "condition": .string(condition),
-                    "state": self?.uiState() ?? .null
-                ]
-                if condition == "playback_state", let self {
-                    details["playback"] = self.playbackState()
-                }
-                finish(.failure(DebugAPIError.timeout(
-                    "ui/wait timed out after \(timeoutMs)ms waiting for '\(condition)'",
-                    details: .object(details)
-                )))
-            }
-            evaluateNow()
         }
     }
 
-    private func evaluateWaitCondition(condition: String, params: [String: DebugJSONValue]) -> DebugJSONValue? {
+    fileprivate func evaluateWaitCondition(condition: String, params: [String: DebugJSONValue]) -> DebugJSONValue? {
         switch condition {
         case "images_settled":
             let snapshot = uiImages()
@@ -531,5 +496,71 @@ extension MeowfilmDebugNavigator {
             "text": .optional(text),
             "children": .array(children)
         ])
+    }
+}
+
+@MainActor
+private final class UIWaitBox {
+    weak var navigator: MeowfilmDebugNavigator?
+    let condition: String
+    let params: [String: DebugJSONValue]
+    let continuation: CheckedContinuation<DebugJSONValue, Error>
+    var resumed = false
+    var lifecycleToken: UUID?
+    var loggerToken: UUID?
+    var timeoutTask: Task<Void, Never>?
+
+    init(
+        navigator: MeowfilmDebugNavigator,
+        condition: String,
+        params: [String: DebugJSONValue],
+        continuation: CheckedContinuation<DebugJSONValue, Error>
+    ) {
+        self.navigator = navigator
+        self.condition = condition
+        self.params = params
+        self.continuation = continuation
+    }
+
+    func finish(_ result: Result<DebugJSONValue, Error>) {
+        guard !resumed else { return }
+        resumed = true
+        if let token = lifecycleToken {
+            PageViewController.removeLifecycleObserver(token)
+            lifecycleToken = nil
+        }
+        if let token = loggerToken {
+            DebugRuntime.current?.logger.unsubscribe(token)
+            loggerToken = nil
+        }
+        timeoutTask?.cancel()
+        timeoutTask = nil
+        continuation.resume(with: result)
+    }
+
+    func evaluateNow() {
+        guard !resumed, let navigator else { return }
+        if let matched = navigator.evaluateWaitCondition(condition: condition, params: params) {
+            finish(.success(matched))
+        }
+    }
+
+    func handleTimeout(timeoutMs: Int) {
+        guard !resumed else { return }
+        if let navigator, let matched = navigator.evaluateWaitCondition(condition: condition, params: params) {
+            finish(.success(matched))
+            return
+        }
+        var details: [String: DebugJSONValue] = [
+            "condition": .string(condition),
+            "state": navigator?.uiState() ?? .null
+        ]
+        if condition == "playback_state", let navigator {
+            details["playback"] = navigator.playbackState()
+        }
+        finish(.failure(DebugAPIError.timeout(
+            "ui/wait timed out after \(timeoutMs)ms waiting for '\(condition)'",
+            details: .object(details)
+        )))
     }
 }
