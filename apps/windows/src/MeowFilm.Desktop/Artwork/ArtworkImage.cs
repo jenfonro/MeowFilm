@@ -134,7 +134,10 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
         {
             boundsClip.Rect = new Rect(0, 0, ActualWidth, ActualHeight);
             if (spriteVisual is not null)
+            {
                 spriteVisual.Size = new Vector2((float)ActualWidth, (float)ActualHeight);
+                RefreshMipLevelSurface();
+            }
         };
     }
 
@@ -408,17 +411,22 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
     {
         var visual = ElementCompositionPreview.GetElementVisual(surfaceHost);
         var compositor = visual.Compositor;
-        var mipmap = acquired.Image.GetMipmapSurface(compositor, DispatcherQueue);
+        var levelSurface = acquired.Image.GetMipLevelSurface(
+            compositor,
+            DispatcherQueue,
+            ActualWidth,
+            ActualHeight,
+            XamlRoot?.RasterizationScale ?? 1d);
 
         if (surfaceBrush is null)
         {
-            surfaceBrush = compositor.CreateSurfaceBrush(mipmap);
-            surfaceBrush.BitmapInterpolationMode = CompositionBitmapInterpolationMode.MagLinearMinLinearMipLinear;
+            surfaceBrush = compositor.CreateSurfaceBrush(levelSurface);
+            surfaceBrush.BitmapInterpolationMode = CompositionBitmapInterpolationMode.Linear;
             UpdateSurfaceStretch();
         }
         else
         {
-            surfaceBrush.Surface = mipmap;
+            surfaceBrush.Surface = levelSurface;
         }
 
         if (spriteVisual is null)
@@ -443,6 +451,19 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
         SetValue(PaletteBrushProperty, brushes.Palette);
         SetValue(TopPaletteBrushProperty, brushes.Top);
         SetValue(HasTopPaletteProperty, palettes.HasTopPalette);
+    }
+
+    private void RefreshMipLevelSurface()
+    {
+        if (lease is null || surfaceBrush is null || spriteVisual is null) return;
+        var next = lease.Image.GetMipLevelSurface(
+            spriteVisual.Compositor,
+            DispatcherQueue,
+            ActualWidth,
+            ActualHeight,
+            XamlRoot?.RasterizationScale ?? 1d);
+        if (!ReferenceEquals(surfaceBrush.Surface, next))
+            surfaceBrush.Surface = next;
     }
 
     private void UpdateSurfaceStretch()

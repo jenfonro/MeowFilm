@@ -105,6 +105,7 @@ internal sealed partial class ShellDebugAdapter
                     var loader = Artwork.ArtworkScope.GetLoader(shell.Root)
                         ?? throw DebugApiException.InvalidState("Global artwork loader is not attached.");
                     await cachePrefs.ClearImageCacheAsync(cancellationToken);
+                    NoticeOutlet.Post(shell.Root, "已清空图片缓存");
                     outcome = new { executed = true, command = cmd, stats = loader.GetStats() };
                 }
                 else if (string.Equals(cmd, "export_settings", StringComparison.OrdinalIgnoreCase) ||

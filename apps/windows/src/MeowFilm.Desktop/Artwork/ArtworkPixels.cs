@@ -24,6 +24,7 @@ public sealed unsafe class ArtworkPixels
     private IntPtr stagingPtr;
     private readonly int byteCount;
     private CompositionMipmapSurface? mipmap;
+    private CompositionDrawingSurface[]? mipLevels;
     private (Brush Raw, Brush Palette, Brush Top)? paletteBrushes;
     private DispatcherQueue? dispatcher;
 
@@ -81,13 +82,39 @@ public sealed unsafe class ArtworkPixels
             new SizeInt32(PixelWidth, PixelHeight),
             DirectXPixelFormat.B8G8R8A8UIntNormalized,
             DirectXAlphaMode.Premultiplied);
-        UploadMipmapChain(device, surface, (byte*)ptr, PixelWidth, PixelHeight);
+        var levels = UploadMipmapChain(device, surface, (byte*)ptr, PixelWidth, PixelHeight);
+        mipLevels = levels;
         Volatile.Write(ref mipmap, surface);
         ReleaseStaging();
         return surface;
     }
 
-    private static void UploadMipmapChain(
+    public CompositionDrawingSurface GetMipLevelSurface(
+        Compositor compositor,
+        DispatcherQueue uiDispatcher,
+        double targetDipWidth,
+        double targetDipHeight,
+        double rasterizationScale)
+    {
+        GetMipmapSurface(compositor, uiDispatcher);
+        var levels = mipLevels!;
+        double scale = rasterizationScale > 0 ? rasterizationScale : 1d;
+        double targetW = targetDipWidth * scale;
+        double targetH = targetDipHeight * scale;
+        if (targetW <= 0 || targetH <= 0 || levels.Length <= 1)
+            return levels[0];
+
+        int level = 0;
+        while (level + 1 < levels.Length &&
+               Math.Max(1, PixelWidth >> (level + 1)) >= targetW &&
+               Math.Max(1, PixelHeight >> (level + 1)) >= targetH)
+        {
+            level++;
+        }
+        return levels[level];
+    }
+
+    private static CompositionDrawingSurface[] UploadMipmapChain(
         CompositionGraphicsHost host,
         CompositionMipmapSurface mipSurface,
         byte* basePixels,
@@ -95,10 +122,11 @@ public sealed unsafe class ArtworkPixels
         int height)
     {
         uint levelCount = mipSurface.LevelCount;
-        using (var level0 = mipSurface.GetDrawingSurfaceForLevel(0))
-            host.UploadSurface(level0, basePixels, width, height);
+        var levels = new CompositionDrawingSurface[levelCount];
+        levels[0] = mipSurface.GetDrawingSurfaceForLevel(0);
+        host.UploadSurface(levels[0], basePixels, width, height);
 
-        if (levelCount <= 1) return;
+        if (levelCount <= 1) return levels;
 
         int maxW = Math.Max(1, width >> 1);
         int maxH = Math.Max(1, height >> 1);
@@ -115,7 +143,8 @@ public sealed unsafe class ArtworkPixels
                 using var levelPixmap = new SKPixmap(levelInfo, (IntPtr)scratch, lw * 4);
                 if (!basePixmap.ScalePixels(levelPixmap, LinearDownsampleSampling))
                     throw new InvalidDataException("MIPMAP_SCALE_FAILED");
-                using var drawingSurface = mipSurface.GetDrawingSurfaceForLevel(level);
+                var drawingSurface = mipSurface.GetDrawingSurfaceForLevel(level);
+                levels[level] = drawingSurface;
                 host.UploadSurface(drawingSurface, scratch, lw, lh);
             }
         }
@@ -123,6 +152,7 @@ public sealed unsafe class ArtworkPixels
         {
             NativeMemory.Free(scratch);
         }
+        return levels;
     }
 
     internal static IntPtr DecodeToNativeBgra(SKCodec codec, SKSizeI decodeSize, int width, int height, out int byteCount)
