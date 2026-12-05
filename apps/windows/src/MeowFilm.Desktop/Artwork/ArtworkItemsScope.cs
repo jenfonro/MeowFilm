@@ -38,7 +38,7 @@ public sealed class ArtworkItemsScope
     private readonly long sourceCallback;
     private bool retired;
 
-    private readonly struct ItemIdentity(object value, bool stable) : IEquatable<ItemIdentity>
+    internal readonly struct ItemIdentity(object value, bool stable) : IEquatable<ItemIdentity>
     {
         private readonly object value = value;
         private readonly bool stable = stable;
