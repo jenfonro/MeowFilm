@@ -42,7 +42,7 @@ let package = Package(
             .product(name: "CMeowAudioKernel", package: "audiokernel")]),
         .target(name: "MeowPlayback", dependencies: ["MeowContracts", "MeowDebug", "MeowAudio"]),
         .target(name: "MeowPlaybackVideo", dependencies: ["MeowContracts", "MeowDebug", "MeowPlayback",
-            .product(name: "KSPlayer", package: "KSPlayer"),
+            .product(name: "KSPlayer", package: "ksplayer"),
             .product(name: "MeowAetherKernel", package: "aetherkernel")]),
         .target(name: "MeowUI", dependencies: ["MeowDebug", "MeowStorage"]),
         .target(name: "MeowRuntime", dependencies: ["MeowDebug", "MeowJSON", "MeowStorage"]),

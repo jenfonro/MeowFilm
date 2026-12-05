@@ -186,7 +186,7 @@ final class MeowfilmAssembly: ObservableObject {
             MainActor.assumeIsolated {
                 // iOS may terminate without this notification. Durable state is
                 // committed during use; stop all active media output (music and film) here.
-                self?.initializedPlayback?.stop()
+                self?.stopPlaybackForTerminate()
             }
         })
         observers.append(center.addObserver(

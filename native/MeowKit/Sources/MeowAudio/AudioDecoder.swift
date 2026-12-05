@@ -24,7 +24,7 @@ public final class AudioDecoder: @unchecked Sendable {
 
     public func prepare() async throws -> AudioStreamInformation {
         try await run {
-            try self.ensureOpened()
+            _ = try self.ensureOpened()
             return try self.readInformation()
         }
     }
@@ -155,30 +155,31 @@ public final class AudioDecoder: @unchecked Sendable {
 
     /// Strict unidirectional teardown: cancel signals -> drain worker & destroy FFmpeg -> close input.
     public func close() async throws {
-        control.lock()
-        if closing == nil {
-            closed = true
-            active?.cancel()
-            if let native { meow_audio_decoder_cancel(native) }
-            let input = callbacks.input
-            closing = Task { [self] in
-                input.cancelReads()
-                await withCheckedContinuation { continuation in
-                    queue.async { [self] in
-                        control.lock()
-                        let retiring = native
-                        native = nil
-                        pendingPCM = nil
-                        control.unlock()
-                        if let retiring { meow_audio_decoder_destroy(retiring) }
-                        continuation.resume()
+        let task: Task<Void, Error> = control.withLock {
+            if closing == nil {
+                closed = true
+                active?.cancel()
+                if let native { meow_audio_decoder_cancel(native) }
+                let input = callbacks.input
+                closing = Task { [self] in
+                    input.cancelReads()
+                    await withCheckedContinuation { continuation in
+                        queue.async { [self] in
+                            let retiring: OpaquePointer? = control.withLock {
+                                let value = native
+                                native = nil
+                                pendingPCM = nil
+                                return value
+                            }
+                            if let retiring { meow_audio_decoder_destroy(retiring) }
+                            continuation.resume()
+                        }
                     }
+                    try await input.close()
                 }
-                try await input.close()
             }
+            return closing!
         }
-        let task = closing!
-        control.unlock()
         try await task.value
     }
 

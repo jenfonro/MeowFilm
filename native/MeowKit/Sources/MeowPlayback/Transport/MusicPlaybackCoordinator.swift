@@ -73,6 +73,9 @@ public final class MusicPlaybackCoordinator: ObservableObject {
     private var preparationTask: Task<Void, Never>?
     private var seekTask: Task<Void, Never>?
     private var activeToken: UUID?
+    private var replacementAdmission = UUID()
+    private var replacementOwner: String?
+    private var failedReplacementAutoplay = false
     private var preparedReplacements: [ObjectIdentifier: PlaybackPreparedReplacement] = [:]
     private var audioStats: (bufferedFrames: Int, bufferedSeconds: Double, underruns: UInt64) = (0, 0, 0)
     private var isClosed = false
@@ -135,6 +138,9 @@ public final class MusicPlaybackCoordinator: ObservableObject {
         let token = state.begin(resource: resource, owner: owner, autoplay: autoplay, network: network)
         let attempt = PlayAttempt(id: token, owner: owner, resourceID: resource.id)
         activeToken = token
+        replacementAdmission = UUID()
+        replacementOwner = nil
+        failedReplacementAutoplay = false
         systemMetadata.begin(attempt)
         owners.updateContext(state.commandContext)
         discardAllPreparedReplacements()
@@ -182,6 +188,7 @@ public final class MusicPlaybackCoordinator: ObservableObject {
                         self?.owners.perform(route) ?? false
                     },
                     onOutputUnavailable: { [weak self] in
+                        _ = self?.pause()
                         self?.owners.outputUnavailable()
                     }
                 )
@@ -199,29 +206,113 @@ public final class MusicPlaybackCoordinator: ObservableObject {
         return attempt
     }
 
-    public func prepareReplacement(
+    private func makePreparedReplacement(
         resource: PlaybackResource,
         replacing: PlayAttempt?,
-        owner: String = "music",
-        autoplay: Bool = true
+        owner: String,
+        autoplay: Bool
     ) -> PlaybackPreparedReplacement {
         let media = PlaybackAudioMedia(resource: resource)
         let replacement = PlaybackPreparedReplacement(
             resource: resource,
             replacing: replacing,
             owner: owner,
-            admission: UUID(),
+            admission: replacementAdmission,
             autoplay: autoplay,
             media: media,
-            retire: { [weak self] retiringMedia in
-                Task { [weak self] in
-                    _ = self
-                    try? await retiringMedia.close()
-                }
+            retire: { retiringMedia in
+                retiringMedia.cancel()
+                return Task { try await retiringMedia.close() }
             }
         )
         preparedReplacements[ObjectIdentifier(replacement)] = replacement
         return replacement
+    }
+
+    /// The old item remains audible and commandable throughout readiness and seek.
+    public func prepareReplacement(
+        resource: PlaybackResource,
+        replacing: PlayAttempt
+    ) async throws -> PlaybackPreparedReplacement {
+        guard isCurrent(replacing), state.isPlayable || state.snapshot.phase == .failed else {
+            throw NativePlaybackError.preparationFailed
+        }
+        let prepared = makePreparedReplacement(
+            resource: resource,
+            replacing: replacing,
+            owner: replacing.owner,
+            autoplay: state.wantsPlayback
+        )
+        do {
+            try await prepared.prepare()
+            return prepared
+        } catch {
+            discardReplacement(prepared)
+            throw error
+        }
+    }
+
+    /// Prepare an explicit same-song recovery after its old output has stopped.
+    /// No attempt or playback fact is published until the prepared media commits.
+    public func preparePlayback(
+        resource: PlaybackResource,
+        owner: String = "music",
+        autoplay: Bool = true
+    ) async throws -> PlaybackPreparedReplacement {
+        guard !state.isPlayable,
+              !owner.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              state.attempt == nil || state.attempt?.owner == owner else {
+            throw NativePlaybackError.preparationFailed
+        }
+        if replacementOwner != owner {
+            replacementAdmission = UUID()
+            replacementOwner = owner
+        }
+        let prepared = makePreparedReplacement(
+            resource: resource,
+            replacing: nil,
+            owner: owner,
+            autoplay: autoplay
+        )
+        do {
+            try await prepared.prepare()
+            return prepared
+        } catch {
+            discardReplacement(prepared)
+            throw error
+        }
+    }
+
+    private func acceptsReplacement(_ prepared: PlaybackPreparedReplacement) -> Bool {
+        guard prepared.admission == replacementAdmission else { return false }
+        if let replacing = prepared.replacing {
+            return isCurrent(replacing) && (state.isPlayable || state.snapshot.phase == .failed)
+        }
+        return !state.isPlayable && (state.attempt == nil || state.attempt?.owner == prepared.owner)
+    }
+
+    private func replacementPosition(_ prepared: PlaybackPreparedReplacement) -> Double {
+        guard prepared.replacing != nil else { return prepared.resource.startPosition }
+        if state.snapshot.phase == .failed { return state.position }
+        let position = currentPosition
+        return position.isFinite ? max(0, position) : state.position
+    }
+
+    /// Call after asynchronous business admission, immediately before commit.
+    public func synchronizeReplacement(_ prepared: PlaybackPreparedReplacement) async throws {
+        let deadline = prepared.synchronizationDeadline ?? ContinuousClock.now.advanced(by: .seconds(15))
+        prepared.synchronizationDeadline = deadline
+        while ContinuousClock.now < deadline {
+            try Task.checkCancellation()
+            guard !prepared.committed, acceptsReplacement(prepared) else {
+                throw NativePlaybackError.preparationFailed
+            }
+            try await prepared.seek(to: replacementPosition(prepared), deadline: deadline)
+            guard acceptsReplacement(prepared) else { throw NativePlaybackError.preparationFailed }
+            let delta = abs(prepared.position - replacementPosition(prepared))
+            if delta.isFinite, delta <= 0.25 { return }
+        }
+        throw NativePlaybackError.seekTimedOut
     }
 
     public func discardReplacement(_ replacement: PlaybackPreparedReplacement) {
@@ -229,55 +320,86 @@ public final class MusicPlaybackCoordinator: ObservableObject {
         replacement.cancel()
     }
 
-    public func commitReplacement(_ replacement: PlaybackPreparedReplacement) throws -> PlayAttempt {
-        preparedReplacements.removeValue(forKey: ObjectIdentifier(replacement))
-        guard !replacement.cancelled, !replacement.committed, replacement.media.isReady,
-              let session = replacement.media.session else {
+    public func commitReplacement(_ prepared: PlaybackPreparedReplacement) throws -> PlayAttempt {
+        preparedReplacements.removeValue(forKey: ObjectIdentifier(prepared))
+        try prepared.check()
+        guard !prepared.committed, acceptsReplacement(prepared),
+              prepared.media.isReady, let session = prepared.media.session else {
             throw NativePlaybackError.preparationFailed
         }
-        if let replacing = replacement.replacing, !isCurrent(replacing) {
-            replacement.cancel()
-            throw ContractError.staleSession
+        let position = prepared.position
+        let live = replacementPosition(prepared)
+        guard position.isFinite, position >= 0, live.isFinite, abs(position - live) <= 0.25 else {
+            throw NativePlaybackError.seekFailed
         }
-        replacement.committed = true
-        let token = state.begin(
-            resource: replacement.resource,
-            owner: replacement.owner,
-            autoplay: replacement.autoplay
+        let resource = try PlaybackResource(
+            id: prepared.resource.id,
+            url: prepared.resource.url,
+            title: prepared.resource.title,
+            headers: prepared.resource.headers,
+            byteSource: prepared.resource.byteSource
         )
-        let attempt = PlayAttempt(id: token, owner: replacement.owner, resourceID: replacement.resource.id)
+        let autoplay = prepared.replacing == nil
+            ? prepared.autoplay
+            : (state.snapshot.phase == .failed ? failedReplacementAutoplay : state.wantsPlayback)
+        replacementAdmission = UUID()
+        replacementOwner = nil
+        failedReplacementAutoplay = false
+
+        let token = state.begin(
+            resource: resource,
+            owner: prepared.owner,
+            autoplay: autoplay
+        )
+        let attempt = PlayAttempt(id: token, owner: prepared.owner, resourceID: resource.id)
         activeToken = token
         systemMetadata.begin(attempt)
         owners.updateContext(state.commandContext)
         tearDownActiveMedia(deactivateAudio: false)
-        activeMedia = replacement.media
-        replacement.media.onFailure = { [weak self, weak media = replacement.media] error in
+        guard state.accepts(token) else { throw NativePlaybackError.preparationFailed }
+        prepared.committed = true
+        activeMedia = prepared.media
+        let needsAudioAdmission = prepared.replacing == nil
+        prepared.media.onFailure = { [weak self, weak media = prepared.media] error in
             guard let self, let media, self.activeMedia === media, self.activeToken == token else { return }
             self.handleFailure(self.audioFailure(error), token: token)
         }
-        Task { [weak self, weak media = replacement.media] in
+        Task { [weak self, weak media = prepared.media] in
             guard let self, let media, self.activeMedia === media, self.activeToken == token else { return }
-            await self.ownership.claimOwnership(
-                owner: replacement.owner,
-                attempt: attempt,
-                onTeardown: { [weak self] in
-                    await self?.teardownFromOwnership(expectedAttempt: attempt)
-                },
-                onSystemEvent: { [weak self] event, gen in
-                    self?.handleSystemEvent(event, generation: gen)
-                },
-                onCommand: { [weak self] command, gen, route in
-                    self?.handleSystemCommand(command, generation: gen, route: route) ?? false
-                },
-                onNavigation: { [weak self] route in
-                    self?.owners.perform(route) ?? false
-                },
-                onOutputUnavailable: { [weak self] in
-                    self?.owners.outputUnavailable()
+            do {
+                if needsAudioAdmission {
+                    try await self.ownership.prepareAudioAdmission(for: prepared.owner)
+                    guard !Task.isCancelled, self.activeMedia === media, self.activeToken == token else { return }
                 }
-            )
-            guard self.activeMedia === media, self.activeToken == token else { return }
-            await self.attachSession(session, media: media, token: token)
+                await self.ownership.claimOwnership(
+                    owner: prepared.owner,
+                    attempt: attempt,
+                    onTeardown: { [weak self] in
+                        await self?.teardownFromOwnership(expectedAttempt: attempt)
+                    },
+                    onSystemEvent: { [weak self] event, gen in
+                        self?.handleSystemEvent(event, generation: gen)
+                    },
+                    onCommand: { [weak self] command, gen, route in
+                        self?.handleSystemCommand(command, generation: gen, route: route) ?? false
+                    },
+                    onNavigation: { [weak self] route in
+                        self?.owners.perform(route) ?? false
+                    },
+                    onOutputUnavailable: { [weak self] in
+                        _ = self?.pause()
+                        self?.owners.outputUnavailable()
+                    }
+                )
+                guard !Task.isCancelled, self.activeMedia === media, self.activeToken == token else {
+                    await self.ownership.releaseOwnership(attempt: attempt, deactivateAudio: false)
+                    return
+                }
+                await self.attachSession(session, media: media, token: token, initialPosition: position)
+            } catch {
+                guard !Task.isCancelled, self.activeMedia === media, self.activeToken == token else { return }
+                self.handleFailure(self.audioFailure(error), token: token)
+            }
         }
         publish()
         return attempt
@@ -286,7 +408,12 @@ public final class MusicPlaybackCoordinator: ObservableObject {
     @discardableResult
     public func pause(attempt: PlayAttempt? = nil) -> Bool {
         if let attempt, !isCurrent(attempt) { return false }
-        guard let token = activeToken, state.pause(generation: token) else { return false }
+        guard let token = activeToken, state.accepts(token) || state.snapshot.phase == .failed else { return false }
+        if state.snapshot.phase == .failed {
+            failedReplacementAutoplay = false
+            return true
+        }
+        state.pause()
         if let session = activeMedia?.session {
             Task { await session.pause() }
         }
@@ -299,8 +426,30 @@ public final class MusicPlaybackCoordinator: ObservableObject {
     @discardableResult
     public func resume(attempt: PlayAttempt? = nil, userInitiated: Bool = true) -> Bool {
         if let attempt, !isCurrent(attempt) { return false }
-        guard let token = activeToken, state.resume(generation: token) else { return false }
-        drivePlayback(token: token)
+        guard let token = activeToken, state.resume(userInitiated: userInitiated) else { return false }
+        if state.requestsAudioAdmission {
+            let owner = state.attempt?.owner ?? PlaybackVolumeOwner.music.rawValue
+            Task { [weak self] in
+                guard let self else { return }
+                do {
+                    try await self.ownership.prepareAudioAdmission(for: owner)
+                    await MainActor.run {
+                        guard self.activeToken == token else { return }
+                        self.state.audioSessionActivated(generation: token)
+                        self.drivePlayback(token: token)
+                        self.publish()
+                    }
+                } catch {
+                    await MainActor.run {
+                        guard self.activeToken == token else { return }
+                        self.state.audioSessionUnavailable(generation: token)
+                        self.publish()
+                    }
+                }
+            }
+        } else {
+            drivePlayback(token: token)
+        }
         publish()
         return true
     }
@@ -313,11 +462,17 @@ public final class MusicPlaybackCoordinator: ObservableObject {
     ) -> Bool {
         if let attempt, !isCurrent(attempt) { return false }
         guard let token = activeToken, let current = state.attempt,
-              let seek = state.requestSeek(to: position, generation: token) else { return false }
+              state.requestSeek(to: position),
+              let pending = state.pendingSeek else { return false }
         if let completion {
-            seekCompletions.register(operationID: seek.id, attempt: current, completion: completion)
+            guard seekCompletions.register(operationID: pending.id, attempt: current, completion: completion) else {
+                state.cancelSeek()
+                return false
+            }
         }
-        driveSeek(seek, token: token)
+        seekTask?.cancel()
+        seekTask = nil
+        drivePlayback(token: token)
         publish()
         return true
     }
@@ -416,7 +571,7 @@ public final class MusicPlaybackCoordinator: ObservableObject {
                 "inputRoute": .optional(activeMedia?.inputRoute),
                 "bufferedFrames": .int(audioStats.bufferedFrames),
                 "bufferedSeconds": .number(audioStats.bufferedSeconds),
-                "underrunCount": .int(audioStats.underruns),
+                "underrunCount": .uint64(audioStats.underruns),
                 "preparedCount": .int(preparedReplacements.count)
             ])
         ])
@@ -448,11 +603,16 @@ public final class MusicPlaybackCoordinator: ObservableObject {
 
     // MARK: - Private
 
-    private func attachSession(_ session: AudioPlaybackSession, media: PlaybackAudioMedia, token: UUID) async {
+    private func attachSession(
+        _ session: AudioPlaybackSession,
+        media: PlaybackAudioMedia,
+        token: UUID,
+        initialPosition: Double? = nil
+    ) async {
         guard activeMedia === media, activeToken == token else { return }
         await session.setVolume(Float(controlsVolume))
         let info = media.information
-        let pos = await session.confirmedPosition
+        let pos = initialPosition ?? (await session.confirmedPosition)
         let frames = await session.bufferedFrames
         let seconds = await session.bufferedSeconds
         let underruns = await session.underrunCount
@@ -537,10 +697,8 @@ public final class MusicPlaybackCoordinator: ObservableObject {
 
     private func drivePlayback(token: UUID) {
         guard activeToken == token, let session = activeMedia?.session else { return }
-        if let pendingSeek = state.pendingSeek, pendingSeek.generation == token {
-            if let seek = state.beginPendingSeek(generation: token) {
-                driveSeek(seek, token: token)
-            }
+        if let seek = state.takeSeekIfPossible() {
+            driveSeek(seek, token: token)
             return
         }
         guard state.shouldPlay else { return }
@@ -596,23 +754,39 @@ public final class MusicPlaybackCoordinator: ObservableObject {
         publish()
     }
 
-    private func handleSystemEvent(_ event: PlaybackSystemSession.Event, generation: UUID) {
+    private func handleSystemEvent(_ event: PlaybackSystemEvent, generation: UUID) {
         guard activeToken == generation else { return }
         switch event {
         case .interruptionBegan:
-            if state.interruptionBegan() {
-                if let session = activeMedia?.session {
-                    Task { await session.pause() }
-                }
-                isOutputPlaying = false
-                actualRate = 0
-                publish()
+            state.interruptionBegan()
+            if let session = activeMedia?.session {
+                Task { await session.pause() }
             }
+            isOutputPlaying = false
+            actualRate = 0
+            publish()
         case .interruptionEnded(let shouldResume):
-            if state.interruptionEnded(shouldResume: shouldResume, generation: generation) {
-                if state.shouldPlay {
-                    drivePlayback(token: generation)
+            state.interruptionEnded(shouldResume: shouldResume)
+            if state.shouldPlay {
+                let owner = state.attempt?.owner ?? PlaybackVolumeOwner.music.rawValue
+                Task { [weak self] in
+                    guard let self else { return }
+                    do {
+                        try await self.ownership.prepareAudioAdmission(for: owner)
+                        await MainActor.run {
+                            guard self.activeToken == generation else { return }
+                            self.drivePlayback(token: generation)
+                            self.publish()
+                        }
+                    } catch {
+                        await MainActor.run {
+                            guard self.activeToken == generation else { return }
+                            self.state.audioSessionUnavailable(generation: generation)
+                            self.publish()
+                        }
+                    }
                 }
+            } else {
                 publish()
             }
         case .mediaServicesReset:

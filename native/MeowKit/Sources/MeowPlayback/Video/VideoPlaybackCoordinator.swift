@@ -197,6 +197,10 @@ public final class VideoPlaybackCoordinator: ObservableObject {
             },
             onNavigation: { [weak self] route in
                 self?.owners.perform(route) ?? false
+            },
+            onOutputUnavailable: { [weak self] in
+                _ = self?.pause()
+                self?.owners.outputUnavailable()
             }
         )
 
@@ -230,7 +234,8 @@ public final class VideoPlaybackCoordinator: ObservableObject {
     @discardableResult
     public func pause(attempt: PlayAttempt? = nil) -> Bool {
         if let attempt, !isCurrent(attempt) { return false }
-        guard let token = activeToken, state.pause(generation: token) else { return false }
+        guard let token = activeToken, state.accepts(token) || state.snapshot.phase == .failed else { return false }
+        state.pause()
         temporaryVideoRate = nil
         try? activeTransport?.setRate(0)
         publish(forceTimeSync: true)
@@ -240,8 +245,30 @@ public final class VideoPlaybackCoordinator: ObservableObject {
     @discardableResult
     public func resume(attempt: PlayAttempt? = nil, userInitiated: Bool = true) -> Bool {
         if let attempt, !isCurrent(attempt) { return false }
-        guard let token = activeToken, state.resume(generation: token) else { return false }
-        drivePlayback(token: token)
+        guard let token = activeToken, state.resume(userInitiated: userInitiated) else { return false }
+        if state.requestsAudioAdmission {
+            let owner = state.attempt?.owner ?? PlaybackVolumeOwner.film.rawValue
+            Task { [weak self] in
+                guard let self else { return }
+                do {
+                    try await self.ownership.prepareAudioAdmission(for: owner)
+                    await MainActor.run {
+                        guard self.activeToken == token else { return }
+                        self.state.audioSessionActivated(generation: token)
+                        self.drivePlayback(token: token)
+                        self.publish(forceTimeSync: true)
+                    }
+                } catch {
+                    await MainActor.run {
+                        guard self.activeToken == token else { return }
+                        self.state.audioSessionUnavailable(generation: token)
+                        self.publish(forceTimeSync: true)
+                    }
+                }
+            }
+        } else {
+            drivePlayback(token: token)
+        }
         publish(forceTimeSync: true)
         return true
     }
@@ -254,11 +281,17 @@ public final class VideoPlaybackCoordinator: ObservableObject {
     ) -> Bool {
         if let attempt, !isCurrent(attempt) { return false }
         guard let token = activeToken, let current = state.attempt,
-              let seek = state.requestSeek(to: position, generation: token) else { return false }
+              state.requestSeek(to: position),
+              let pending = state.pendingSeek else { return false }
         if let completion {
-            seekCompletions.register(operationID: seek.id, attempt: current, completion: completion)
+            guard seekCompletions.register(operationID: pending.id, attempt: current, completion: completion) else {
+                state.cancelSeek()
+                return false
+            }
         }
-        driveSeek(seek, token: token)
+        seekTask?.cancel()
+        seekTask = nil
+        drivePlayback(token: token)
         publish()
         return true
     }
@@ -422,10 +455,8 @@ public final class VideoPlaybackCoordinator: ObservableObject {
 
     private func drivePlayback(token: UUID) {
         guard activeToken == token, let transport = activeTransport else { return }
-        if let pendingSeek = state.pendingSeek, pendingSeek.generation == token {
-            if let seek = state.beginPendingSeek(generation: token) {
-                driveSeek(seek, token: token)
-            }
+        if let seek = state.takeSeekIfPossible() {
+            driveSeek(seek, token: token)
             return
         }
         guard state.shouldPlay else {
@@ -487,19 +518,35 @@ public final class VideoPlaybackCoordinator: ObservableObject {
         publish()
     }
 
-    private func handleSystemEvent(_ event: PlaybackSystemSession.Event, generation: UUID) {
+    private func handleSystemEvent(_ event: PlaybackSystemEvent, generation: UUID) {
         guard activeToken == generation else { return }
         switch event {
         case .interruptionBegan:
-            if state.interruptionBegan() {
-                try? activeTransport?.setRate(0)
-                publish()
-            }
+            state.interruptionBegan()
+            try? activeTransport?.setRate(0)
+            publish()
         case .interruptionEnded(let shouldResume):
-            if state.interruptionEnded(shouldResume: shouldResume, generation: generation) {
-                if state.shouldPlay {
-                    drivePlayback(token: generation)
+            state.interruptionEnded(shouldResume: shouldResume)
+            if state.shouldPlay {
+                let owner = state.attempt?.owner ?? PlaybackVolumeOwner.film.rawValue
+                Task { [weak self] in
+                    guard let self else { return }
+                    do {
+                        try await self.ownership.prepareAudioAdmission(for: owner)
+                        await MainActor.run {
+                            guard self.activeToken == generation else { return }
+                            self.drivePlayback(token: generation)
+                            self.publish()
+                        }
+                    } catch {
+                        await MainActor.run {
+                            guard self.activeToken == generation else { return }
+                            self.state.audioSessionUnavailable(generation: generation)
+                            self.publish()
+                        }
+                    }
                 }
+            } else {
                 publish()
             }
         case .mediaServicesReset:

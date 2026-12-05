@@ -11,11 +11,7 @@ import MeowDebug
 /// The product injects one coordinator; this is not a global service locator.
 @MainActor
 final class PlaybackSystemSession {
-    enum Event {
-        case interruptionBegan
-        case interruptionEnded(shouldResume: Bool)
-        case mediaServicesReset
-    }
+    typealias Event = PlaybackSystemEvent
 
     private let audioSession = AVAudioSession.sharedInstance()
     private nonisolated let audioOperations = PlaybackAudioSessionOperations()

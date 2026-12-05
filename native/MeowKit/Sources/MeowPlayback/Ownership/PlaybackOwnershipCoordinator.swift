@@ -15,7 +15,7 @@ public actor PlaybackOwnershipCoordinator {
 
     #if os(iOS)
     @MainActor private var systemSession: PlaybackSystemSession?
-    @MainActor private var systemEventHandler: (@MainActor (PlaybackSystemSession.Event, UUID) -> Void)?
+    @MainActor private var systemEventHandler: (@MainActor (PlaybackSystemEvent, UUID) -> Void)?
     @MainActor private var systemCommandHandler: (@MainActor (PlaybackTransportCommand, UUID, PlaybackPlayPauseRoute?) -> Bool)?
     @MainActor private var systemNavigationHandler: (@MainActor (PlaybackNavigationRoute) -> Bool)?
     @MainActor private var systemOutputUnavailableHandler: (@MainActor () -> Void)?
@@ -43,7 +43,7 @@ public actor PlaybackOwnershipCoordinator {
 
     /// Two-phase audio admission: activates `AVAudioSession` while the current
     /// owner remains intact so failed candidates never interrupt playing audio.
-    public func prepareAudioAdmission(for owner: String) async throws {
+    func prepareAudioAdmission(for owner: String) async throws {
         guard !isClosed else { throw NativePlaybackError.audioSessionUnavailable }
         #if os(iOS)
         let failure = await MainActor.run { [self] () -> Task<NativePlaybackError?, Never> in
@@ -55,7 +55,7 @@ public actor PlaybackOwnershipCoordinator {
         #endif
     }
 
-    public func isAudioSessionActive() async -> Bool {
+    func isAudioSessionActive() async -> Bool {
         #if os(iOS)
         return await MainActor.run { systemSession?.isActive == true }
         #else
@@ -63,11 +63,11 @@ public actor PlaybackOwnershipCoordinator {
         #endif
     }
 
-    public func claimOwnership(
+    func claimOwnership(
         owner: String,
         attempt: PlayAttempt,
         onTeardown: @escaping @Sendable () async -> Void,
-        onSystemEvent: (@MainActor (PlaybackSystemSession.Event, UUID) -> Void)? = nil,
+        onSystemEvent: (@MainActor (PlaybackSystemEvent, UUID) -> Void)? = nil,
         onCommand: (@MainActor (PlaybackTransportCommand, UUID, PlaybackPlayPauseRoute?) -> Bool)? = nil,
         onNavigation: (@MainActor (PlaybackNavigationRoute) -> Bool)? = nil,
         onOutputUnavailable: (@MainActor () -> Void)? = nil
@@ -96,7 +96,7 @@ public actor PlaybackOwnershipCoordinator {
         #endif
     }
 
-    public func releaseOwnership(attempt: PlayAttempt, deactivateAudio: Bool) async {
+    func releaseOwnership(attempt: PlayAttempt, deactivateAudio: Bool) async {
         guard activeAttempt == attempt else { return }
         activeOwner = nil
         activeAttempt = nil
@@ -117,7 +117,7 @@ public actor PlaybackOwnershipCoordinator {
         #endif
     }
 
-    public func deactivateAudioIfOwned(attempt: PlayAttempt) async {
+    func deactivateAudioIfOwned(attempt: PlayAttempt) async {
         guard activeAttempt == attempt else { return }
         #if os(iOS)
         let task = await MainActor.run { [self] () -> Task<NativePlaybackError?, Never>? in

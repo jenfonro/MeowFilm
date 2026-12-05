@@ -30,8 +30,8 @@ public actor AudioPlaybackSession {
     private static let highWaterFrames = 98_304
     private static let progressIntervalNanoseconds: UInt64 = 250_000_000
 
-    public let stateEvents: AsyncStream<StateEvent>
-    public let progressEvents: AsyncStream<Double>
+    public nonisolated let stateEvents: AsyncStream<StateEvent>
+    public nonisolated let progressEvents: AsyncStream<Double>
     private let stateContinuation: AsyncStream<StateEvent>.Continuation
     private let progressContinuation: AsyncStream<Double>.Continuation
 
