@@ -40,13 +40,16 @@ final class MeowfilmAssembly: ObservableObject {
         installPlaybackDebugLogHandlersIfNeeded()
         let created = VideoPlaybackCoordinator(ownership: playbackOwnership, decoderFactory: {
             [playerPreferences] engine in
-            let logHandler: (@Sendable (_ category: String, _ message: String) -> Void)? = DebugRuntime.current != nil
-                ? { category, message in
-                    DebugRuntime.log(.filmPlayback, sub: "aether.\(category)", event: "log", level: .debug, data: .object([
+            let logHandler: (@Sendable (String, String) -> Void)?
+            if DebugRuntime.current != nil {
+                logHandler = { category, message in
+                    DebugRuntime.log(.filmPlayback, sub: "aether.\(category)", event: "log", level: .debug, data: DebugJSONValue.object([
                         "message": .string(message)
                     ]))
                 }
-                : nil
+            } else {
+                logHandler = nil
+            }
             return try makePlaybackVideoDecoder(
                 engine: engine ?? playerPreferences.preferences.engine,
                 aetherLogHandler: logHandler
