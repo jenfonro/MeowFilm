@@ -257,12 +257,6 @@ open class FilterTagsView: UIView, UIScrollViewDelegate {
             let contentWidth = max(0, x - Geometry.chipSpacing)
             scroll.contentSize = CGSize(width: contentWidth, height: Geometry.chipHeight)
             scroll.isScrollEnabled = metrics.overflow
-            if revealSelection {
-                revealSelection = false
-                revealSelectedChip(contentWidth: contentWidth)
-            } else if scroll.contentOffset.x > max(0, contentWidth - scroll.bounds.width) {
-                scroll.setContentOffset(CGPoint(x: max(0, contentWidth - scroll.bounds.width), y: 0), animated: false)
-            }
         }
         if metrics.overflow {
             let rect = toggleFrame(width: bounds.width)

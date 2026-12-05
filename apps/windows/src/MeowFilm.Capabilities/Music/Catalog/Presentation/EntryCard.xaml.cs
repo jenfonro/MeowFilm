@@ -44,7 +44,7 @@ public partial class EntryCard : UserControl
         ArtworkFrame.SizeChanged += (_, args) => DecorationLayer.Height = args.NewSize.Height;
         CaptionHost.SizeChanged += (_, args) => ContentBlock.Width = args.NewSize.Width;
         ContentBlock.SizeChanged += (_, _) => UpdateMotion();
-        Cover.RegisterPropertyChangedCallback(ArtworkImage.SourceProperty, (_, _) => RefreshPalette());
+        Cover.RegisterPropertyChangedCallback(ArtworkImage.HasImageProperty, (_, _) => RefreshPalette());
         Cover.RegisterPropertyChangedCallback(ArtworkImage.RawPaletteBrushProperty, (_, _) => RefreshPalette());
         Cover.RegisterPropertyChangedCallback(ArtworkImage.TopPaletteBrushProperty, (_, _) => RefreshTitleShade());
         DecorationLayer.RegisterPropertyChangedCallback(ArtworkImage.TopPaletteBrushProperty, (_, _) => RefreshTitleShade());
@@ -104,7 +104,7 @@ public partial class EntryCard : UserControl
         bool preview = DataContext is MusicCatalogCard { IsPreviewEntry: true };
         bool nextContrast = DesktopTheme.GetIsHighContrast(this);
         bool contrastChanged = highContrast != nextContrast;
-        Windows.UI.Color? rawColor = Cover.Source is not null && Cover.RawPaletteBrush is SolidColorBrush rawBrush ? rawBrush.Color : null;
+        Windows.UI.Color? rawColor = Cover.HasImage && Cover.RawPaletteBrush is SolidColorBrush rawBrush ? rawBrush.Color : null;
         bool paletteChanged = sampledHasColor != rawColor.HasValue || sampledColor != rawColor || sampledPreview != preview;
         bool changed = paletteChanged || contrastChanged || BottomShade.Background is null;
         if (paletteChanged)

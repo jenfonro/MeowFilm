@@ -19,7 +19,7 @@ public sealed class AppMediaControlSettings(IStorageDatabase database) : IDeskto
     public MediaControlPreferences Preferences { get; private set; } = MediaControlDefaults.Preferences;
     public bool IsAvailable => state is AppSettingsState.Ready or AppSettingsState.Saving;
     public bool CanEdit => state == AppSettingsState.Ready;
-    public string Status { get; private set; } = "";
+    public bool HasLoadError { get; private set; }
     public bool IsRecording { get; private set; }
     public IReadOnlyDictionary<MediaShortcutAction, string> GlobalErrors { get; private set; } =
         new ReadOnlyDictionary<MediaShortcutAction, string>(new Dictionary<MediaShortcutAction, string>());
@@ -34,11 +34,11 @@ public sealed class AppMediaControlSettings(IStorageDatabase database) : IDeskto
         if (available != IsAvailable) Changed(new(nameof(IsAvailable)));
         if (editable != CanEdit) Changed(new(nameof(CanEdit)));
     }
-    private void SetStatus(string value)
+    private void SetHasLoadError(bool value)
     {
-        if (Status == value) return;
-        Status = value;
-        Changed(new(nameof(Status)));
+        if (HasLoadError == value) return;
+        HasLoadError = value;
+        Changed(new(nameof(HasLoadError)));
     }
     private static MediaControlPreferences Snapshot(MediaControlPreferences value) =>
         new(value.GlobalEnabled, value.SystemMediaEnabled, Array.AsReadOnly(value.Bindings.OrderBy(binding => binding.Action).ToArray()));
@@ -68,14 +68,14 @@ public sealed class AppMediaControlSettings(IStorageDatabase database) : IDeskto
         try
         {
             await Read();
-            SetStatus("");
+            SetHasLoadError(false);
             SetState(AppSettingsState.Ready);
         }
         catch
         {
             SetState(AppSettingsState.Unloaded);
             SetRecording(false);
-            SetStatus("快捷键设置读取失败");
+            SetHasLoadError(true);
             throw;
         }
     });
@@ -91,7 +91,6 @@ public sealed class AppMediaControlSettings(IStorageDatabase database) : IDeskto
         {
             if (!CanEdit || Equal(Preferences, draft)) return;
             SetState(AppSettingsState.Saving);
-            SetStatus("");
             try
             {
                 var expected = storageRevision;
@@ -132,10 +131,6 @@ public sealed class AppMediaControlSettings(IStorageDatabase database) : IDeskto
                     return db.CommitRevision(StorageOwner, expected);
                 });
                 Publish(draft);
-            }
-            catch
-            {
-                SetStatus("快捷键设置保存失败");
             }
             finally { SetState(AppSettingsState.Ready); }
         });

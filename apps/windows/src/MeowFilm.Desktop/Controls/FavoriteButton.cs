@@ -23,7 +23,6 @@ public sealed class FavoriteButton : Button
         Glyph = "\uEB51", FontSize = 18,
         HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
     };
-    private IDisposable? themeObserver;
 
     public bool IsFavorited { get => (bool)GetValue(IsFavoritedProperty); set => SetValue(IsFavoritedProperty, value); }
     public double IconSize { get => (double)GetValue(IconSizeProperty); set => SetValue(IconSizeProperty, value); }
@@ -36,12 +35,8 @@ public sealed class FavoriteButton : Button
         Content = icon;
         if (DesktopVisual.TryAppStyle("MeowFilm.GhostButton") is { } ghost) Style = ghost;
         RegisterPropertyChangedCallback(ForegroundProperty, (_, _) => { if (IsFavorited) RefreshGlyph(); });
-        Loaded += (_, _) =>
-        {
-            themeObserver?.Dispose();
-            themeObserver = DesktopTheme.Observe(this, RefreshGlyph);
-        };
-        Unloaded += (_, _) => { if (IsLoaded) return; themeObserver?.Dispose(); themeObserver = null; };
+        RegisterPropertyChangedCallback(DesktopTheme.IsHighContrastProperty, (_, _) => RefreshGlyph());
+        ActualThemeChanged += (_, _) => RefreshGlyph();
         RefreshGlyph();
     }
 

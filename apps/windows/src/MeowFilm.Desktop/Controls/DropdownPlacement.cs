@@ -19,41 +19,56 @@ public static class DropdownPlacement
         new PropertyMetadata(false, OnEnabledChanged));
     private static readonly DependencyProperty OpenCleanupProperty = DependencyProperty.RegisterAttached(
         "OpenCleanup", typeof(Action), typeof(DropdownPlacement), new PropertyMetadata(null));
+    private static readonly DependencyProperty MountedRegistryProperty = DependencyProperty.RegisterAttached(
+        "MountedRegistry", typeof(List<ComboBox>), typeof(DropdownPlacement), new PropertyMetadata(null));
+    private static readonly DependencyProperty ActiveScopeProperty = DependencyProperty.RegisterAttached(
+        "ActiveScope", typeof(ShellSearchScope), typeof(DropdownPlacement), new PropertyMetadata(null));
+    private static readonly DependencyProperty ActiveComboProperty = DependencyProperty.RegisterAttached(
+        "ActiveCombo", typeof(ComboBox), typeof(DropdownPlacement), new PropertyMetadata(null));
     private static readonly string[] LabelPropertyCandidates = ["Label", "Title", "Name", "Text", "DisplayName"];
     private static readonly string[] ValuePropertyCandidates = ["Id", "Key", "Value", "Code"];
 
-    private static WeakReference<ComboBox>? activeComboBox;
-    private static WeakReference<ShellSearchScope>? activeSearchScope;
+    private static readonly List<ComboBox> mountedComboBoxes = [];
+    private static ComboBox? activeComboBox;
+    private static ShellSearchScope? activeSearchScope;
 
     public static bool GetEnabled(DependencyObject element) => (bool)element.GetValue(EnabledProperty);
     public static void SetEnabled(DependencyObject element, bool value) => element.SetValue(EnabledProperty, value);
 
-    internal static void NotifySearchScopeOpened(ShellSearchScope scope) =>
-        activeSearchScope = new WeakReference<ShellSearchScope>(scope);
+    internal static void NotifySearchScopeOpened(ShellSearchScope scope)
+    {
+        activeSearchScope = scope;
+        if (scope.XamlRoot?.Content is FrameworkElement root)
+            root.SetValue(ActiveScopeProperty, scope);
+    }
 
     internal static void NotifySearchScopeClosed(ShellSearchScope scope)
     {
-        if (activeSearchScope is not null && activeSearchScope.TryGetTarget(out var current) && ReferenceEquals(current, scope))
-            activeSearchScope = null;
+        if (ReferenceEquals(activeSearchScope, scope)) activeSearchScope = null;
+        if (scope.XamlRoot?.Content is FrameworkElement root && ReferenceEquals(root.GetValue(ActiveScopeProperty), scope))
+            root.ClearValue(ActiveScopeProperty);
     }
 
+    internal static IReadOnlyList<ComboBox> GetMountedComboBoxes(FrameworkElement root) =>
+        root.GetValue(MountedRegistryProperty) is List<ComboBox> list ? list : mountedComboBoxes;
+
     internal static ComboBox? ActiveComboBox =>
-        activeComboBox is not null && activeComboBox.TryGetTarget(out var combo) && combo.IsDropDownOpen ? combo : null;
+        activeComboBox is { IsDropDownOpen: true } combo ? combo : mountedComboBoxes.FirstOrDefault(item => item.IsDropDownOpen);
 
     internal static ShellSearchScope? ActiveSearchScope =>
-        activeSearchScope is not null && activeSearchScope.TryGetTarget(out var scope) &&
-        scope.IsLoaded && scope.IsEnabled && DesktopVisual.IsVisible(scope) && scope.IsDropDownOpen ? scope : null;
+        activeSearchScope is { IsLoaded: true, IsEnabled: true, IsDropDownOpen: true } scope &&
+        DesktopVisual.IsVisible(scope) ? scope : null;
 
     internal static object? DescribeActiveDropdown(FrameworkElement root)
     {
-        var combo = ActiveComboBox;
-        if (combo is null && root.XamlRoot is { } xamlRoot &&
-            VisualTreeHelper.GetOpenPopupsForXamlRoot(xamlRoot).Count > 0)
-            combo = FindOpenComboBox(root);
+        var combo = root.GetValue(ActiveComboProperty) is ComboBox { IsDropDownOpen: true } rooted
+            ? rooted
+            : GetMountedComboBoxes(root).FirstOrDefault(item => item.IsDropDownOpen && DesktopVisual.IsVisible(item)) ?? ActiveComboBox;
         if (combo is not null)
             return DescribeComboBox(combo, root);
 
-        if (ActiveSearchScope is { } scope)
+        var scope = root.GetValue(ActiveScopeProperty) as ShellSearchScope ?? ActiveSearchScope;
+        if (scope is { IsLoaded: true, IsEnabled: true, IsDropDownOpen: true } && DesktopVisual.IsVisible(scope))
             return DescribeSearchScope(scope, root);
 
         return null;
@@ -106,11 +121,16 @@ public static class DropdownPlacement
         };
     }
 
+    private static Popup? GetTemplatePopup(ComboBox combo) =>
+        VisualTreeHelper.GetChildrenCount(combo) > 0
+            ? (VisualTreeHelper.GetChild(combo, 0) as FrameworkElement)?.FindName("Popup") as Popup
+            : null;
+
     internal static object DescribeComboBox(ComboBox combo, FrameworkElement root)
     {
         var triggerBounds = TryMeasureBounds(combo, root);
         object? popupBounds = null;
-        if (combo.IsDropDownOpen && DesktopVisual.Descendant<Popup>(combo) is { Child: FrameworkElement child } popup)
+        if (combo.IsDropDownOpen && GetTemplatePopup(combo) is { Child: FrameworkElement child } popup)
         {
             double width = child.ActualWidth > 0 ? child.ActualWidth : child.Width;
             double height = child.ActualHeight > 0 ? child.ActualHeight : child.Height;
@@ -190,38 +210,29 @@ public static class DropdownPlacement
         return DescribeItemLabel(combo, item);
     }
 
-    private static ComboBox? FindOpenComboBox(DependencyObject node)
-    {
-        if (node is ComboBox { IsDropDownOpen: true } combo && DesktopVisual.IsVisible(combo))
-            return combo;
-        int count = VisualTreeHelper.GetChildrenCount(node);
-        for (int i = 0; i < count; i++)
-        {
-            var child = VisualTreeHelper.GetChild(node, i);
-            if (child is UIElement { Visibility: Visibility.Collapsed }) continue;
-            if (FindOpenComboBox(child) is { } found) return found;
-        }
-        return null;
-    }
-
-    private static object? TryMeasureBounds(FrameworkElement element, FrameworkElement root)
-    {
-        if (!element.IsLoaded) return null;
-        try
-        {
-            var pt = element.TransformToVisual(root).TransformPoint(new Point(0, 0));
-            return new
-            {
-                x = Math.Round(pt.X, 1),
-                y = Math.Round(pt.Y, 1),
-                w = Math.Round(element.ActualWidth, 1),
-                h = Math.Round(element.ActualHeight, 1)
-            };
-        }
-        catch { return null; }
-    }
-
     private static string? NullIfEmpty(string? value) => string.IsNullOrWhiteSpace(value) ? null : value;
+
+    private static void RegisterCombo(ComboBox combo)
+    {
+        if (!mountedComboBoxes.Contains(combo)) mountedComboBoxes.Add(combo);
+        if (combo.XamlRoot?.Content is FrameworkElement root)
+        {
+            if (root.GetValue(MountedRegistryProperty) is not List<ComboBox> list)
+            {
+                list = [];
+                root.SetValue(MountedRegistryProperty, list);
+            }
+            if (!list.Contains(combo)) list.Add(combo);
+        }
+    }
+
+    private static void UnregisterCombo(ComboBox combo)
+    {
+        mountedComboBoxes.Remove(combo);
+        if (combo.XamlRoot?.Content is FrameworkElement root &&
+            root.GetValue(MountedRegistryProperty) is List<ComboBox> list)
+            list.Remove(combo);
+    }
 
     private static void OnEnabledChanged(DependencyObject sender, DependencyPropertyChangedEventArgs args)
     {
@@ -249,17 +260,22 @@ public static class DropdownPlacement
             combo.Unloaded -= OnUnloaded;
             DetachOpenSubscriptions(combo);
             ClearActiveCombo(combo);
+            UnregisterCombo(combo);
         }
     }
 
     private static void OnLoaded(object sender, RoutedEventArgs args)
     {
-        if (sender is ComboBox combo) ConfigurePopupBeforeOpen(combo);
+        if (sender is ComboBox combo)
+        {
+            RegisterCombo(combo);
+            ConfigurePopupBeforeOpen(combo);
+        }
     }
 
     private static void ConfigurePopupBeforeOpen(ComboBox combo)
     {
-        if (DesktopVisual.Descendant<Popup>(combo) is { IsOpen: false } popup)
+        if (GetTemplatePopup(combo) is { IsOpen: false } popup)
             popup.ShouldConstrainToRootBounds = true;
     }
 
@@ -269,6 +285,7 @@ public static class DropdownPlacement
         {
             DetachOpenSubscriptions(combo);
             ClearActiveCombo(combo);
+            UnregisterCombo(combo);
         }
     }
 
@@ -292,8 +309,9 @@ public static class DropdownPlacement
 
     private static void ClearActiveCombo(ComboBox combo)
     {
-        if (activeComboBox is not null && activeComboBox.TryGetTarget(out var current) && ReferenceEquals(current, combo))
-            activeComboBox = null;
+        if (ReferenceEquals(activeComboBox, combo)) activeComboBox = null;
+        if (combo.XamlRoot?.Content is FrameworkElement root && ReferenceEquals(root.GetValue(ActiveComboProperty), combo))
+            root.ClearValue(ActiveComboProperty);
     }
 
     private static void OnSizeChanged(object sender, SizeChangedEventArgs args)
@@ -306,24 +324,24 @@ public static class DropdownPlacement
     {
         if (sender is not ComboBox combo) return;
         DetachOpenSubscriptions(combo);
-        activeComboBox = new WeakReference<ComboBox>(combo);
-        var popup = DesktopVisual.Descendant<Popup>(combo);
+        RegisterCombo(combo);
+        activeComboBox = combo;
+        if (combo.XamlRoot?.Content is FrameworkElement root)
+            root.SetValue(ActiveComboProperty, combo);
+        var popup = GetTemplatePopup(combo);
         if (popup is not null)
         {
             ApplyMenuChrome(combo, popup);
             var menuChild = popup.Child as FrameworkElement;
-            void Reposition(object? _, object __) { if (combo.IsDropDownOpen) PositionPopup(combo, popup); }
             void ChildSized(object _, SizeChangedEventArgs __) { if (combo.IsDropDownOpen) PositionPopup(combo, popup); }
             void Cleanup()
             {
                 popup.Closed -= OnPopupClosed;
-                popup.LayoutUpdated -= Reposition;
                 if (menuChild is not null) menuChild.SizeChanged -= ChildSized;
             }
             void OnPopupClosed(object? _, object __) => DetachOpenSubscriptions(combo);
             combo.SetValue(OpenCleanupProperty, (Action)Cleanup);
             popup.Closed += OnPopupClosed;
-            popup.LayoutUpdated += Reposition;
             if (menuChild is not null) menuChild.SizeChanged += ChildSized;
         }
         PositionPopup(combo, popup);
@@ -346,7 +364,7 @@ public static class DropdownPlacement
     private static void PositionPopup(ComboBox combo, Popup? knownPopup = null)
     {
         if (!combo.IsLoaded || combo.ActualWidth <= 0 || combo.ActualHeight <= 0) return;
-        var popup = knownPopup ?? DesktopVisual.Descendant<Popup>(combo);
+        var popup = knownPopup ?? GetTemplatePopup(combo);
         if (popup is null) return;
 
         if (!popup.IsOpen) popup.ShouldConstrainToRootBounds = true;
@@ -386,5 +404,22 @@ public static class DropdownPlacement
 
         if (Math.Abs(popup.HorizontalOffset) > 0.5) popup.HorizontalOffset = 0;
         if (Math.Abs(popup.VerticalOffset - verticalOffset) > 0.5) popup.VerticalOffset = verticalOffset;
+    }
+
+    private static object? TryMeasureBounds(FrameworkElement element, FrameworkElement root)
+    {
+        if (!element.IsLoaded) return null;
+        try
+        {
+            var pt = element.TransformToVisual(root).TransformPoint(new Point(0, 0));
+            return new
+            {
+                x = Math.Round(pt.X, 1),
+                y = Math.Round(pt.Y, 1),
+                w = Math.Round(element.ActualWidth, 1),
+                h = Math.Round(element.ActualHeight, 1)
+            };
+        }
+        catch { return null; }
     }
 }

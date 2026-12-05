@@ -9,11 +9,14 @@
     <RowDefinition Height="Auto"/>
     <RowDefinition Height="*"/>
     <RowDefinition Height="Auto"/>
+    <RowDefinition Height="Auto"/>
    </Grid.RowDefinitions>
-   <TextBlock x:Name="HeadingText" Style="{StaticResource MeowFilm.SectionHeading}" FontSize="18" Margin="0"
+   <TextBlock x:Name="HeadingText" Style="{StaticResource MeowFilm.SectionHeading}" FontSize="{StaticResource MeowFilm.Font.Size.SectionTitle}" Margin="0"
               TextWrapping="Wrap" Visibility="Collapsed"/>
    <ScrollViewer x:Name="BodyScroller" Grid.Row="1" Style="{StaticResource MeowFilm.OverlayScrollViewer}" Visibility="Collapsed"/>
-   <StackPanel x:Name="ActionsRow" Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+   <TextBlock x:Name="ErrorSlot" Grid.Row="2" Style="{StaticResource MeowFilm.ErrorText}" Visibility="Collapsed" TextWrapping="Wrap"/>
+   <StackPanel x:Name="ActionsRow" Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+    <ProgressRing x:Name="SubmitRing" Style="{StaticResource MeowFilm.LoadingRing}" Width="16" Height="16" Visibility="Collapsed" VerticalAlignment="Center" Margin="0,0,4,0"/>
     <Button x:Name="CloseButton" Style="{StaticResource MeowFilm.GhostButton}" MinWidth="72" Visibility="Collapsed" Click="OnCloseClick"/>
     <Button x:Name="SecondaryButton" Style="{StaticResource MeowFilm.Button}" MinWidth="72" Visibility="Collapsed" Click="OnSecondaryClick"/>
     <Button x:Name="PrimaryButton" Style="{StaticResource MeowFilm.PrimaryButton}" MinWidth="72" Visibility="Collapsed" Click="OnPrimaryClick"/>

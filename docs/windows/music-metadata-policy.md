@@ -84,7 +84,7 @@ native-local-lyrics
 
 ## 共享音乐图片与展示缓存
 
-`MusicPresentationCache` 复用 App 共享缓存 SQLite（`meowfilm-cache.sqlite3`）与原始资源目录：图片按完整 URL 在 `resources-v1/music-images` 保存原网络字节并在 `cached_images` 维护索引，展示歌词由 `LyricsCacheStore` 按永久 songId 拆分保存在缓存库共享强类型 SQLite 表 `cached_music_lyrics` / `cached_music_lyric_lines` / `cached_music_lyric_words`（无 JSON 歌词文件）；二者合计按原始资源实际字节与 iOS 端对齐为 `128 MiB`／`30 天`预算（图片单项 4 MiB、歌词单项 1 MiB），磁盘文件读写与删除全部在 SQLite 事务外执行。后续读取、写入和播放续期只处理本资源，不存 Base64 或全缓存索引文档，也不排队完整缓存快照。旧图片／歌词格式不读取、兼容或自动清理。音乐专用 `ArtworkService` 使用该 byte port，解码缓存沿 32 MiB 像素预算而非固定条数，编码图片缓存单项准入为 4 MiB，普通传输与编码输入解码不设该总量拒绝；实际读取／解码／保存最多 4 项同时执行，排队不预读字节；WinUI `ArtworkImage` 与播放器共用此实例。其他业务图片实例不接音乐磁盘 port。
+在线展示歌词由 `MusicPresentationCache`／`LyricsCacheStore` 按永久 songId 拆分保存在缓存库共享强类型 SQLite 表 `cached_music_lyrics` / `cached_music_lyric_lines` / `cached_music_lyric_words`（无 JSON 歌词文件，30 天 TTL、单条歌词 1 MiB 上限，不再维护 `resources-v1/music-images`、`cached_images` 或 128 MiB 图文混合配额）。全局展示图片统一由 `SQLiteArtworkDiskStore` 在 `meowfilm-cache.sqlite3` `cached_images` 与 `<dataRoot>/resources-v1/artwork/` 管理（受 `app_cache_settings.image_cache_limit_mb` 约束，默认不限制，磁盘文件读写与删除全部在 SQLite 事务外执行）。音乐 `ArtworkService` 共享该 `SQLiteArtworkDiskStore`，内存解码缓存按 64 MiB 像素预算管理，无客户端 4 并发排队槽限制，在途图片下载离页不取消。
 
 封面选择写入同一歌曲仓库，`artworkSourceKey/artworkSourceImage/cover_url` 区分平台原图与实际选定 URL。`SongMetadataChanged` 在提交后通知当前搜索、目录、队列和播放投影。具体换图／共享取消／清理语义只在共同资源契约维护。
 

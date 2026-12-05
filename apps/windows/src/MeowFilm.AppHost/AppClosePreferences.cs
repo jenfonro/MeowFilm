@@ -11,7 +11,7 @@ public sealed class AppClosePreferences(IStorageDatabase database) : IDesktopClo
     private StorageRevision storageRevision = StorageRevision.Empty;
     private AppSettingsState state;
     public WindowCloseBehavior Behavior { get; private set; } = WindowCloseBehavior.Ask;
-    public string Status { get; private set; } = "";
+    public bool HasLoadError { get; private set; }
     public bool CanEdit => state == AppSettingsState.Ready;
     public event PropertyChangedEventHandler? PropertyChanged;
     private void SetState(AppSettingsState value)
@@ -20,11 +20,11 @@ public sealed class AppClosePreferences(IStorageDatabase database) : IDesktopClo
         state = value;
         if (before != CanEdit) PropertyChanged?.Invoke(this, new(nameof(CanEdit)));
     }
-    private void SetStatus(string value)
+    private void SetHasLoadError(bool value)
     {
-        if (Status == value) return;
-        Status = value;
-        PropertyChanged?.Invoke(this, new(nameof(Status)));
+        if (HasLoadError == value) return;
+        HasLoadError = value;
+        PropertyChanged?.Invoke(this, new(nameof(HasLoadError)));
     }
     private async Task Read()
     {
@@ -52,27 +52,25 @@ public sealed class AppClosePreferences(IStorageDatabase database) : IDesktopClo
         try
         {
             await Read();
-            SetStatus("");
+            SetHasLoadError(false);
             SetState(AppSettingsState.Ready);
         }
         catch
         {
             SetState(AppSettingsState.Unloaded);
-            SetStatus("窗口行为读取失败");
+            SetHasLoadError(true);
             throw;
         }
     });
 
-    public Task<bool> SaveAsync(WindowCloseBehavior behavior)
+    public Task SaveAsync(WindowCloseBehavior behavior)
     {
-        if (!CanEdit) return Task.FromResult(false);
+        if (!CanEdit) return Task.CompletedTask;
         if (!Enum.IsDefined(behavior)) throw new ArgumentOutOfRangeException(nameof(behavior));
         return queue.Enqueue(async () =>
         {
-            if (!CanEdit) return false;
-            if (Behavior == behavior) { SetStatus(""); return true; }
+            if (!CanEdit || Behavior == behavior) return;
             SetState(AppSettingsState.Saving);
-            SetStatus("");
             string saved = behavior switch
             {
                 WindowCloseBehavior.Ask => "ask",
@@ -95,12 +93,6 @@ public sealed class AppClosePreferences(IStorageDatabase database) : IDesktopClo
                 });
                 Behavior = behavior;
                 PropertyChanged?.Invoke(this, new(nameof(Behavior)));
-                return true;
-            }
-            catch
-            {
-                SetStatus("窗口行为保存失败");
-                return false;
             }
             finally { SetState(AppSettingsState.Ready); }
         });

@@ -28,7 +28,6 @@ internal sealed class ShellModuleCoordinator
     private ShellRequest? _activeRequest;
     private RequestPlan? _retryPlan;
     private CancellationTokenSource? _pageNavigation;
-    private long _presentationGeneration;
 
     public ShellModuleCoordinator(ShellWindow shell, List<ModuleSession> sessions)
     {
@@ -42,8 +41,6 @@ internal sealed class ShellModuleCoordinator
     public ModuleSession? SettingsReturn { get => _settingsReturn; set => _settingsReturn = value; }
     public ShellRequest? ActiveRequest => _activeRequest;
     public RequestPlan? RetryPlan { get => _retryPlan; set => _retryPlan = value; }
-    public long PresentationGeneration => Interlocked.Read(ref _presentationGeneration);
-    public long IncrementGeneration() => Interlocked.Increment(ref _presentationGeneration);
 
     public void SubscribeModules()
     {
@@ -111,7 +108,6 @@ internal sealed class ShellModuleCoordinator
             CancelActive();
             _shell.RetireHeaderPresentation();
             Volatile.Write(ref _current, session);
-            Interlocked.Increment(ref _presentationGeneration);
             _retryPlan = null;
             _shell.SetStatus();
         }
@@ -287,7 +283,7 @@ internal sealed class ShellModuleCoordinator
         }
         catch (OperationCanceledException)
         {
-            if (IsCurrent(request)) _shell.SetStatus("已取消");
+            if (IsCurrent(request)) _shell.SetStatus();
             if (reportOutcome) throw;
         }
         catch (TimeoutException)
@@ -407,10 +403,7 @@ internal sealed class ShellModuleCoordinator
         var previous = _pageNavigation;
         _pageNavigation = null; // Retire admission before arbitrary cancellation callbacks.
         if (previous is not null)
-        {
-            Interlocked.Increment(ref _presentationGeneration);
             _ = RetireAsync(previous);
-        }
 
         static async Task RetireAsync(CancellationTokenSource source)
         {
@@ -430,14 +423,14 @@ internal sealed class ShellModuleCoordinator
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var generation = Interlocked.Read(ref _presentationGeneration);
+        var activeNavigation = _pageNavigation;
         if (_shell.Dispatcher.HasThreadAccess) await NavigateAsync();
         else await _shell.Dispatcher.EnqueueAsync(NavigateAsync, DispatcherQueuePriority.Normal, cancellationToken);
 
         async Task NavigateAsync()
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (generation != Interlocked.Read(ref _presentationGeneration))
+            if (!ReferenceEquals(activeNavigation, _pageNavigation))
                 throw new OperationCanceledException("SHELL_NAVIGATION_STALE");
             var session = ValidatePageNavigation(page, moduleId, route);
             session.IsSettingsOpen = false;
@@ -462,12 +455,14 @@ internal sealed class ShellModuleCoordinator
     private void OnNavigationRequested(ModuleSession session, DesktopNavigationRequestEventArgs args)
     {
         if (args is null || string.IsNullOrWhiteSpace(args.Route)) return;
-        var generation = Interlocked.Read(ref _presentationGeneration);
+        var currentSession = _current;
+        var currentPage = _shell.CurrentPage;
         var route = args.Route;
         var fromPlayer = args.FromPlayer;
         _shell.QueueUi(() =>
         {
-            if (generation != Interlocked.Read(ref _presentationGeneration) || !MayNavigate(session, fromPlayer)) return;
+            if (!ReferenceEquals(_current, currentSession) || !ReferenceEquals(_shell.CurrentPage, currentPage) ||
+                !MayNavigate(session, fromPlayer)) return;
             if (fromPlayer && !session.Module.Navigation.Any(item => item.Route == route)) return;
             if (_activeRequest is { } inFlight && ReferenceEquals(inFlight.Plan.Session, session) &&
                 inFlight.Plan.Destination is { IsSearch: false } destination &&

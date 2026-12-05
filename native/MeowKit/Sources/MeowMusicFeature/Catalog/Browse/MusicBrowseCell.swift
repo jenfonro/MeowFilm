@@ -314,7 +314,7 @@ final class MusicBrowseCell: UICollectionViewCell, UIGestureRecognizerDelegate {
             play.layer.cornerRadius = 0
             play.layer.shadowOpacity = layout == .rankingStack ? 0.35 : 0
         } else {
-            play.tintColor = UIColor(theme.ink)
+            play.tintColor = UIColor(red: 0.07, green: 0.09, blue: 0.15, alpha: 1)
             play.backgroundColor = UIColor.white.withAlphaComponent(0.88)
             play.layer.cornerRadius = 16
             play.layer.shadowOpacity = 0

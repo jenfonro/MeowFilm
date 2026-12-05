@@ -8,7 +8,7 @@ namespace MeowFilm.Desktop;
 
 public sealed record ManagementRow(string Id, string Title, string Detail, bool Enabled,
     Action? Edit = null, Action<bool>? Toggle = null, MenuFlyout? Menu = null, bool Failed = false,
-    Func<IReadOnlyList<FrameworkElement>>? Cells = null, object? CellsIdentity = null);
+    Func<IReadOnlyList<FrameworkElement>>? Cells = null, object? CellsIdentity = null, object? Item = null);
 public sealed record ManagementColumn(string Header, GridLength Width, double MinWidth = 0,
     double MaxWidth = double.PositiveInfinity, HorizontalAlignment Alignment = HorizontalAlignment.Center);
 
@@ -25,7 +25,13 @@ public sealed partial class ManagementList : UserControl
     internal event Action? ColumnsChanged;
 
     private bool enableRowDrag;
+    private bool isPageVisible = true;
+    private bool canReorder = true;
+    private DataTemplate? rowTemplate;
     public bool EnableRowDrag { get => enableRowDrag; set { enableRowDrag = value; UpdateDragAdmission(); } }
+    public bool IsPageVisible { get => isPageVisible; set { if (isPageVisible == value) return; isPageVisible = value; UpdateDragAdmission(); } }
+    public bool CanReorder { get => canReorder; set { if (canReorder == value) return; canReorder = value; UpdateDragAdmission(); } }
+    public DataTemplate? RowTemplate { get => rowTemplate; set { if (ReferenceEquals(rowTemplate, value)) return; rowTemplate = value; ColumnsChanged?.Invoke(); } }
     public bool ShowToolbar { get => Toolbar.Visibility == Visibility.Visible; set => Toolbar.Visibility = value ? Visibility.Visible : Visibility.Collapsed; }
     public bool ShowBulkActions
     {
@@ -39,23 +45,29 @@ public sealed partial class ManagementList : UserControl
     private IReadOnlyList<ManagementRow> rows = [];
     private int total;
     private string[]? draggingOrder;
-    private IDisposable? visibility;
+    private bool narrowViewport;
 
     public ManagementList()
     {
         InitializeComponent();
         List.ItemsSource = items;
-        Loaded += (_, _) => { visibility?.Dispose(); visibility = DesktopVisual.ObserveVisibility(this, _ => UpdateDragAdmission()); };
+        Layout.SizeChanged += (_, _) =>
+        {
+            bool nextNarrow = Layout.ActualWidth > 0 && Layout.ActualWidth < 720;
+            if (nextNarrow == narrowViewport) return;
+            narrowViewport = nextNarrow;
+            if (Header.Visibility == Visibility.Visible) ApplyColumns(Header);
+            ColumnsChanged?.Invoke();
+        };
         Unloaded += (_, _) =>
         {
             if (IsLoaded) return;
-            visibility?.Dispose(); visibility = null;
             draggingOrder = null; List.CanDragItems = List.CanReorderItems = false;
         };
         IsEnabledChanged += (_, _) => UpdateDragAdmission();
     }
 
-    private bool CanDragRows => EnableRowDrag && IsEnabled && DesktopVisual.IsVisible(this) && rows.Count == total;
+    private bool CanDragRows => EnableRowDrag && CanReorder && IsPageVisible && IsEnabled && rows.Count == total;
 
     private void UpdateDragAdmission()
     {
@@ -117,9 +129,24 @@ public sealed partial class ManagementList : UserControl
             var column = columns[index];
             if (grid.ColumnDefinitions.Count <= index + 1) grid.ColumnDefinitions.Add(new());
             var definition = grid.ColumnDefinitions[index + 1];
-            definition.Width = column.Width;
-            definition.MinWidth = column.MinWidth;
-            definition.MaxWidth = column.MaxWidth;
+            if (narrowViewport && column.Width.IsStar)
+            {
+                definition.Width = column.Width;
+                definition.MinWidth = 0;
+                definition.MaxWidth = column.MaxWidth;
+            }
+            else if (narrowViewport && column.Width.IsAbsolute)
+            {
+                definition.Width = new(1, GridUnitType.Star);
+                definition.MinWidth = 0;
+                definition.MaxWidth = Math.Min(column.MaxWidth, column.Width.Value);
+            }
+            else
+            {
+                definition.Width = column.Width;
+                definition.MinWidth = column.MinWidth;
+                definition.MaxWidth = column.MaxWidth;
+            }
         }
     }
 

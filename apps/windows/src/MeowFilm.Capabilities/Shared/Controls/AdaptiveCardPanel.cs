@@ -31,15 +31,28 @@ public class AdaptiveCardPanel : Panel
     private int columns = 1;
     private double pitch, rowHeight;
 
+    internal static (int Columns, double Pitch, double CardWidth) ComputeGrid(
+        double availableWidth, double minCardWidth, double maxCardWidth, double cardGap, int maxColumns)
+    {
+        var (columns, pitch) = Shelf.MeasureCards(availableWidth, minCardWidth, cardGap);
+        if (columns > maxColumns)
+        {
+            columns = maxColumns;
+            pitch = (availableWidth + cardGap) / columns;
+        }
+        double cardWidth = Math.Max(0, Math.Min(maxCardWidth, pitch - cardGap));
+        return (columns, pitch, cardWidth);
+    }
+
     protected override Size MeasureOverride(Size availableSize)
     {
         double width = double.IsInfinity(availableSize.Width) ? MaximumCardWidth : availableSize.Width;
-        (columns, pitch) = Shelf.MeasureCards(width, MinimumCardWidth, CardGap);
-        if (columns > MaximumColumns) { columns = MaximumColumns; pitch = (width + CardGap) / columns; }
+        double cardWidth;
+        (columns, pitch, cardWidth) = ComputeGrid(width, MinimumCardWidth, MaximumCardWidth, CardGap, MaximumColumns);
         rowHeight = 0;
         foreach (UIElement child in Children)
         {
-            child.Measure(new(Math.Max(0, Math.Min(MaximumCardWidth, pitch - CardGap)), double.PositiveInfinity));
+            child.Measure(new(cardWidth, double.PositiveInfinity));
             rowHeight = Math.Max(rowHeight, child.DesiredSize.Height);
         }
         int rows = (Children.Count + columns - 1) / columns;
@@ -48,9 +61,10 @@ public class AdaptiveCardPanel : Panel
 
     protected override Size ArrangeOverride(Size finalSize)
     {
+        double cardWidth = Math.Max(0, Math.Min(MaximumCardWidth, pitch - CardGap));
         for (int index = 0; index < Children.Count; index++)
             Children[index].Arrange(new(index % columns * pitch, index / columns * (rowHeight + RowGap),
-                Math.Max(0, Math.Min(MaximumCardWidth, pitch - CardGap)), rowHeight));
+                cardWidth, rowHeight));
         return finalSize;
     }
 }

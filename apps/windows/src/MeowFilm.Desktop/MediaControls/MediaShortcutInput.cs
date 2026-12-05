@@ -47,7 +47,6 @@ internal static class MediaShortcutInput
     }
 
     private static bool HasModal(FrameworkElement root) =>
-        DesktopWindow.GetWindow(root) is ShellWindow { IsAnyModalOpen: true } ||
         DesktopModalHost.Find(root)?.IsOpen == true;
 
     private static bool HasPopup(FrameworkElement root) => root.XamlRoot is { } xamlRoot &&

@@ -25,11 +25,30 @@ public static class DesktopTypography
     }
     internal static void Apply(FrameworkElement root)
     {
+        if (Application.Current is { } app) Install(app);
         if (root is Control control)
         {
             control.FontFamily = AutoFontFamily;
             control.FontSize = 14;
             control.FontWeight = Microsoft.UI.Text.FontWeights.Normal;
+        }
+        else if (root is TextBlock textBlock)
+        {
+            textBlock.FontFamily = AutoFontFamily;
+            textBlock.FontSize = 14;
+            textBlock.FontWeight = Microsoft.UI.Text.FontWeights.Normal;
+        }
+        else if (root is RichTextBlock richTextBlock)
+        {
+            richTextBlock.FontFamily = AutoFontFamily;
+            richTextBlock.FontSize = 14;
+            richTextBlock.FontWeight = Microsoft.UI.Text.FontWeights.Normal;
+        }
+        else if (root is ContentPresenter contentPresenter)
+        {
+            contentPresenter.FontFamily = AutoFontFamily;
+            contentPresenter.FontSize = 14;
+            contentPresenter.FontWeight = Microsoft.UI.Text.FontWeights.Normal;
         }
     }
 }

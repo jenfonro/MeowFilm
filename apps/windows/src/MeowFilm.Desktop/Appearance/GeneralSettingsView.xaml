@@ -8,18 +8,20 @@
  <Grid Style="{StaticResource MeowFilm.SettingsPage}">
   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
   <Border Style="{StaticResource MeowFilm.SettingsNavigationBar}">
-   <StackPanel x:Name="Areas" Orientation="Horizontal">
-    <RadioButton Content="外观" Tag="appearance" IsChecked="True" Style="{StaticResource MeowFilm.SettingsArea}" Checked="Area_Checked" KeyDown="Area_KeyDown"/>
-    <RadioButton Content="首页数据源" Tag="sources" Style="{StaticResource MeowFilm.SettingsArea}" Checked="Area_Checked" KeyDown="Area_KeyDown"/>
-    <RadioButton Content="缓存控制" Tag="cache" Style="{StaticResource MeowFilm.SettingsArea}" Checked="Area_Checked" KeyDown="Area_KeyDown"/>
-    <RadioButton x:Name="DataArea" Content="数据管理" Tag="data" Visibility="Collapsed"
-                 Style="{StaticResource MeowFilm.SettingsArea}" Checked="Area_Checked" KeyDown="Area_KeyDown"
-                 AutomationProperties.Name="数据管理"/>
-    <RadioButton x:Name="WindowArea" Content="窗口行为" Tag="window" Visibility="Collapsed"
-                 Style="{StaticResource MeowFilm.SettingsArea}" Checked="Area_Checked" KeyDown="Area_KeyDown"
-                 AutomationProperties.Name="窗口行为"/>
-    <RadioButton x:Name="ShortcutsArea" Content="快捷键" Tag="shortcuts" Visibility="Collapsed" Style="{StaticResource MeowFilm.SettingsArea}" Checked="Area_Checked" KeyDown="Area_KeyDown"/>
-   </StackPanel>
+   <ScrollViewer HorizontalScrollBarVisibility="Hidden" HorizontalScrollMode="Enabled" VerticalScrollBarVisibility="Disabled" VerticalScrollMode="Disabled">
+    <StackPanel x:Name="Areas" Orientation="Horizontal">
+     <RadioButton Content="外观" Tag="appearance" IsChecked="True" Style="{StaticResource MeowFilm.SettingsArea}" Checked="Area_Checked" KeyDown="Area_KeyDown"/>
+     <RadioButton Content="首页数据源" Tag="sources" Style="{StaticResource MeowFilm.SettingsArea}" Checked="Area_Checked" KeyDown="Area_KeyDown"/>
+     <RadioButton Content="缓存控制" Tag="cache" Style="{StaticResource MeowFilm.SettingsArea}" Checked="Area_Checked" KeyDown="Area_KeyDown"/>
+     <RadioButton x:Name="DataArea" Content="数据管理" Tag="data" Visibility="Collapsed"
+                  Style="{StaticResource MeowFilm.SettingsArea}" Checked="Area_Checked" KeyDown="Area_KeyDown"
+                  AutomationProperties.Name="数据管理"/>
+     <RadioButton x:Name="WindowArea" Content="窗口行为" Tag="window" Visibility="Collapsed"
+                  Style="{StaticResource MeowFilm.SettingsArea}" Checked="Area_Checked" KeyDown="Area_KeyDown"
+                  AutomationProperties.Name="窗口行为"/>
+     <RadioButton x:Name="ShortcutsArea" Content="快捷键" Tag="shortcuts" Visibility="Collapsed" Style="{StaticResource MeowFilm.SettingsArea}" Checked="Area_Checked" KeyDown="Area_KeyDown"/>
+    </StackPanel>
+   </ScrollViewer>
   </Border>
   <ScrollViewer x:Name="SettingsScroller" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                 Style="{StaticResource MeowFilm.SettingsScrollViewer}" AutomationProperties.Name="通用设置">
@@ -31,13 +33,37 @@
       <local:ColorSelection x:Name="ThemeSelection" Label="主题颜色" Value="{x:Bind appearance.ThemeColor,Mode=OneWay}"
                             IsEnabled="{x:Bind appearance.CanEdit,Mode=OneWay}" ValueCommitted="Theme_Committed"/>
       <Button Content="重新读取" HorizontalAlignment="Left" Style="{StaticResource MeowFilm.QuietButton}" Click="Reload_Click"
-              Visibility="{x:Bind appearance.Status,Mode=OneWay,Converter={StaticResource MeowFilm.Visible}}"/>
+              Visibility="{x:Bind appearance.HasLoadError,Mode=OneWay,Converter={StaticResource MeowFilm.Visible}}"/>
      </StackPanel>
     </Border>
     <StackPanel x:Name="AppearanceContributions"/>
     </StackPanel>
     <StackPanel x:Name="HomeSourceContributions" Visibility="Collapsed"/>
     <StackPanel x:Name="CachePage" Visibility="Collapsed">
+     <Border x:Name="ImageCacheSection" Style="{StaticResource MeowFilm.SettingsSection}">
+      <StackPanel>
+       <TextBlock Text="图片缓存" Style="{StaticResource MeowFilm.SettingsSectionTitle}" Margin="0,0,0,8"/>
+       <ComboBox x:Name="ImageCacheLimitSelection" Width="190" HorizontalAlignment="Left"
+                 Style="{StaticResource MeowFilm.SettingsComboBox}" UseSystemFocusVisuals="True"
+                 IsEnabled="{x:Bind cachePreferences.CanEdit,Mode=OneWay,FallbackValue=False}"
+                 SelectionChanged="ImageCacheLimit_Changed" AutomationProperties.Name="图片缓存上限">
+        <ComboBoxItem Content="不限制" Tag="0" AutomationProperties.Name="不限制"/>
+        <ComboBoxItem Content="128 MB" Tag="128" AutomationProperties.Name="128 MB"/>
+        <ComboBoxItem Content="256 MB" Tag="256" AutomationProperties.Name="256 MB"/>
+        <ComboBoxItem Content="512 MB" Tag="512" AutomationProperties.Name="512 MB"/>
+        <ComboBoxItem Content="1 GB" Tag="1024" AutomationProperties.Name="1 GB"/>
+        <ComboBoxItem Content="2 GB" Tag="2048" AutomationProperties.Name="2 GB"/>
+       </ComboBox>
+       <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,8,0,0">
+        <Button x:Name="ClearImageCacheButton" Content="清空图片缓存" HorizontalAlignment="Left"
+                IsEnabled="{x:Bind cachePreferences.CanEdit,Mode=OneWay,FallbackValue=False}"
+                Click="ClearImageCache_Click" AutomationProperties.Name="清空图片缓存"/>
+        <Button x:Name="ReloadCachePreferencesButton" Content="重新读取" HorizontalAlignment="Left"
+                Style="{StaticResource MeowFilm.QuietButton}" Click="CacheReload_Click" AutomationProperties.Name="重新读取图片缓存设置"
+                Visibility="{x:Bind cachePreferences.HasLoadError,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},FallbackValue=Collapsed}"/>
+       </StackPanel>
+      </StackPanel>
+     </Border>
      <StackPanel x:Name="CacheContributions"/>
     </StackPanel>
     <StackPanel x:Name="DataManagementPage" Visibility="Collapsed">
@@ -74,7 +100,7 @@
        </ComboBox>
        <Button x:Name="ReloadClosePreferencesButton" Content="重新读取" HorizontalAlignment="Left"
                Style="{StaticResource MeowFilm.QuietButton}" Click="CloseReload_Click" AutomationProperties.Name="重新读取窗口行为"
-               Visibility="{x:Bind closePreferences.Status,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},FallbackValue=Collapsed}"/>
+               Visibility="{x:Bind closePreferences.HasLoadError,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},FallbackValue=Collapsed}"/>
       </StackPanel>
      </Border>
     </StackPanel>

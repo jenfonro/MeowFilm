@@ -1,6 +1,5 @@
 import UIKit
 import MeowUI
-import MeowMusicFeature
 
 /// Product chrome only; the music content owner survives either player view.
 @MainActor
@@ -8,7 +7,7 @@ final class MeowfilmDockView: UIView, PageThemeable {
     let surfaceHost = UIView()
     var onSelectPage: ((MeowfilmPrimaryPage) -> Void)?
     var onDockHeightChanged: (() -> Void)?
-    private let surface: MusicPlayerSurface
+    private let surface: any PageDockPlayerHosting
     private let navigation = UIStackView()
     private let navigationHost = UIView()
     private let stack = UIStackView()
@@ -22,8 +21,14 @@ final class MeowfilmDockView: UIView, PageThemeable {
     private var playerSurfaceVisible = true
     private var currentTheme = PageTheme()
     var occupiesBottom: Bool { navigationVisible || playerSurfaceVisible }
+    var occupiedHeight: CGFloat {
+        guard dockVisible && occupiesBottom else { return 0 }
+        return PageLayoutMetrics.dockTop +
+            (playerSurfaceVisible ? surface.dockHeight : 0) +
+            (navigationVisible ? PageLayoutMetrics.navigation : 0)
+    }
 
-    init(surface: MusicPlayerSurface) {
+    init(surface: any PageDockPlayerHosting) {
         self.surface = surface
         super.init(frame: .zero)
         backgroundColor = .clear
@@ -67,13 +72,11 @@ final class MeowfilmDockView: UIView, PageThemeable {
             navigation.trailingAnchor.constraint(equalTo: navigationHost.trailingAnchor),
             navigation.heightAnchor.constraint(equalToConstant: PageLayoutMetrics.navigation),
         ])
-        surfaceHost.addSubview(surface)
-        surface.frame = surfaceHost.bounds
-        surface.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        surface.onPrepareSizeChange = { [weak self] in
-            self?.onDockHeightChanged?()
-        }
-        surface.onSizeChanged = { [weak self] in
+        let dockView = surface.dockView
+        surfaceHost.addSubview(dockView)
+        dockView.frame = surfaceHost.bounds
+        dockView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        surface.onDockLayoutChange = { [weak self] in
             guard let self else { return }
             self.surfaceHeight.constant = self.playerSurfaceVisible ? self.surface.dockHeight : 0
             self.invalidateIntrinsicContentSize()
@@ -109,7 +112,7 @@ final class MeowfilmDockView: UIView, PageThemeable {
     func setDockVisible(_ visible: Bool) {
         dockVisible = visible
         isHidden = !visible
-        surface.setHostVisible(dockVisible && playerSurfaceVisible)
+        surface.dockView.isHidden = !(dockVisible && playerSurfaceVisible)
     }
 
     func setPlayerSurfaceVisible(_ visible: Bool) {
@@ -117,7 +120,7 @@ final class MeowfilmDockView: UIView, PageThemeable {
         surfaceHost.isHidden = !visible
         surfaceHeight.constant = visible ? surface.dockHeight : 0
         isUserInteractionEnabled = occupiesBottom
-        surface.setHostVisible(dockVisible && playerSurfaceVisible)
+        surface.dockView.isHidden = !(dockVisible && playerSurfaceVisible)
         setNeedsLayout()
     }
 
@@ -135,11 +138,11 @@ final class MeowfilmDockView: UIView, PageThemeable {
             switch page {
             case .recommend, .channels: kind = .home
             case .film: kind = .film
-            case .novel: kind = .home
+            case .novel: kind = .novel
             case .library: kind = .person
             }
             let isSelected = highlighted == page
-            button.configuration?.image = page == .novel ? UIImage(systemName: isSelected ? "book.closed.fill" : "book.closed") : PageIcon.image(kind, filled: isSelected)
+            button.configuration?.image = PageIcon.image(kind, filled: isSelected)
             button.configuration?.baseForegroundColor = isSelected ? selectedColor : unselectedColor
             button.accessibilityTraits = isSelected ? [.button, .selected] : .button
         }

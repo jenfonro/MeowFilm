@@ -11,7 +11,7 @@ public sealed class AppAppearance(IStorageDatabase database) : IDesktopAppearanc
     private StorageRevision storageRevision = StorageRevision.Empty;
     private AppSettingsState state;
     public string ThemeColor { get; private set; } = AppearanceColors.DefaultColor;
-    public string Status { get; private set; } = "";
+    public bool HasLoadError { get; private set; }
     public bool CanEdit => state == AppSettingsState.Ready;
     public event PropertyChangedEventHandler? PropertyChanged;
     private void SetState(AppSettingsState value)
@@ -20,11 +20,11 @@ public sealed class AppAppearance(IStorageDatabase database) : IDesktopAppearanc
         state = value;
         if (before != CanEdit) PropertyChanged?.Invoke(this, new(nameof(CanEdit)));
     }
-    private void SetStatus(string value)
+    private void SetHasLoadError(bool value)
     {
-        if (Status == value) return;
-        Status = value;
-        PropertyChanged?.Invoke(this, new(nameof(Status)));
+        if (HasLoadError == value) return;
+        HasLoadError = value;
+        PropertyChanged?.Invoke(this, new(nameof(HasLoadError)));
     }
     private async Task Read()
     {
@@ -49,13 +49,13 @@ public sealed class AppAppearance(IStorageDatabase database) : IDesktopAppearanc
         try
         {
             await Read();
-            SetStatus("");
+            SetHasLoadError(false);
             SetState(AppSettingsState.Ready);
         }
         catch
         {
             SetState(AppSettingsState.Unloaded);
-            SetStatus("主题设置读取失败");
+            SetHasLoadError(true);
             throw;
         }
     });
@@ -69,7 +69,6 @@ public sealed class AppAppearance(IStorageDatabase database) : IDesktopAppearanc
         {
             if (!CanEdit || ThemeColor == color) return;
             SetState(AppSettingsState.Saving);
-            SetStatus("");
             try
             {
                 var expected = storageRevision;
@@ -85,10 +84,6 @@ public sealed class AppAppearance(IStorageDatabase database) : IDesktopAppearanc
                 });
                 ThemeColor = color;
                 PropertyChanged?.Invoke(this, new(nameof(ThemeColor)));
-            }
-            catch
-            {
-                SetStatus("主题设置保存失败");
             }
             finally { SetState(AppSettingsState.Ready); }
         });

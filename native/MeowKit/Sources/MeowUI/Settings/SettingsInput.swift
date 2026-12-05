@@ -11,7 +11,7 @@ public final class SettingsTextField: UITextField, PageThemeable {
     public var inputAppearance: SettingsInputAppearance = .outlined {
         didSet { updateAppearance(); setNeedsLayout() }
     }
-    private var inputTheme = PageTheme().settings
+    private var inputTheme: SettingsTheme?
     private let underline = CALayer()
 
     public override init(frame: CGRect) {
@@ -57,7 +57,11 @@ public final class SettingsTextField: UITextField, PageThemeable {
 
     private func updateAppearance() {
         applySettingsInputChrome(
-            appearance: inputAppearance, theme: inputTheme, underline: underline, in: self, pillCorner: true
+            appearance: inputAppearance,
+            theme: inputTheme ?? PageTheme(dark: traitCollection.userInterfaceStyle == .dark).settings,
+            underline: underline,
+            in: self,
+            pillCorner: true
         )
     }
 }
@@ -68,7 +72,7 @@ public final class SettingsTextView: UITextView, PageThemeable {
         didSet { updateAppearance(); setNeedsLayout() }
     }
     public var onTextChanged: ((String) -> Void)?
-    private var inputTheme = PageTheme().settings
+    private var inputTheme: SettingsTheme?
     private let underline = CALayer()
     private var minimumRows: Int?
     private var baseMinimumHeight: CGFloat = 0
@@ -117,18 +121,21 @@ public final class SettingsTextView: UITextView, PageThemeable {
 
     public override func didMoveToWindow() {
         super.didMoveToWindow()
+        updateTextInsets()
         updateMinimumHeight()
     }
 
     public override func layoutSubviews() {
         super.layoutSubviews()
         updateAppearance()
+    }
+
+    private func updateTextInsets() {
         let vertical = max(10, (font?.lineHeight ?? 20) / 2)
         let horizontal: CGFloat = inputAppearance == .outlined ? 12 : 0
         let inset = UIEdgeInsets(top: vertical, left: horizontal, bottom: vertical, right: horizontal)
         if textContainerInset != inset { textContainerInset = inset }
         textContainer.lineFragmentPadding = 0
-        updateMinimumHeight()
     }
 
     private func updateMinimumHeight() {
@@ -152,7 +159,11 @@ public final class SettingsTextView: UITextView, PageThemeable {
 
     private func updateAppearance() {
         applySettingsInputChrome(
-            appearance: inputAppearance, theme: inputTheme, underline: underline, in: self, pillCorner: false
+            appearance: inputAppearance,
+            theme: inputTheme ?? PageTheme(dark: traitCollection.userInterfaceStyle == .dark).settings,
+            underline: underline,
+            in: self,
+            pillCorner: false
         )
     }
 }
@@ -196,7 +207,7 @@ public final class SettingsInputSection: UIStackView, PageThemeable {
         titleLabel.text = title; titleLabel.numberOfLines = 0
         titleLabel.font = .preferredFont(forTextStyle: .subheadline)
         titleLabel.adjustsFontForContentSizeCategory = true
-        titleLabel.textColor = UIColor(PageTheme().settings.muted)
+        titleLabel.textColor = UIColor(PageTheme(dark: traitCollection.userInterfaceStyle == .dark).settings.muted)
         titleLabel.setContentCompressionResistancePriority(.required, for: .vertical)
         input.setContentCompressionResistancePriority(.required, for: .vertical)
         addArrangedSubview(titleLabel); addArrangedSubview(input)

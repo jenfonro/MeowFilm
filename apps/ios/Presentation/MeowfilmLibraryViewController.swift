@@ -1,14 +1,9 @@
 import UIKit
 import MeowDebug
 import MeowUI
-import MeowMusicFeature
-import MeowFilmFeature
-import MeowNovelFeature
 
 @MainActor
 final class MeowfilmLibraryViewController: PageViewController,
-    UIPageViewControllerDataSource,
-    UIPageViewControllerDelegate,
     PrimaryPageHeaderConfiguring
 {
     enum Tab: Int, CaseIterable {
@@ -42,77 +37,82 @@ final class MeowfilmLibraryViewController: PageViewController,
         }
     }
 
-    let musicPage: MusicLibraryViewController
-    let filmPage: FilmPersonalLibraryViewController
-    let novelPage: NovelPersonalLibraryViewController
-
-    private let pager = UIPageViewController(transitionStyle: .scroll, navigationOrientation: .horizontal)
+    private let trailingButtonsProvider: (@MainActor (Tab, UIViewController, PageViewController) -> [UIView])?
+    private lazy var pages = RetainedPagesController(
+        pageFactories: wrappedFactories,
+        selectedIndex: selectedTab.rawValue,
+        allowsHorizontalPaging: true
+    )
+    private let wrappedFactories: [@MainActor () -> UIViewController]
     private let tabsView = MeowfilmLibraryTabsView()
     private weak var headerRef: PageHeaderView?
-    private var musicTrailingButtons: [UIView] = []
-    private weak var pagerScrollView: UIScrollView?
-    private var pagerOffsetObservation: NSKeyValueObservation?
+    private weak var headerHost: PageViewController?
+    private var trailingButtonsByTab: [Tab: [UIView]] = [:]
 
     private(set) var selectedTab: Tab = .music
-    private var isPaging = false
-    private var programmaticTransition: (origin: Tab, target: Tab)?
-    private var pendingTab: Tab?
 
-    private var orderedPages: [UIViewController] {
-        [musicPage, filmPage, novelPage]
-    }
-
-    var activeChildController: UIViewController {
-        controller(for: selectedTab)
+    var activeChildController: UIViewController? {
+        pages.page(at: pages.selectedIndex)
     }
 
     init(
-        musicPage: MusicLibraryViewController,
-        filmPage: FilmPersonalLibraryViewController,
-        novelPage: NovelPersonalLibraryViewController,
+        pageFactories: [@MainActor () -> UIViewController],
+        trailingButtonsProvider: (@MainActor (Tab, UIViewController, PageViewController) -> [UIView])? = nil,
         themeProvider: any PageThemeProviding
     ) {
-        self.musicPage = musicPage
-        self.filmPage = filmPage
-        self.novelPage = novelPage
-        super.init(themeProvider: themeProvider)
-        for child in [musicPage as PageViewController, filmPage, novelPage] {
-            child.lifetimeOwner = self
+        precondition(pageFactories.count == Tab.allCases.count)
+        self.trailingButtonsProvider = trailingButtonsProvider
+        final class WeakOwnerBox { weak var value: MeowfilmLibraryViewController? }
+        let ownerBox = WeakOwnerBox()
+        self.wrappedFactories = pageFactories.map { factory in
+            { [ownerBox] in
+                let child = factory()
+                if let page = child as? PageViewController {
+                    page.lifetimeOwner = ownerBox.value
+                    page.noticeHost = ownerBox.value?.noticeHost
+                    page.embedsInParentHeader = true
+                }
+                return child
+            }
         }
+        super.init(themeProvider: themeProvider)
+        ownerBox.value = self
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        for page in [musicPage as PageViewController, filmPage, novelPage] {
-            page.noticeHost = noticeHost
-            page.embedsInParentHeader = true
-        }
         view.accessibilityIdentifier = "app.library.pager"
         tabsView.onSelect = { [weak self] tab in
             self?.selectTab(tab, animated: true)
         }
         tabsView.configure(selected: selectedTab, theme: theme)
 
-        pager.dataSource = self
-        pager.delegate = self
-        addChild(pager)
-        view.addSubview(pager.view)
-        pager.view.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            pager.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            pager.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            pager.view.topAnchor.constraint(equalTo: contentTopAnchor),
-            pager.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-        ])
-        pager.didMove(toParent: self)
-        pager.setViewControllers([controller(for: selectedTab)], direction: .forward, animated: false)
-
-        if let scroll = pager.view.subviews.compactMap({ $0 as? UIScrollView }).first {
-            pagerScrollView = scroll
-            pagerOffsetObservation = scroll.observe(\.contentOffset, options: [.new]) { [weak self] scroll, _ in
-                MainActor.assumeIsolated { self?.updatePagingProgress(scroll) }
-            }
+        pages.noticeHost = noticeHost
+        pages.onScrollProgress = { [weak self] progress in
+            self?.tabsView.setPosition(progress)
         }
+        pages.willSelect = { [weak self] index, _ in
+            guard let self, let tab = Tab(rawValue: index) else { return }
+            self.selectedTab = tab
+            self.tabsView.setSelected(tab)
+            self.updateHeaderTrailing()
+        }
+        pages.didSelect = { [weak self] index in
+            guard let self, let tab = Tab(rawValue: index) else { return }
+            self.selectedTab = tab
+            self.tabsView.configure(selected: tab, theme: self.theme)
+            self.updateHeaderTrailing()
+        }
+        addChild(pages)
+        view.addSubview(pages.view)
+        pages.view.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            pages.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            pages.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            pages.view.topAnchor.constraint(equalTo: contentTopAnchor),
+            pages.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
+        pages.didMove(toParent: self)
         updateHeaderTrailing()
     }
 
@@ -123,16 +123,15 @@ final class MeowfilmLibraryViewController: PageViewController,
     }
 
     override func pageDidBecomeInactive() {
-        for page in orderedPages {
-            PageViewController.invalidatePages(in: page)
+        for tab in Tab.allCases {
+            if let page = pages.page(at: tab.rawValue) {
+                PageViewController.invalidatePages(in: page)
+            }
         }
         super.pageDidBecomeInactive()
     }
 
     override func pageDidBecomeHidden() {
-        isPaging = false
-        programmaticTransition = nil
-        pendingTab = nil
         tabsView.setPosition(CGFloat(selectedTab.rawValue))
         super.pageDidBecomeHidden()
     }
@@ -144,7 +143,7 @@ final class MeowfilmLibraryViewController: PageViewController,
         openSearch: @escaping @MainActor () -> Void
     ) -> ((PageTheme) -> Void)? {
         headerRef = header
-        musicTrailingButtons = musicPage.makeHeaderTrailingButtons(host: host)
+        headerHost = host
         header.setTitleView(tabsView)
         updateHeaderTrailing()
         return { [weak self] theme in
@@ -153,135 +152,39 @@ final class MeowfilmLibraryViewController: PageViewController,
     }
 
     func selectTab(_ tab: Tab, animated: Bool = true) {
-        if isPaging {
-            pendingTab = tab
-            return
-        }
-        guard tab != selectedTab || pager.viewControllers?.first !== controller(for: tab) else {
-            tabsView.configure(selected: tab, theme: theme)
-            updateHeaderTrailing()
-            return
-        }
-        let origin = selectedTab
-        let direction: UIPageViewController.NavigationDirection = tab.rawValue >= origin.rawValue ? .forward : .reverse
-        let shouldAnimate = animated && isViewLoaded && view.window != nil && !UIAccessibility.isReduceMotionEnabled
         selectedTab = tab
         tabsView.setSelected(tab)
         updateHeaderTrailing()
-
         guard isViewLoaded else {
             tabsView.setPosition(CGFloat(tab.rawValue))
             return
         }
-        if shouldAnimate {
-            isPaging = true
-            programmaticTransition = (origin, tab)
-            pager.setViewControllers([controller(for: tab)], direction: direction, animated: true) { [weak self] _ in
-                guard let self else { return }
-                self.isPaging = false
-                self.programmaticTransition = nil
-                self.tabsView.configure(selected: self.selectedTab, theme: self.theme)
-                if let pending = self.pendingTab {
-                    self.pendingTab = nil
-                    self.selectTab(pending, animated: true)
-                }
-            }
-        } else {
-            programmaticTransition = nil
-            pager.setViewControllers([controller(for: tab)], direction: direction, animated: false)
-            tabsView.configure(selected: tab, theme: theme)
-        }
-    }
-
-    private func controller(for tab: Tab) -> UIViewController {
-        switch tab {
-        case .music: return musicPage
-        case .film: return filmPage
-        case .novel: return novelPage
-        }
-    }
-
-    private func tab(for controller: UIViewController) -> Tab? {
-        if controller === musicPage { return .music }
-        if controller === filmPage { return .film }
-        if controller === novelPage { return .novel }
-        return nil
+        pages.select(tab.rawValue, animated: animated)
     }
 
     private func updateHeaderTrailing() {
-        headerRef?.setTrailing(selectedTab == .music ? musicTrailingButtons : [])
-    }
-
-    private func updatePagingProgress(_ scroll: UIScrollView) {
-        let width = scroll.bounds.width
-        guard width > 0 else { return }
-        if let transition = programmaticTransition {
-            let progress = min(1, max(0, abs(scroll.contentOffset.x - width) / width))
-            let pos = CGFloat(transition.origin.rawValue) + CGFloat(transition.target.rawValue - transition.origin.rawValue) * progress
-            tabsView.setPosition(pos)
+        guard let headerRef else { return }
+        if let cached = trailingButtonsByTab[selectedTab] {
+            headerRef.setTrailing(cached)
             return
         }
-        let delta = (scroll.contentOffset.x - width) / width
-        guard abs(delta) > 0.0005 else {
-            tabsView.setPosition(CGFloat(selectedTab.rawValue))
+        if let provider = trailingButtonsProvider,
+           let host = headerHost,
+           let child = pages.page(at: selectedTab.rawValue) {
+            let buttons = provider(selectedTab, child, host)
+            trailingButtonsByTab[selectedTab] = buttons
+            headerRef.setTrailing(buttons)
             return
         }
-        let maxIndex = CGFloat(Tab.allCases.count - 1)
-        let pos = min(maxIndex, max(0, CGFloat(selectedTab.rawValue) + delta))
-        tabsView.setPosition(pos)
-    }
-
-    // MARK: - UIPageViewControllerDataSource & Delegate
-
-    func pageViewController(
-        _ pageViewController: UIPageViewController,
-        viewControllerBefore viewController: UIViewController
-    ) -> UIViewController? {
-        guard let current = tab(for: viewController),
-              let prev = Tab(rawValue: current.rawValue - 1) else { return nil }
-        return controller(for: prev)
-    }
-
-    func pageViewController(
-        _ pageViewController: UIPageViewController,
-        viewControllerAfter viewController: UIViewController
-    ) -> UIViewController? {
-        guard let current = tab(for: viewController),
-              let next = Tab(rawValue: current.rawValue + 1) else { return nil }
-        return controller(for: next)
-    }
-
-    func pageViewController(
-        _ pageViewController: UIPageViewController,
-        willTransitionTo pendingViewControllers: [UIViewController]
-    ) {
-        isPaging = true
-    }
-
-    func pageViewController(
-        _ pageViewController: UIPageViewController,
-        didFinishAnimating finished: Bool,
-        previousViewControllers: [UIViewController],
-        transitionCompleted completed: Bool
-    ) {
-        isPaging = false
-        programmaticTransition = nil
-        if completed, let shown = pager.viewControllers?.first, let resolved = tab(for: shown) {
-            selectedTab = resolved
-            updateHeaderTrailing()
-        }
-        tabsView.configure(selected: selectedTab, theme: theme)
-        if let pending = pendingTab {
-            pendingTab = nil
-            selectTab(pending, animated: true)
-        }
+        headerRef.setTrailing([])
     }
 
     nonisolated deinit {
-        pagerOffsetObservation?.invalidate()
         MainActor.assumeIsolated {
-            for page in [musicPage as UIViewController, filmPage, novelPage] {
-                PageViewController.invalidatePages(in: page)
+            for tab in Tab.allCases {
+                if let page = pages.page(at: tab.rawValue) {
+                    PageViewController.invalidatePages(in: page)
+                }
             }
         }
     }

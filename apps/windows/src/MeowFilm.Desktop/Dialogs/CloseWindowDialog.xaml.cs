@@ -22,11 +22,7 @@ public partial class CloseWindowDialog : UserControl, IDesktopDebugModal
         SetPending(false);
     }
 
-    internal void FocusInitial()
-    {
-        UpdateLayout();
-        CancelChoice.Focus(FocusState.Programmatic);
-    }
+    internal void FocusInitial() => CancelChoice.Focus(FocusState.Programmatic);
 
     internal void SetPending(bool pending)
     {

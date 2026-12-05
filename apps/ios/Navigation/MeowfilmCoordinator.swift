@@ -212,14 +212,12 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
             guard let self else { return }
             navigation.pushViewController(MusicAppearanceSettingsViewController(store: assembly.appearance), animated: true)
         }
-        page.openCache = { [weak self, weak page] in
+        page.openCache = { [weak self] in
             guard let self else { return }
-            guard let owner = assembly.filmSettings?.playback else {
-                page?.enqueueError("缓存管理暂不可用")
-                return
-            }
-            navigation.pushViewController(FilmMetadataCacheSettingsViewController(
-                owner: owner, themeProvider: assembly.appearance), animated: true)
+            navigation.pushViewController(MeowfilmCacheManagementViewController(
+                assembly: assembly,
+                themeProvider: assembly.pageAppearance
+            ), animated: true)
         }
         page.openDataManagement = { [weak self] in
             guard let self else { return }
@@ -555,39 +553,64 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
             },
             { [weak self] in
                 guard let self else { return UIViewController() }
-                guard let novel = self.assembly.novel,
-                      let filmHistory = self.assembly.filmHistory else {
-                    return MusicLibraryViewController(model: model, appearance: appearance, router: self)
-                }
-                let musicLib = MusicLibraryViewController(model: model, appearance: appearance, router: self)
-                let filmLib = FilmPersonalLibraryViewController(
-                    library: self.assembly.filmLibrary,
-                    history: filmHistory,
-                    images: self.assembly.filmImages,
-                    themeProvider: appearance
-                )
-                filmLib.onSelectItem = { [weak self] item in
-                    let kind: FilmPlaybackKind = item.kind == .movie ? .movie : .tv
-                    self?.showFilm(item, kind: kind)
-                }
-                filmLib.onSelectSection = { [weak self] sectionKind in
-                    self?.showFilmPersonalSection(sectionKind)
-                }
-                let novelLib = NovelPersonalLibraryViewController(feature: novel, themeProvider: appearance)
-                novelLib.onSelectBook = { [weak self] book in self?.showNovel(book) }
-                novelLib.onSelectSection = { [weak self] sectionKind in
-                    self?.showNovelPersonalSection(sectionKind)
-                }
+                let tabFactories: [@MainActor () -> UIViewController] = [
+                    { [weak self] in
+                        guard let self, let model = self.assembly.music else { return UIViewController() }
+                        return MusicLibraryViewController(model: model, appearance: self.assembly.appearance, router: self)
+                    },
+                    { [weak self] in
+                        guard let self, let filmHistory = self.assembly.filmHistory else { return UIViewController() }
+                        let filmLib = FilmPersonalLibraryViewController(
+                            library: self.assembly.filmLibrary,
+                            history: filmHistory,
+                            images: self.assembly.filmImages,
+                            themeProvider: self.assembly.pageAppearance
+                        )
+                        filmLib.onSelectItem = { [weak self] item in
+                            let kind: FilmPlaybackKind = item.kind == .movie ? .movie : .tv
+                            self?.showFilm(item, kind: kind)
+                        }
+                        filmLib.onSelectSection = { [weak self] sectionKind in
+                            self?.showFilmPersonalSection(sectionKind)
+                        }
+                        return filmLib
+                    },
+                    { [weak self] in
+                        guard let self, let novel = self.assembly.novel else { return UIViewController() }
+                        let novelLib = NovelPersonalLibraryViewController(feature: novel, themeProvider: self.assembly.pageAppearance)
+                        novelLib.onSelectBook = { [weak self] book in self?.showNovel(book) }
+                        novelLib.onSelectSection = { [weak self] sectionKind in
+                            self?.showNovelPersonalSection(sectionKind)
+                        }
+                        return novelLib
+                    }
+                ]
                 return MeowfilmLibraryViewController(
-                    musicPage: musicLib,
-                    filmPage: filmLib,
-                    novelPage: novelLib,
-                    themeProvider: appearance
+                    pageFactories: tabFactories,
+                    trailingButtonsProvider: { tab, child, host in
+                        guard tab == .music, let musicLib = child as? MusicLibraryViewController else { return [] }
+                        return musicLib.makeHeaderTrailingButtons(host: host)
+                    },
+                    themeProvider: self.assembly.pageAppearance
                 )
             }
         ]
         let page = MeowfilmPrimaryShellViewController(
-            pageFactories: factories, themeProvider: appearance,
+            pageFactories: factories,
+            headerDescriptor: { [weak self] primaryPage in
+                let placeholder: String
+                switch primaryPage {
+                case .novel: placeholder = "搜索小说"
+                case .film: placeholder = "搜索影视"
+                default: placeholder = "搜索歌曲、歌手、歌单"
+                }
+                return PageHeaderDescriptor(
+                    searchPlaceholder: placeholder,
+                    searchAccessibilityID: "search.open",
+                    onSearchTap: { [weak self] in self?.showSearch() }
+                )
+            },
+            themeProvider: assembly.pageAppearance,
             openMenu: { [weak self] in
                 guard let self, let main = self.main else { return }
                 let content: MeowfilmSidebarContent
@@ -627,6 +650,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
                                               appearance: appearance, presentation: primaryPlaybackPresentation)
         playerContent = content
         let surface = MusicPlayerSurface(content: content)
+        surface.observeOutsideInteractions(in: window)
         surface.onPresent = { [weak self] destination in self?.showPlayer(destination) }
         self.surface = surface
         root.install(surface: surface)

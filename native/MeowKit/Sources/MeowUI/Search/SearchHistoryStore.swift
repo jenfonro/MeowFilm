@@ -17,7 +17,6 @@ public struct SearchHistoryEntry: Codable, Equatable, Sendable, Identifiable {
     @Published public private(set) var entries: [SearchHistoryEntry] = []
     @Published public private(set) var persistenceError: String?
     private var database: SQLiteDatabase?
-    private var epoch = UUID()
     private var closed = false
 
     public init(database: SQLiteDatabase? = nil) { self.database = database }
@@ -27,17 +26,15 @@ public struct SearchHistoryEntry: Codable, Equatable, Sendable, Identifiable {
     }
     public func reload() async {
         guard !closed, let database else { return }
-        let ticket = UUID(); epoch = ticket
         do {
             let result = try await database.read { try SearchHistoryRepository.load($0) }
-            guard epoch == ticket, !closed else { return }
+            guard !closed else { return }
             entries = result; persistenceError = nil
-        } catch { if epoch == ticket, !closed { persistenceError = "搜索历史读取失败" } }
+        } catch { if !closed { persistenceError = "搜索历史读取失败" } }
     }
     public func record(_ keyword: String) async {
         let keyword = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !closed, !keyword.isEmpty else { return }
-        let ticket = UUID(); epoch = ticket
         do {
             let result: [SearchHistoryEntry]
             if let database {
@@ -48,22 +45,21 @@ public struct SearchHistoryEntry: Codable, Equatable, Sendable, Identifiable {
                 let entry = SearchHistoryEntry(text: keyword)
                 result = [entry] + entries.filter { $0.id != entry.id }
             }
-            if epoch == ticket, !closed { entries = result; persistenceError = nil }
-        } catch { if epoch == ticket, !closed { persistenceError = "搜索历史保存失败" } }
+            if !closed { entries = result; persistenceError = nil }
+        } catch { if !closed { persistenceError = "搜索历史保存失败" } }
     }
     public func clear() async {
         guard !closed else { return }
-        let ticket = UUID(); epoch = ticket
         do {
             if let database { try await database.transaction { try SearchHistoryRepository.clear($0) } }
-            if epoch == ticket, !closed { entries = []; persistenceError = nil }
-        } catch { if epoch == ticket, !closed { persistenceError = "搜索历史清除失败" } }
+            if !closed { entries = []; persistenceError = nil }
+        } catch { if !closed { persistenceError = "搜索历史清除失败" } }
     }
     public func flush() async throws {
         if let database { try await database.flush() }
     }
     public func close() async throws {
-        closed = true; epoch = UUID()
+        closed = true
         try await flush()
     }
 }

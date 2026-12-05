@@ -11,15 +11,14 @@ public final class FixedSheetTransition: NSObject, UIViewControllerTransitioning
     }
 
     public let handleGesture = UIPanGestureRecognizer()
-    public var onTransitionEnded: ((_ presenting: Bool, _ completed: Bool) -> Void)?
-    public var isTransitioning: Bool { animation != nil || interaction != nil }
+    public var onTransitionEnded: ((_ presenting: Bool, _ completed: Bool) -> Void)? {
+        get { driver.onTransitionEnded }
+        set { driver.onTransitionEnded = newValue }
+    }
+    public var isTransitioning: Bool { driver.isTransitioning }
     private let edge: Edge
     private let size: (CGSize) -> CGSize
-    private weak var controller: UIViewController?
-    private var animation: SlideModalAnimator?
-    private var interaction: UIPercentDrivenInteractiveTransition?
-    private var interactionEnding = false
-    private var foregroundObserver: NSObjectProtocol?
+    private let driver = InteractiveModalDriver()
 
     public init(edge: Edge = .bottom, size: @escaping (CGSize) -> CGSize) {
         self.edge = edge
@@ -28,11 +27,7 @@ public final class FixedSheetTransition: NSObject, UIViewControllerTransitioning
     }
 
     public func install(on controller: UIViewController) {
-        self.controller = controller
-        guard foregroundObserver == nil else { return }
-        foregroundObserver = NotificationCenter.default.addObserver(
-            forName: UIApplication.willResignActiveNotification, object: nil, queue: .main
-        ) { [weak self] _ in MainActor.assumeIsolated { self?.cancelInteraction() } }
+        driver.install(on: controller)
     }
 
     public func install(on controller: UIViewController, dragHandle: UIView) {
@@ -46,44 +41,31 @@ public final class FixedSheetTransition: NSObject, UIViewControllerTransitioning
     }
 
     public func cancelInteraction() {
-        guard interaction != nil else { return }
-        if animation == nil && controller?.transitionCoordinator == nil && controller?.isBeingDismissed != true {
-            interaction = nil
-            interactionEnding = false
-            return
-        }
-        guard !interactionEnding else { return }
-        interactionEnding = true
-        interaction?.cancel()
+        driver.cancel()
     }
 
     public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard canDismiss, let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
-        let velocity = pan.velocity(in: controller?.view.window)
+        let velocity = pan.velocity(in: driver.controller?.view.window)
         switch edge {
         case .bottom: return velocity.y > abs(velocity.x)
         case .top: return velocity.y < -abs(velocity.x)
         }
     }
 
-    private var canDismiss: Bool {
-        guard let controller, !isTransitioning, !controller.isBeingPresented, !controller.isBeingDismissed,
-              controller.presentingViewController != nil, controller.presentedViewController == nil,
-              controller.view.window != nil else { return false }
-        return true
-    }
+    private var canDismiss: Bool { driver.canDismiss }
 
     @objc private func dismissSheet() {
-        if canDismiss { controller?.dismiss(animated: true) }
+        if canDismiss { driver.controller?.dismiss(animated: true) }
     }
 
     @objc private func panned(_ pan: UIPanGestureRecognizer) {
-        handleDrag(pan.state, translation: pan.translation(in: controller?.view.window).y,
-                   velocity: pan.velocity(in: controller?.view.window).y)
+        handleDrag(pan.state, translation: pan.translation(in: driver.controller?.view.window).y,
+                   velocity: pan.velocity(in: driver.controller?.view.window).y)
     }
 
     func handleDrag(_ state: UIGestureRecognizer.State, translation: CGFloat, velocity: CGFloat) {
-        guard let controller else { return }
+        guard let controller = driver.controller else { return }
         // The window does not move with the sheet. Translation retains the
         // touch-down offset for both the handle and the outside shade.
         let distance: CGFloat, dismissalVelocity: CGFloat
@@ -99,26 +81,12 @@ public final class FixedSheetTransition: NSObject, UIViewControllerTransitioning
         let progress = min(1, distance / (height + 24))
         switch state {
         case .began:
-            guard canDismiss else { return }
-            let value = UIPercentDrivenInteractiveTransition()
-            value.completionCurve = .easeOut
-            interaction = value
-            interactionEnding = false
-            controller.dismiss(animated: true)
-            value.update(progress)
+            _ = driver.beginDismissal(initialProgress: progress)
         case .changed:
-            if !interactionEnding { interaction?.update(progress) }
+            driver.update(progress: progress)
         case .ended:
-            guard interaction != nil, !interactionEnding else { return }
-            if animation == nil && controller.transitionCoordinator == nil && !controller.isBeingDismissed {
-                interaction = nil
-                interactionEnding = false
-                return
-            }
-            interactionEnding = true
             let threshold = max(64, min(112, height * 0.2))
-            if distance > threshold || distance > 24 && dismissalVelocity > 650 { interaction?.finish() }
-            else { interaction?.cancel() }
+            driver.finishOrCancel(shouldFinish: distance > threshold || distance > 24 && dismissalVelocity > 650)
         case .cancelled, .failed:
             cancelInteraction()
         default:
@@ -134,7 +102,7 @@ public final class FixedSheetTransition: NSObject, UIViewControllerTransitioning
         -> UIViewControllerAnimatedTransitioning? { makeAnimator(presenting: false) }
 
     public func interactionControllerForDismissal(using animator: UIViewControllerAnimatedTransitioning)
-        -> UIViewControllerInteractiveTransitioning? { interaction }
+        -> UIViewControllerInteractiveTransitioning? { driver.interaction }
 
     public func presentationController(forPresented presented: UIViewController,
                                        presenting: UIViewController?, source: UIViewController)
@@ -151,27 +119,14 @@ public final class FixedSheetTransition: NSObject, UIViewControllerTransitioning
 
     private func makeAnimator(presenting: Bool) -> SlideModalAnimator {
         let edgeIsTop = edge == .top
-        let value = SlideModalAnimator(
+        return driver.makeAnimator(
             presenting: presenting,
-            interactive: interaction != nil,
             duration: 0.32,
-            resetToContainerBounds: false,
-            offscreenOffset: { frame, _ in
-                let distance = frame.height + 24
-                return edgeIsTop ? -distance : distance
-            }
-        ) { [weak self] completed in
-            self?.animation = nil
-            self?.interaction = nil
-            self?.interactionEnding = false
-            self?.onTransitionEnded?(presenting, completed)
+            resetToContainerBounds: false
+        ) { frame, _ in
+            let distance = frame.height + 24
+            return edgeIsTop ? -distance : distance
         }
-        animation = value
-        return value
-    }
-
-    deinit {
-        if let foregroundObserver { NotificationCenter.default.removeObserver(foregroundObserver) }
     }
 }
 

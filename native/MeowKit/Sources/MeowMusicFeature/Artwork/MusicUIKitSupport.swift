@@ -48,8 +48,9 @@ public final class MusicArtworkImages {
         images.debugClearMemoryCache()
     }
 
-    func configure(cache: MusicNativePresentationCache, selector: NativeMusicService?) {
-        images.setByteCache(cache); self.selector = selector
+    func configure(byteCache: (any ArtworkByteCaching)?, selector: NativeMusicService?) {
+        images.setByteCache(byteCache)
+        self.selector = selector
     }
     func read(_ url: URL) async throws -> (UIImage, Data?, URL) {
         let value = try await images.read(url)

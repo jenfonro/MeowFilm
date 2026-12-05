@@ -1,6 +1,5 @@
 import UIKit
 import MeowUI
-import MeowMusicFeature
 
 @MainActor
 final class MeowfilmRootContainerViewController: PageViewController, PageNoticeHost {
@@ -16,7 +15,8 @@ final class MeowfilmRootContainerViewController: PageViewController, PageNoticeH
     var onSelectPage: ((MeowfilmPrimaryPage) -> Void)?
     private var sidebar: MeowfilmSidebarView?
     var isSidebarVisible: Bool { sidebar != nil }
-    private let keyboardArea = UILayoutGuide()
+    private var keyboardHeight: CGFloat = 0
+    private var keyboardObservers: [NSObjectProtocol] = []
     private var dockHidden = false
     private var miniPlayerHidden = false
     private var rootVisible = true
@@ -44,13 +44,27 @@ final class MeowfilmRootContainerViewController: PageViewController, PageNoticeH
         view.addSubview(navigation.view)
         navigation.view.pinEdges(to: view)
         navigation.didMove(toParent: self)
-        view.addLayoutGuide(keyboardArea)
-        NSLayoutConstraint.activate([
-            keyboardArea.topAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
-            keyboardArea.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            keyboardArea.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            keyboardArea.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-        ])
+        let center = NotificationCenter.default
+        keyboardObservers.append(center.addObserver(
+            forName: UIResponder.keyboardWillChangeFrameNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            let endFrame = (notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect) ?? .zero
+            MainActor.assumeIsolated {
+                self?.handleKeyboardFrameChange(endFrame)
+            }
+        })
+        keyboardObservers.append(center.addObserver(
+            forName: UIResponder.keyboardWillHideNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.keyboardHeight = 0
+                self?.updateNavigationBottomInset()
+            }
+        })
         bottomBackdrop.accessibilityIdentifier = "app.bottomBackdrop"
         bottomBackdrop.isUserInteractionEnabled = false
         bottomBackdrop.isOpaque = false
@@ -73,17 +87,14 @@ final class MeowfilmRootContainerViewController: PageViewController, PageNoticeH
         updateBottomBackdrop()
     }
 
-    func install(surface: MusicPlayerSurface) {
+    func install(surface: any PageDockPlayerHosting) {
         loadViewIfNeeded()
-        surface.observeOutsideInteractions(in: view.window ?? view)
         let dock = MeowfilmDockView(surface: surface)
         dock.onSelectPage = { [weak self] page in self?.onSelectPage?(page) }
         dock.onDockHeightChanged = { [weak self] in
             guard let self, self.isViewLoaded else { return }
+            self.updateNavigationBottomInset()
             self.view.setNeedsLayout()
-            if self.view.window != nil {
-                self.view.layoutIfNeeded()
-            }
         }
         dock.accessibilityIdentifier = "app.dock"
         view.addSubview(dock)
@@ -99,6 +110,7 @@ final class MeowfilmRootContainerViewController: PageViewController, PageNoticeH
         dock.setPlayerSurfaceVisible(!miniPlayerHidden)
         dock.setDockVisible(!dockHidden)
         updateBottomBackdrop()
+        updateNavigationBottomInset()
         view.setNeedsLayout()
     }
 
@@ -120,6 +132,10 @@ final class MeowfilmRootContainerViewController: PageViewController, PageNoticeH
         noticeBanner.enqueue(item)
     }
 
+    override func clearNotice(key: String) {
+        noticeBanner.clearNotice(key: key)
+    }
+
     override func applyTheme() {
         super.applyTheme()
         dock?.applyTheme(theme)
@@ -129,6 +145,7 @@ final class MeowfilmRootContainerViewController: PageViewController, PageNoticeH
     override func viewSafeAreaInsetsDidChange() {
         super.viewSafeAreaInsetsDidChange()
         backdropHeight?.constant = fixedBackdropHeight
+        updateNavigationBottomInset()
     }
 
     override func viewDidLayoutSubviews() {
@@ -142,26 +159,38 @@ final class MeowfilmRootContainerViewController: PageViewController, PageNoticeH
             NSNumber(value: Double((PageLayoutMetrics.dockTop + Self.bottomFadeHeight) / height)),
         ]
         CATransaction.commit()
-        guard let dock else { return }
-        // The dock stays at the bottom edge; the keyboard only insets content.
-        let bottom = view.safeAreaInsets.bottom
-        let docked = dockHidden || dock.isHidden || !dock.occupiesBottom
-            ? 0 : max(0, view.bounds.maxY - dock.frame.minY - bottom)
-        let keyboard = max(0, keyboardArea.layoutFrame.height - bottom)
-        let occupied = max(docked, keyboard)
+        if let sidebar { view.bringSubviewToFront(sidebar) }
+    }
+
+    private func handleKeyboardFrameChange(_ screenEndFrame: CGRect) {
+        guard isViewLoaded, let window = view.window else {
+            keyboardHeight = 0
+            updateNavigationBottomInset()
+            return
+        }
+        let converted = view.convert(screenEndFrame, from: window.coordinateSpace)
+        let overlap = max(0, view.bounds.maxY - converted.minY)
+        keyboardHeight = overlap > view.safeAreaInsets.bottom ? overlap - view.safeAreaInsets.bottom : 0
+        updateNavigationBottomInset()
+    }
+
+    private func updateNavigationBottomInset() {
+        guard isViewLoaded else { return }
+        let docked = (dockHidden || dock == nil) ? 0 : (dock?.occupiedHeight ?? 0)
+        let occupied = max(docked, keyboardHeight)
         if abs(navigation.additionalSafeAreaInsets.bottom - occupied) > 0.5 {
             navigation.additionalSafeAreaInsets.bottom = occupied
         }
-        if let sidebar { view.bringSubviewToFront(sidebar) }
     }
 
     func setRootVisible(_ visible: Bool, animated: Bool) {
         rootVisible = visible
         dock?.setNavigationVisible(visible)
+        updateNavigationBottomInset()
         if animated, let transition = navigation.transitionCoordinator {
             transition.animate(alongsideTransition: { [weak self] _ in
                 self?.updateBottomBackdrop()
-                self?.view.layoutIfNeeded()
+                self?.view.setNeedsLayout()
             })
         } else {
             updateBottomBackdrop()
@@ -173,6 +202,7 @@ final class MeowfilmRootContainerViewController: PageViewController, PageNoticeH
         miniPlayerHidden = hidden
         dock?.setPlayerSurfaceVisible(!hidden)
         updateBottomBackdrop()
+        updateNavigationBottomInset()
         view.setNeedsLayout()
     }
 
@@ -180,6 +210,7 @@ final class MeowfilmRootContainerViewController: PageViewController, PageNoticeH
         dockHidden = hidden
         dock?.setDockVisible(!hidden)
         updateBottomBackdrop()
+        updateNavigationBottomInset()
         view.setNeedsLayout()
     }
 
@@ -248,5 +279,13 @@ final class MeowfilmRootContainerViewController: PageViewController, PageNoticeH
         guard let sidebar else { return }
         sidebar.removeFromSuperview()
         self.sidebar = nil
+    }
+
+    nonisolated deinit {
+        MainActor.assumeIsolated {
+            for observer in keyboardObservers {
+                NotificationCenter.default.removeObserver(observer)
+            }
+        }
     }
 }

@@ -21,7 +21,10 @@ public final class ManagementImportView: UIView, UITableViewDelegate, PageThemea
     private let countLabel = UILabel()
     private let divider = SettingsDividerView()
     private let header = UIStackView()
-    private var currentTheme = PageTheme()
+    private var currentTheme: PageTheme?
+    private var resolvedTheme: PageTheme {
+        currentTheme ?? PageTheme(dark: traitCollection.userInterfaceStyle == .dark)
+    }
 
     public init(items: [Item], selected: Set<Int>? = nil) {
         self.items = items
@@ -76,7 +79,7 @@ public final class ManagementImportView: UIView, UITableViewDelegate, PageThemea
             preview.applyTypography()
         }
         applyTypography()
-        applyTheme(PageTheme())
+        applyTheme(resolvedTheme)
     }
 
     @available(*, unavailable)
@@ -86,15 +89,18 @@ public final class ManagementImportView: UIView, UITableViewDelegate, PageThemea
         allButton.titleLabel?.font = UIFontMetrics(forTextStyle: .subheadline)
             .scaledFont(for: .systemFont(ofSize: 14, weight: .regular), compatibleWith: traitCollection)
         countLabel.font = .preferredFont(forTextStyle: .footnote, compatibleWith: traitCollection)
+        updateHeaderAxis()
         reconfigureVisibleRows()
         setNeedsLayout()
     }
 
-    public override func layoutSubviews() {
-        super.layoutSubviews()
-        guard header.bounds.width > 0 else { return }
-        let vertical = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ||
-            allButton.intrinsicContentSize.width + countLabel.intrinsicContentSize.width > header.bounds.width
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        updateHeaderAxis()
+    }
+
+    private func updateHeaderAxis() {
+        let vertical = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
         let axis: NSLayoutConstraint.Axis = vertical ? .vertical : .horizontal
         if header.axis != axis {
             header.axis = axis
@@ -115,7 +121,7 @@ public final class ManagementImportView: UIView, UITableViewDelegate, PageThemea
 
     private func updateHeaderAndVisibleRows() {
         let checked = selected.count == items.count && !items.isEmpty
-        let settings = currentTheme.settings
+        let settings = resolvedTheme.settings
         allButton.setImage(
             UIImage(systemName: checked ? "checkmark.circle.fill" : "circle")?
                 .withTintColor(UIColor(checked ? settings.accent : settings.muted), renderingMode: .alwaysOriginal),
@@ -138,7 +144,7 @@ public final class ManagementImportView: UIView, UITableViewDelegate, PageThemea
     private func configureCell(_ cell: UITableViewCell, at index: Int) {
         let item = items[index]
         let isSelected = selected.contains(index)
-        let settings = currentTheme.settings
+        let settings = resolvedTheme.settings
         cell.backgroundColor = .clear
         cell.selectionStyle = .none
         var content = UIListContentConfiguration.subtitleCell()
@@ -160,8 +166,8 @@ public final class ManagementImportView: UIView, UITableViewDelegate, PageThemea
         cell.accessibilityValue = isSelected ? "已选择" : "未选择"
         let status: SettingsStatusBadge.Status = (item.status == "已存在" || item.status == "已有") ? .warning : .success
         let badge = (cell.accessoryView as? SettingsStatusBadge)
-            ?? SettingsStatusBadge(status: status, text: item.status, theme: currentTheme)
-        badge.update(status: status, text: item.status, theme: currentTheme)
+            ?? SettingsStatusBadge(status: status, text: item.status, theme: resolvedTheme)
+        badge.update(status: status, text: item.status, theme: resolvedTheme)
         badge.sizeToFit()
         cell.accessoryView = badge
     }

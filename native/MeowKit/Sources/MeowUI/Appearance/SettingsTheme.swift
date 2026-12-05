@@ -35,10 +35,10 @@ public extension SettingsTheme {
         field.tintColor = UIColor(accent)
         if let input = field as? SettingsTextField { input.applyInputTheme(self) }
         else {
-            field.backgroundColor = UIColor(surface)
+            field.backgroundColor = UIColor(self.input)
             field.layer.cornerRadius = min(field.bounds.width, field.bounds.height) / 2
             field.layer.borderWidth = SettingsVisualMetrics.cardBorderWidth
-            field.layer.borderColor = UIColor(border).cgColor
+            field.layer.borderColor = UIColor(self.inputBorder).cgColor
         }
         if let placeholder = field.placeholder {
             field.attributedPlaceholder = NSAttributedString(string: placeholder,

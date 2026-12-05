@@ -593,10 +593,10 @@ final class MeowfilmDebugNavigator {
                 let vc = MusicAppearanceSettingsViewController(store: coordinator.assembly.appearance)
                 coordinator.navigation.setViewControllers(baseStack + [vc], animated: false)
             case "cache":
-                guard let owner = coordinator.assembly.filmSettings?.playback else {
-                    throw DebugAPIError.invalidState("Film cache settings owner is not ready")
-                }
-                let vc = FilmMetadataCacheSettingsViewController(owner: owner, themeProvider: coordinator.assembly.appearance)
+                let vc = MeowfilmCacheManagementViewController(
+                    assembly: coordinator.assembly,
+                    themeProvider: coordinator.assembly.pageAppearance
+                )
                 coordinator.navigation.setViewControllers(baseStack + [vc], animated: false)
             case "data":
                 let vc = coordinator.makeDataManagementViewController()
@@ -612,10 +612,10 @@ final class MeowfilmDebugNavigator {
             let vc = MusicSettingsViewController(model: model, appearance: coordinator.assembly.appearance, router: coordinator)
             if let section, !section.isEmpty, section != "root" {
                 if section == "cache" {
-                    guard let owner = coordinator.assembly.filmSettings?.playback else {
-                        throw DebugAPIError.invalidState("Cache settings owner is not ready")
-                    }
-                    let cacheVC = FilmMetadataCacheSettingsViewController(owner: owner, themeProvider: coordinator.assembly.appearance)
+                    let cacheVC = MeowfilmCacheManagementViewController(
+                        assembly: coordinator.assembly,
+                        themeProvider: coordinator.assembly.pageAppearance
+                    )
                     coordinator.navigation.setViewControllers(baseStack + [vc, cacheVC], animated: false)
                 } else {
                     coordinator.navigation.setViewControllers(baseStack + [vc], animated: false)
@@ -670,7 +670,9 @@ final class MeowfilmDebugNavigator {
         if coordinator.player != nil { return }
         await dismissAllModalsAndSidebar()
         coordinator.showPlayer(.player)
-        try? await Task.sleep(nanoseconds: 80_000_000)
+        if let player = coordinator.player {
+            await waitForTransitionIfNeeded(of: player)
+        }
     }
 
     @discardableResult

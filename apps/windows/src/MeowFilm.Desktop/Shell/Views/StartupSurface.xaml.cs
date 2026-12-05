@@ -15,16 +15,18 @@ public sealed partial class StartupSurface : Grid
         ActionButton.Visibility = Visibility.Collapsed;
     }
 
-    public void ShowRetryableFailure()
+    public void ShowRetryableFailure(string? errorCode = null)
     {
-        StatusLabel.Text = "启动失败";
+        StatusLabel.Text = string.IsNullOrWhiteSpace(errorCode) ? "启动失败" : $"启动失败（{errorCode}）";
         ActionButton.Content = "重试";
         ActionButton.Visibility = Visibility.Visible;
     }
 
-    public void ShowFatalFailure()
+    public void ShowFatalFailure(string? errorCode = null)
     {
-        StatusLabel.Text = "启动失败，请重新打开应用";
+        StatusLabel.Text = string.IsNullOrWhiteSpace(errorCode)
+            ? "启动失败，请重新打开应用"
+            : $"启动失败（{errorCode}），请重新打开应用";
         ActionButton.Content = "退出";
         ActionButton.Visibility = Visibility.Visible;
     }

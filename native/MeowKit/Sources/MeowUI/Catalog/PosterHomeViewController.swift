@@ -34,8 +34,9 @@ open class PosterHomeViewController: PageViewController, UICollectionViewDelegat
     private let activity = UIActivityIndicatorView(style: .medium)
     private let status = UILabel()
     private let stateView = UIStackView()
-    private var renderedSections: [PosterCatalogSection] = []
-    private var renderedSourceID: String?
+    private var sectionsByID: [String: PosterCatalogSection] = [:]
+    private var currentSourceID: String?
+    private var themeables = ThemeableRegistry()
     private var projection = IndexedDiffableProjection<String, Row, RowEntry>()
     private var dataSource: UICollectionViewDiffableDataSource<String, Row>!
     private lazy var collection = UICollectionView(frame: .zero, collectionViewLayout: makeLayout())
@@ -66,14 +67,17 @@ open class PosterHomeViewController: PageViewController, UICollectionViewDelegat
                 let cell = view.dequeueReusableCell(withReuseIdentifier: PosterEmptyCell.reuseIdentifier, for: path)
                 if let cell = cell as? PosterEmptyCell {
                     cell.label.text = entry.isLoading ? nil : entry.emptyStatusText
-                    cell.label.textColor = UIColor(self.theme.muted)
-                    cell.activity.color = UIColor(self.theme.muted)
+                    cell.applyTheme(self.theme)
+                    self.themeables.register(cell)
                     if entry.isLoading { cell.activity.startAnimating() } else { cell.activity.stopAnimating() }
                 }
                 return cell
             }
             let cell = view.dequeueReusableCell(withReuseIdentifier: PosterCatalogCell.reuseIdentifier, for: path)
-            (cell as? PosterCatalogCell)?.configure(card: card, theme: self.theme, loadArtwork: self.isPageVisible)
+            if let poster = cell as? PosterCatalogCell {
+                poster.configure(card: card, theme: self.theme, loadArtwork: self.isPageVisible)
+                self.themeables.register(poster)
+            }
             return cell
         }
         dataSource.supplementaryViewProvider = { [weak self] view, kind, path in
@@ -124,14 +128,12 @@ open class PosterHomeViewController: PageViewController, UICollectionViewDelegat
     }
 
     open override func pageDidBecomeInactive() {
-        cancelVisibleArtworks()
         super.pageDidBecomeInactive()
     }
 
     open override func pageDidBecomeHidden() {
         collection.refreshControl?.endRefreshing()
         resetPressFeedback()
-        cancelVisibleArtworks()
         super.pageDidBecomeHidden()
     }
 
@@ -141,16 +143,7 @@ open class PosterHomeViewController: PageViewController, UICollectionViewDelegat
         status.textColor = UIColor(theme.muted)
         activity.color = UIColor(theme.muted)
         collection.refreshControl?.tintColor = UIColor(theme.accent)
-        guard dataSource != nil else { return }
-        for cell in collection.visibleCells {
-            if let poster = cell as? PosterCatalogCell {
-                poster.applyTheme(theme)
-            } else if let emptyCell = cell as? PosterEmptyCell {
-                emptyCell.label.textColor = UIColor(theme.muted)
-                emptyCell.activity.color = UIColor(theme.muted)
-            }
-        }
-        updateVisibleHeaders()
+        themeables.apply(theme)
     }
 
     public func applyHomeState(
@@ -161,28 +154,25 @@ open class PosterHomeViewController: PageViewController, UICollectionViewDelegat
         emptyText: String
     ) {
         guard isViewLoaded, dataSource != nil else { return }
-        if renderedSections != sections || renderedSourceID != sourceID {
-            let switchedSource = renderedSourceID != sourceID
-            renderedSourceID = sourceID
-            renderedSections = sections
-            let projectedSections = sections.map { section -> (id: String, items: [RowEntry]) in
-                let entries = section.items.map {
-                    RowEntry(row: Row(section: section.id, item: $0.id), card: $0, isLoading: false, emptyStatusText: "")
-                }
-                let normalized = entries.isEmpty
-                    ? [RowEntry(row: Row(section: section.id, item: nil), card: nil,
-                                isLoading: section.isLoading, emptyStatusText: section.statusText)]
-                    : entries
-                return (id: section.id, items: normalized)
+        let switchedSource = currentSourceID != sourceID
+        currentSourceID = sourceID
+        sectionsByID = Dictionary(uniqueKeysWithValues: sections.map { ($0.id, $0) })
+        let projectedSections = sections.map { section -> (id: String, items: [RowEntry]) in
+            let entries = section.items.map {
+                RowEntry(row: Row(section: section.id, item: $0.id), card: $0, isLoading: false, emptyStatusText: "")
             }
-            let update = projection.update(sections: projectedSections, id: { $0.row })
-            dataSource.applyIfNeeded(update, animatingDifferences: false) { [weak self] in
-                self?.updateVisibleHeaders()
-            }
-            collection.collectionViewLayout.invalidateLayout()
-            if switchedSource {
-                collection.setContentOffset(.zero, animated: false)
-            }
+            let normalized = entries.isEmpty
+                ? [RowEntry(row: Row(section: section.id, item: nil), card: nil,
+                            isLoading: section.isLoading, emptyStatusText: section.statusText)]
+                : entries
+            return (id: section.id, items: normalized)
+        }
+        let update = projection.update(sections: projectedSections, id: { $0.row })
+        dataSource.applyIfNeeded(update, animatingDifferences: false) { [weak self] in
+            self?.updateVisibleHeaders()
+        }
+        if switchedSource {
+            collection.setContentOffset(.zero, animated: false)
         }
         stateView.isHidden = !sections.isEmpty
         let showEmptyLabel = !isLoading && !hasError
@@ -208,7 +198,7 @@ open class PosterHomeViewController: PageViewController, UICollectionViewDelegat
         let identifiers = dataSource.snapshot().sectionIdentifiers
         for path in collection.indexPathsForVisibleSupplementaryElements(ofKind: UICollectionView.elementKindSectionHeader) {
             guard identifiers.indices.contains(path.section),
-                  let section = renderedSections.first(where: { $0.id == identifiers[path.section] }),
+                  let section = sectionsByID[identifiers[path.section]],
                   let header = collection.supplementaryView(
                       forElementKind: UICollectionView.elementKindSectionHeader,
                       at: path
@@ -225,21 +215,24 @@ open class PosterHomeViewController: PageViewController, UICollectionViewDelegat
         let trailingAction: (() -> Void)? = section.actionTitle != nil ? { [weak self] in
             self?.didTapSectionAction(sectionID: sectionID)
         } : nil
-        (header as? PosterSectionHeaderView)?.configure(
-            title: section.title,
-            theme: theme,
-            moreAccessibilityID: "\(configuration.moreIdentifierPrefix).\(section.id)",
-            onMore: action,
-            actionTitle: section.actionTitle,
-            onAction: trailingAction
-        )
+        if let header = header as? PosterSectionHeaderView {
+            header.configure(
+                title: section.title,
+                theme: theme,
+                moreAccessibilityID: "\(configuration.moreIdentifierPrefix).\(section.id)",
+                onMore: action,
+                actionTitle: section.actionTitle,
+                onAction: trailingAction
+            )
+            themeables.register(header)
+        }
     }
 
     private func section(at index: Int) -> PosterCatalogSection? {
         guard let dataSource else { return nil }
         let identifiers = dataSource.snapshot().sectionIdentifiers
         guard identifiers.indices.contains(index) else { return nil }
-        return renderedSections.first { $0.id == identifiers[index] }
+        return sectionsByID[identifiers[index]]
     }
 
     private func makeLayout() -> UICollectionViewLayout {
@@ -303,7 +296,6 @@ open class PosterHomeViewController: PageViewController, UICollectionViewDelegat
     ) {
         guard let poster = cell as? PosterCatalogCell else { return }
         poster.resetPressFeedback()
-        poster.cancelPendingLoad()
     }
 
     public func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
@@ -313,12 +305,6 @@ open class PosterHomeViewController: PageViewController, UICollectionViewDelegat
     private func resetPressFeedback() {
         for cell in collection.visibleCells.compactMap({ $0 as? PosterCatalogCell }) {
             cell.resetPressFeedback()
-        }
-    }
-
-    private func cancelVisibleArtworks() {
-        for cell in collection.visibleCells.compactMap({ $0 as? PosterCatalogCell }) {
-            cell.cancelPendingLoad()
         }
     }
 

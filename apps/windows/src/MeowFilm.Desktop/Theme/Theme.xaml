@@ -116,13 +116,17 @@
    <SolidColorBrush x:Key="MeowFilm.Brush.WindowCaptionCloseHoverBackground" Color="#E5484D"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.WindowCaptionClosePressedBackground" Color="#D13438"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.WindowCaptionCloseHoverForeground" Color="#FFFFFF"/>
-   <SolidColorBrush x:Key="MenuFlyoutPresenterBackground" Color="#FFFFFF"/>
-   <SolidColorBrush x:Key="MenuFlyoutPresenterBorderBrush" Color="#D1D5DB"/>
-   <SolidColorBrush x:Key="MenuFlyoutItemBackgroundPointerOver" Color="#10000000"/>
-   <SolidColorBrush x:Key="MenuFlyoutItemBackgroundPressed" Color="#1C000000"/>
-   <SolidColorBrush x:Key="MenuFlyoutItemForeground" Color="#374151"/>
-   <SolidColorBrush x:Key="MenuFlyoutItemForegroundPointerOver" Color="#111827"/>
-   <SolidColorBrush x:Key="MenuFlyoutItemForegroundPressed" Color="#111827"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.FloatingSurface" Color="#E61E1E24"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.Text" Color="#F4F4F5"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.Muted" Color="#A1A1AA"/>
+   <SolidColorBrush x:Key="MeowFilm.Brush.Border" Color="#2EFFFFFF"/>
+   <SolidColorBrush x:Key="MenuFlyoutPresenterBackground" Color="#E61E1E24"/>
+   <SolidColorBrush x:Key="MenuFlyoutPresenterBorderBrush" Color="#2EFFFFFF"/>
+   <SolidColorBrush x:Key="MenuFlyoutItemBackgroundPointerOver" Color="#1AFFFFFF"/>
+   <SolidColorBrush x:Key="MenuFlyoutItemBackgroundPressed" Color="#29FFFFFF"/>
+   <SolidColorBrush x:Key="MenuFlyoutItemForeground" Color="#F4F4F5"/>
+   <SolidColorBrush x:Key="MenuFlyoutItemForegroundPointerOver" Color="#FFFFFF"/>
+   <SolidColorBrush x:Key="MenuFlyoutItemForegroundPressed" Color="#FFFFFF"/>
    <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillChecked" Color="#22C55E"/>
    <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillCheckedPointerOver" Color="#16A34A"/>
    <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillCheckedPressed" Color="#15803D"/>
@@ -223,11 +227,11 @@
  <Style x:Key="MeowFilm.DialogFooter" TargetType="Border"><Setter Property="BorderBrush" Value="{ThemeResource MeowFilm.Brush.Border}"/></Style>
  <Style x:Key="MeowFilm.FloatingSurface" TargetType="Border"><Setter Property="Background" Value="{ThemeResource MeowFilm.Brush.FloatingSurface}"/><Setter Property="BorderBrush" Value="{ThemeResource MeowFilm.Brush.Border}"/><Setter Property="BorderThickness" Value="1"/><Setter Property="CornerRadius" Value="10"/></Style>
  <Style x:Key="MeowFilm.MenuItem" TargetType="MenuFlyoutItem" BasedOn="{StaticResource DefaultMenuFlyoutItemStyle}"><Setter Property="Foreground" Value="{ThemeResource MeowFilm.Brush.Text}"/><Setter Property="FontSize" Value="{StaticResource MeowFilm.Font.Size.Compact}"/><Setter Property="Background" Value="Transparent"/><Setter Property="Padding" Value="8,7"/></Style>
- <Style x:Key="MeowFilm.ContextMenu" TargetType="MenuFlyoutPresenter" BasedOn="{StaticResource DefaultMenuFlyoutPresenterStyle}"><Setter Property="RequestedTheme" Value="Light"/><Setter Property="Background" Value="{ThemeResource MeowFilm.Brush.FloatingSurface}"/><Setter Property="BorderBrush" Value="{ThemeResource MeowFilm.Brush.Border}"/><Setter Property="BorderThickness" Value="1"/><Setter Property="CornerRadius" Value="10"/><Setter Property="FontSize" Value="{StaticResource MeowFilm.Font.Size.Compact}"/><Setter Property="UseLayoutRounding" Value="True"/><Setter Property="Foreground" Value="{ThemeResource MeowFilm.Brush.Text}"/></Style>
+ <Style x:Key="MeowFilm.ContextMenu" TargetType="MenuFlyoutPresenter" BasedOn="{StaticResource DefaultMenuFlyoutPresenterStyle}"><Setter Property="Background" Value="{ThemeResource MeowFilm.Brush.FloatingSurface}"/><Setter Property="BorderBrush" Value="{ThemeResource MeowFilm.Brush.Border}"/><Setter Property="BorderThickness" Value="1"/><Setter Property="CornerRadius" Value="10"/><Setter Property="FontSize" Value="{StaticResource MeowFilm.Font.Size.Compact}"/><Setter Property="UseLayoutRounding" Value="True"/><Setter Property="Foreground" Value="{ThemeResource MeowFilm.Brush.Text}"/></Style>
  <Style x:Key="MeowFilm.SettingsPage" TargetType="Grid"><Setter Property="Margin" Value="32,0,0,0"/></Style>
- <Style x:Key="MeowFilm.SettingsBody" TargetType="FrameworkElement"><Setter Property="Margin" Value="0,0,32,12"/></Style>
+ <Style x:Key="MeowFilm.SettingsBody" TargetType="FrameworkElement"><Setter Property="Margin" Value="0,0,0,12"/></Style>
  <Style x:Key="MeowFilm.SettingsNavigationBar" TargetType="Border"><Setter Property="Margin" Value="0,0,32,0"/><Setter Property="Padding" Value="0,6,0,0"/><Setter Property="BorderBrush" Value="{ThemeResource MeowFilm.Brush.Border}"/><Setter Property="BorderThickness" Value="0,0,0,1"/></Style>
- <Style x:Key="MeowFilm.ManagementTitleRow" TargetType="StackPanel"><Setter Property="Orientation" Value="Horizontal"/><Setter Property="Margin" Value="0,8,0,8"/></Style>
+ <Style x:Key="MeowFilm.ManagementTitleRow" TargetType="StackPanel"><Setter Property="Orientation" Value="Horizontal"/><Setter Property="Margin" Value="0,8,32,8"/></Style>
  <Style x:Key="MeowFilm.ManagementRowButton" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
   <Setter Property="FontSize" Value="{StaticResource MeowFilm.Font.Size.Compact}"/>
   <Setter Property="Height" Value="30"/><Setter Property="MinHeight" Value="30"/>
@@ -277,7 +281,7 @@
     </VisualStateManager.VisualStateGroups>
     <ContentPresenter x:Name="Label" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
                       Foreground="{TemplateBinding Foreground}" FontFamily="{TemplateBinding FontFamily}"
-                      FontSize="{TemplateBinding FontSize}" Margin="0,0,0,5" VerticalAlignment="Bottom"/>
+                      FontSize="{TemplateBinding FontSize}" VerticalAlignment="Bottom"/>
     <Border x:Name="Underline" Height="2" CornerRadius="1" VerticalAlignment="Bottom" Visibility="Collapsed"
             Background="{ThemeResource MeowFilm.Brush.Accent}"/>
    </Grid>
@@ -312,27 +316,9 @@
   <Setter Property="FontSize" Value="{StaticResource MeowFilm.Font.Size.Body}"/><Setter Property="Foreground" Value="{ThemeResource MeowFilm.Brush.Text}"/>
   <Setter Property="Background" Value="{ThemeResource MeowFilm.Brush.Surface}"/><Setter Property="BorderBrush" Value="{ThemeResource MeowFilm.Brush.Border}"/>
   <Setter Property="BorderThickness" Value="1"/><Setter Property="Padding" Value="12,6"/><Setter Property="MinWidth" Value="0"/>
-  <Setter Property="MinHeight" Value="38"/><Setter Property="VerticalContentAlignment" Value="Center"/><Setter Property="CornerRadius" Value="10"/>
-  <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TextBox">
-   <Grid>
-    <VisualStateManager.VisualStateGroups>
-     <VisualStateGroup x:Name="CommonStates">
-      <VisualState x:Name="Normal"/>
-      <VisualState x:Name="PointerOver"><VisualState.Setters><Setter Target="BorderElement.BorderBrush" Value="{ThemeResource TextControlBorderBrushPointerOver}"/><Setter Target="BorderElement.Background" Value="{ThemeResource TextControlBackgroundPointerOver}"/></VisualState.Setters></VisualState>
-      <VisualState x:Name="Focused"><VisualState.Setters><Setter Target="BorderElement.BorderBrush" Value="{ThemeResource TextControlBorderBrushFocused}"/><Setter Target="BorderElement.Background" Value="{ThemeResource TextControlBackgroundFocused}"/></VisualState.Setters></VisualState>
-      <VisualState x:Name="Disabled"><VisualState.Setters><Setter Target="BorderElement.Background" Value="{ThemeResource TextControlBackgroundDisabled}"/><Setter Target="BorderElement.BorderBrush" Value="{ThemeResource TextControlBorderBrushDisabled}"/><Setter Target="ContentElement.Foreground" Value="{ThemeResource TextControlForegroundDisabled}"/><Setter Target="PlaceholderTextContentPresenter.Foreground" Value="{ThemeResource TextControlPlaceholderForegroundDisabled}"/></VisualState.Setters></VisualState>
-     </VisualStateGroup>
-     <VisualStateGroup x:Name="ButtonStates"><VisualState x:Name="ButtonVisible"/><VisualState x:Name="ButtonCollapsed"/></VisualStateGroup>
-    </VisualStateManager.VisualStateGroups>
-    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-    <ContentPresenter x:Name="HeaderContentPresenter" Grid.Row="0" Content="{TemplateBinding Header}" ContentTemplate="{TemplateBinding HeaderTemplate}" Foreground="{ThemeResource MeowFilm.Brush.Muted}" FontSize="{StaticResource MeowFilm.Font.Size.Caption}" Margin="0,0,0,6" Visibility="Collapsed"/>
-    <Border x:Name="BorderElement" Grid.Row="1" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{TemplateBinding CornerRadius}" Control.IsTemplateFocusTarget="True" MinWidth="{TemplateBinding MinWidth}" MinHeight="{TemplateBinding MinHeight}"/>
-    <ScrollViewer x:Name="ContentElement" Grid.Row="1" Foreground="{TemplateBinding Foreground}" HorizontalScrollMode="{TemplateBinding ScrollViewer.HorizontalScrollMode}" HorizontalScrollBarVisibility="{TemplateBinding ScrollViewer.HorizontalScrollBarVisibility}" VerticalScrollMode="{TemplateBinding ScrollViewer.VerticalScrollMode}" VerticalScrollBarVisibility="{TemplateBinding ScrollViewer.VerticalScrollBarVisibility}" IsHorizontalRailEnabled="{TemplateBinding ScrollViewer.IsHorizontalRailEnabled}" IsVerticalRailEnabled="{TemplateBinding ScrollViewer.IsVerticalRailEnabled}" IsDeferredScrollingEnabled="{TemplateBinding ScrollViewer.IsDeferredScrollingEnabled}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}" Margin="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}" IsTabStop="False" ZoomMode="Disabled" AutomationProperties.AccessibilityView="Raw"/>
-    <TextBlock x:Name="PlaceholderTextContentPresenter" Grid.Row="1" Foreground="{ThemeResource TextControlPlaceholderForeground}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}" Margin="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}" Text="{TemplateBinding PlaceholderText}" TextAlignment="{TemplateBinding TextAlignment}" TextWrapping="{TemplateBinding TextWrapping}" IsHitTestVisible="False"/>
-   </Grid>
-  </ControlTemplate></Setter.Value></Setter>
+  <Setter Property="VerticalContentAlignment" Value="Center"/><Setter Property="CornerRadius" Value="10"/>
  </Style>
- <Style x:Key="MeowFilm.Text" TargetType="TextBlock"><Setter Property="Foreground" Value="{ThemeResource MeowFilm.Brush.Text}"/></Style>
+ <Style x:Key="MeowFilm.Text" TargetType="TextBlock"><Setter Property="FontFamily" Value="XamlAutoFontFamily"/><Setter Property="FontSize" Value="{StaticResource MeowFilm.Font.Size.Body}"/><Setter Property="FontWeight" Value="Normal"/><Setter Property="Foreground" Value="{ThemeResource MeowFilm.Brush.Text}"/></Style>
  <Style x:Key="MeowFilm.MutedText" TargetType="TextBlock" BasedOn="{StaticResource MeowFilm.Text}"><Setter Property="Foreground" Value="{ThemeResource MeowFilm.Brush.Muted}"/></Style>
  <Style x:Key="MeowFilm.ErrorText" TargetType="TextBlock" BasedOn="{StaticResource MeowFilm.Text}"><Setter Property="Foreground" Value="{ThemeResource MeowFilm.Brush.Error}"/></Style>
  <Style x:Key="MeowFilm.AccentText" TargetType="TextBlock" BasedOn="{StaticResource MeowFilm.Text}"><Setter Property="Foreground" Value="{ThemeResource MeowFilm.Brush.AccentText}"/></Style>
@@ -530,11 +516,33 @@
   </Setter>
  </Style>
  <Style x:Key="MeowFilm.PopupFlyoutPresenter" TargetType="FlyoutPresenter" BasedOn="{StaticResource DefaultFlyoutPresenterStyle}">
-  <Setter Property="RequestedTheme" Value="Light"/>
   <Setter Property="Background" Value="{ThemeResource MeowFilm.Brush.FloatingSurface}"/>
   <Setter Property="BorderBrush" Value="{ThemeResource MeowFilm.Brush.Border}"/>
   <Setter Property="BorderThickness" Value="1"/>
   <Setter Property="CornerRadius" Value="12"/>
+ </Style>
+ <Style x:Key="MeowFilm.FormFieldLabel" TargetType="TextBlock" BasedOn="{StaticResource MeowFilm.MutedText}">
+  <Setter Property="FontSize" Value="{StaticResource MeowFilm.Font.Size.Compact}"/>
+  <Setter Property="VerticalAlignment" Value="Center"/>
+ </Style>
+ <Style x:Key="MeowFilm.FormRow" TargetType="Grid">
+  <Setter Property="ColumnSpacing" Value="12"/>
+  <Setter Property="MinHeight" Value="36"/>
+ </Style>
+ <Style x:Key="MeowFilm.SegmentedButton" TargetType="ToggleButton" BasedOn="{StaticResource DefaultToggleButtonStyle}">
+  <Setter Property="FontSize" Value="{StaticResource MeowFilm.Font.Size.Compact}"/>
+  <Setter Property="MinHeight" Value="32"/>
+  <Setter Property="Padding" Value="12,5"/>
+  <Setter Property="CornerRadius" Value="8"/>
+  <Setter Property="BorderThickness" Value="1"/>
+  <Setter Property="BorderBrush" Value="{ThemeResource MeowFilm.Brush.Border}"/>
+  <Setter Property="Background" Value="{ThemeResource MeowFilm.Brush.Surface}"/>
+  <Setter Property="Foreground" Value="{ThemeResource MeowFilm.Brush.Text}"/>
+ </Style>
+ <Style x:Key="MeowFilm.CardDivider" TargetType="Border">
+  <Setter Property="Height" Value="1"/>
+  <Setter Property="Background" Value="{ThemeResource MeowFilm.Brush.Border}"/>
+  <Setter Property="HorizontalAlignment" Value="Stretch"/>
  </Style>
  <Style x:Key="MeowFilm.FlyoutPresenter" TargetType="FlyoutPresenter" BasedOn="{StaticResource MeowFilm.PopupFlyoutPresenter}">
   <Setter Property="Padding" Value="0"/>
@@ -576,6 +584,11 @@
  <Style TargetType="ListView" BasedOn="{StaticResource MeowFilm.ListView}"/>
  <Style TargetType="GridView" BasedOn="{StaticResource MeowFilm.GridView}"/>
  <Style TargetType="TextBlock" BasedOn="{StaticResource MeowFilm.Text}"/>
+ <Style TargetType="RichTextBlock">
+  <Setter Property="FontFamily" Value="XamlAutoFontFamily"/>
+  <Setter Property="FontSize" Value="{StaticResource MeowFilm.Font.Size.Body}"/>
+  <Setter Property="FontWeight" Value="Normal"/>
+ </Style>
  <Style TargetType="TextBox" BasedOn="{StaticResource MeowFilm.TextBox}"/>
  <Style TargetType="PasswordBox" BasedOn="{StaticResource DefaultPasswordBoxStyle}"/>
  <Style TargetType="CheckBox" BasedOn="{StaticResource MeowFilm.ManagementCheck}"/>
@@ -585,4 +598,13 @@
  <Style TargetType="MenuFlyoutPresenter" BasedOn="{StaticResource MeowFilm.ContextMenu}"/>
  <Style TargetType="FlyoutPresenter" BasedOn="{StaticResource MeowFilm.PopupFlyoutPresenter}"/>
  <Style TargetType="ProgressRing" BasedOn="{StaticResource MeowFilm.LoadingRing}"/>
+ <Style TargetType="local:SeekBar">
+  <Setter Property="Template">
+   <Setter.Value>
+    <ControlTemplate TargetType="local:SeekBar">
+     <Canvas x:Name="RailCanvas" Background="Transparent"/>
+    </ControlTemplate>
+   </Setter.Value>
+  </Setter>
+ </Style>
 </ResourceDictionary>

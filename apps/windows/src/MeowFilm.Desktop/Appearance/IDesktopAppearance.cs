@@ -8,7 +8,7 @@ public interface IDesktopAppearance : INotifyPropertyChanged
 {
     string ThemeColor { get; }
     bool CanEdit { get; }
-    string Status { get; }
+    bool HasLoadError { get; }
     Task LoadAsync();
     Task SaveAsync(string color);
 }

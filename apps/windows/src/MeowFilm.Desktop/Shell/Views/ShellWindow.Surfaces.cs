@@ -38,8 +38,8 @@ public sealed partial class ShellWindow
     private IDesktopGlobalSurfaceSource? _queueSource;
     private ModuleSession? _playerDetailSession;
     private ModuleSession? _queueSession;
-    private long _playerDetailGeneration;
-    private long _queueGeneration;
+    private object? _playerDetailMotionToken;
+    private object? _queueMotionToken;
     private bool _playerDetailOpen;
     private bool _queueOpen;
 
@@ -90,17 +90,16 @@ public sealed partial class ShellWindow
         _playerDetailSource = source;
         _playerDetailSession = session;
         _playerDetailOpen = true;
-        var generation = ++_playerDetailGeneration;
+        var motionToken = _playerDetailMotionToken = new object();
         PlayerDetailSurface.Visibility = Visibility.Visible;
         ApplyPresentation();
-        PlayerDetailSurface.UpdateLayout();
         _nativeCaption?.RefreshImmediate();
         if (DesktopVisual.ContainsFocus(HeaderChrome))
             PlayerDetailBackButton.Focus(FocusState.Programmatic);
-        AnimatePlayerDetail(open: true, generation);
+        AnimatePlayerDetail(open: true, motionToken);
         QueueUi(() =>
         {
-            if (generation == _playerDetailGeneration && _playerDetailOpen)
+            if (ReferenceEquals(_playerDetailMotionToken, motionToken) && _playerDetailOpen)
                 DesktopVisual.FocusFirst(PlayerDetailHost);
         });
         try
@@ -111,7 +110,7 @@ public sealed partial class ShellWindow
         catch (OperationCanceledException) { return; }
         catch
         {
-            if (generation == _playerDetailGeneration && _playerDetailOpen)
+            if (ReferenceEquals(_playerDetailActivation, activation) && _playerDetailOpen)
                 SetStatus("播放器暂时无法加载完整内容", error: true);
         }
         finally
@@ -127,13 +126,13 @@ public sealed partial class ShellWindow
     {
         if (!_playerDetailOpen && PlayerDetailSurface.Visibility != Visibility.Visible) return Task.CompletedTask;
         _playerDetailOpen = false;
-        ++_playerDetailGeneration;
+        var motionToken = _playerDetailMotionToken = new object();
         RetireActivation(ref _playerDetailActivation);
         _playerDetailSource?.DeactivateGlobalSurface(DesktopGlobalSurface.PlayerDetail);
         if (applyPresentation) ApplyPresentation();
         else UpdateCaption();
         _nativeCaption?.RefreshImmediate();
-        AnimatePlayerDetail(open: false, _playerDetailGeneration);
+        AnimatePlayerDetail(open: false, motionToken);
         return Task.CompletedTask;
     }
 
@@ -158,14 +157,14 @@ public sealed partial class ShellWindow
         _queueOpen = true;
         PlayerMenuInput.For(Root).QueueOpened(() => RunUiAction(CloseQueueAsync));
         PlayerSurfaceInput.SetQueueOpen(Root, true);
-        var generation = ++_queueGeneration;
+        var motionToken = _queueMotionToken = new object();
         QueueDismissSurface.Visibility = Visibility.Visible;
         QueueSurface.Visibility = Visibility.Visible;
         ApplyPresentation();
-        AnimateQueue(open: true, generation);
+        AnimateQueue(open: true, motionToken);
         QueueUi(() =>
         {
-            if (generation == _queueGeneration && _queueOpen)
+            if (ReferenceEquals(_queueMotionToken, motionToken) && _queueOpen)
                 DesktopVisual.FocusFirst(QueueHost);
         });
         try
@@ -176,7 +175,7 @@ public sealed partial class ShellWindow
         catch (OperationCanceledException) { }
         catch
         {
-            if (generation == _queueGeneration && _queueOpen)
+            if (ReferenceEquals(_queueActivation, activation) && _queueOpen)
                 SetStatus("播放列表暂时无法加载", error: true);
         }
         finally
@@ -194,12 +193,12 @@ public sealed partial class ShellWindow
         _queueOpen = false;
         PlayerMenuInput.For(Root).QueueClosed();
         PlayerSurfaceInput.SetQueueOpen(Root, false);
-        ++_queueGeneration;
+        var motionToken = _queueMotionToken = new object();
         RetireActivation(ref _queueActivation);
         _queueSource?.DeactivateGlobalSurface(DesktopGlobalSurface.PlayQueue);
         QueueDismissSurface.Visibility = Visibility.Collapsed;
         if (applyPresentation) ApplyPresentation();
-        AnimateQueue(open: false, _queueGeneration);
+        AnimateQueue(open: false, motionToken);
         return Task.CompletedTask;
     }
 
@@ -220,7 +219,7 @@ public sealed partial class ShellWindow
         ReferenceEquals(_modules.PlayerSession, session) &&
         session.Module.PlayerView is not null;
 
-    private void AnimatePlayerDetail(bool open, long generation)
+    private void AnimatePlayerDetail(bool open, object motionToken)
     {
         var presented = PlayerDetailTransform.Y;
         _motion.StopDetail();
@@ -240,7 +239,7 @@ public sealed partial class ShellWindow
 
         void Complete()
         {
-            if (generation != _playerDetailGeneration) return;
+            if (!ReferenceEquals(motionToken, _playerDetailMotionToken)) return;
             _motion.StopDetail();
             PlayerDetailTransform.Y = to;
             if (!open)
@@ -249,15 +248,11 @@ public sealed partial class ShellWindow
                 _playerDetailSource = null;
                 _playerDetailSession = null;
             }
-            else
-            {
-                DesktopViewport.NotifyTransformSettled(PlayerDetailSurface);
-            }
             _nativeCaption?.RefreshImmediate();
         }
     }
 
-    private void AnimateQueue(bool open, long generation)
+    private void AnimateQueue(bool open, object motionToken)
     {
         var presented = QueueTransform.X;
         _motion.StopQueue();
@@ -276,7 +271,7 @@ public sealed partial class ShellWindow
 
         void Complete()
         {
-            if (generation != _queueGeneration) return;
+            if (!ReferenceEquals(motionToken, _queueMotionToken)) return;
             _motion.StopQueue();
             QueueTransform.X = to;
             if (!open)
@@ -284,10 +279,6 @@ public sealed partial class ShellWindow
                 QueueSurface.Visibility = Visibility.Collapsed;
                 _queueSource = null;
                 _queueSession = null;
-            }
-            else
-            {
-                DesktopViewport.NotifyTransformSettled(QueueSurface);
             }
         }
     }

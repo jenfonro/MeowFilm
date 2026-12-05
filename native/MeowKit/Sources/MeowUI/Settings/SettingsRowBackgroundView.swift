@@ -25,7 +25,7 @@ public final class SettingsRowBackgroundView: UIView, PageThemeable {
     private var first, last: Bool
     private var selected, usesSettingsColors: Bool
 
-    public init(theme: PageTheme = PageTheme(), first: Bool = true, last: Bool = true, selected: Bool = false,
+    public init(theme: PageTheme? = nil, first: Bool = true, last: Bool = true, selected: Bool = false,
                 settings: Bool = true) {
         self.first = first; self.last = last
         self.selected = selected; usesSettingsColors = settings
@@ -42,7 +42,7 @@ public final class SettingsRowBackgroundView: UIView, PageThemeable {
         outlineMask.lineWidth = SettingsVisualMetrics.cardBorderWidth
         outline.mask = outlineMask
         layer.addSublayer(outline)
-        applyTheme(theme)
+        applyTheme(theme ?? PageTheme(dark: traitCollection.userInterfaceStyle == .dark))
     }
 
     @available(*, unavailable)

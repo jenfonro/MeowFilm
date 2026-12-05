@@ -16,7 +16,7 @@ internal sealed class ShellCloseCoordinator(
     private bool _sessionEnding;
     private bool _allowClose;
     private bool _closeQueued;
-    private long _closeChoiceGeneration;
+    private object? _activeCloseChoice;
     private Task? _shutdownTask;
     private int _shutdownStarted;
 
@@ -118,7 +118,7 @@ internal sealed class ShellCloseCoordinator(
                     break;
                 case WindowCloseBehavior.Ask:
                     shell.CloseDialogElement.PrepareOpen();
-                    shell.ShowSystemModal(shell.CloseDialogElement, zIndex: 90, onCloseRequested: CancelCloseChoice);
+                    shell.ShowSystemModal(shell.CloseDialogElement, onCloseRequested: CancelCloseChoice);
                     shell.CloseDialogElement.FocusInitial();
                     break;
             }
@@ -127,37 +127,34 @@ internal sealed class ShellCloseCoordinator(
         finally { _closeChoiceQueued = false; }
     }
 
-    public async void OnCloseChoiceRequested(WindowCloseBehavior behavior)
+    public void OnCloseChoiceRequested(WindowCloseBehavior behavior) =>
+        _ = HandleCloseChoiceRequestedAsync(behavior);
+
+    private async Task HandleCloseChoiceRequestedAsync(WindowCloseBehavior behavior)
     {
         if (shell.IsClosing || shell.IsClosed || _sessionEnding || !shell.CloseDialogElement.IsOpen || shell.CloseDialogElement.IsPending) return;
-        var generation = _closeChoiceGeneration;
+        var choice = _activeCloseChoice = new object();
         shell.CloseDialogElement.SetPending(true);
         try
         {
             if (shell.CloseDialogElement.ShouldRemember)
             {
                 if (behavior == WindowCloseBehavior.MinimizeToTray && !EnsureTrayAvailable()) return;
-                if (!await closePreferences!.SaveAsync(behavior))
-                {
-                    if (generation == _closeChoiceGeneration && !shell.IsClosing && !shell.IsClosed)
-                        shell.NoticesElement.Show(shell.CloseDialogElement, string.IsNullOrEmpty(closePreferences.Status)
-                            ? "窗口行为未保存，请重试" : closePreferences.Status);
-                    return;
-                }
+                await closePreferences!.SaveAsync(behavior);
             }
             // A tray exit, startup abort or system shutdown can retire a pending save.
-            if (generation != _closeChoiceGeneration || shell.IsClosing || shell.IsClosed || _sessionEnding) return;
+            if (!ReferenceEquals(_activeCloseChoice, choice) || shell.IsClosing || shell.IsClosed || _sessionEnding) return;
             if (behavior == WindowCloseBehavior.MinimizeToTray) HideToTray();
             else shell.BeginShutdown();
         }
         catch
         {
-            if (generation == _closeChoiceGeneration && !shell.IsClosing && !shell.IsClosed)
+            if (ReferenceEquals(_activeCloseChoice, choice) && !shell.IsClosing && !shell.IsClosed)
                 shell.NoticesElement.Show(shell.CloseDialogElement, "窗口行为未保存，请重试");
         }
         finally
         {
-            if (generation == _closeChoiceGeneration) shell.CloseDialogElement.SetPending(false);
+            if (ReferenceEquals(_activeCloseChoice, choice)) shell.CloseDialogElement.SetPending(false);
         }
     }
 
@@ -169,9 +166,9 @@ internal sealed class ShellCloseCoordinator(
     public void DismissCloseChoice(bool restoreFocus = true)
     {
         if (!shell.CloseDialogElement.IsOpen) return;
-        _closeChoiceGeneration++;
+        _activeCloseChoice = null;
         shell.DismissSystemModal(shell.CloseDialogElement, restoreFocus);
-        shell.NoticesElement.Show(shell.CloseDialogElement, "");
+        shell.NoticesElement.Clear(shell.CloseDialogElement);
     }
 
     public void RestoreFromTray()

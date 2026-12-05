@@ -99,7 +99,8 @@ iOS 端所有页面、设置表单、浮窗、列表、播放器与阅读器均�
 
 - 主题刷新通过显式 `PageThemeable` 协议与类型化控件引用向下分发（`SettingsDividerView`、`SettingsSectionHeaderView`、`SettingsSegmentedControl` 等），禁止递归遍历 `subviews` 猜测叶子视图或分割线刷色。
 - 子视图不得反向调用 `superview?.layoutIfNeeded()` 或 `window?.layoutIfNeeded()`，容器布局动画统一由拥有者协调。
-- `PageViewController` 通过声明式 `PageChromePolicy` 暴露底部栏／迷你播放器／沉浸态／设置根分支能力，`MeowfilmCoordinator` 与 `MeowfilmRootContainerViewController` 只消费该策略；主页面自定义页头通过中性协议 `PrimaryPageHeaderConfiguring` 注入，`MeowfilmPrimaryShellViewController` 不依赖或强转具体业务控制器类型。
+- `PageViewController` 通过声明式 `PageChromePolicy` 暴露底部栏／迷你播放器／沉浸态／设置根分支能力，`MeowfilmCoordinator` 与 `MeowfilmRootContainerViewController` 只消费该策略；主页面自定义页头通过中性协议 `PrimaryPageHeaderConfiguring` 注入，`MeowfilmPrimaryShellViewController` 消费 `PageHeaderDescriptor`，`MeowfilmRootContainerViewController`／`MeowfilmDockView` 消费 `PageDockPlayerHosting`，主壳与底座由 `PageAppearanceStore` 驱动，均不依赖或强转具体业务控制器类型。
+- 系统深浅色跟随系统外观（已移除工程与窗口 `.light` 硬锁）；停靠迷你播放栏（`MusicPlayerSurface` 胶囊与 `.card` 展开态）、`MusicPlaybackControlsView` 非全屏态及全局搜索子页均响应 `UITraitUserInterfaceStyle` 动态切换深浅色（仅全屏 `MusicFullPlayerViewController`／`MusicFMSettingsViewController` 暂保留 `.light`）。
 
 ### 三层浮层与唯一反馈通道
 
@@ -111,7 +112,7 @@ iOS 端所有页面、设置表单、浮窗、列表、播放器与阅读器均�
 
 ### 图片／取色缓存、虚拟化列表、高频渲染与音频管线解耦边界
 
-- 三域图片存储均由 `MeowfilmAssembly` 显式持有并注入，无全局 `.shared` 单例，共享唯一泛型单飞引擎 `MeowUI/Artwork/SingleFlightImageStore.swift`（`ArtworkImages`、`MusicArtworkImages` 与 `NovelImageStore` 均为薄适配）。图像解码、音乐推荐卡色板采样与全屏播放器背景高斯模糊均在后台执行并按资源身份缓存；滚出视口仅归还视图借用、不释放已准入资源，同页滚回直接命中缓存零重载，页面隐藏停止新准入、卸载／关闭排空租约。目录海报单元（`PosterCatalogCell`）随可见单元配置与页面可见态启动、暂停或恢复封面读取，同一卡片稳定身份更换封面地址时保留当前已显示图像直至新图解码就绪后替换，复用重置时清空身份与旧图。
+- 三域图片存储均由 `MeowfilmAssembly` 显式持有并注入（统一共享 `SQLiteArtworkByteCache`，读写 `meowfilm-cache.sqlite3` 的 `cached_images` 表与 `<dataRoot>/resources-v1/artwork/`，由 `AppCachePreferencesStore` 持久化 `app_cache_settings.image_cache_limit_mb` 并在「设置 → 通用 → 缓存管理」`MeowfilmCacheManagementViewController` 统一提供图片缓存上限、清空图片缓存、清空播放缓存与影视数据缓存管理），无全局 `.shared` 单例，共享唯一泛型单飞引擎 `MeowUI/Artwork/SingleFlightImageStore.swift`（`ArtworkImages`、`MusicArtworkImages` 与 `NovelImageStore` 均为薄适配）。图像解码、音乐推荐卡色板采样与全屏播放器背景高斯模糊均在后台执行并按资源身份缓存；滚出视口仅归还视图借用、不释放已准入资源，同页滚回直接命中缓存零重载，页面隐藏停止新准入、卸载／关闭排空租约。目录海报单元（`PosterCatalogCell`）随可见单元配置与页面可见态启动、暂停或恢复封面读取，同一卡片稳定身份更换封面地址时保留当前已显示图像直至新图解码就绪后替换，复用重置时清空身份与旧图。
 - 全部业务列表启用 `UITableViewCell` / `UICollectionViewCell` 复用与 `prepareForReuse()`，统一使用 `MeowUI/List/`（`DiffableSnapshotBuilder`／`IndexedDiffableProjection`／`applyIfNeeded`）完成保序去重、增量 `reconfigureItems` 与无变化跳过，内容列表默认关闭差异过渡动画，禁止在外部手写原始 `NSDiffableDataSourceSnapshot`、禁止业务整表 `table.reloadData()` 与非虚拟化 `UIStackView` 承载长选集／列表（影视详情选集／演职／相似列表由 `UICollectionView` 虚拟化承载）。
 - 高频播放状态与低频浏览／详情状态物理隔离（如 `FilmMediaStateStore` 与 `FilmPresentationStateStore`），宽 `ObservableObject`（>5 `@Published`）在 UI 层全部按消费字段切片观察；`PageViewController` 在页面隐藏期间自动暂挂主题刷新与 `whenVisible: true` 观察回调并于回前台时合并生效，避免后台页面被播放进度或无关状态唤醒重绘或触发 `applyTheme()`；逐字歌词由连续单调时钟驱动，仅在播放态／倍速／seek／活跃行／尺寸变化或漂移超阈值时重新校准动画。
 - 音频实时解码与 PCM 喂流（`AudioOutputPipeline`）运行在独立 `.high` 优先级任务并脱离 `@MainActor`，配合 `.userInitiated` 解码队列、24 块（~2s）无缝 FIFO 缓冲、`maximumFramesToRender = 4096` 与 1.0x `timePitch.bypass` 抵御前台转场与退后台 CoreAudio 切片切换；`PlaybackSystemSession` 对 `MPNowPlayingInfoCenter` 做状态差分与时间推算防抖（杜绝高频 XPC 洪泛）；全屏播放器将 `AVRoutePickerView` 延后至转场落稳后挂载，并按尺寸缓存唱片径向遮罩、玻璃底盘与默认封面位图。
@@ -130,9 +131,9 @@ iOS 端所有页面、设置表单、浮窗、列表、播放器与阅读器均�
 - 有未保存修改的歌单编辑器在返回前请求确认，确认后仍走同一条返回路径。
 - 推荐、频道、影视、小说、我的由主页面外壳保留，首次切换到时创建并加载。
 - 推荐／频道／影视／小说／我的是五个独立页面；切换时各页连同自己的页头按页面顺序左右滑动，页头不在页面间移动或共用，底部栏选中态在切换开始时同步；减少动态效果时直接切换。底部入口为「首页／影视／小说／我的」，「首页」进入推荐页；频道页也高亮「首页」，但仍保持真实频道页面身份和不透明 dock 背景。
-- 推荐页头依次为菜单、搜索胶囊与原功能按钮；频道页头依次为菜单、频道滚动条、频道选择及圆形搜索按钮，不再提供「推荐／频道」页面切换控件。频道切换条在频道数据到达后显示，搜索进入既有搜索页。频道通过现有内容入口或侧边栏「频道」进入；底部「首页」、音乐侧边栏「首页」及屏幕左边缘右滑均返回推荐。边缘返回沿用统一距离／速度规则，短滑或取消保留当前频道；频道内容区横滑切换频道，分页、栏目、轮播和列表滚动都等待边缘手势失败后才接管触摸。
+- 推荐页头依次为菜单与搜索胶囊（由 `PageHeaderDescriptor` 声明）；频道页头依次为菜单、频道滚动条、频道选择及圆形搜索按钮，不再提供「推荐／频道」页面切换控件。频道切换条在频道数据到达后显示，搜索进入既有搜索页。频道通过现有内容入口或侧边栏「频道」进入；底部「首页」、音乐侧边栏「首页」及屏幕左边缘右滑均返回推荐。边缘返回沿用统一距离／速度规则，短滑或取消保留当前频道；频道内容区横滑切换频道，分页、栏目、轮播和列表滚动都等待边缘手势失败后才接管触摸。
 - 影视页头为菜单与占据其余标题区域的搜索胶囊；菜单打开影视侧边栏，胶囊进入统一搜索页（默认选中影视目标），返回保留原影视页面与滚动位置。影视侧边栏「首页」返回影视首页。播放器与底部栏固定在屏幕底部，不随键盘升起，键盘只增加内容的底部避让。进入／返回非主页面时底部栏只做上下收放，按钮行保持固定高度与横向位置，不随页面左右滑动；这是既定效果。
-- 音乐、影视与小说共用侧边栏框架：保留原窗口底色和顶部居中 App 图标，菜单按内容高度排列，图标槽与文字列统一对齐，选中项使用圆角底色与主题强调色；普通文字保持系统 Regular。菜单区域可独立滚动，带图标、左对齐文字和尾部箭头的“设置”固定在底部安全区上方，不随列表滚动。音乐主菜单为首页／频道；“我的”（`MeowfilmLibraryViewController`）页头居中展示「音乐／影视／小说」三标签，随下方 `UIPageViewController` 横向滑动与点击连续插值下划线及文字颜色，右侧仅在「音乐」页显示视图切换与新建歌单按钮，左侧菜单按当前激活子标签打开音乐／影视／小说侧边栏，其中「影视」与「小说」子页复用 `PosterHomeViewController` 固定呈现「我的收藏」「历史记录」两栏及二级网格。影视主菜单为首页／视频源（视频源行当前仅展示，不接入首页切源）。音乐与影视侧边栏均不提供数据源快捷切换。小说主菜单为首页／已添加书源（可发现书源切换同一发现会话，详见[小说](novel.md)）；二级页仍使用返回入口。
+- 音乐、影视与小说共用侧边栏框架：保留原窗口底色和顶部居中 App 图标，菜单按内容高度排列，图标槽与文字列统一对齐，选中项使用圆角底色与主题强调色；普通文字保持系统 Regular。菜单区域可独立滚动，带图标、左对齐文字和尾部箭头的“设置”固定在底部安全区上方，不随列表滚动。音乐主菜单为首页／频道；“我的”（`MeowfilmLibraryViewController`）页头居中展示「音乐／影视／小说」三标签，复用 `MeowUI.RetainedPagesController`（开启横向分页与 `onScrollProgress` 连续插值下划线及文字颜色，子页首次访问按需懒建并常驻内存直至父容器卸载），右侧仅在「音乐」页显示视图切换与新建歌单按钮，左侧菜单按当前激活子标签打开音乐／影视／小说侧边栏，其中「影视」与「小说」子页复用 `PosterHomeViewController` 固定呈现「我的收藏」「历史记录」两栏及二级网格。影视主菜单为首页／视频源（视频源行当前仅展示，不接入首页切源）。音乐与影视侧边栏均不提供数据源快捷切换。小说主菜单为首页／已添加书源（可发现书源切换同一发现会话，详见[小说](novel.md)）；二级页仍使用返回入口。
 - 页面跳转由路由显式调用，不通过业务状态标志触发。
 - 上层呈现通过视图层级阻挡下层触摸。
 - 资源活跃、页面可见及浮层呈现时机分别管理；待处理的错误在页面稳定出现或导航／呈现转场完成后处理，不因此重新加载业务。
@@ -178,18 +179,18 @@ iOS 端所有页面、设置表单、浮窗、列表、播放器与阅读器均�
 
 ## 背景与配色
 
-- 当前只适配浅色外观，App 固定使用浅色；深色外观需要整套颜色另行适配。
+- 主窗口、`PageTheme` 动态 `UIColor { traits in ... }`、`MeowUI` 设置／表单／列表、全局搜索子页与停靠音乐播放条（`MusicPlayerSurface`）已随系统浅色／深色外观动态适配；全屏音乐播放器（`MusicFullPlayerViewController` / `MusicFMSettingsViewController`）仍显式保持浅色（`.light`）。
 - App 启用 `UIDesignRequiresCompatibility`，以旧版系统界面样式运行。这是消除 iOS 26 第三方键盘顶部玻璃色条的既定方案：该区域由系统绘制，App 不为此另写布局或适配代码；系统控件随之使用旧版样式属预期结果，不视为待处理问题。
-- 主文字与次级信息分别使用共享主题 `PageTheme.ink` 和 `PageTheme.muted`，当前浅色默认值为 `#39343E` 和 `#7F7A7D`。播放器标题、歌手及页面内容复用这组语义色，强调与状态保留各自颜色。
+- 主文字与次级信息分别使用共享主题 `PageTheme.ink` 和 `PageTheme.muted`（基于动态 `UIColor { traits in ... }`），浅色默认值为 `#39343E` 和 `#7F7A7D`，深色对应高对比度浅色与次级灰阶。播放器标题、歌手及页面内容复用这组语义色，强调与状态保留各自颜色。
 - 元素容器默认透明，不设底色。页头不透明。底部播放器与底部栏区域铺按窗口坐标绘制的页面渐变，不使用模糊：推荐页内容可滚到胶囊（卡片）两侧，自其顶部起渐隐、到其底部完全遮住，底部栏处不透出内容；其他页面的列表延伸到屏幕底部，由这层不透明背景遮住，使内容止于胶囊上方 8 pt，避免胶囊与页面元素连在一起，胶囊下方（含胶囊收起时）不透出内容。这层背景是实现该边界的手段，不是多余遮挡。
 - 搜索热搜／音乐榜是明确分层的局部卡片，使用 `PageTheme.surface` 的不透明表面与 `border` 细描边，不加静态阴影；标题播放能力与成员行语义分离，热搜可批量播放但成员行仍执行搜索。历史／猜你喜欢／曲名以 14 pt、标题 16 pt、播放标签 12 pt 为动态字体基准，视觉尺寸与至少 44 pt 的控件热区分开。
 - 搜索结果的“综合／单曲／歌单”分类由横向分页承载，分类文字与指示条复用播放队列头部的分页插值，随页面位移连续变化。单曲行只显示歌曲文本及收藏、加入播放队列、更多三个操作，不显示封面或序号；“单曲”标题与圆形播放全部按钮作为列表内容随纵向滚动。歌单结果不显示播放控件，歌单分类不重复显示分类标题。
 - 搜索结果按歌曲／歌单内容分别更新行投影，加载状态只更新对应状态行；标题可用性或请求代次变化才重新配置标题，未变列表不提交快照。补入来源会更新已显示行的菜单和操作输入。三个分类保留各自的 UITableView 复用与滚动位置，切分类不重算行源、不自动分页；切换后须有新的纵向拖动或显式加载操作才继续读取，旧请求代次的操作仍拒绝执行。
 - 页面背景按同一窗口坐标绘制主题渐变。
 - 底部栏图标与文字使用独立定义的固定颜色；底部栏不再单独铺白底，背景随上一条规则。
-- 胶囊使用白色不透明底色；卡片使用由当前歌曲封面取色的浅色渐变。停靠元素通过自身的圆角与阴影同底页分层，不改变底部栏配色。
+- 停靠胶囊（`MusicPlayerSurface`）使用随系统浅色／深色外观动态切换的不透明底色；卡片（`.card`，`MusicPlayerBackgroundView`）使用按当前 `traitCollection.userInterfaceStyle` 由歌曲封面取色生成的浅色或深色渐变。停靠元素通过自身的圆角与阴影同底页分层，不改变底部栏配色。
 - 完整播放器页面背景取自当前歌曲封面颜色。
-- 由封面取得的背景色调整到浅色外观的取值范围内：深色或过亮的封面不能产生近黑或近白的背景。适配只调整背景色，不为个别封面改动文字和控件颜色。
+- 完整播放器背景色调整到 `.light` 浅色外观的取值范围内：深色或过亮的封面不能产生近黑或近白的背景。适配只调整背景色，不为个别封面改动文字和控件颜色。
 - 共享主题只接收 `PagePalette`（命名预设或自定义 RGB 基准色），不读取歌曲或音乐偏好。自定义颜色在原生调色面板内只预览，确认后由既有偏好 owner 持久化；歌曲采样与缓存仍归音乐 owner。设置分组按需求增加很淡的渐变外轮廓，不改变窗口背景坐标。
 
 ## 数据身份
@@ -205,7 +206,7 @@ iOS 端所有页面、设置表单、浮窗、列表、播放器与阅读器均�
 | `music_*` / `ios_music_*` / `cached_*` | 音乐曲库、队列、历史、账号、反馈设置（`data` 库）与来源发现、首页快照、展示媒体缓存（`cache` 库）的 SQLite owner tables |
 | `music.platform.audio-locators.v1` | 账号作用域下的官方音频定位缓存 |
 | `meowfilm.music.audio-resources.v1` | 实际播放后的完整音频缓存 |
-| `music.presentation-resources.v1` | 共享图片／歌词展示缓存（索引与结构化歌词存于缓存库 `cached_images` / `cached_music_lyrics*`） |
+| `SQLiteArtworkByteCache` / `music.presentation-resources.v1` | 统一图片缓存由 `SQLiteArtworkByteCache` 管理缓存库 `cached_images` 与 `resources-v1/artwork/`（覆盖音乐、影视、小说）；在线歌词索引与结构化歌词仍由 `music.presentation-resources.v1` 存于缓存库 `cached_music_lyrics*` |
 | `music.home.display.v1`、`music.source-checks.v1` | 首页展示快照和来源发现观察（缓存库） |
 | `music.ui.appearance.v1`、`music.ui.songColors.v1`、`music.ui.lastChannel` | 音乐外观偏好、歌曲取色缓存和频道恢复 |
 | `playback.volume`、播放所有者 `music`／`film` | 共享播放音量与当前播放业务所有者 |

@@ -95,7 +95,9 @@ internal sealed partial class ShellDebugAdapter
         }).ToArray();
 
         object? activeDialog = BuildActiveDialogStateOnUi();
-        var notices = Array.Empty<object>();
+        var notices = shell.NoticesElement.ActiveNotices
+            .Select(n => new { id = n.Id, level = n.Level, message = n.Message })
+            .ToArray();
         var size = shell.AppWindow.Size;
         double scale = shell.Root.XamlRoot?.RasterizationScale ?? 1.0;
         var regions = shell.NativeCaption?.InspectRegions() ?? ([], []);
@@ -423,115 +425,192 @@ internal sealed partial class ShellDebugAdapter
     private async Task<object> WaitConditionOnUiAsync(string condition, JsonElement? parameters, int timeoutMs, CancellationToken cancellationToken)
     {
         var normalized = condition.Trim().ToLowerInvariant();
-        var deadline = Stopwatch.GetTimestamp() + (long)(timeoutMs * (Stopwatch.Frequency / 1000.0));
-        while (true)
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(Math.Max(1, timeoutMs));
+        var waitToken = timeoutCts.Token;
+
+        TaskCompletionSource? activeWaiter = null;
+        void Signal()
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            bool matched = false;
-            object? snapshot = null;
-            switch (normalized)
+            var current = Volatile.Read(ref activeWaiter);
+            if (current is not null)
+                _ = shell.DispatcherQueue.TryEnqueue(() => current.TrySetResult());
+        }
+
+        void OnEvent(object? sender, EventArgs args) => Signal();
+        void OnLayout(object? sender, object args) => Signal();
+        void OnPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args) => Signal();
+
+        shell.State.PropertyChanged += OnPropertyChanged;
+        shell.PresentationChanged += OnEvent;
+        shell.ModalHostElement.OpenStateChanged += OnEvent;
+        shell.NoticesElement.NoticesChanged += OnEvent;
+        Artwork.ArtworkImage.DebugStateChanged += OnEvent;
+        shell.Root.LayoutUpdated += OnLayout;
+        foreach (var session in shell.Sessions)
+            session.Module.PropertyChanged += OnPropertyChanged;
+
+        string? logCategory = normalized switch
+        {
+            "playback_state" => string.Equals(DebugParams.GetString(parameters, "domain") ?? "music", "film", StringComparison.OrdinalIgnoreCase)
+                ? DebugCategories.FilmPlayback
+                : DebugCategories.MusicPlayback,
+            "idle" or "route" => DebugCategories.UiNav,
+            _ => null
+        };
+        if (logCategory is not null && DebugLog.Current is { } logger)
+        {
+            _ = WatchLogsAsync(logger, logCategory, Signal, waitToken);
+        }
+
+        try
+        {
+            while (true)
             {
-                case "idle":
+                cancellationToken.ThrowIfCancellationRequested();
+                bool matched = false;
+                object? snapshot = null;
+                switch (normalized)
                 {
-                    if (!shell.IsRequestBusy) { matched = true; snapshot = BuildUiStateOnUi(); }
-                    break;
-                }
-                case "images_settled":
-                {
-                    int minLoaded = DebugParams.GetInt(parameters, "minLoaded") ?? 0;
-                    bool allowFailed = DebugParams.GetBool(parameters, "allowFailed") ?? true;
-                    var inspection = InspectUiImagesOnUi();
-                    if (inspection.LoadingCount == 0 &&
-                        inspection.LoadedCount >= minLoaded &&
-                        (allowFailed || inspection.FailedCount == 0))
+                    case "idle":
                     {
-                        matched = true;
-                        snapshot = inspection.Payload;
+                        if (!shell.IsRequestBusy) { matched = true; snapshot = BuildUiStateOnUi(); }
+                        break;
                     }
-                    break;
-                }
-                case "route":
-                {
-                    var wantedTarget = DebugParams.GetString(parameters, "target");
-                    var wantedRoute = DebugParams.GetString(parameters, "route");
-                    if (wantedTarget is null && wantedRoute is null)
-                        throw DebugApiException.InvalidArgument("Wait condition 'route' requires 'target' or 'route' in params.");
-                    var resolved = ResolveRouteStateOnUi();
-                    bool targetMatches = wantedTarget is not null && (
-                        string.Equals(resolved.Target, wantedTarget, StringComparison.OrdinalIgnoreCase) ||
-                        (string.Equals(wantedTarget, "settings.cache", StringComparison.OrdinalIgnoreCase) &&
-                         string.Equals(resolved.SettingsDomain, "general", StringComparison.OrdinalIgnoreCase) &&
-                         string.Equals(resolved.SettingsSection, "cache", StringComparison.OrdinalIgnoreCase)) ||
-                        (string.Equals(wantedTarget, "settings.media-controls", StringComparison.OrdinalIgnoreCase) &&
-                         string.Equals(resolved.SettingsDomain, "general", StringComparison.OrdinalIgnoreCase) &&
-                         string.Equals(resolved.SettingsSection, "shortcuts", StringComparison.OrdinalIgnoreCase)));
-                    if (targetMatches ||
-                        (wantedRoute is not null && string.Equals(resolved.Route, wantedRoute, StringComparison.OrdinalIgnoreCase)))
+                    case "images_settled":
                     {
-                        matched = true;
-                        snapshot = BuildUiStateOnUi();
-                    }
-                    break;
-                }
-                case "section_count":
-                {
-                    int minSections = DebugParams.GetInt(parameters, "minSections") ?? 1;
-                    int? sectionIndex = DebugParams.GetInt(parameters, "sectionIndex");
-                    int minItems = DebugParams.GetInt(parameters, "minItems") ?? 0;
-                    var content = await GetUiContentAsync(Math.Max(200, minItems), false, cancellationToken);
-                    var json = JsonSerializer.SerializeToElement(content);
-                    if (json.TryGetProperty("sections", out var secs) && secs.ValueKind == JsonValueKind.Array && secs.GetArrayLength() >= minSections)
-                    {
-                        if (sectionIndex is { } si)
+                        int minLoaded = DebugParams.GetInt(parameters, "minLoaded") ?? 0;
+                        bool allowFailed = DebugParams.GetBool(parameters, "allowFailed") ?? true;
+                        var inspection = InspectUiImagesOnUi();
+                        if (inspection.LoadingCount == 0 &&
+                            inspection.LoadedCount >= minLoaded &&
+                            (allowFailed || inspection.FailedCount == 0))
                         {
-                            if (si >= 0 && si < secs.GetArrayLength() &&
-                                secs[si].TryGetProperty("items", out var items) &&
-                                items.ValueKind == JsonValueKind.Array && items.GetArrayLength() >= minItems)
-                            { matched = true; snapshot = new { sections = secs.GetArrayLength(), itemCount = items.GetArrayLength() }; }
+                            matched = true;
+                            snapshot = inspection.Payload;
                         }
-                        else { matched = true; snapshot = new { sections = secs.GetArrayLength() }; }
+                        break;
                     }
-                    break;
+                    case "route":
+                    {
+                        var wantedTarget = DebugParams.GetString(parameters, "target");
+                        var wantedRoute = DebugParams.GetString(parameters, "route");
+                        if (wantedTarget is null && wantedRoute is null)
+                            throw DebugApiException.InvalidArgument("Wait condition 'route' requires 'target' or 'route' in params.");
+                        var resolved = ResolveRouteStateOnUi();
+                        bool targetMatches = wantedTarget is not null && (
+                            string.Equals(resolved.Target, wantedTarget, StringComparison.OrdinalIgnoreCase) ||
+                            (string.Equals(wantedTarget, "settings.cache", StringComparison.OrdinalIgnoreCase) &&
+                             string.Equals(resolved.SettingsDomain, "general", StringComparison.OrdinalIgnoreCase) &&
+                             string.Equals(resolved.SettingsSection, "cache", StringComparison.OrdinalIgnoreCase)) ||
+                            (string.Equals(wantedTarget, "settings.media-controls", StringComparison.OrdinalIgnoreCase) &&
+                             string.Equals(resolved.SettingsDomain, "general", StringComparison.OrdinalIgnoreCase) &&
+                             string.Equals(resolved.SettingsSection, "shortcuts", StringComparison.OrdinalIgnoreCase)));
+                        if (targetMatches ||
+                            (wantedRoute is not null && string.Equals(resolved.Route, wantedRoute, StringComparison.OrdinalIgnoreCase)))
+                        {
+                            matched = true;
+                            snapshot = BuildUiStateOnUi();
+                        }
+                        break;
+                    }
+                    case "section_count":
+                    {
+                        int minSections = DebugParams.GetInt(parameters, "minSections") ?? 1;
+                        int? sectionIndex = DebugParams.GetInt(parameters, "sectionIndex");
+                        int minItems = DebugParams.GetInt(parameters, "minItems") ?? 0;
+                        var content = await GetUiContentAsync(Math.Max(200, minItems), false, cancellationToken);
+                        var json = JsonSerializer.SerializeToElement(content);
+                        if (json.TryGetProperty("sections", out var secs) && secs.ValueKind == JsonValueKind.Array && secs.GetArrayLength() >= minSections)
+                        {
+                            if (sectionIndex is { } si)
+                            {
+                                if (si >= 0 && si < secs.GetArrayLength() &&
+                                    secs[si].TryGetProperty("items", out var items) &&
+                                    items.ValueKind == JsonValueKind.Array && items.GetArrayLength() >= minItems)
+                                { matched = true; snapshot = new { sections = secs.GetArrayLength(), itemCount = items.GetArrayLength() }; }
+                            }
+                            else { matched = true; snapshot = new { sections = secs.GetArrayLength() }; }
+                        }
+                        break;
+                    }
+                    case "row_count":
+                    {
+                        int minRows = DebugParams.GetInt(parameters, "minRows") ?? 1;
+                        var content = await GetUiContentAsync(Math.Max(200, minRows), false, cancellationToken);
+                        var json = JsonSerializer.SerializeToElement(content);
+                        if (json.TryGetProperty("rows", out var rows) && rows.ValueKind == JsonValueKind.Array && rows.GetArrayLength() >= minRows)
+                        { matched = true; snapshot = new { rows = rows.GetArrayLength() }; }
+                        break;
+                    }
+                    case "playback_state":
+                    {
+                        var domain = DebugParams.GetString(parameters, "domain") ?? "music";
+                        if (!string.Equals(domain, "music", StringComparison.OrdinalIgnoreCase) &&
+                            !string.Equals(domain, "film", StringComparison.OrdinalIgnoreCase))
+                            throw DebugApiException.InvalidArgument($"Unsupported playback_state domain: '{domain}' (expected 'music' or 'film').");
+                        var wantedState = DebugParams.GetString(parameters, "state") ?? "playing";
+                        var pb = await GetPlaybackSnapshotOnUiAsync(cancellationToken);
+                        snapshot = pb.Payload;
+                        JsonElement? domObj = string.Equals(domain, "music", StringComparison.OrdinalIgnoreCase) ? pb.Music : pb.Film;
+                        if (domObj is { ValueKind: JsonValueKind.Object } obj &&
+                            obj.TryGetProperty("state", out var st) && string.Equals(st.GetString(), wantedState, StringComparison.OrdinalIgnoreCase))
+                        { matched = true; }
+                        break;
+                    }
+                    case "dialog":
+                    {
+                        bool wantOpen = DebugParams.GetBool(parameters, "open") ?? true;
+                        bool isOpen = shell.IsAnyModalOpen;
+                        if (isOpen == wantOpen) { matched = true; snapshot = BuildUiStateOnUi(); }
+                        break;
+                    }
+                    default:
+                        throw DebugApiException.InvalidArgument($"Unsupported wait condition: '{condition}'.");
                 }
-                case "row_count":
-                {
-                    int minRows = DebugParams.GetInt(parameters, "minRows") ?? 1;
-                    var content = await GetUiContentAsync(Math.Max(200, minRows), false, cancellationToken);
-                    var json = JsonSerializer.SerializeToElement(content);
-                    if (json.TryGetProperty("rows", out var rows) && rows.ValueKind == JsonValueKind.Array && rows.GetArrayLength() >= minRows)
-                    { matched = true; snapshot = new { rows = rows.GetArrayLength() }; }
-                    break;
-                }
-                case "playback_state":
-                {
-                    var domain = DebugParams.GetString(parameters, "domain") ?? "music";
-                    if (!string.Equals(domain, "music", StringComparison.OrdinalIgnoreCase) &&
-                        !string.Equals(domain, "film", StringComparison.OrdinalIgnoreCase))
-                        throw DebugApiException.InvalidArgument($"Unsupported playback_state domain: '{domain}' (expected 'music' or 'film').");
-                    var wantedState = DebugParams.GetString(parameters, "state") ?? "playing";
-                    var pb = await GetPlaybackSnapshotOnUiAsync(cancellationToken);
-                    snapshot = pb.Payload;
-                    JsonElement? domObj = string.Equals(domain, "music", StringComparison.OrdinalIgnoreCase) ? pb.Music : pb.Film;
-                    if (domObj is { ValueKind: JsonValueKind.Object } obj &&
-                        obj.TryGetProperty("state", out var st) && string.Equals(st.GetString(), wantedState, StringComparison.OrdinalIgnoreCase))
-                    { matched = true; }
-                    break;
-                }
-                case "dialog":
-                {
-                    bool wantOpen = DebugParams.GetBool(parameters, "open") ?? true;
-                    bool isOpen = shell.IsAnyModalOpen;
-                    if (isOpen == wantOpen) { matched = true; snapshot = BuildUiStateOnUi(); }
-                    break;
-                }
-                default:
-                    throw DebugApiException.InvalidArgument($"Unsupported wait condition: '{condition}'.");
+                if (matched) return new { matched = true, condition = normalized, snapshot };
+                if (waitToken.IsCancellationRequested)
+                    throw DebugApiException.Timeout($"Timed out waiting for condition '{normalized}' after {timeoutMs}ms.",
+                        snapshot is not null ? new { lastSnapshot = snapshot } : null);
+
+                var waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                Volatile.Write(ref activeWaiter, waiter);
+                using var registration = waitToken.Register(() => waiter.TrySetResult());
+                await waiter.Task;
+                Volatile.Write(ref activeWaiter, null);
             }
-            if (matched) return new { matched = true, condition = normalized, snapshot };
-            if (Stopwatch.GetTimestamp() >= deadline)
-                throw DebugApiException.Timeout($"Timed out waiting for condition '{normalized}' after {timeoutMs}ms.",
-                    snapshot is not null ? new { lastSnapshot = snapshot } : null);
-            await Task.Delay(100, cancellationToken);
+        }
+        finally
+        {
+            Volatile.Write(ref activeWaiter, null);
+            shell.State.PropertyChanged -= OnPropertyChanged;
+            shell.PresentationChanged -= OnEvent;
+            shell.ModalHostElement.OpenStateChanged -= OnEvent;
+            shell.NoticesElement.NoticesChanged -= OnEvent;
+            Artwork.ArtworkImage.DebugStateChanged -= OnEvent;
+            shell.Root.LayoutUpdated -= OnLayout;
+            foreach (var session in shell.Sessions)
+                session.Module.PropertyChanged -= OnPropertyChanged;
+        }
+    }
+
+    private static async Task WatchLogsAsync(IDebugLogger logger, string category, Action signal, CancellationToken token)
+    {
+        long seq = logger.CurrentSeq;
+        while (!token.IsCancellationRequested)
+        {
+            try
+            {
+                var ev = await logger.WaitForEventAsync(category, null, null, seq, token).ConfigureAwait(false);
+                if (ev is { ValueKind: JsonValueKind.Object } obj &&
+                    obj.TryGetProperty("seq", out var seqProp) && seqProp.TryGetInt64(out long nextSeq))
+                    seq = Math.Max(seq, nextSeq);
+                else
+                    seq = Math.Max(seq, logger.CurrentSeq);
+                signal();
+            }
+            catch (OperationCanceledException) { break; }
+            catch { break; }
         }
     }
 }

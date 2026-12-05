@@ -168,6 +168,7 @@ open class SettingsListViewController: PageViewController, UITableViewDelegate {
 
     private var projection = IndexedDiffableProjection<String, String, ProjectedRow>()
     private var dataSource: DataSource!
+    private var themeables = ThemeableRegistry()
 
     private final class DataSource: UITableViewDiffableDataSource<String, String> {
         weak var owner: SettingsListViewController?
@@ -323,8 +324,8 @@ open class SettingsListViewController: PageViewController, UITableViewDelegate {
         super.applyTheme()
         guard isViewLoaded else { return }
         table.separatorColor = UIColor(usesSettingsColors ? theme.settings.separator : theme.border)
+        themeables.apply(theme)
         reconfigureVisibleRows()
-        refreshVisibleHeaders()
     }
 
     public func reconfigureVisibleRows() {
@@ -369,7 +370,11 @@ open class SettingsListViewController: PageViewController, UITableViewDelegate {
 
     public func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
         guard section < currentSections.count else { return nil }
-        return table.viewForHeader(in: section, title: currentSections[section].title, theme: theme)
+        let header = table.viewForHeader(in: section, title: currentSections[section].title, theme: theme)
+        if let themeable = header as? any PageThemeable {
+            themeables.register(themeable)
+        }
+        return header
     }
 
     public func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {

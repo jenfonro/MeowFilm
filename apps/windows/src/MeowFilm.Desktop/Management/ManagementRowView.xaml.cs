@@ -7,6 +7,7 @@ namespace MeowFilm.Desktop;
 public sealed partial class ManagementRowView : Grid
 {
     private readonly List<FrameworkElement> customElements = [];
+    private ContentPresenter? templatePresenter;
     private ManagementList? owner;
     private ManagementRowState? state;
     private ManagementRow? renderedRow;
@@ -58,6 +59,12 @@ public sealed partial class ManagementRowView : Grid
     {
         for (int i = 0; i < customElements.Count; i++) Children.Remove(customElements[i]);
         customElements.Clear();
+        if (templatePresenter is not null)
+        {
+            Children.Remove(templatePresenter);
+            templatePresenter.Content = null;
+            templatePresenter = null;
+        }
     }
 
     private void SetDefaultVisible(bool visible)
@@ -77,19 +84,39 @@ public sealed partial class ManagementRowView : Grid
         var row = state.Row;
         var before = renderedRow; renderedRow = row;
         if (before is null || before.Title != row.Title) AutomationProperties.SetName(RowCheck, "选择 " + row.Title);
-        bool custom = row.Cells is not null;
-        object identity = row.CellsIdentity ?? row;
+        bool useTemplate = owner?.RowTemplate is not null && row.Item is not null;
+        bool custom = row.Cells is not null || useTemplate;
+        object identity = row.CellsIdentity ?? row.Item ?? row;
         if (custom != customCells || custom && !ReferenceEquals(cellsIdentity, identity))
         {
             ClearCustomCells();
             detailFailed = null;
             customCells = custom; cellsIdentity = identity;
         }
-        if (custom)
+        if (useTemplate)
+        {
+            SetDefaultVisible(false);
+            if (templatePresenter is null)
+            {
+                templatePresenter = new ContentPresenter
+                {
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                SetColumn(templatePresenter, 1);
+                if (ColumnDefinitions.Count > 2)
+                    SetColumnSpan(templatePresenter, ColumnDefinitions.Count - 1);
+                Children.Add(templatePresenter);
+            }
+            templatePresenter.ContentTemplate = owner!.RowTemplate;
+            templatePresenter.Content = row.Item;
+            return;
+        }
+        if (row.Cells is not null)
         {
             SetDefaultVisible(false);
             if (customElements.Count > 0) return;
-            var cells = row.Cells!();
+            var cells = row.Cells();
             if (cells.Count != ColumnDefinitions.Count - 1) throw new InvalidOperationException("Management row cells must match its columns.");
             for (int index = 0; index < cells.Count; index++)
             {

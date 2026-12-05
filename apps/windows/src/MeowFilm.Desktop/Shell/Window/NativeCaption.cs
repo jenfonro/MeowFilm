@@ -12,23 +12,17 @@ namespace MeowFilm.Desktop;
 /// </summary>
 internal sealed class NativeCaption : IDisposable
 {
-    private const uint SwpNoZOrder = 0x0004;
-    private const uint SwpNoActivate = 0x0010;
-    private const uint SwpHideWindow = 0x0080;
-
     private readonly DesktopWindow window;
     private readonly FrameworkElement titleBar;
     private readonly Func<bool> isHeaderCovered;
+    private readonly Func<bool> isModalOpen;
     private readonly FrameworkElement[] headerControls;
     private readonly FrameworkElement[] overlayControls;
-    private readonly List<IDisposable> visibility = [];
     private readonly InputNonClientPointerSource nonClientInput;
     private XamlRoot? root;
     private bool queued, disposed;
 
-    private RectInt32[] topBorderRegions = [];
-    private RectInt32[] captionRegions = [];
-    private RectInt32[] passthroughRegions = [];
+    private RectInt32[]? topBorderRegions, captionRegions, passthroughRegions;
     private PassthroughControlSnapshot[] passthroughControls = [];
     private int captionHeightPx;
     private int resizeBorderPx = 6;
@@ -43,12 +37,14 @@ internal sealed class NativeCaption : IDisposable
         DesktopWindow window,
         FrameworkElement titleBar,
         Func<bool> isHeaderCovered,
+        Func<bool> isModalOpen,
         FrameworkElement[] headerControls,
         FrameworkElement[] overlayControls)
     {
         this.window = window;
         this.titleBar = titleBar;
         this.isHeaderCovered = isHeaderCovered;
+        this.isModalOpen = isModalOpen;
         this.headerControls = headerControls;
         this.overlayControls = overlayControls;
 
@@ -62,7 +58,6 @@ internal sealed class NativeCaption : IDisposable
         foreach (var control in headerControls.Concat(overlayControls))
         {
             control.SizeChanged += Changed;
-            visibility.Add(DesktopVisual.ObserveVisibility(control, _ => QueueUpdate()));
             if (control is DesktopPageHeader pageHeader)
             {
                 pageHeader.ContributionChanged += HeaderChanged;
@@ -82,7 +77,7 @@ internal sealed class NativeCaption : IDisposable
         Update();
     }
 
-    internal (RectInt32[] Caption, RectInt32[] Passthrough) InspectRegions() => (captionRegions, passthroughRegions);
+    internal (RectInt32[] Caption, RectInt32[] Passthrough) InspectRegions() => (captionRegions ?? [], passthroughRegions ?? []);
 
     internal object InspectDebugState()
     {
@@ -92,7 +87,7 @@ internal sealed class NativeCaption : IDisposable
         return new
         {
             captionHeightPx, resizeBorderPx,
-            isFullSurfaceOpen = isHeaderCovered(),
+            isFullSurfaceOpen = isHeaderCovered() || isModalOpen(),
             captionRects = ToRects(captionRegions),
             passthroughRects = ToRects(passthroughRegions),
             appliedTopBorderRects = ToRects(nonClientInput.GetRegionRects(NonClientRegionKind.TopBorder)),
@@ -135,7 +130,7 @@ internal sealed class NativeCaption : IDisposable
     private void QueueUpdate()
     {
         if (queued || disposed) return;
-        queued = titleBar.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        queued = titleBar.DispatcherQueue.TryEnqueue(() =>
         {
             queued = false;
             if (!disposed) Update();
@@ -155,6 +150,18 @@ internal sealed class NativeCaption : IDisposable
 
         int computedCaptionHeight = Math.Max(1, (int)Math.Ceiling(Math.Max(64d, titleBar.ActualHeight) * scale));
         captionHeightPx = computedCaptionHeight;
+
+        if (isModalOpen())
+        {
+            passthroughControls = [];
+            RectInt32[] fullClient = totalWidthPx > 0 && totalHeightPx > 0
+                ? [new RectInt32(0, 0, totalWidthPx, totalHeightPx)]
+                : [];
+            SyncRegion(NonClientRegionKind.TopBorder, ref topBorderRegions, []);
+            SyncRegion(NonClientRegionKind.Caption, ref captionRegions, []);
+            SyncRegion(NonClientRegionKind.Passthrough, ref passthroughRegions, fullClient);
+            return;
+        }
 
         bool isNormal = window.CachedWindowState == DesktopWindowState.Normal;
         int captionTopPx = isNormal && computedCaptionHeight > resizeBorderPx ? resizeBorderPx : 0;
@@ -205,23 +212,13 @@ internal sealed class NativeCaption : IDisposable
         SyncRegion(NonClientRegionKind.TopBorder, ref topBorderRegions, nextTopBorder);
         SyncRegion(NonClientRegionKind.Caption, ref captionRegions, nextCaption);
         SyncRegion(NonClientRegionKind.Passthrough, ref passthroughRegions, nextPassthrough.ToArray());
-
-        // Windows App SDK shrinks the InputNonClientPointerSource child HWND to the caption strip's
-        // bounding box; matching the full client rect prevents window-picker tools from snapping a 64px bar.
-        nint ncHwnd = NativeWin32.FindWindowEx(window.Handle, 0, "InputNonClientPointerSource", null);
-        if (ncHwnd != 0 && totalWidthPx > 0 && totalHeightPx > 0)
-            NativeWin32.SetWindowPos(ncHwnd, 0, 0, 0, totalWidthPx, totalHeightPx, SwpNoActivate | SwpNoZOrder);
-        nint reunionHwnd = NativeWin32.FindWindowEx(window.Handle, 0, "ReunionWindowingCaptionControls", null);
-        if (reunionHwnd != 0)
-            NativeWin32.SetWindowPos(reunionHwnd, 0, 0, 0, 0, 0, SwpHideWindow | SwpNoActivate | SwpNoZOrder);
     }
 
-    private void SyncRegion(NonClientRegionKind kind, ref RectInt32[] current, RectInt32[] next)
+    private void SyncRegion(NonClientRegionKind kind, ref RectInt32[]? current, RectInt32[] next)
     {
-        if (current.SequenceEqual(next)) return;
+        if (current is not null && current.SequenceEqual(next)) return;
         current = next;
-        if (next.Length == 0) nonClientInput.ClearRegionRects(kind);
-        else nonClientInput.SetRegionRects(kind, next);
+        nonClientInput.SetRegionRects(kind, next);
     }
 
     private static IEnumerable<FrameworkElement> ResolveInteractiveTargets(FrameworkElement rootControl) => rootControl switch
@@ -247,8 +244,6 @@ internal sealed class NativeCaption : IDisposable
                 pageHeader.InteractiveRegionsChanged -= HeaderChanged;
             }
         }
-        foreach (var observation in visibility) observation.Dispose();
-        visibility.Clear();
         if (root is not null) root.Changed -= RootChanged;
         nonClientInput.ClearRegionRects(NonClientRegionKind.TopBorder);
         nonClientInput.ClearRegionRects(NonClientRegionKind.Caption);

@@ -23,6 +23,7 @@ public struct PageNoticeItem {
 @MainActor
 public protocol PageNoticeHost: AnyObject {
     func enqueueNotice(_ item: PageNoticeItem)
+    func clearNotice(key: String)
 }
 
 /// Persistent error-source deduplicator and notice dispatcher for `PageViewController`.
@@ -32,6 +33,7 @@ final class PageFeedbackQueue {
 
     func enqueueError(
         _ message: String?,
+        key: String? = nil,
         sourceKey: String? = nil,
         retry: (@MainActor () -> Void)? = nil,
         acknowledged: (@MainActor () -> Void)? = nil,
@@ -45,12 +47,13 @@ final class PageFeedbackQueue {
                 action()
             }
         }
-        host.enqueueNotice(PageNoticeItem(key: "e:\(text)", text: text, retry: wrappedRetry, acknowledged: acknowledged))
+        host.enqueueNotice(PageNoticeItem(key: key ?? "e:\(text)", text: text, retry: wrappedRetry, acknowledged: acknowledged))
     }
 
     func enqueueNotice(
         title: String,
         message: String? = nil,
+        key: String? = nil,
         acknowledged: (@MainActor () -> Void)? = nil,
         presenter: PageViewController
     ) {
@@ -59,7 +62,11 @@ final class PageFeedbackQueue {
         let m = message?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let text = (m.isEmpty || m == t) ? t : ((t.isEmpty || t == "错误") ? m : "\(t)：\(m)")
         guard !text.isEmpty else { return }
-        host.enqueueNotice(PageNoticeItem(key: "n:\(text)", text: text, acknowledged: acknowledged))
+        host.enqueueNotice(PageNoticeItem(key: key ?? "n:\(text)", text: text, acknowledged: acknowledged))
+    }
+
+    func clearNotice(key: String, presenter: PageViewController) {
+        presenter.noticeHost?.clearNotice(key: key)
     }
 
     func syncErrorSource(
@@ -92,6 +99,7 @@ public final class PageNoticeBannerView: UIView, PageThemeable {
     private var queue: [PageNoticeItem] = []
     private var current: PageNoticeItem?
     private var dismissTask: Task<Void, Never>?
+    private var currentTheme: PageTheme?
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
@@ -135,6 +143,13 @@ public final class PageNoticeBannerView: UIView, PageThemeable {
             row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
         ])
         addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(dismissTapped)))
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (banner: PageNoticeBannerView, _) in
+            guard let base = banner.currentTheme else { return }
+            let isDark = banner.traitCollection.userInterfaceStyle == .dark
+            if base.dark != isDark {
+                banner.applyTheme(PageTheme(colors: base.palette, dark: isDark))
+            }
+        }
     }
 
     @available(*, unavailable)
@@ -149,6 +164,7 @@ public final class PageNoticeBannerView: UIView, PageThemeable {
     }
 
     public func applyTheme(_ theme: PageTheme) {
+        currentTheme = theme
         let s = theme.settings
         backgroundColor = UIColor(s.surface)
         layer.borderColor = UIColor(s.border).cgColor
@@ -160,6 +176,13 @@ public final class PageNoticeBannerView: UIView, PageThemeable {
         if current?.key == item.key || queue.contains(where: { $0.key == item.key }) { return }
         queue.append(item)
         if current == nil { presentNext() }
+    }
+
+    public func clearNotice(key: String) {
+        queue.removeAll { $0.key == key }
+        if current?.key == key {
+            settle(runRetry: false)
+        }
     }
 
     @objc private func dismissTapped() { settle(runRetry: false) }

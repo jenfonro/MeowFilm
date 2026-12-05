@@ -152,8 +152,7 @@ extension NativeMusicService {
             audioCacheAcceptedFact(fact)
             if recordPlay {
                 let song = try self.song(.init(kind: .queue, id: current.occurrence), read())
-                await presentationCache?.played(songID: song.songID,
-                    artwork: MusicModel.artworkURL(song.coverURL), confirmedAt: now())
+                await presentationCache?.played(songID: song.songID, confirmedAt: now())
             }
         }
         return accepted

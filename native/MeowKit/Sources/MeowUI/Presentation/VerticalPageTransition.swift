@@ -9,14 +9,13 @@ public final class VerticalPageTransition: NSObject, UIViewControllerTransitioni
 {
     public enum Edge { case top, bottom }
     public let edgeGesture = UIScreenEdgePanGestureRecognizer()
-    public var onTransitionEnded: ((_ presenting: Bool, _ completed: Bool) -> Void)?
-    public var isTransitioning: Bool { animation != nil || interaction != nil }
-    private weak var controller: UIViewController?
+    public var onTransitionEnded: ((_ presenting: Bool, _ completed: Bool) -> Void)? {
+        get { driver.onTransitionEnded }
+        set { driver.onTransitionEnded = newValue }
+    }
+    public var isTransitioning: Bool { driver.isTransitioning }
     private let edge: Edge
-    private var animation: SlideModalAnimator?
-    private var interaction: UIPercentDrivenInteractiveTransition?
-    private var interactionEnding = false
-    private var foregroundObserver: NSObjectProtocol?
+    private let driver = InteractiveModalDriver()
 
     public init(edge: Edge) {
         self.edge = edge
@@ -24,7 +23,7 @@ public final class VerticalPageTransition: NSObject, UIViewControllerTransitioni
     }
 
     public func installEdgeDismissal(on controller: UIViewController) {
-        self.controller = controller
+        driver.install(on: controller)
         edgeGesture.edges = .left
         edgeGesture.delegate = self
         edgeGesture.removeTarget(self, action: #selector(edgePanned))
@@ -32,28 +31,14 @@ public final class VerticalPageTransition: NSObject, UIViewControllerTransitioni
         if edgeGesture.view !== controller.view {
             controller.view.addGestureRecognizer(edgeGesture)
         }
-        guard foregroundObserver == nil else { return }
-        foregroundObserver = NotificationCenter.default.addObserver(
-            forName: UIApplication.willResignActiveNotification, object: nil, queue: .main
-        ) { [weak self] _ in MainActor.assumeIsolated { self?.cancelInteractiveDismissal() } }
     }
 
     public func cancelInteractiveDismissal() {
-        guard interaction != nil else { return }
-        if animation == nil && controller?.transitionCoordinator == nil && controller?.isBeingDismissed != true {
-            interaction = nil
-            interactionEnding = false
-            return
-        }
-        guard !interactionEnding else { return }
-        interactionEnding = true
-        interaction?.cancel()
+        driver.cancel()
     }
 
     public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        guard let controller, !isTransitioning, !controller.isBeingPresented, !controller.isBeingDismissed,
-              controller.presentingViewController != nil, controller.presentedViewController == nil,
-              controller.view.window != nil else { return false }
+        guard driver.canDismiss, let controller = driver.controller else { return false }
         let velocity = edgeGesture.velocity(in: controller.view.window)
         return velocity.x > abs(velocity.y)
     }
@@ -70,7 +55,7 @@ public final class VerticalPageTransition: NSObject, UIViewControllerTransitioni
     }
 
     public func interactionControllerForDismissal(using animator: UIViewControllerAnimatedTransitioning)
-        -> UIViewControllerInteractiveTransitioning? { interaction }
+        -> UIViewControllerInteractiveTransitioning? { driver.interaction }
 
     public func presentationController(forPresented presented: UIViewController,
                                        presenting: UIViewController?, source: UIViewController)
@@ -80,58 +65,32 @@ public final class VerticalPageTransition: NSObject, UIViewControllerTransitioni
 
     private func makeAnimator(presenting: Bool) -> SlideModalAnimator {
         let edgeIsTop = edge == .top
-        let value = SlideModalAnimator(
+        return driver.makeAnimator(
             presenting: presenting,
-            interactive: !presenting && interaction != nil,
             duration: 0.38,
-            resetToContainerBounds: true,
-            offscreenOffset: { _, containerBounds in
-                containerBounds.height * (edgeIsTop ? -1 : 1)
-            }
-        ) { [weak self] completed in
-            self?.animation = nil
-            self?.interaction = nil
-            self?.interactionEnding = false
-            self?.onTransitionEnded?(presenting, completed)
+            resetToContainerBounds: true
+        ) { _, containerBounds in
+            containerBounds.height * (edgeIsTop ? -1 : 1)
         }
-        animation = value
-        return value
     }
 
     @objc private func edgePanned(_ pan: UIScreenEdgePanGestureRecognizer) {
-        guard let controller else { return }
+        guard let controller = driver.controller else { return }
         let width = max(1, controller.view.bounds.width)
         let fraction = min(1, max(0, pan.translation(in: controller.view.window).x / width))
         switch pan.state {
         case .began:
-            guard !isTransitioning else { return }
-            let value = UIPercentDrivenInteractiveTransition()
-            value.completionCurve = .easeOut
-            interaction = value
-            interactionEnding = false
-            controller.dismiss(animated: true)
+            _ = driver.beginDismissal()
         case .changed:
-            if !interactionEnding { interaction?.update(fraction) }
+            driver.update(progress: fraction)
         case .ended:
-            guard interaction != nil, !interactionEnding else { return }
-            if animation == nil && controller.transitionCoordinator == nil && !controller.isBeingDismissed {
-                interaction = nil
-                interactionEnding = false
-                return
-            }
-            interactionEnding = true
             let velocity = pan.velocity(in: controller.view.window).x
-            if fraction + velocity / width * 0.2 > 0.5 { interaction?.finish() }
-            else { interaction?.cancel() }
+            driver.finishOrCancel(shouldFinish: fraction + velocity / width * 0.2 > 0.5)
         case .cancelled, .failed:
             cancelInteractiveDismissal()
         default:
             break
         }
-    }
-
-    deinit {
-        if let foregroundObserver { NotificationCenter.default.removeObserver(foregroundObserver) }
     }
 }
 

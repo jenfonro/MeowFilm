@@ -46,7 +46,6 @@
   </Grid.Resources>
   <Grid x:Name="PresentationSurface" SizeChanged="OnPresentationSizeChanged">
    <Border x:Name="ApplicationBackground" Background="{ThemeResource MeowFilm.Brush.AppBackground}" IsHitTestVisible="False"/>
-   <ContentControl x:Name="RootInteractionGate" IsTabStop="False" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
    <Grid x:Name="RootLayout" TabFocusNavigation="Cycle">
     <Grid.RowDefinitions><RowDefinition Height="64"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
     <Grid.ColumnDefinitions><ColumnDefinition Width="216"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
@@ -107,18 +106,14 @@
       </local:DesktopPageHeader.Navigation>
       <local:DesktopPageHeader.Center>
        <Grid x:Name="SearchInput" MaxWidth="430" Height="34" VerticalAlignment="Center">
-        <TextBox x:Name="SearchBox" MinWidth="0" Height="34" MinHeight="34" Padding="36,0,52,0" FontSize="12" Style="{StaticResource MeowFilm.TextBox}" TextChanged="OnSearchTextChanged" KeyDown="OnSearchKeyDown" TextCompositionStarted="OnSearchCompositionStarted" TextCompositionEnded="OnSearchCompositionEnded" AutomationProperties.Name="搜索" AutomationProperties.AcceleratorKey="Ctrl+K"/>
+        <TextBox x:Name="SearchBox" MinWidth="0" Height="34" MinHeight="34" Padding="36,0,12,0" FontSize="12" Style="{StaticResource MeowFilm.TextBox}" TextChanged="OnSearchTextChanged" KeyDown="OnSearchKeyDown" TextCompositionStarted="OnSearchCompositionStarted" TextCompositionEnded="OnSearchCompositionEnded" AutomationProperties.Name="搜索" AutomationProperties.AcceleratorKey="Ctrl+K"/>
         <local:ShellSearchScope x:Name="SearchTargetPicker" Width="92" Height="28" MinHeight="0" Padding="0" Template="{StaticResource SearchScopeTemplate}" Foreground="{ThemeResource MeowFilm.Brush.Text}" FontSize="12" Margin="1,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Center" Visibility="Collapsed" Background="Transparent" BorderThickness="0" AutomationProperties.Name="搜索目标"/>
         <FontIcon Glyph="&#xE721;" FontSize="14" Width="28" Margin="1,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Center" Foreground="{ThemeResource MeowFilm.Brush.Muted}" IsHitTestVisible="False"/>
         <Border x:Name="SearchDivider" Width="1" Height="16" Background="{ThemeResource MeowFilm.Brush.Border}" Margin="94,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Center" Visibility="Collapsed"/>
-        <TextBlock Text="Ctrl K" FontSize="11" Foreground="{ThemeResource MeowFilm.Brush.Muted}" Margin="0,0,12,0" HorizontalAlignment="Right" VerticalAlignment="Center" IsHitTestVisible="False"/>
        </Grid>
       </local:DesktopPageHeader.Center>
      </local:DesktopPageHeader>
      <StackPanel x:Name="CaptionBar" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-      <Button x:Name="NotificationButton" Style="{StaticResource MeowFilm.CaptionButton}" IsEnabled="{x:Bind State.IsInteractive,Mode=OneWay}" AutomationProperties.Name="通知">
-       <Path Data="M5,17 L19,17 17,14 17,9 A5,5 0 0 0 7,9 L7,14 Z M10,20 L14,20" Width="14" Height="16" Stretch="Uniform" StrokeThickness="1.5" StrokeLineJoin="Round" Stroke="{x:Bind NotificationButton.Foreground,Mode=OneWay}"/>
-      </Button>
       <Button x:Name="SettingsButton" Style="{StaticResource MeowFilm.CaptionButton}" FontSize="17" Content="&#xE713;" IsEnabled="{x:Bind State.IsInteractive,Mode=OneWay}" Click="OnSettingsClick" AutomationProperties.Name="设置"/>
      </StackPanel>
     </Grid>
@@ -141,29 +136,14 @@
      <Button x:Name="MaximizeCaptionButton" Style="{StaticResource MeowFilm.WindowCaptionButton}" Content="&#xE922;" Click="OnMaximizeCaptionClick" AutomationProperties.Name="最大化"/>
      <Button x:Name="CloseCaptionButton" Style="{StaticResource MeowFilm.WindowCaptionCloseButton}" Content="&#xE8BB;" Click="OnCloseCaptionClick" AutomationProperties.Name="关闭"/>
     </StackPanel>
-    <local:DesktopModalHost x:Name="ChannelDialogHost" Style="{StaticResource MeowFilm.DialogHost}" Grid.RowSpan="3" Grid.ColumnSpan="2" Canvas.ZIndex="40"/>
     <Border x:Name="PlayerFrame" Grid.Row="2" Grid.ColumnSpan="2" Visibility="Collapsed">
      <ContentControl x:Name="PlayerHost" IsEnabled="{x:Bind State.IsInteractive,Mode=OneWay}" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsTabStop="False"/>
     </Border>
    </Grid>
-   </ContentControl>
-   <local:DesktopModalHost x:Name="SystemDialogHost" Style="{StaticResource MeowFilm.DialogHost}" Canvas.ZIndex="90"/>
-   <ContentControl x:Name="NotificationInteractionGate" Canvas.ZIndex="100" IsTabStop="False" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
-   <StackPanel x:Name="NotificationOverlay" HorizontalAlignment="Center" VerticalAlignment="Top" MaxWidth="460" Margin="24,16,24,16">
-    <Border x:Name="StatusPanel" Style="{StaticResource MeowFilm.FloatingSurface}" HorizontalAlignment="Center" Translation="0,0,16" Margin="0,0,0,8" Padding="14,10" CornerRadius="10" Visibility="Collapsed">
-     <Border.RenderTransform><TranslateTransform x:Name="StatusPanelTransform"/></Border.RenderTransform>
-     <Border.Shadow><ThemeShadow/></Border.Shadow>
-     <Grid ColumnSpacing="12"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-      <TextBlock x:Name="StatusText" Text="{x:Bind State.Status,Mode=OneWay}" TextWrapping="Wrap" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
-      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
-       <Button Content="重试" Click="OnRetryClick" AutomationProperties.Name="重试" Visibility="{x:Bind State.CanRetry,Mode=OneWay}"/>
-       <Button Style="{StaticResource MeowFilm.IconButton}" Content="&#xE711;" Click="OnDismissStatusClick" AutomationProperties.Name="关闭状态" Visibility="{x:Bind State.CanDismiss,Mode=OneWay}"/>
-      </StackPanel>
-     </Grid>
-    </Border>
+   <local:DesktopModalHost x:Name="ModalHost" Style="{StaticResource MeowFilm.DialogHost}" Canvas.ZIndex="90"/>
+   <StackPanel x:Name="NotificationOverlay" Canvas.ZIndex="100" HorizontalAlignment="Center" VerticalAlignment="Top" MaxWidth="460" Margin="24,16,24,16">
     <local:NoticeStack x:Name="Notices"/>
    </StackPanel>
-   </ContentControl>
   </Grid>
  </Grid>
 </local:DesktopWindow>

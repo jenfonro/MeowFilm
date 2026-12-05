@@ -6,7 +6,7 @@ using Microsoft.UI.Xaml.Media;
 
 namespace MeowFilm.Desktop;
 
-internal sealed record DesktopHeaderActionItem(long Generation, DesktopHeaderAction Action) : INotifyPropertyChanged
+internal sealed record DesktopHeaderActionItem(object Presentation, DesktopHeaderAction Action) : INotifyPropertyChanged
 {
     private bool isEnabled = Action.IsEnabled;
 
@@ -39,7 +39,6 @@ public partial class DesktopPageHeader : UserControl
     private Presentation? presentation;
     private EventHandler? headerChanged;
     private CancellationTokenSource? lifetime;
-    private long generation;
 
     public DesktopPageHeader()
     {
@@ -119,13 +118,13 @@ public partial class DesktopPageHeader : UserControl
     private void StartPresentation()
     {
         lifetime = new CancellationTokenSource();
-        var currentGeneration = ++generation;
-        if (presentation?.Source is not { } source) return;
+        var active = presentation;
+        if (active?.Source is not { } source) return;
         headerChanged = (_, _) =>
         {
             DispatcherQueue.TryEnqueue(() =>
             {
-                if (lifetime is null || generation != currentGeneration || !ReferenceEquals(presentation?.Source, source)) return;
+                if (lifetime is null || !ReferenceEquals(presentation, active)) return;
                 try { Refresh(); }
                 catch (Exception) { OperationFailed?.Invoke(this, EventArgs.Empty); }
             });
@@ -160,7 +159,7 @@ public partial class DesktopPageHeader : UserControl
         for (var index = 0; sameActions && index < actions.Count; index++)
         {
             var action = index < sourceActions.Count ? sourceActions[index] : additionalActions[index - sourceActions.Count];
-            sameActions = actions[index].Generation == generation && ReferenceEquals(actions[index].Action, action);
+            sameActions = ReferenceEquals(actions[index].Presentation, current) && ReferenceEquals(actions[index].Action, action);
         }
         if (sameActions)
         {
@@ -170,9 +169,9 @@ public partial class DesktopPageHeader : UserControl
         {
             actions.Clear();
             foreach (var action in sourceActions)
-                actions.Add(new(generation, action));
+                actions.Add(new(current, action));
             foreach (var action in additionalActions)
-                actions.Add(new(generation, action));
+                actions.Add(new(current, action));
         }
         TrailingHeader.Visibility = !leading && slot is not null || actions.Count > 0
             ? Visibility.Visible : Visibility.Collapsed;
@@ -191,20 +190,18 @@ public partial class DesktopPageHeader : UserControl
         LeadingSlot.Content = TrailingSlot.Content = null;
         LeadingSlot.Visibility = TrailingSlot.Visibility = TrailingHeader.Visibility = Heading.Visibility = Visibility.Collapsed;
         Contribution = null;
-        if (previous is not null) _ = CancelAsync(previous);
-    }
-
-    private static async Task CancelAsync(CancellationTokenSource source)
-    {
-        try { await source.CancelAsync(); }
-        catch (Exception) { /* Contributor cancellation failures cannot reopen a retired presentation. */ }
-        finally { source.Dispose(); }
+        if (previous is not null)
+        {
+            try { previous.Cancel(); }
+            catch (Exception) { /* Contributor cancellation failures cannot reopen a retired presentation. */ }
+            finally { previous.Dispose(); }
+        }
     }
 
     private async void OnActionClick(object sender, RoutedEventArgs e)
     {
         if (!IsEnabled || sender is not Button { Tag: DesktopHeaderActionItem item } ||
-            lifetime is not { } current || item.Generation != generation ||
+            lifetime is not { } current || !ReferenceEquals(presentation, item.Presentation) ||
             !actions.Any(action => ReferenceEquals(action, item))) return;
         var token = current.Token;
         try
@@ -230,6 +227,6 @@ public partial class DesktopPageHeader : UserControl
             }
         }
 
-        bool IsCurrent() => ReferenceEquals(lifetime, current) && generation == item.Generation;
+        bool IsCurrent() => ReferenceEquals(lifetime, current) && ReferenceEquals(presentation, item.Presentation);
     }
 }

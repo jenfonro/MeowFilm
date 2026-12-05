@@ -21,12 +21,18 @@
       <Grid.ColumnDefinitions>
        <ColumnDefinition Width="*"/>
        <ColumnDefinition Width="Auto"/>
+       <ColumnDefinition Width="Auto"/>
       </Grid.ColumnDefinitions>
-      <TextBlock Text="{x:Bind Message}" TextWrapping="Wrap" VerticalAlignment="Center"
-                 Foreground="{ThemeResource MeowFilm.Brush.Text}" AutomationProperties.LiveSetting="Polite"/>
-      <Button Grid.Column="1" Style="{StaticResource MeowFilm.IconButton}" Content="&#xE711;"
+      <TextBlock x:Name="MessageText" Text="{x:Bind Message,Mode=OneWay}" TextWrapping="Wrap" VerticalAlignment="Center"
+                 Foreground="{ThemeResource MeowFilm.Brush.Text}" AutomationProperties.LiveSetting="Polite"
+                 Loaded="OnMessageTextLoaded"/>
+      <Button Grid.Column="1" Style="{StaticResource MeowFilm.QuietButton}" Content="{x:Bind ActionText,Mode=OneWay}"
+              Height="30" MinHeight="30" Padding="10,0" Margin="4,0,0,0" VerticalAlignment="Center"
+              Visibility="{x:Bind ActionVisibility,Mode=OneWay}" Click="OnActionClick"
+              AutomationProperties.Name="{x:Bind ActionText,Mode=OneWay}"/>
+      <Button Grid.Column="2" Style="{StaticResource MeowFilm.IconButton}" Content="&#xE711;"
               Width="30" Height="30" MinWidth="30" MinHeight="30" Padding="0" VerticalAlignment="Center"
-              Visibility="{x:Bind DismissVisibility}" Click="OnDismissClick"
+              Visibility="{x:Bind DismissVisibility,Mode=OneWay}" Click="OnDismissClick"
               AutomationProperties.Name="关闭通知"/>
      </Grid>
     </Border>

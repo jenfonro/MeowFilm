@@ -63,7 +63,6 @@ public sealed partial class ShellWindow
         _modules.ResetPageNavigation();
         _modules.RetryPlan = null; _retryPage = null;
         Volatile.Write(ref _currentPage, session);
-        var generation = _modules.IncrementGeneration();
         var navigationOwner = navigation?.Session ?? CurrentSession ?? Sessions[0];
         var destination = navigation?.Destination ?? new Destination(session.Page.Id, Location: session.Page.Id, PageId: session.Page.Id);
         if (session.Page is IDesktopSearchPage searchPage)
@@ -98,7 +97,7 @@ public sealed partial class ShellWindow
         }
         catch (OperationCanceledException)
         {
-            if (Current()) SetStatus("已取消");
+            if (Current()) SetStatus();
         }
         catch (Exception)
         {
@@ -116,7 +115,7 @@ public sealed partial class ShellWindow
         }
 
         bool Current() => !_isClosing && ReferenceEquals(_pageRequest, request) &&
-            ReferenceEquals(_currentPage, session) && generation == _modules.PresentationGeneration;
+            ReferenceEquals(_currentPage, session);
         async Task ExecuteAsync()
         {
             await session.Gate.WaitAsync(token);
@@ -168,7 +167,6 @@ public sealed partial class ShellWindow
         CancelPageActivation();
         Volatile.Write(ref _currentPage, null);
         DeactivatePage(page);
-        _modules.IncrementGeneration();
         _sidebar.ClearPublicPageSelection();
     }
 

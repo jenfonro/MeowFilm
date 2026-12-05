@@ -63,8 +63,7 @@ open class PageViewController: UIViewController {
     private var themeObservation: AnyCancellable?
     private var observationFactories: [() -> AnyCancellable] = []
     private var subscriptions: [AnyCancellable] = []
-    private var tasks: [UUID: Task<Void, Never>] = [:]
-    private var keyedTaskIDs: [String: UUID] = [:]
+    private let taskScope = KeyedTaskScope()
     private var headerHeight: NSLayoutConstraint?
     private weak var defaultBackButton: PageHeaderButton?
     private var hasOwnHeader = false
@@ -181,13 +180,13 @@ open class PageViewController: UIViewController {
         let presenter = presentingViewController ?? self
         let windowRoot = viewIfLoaded?.window?.rootViewController ?? presenter
         super.dismiss(animated: flag) { [weak windowRoot] in
-            PageViewController.updateModalCoverage(in: windowRoot)
+            PageViewController.reconcileWindowModalCoverage(from: windowRoot)
             completion?()
         }
-        PageViewController.updateModalCoverage(in: windowRoot)
+        PageViewController.reconcileWindowModalCoverage(from: windowRoot)
         if let transition = transitionCoordinator {
             _ = transition.animate(alongsideTransition: nil) { [weak windowRoot] _ in
-                PageViewController.updateModalCoverage(in: windowRoot)
+                PageViewController.reconcileWindowModalCoverage(from: windowRoot)
             }
         }
     }
@@ -419,6 +418,32 @@ open class PageViewController: UIViewController {
 
     // MARK: - Page-Owned Tasks
 
+    public enum LifecycleEvent: Sendable {
+        case navigationDidShow
+        case pageVisibilityChanged
+        case modalChanged
+        case tasksDidSettle
+    }
+
+    private static var lifecycleObservers: [UUID: @MainActor (LifecycleEvent) -> Void] = [:]
+
+    @discardableResult
+    public static func addLifecycleObserver(_ handler: @escaping @MainActor (LifecycleEvent) -> Void) -> UUID {
+        let token = UUID()
+        lifecycleObservers[token] = handler
+        return token
+    }
+
+    public static func removeLifecycleObserver(_ token: UUID) {
+        lifecycleObservers.removeValue(forKey: token)
+    }
+
+    static func postLifecycleEvent(_ event: LifecycleEvent) {
+        for handler in lifecycleObservers.values {
+            handler(event)
+        }
+    }
+
     /// Runs a page-scoped async task cancelled automatically when the page becomes inactive.
     /// Passing a `key` cancels and replaces any previously running task for that same key.
     public func runPageTask(
@@ -426,22 +451,12 @@ open class PageViewController: UIViewController {
         _ operation: @escaping @MainActor () async -> Void
     ) {
         guard isPageActive else { return }
-        if let key, let existingID = keyedTaskIDs.removeValue(forKey: key) {
-            tasks.removeValue(forKey: existingID)?.cancel()
-        }
-        let id = UUID()
-        if let key { keyedTaskIDs[key] = id }
-        tasks[id] = Task { [weak self] in
-            defer {
-                if let self {
-                    self.tasks[id] = nil
-                    if let key, self.keyedTaskIDs[key] == id {
-                        self.keyedTaskIDs[key] = nil
-                    }
-                }
-            }
+        taskScope.run(key: key) { [weak self] in
             guard !Task.isCancelled, self?.isPageActive == true else { return }
             await operation()
+            if let self, self.taskScope.isEmpty {
+                Self.postLifecycleEvent(.tasksDidSettle)
+            }
         }
     }
 
@@ -469,40 +484,39 @@ open class PageViewController: UIViewController {
     }
 
     public func cancelPageTask(key: String) {
-        guard let existingID = keyedTaskIDs.removeValue(forKey: key) else { return }
-        tasks.removeValue(forKey: existingID)?.cancel()
+        taskScope.cancel(key: key)
     }
 
     public func hasActivePageTask(key: String) -> Bool {
-        keyedTaskIDs[key] != nil
+        taskScope.hasActiveTask(key: key)
     }
 
     // MARK: - Unified Feedback & Error-Source Queue
 
     public var canPresentPageAlert: Bool {
-        guard isPageVisible, view.window != nil else { return false }
-        var owner: UIViewController? = self
-        while let current = owner {
-            guard current.presentedViewController == nil,
-                  !current.isBeingPresented, !current.isBeingDismissed,
-                  !current.isMovingToParent, !current.isMovingFromParent else { return false }
-            if let transition = current.transitionCoordinator,
-               transition !== completedAppearanceTransition { return false }
-            owner = current.parent
-        }
+        guard isPageVisible, view.window != nil,
+              presentedViewController == nil,
+              !isBeingPresented, !isBeingDismissed,
+              !isMovingToParent, !isMovingFromParent else { return false }
+        if let transition = transitionCoordinator,
+           transition !== completedAppearanceTransition { return false }
         return true
     }
 
     open weak var noticeHost: (any PageNoticeHost)?
 
-    public func enqueueError(_ message: String?, retry: (@MainActor () -> Void)? = nil,
+    public func enqueueError(_ message: String?, key: String? = nil, retry: (@MainActor () -> Void)? = nil,
                              acknowledged: (@MainActor () -> Void)? = nil) {
-        feedbackQueue.enqueueError(message, retry: retry, acknowledged: acknowledged, presenter: self)
+        feedbackQueue.enqueueError(message, key: key, retry: retry, acknowledged: acknowledged, presenter: self)
     }
 
-    public func enqueueNotice(title: String, message: String? = nil,
+    public func enqueueNotice(title: String, message: String? = nil, key: String? = nil,
                               acknowledged: (@MainActor () -> Void)? = nil) {
-        feedbackQueue.enqueueNotice(title: title, message: message, acknowledged: acknowledged, presenter: self)
+        feedbackQueue.enqueueNotice(title: title, message: message, key: key, acknowledged: acknowledged, presenter: self)
+    }
+
+    open func clearNotice(key: String) {
+        feedbackQueue.clearNotice(key: key, presenter: self)
     }
 
     /// Reconciles a persistent state-backed error source without per-VC shadow dedup fields.
@@ -530,28 +544,33 @@ open class PageViewController: UIViewController {
 
     static func reconcileWindowModalCoverage(from source: UIViewController?) {
         guard let source else { return }
-        var root = source.viewIfLoaded?.window?.rootViewController ?? source
-        while let presenter = root.presentingViewController { root = presenter }
-        while let parent = root.parent { root = parent }
-        updateModalCoverage(in: root)
-    }
-
-    static func updateModalCoverage(in root: UIViewController?, ancestorCovered: Bool = false) {
-        guard let root else { return }
-        let modal = root.presentedViewController
-        let ownsCover = modal != nil && !(modal is UIAlertController) &&
-            modal?.isBeingPresented == false && modal?.isBeingDismissed == false
-        let covered = ancestorCovered || ownsCover
-        if let page = root as? PageViewController, page.modalCovered != covered {
-            page.modalCovered = covered
-            page.updateVisibility()
+        var targets: [PageViewController] = []
+        func collect(_ vc: UIViewController) {
+            if let page = vc as? PageViewController {
+                targets.append(page)
+            }
+            if let nav = vc as? UINavigationController {
+                if let top = nav.topViewController {
+                    collect(top)
+                }
+                return
+            }
+            for child in vc.children {
+                collect(child)
+            }
         }
-        for child in root.children {
-            updateModalCoverage(in: child, ancestorCovered: covered)
+        collect(source)
+        guard !targets.isEmpty else { return }
+        for page in targets {
+            let modal = page.presentedViewController ?? page.navigationController?.presentedViewController
+            let covered = modal != nil && !(modal is UIAlertController) &&
+                modal?.isBeingPresented == false && modal?.isBeingDismissed == false
+            if page.modalCovered != covered {
+                page.modalCovered = covered
+                page.updateVisibility()
+            }
         }
-        if let modal {
-            updateModalCoverage(in: modal, ancestorCovered: false)
-        }
+        postLifecycleEvent(.modalChanged)
     }
 
     // MARK: - Modals & Lifecycle
@@ -566,8 +585,28 @@ open class PageViewController: UIViewController {
         guard canPresentPageAlert else { return false }
         (modal as? PageNavigationController)?.noticeHost = noticeHost
         (modal as? PageViewController)?.noticeHost = noticeHost
-        present(modal, animated: animated, completion: completion)
+        presentedPageModal = modal
+        present(modal, animated: animated) { [weak self] in
+            Self.postLifecycleEvent(.modalChanged)
+            self?.finishAppearance(completion: completion)
+        }
         return modal.presentingViewController != nil || presentedViewController === modal
+    }
+
+    @discardableResult
+    public func presentPageModalSafely(
+        _ modal: UIViewController,
+        animated: Bool = true
+    ) async -> Bool {
+        guard canPresentPageAlert else { return false }
+        return await withCheckedContinuation { continuation in
+            let started = presentPageModal(modal, animated: animated) {
+                continuation.resume(returning: true)
+            }
+            if !started {
+                continuation.resume(returning: false)
+            }
+        }
     }
 
     /// Present a page inside the unified navigation sheet container.
@@ -588,37 +627,58 @@ open class PageViewController: UIViewController {
         return navigation
     }
 
-    /// Dismiss a modal presented by this page. Follow-up work uses its actual
-    /// receipt, including a coordinator UIKit may retain during completion.
+    /// Dismiss a modal presented by this page. Guarantees `completion` is called exactly once
+    /// across all branches (already dismissed, cancelled transition, or released host).
     public func dismissPageModal(_ modal: UIViewController, animated: Bool = true, completion: (() -> Void)? = nil) {
-        guard presentedViewController === modal || presentedPageModal === modal else { return }
+        var remaining = completion
+        let fireOnce: @MainActor () -> Void = {
+            let cb = remaining
+            remaining = nil
+            cb?()
+        }
+        guard presentedViewController === modal || presentedPageModal === modal else {
+            fireOnce()
+            return
+        }
         var transition = modal.transitionCoordinator
         if modal.isBeingPresented, let presentingTransition = transition {
             _ = presentingTransition.animate(alongsideTransition: nil, completion: { [weak self, weak modal] _ in
-                guard let self, let modal else { completion?(); return }
-                self.dismissPageModal(modal, animated: animated, completion: completion)
+                guard let self, let modal else {
+                    fireOnce()
+                    return
+                }
+                self.dismissPageModal(modal, animated: animated, completion: fireOnce)
             })
             return
         }
         if modal.isBeingDismissed, let transition {
             _ = transition.animate(alongsideTransition: nil, completion: { [weak self, weak modal, weak transition] context in
-                guard let self, !context.isCancelled else { return }
-                if presentedPageModal === modal { presentedPageModal = nil }
-                finishAppearance(transition: transition, completion: completion)
+                guard let self else {
+                    fireOnce()
+                    return
+                }
+                if !context.isCancelled {
+                    if self.presentedPageModal === modal { self.presentedPageModal = nil }
+                    self.finishAppearance(transition: transition, completion: fireOnce)
+                } else {
+                    fireOnce()
+                }
             })
             return
         }
         if presentedPageModal === modal { presentedPageModal = nil }
-        // UIKit may invoke an alert action after automatic dismissal has already
-        // removed every presentation link. Its recorded owner still consumes it.
         if presentedViewController !== modal, modal.presentingViewController == nil,
            modal.viewIfLoaded?.window == nil, !modal.isBeingPresented, !modal.isBeingDismissed {
-            finishAppearance(transition: transition, completion: completion)
+            finishAppearance(transition: transition, completion: fireOnce)
             return
         }
         let target: UIViewController = presentedViewController === modal ? self : modal
         target.dismiss(animated: animated) { [weak self] in
-            self?.finishAppearance(transition: transition, completion: completion)
+            if let self {
+                self.finishAppearance(transition: transition, completion: fireOnce)
+            } else {
+                fireOnce()
+            }
         }
         transition = modal.transitionCoordinator ?? transition
     }
@@ -627,6 +687,7 @@ open class PageViewController: UIViewController {
         let visible = contentVisible && foreground && isPageActive && !modalCovered
         guard isPageVisible != visible else { return }
         isPageVisible = visible
+        Self.postLifecycleEvent(.pageVisibilityChanged)
         if visible {
             if themeNeedsUpdate || appliedTheme != theme {
                 applyThemeIfNeeded(force: true)
@@ -641,9 +702,9 @@ open class PageViewController: UIViewController {
 
     private func finishAppearance(transition: (any UIViewControllerTransitionCoordinator)? = nil,
                                   completion: (() -> Void)? = nil) {
-        guard !invalidated else { return }
         if let transition { completedAppearanceTransition = transition }
         completion?()
+        guard !invalidated else { return }
         if canPresentPageAlert {
             pageDidFinishAppearing()
         }
@@ -700,9 +761,7 @@ open class PageViewController: UIViewController {
         themeObservation = nil
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
         observers.removeAll()
-        for task in tasks.values { task.cancel() }
-        tasks.removeAll()
-        keyedTaskIDs.removeAll()
+        taskScope.cancelAll()
         if wasActive { pageDidBecomeInactive() }
     }
 
@@ -714,7 +773,7 @@ open class PageViewController: UIViewController {
             for observer in observers { NotificationCenter.default.removeObserver(observer) }
             themeObservation?.cancel()
             for subscription in subscriptions { subscription.cancel() }
-            for task in tasks.values { task.cancel() }
+            taskScope.cancelAll()
         }
     }
 }

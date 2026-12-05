@@ -28,14 +28,11 @@ public partial class UserDataResetDialog : UserControl, IDesktopDebugModal
         ConfirmChoice.Content = "清除全部数据";
         AutomationProperties.SetName(ConfirmChoice, "清除全部数据");
         ConfirmChoice.IsEnabled = true;
-        FailureNotice.Clear();
+        FailureText.Text = "";
+        FailureText.Visibility = Visibility.Collapsed;
     }
 
-    internal void FocusInitial()
-    {
-        UpdateLayout();
-        CancelChoice.Focus(FocusState.Programmatic);
-    }
+    internal void FocusInitial() => CancelChoice.Focus(FocusState.Programmatic);
 
     internal void SetBusy(string title)
     {
@@ -47,7 +44,8 @@ public partial class UserDataResetDialog : UserControl, IDesktopDebugModal
         ConfirmChoice.Content = "重试清除";
         AutomationProperties.SetName(ConfirmChoice, "重试清除");
         ConfirmChoice.IsEnabled = ExitChoice.IsEnabled = false;
-        FailureNotice.Clear();
+        FailureText.Text = "";
+        FailureText.Visibility = Visibility.Collapsed;
         DialogFocusTarget.Focus(FocusState.Programmatic);
     }
 
@@ -56,7 +54,8 @@ public partial class UserDataResetDialog : UserControl, IDesktopDebugModal
         IsPending = false;
         DialogTitle.Text = "清除未完成";
         ConfirmChoice.IsEnabled = ExitChoice.IsEnabled = true;
-        FailureNotice.Show(this, message, persistent: true);
+        FailureText.Text = message;
+        FailureText.Visibility = Visibility.Visible;
         DialogFocusTarget.Focus(FocusState.Programmatic);
     }
 

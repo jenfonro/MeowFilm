@@ -178,7 +178,14 @@ final class MusicPlaybackControlsView: UIView {
             }
         ]
         setLayout(layout, compatibleWith: traitCollection)
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: MusicPlaybackControlsView, _: UITraitCollection) in
+            view.applyTheme()
+        }
         applyTheme()
+    }
+
+    private var currentTheme: PageTheme {
+        content.controlTheme(dark: layout != .full && traitCollection.userInterfaceStyle == .dark)
     }
 
     @available(*, unavailable)
@@ -504,7 +511,7 @@ final class MusicPlaybackControlsView: UIView {
         if layout == .full {
             favorite.tintColor = liked
                 ? UIColor(red: 0.90, green: 0.36, blue: 0.41, alpha: 1)
-                : UIColor(content.controlTheme.muted)
+                : UIColor(currentTheme.muted)
         }
         favorite.accessibilityValue = liked ? "已收藏" : "未收藏"
         favorite.isEnabled = !content.model.isClosed && content.model.current != nil &&
@@ -521,7 +528,7 @@ final class MusicPlaybackControlsView: UIView {
         guard layout == .full || !titleSwipe.isSwiping else { return }
         let track = content.model.displayTrack
         let text = layout == .compact ? MusicMiniPlayerText.compactTitle(track) : track?.title ?? "暂无播放"
-        let theme = content.controlTheme
+        let theme = currentTheme
         let colorRanges = layout == .compact ? compactTitleColors(track, text: text) : []
         title.configure(text: text,
                         font: titleFont, color: UIColor(theme.ink),
@@ -538,7 +545,7 @@ final class MusicPlaybackControlsView: UIView {
             if !artist.isEmpty, artist != "未知", artist != "未知歌手", text.hasSuffix(suffix) {
                 let length = (suffix as NSString).length
                 return [(NSRange(location: (text as NSString).length - length, length: length),
-                         UIColor(content.controlTheme.muted))]
+                         UIColor(currentTheme.muted))]
             }
         }
         return []
@@ -547,7 +554,7 @@ final class MusicPlaybackControlsView: UIView {
     private func swipeText(_ track: MusicRemoteTrack?, fallback: String = "暂无播放") -> NSAttributedString {
         let text = track.map { MusicMiniPlayerText.compactTitle($0) } ?? fallback
         let result = NSMutableAttributedString(string: text, attributes: [
-            .font: compactTitleFont, .foregroundColor: UIColor(content.controlTheme.ink)
+            .font: compactTitleFont, .foregroundColor: UIColor(currentTheme.ink)
         ])
         for (range, color) in compactTitleColors(track, text: text) {
             result.addAttribute(.foregroundColor, value: color, range: range)
@@ -571,7 +578,7 @@ final class MusicPlaybackControlsView: UIView {
     }
 
     private func applyTheme() {
-        let theme = content.controlTheme
+        let theme = currentTheme
         guard displayedTheme != theme else { return }
         displayedTheme = theme
         configureTitle()
@@ -592,11 +599,12 @@ final class MusicPlaybackControlsView: UIView {
     }
 
     private func applyControlStyle() {
-        let ink = UIColor(content.controlTheme.ink)
-        let muted = UIColor(content.controlTheme.muted)
+        let theme = currentTheme
+        let ink = UIColor(theme.ink)
+        let muted = UIColor(theme.muted)
         let card = layout == .card
         progress.minimumTrackTintColor = layout == .full
-            ? muted : (card ? ink : UIColor(content.controlTheme.accent))
+            ? muted : (card ? ink : UIColor(theme.accent))
         progress.tintColor = progress.minimumTrackTintColor
         progress.maximumTrackTintColor = muted.withAlphaComponent(layout == .full ? 0.18 : card ? 0.22 : 0.15)
         progress.thumbColor = layout == .full ? muted : (card ? ink : .white)

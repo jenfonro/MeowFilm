@@ -18,7 +18,8 @@ enum MeowfilmSearchComposition {
     static func novelCategory(feature: NovelFeature, themeProvider: any PageThemeProviding,
                               select: @escaping (NovelBook) -> Void) -> SearchResultCategory {
         SearchResultCategory(target: novel) {
-            let content = NovelSearchResultsContent(feature: feature, theme: PageTheme(colors: themeProvider.pagePalette))
+            let isDark = UITraitCollection.current.userInterfaceStyle == .dark
+            let content = NovelSearchResultsContent(feature: feature, theme: PageTheme(colors: themeProvider.pagePalette, dark: isDark))
             content.onSelect = select; return content
         }
     }
@@ -26,8 +27,9 @@ enum MeowfilmSearchComposition {
     static func category(service: FilmSearchService, images: ArtworkImages, themeProvider: any PageThemeProviding,
                          select: @escaping (FilmSearchContext) -> Void) -> SearchResultCategory {
         SearchResultCategory(target: film) {
+            let isDark = UITraitCollection.current.userInterfaceStyle == .dark
             let content = FilmSearchResultsContent(service: service, images: images,
-                                                  theme: PageTheme(colors: themeProvider.pagePalette))
+                                                  theme: PageTheme(colors: themeProvider.pagePalette, dark: isDark))
             content.onSelect = select
             return content
         }

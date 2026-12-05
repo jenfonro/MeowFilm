@@ -32,7 +32,7 @@ public sealed partial class ShellWindow : DesktopWindow
         Func<Task> shutdown,
         IDesktopAppearance? appearance = null, IDesktopClosePreferences? closePreferences = null,
         IDesktopMediaControlSettings? mediaControls = null, Func<Task>? resetUserData = null,
-        IDesktopDataManagement? dataManagement = null)
+        IDesktopDataManagement? dataManagement = null, IDesktopCachePreferences? cachePreferences = null)
     {
         ArgumentNullException.ThrowIfNull(modules);
         ArgumentNullException.ThrowIfNull(pages);
@@ -51,6 +51,7 @@ public sealed partial class ShellWindow : DesktopWindow
         _pages = pages.Select(page => new ShellPageSession(page)).ToArray();
         _resetUserData = resetUserData;
         MediaControls = mediaControls;
+        CachePreferences = cachePreferences;
         InitializeComponent();
         Bindings?.Initialize();
         AttachRoot();
@@ -64,35 +65,30 @@ public sealed partial class ShellWindow : DesktopWindow
         PresentationSurface.Clip = _presentationClip;
         Root.AddHandler(UIElement.PreviewKeyDownEvent, new KeyEventHandler((_, e) => _input.OnPreviewKeyDown(e)), true);
         Root.AddHandler(UIElement.PreviewKeyUpEvent, new KeyEventHandler((_, e) => _input.OnPreviewKeyUp(e)), true);
-        Root.PointerPressed += (_, e) => _input.OnChannelHeaderPointerPressed(e);
-        Root.PointerReleased += (_, e) => _input.OnChannelHeaderPointerReleased(e);
         Root.GotFocus += (_, _) => _input.OnGotKeyboardFocus();
         PlayerSurfaceInput.AddDismissRequestedHandler(Root, OnQueueDismissClick);
         ShellWindowStartupSize.ApplyToPrimaryScreen(this, Handle);
         _nativeCaption = new(
             this, CaptionDragRegion,
-            () => _playerDetailOpen || IsAnyModalOpen,
+            () => _playerDetailOpen,
+            () => IsAnyModalOpen,
             [BackButton, ForwardButton, SearchInput, PageHeaderHost, CaptionBar],
-            [WindowCaptionButtons, PlayerDetailBackButton, ChannelDialogHost, SystemDialogHost, NotificationOverlay]);
+            [WindowCaptionButtons, PlayerDetailBackButton, ModalHost, NotificationOverlay]);
         _closeCoordinator.InitializeTrayIcon();
-        ChannelDialogHost.Attach(this);
-        ChannelDialogHost.OpenStateChanged += (_, _) => _nativeCaption?.RefreshImmediate();
-        SystemDialogHost.AttachSystem(this);
-        SystemDialogHost.OpenStateChanged += (_, _) =>
-        {
-            SetModalGatesEnabled(!SystemDialogHost.IsOpen);
-            _nativeCaption?.RefreshImmediate();
-        };
+        ModalHost.Attach(this);
+        ModalHost.OpenStateChanged += (_, _) => _nativeCaption?.RefreshImmediate();
         Activated += (_, _) => UpdateCaption();
         Root.ActualThemeChanged += (_, _) => UpdateCaption();
-        InitializeGeneralSettings(appearance, closePreferences, dataManagement);
+        InitializeGeneralSettings(appearance, closePreferences, dataManagement, cachePreferences);
         _closeDialog.ChoiceRequested += _closeCoordinator.OnCloseChoiceRequested;
         _closeDialog.CancelRequested += _closeCoordinator.CancelCloseChoice;
         _closeDialog.ForceDismissRequested += () => _closeCoordinator.DismissCloseChoice(restoreFocus: false);
         _resetDialog.ConfirmRequested += OnUserDataResetConfirmed;
         _resetDialog.CancelRequested += CancelUserDataReset;
         _resetDialog.ExitRequested += OnUserDataResetExit;
-        NoticeOutlet.SetReceiver(Root, notice => Notices.Show(notice.Identity, notice.Message));
+        NoticeOutlet.SetReceiver(Root, notice =>
+            Notices.Show(notice.Identity, notice.Message, notice.Persistent, notice.Level, notice.ActionText, notice.Action));
+        NoticeOutlet.SetClearReceiver(Root, identity => Notices.Clear(identity));
         SystemAppearance.Changed += OnSystemAppearanceChanged;
         _modules.SubscribeModules();
         _sidebar.Initialize(pages);
@@ -103,6 +99,8 @@ public sealed partial class ShellWindow : DesktopWindow
 
     public Task ShutdownCompletion => _closeCoordinator.ShutdownCompletion;
     public IDesktopMediaControlSettings? MediaControls { get; }
+    internal IDesktopCachePreferences? CachePreferences { get; }
+    internal event EventHandler? PresentationChanged;
     public Func<string?>? ActivePlaybackOwnerProvider { get; set; }
     public IDebugShellHost DebugHost => _debugAdapter ??= new ShellDebugAdapter(this);
     public bool ShutdownSucceeded => _closeCoordinator.ShutdownSucceeded;
@@ -130,12 +128,10 @@ public sealed partial class ShellWindow : DesktopWindow
     internal bool IsGeneralSettingsOpen => _generalSettingsOpen;
     internal bool IsPlayerDetailOpen => _playerDetailOpen;
     internal bool IsQueueOpen => _queueOpen;
-    internal DesktopModalHost? ActiveModalHost =>
-        SystemDialogHost.IsOpen ? SystemDialogHost
-        : ChannelDialogHost.IsOpen ? ChannelDialogHost
-        : null;
-    internal bool IsSystemModalOpen => SystemDialogHost.IsOpen;
-    internal bool IsAnyModalOpen => ActiveModalHost is not null;
+    internal DesktopModalHost? ActiveModalHost => ModalHost.IsOpen ? ModalHost : null;
+    internal bool IsSystemModalOpen => ModalHost.IsOpen &&
+        (ReferenceEquals(ModalHost.ActiveContent, _closeDialog) || ReferenceEquals(ModalHost.ActiveContent, _resetDialog));
+    internal bool IsAnyModalOpen => ModalHost.IsOpen;
     internal Grid RootLayoutElement => RootLayout;
     internal Grid ContentDeckElement => ContentDeck;
     internal Grid HeaderChromeElement => HeaderChrome;
@@ -155,19 +151,16 @@ public sealed partial class ShellWindow : DesktopWindow
     internal ListView PublicNavigationListElement => PublicNavigationList;
     internal ListView CollectionNavigationListElement => CollectionNavigationList;
     internal ContentControl SidebarContributionHostElement => SidebarContributionHost;
-    internal DesktopModalHost ChannelDialogHostElement => ChannelDialogHost;
+    internal DesktopModalHost ModalHostElement => ModalHost;
     internal CloseWindowDialog CloseDialogElement => _closeDialog;
     internal UserDataResetDialog ResetDialogElement => _resetDialog;
     internal NoticeStack NoticesElement => Notices;
 
-    internal void ShowSystemModal(FrameworkElement content, int zIndex, Action? onCloseRequested = null)
-    {
-        Canvas.SetZIndex(SystemDialogHost, zIndex);
-        SystemDialogHost.Show(Root, content, dismissOnOutside: false, onCloseRequested: onCloseRequested);
-    }
+    internal void ShowSystemModal(FrameworkElement content, Action? onCloseRequested = null) =>
+        ModalHost.Show(Root, content, dismissOnOutside: false, onCloseRequested: onCloseRequested, priority: DesktopModalPriority.System);
 
     internal void DismissSystemModal(FrameworkElement content, bool restoreFocus = true) =>
-        SystemDialogHost.Close(content, restoreFocus);
+        ModalHost.Close(content, restoreFocus);
 
     public void RestoreFromTray() => _closeCoordinator.RestoreFromTray();
     public void PrepareForSessionEnding() => _closeCoordinator.PrepareForSessionEnding();
@@ -183,7 +176,6 @@ public sealed partial class ShellWindow : DesktopWindow
     internal Task GoForwardAsync() => _modules.GoForwardAsync();
     internal void CancelActive() => _modules.CancelActive();
     internal void CloseGeneralSettingsFlag() => _generalSettingsOpen = false;
-    internal void SetModalGatesEnabled(bool enabled) => RootInteractionGate.IsEnabled = NotificationInteractionGate.IsEnabled = enabled;
     internal void OpenSettingsFromUi() => OnSettingsClick(this, new RoutedEventArgs());
 
     internal void CancelFromUi()
@@ -193,7 +185,7 @@ public sealed partial class ShellWindow : DesktopWindow
         if (_currentPage is not null) _modules.ResetPageNavigation();
         _modules.RetryPlan = null;
         _search.ApplyPresentation(force: true);
-        SetStatus("已取消");
+        SetStatus();
         _sidebar.RestoreSelection();
     }
 
@@ -247,11 +239,6 @@ public sealed partial class ShellWindow : DesktopWindow
         SidebarBackground.Visibility = Brand.Visibility = SidebarScroll.Visibility =
             immersive ? Visibility.Collapsed : Visibility.Visible;
         SidebarEdge.Visibility = immersive || SystemAppearance.IsHighContrast ? Visibility.Collapsed : Visibility.Visible;
-        bool underlyingInteractive = !_playerDetailOpen;
-        HeaderChrome.IsHitTestVisible = underlyingInteractive;
-        SidebarScroll.IsHitTestVisible = underlyingInteractive;
-        ContentRegion.IsHitTestVisible = underlyingInteractive;
-        PlayerFrame.IsHitTestVisible = underlyingInteractive;
         _state.CanGoBack = _queueOpen || _playerDetailOpen || _currentPage is not null || current.IsSettingsOpen || _history.CanGoBack;
         _state.CanGoForward = !_queueOpen && !_playerDetailOpen && !current.IsSettingsOpen && _history.CanGoForward;
         _search.ApplyPresentation();
@@ -259,6 +246,7 @@ public sealed partial class ShellWindow : DesktopWindow
         _sidebar.RestoreSelection();
         _modules.UpdateNavigationRetention();
         _nativeCaption?.Refresh();
+        PresentationChanged?.Invoke(this, EventArgs.Empty);
     }
 
     internal void SetStatus(string message = "", bool busy = false, bool error = false, bool retry = false)
@@ -267,9 +255,10 @@ public sealed partial class ShellWindow : DesktopWindow
             DebugLog.Write(error ? "warn" : "debug", DebugCategories.UiNav, "shell.status",
                 "status.changed", new { message, busy, error, retry });
         _state.SetStatus(message, busy, error, retry);
-        UpdateStatusPresentation();
-        if (StatusText.IsLoaded && AutomationPeer.ListenerExists(AutomationEvents.LiveRegionChanged))
-            FrameworkElementAutomationPeer.FromElement(StatusText)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
+        if (error && !string.IsNullOrWhiteSpace(message))
+            Notices.Show(this, message, level: "error", actionText: retry ? "重试" : null, action: retry ? RetryFromNotice : null);
+        else if (!busy)
+            Notices.Clear(this);
     }
 
     internal void RunUiAction(Func<Task> action) { if (!_isClosing) _ = RunUiActionCoreAsync(action); }
@@ -277,7 +266,7 @@ public sealed partial class ShellWindow : DesktopWindow
     private async Task RunUiActionCoreAsync(Func<Task> action)
     {
         try { await action(); }
-        catch (OperationCanceledException) { if (!_isClosing) SetStatus("已取消"); }
+        catch (OperationCanceledException) { if (!_isClosing) SetStatus(); }
         catch (Exception) { if (!_isClosing) SetStatus("暂时无法完成操作", error: true); }
     }
 
@@ -302,7 +291,7 @@ public sealed partial class ShellWindow : DesktopWindow
     private void OnSearchTextChanged(object sender, TextChangedEventArgs e) => _search.OnTextChanged();
     private void OnSearchKeyDown(object sender, KeyRoutedEventArgs e) => _input.OnSearchKeyDown(e);
 
-    private void OnRetryClick(object sender, RoutedEventArgs e)
+    private void RetryFromNotice()
     {
         if (_retryPage is { } retry)
         {
@@ -312,7 +301,6 @@ public sealed partial class ShellWindow : DesktopWindow
         if (_modules.RetryPlan is { } plan) RunUiAction(() => RunRequestAsync(plan));
     }
 
-    private void OnDismissStatusClick(object sender, RoutedEventArgs e) { if (!_isClosing) { _modules.RetryPlan = null; _retryPage = null; SetStatus(); } }
     private void OnSystemAppearanceChanged(object? sender, EventArgs args) => QueueUi(() => { ApplyAccessibilityPresentation(); ApplyPresentation(); });
 
     protected override void OnClosing(CancelEventArgs e)

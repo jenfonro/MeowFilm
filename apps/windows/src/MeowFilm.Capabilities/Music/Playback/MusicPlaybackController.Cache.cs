@@ -161,7 +161,7 @@ public sealed partial class MusicPlaybackController
     private void ConfirmFileCache(MusicRecovery? state)
     {
         if (current is not null && OwnsCurrent && playback.HasMedia)
-            TrackCacheWork(presentationCache.TouchPlayedAsync(current.Id, CurrentArtwork, lifetime.Token));
+            TrackCacheWork(presentationCache.TouchPlayedAsync(current.Id, lifetime.Token));
         if (audioFileCache is null || state is not { Media.Target: not null } || !CurrentRecovery(state)) return;
         if (state.Media!.Bytes is { } bytes)
         {

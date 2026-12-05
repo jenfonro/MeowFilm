@@ -14,7 +14,7 @@ public sealed partial class ShellWindow
             if (!_isClosing && CurrentSession is { } current && PageHeaderHost.Contribution is { } contribution)
                 ApplyHeaderContext(current, contribution);
         };
-        PageHeaderHost.ActionCancelled += (_, _) => { if (!_isClosing) SetStatus("已取消"); };
+        PageHeaderHost.ActionCancelled += (_, _) => { if (!_isClosing) SetStatus(); };
         PageHeaderHost.OperationFailed += (_, _) => { if (!_isClosing) SetStatus("暂时无法完成操作", error: true); };
     }
 
@@ -27,7 +27,6 @@ public sealed partial class ShellWindow
         SidebarMaterial.Visibility = SidebarTint.Visibility = highContrast ? Visibility.Collapsed : Visibility.Visible;
         SidebarEdge.Visibility = highContrast || SidebarBackground.Visibility == Visibility.Collapsed ? Visibility.Collapsed : Visibility.Visible;
         UpdateCaption();
-        UpdateStatusPresentation();
     }
 
     internal void UpdateCaption()
@@ -38,26 +37,6 @@ public sealed partial class ShellWindow
         WindowCaptionButtons.RequestedTheme = _playerDetailOpen ? ElementTheme.Dark : ElementTheme.Light;
         WindowCaptionButtons.Opacity = IsActive ? 1.0 : 0.68;
         _nativeCaption?.Refresh();
-    }
-
-    private void UpdateStatusPresentation()
-    {
-        bool wasVisible = StatusPanel.Visibility == Visibility.Visible;
-        bool show = _state.HasStatus && !_state.IsBusy;
-        StatusPanel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-        StatusPanel.Background = (Brush)DesktopVisual.Resource(Root, _state.IsError ? "MeowFilm.Brush.ErrorSurface" : "MeowFilm.Brush.FloatingSurface");
-        StatusPanel.BorderBrush = (Brush)DesktopVisual.Resource(Root, _state.IsError ? "MeowFilm.Brush.Error" : "MeowFilm.Brush.Border");
-        if (show && !wasVisible && DesktopVisual.CanAnimate(Root))
-        {
-            StatusPanel.Opacity = 0;
-            DesktopVisual.AnimateDouble(StatusPanelTransform, "Y", -20, 0, TimeSpan.FromMilliseconds(220));
-            DesktopVisual.AnimateDouble(StatusPanel, "Opacity", 0, 1, TimeSpan.FromMilliseconds(180), () => StatusPanel.Opacity = 1);
-        }
-        else if (!show)
-        {
-            StatusPanelTransform.Y = 0;
-            StatusPanel.Opacity = 1;
-        }
     }
 
     private void OnMinimizeCaptionClick(object sender, RoutedEventArgs e) { if (AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter p) p.Minimize(); }

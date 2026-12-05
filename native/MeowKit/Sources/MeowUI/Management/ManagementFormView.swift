@@ -69,6 +69,37 @@ public final class ManagementFormView: UIScrollView, PageThemeable {
     }
 
     @discardableResult
+    public func addSegmentedTabs(
+        _ titles: [String],
+        initialIndex: Int = 0,
+        pages: [UIView],
+        accessibilityID: String? = nil,
+        onSelect: ((Int) -> Void)? = nil
+    ) -> UISegmentedControl {
+        let control = UISegmentedControl(items: titles)
+        control.accessibilityIdentifier = accessibilityID
+        let clamped = pages.indices.contains(initialIndex) ? initialIndex : 0
+        control.selectedSegmentIndex = clamped
+        for (index, page) in pages.enumerated() {
+            page.isHidden = index != clamped
+            if let themeable = page as? any PageThemeable { registerThemeable(themeable) }
+        }
+        control.addAction(UIAction { [weak control] _ in
+            guard let control else { return }
+            let selected = control.selectedSegmentIndex
+            for (index, page) in pages.enumerated() {
+                page.isHidden = index != selected
+            }
+            onSelect?(selected)
+        }, for: .valueChanged)
+        let container = UIStackView(arrangedSubviews: [control] + pages)
+        container.axis = .vertical
+        container.spacing = 12
+        addSection(container)
+        return control
+    }
+
+    @discardableResult
     public func text(_ label: String, value: String, rows: Int = 1, id: String,
                      theme: PageTheme? = nil, appearance: SettingsInputAppearance = .plain,
                      in container: UIStackView? = nil,

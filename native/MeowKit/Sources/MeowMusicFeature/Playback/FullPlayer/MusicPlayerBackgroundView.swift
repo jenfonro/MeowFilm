@@ -10,24 +10,24 @@ class MusicPlayerBackgroundView: UIView {
     private let style: Style
     private var colors: [CGColor] = []
 
-    init(style: Style, palette: PagePalette) {
+    init(style: Style, palette: PagePalette, dark: Bool = false) {
         self.style = style
         super.init(frame: .zero)
         isOpaque = true
         clipsToBounds = true
         layer.insertSublayer(gradient, at: 0)
-        apply(palette: palette, animated: false)
+        apply(palette: palette, dark: dark, animated: false)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func apply(palette: PagePalette, animated: Bool) {
-        let next = Self.backgroundColors(palette: palette, style: style).map(\.cgColor)
+    func apply(palette: PagePalette, dark: Bool = false, animated: Bool) {
+        let next = Self.backgroundColors(palette: palette, style: style, dark: dark).map(\.cgColor)
         guard next != colors else { return }
         let previous = gradient.presentation()?.colors ?? gradient.colors
         colors = next
-        backgroundColor = .white
+        backgroundColor = next.last.map(UIColor.init(cgColor:)) ?? .white
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         gradient.removeAnimation(forKey: "player.palette")
@@ -46,7 +46,13 @@ class MusicPlayerBackgroundView: UIView {
         CATransaction.commit()
     }
 
-    static func backgroundColors(palette: PagePalette, style: Style) -> [UIColor] {
+    static func backgroundColors(palette: PagePalette, style: Style, dark: Bool = false) -> [UIColor] {
+        if style == .card, dark {
+            let theme = PageTheme(colors: palette, dark: true)
+            let head = UIColor(theme.top.mixed(with: theme.surface, ratio: 0.35))
+            let tail = UIColor(theme.surface)
+            return [head, tail]
+        }
         var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
         UIColor(palette.lightTop).getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha)
         let chroma = saturation < 0.06 ? saturation : min(0.25, max(0.10, saturation))

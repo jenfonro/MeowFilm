@@ -8,7 +8,7 @@ public interface IDesktopClosePreferences : INotifyPropertyChanged
 {
     WindowCloseBehavior Behavior { get; }
     bool CanEdit { get; }
-    string Status { get; }
+    bool HasLoadError { get; }
     Task LoadAsync();
-    Task<bool> SaveAsync(WindowCloseBehavior behavior);
+    Task SaveAsync(WindowCloseBehavior behavior);
 }

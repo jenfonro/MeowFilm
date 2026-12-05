@@ -137,8 +137,6 @@ public sealed class ShellSearchScope : Button
                     new Setter(Control.BorderThicknessProperty, new Thickness(1))
                 }
             };
-            if (!highContrast)
-                presenterStyle.Setters.Add(new Setter(FrameworkElement.RequestedThemeProperty, ElementTheme.Light));
             if (DesktopVisual.Resource(this, "MeowFilm.ContextMenu") is Style contextMenuStyle)
                 presenterStyle.BasedOn = contextMenuStyle;
             if (background is not null)

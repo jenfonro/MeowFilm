@@ -1,0 +1,406 @@
+import Foundation
+import MeowDebug
+import MeowStorage
+
+private final class ArtworkCacheRevisions: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current = UUID()
+    private var activeClears = 0
+
+    var value: UUID { lock.withLock { current } }
+
+    func permits(_ expected: UUID) -> Bool {
+        lock.withLock { current == expected && activeClears == 0 }
+    }
+
+    func perform(_ expected: UUID, _ operation: () throws -> Void) throws {
+        try lock.withLock {
+            guard !Task.isCancelled, current == expected, activeClears == 0 else {
+                throw CancellationError()
+            }
+            try operation()
+        }
+    }
+
+    func beginClear() {
+        lock.withLock {
+            current = UUID()
+            activeClears += 1
+        }
+    }
+
+    func endClear() {
+        lock.withLock {
+            activeClears = max(0, activeClears - 1)
+        }
+    }
+}
+
+public struct ArtworkByteCacheStats: Sendable, Equatable {
+    public let imageCount: Int
+    public let imageBytes: Int64
+    public let limitBytes: Int64
+    public let diskFileCount: Int
+    public let diskBytes: Int64
+    public let closed: Bool
+}
+
+/// Unified persistent artwork byte cache backed by `meowfilm-cache.sqlite3` (`cached_images`)
+/// and `<dataRoot>/resources-v1/artwork/`.
+/// Disk I/O always executes outside SQLite write transactions.
+public actor SQLiteArtworkByteCache: ArtworkByteCaching {
+    public static let maximumImageBytes = 4 * 1024 * 1024
+
+    private nonisolated let revisions = ArtworkCacheRevisions()
+    public nonisolated var revision: UUID { revisions.value }
+
+    private let database: SQLiteDatabase
+    private var directory: RawResourceDirectory?
+    private var limitBytes: Int64
+    private var recovered = false
+    private var closed = false
+
+    public init(database: SQLiteDatabase, limitMegabytes: Int = 0) {
+        self.database = database
+        self.limitBytes = limitMegabytes <= 0 ? 0 : Int64(limitMegabytes) * 1024 * 1024
+    }
+
+    public func setLimitMegabytes(_ mb: Int) {
+        let updated = mb <= 0 ? 0 : Int64(mb) * 1024 * 1024
+        limitBytes = updated
+        guard !closed, updated > 0 else { return }
+        let expected = revision
+        var evictedFiles: [String] = []
+        do {
+            try database.writeSync { db in
+                guard revisions.permits(expected) else { throw CancellationError() }
+                try SQLiteDatabase.transaction(db, commit: { action in
+                    try revisions.perform(expected, action)
+                }) { db in
+                    evictedFiles = try pruneInTransaction(db, incoming: 0, limit: updated)
+                }
+            }
+        } catch {
+            if !(error is CancellationError) {
+                DebugRuntime.logError(.storage, sub: "artwork.byteCache", event: "setLimit.pruneError", error: error)
+            }
+            return
+        }
+        deleteFilesOutsideTransaction(evictedFiles, event: "setLimit.unlinkError")
+    }
+
+    public func read(_ url: URL) -> ArtworkBytes? {
+        read(resourceKey: url.absoluteString)
+    }
+
+    public func read(resourceKey: String) -> ArtworkBytes? {
+        let expected = revision
+        guard !closed, !Task.isCancelled, !resourceKey.isEmpty, revisions.permits(expected) else { return nil }
+        let row: (filename: String, bytes: Int)?
+        do {
+            row = try database.readSync { db in
+                try db.queryOne(
+                    "SELECT filename, bytes FROM cached_images WHERE resource_key=?",
+                    [.text(resourceKey)],
+                    map: { (try $0.text(0), try $0.integer(1)) }
+                )
+            }
+        } catch {
+            DebugRuntime.logError(.storage, sub: "artwork.byteCache", event: "read.error", error: error)
+            return nil
+        }
+        guard let row, !Task.isCancelled, revisions.permits(expected) else { return nil }
+        let dir: RawResourceDirectory
+        do {
+            dir = try ensureDirectory()
+        } catch {
+            DebugRuntime.logError(.storage, sub: "artwork.byteCache", event: "read.dirError", error: error)
+            return nil
+        }
+        guard row.bytes > 0, row.bytes <= Self.maximumImageBytes else {
+            removeStaleEntry(filename: row.filename, dir: dir, reason: "sizeMismatch")
+            return nil
+        }
+        let data: Data
+        do {
+            guard let loaded = try dir.read(row.filename, maximumBytes: Self.maximumImageBytes) else {
+                removeStaleEntry(filename: row.filename, dir: dir, reason: "missingOrInvalidFile")
+                return nil
+            }
+            guard loaded.count == row.bytes else {
+                removeStaleEntry(filename: row.filename, dir: dir, reason: "payloadMismatch")
+                return nil
+            }
+            data = loaded
+        } catch {
+            DebugRuntime.logError(.storage, sub: "artwork.byteCache", event: "read.ioError", error: error)
+            return nil
+        }
+        guard !Task.isCancelled, revisions.permits(expected) else { return nil }
+        touchLRU(resourceKey: resourceKey, expected: expected)
+        return ArtworkBytes(data: data, expiresAt: nil)
+    }
+
+    public func store(_ data: Data, for url: URL, revision expected: UUID) -> ArtworkBytes? {
+        store(data, forResourceKey: url.absoluteString, revision: expected)
+    }
+
+    public func store(_ data: Data, forResourceKey resourceKey: String, revision expected: UUID) -> ArtworkBytes? {
+        guard !closed, !Task.isCancelled, !resourceKey.isEmpty,
+              revisions.permits(expected), !data.isEmpty, data.count <= Self.maximumImageBytes else {
+            return nil
+        }
+        if limitBytes > 0 && Int64(data.count) > limitBytes {
+            return ArtworkBytes(data: data, expiresAt: nil)
+        }
+        let dir: RawResourceDirectory
+        do {
+            dir = try ensureDirectory()
+        } catch {
+            DebugRuntime.logError(.storage, sub: "artwork.byteCache", event: "store.dirError", error: error)
+            return ArtworkBytes(data: data, expiresAt: nil)
+        }
+        recoverOnceIfNeeded(dir)
+
+        let newFilename: String
+        do {
+            newFilename = try dir.write(data)
+        } catch {
+            DebugRuntime.logError(.storage, sub: "artwork.byteCache", event: "store.writeError", error: error)
+            guard !Task.isCancelled, revisions.permits(expected) else { return nil }
+            return ArtworkBytes(data: data, expiresAt: nil)
+        }
+
+        let at = Date()
+        var filesToDelete: [String] = []
+        do {
+            try database.writeSync { db in
+                guard revisions.permits(expected) else { throw CancellationError() }
+                try SQLiteDatabase.transaction(db, commit: { action in
+                    try revisions.perform(expected, action)
+                }) { db in
+                    let previous = try db.query(
+                        "SELECT filename FROM cached_images WHERE resource_key=?",
+                        [.text(resourceKey)]
+                    ) { try $0.text(0) }
+                    try db.execute("DELETE FROM cached_images WHERE resource_key=?", [.text(resourceKey)])
+                    let evicted = try pruneInTransaction(db, incoming: data.count, limit: limitBytes)
+                    try db.execute(
+                        "INSERT INTO cached_images(resource_key,filename,bytes,updated_at_ms) VALUES(?,?,?,?)",
+                        [.text(resourceKey), .text(newFilename), .integer(data.count), .epochMillis(at)]
+                    )
+                    filesToDelete = previous + evicted
+                }
+            }
+        } catch {
+            if !(error is CancellationError) {
+                DebugRuntime.logError(.storage, sub: "artwork.byteCache", event: "store.error", error: error)
+            }
+            try? dir.remove(newFilename)
+            guard !Task.isCancelled, revisions.permits(expected) else { return nil }
+            return ArtworkBytes(data: data, expiresAt: nil)
+        }
+
+        for filename in Set(filesToDelete) where filename != newFilename {
+            do {
+                try dir.remove(filename)
+            } catch {
+                DebugRuntime.logError(.storage, sub: "artwork.byteCache", event: "store.evictRemoveError", error: error)
+            }
+        }
+        guard !Task.isCancelled, revisions.permits(expected) else { return nil }
+        return ArtworkBytes(data: data, expiresAt: nil)
+    }
+
+    public func remove(_ url: URL, revision expected: UUID) async {
+        await remove(resourceKey: url.absoluteString, revision: expected)
+    }
+
+    public func remove(resourceKey: String, revision expected: UUID) async {
+        guard !closed, !resourceKey.isEmpty, revisions.permits(expected) else { return }
+        var removedFiles: [String] = []
+        do {
+            try database.writeSync { db in
+                try SQLiteDatabase.transaction(db, commit: { action in
+                    try revisions.perform(expected, action)
+                }) { db in
+                    removedFiles = try db.query(
+                        "SELECT filename FROM cached_images WHERE resource_key=?",
+                        [.text(resourceKey)]
+                    ) { try $0.text(0) }
+                    try db.execute("DELETE FROM cached_images WHERE resource_key=?", [.text(resourceKey)])
+                }
+            }
+        } catch {
+            if !(error is CancellationError) {
+                DebugRuntime.logError(.storage, sub: "artwork.byteCache", event: "remove.error", error: error)
+            }
+            return
+        }
+        deleteFilesOutsideTransaction(removedFiles, event: "remove.unlinkError")
+    }
+
+    public nonisolated func clear() async throws {
+        revisions.beginClear()
+        defer { revisions.endClear() }
+        try await removeCleared()
+    }
+
+    private func removeCleared() throws {
+        guard !closed else { return }
+        try database.transactionSync { db in
+            try db.execute("DELETE FROM cached_images")
+            let current = try db.ownerRevision("artwork.images")
+            try db.commitOwnerRevision("artwork.images", expectedRevision: current)
+        }
+        do {
+            let dir = try ensureDirectory()
+            try dir.recover(referenced: [], strict: true)
+            recovered = true
+        } catch {
+            recovered = false
+            DebugRuntime.logError(.storage, sub: "artwork.byteCache", event: "clear.recoverError", error: error)
+            throw error
+        }
+    }
+
+    public func stats() -> ArtworkByteCacheStats {
+        if closed {
+            return ArtworkByteCacheStats(
+                imageCount: 0,
+                imageBytes: 0,
+                limitBytes: limitBytes,
+                diskFileCount: 0,
+                diskBytes: 0,
+                closed: true
+            )
+        }
+        let dbStats: (Int, Int64) = (try? database.readSync { db in
+            try db.queryOne(
+                "SELECT count(*), coalesce(sum(bytes), 0) FROM cached_images"
+            ) { (try $0.integer(0), try $0.int64(1)) } ?? (0, 0)
+        }) ?? (0, 0)
+        let disk = (try? ensureDirectory())?.diskStats() ?? (fileCount: 0, totalBytes: 0)
+        return ArtworkByteCacheStats(
+            imageCount: dbStats.0,
+            imageBytes: dbStats.1,
+            limitBytes: limitBytes,
+            diskFileCount: disk.fileCount,
+            diskBytes: disk.totalBytes,
+            closed: closed
+        )
+    }
+
+    public func debugStats() -> DebugJSONValue {
+        let s = stats()
+        return .object([
+            "imageCount": .int(s.imageCount),
+            "imageBytes": .integer(s.imageBytes),
+            "limitBytes": .integer(s.limitBytes),
+            "diskFileCount": .int(s.diskFileCount),
+            "diskBytes": .integer(s.diskBytes),
+            "closed": .bool(s.closed),
+        ])
+    }
+
+    public func close() {
+        closed = true
+        revisions.beginClear()
+        revisions.endClear()
+        directory = nil
+    }
+
+    private func ensureDirectory() throws -> RawResourceDirectory {
+        if let directory { return directory }
+        let created = try RawResourceDirectory(dataRoot: database.dataRoot, namespace: "artwork")
+        directory = created
+        return created
+    }
+
+    private func recoverOnceIfNeeded(_ dir: RawResourceDirectory) {
+        guard !recovered else { return }
+        recovered = true
+        do {
+            let referenced = try database.readSync { db in
+                Set(try db.query("SELECT filename FROM cached_images") { try $0.text(0) })
+            }
+            try dir.recover(referenced: referenced)
+        } catch {
+            recovered = false
+            DebugRuntime.logError(.storage, sub: "artwork.byteCache", event: "recover.error", error: error)
+        }
+    }
+
+    private func pruneInTransaction(_ db: SQLiteConnection, incoming: Int, limit: Int64) throws -> [String] {
+        guard limit > 0 else { return [] }
+        var total = try db.queryOne(
+            "SELECT coalesce(sum(bytes), 0) FROM cached_images"
+        ) { try $0.int64(0) } ?? 0
+        let incoming64 = Int64(incoming)
+        guard total + incoming64 > limit else { return [] }
+
+        let candidates = try db.query(
+            "SELECT resource_key, filename, bytes FROM cached_images ORDER BY updated_at_ms ASC, resource_key ASC"
+        ) {
+            (key: try $0.text(0), file: try $0.text(1), bytes: try $0.int64(2))
+        }
+        var evictedFiles: [String] = []
+        for item in candidates {
+            guard total + incoming64 > limit else { break }
+            try db.execute("DELETE FROM cached_images WHERE resource_key=?", [.text(item.key)])
+            evictedFiles.append(item.file)
+            total -= item.bytes
+        }
+        guard total + incoming64 <= limit else { throw SQLiteStorageError.full }
+        return evictedFiles
+    }
+
+    private func touchLRU(resourceKey: String, expected: UUID) {
+        let nowMs = SQLiteValue.epochMillis(Date())
+        do {
+            try database.writeSync { db in
+                guard revisions.permits(expected) else { return }
+                try SQLiteDatabase.transaction(db, commit: { action in
+                    try revisions.perform(expected, action)
+                }) { db in
+                    try db.execute(
+                        "UPDATE cached_images SET updated_at_ms=? WHERE resource_key=? AND updated_at_ms<?",
+                        [nowMs, .text(resourceKey), nowMs]
+                    )
+                }
+            }
+        } catch {
+            if !(error is CancellationError) {
+                DebugRuntime.logError(.storage, sub: "artwork.byteCache", event: "touchLRU.error", error: error)
+            }
+        }
+    }
+
+    private func removeStaleEntry(filename: String, dir: RawResourceDirectory, reason: String) {
+        try? dir.remove(filename)
+        do {
+            try database.transactionSync { db in
+                try db.execute("DELETE FROM cached_images WHERE filename=?", [.text(filename)])
+            }
+        } catch {
+            DebugRuntime.logError(.storage, sub: "artwork.byteCache", event: "selfHeal.deleteRowError",
+                                  error: error, data: .object(["reason": .string(reason)]))
+        }
+    }
+
+    private func deleteFilesOutsideTransaction(_ filenames: [String], event: String) {
+        guard !filenames.isEmpty else { return }
+        do {
+            let dir = try ensureDirectory()
+            for filename in Set(filenames) {
+                do {
+                    try dir.remove(filename)
+                } catch {
+                    DebugRuntime.logError(.storage, sub: "artwork.byteCache", event: event, error: error)
+                }
+            }
+        } catch {
+            DebugRuntime.logError(.storage, sub: "artwork.byteCache", event: "\(event).dirError", error: error)
+        }
+    }
+}
