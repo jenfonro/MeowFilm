@@ -445,14 +445,16 @@ internal sealed partial class ShellDebugAdapter
         shell.PresentationChanged += OnEvent;
         shell.ModalHostElement.OpenStateChanged += OnEvent;
         shell.NoticesElement.NoticesChanged += OnEvent;
+        Artwork.ArtworkImage.DebugStateChanged += OnEvent;
         shell.Root.LayoutUpdated += OnLayout;
         foreach (var session in shell.Sessions)
             session.Module.PropertyChanged += OnPropertyChanged;
 
         string? logCategory = normalized switch
         {
-            "images_settled" => DebugCategories.Artwork,
-            "playback_state" => DebugCategories.Playback,
+            "playback_state" => string.Equals(DebugParams.GetString(parameters, "domain") ?? "music", "film", StringComparison.OrdinalIgnoreCase)
+                ? DebugCategories.FilmPlayback
+                : DebugCategories.MusicPlayback,
             "idle" or "route" => DebugCategories.UiNav,
             _ => null
         };
@@ -585,6 +587,7 @@ internal sealed partial class ShellDebugAdapter
             shell.PresentationChanged -= OnEvent;
             shell.ModalHostElement.OpenStateChanged -= OnEvent;
             shell.NoticesElement.NoticesChanged -= OnEvent;
+            Artwork.ArtworkImage.DebugStateChanged -= OnEvent;
             shell.Root.LayoutUpdated -= OnLayout;
             foreach (var session in shell.Sessions)
                 session.Module.PropertyChanged -= OnPropertyChanged;

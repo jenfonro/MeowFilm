@@ -318,7 +318,7 @@
   <Setter Property="BorderThickness" Value="1"/><Setter Property="Padding" Value="12,6"/><Setter Property="MinWidth" Value="0"/>
   <Setter Property="VerticalContentAlignment" Value="Center"/><Setter Property="CornerRadius" Value="10"/>
  </Style>
- <Style x:Key="MeowFilm.Text" TargetType="TextBlock"><Setter Property="Foreground" Value="{ThemeResource MeowFilm.Brush.Text}"/></Style>
+ <Style x:Key="MeowFilm.Text" TargetType="TextBlock"><Setter Property="FontFamily" Value="XamlAutoFontFamily"/><Setter Property="FontSize" Value="{StaticResource MeowFilm.Font.Size.Body}"/><Setter Property="FontWeight" Value="Normal"/><Setter Property="Foreground" Value="{ThemeResource MeowFilm.Brush.Text}"/></Style>
  <Style x:Key="MeowFilm.MutedText" TargetType="TextBlock" BasedOn="{StaticResource MeowFilm.Text}"><Setter Property="Foreground" Value="{ThemeResource MeowFilm.Brush.Muted}"/></Style>
  <Style x:Key="MeowFilm.ErrorText" TargetType="TextBlock" BasedOn="{StaticResource MeowFilm.Text}"><Setter Property="Foreground" Value="{ThemeResource MeowFilm.Brush.Error}"/></Style>
  <Style x:Key="MeowFilm.AccentText" TargetType="TextBlock" BasedOn="{StaticResource MeowFilm.Text}"><Setter Property="Foreground" Value="{ThemeResource MeowFilm.Brush.AccentText}"/></Style>
@@ -584,6 +584,11 @@
  <Style TargetType="ListView" BasedOn="{StaticResource MeowFilm.ListView}"/>
  <Style TargetType="GridView" BasedOn="{StaticResource MeowFilm.GridView}"/>
  <Style TargetType="TextBlock" BasedOn="{StaticResource MeowFilm.Text}"/>
+ <Style TargetType="RichTextBlock">
+  <Setter Property="FontFamily" Value="XamlAutoFontFamily"/>
+  <Setter Property="FontSize" Value="{StaticResource MeowFilm.Font.Size.Body}"/>
+  <Setter Property="FontWeight" Value="Normal"/>
+ </Style>
  <Style TargetType="TextBox" BasedOn="{StaticResource MeowFilm.TextBox}"/>
  <Style TargetType="PasswordBox" BasedOn="{StaticResource DefaultPasswordBoxStyle}"/>
  <Style TargetType="CheckBox" BasedOn="{StaticResource MeowFilm.ManagementCheck}"/>

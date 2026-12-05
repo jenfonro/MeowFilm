@@ -23,16 +23,32 @@ public static class DesktopTypography
         if (!resources.MergedDictionaries.Any(dictionary => dictionary.Source == Source))
             resources.MergedDictionaries.Add(new ResourceDictionary { Source = Source });
     }
-    internal static void Apply(DependencyObject root)
+    internal static void Apply(FrameworkElement root)
     {
-        Microsoft.UI.Xaml.Documents.TextElement.SetFontFamily(root, AutoFontFamily);
-        Microsoft.UI.Xaml.Documents.TextElement.SetFontSize(root, 14);
-        Microsoft.UI.Xaml.Documents.TextElement.SetFontWeight(root, Microsoft.UI.Text.FontWeights.Normal);
+        if (Application.Current is { } app) Install(app);
         if (root is Control control)
         {
             control.FontFamily = AutoFontFamily;
             control.FontSize = 14;
             control.FontWeight = Microsoft.UI.Text.FontWeights.Normal;
+        }
+        else if (root is TextBlock textBlock)
+        {
+            textBlock.FontFamily = AutoFontFamily;
+            textBlock.FontSize = 14;
+            textBlock.FontWeight = Microsoft.UI.Text.FontWeights.Normal;
+        }
+        else if (root is RichTextBlock richTextBlock)
+        {
+            richTextBlock.FontFamily = AutoFontFamily;
+            richTextBlock.FontSize = 14;
+            richTextBlock.FontWeight = Microsoft.UI.Text.FontWeights.Normal;
+        }
+        else if (root is ContentPresenter contentPresenter)
+        {
+            contentPresenter.FontFamily = AutoFontFamily;
+            contentPresenter.FontSize = 14;
+            contentPresenter.FontWeight = Microsoft.UI.Text.FontWeights.Normal;
         }
     }
 }

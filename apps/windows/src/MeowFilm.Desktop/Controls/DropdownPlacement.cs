@@ -405,4 +405,21 @@ public static class DropdownPlacement
         if (Math.Abs(popup.HorizontalOffset) > 0.5) popup.HorizontalOffset = 0;
         if (Math.Abs(popup.VerticalOffset - verticalOffset) > 0.5) popup.VerticalOffset = verticalOffset;
     }
+
+    private static object? TryMeasureBounds(FrameworkElement element, FrameworkElement root)
+    {
+        if (!element.IsLoaded) return null;
+        try
+        {
+            var pt = element.TransformToVisual(root).TransformPoint(new Point(0, 0));
+            return new
+            {
+                x = Math.Round(pt.X, 1),
+                y = Math.Round(pt.Y, 1),
+                w = Math.Round(element.ActualWidth, 1),
+                h = Math.Round(element.ActualHeight, 1)
+            };
+        }
+        catch { return null; }
+    }
 }

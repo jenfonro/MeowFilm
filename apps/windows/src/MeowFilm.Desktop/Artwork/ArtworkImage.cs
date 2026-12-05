@@ -92,6 +92,14 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
     private bool loaded, attempted, canRetry, nativeRecycled;
     private string debugState = "idle";
     private string? lastErrorCode;
+    internal static event EventHandler? DebugStateChanged;
+
+    private void SetDebugState(string value)
+    {
+        if (string.Equals(debugState, value, StringComparison.Ordinal)) return;
+        debugState = value;
+        DebugStateChanged?.Invoke(this, EventArgs.Empty);
+    }
 
     public ArtworkImage()
     {
@@ -278,7 +286,7 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
         {
             lease = null;
             displayedIdentity = "";
-            debugState = "idle";
+            SetDebugState("idle");
             var fallback = FallbackBrush;
             if (surfaceBrush is not null) surfaceBrush.Surface = null;
             SetValue(HasImageProperty, false);
@@ -290,7 +298,7 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
         }
         else if (lease is not null)
         {
-            debugState = "loaded";
+            SetDebugState("loaded");
         }
         ClearValue(AutomationProperties.HelpTextProperty);
         UpdateRetryVisibility();
@@ -319,7 +327,7 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
                 request = null;
                 requestTask = null;
                 attempted = false;
-                if (lease is null) debugState = "idle";
+                if (lease is null) SetDebugState("idle");
                 priorRequest.Cancel();
             }
             return;
@@ -338,7 +346,7 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
 
         attempted = true;
         lastErrorCode = null;
-        if (lease is null) debugState = "loading";
+        if (lease is null) SetDebugState("loading");
         var current = new CancellationTokenSource();
         request = current;
         var work = ReadAsync();
@@ -358,13 +366,13 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
             }
             catch (OperationCanceledException)
             {
-                if (ReferenceEquals(request, current) && lease is null) debugState = "idle";
+                if (ReferenceEquals(request, current) && lease is null) SetDebugState("idle");
             }
             catch (Exception error)
             {
                 if (ReferenceEquals(request, current) && !current.IsCancellationRequested && HasDemand())
                 {
-                    debugState = "failed";
+                    SetDebugState("failed");
                     lastErrorCode = (error as ArtworkException)?.Code ?? error.GetType().Name;
                     string message;
                     (canRetry, message) = (error as ArtworkException)?.Code switch
@@ -425,7 +433,7 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
         var prior = lease;
         lease = acquired;
         displayedIdentity = DisplayIdentity;
-        debugState = "loaded";
+        SetDebugState("loaded");
         lastErrorCode = null;
         SetValue(HasImageProperty, true);
         prior?.Dispose();

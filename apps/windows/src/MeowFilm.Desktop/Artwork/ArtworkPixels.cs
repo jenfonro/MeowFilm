@@ -395,9 +395,10 @@ internal sealed unsafe class CompositionGraphicsHost
         Marshal.ThrowExceptionForHR(Marshal.QueryInterface(compPtr, in interopIid, out IntPtr interop));
         try
         {
+            IntPtr gdPtr = IntPtr.Zero;
             Marshal.ThrowExceptionForHR(
                 ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr*, int>)(*(IntPtr**)interop)[5])(
-                    interop, d2dDevicePtr, out IntPtr gdPtr));
+                    interop, d2dDevicePtr, &gdPtr));
             try
             {
                 return MarshalInspectable<CompositionGraphicsDevice>.FromAbi(gdPtr);
