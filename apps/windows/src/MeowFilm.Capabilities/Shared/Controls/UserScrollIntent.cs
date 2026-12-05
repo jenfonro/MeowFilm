@@ -2,12 +2,14 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 
 namespace MeowFilm.Capabilities;
 
 internal sealed class UserScrollIntent
 {
-    private ScrollViewer? attachedScroll;
+    private readonly HashSet<ScrollViewer> attachedScrolls = [];
+    private readonly HashSet<ScrollBar> attachedBars = [];
     private bool trackingGesture;
     private bool gestureMoved;
 
@@ -22,12 +24,28 @@ internal sealed class UserScrollIntent
 
     public void Attach(ScrollViewer scroll)
     {
-        if (ReferenceEquals(attachedScroll, scroll)) return;
-        attachedScroll = scroll;
+        if (!attachedScrolls.Add(scroll)) return;
+
+        void TryHookScrollBar()
+        {
+            if (VisualTreeHelper.GetChildrenCount(scroll) > 0 &&
+                (VisualTreeHelper.GetChild(scroll, 0) as FrameworkElement)?.FindName("VerticalScrollBar") is ScrollBar bar &&
+                attachedBars.Add(bar))
+            {
+                bar.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) =>
+                {
+                    gestureMoved = false;
+                    trackingGesture = true;
+                    Active = false;
+                }), true);
+            }
+        }
+
+        TryHookScrollBar();
+        scroll.Loaded += (_, _) => TryHookScrollBar();
         scroll.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, e) =>
         {
-            bool scrollbar = e.OriginalSource is ScrollBar || e.OriginalSource is FrameworkElement { TemplatedParent: ScrollBar };
-            if (!scrollbar && e.Pointer.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Mouse) return;
+            if (e.OriginalSource is not ScrollBar && e.Pointer.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Mouse) return;
             gestureMoved = false;
             trackingGesture = true;
             Active = false;
