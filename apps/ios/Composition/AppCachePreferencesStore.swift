@@ -54,15 +54,13 @@ final class AppCachePreferencesStore: ObservableObject {
         guard (0...Self.maximumLimitMegabytes).contains(mb) else {
             throw SQLiteStorageError.invalidValue
         }
-        try await database.write { db in
-            try db.transaction { db in
-                let rev = try db.ownerRevision(Self.ownerKey)
-                try db.commitOwnerRevision(Self.ownerKey, expectedRevision: rev)
-                try db.execute("""
-                    INSERT INTO app_cache_settings(singleton, image_cache_limit_mb) VALUES(1, ?)
-                    ON CONFLICT(singleton) DO UPDATE SET image_cache_limit_mb = excluded.image_cache_limit_mb
-                    """, [.integer(Int64(mb))])
-            }
+        try await database.transaction { db in
+            let rev = try db.ownerRevision(Self.ownerKey)
+            try db.commitOwnerRevision(Self.ownerKey, expectedRevision: rev)
+            try db.execute("""
+                INSERT INTO app_cache_settings(singleton, image_cache_limit_mb) VALUES(1, ?)
+                ON CONFLICT(singleton) DO UPDATE SET image_cache_limit_mb = excluded.image_cache_limit_mb
+                """, [.integer(Int64(mb))])
         }
         guard !closed else { return }
         imageCacheLimitMb = mb
