@@ -515,7 +515,7 @@ open class PageViewController: UIViewController {
         feedbackQueue.enqueueNotice(title: title, message: message, key: key, acknowledged: acknowledged, presenter: self)
     }
 
-    public func clearNotice(key: String) {
+    open func clearNotice(key: String) {
         feedbackQueue.clearNotice(key: key, presenter: self)
     }
 

@@ -132,7 +132,7 @@ final class MeowfilmRootContainerViewController: PageViewController, PageNoticeH
         noticeBanner.enqueue(item)
     }
 
-    func clearNotice(key: String) {
+    override func clearNotice(key: String) {
         noticeBanner.clearNotice(key: key)
     }
 
