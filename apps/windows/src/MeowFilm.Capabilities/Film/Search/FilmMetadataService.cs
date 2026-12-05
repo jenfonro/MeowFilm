@@ -21,6 +21,7 @@ public sealed class FilmMetadataService(IRuntimeClient runtime, IStorageDatabase
 {
     private readonly OwnerDispatcher dispatcher = OwnerDispatcher.Current;
     private readonly HashSet<Task> pending = [];
+    private readonly IRuntimeSettingsNotifications? notifications = runtime as IRuntimeSettingsNotifications;
     private CancellationTokenSource reads = new();
     private Task? preparation, disposal;
     private bool stopping, closed;
@@ -41,12 +42,23 @@ public sealed class FilmMetadataService(IRuntimeClient runtime, IStorageDatabase
         ArgumentNullException.ThrowIfNull(patch);
         return TrackAsync(async ct =>
         {
+            FilmMetadataSettings? previous = null;
             var (snapshot, changed) = await FilmMetadataSettingsStore.UpdateTmdbAsync(database,
-                current => ApplyTmdbPatch(current, patch), ct);
+                current => { previous = current; return ApplyTmdbPatch(current, patch); }, ct);
             Settings = snapshot;
             if (changed)
             {
-                (runtime as IRuntimeSettingsNotifications)?.SettingsChanged("tmdb");
+                var before = previous!;
+                var current = snapshot;
+                var changedFields = new List<string>();
+                if (before.ApiBase != current.ApiBase) changedFields.Add("apiBase");
+                if (before.ImageBase != current.ImageBase) changedFields.Add("imageBase");
+                if (before.ApiKey != current.ApiKey) changedFields.Add("apiKey");
+                if (before.AccessToken != current.AccessToken) changedFields.Add("accessToken");
+                if (before.Language != current.Language) changedFields.Add("language");
+                if (before.Region != current.Region) changedFields.Add("region");
+                if (before.IncludeAdult != current.IncludeAdult) changedFields.Add("includeAdult");
+                if (changedFields.Count > 0) notifications?.NotifySettingsChanged(RuntimeSettingsChange.Tmdb(changedFields));
                 Saved?.Invoke(this, EventArgs.Empty);
             }
             return snapshot;
@@ -61,10 +73,20 @@ public sealed class FilmMetadataService(IRuntimeClient runtime, IStorageDatabase
         TrackAsync(async ct =>
         {
             ArgumentNullException.ThrowIfNull(patch);
+            FilmDoubanSettings? previous = null;
             var (snapshot, changed) = await FilmMetadataSettingsStore.UpdateDoubanAsync(database,
-                current => ApplyDoubanPatch(current, patch), ct);
+                current => { previous = current; return ApplyDoubanPatch(current, patch); }, ct);
             if (changed)
-                (runtime as IRuntimeSettingsNotifications)?.SettingsChanged("douban");
+            {
+                var fields = new List<string>();
+                if (previous!.ApiBase != snapshot.ApiBase) fields.Add("apiBase");
+                if (previous.SearchBase != snapshot.SearchBase) fields.Add("searchBase");
+                if (previous.ImageBase != snapshot.ImageBase) fields.Add("imageBase");
+                if (previous.ApiProxy != snapshot.ApiProxy) fields.Add("apiProxy");
+                if (previous.ImageProxy != snapshot.ImageProxy) fields.Add("imageProxy");
+                if (previous.Cookie != snapshot.Cookie) fields.Add("cookie");
+                if (fields.Count > 0) notifications?.NotifySettingsChanged(RuntimeSettingsChange.Douban(fields));
+            }
             return snapshot;
         }, token, writing: true);
 

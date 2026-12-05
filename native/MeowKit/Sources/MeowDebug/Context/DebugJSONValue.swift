@@ -1,4 +1,6 @@
 import Foundation
+import CoreFoundation
+import MeowJSON
 
 public enum DebugJSONValue: Sendable, Equatable {
     case null
@@ -102,8 +104,36 @@ public enum DebugJSONValue: Sendable, Equatable {
     }
 
     public static func decode(data: Data) throws -> DebugJSONValue {
-        let obj = try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
-        return fromFoundationObject(obj)
+        func convert(_ raw: Any) throws -> DebugJSONValue {
+            if raw is NSNull { return .null }
+            if let fields = raw as? JSONObject.Fields {
+                var result: [String: DebugJSONValue] = [:]
+                for (key, value) in fields { result[key] = try convert(value) }
+                return .object(result)
+            }
+            if let number = raw as? JSONNumber {
+                let literal = number.literal
+                if !literal.contains(".") && !literal.contains("e") && !literal.contains("E") {
+                    if let value = Int64(literal) { return .integer(value) }
+                    return .string(literal)
+                }
+                if let value = Double(literal), value.isFinite { return .number(value) }
+                return .string(literal)
+            }
+            if let values = raw as? [Any] { return .array(try values.map(convert)) }
+            if let value = raw as? String { return .string(value) }
+            if let value = raw as? NSNumber {
+                if CFGetTypeID(value) == CFBooleanGetTypeID() { return .bool(value.boolValue) }
+                let type = String(cString: value.objCType)
+                if ["c", "i", "s", "l", "q", "C", "I", "S", "L", "Q"].contains(type) {
+                    return .integer(value.int64Value)
+                }
+                let double = value.doubleValue
+                return double.isFinite ? .number(double) : .null
+            }
+            throw JSONObject.Error.invalidJSON
+        }
+        return try convert(JSONObject.decodeValue(data))
     }
 
     public func encode(pretty: Bool = false) throws -> Data {

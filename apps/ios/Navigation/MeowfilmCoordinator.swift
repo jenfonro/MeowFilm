@@ -25,6 +25,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
     private(set) weak var player: MusicPlayerViewController?
     private weak var queueSheet: UIViewController?
     private var startupErrorAcknowledged = false
+    private var runtimeStartupErrorPresented = false
     private var filmNavigation: Task<Void, Never>?
     private(set) weak var filmPlayer: FilmPlayerViewController?
 
@@ -69,6 +70,11 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
         window.rootViewController = root
         root.installNoticeBanner(in: window)
         window.makeKeyAndVisible()
+        assembly.resourcesDidOpen = { [weak self] in
+            guard let self, self.main == nil else { return }
+            let retainedSettings = self.navigation.viewControllers.dropFirst()
+            self.navigation.setViewControllers([self.startupPage()] + retainedSettings, animated: false)
+        }
         assembly.$music.receive(on: RunLoop.main).sink { [weak self] model in
             if let model { self?.install(model) }
         }.store(in: &observations)
@@ -77,12 +83,13 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
             feature.web.present = { [weak self, rules = feature.rules] request in
                 guard let self, UIApplication.shared.applicationState == .active else { throw CancellationError() }
                 let page = NovelWebViewController(request: request, rules: rules, themeProvider: assembly.appearance)
+                page.noticeHost = root
                 return try await page.result(from: presenter())
             }
         }.store(in: &observations)
         assembly.$startupFailed.receive(on: RunLoop.main).sink { [weak self] failed in
             guard let self, failed, self.main == nil else { return }
-            (self.navigation.viewControllers.first as? MeowfilmStartupViewController)?.isLoading = false
+            (self.navigation.viewControllers.first as? MeowfilmLaunchViewController)?.isLoading = false
             self.showPendingError()
         }.store(in: &observations)
         if let model = assembly.music { install(model) }
@@ -173,12 +180,14 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
                 guard let self, self.assembly.resources != nil, !self.assembly.closed else { return nil }
                 return self.assembly.settingsTransfer
             },
+            tempDirectory: assembly.resources?.tempDirectory,
             resetUserData: resetUserData
         )
     }
 
     func makeSettingsViewController() -> MeowfilmSettingsViewController {
         let page = MeowfilmSettingsViewController(themeProvider: assembly.appearance)
+        page.noticeHost = root
         page.openMusic = { [weak self, weak page] in
             guard let self else { return }
             guard let model = assembly.music else {
@@ -268,8 +277,13 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
         navigation.pushViewController(category, animated: animated)
     }
 
-    private func startupPage() -> MeowfilmStartupViewController {
-        let page = MeowfilmStartupViewController(themeProvider: assembly.appearance)
+    private func startupPage() -> MeowfilmLaunchViewController {
+        guard assembly.resources != nil else {
+            let page = MeowfilmLaunchViewController(phase: .loading, retry: {})
+            page.isLoading = !assembly.startupFailed
+            return page
+        }
+        let page = MeowfilmLaunchViewController(themeProvider: assembly.appearance)
         page.isLoading = !assembly.startupFailed
         page.openSettings = { [weak self] in self?.showSettings() }
         return page
@@ -319,6 +333,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
             guard queueSheet == nil, !host.isBeingPresented, !host.isBeingDismissed,
                   host.viewIfLoaded?.window != nil else { return }
             let page = MusicQueueViewController(model: model, appearance: assembly.appearance)
+            page.noticeHost = root
             host.present(page, animated: true)
             if page.presentingViewController != nil || host.presentedViewController === page {
                 queueSheet = page
@@ -333,6 +348,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
         let host = presenter()
         guard !host.isBeingPresented, !host.isBeingDismissed, host.viewIfLoaded?.window != nil else { return }
         let page = MusicPlayerViewController(content: playerContent, appearance: assembly.appearance)
+        page.noticeHost = root
         page.onPresent = { [weak self] destination in self?.showPlayer(destination) }
         page.onDismiss = { [weak self] in
             self?.player = nil
@@ -430,9 +446,11 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
     }
 
     private func activateFilmPage(_ page: UIViewController) {
-        filmNavigation?.cancel()
+        let previous = filmNavigation
+        previous?.cancel()
         let model = (page as? any FilmPlaybackPage)?.filmPlaybackModel
         filmNavigation = Task { [weak self, weak page] in
+            await previous?.value
             guard let self, !Task.isCancelled else { return }
             do {
                 if let model {
@@ -460,6 +478,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
               root.viewIfLoaded?.window != nil,
               applicationState == .active || restoring && applicationState != .background else { return false }
         let page = FilmPlayerViewController(model: model, themeProvider: assembly.appearance)
+        page.noticeHost = root
         filmPlayer = page
         page.onDismiss = { [weak self] in
             guard let self else { return }
@@ -616,6 +635,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
         model.noticeChanges.receive(on: RunLoop.main).sink { [weak self] in
             self?.showPendingError()
         }.store(in: &observations)
+        showPendingError()
         model.onRequestPresentation = { [weak self, weak model] destination in
             guard let self, let model, self.assembly.music === model else { return }
             self.showPlayer(destination)
@@ -630,6 +650,10 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
             })
             return
         }
+        if main != nil, let error = assembly.runtimeStartupError, !runtimeStartupErrorPresented {
+            runtimeStartupErrorPresented = true
+            root.enqueueError(error)
+        }
         guard let model = assembly.music else { return }
         let error = model.notices.error
         root.syncErrorSource("music.notice", message: error, acknowledged: { [weak model] in
@@ -641,40 +665,5 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
         var page: UIViewController = root
         while let presented = page.presentedViewController { page = presented }
         return page
-    }
-}
-
-@MainActor
-private final class MeowfilmStartupViewController: PageViewController {
-    var isLoading = true { didSet { if isViewLoaded { updateLoading() } } }
-    var openSettings: (() -> Void)?
-    private let activity = UIActivityIndicatorView(style: .medium)
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        let settings = PageHeaderTextButton(title: "设置") { [weak self] in self?.openSettings?() }
-        settings.accessibilityIdentifier = "startup.settings"
-        pageHeader.setTrailing([settings])
-        pageHeader.applyTheme(theme)
-        activity.accessibilityIdentifier = "startup.loading"
-        activity.accessibilityLabel = "加载中"
-        activity.isAccessibilityElement = true
-        activity.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(activity)
-        NSLayoutConstraint.activate([
-            activity.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            activity.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-        ])
-        updateLoading()
-    }
-
-    override func applyTheme() {
-        super.applyTheme()
-        activity.color = UIColor(theme.muted)
-    }
-
-    private func updateLoading() {
-        if isLoading { activity.startAnimating() }
-        else { activity.stopAnimating() }
     }
 }

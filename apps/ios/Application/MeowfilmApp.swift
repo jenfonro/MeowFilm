@@ -69,11 +69,11 @@ final class MeowfilmAppDelegate: UIResponder, UIApplicationDelegate {
     }
 
     func requestUserDataReset() async throws {
-        try await launch.requestReset { [weak self] in self?.assembly?.shutdown() }
+        try await launch.requestReset { [weak self] in _ = await self?.assembly?.shutdown() }
     }
 
     func drainForDebugQuit() async -> String? {
-        await assembly?.waitForShutdown()
+        await assembly?.shutdown()
     }
 
     func application(

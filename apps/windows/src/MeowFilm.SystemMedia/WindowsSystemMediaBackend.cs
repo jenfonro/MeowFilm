@@ -13,7 +13,6 @@ public sealed class WindowsSystemMediaBackend : IDisposable
     private const double TimelineDurationChangeThresholdSeconds = 0.5;
     private const double TimelineRateChangeThreshold = 0.001;
 
-    private static int activeSession;
     private readonly SystemMediaTransportControls controls;
     private bool disposed;
     private bool disabled = true;
@@ -29,33 +28,27 @@ public sealed class WindowsSystemMediaBackend : IDisposable
     private bool lastTimelineCanSeek;
     private long lastTimelinePublishedAt;
     public event EventHandler<SystemPlaybackRequest>? Requested;
+    public string? LastErrorCode { get; private set; }
+    private SystemPlaybackKind kind;
+    private string LogCategory => kind == SystemPlaybackKind.Video ? DebugCategories.FilmPlayback : DebugCategories.MusicPlayback;
 
     public WindowsSystemMediaBackend(Window window)
     {
         ArgumentNullException.ThrowIfNull(window);
         if (!window.DispatcherQueue.HasThreadAccess) throw new InvalidOperationException("SYSTEM_MEDIA_THREAD_ACCESS");
-        if (Interlocked.CompareExchange(ref activeSession, 1, 0) != 0)
-            throw new InvalidOperationException("SYSTEM_MEDIA_ALREADY_OWNED");
-        try
-        {
-            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
-            controls = SystemMediaTransportControlsInterop.GetForWindow(hwnd);
-            controls.IsEnabled = false;
-            controls.ButtonPressed += ButtonPressed;
-            try { controls.PlaybackPositionChangeRequested += PositionRequested; }
-            catch { controls.ButtonPressed -= ButtonPressed; throw; }
-        }
-        catch
-        {
-            Interlocked.Exchange(ref activeSession, 0);
-            throw;
-        }
+        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
+        controls = SystemMediaTransportControlsInterop.GetForWindow(hwnd);
+        controls.IsEnabled = false;
+        controls.ButtonPressed += ButtonPressed;
+        try { controls.PlaybackPositionChangeRequested += PositionRequested; }
+        catch { controls.ButtonPressed -= ButtonPressed; throw; }
     }
 
     public void Update(SystemPlaybackState state)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
 
+        kind = state.Kind;
         bool hasMedia = state.HasMedia;
         bool isPlaying = hasMedia && state.IsPlaying;
         bool canNext = hasMedia && state.CanNext;
@@ -205,16 +198,21 @@ public sealed class WindowsSystemMediaBackend : IDisposable
         }
         catch (Exception error)
         {
+            LastErrorCode = "SYSTEM_MEDIA_DISABLE_FAILED";
             if (DebugLog.IsEnabled)
-                DebugLog.Warn(DebugCategories.MusicPlayback, "system.media", "dispose.disable_failed", error: error);
+                DebugLog.Warn(LogCategory, "system.media", "dispose.disable_failed", error: error);
         }
         finally
         {
             disposed = true;
-            try { controls.ButtonPressed -= ButtonPressed; } catch { }
-            try { controls.PlaybackPositionChangeRequested -= PositionRequested; } catch { }
+            try { controls.ButtonPressed -= ButtonPressed; } catch (Exception error) { RecordDetachFailure(error); }
+            try { controls.PlaybackPositionChangeRequested -= PositionRequested; } catch (Exception error) { RecordDetachFailure(error); }
             Requested = null;
-            Interlocked.Exchange(ref activeSession, 0);
         }
+    }
+    private void RecordDetachFailure(Exception error)
+    {
+        LastErrorCode = "SYSTEM_MEDIA_DETACH_FAILED";
+        if (DebugLog.IsEnabled) DebugLog.Warn(LogCategory, "system.media", "dispose.detach_failed", error: error);
     }
 }

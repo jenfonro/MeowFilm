@@ -34,6 +34,8 @@ final class MeowfilmRootContainerViewController: PageViewController, PageNoticeH
         opaqueBackdrop = WindowGradientView(themeProvider: themeProvider)
         fadedBackdrop = WindowGradientView(themeProvider: themeProvider)
         super.init(themeProvider: themeProvider)
+        noticeHost = self
+        navigation.noticeHost = self
     }
 
     override func viewDidLoad() {

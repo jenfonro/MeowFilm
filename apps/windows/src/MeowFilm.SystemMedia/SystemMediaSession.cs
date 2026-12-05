@@ -6,7 +6,7 @@ namespace MeowFilm.SystemMedia;
 
 /// <summary>
 /// One window attachment per App. It neither chooses a source nor owns a
-/// player. Captured owner and item identities fence queued system commands.
+/// player. Transport commands share one serialized, cancellable operation lane.
 /// Dispatcher-affine updates; errors never expose provider/OS messages.
 /// </summary>
 public sealed class SystemMediaSession : IAsyncDisposable
@@ -17,18 +17,11 @@ public sealed class SystemMediaSession : IAsyncDisposable
     private readonly Dictionary<string, SystemPlaybackOwner> owners;
     private readonly CancellationTokenSource lifetime = new();
     private readonly SemaphoreSlim commands = new(1, 1);
-    private readonly HashSet<Task> running = [];
     private bool enabled;
     private bool stopped;
-    private bool disposed;
-    private long generation;
-    private string? owner, identity;
-    private Target published = new(0, null, null, false);
-    private Task? disposing;
-    private Task? drain;
-    private Task? cancellation;
-    private int pending;
-    private long interruption;
+    private CancellationTokenSource? activeCommandCts;
+    private string LogCategory => playback.State.Kind == SystemPlaybackKind.Video
+        ? DebugCategories.FilmPlayback : DebugCategories.MusicPlayback;
     public string? LastErrorCode { get; private set; }
 
     public SystemMediaSession(ISystemPlayback playback, WindowsSystemMediaBackend backend,
@@ -62,26 +55,24 @@ public sealed class SystemMediaSession : IAsyncDisposable
     public void SetEnabled(bool enabled)
     {
         dispatcher.VerifyAccess();
-        if (disposed || stopped || this.enabled == enabled) return;
+        if (stopped || this.enabled == enabled) return;
         this.enabled = enabled;
         if (enabled) PublishSafely();
         else
         {
-            generation++;
-            Volatile.Write(ref published, new(generation, owner, identity, false));
             try { backend.Disable(); }
             catch (Exception error)
             {
                 LastErrorCode = "SYSTEM_MEDIA_DISABLE_FAILED";
                 if (DebugLog.IsEnabled)
-                    DebugLog.Warn(DebugCategories.MusicPlayback, "system.media", "disable.failed", error: error);
+                    DebugLog.Warn(LogCategory, "system.media", "disable.failed", error: error);
             }
         }
     }
 
     private void Changed(object? sender, PropertyChangedEventArgs args)
     {
-        if (disposed || stopped) return;
+        if (stopped) return;
         if (dispatcher.HasThreadAccess) PublishSafely();
         else if (!dispatcher.IsClosing)
         {
@@ -98,26 +89,19 @@ public sealed class SystemMediaSession : IAsyncDisposable
 
     private void PublishSafely()
     {
-        if (disposed || stopped || !enabled) return;
+        if (stopped || !enabled) return;
         try { Publish(); }
         catch (Exception error)
         {
             LastErrorCode = "SYSTEM_MEDIA_UPDATE_FAILED";
             if (DebugLog.IsEnabled)
-                DebugLog.Warn(DebugCategories.MusicPlayback, "system.media", "update.failed", error: error);
+                DebugLog.Warn(LogCategory, "system.media", "update.failed", error: error);
         }
     }
 
     private void Publish()
     {
         var state = playback.State;
-        if (owner != state.OwnerId || identity != state.Identity)
-        {
-            owner = state.OwnerId;
-            identity = state.Identity;
-            generation++;
-        }
-        Volatile.Write(ref published, new(generation, owner, identity, enabled));
         bool available = state.HasMedia && state.OwnerId is not null && owners.ContainsKey(state.OwnerId);
         var registered = available ? owners[state.OwnerId!] : null;
         backend.Update(state with
@@ -130,105 +114,68 @@ public sealed class SystemMediaSession : IAsyncDisposable
 
     private void Requested(object? sender, SystemPlaybackRequest request)
     {
-        // WinRT events can arrive on a pool thread. Do not touch owner state or the player
-        // there, and bound the number of posted/queued requests before allocation.
-        var target = Volatile.Read(ref published);
-        if (!target.Enabled) return;
-        if (Interlocked.Increment(ref pending) > 16)
-        {
-            Interlocked.Decrement(ref pending);
-            return;
-        }
-        if (dispatcher.IsClosing)
-        {
-            Interlocked.Decrement(ref pending);
-            return;
-        }
-        try
-        {
-            var operation = dispatcher.EnqueueAsync(() =>
-            {
-                if (disposed || stopped)
-                {
-                    Interlocked.Decrement(ref pending);
-                    return;
-                }
-                if (Volatile.Read(ref published) != target)
-                {
-                    Interlocked.Decrement(ref pending);
-                    return;
-                }
-                var serial = request.Command is SystemPlaybackCommand.Pause or SystemPlaybackCommand.Stop
-                    ? ++interruption : interruption;
-                var task = Execute(request, target.Generation, target.Owner, target.Identity, serial);
-                running.Add(task);
-                _ = Reap(task);
-            });
-            _ = ObserveDispatch(operation);
-        }
-        catch (InvalidOperationException) { Interlocked.Decrement(ref pending); }
+        _ = DispatchAsync(request);
     }
 
-    private async Task ObserveDispatch(Task task)
+    private async Task DispatchAsync(SystemPlaybackRequest request)
     {
-        try { await task.ConfigureAwait(false); }
-        catch { Interlocked.Decrement(ref pending); }
+        try { await dispatcher.EnqueueAsync(() => Execute(request)).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (Exception error)
+        {
+            LastErrorCode = "SYSTEM_MEDIA_COMMAND_FAILED";
+            DebugLog.Warn(LogCategory, "system.media", "dispatch.failed", error: error);
+        }
     }
 
-    private async Task Reap(Task task)
+    private async Task Execute(SystemPlaybackRequest request)
     {
-        try { await task; }
-        catch { LastErrorCode = "SYSTEM_MEDIA_COMMAND_FAILED"; }
-        finally { running.Remove(task); Interlocked.Decrement(ref pending); }
-    }
-
-    private async Task Execute(SystemPlaybackRequest request, long issued, string? expectedOwner, string? expectedIdentity,
-        long serial)
-    {
+        if (stopped || !enabled) return;
+        activeCommandCts?.Cancel();
+        using var command = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        activeCommandCts = command;
         bool entered = false;
         try
         {
-            // Pause/Stop must reach the player's synchronous intent fence while an
-            // older Play/Next is awaiting I/O. The player still serializes native work.
-            if (request.Command is not (SystemPlaybackCommand.Pause or SystemPlaybackCommand.Stop))
-            {
-                await commands.WaitAsync(lifetime.Token);
-                entered = true;
-            }
+            await commands.WaitAsync(command.Token);
+            entered = true;
             var state = playback.State;
-            if (stopped || disposed || !enabled || generation != issued || serial != interruption || !state.HasMedia ||
-                state.OwnerId != expectedOwner || state.Identity != expectedIdentity ||
-                expectedOwner is null || !owners.TryGetValue(expectedOwner, out var registered)) return;
+            if (stopped || !enabled || !state.HasMedia || state.OwnerId is null ||
+                !owners.TryGetValue(state.OwnerId, out var registered)) return;
             switch (request.Command)
             {
                 case SystemPlaybackCommand.Play:
-                    if (registered.Play is { } play) await play(lifetime.Token);
+                    if (registered.Play is { } play) await play(command.Token);
                     else await playback.PlayAsync();
                     break;
                 case SystemPlaybackCommand.Pause: await playback.PauseAsync(); break;
                 case SystemPlaybackCommand.Stop: await playback.StopAsync(); break;
                 case SystemPlaybackCommand.Next when registered.Next is not null:
-                    await registered.Next(lifetime.Token); break;
+                    await registered.Next(command.Token); break;
                 case SystemPlaybackCommand.Previous when registered.Previous is not null:
-                    await registered.Previous(lifetime.Token); break;
+                    await registered.Previous(command.Token); break;
                 case SystemPlaybackCommand.Seek when state.CanSeek && double.IsFinite(request.PositionSeconds) &&
                     request.PositionSeconds >= 0 && state.DurationSeconds > 0 &&
                     request.PositionSeconds <= state.DurationSeconds:
                     await playback.SeekAsync(request.PositionSeconds); break;
             }
             if (DebugLog.IsEnabled)
-                DebugLog.Debug(DebugCategories.MusicPlayback, "system.media", "command.handled",
-                    new { command = request.Command.ToString(), owner = expectedOwner, identity = expectedIdentity });
+                DebugLog.Debug(LogCategory, "system.media", "command.handled",
+                    new { command = request.Command.ToString(), owner = state.OwnerId, identity = state.Identity });
         }
-        catch (OperationCanceledException) { }
+        catch (OperationCanceledException) when (command.IsCancellationRequested) { }
         catch (Exception error)
         {
             LastErrorCode = "SYSTEM_MEDIA_COMMAND_FAILED";
             if (DebugLog.IsEnabled)
-                DebugLog.Warn(DebugCategories.MusicPlayback, "system.media", "command.failed",
-                    new { command = request.Command.ToString(), owner = expectedOwner }, error: error);
+                DebugLog.Warn(LogCategory, "system.media", "command.failed",
+                    new { command = request.Command.ToString(), owner = playback.State.OwnerId }, error: error);
         }
-        finally { if (entered) commands.Release(); }
+        finally
+        {
+            if (ReferenceEquals(activeCommandCts, command)) activeCommandCts = null;
+            if (entered) commands.Release();
+        }
     }
 
     /// <summary>Permanently suspend on Closed or Dispose; use SetEnabled(false) for reversible shutdown preparation.</summary>
@@ -237,55 +184,19 @@ public sealed class SystemMediaSession : IAsyncDisposable
         dispatcher.VerifyAccess();
         if (stopped) return;
         stopped = true;
-        generation++;
-        Volatile.Write(ref published, new(generation, owner, identity, false));
         playback.PropertyChanged -= Changed;
         backend.Requested -= Requested;
-        cancellation = ObserveCancellation(lifetime.CancelAsync());
-        try { backend.Disable(); }
-        catch { LastErrorCode = "SYSTEM_MEDIA_DISABLE_FAILED"; }
-    }
-
-    private static async Task ObserveCancellation(Task task)
-    {
-        try { await task.ConfigureAwait(false); }
-        catch { }
+        activeCommandCts?.Cancel();
+        lifetime.Cancel();
+        lifetime.Dispose();
+        backend.Dispose();
+        LastErrorCode = backend.LastErrorCode;
     }
 
     public ValueTask DisposeAsync()
     {
         dispatcher.VerifyAccess();
-        drain ??= DisposeCore();
-        if (disposing is null || disposing.IsFaulted || disposing.IsCanceled)
-            disposing = ObserveDisposalAsync(drain);
-        return new(disposing);
-    }
-
-    private async Task ObserveDisposalAsync(Task task)
-    {
-        try { await task.WaitAsync(TimeSpan.FromSeconds(5)); }
-        catch (TimeoutException)
-        {
-            LastErrorCode = "SYSTEM_MEDIA_DRAIN_FAILED";
-            throw new InvalidOperationException("SYSTEM_MEDIA_DRAIN_FAILED");
-        }
-    }
-
-    private async Task DisposeCore()
-    {
         Suspend();
-        disposed = true;
-        try { backend.Dispose(); }
-        catch { LastErrorCode = "SYSTEM_MEDIA_DISABLE_FAILED"; }
-        // Keep the actual drain alive after an observer times out. Retrying
-        // observes this same work without disposing the backend again.
-        try
-        {
-            await Task.WhenAll(running.ToArray());
-            if (cancellation is not null) await cancellation;
-        }
-        finally { lifetime.Dispose(); }
+        return ValueTask.CompletedTask;
     }
-
-    private sealed record Target(long Generation, string? Owner, string? Identity, bool Enabled);
 }

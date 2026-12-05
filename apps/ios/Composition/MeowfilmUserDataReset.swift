@@ -1,9 +1,9 @@
 import Foundation
-import Darwin
+import MeowStorage
 
 /// App-only destructive operation. A durable request is separate from execution:
 /// only the next cold launch, before constructing any business owner, may erase.
-final class MeowfilmUserDataReset: @unchecked Sendable {
+actor MeowfilmUserDataReset {
     enum Failure: String, Error, LocalizedError {
         case request, files, cookies
 
@@ -20,7 +20,6 @@ final class MeowfilmUserDataReset: @unchecked Sendable {
     private let directories: [URL]
     private let markerName: String
     private let clearNetworkState: @Sendable () throws -> Void
-    private let lock = NSLock()
     private var marker: URL { support.appendingPathComponent(markerName) }
 
     private static let clearSharedNetworkState: @Sendable () throws -> Void = {
@@ -67,22 +66,11 @@ final class MeowfilmUserDataReset: @unchecked Sendable {
     }
 
     func request() throws {
-        lock.lock(); defer { lock.unlock() }
-        let staged = support.appendingPathComponent("meowfilm-reset-" + UUID().uuidString + ".stage")
-        var ownsStage = false
-        defer { if ownsStage { try? FileManager.default.removeItem(at: staged) } }
         do {
             try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
             try requireDirectory(support)
-            ownsStage = true
-            try Data([1]).write(to: staged, options: [.withoutOverwriting, .completeFileProtectionUntilFirstUserAuthentication])
-            var url = staged
-            var values = URLResourceValues(); values.isExcludedFromBackup = true
-            try url.setResourceValues(values)
-            let handle = try FileHandle(forWritingTo: staged)
-            defer { try? handle.close() }
-            try handle.synchronize()
-            guard Darwin.rename(staged.path, marker.path) == 0 else { throw Failure.request }
+            try AtomicFileWriter.write(Data([1]), to: marker,
+                                       attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
             // No fallible operation after the request becomes visible.
         } catch { throw Failure.request }
     }
@@ -90,7 +78,6 @@ final class MeowfilmUserDataReset: @unchecked Sendable {
     /// No old business owners exist here. Failure leaves the marker intact;
     /// repeating after a partial erase is safe and never restores old data.
     func completePendingReset() throws {
-        lock.lock(); defer { lock.unlock() }
         do {
             guard try attributes(marker) != nil else { return }
             try requireDirectory(support)

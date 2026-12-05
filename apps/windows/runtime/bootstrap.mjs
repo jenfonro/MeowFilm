@@ -101,6 +101,7 @@ export async function startWindowsAppRuntime({
     expectedSessionId: launch.session,
     storageDriver: createDesktopStorageDriver,
     storageInitialize: false,
+    configurationOwner: 'native',
     sourceConfigurationOwner: 'native',
     timeout: connectTimeout,
     signal,

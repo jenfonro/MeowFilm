@@ -10,18 +10,15 @@ namespace MeowFilm.AppHost;
 public sealed class AppMediaControlSettings(IStorageDatabase database) : IDesktopMediaControlSettings, IAsyncDisposable
 {
     public const string StorageOwner = "app.media-controls.v1";
-    private readonly SemaphoreSlim gate = new(1, 1);
+    private readonly AppSettingsQueue queue = new();
     private StorageRevision storageRevision = StorageRevision.Empty;
     private static readonly PropertyChangedEventArgs PreferencesChangedArgs = new(nameof(Preferences));
     private static readonly PropertyChangedEventArgs IsRecordingChangedArgs = new(nameof(IsRecording));
     private static readonly PropertyChangedEventArgs GlobalErrorsChangedArgs = new(nameof(GlobalErrors));
-    private static readonly PropertyChangedEventArgs[] StateProperties =
-        [new(nameof(IsAvailable)), new(nameof(CanEdit)), new(nameof(Status))];
-
-    private bool loaded, busy, stopping;
+    private AppSettingsState state;
     public MediaControlPreferences Preferences { get; private set; } = MediaControlDefaults.Preferences;
-    public bool IsAvailable => loaded && !stopping;
-    public bool CanEdit => IsAvailable && !busy;
+    public bool IsAvailable => state is AppSettingsState.Ready or AppSettingsState.Saving;
+    public bool CanEdit => state == AppSettingsState.Ready;
     public string Status { get; private set; } = "";
     public bool IsRecording { get; private set; }
     public IReadOnlyDictionary<MediaShortcutAction, string> GlobalErrors { get; private set; } =
@@ -30,11 +27,18 @@ public sealed class AppMediaControlSettings(IStorageDatabase database) : IDeskto
     public event EventHandler? RegistrationRefreshRequested;
 
     private void Changed(PropertyChangedEventArgs args) => PropertyChanged?.Invoke(this, args);
-    private void StateChanged()
+    private void SetState(AppSettingsState value)
     {
-        var handler = PropertyChanged;
-        if (handler is null) return;
-        foreach (var args in StateProperties) handler(this, args);
+        bool available = IsAvailable, editable = CanEdit;
+        state = value;
+        if (available != IsAvailable) Changed(new(nameof(IsAvailable)));
+        if (editable != CanEdit) Changed(new(nameof(CanEdit)));
+    }
+    private void SetStatus(string value)
+    {
+        if (Status == value) return;
+        Status = value;
+        Changed(new(nameof(Status)));
     }
     private static MediaControlPreferences Snapshot(MediaControlPreferences value) =>
         new(value.GlobalEnabled, value.SystemMediaEnabled, Array.AsReadOnly(value.Bindings.OrderBy(binding => binding.Action).ToArray()));
@@ -56,47 +60,38 @@ public sealed class AppMediaControlSettings(IStorageDatabase database) : IDeskto
             return (loadedPrefs, db.Revision(StorageOwner));
         });
         storageRevision = revision;
-        loaded = true;
         Publish(preferences);
     }
-    public async Task LoadAsync()
+    public Task LoadAsync() => queue.Enqueue(async () =>
     {
-        await gate.WaitAsync();
-        bool changed = false;
+        SetState(AppSettingsState.Loading);
         try
         {
-            if (stopping) return;
-            busy = true; changed = true; StateChanged();
             await Read();
-            Status = "";
+            SetStatus("");
+            SetState(AppSettingsState.Ready);
         }
         catch
         {
-            loaded = false;
+            SetState(AppSettingsState.Unloaded);
             SetRecording(false);
-            Status = "快捷键设置读取失败";
+            SetStatus("快捷键设置读取失败");
+            throw;
         }
-        finally
-        {
-            busy = false;
-            if (changed) StateChanged();
-            gate.Release();
-        }
-    }
+    });
 
-    public async Task SaveAsync(MediaControlPreferences preferences)
+    public Task SaveAsync(MediaControlPreferences preferences)
     {
+        if (!CanEdit) return Task.CompletedTask;
         ArgumentNullException.ThrowIfNull(preferences);
         if (MediaShortcutGestures.ValidationError(preferences) is { } error)
             throw new ArgumentException(error, nameof(preferences));
         var draft = Snapshot(preferences);
-        if (!CanEdit) return;
-        await gate.WaitAsync();
-        bool changed = false;
-        try
+        return queue.Enqueue(async () =>
         {
             if (!CanEdit || Equal(Preferences, draft)) return;
-            busy = true; Status = ""; changed = true; StateChanged();
+            SetState(AppSettingsState.Saving);
+            SetStatus("");
             try
             {
                 var expected = storageRevision;
@@ -140,15 +135,10 @@ public sealed class AppMediaControlSettings(IStorageDatabase database) : IDeskto
             }
             catch
             {
-                Status = "快捷键设置保存失败";
+                SetStatus("快捷键设置保存失败");
             }
-        }
-        finally
-        {
-            busy = false;
-            if (changed) StateChanged();
-            gate.Release();
-        }
+            finally { SetState(AppSettingsState.Ready); }
+        });
     }
 
     public void SetRecording(bool recording)
@@ -174,14 +164,9 @@ public sealed class AppMediaControlSettings(IStorageDatabase database) : IDeskto
 
     public async ValueTask DisposeAsync()
     {
-        if (!stopping)
-        {
-            stopping = true;
-            SetRecording(false);
-            StateChanged();
-        }
-        await gate.WaitAsync();
-        gate.Release();
+        await queue.CloseAsync();
+        SetState(AppSettingsState.Closed);
+        SetRecording(false);
     }
 
     private static MediaControlPreferences? ReadFromDb(DatabaseSession db)

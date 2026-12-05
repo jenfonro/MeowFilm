@@ -69,30 +69,44 @@ internal sealed record FilmPreferences(
 internal sealed class FilmPlaybackSettings(IRuntimeClient runtime, IStorageDatabase database)
 {
     private readonly FilmPlaybackClient client = new(runtime);
+    private readonly IRuntimeSettingsNotifications? notifications = runtime as IRuntimeSettingsNotifications;
 
     internal Task<FilmPreferences> ReadPreferencesAsync(CancellationToken token) =>
         FilmPreferencesStore.ReadAsync(database, token);
 
     internal async Task<FilmPreferences> SavePreferencesAsync(FilmPreferences preferences, string? field = null)
     {
-        var (saved, changed) = await FilmPreferencesStore.UpdateAsync(database, current => field switch
+        FilmPreferences previous = null!;
+        var (saved, changed) = await FilmPreferencesStore.UpdateAsync(database, current =>
         {
-            "ruleOrder" => current with { RuleOrder = FilmPreferences.NormalizeRuleOrder(preferences.RuleOrder) },
-            "panOrder" => current with { PanOrder = FilmPreferences.NormalizePanOrder(preferences.PanOrder) },
-            "keywords" => current with { Keywords = FilmPreferences.NormalizeList(preferences.Keywords) },
-            "siteCleanKeywords" => current with { SiteCleanKeywords = FilmPreferences.NormalizeList(preferences.SiteCleanKeywords) },
-            "iosAutoPrepare" => current with { IosAutoPrepare = preferences.IosAutoPrepare },
-            "metadataViewProvider" => current with { MetadataViewProvider = FilmPreferences.NormalizeProvider(preferences.MetadataViewProvider) },
-            null => new FilmPreferences(
-                FilmPreferences.NormalizeRuleOrder(preferences.RuleOrder),
-                FilmPreferences.NormalizePanOrder(preferences.PanOrder),
-                FilmPreferences.NormalizeList(preferences.Keywords),
-                FilmPreferences.NormalizeList(preferences.SiteCleanKeywords),
-                preferences.IosAutoPrepare,
-                FilmPreferences.NormalizeProvider(preferences.MetadataViewProvider)),
-            _ => throw new FilmPlaybackException("INVALID_PREFERENCES")
+            previous = current;
+            return field switch
+            {
+                "ruleOrder" => current with { RuleOrder = FilmPreferences.NormalizeRuleOrder(preferences.RuleOrder) },
+                "panOrder" => current with { PanOrder = FilmPreferences.NormalizePanOrder(preferences.PanOrder) },
+                "keywords" => current with { Keywords = FilmPreferences.NormalizeList(preferences.Keywords) },
+                "siteCleanKeywords" => current with { SiteCleanKeywords = FilmPreferences.NormalizeList(preferences.SiteCleanKeywords) },
+                "iosAutoPrepare" => current with { IosAutoPrepare = preferences.IosAutoPrepare },
+                "metadataViewProvider" => current with { MetadataViewProvider = FilmPreferences.NormalizeProvider(preferences.MetadataViewProvider) },
+                null => new FilmPreferences(
+                    FilmPreferences.NormalizeRuleOrder(preferences.RuleOrder),
+                    FilmPreferences.NormalizePanOrder(preferences.PanOrder),
+                    FilmPreferences.NormalizeList(preferences.Keywords),
+                    FilmPreferences.NormalizeList(preferences.SiteCleanKeywords),
+                    preferences.IosAutoPrepare,
+                    FilmPreferences.NormalizeProvider(preferences.MetadataViewProvider)),
+                _ => throw new FilmPlaybackException("INVALID_PREFERENCES")
+            };
         }, CancellationToken.None).ConfigureAwait(false);
-        if (changed) (runtime as IRuntimeSettingsNotifications)?.SettingsChanged("film.preferences");
+        if (changed)
+        {
+            var fields = new List<string>();
+            if (!previous.RuleOrder.SequenceEqual(saved.RuleOrder)) fields.Add("ruleOrder");
+            if (!previous.PanOrder.SequenceEqual(saved.PanOrder)) fields.Add("panOrder");
+            if (!previous.Keywords.SequenceEqual(saved.Keywords)) fields.Add("keywords");
+            if (!previous.SiteCleanKeywords.SequenceEqual(saved.SiteCleanKeywords)) fields.Add("siteCleanKeywords");
+            if (fields.Count > 0) notifications?.NotifySettingsChanged(RuntimeSettingsChange.FilmPreferences(fields));
+        }
         return saved;
     }
     internal Task<JsonElement> ReadLibraryAsync(CancellationToken token) => client.CallAsync("library.get", new { }, token);

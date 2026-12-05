@@ -19,7 +19,7 @@ export function createPanRuntimeModule(options) {
     ready: service.ready,
     accounts: service.accounts,
     port,
-    settingsChanged: () => service.settingsChanged(),
+    settingsChanged: change => service.settingsChanged(change),
     diagnostics: () => service.diagnostics(),
     methods,
     close: () => service.close(),

@@ -67,6 +67,7 @@ open class SearchPageViewController: PageViewController {
 
     open override func viewDidLoad() {
         super.viewDidLoad()
+        registerInteractiveBackExclusion(searchField)
         searchField.addTarget(self, action: #selector(updateSubmission), for: .editingChanged)
         searchField.addTarget(self, action: #selector(submitQuery), for: .editingDidEndOnExit)
         input.submit.addTarget(self, action: #selector(submitQuery), for: .touchUpInside)

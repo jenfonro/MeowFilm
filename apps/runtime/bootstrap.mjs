@@ -19,6 +19,30 @@ function failureReply(error, contract, moduleId) {
       ? { retryAfterSeconds: error.retryAfterSeconds } : {}) };
 }
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const plain = value => object(value) && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
+const enums = {
+  'cat.sources': { sections: ['port', 'providers', 'mappings', 'scripts'], scripts: 'strings', providers: ['baidu', 'quark', 'uc', 'tianyi', 'yidong'] },
+  'pan.accounts': { providers: ['baidu', 'quark', 'uc', 'tianyi', 'yidong'], action: ['replace', 'clear'] },
+  tmdb: { fields: ['apiBase', 'imageBase', 'apiKey', 'accessToken', 'language', 'region', 'includeAdult'] },
+  douban: { fields: ['apiBase', 'searchBase', 'imageBase', 'apiProxy', 'imageProxy', 'cookie'] },
+  'film.rules': { groups: ['episodeCleanRegexRules', 'episodeRules', 'movieRules', 'aggregateRegexRules', 'seasonRules'] },
+  'film.preferences': { fields: ['ruleOrder', 'panOrder', 'keywords', 'siteCleanKeywords'] },
+  'film.video-sources': { action: ['upsert', 'remove', 'reorder', 'sync'], keys: 'keys' },
+};
+function validateSettingsChangedPayload(input) {
+  if (!plain(input) || Object.keys(input).some(key => !['block', 'sections', 'scripts', 'providers', 'action', 'fields', 'groups', 'keys'].includes(key)) || !Object.hasOwn(enums, input.block)) invalid();
+  const allowed = enums[input.block];
+  for (const [key, value] of Object.entries(input)) {
+    if (key === 'block') continue;
+    const rule = allowed[key];
+    if (!rule) invalid();
+    if (rule === 'strings') { if (!Array.isArray(value) || value.some(item => typeof item !== 'string' || !item.length)) invalid(); }
+    else if (rule === 'keys') { if (!Array.isArray(value) || value.some(item => !plain(item) || Object.keys(item).some(field => !['installationId', 'siteKey'].includes(field)) || !['installationId', 'siteKey'].every(field => typeof item[field] === 'string' && item[field].length))) invalid(); }
+    else if (key === 'action') { if (!rule.includes(value)) invalid(); }
+    else if (Array.isArray(rule)) { if (!Array.isArray(value) || value.some(item => !rule.includes(item))) invalid(); }
+    else invalid();
+  }
+}
 
 export async function closeModulesInOrder(modules, { debug } = {}) {
   const startedAt = debug ? performance.now() : 0;
@@ -305,15 +329,11 @@ export function createAppRuntime({ sessionId,
     }
     if (method === 'POST' && url.pathname === '/v1/settings/changed' && !url.search && settingsChanged) {
       return wrapRoute({ contract: HTTP_PROTOCOL, contentType: 'application/json',
-        validate(input) {
-          if (input === null || typeof input !== 'object' || Array.isArray(input) ||
-              typeof input.block !== 'string' ||
-              !/^[a-z][a-z0-9.-]{0,63}$(?![\s\S])/.test(input.block)) invalid();
-        },
+        validate: validateSettingsChangedPayload,
         handler: async input => {
           try {
             if (disposed) throw new BridgeError('CLOSED');
-            await settingsChanged(input.block);
+            await settingsChanged(input);
             return success({ notified: true });
           } catch (error) {
             if (debug) {

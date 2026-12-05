@@ -33,15 +33,20 @@ public sealed partial class FilmSourceService
         CancellationToken token) => RunAsync(async ct =>
     {
         FilmCatSource result = null!;
+        RuntimeSettingsChange? settingsChange = null;
         await InStateAsync(async admission =>
         {
             await LoadAsync(admission).ConfigureAwait(false);
+            var before = await settings.ReadAsync(admission).ConfigureAwait(false);
             var configured = await change(admission).ConfigureAwait(false);
             // No runtime acknowledgement or cache write can revoke this native commit.
             ApplyConfiguration(configured);
             result = FindCat(id);
+            if (before.FirstOrDefault(script => script.InstallationId == id) !=
+                configured.FirstOrDefault(script => script.InstallationId == id))
+                settingsChange = RuntimeSettingsChange.CatSources(sections: ["scripts"], scripts: [id]);
         }, ct).ConfigureAwait(false);
-        await NotifyAndConvergeCatConfigurationAsync(ct).ConfigureAwait(false);
+        if (settingsChange is not null) await NotifyAndConvergeCatConfigurationAsync(settingsChange, ct).ConfigureAwait(false);
         return Cats.FirstOrDefault(cat => cat.InstallationId == id) ?? result;
     }, token);
 
@@ -83,37 +88,45 @@ public sealed partial class FilmSourceService
         Volatile.Write(ref snapshot, new Snapshot(Freeze(cats), Freeze(Videos.Where(video => ids.Contains(video.Key.InstallationId)))));
     }
 
-    private async Task NotifyAndConvergeCatConfigurationAsync(CancellationToken token)
+    private async Task NotifyAndConvergeCatConfigurationAsync(RuntimeSettingsChange change, CancellationToken token)
     {
-        if (!RuntimeActive || Runtime is not IRuntimeConnectionSource source) return;
+        if (!RuntimeActive || Runtime is not IRuntimeConnectionSource source || notifications is null) return;
         try
         {
             var connection = await source.CaptureConnectionAsync(token).ConfigureAwait(false);
             using var activeConnection = CancellationTokenSource.CreateLinkedTokenSource(token, connection.Revoked);
-            var reply = await connection.Client.CallAsync("runtime.settings.changed", new { block = "cat.sources" },
-                TimeSpan.FromSeconds(5), activeConnection.Token).ConfigureAwait(false);
-            if (!reply.GetProperty("ok").GetBoolean()) throw new BridgeException(reply.GetProperty("code").GetString()!);
+            await notifications.NotifySettingsChangedAsync(change, activeConnection.Token).ConfigureAwait(false);
             await InManagementAsync(() => SynchronizeAsync(activeConnection.Token), activeConnection.Token).ConfigureAwait(false);
             await AwaitStartupAsync(activeConnection.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        catch (OperationCanceledException) { }
-        catch (Exception error) { await ReportRuntimeErrorAsync(error).ConfigureAwait(false); }
+        catch (Exception error)
+        {
+            await ReportRuntimeErrorAsync(error).ConfigureAwait(false);
+            DebugLog.Warn(DebugCategories.FilmCatalog, "sources", "cat_sources.notify.failed", error: error);
+        }
     }
 
-    private void ConfigurationChanged()
+    private static RuntimeSettingsChange? CatSettingsChange(CatSettingsState before, CatSettingsState after)
     {
-        if (!RuntimeActive || Runtime is not IRuntimeConnectionSource) return;
-        var task = TryRunAsync(NotifyAndConvergeCatConfigurationAsync, CancellationToken.None);
-        if (task is not null) _ = ObserveAsync(task);
-        static async Task ObserveAsync(Task work)
-        {
-            try { await work.ConfigureAwait(false); }
-            catch (Exception error)
-            {
-                DebugLog.Warn(DebugCategories.FilmCatalog, "sources", "config.notify.failed", error: error);
-            }
-        }
+        var sections = new List<string>();
+        if (before.Port != after.Port) sections.Add("port");
+        var oldProviders = before.Providers.ToDictionary(item => item.Provider, item => item.Enabled);
+        var newProviders = after.Providers.ToDictionary(item => item.Provider, item => item.Enabled);
+        var providers = oldProviders.Keys.Union(newProviders.Keys).Where(provider =>
+            oldProviders.GetValueOrDefault(provider, true) != newProviders.GetValueOrDefault(provider, true)).ToArray();
+        if (providers.Length > 0) sections.Add("providers");
+        if (before.Mappings.Count != after.Mappings.Count || before.Mappings.Where((mapping, index) =>
+            mapping.Provider != after.Mappings[index].Provider || !mapping.Aliases.SequenceEqual(after.Mappings[index].Aliases)).Any())
+            sections.Add("mappings");
+        var oldScripts = before.Scripts.ToDictionary(script => script.InstallationId);
+        var newScripts = after.Scripts.ToDictionary(script => script.InstallationId);
+        var scripts = oldScripts.Keys.Union(newScripts.Keys).Where(id =>
+            oldScripts.GetValueOrDefault(id) != newScripts.GetValueOrDefault(id)).ToArray();
+        if (scripts.Length > 0 || !before.Scripts.Select(script => script.InstallationId)
+            .SequenceEqual(after.Scripts.Select(script => script.InstallationId))) sections.Add("scripts");
+        return sections.Count == 0 ? null : RuntimeSettingsChange.CatSources(sections,
+            scripts.Length == 0 ? null : scripts, providers.Length == 0 ? null : providers);
     }
 
     private async Task<bool> ReconcileManagementFailureOnceAsync(string id)
@@ -198,7 +211,7 @@ public sealed partial class FilmSourceService
             await ReportRuntimeErrorAsync(error).ConfigureAwait(false);
             throw;
         }
-        await InStateAsync(async ct =>
+        await InStateAndNotifyAsync(async ct =>
         {
             var configured = await settings.ReadAsync(ct).ConfigureAwait(false);
             incoming = ConfiguredCats(configured, incoming);
@@ -242,8 +255,9 @@ public sealed partial class FilmSourceService
                     }
                 }
             }
-            await CommitAsync(cats, Sorted(videos), deleted, ct).ConfigureAwait(false);
+            var change = await CommitAsync(cats, Sorted(videos), deleted, ct, "sync").ConfigureAwait(false);
             Volatile.Write(ref runtimeError, null);
+            return change;
         }, token).ConfigureAwait(false);
     }
 
@@ -295,8 +309,25 @@ public sealed partial class FilmSourceService
         { throw new FilmSourceException("INVALID_DOCUMENT"); }
     }
 
-    private async Task CommitAsync(IEnumerable<FilmCatSource> cats, IEnumerable<FilmVideoSource> videos,
-        IEnumerable<FilmSourceKey> deleted, CancellationToken token)
+    private async Task InStateAndNotifyAsync(Func<CancellationToken, Task<RuntimeSettingsChange?>> action,
+        CancellationToken token)
+    {
+        RuntimeSettingsChange? change = null;
+        await InStateAsync(async ct => { change = await action(ct).ConfigureAwait(false); }, token).ConfigureAwait(false);
+        if (change is null || notifications is null) return;
+        try
+        {
+            await notifications.NotifySettingsChangedAsync(change, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception error)
+        {
+            DebugLog.Warn(DebugCategories.FilmCatalog, "sources", "video_sources.notify.failed", error: error);
+        }
+    }
+
+    private async Task<RuntimeSettingsChange?> CommitAsync(IEnumerable<FilmCatSource> cats, IEnumerable<FilmVideoSource> videos,
+        IEnumerable<FilmSourceKey> deleted, CancellationToken token, string? videoAction = null,
+        IReadOnlyList<FilmSourceKey>? videoKeys = null)
     {
         var next = new Snapshot(Freeze(cats), Freeze(videos));
         var candidate = new StoredFilmSourceState(next.Cats.Select(StoredFilmCat.From).ToArray(), next.Videos,
@@ -321,10 +352,14 @@ public sealed partial class FilmSourceService
         storageRevision = after;
         initialized = true;
         Volatile.Write(ref snapshot, next);
-        if (videoConfigChanged)
+        if (videoConfigChanged && notifications is not null)
         {
-            await NotifyVideoSourcesChangedAsync().ConfigureAwait(false);
+            var keys = videoKeys ?? ChangedVideoKeys(beforeVideos, candidate.Videos);
+            var action = videoAction ?? VideoChangeAction(beforeVideos, candidate.Videos, keys);
+            return RuntimeSettingsChange.FilmVideoSources(action,
+                keys.Select(k => new RuntimeVideoSourceKey(k.InstallationId, k.SiteKey)).ToArray());
         }
+        return null;
     }
 
     private static bool VideoSettingsEqual(IReadOnlyList<FilmVideoSource> a, IReadOnlyList<FilmVideoSource> b)
@@ -332,36 +367,36 @@ public sealed partial class FilmSourceService
         if (a.Count != b.Count) return false;
         for (int i = 0; i < a.Count; i++)
         {
-            if (a[i].Key != b[i].Key || a[i].Name != b[i].Name || a[i].Order != b[i].Order || a[i].Options != b[i].Options)
+            if (!VideoSettingsEqual(a[i], b[i]))
                 return false;
         }
         return true;
     }
 
-    private async Task NotifyVideoSourcesChangedAsync()
+    private static bool VideoSettingsEqual(FilmVideoSource a, FilmVideoSource b) =>
+        a.Key == b.Key && a.Name == b.Name && a.Api == b.Api && a.Order == b.Order && a.Options == b.Options &&
+        a.Actions.SequenceEqual(b.Actions) &&
+        a.Methods.Count == b.Methods.Count && a.Methods.All(pair => b.Methods.TryGetValue(pair.Key, out var value) && pair.Value == value);
+
+    private static IReadOnlyList<FilmSourceKey> ChangedVideoKeys(IReadOnlyList<FilmVideoSource> before, IReadOnlyList<FilmVideoSource> after)
     {
-        if (!RuntimeActive) return;
-        if (Runtime is IRuntimeConnectionSource source)
-        {
-            try
-            {
-                var connection = await source.CaptureConnectionAsync().ConfigureAwait(false);
-                var reply = await connection.Client.CallAsync("runtime.settings.changed", new { block = "film.video-sources" },
-                    TimeSpan.FromSeconds(5), connection.Revoked).ConfigureAwait(false);
-                if (!reply.TryGetProperty("ok", out var okProp) || okProp.ValueKind != JsonValueKind.True)
-                {
-                    DebugLog.Warn(DebugCategories.FilmCatalog, "sources", "video_sources.notify.rejected",
-                        new { code = reply.TryGetProperty("code", out var codeProp) ? codeProp.GetString() : null });
-                }
-                return;
-            }
-            catch (Exception error)
-            {
-                DebugLog.Warn(DebugCategories.FilmCatalog, "sources", "video_sources.notify.failed", error: error);
-                return;
-            }
-        }
-        (Runtime as IRuntimeSettingsNotifications)?.SettingsChanged("film.video-sources");
+        var old = before.ToDictionary(video => video.Key);
+        var next = after.ToDictionary(video => video.Key);
+        var oldPositions = before.Select((video, index) => (video.Key, index)).ToDictionary(item => item.Key, item => item.index);
+        var nextPositions = after.Select((video, index) => (video.Key, index)).ToDictionary(item => item.Key, item => item.index);
+        return old.Keys.Union(next.Keys).Where(key => !old.TryGetValue(key, out var a) ||
+            !next.TryGetValue(key, out var b) || !VideoSettingsEqual(a, b) || oldPositions[key] != nextPositions[key]).ToArray();
+    }
+
+    private static string VideoChangeAction(IReadOnlyList<FilmVideoSource> before,
+        IReadOnlyList<FilmVideoSource> after, IReadOnlyList<FilmSourceKey> changedKeys)
+    {
+        var next = after.ToDictionary(video => video.Key);
+        bool removed = changedKeys.Any(key => !next.ContainsKey(key));
+        if (removed) return changedKeys.All(key => !next.ContainsKey(key)) ? "remove" : "sync";
+        var old = before.ToDictionary(video => video.Key);
+        return changedKeys.All(key => old.TryGetValue(key, out var previous) &&
+            VideoSettingsEqual(previous with { Order = next[key].Order }, next[key])) ? "reorder" : "upsert";
     }
 
     private static IReadOnlyList<T> Freeze<T>(IEnumerable<T> values) => Array.AsReadOnly(values.ToArray());

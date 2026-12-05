@@ -64,7 +64,6 @@ Windows（Named Pipe，[apps/windows/runtime/bootstrap.mjs](../../apps/windows/r
 {
   "sessionId": "<runtime-session-uuid>",
   "dataRoot": "<abs-data-root>",
-  "nativeSettings": true,
   "debug": {
     "enabled": true,
     "sessionId": "20261120T173000Z-12345",
@@ -175,7 +174,7 @@ Control HTTP 监听就绪后以「写临时文件 + 原子替换」写入 `<debu
 | `lifecycle` | 原生 | 启动参数、窗口/Scene、前后台切换、安装/重置门禁、关闭排空、Runtime 重建与恢复 |
 | `ui-nav` | 原生 | 页面路由跳转、前进/后退、Tab/频道/设置分组切换、弹窗/Sheet 开关、状态栏与错误通知 |
 | `ui-action` | 原生 | 用户动作或 Control API 触发的点击/索引调用/搜索提交/保存/取消动作与完成耗时 |
-| `runtime-bridge` | 原生 + Node | 管道/socketpair 握手、HTTP RPC 请求与响应体/状态码/错误码/耗时、原生设置帧、SSE 事件 |
+| `runtime-bridge` | 原生 + Node | 管道/socketpair 握手、HTTP RPC 请求与响应体/状态码/错误码/耗时、设置变更 HTTP 通知、SSE 事件 |
 | `runtime-node` | Node + 原生捕获 | Node 启动各 stage、未捕获异常/UnhandledRejection、QuickJS/Worker 池创建销毁与资源排空 |
 | `music-platform` | Node + 原生 | `music.platform.v1` / `netease.token.v1` 官方平台 HTTP 请求/响应、客户端上下文、风控与签名结果 |
 | `music-account` | 原生 + Node | 音乐登录（扫码/短信/Cookie）、凭据读写、VIP 页、账号导入/导出原始载荷与冲突决策 |

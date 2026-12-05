@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { stringifyJSONValue, isRawJSON } from '@meowfilm/runtime-bridge/json';
+import { readOwnerRevision } from '@meowfilm/storage/statements';
 
 export const metadataFailure = code => Object.assign(new Error(code), { code });
 export const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -15,9 +16,10 @@ const columns = {
 };
 
 /** Native settings are a projection, not a second writable fact source. */
-export function createMetadataSettings(dataRoot, id, nativeSettings, openDatabase) {
+export function createMetadataSettings(dataRoot, id, openDatabase, { configurationOwner = 'runtime' } = {}) {
   if (!Object.hasOwn(defaults, id)) throw metadataFailure('INVALID_REQUEST');
-  const database = nativeSettings ? null : openDatabase(dataRoot), keys = Object.keys(defaults[id]);
+  if (!['runtime', 'native'].includes(configurationOwner)) throw metadataFailure('INVALID_REQUEST');
+  const database = openDatabase(dataRoot), keys = Object.keys(defaults[id]);
   const table = `${id}_settings`;
   let snapshot, rowRevision = 0, dirty = true, activeRead, tail = Promise.resolve();
   const resettableBases = id === 'tmdb' ? ['apiBase', 'imageBase'] : ['apiBase', 'searchBase', 'imageBase'];
@@ -30,28 +32,21 @@ export function createMetadataSettings(dataRoot, id, nativeSettings, openDatabas
     if (activeRead) return activeRead;
     const task = Promise.resolve().then(async () => { try {
       let nextSnapshot, nextRowRevision = rowRevision;
-      if (nativeSettings) {
-        const document = nativeSettings.read(id);
-        if (document !== null && (!object(document) || document.version !== 1 ||
-            !object(document.settings) || isRawJSON(document.settings))) throw metadataFailure('CORRUPT_STORAGE');
-        nextSnapshot = {...defaults[id]};
-        if (document !== null) {
-          for (const key of keys) {
-            if (!Object.hasOwn(document.settings, key)) continue;
-            const value = document.settings[key];
-            if (key === 'includeAdult' ? typeof value !== 'boolean' : typeof value !== 'string')
-              throw metadataFailure('CORRUPT_STORAGE');
-            nextSnapshot[key] = resettableBases.includes(key) && value === '' ? defaults[id][key] : value;
-          }
-        }
-      } else {
-        const [row] = await database.query(`SELECT ${columns[id].join(',')},row_revision FROM ${table} WHERE singleton=1`);
-        nextRowRevision = row?.row_revision ?? 0;
-        nextSnapshot = row ? Object.fromEntries(keys.map((key,index) => {
-          const raw = row[columns[id][index]];
+      {
+        const [owner, row] = await database.snapshot([readOwnerRevision(id),
+          { sql: `SELECT ${columns[id].join(',')},row_revision FROM ${table} WHERE singleton=1`, rows: true }]);
+        if (configurationOwner === 'native' && (owner?.[0]?.revision ?? 0) === 0) {
+          nextSnapshot = { ...defaults[id] };
+          nextRowRevision = 0;
+        } else {
+        const [storedRow] = row;
+        nextRowRevision = storedRow?.row_revision ?? 0;
+        nextSnapshot = storedRow ? Object.fromEntries(keys.map((key,index) => {
+          const raw = storedRow[columns[id][index]];
           return [key, key === 'includeAdult' ? Boolean(raw)
             : resettableBases.includes(key) && raw === '' ? defaults[id][key] : raw];
         })) : {...defaults[id]};
+        }
       }
       if (activeRead === task) {
         rowRevision = nextRowRevision;
@@ -73,7 +68,7 @@ export function createMetadataSettings(dataRoot, id, nativeSettings, openDatabas
     async get() { return visible(await read()); },
     update(patch) {
       const work = tail.then(async () => {
-        if (nativeSettings) throw metadataFailure('PERMISSION_DENIED');
+        if (configurationOwner === 'native') throw metadataFailure('PERMISSION_DENIED');
         if (!object(patch) || isRawJSON(patch))
           throw metadataFailure('INVALID_REQUEST');
         const current = await read(), value = {...current};

@@ -18,23 +18,17 @@ import {
 import { tmdbQuery } from './metadata/tmdb-query.mjs';
 
 /** App-owned business module, borrowing already-assembled provider owners. */
-export function createFilmPlaybackModule({ dataRoot, openDatabase, providers, nativeSettings, debug }) {
+export function createFilmPlaybackModule({ dataRoot, openDatabase, providers, configurationOwner = 'runtime', debug }) {
   requireValue(object(providers) && ['cat', 'source', 'pan', 'tmdb', 'douban'].every(id => providers[id]));
   const providerPorts = Object.freeze(providers);
   const cache = createPlaybackCache();
-  const library = createPlaybackLibrary({ dataRoot, openDatabase, ...(nativeSettings ? {
-    nativePreferences: () => {
-      const document = nativeSettings.read('film.preferences');
-      if (document === null) return {};
-      if (!object(document) || !object(document.preferences)) throw fail('CORRUPT_STORAGE');
-      return document.preferences;
-    },
-  } : {}) });
-  const sourceRegistry = createFilmSourceRegistry({ providerPorts, nativeSettings });
+  const library = createPlaybackLibrary({ dataRoot, openDatabase, configurationOwner });
+  const sourceRegistry = createFilmSourceRegistry({ providerPorts, dataRoot, openDatabase, configurationOwner });
   const catalog = createFilmCatalog();
   const streamCleaner = createStreamCleaner({ debug });
   const data = createPlaybackData({ providerPorts, normalizeTmdbQuery: tmdbQuery, cache, dataRoot, openDatabase, debug, sourceRegistry });
-  const rules = createFilmRulesService({ dataRoot, openDatabase, nativeSettings, debug });
+  const rules = createFilmRulesService({ dataRoot, openDatabase, configurationOwner, debug });
+  const moduleReady = Promise.all([library.ready, sourceRegistry.ready]);
   const search = createFilmSearchService({ data, rules, catalog, sourceRegistry, debug });
   const service = createPlaybackService({ data, library, streamCleaner, rules, sourceRegistry, catalog, debug });
   const spec = contracts.film;
@@ -204,7 +198,7 @@ export function createFilmPlaybackModule({ dataRoot, openDatabase, providers, na
         if (closed) throw fail('CLOSED');
         if (context?.signal?.aborted) throw fail('CANCELLED');
         requireValue(object(input));
-        await library.ready;
+        await moduleReady;
         if (closed) throw fail('CLOSED');
         if (context?.signal?.aborted) throw fail('CANCELLED');
         if (!debug) return { ok: true, contract: spec.contract, value: await handler(input) };
@@ -225,7 +219,7 @@ export function createFilmPlaybackModule({ dataRoot, openDatabase, providers, na
       }])));
   return Object.freeze({
     id: 'film',
-    ready: library.ready,
+    ready: moduleReady,
     version: spec.version,
     contract: spec.contract,
     diagnostics() {
@@ -240,12 +234,14 @@ export function createFilmPlaybackModule({ dataRoot, openDatabase, providers, na
       };
     },
     clearMemoryCache: () => cache.clearMemory(),
-    async settingsChanged(block) {
+    async settingsChanged(change) {
+      const { block } = change;
       debug?.emit({ level: 'info', cat: 'film-playback', sub: 'film.settings', event: 'settings.changed', data: { block } });
-      if (block === 'film.rules') await rules.settingsChanged();
-      else if (block === 'film.preferences') await service.settingsChanged();
-      else if (block === 'film.video-sources') await invalidate('film.video-sources');
+      if (block === 'film.rules') await rules.settingsChanged(change);
+      else if (block === 'film.preferences') { await library.reloadPreferences(); await service.settingsChanged(); }
+      else if (block === 'film.video-sources') { await sourceRegistry.reloadVideoSources(); await invalidate('film.video-sources'); }
       else if (block === 'cat.sources') {
+        await sourceRegistry.reloadCatRouting();
         await observeProviderChange('cat');
       }
     },
@@ -278,7 +274,7 @@ export function createFilmPlaybackModule({ dataRoot, openDatabase, providers, na
         const stage2 = await Promise.allSettled([
           data.close(), cache.close(), stateQueue, ...pendingInvalidations,
         ]);
-        const stage3 = await Promise.allSettled([library.close()]);
+        const stage3 = await Promise.allSettled([library.close(), sourceRegistry.close()]);
         const failure = [...stage1, ...stage2, ...stage3].find(result => result.status === 'rejected');
         if (failure) throw failure.reason;
       })();

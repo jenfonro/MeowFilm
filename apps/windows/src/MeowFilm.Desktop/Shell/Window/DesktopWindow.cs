@@ -10,7 +10,7 @@ namespace MeowFilm.Desktop;
 /// <summary>A single WinUI top-level root. Native integration never owns a second content surface.</summary>
 public class DesktopWindow : Window
 {
-    public new OwnerDispatcher Dispatcher { get; } = OwnerDispatcher.Current;
+    public new OwnerDispatcher Dispatcher { get; }
     public FrameworkElement Root => (FrameworkElement)Content;
     public ResourceDictionary Resources => Root.Resources;
     public nint Handle { get; }
@@ -59,6 +59,7 @@ public class DesktopWindow : Window
 
     public DesktopWindow()
     {
+        Dispatcher = OwnerDispatcher.FromQueue(DispatcherQueue);
         DesktopTypography.Install(Application.Current);
         Handle = WinRT.Interop.WindowNative.GetWindowHandle(this);
         callback = ProcessMessage;

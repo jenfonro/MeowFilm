@@ -7,8 +7,8 @@ namespace MeowFilm.Core.Runtime;
 public static partial class RuntimeHttpProtocol
 {
     public const string Name = "runtime.http.v1";
-    internal sealed record ModuleContract(string Version, string Name, string Prefix);
-    internal static readonly IReadOnlyDictionary<string, ModuleContract> Modules =
+    public sealed record ModuleContract(string Version, string Name, string Prefix);
+    public static readonly IReadOnlyDictionary<string, ModuleContract> Modules =
         new Dictionary<string, ModuleContract>(StringComparer.Ordinal)
     {
         ["music-platform"] = new("0.1.0", "music.platform.v1", "music.platform."),

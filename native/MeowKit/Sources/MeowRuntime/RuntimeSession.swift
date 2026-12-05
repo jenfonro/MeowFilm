@@ -11,7 +11,6 @@ public actor RuntimeSession {
     private var closed = false
     private var connectionLifetime: Task<Void, Never>?
     private var availability: [UUID: AsyncStream<RuntimeHTTPClient>.Continuation] = [:]
-    private nonisolated let notificationLifetime = RuntimeSettingsNotificationLifetime()
     private var notifications: [UUID: Task<Void, Never>] = [:]
 
     public init(launcher: RuntimeEmbeddedLauncher) { self.launcher = launcher }
@@ -20,12 +19,8 @@ public actor RuntimeSession {
     public func connection() async throws -> RuntimeHTTPClient {
         guard !Task.isCancelled else { throw RuntimeHTTPError.cancelled }
         guard !closed else { throw RuntimeHTTPError.closed }
-        if let outcome {
-            let client = try outcome.get()
-            if !client.isClosed { return client }
-            notificationLifetime.end()
-            self.outcome = nil; launch = nil
-        }
+        if case .success(let client)? = outcome, !client.isClosed { return client }
+        if outcome != nil { self.outcome = nil; launch = nil }
         let id = UUID()
         let client = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<RuntimeHTTPClient, Error>) in
@@ -34,7 +29,6 @@ public actor RuntimeSession {
                 }
                 waiters[id] = continuation
                 if launch == nil {
-                    notificationLifetime.begin()
                     launch = Task {
                         let result: Result<RuntimeHTTPClient, Error>
                         do { result = .success(try await launcher.connect()) }
@@ -69,18 +63,31 @@ public actor RuntimeSession {
 
     private func connectionEnded(_ client: RuntimeHTTPClient) async {
         guard !closed, case .success(let current)? = outcome, current === client else { return }
-        notificationLifetime.end()
         outcome = nil; launch = nil; connectionLifetime = nil
         // A launcher may reconnect to its existing executor. Embedded Node never
         // reserves a second start; physical exit remains terminal for this App.
         _ = try? await connection()
     }
 
-    /// Synchronous admission drops offline changes immediately. It neither
-    /// launches a runtime nor makes a settings save wait for a connection.
-    public nonisolated func settingsChanged(_ block: String) {
-        guard let generation = notificationLifetime.current() else { return }
-        Task { await self.notify(block, generation: generation) }
+    /// Settings saves do not own startup or wait for online availability.
+    public nonisolated func settingsChanged(_ change: RuntimeSettingsChange) {
+        Task { await self.enqueueNotification(change) }
+    }
+
+    private func enqueueNotification(_ change: RuntimeSettingsChange) {
+        guard !closed, launch != nil else { return }
+        let id = UUID()
+        notifications[id] = Task {
+            await notifySettingsChanged(change)
+            notifications[id] = nil
+        }
+    }
+
+    public func notifySettingsChanged(_ change: RuntimeSettingsChange) async {
+        guard !closed, let startup = launch else { return }
+        await startup.value
+        guard !closed, case .success(let client)? = outcome, !client.isClosed else { return }
+        try? await client.settingsChanged(change)
     }
 
     /// Observation may borrow an existing startup, but can never initiate one.
@@ -110,26 +117,6 @@ public actor RuntimeSession {
         ])
     }
 
-    private func notify(_ block: String, generation: UUID) {
-        guard !closed, notificationLifetime.current() == generation else { return }
-        let startup = launch, id = UUID()
-        notifications[id] = Task { [weak self] in
-            await startup?.value
-            if !Task.isCancelled, let client = await self?.notificationClient(generation) {
-                try? await client.settingsChanged(block)
-            }
-            await self?.finishedNotification(id)
-        }
-    }
-
-    private func notificationClient(_ generation: UUID) -> RuntimeHTTPClient? {
-        guard !closed, notificationLifetime.current() == generation,
-              case .success(let client)? = outcome, !client.isClosed else { return nil }
-        return client
-    }
-
-    private func finishedNotification(_ id: UUID) { notifications[id] = nil }
-
     /// All callers wait for the same physical executor exit, even if a caller
     /// is cancelled or startup returns after shutdown has begun.
     public func close() async {
@@ -138,7 +125,6 @@ public actor RuntimeSession {
         connectionLifetime?.cancel(); connectionLifetime = nil
         for continuation in availability.values { continuation.finish() }
         availability.removeAll()
-        notificationLifetime.end()
         let notifications = Array(notifications.values)
         self.notifications.removeAll()
         for notification in notifications { notification.cancel() }
@@ -183,7 +169,8 @@ public actor RuntimeSession {
                 await self?.connectionEnded(client)
             }
         } else {
-            notificationLifetime.end()
+            outcome = nil
+            launch = nil
             if case .failure(let error) = result {
                 DebugRuntime.logError(.runtimeBridge, sub: "session", event: "connect.failed", error: error)
             }
@@ -196,12 +183,4 @@ public actor RuntimeSession {
             } else { waiter.resume(with: result) }
         }
     }
-}
-
-private final class RuntimeSettingsNotificationLifetime: @unchecked Sendable {
-    private let lock = NSLock()
-    private var generation: UUID?
-    func begin() { lock.lock(); generation = UUID(); lock.unlock() }
-    func end() { lock.lock(); generation = nil; lock.unlock() }
-    func current() -> UUID? { lock.lock(); defer { lock.unlock() }; return generation }
 }

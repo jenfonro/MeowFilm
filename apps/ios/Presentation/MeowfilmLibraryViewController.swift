@@ -83,6 +83,10 @@ final class MeowfilmLibraryViewController: PageViewController,
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        for page in [musicPage as PageViewController, filmPage, novelPage] {
+            page.noticeHost = noticeHost
+            page.embedsInParentHeader = true
+        }
         view.accessibilityIdentifier = "app.library.pager"
         tabsView.onSelect = { [weak self] tab in
             self?.selectTab(tab, animated: true)

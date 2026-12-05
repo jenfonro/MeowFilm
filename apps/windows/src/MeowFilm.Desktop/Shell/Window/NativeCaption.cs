@@ -103,7 +103,7 @@ internal sealed class NativeCaption : IDisposable
                 name = c.Name, type = c.Type, automationName = c.AutomationName,
                 x = c.Bounds.X, y = c.Bounds.Y, width = c.Bounds.Width, height = c.Bounds.Height
             }).ToArray(),
-            childHwnds = NativeBorderlessChildHost.EnumerateChildHwnds(window.Handle).Select(c => new
+            childHwnds = NativeWin32.EnumerateChildHwnds(window.Handle).Select(c => new
             {
                 hwnd = c.Hwnd, className = c.ClassName, visible = c.Visible, subclassed = c.Subclassed,
                 x = c.X, y = c.Y, width = c.Width, height = c.Height

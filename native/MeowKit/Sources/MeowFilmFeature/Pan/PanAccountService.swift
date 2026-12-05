@@ -68,7 +68,7 @@ public struct PanLoginReceipt: Sendable {
 /// Local settings never borrow the runtime. Only upstream operations use its
 /// HTTP connection; newly acquired credentials return through the native CAS.
 public struct PanAccountService: Sendable {
-    private let request: @Sendable (String, RuntimeValue, TimeInterval?) async throws -> RuntimeValue
+    private let request: @Sendable (String, RuntimeValue, RuntimeCallTimeout) async throws -> RuntimeValue
     private let settings: PanSettingsStore
     public init(settingsRepository: FilmSettingsRepository, connection: @escaping @Sendable () async throws -> RuntimeHTTPClient) {
         settings = PanSettingsStore(repository: settingsRepository)
@@ -91,7 +91,7 @@ public struct PanAccountService: Sendable {
     public func refresh(_ provider: PanProviderID) async throws -> PanAccount {
         let before = try await settings.signature(provider)
         do {
-            let value = try await request("refresh", input(provider), nil)
+            let value = try await request("refresh", input(provider), .standard)
             guard value["refreshed"] == .bool(true), let state = value.objectValue?["account"] else {
                 throw PanAccountError.invalidResponse
             }
@@ -108,7 +108,7 @@ public struct PanAccountService: Sendable {
         }
     }
     public func start(_ provider: PanProviderID) async throws -> PanLoginChallenge {
-        let value = try await request("login.start", input(provider), nil)
+        let value = try await request("login.start", input(provider), .standard)
         do {
             let challenge = try PanLoginChallenge(value)
             guard challenge.provider == provider else { throw PanAccountError.invalidResponse }
@@ -125,7 +125,7 @@ public struct PanAccountService: Sendable {
     }
     public func poll(_ id: String, provider: PanProviderID) async throws -> PanLoginReceipt {
         // Baidu's /channel/unicast long-poll holds for up to 40s in Node; extend the RPC budget to 45s.
-        let value = try await request("login.poll", session(id), provider == .baidu ? 45 : nil)
+        let value = try await request("login.poll", session(id), provider == .baidu ? .seconds(45) : .standard)
         let receipt = try PanLoginReceipt(value)
         guard receipt.sessionID == id, receipt.account.map({ $0.provider == provider }) ?? true else {
             throw PanAccountError.invalidResponse
@@ -133,7 +133,7 @@ public struct PanAccountService: Sendable {
         if receipt.progress == .confirmed, let account = receipt.account { _ = try await settings.accept(account) }
         return receipt
     }
-    public func cancel(_ id: String) async throws { _ = try await request("login.cancel", session(id), nil) }
+    public func cancel(_ id: String) async throws { _ = try await request("login.cancel", session(id), .standard) }
     private func input(_ provider: PanProviderID) -> RuntimeValue { .object(["provider": .string(provider.rawValue)]) }
     private func session(_ id: String) -> RuntimeValue { .object(["sessionId": .string(id)]) }
     private func account(_ value: RuntimeValue, provider: PanProviderID) throws -> PanAccount {

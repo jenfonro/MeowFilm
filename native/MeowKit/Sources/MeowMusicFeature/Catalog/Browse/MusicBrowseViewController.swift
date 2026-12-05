@@ -71,6 +71,7 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
         self.model = model; self.router = router; self.embedded = embedded
         page = model.service.map { MusicPublicBrowseViewModel(service: $0, request: request, owner: model) }
         super.init(appearance: appearance)
+        embedsInParentHeader = embedded
         pageTitle = title
     }
 

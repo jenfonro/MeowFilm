@@ -41,6 +41,9 @@ public final class MusicQueueViewController: MusicPageViewController,
     private let current = MusicQueueCurrentPage(), songs = MusicQueueTablePage()
     private let emptyHistory = MusicQueueTablePage()
     private var histories: [String: MusicHistoryCardViewController] = [:]
+    public override var noticeHost: (any PageNoticeHost)? {
+        didSet { for page in histories.values { page.noticeHost = noticeHost } }
+    }
     private var currentDataSource: UICollectionViewDiffableDataSource<Int, String>!
     private var songsDataSource: UITableViewDiffableDataSource<String, String>!
     private var reorder: MusicQueueReorderController!
@@ -584,6 +587,7 @@ public final class MusicQueueViewController: MusicPageViewController,
         guard let summary = model.playedPlaylists.first(where: { "history:" + $0.id == id }) else { return nil }
         if let existing = histories[summary.id] { return existing }
         let card = MusicHistoryCardViewController(model: model, summary: summary, appearance: appearance)
+        card.noticeHost = noticeHost
         card.isSelectedPage = { [weak self] in self?.selected == id }
         card.lifetimeOwner = self
         histories[summary.id] = card

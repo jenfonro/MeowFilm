@@ -11,10 +11,12 @@ public final class PageNavigationController: UINavigationController,
     public var willShowPage: ((UIViewController, Bool) -> Void)?
     public var didShowPage: ((UIViewController) -> Void)?
     public let interactiveBackGesture = UIPanGestureRecognizer()
+    public weak var noticeHost: (any PageNoticeHost)? {
+        didSet { viewControllers.compactMap { $0 as? PageViewController }.forEach { $0.noticeHost = noticeHost } }
+    }
 
-    private var interaction: UIPercentDrivenInteractiveTransition?
-    private var interactive = false
-    private var confirming = false
+    private enum BackTransitionPhase { case idle, interactive(UIPercentDrivenInteractiveTransition), confirming }
+    private var backTransition: BackTransitionPhase = .idle
 
     /// Each page observes the theme provider itself; the stack keeps no theme state.
     public init() {
@@ -36,18 +38,18 @@ public final class PageNavigationController: UINavigationController,
         disableSystemPopGestures()
     }
 
-    public override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        if !navigationBar.isHidden { setNavigationBarHidden(true, animated: false) }
-        disableSystemPopGestures()
-    }
-
     /// The bar stays hidden, so the visible page decides the status bar style.
     public override var childForStatusBarStyle: UIViewController? { topViewController }
 
     public override func pushViewController(_ viewController: UIViewController, animated: Bool) {
+        (viewController as? PageViewController)?.noticeHost = noticeHost
         super.pushViewController(viewController, animated: animated)
         disableSystemPopGestures()
+    }
+
+    public override func setViewControllers(_ viewControllers: [UIViewController], animated: Bool) {
+        viewControllers.compactMap { $0 as? PageViewController }.forEach { $0.noticeHost = noticeHost }
+        super.setViewControllers(viewControllers, animated: animated)
     }
 
     public func navigationController(
@@ -67,9 +69,7 @@ public final class PageNavigationController: UINavigationController,
         didShow viewController: UIViewController, animated: Bool
     ) {
         let transition = navigationController.transitionCoordinator
-        interaction = nil
-        interactive = false
-        confirming = false
+        backTransition = .idle
         disableSystemPopGestures()
         setNeedsStatusBarAppearanceUpdate()
         if let page = viewController as? PageViewController {
@@ -88,9 +88,7 @@ public final class PageNavigationController: UINavigationController,
     ) -> UIViewControllerAnimatedTransitioning? {
         guard operation == .push || operation == .pop else { return nil }
         return PageStackAnimator(operation: operation) { [weak self] in
-            self?.interaction = nil
-            self?.interactive = false
-            self?.confirming = false
+            self?.backTransition = .idle
         }
     }
 
@@ -98,7 +96,7 @@ public final class PageNavigationController: UINavigationController,
         _ navigationController: UINavigationController,
         interactionControllerFor animationController: UIViewControllerAnimatedTransitioning
     ) -> UIViewControllerInteractiveTransitioning? {
-        guard interactive, (animationController as? PageStackAnimator)?.operation == .pop else { return nil }
+        guard case .interactive(let interaction) = backTransition, (animationController as? PageStackAnimator)?.operation == .pop else { return nil }
         return interaction
     }
 
@@ -122,7 +120,24 @@ public final class PageNavigationController: UINavigationController,
         _ gestureRecognizer: UIGestureRecognizer,
         shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
     ) -> Bool {
-        gestureRecognizer === interactiveBackGesture || otherGestureRecognizer === interactiveBackGesture
+        guard gestureRecognizer === interactiveBackGesture || otherGestureRecognizer === interactiveBackGesture else { return false }
+        let other = gestureRecognizer === interactiveBackGesture ? otherGestureRecognizer : gestureRecognizer
+        if other.view is UIControl || other.view is any UITextInput { return false }
+        return true
+    }
+
+    public func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRequireFailureOf otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        guard gestureRecognizer === interactiveBackGesture else { return false }
+        if otherGestureRecognizer.view is UIControl || otherGestureRecognizer.view is any UITextInput { return true }
+        if let scroll = otherGestureRecognizer.view as? UIScrollView,
+           otherGestureRecognizer === scroll.panGestureRecognizer,
+           scroll.contentSize.width > scroll.bounds.width + 1 {
+            return scroll.contentOffset.x > -scroll.adjustedContentInset.left + 1
+        }
+        return false
     }
 
     private func canBeginBackGesture(_ gesture: UIGestureRecognizer) -> Bool {
@@ -132,23 +147,9 @@ public final class PageNavigationController: UINavigationController,
         let velocity = pan.velocity(in: pageView)
         guard velocity.x > abs(velocity.y), velocity.x > 0 else { return false }
         let point = pan.location(in: pageView)
-        guard let touched = pageView.hitTest(point, with: nil) else { return false }
-        if isExcludedControl(touched) { return false }
         if let page = topViewController as? PageViewController,
            !page.shouldBeginInteractiveBack(at: point, in: pageView) { return false }
         return true
-    }
-
-    private func isExcludedControl(_ view: UIView) -> Bool {
-        var current: UIView? = view
-        while let value = current {
-            if value is UISlider || value is UISwitch || value is UISegmentedControl ||
-                value is UITextField || value is UITextView || value is UIDatePicker {
-                return true
-            }
-            current = value.superview
-        }
-        return false
     }
 
     @objc private func backPanned(_ pan: UIPanGestureRecognizer) {
@@ -157,28 +158,27 @@ public final class PageNavigationController: UINavigationController,
         let translation = pan.translation(in: host).x
         switch pan.state {
         case .began:
-            confirming = false
+            backTransition = .idle
             if let page = topViewController as? PageViewController,
                page.requestsBackConfirmationForNavigationPop() {
-                confirming = true
+                backTransition = .confirming
                 return
             }
             guard !UIAccessibility.isReduceMotionEnabled else { return }
             let value = UIPercentDrivenInteractiveTransition()
             value.completionCurve = .easeOut
-            interaction = value
-            interactive = true
+            backTransition = .interactive(value)
             popViewController(animated: true)
         case .changed:
-            guard !confirming else { return }
-            interaction?.update(min(1, max(0, translation / width)))
+            guard case .interactive(let interaction) = backTransition else { return }
+            interaction.update(min(1, max(0, translation / width)))
         case .ended:
             let velocity = pan.velocity(in: host).x
             let commit = BackNavigationSwipePolicy.commits(
                 distance: Double(translation), velocity: Double(velocity), width: Double(width)
             )
-            if confirming {
-                confirming = false
+            if case .confirming = backTransition {
+                backTransition = .idle
                 if commit, let page = topViewController as? PageViewController {
                     page.requestBackConfirmationForNavigationPop()
                 }
@@ -188,11 +188,11 @@ public final class PageNavigationController: UINavigationController,
                 if commit { requestBack() }
                 return
             }
-            guard interaction != nil else { return }
-            if commit { interaction?.finish() } else { interaction?.cancel() }
+            guard case .interactive(let interaction) = backTransition else { return }
+            if commit { interaction.finish() } else { interaction.cancel() }
         case .cancelled, .failed:
-            confirming = false
-            interaction?.cancel()
+            if case .interactive(let interaction) = backTransition { interaction.cancel() }
+            backTransition = .idle
         default:
             break
         }
@@ -255,11 +255,7 @@ private final class PageStackAnimator: NSObject, UIViewControllerAnimatedTransit
         if operation == .push {
             container.addSubview(to)
             to.transform = CGAffineTransform(translationX: width, y: 0)
-            // Settle the incoming page's header and content geometry before the
-            // horizontal transition starts; otherwise the safe-area-driven
-            // header height change is animated together with the slide.
             to.setNeedsLayout()
-            UIView.performWithoutAnimation { to.layoutIfNeeded() }
         } else {
             if to.superview == nil { container.insertSubview(to, belowSubview: from) }
             from.transform = .identity

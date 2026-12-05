@@ -1,12 +1,13 @@
 using System.Runtime.InteropServices;
+using MeowFilm.Desktop;
 
-namespace MeowFilm.Desktop;
+namespace MeowFilm.Capabilities;
 
 /// <summary>
-/// Shared Win32 borderless child-HWND host used by transparent floating overlays (desktop lyrics):
+/// Win32 borderless child-HWND host for desktop lyrics:
 /// collapses unused system titlebar overlay HWNDs and routes client hit-testing on content bridges.
 /// </summary>
-public sealed class NativeBorderlessChildHost : IDisposable
+internal sealed class NativeBorderlessChildHost : IDisposable
 {
     private const nuint BridgeSubclassId = 2;
     private const nuint OverlaySubclassId = 3;
@@ -40,16 +41,6 @@ public sealed class NativeBorderlessChildHost : IDisposable
     private readonly EnumWindowsProc enumCallback;
     private bool disposed;
 
-    public sealed record ChildHwndSnapshot(
-        string Hwnd,
-        string ClassName,
-        bool Visible,
-        bool Subclassed,
-        int X,
-        int Y,
-        int Width,
-        int Height);
-
     public NativeBorderlessChildHost(nint parentHwnd, Func<int, int, bool>? isClientTransparent = null)
     {
         this.parentHwnd = parentHwnd;
@@ -63,39 +54,6 @@ public sealed class NativeBorderlessChildHost : IDisposable
     {
         if (disposed || parentHwnd == 0) return;
         EnumChildWindows(parentHwnd, enumCallback, 0);
-    }
-
-    public ChildHwndSnapshot[] EnumerateChildHwnds() =>
-        EnumerateChildHwnds(parentHwnd, child => bridgeChildren.Contains(child) || overlayChildren.Contains(child));
-
-    internal static ChildHwndSnapshot[] EnumerateChildHwnds(nint parentHwnd, Func<nint, bool>? isSubclassed = null)
-    {
-        if (parentHwnd == 0) return [];
-        var list = new List<ChildHwndSnapshot>();
-        var buffer = new char[256];
-        EnumChildWindows(parentHwnd, (child, _) =>
-        {
-            int len = GetClassName(child, buffer, buffer.Length);
-            string className = len > 0 ? new string(buffer, 0, len) : "";
-            int x = 0, y = 0, w = 0, h = 0;
-            if (NativeWin32.GetWindowRect(child, out var rect))
-            {
-                var pt = new NativeWin32.NativePoint { X = rect.Left, Y = rect.Top };
-                NativeWin32.ScreenToClient(parentHwnd, ref pt);
-                x = pt.X;
-                y = pt.Y;
-                w = Math.Max(0, rect.Right - rect.Left);
-                h = Math.Max(0, rect.Bottom - rect.Top);
-            }
-            list.Add(new ChildHwndSnapshot(
-                $"0x{child.ToInt64():X}",
-                className,
-                IsWindowVisible(child),
-                isSubclassed?.Invoke(child) == true,
-                x, y, w, h));
-            return true;
-        }, 0);
-        return list.ToArray();
     }
 
     /// <summary>
@@ -221,7 +179,6 @@ public sealed class NativeBorderlessChildHost : IDisposable
 
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool EnumChildWindows(nint hWndParent, EnumWindowsProc lpEnumFunc, nint lParam);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(nint hWnd, [Out] char[] lpClassName, int nMaxCount);
-    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool IsWindowVisible(nint hWnd);
     [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(nint hwnd, int attr, ref int attrValue, int attrSize);
     [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(nint hwnd, int attr, ref uint attrValue, int attrSize);
 }

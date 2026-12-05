@@ -350,8 +350,7 @@ extension MeowfilmDebugNavigator {
                     guard let provider = PanProviderID(rawValue: rawProvider) else {
                         throw DebugAPIError.invalidArgument("Invalid pan provider: \(rawProvider)")
                     }
-                    let panService = PanAccountService(settingsRepository: resources.filmSettings.repository,
-                                                       connection: { try await resources.scriptSession.connection() })
+                    let panService = resources.panAccountService
                     var credObj: RuntimeObject = [:]
                     if let creds = params["credentials"]?.objectValue {
                         for (k, v) in creds {

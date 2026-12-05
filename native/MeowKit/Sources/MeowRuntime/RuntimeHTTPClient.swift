@@ -5,12 +5,10 @@ public enum RuntimeHTTPError: Error, Sendable, Equatable {
     case cancelled, timeout, closed, invalidRequest, invalidResponse, remote(String)
 }
 
-/// One HTTP client with ordinary and rules-only transports. Business modules
+/// One HTTP client with ordinary and extended-deadline transports. Business modules
 /// borrow it; only its App owner closes and drains the URLSessions.
 public final class RuntimeHTTPClient: @unchecked Sendable {
     private static let protocolName = "runtime.http.v1"
-    private static let neteaseTokenTimeout: TimeInterval = 60
-    private static let catProbeTimeout: TimeInterval = 180
     let baseURL: URL
     let timeout: TimeInterval
     private let state: RuntimeHTTPState
@@ -53,8 +51,8 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
                                   delegateQueue: delegateQueue)
     }
 
-    /// Rule execution starts after an unbounded shared queue wait. Its Node
-    /// owner enforces each execution budget; HTTP must not add a batch timer.
+    /// The caller owns extended or unlimited deadlines; URLSession must not
+    /// impose the ordinary request timeout on this transport.
     private init(rulesFor parent: RuntimeHTTPClient) {
         baseURL = parent.baseURL
         timeout = 0
@@ -156,36 +154,44 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
     }
 
     public func call(module: RuntimeModule, operation: String,
-                     parameters: RuntimeValue = .object([:]), timeout: TimeInterval? = nil,
+                     parameters: RuntimeValue = .object([:]), timeout: RuntimeCallTimeout = .standard,
+                     preservingAcceptedReceipt: Bool = false,
                      onDispatch: (@Sendable () throws -> Void)? = nil) async throws -> RuntimeValue {
-        if let timeout, !timeout.isFinite || timeout <= 0 { throw RuntimeHTTPError.invalidRequest }
         guard !operation.isEmpty else {
             throw RuntimeHTTPError.invalidRequest
         }
         let body: Data
         do { body = try RuntimeJSON.encode(parameters) }
         catch { throw RuntimeHTTPError.invalidRequest }
-        let isRulesProcess = module == .source && operation == "rules.process"
-        let defaultTimeout = module == .netease ? max(self.timeout, Self.neteaseTokenTimeout)
-            : module == .cat && operation == "probe" ? max(self.timeout, Self.catProbeTimeout)
-            : self.timeout
-        let effectiveTimeout: TimeInterval? = isRulesProcess ? nil : (timeout ?? defaultTimeout)
-        let preserveReceipt = module == .source && operation == "library.image"
+        let effectiveTimeout: TimeInterval?
+        switch timeout {
+        case .standard: effectiveTimeout = self.timeout
+        case .unlimited: effectiveTimeout = nil
+        case .seconds(let seconds):
+            guard seconds.isFinite, seconds > 0 else { throw RuntimeHTTPError.invalidRequest }
+            effectiveTimeout = seconds
+        }
         let path = "/v1/\(module.rawValue)/\(operation)"
-        if isRulesProcess || (effectiveTimeout ?? 0) > self.timeout {
+        if effectiveTimeout == nil || effectiveTimeout! > self.timeout {
             let transport = try state.rulesClient { RuntimeHTTPClient(rulesFor: self) }
             let value = try await transport.request(method: "POST", path: path,
                                                     body: body, module: module, timeout: effectiveTimeout,
-                                                    preservingAcceptedReceipt: preserveReceipt, onDispatch: onDispatch)
-            guard !Task.isCancelled else { throw RuntimeHTTPError.cancelled }
+                                                    preservingAcceptedReceipt: preservingAcceptedReceipt, onDispatch: onDispatch)
+            guard preservingAcceptedReceipt || !Task.isCancelled else { throw RuntimeHTTPError.cancelled }
             guard !isClosed else { throw RuntimeHTTPError.closed }
             return value
         }
         return try await request(method: "POST", path: path,
                                  body: body, module: module,
                                  timeout: effectiveTimeout,
-                                 preservingAcceptedReceipt: preserveReceipt,
+                                 preservingAcceptedReceipt: preservingAcceptedReceipt,
                                  onDispatch: onDispatch)
+    }
+
+    public func settingsChanged(_ change: RuntimeSettingsChange) async throws {
+        let body = try RuntimeJSON.encode(change.runtimeValue)
+        let value = try await request(method: "POST", path: "/v1/settings/changed", body: body)
+        guard value == .object(["notified": .bool(true)]) else { throw RuntimeHTTPError.invalidResponse }
     }
 
     /// Observes snapshots without owning the business session or the App runtime.
@@ -237,18 +243,6 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
             body: source, raw: true, module: module)
     }
 
-    /// The public receipt confirms business cleanup; the launcher still owns
-    /// the listener and must separately wait for node_start to return.
-    public func shutdown() async throws {
-        _ = try await request(method: "POST", path: "/v1/close", body: Data("{}".utf8))
-    }
-
-    public func settingsChanged(_ block: String) async throws {
-        let body = try RuntimeJSON.encode(.object(["block": .string(block)]))
-        let value = try await request(method: "POST", path: "/v1/settings/changed", body: body)
-        guard value == .object(["notified": .bool(true)]) else { throw RuntimeHTTPError.invalidResponse }
-    }
-
     public func close() async {
         invalidate()
         await state.acceptedRulesClient?.close()
@@ -294,30 +288,31 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
         let (data, response): (Data, HTTPURLResponse)
         do {
             (data, response) = try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                state.start(continuation: continuation) {
-                    do { try onDispatch?() }
-                    catch { continuation.resume(throwing: error); return }
-                    let task = session.dataTask(with: outgoingRequest) { data, response, error in
-                        let cancellation = owner.finish()
-                        if state.isClosed { continuation.resume(throwing: RuntimeHTTPError.closed) }
-                        else if let cancellation, !(preservingAcceptedReceipt && cancellation == .cancelled
-                            && error == nil && data != nil && response is HTTPURLResponse) {
-                            continuation.resume(throwing: cancellation)
+                try await withCheckedThrowingContinuation { continuation in
+                    state.start(continuation: continuation) {
+                        do { try onDispatch?() }
+                        catch { continuation.resume(throwing: error); return }
+                        let task = session.dataTask(with: outgoingRequest) { data, response, error in
+                            let cancellation = owner.finish()
+                            if state.isClosed { continuation.resume(throwing: RuntimeHTTPError.closed) }
+                            else if let cancellation,
+                                    !(preservingAcceptedReceipt && cancellation == .cancelled && error == nil &&
+                                      data != nil && response is HTTPURLResponse) {
+                                continuation.resume(throwing: cancellation)
+                            }
+                            else if let error {
+                                let code = (error as NSError).code
+                                continuation.resume(throwing: code == NSURLErrorTimedOut ? RuntimeHTTPError.timeout
+                                    : code == NSURLErrorCancelled ? RuntimeHTTPError.cancelled : RuntimeHTTPError.closed)
+                            } else if let data, let response = response as? HTTPURLResponse {
+                                continuation.resume(returning: (data, response))
+                            } else { continuation.resume(throwing: RuntimeHTTPError.invalidResponse) }
                         }
-                        else if let error {
-                            let code = (error as NSError).code
-                            continuation.resume(throwing: code == NSURLErrorTimedOut ? RuntimeHTTPError.timeout
-                                : code == NSURLErrorCancelled ? RuntimeHTTPError.cancelled : RuntimeHTTPError.closed)
-                        } else if let data, let response = response as? HTTPURLResponse {
-                            continuation.resume(returning: (data, response))
-                        } else { continuation.resume(throwing: RuntimeHTTPError.invalidResponse) }
+                        owner.install(task, timeout: deadline)
+                        task.resume()
                     }
-                    owner.install(task, timeout: deadline)
-                    task.resume()
                 }
-            }
-        } onCancel: { owner.cancel() }
+            } onCancel: { owner.cancel() }
         } catch {
             if debugEnabled {
                 let ms = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000.0

@@ -101,7 +101,7 @@ final class MeowfilmDebugNavigator {
             return inspectable.debugPageStatus
         }
         let typeName = String(describing: type(of: vc))
-        let busy = (vc as? MeowfilmLaunchViewController) != nil || typeName.contains("Startup")
+        let busy = (vc as? MeowfilmLaunchViewController)?.isLoading == true
         return DebugPageStatus(
             target: busy ? "startup" : "unknown",
             moduleId: "app",

@@ -16,6 +16,9 @@ namespace MeowFilm.Platform.Debug;
 /// </summary>
 public sealed class DebugControlHttpServer : IAsyncDisposable
 {
+    private const int MaxHeaderBytes = 64 * 1024;
+    private const int MaxBodyBytes = 16 * 1024 * 1024;
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
@@ -95,6 +98,12 @@ public sealed class DebugControlHttpServer : IAsyncDisposable
             catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
             catch (IOException) { return; }
             catch (SocketException) { return; }
+            catch (DebugApiException apiEx)
+            {
+                await TryWriteJsonEnvelopeAsync(stream, apiEx.HttpStatus, false, DebugLog.NextTraceId(), null,
+                    new { code = apiEx.Code, message = apiEx.Message, details = apiEx.Details }, token).ConfigureAwait(false);
+                return;
+            }
             catch (Exception ex)
             {
                 await TryWriteJsonEnvelopeAsync(stream, 400, false, DebugLog.NextTraceId(), null,
@@ -749,6 +758,7 @@ public sealed class DebugControlHttpServer : IAsyncDisposable
             400 => "Bad Request",
             404 => "Not Found",
             409 => "Conflict",
+            413 => "Payload Too Large",
             500 => "Internal Server Error",
             501 => "Not Implemented",
             503 => "Service Unavailable",
@@ -802,7 +812,7 @@ public sealed class DebugControlHttpServer : IAsyncDisposable
 
     private static async Task<HttpRequestData?> ReadRequestAsync(NetworkStream stream, CancellationToken token)
     {
-        var headerBuffer = new MemoryStream();
+        using var headerBuffer = new MemoryStream();
         var chunk = new byte[4096];
         int headerEnd = -1;
         while (headerEnd < 0)
@@ -811,6 +821,8 @@ public sealed class DebugControlHttpServer : IAsyncDisposable
             if (read == 0) return null;
             headerBuffer.Write(chunk, 0, read);
             headerEnd = FindHeaderEnd(headerBuffer.GetBuffer(), (int)headerBuffer.Length);
+            if ((headerEnd < 0 ? headerBuffer.Length : headerEnd + 4) > MaxHeaderBytes)
+                throw DebugApiException.InvalidArgument("HTTP request headers exceed 64 KiB.");
         }
 
         var allBytes = headerBuffer.GetBuffer();
@@ -835,6 +847,15 @@ public sealed class DebugControlHttpServer : IAsyncDisposable
             headers[lines[i][..colon].Trim()] = lines[i][(colon + 1)..].Trim();
         }
 
+        long contentLength = 0;
+        if (headers.TryGetValue("Content-Length", out var clRaw))
+        {
+            if (!long.TryParse(clRaw, NumberStyles.None, CultureInfo.InvariantCulture, out contentLength) || contentLength < 0)
+                throw DebugApiException.InvalidArgument("Invalid Content-Length header.");
+            if (contentLength > MaxBodyBytes)
+                throw new DebugApiException(413, DebugErrorCodes.InvalidArgument, "HTTP request body exceeds 16 MiB.");
+        }
+
         int bodyStart = headerEnd + 4;
         int alreadyReadBody = totalBuffered - bodyStart;
         if (headers.TryGetValue("Expect", out var expect) &&
@@ -850,23 +871,21 @@ public sealed class DebugControlHttpServer : IAsyncDisposable
         {
             body = await ReadChunkedBodyAsync(stream, allBytes, bodyStart, alreadyReadBody, token).ConfigureAwait(false);
         }
-        else if (headers.TryGetValue("Content-Length", out var clRaw))
+        else if (headers.ContainsKey("Content-Length"))
         {
-            if (!int.TryParse(clRaw, NumberStyles.None, CultureInfo.InvariantCulture, out var contentLength) || contentLength < 0)
-                throw new InvalidOperationException("Invalid Content-Length header.");
             if (contentLength == 0)
             {
                 body = [];
             }
             else
             {
-                body = new byte[contentLength];
-                int copied = Math.Min(alreadyReadBody, contentLength);
+                body = new byte[(int)contentLength];
+                int copied = Math.Min(alreadyReadBody, (int)contentLength);
                 if (copied > 0) Buffer.BlockCopy(allBytes, bodyStart, body, 0, copied);
                 int offset = copied;
                 while (offset < contentLength)
                 {
-                    int read = await stream.ReadAsync(body.AsMemory(offset, contentLength - offset), token).ConfigureAwait(false);
+                    int read = await stream.ReadAsync(body.AsMemory(offset, (int)contentLength - offset), token).ConfigureAwait(false);
                     if (read == 0) throw new InvalidOperationException("Incomplete HTTP request body.");
                     offset += read;
                 }
@@ -882,10 +901,10 @@ public sealed class DebugControlHttpServer : IAsyncDisposable
 
     private static async Task<byte[]> ReadChunkedBodyAsync(NetworkStream stream, byte[] initial, int offset, int count, CancellationToken token)
     {
-        var raw = new MemoryStream();
+        using var raw = new MemoryStream();
         if (count > 0) raw.Write(initial, offset, count);
         var buf = new byte[4096];
-        var decoded = new MemoryStream();
+        using var decoded = new MemoryStream();
         int pos = 0;
         while (true)
         {
@@ -897,8 +916,11 @@ public sealed class DebugControlHttpServer : IAsyncDisposable
             }
             int lineEnd = FindCrlf(raw.GetBuffer(), pos, (int)raw.Length);
             var sizeText = Encoding.ASCII.GetString(raw.GetBuffer(), pos, lineEnd - pos).Split(';')[0].Trim();
-            if (!int.TryParse(sizeText, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var chunkSize) || chunkSize < 0)
+            if (!long.TryParse(sizeText, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var parsedSize) || parsedSize < 0)
                 throw new InvalidOperationException("Invalid chunked size.");
+            if (parsedSize > MaxBodyBytes - decoded.Length)
+                throw new DebugApiException(413, DebugErrorCodes.InvalidArgument, "HTTP request body exceeds 16 MiB.");
+            int chunkSize = (int)parsedSize;
             pos = lineEnd + 2;
             if (chunkSize == 0) break;
             while ((int)raw.Length - pos < chunkSize + 2)

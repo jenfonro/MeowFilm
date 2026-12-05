@@ -34,17 +34,14 @@ open class PageViewController: UIViewController {
     open func requestsBackConfirmationForNavigationPop() -> Bool { false }
     /// Subclasses present the confirmation and only then pop.
     open func requestBackConfirmationForNavigationPop() {}
-    /// Horizontal page content can keep a right swipe until it reaches its first page.
+    /// Explicit controls own their full geometry, including private UIKit subviews.
     open func shouldBeginInteractiveBack(at point: CGPoint, in view: UIView) -> Bool {
-        var touched = view.hitTest(point, with: nil)
-        while let value = touched {
-            if let scroll = value as? UIScrollView,
-               scroll.contentSize.width > scroll.bounds.width + 1,
-               scroll.contentOffset.x > -scroll.adjustedContentInset.left + 1 { return false }
-            touched = value.superview
-        }
+        if interactiveBackExclusions.allObjects.contains(where: { !$0.isHidden && $0.alpha > 0 && $0.window === view.window && $0.point(inside: $0.convert(point, from: view), with: nil) }) { return false }
         return true
     }
+    private let interactiveBackExclusions = NSHashTable<UIView>.weakObjects()
+    public func registerInteractiveBackExclusion(_ view: UIView) { interactiveBackExclusions.add(view) }
+    public var embedsInParentHeader: Bool = false
     /// Retained pager content uses its root lifetime, not temporary containment.
     /// The cache must explicitly invalidate content when releasing it.
     public weak var lifetimeOwner: PageViewController?
@@ -57,8 +54,7 @@ open class PageViewController: UIViewController {
     private weak var completedAppearanceTransition: (any UIViewControllerTransitionCoordinator)?
     private weak var presentedPageModal: UIViewController?
     private weak var departingContainer: UIViewController?
-    private var observationsDirtyOrder: [Int] = []
-    private var observationsDirtySet: Set<Int> = []
+    private var pendingObservations: [Int] = []
     private var visibleObservationHandlers: [Int: @MainActor () -> Void] = [:]
     private var nextObservationID = 0
     private var appliedTheme: PageTheme?
@@ -101,14 +97,13 @@ open class PageViewController: UIViewController {
         super.viewDidLoad()
         guard !invalidated else { return }
         navigationItem.title = nil
-        if usesPageHeader, !hasHeaderAncestor {
+        if usesPageHeader, !embedsInParentHeader {
             hasOwnHeader = true
             installHeader()
         }
         foreground = UIApplication.shared.applicationState == .active
         themeObservation = themeProvider.pageThemeChanges
-            .receive(on: RunLoop.main)
-            .sink { [weak self] in self?.applyThemeIfNeeded() }
+            .sink { [weak self] in Task { @MainActor in self?.applyThemeIfNeeded() } }
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
             (page: PageViewController, _: UITraitCollection) in page.applyThemeIfNeeded()
         }
@@ -333,15 +328,6 @@ open class PageViewController: UIViewController {
         if headerHeight?.constant != height { headerHeight?.constant = height }
     }
 
-    private var hasHeaderAncestor: Bool {
-        var ancestor = parent
-        while let value = ancestor {
-            if let page = value as? PageViewController, page.usesPageHeader { return true }
-            ancestor = value.parent
-        }
-        return false
-    }
-
     public func setNeedsThemeUpdate() {
         guard isViewLoaded, !invalidated else { return }
         if isPageVisible {
@@ -395,32 +381,16 @@ open class PageViewController: UIViewController {
             guard let self, self.isPageActive else { return }
             if whenVisible, !self.isPageVisible {
                 self.visibleObservationHandlers[id] = { update(value) }
-                if self.observationsDirtySet.insert(id).inserted {
-                    self.observationsDirtyOrder.append(id)
+                if !self.pendingObservations.contains(id) {
+                    self.pendingObservations.append(id)
                 }
                 return
             }
             update(value)
         }
-        let factory = { [weak self] in
-            if immediateOnMain {
-                return changes.sink { value in
-                    if Thread.isMainThread {
-                        MainActor.assumeIsolated {
-                            guard self?.isPageActive == true else { return }
-                            deliver(value)
-                        }
-                    } else {
-                        DispatchQueue.main.async {
-                            guard self?.isPageActive == true else { return }
-                            deliver(value)
-                        }
-                    }
-                }
-            }
-            return changes.receive(on: RunLoop.main).sink { value in
-                guard self?.isPageActive == true else { return }
-                deliver(value)
+        let factory = {
+            changes.sink { value in
+                Task { @MainActor in deliver(value) }
             }
         }
         if isPageActive { subscriptions.append(factory()) }
@@ -438,10 +408,9 @@ open class PageViewController: UIViewController {
     }
 
     private func flushPendingVisibleObservations() {
-        while !observationsDirtyOrder.isEmpty {
+        while !pendingObservations.isEmpty {
             guard isPageActive, isPageVisible else { return }
-            let id = observationsDirtyOrder.removeFirst()
-            observationsDirtySet.remove(id)
+            let id = pendingObservations.removeFirst()
             if let handler = visibleObservationHandlers.removeValue(forKey: id) {
                 handler()
             }
@@ -477,7 +446,7 @@ open class PageViewController: UIViewController {
     }
 
     /// Runs a throwing page-scoped async task. Centrally ignores `CancellationError`,
-    /// cancelled `URLError`, and inactive-page errors, routing real failures to `enqueueError`.
+    /// cancelled `URLError`, routing real failures to the injected notice host.
     public func runPageTask(
         key: String? = nil,
         retry: (@MainActor () -> Void)? = nil,
@@ -492,7 +461,7 @@ open class PageViewController: UIViewController {
             } catch is CancellationError {
             } catch {
                 if Task.isCancelled || (error as? URLError)?.code == .cancelled { return }
-                guard let self, self.isPageActive else { return }
+                guard let self else { return }
                 let message = mapError?(error) ?? error.localizedDescription
                 self.enqueueError(message, retry: retry)
             }
@@ -524,9 +493,7 @@ open class PageViewController: UIViewController {
         return true
     }
 
-    var noticeHost: (any PageNoticeHost)? {
-        viewIfLoaded?.window?.rootViewController as? any PageNoticeHost
-    }
+    open weak var noticeHost: (any PageNoticeHost)?
 
     public func enqueueError(_ message: String?, retry: (@MainActor () -> Void)? = nil,
                              acknowledged: (@MainActor () -> Void)? = nil) {
@@ -597,6 +564,8 @@ open class PageViewController: UIViewController {
         completion: (() -> Void)? = nil
     ) -> Bool {
         guard canPresentPageAlert else { return false }
+        (modal as? PageNavigationController)?.noticeHost = noticeHost
+        (modal as? PageViewController)?.noticeHost = noticeHost
         present(modal, animated: animated, completion: completion)
         return modal.presentingViewController != nil || presentedViewController === modal
     }
@@ -610,6 +579,7 @@ open class PageViewController: UIViewController {
         animated: Bool = true
     ) -> PageNavigationController {
         let navigation = PageNavigationController()
+        navigation.noticeHost = noticeHost
         navigation.setViewControllers([root], animated: false)
         navigation.modalPresentationStyle = .pageSheet
         navigation.sheetPresentationController?.detents = detents
@@ -715,8 +685,7 @@ open class PageViewController: UIViewController {
         guard !invalidated else { return }
         invalidated = true
         feedbackQueue.clear()
-        observationsDirtyOrder.removeAll()
-        observationsDirtySet.removeAll()
+        pendingObservations.removeAll()
         visibleObservationHandlers.removeAll()
         themeNeedsUpdate = false
         completedAppearanceTransition = nil

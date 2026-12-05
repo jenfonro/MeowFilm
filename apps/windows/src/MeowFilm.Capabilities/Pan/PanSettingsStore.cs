@@ -1,5 +1,4 @@
 using System.Text.Json;
-using MeowFilm.Core.Debug;
 using MeowFilm.Core.Runtime;
 using MeowFilm.Platform.Storage;
 
@@ -50,12 +49,13 @@ internal sealed class PanSettingsStore(IRuntimeClient runtime, IStorageDatabase 
     }
 
     internal Task<PanAccountSnapshot> SaveAsync(string provider, IReadOnlyDictionary<string, object> credentials,
-        CancellationToken token = default) => ChangeAsync(provider, credentials, token);
+        CancellationToken token = default) => ChangeAsync(provider, credentials, "replace", token);
 
     internal Task<PanAccountSnapshot> ClearAsync(string provider, CancellationToken token = default) =>
-        ChangeAsync(provider, new Dictionary<string, object>(), token);
+        ChangeAsync(provider, new Dictionary<string, object>(), "clear", token);
 
-    private async Task<PanAccountSnapshot> ChangeAsync(string provider, IReadOnlyDictionary<string, object> credentials, CancellationToken token)
+    private async Task<PanAccountSnapshot> ChangeAsync(string provider, IReadOnlyDictionary<string, object> credentials,
+        string action, CancellationToken token)
     {
         var parsed = ParseCredentials(provider, credentials, "INVALID_REQUEST");
         IReadOnlyList<PanAccountRecord> savedRows;
@@ -66,31 +66,13 @@ internal sealed class PanSettingsStore(IRuntimeClient runtime, IStorageDatabase 
                 provider, parsed, revision, rowRevision, refresh: false, token).ConfigureAwait(false);
         }
         catch (StorageException error) { throw MapStorageError(error); }
-        // A runtime failure cannot change the successful local commit.
-        try { (runtime as IRuntimeSettingsNotifications)?.SettingsChanged("pan.accounts"); }
-        catch (Exception error)
-        {
-            DebugLog.Warn(DebugCategories.FilmCatalog, "pan", "settings.notify.failed", new { provider }, error: error);
-        }
+        (runtime as IRuntimeSettingsNotifications)?.NotifySettingsChanged(
+            RuntimeSettingsChange.PanAccounts([provider], action));
         return ToSnapshot(provider, savedRows.FirstOrDefault(r => r.Provider == provider));
     }
 
     private static PanCredentialsInput ParseCredentials(string provider, IReadOnlyDictionary<string, object> credentials, string code) =>
         ParseFields(provider, credentials.Where(kv => Fields(provider, code).Contains(kv.Key)), code);
-
-    internal static PanCredentialsInput ParseCredentials(string provider, JsonElement credentials, string code)
-    {
-        var allowed = Fields(provider, code);
-        if (credentials.ValueKind != JsonValueKind.Object) throw new BridgeException(code);
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        var pairs = new List<KeyValuePair<string, object>>();
-        foreach (var field in credentials.EnumerateObject())
-        {
-            if (!seen.Add(field.Name) || !allowed.Contains(field.Name)) throw new BridgeException(code);
-            pairs.Add(new(field.Name, field.Value));
-        }
-        return ParseFields(provider, pairs, code);
-    }
 
     private static PanCredentialsInput ParseFields(string provider, IEnumerable<KeyValuePair<string, object>> entries, string code)
     {

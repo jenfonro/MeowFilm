@@ -347,6 +347,7 @@ open class SettingsListViewController: PageViewController, UITableViewDelegate {
     }
 
     private func configure(cell: SettingsTableCell, rowID: String) {
+        cell.registerInteractiveControls(on: self)
         guard let entry = projection[rowID] else { return }
         cell.configure(
             row: entry.row,

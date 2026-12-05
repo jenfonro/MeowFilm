@@ -10,9 +10,9 @@ version: 0.2.0
 contract: cat.script.v2
 ```
 
-`createCatScriptModule({dataRoot,configuration?})` 接收受信调用方选定的稳定绝对数据目录。公共独立入口见 [Runtime HTTP](runtime-bridge.md)；模块负责完整源码候选、安装、Node Worker、私有卷、服务端口、Cat 调用和关闭。未注入 `configuration` 时也拥有来源设置；注入后的边界见[原生来源意图](#原生来源意图注入)。iOS 接入见[影视设置](../ios/film-settings.md#猫源与公共宿主)，Windows 接入见[平台接入](../windows/app-runtime.md)；不提供旧 wire 兼容。
+`createCatScriptModule({dataRoot,openDatabase,configurationOwner})` 接收受信调用方选定的稳定绝对数据目录。公共独立入口见 [Runtime HTTP](runtime-bridge.md)；模块负责完整源码候选、安装、Node Worker、私有卷、服务端口、Cat 调用和关闭。`configurationOwner: 'runtime'` 时也拥有来源设置；native 所有权边界见[原生来源意图](#原生来源意图直读)。iOS 接入见[影视设置](../ios/film-settings.md#猫源与公共宿主)，Windows 接入见[平台接入](../windows/app-runtime.md)；不提供旧 wire 兼容。
 
-以下导入与管理事务描述未注入 `configuration` 的默认装配，来源设置和安装事实保存于同一 SQLite 库的声明关系表。iOS／Windows 正式 App 注入原生来源配置后，`install/import/edit/enable/uninstall` 返回 `PERMISSION_DENIED`；新增、编辑、启停与删除由原生唯一提交，`update` 只接受 installationId，从当前来源读取输入，不消费 sourceRevision。`start/status/refresh/restart/invoke` 仍消费公共 Cat owner；refresh 可按最新来源意图下载、加载和替换。注入模式下运行器只保存安装事实，列表结果另带 `inputRevision`；共同边界见[原生来源意图注入](#原生来源意图注入)，Windows 接线见[原生设置](../windows/native-settings.md#猫源意图与安装事实)，不把默认导入回滚承诺套用到已提交的原生来源变更。
+以下导入与管理事务描述 `configurationOwner: 'runtime'` 的默认装配，来源设置和安装事实保存于同一 SQLite 库的声明关系表。iOS／Windows 正式 App 使用 `configurationOwner: 'native'` 时，`install/import/edit/enable/uninstall` 返回 `PERMISSION_DENIED`；新增、编辑、启停与删除由原生唯一提交，`update` 只接受 installationId，从当前来源读取输入，不消费 sourceRevision。`start/status/refresh/restart/invoke` 仍消费公共 Cat owner；refresh 可按最新来源意图下载、加载和替换。native 所有权模式下运行器只保存安装事实，列表结果另带 `inputRevision`；共同边界见[原生来源意图直读](#原生来源意图直读)，Windows 接线见[原生设置](../common/settings-storage.md#共享设置直读与变更通知)，不把默认导入回滚承诺套用到已提交的原生来源变更。
 
 ## 架构定位与隔离边界
 
@@ -26,7 +26,7 @@ Cat 运行器提供完整的 Node 猫源执行环境与协议面，涵盖标准 
 
 ## HTTP 与完整导入
 
-本节的上传及来源写入方法描述无 `configuration` 注入的独立模式；注入模式的拒写与更新行为见[下文](#原生来源意图注入)。状态、调用、管理同步和资源生命周期仍共用同一模块。
+本节的上传及来源写入方法描述runtime 所有权的独立模式；native 所有权模式的拒写与更新行为见[下文](#原生来源意图直读)。状态、调用、管理同步和资源生命周期仍共用同一模块。
 
 逻辑方法均以 `cat.script.` 为前缀，由公共客户端映射为 `POST /v1/cat/{operation}`：
 
@@ -94,37 +94,37 @@ Cat 运行器提供完整的 Node 猫源执行环境与协议面，涵盖标准 
 
 ## 持久设置
 
-Cat 的网关配置、provider 映射和安装事实由运行器 owner 保存在 App 数据根的共享 SQLite typed tables/relations 中；注入模式下可编辑来源意图由原生 owner 持有，运行器只保存实际安装事实，Node runtime 与原生 UI 通过受限设置能力与 revision 协作。
+Cat 的网关配置、provider 映射和安装事实由运行器 owner 保存在 App 数据根的共享 SQLite typed tables/relations 中；native 所有权模式下可编辑来源意图由原生 owner 持有，运行器只保存实际安装事实，Node runtime 与原生 UI 通过共享 SQLite 与具体变更通知协作。
 
 `port=0` 由系统选择聚合端口。独立运行器只有 provider 显式为 `true` 才接管；iOS／Windows App 的原生配置缺省开启五盘接管，显式 `false` 保持关闭。缺省值在读取时生效，不回写配置或迁移原生数据。
 
-无 `configuration` 注入的独立运行器也由 Cat owner 将网关设置、provider 开关、映射、安装管理事实及节点化配置写入 SQLite typed tables/relations。它与注入模式使用不同 owner rows；原生注入模式的来源意图由原生 owner 持有，运行器只保留实际安装状态。没有 JSON 文档文件或整文档 JSON 数据库字段作为内部设置存储。
+runtime 所有权的独立运行器也由 Cat owner 将网关设置、provider 开关、映射、安装管理事实及节点化配置写入 SQLite typed tables/relations。它与 native 所有权模式使用不同 owner rows；native 所有权模式的来源意图由原生 owner 持有，运行器只保留实际安装状态。没有 JSON 文档文件或整文档 JSON 数据库字段作为内部设置存储。
 
-注入模式下原生数据库提交后可通知运行器重读当前快照；刷新先校验设置结构，设置损坏时不发布部分状态、不覆盖有效快照。有效设置只对配置变更、新增、移除或失败的目标实例应用。五盘 provider 的有效接管方式改变时，先撤销旧执行代次，再通过既有安装生命周期排空并启动新代次，避免脚本复用另一方式下缓存的占位 token 或详情；不清除脚本私有卷。单纯映射或聚合端口变化有序发布到现有 Worker，不重读源码、不重启；其余未变实例同样保持。冷启动数据库真实 I/O／schema 错误明确返回存储错误；逐安装 config nodes 不在 ready 中全解码，只在所选实例实际装载时解码，坏配置只使该实例失败。禁用实例不消费 config，无关编辑／刷新沿用未消费配置的原节点，不能把坏值写成空配置。typed 设置根／script 根仅保存声明字段，不承诺任意扩展永久保留；config 内实际 JSON 值保留精确数值。
+native 所有权模式下原生数据库提交后可通知运行器重读当前快照；刷新先校验设置结构，设置损坏时不发布部分状态、不覆盖有效快照。有效设置只对配置变更、新增、移除或失败的目标实例应用。五盘 provider 的有效接管方式改变时，先撤销旧执行代次，再通过既有安装生命周期排空并启动新代次，避免脚本复用另一方式下缓存的占位 token 或详情；不清除脚本私有卷。单纯映射或聚合端口变化有序发布到现有 Worker，不重读源码、不重启；其余未变实例同样保持。冷启动数据库真实 I/O／schema 错误明确返回存储错误；逐安装 config nodes 不在 ready 中全解码，只在所选实例实际装载时解码，坏配置只使该实例失败。禁用实例不消费 config，无关编辑／刷新沿用未消费配置的原节点，不能把坏值写成空配置。typed 设置根／script 根仅保存声明字段，不承诺任意扩展永久保留；config 内实际 JSON 值保留精确数值。
 
 安装管理元数据、启用状态及最后成功的 sites 由运行器 owner 持久化；原生客户端不保存第二份安装权威。客户端视频源开关、排序、检测结果和删除标记由对应原生 owner 负责。普通管理应调用上表方法；`refresh` 只应用当前数据库状态，不下载网络源，也不提供 `update` 的候选失败恢复事务。
 
 importedAt 和 updatedAt 均为 epoch 毫秒或 null。新安装成功时记录 importedAt，updatedAt 初始为 null；显示修改时间取 `updatedAt ?? importedAt`。内容成功改变才记录 updatedAt；编辑、无变化、失败、启停和重启不刷新。updateState 只允许 idle/updated/unchanged/failed，updateError 在 failed 时为错误码字符串，其余为 null。首次成功导入为 idle，成功重新导入按内容是否改变为 updated/unchanged。
 
-`start` 完成数据根、设置读取和聚合 server 监听后返回与 `status` 相同的快照，各已启用脚本随后在各自 Worker 启动；慢实例不阻止另一实例或 status，不增加并发数量配置。每个目标实例启动时读取一次当前源码，验证完整输入并解码，不做全量源码预检；禁用实例不读取源码，也无需创建 host revision。源码缺失、非法编码或引擎语法/执行错误只使对应实例失败并列入 `failures`，不阻止聚合入口或其他实例就绪。无注入模式允许合法手工编辑后重新启用或冷启动运行；运行中不监视文件变化。注入模式还校验来源文件摘要，不能用改写旧文件代替保存新意图。
+`start` 完成数据根、设置读取和聚合 server 监听后返回与 `status` 相同的快照，各已启用脚本随后在各自 Worker 启动；慢实例不阻止另一实例或 status，不增加并发数量配置。每个目标实例启动时读取一次当前源码，验证完整输入并解码，不做全量源码预检；禁用实例不读取源码，也无需创建 host revision。源码缺失、非法编码或引擎语法/执行错误只使对应实例失败并列入 `failures`，不阻止聚合入口或其他实例就绪。runtime 所有权模式允许合法手工编辑后重新启用或冷启动运行；运行中不监视文件变化。native 所有权模式还校验来源文件摘要，不能用改写旧文件代替保存新意图。
 
 每个 enabled installation 使用独立 worker thread 直接运行 CatSession、Node 脚本、私有卷访问和 listener；主线程保留 ScriptHost 记录、CatRuntime 网关、SQLite 设置 owner 与平台适配器。实例就绪即可调用；尚未启动或正在启动的实例在 `status` 中报告 `starting`，对它的 `invoke`、管理和会话访问立即返回 `STARTING`，不隐藏等待；聚合 HTTP 入口对 `STARTING` 返回 503。禁用实例的调用和管理访问返回 `DISABLED`。同 installation 的安装、启用、刷新目标和卸载有序，设置提交按发布顺序处理；不以全局初始化队列阻塞其他 installation。与目标一致的实例不重复启动。每次切换先等旧 Worker 和资源真实退出，再在同卷启动候选；update 失败恢复旧源码，refresh 失败则报告真实 failed。正常运行变量自然保留，不保存/恢复执行内存，不新增闲置回收。
 
-## 原生来源意图注入
+## 原生来源意图直读
 
-App 可注入受信 `configuration:{read,reload}`。`read()` 返回已读取的原生意图快照，`reload()` 重新读取唯一原生文档；不开放给脚本或普通 HTTP 调用方。共同保存与通知语义见[原生设置契约](../common/settings-storage.md)，iOS 文件保护见[存储](../ios/storage.md#数据模型与-owner)。
+App 以 `configurationOwner: 'native'` 装配 `CatStorage`，经 `openDatabase` 直接读取 `cat_settings`、`cat_providers`、`cat_mappings`、`cat_mapping_aliases` 与 `cat_scripts`，并与 native 模式的安装事实合并；磁盘意图 `disk` 与已经发布的 `value` 分别表达持久事实和生效配置，不向脚本授予数据库访问。`settingsChanged(change)` 按 sections、scripts 和 providers 读取目标并更新，未变 Worker 不重启。共同保存与通知语义见[原生设置契约](../common/settings-storage.md)，iOS 文件保护见[存储](../ios/storage.md#数据模型与-owner)。
 
-原生文档为 `{version:1,port,providers,mappings,scripts}`。每条 script 的当前输入为 `installationId,name,sourceType,sourceUrl,localPath,localHash,enabled,inputRevision`；`inputRevision` 为正安全整数。网络源使用 HTTP(S) `sourceUrl`，不读取无关 `localPath/localHash`；本地源持 SHA-256 `localHash`、空 `sourceUrl`，可由受信平台提供绝对 `localPath`。iOS 固定 `localPath:null`，获准输入交接到同一运行器的 `sources/<localHash>.js`，不另建源码或安装仓库。
+原生关系行投影为端口、五盘接管、别名映射与脚本意图，缺省五盘接管均为 true。每条 script 的当前输入为 `installationId,name,sourceType,sourceUrl,localPath,localHash,enabled,inputRevision`；`inputRevision` 为正安全整数。网络源使用 HTTP(S) `sourceUrl`，不读取无关 `localPath/localHash`；本地源持 SHA-256 `localHash`、空 `sourceUrl`，可由受信平台提供绝对 `localPath`。iOS 固定 `localPath:null`，获准输入交接到同一运行器的 `sources/<localHash>.js`，不另建源码或安装仓库。
 
 意图及安装事实按结构值比较，JSON 对象成员的编码顺序不构成来源变化；源码摘要按实际源码字节计算，原生设置提交使用数据库 revision CAS。
 
-注入模式下安装事实只记录运行器实际装载的源码身份、版本、私有配置、装载状态与站点投影；来源名称、类型、地址、启用意图仍归原生配置 owner。`loadedIdentity` 绑定实际采用的类型、输入 revision 及 URL／本地摘要，和当前意图分别保存；公开状态增加 `inputRevision`，不公开 `localPath/localHash`。这些事实保存在共享数据库，不生成内部 JSON 文件。
+native 所有权模式下安装事实只记录运行器实际装载的源码身份、版本、私有配置、装载状态与站点投影；来源名称、类型、地址、启用意图仍归原生配置 owner。`loadedIdentity` 绑定实际采用的类型、输入 revision 及 URL／本地摘要，和当前意图分别保存；公开状态增加 `inputRevision`，不公开 `localPath/localHash`。这些事实保存在共享数据库，不生成内部 JSON 文件。
 
 冷启动及 `cat.sources` 通知重读意图。已启用项尚无实际源码、输入身份改变或文件缺失时，由 Node 按当前意图读取本地输入或下载网络来源，再验证并装载；本地切网络不会拿旧本地文件冒充新网络输入。通知发起的实际应用归模块生命周期管理，不因短通知请求结束而取消；迟到结果核对最新输入身份，不能覆盖后保存意图。原生保存成功不代表安装或 ready，客户端清单仅采用匹配当前 `inputRevision` 的 ready 状态。
 
-`cat.sources` 通知只等待设置发布屏障：唯一 owner 完成原生设置及安装事实重读，经 `configureGateway` 发布 `settings.value`、聚合端口，撤销接管方式已变化的旧执行并受理替换，其余 Worker 按序收到设置快照后，才向后续 film owner 确认。film 因而按实际新 routing 撤销旧缓存和在途结果，不会在后台 refresh 尚未发布时误读旧配置。通知不等待后续慢来源下载、安装或 generation 启用；这些任务仍归模块 pending 生命周期。发布前的读取／发布失败使通知失败，关闭取消该屏障，均不留下未决等待。
+`cat.sources` 通知只等待设置发布屏障：唯一 owner 完成原生设置及安装事实重读，经 `configureGateway` 发布 `settings.value`、聚合端口，撤销接管方式已变化的旧执行并受理替换，其余 Worker 按序收到设置快照后，才向后续 film owner 确认。film 因而按新 routing 更新缓存与可用源；已经发出的普通短请求照常结束，不会在后台 refresh 尚未发布时误读旧配置。通知不等待后续慢来源下载、安装或 generation 启用；这些任务仍归模块 pending 生命周期。发布前的读取／发布失败使通知失败，关闭取消该屏障，均不留下未决等待。
 
-HTTP `install/import/edit/enable/uninstall` 在注入模式返回 `PERMISSION_DENIED`；`update` 只提取 installationId 并更新当前已保存输入，附加 sourceRevision 不被读取。状态、重启、调用及显式管理同步仍由运行器执行。未注入的独立入口继续使用上述 v1 来源文件及 HTTP 写入，不隐式探测或迁移原生设置。
+HTTP `install/import/edit/enable/uninstall` 在native 所有权模式返回 `PERMISSION_DENIED`；`update` 只提取 installationId 并更新当前已保存输入，附加 sourceRevision 不被读取。状态、重启、调用及显式管理同步仍由运行器执行。runtime 所有权的独立入口使用 standalone schema 的运行器来源关系及 HTTP 写入，不隐式探测或迁移原生设置。
 
 源码及私有卷仍只由运行器管理。旧源码回收同时保护安装事实的 `sourceHash` 与当前原生意图的 `localHash`，包括尚未装载或停用的输入；不扫描删除未知文件。来源意图移除后由运行器清理对应安装事实与资源，不由客户端直接改安装文件。
 

@@ -76,6 +76,7 @@ final class MeowfilmPrimaryShellViewController: PageViewController, UIGestureRec
     /// not a default return button, leads it.
     private func makePage(_ page: MeowfilmPrimaryPage, content: UIViewController) -> UIViewController {
         let primary = MeowfilmPrimaryPageViewController(page: page, content: content, themeProvider: themeProvider)
+        primary.noticeHost = noticeHost
         let header = primary.pageHeader
         let menu = PageHeaderButton(image: PageIcon.image(.menu), accessibilityLabel: "菜单") { [weak self] in
             self?.openMenu()
@@ -155,6 +156,10 @@ private final class MeowfilmPrimaryPageViewController: PageViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.accessibilityIdentifier = "app.page.\(page.rawValue)"
+        if let page = content as? PageViewController {
+            page.noticeHost = noticeHost
+            page.embedsInParentHeader = true
+        }
         addChild(content)
         view.addSubview(content.view)
         content.view.translatesAutoresizingMaskIntoConstraints = false

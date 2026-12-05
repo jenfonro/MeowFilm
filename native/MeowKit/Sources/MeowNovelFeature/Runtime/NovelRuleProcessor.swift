@@ -32,7 +32,7 @@ public actor NovelRuleProcessor {
         try Task.checkCancellation()
         let request = RuntimeValue.object(["request": .object(RuntimeObject(fields))])
         let id = UUID(), runtime = runtime
-        let task = Task { try await runtime.call("rules.process", request) }
+        let task = Task { try await runtime.call("rules.process", request, timeout: .unlimited) }
         pending[id] = task
         defer { pending[id] = nil }
         let output: RuntimeValue

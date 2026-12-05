@@ -24,6 +24,7 @@ open class SettingsFormViewController: PageViewController {
 
     open override func viewDidLoad() {
         super.viewDidLoad()
+        form.interactiveBackOwner = self
         form.translatesAutoresizingMaskIntoConstraints = false
         form.keyboardDismissMode = .interactive
         view.addSubview(form)
@@ -86,6 +87,7 @@ open class SettingsFormViewController: PageViewController {
     }
 
     public func registerThemeable(_ item: any PageThemeable) {
+        if let control = item as? UIControl { registerInteractiveBackExclusion(control) }
         formThemeables.register(item)
         if isViewLoaded { item.applyTheme(theme) }
     }
@@ -135,6 +137,7 @@ open class SettingsFormViewController: PageViewController {
         changed: @escaping (String) -> Void = { _ in }
     ) -> UITextField {
         let field = form.text(title, value: value, id: id, theme: theme, in: container, changed: changed) as! UITextField
+        registerInteractiveBackExclusion(field)
         field.addAction(UIAction { [weak self, weak field] _ in
             self?.activeField = field
             self?.needsFocusedFieldReveal = true

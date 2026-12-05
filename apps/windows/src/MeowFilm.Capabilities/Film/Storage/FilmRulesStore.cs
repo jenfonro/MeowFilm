@@ -5,7 +5,7 @@ namespace MeowFilm.Capabilities;
 
 internal static class FilmRulesStore
 {
-    internal const string Owner = "film.rules.v1";
+    internal const string Owner = "film.rules";
 
     internal static (FilmRuleSet? Rules, StorageRevision Revision) Read(DatabaseSession db)
     {

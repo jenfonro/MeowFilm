@@ -348,67 +348,22 @@ extension MeowfilmDebugNavigator {
         let sinceSeq = params["sinceSeq"]?.intValue.map(Int64.init)
         let waitStartedTS = DebugTimestamp.iso8601UTC()
 
-        if let sinceSeq,
-           let existing = try? runtime.logger.tail(.init(
-               cat: cat,
-               limit: 100,
-               sinceSeq: sinceSeq,
-               sub: wantSub,
-               event: wantEvent
-           )),
-           let first = existing.first {
-            return .object(["matched": .bool(true), "condition": .string("log_event"), "event": first])
+        let match = await DebugLogEventWaiter.waitForEvent(
+            logger: runtime.logger,
+            logsDirectory: runtime.session.sessionDir.appendingPathComponent("logs", isDirectory: true),
+            categories: cat == "all" ? nil : Set([cat]),
+            sinceSeq: sinceSeq,
+            timeoutMs: timeoutMs
+        ) { value in
+            if let wantSub, value["sub"]?.stringValue != wantSub { return false }
+            if let wantEvent, value["event"]?.stringValue != wantEvent { return false }
+            return sinceSeq != nil || (value["ts"]?.stringValue ?? "") >= waitStartedTS
         }
-
-        let logger = runtime.logger
-        return try await withThrowingTaskGroup(of: DebugJSONValue.self) { group in
-            let subBox = LogSubscriptionBox(logger: logger)
-            group.addTask {
-                try await withTaskCancellationHandler {
-                    try await withCheckedThrowingContinuation { continuation in
-                        subBox.start(cat: cat, sub: wantSub, event: wantEvent, sinceSeq: sinceSeq, continuation: continuation)
-                    }
-                } onCancel: {
-                    subBox.cancelWithError(CancellationError())
-                }
-            }
-            group.addTask {
-                while !Task.isCancelled {
-                    try await Task.sleep(nanoseconds: 150_000_000)
-                    if let entries = try? logger.tail(.init(
-                        cat: cat,
-                        limit: 200,
-                        sinceSeq: sinceSeq,
-                        sub: wantSub,
-                        event: wantEvent
-                    )) {
-                        let match: DebugJSONValue?
-                        if sinceSeq != nil {
-                            match = entries.first
-                        } else {
-                            match = entries.first { ($0["ts"]?.stringValue ?? "") >= waitStartedTS }
-                        }
-                        if let match {
-                            return .object(["matched": .bool(true), "condition": .string("log_event"), "event": match])
-                        }
-                    }
-                }
-                throw CancellationError()
-            }
-            group.addTask {
-                try await Task.sleep(nanoseconds: UInt64(timeoutMs) * 1_000_000)
-                subBox.cancelWithTimeout(timeoutMs: timeoutMs, cat: cat)
-                throw DebugAPIError.timeout("Timed out after \(timeoutMs)ms waiting for log_event \(cat)")
-            }
-            defer {
-                subBox.cleanup()
-                group.cancelAll()
-            }
-            guard let first = try await group.next() else {
-                throw DebugAPIError.timeout("Timed out waiting for log_event")
-            }
-            return first
+        try Task.checkCancellation()
+        guard let match else {
+            throw DebugAPIError.timeout("Timed out after \(timeoutMs)ms waiting for log_event \(cat)")
         }
+        return .object(["matched": .bool(true), "condition": .string("log_event"), "event": match])
     }
 
     // MARK: - Dialog & View Tree Serialization
@@ -531,88 +486,5 @@ extension MeowfilmDebugNavigator {
             "text": .optional(text),
             "children": .array(children)
         ])
-    }
-}
-
-private final class LogSubscriptionBox: @unchecked Sendable {
-    private let logger: DebugLogger
-    private let lock = NSLock()
-    private var token: UUID?
-    private var continuation: CheckedContinuation<DebugJSONValue, Error>?
-    private var pendingError: Error?
-
-    init(logger: DebugLogger) {
-        self.logger = logger
-    }
-
-    func start(
-        cat: String,
-        sub: String?,
-        event: String?,
-        sinceSeq: Int64?,
-        continuation: CheckedContinuation<DebugJSONValue, Error>
-    ) {
-        lock.lock()
-        if let err = pendingError {
-            lock.unlock()
-            continuation.resume(throwing: err)
-            return
-        }
-        self.continuation = continuation
-        lock.unlock()
-
-        let id = logger.subscribe { [weak self] record in
-            guard let self else { return }
-            if cat != "all", record.cat.rawValue != cat { return }
-            if let sinceSeq, record.seq <= sinceSeq { return }
-            if let sub, record.sub != sub { return }
-            if let event, record.event != event { return }
-            self.resolve(.success(.object([
-                "matched": .bool(true),
-                "condition": .string("log_event"),
-                "event": record.json
-            ])))
-        }
-        lock.lock()
-        if self.continuation == nil {
-            lock.unlock()
-            logger.unsubscribe(id)
-        } else {
-            self.token = id
-            lock.unlock()
-        }
-    }
-
-    func cancelWithTimeout(timeoutMs: Int, cat: String) {
-        resolve(.failure(DebugAPIError.timeout("Timed out after \(timeoutMs)ms waiting for log_event \(cat)")))
-    }
-
-    func cancelWithError(_ error: Error) {
-        resolve(.failure(error))
-    }
-
-    func cleanup() {
-        lock.lock()
-        let t = token
-        token = nil
-        lock.unlock()
-        if let t { logger.unsubscribe(t) }
-    }
-
-    private func resolve(_ result: Result<DebugJSONValue, Error>) {
-        lock.lock()
-        guard let cont = continuation else {
-            if case .failure(let err) = result, pendingError == nil {
-                pendingError = err
-            }
-            lock.unlock()
-            return
-        }
-        continuation = nil
-        let t = token
-        token = nil
-        lock.unlock()
-        if let t { logger.unsubscribe(t) }
-        cont.resume(with: result)
     }
 }

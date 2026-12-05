@@ -57,7 +57,9 @@ final class MeowfilmAssembly: ObservableObject {
     private var closeNovel: (@MainActor @Sendable () async -> Void)?
     @Published private(set) var startupFailed = false
     private(set) var shutdownError: String?
+    private(set) var runtimeStartupError: String?
     private(set) var resources: MeowfilmResources?
+    var resourcesDidOpen: (@MainActor () -> Void)?
     private var startup: Task<Void, Never>?
     var scriptStartup: Task<Void, Never>?
     private var runtimeAvailability: Task<Void, Never>?
@@ -205,6 +207,8 @@ final class MeowfilmAssembly: ObservableObject {
             return
         }
         self.resources = resources
+        resourcesDidOpen?()
+        async let runtimeError = Self.settleRuntimeStartup(resources.scriptSession)
         do {
             try await appearance.bind(database: resources.database, cacheDatabase: resources.cacheDatabase)
             try await volumePreferences.bind(database: resources.database)
@@ -230,19 +234,18 @@ final class MeowfilmAssembly: ObservableObject {
             connection: { try await resources.scriptSession.connection() })
         let novel = NovelFeature(library: resources.novelLibrary, rules: resources.novelRules, runtime: resources.novelRuntime)
         closeNovel = { await novel.close() }
-        self.novel = novel; novel.start()
+        self.novel = novel
         let tmdb = FilmTMDBSettingsModel(service: resources.filmMetadata) { [weak filmSearch = self.filmSearch] in
             filmSearch?.metadataSettingsChanged()
         }
         let douban = FilmDoubanSettingsModel(service: resources.filmDoubanSettings)
         let playbackSettings = FilmPlaybackSettingsModel(transport: FilmPlaybackTransport {
             try await resources.scriptSession.connection()
-        }, settingsRepository: resources.filmSettings.repository)
+        }, settingsRepository: resources.filmSettings)
         playbackSettings.playbackSnapshot = { [weak self] in
             self?.filmMediaPlayback?.snapshot ?? self?.filmPlayback?.snapshot
         }
-        let pan = PanAccountsModel(service: PanAccountService(settingsRepository: resources.filmSettings.repository,
-            connection: { try await resources.scriptSession.connection() }))
+        let pan = PanAccountsModel(service: resources.panAccountService)
         let filmSettings = FilmSettingsModel(rules: resources.filmRules, sources: resources.filmSourceSettings,
                                              tmdb: tmdb, douban: douban, pan: pan, playback: playbackSettings,
                                              player: playerPreferences)
@@ -250,6 +253,32 @@ final class MeowfilmAssembly: ObservableObject {
         self.filmHistory = FilmHistoryModel(transport: FilmPlaybackTransport {
             try await resources.scriptSession.connection()
         })
+        await resources.musicAccounts?.bindPlatformSessions()
+        guard !closed, !Task.isCancelled else { return }
+        let service = NativeMusicService(
+            database: resources.musicLibrary, scripts: resources.musicScripts,
+            accounts: resources.musicAccounts, platformClient: resources.musicPlatform,
+            sourceDiscovery: resources.musicSourceDiscoveryCache,
+            enabledPlatforms: [.netease, .qq, .kugou, .kuwo, .migu],
+            homeSnapshot: resources.musicHomeSnapshot,
+            audioFileCache: resources.musicAudioCache,
+            presentationCache: resources.musicPresentationCache
+        )
+        let model = await prepareMusic(service, prepareAccounts: {
+            guard let accounts = resources.musicAccounts else { throw MusicServiceError.accessUnavailable }
+            try await accounts.prepareLocalAccounts()
+        }, makeModel: {
+            let model = MusicViewModel(service: service, playback: playback, accounts: resources.musicAccounts,
+                                       scriptSources: resources.musicScripts, artworkImages: self.musicImages)
+            model.setPresentationCache(resources.musicPresentationCache)
+            try await model.bindPreferences(database: resources.database)
+            return model
+        })
+        runtimeStartupError = await runtimeError
+        guard !closed, !Task.isCancelled, let model else {
+            await model?.close()
+            return
+        }
         filmSettings.start()
         guard !closed, !Task.isCancelled else { return }
         await resources.musicScripts.start()
@@ -262,27 +291,21 @@ final class MeowfilmAssembly: ObservableObject {
                 DebugRuntime.logError(.lifecycle, sub: "assembly", event: "filmSources.start.error", error: error)
             }
         }
-        await resources.musicAccounts?.bindPlatformSessions()
-        guard !closed, !Task.isCancelled else { return }
-        let service = NativeMusicService(
-            database: resources.musicLibrary, scripts: resources.musicScripts,
-            accounts: resources.musicAccounts, platformClient: resources.musicPlatform,
-            sourceDiscovery: resources.musicSourceDiscoveryCache,
-            enabledPlatforms: [.netease, .qq, .kugou, .kuwo, .migu],
-            homeSnapshot: resources.musicHomeSnapshot,
-            audioFileCache: resources.musicAudioCache,
-            presentationCache: resources.musicPresentationCache
-        )
-        await prepareMusic(service, prepareAccounts: {
-            guard let accounts = resources.musicAccounts else { throw MusicServiceError.accessUnavailable }
-            try await accounts.prepareLocalAccounts()
-        }, makeModel: {
-            let model = MusicViewModel(service: service, playback: playback, accounts: resources.musicAccounts,
-                                       scriptSources: resources.musicScripts, artworkImages: self.musicImages)
-            model.setPresentationCache(resources.musicPresentationCache)
-            try await model.bindPreferences(database: resources.database)
-            return model
-        })
+        novel.start()
+        music = model
+        refreshCommands()
+        refreshAutomaticSync()
+        loading = Task { await model.load() }
+    }
+
+    private nonisolated static func settleRuntimeStartup(_ session: RuntimeSession) async -> String? {
+        do {
+            _ = try await session.connection()
+            return nil
+        } catch {
+            DebugRuntime.logError(.lifecycle, sub: "assembly", event: "runtime.start.failed", error: error)
+            return error.localizedDescription
+        }
     }
 
     /// Unified explicit clear across all persistent and in-memory music cache domains.
@@ -295,8 +318,12 @@ final class MeowfilmAssembly: ObservableObject {
         await music?.debugClearMemoryCaches()
     }
 
-    func shutdown() {
-        guard !closed else { return }
+    @discardableResult
+    func shutdown() async -> String? {
+        if closed {
+            await stopping?.value
+            return shutdownError
+        }
         closed = true
         music?.prepareForClose()
         filmSettings?.close()
@@ -313,7 +340,7 @@ final class MeowfilmAssembly: ObservableObject {
         // its Node session. Stopping only music here must not bypass that drain.
         initializedPlayback?.stop(owner: "music")
         endFilmBackgroundTask()
-        let model = music, service = service
+        let closeMusic = closeMusic, service = service
         let resources = resources, pendingScripts = scriptStartup, lease = lease
         let pendingStartup = startup, playback = initializedPlayback
         let filmSearch = filmSearch, films = filmModels, filmMedia = filmMedia, filmBackground = filmBackground
@@ -328,7 +355,7 @@ final class MeowfilmAssembly: ObservableObject {
         stopping = Task { [weak self] in
             let firstError = await Self.drainResources(
                 resources: resources,
-                closeMusic: { await model?.close() },
+                closeMusic: closeMusic,
                 service: service,
                 pendingStartup: pendingStartup,
                 closeNovel: { await novel?.close() },
@@ -352,10 +379,6 @@ final class MeowfilmAssembly: ObservableObject {
                 self?.shutdownError = firstError
             }
         }
-    }
-
-    func waitForShutdown() async -> String? {
-        shutdown()
         await stopping?.value
         return shutdownError
     }

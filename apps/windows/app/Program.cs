@@ -123,7 +123,7 @@ internal static class Program
                 var novel = capabilities.OfType<NovelCapability>().Single();
                 var page = searchPage ?? throw new InvalidOperationException("Search page is missing.");
                 var history = historyPage ?? throw new InvalidOperationException("History page is missing.");
-                var shell = (ShellWindow)window;
+                var shell = window;
                 shell.ActivePlaybackOwnerProvider = () => playbackCoordinator?.ActiveOwner;
                 page.NavigationToken = () => shell.GetPageNavigationToken(page, film.Id, "film-playback");
                 page.NavigateToPlaybackAsync = async (item, token) =>
@@ -167,7 +167,8 @@ internal static class Program
                         Play: _ => music.Playback.ResumePlaybackAsync()),
                      new("film", _ => film.StepAsync(true), _ => film.StepAsync(false), Kind: SystemPlaybackKind.Video,
                         Play: _ => film.ResumePlaybackAsync())],
-                    enabled: settings.IsAvailable && settings.Preferences.SystemMediaEnabled);
+                    enabled: settings.IsAvailable && settings.Preferences.SystemMediaEnabled,
+                    dispatcher: MeowFilm.Threading.OwnerDispatcher.FromQueue(window.DispatcherQueue));
                 attachment.OwnSystemMedia(systemMedia, systemMedia.SetEnabled);
                 attachment.OwnShortcuts(new MediaShortcutWindowAttachment(window, settings, action =>
                     playbackCoordinator!.ActiveOwner == "film" && action is MediaShortcutAction.TogglePlayback or
@@ -185,7 +186,6 @@ internal static class Program
                 historyPage = new HistoryPage(capabilities.OfType<FilmCapability>().Single(),
                     capabilities.OfType<NovelCapability>().Single())
             ],
-            runtimeSettings: database => new FilmRuntimeSettings(database),
             stopPlayback: () => Task.WhenAll(musicPlayback?.StopAsync() ?? Task.CompletedTask,
                 filmCapability?.PrepareShutdownAsync() ?? filmPlayback?.StopAsync() ?? Task.CompletedTask),
             debugOptions: debugOptions.Enabled ? debugOptions : null,

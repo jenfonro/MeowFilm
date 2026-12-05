@@ -14,7 +14,8 @@ import MeowNovelFeature
 /// script session; their installations and private data belong to Node.
 struct MeowfilmResources: Sendable {
     let dataRoot: URL
-    let tempRoot: URL
+    let tempDirectory: AppTempDirectory
+    var tempRoot: URL { tempDirectory.rootURL }
     let database: SQLiteDatabase
     let cacheDatabase: SQLiteDatabase
     let musicLibrary: MusicNativeLibraryDatabase
@@ -26,7 +27,8 @@ struct MeowfilmResources: Sendable {
     let musicPlatform: MusicPlatformClient
     let musicScripts: NativeMusicScriptService
     let scriptSession: RuntimeSession
-    let filmSettings: MeowfilmNativeSettings
+    let filmSettings: FilmSettingsRepository
+    let panAccountService: PanAccountService
     let filmRules: FilmRuleService
     let filmSourceSettings: FilmSourceService
     let filmMetadata: FilmTMDBService
@@ -51,7 +53,8 @@ struct MeowfilmResources: Sendable {
         }
         DebugRuntime.current?.session.updateDataRoot(root)
         self.dataRoot = root
-        self.tempRoot = try AppTempDirectory.configure(dataRoot: root)
+        let tempDirectory = try AppTempDirectory(dataRoot: root)
+        self.tempDirectory = tempDirectory
         let database = try SQLiteDatabase.openData(dataRoot: root)
         let cacheDatabase = try SQLiteDatabase.openCache(dataRoot: root)
         self.database = database
@@ -69,15 +72,15 @@ struct MeowfilmResources: Sendable {
             rootURL: resources.appendingPathComponent("music-audio", isDirectory: true))
         musicSourceDiscoveryCache = MusicNativePersistentSourceDiscoveryCache(database: cacheDatabase)
         musicHomeSnapshot = MusicNativeHomeSnapshotStorage(database: cacheDatabase)
-        let filmSettings = MeowfilmNativeSettings(database: database)
-        self.filmSettings = filmSettings
         let scriptSession = RuntimeSession(launcher: MeowfilmScriptRuntime.launcher(
             dataRoot: root,
-            settings: filmSettings.access,
             debugHandshake: debugHandshake
         ))
-        filmSettings.attach(scriptSession)
         self.scriptSession = scriptSession
+        let filmSettings = FilmSettingsRepository(database: database) { [scriptSession] change in
+            scriptSession.settingsChanged(change)
+        }
+        self.filmSettings = filmSettings
         let connection: @Sendable () async throws -> RuntimeHTTPClient = {
             try await scriptSession.connection()
         }
@@ -87,14 +90,17 @@ struct MeowfilmResources: Sendable {
         novelRules = NovelRuleProcessor(runtime: novelRuntime)
         musicScripts = NativeMusicScriptService(connection: connection)
         musicPlatform = MusicPlatformClient(connection: connection)
-        filmMetadata = FilmTMDBService(settingsRepository: filmSettings.repository, connection: connection)
-        filmDoubanSettings = FilmDoubanSettingsService(settingsRepository: filmSettings.repository)
-        filmRules = FilmRuleService(settingsRepository: filmSettings.repository, connection: connection)
+        filmMetadata = FilmTMDBService(settingsRepository: filmSettings, connection: connection)
+        filmDoubanSettings = FilmDoubanSettingsService(settingsRepository: filmSettings)
+        filmRules = FilmRuleService(settingsRepository: filmSettings, connection: connection)
+        let panAccountService = PanAccountService(settingsRepository: filmSettings, connection: connection)
+        self.panAccountService = panAccountService
         filmSourceSettings = FilmSourceService(transport: CatScriptTransport(connectionProvider: connection),
             database: database,
-            settingsRepository: filmSettings.repository,
+            settingsRepository: filmSettings,
             runtimeSourceRoot: root.appendingPathComponent("cat"),
-            observeConnection: { await scriptSession.connectionIfStarted() })
+            observeConnection: { await scriptSession.connectionIfStarted() },
+            notifySettingsChanged: { [scriptSession] change in await scriptSession.notifySettingsChanged(change) })
         let credentialStore = MusicSQLiteCredentialStore(database: database)
         let coordinator = AccountSessionCoordinator(store: credentialStore)
         let installation = UUID(uuidString: "62e4342a-73e2-4f6b-a965-e227f5724000")!

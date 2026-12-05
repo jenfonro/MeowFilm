@@ -9,6 +9,7 @@ using MeowFilm.Desktop.Artwork;
 using MeowFilm.Platform.Debug;
 using MeowFilm.Platform.Runtime;
 using MeowFilm.Platform.Storage;
+using MeowFilm.Threading;
 
 namespace MeowFilm.AppHost;
 
@@ -24,9 +25,8 @@ public static class AppLauncher
         Action<IRuntimeClient, IStorageDatabase, IStorageDatabase, ICollection<IDesktopModule>> createModules,
         Func<Action<Application>, Application> createApplication,
         Func<ValueTask>? disposeResources = null,
-        Func<DesktopWindow, IReadOnlyList<IDesktopModule>, IAsyncDisposable?>? attachWindow = null,
+        Func<ShellWindow, IReadOnlyList<IDesktopModule>, IAsyncDisposable?>? attachWindow = null,
         Func<IReadOnlyList<IDesktopModule>, IReadOnlyList<IDesktopPage>>? createPages = null,
-        Func<IStorageDatabase, IRuntimeSettingsStore>? runtimeSettings = null,
         Func<Task>? stopPlayback = null,
         DebugLaunchOptions? debugOptions = null,
         Func<IStorageDatabase, AppAppearance, AppClosePreferences, AppMediaControlSettings, IReadOnlyList<IDesktopModule>, IDesktopDataManagement>? createDataManagement = null)
@@ -39,7 +39,7 @@ public static class AppLauncher
         DebugDiagnostics? debugDiagnostics = null;
         DebugControlHttpServer? debugServer = null;
         ShellWindow? activeShell = null;
-        AppRuntimeConnectionHost? activeRuntime = null;
+        AppRuntimeClient? activeRuntime = null;
         NativeDatabase? activeDataStore = null;
         NativeDatabase? activeCacheStore = null;
         bool cleanDrain = true;
@@ -133,6 +133,7 @@ public static class AppLauncher
         bool quietDebug = debugOptions is { Enabled: true };
         DesktopTypography.Install(application);
         var launchWindow = new DesktopWindow { Title = AppIdentity.Name };
+        var dispatcher = OwnerDispatcher.FromQueue(launchWindow.DispatcherQueue);
         launchWindow.Resize(420, 220);
         if (launchWindow.AppWindow.Presenter is OverlappedPresenter presenter)
         {
@@ -156,9 +157,9 @@ public static class AppLauncher
             exitRequested = true;
             ExitStartup();
         };
-        surface.ActionRequested += (_, _) => { if (exitRequested) ExitStartup(); else _ = StartAsync(); };
+        surface.ActionRequested += (_, _) => { if (exitRequested) ExitStartup(); else _ = dispatcher.EnqueueAsync(StartAsync); };
         if (!quietDebug) launchWindow.Activate();
-        _ = StartAsync();
+        _ = dispatcher.EnqueueAsync(StartAsync);
 
         async Task StartAsync()
         {
@@ -198,7 +199,7 @@ public static class AppLauncher
         {
             IStorageDatabase? dataStore = null;
             IStorageDatabase? cacheStore = null;
-            AppRuntimeConnectionHost? runtime = null;
+            AppRuntimeClient? runtime = null;
             ArtworkService? artwork = null;
             IDisposable? artworkDebugRegistration = null;
             AppAppearance? appearance = null;
@@ -258,17 +259,13 @@ public static class AppLauncher
                         sqliteVersion = dataDb.SQLiteVersion
                     });
                 cancellationToken.ThrowIfCancellationRequested();
-                var nativeSettings = runtimeSettings?.Invoke(dataStore);
-                runtime = new AppRuntimeConnectionHost(async token =>
+                runtime = new AppRuntimeClient(async token =>
                 {
-                    // Native pages and business owners never wait for this start:
-                    // a failed runtime only makes script sources unavailable.
                     var root = Path.Combine(AppContext.BaseDirectory, "runtime");
                     var bundle = await Task.Run(() => RuntimeBundle.Verify(root, definition.Id), token).ConfigureAwait(false);
                     token.ThrowIfCancellationRequested();
                     return await NodeRuntime.StartAsync(Path.Combine(root, "node.exe"), bundle,
-                        definition.RuntimeModules, paths.ScriptRuntime, token, ownerRevoked: token,
-                        settingsStore: nativeSettings).ConfigureAwait(false);
+                        definition.RuntimeModules, paths.ScriptRuntime, token, ownerRevoked: token).ConfigureAwait(false);
                 }, onRuntimeEndpointChanged: (url, childPid) => debugSession?.UpdateRuntimeEndpoint(url, childPid));
                 Volatile.Write(ref activeRuntime, runtime);
                 cancellationToken.ThrowIfCancellationRequested();
@@ -283,7 +280,7 @@ public static class AppLauncher
                 await PrepareModulesAsync(modules, cancellationToken);
                 dataManagement = createDataManagement?.Invoke(dataStore, appearance, closePreferences, mediaControls, modules);
                 // The shared runtime starts with the App; starting it executes no script.
-                runtime.Start();
+                await runtime.StartAsync(cancellationToken);
                 var lifecycle = Lifecycle();
                 var reset = new AppUserDataReset(userData.RequestReset, ReleaseForResetAsync,
                     () => Task.Run(userData.Clear), ReopenAsync);
@@ -341,6 +338,16 @@ public static class AppLauncher
                 }
                 if (quietDebug) shell.ShowBackgroundInactive();
                 else shell.Activate();
+                if (runtime.State == RuntimeConnectionState.Failed)
+                {
+                    void ShowRuntimeFailure(object sender, RoutedEventArgs args)
+                    {
+                        shell.Root.Loaded -= ShowRuntimeFailure;
+                        NoticeOutlet.Post(shell.Root, "运行器启动失败，本地功能仍可使用");
+                    }
+                    if (shell.Root.IsLoaded) NoticeOutlet.Post(shell.Root, "运行器启动失败，本地功能仍可使用");
+                    else shell.Root.Loaded += ShowRuntimeFailure;
+                }
                 switched = true;
                 DebugLog.Info(DebugCategories.Lifecycle, "shell", "shell.activated",
                     new { modules = modules.Select(m => m.Id).ToArray(), quietBackground = quietDebug });

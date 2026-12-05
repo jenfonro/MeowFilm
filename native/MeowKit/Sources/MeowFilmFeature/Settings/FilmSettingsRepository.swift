@@ -1,5 +1,6 @@
 import Foundation
 import MeowStorage
+import MeowRuntime
 
 public enum FilmSettingsBlock: String, CaseIterable, Sendable {
     case catSources = "cat.sources", panAccounts = "pan.accounts", tmdb, douban
@@ -176,20 +177,14 @@ public final class FilmSettingsRepository: @unchecked Sendable {
     private static let panProviders: Set<String> = ["baidu", "quark", "uc", "tianyi", "yidong"]
 
     let database: SQLiteDatabase
-    private let changed: @Sendable (String) -> Void
+    private let changed: @Sendable (RuntimeSettingsChange) -> Void
 
-    public init(database: SQLiteDatabase, changed: @escaping @Sendable (String) -> Void = { _ in }) {
+    public init(database: SQLiteDatabase, changed: @escaping @Sendable (RuntimeSettingsChange) -> Void = { _ in }) {
         self.database = database
         self.changed = changed
     }
 
     // MARK: - TMDB
-
-    public func readTMDBSync() throws -> (value: FilmTMDBSettingsRecord?, revision: Int64) {
-        try database.readSync { db in
-            try SQLiteDatabase.readSnapshot(db) { try Self.loadTMDB($0) }
-        }
-    }
 
     public func readTMDB() async throws -> (value: FilmTMDBSettingsRecord?, revision: Int64) {
         try await mapErrors {
@@ -200,13 +195,13 @@ public final class FilmSettingsRepository: @unchecked Sendable {
     public func updateTMDB(
         _ edit: @escaping @Sendable (FilmTMDBSettingsRecord?) throws -> FilmTMDBSettingsRecord
     ) async throws -> (value: FilmTMDBSettingsRecord, revision: Int64) {
-        let (result, didChange) = try await mapErrors {
-            try await database.transaction { db -> ((FilmTMDBSettingsRecord, Int64), Bool) in
+        let (result, fields) = try await mapErrors {
+            try await database.transaction { db -> ((FilmTMDBSettingsRecord, Int64), [String]) in
                 let before = try Self.loadTMDB(db)
                 let next = try edit(before.value)
                 let effectiveBefore = before.value ?? .defaults
                 if effectiveBefore == next {
-                    return ((effectiveBefore, before.revision), false)
+                    return ((effectiveBefore, before.revision), [])
                 }
                 try db.execute(
                     "INSERT INTO tmdb_settings(singleton,api_base,image_base,api_key,access_token,language,region,include_adult,row_revision) " +
@@ -221,20 +216,14 @@ public final class FilmSettingsRepository: @unchecked Sendable {
                     ]
                 )
                 let nextRevision = try Self.advance(db, block: .tmdb)
-                return ((next, nextRevision), true)
+                return ((next, nextRevision), Self.tmdbChangedFields(effectiveBefore, next))
             }
         }
-        if didChange { changed(FilmSettingsBlock.tmdb.rawValue) }
+        if !fields.isEmpty { changed(.tmdb(fields: fields)) }
         return result
     }
 
     // MARK: - Douban
-
-    public func readDoubanSync() throws -> (value: FilmDoubanSettingsRecord?, revision: Int64) {
-        try database.readSync { db in
-            try SQLiteDatabase.readSnapshot(db) { try Self.loadDouban($0) }
-        }
-    }
 
     public func readDouban() async throws -> (value: FilmDoubanSettingsRecord?, revision: Int64) {
         try await mapErrors {
@@ -245,13 +234,13 @@ public final class FilmSettingsRepository: @unchecked Sendable {
     public func updateDouban(
         _ edit: @escaping @Sendable (FilmDoubanSettingsRecord?) throws -> FilmDoubanSettingsRecord
     ) async throws -> (value: FilmDoubanSettingsRecord, revision: Int64) {
-        let (result, didChange) = try await mapErrors {
-            try await database.transaction { db -> ((FilmDoubanSettingsRecord, Int64), Bool) in
+        let (result, fields) = try await mapErrors {
+            try await database.transaction { db -> ((FilmDoubanSettingsRecord, Int64), [String]) in
                 let before = try Self.loadDouban(db)
                 let next = try edit(before.value)
                 let effectiveBefore = before.value ?? .defaults
                 if effectiveBefore == next {
-                    return ((effectiveBefore, before.revision), false)
+                    return ((effectiveBefore, before.revision), [])
                 }
                 try db.execute(
                     "INSERT INTO douban_settings(singleton,api_base,search_base,image_base,api_proxy,image_proxy,cookie,row_revision) " +
@@ -265,20 +254,14 @@ public final class FilmSettingsRepository: @unchecked Sendable {
                     ]
                 )
                 let nextRevision = try Self.advance(db, block: .douban)
-                return ((next, nextRevision), true)
+                return ((next, nextRevision), Self.doubanChangedFields(effectiveBefore, next))
             }
         }
-        if didChange { changed(FilmSettingsBlock.douban.rawValue) }
+        if !fields.isEmpty { changed(.douban(fields: fields)) }
         return result
     }
 
     // MARK: - Pan Accounts
-
-    public func readPanAccountsSync() throws -> (accounts: [FilmPanAccountRecord], revision: Int64) {
-        try database.readSync { db in
-            try SQLiteDatabase.readSnapshot(db) { try Self.loadPanAccounts($0) }
-        }
-    }
 
     public func readPanAccounts() async throws -> (accounts: [FilmPanAccountRecord], revision: Int64) {
         try await mapErrors {
@@ -334,64 +317,13 @@ public final class FilmSettingsRepository: @unchecked Sendable {
                 return try Self.loadPanAccounts(db)
             }
         }
-        changed(FilmSettingsBlock.panAccounts.rawValue)
+        let action = cookie == nil && username == nil && password == nil && authorization == nil && refreshedAtMs == nil
+            ? "clear" : "replace"
+        changed(.panAccounts(providers: [provider], action: action))
         return result
     }
 
-    public func updatePanSync(
-        provider: String,
-        rowRevision: Int64,
-        accountRevision: Int64,
-        mode: String,
-        cookie: String?,
-        username: String?,
-        password: String?,
-        authorization: String?,
-        refreshedAtMs: Int64?
-    ) throws -> (accounts: [FilmPanAccountRecord], revision: Int64) {
-        guard Self.panProviders.contains(provider),
-              mode == "replace" || mode == "refresh",
-              rowRevision >= 0,
-              accountRevision >= 0,
-              mode != "refresh" || accountRevision > 0 else {
-            throw FilmSettingsStorageError.invalidData
-        }
-        do {
-            let result = try database.transactionSync { db -> ([FilmPanAccountRecord], Int64) in
-                let nextAccountRev = accountRevision + (mode == "replace" ? 1 : 0)
-                guard try db.execute(
-                    "UPDATE pan_accounts SET account_revision=?, row_revision=row_revision+1," +
-                    "cookie=?, username=?, password=?, authorization=?, refreshed_at_ms=? " +
-                    "WHERE provider=? AND row_revision=? AND account_revision=?",
-                    [
-                        .integer(nextAccountRev),
-                        .optional(cookie), .optional(username), .optional(password),
-                        .optional(authorization), refreshedAtMs.map(SQLiteValue.integer) ?? .null,
-                        .text(provider), .integer(rowRevision), .integer(accountRevision)
-                    ]
-                ) == 1 else {
-                    throw FilmSettingsStorageError.conflict
-                }
-                _ = try Self.advance(db, block: .panAccounts)
-                return try Self.loadPanAccounts(db)
-            }
-            return result
-        } catch let error as FilmSettingsStorageError {
-            throw error
-        } catch let error as SQLiteStorageError {
-            throw Self.translateSQLiteError(error)
-        } catch {
-            throw FilmSettingsStorageError.storageFailure
-        }
-    }
-
     // MARK: - Cat Sources
-
-    public func readCatSourcesSync() throws -> (value: FilmCatSourcesRecord?, revision: Int64) {
-        try database.readSync { db in
-            try SQLiteDatabase.readSnapshot(db) { try Self.loadCatSources($0) }
-        }
-    }
 
     public func readCatSources() async throws -> (value: FilmCatSourcesRecord?, revision: Int64) {
         try await mapErrors {
@@ -400,31 +332,26 @@ public final class FilmSettingsRepository: @unchecked Sendable {
     }
 
     public func updateCatSources(
-        _ edit: @escaping @Sendable (FilmCatSourcesRecord?) throws -> FilmCatSourcesRecord
-    ) async throws -> (value: FilmCatSourcesRecord, revision: Int64) {
-        let (result, didChange) = try await mapErrors {
-            try await database.transaction { db -> ((FilmCatSourcesRecord, Int64), Bool) in
+        _ edit: @escaping @Sendable (FilmCatSourcesRecord?) throws -> FilmCatSourcesRecord,
+        notify: Bool = true
+    ) async throws -> (value: FilmCatSourcesRecord, revision: Int64, change: RuntimeSettingsChange?) {
+        let result = try await mapErrors {
+            try await database.transaction { db -> (value: FilmCatSourcesRecord, revision: Int64, change: RuntimeSettingsChange?) in
                 let before = try Self.loadCatSources(db)
                 let next = try edit(before.value)
                 if let existing = before.value, existing == next {
-                    return ((existing, before.revision), false)
+                    return (existing, before.revision, nil)
                 }
                 try Self.saveCatSources(db, value: next, previous: before.value)
                 let nextRevision = try Self.advance(db, block: .catSources)
-                return ((next, nextRevision), true)
+                return (next, nextRevision, Self.catSourcesChange(before.value ?? .empty, next))
             }
         }
-        if didChange { changed(FilmSettingsBlock.catSources.rawValue) }
+        if notify, let change = result.change { changed(change) }
         return result
     }
 
     // MARK: - Rules
-
-    public func readRulesSync() throws -> (value: FilmRulesRecord?, revision: Int64) {
-        try database.readSync { db in
-            try SQLiteDatabase.readSnapshot(db) { try Self.loadRules($0) }
-        }
-    }
 
     public func readRules() async throws -> (value: FilmRulesRecord?, revision: Int64) {
         try await mapErrors {
@@ -436,8 +363,8 @@ public final class FilmSettingsRepository: @unchecked Sendable {
         expectedRevision: Int64? = nil,
         _ edit: @escaping @Sendable (FilmRulesRecord?) throws -> FilmRulesRecord
     ) async throws -> (value: FilmRulesRecord, revision: Int64) {
-        let (result, didChange) = try await mapErrors {
-            try await database.transaction { db -> ((FilmRulesRecord, Int64), Bool) in
+        let (result, groups) = try await mapErrors {
+            try await database.transaction { db -> ((FilmRulesRecord, Int64), [String]) in
                 let before = try Self.loadRules(db)
                 guard expectedRevision == nil || expectedRevision == before.revision else {
                     throw FilmSettingsStorageError.conflict
@@ -445,24 +372,18 @@ public final class FilmSettingsRepository: @unchecked Sendable {
                 let next = try edit(before.value)
                 let effectiveBefore = before.value ?? FilmRuleSettings.record(from: FilmRuleSettings.initial)
                 if effectiveBefore == next {
-                    return ((effectiveBefore, before.revision), false)
+                    return ((effectiveBefore, before.revision), [])
                 }
                 try Self.saveRules(db, value: next, previous: before.value)
                 let nextRevision = try Self.advance(db, block: .rules)
-                return ((next, nextRevision), true)
+                return ((next, nextRevision), Self.ruleChangedGroups(effectiveBefore, next))
             }
         }
-        if didChange { changed(FilmSettingsBlock.rules.rawValue) }
+        if !groups.isEmpty { changed(.filmRules(groups: groups)) }
         return result
     }
 
     // MARK: - Playback Preferences
-
-    public func readPreferencesSync() throws -> (value: FilmPreferencesRecord?, revision: Int64) {
-        try database.readSync { db in
-            try SQLiteDatabase.readSnapshot(db) { try Self.loadPreferences($0) }
-        }
-    }
 
     public func readPreferences() async throws -> (value: FilmPreferencesRecord?, revision: Int64) {
         try await mapErrors {
@@ -473,56 +394,84 @@ public final class FilmSettingsRepository: @unchecked Sendable {
     public func updatePreferences(
         _ edit: @escaping @Sendable (FilmPreferencesRecord?) throws -> FilmPreferencesRecord
     ) async throws -> (value: FilmPreferencesRecord, revision: Int64) {
-        let (result, didChange) = try await mapErrors {
-            try await database.transaction { db -> ((FilmPreferencesRecord, Int64), Bool) in
+        let (result, fields) = try await mapErrors {
+            try await database.transaction { db -> ((FilmPreferencesRecord, Int64), [String]) in
                 let before = try Self.loadPreferences(db)
                 let next = try edit(before.value)
                 let effectiveBefore = before.value ?? .defaults
                 if effectiveBefore == next {
-                    return ((effectiveBefore, before.revision), false)
+                    return ((effectiveBefore, before.revision), [])
                 }
                 try Self.savePreferences(db, value: next, previous: before.value)
                 let nextRevision = try Self.advance(db, block: .preferences)
-                return ((next, nextRevision), true)
+                return ((next, nextRevision), Self.preferenceChangedFields(effectiveBefore, next))
             }
         }
-        if didChange { changed(FilmSettingsBlock.preferences.rawValue) }
+        if !fields.isEmpty { changed(.filmPreferences(fields: fields)) }
         return result
     }
 
-    // MARK: - Video Sources (Runtime Bridge Read-Only)
+    // MARK: - Video Sources
 
-    public func readVideoSourcesSync() throws -> (sources: [FilmVideoSourceSettingRecord], revision: Int64) {
-        try database.readSync { db in
-            try SQLiteDatabase.readSnapshot(db) { conn in
-                let rev = try conn.ownerRevision("film.sources")
-                guard rev >= 0 else { throw FilmSettingsStorageError.invalidData }
-                guard rev > 0 else { return ([], 0) }
-                let rows: [FilmVideoSourceSettingRecord] = try conn.query(
-                    "SELECT installation_id,site_key,name,enabled,home_visible,search_enabled,aggregate_images,sort_order " +
-                    "FROM film_video_sources ORDER BY sort_order,position,installation_id,site_key"
-                ) { c in
-                    FilmVideoSourceSettingRecord(
-                        installationId: try c.text(0),
-                        siteKey: try c.text(1),
-                        name: try c.text(2),
-                        enabled: try c.bool(3),
-                        homeVisible: try c.bool(4),
-                        searchEnabled: try c.bool(5),
-                        aggregateImages: try c.bool(6),
-                        sortOrder: try c.integer(7)
-                    )
-                }
-                return (rows, rev)
-            }
-        }
-    }
-
-    public func notifyVideoSourcesChanged() {
-        changed(FilmSettingsBlock.videoSources.rawValue)
+    public func notifyVideoSourcesChanged(action: String? = nil, keys: [RuntimeVideoSourceKey]? = nil) {
+        changed(.filmVideoSources(action: action, keys: keys))
     }
 
     // MARK: - Private SQL Helpers
+
+    private static func tmdbChangedFields(_ a: FilmTMDBSettingsRecord, _ b: FilmTMDBSettingsRecord) -> [String] {
+        [
+            ("apiBase", a.apiBase != b.apiBase), ("imageBase", a.imageBase != b.imageBase),
+            ("apiKey", a.apiKey != b.apiKey), ("accessToken", a.accessToken != b.accessToken),
+            ("language", a.language != b.language), ("region", a.region != b.region),
+            ("includeAdult", a.includeAdult != b.includeAdult)
+        ].compactMap { $0.1 ? $0.0 : nil }
+    }
+
+    private static func doubanChangedFields(_ a: FilmDoubanSettingsRecord, _ b: FilmDoubanSettingsRecord) -> [String] {
+        [
+            ("apiBase", a.apiBase != b.apiBase), ("searchBase", a.searchBase != b.searchBase),
+            ("imageBase", a.imageBase != b.imageBase), ("apiProxy", a.apiProxy != b.apiProxy),
+            ("imageProxy", a.imageProxy != b.imageProxy), ("cookie", a.cookie != b.cookie)
+        ].compactMap { $0.1 ? $0.0 : nil }
+    }
+
+    private static func catSourcesChange(_ a: FilmCatSourcesRecord, _ b: FilmCatSourcesRecord) -> RuntimeSettingsChange? {
+        let sections = [
+            ("port", a.port != b.port), ("providers", a.providers != b.providers),
+            ("mappings", a.mappings != b.mappings), ("scripts", a.scripts != b.scripts)
+        ].compactMap { $0.1 ? $0.0 : nil }
+        guard !sections.isEmpty else { return nil }
+        let scriptIDs = Set(a.scripts.map(\.installationId) + b.scripts.map(\.installationId)).sorted()
+        let scripts = scriptIDs.filter { id in
+            a.scripts.first(where: { $0.installationId == id }) != b.scripts.first(where: { $0.installationId == id }) ||
+                a.scripts.firstIndex(where: { $0.installationId == id }) != b.scripts.firstIndex(where: { $0.installationId == id })
+        }
+        let providerIDs = Set(a.providers.map(\.provider) + b.providers.map(\.provider) +
+            a.mappings.map(\.provider) + b.mappings.map(\.provider)).sorted()
+        let providers = providerIDs.filter { id in
+            a.providers.first(where: { $0.provider == id }) != b.providers.first(where: { $0.provider == id }) ||
+                a.mappings.filter({ $0.provider == id }) != b.mappings.filter({ $0.provider == id })
+        }
+        return .catSources(sections: sections, scripts: scripts.isEmpty ? nil : scripts,
+            providers: providers.isEmpty ? nil : providers)
+    }
+
+    private static func ruleChangedGroups(_ a: FilmRulesRecord, _ b: FilmRulesRecord) -> [String] {
+        [
+            ("episodeCleanRegexRules", a.episodeCleanRegexRules != b.episodeCleanRegexRules),
+            ("episodeRules", a.episodeRules != b.episodeRules), ("movieRules", a.movieRules != b.movieRules),
+            ("aggregateRegexRules", a.aggregateRegexRules != b.aggregateRegexRules),
+            ("seasonRules", a.seasonRules != b.seasonRules)
+        ].compactMap { $0.1 ? $0.0 : nil }
+    }
+
+    private static func preferenceChangedFields(_ a: FilmPreferencesRecord, _ b: FilmPreferencesRecord) -> [String] {
+        [
+            ("ruleOrder", a.ruleOrder != b.ruleOrder), ("panOrder", a.panOrder != b.panOrder),
+            ("keywords", a.keywords != b.keywords), ("siteCleanKeywords", a.siteCleanKeywords != b.siteCleanKeywords)
+        ].compactMap { $0.1 ? $0.0 : nil }
+    }
 
     private static func revision(_ db: SQLiteConnection, block: FilmSettingsBlock) throws -> Int64 {
         let rev = try db.ownerRevision(block.rawValue)

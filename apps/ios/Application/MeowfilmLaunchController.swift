@@ -27,7 +27,7 @@ final class MeowfilmLaunchController: ObservableObject {
             do {
                 let reset = try await Task.detached(priority: .userInitiated) {
                     let reset = try factory()
-                    try reset.completePendingReset()
+                    try await reset.completePendingReset()
                     return reset
                 }.value
                 self.reset = reset
@@ -39,12 +39,12 @@ final class MeowfilmLaunchController: ObservableObject {
         }
     }
 
-    func requestReset(stop: @escaping @MainActor () -> Void) async throws {
+    func requestReset(stop: @escaping @MainActor () async -> Void) async throws {
         if let request { return try await request.value }
         guard phase == .ready, let reset else { throw MeowfilmUserDataReset.Failure.request }
         let task = Task {
-            try await Task.detached(priority: .userInitiated) { try reset.request() }.value
-            stop()
+            try await reset.request()
+            await stop()
             phase = .restartRequired
         }
         request = task

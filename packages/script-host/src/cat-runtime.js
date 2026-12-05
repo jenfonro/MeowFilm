@@ -7,7 +7,6 @@ import { resolve, join, isAbsolute } from 'node:path';
 import { parse } from 'acorn';
 import { WorkerSession, workerResult } from './worker-session.js';
 import { CatStorage, catConfig, catConfigNodes } from './cat-storage.js';
-import { CatNativeSettings } from './cat-native-settings.js';
 import { createSourceDownload } from './source-download.js';
 import { atomicWrite, removePrivateVolume } from './private-volume.js';
 import { clone, fault, identifier, requireValue, safeError } from './errors.js';
@@ -86,7 +85,7 @@ async function downloadCatSource(url, { signal, timeoutMs, debug } = {}) {
 /** Shared execution owner. A platform may supply native source intent; actual
  * source files, installation facts, sandbox and routing remain in this package. */
 export class CatRuntime {
-  constructor({ dataRoot, openDatabase, onDiagnostic, onScriptError, onNetwork, limits, configuration, accounts, debug } = {}) {
+  constructor({ dataRoot, openDatabase, onDiagnostic, onScriptError, onNetwork, limits, configurationOwner = 'runtime', accounts, debug } = {}) {
     requireValue(typeof dataRoot === 'string' && isAbsolute(dataRoot));
     this.productRoot = resolve(dataRoot);
     requireValue(typeof openDatabase === 'function');
@@ -122,7 +121,8 @@ export class CatRuntime {
           observeScriptError?.(entry);
         }
       : observeScriptError;
-    this.configuration = configuration;
+    requireValue(['runtime', 'native'].includes(configurationOwner), 'INVALID_ARGUMENT');
+    this.nativeConfiguration = configurationOwner === 'native';
     this.readyPromise = null;
     this.onNetwork = onNetwork; this.limits = limits;
     this.catLimits = Object.freeze({ initTimeoutMs: 60_000, requestTimeoutMs: 60_000,
@@ -199,8 +199,7 @@ export class CatRuntime {
         mkdirSync(this.dataRoot, { recursive: true });
         this.sourcesRoot = join(this.dataRoot, 'sources');
         mkdirSync(this.sourcesRoot, { recursive: true });
-        this.settings = this.configuration ? new CatNativeSettings(this.productRoot, this.configuration, this.openDatabase)
-          : createStandaloneCatSettings(this.productRoot, this.openDatabase);
+        this.settings = new CatStorage(this.productRoot, this.nativeConfiguration ? 'native' : 'standalone', this.openDatabase);
         await this.settings.ready;
         requireValue(!this.closed, 'HOST_CLOSED');
         this.aggregatePort = 0;
@@ -656,7 +655,7 @@ export class CatRuntime {
   deleteSource(sourceHash) {
     try {
       requireValue(/^[a-f0-9]{64}$/.test(sourceHash), 'CORRUPT_STORAGE');
-      if (this.configuration && this.settings.read().scripts.some(script => script.localHash === sourceHash)) return;
+      if (this.nativeConfiguration && this.settings.read().scripts.some(script => script.localHash === sourceHash)) return;
       const file = this.sourcePath(sourceHash);
       rmSync(file);
     } catch (error) {
@@ -739,7 +738,7 @@ export class CatRuntime {
   }
   async applyChange({ spec, existing, signal }) {
     requireValue(!signal?.aborted, 'CANCELLED');
-    if (this.configuration && spec.enabled && (spec.sourceHash === null ||
+    if (this.nativeConfiguration && spec.enabled && (spec.sourceHash === null ||
       spec.loadedIdentity !== spec.inputIdentity || !existsSync(this.sourcePath(spec.sourceHash)))) {
       return this.applyConfiguredSource(spec, signal);
     }
@@ -835,12 +834,12 @@ export class CatRuntime {
       }
     };
   }
-  async refresh({ signal, onSettingsPublished } = {}) {
+  async refresh({ signal, onSettingsPublished, change } = {}) {
     requireValue(signal === undefined || signal instanceof AbortSignal);
     requireValue(!signal?.aborted, 'CANCELLED');
     await this.start();
     requireValue(!signal?.aborted, 'CANCELLED');
-    const diskSettings = await this.settings.reload();
+    const diskSettings = change?.sections?.length ? await this.settings.reloadSlice(change) : await this.settings.reload();
     requireValue(!signal?.aborted, 'CANCELLED');
     const previousSettings = new Map(this.settings.value.scripts.map(script =>
       [script.installationId, script]));
@@ -855,10 +854,11 @@ export class CatRuntime {
     // establish that a queued installation change has run.
     await this.configureGateway();
     requireValue(!signal?.aborted, 'CANCELLED');
+    const candidates = change?.scripts?.length ? new Set(change.scripts) : null;
     const ids = [...new Set([...this.applied.keys(), ...previousSettings.keys(), ...diskScripts.keys()])]
       .filter(id => {
         const spec = diskScripts.get(id);
-        if (!same(this.applied.get(id), spec) || this.failures.has(id)) return true;
+        if ((!candidates || candidates.has(id)) && (!same(this.applied.get(id), spec) || this.failures.has(id))) return true;
         const state = this.hostState(id);
         return state?.state === 'failed' || state && state.enabled !== spec?.enabled ||
           spec?.enabled && (state?.state !== 'ready' || !this.sessions.get(id)?.live ||
@@ -1035,7 +1035,7 @@ export class CatRuntime {
       importedAt: previous?.importedAt ?? null, updatedAt: previous?.updatedAt ?? null,
       updateState: previous?.updateState ?? 'idle', updateError: previous?.updateError ?? null,
       sites: previous?.sites ?? [],
-      ...(this.configuration ? { localPath: previous.localPath, localHash: previous.localHash,
+      ...(this.nativeConfiguration ? { localPath: previous.localPath, localHash: previous.localHash,
         inputRevision: previous.inputRevision, inputIdentity: previous.inputIdentity,
         loadedIdentity: previous.inputIdentity } : {}),
     };
@@ -1178,7 +1178,7 @@ export class CatRuntime {
       if (changed) spec.updatedAt = now;
       spec.updateState = previous?.sourceHash ? changed ? 'updated' : 'unchanged' : 'idle';
       spec.updateError = null;
-      if (this.configuration) {
+      if (this.nativeConfiguration) {
         await this.settings.reload();
         task.scope.assertOpen();
         requireValue(same(this.settings.read().scripts.find(script => script.installationId === installationId), previous),
@@ -1210,7 +1210,7 @@ export class CatRuntime {
             else if (!replacedBytes && !this.settings.read().scripts.some(script => script.sourceHash === spec.sourceHash))
               this.deleteSource(spec.sourceHash);
           }
-          if (!this.closed && (!this.configuration || task.restore)) {
+          if (!this.closed && (!this.nativeConfiguration || task.restore)) {
             if (previous && previousSource !== null) {
               if (previous.enabled && task.restore) {
                 const recovery = task.recovery = new ResourceScope();
@@ -1266,7 +1266,7 @@ export class CatRuntime {
     }, 'STALE_SESSION');
   }
   async updateConfigured(installationId, { signal } = {}) {
-    requireValue(this.configuration, 'PERMISSION_DENIED');
+    requireValue(this.nativeConfiguration, 'PERMISSION_DENIED');
     await this.start();
     await this.settings.reload();
     const identity = this.installedSpec(installationId).inputIdentity;
@@ -1338,7 +1338,7 @@ export class CatRuntime {
     if (!spec?.enabled) return false;
     const session = this.sessions.get(installationId);
     if (session && (!session.live || !this.sessionRoutingMatches(session))) return true;
-    if (this.configuration && spec.loadedIdentity !== spec.inputIdentity) return true;
+    if (this.nativeConfiguration && spec.loadedIdentity !== spec.inputIdentity) return true;
     if (!state || state.state === 'initializing') return true;
     if (!state.enabled) return false;
     return state.state === 'ready' && !snapshot;
@@ -1366,7 +1366,7 @@ export class CatRuntime {
       error: failure ?? state?.lastFailure ?? accountSync?.find(record => record.status === 'failed')?.errorCode ?? null,
       ...(accountSync ? { accountSync } : {}),
       sites: cloneJSONValue(status === 'ready' ? this.hostSites(installationId) : spec?.sites ?? []),
-      ...(this.configuration ? { inputRevision: spec?.inputRevision ?? 0 } : {}),
+      ...(this.nativeConfiguration ? { inputRevision: spec?.inputRevision ?? 0 } : {}),
       ...(status === 'ready' && snapshot ? {
         ...(snapshot.endpoint ? { managementUrl: snapshot.endpoint.managementUrl } : {}),
         endpoints: snapshot.endpoints.map(({ proxyId, ...endpoint }) => endpoint) } : {}) };

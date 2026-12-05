@@ -7,20 +7,24 @@ namespace MeowFilm.AppHost;
 public sealed class AppClosePreferences(IStorageDatabase database) : IDesktopClosePreferences, IAsyncDisposable
 {
     public const string StorageOwner = "app.window.v1";
-    private readonly SemaphoreSlim gate = new(1, 1);
+    private readonly AppSettingsQueue queue = new();
     private StorageRevision storageRevision = StorageRevision.Empty;
-    private bool loaded, busy, stopping;
+    private AppSettingsState state;
     public WindowCloseBehavior Behavior { get; private set; } = WindowCloseBehavior.Ask;
     public string Status { get; private set; } = "";
-    public bool CanEdit => loaded && !busy && !stopping;
+    public bool CanEdit => state == AppSettingsState.Ready;
     public event PropertyChangedEventHandler? PropertyChanged;
-    private static readonly PropertyChangedEventArgs[] AllProperties =
-        [new(nameof(Behavior)), new(nameof(Status)), new(nameof(CanEdit))];
-    private void Changed()
+    private void SetState(AppSettingsState value)
     {
-        var handler = PropertyChanged;
-        if (handler is null) return;
-        foreach (var args in AllProperties) handler(this, args);
+        bool before = CanEdit;
+        state = value;
+        if (before != CanEdit) PropertyChanged?.Invoke(this, new(nameof(CanEdit)));
+    }
+    private void SetStatus(string value)
+    {
+        if (Status == value) return;
+        Status = value;
+        PropertyChanged?.Invoke(this, new(nameof(Status)));
     }
     private async Task Read()
     {
@@ -33,48 +37,42 @@ public sealed class AppClosePreferences(IStorageDatabase database) : IDesktopClo
             return (value, db.Revision(StorageOwner));
         });
         storageRevision = revision;
+        var previous = Behavior;
         Behavior = saved switch
         {
             "minimizeToTray" => WindowCloseBehavior.MinimizeToTray,
             "exit" => WindowCloseBehavior.Exit,
             _ => WindowCloseBehavior.Ask
         };
-        loaded = true;
+        if (previous != Behavior) PropertyChanged?.Invoke(this, new(nameof(Behavior)));
     }
-    public async Task LoadAsync()
+    public Task LoadAsync() => queue.Enqueue(async () =>
     {
-        await gate.WaitAsync();
-        bool changed = false;
+        SetState(AppSettingsState.Loading);
         try
         {
-            if (stopping) return;
-            busy = true; changed = true; Changed();
             await Read();
-            Status = "";
+            SetStatus("");
+            SetState(AppSettingsState.Ready);
         }
-        catch { loaded = false; Status = "窗口行为读取失败"; }
-        finally
+        catch
         {
-            busy = false;
-            if (changed) Changed();
-            gate.Release();
+            SetState(AppSettingsState.Unloaded);
+            SetStatus("窗口行为读取失败");
+            throw;
         }
-    }
-    public async Task<bool> SaveAsync(WindowCloseBehavior behavior)
+    });
+
+    public Task<bool> SaveAsync(WindowCloseBehavior behavior)
     {
+        if (!CanEdit) return Task.FromResult(false);
         if (!Enum.IsDefined(behavior)) throw new ArgumentOutOfRangeException(nameof(behavior));
-        if (!CanEdit) return false;
-        await gate.WaitAsync();
-        bool changed = false;
-        try
+        return queue.Enqueue(async () =>
         {
             if (!CanEdit) return false;
-            if (Behavior == behavior)
-            {
-                if (Status.Length > 0) { Status = ""; changed = true; }
-                return true;
-            }
-            busy = true; Status = ""; changed = true; Changed();
+            if (Behavior == behavior) { SetStatus(""); return true; }
+            SetState(AppSettingsState.Saving);
+            SetStatus("");
             string saved = behavior switch
             {
                 WindowCloseBehavior.Ask => "ask",
@@ -96,29 +94,21 @@ public sealed class AppClosePreferences(IStorageDatabase database) : IDesktopClo
                     return db.CommitRevision(StorageOwner, expected);
                 });
                 Behavior = behavior;
+                PropertyChanged?.Invoke(this, new(nameof(Behavior)));
                 return true;
             }
             catch
             {
-                Status = "窗口行为保存失败";
+                SetStatus("窗口行为保存失败");
                 return false;
             }
-        }
-        finally
-        {
-            busy = false;
-            if (changed) Changed();
-            gate.Release();
-        }
+            finally { SetState(AppSettingsState.Ready); }
+        });
     }
+
     public async ValueTask DisposeAsync()
     {
-        if (!stopping)
-        {
-            stopping = true;
-            Changed();
-        }
-        await gate.WaitAsync();
-        gate.Release();
+        await queue.CloseAsync();
+        SetState(AppSettingsState.Closed);
     }
 }

@@ -2,7 +2,7 @@
 
 公共窗口的音乐／影视类别切换到各模块自己的设置视图；影视内容包括魔法匹配、猫源管理、视频源管理、数据源、网盘账号、内置网盘接管和智能播放设置；站点净化归入魔法匹配，人工匹配与匹配禁用管理归入智能播放设置，历史／收藏不在设置提供入口。设置页保留左侧导航栏与底部公共播放器，并可直接唤出全局全屏播放器与播放队列，返回恢复进入设置前的位置。规则草稿、来源服务和播放资料消费者由影视能力持有，不以页面可见性代替业务生命周期。
 
-普通设置直接读取并保存唯一原生文档，运行器不可用时仍可编辑；执行预览、网络猫源更新、重启、元数据请求、网盘验证与二维码登录仍需要运行器。存储、按块通知、敏感凭据回写与冷启动读取统一见[原生设置](native-settings.md)，以下只补充各领域入口与页面事实。
+普通设置直接读取并保存共享 SQLite 关系，运行器不可用时仍可编辑；执行预览、网络猫源更新、重启、元数据请求、网盘验证与二维码登录仍需要运行器。存储、按块通知、敏感凭据回写与冷启动读取统一见[原生设置](../common/settings-storage.md)，以下只补充各领域入口与页面事实。配置保存按实际变化发送细分通知；仅修改客户端显示偏好或 `iosAutoPrepare`、仅落盘 `detection` 测速结果均不通知。猫源提交后在状态锁外等待单次通知的配置发布，再同步运行器状态。
 
 ## 魔法匹配
 
@@ -16,7 +16,7 @@
 
 保存保留页面 JS trim → 服务端 Go Unicode TrimSpace／空行过滤 → 页面响应解码的阶段顺序；NEL 与 BOM 在两种 trim 中不同，不能合并为空白字符并集。未保存草稿不执行后端保存规范化，匹配规则编码后的 JSON 内部 pattern／replace 也不受 Go trim 影响。
 
-规则文档归原生 `FilmRuleService`，使用 `film.rules.v1`；默认配置来自内嵌 `FilmRuleDefaults.json`，不嵌入规则执行 JS 或单独规则 DLL。初始化、保存、恢复、新增输入归一化和清除均不依赖运行器；预览仍使用 `film.playback.v1` 信封调用 `film.rules.preview`。仅消费当前 `{version:1,rules}` 文档；不采用旧运行器规则或转换无 version 包装。运行器不存在、方法缺失或预览调用失败时展示真实错误，不回退原生规则执行。
+规则文档归原生 `FilmRuleService`，使用 `film.rules`；默认配置来自内嵌 `FilmRuleDefaults.json`，不嵌入规则执行 JS 或单独规则 DLL。初始化、保存、恢复、新增输入归一化和清除均不依赖运行器；预览仍使用 `film.playback.v1` 信封调用 `film.rules.preview`。仅消费当前 `{version:1,rules}` 文档；不采用旧运行器规则或转换无 version 包装。运行器不存在、方法缺失或预览调用失败时展示真实错误，不回退原生规则执行。
 
 保存／恢复／清除仅在原生提交成功回执后更新显示快照与 revision；失败保留原快照。重新读取设置使用原生文档；该保存 revision 不是 Node 执行快照的 revision。活跃运行器经 `film.rules` 通知重读，新搜索与播放任务由 Node 捕获已应用规则；搜索到播放携带 `searchReference` 继续使用该搜索的规则快照，不从客户端回灌 rules。保存回执不保证通知已应用，未传草稿的预览使用 Node 当前快照。已开始任务及当前媒体不因规则保存被重置，规则变更不清原始来源缓存。
 
@@ -40,7 +40,7 @@ Node 管理已完成、客户端同步文档保存失败时，也先撤销旧代
 
 ## 视频源管理
 
-`FilmSourceService` 是本地清单与用户配置的唯一 owner，通过 `MeowFilm.Capabilities/Film/Storage/FilmSourceStore` 使用 `film.video-sources.v1` revision 和永久库 `meowfilm-data.sqlite3` 的跨端共享表 `film_source_probes`、`film_source_sites`、`film_source_site_actions`、`film_source_site_methods`、`film_video_sources`、`film_video_actions`、`film_video_methods`、`film_video_probe_steps` 与 `film_source_deletions`。稳定身份为 `installationId + siteKey`；端口和 generation 只用于运行期路由／迟到结果隔离，不是持久主键。首页等未来消费者直接读取本地 `Videos`，不需为每次列表访问调用 Node。
+`FilmSourceService` 是本地清单与用户配置的唯一 owner，通过 `MeowFilm.Capabilities/Film/Storage/FilmSourceStore` 使用 `film.video-sources` revision 和永久库 `meowfilm-data.sqlite3` 的跨端共享表 `film_source_probes`、`film_source_sites`、`film_source_site_actions`、`film_source_site_methods`、`film_video_sources`、`film_video_actions`、`film_video_methods`、`film_video_probe_steps` 与 `film_source_deletions`。稳定身份为 `installationId + siteKey`；端口只用于运行期路由，不是持久主键；迟到回执按当前活动连接及来源身份归属处理。首页等未来消费者直接读取本地 `Videos`，不需为每次列表访问调用 Node。
 
 这些 typed 关系保存可重建的 cat／site 元数据和不可当缓存清空的 Options、Order、Deleted 用户事实；没有任意根或嵌套 JSON 扩展槽。不可用缓存可由真实状态重建，不会因此重置选项／排序／删除意图。管理投影隔离不可消费或歧义的用户选项身份，不把它们猜成新默认；健康兄弟仍可编辑。稳定身份和真实 CAS 保护实际提交，存储关系损坏与不支持的当前版本仍明确失败。
 
@@ -74,11 +74,11 @@ TMDB／豆瓣凭据与设置保存为共享 SQLite 中的 plain typed fields；�
 
 `PanSettingsStore.Providers` 只声明百度、普通夸克、普通 UC、天翼、移动五个平台；行与登录表单按该声明生成。单平台读取和修改只消费真实 revision 与已知凭据，手动输入先投影本平台凭据，再整份替换所选已知凭据。其他账号行保持不变；当前持久层只保存固定 provider 与声明的凭据字段，没有未知平台／字段的原文档扩展存储，也不将附加输入注册为能力或请求凭据。
 
-不可消费的单个账号在原状态列显示“凭据损坏”，不显示为“未登录”或保留先前登录状态，该行操作禁用；健康账号仍能读取和提交，不弹出整页读取失败。坏根或存储读取失败仍通过统一通知报告。错误投影、实际身份与提交边界见[原生设置](native-settings.md#网盘凭据回写)。
+不可消费的单个账号在原状态列显示“凭据损坏”，不显示为“未登录”或保留先前登录状态，该行操作禁用；健康账号仍能读取和提交，不弹出整页读取失败。坏根或存储读取失败仍通过统一通知报告。错误投影、实际身份与提交边界见[原生设置](../common/settings-storage.md#owner-与并发写入)。
 
 ## 播放资料与偏好
 
-`FilmSettingsView` 分别挂载独立的 `siteCleanSettings`（`area = "clean"`，挂入魔法匹配页 `SiteCleanHost`）与 `playbackSettings`（`area = "preferences"`，挂入智能播放设置页 `BusinessPage`）两个 `FilmPlaybackSettingsView` 实例，各自同步 `Deactivate`、`Resume` 与 `PrepareShutdownAsync`，共享同一 `FilmPlaybackSettings` 业务 owner。`FilmPlaybackSettings` 直接读写原生 `film.preferences.v1` 偏好，保存后通知 `film.preferences`；人工匹配和屏蔽仍经运行器的 `film.library.get/remove` 与 `film.manual.update` 读写，不建立原生业务副本库。设置专用历史／收藏消费者已移除；业务历史与原生 `FilmLibrary` 收藏照常由原 owner 保留。
+`FilmSettingsView` 分别挂载独立的 `siteCleanSettings`（`area = "clean"`，挂入魔法匹配页 `SiteCleanHost`）与 `playbackSettings`（`area = "preferences"`，挂入智能播放设置页 `BusinessPage`）两个 `FilmPlaybackSettingsView` 实例，各自同步 `Deactivate`、`Resume` 与 `PrepareShutdownAsync`，共享同一 `FilmPlaybackSettings` 业务 owner。`FilmPlaybackSettings` 直接读写原生 `film.preferences` 偏好，保存后通知 `film.preferences`；人工匹配和屏蔽仍经运行器的 `film.library.get/remove` 与 `film.manual.update` 读写，不建立原生业务副本库。设置专用历史／收藏消费者已移除；业务历史与原生 `FilmLibrary` 收藏照常由原 owner 保留。
 
 优先片源规则、网盘匹配规则及人工匹配编辑下拉选项统一使用实现 `ISettingsPriorityItem` 的强类型 `FilmOrderOption`。优先片源规则和网盘匹配规则复用 `Shared/Settings/SettingsPriorityList`，同一行各占半宽、窄窗口正常堆叠，仅显示外部栏目标题；没有并不存在的启用开关。人工匹配编辑弹窗由声明式 `Film/Presentation/Dialogs/FilmManualMatchDialogView.xaml` 承载并经 `DesktopModalHost.ShowDialogAsync` 居中呈现。键盘移动或拖动完成真实排序变更时自动保存，取消或原地释放不写入，失败恢复已确认顺序；不会夹带或清空未保存的关键词草稿。正常页面没有刷新或总保存按钮，读取失败时提供重试。
 
@@ -98,6 +98,6 @@ TMDB／豆瓣凭据与设置保存为共享 SQLite 中的 plain typed fields；�
 
 ### 通用视觉资源
 
-影视设置各栏目沿用同一导航与主题；规则栏目复用共享设置的分区与分隔线；标题始终上置且不拆行，规则字段占满下方宽度。新增规则在已保存列表之前，已保存规则以序号、圆角浅底行、绿色保存与危险色删除显示，原规则快照、预览、取消和保存语义不变。次级设置按钮（如恢复默认、取消等）统一采用 `Settings.QuietButton`（基于 `MeowFilm.GhostButton`）样式，恢复默认沿用确认弹窗；已保存行边框与 server 一致为 85% 不透明的 `#CBD5E1`。猫源与视频源使用公共管理列表的外卡片、表头及逐行圆角内容，保留虚拟化和垂直滚动，不保留旧冻结列横向表格。来源管理共享设置表单／开关／选中颜色，全部下拉选择器统一使用 `MeowFilm.SettingsComboBox` 与 `DropdownPlacement`（在触发框正下方展开）。影视播放页收藏操作统一使用 Desktop 公共 `FavoriteButton` 控件，与全应用心形收藏样式一致。
+影视设置各栏目沿用同一导航与主题；规则栏目复用原生设置的分区与分隔线；标题始终上置且不拆行，规则字段占满下方宽度。新增规则在已保存列表之前，已保存规则以序号、圆角浅底行、绿色保存与危险色删除显示，原规则快照、预览、取消和保存语义不变。次级设置按钮（如恢复默认、取消等）统一采用 `Settings.QuietButton`（基于 `MeowFilm.GhostButton`）样式，恢复默认沿用确认弹窗；已保存行边框与 server 一致为 85% 不透明的 `#CBD5E1`。猫源与视频源使用公共管理列表的外卡片、表头及逐行圆角内容，保留虚拟化和垂直滚动，不保留旧冻结列横向表格。来源管理原生设置表单／开关／选中颜色，全部下拉选择器统一使用 `MeowFilm.SettingsComboBox` 与 `DropdownPlacement`（在触发框正下方展开）。影视播放页收藏操作统一使用 Desktop 公共 `FavoriteButton` 控件，与全应用心形收藏样式一致。
 
 设置栏目统一标题在上、规则字段在下，恢复默认按钮与标题同行；字段占满栏目宽度，窄窗只重排规则内部字段，不保留侧置标题列。栏目上下 12 DIP、标题与内容 8 DIP，编辑及确认浮窗通过 `DesktopModalHost` 相对整个应用居中呈现；原确认、取消和保存语义不变。

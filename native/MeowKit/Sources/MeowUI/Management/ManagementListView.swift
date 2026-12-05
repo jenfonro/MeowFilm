@@ -36,6 +36,8 @@ open class ManagementPageViewController: PageViewController {
 
     open override func viewDidLoad() {
         super.viewDidLoad()
+        manager.interactiveBackOwner = self
+        registerInteractiveBackExclusion(manager.search)
         view.addSubview(manager)
         manager.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
@@ -116,6 +118,7 @@ open class ManagementPageViewController: PageViewController {
 /// native `UISearchTextField`, and unified `SettingsSwitch`.
 @MainActor
 public final class ManagementListView: UIView, UITableViewDelegate, PageThemeable {
+    weak var interactiveBackOwner: PageViewController?
     public struct Row {
         public let id: String, title: String, detail: String
         public let enabled: Bool, failed: Bool, controlsEnabled: Bool, toggleEnabled: Bool
@@ -236,6 +239,7 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
                   ) as? ManagementRowCell else {
                 return UITableViewCell()
             }
+            if let owner = self.interactiveBackOwner { cell.registerInteractiveControls(on: owner) }
             self.configureCell(cell, row: row)
             return cell
         }
@@ -512,6 +516,9 @@ private final class ManagementRowCell: UITableViewCell {
     private let title = UILabel()
     private let detail = UILabel()
     private let toggleSwitch = SettingsSwitch()
+    func registerInteractiveControls(on page: PageViewController) {
+        page.registerInteractiveBackExclusion(toggleSwitch)
+    }
     private let edit = ManagementListView.icon("square.and.pencil", label: "编辑")
     private let more = ManagementListView.icon("management.more", label: "更多")
     private var row: ManagementListView.Row?
