@@ -37,7 +37,7 @@ public final class SettingsActionButton: UIButton, PageThemeable {
         configurationUpdateHandler = { [weak self] button in
             self?.refreshConfiguration(button)
         }
-        heightAnchor.constraint(greaterThanOrEqualToConstant: SettingsVisualMetrics.rowMinHeight).isActive = true
+        heightAnchor.constraint(greaterThanOrEqualToConstant: SettingsVisualMetrics.rowHeight).isActive = true
         addAction(UIAction { _ in action() }, for: .touchUpInside)
         setNeedsUpdateConfiguration()
     }

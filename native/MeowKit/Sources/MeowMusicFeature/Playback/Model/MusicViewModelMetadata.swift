@@ -4,6 +4,7 @@ import MeowContracts
 import MeowDebug
 import MeowPlayback
 import MeowStorage
+import MeowUI
 
 @MainActor
 extension MusicViewModel {

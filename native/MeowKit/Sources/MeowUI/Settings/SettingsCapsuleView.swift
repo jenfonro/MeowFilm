@@ -13,7 +13,7 @@ public final class SettingsCapsuleView: UIStackView, PageThemeable {
         axis = .horizontal
         alignment = .center
         spacing = 0
-        heightAnchor.constraint(greaterThanOrEqualToConstant: SettingsVisualMetrics.rowMinHeight).isActive = true
+        heightAnchor.constraint(greaterThanOrEqualToConstant: SettingsVisualMetrics.rowHeight).isActive = true
         applyTheme(theme)
     }
 
