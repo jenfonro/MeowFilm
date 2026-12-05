@@ -196,7 +196,7 @@ extension MeowfilmCacheManagementViewController: DebugPageInspectable, DebugPage
             moduleId: "settings",
             route: "settings/cache",
             title: pageTitle ?? "缓存管理",
-            isBusy: hasActivePageTask(key: "cache") || (assembly.filmSettings?.playback.busy == true),
+            isBusy: hasActivePageTask(key: "cache") || (assembly.filmSettings?.playback?.busy == true),
             settingsDomain: "general",
             settingsSection: "cache"
         )
