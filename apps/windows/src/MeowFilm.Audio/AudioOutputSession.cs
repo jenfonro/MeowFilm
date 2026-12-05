@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using MeowFilm.Core.Debug;
 using MeowFilm.Core.Media;
 
 namespace MeowFilm.Audio;
@@ -7,7 +8,7 @@ namespace MeowFilm.Audio;
 /// Manages one native WASAPI output instance, its AutoResetEvent state monitor,
 /// and the dedicated decode feeder thread writing 48 kHz stereo float PCM into the native SPSC ring.
 /// </summary>
-internal sealed unsafe class AudioOutputSession : IAsyncDisposable
+internal sealed class AudioOutputSession : IAsyncDisposable
 {
     private const uint RingCapacityFrames = 96000;
     private const uint StatePaused = 0;
@@ -46,7 +47,7 @@ internal sealed unsafe class AudioOutputSession : IAsyncDisposable
     private static extern IntPtr meow_audio_output_device_id(IntPtr output);
 
     [DllImport("meowfilm_audio_wasapi", CallingConvention = CallingConvention.Cdecl)]
-    private static extern uint meow_audio_output_write(
+    private static unsafe extern uint meow_audio_output_write(
         IntPtr output,
         float* interleavedFrames,
         uint frameCount);
@@ -195,12 +196,15 @@ internal sealed unsafe class AudioOutputSession : IAsyncDisposable
                     IntPtr h = Volatile.Read(ref _output);
                     if (h == IntPtr.Zero) return;
                     uint written;
-                    fixed (float* pScratch = scratch)
+                    unsafe
                     {
-                        written = meow_audio_output_write(
-                            h,
-                            pScratch + (frameOffset * _decoder.Channels),
-                            (uint)framesRemaining);
+                        fixed (float* pScratch = scratch)
+                        {
+                            written = meow_audio_output_write(
+                                h,
+                                pScratch + (frameOffset * _decoder.Channels),
+                                (uint)framesRemaining);
+                        }
                     }
                     if (written > 0)
                     {
@@ -375,7 +379,13 @@ internal sealed unsafe class AudioOutputSession : IAsyncDisposable
 
         if (hadProducer)
         {
-            try { await _producerDone.Task.ConfigureAwait(false); } catch { }
+            try { await _producerDone.Task.ConfigureAwait(false); }
+            catch (OperationCanceledException) { }
+            catch (Exception error)
+            {
+                if (DebugLog.IsEnabled)
+                    DebugLog.Warn(DebugCategories.MusicPlayback, "audiokernel", "producer.dispose_failed", error: error);
+            }
         }
 
         waitHandle?.Unregister(null);
