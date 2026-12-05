@@ -213,9 +213,9 @@ internal sealed unsafe class CompositionGraphicsHost
     private const uint D3DDriverTypeHardware = 1;
     private const uint D3DDriverTypeWarp = 5;
 
-    private static readonly Guid IidCompositorInterop = new("25297d5c-3ad4-4c9c-b5cf-e36a38512330");
-    private static readonly Guid IidCompositionGraphicsDeviceInterop = new("a116ff71-f8bf-4c8a-9c98-70779a32a9c8");
-    private static readonly Guid IidCompositionDrawingSurfaceInterop = new("fd04e6e3-fe0c-4c3c-ab19-a07601a576ee");
+    private static readonly Guid IidCompositorInterop = new("fab19398-6d19-4d8a-b752-8f096c396069");
+    private static readonly Guid IidCompositionGraphicsDeviceInterop = new("4afa8030-bc70-4b0c-b1c7-6e69f933dc83");
+    private static readonly Guid IidCompositionDrawingSurfaceInterop = new("2d6355c2-ad57-4eae-92e4-4c3eff65d578");
     private static readonly Guid IidDxgiDevice = new("54ec77fa-1377-44e6-8c32-88fd5f44c84c");
     private static readonly Guid IidDxgiSurface = new("cafcb56c-6ac3-4889-bf47-9e23bbd260ec");
     private static readonly Guid IidDxgiSurface2 = new("aba496dd-b617-4cb8-a866-bc44d7eb1fa2");
@@ -397,7 +397,7 @@ internal sealed unsafe class CompositionGraphicsHost
         {
             IntPtr gdPtr = IntPtr.Zero;
             Marshal.ThrowExceptionForHR(
-                ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr*, int>)(*(IntPtr**)interop)[5])(
+                ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr*, int>)(*(IntPtr**)interop)[3])(
                     interop, d2dDevicePtr, &gdPtr));
             try
             {
