@@ -6,7 +6,7 @@ Desktop 只拥有原生 WinUI 3 壳、导航/历史、设置展示、窗口及�
 
 - `apps/windows/src/MeowFilm.Desktop/` 按职责分层组织：
   - `Appearance/` — 应用外观、颜色选择器、通用设置页（`GeneralSettingsView`）与静态侧栏背景（`SidebarBackdrop`）
-  - `Artwork/` — 公共图片磁盘缓存、HTTP 读取、解码及 `ArtworkImage`（实现 `IDebugImageVisual`）
+  - `Artwork/` — `SQLiteArtworkDiskStore` 公共图片磁盘缓存、HTTP 读取、解码、`CompositionMipmapSurface` 按级 `CompositionDrawingSurface` 呈现及 `ArtworkImage`（实现 `IDebugImageVisual`）
   - `Contracts/` — 壳与业务模块间的最小公开契约（`IDesktopModule`、`IDesktopPage`、`IDesktopSearchPage`、`IDesktopGlobalSurfaceSource`、`IDesktopSidebarSource`、`IDesktopImmersiveSource`、`IDesktopClosePreferences`、`IDesktopStartupParticipant`、`ModuleSession` 等）
   - `Controls/` — 公共壳控件与输入协调（`DesktopPageHeader`、`DropdownPlacement`、`EqualWidthComboBox`、`FavoriteButton`、`NoticeOutlet`、`NoticeStack`、`PlayerMenuInput`、`PlayerSurfaceInput`、`LayoutPanels`）
   - `Dialogs/` — 全应用唯一窗口内模态通道（`DesktopModalHost`、`DesktopModalDialog`）与壳级系统确认层（`CloseWindowDialog`、`UserDataResetDialog`）

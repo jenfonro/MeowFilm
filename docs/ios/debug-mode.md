@@ -71,6 +71,7 @@ iOS 端解析规则：
 | `music.archives` | 打开 `MusicQueueViewController` 并切至历史歌单卡片（空历史时落回 `songs`） | 对应已播队列记录 |
 | `music.personal` / `music.favorites` | 映射至 `MusicLibraryViewController` 或收藏歌单 `MusicCollectionViewController` | 归并展示于曲库 |
 | `settings.film` 各子页 + `cache` | 逐一推入对应子控制器并上报精确 `settingsSection` | 覆盖 `search-rules`、`rules`、`cats`、`videos`、`metadata`、`pan`、`pan-routing`、`preferences`、`preferences-detail`、`site-clean`、`auto-prepare`、`player`、`cache` |
+| `settings.cache` / `settings.general`（`section: "cache"`） | 映射至 `MeowfilmCacheManagementViewController`（实现 `DebugPageInspectable` / `DebugPageActionable`） | 支持 `setting.set`（`imageCacheLimitMb`）与 `setting.action`（`clear_artwork_cache`） |
 
 ### 弹窗与 Sheet 操控（无私有 API）
 
@@ -81,7 +82,7 @@ iOS 端解析规则：
 
 ## 5. 底层诊断与 Node 透传降级
 
-- **`diag/summary`**：通过 Mach `task_info(TASK_VM_INFO)` 报告真实 `physFootprintBytes`（iOS jetsam 计费内存）、`residentBytes`、`virtualBytes`、`compressedBytes`、`task_threads` 线程数、`/dev/fd` 打开句柄数，以及 `native.leases` 下的 `playback`（`PlaybackController`）、三域图片缓存（`filmImagesCache` / `musicImagesCache` / `novelImagesCache`）、`uiMetrics`（`DebugUIMetrics`：歌词动画重建次数、详情页渲染统计等）、`activeFilmModelsCount`、`musicAudioFileCache`（`NativeMusicAudioFileCache`）与 `runtimeSession`（`RuntimeSession`）活跃租约计数。
+- **`diag/summary`**：通过 Mach `task_info(TASK_VM_INFO)` 报告真实 `physFootprintBytes`（iOS jetsam 计费内存）、`residentBytes`、`virtualBytes`、`compressedBytes`、`task_threads` 线程数、`/dev/fd` 打开句柄数，以及 `native.leases` 下的 `playback`（`PlaybackController`）、三域图片缓存（`filmImagesCache` / `musicImagesCache` / `novelImagesCache`）、`artworkCache`（`SQLiteArtworkByteCache.debugStats()`）、`uiMetrics`（`DebugUIMetrics`：歌词动画重建次数、详情页渲染统计等）、`activeFilmModelsCount`、`musicAudioFileCache`（`NativeMusicAudioFileCache`）与 `runtimeSession`（`RuntimeSession`）活跃租约计数。
 - **`diag/threads`**：枚举全部 Mach 线程状态与 CPU 时间，并采集主线程与当前线程符号化调用栈。
 - **`diag/gc`**：清理 `URLCache` 与三域图片内存缓存、执行 `autoreleasepool` 排空，并转发 Node `/v1/debug/gc`，返回前后内存对比。
 - **`diag/dump`**：在 `dumps/<timestamp>-ios-diag.json` 原子输出包含 summary、线程堆栈、Mach `vm_region_recurse_64` 内存区域分布、异常缓冲、UI 状态与播放态的完整诊断报告，并可通过 `GET /debug/v1/files/<relpath>` 下载。

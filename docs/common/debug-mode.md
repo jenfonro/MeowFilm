@@ -381,7 +381,7 @@ Control HTTP 监听就绪后以「写临时文件 + 原子替换」写入 `<debu
 | **音乐设置** | `settings.music` | `{ section?: "accounts"\|"sources"\|"exclusions"\|"search"\|"quality"\|"playback"\|"metadata"\|"home-source"\|"cache" }` | `MusicSettingsView` 对应锚点/子区（`home-source`/`cache` 切到通用设置对应区或子面板） | `MusicSettingsViewController` + 对应子页面（`.aggregation`/`.sources`/`.exclusions`/`.search`/`.playback`/`.metadata`） |
 | **影视设置** | `settings.film` | `{ section?: "rules"\|"search-rules"\|"cats"\|"videos"\|"metadata"\|"pan"\|"pan-routing"\|"preferences"\|"player"\|"cache" }` | `FilmSettingsView` 对应分段锚点（`cache`→缓存子页） | `FilmSettingsViewController` + 对应子页面（`.matching`/`.search`/`.cats`/`.videos`/`.dataSources`/`.pan`/`.panInterception`/`.preferences`/`.player`/缓存页） |
 | **小说设置** | `settings.novel` | `{ section?: "sources"\|"rules"\|"appearance" }` | `NovelSettingsView`（`sources`/`rules` Tab；`appearance`→阅读排版面板） | `NovelSettingsViewController` + 对应子页（书源/净化/阅读排版） |
-| **独立设置快捷项** | `settings.cache` | — | 通用设置 `cache` 区 | `FilmMetadataCacheSettingsViewController` |
+| **独立设置快捷项** | `settings.cache` | — | 通用设置 `cache` 区 | `MeowfilmCacheManagementViewController` |
 | | `settings.media-controls` | — | 通用设置 `shortcuts` 区（媒体控制与快捷键） | `UNSUPPORTED_ON_PLATFORM` |
 
 ### 6.4 界面语义状态读取与截图
