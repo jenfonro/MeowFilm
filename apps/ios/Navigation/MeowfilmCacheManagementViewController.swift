@@ -1,5 +1,6 @@
 import UIKit
 import Combine
+import MeowDebug
 import MeowUI
 import MeowFilmFeature
 
@@ -185,5 +186,125 @@ final class MeowfilmCacheManagementViewController: SettingsListViewController {
             self?.enqueueNotice(title: "缓存已清空")
         }
         render()
+    }
+}
+
+extension MeowfilmCacheManagementViewController: DebugPageInspectable, DebugPageActionable {
+    var debugPageStatus: DebugPageStatus {
+        DebugPageStatus(
+            target: "settings.cache",
+            moduleId: "settings",
+            route: "settings/cache",
+            title: pageTitle ?? "缓存管理",
+            isBusy: hasActivePageTask(key: "cache") || (assembly.filmSettings?.playback.busy == true),
+            settingsDomain: "general",
+            settingsSection: "cache"
+        )
+    }
+
+    func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
+        let imageItems: [DebugContentItem] = [
+            DebugContentItem(
+                index: 0,
+                id: "settings.cache.imageLimit",
+                kind: "setting",
+                title: "图片缓存上限",
+                subtitle: AppCachePreferencesStore.displayTitle(for: assembly.cachePreferences.imageCacheLimitMb),
+                actions: ["open"]
+            ),
+            DebugContentItem(
+                index: 1,
+                id: "settings.cache.clearImages",
+                kind: "action",
+                title: "清空图片缓存",
+                actions: ["open"]
+            )
+        ]
+        let musicItems: [DebugContentItem] = [
+            DebugContentItem(
+                index: 0,
+                id: "settings.cache.clearMusic",
+                kind: "action",
+                title: "清空播放缓存",
+                actions: ["open"]
+            )
+        ]
+        var sections: [DebugContentSection] = [
+            DebugContentSection(
+                index: 0,
+                id: "image.cache",
+                title: "图片缓存",
+                kind: "settings",
+                layout: "list",
+                itemCount: imageItems.count,
+                items: Array(imageItems.prefix(maxItems))
+            ),
+            DebugContentSection(
+                index: 1,
+                id: "music.cache",
+                title: "播放缓存",
+                kind: "settings",
+                layout: "list",
+                itemCount: musicItems.count,
+                items: Array(musicItems.prefix(maxItems))
+            )
+        ]
+        if assembly.filmSettings?.playback != nil {
+            let filmItems = FilmMetadataCacheScope.allCases.enumerated().map { idx, scope in
+                DebugContentItem(
+                    index: idx,
+                    id: "settings.cache." + scope.rawValue,
+                    kind: "action",
+                    title: scope.title,
+                    actions: ["open"]
+                )
+            }
+            sections.append(DebugContentSection(
+                index: 2,
+                id: "film.cache.metadata",
+                title: "影视数据缓存",
+                kind: "settings",
+                layout: "list",
+                itemCount: filmItems.count,
+                items: Array(filmItems.prefix(maxItems))
+            ))
+        }
+        return DebugContentSnapshot(
+            target: "settings.cache",
+            kind: "settings",
+            loading: debugPageStatus.isBusy,
+            sections: sections,
+            settings: .object([
+                "domain": .string("general"),
+                "section": .string("cache"),
+                "imageCacheLimitMb": .int(assembly.cachePreferences.imageCacheLimitMb)
+            ])
+        )
+    }
+
+    func debugPerformAction(_ request: DebugActionRequest) async throws -> DebugJSONValue {
+        switch request.action {
+        case "list.item.invoke":
+            let id = request.params["id"]?.stringValue ?? ""
+            switch id {
+            case "settings.cache.clearImages":
+                confirmClearImageCaches()
+                return .object(["opened": .string("dialog.clear_images")])
+            case "settings.cache.clearMusic":
+                confirmClearMusicCaches()
+                return .object(["opened": .string("dialog.clear_music")])
+            default:
+                let prefix = "settings.cache."
+                if id.hasPrefix(prefix),
+                   let scope = FilmMetadataCacheScope(rawValue: String(id.dropFirst(prefix.count))),
+                   let filmPlayback = assembly.filmSettings?.playback {
+                    clearFilmMetadataCache(scope, owner: filmPlayback)
+                    return .object(["executed": .bool(true), "scope": .string(scope.rawValue)])
+                }
+                throw DebugAPIError.invalidArgument("Unknown cache management item: \(id)")
+            }
+        default:
+            throw DebugAPIError.invalidArgument("Unsupported action '\(request.action)' on MeowfilmCacheManagementViewController")
+        }
     }
 }
