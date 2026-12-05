@@ -1,5 +1,9 @@
+#ifndef MEOW_AUDIO_WASAPI_EXPORTS
 #define MEOW_AUDIO_WASAPI_EXPORTS
+#endif
+#ifndef COBJMACROS
 #define COBJMACROS
+#endif
 
 #include "meowfilm_audio_wasapi.h"
 
@@ -10,6 +14,7 @@
 #include <mmdeviceapi.h>
 #include <process.h>
 #include <stdatomic.h>
+#include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 #include <windows.h>
@@ -190,7 +195,7 @@ static HRESULT STDMETHODCALLTYPE meow_nc_on_property_value_changed(
     return S_OK;
 }
 
-static const IMMNotificationClientVtbl MEOW_NC_VTBL = {
+static IMMNotificationClientVtbl MEOW_NC_VTBL = {
     meow_nc_query_interface,
     meow_nc_add_ref,
     meow_nc_release,
