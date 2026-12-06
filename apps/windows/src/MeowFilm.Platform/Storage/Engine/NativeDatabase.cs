@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
@@ -46,8 +47,6 @@ public sealed class NativeDatabase : IStorageDatabase, IDebugStorageQueryHost
     private PreparedStatementCache? readStatements;
     private DatabaseDirectory? directory;
     private bool readLaneStarted;
-    private int writeLaneThreadId;
-    private int readLaneThreadId;
     private int activeOperations;
     private TaskCompletionSource drained = CompletedDrain();
     private int commits;
@@ -206,9 +205,10 @@ public sealed class NativeDatabase : IStorageDatabase, IDebugStorageQueryHost
         }, cancellationToken).ConfigureAwait(false);
         var elapsedMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
         var dbLabel = role == DatabaseRole.Cache ? "cache" : "data";
-        DebugLog.Info(DebugCategories.Storage, "debug-sql", "query.readonly",
-            new { db = dbLabel, sql, rowCount = result.rows.Count, truncated = result.truncated },
-            durationMs: elapsedMs);
+        if (DebugLog.IsEnabled)
+            DebugLog.Info(DebugCategories.Storage, "debug-sql", "query.readonly",
+                new { db = dbLabel, sql, rowCount = result.rows.Count, truncated = result.truncated },
+                durationMs: elapsedMs);
         return new
         {
             db = dbLabel,
@@ -294,27 +294,6 @@ public sealed class NativeDatabase : IStorageDatabase, IDebugStorageQueryHost
         _ => value.GetRawText()
     };
 
-    // Used only by the music owner's off-UI command lane for identity lookups.
-    public T Read<T>(Func<DatabaseSession, T> read)
-    {
-        EnsureOffLaneThread();
-        return ReadAsync(read).GetAwaiter().GetResult();
-    }
-    public T ReadSnapshot<T>(Func<DatabaseSession, T> read)
-    {
-        EnsureOffLaneThread();
-        return ReadSnapshotAsync(read).GetAwaiter().GetResult();
-    }
-
-    private void EnsureOffLaneThread()
-    {
-        int currentThread = Environment.CurrentManagedThreadId;
-        if (SynchronizationContext.Current is not null ||
-            currentThread == Volatile.Read(ref readLaneThreadId) ||
-            currentThread == Volatile.Read(ref writeLaneThreadId))
-            throw new StorageException(StorageError.InvalidRequest);
-    }
-
     public Task DrainAsync()
     {
         lock (admission) return closing ? stopped.Task : drained.Task;
@@ -367,7 +346,6 @@ public sealed class NativeDatabase : IStorageDatabase, IDebugStorageQueryHost
 
     private void RunWriteLane()
     {
-        Volatile.Write(ref writeLaneThreadId, Environment.CurrentManagedThreadId);
         Exception? failure = null;
         try
         {
@@ -475,7 +453,6 @@ public sealed class NativeDatabase : IStorageDatabase, IDebugStorageQueryHost
 
     private void RunReadLane()
     {
-        Volatile.Write(ref readLaneThreadId, Environment.CurrentManagedThreadId);
         try
         {
             while (readOperations.Reader.WaitToReadAsync().AsTask().GetAwaiter().GetResult())
@@ -619,21 +596,65 @@ public sealed class NativeDatabase : IStorageDatabase, IDebugStorageQueryHost
             version.Major == 3 && version.Minor == 44 && version.Build >= 6);
 
     private SafeFileHandle? EnterMaintenance(bool exclusive, bool wait) => EnterLock(MaintenanceLockName, exclusive, wait);
-    private SafeFileHandle? EnterLock(string name, bool exclusive, bool wait)
+    private unsafe SafeFileHandle? EnterLock(string name, bool exclusive, bool wait)
     {
         if (directory is null) return null;
         var lockPath = Path.Combine(Path.GetDirectoryName(directory.DatabasePath)!, name);
-        var limit = Environment.TickCount64 + (wait ? 5000 : 0);
-        do
+        var handle = WindowsStorageFiles.OpenHandle(lockPath, FileMode.OpenOrCreate,
+            FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete,
+            options: FileOptions.Asynchronous)!;
+        bool acquired = false;
+        try
         {
-            var handle = WindowsStorageFiles.OpenHandle(lockPath, FileMode.OpenOrCreate,
-                exclusive ? FileAccess.ReadWrite : FileAccess.Read,
-                exclusive ? FileShare.None : FileShare.Read,
-                sharingIsBusy: true);
-            if (handle is not null || !wait) return handle;
-            Thread.Sleep(20);
-        } while (Environment.TickCount64 < limit);
-        throw new StorageException(StorageError.Busy);
+            using var completion = wait ? CreateEventW(IntPtr.Zero, true, false, null) : null;
+            if (completion is { IsInvalid: true }) throw new StorageException(StorageError.Io);
+            var overlapped = new NativeOverlapped { EventHandle = completion?.DangerousGetHandle() ?? IntPtr.Zero };
+            uint flags = (exclusive ? 2u : 0u) | (wait ? 0u : 1u);
+            acquired = LockFileEx(handle, flags, 0, 1, 0, &overlapped);
+            if (!acquired)
+            {
+                int error = Marshal.GetLastWin32Error();
+                if (error == 997 /* ERROR_IO_PENDING */)
+                {
+                    uint result = wait ? WaitForSingleObject(completion!, 5000) : 258 /* WAIT_TIMEOUT */;
+                    if (result == 0 /* WAIT_OBJECT_0 */)
+                    {
+                        acquired = GetOverlappedResult(handle, &overlapped, out _, false);
+                        if (!acquired) throw new StorageException(StorageError.Io);
+                    }
+                    else
+                    {
+                        CancelIoEx(handle, &overlapped);
+                        GetOverlappedResult(handle, &overlapped, out _, true);
+                        if (result != 258) throw new StorageException(StorageError.Io);
+                        if (wait) throw new StorageException(StorageError.Busy);
+                        return null;
+                    }
+                }
+                else if (error == 33 /* ERROR_LOCK_VIOLATION */)
+                {
+                    if (wait) throw new StorageException(StorageError.Busy);
+                    return null;
+                }
+                else throw new StorageException(StorageError.Io);
+            }
+            return handle;
+        }
+        finally
+        {
+            if (!acquired) handle.Dispose();
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool LockFileEx(SafeFileHandle file, uint flags, uint reserved, uint low, uint high, NativeOverlapped* overlapped);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+        static extern SafeWaitHandle CreateEventW(IntPtr attributes, bool manualReset, bool initialState, string? name);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern uint WaitForSingleObject(SafeWaitHandle handle, uint milliseconds);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool GetOverlappedResult(SafeFileHandle file, NativeOverlapped* overlapped, out uint transferred, bool wait);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool CancelIoEx(SafeFileHandle file, NativeOverlapped* overlapped);
     }
     private void Maintain()
     {
@@ -650,7 +671,8 @@ public sealed class NativeDatabase : IStorageDatabase, IDebugStorageQueryHost
         catch (Exception error)
         {
             var translated = Translate(error);
-            DebugLog.Warn(DebugCategories.Storage, "sqlite", "maintain.error", new { commits }, error: translated);
+            if (DebugLog.IsEnabled)
+                DebugLog.Warn(DebugCategories.Storage, "sqlite", "maintain.error", new { commits }, error: translated);
             if (translated is StorageException { Error: StorageError.Corrupt or StorageError.UnsafePath } fatal)
             {
                 lock (admission) { openError ??= fatal; }

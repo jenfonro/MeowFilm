@@ -1,0 +1,33 @@
+<UserControl x:Class="MeowFilm.Capabilities.MusicSearchResultsView"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ xmlns:local="using:MeowFilm.Capabilities" xmlns:art="using:MeowFilm.Desktop.Artwork">
+ <UserControl.Resources><ResourceDictionary>
+  <DataTemplate x:Key="Section"><local:MusicCatalogSectionView/></DataTemplate>
+  <DataTemplate x:Key="Song" x:DataType="local:SongRow">
+   <Grid Height="50" Padding="8,0" RightTapped="Song_RightTapped"><Grid.ColumnDefinitions><ColumnDefinition Width="44"/><ColumnDefinition Width="3*"/><ColumnDefinition Width="2*"/><ColumnDefinition Width="64"/></Grid.ColumnDefinitions>
+    <art:ArtworkImage Address="{x:Bind Cover,Mode=OneWay}" DisplayIdentity="{x:Bind Id}" Width="34" Height="34" Stretch="UniformToFill"/>
+    <StackPanel Grid.Column="1" VerticalAlignment="Center"><TextBlock Text="{x:Bind Title,Mode=OneWay}" FontWeight="Normal" TextTrimming="CharacterEllipsis"/><TextBlock Text="{x:Bind Artist,Mode=OneWay}" FontWeight="Normal" FontSize="12" Foreground="{ThemeResource MeowFilm.Brush.Muted}" TextTrimming="CharacterEllipsis"/></StackPanel>
+    <TextBlock Grid.Column="2" Text="{x:Bind Album,Mode=OneWay}" FontWeight="Normal" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+    <TextBlock Grid.Column="3" Text="{x:Bind Duration,Mode=OneWay}" FontWeight="Normal" VerticalAlignment="Center"/>
+   </Grid>
+  </DataTemplate>
+ </ResourceDictionary></UserControl.Resources>
+ <Grid Margin="40,20,24,20"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+  <TextBlock Text="{x:Bind Search.ActiveQuery,Mode=OneWay}" FontSize="23" FontWeight="Normal"/>
+  <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,14,0,20"><ToggleButton x:Name="OverviewTab" Content="综合" Tag="overview" Click="Tab_Click" FontWeight="Normal" Margin="0,0,12,0"/><ToggleButton x:Name="SongsTab" Content="单曲" Tag="songs" Click="Tab_Click" FontWeight="Normal" Margin="0,0,12,0"/><ToggleButton x:Name="PlaylistsTab" Content="歌单" Tag="playlists" Click="Tab_Click" FontWeight="Normal"/></StackPanel>
+  <Grid Grid.Row="2">
+   <ScrollViewer x:Name="OverviewScroll" HorizontalScrollBarVisibility="Disabled"><ItemsControl x:Name="OverviewItems" ItemTemplate="{StaticResource Section}"/></ScrollViewer>
+   <ListView x:Name="SongsList" ItemsSource="{x:Bind Search.SearchSongsSource,Mode=OneWay}" SelectedItem="{x:Bind Search.SearchSelectedSong,Mode=TwoWay}" ItemTemplate="{StaticResource Song}" SelectionMode="Single" IsItemClickEnabled="True" ItemClick="Song_Click" KeyDown="Song_KeyDown" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+    <ListView.ItemsPanel><ItemsPanelTemplate><ItemsStackPanel ItemsUpdatingScrollMode="KeepScrollOffset"/></ItemsPanelTemplate></ListView.ItemsPanel>
+    <ListView.ItemContainerStyle><Style TargetType="ListViewItem"><Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="Padding" Value="0"/><Setter Property="FontWeight" Value="Normal"/></Style></ListView.ItemContainerStyle>
+    <ListView.Footer><Border Height="1" EffectiveViewportChanged="End_Visible"/></ListView.Footer>
+   </ListView>
+   <GridView x:Name="PlaylistsList" SelectionMode="None" IsItemClickEnabled="False" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+    <GridView.ItemsPanel><ItemsPanelTemplate><ItemsWrapGrid Orientation="Horizontal" MaximumRowsOrColumns="8"/></ItemsPanelTemplate></GridView.ItemsPanel>
+    <GridView.ItemContainerStyle><Style TargetType="GridViewItem"><Setter Property="Width" Value="168"/><Setter Property="Padding" Value="0"/></Style></GridView.ItemContainerStyle>
+    <GridView.Footer><Border Height="1" EffectiveViewportChanged="End_Visible"/></GridView.Footer>
+   </GridView>
+   <ProgressRing IsActive="{x:Bind Search.ShowSearchLoading,Mode=OneWay}" Visibility="{x:Bind Search.ShowSearchLoading,Mode=OneWay,Converter={StaticResource MeowFilm.Visible}}"/>
+  </Grid>
+ </Grid>
+</UserControl>

@@ -10,10 +10,12 @@ App 装配后显式启动 `AppRuntimeClient` → 唯一 Node / HTTP 会话 → W
 网络地址、编辑、更新、回退、启停、删除和检测均由[公共模块](../runtime/music-script-runtime.md)实现。
 旧文件保留原样，不读取、不迁移、不清理。
 
+`MusicScriptOwner` 不读取曲库或解析歌词行，只转发 `music.script.resolve`／`music.script.lyric`；设置与结果解析由调用者负责。安装、更新、启停或删除确认成功后才发布 `SourcesChanged`。
+
 `music.online.resolve` 只做一次指定 installation × platform × recording × quality 取链；校验录音质量反证、策略签名和刷新内容身份。
 缺失平台由[统一选源会话](music-official-selection.md)通过 `music.songs.complete` 补搜一次，不由每个脚本重复搜。
 `music.online.lyrics` 使用 `invoke(lyric)`，原生负责歌词开关及解析，不改变官方歌词流程。
-普通调用直接处理 HTTP 信封的 `value`；歌词 invoke 的 value 就是脚本结果，不再套安装身份包装。音频字节不经过脚本控制接口。上传取消后仍等待实际发送任务结束，才归还并清理选中文件快照。
+脚本取链与歌词不设原生 25 秒硬超时；离页、切歌或候选已满足只停发后续调用，已在途短请求自然结算，账号撤销、源停用及模块关闭遵守各自撤权与排空边界。普通调用直接处理 HTTP 信封的 `value`；歌词 invoke 的 value 就是脚本结果，不再套安装身份包装。音频字节不经过脚本控制接口。上传取消后仍等待实际发送任务结束，才归还并清理选中文件快照。
 
 ## 管理界面
 

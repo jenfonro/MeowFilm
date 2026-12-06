@@ -141,12 +141,7 @@ internal sealed partial class ShellDebugAdapter
     {
         if (shell.IsPlayerDetailOpen) await shell.ClosePlayerDetailAsync();
         if (shell.IsQueueOpen) await shell.CloseQueueAsync();
-        if (domain == "music" && string.Equals(section, "home-source", StringComparison.OrdinalIgnoreCase))
-        {
-            domain = "general";
-            section = "sources";
-        }
-        else if (domain is "music" or "film" && string.Equals(section, "cache", StringComparison.OrdinalIgnoreCase))
+        if (domain is "music" or "film" && string.Equals(section, "cache", StringComparison.OrdinalIgnoreCase))
         {
             domain = "general";
             section = "cache";

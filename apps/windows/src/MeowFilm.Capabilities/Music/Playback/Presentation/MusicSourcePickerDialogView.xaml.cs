@@ -1,4 +1,5 @@
 using Microsoft.UI.Xaml;
+using MeowFilm.Desktop;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
@@ -9,9 +10,9 @@ public sealed partial class MusicSourcePickerDialogView : UserControl
 {
     private readonly Action closeRequested;
 
-    public MusicPlaybackController Playback { get; }
+    public MusicPlaybackCoordinator Playback { get; }
 
-    public MusicSourcePickerDialogView(MusicPlaybackController playback, Action closeRequested)
+    public MusicSourcePickerDialogView(MusicPlaybackCoordinator playback, Action closeRequested)
     {
         Playback = playback;
         this.closeRequested = closeRequested;
@@ -30,12 +31,15 @@ public sealed partial class MusicSourcePickerDialogView : UserControl
         if (sender is ButtonBase { Tag: MusicSourceChoice choice })
         {
             closeRequested();
-            await Playback.SelectSourceChoiceAsync(choice);
+            await RunAsync(() => Playback.SelectSourceChoiceAsync(choice));
         }
     }
 
     private async void LoadMoreSources_Click(object sender, RoutedEventArgs e) =>
-        await Playback.LoadMoreSourcesAsync();
+        await RunAsync(Playback.LoadMoreSourcesAsync);
+
+    private async Task RunAsync(Func<Task> work)
+    { try { await work(); } catch (Exception error) { NoticeOutlet.Post(this, MusicErrors.ErrorText(error), Playback); } }
 
     private void CloseSources_Click(object sender, RoutedEventArgs e) => closeRequested();
 }

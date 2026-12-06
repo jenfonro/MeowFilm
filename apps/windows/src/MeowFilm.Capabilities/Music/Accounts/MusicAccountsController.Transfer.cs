@@ -9,17 +9,15 @@ public sealed partial class MusicAccountsController
 {
     private bool accountTransferBusy;
     private Task accountTransferSettlement = Task.CompletedTask;
-    private CancellationTokenSource? accountTransferCancellation;
 
     public bool CanTransferAccounts => !stopping && !disposed &&
-        !AccountBusy && !HasAccountQr && !HasAccountSms && !accountQrSaving && !accountTransferBusy;
+        !AccountBusy && qrCancellation is null && !HasAccountSms && !accountTransferBusy;
 
     private static string TransferPlatform(string value) =>
         value is "wy" or "tx" or "kg" ? MusicPlatformInfo.DisplayName(value) : "";
 
     internal async Task RetireAccountTransferAsync()
     {
-        accountTransferCancellation?.Cancel();
         await accountTransferSettlement;
     }
 
@@ -31,8 +29,6 @@ public sealed partial class MusicAccountsController
         if (!CanTransferAccounts) return Task.CompletedTask;
         accountTransferBusy = true;
         accountStatus = "";
-        var cancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
-        accountTransferCancellation = cancellation;
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         accountTransferSettlement = completion.Task;
         AccountBindings();
@@ -41,18 +37,18 @@ public sealed partial class MusicAccountsController
         async Task Transfer()
         {
             await Task.Yield();
-            var token = cancellation.Token;
+            var token = CancellationToken.None;
             try
             {
                 if (import)
                 {
-                    string? path = await CapabilityFilePicker.OpenAsync(ctx.ModalOwner(MusicModalAnchor.Settings), "导入账号", ".json");
+                    string? path = await CapabilityFilePicker.OpenAsync(modalOwner(), "导入账号", ".json");
                     if (path is null) return;
                     token.ThrowIfCancellationRequested();
                     MusicAccountTransferPlan plan;
                     using (var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 16384, FileOptions.Asynchronous))
                     using (var file = await MusicAccountTransferFile.ReadAsync(input, token))
-                        plan = await application.Accounts.PrepareAccountTransferAsync(file, token);
+                        plan = await accounts.PrepareAccountTransferAsync(file, token);
                     using (plan)
                     {
                         token.ThrowIfCancellationRequested();
@@ -60,7 +56,9 @@ public sealed partial class MusicAccountsController
                             await ChooseTransferPolicy(plan.Conflicts, token);
                         token.ThrowIfCancellationRequested();
                         if (policy == MusicAccountTransferPolicy.Cancel) return;
-                        var summary = await application.Accounts.ImportAccountTransferAsync(plan, policy, token);
+                        var summary = await accounts.ImportAccountTransferAsync(plan, policy, token);
+                        if (summary.Items.FirstOrDefault(item => item.Status == "failed") is { } failure)
+                            throw new MusicOperationException(failure.Code!);
                         // Use the normal safe account read after settlement; never publish a stale candidate profile.
                         if (!stopping && !token.IsCancellationRequested) await ReadAccountsAsync();
                         if (!stopping && !token.IsCancellationRequested)
@@ -75,10 +73,10 @@ public sealed partial class MusicAccountsController
                 }
                 else
                 {
-                    using var file = await application.Accounts.ExportAccountTransferAsync(token);
+                    using var file = await accounts.ExportAccountTransferAsync(token);
                     token.ThrowIfCancellationRequested();
                     if (file is null) { accountStatus = "没有可导出的账号"; return; }
-                    string? path = await CapabilityFilePicker.SaveAsync(ctx.ModalOwner(MusicModalAnchor.Settings), "导出账号", "meowfilm-music-accounts.json", ".json");
+                    string? path = await CapabilityFilePicker.SaveAsync(modalOwner(), "导出账号", "meowfilm-music-accounts.json", ".json");
                     if (path is null) return;
                     token.ThrowIfCancellationRequested();
                     using (var output = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, 16384, FileOptions.Asynchronous))
@@ -89,13 +87,14 @@ public sealed partial class MusicAccountsController
             catch (OperationCanceledException) { }
             catch (Exception error)
             {
-                if (!stopping && !token.IsCancellationRequested)
-                    accountStatus = error is MusicAccountException known ? TransferError(known.Code) : "账号文件读写失败";
+                completion.TrySetException(error);
             }
             finally
             {
-                accountTransferCancellation = null; cancellation.Dispose(); accountTransferBusy = false;
-                AccountBindings(); completion.TrySetResult();
+                accountTransferBusy = false;
+                AccountBindings();
+                if (accountStatus.Length > 0) Notice?.Invoke(accountStatus);
+                completion.TrySetResult();
             }
         }
     }
@@ -118,7 +117,7 @@ public sealed partial class MusicAccountsController
             DefaultButton = DesktopDialogDefaultButton.Close
         };
         token.ThrowIfCancellationRequested();
-        var choice = await DesktopModalHost.ShowDialogAsync(ctx.ModalOwner(MusicModalAnchor.Settings), request, token);
+        var choice = await DesktopModalHost.ShowDialogAsync(modalOwner(), request, token);
         token.ThrowIfCancellationRequested();
         return choice switch { DesktopDialogResult.Primary => MusicAccountTransferPolicy.Overwrite,
             DesktopDialogResult.Secondary => MusicAccountTransferPolicy.Skip, _ => MusicAccountTransferPolicy.Cancel };

@@ -3,14 +3,14 @@
  xmlns:local="using:MeowFilm.Capabilities" xmlns:desktop="using:MeowFilm.Desktop" xmlns:art="using:MeowFilm.Desktop.Artwork">
  <Grid><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
   <StackPanel>
-   <StackPanel Orientation="Horizontal"><Button Content="换一组" Click="Rotate_Click" IsEnabled="{x:Bind Discovery.CanRotateDiscovery,Mode=OneWay,FallbackValue=False}"/><Button Content="取消" Click="Cancel_Click" IsEnabled="{x:Bind Discovery.CanCancelDiscovery,Mode=OneWay,FallbackValue=False}"/></StackPanel>
+   <StackPanel Orientation="Horizontal"><Button Content="换一组" Click="Rotate_Click" IsEnabled="{x:Bind Discovery.CanRotateDiscovery,Mode=OneWay,FallbackValue=False}"/></StackPanel>
   </StackPanel>
   <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><StackPanel>
    <TextBlock Text="推荐搜索" Style="{StaticResource MeowFilm.SectionHeading}" Margin="0,12"/>
    <ItemsControl ItemsSource="{x:Bind Discovery.DiscoveryRecommended,Mode=OneWay}" IsEnabled="{x:Bind Discovery.CanUseDiscovery,Mode=OneWay,FallbackValue=False}"><ItemsControl.ItemsPanel><ItemsPanelTemplate><desktop:WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel><ItemsControl.ItemTemplate><DataTemplate x:DataType="local:MusicDiscoveryKeyword"><Button Content="{x:Bind Text}" Tag="{x:Bind}" Click="Keyword_Click" MaxWidth="280"/></DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
+   <ItemsControl ItemsSource="{x:Bind Discovery.HistoryKeywords,Mode=OneWay}"><ItemsControl.ItemsPanel><ItemsPanelTemplate><desktop:WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel><ItemsControl.ItemTemplate><DataTemplate><Button Content="{Binding}" Tag="{Binding}" Click="History_Click"/></DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
    <TextBlock Text="热搜" Style="{StaticResource MeowFilm.SectionHeading}" Margin="0,12"/>
    <ItemsControl ItemsSource="{x:Bind Discovery.DiscoveryHot,Mode=OneWay}" IsEnabled="{x:Bind Discovery.CanUseDiscovery,Mode=OneWay,FallbackValue=False}"><ItemsControl.ItemsPanel><ItemsPanelTemplate><desktop:WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel><ItemsControl.ItemTemplate><DataTemplate x:DataType="local:MusicDiscoveryKeyword"><Button Content="{x:Bind Text}" Tag="{x:Bind}" Click="Keyword_Click" MaxWidth="280"/></DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
-   <Button Content="清空搜索历史" Click="ClearHistory_Click" HorizontalAlignment="Left" Margin="0,12,0,4" IsEnabled="{x:Bind Settings.CanEdit,Mode=OneWay,FallbackValue=False}" Visibility="{x:Bind Settings.HasSearchHistory,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},FallbackValue=Collapsed}"/>
    <ItemsControl ItemsSource="{x:Bind Discovery.DiscoveryCharts,Mode=OneWay}" IsEnabled="{x:Bind Discovery.CanUseDiscovery,Mode=OneWay,FallbackValue=False}"><ItemsControl.ItemTemplate><DataTemplate x:DataType="local:MusicDiscoveryChart">
     <Border Style="{StaticResource MeowFilm.Surface}" Padding="16" Margin="0,12,0,4"><StackPanel>
      <Grid Margin="0,0,0,12"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>

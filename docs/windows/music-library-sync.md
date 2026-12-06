@@ -6,9 +6,9 @@
 
 `MusicLibrarySyncService` 是网易云、QQ 音乐和酷狗曲库同步的唯一协调器。
 
-- 它借用同一个 `MusicLibraryOwner`、账号会话 owner 和[平台客户端](music-platform-client-context.md)；`MusicSyncAdapter` 调共同 Node 配方，不执行原生平台 HTTP。
+- 它借用 `MusicCollectionService`、`MusicSongService`、`MusicExclusionService`、账号会话 owner 和[平台客户端](music-platform-client-context.md)；`MusicSyncAdapter` 调共同 Node 配方，不执行原生平台 HTTP。
 - 它不拥有第二份曲库或运行器，不保存账号凭据；网易订阅准备在 Node 内借用既有 token owner。
-- 同步状态位于原生音乐数据库的 `library-sync` area，并与相关曲库控制在同一 SQL 事务提交。checkpoint 不含 songs；歌曲采用由同一 owner 的逐记录事务完成，不能从旧计划替换仓库。
+- 同步设置、journal 与集合关系由 `MusicCollectionService` 在共享永久库的同一 SQL 事务提交。checkpoint 不含 songs；成员采用经集合服务的同步事务归入唯一歌曲仓库，歌曲查询由 `MusicSongService` 提供，错源快照由 `MusicExclusionService` 提供。通用搜索及音质等偏好属于 `MusicPreferencesService`，不作为同步状态的第二份来源。
 - binding map 的唯一方向是实际成员 key → 永久 `songId`。
 - 普通目录／集合读取只消费共同结果；远端写所需 baseline、preflight、journal 和 readback 由同步 engine 独立负责，不把事务证明施加到普通播放读取。
 - 平台映射与写入仅枚举歌曲实际 `sources`，不把整首歌曲重复当作主来源。本地歌曲的空来源是合法状态：有足够元数据时尝试匹配，否则报告该歌曲未映射，继续同步其它可用歌曲，不使整轮变为 `INVALID_SONG`。
@@ -31,7 +31,7 @@ playlists
 accountId
 ```
 
-设置页直接投影该唯一 owner：
+设置页经 `MusicLibrarySyncViewModel` 投影同一 `MusicLibrarySyncService`，同步开关由 `MusicCollectionService` 保存：
 
 - 开关变更立即带 revision CAS 保存。
 - 保存成功后立即触发同一协调器的一轮同步。
@@ -79,10 +79,10 @@ platform accountId collectionId remoteId operation beforePresent desiredPresent 
 ## 同步流程
 
 1. 初始化只建立本地生命周期，不访问平台；首次计划轮最早在五分钟后触发。
-2. 同一时间只允许一个 round；账号变化、设置变化和关闭会提升 generation 并取消旧 round。
+2. 同一时间只允许一个 round；账号变化、设置变化和关闭退休旧 round，通过该轮取消源和账号会话检查阻止后续调度及提交。
 3. 只读取已启用平台和类型；未启用平台不发请求。
 4. `SyncDirectory.Collections` 只含当前账号本人可写的已选集合及其完整成员；`Subscriptions` 只含订阅元信息。适配器不为订阅调用成员或补搜接口。
-5. 已登记成员按来源键查询；新来源由 `AdoptLibrarySyncSongsAsync` 采用。`CommitLibrarySyncAsync` 仅提交控制状态，不扫描或复制歌曲。
+5. 已登记成员按来源键查询；新来源由 `MusicCollectionService.AdoptLibrarySyncSongsAsync` 采用。`MusicCollectionService.CommitLibrarySyncAsync` 仅提交控制状态，不扫描或复制歌曲。
 6. 每次远端写入前先耐久写入 pending fence，结束本地 SQL 事务后才执行网络请求。
 7. Node 回执区分 `confirmed/notSent/rejected/unknown`。明确未发送／拒绝按真实回执结算 fence，已发送未知不当作回滚；确认目标状态仍由事务 readback 完成。
 8. 未确认结果保留 pending，不自动重放。订阅读回以完整稳定目录核对 presence；只有观测到 `desiredPresent` 才清 fence 和对应意图。仍为 `beforePresent` 不能排除请求迟到，继续保留围栏及意图并返回 `WRITE_UNCONFIRMED`；重复 run、重开及计划轮均不重发，随后读回目标效果才解除围栏。
@@ -116,7 +116,7 @@ GetStateAsync / RunAsync / SetPlatformAsync / ConfirmAsync / ResetAccountAsync /
 - 拉取阶段已经确认且没有本地变化的集合直接复用同轮快照；不会为了证明“无需写入”再次读取整张远端歌单。
 - 唯一 pending fence 每轮只恢复一次；恢复未确认即停止，不存在循环读回。
 - 页面隐藏只停用 UI 观察者，不撤销已保存授权，不另建 scheduler。
-- 正常关闭取消 scheduler、等待当前 round 和控制命令物理结束，再进入 library 关闭。
+- 正常关闭取消 scheduler、等待当前 round 和控制命令物理结束，再由应用排空共享数据库。
 - 退役后不恢复原协调器；新 owner 读取已提交的同步意图，不重放 pending 远端写入。
 
 ## 平台订阅请求与实际能力边界
@@ -129,4 +129,4 @@ GetStateAsync / RunAsync / SetPlatformAsync / ConfirmAsync / ResetAccountAsync /
 
 `MusicSyncAdapter` 在调用前后保留 checkpoint／账号 guard；只把真实 `notSent/rejected` 分类为可明确结算的未应用，缺失／坏回执为 unknown。Node preparation 失败不产生远端写；写已派发后的页面取消不抹掉真实回执，不重放未知操作。
 
-请求配方与 token 的共同来源见[平台请求](../common/music/platform-client-context.md)、[音乐平台运行器](../runtime/music-platform.md)和[网易 token](../runtime/netease-token.md)，上游 pin／许可归根 `LICENSES/NOTICE.md`。本轮同步、真实官方写入及增量构建均未验证。
+请求配方与 token 的共同来源见[平台请求](../common/music/platform-client-context.md)、[音乐平台运行器](../runtime/music-platform.md)和[网易 token](../runtime/netease-token.md)，上游 pin／许可归根 `LICENSES/NOTICE.md`。

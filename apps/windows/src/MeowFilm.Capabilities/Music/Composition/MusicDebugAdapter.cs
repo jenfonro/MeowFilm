@@ -25,7 +25,6 @@ internal sealed partial class MusicDebugAdapter(MusicCapability capability) : ID
             return "settings.music";
         }
         settingsSection = null;
-        if (capability.Search.IsSearchPage) return "search";
         var route = capability.CurrentRoute;
         if (route == "catalog-home") return "music.home";
         if (route == "catalog-channels" || route.StartsWith("catalog-channel/", StringComparison.Ordinal)) return "music.channels";
@@ -62,9 +61,9 @@ internal sealed partial class MusicDebugAdapter(MusicCapability capability) : ID
                 await capability.NavigateAsync("catalog-channels", cancellationToken);
                 if (GetInt(parameters, "channelIndex") is { } idx)
                 {
-                    if (idx < 0 || idx >= capability.Catalog.ChannelTabs.Count)
-                        throw DebugApiException.InvalidArgument($"channelIndex {idx} out of range (0..{Math.Max(0, capability.Catalog.ChannelTabs.Count - 1)}).");
-                    await capability.Catalog.OpenCatalogCardAsync(capability.Catalog.ChannelTabs[idx]);
+                    if (idx < 0 || idx >= capability.Explore.ChannelTabs.Count)
+                        throw DebugApiException.InvalidArgument($"channelIndex {idx} out of range (0..{Math.Max(0, capability.Explore.ChannelTabs.Count - 1)}).");
+                    await capability.Explore.OpenCardAsync(capability.Explore.ChannelTabs[idx]);
                 }
                 return true;
             }
@@ -107,7 +106,7 @@ internal sealed partial class MusicDebugAdapter(MusicCapability capability) : ID
                 }
                 if (!string.IsNullOrWhiteSpace(id))
                 {
-                    await capability.Library.OpenPlaylistAsync(id);
+                    await capability.NavigateAsync(capability.Library.NetworkPlaylists.FirstOrDefault(row => row.Id == id)?.Route ?? (id == "favorites" ? id : "playlist/" + id), cancellationToken);
                     return true;
                 }
                 var first = capability.Library.Playlists.FirstOrDefault() ?? capability.Library.NetworkPlaylists.FirstOrDefault();

@@ -9,7 +9,7 @@ using MeowFilm.Desktop.Artwork;
 
 namespace MeowFilm.Capabilities;
 
-public enum MusicCatalogCardLayout { Playlist, RankCover, Row, AlbumRank, Banner, Ranking, Song, Artist }
+public enum MusicCatalogCardLayout { Playlist, RankCover, Row, AlbumRank, Banner, Ranking, Song, Artist, Entry }
 
 // Card layout owns only its native presentation and delegates every action to domain controllers.
 public sealed class MusicCatalogCardView : UserControl
@@ -30,7 +30,6 @@ public sealed class MusicCatalogCardView : UserControl
     private FavoriteButton? favoriteButton;
     private FavoriteButton? syncedFavoriteButton;
     private SongRow? syncedFavoriteSong;
-    private long favoriteRequest;
     private MenuFlyout? menu;
     private MusicCatalogCardLayout? appliedPresentation;
 
@@ -44,10 +43,6 @@ public sealed class MusicCatalogCardView : UserControl
         {
             if (IsLoaded) return;
             menu?.Hide();
-            observed = null;
-            favoriteRequest++;
-            syncedFavoriteButton = null;
-            syncedFavoriteSong = null;
             UnsubscribeContext();
         };
         RightTapped += (_, e) => { if (DataContext is MusicCatalogCard card) { ShowMenu(this, card); e.Handled = true; } };
@@ -82,7 +77,6 @@ public sealed class MusicCatalogCardView : UserControl
         subscribed = true;
         context.Library.SongFavoritesChanged += OnFavoritesChanged;
         context.Library.Playlists.CollectionChanged += OnPlaylistsChanged;
-        context.Playback.PropertyChanged += OnPlaybackChanged;
     }
 
     private void UnsubscribeContext()
@@ -91,12 +85,6 @@ public sealed class MusicCatalogCardView : UserControl
         subscribed = false;
         context.Library.SongFavoritesChanged -= OnFavoritesChanged;
         context.Library.Playlists.CollectionChanged -= OnPlaylistsChanged;
-        context.Playback.PropertyChanged -= OnPlaybackChanged;
-    }
-
-    private void OnPlaybackChanged(object? sender, PropertyChangedEventArgs e)
-    {
-        if (e.PropertyName == nameof(MusicPlaybackController.IsCurrentFavorite)) SyncFavorite(force: true);
     }
 
     private void OnPlaylistsChanged(object? sender, NotifyCollectionChangedEventArgs e) => SyncFavorite(force: true);
@@ -109,7 +97,7 @@ public sealed class MusicCatalogCardView : UserControl
         var currentLibrary = context?.Library;
         if (button is null || card?.Song is not { } song || currentLibrary is null)
         {
-            favoriteRequest++; syncedFavoriteButton = null; syncedFavoriteSong = null;
+            syncedFavoriteButton = null; syncedFavoriteSong = null;
             if (button is not null) { button.IsFavorited = false; AutomationProperties.SetName(button, "收藏"); }
             return;
         }
@@ -117,15 +105,15 @@ public sealed class MusicCatalogCardView : UserControl
         if (!force && samePair) return;
         if (!samePair) { button.IsFavorited = false; AutomationProperties.SetName(button, "收藏"); }
         syncedFavoriteButton = button; syncedFavoriteSong = song;
-        long request = ++favoriteRequest;
         bool favorited;
         try { favorited = await currentLibrary.IsSongFavoritedAsync(song); }
-        catch
+        catch (Exception error)
         {
-            if (request == favoriteRequest) { syncedFavoriteButton = null; syncedFavoriteSong = null; }
+            currentLibrary.ReportUiError(error);
+            if (ReferenceEquals(observed, card)) { syncedFavoriteButton = null; syncedFavoriteSong = null; }
             return;
         }
-        if (request != favoriteRequest || !IsLoaded || !ReferenceEquals(favoriteButton, button) || !ReferenceEquals(observed, card)) return;
+        if (!ReferenceEquals(favoriteButton, button) || !ReferenceEquals(observed, card)) return;
         button.IsFavorited = favorited;
         AutomationProperties.SetName(button, favorited ? "取消收藏" : "收藏");
     }
@@ -164,30 +152,32 @@ public sealed class MusicCatalogCardView : UserControl
     {
         try { await action(); }
         catch (OperationCanceledException) { }
-        catch (Exception error) { if (IsLoaded) context?.Catalog.PublishCatalogActionError(error); }
+        catch (Exception error) { if (IsLoaded) context?.ReportError(error); }
     }
 
-    internal void HandleOpenClick() { if (context?.Catalog is { } owner && DataContext is MusicCatalogCard card) RunUiAction(() => owner.OpenCatalogCardAsync(card)); }
-    internal void HandlePlayClick() { if (context?.Catalog is { } owner && DataContext is MusicCatalogCard card) RunUiAction(() => owner.PlayCatalogCardAsync(card)); }
-    internal void HandleFavoriteClick() { if (context?.Catalog is { } owner && DataContext is MusicCatalogCard card) RunUiAction(() => owner.ToggleCatalogCardFavoriteAsync(card)); }
-    internal void HandleHeartbeatClick() { if (context?.Catalog is { } owner && DataContext is MusicCatalogCard card) RunUiAction(() => owner.HeartbeatFavoritesCatalogCardAsync(card)); }
-    internal void HandleMoreClick(object sender) { if (sender is FrameworkElement anchor && DataContext is MusicCatalogCard card) ShowMenu(anchor, card); }
-
+    internal MusicCatalogCard? Card => observed;
+    internal void UpdateCard(MusicCatalogCard card)
+    {
+        if (ReferenceEquals(DataContext, card)) return;
+        DataContext = card;
+    }
+    internal void HandleOpenClick() { if (context is { } owner && Card is { } card) RunUiAction(() => owner.Open(card)); }
+    internal void HandlePlayClick() { if (context is { } owner && Card is { } card) RunUiAction(() => owner.Play(card)); }
+    internal void HandleFavoriteClick() { if (context is { } owner && Card?.Song is { } song) RunUiAction(() => owner.Library.ToggleSongFavoriteAsync(song)); }
+    internal void HandleHeartbeatClick() { if (context is { } owner && Card is { } card) RunUiAction(() => owner.Play(card with { Kind = "heartbeat" })); }
+    internal void HandleMoreClick(object sender) { if (sender is FrameworkElement anchor && Card is { } card) ShowMenu(anchor, card); }
     internal MenuFlyout? ShowMenu(FrameworkElement host, MusicCatalogCard card)
     {
-        var currentLibrary = context?.Library;
-        var currentCatalog = context?.Catalog;
-        var currentSearch = context?.Search;
-        if (currentLibrary is null || currentCatalog is null || currentSearch is null || card.Kind != "playlist" && card.Song is null) return null;
+        if (context is not { } current) return null;
         menu?.Hide();
         var next = new MenuFlyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft };
-        bool Current() => IsLoaded && ReferenceEquals(DataContext, card) && ReferenceEquals(context?.Library, currentLibrary);
-        if (card.Song is not null) MusicContentMenus.PopulateSongMenu(next, currentLibrary, currentCatalog, currentSearch, card.Song, card, Current);
-        else MusicContentMenus.PopulatePlaylistMenu(next, currentLibrary, currentCatalog, card, Current);
+        bool Current() => IsLoaded && ReferenceEquals(Card, card) && ReferenceEquals(context, current);
+        if (card.Song is { } song) MusicContentMenus.PopulateSongMenu(next, current.Library, song,
+            () => current.Open(card), () => current.Append(card), Current);
+        else MusicContentMenus.PopulatePlaylistMenu(next, current.Library, card,
+            () => current.Open(card), () => current.Play(card), () => current.Append(card), Current);
         MusicContentMenus.ApplyStyles(host, next);
         next.Closed += (_, _) => { if (ReferenceEquals(menu, next)) menu = null; };
-        menu = next;
-        next.ShowAt(host);
-        return next;
+        menu = next; next.ShowAt(host); return next;
     }
 }

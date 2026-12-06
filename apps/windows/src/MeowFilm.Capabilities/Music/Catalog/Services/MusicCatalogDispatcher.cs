@@ -68,25 +68,11 @@ internal sealed record CatalogTarget(string Operation, string Platform, string T
 /// <summary>Pure non-UI catalog operation dispatcher and section/route helpers.</summary>
 internal static class MusicCatalogDispatcher
 {
-    internal static readonly MusicCatalogChoice[] FmScenes =
-    [
-        new("EXERCISE", "运动"), new("SLEEP_HELP", "助眠"), new("RELAX", "放松"),
-        new("FOCUS", "专注"),
-        new("SWEET", "情歌"), new("RHYTHM_BLUES", "R&B"), new("GAMES", "打游戏"),
-        new("RAP", "说唱"), new("K_POP", "K-Pop"), new("ELECTRONIC", "电音"),
-        new("COMMUTE", "出行"), new("ROCK", "摇滚"),
-        new("CHINESE", "华语"), new("ENGLISH", "欧美"), new("YUEYU", "粤语"),
-        new("MANYAO", "慢摇DJ"), new("JINGDIAN", "经典"), new("LIGHT", "轻音乐"), new("GUOFENG", "国风"),
-        new("FOLK", "民谣"), new("ACG", "二次元"), new("GUDIAN", "古典"), new("JAZZ", "爵士"),
-        new("JAPANESE", "日语"), new("GLOBAL", "全球"), new("FRANCH", "法语"), new("BLUE", "蓝调"),
-        new("DANCE", "舞蹈"), new("LATIN", "拉丁"), new("PUNK", "放克"), new("COUNTRY", "乡村乐"),
-        new("YINGSHI", "影视")
-    ];
     internal static bool IsCatalogSourceRoute(string route) =>
         route is "catalog-home" or "catalog-channels" || route.StartsWith("catalog-channel/", StringComparison.Ordinal);
 
     internal static bool IsCatalogRoute(string route) =>
-        route is "catalog-home" or "catalog-channels" or "catalog-personal" or "catalog-daily" or "catalog-fm" or "catalog-search" ||
+        route is "catalog-home" or "catalog-channels" or "catalog-personal" or "catalog-daily" or "catalog-fm" ||
         new[] { "playlist", "channel", "chart", "album", "artist", "daily", "fm", "similar", "heartbeat" }
             .Any(kind => route.StartsWith("catalog-" + kind + "/", StringComparison.Ordinal));
 
@@ -166,7 +152,7 @@ internal static class MusicCatalogDispatcher
         if (card.Kind == "daily")
         {
             var branch = ParseDailyBranch(CardDailyBranch(card));
-            return catalogOwner.QueryAsync(card.Platform, MusicLibraryOwner.PlatformSongShape.Page,
+            return catalogOwner.QueryAsync(card.Platform, MusicPlatformSongShape.Page,
                 (cat, signal) => cat.DailyAsync(new(card.Platform, branch, false), signal), token);
         }
         if (card.Kind == "fm")
@@ -181,18 +167,18 @@ internal static class MusicCatalogDispatcher
                 if (MusicCatalogDto.Text(action, "tabTagId") is { Length: > 0 } t) tabTagId = t;
             }
             var fmMode = ParseFmMode(mode);
-            return catalogOwner.QueryAsync(card.Platform, MusicLibraryOwner.PlatformSongShape.Page,
+            return catalogOwner.QueryAsync(card.Platform, MusicPlatformSongShape.Page,
                 (cat, signal) => cat.FmAsync(new(card.Platform, fmMode, submode, true, ruleId, tabTagId), signal), token);
         }
         if (card.Kind == "playlist")
         {
             int limit = previewLimit ? 3 : 100;
-            return catalogOwner.QueryAsync(card.Platform, MusicLibraryOwner.PlatformSongShape.Page,
+            return catalogOwner.QueryAsync(card.Platform, MusicPlatformSongShape.Page,
                 (cat, signal) => cat.PlaylistAsync(new(card.Platform, card.ActionId, 1, limit, false, card.Locator, null), signal), token);
         }
         if (card.Kind == "album")
         {
-            return catalogOwner.QueryAsync(card.Platform, MusicLibraryOwner.PlatformSongShape.Page,
+            return catalogOwner.QueryAsync(card.Platform, MusicPlatformSongShape.Page,
                 (cat, signal) => cat.AlbumAsync(new(card.Platform, card.ActionId, false), signal), token);
         }
         throw new MusicOperationException("INVALID_REQUEST");
@@ -219,11 +205,11 @@ internal static class MusicCatalogDispatcher
 
         return operation switch
         {
-            "home" => catalogOwner.QueryAsync(platform, MusicLibraryOwner.PlatformSongShape.Catalog,
+            "home" => catalogOwner.QueryAsync(platform, MusicPlatformSongShape.Catalog,
                 (cat, signal) => cat.HomeAsync(new(platform, continuation, refresh), signal), token),
-            "channels" => catalogOwner.QueryAsync(platform, MusicLibraryOwner.PlatformSongShape.None,
+            "channels" => catalogOwner.QueryAsync(platform, MusicPlatformSongShape.None,
                 (cat, signal) => cat.ChannelsAsync(new(platform, refresh), signal), token),
-            "channel" => catalogOwner.QueryAsync(platform, MusicLibraryOwner.PlatformSongShape.Catalog,
+            "channel" => catalogOwner.QueryAsync(platform, MusicPlatformSongShape.Catalog,
                 (cat, signal) => cat.ChannelAsync(new(
                     platform,
                     routeId ?? Str(p.Id),
@@ -231,7 +217,7 @@ internal static class MusicCatalogDispatcher
                     continuation,
                     tag.Length > 0 ? tag : OptStr(p.Tag),
                     refresh), signal), token),
-            "playlist" => catalogOwner.QueryAsync(platform, MusicLibraryOwner.PlatformSongShape.Page,
+            "playlist" => catalogOwner.QueryAsync(platform, MusicPlatformSongShape.Page,
                 (cat, signal) => cat.PlaylistAsync(new(
                     platform,
                     routeId ?? Str(p.Id),
@@ -240,7 +226,7 @@ internal static class MusicCatalogDispatcher
                     refresh,
                     p.Personal is { ValueKind: JsonValueKind.Object } personal ? personal.Clone() : null,
                     continuation), signal), token),
-            "personalPlaylists" => catalogOwner.QueryAsync(platform, MusicLibraryOwner.PlatformSongShape.None,
+            "personalPlaylists" => catalogOwner.QueryAsync(platform, MusicPlatformSongShape.None,
                 (cat, signal) => cat.PersonalPlaylistsAsync(new(
                     platform,
                     ParsePersonalKind(Str(p.Kind, "all")),
@@ -248,9 +234,9 @@ internal static class MusicCatalogDispatcher
                     target?.Limit ?? 30,
                     continuation,
                     refresh), signal), token),
-            "daily" => catalogOwner.QueryAsync(platform, MusicLibraryOwner.PlatformSongShape.Page,
+            "daily" => catalogOwner.QueryAsync(platform, MusicPlatformSongShape.Page,
                 (cat, signal) => cat.DailyAsync(new(platform, ParseDailyBranch(Str(p.Branch, "default")), refresh), signal), token),
-            "fm" => catalogOwner.QueryAsync(platform, MusicLibraryOwner.PlatformSongShape.Page,
+            "fm" => catalogOwner.QueryAsync(platform, MusicPlatformSongShape.Page,
                 (cat, signal) => cat.FmAsync(new(
                     platform,
                     ParseFmMode(Str(p.Mode, "default")),
@@ -259,20 +245,20 @@ internal static class MusicCatalogDispatcher
                     OptStr(p.RuleId),
                     OptStr(p.TabTagId)), signal), token),
             "similar" => (p.SourceIds ?? []).Length > 0
-                ? catalogOwner.QueryAsync(platform, MusicLibraryOwner.PlatformSongShape.Page,
+                ? catalogOwner.QueryAsync(platform, MusicPlatformSongShape.Page,
                     (cat, signal) => cat.SimilarAsync(new(platform, p.SourceIds!, Str(p.SourceType)), signal), token)
                 : throw new MusicPlatformException("INVALID_REQUEST"),
-            "heartbeat" => catalogOwner.QueryAsync(platform, MusicLibraryOwner.PlatformSongShape.Page,
+            "heartbeat" => catalogOwner.QueryAsync(platform, MusicPlatformSongShape.Page,
                 (cat, signal) => cat.HeartbeatAsync(new(
                     platform,
                     ParseHeartbeatEntry(Str(p.Entry, "favorites"), OptStr(p.SongId), OptStr(p.PlaylistId)),
                     OptStr(p.SongId),
                     OptStr(p.PlaylistId)), signal), token),
-            "album" => catalogOwner.QueryAsync(platform, MusicLibraryOwner.PlatformSongShape.Page,
+            "album" => catalogOwner.QueryAsync(platform, MusicPlatformSongShape.Page,
                 (cat, signal) => cat.AlbumAsync(new(platform, routeId ?? Str(p.Id), refresh), signal), token),
-            "chart" => catalogOwner.QueryAsync(platform, MusicLibraryOwner.PlatformSongShape.Catalog,
+            "chart" => catalogOwner.QueryAsync(platform, MusicPlatformSongShape.Catalog,
                 (cat, signal) => cat.ChartAsync(new(platform, Str(p.Kind), Str(p.Period, "daily"), p.Year, refresh), signal), token),
-            "artist" => catalogOwner.QueryAsync(platform, MusicLibraryOwner.PlatformSongShape.Page,
+            "artist" => catalogOwner.QueryAsync(platform, MusicPlatformSongShape.Page,
                 (cat, signal) => cat.ArtistAsync(new(platform, routeId ?? Str(p.Id), refresh), signal), token),
             _ => throw new MusicOperationException("INVALID_REQUEST")
         };
@@ -289,7 +275,7 @@ internal static class MusicCatalogDispatcher
             else
             {
                 var existing = result[index];
-                var merged = section with { Items = existing.Items.Concat(section.Items).ToArray() };
+                var merged = section with { Items = existing.Items.Concat(section.Items).DistinctBy(card => card.Key).ToArray() };
                 merged.HorizontalOffset = existing.HorizontalOffset;
                 result[index] = merged;
             }

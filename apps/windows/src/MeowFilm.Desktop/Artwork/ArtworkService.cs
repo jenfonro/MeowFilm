@@ -32,7 +32,6 @@ public sealed class ArtworkService : IAsyncDisposable
     private readonly ArtworkHttp http;
     private readonly SQLiteArtworkDiskStore? diskStore;
     private readonly Func<string, CancellationToken, Task<byte[]>>? readTrusted;
-    private readonly Func<string, bool, Task>? loadCompleted;
     private readonly CancellationTokenSource lifetime = new();
     private CancellationTokenSource activeScope;
     private readonly Dictionary<string, Flight> flights = new(StringComparer.Ordinal);
@@ -83,13 +82,11 @@ public sealed class ArtworkService : IAsyncDisposable
     public ArtworkService(
         HttpMessageHandler? handler = null,
         Func<string, CancellationToken, Task<byte[]>>? readTrusted = null,
-        SQLiteArtworkDiskStore? diskStore = null,
-        Func<string, bool, Task>? loadCompleted = null)
+        SQLiteArtworkDiskStore? diskStore = null)
     {
         http = new(handler);
         this.readTrusted = readTrusted;
         this.diskStore = diskStore;
-        this.loadCompleted = loadCompleted;
         activeScope = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
     }
 
@@ -140,7 +137,7 @@ public sealed class ArtworkService : IAsyncDisposable
                     flight = new(activeScope.Token);
                     flights.Add(key, flight);
                     if (pending++ == 0) drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                    flight.Work = Task.Run(() => LoadAsync(key, uri, flight));
+                    flight.Work = Task.Run(() => LoadCoreAsync(key, uri, flight));
                     _ = flight.Work.ContinueWith(t =>
                     {
                         _ = t.Exception;
@@ -168,29 +165,6 @@ public sealed class ArtworkService : IAsyncDisposable
                 cancellationToken.ThrowIfCancellationRequested();
                 return Own(key, entry);
             }
-        }
-    }
-
-    private async Task<Entry> LoadAsync(string key, Uri? uri, Flight flight)
-    {
-        try
-        {
-            var result = await LoadCoreAsync(key, uri, flight).ConfigureAwait(false);
-            await CompleteAsync(true).ConfigureAwait(false);
-            return result;
-        }
-        catch (ArtworkException error) when (error.Code != "ARTWORK_CLOSED")
-        {
-            await CompleteAsync(false).ConfigureAwait(false);
-            throw;
-        }
-        async Task CompleteAsync(bool succeeded)
-        {
-            if (loadCompleted is null) return;
-            lock (gate)
-                if (closed || flight.Retired) return;
-            try { await loadCompleted(key, succeeded).ConfigureAwait(false); }
-            catch { }
         }
     }
 

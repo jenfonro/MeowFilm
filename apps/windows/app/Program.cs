@@ -41,9 +41,8 @@ internal static class Program
         SearchResultsPage? searchPage = null;
         HistoryPage? historyPage = null;
         AppMediaWindowAttachment? pendingMediaAttachment = null;
-        MusicLibraryDatabase? musicLibraryStore = null;
         AppLauncher.Run(new(AppIdentity.RuntimeId, AppIdentity.ScriptModules),
-            (runtime, dataStorage, cacheStorage, artworkDiskStore, capabilities) =>
+            (runtime, dataStorage, cacheStorage, artworkDiskStore, artwork, capabilities) =>
             {
                 playbackCoordinator = new(
                     stopMusic: () => musicPlayback?.StopAsync() ?? Task.CompletedTask,
@@ -64,9 +63,8 @@ internal static class Program
                         playbackCoordinator?.ReleaseOwner("film");
                 };
                 var cacheRoot = effectivePaths.Caches;
-                musicLibraryStore = new(dataStorage);
-                capabilities.Add(new MusicCapability(runtime, dataStorage, cacheStorage, musicLibraryStore, musicPlayback,
-                    Path.Combine(cacheRoot, "music-audio"), artworkDiskStore));
+                capabilities.Add(new MusicCapability(runtime, dataStorage, cacheStorage, musicPlayback, artwork,
+                    Path.Combine(cacheRoot, "music-audio")));
                 pendingRules = new FilmRuleService(runtime, dataStorage);
                 pendingSources = new FilmSourceService(runtime, dataStorage);
                 pendingMetadata = new FilmMetadataService(runtime, dataStorage);
@@ -104,18 +102,11 @@ internal static class Program
                 {
                     try
                     {
-                        if (musicLibraryStore is not null) { await musicLibraryStore.DisposeAsync(); musicLibraryStore = null; }
+                        if (musicPlayback is not null) { await musicPlayback.DisposeAsync(); musicPlayback = null; }
                     }
                     finally
                     {
-                        try
-                        {
-                            if (musicPlayback is not null) { await musicPlayback.DisposeAsync(); musicPlayback = null; }
-                        }
-                        finally
-                        {
-                            if (filmPlayback is not null) { await filmPlayback.DisposeAsync(); filmPlayback = null; }
-                        }
+                        if (filmPlayback is not null) { await filmPlayback.DisposeAsync(); filmPlayback = null; }
                     }
                 }
             },
@@ -127,6 +118,11 @@ internal static class Program
                 var page = searchPage ?? throw new InvalidOperationException("Search page is missing.");
                 var history = historyPage ?? throw new InvalidOperationException("History page is missing.");
                 var shell = window;
+                music.OpenSearch = async (query, tab) =>
+                {
+                    await shell.OpenSearchAsync(query, "music");
+                    if (tab != "overview") await page.OpenTabAsync(tab);
+                };
                 shell.ActivePlaybackOwnerProvider = () => playbackCoordinator?.ActiveOwner;
                 page.NavigationToken = () => shell.GetPageNavigationToken(page, film.Id, "film-playback");
                 page.NavigateToPlaybackAsync = async (item, token) =>
@@ -202,7 +198,6 @@ internal static class Program
                 var novel = capabilities.OfType<NovelCapability>().Single();
                 cachePreferences.RegisterDomainMemoryCacheClear(() =>
                 {
-                    music.ClearArtworkMemoryCache();
                     novel.Sources.ClearCoverCache();
                 });
                 return new AppSettingsTransfer(

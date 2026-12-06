@@ -120,15 +120,15 @@ internal sealed class SearchResultsDebugAdapter(SearchResultsPage page) : IDebug
             });
         }
 
-        var musicSections = page.Music.DebugAdapterInstance.ProjectCatalogSections(page.Music.Catalog.DisplayCatalogSections, maxItems, includeRaw);
-        var musicRows = page.Music.ActiveSongs.Take(maxItems).Select((song, idx) => new
+        var musicSections = page.Music.DebugAdapterInstance.ProjectCatalogSections(page.Music.Search.ActiveSections, maxItems, includeRaw);
+        var musicRows = page.Music.Search.SearchSongsSource.Take(maxItems).Select((song, idx) => new
         {
             index = idx,
             id = song.Id,
             title = song.Title,
             subtitle = string.IsNullOrEmpty(song.Album) ? song.Artist : $"{song.Artist} · {song.Album}",
             duration = song.Duration,
-            selected = ReferenceEquals(song, page.Music.Library.SelectedSong),
+            selected = ReferenceEquals(song, page.Music.Search.SearchSelectedSong),
             state = "song",
             actions = new[] { "play", "select", "favorite" }
         }).ToArray();
@@ -139,13 +139,13 @@ internal sealed class SearchResultsDebugAdapter(SearchResultsPage page) : IDebug
             query = page.Query,
             searchTarget = "music",
             selectedTab = page.SelectedTab,
-            loading = false,
+            loading = page.Music.Search.IsLoading,
             error = string.IsNullOrWhiteSpace(page.Error) ? null : page.Error,
             tabs,
             filters = Array.Empty<object>(),
             sections = musicSections,
             rows = musicRows,
-            hasMore = page.Music.Library.CanNextPage,
+            hasMore = page.Music.Search.CanSearchMore,
             detail = (object?)null,
             player = (object?)null,
             reader = (object?)null,
@@ -244,20 +244,28 @@ internal sealed class SearchResultsDebugAdapter(SearchResultsPage page) : IDebug
                     await page.OpenNovelAsync(book);
                     return new { invoked = true, domain = "novel", title = book.Name };
                 }
-                return await page.Music.DebugAdapter.TryHandleDebugActionAsync(action, parameters, false, cancellationToken);
+                var search = page.Music.Search;
+                var musicIndex = DebugParams.GetInt(parameters, "index") ?? 0;
+                var musicSong = DebugParams.GetString(parameters, "id") is { } musicId ? search.SearchSongsSource.First(row => row.Id == musicId) : search.SearchSongsSource[musicIndex];
+                search.SearchSelectedSong = musicSong;
+                string musicVerb = DebugParams.GetString(parameters, "verb") ?? "play";
+                if (musicVerb == "favorite") await page.Music.Library.FavoriteSongAsync(musicSong);
+                else if (musicVerb != "select") await search.PlaySongAsync(musicSong);
+                return new { invoked = true, id = musicSong.Id };
             }
 
             case "section.item.invoke":
             case "section.more":
                 if (page.SelectedTab is "film" or "novel")
                     throw DebugApiException.InvalidState($"'{action}' is only supported on music search tabs; use list.item.invoke on '{page.SelectedTab}' tab.");
-                return await page.Music.DebugAdapter.TryHandleDebugActionAsync(action, parameters, false, cancellationToken);
+                return await InvokeMusicSectionAsync(action, parameters);
 
             case "list.load_more":
             {
                 if (page.SelectedTab == "film") { await page.LoadMoreAsync(); return new { loadedMore = true, domain = "film" }; }
                 if (page.SelectedTab == "novel" && page.Novel is not null) { await page.LoadMoreNovelAsync(); return new { loadedMore = true, domain = "novel" }; }
-                return await page.Music.DebugAdapter.TryHandleDebugActionAsync(action, parameters, false, cancellationToken);
+                await page.Music.Search.LoadMoreAsync();
+                return new { loadedMore = true, domain = "music" };
             }
 
             default:
@@ -273,4 +281,16 @@ internal sealed class SearchResultsDebugAdapter(SearchResultsPage page) : IDebug
 
     public Task<object?> TryDebugNovelCommandAsync(string command, JsonElement? parameters, CancellationToken cancellationToken) =>
         Task.FromResult<object?>(null);
+    private async Task<object> InvokeMusicSectionAsync(string action, JsonElement? parameters)
+    {
+        var sections = page.Music.Search.ActiveSections;
+        var section = DebugParams.GetString(parameters, "sectionId") is { } id ? sections.First(item => item.Id == id) : sections[DebugParams.GetInt(parameters, "sectionIndex") ?? 0];
+        if (action == "section.more") await page.Music.Search.OpenSearchTabAsync(section.Id == "search-playlists" ? "playlists" : "songs");
+        else
+        {
+            var card = DebugParams.GetString(parameters, "itemId") is { } cardId ? section.Items.First(item => item.Id == cardId || item.Key == cardId) : section.Items[DebugParams.GetInt(parameters, "itemIndex") ?? 0];
+            await page.Music.Search.OpenCardAsync(card);
+        }
+        return new { invoked = true };
+    }
 }

@@ -60,3 +60,5 @@
 组合附件清理时先封准入，等待已接纳的快捷键动作实际结束、完成原生注册释放，再释放系统媒体附件。子附件释放失败会向宿主报告；再次清理只重试未成功释放的资源，不永久缓存失败任务。
 
 系统媒体会话 `Suspend`／`DisposeAsync` 立即解绑播放器与 backend 事件、取消当前命令和会话 lifetime、释放 backend 后完成，不另设超时排空门禁。业务和播放器资源的实际排空归各自所有者，系统媒体释放不将取消信号等同于底层业务完成。backend 释放错误保留错误码并记录诊断。
+
+音乐 Play／Next／Previous 通过 `MusicPlaybackCoordinator` 的强类型播放意图与 `MusicQueueService` 协作，真实位置由后台采样发布到 `MusicPlaybackClock`；`MusicQueueProjection` 只投影状态。底栏与全屏共用单一 `MusicPlayerView`，系统媒体不依赖视图实例或 Catalog。切歌只停止后续取链、歌词等短请求，已在途请求自然完成且旧回执不能覆盖新曲；未完成 `.part` 音频媒体流在切歌或换源时立即关闭释放。

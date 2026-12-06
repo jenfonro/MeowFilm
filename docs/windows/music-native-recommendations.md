@@ -1,95 +1,33 @@
-# 原生持续推荐消费闭包
+# 原生持续推荐消费边界
 
-## 边界
+## 所有权
 
-持续推荐由以下当前组件共同拥有：
+`MusicCapability` 装配 `MusicRecommendationCoordinator`，显式注入 `MusicPlatformCatalog`、`MusicQueueService`、`MusicSongService`、`IMusicPlayIntent`、账号会话来源与 App 数据库。协调器拥有当前推荐会话、批次、候选、播放观察和反馈证明；Node 只执行平台推荐配方。
 
-```text
-MusicNativeApplication
-MusicRecommendationCoordinator
-MusicLibraryOwner
-MusicCapability
-```
+完整会话及持久化边界见[原生持续推荐](music-recommendations.md)，来源行为见[播放来源、队列与自动续播](../common/music/playback-sessions.md)。
 
-推荐读取使用固定平台原生 catalog；最终队列提交使用唯一 `MusicLibraryOwner`。Node 不参与推荐、队列、账号或播放状态。
+## 歌曲、队列与播放
 
-## 媒体边界
+平台回执先映射规范歌曲，再由 `MusicSongService.AdoptSongsAsync` 采用到唯一仓库。`MusicQueueService.SaveRecommendationStateAsync` 在当前队列 revision CAS 内提交 occurrence、来源、推荐会话和可选 checkpoint；失败不部分改变队列。
 
-`MusicNativeApplication` 直接暴露推荐协调入口：
+`IMusicPlayIntent` 是推荐与播放器之间的最小边界。初始批次提交成功后，只有请求要求播放时才选择已保存的 entry；候选选择通过该边界插入下一首并选择，不重复建立播放器。取得推荐歌曲不等于真实开播，实际播放器观察才更新已开播状态和反馈。
 
-```csharp
-event Action<JsonElement>? RecommendationChanged;
-IDisposable BindSelection(
-    Func<MusicRecommendationSelection, CancellationToken, Task<bool>> selectAsync);
-Task OnPlaybackAsync(
-    MusicRecommendationPlaybackState state,
-    CancellationToken ct = default);
-Task<bool> TryAdvanceAsync(
-    string entryId,
-    bool naturalEnd,
-    bool play,
-    CancellationToken ct = default);
-MusicRecommendationFeedback? GetFeedback(string entryId);
-Task PrepareRecommendationsAsync(CancellationToken ct = default);
-```
+普通队列操作仍由同一个 `MusicQueueService` 提交。网络歌单收藏由 `MusicCollectionService` 保存引用，不读取全部成员或改变当前队列；播放另经目录内容操作进入播放意图。
 
-规则：
+## 读取与失效
 
-- 同时只允许一个媒体 consumer。
-- selection 已指向完成提交的 occurrence；媒体 consumer 不再次调用 `queue.select`。
-- callback 在实际解析和开播前后都核对 session、entry、queue version、application generation 和 binding generation。
-- 取到推荐歌曲不等于播放成功；只有真实播放器事件更新播放观察和反馈。
+- 每个推荐会话只有一个在途批次，重复继续读取加入该任务。
+- 新会话替换、取消或账号失效将旧会话标记为不活跃，不强制取消已派发短请求。每次采用、队列提交与播放交接前按真实会话对象及活动状态检查归属。
+- 初始队列提交核对启动时的队列 revision；后续批次要求队列来源仍属于当前推荐会话。
+- `AdvanceAsync` 只在当前 entry 为有效推荐队列末项且续播启用、未耗尽时取得后续批次并推进；不能推进时返回普通队列路径。
+- `InitializeAsync` 从 `MusicQueueService.ReadSnapshotAsync` 恢复已保存会话、队列与 checkpoint，不因此打开音频或请求推荐。
 
-## 唯一队列写边界
+## 展示与反馈
 
-所有最终队列写入共享同一个 `MusicLibraryOwner` 串行写通道并按 `expectedVersion` CAS 原子提交；队列事务和快照计算在后台执行，热文档或同步完成的存储任务不会把整份文档克隆及歌曲投影留在 UI DispatcherQueue。普通下一首没有有效推荐会话时直接交回普通队列操作，不先读取完整推荐快照；有效会话仍在读取后核对当前会话、队列代次与选择。
+页面只投影 `MusicRecommendationSnapshot`，发送开始、继续、选择、返回及取消意图。加载、空结果和错误来自当前协调器，错误经统一通知出口呈现。
 
-会改变队列或选择的当前入口：
+逐 occurrence 的 `MusicRecommendationFeedback` 只属于活跃会话，保留平台、批次、entry 和上游来源资料；不能从持久队列标签推造反馈授权。实际计量及上报归 `MusicFeedbackService`，见[播放反馈](music-playback-feedback.md)。
 
-```text
-music.queue.select
-music.queue.next
-music.queue.previous
-music.queue.step
-music.queue.append
-music.queue.remove
-music.queue.reorder
-music.queue.replace
-music.queue.playCollection
-music.queue.clear
-music.queue.mode
-music.history.restorePlaylist
-music.catalog.playlist.commit action=play|next
-```
+## 关闭
 
-网络歌单收藏调用 `music.catalog.playlist.save`，传入远端 `platform/id/name` 及必要展示信息，由唯一 library owner 保存引用，无须先 `prepare` 或读取完整成员；不退休推荐、不改变队列或当前 selection。播放时单独 `prepare`，再用 `commit action=play` 进入上述 queue lane，在最终 CAS 前围住旧 selection。共同规则见[歌单所有权与订阅关系](../common/music/playlist-ownership.md)。
-
-`music.queue.recommendation.*` 只供协调器内部使用；普通 application 调用返回 `CAPABILITY_UNAVAILABLE`。
-
-## 启动和读取
-
-- `music.recommendations.start` 在需要时先加入账号 owner 的唯一首次权威观察，再注册协调器 session；一次成功后，相同配置重复 start 不再次读取整份账号文档。
-- 每个实际平台批次只捕获该批请求取得的账号 lease。
-- 账号失效只撤销失败批次的 lease。
-- 未绑定播放 consumer 时 start 返回 `PLAYBACK_UNAVAILABLE`。
-- 同一完整配置的重复 start、同一 session 的重复读取、继续加载和自然结束推进由协调器去重；在途 start 复用同一物理读取及最终快照，不通过 UI 绑定或集合变化递归触发。
-
-## 消费者投影
-
-业务行为只引用[播放来源、队列与自动续播](../common/music/playback-sessions.md)；协调器命令、参数、存储与资源边界见[原生持续推荐](music-recommendations.md)。
-
-- `MusicLibraryController.PlaySelectionAsync` 捕获真实搜索直接播放动作，在打开媒体前登记 occurrence／播放 epoch；该动作真实首次 Started 后才异步调用 preview，不以 Open 返回替代 Started。暂停恢复、seek、同 occurrence 换源不重建；未开播便失败或被替换不会请求。普通首页／歌单播放、浏览搜索页及队列长度不产生推荐来源。
-- `MusicRecommendationQueueChange.PlayNext` 与 `Append` 分开分类；catalog `action=next` 同样走前者。模式不改 epoch，替换／清空／历史恢复改 epoch 并退休来源。
-- `RecommendationCandidates` 只投影真实候选 token 和歌曲；`ChooseRecommendationAsync` 校验行身份与当前 session，再交唯一协调器处理。
-- `PlaybackQueueSourceText` 读取队列 source 和已提交 session；`PlaybackModeIcon/Text` 同时读取已提交来源、续播与循环值来表达实际方式；`HasPlaybackFm/PlaybackFmTitle` 控制统一模式菜单的频道入口。没有推荐成功／退出专用状态块、事件或视图。
-- 真实失败通过既有 `Status`／`NoticeOutlet` 提醒；用户取消、被替换的旧请求与正常耗尽不生成通知。
-- `MusicRecommendationPlaybackState.PlaybackEvent` 随真正开播增加；媒体观察投影去重，UI 重绘和 seek 不创造新的续取事件。`TryAdvanceAsync` 返回 false 后仍执行现有 queue.next，不等待网络。
-- 主动推荐与心动 retainCurrent restore 后只刷新实际队列与反馈证明，不重开、Stop 或 Resume 相同音频。相似没有返回动作。
-
-`MusicRecommendationFeedback` 的 Provider／Algorithm／FeedbackSource 与 session／batch／entry proof 只在活会话中有效，不从持久 queue context 恢复；反馈授权和账号校验仍属于既有反馈职责。
-
-## 进程内退役
-
-`MusicCapability` 同步封闭播放器入口，推荐 owner 取消并排空启动读取、flight、通知与媒体 callback。App 同时停止共享执行端；application 等待已准入事务完成后释放协调器及其借用关系。退役单向完成，不恢复旧推荐 generation。
-
-Dispose／Abort 报告实际资源释放失败。正常整进程退出不等待全部推荐任务，见[App生命周期](app-runtime.md)。
+`PrepareShutdownAsync` 封闭协调器并退休当前会话，等待已登记批次自然完成。`DisposeAsync` 复用该边界，不释放借用的队列、歌曲、账号或播放资源。普通页面离开不释放推荐领域状态。

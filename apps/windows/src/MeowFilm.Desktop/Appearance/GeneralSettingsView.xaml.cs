@@ -82,7 +82,6 @@ public partial class GeneralSettingsView : UserControl
         foreach (var source in sources)
         {
             if (source.AppearanceSettingsView is { } appearanceView) AppearanceContributions.Children.Add(appearanceView);
-            if (source.HomeSourceSettingsView is { } homeView) HomeSourceContributions.Children.Add(homeView);
             if (source.CacheSettingsView is { } cacheView) CacheContributions.Children.Add(cacheView);
         }
     }
@@ -135,7 +134,6 @@ public partial class GeneralSettingsView : UserControl
             mediaView.NotifyHidden();
         currentArea = area;
         AppearancePage.Visibility = area == "appearance" ? Visibility.Visible : Visibility.Collapsed;
-        HomeSourceContributions.Visibility = area == "sources" ? Visibility.Visible : Visibility.Collapsed;
         CachePage.Visibility = area == "cache" ? Visibility.Visible : Visibility.Collapsed;
         DataManagementPage.Visibility = area == "data" ? Visibility.Visible : Visibility.Collapsed;
         WindowBehaviorPage.Visibility = area == "window" ? Visibility.Visible : Visibility.Collapsed;
@@ -147,7 +145,6 @@ public partial class GeneralSettingsView : UserControl
     {
         var normalized = area.Trim().ToLowerInvariant() switch
         {
-            "home-source" or "home-sources" => "sources",
             "media-controls" => "shortcuts",
             var other => other
         };

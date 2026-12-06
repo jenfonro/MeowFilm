@@ -1,234 +1,133 @@
-using System.Collections.ObjectModel;
+using System.Text.Json;
+using MeowFilm.Capabilities.Library;
+using MeowFilm.Desktop;
 
 namespace MeowFilm.Capabilities;
 
 public sealed partial class MusicCapability
 {
-    internal long AdvanceLoadGeneration()
+    internal string CurrentRoute { get; private set; } = "catalog-home";
+    private MusicContentController[] ContentControllers => [Home, Explore, Detail, Discovery, Search, Library];
+    private void DeactivateContent() { foreach (var controller in ContentControllers) controller.Deactivate(); optionalReads.IsActive = false; }
+    internal void SetContentVisible(bool visible)
     {
-        Catalog.OnLoadGenerationAdvanced();
-        return ++ctx.LoadGeneration;
+        if (!visible) { DeactivateContent(); return; }
+        if (CurrentRoute == "catalog-home") Home.Activate();
+        else if (CurrentRoute == "catalog-discovery") Discovery.Activate();
+        else if (CurrentRoute == "catalog-channels" || CurrentRoute.StartsWith("catalog-channel/", StringComparison.Ordinal)) Explore.Activate();
+        else if (CurrentRoute.StartsWith("catalog-", StringComparison.Ordinal)) Detail.Activate();
+        else Library.Activate();
+        optionalReads.IsActive = Home.IsActive || Explore.IsActive;
     }
-
-    internal (string Route, string SearchView, ObservableCollection<MusicCatalogSection> Sections) CaptureContentSelection() =>
-        (ctx.CurrentRoute, Search.SearchView, Catalog.CatalogSections);
-
-    internal void SetLocation(MusicLocation next, string? heading = null, bool clearLibrary = false,
-        bool clearCatalogSongs = false, bool clearSelection = false, bool clearTotal = false, bool clearCollection = false)
+    private void RebuildNavigation()
     {
-        ctx.CurrentLocation = next;
-        Library.SetLocationState(heading, clearLibrary, clearSelection, clearTotal, clearCollection);
-        Catalog.SetCatalogLocationState(heading, clearCatalogSongs, clearSelection, clearTotal);
-    }
-
-    internal bool PublishContentSelection((string Route, string SearchView, ObservableCollection<MusicCatalogSection> Sections) previous,
-        bool refreshSearch = true)
-    {
-        bool sectionsChanged = !ReferenceEquals(previous.Sections, Catalog.CatalogSections);
-        bool routeChanged = previous.Route != ctx.CurrentRoute || (Search.IsSearchPage && previous.SearchView != Search.SearchView);
-        if (!sectionsChanged && !routeChanged) return false;
-        Catalog.NotifyRouteChanged(sectionsChanged);
-        if (!routeChanged) return false;
-        Search.NotifyRouteChanged(refreshSearch);
-        Library.NotifyRouteChanged();
-        Discovery.NotifyRouteChanged();
-        return true;
-    }
-
-    internal MusicLocation CaptureLocation() =>
-        ctx.CurrentLocation with
+        var rows = new List<NavigationItem>
         {
-            Selected = (Search.IsSearchPage ? Search.SearchSelectedSong :
-                Catalog.IsCatalogPage ? Catalog.CatalogSelectedSong : Library.SelectedSong)?.SelectionKey,
-            Scroll = Presentation.CaptureScroll()
+            new("catalog-home", "首页", "\uE80F"), new("catalog-channels", "发现", "\uE128"),
+            new("catalog-discovery", "搜索", "\uE721"), new("favorites", "我喜欢", "\uEB51", "我的音乐"),
+            new("history", "播放历史", "\uE81C", "我的音乐"), new("archives", "历史队列", "\uE8FD", "我的音乐")
         };
-
-    internal void RememberLocation()
-    {
-        ctx.Locations[ctx.CurrentLocation.Key] = CaptureLocation();
-        if (Search.IsSearchPage) Search.RememberSearch();
-        else Catalog.RememberCatalogLocation();
+        rows.AddRange(Library.Playlists.Select(row => new NavigationItem(row.Route, row.Name, "\uE8F1", "歌单", GroupAction: Presentation.CreatePlaylistAction)));
+        rows.AddRange(Library.NetworkPlaylists.Select(row => new NavigationItem(row.Route, row.Name, "\uE753", "网络歌单")));
+        MusicContentController.Reconcile(Navigation, rows, row => row.Route);
     }
-
     public async Task InitializeAsync(CancellationToken cancellationToken)
     {
-        if (ctx.Stopping) return;
-        ctx.RetireOperationStatus();
-        using var request = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, ctx.Lifetime.Token);
-        ctx.LoadCancellation?.Cancel();
-        var drained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        ctx.LoadDrains.Add(drained.Task);
-        ctx.LoadCancellation = request;
-        var token = request.Token;
-        try
-        {
-            ctx.RefreshBindings();
-            await Catalog.PrepareStartupAsync(token);
-            await Library.RefreshPlaylists(token);
-            await Settings.ReadMetadataSettings(token);
-            await Playback.ReadQueue(token);
-            if (ctx.Stopping) return;
-            try { await Settings.ReadAppearance(token); }
-            catch (OperationCanceledException) { throw; }
-            catch { Settings.SetAppearanceReadFailed(); }
-            try { await Settings.ReadDeviceSettings(token); }
-            catch (OperationCanceledException) { throw; }
-            catch { ctx.SetStatus("播放设置读取失败"); }
-            try { await Settings.ReadFeedbackSettings(token); }
-            catch (OperationCanceledException) { throw; }
-            catch (Exception error)
-            {
-                MeowFilm.Core.Debug.DebugLog.Warn(MeowFilm.Core.Debug.DebugCategories.MusicPlayback,
-                    "startup", "startup_feedback_settings_failed", new { error = error.Message });
-            }
-            try { await Settings.ReadSearchPreferences(token); }
-            catch (OperationCanceledException) { throw; }
-            catch (Exception error)
-            {
-                MeowFilm.Core.Debug.DebugLog.Warn(MeowFilm.Core.Debug.DebugCategories.Search,
-                    "startup", "startup_search_preferences_failed", new { error = error.Message });
-            }
-            await ctx.Application.InitializeAsync(token);
-        }
-        finally
-        {
-            ctx.LoadDrains.Remove(drained.Task); drained.TrySetResult();
-            if (ReferenceEquals(ctx.LoadCancellation, request))
-            { ctx.LoadCancellation = null; if (!ctx.Disposed) ctx.RefreshBindings(); }
-        }
+        await Application.InitializeAsync(cancellationToken);
+        await Playback.InitializeAsync(); await recommendations.InitializeAsync(cancellationToken);
+        await Library.RefreshPlaylists(cancellationToken);
     }
-
     public async Task NavigateAsync(string route, CancellationToken cancellationToken)
     {
-        if (ctx.Stopping || Catalog.IsUnsupportedCatalogRoute(route)) return;
-        ctx.RetireOperationStatus();
-        long submission = ++ctx.NavigationSubmission;
-        bool retiringDiscovery = route != "catalog-discovery" && (Discovery.IsDiscovery || Discovery.HasActiveRequest);
-        if (retiringDiscovery)
-        {
-            RememberLocation();
-            await Discovery.RetireDiscoveryPageAsync();
-        }
         cancellationToken.ThrowIfCancellationRequested();
-        if (ctx.Stopping || submission != ctx.NavigationSubmission) return;
-        await NavigateCoreAsync(route, cancellationToken, remember: !retiringDiscovery);
-    }
-
-    private Task NavigateCoreAsync(string route, CancellationToken cancellationToken, bool remember)
-    {
-        if (ctx.Stopping) return Task.CompletedTask;
-        if (route != ctx.CurrentRoute) Catalog.RetireDailyStyleEditor();
-        Catalog.InvalidateCatalogAction();
-        if (remember) RememberLocation();
-        if (route == "catalog-discovery") return Discovery.LoadDiscoveryAsync(false, cancellationToken);
-        if (route == "catalog-search") return Search.RestoreSearchAsync(cancellationToken);
-        if (route.StartsWith("search-local/", StringComparison.Ordinal))
+        if (stopping) return;
+        DeactivateContent(); CurrentRoute = route; Presentation.Page.ShowRoute(route);
+        if (route == "catalog-home") await Home.ActivateAsync();
+        else if (route == "catalog-discovery") await Discovery.ActivateAsync();
+        else if (route == "catalog-channels") await Explore.ActivateAsync();
+        else if (route.StartsWith("catalog-channel/", StringComparison.Ordinal)) await Explore.ActivateAsync(Uri.UnescapeDataString(route[16..]));
+        else if (route.StartsWith("catalog-target/", StringComparison.Ordinal))
+            await OpenDetailCoreAsync(JsonSerializer.Deserialize<CatalogTarget>(Uri.UnescapeDataString(route[15..]))!);
+        else if (route.StartsWith("catalog-playlist/", StringComparison.Ordinal))
         {
-            string query = Uri.UnescapeDataString(route[13..]);
-            if (query.Length < 1 || query.Any(char.IsControl))
-                throw new ArgumentException("Invalid search route", nameof(route));
-            var target = new MusicLocation("search", query);
-            return LoadAsync(ctx.Locations.GetValueOrDefault(target.Key) ?? target, cancellationToken, publishStatus: false);
+            var parts = route[17..].Split('/', 2);
+            Detail.Activate(); await Detail.OpenAsync(new("playlist", parts[0], "歌单", new(Id: Uri.UnescapeDataString(parts[1]))));
         }
-        if (MusicCatalogController.IsCatalogRoute(route))
-            return Catalog.CatalogNavigateAsync(route, cancellationToken);
-        if (route is not ("favorites" or "history" or "archives") &&
-            !(route.StartsWith("playlist/", StringComparison.Ordinal) && route.Length > 9))
-            throw new ArgumentException("Unknown music route", nameof(route));
-        return LoadAsync(ctx.Locations.GetValueOrDefault(route) ?? new(route), cancellationToken, publishStatus: false);
-    }
-
-    public string CaptureNavigationLocation() => ctx.CurrentRoute switch
-    {
-        "search" => "search-local/" + Uri.EscapeDataString(ctx.CurrentLocation.Query),
-        "catalog-search" => "catalog-search/" + Uri.EscapeDataString(Search.SearchKeyword),
-        _ => ctx.CurrentRoute
-    };
-
-    public async Task RestoreNavigationAsync(string navigationLocation, CancellationToken token)
-    {
-        if (ctx.Stopping) return;
-        token.ThrowIfCancellationRequested();
-        bool local = navigationLocation.StartsWith("search-local/", StringComparison.Ordinal);
-        bool online = navigationLocation.StartsWith("catalog-search/", StringComparison.Ordinal);
-        if (!local && !online) { await NavigateAsync(navigationLocation, token); return; }
-        string encoded = navigationLocation[(local ? 13 : 15)..];
-        string query = Uri.UnescapeDataString(encoded);
-        if (query.Length < 1 || query.Any(char.IsControl))
-            throw new ArgumentException("Invalid search location", nameof(navigationLocation));
-        if (local) { await NavigateAsync("search-local/" + Uri.EscapeDataString(query), token); return; }
-        ctx.RetireOperationStatus();
-        Catalog.InvalidateCatalogAction();
-        RememberLocation();
-        long submission = ++ctx.NavigationSubmission;
-        if (Discovery.IsDiscovery || Discovery.HasActiveRequest) await Discovery.RetireDiscoveryPageAsync();
-        token.ThrowIfCancellationRequested();
-        if (ctx.Stopping || submission != ctx.NavigationSubmission) return;
-        if (Search.HasSearchSession && Search.SearchKeyword == query && Search.SearchAccountEpoch == Accounts.AccountEpoch)
+        else if (route.StartsWith("catalog-", StringComparison.Ordinal))
         {
-            await Search.RestoreSearchAsync(token);
-            return;
+            var source = await Preferences.GetCatalogSourceAsync(cancellationToken);
+            await OpenDetailCoreAsync(MusicCatalogDispatcher.Target(route == "catalog-personal" ? "personalPlaylists" : route[8..], source.Platform, "音乐", CatalogTargetParams.Empty));
         }
-        await Search.BeginSearchAsync(query, token);
+        else await Library.ActivateAsync(route.StartsWith("search-local/", StringComparison.Ordinal)
+            ? new("search", Uri.UnescapeDataString(route[13..])) : new(route));
+        optionalReads.IsActive = Home.IsActive || Explore.IsActive;
+        RaisePropertyChanged(nameof(CurrentRoute));
     }
-
-    public async Task SearchAsync(string query, CancellationToken cancellationToken)
+    public string CaptureNavigationLocation() => JsonSerializer.Serialize(new MusicNavigationLocation(CurrentRoute,
+        Library.IsActive ? Library.Location with { Selected = Library.SelectedSong?.Id } : null,
+        Detail.IsActive ? Detail.Target : null, Presentation.Page.CaptureScroll()));
+    public async Task RestoreNavigationAsync(string location, CancellationToken cancellationToken)
     {
-        if (ctx.Stopping) return;
-        ctx.RetireOperationStatus();
-        long submission = ++ctx.SearchSubmission;
-        Catalog.InvalidateCatalogAction();
-        RememberLocation();
-        query = query.Trim();
-        if (query.Length == 0)
+        var target = JsonSerializer.Deserialize<MusicNavigationLocation>(location)!;
+        cancellationToken.ThrowIfCancellationRequested();
+        if (target.Detail is { } detail) await OpenDetailCoreAsync(detail);
+        else if (target.Library is { } library)
         {
-            if (Catalog.IsCatalogPage) await NavigateAsync("catalog-discovery", cancellationToken);
-            return;
+            DeactivateContent(); CurrentRoute = target.Route; Presentation.Page.ShowRoute(CurrentRoute);
+            await Library.ActivateAsync(library);
         }
-        if (query.Any(char.IsControl)) throw new ArgumentException("Invalid query", nameof(query));
-        bool online = Catalog.IsCatalogPage;
-        long pageGeneration = ctx.LoadGeneration;
-        long navigation = ctx.NavigationSubmission;
-        if (Discovery.IsDiscovery || Discovery.HasActiveRequest) await Discovery.RetireDiscoveryPageAsync();
-        if (ctx.Stopping || submission != ctx.SearchSubmission || pageGeneration != ctx.LoadGeneration || navigation != ctx.NavigationSubmission) return;
-        string historyKind = online ? (Search.SearchKindLabel == "歌单" ? "playlists" : "songs") : "local";
-        await Settings.RecordSearchHistory(query, historyKind, cancellationToken);
-        if (ctx.Stopping || submission != ctx.SearchSubmission || pageGeneration != ctx.LoadGeneration || navigation != ctx.NavigationSubmission) return;
-        if (online) { await Search.BeginSearchAsync(query, cancellationToken); return; }
-        var target = new MusicLocation("search", query);
-        await LoadAsync(ctx.Locations.GetValueOrDefault(target.Key) ?? target, cancellationToken, publishStatus: false);
+        else await NavigateAsync(target.Route, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        Presentation.Page.RestoreScroll(target.Scroll);
+        RaisePropertyChanged(nameof(CurrentRoute));
     }
-
-    public async Task SearchOnlineAsync(string query, CancellationToken token)
+    public Task LeaveNavigationAsync() { DeactivateContent(); return Task.CompletedTask; }
+    public Task SearchAsync(string query, CancellationToken token) => SearchOnlineAsync(query, token);
+    public Func<string, string, Task>? OpenSearch { get; set; }
+    public Task SearchOnlineAsync(string query, CancellationToken token) { token.ThrowIfCancellationRequested(); return OpenSearch!(query, "overview"); }
+    private Task RequestNavigationAsync(string route)
     {
-        if (ctx.Stopping) return;
-        query = query.Trim();
-        if (query.Length < 1 || query.Any(char.IsControl))
-            throw new ArgumentException("Invalid query", nameof(query));
-        ctx.RetireOperationStatus();
-        Catalog.InvalidateCatalogAction();
-        RememberLocation();
-        long submission = ++ctx.SearchSubmission;
-        long pageGeneration = ctx.LoadGeneration;
-        long navigation = ctx.NavigationSubmission;
-        if (Discovery.IsDiscovery || Discovery.HasActiveRequest) await Discovery.RetireDiscoveryPageAsync();
-        token.ThrowIfCancellationRequested();
-        if (ctx.Stopping || submission != ctx.SearchSubmission || pageGeneration != ctx.LoadGeneration || navigation != ctx.NavigationSubmission) return;
-        await Settings.RecordSearchHistory(query, Search.SearchKindLabel == "歌单" ? "playlists" : "songs", token);
-        token.ThrowIfCancellationRequested();
-        if (ctx.Stopping || submission != ctx.SearchSubmission || pageGeneration != ctx.LoadGeneration || navigation != ctx.NavigationSubmission) return;
-        if (Search.HasSearchSession && Search.SearchKeyword == query && Search.SearchAccountEpoch == Accounts.AccountEpoch)
-        {
-            await Search.RestoreSearchAsync(token);
-            await Search.OpenSearchTabAsync(MusicSearchController.SearchOverview);
-            return;
-        }
-        await Search.BeginSearchAsync(query, token, overview: true);
+        if (NavigationRequested is { } handler) { handler(this, new(route)); return Task.CompletedTask; }
+        return NavigateAsync(route, default);
     }
-
-    internal Task LoadUiAsync(MusicLocation target) => Library.LoadUiAsync(target);
-
-    internal Task LoadAsync(MusicLocation target, CancellationToken cancellationToken, int retry = 0,
-        bool publishStatus = true) =>
-        Library.LoadAsync(target, cancellationToken, retry, publishStatus);
+    Task IMusicContentActions.NavigateAsync(string route) => RequestNavigationAsync(route);
+    Task IMusicContentActions.SearchAsync(string query, string tab) => OpenSearch!(query, tab);
+    Task IMusicContentActions.PlayAsync(IReadOnlyList<MusicSongRecord> songs, int index, MusicPlayContextRecord? context,
+        MusicQueueSourceRecord? source, bool searchDirect) => play.PlayAsync(songs, index, context, source);
+    Task IMusicContentActions.AppendAsync(IReadOnlyList<MusicSongRecord> songs, MusicPlayContextRecord? context) => play.EnqueueAsync(songs, true, context);
+    async Task IMusicContentActions.RestoreQueueAsync(MusicHistoryPlaylistRecord archive)
+    {
+        var current = await Application.Queue.ReadQueueAsync();
+        var restored = await Application.Queue.SaveQueueAsync(current with { CurrentId = archive.CurrentId,
+            Source = archive.Source, Entries = archive.Entries, Priority = archive.Priority }, current.Revision);
+        await Playback.RestoreQueueAsync(restored); await OpenPlayQueueAsync();
+    }
+    async Task<IReadOnlyList<MusicSongRecord>> IMusicContentActions.SelectLocalSongsAsync()
+    {
+        var selected = await MusicDialogs.SelectAudioFilesAsync(Presentation.Page);
+        if (selected is null) return [];
+        var files = await localFiles.GrantAsync(selected);
+        return await Application.Songs.AdoptSongsAsync(files.Select(file => NativeMusicSong.CreateLocal(file.Id, file.Title)).ToArray());
+    }
+    async Task IMusicContentActions.RecommendAsync(CatalogTarget target, MusicCatalogCard? card)
+    {
+        var p = target.Params;
+        await recommendations.StartAsync(new(target.Operation, target.Platform, p.Mode, p.Submode, p.RuleId, p.TabTagId,
+            p.SourceIds, p.SourceType, p.Entry, p.SongId, p.PlaylistId, p.SeedEntryId, Restore: p.Restore, Continue: p.Continue ?? true));
+    }
+    Task IMusicContentActions.OpenAsync(CatalogTarget target) =>
+        RequestNavigationAsync("catalog-target/" + Uri.EscapeDataString(JsonSerializer.Serialize(target)));
+    private async Task OpenDetailCoreAsync(CatalogTarget target)
+    {
+        DeactivateContent(); Detail.Activate();
+        CurrentRoute = target.Operation == "playlist" ? "catalog-playlist/" + target.Platform + "/" + Uri.EscapeDataString(target.Params.Id!) :
+            "catalog-" + (target.Operation == "personalPlaylists" ? "personal" : target.Operation);
+        Presentation.Page.ShowRoute(CurrentRoute); await Detail.OpenAsync(target);
+    }
+    Task<MusicVipPageSnapshot> IMusicVipActions.ReadAsync() => Application.VipPage.ReadVipPageAsync();
+    async Task<MusicVipPageSnapshot> IMusicVipActions.SignAsync(MusicVipPageSnapshot snapshot)
+    {
+        await Application.VipPage.SignVipPageAsync(snapshot.Generation);
+        return await Application.VipPage.ReadVipPageAsync();
+    }
 }

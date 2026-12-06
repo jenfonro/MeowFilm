@@ -10,7 +10,8 @@ public sealed partial class MusicCatalogCardTemplates : ResourceDictionary
     internal static MusicCatalogCardTemplates Shared => shared ??= new();
 
     public MusicCatalogCardTemplates() => InitializeComponent();
-    internal DataTemplate GetCardTemplate(MusicCatalogCardLayout layout) => (DataTemplate)this[layout + "Template"];
+    internal DataTemplate GetCardTemplate(MusicCatalogCardLayout layout) => layout == MusicCatalogCardLayout.Entry
+        ? (DataTemplate)this["EntryTemplate"] : (DataTemplate)this[layout + "Template"];
     internal ItemsPanelTemplate GetPanelTemplate(string key) => (ItemsPanelTemplate)this[key];
 
     private static MusicCatalogCardView? FindCard(object sender)

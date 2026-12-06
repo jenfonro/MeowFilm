@@ -6,25 +6,52 @@ namespace MeowFilm.Capabilities;
 
 // Immutable catalog receipts remain the business/cache snapshots. A stable display
 // slot changes its receipt without replacing the mounted section and its cards.
-internal sealed class MusicCatalogSectionDisplay(MusicCatalogSection section, MusicCatalogContext? context) : INotifyPropertyChanged
+internal sealed class MusicCatalogSectionDisplay : INotifyPropertyChanged, IDisposable
 {
-    public MusicCatalogSection Section { get; private set; } = section;
-    internal MusicCatalogContext? Context { get; private set; } = context;
+    internal MusicCatalogSectionDisplay(MusicCatalogSection section, MusicCatalogContext? context)
+    { Section = section; Context = context; Observe(section); ReconcileCards(); }
+    public MusicCatalogSection Section { get; private set; }
+    internal MusicCatalogContext? Context { get; private set; }
+    public ObservableCollection<MusicCatalogCardView> Cards { get; } = [];
+    private readonly Dictionary<string, MusicCatalogCardView> retainedCards = [];
     public event PropertyChangedEventHandler? PropertyChanged;
-
+    private void Observe(MusicCatalogSection section) => section.PropertyChanged += SectionChanged;
+    private void SectionChanged(object? sender, PropertyChangedEventArgs args)
+    { if (args.PropertyName == nameof(MusicCatalogSection.Items)) ReconcileCards(); }
     internal void Update(MusicCatalogSection value)
     {
         if (ReferenceEquals(Section, value)) return;
-        Section = value;
+        Section.PropertyChanged -= SectionChanged; Section = value; Observe(value); ReconcileCards();
         PropertyChanged?.Invoke(this, new(nameof(Section)));
     }
-
     internal void UpdateContext(MusicCatalogContext? value)
     {
         if (ReferenceEquals(Context, value)) return;
-        Context = value;
+        Context = value; foreach (var card in retainedCards.Values) card.AttachContext(value);
         PropertyChanged?.Invoke(this, new(nameof(Context)));
     }
+    private void ReconcileCards()
+    {
+        var incoming = Section.Items;
+        var keys = incoming.Select(card => card.Key).ToHashSet(StringComparer.Ordinal);
+        var identities = incoming.Concat(Section.Tabs?.SelectMany(tab => tab.Items) ?? []).Select(card => card.Key).ToHashSet(StringComparer.Ordinal);
+        foreach (var key in retainedCards.Keys.Where(key => !identities.Contains(key)).ToArray()) { retainedCards[key].AttachContext(null); retainedCards.Remove(key); }
+        for (int index = Cards.Count - 1; index >= 0; index--)
+            if (Cards[index].Card is not { } card || !keys.Contains(card.Key)) Cards.RemoveAt(index);
+        for (int index = 0; index < incoming.Count; index++)
+        {
+            var card = incoming[index];
+            int found = index;
+            while (found < Cards.Count && Cards[found].Card?.Key != card.Key) found++;
+            if (found == Cards.Count)
+            {
+                if (!retainedCards.TryGetValue(card.Key, out var view)) retainedCards[card.Key] = view = new MusicCatalogCardView();
+                view.AttachContext(Context); view.UpdateCard(card); Cards.Insert(index, view);
+            }
+            else { if (found != index) Cards.Move(found, index); if (Cards[index].Card is not { } previous || !MusicContentController.SameCard(previous, card)) Cards[index].UpdateCard(card); }
+        }
+    }
+    public void Dispose() { Section.PropertyChanged -= SectionChanged; foreach (var card in retainedCards.Values) card.AttachContext(null); retainedCards.Clear(); }
 }
 
 internal sealed class MusicCatalogSectionDisplayCollection : IDisposable
@@ -59,7 +86,7 @@ internal sealed class MusicCatalogSectionDisplayCollection : IDisposable
     {
         int count = source?.Count ?? 0;
         for (int index = Items.Count - 1; index >= 0; index--)
-            if (source?.Any(section => SameSection(Items[index].Section, section)) != true) Items.RemoveAt(index);
+            if (source?.Any(section => SameSection(Items[index].Section, section)) != true) { Items[index].Dispose(); Items.RemoveAt(index); }
         for (int index = 0; index < count; index++)
         {
             var section = source![index];
@@ -73,8 +100,8 @@ internal sealed class MusicCatalogSectionDisplayCollection : IDisposable
                 Items[index].UpdateContext(context);
             }
         }
-        while (Items.Count > count) Items.RemoveAt(Items.Count - 1);
+        while (Items.Count > count) { Items[^1].Dispose(); Items.RemoveAt(Items.Count - 1); }
     }
 
-    public void Dispose() { if (source is not null) source.CollectionChanged -= Changed; source = null; }
+    public void Dispose() { if (source is not null) source.CollectionChanged -= Changed; source = null; foreach (var item in Items) item.Dispose(); }
 }

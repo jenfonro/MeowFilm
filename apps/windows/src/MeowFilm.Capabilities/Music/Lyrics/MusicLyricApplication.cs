@@ -1,328 +1,87 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
 using MeowFilm.Capabilities.Library;
 using MeowFilm.Capabilities.Platforms;
+using MeowFilm.Capabilities.PlaybackCache;
 using MeowFilm.Capabilities.Scripting;
 
 namespace MeowFilm.Capabilities;
 
-/// <summary>
-/// Native metadata orchestration. Platform priority is independent of the audio
-/// delivery source. Enabled scripts are tried in installation order for exact
-/// WY/KW/MG recordings after the available native protocol returns no lyrics.
-/// </summary>
-internal sealed class MusicLyricApplication(
-    MusicLibraryOwner library, MusicPlatformClient platform, MusicScriptOwner scripts) : IAsyncDisposable
+/// <summary>Coalesces semantic lyric reads; caller visibility never cancels an admitted short request.</summary>
+internal sealed class MusicLyricApplication(MusicPreferencesService preferences, MusicLocalLyricsService local,
+    MusicLyricsCache cache, MusicPlatformClient platform, MusicScriptOwner scripts) : IAsyncDisposable
 {
-    public const int ContractVersion = 3;
-    private sealed record OfficialLyricRequest(string Platform, string RecordingId,
-        double DurationSeconds = 0, string? AlbumAudioId = null);
-    private readonly object gate = new();
-    private readonly Dictionary<string, long> epochs = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, Pending> pending = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, ScriptRead> scriptReads = new(StringComparer.Ordinal);
-    private readonly HashSet<Task> operations = [];
-    private readonly CancellationTokenSource lifetime = new();
-    private long policyEpoch;
+    private readonly ConcurrentDictionary<(string Song, string Policy), Lazy<Task<MusicLyricLookupResult>>> reads = new();
     private bool closed;
-    private Task? disposal;
-
-    private sealed class Pending(string key, OfficialLyricRequest request, long epoch, CancellationToken lifetime)
+    internal async Task<MusicLyricLookupResult> LookupAsync(MusicSongRecord song, string? sourceKey = null,
+        CancellationToken cancellationToken = default)
     {
-        internal string Key = key;
-        internal OfficialLyricRequest Request = request;
-        internal long Epoch = epoch;
-        internal CancellationTokenSource Cancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
-        internal TaskCompletionSource<MusicLyricLookupResult?> Result = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        internal Task Work = Task.CompletedTask;
-        internal Task? Cancelling;
-        internal void Cancel() => Cancelling ??= Cancellation.CancelAsync();
-    }
-
-    private sealed class ScriptRead(string platform, CancellationToken lifetime) : IDisposable
-    {
-        internal readonly string Platform = platform;
-        internal readonly CancellationTokenSource Cancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
-        internal Task<MusicLyricLookupResult> Work = null!;
-        internal Task? Cancelling;
-        internal void Cancel() => Cancelling ??= Cancellation.CancelAsync();
-        public void Dispose() => Cancellation.Dispose();
-    }
-
-    public async Task<MusicLyricLookupResult> LookupAsync(MusicSongRecord song, string? sourceKey = null, CancellationToken cancellationToken = default)
-    {
-        try
+        MusicRules.Require(!closed, "CLOSED");
+        var online = await preferences.GetOnlineSettingsAsync(cancellationToken);
+        var policy = await preferences.GetMetadataPolicyAsync(cancellationToken);
+        if (!online.LyricsEnabled) return new("disabled", []);
+        if (sourceKey is null)
         {
-            long policy;
-            lock (gate) { MusicRules.Require(!closed, "CLOSED"); policy = policyEpoch; }
-            var settings = await library.GetOnlineSettingsAsync(cancellationToken).ConfigureAwait(false);
-            CheckPolicy(policy);
-            if (!settings.LyricsEnabled) return new MusicLyricLookupResult("disabled", []);
-            var metadata = await library.GetMetadataPolicyAsync(cancellationToken).ConfigureAwait(false);
-            CheckPolicy(policy);
-            var enabled = metadata.Enabled.ToHashSet(StringComparer.Ordinal);
-            cancellationToken.ThrowIfCancellationRequested();
-            lock (gate) MusicRules.Require(!closed, "CLOSED");
-            var rows = song.Sources;
-            if (sourceKey is not null)
+            var imported = await local.GetLocalLyricsAsync(song, cancellationToken);
+            if (imported.State == "local") return imported;
+        }
+        var sources = await scripts.ListSourcesAsync(cancellationToken);
+        string signature = MusicRules.CanonicalArray(MusicRules.CanonicalArray(policy.Platforms), MusicRules.CanonicalArray(policy.Enabled),
+            MusicRules.CanonicalArray(sources.Items.Where(item => item.Enabled)
+                .Select(item => MusicRules.CanonicalArray(item.InstallationId, item.ExecutionHash)).ToArray()),
+            sourceKey ?? "", MusicRules.CanonicalArray(song.Sources.Select(item => item.SourceKey).ToArray()));
+        var key = (song.SongId, signature);
+        var entry = reads.GetOrAdd(key, _ => new(() => ReadAsync(song, policy, sourceKey, sources), LazyThreadSafetyMode.ExecutionAndPublication));
+        try { return await entry.Value.WaitAsync(cancellationToken); }
+        finally { if (entry.IsValueCreated && entry.Value.IsCompleted) reads.TryRemove(new KeyValuePair<(string, string), Lazy<Task<MusicLyricLookupResult>>>(key, entry)); }
+    }
+    private async Task<MusicLyricLookupResult> ReadAsync(MusicSongRecord song, MusicMetadataPolicyRecord policy, string? selected, MusicScriptSourceSnapshot sources)
+    {
+        var ordered = policy.Platforms.Concat(policy.Enabled.Except(policy.Platforms)).Where(policy.Enabled.Contains)
+            .SelectMany(name => song.Sources.Where(item => item.Platform == name && (selected is null || item.SourceKey == selected))).ToArray();
+        if (await cache.ReadAsync(song.SongId) is { } cached && ordered.FirstOrDefault()?.SourceKey == cached.SourceKey)
+            return new("ready", cached.Lines.Select(line => new MusicLyricLineRecord(line.TimeSec, line.Text, line.Translation,
+                line.Romanization, line.EndSec, line.Words?.Select(word => new MusicLyricWordRecord(word.TimeSec, word.Text, word.DurationSec, word.OffsetSec)).ToArray() ?? [])).ToArray(), cached.SourceKey);
+        var installations = sources;
+        foreach (var row in ordered)
+        {
+            MusicLyricLineRecord[] lines = [];
+            if (row.Platform is "wy" or "tx" or "kg")
             {
-                rows = rows.Where(row => row.SourceKey == sourceKey).ToArray();
-                MusicRules.Require(rows.Length == 1, "TARGET_CHANGED");
-                if (!enabled.Contains(rows[0].Platform)) return new MusicLyricLookupResult("disabled", []);
+                string id = row.Platform == "kg" ? row.Hash!.ToUpperInvariant() : row.Platform == "tx" ? row.SongMid! : NativeMusicSong.InfoId(row);
+                var album = StorageValueJson.Field(row.WireExtras, "albumAudioId");
+                var value = await platform.ReadAsync(row.Platform, "lyrics", new { id, musicInfo = new
+                { songmid = id, hash = row.Hash, albumAudioId = album is null ? null : StorageValueJson.ScalarText(album) } }, CancellationToken.None);
+                lines = MusicLyricTiming.ParseLinesRecord(value.GetProperty("text").GetString()!, value.GetProperty("translation").GetString()!,
+                    row.Duration ?? song.Duration ?? 0, value.GetProperty("romanization").GetString()!);
             }
-            else
+            if (lines.Length == 0 && row.Platform is ("wy" or "kw" or "mg"))
             {
-                var local = await library.GetLocalLyricsAsync(song, cancellationToken).ConfigureAwait(false);
-                CheckPolicy(policy);
-                if (local.State is "local" or "disabled")
-                    return local;
-                rows = metadata.Platforms.Concat(metadata.Enabled.Except(metadata.Platforms))
-                    .Where(enabled.Contains).SelectMany(platform =>
-                    rows.Where(row => row.Platform == platform)
-                        .OrderBy(row => row.SourceKey, StringComparer.Ordinal).Take(2)).ToArray();
-                if (enabled.Count == 0 || rows.Length == 0 && song.Sources.Length > 0)
-                    return new MusicLyricLookupResult("disabled", []);
-            }
-            MusicScriptSourceSnapshot? installations = null;
-            foreach (var row in rows)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                string platform = MusicRules.RequireId(row.Platform), rowSourceKey = row.SourceKey;
-                long epoch;
-                lock (gate) { CheckPolicy(policy); epoch = epochs.GetValueOrDefault(platform); }
-                if (platform is "wy" or "tx" or "kg")
+                foreach (var installation in installations.Items.Where(item => item.Enabled))
                 {
-                    var id = platform switch
-                    {
-                        "tx" => row.SongMid ?? "",
-                        "kg" => (row.Hash ?? "").ToUpperInvariant(),
-                        _ => NativeMusicSong.InfoId(row)
-                    };
-                    double duration = row.Duration is { } d && d > 0 ? d : song.Duration ?? 0;
-                    var albumAudioVal = StorageValueJson.Field(row.WireExtras, "albumAudioId");
-                    string? albumAudioId = albumAudioVal is null ? null : StorageValueJson.ScalarText(albumAudioVal);
-                    var request = new OfficialLyricRequest(platform, id, duration, albumAudioId);
-                    var value = await ReadOfficial(request, cancellationToken).ConfigureAwait(false);
-                    CheckEpoch(policy, platform, epoch);
-                    if (value is { } found) return found with { SourceKey = rowSourceKey };
-                }
-                if (platform is not ("wy" or "kw" or "mg")) continue;
-                if (installations is null)
-                {
-                    var listed = await scripts.ListSourcesAsync(cancellationToken).ConfigureAwait(false);
-                    cancellationToken.ThrowIfCancellationRequested();
-                    CheckEpoch(policy, platform, epoch);
-                    installations = listed;
-                }
-                foreach (var installation in installations.Items)
-                {
-                    if (!installation.Enabled) continue;
-                    cancellationToken.ThrowIfCancellationRequested();
-                    CheckEpoch(policy, platform, epoch);
-                    string id = installation.InstallationId;
-                    if (installation.Capabilities is { } capabilities &&
-                        !(capabilities.TryGetValue(platform, out var site) && site.SupportsAction("lyric")))
-                        continue;
-                    MusicLyricLookupResult result;
-                    try
-                    {
-                        result = await ReadScriptAsync(id, platform, song, rowSourceKey, policy, epoch, cancellationToken).ConfigureAwait(false);
-                    }
-                    catch (MusicLibraryException error) when (error.Code == "CAPABILITY_UNAVAILABLE")
-                    {
-                        continue;
-                    }
-                    cancellationToken.ThrowIfCancellationRequested();
-                    CheckEpoch(policy, platform, epoch);
-                    if (result.Lines.Length > 0) return result with { SourceKey = rowSourceKey };
+                    if (installation.Capabilities is { } caps && (!caps.TryGetValue(row.Platform, out var capability) || !capability.SupportsAction("lyric"))) continue;
+                    var value = await scripts.InvokeLyricsAsync(installation.InstallationId, row.Platform, song, row.SourceKey);
+                    string Text(string field) => value.TryGetProperty(field, out var text) ? text.GetString()! : "";
+                    lines = value.ValueKind == JsonValueKind.String
+                        ? MusicLyricTiming.ParseLinesRecord(value.GetString()!, duration: song.Duration ?? 0)
+                        : MusicLyricTiming.ParseLinesRecord(Text("lyric"), Text("tlyric"), song.Duration ?? 0, Text("rlyric"));
+                    if (lines.Length > 0) break;
                 }
             }
-            CheckPolicy(policy);
-            return new MusicLyricLookupResult("none", []);
+            if (lines.Length == 0) continue;
+            await cache.SaveAsync(song.SongId, row.SourceKey, lines.Select(line => new CachedLyricLine(line.TimeSec, line.Text,
+                line.Translation, line.Romanization, line.EndSec, line.Words.Select(word => new CachedLyricWord(word.TimeSec,
+                    word.Text, word.DurationSec, word.OffsetSec)).ToArray())).ToArray());
+            return new("ready", lines, row.SourceKey);
         }
-        catch (System.Text.RegularExpressions.RegexMatchTimeoutException) { throw new MusicLibraryException("INVALID_LYRIC_RESPONSE"); }
+        return new("none", []);
     }
-
-    private void CheckPolicy(long expected)
+    internal object GetCacheStats() => new { inFlightCount = reads.Count, closed };
+    internal async Task InvalidateAsync(string? platform = null)
     {
-        lock (gate)
-        {
-            MusicRules.Require(!closed, "CLOSED");
-            MusicRules.Require(expected == policyEpoch, "STALE_SESSION");
-        }
+        await DrainAsync();
+        await cache.ClearAllAsync();
     }
-
-    private void CheckEpoch(long policy, string platform, long expected)
-    {
-        lock (gate)
-        {
-            CheckPolicy(policy);
-            MusicRules.Require(expected == epochs.GetValueOrDefault(platform), "STALE_SESSION");
-        }
-    }
-
-    private Task<MusicLyricLookupResult> ReadScriptAsync(string installationId, string platform, MusicSongRecord song, string sourceKey,
-        long policy, long epoch, CancellationToken token)
-    {
-        token.ThrowIfCancellationRequested();
-        var key = $"{installationId}\0{platform}\0{song.SongId}\0{sourceKey}\0{policy}\0{epoch}";
-        ScriptRead entry;
-        lock (gate)
-        {
-            CheckEpoch(policy, platform, epoch);
-            if (!scriptReads.TryGetValue(key, out entry!))
-            {
-                entry = new(platform, lifetime.Token);
-                scriptReads.Add(key, entry);
-                entry.Work = CompleteScriptAsync(entry);
-                operations.Add(entry.Work); _ = Observe(entry.Work);
-            }
-        }
-        return entry.Work.WaitAsync(token);
-
-        async Task<MusicLyricLookupResult> CompleteScriptAsync(ScriptRead read)
-        {
-            await Task.Yield();
-            try
-            {
-                var reply = await scripts.FetchOnlineLyricsAsync(installationId, platform, song, sourceKey, read.Cancellation.Token).ConfigureAwait(false);
-                CheckEpoch(policy, platform, epoch);
-                read.Cancellation.Token.ThrowIfCancellationRequested();
-                return reply;
-            }
-            catch (OperationCanceledException) { CheckEpoch(policy, platform, epoch); throw; }
-            finally
-            {
-                Task? cancelling;
-                lock (gate)
-                {
-                    if (scriptReads.GetValueOrDefault(key) == read) scriptReads.Remove(key);
-                    cancelling = read.Cancelling;
-                }
-                try { if (cancelling is not null) await cancelling.ConfigureAwait(false); }
-                finally { read.Dispose(); }
-            }
-        }
-    }
-
-    private async Task<MusicLyricLookupResult?> ReadOfficial(OfficialLyricRequest request, CancellationToken token)
-    {
-        Pending entry;
-        lock (gate)
-        {
-            MusicRules.Require(!closed, "CLOSED");
-            var epoch = epochs.GetValueOrDefault(request.Platform);
-            var key = $"{request.Platform}\0{request.RecordingId}\0{request.DurationSeconds:R}\0{request.AlbumAudioId}\0{epoch}";
-            if (!pending.TryGetValue(key, out entry!))
-            {
-                entry = new(key, request, epoch, lifetime.Token);
-                pending.Add(key, entry);
-                _ = entry.Result.Task.ContinueWith(t => { _ = t.Exception; }, CancellationToken.None,
-                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-                entry.Work = Complete(entry);
-                operations.Add(entry.Work); _ = Observe(entry.Work);
-            }
-        }
-        return await entry.Result.Task.WaitAsync(token).ConfigureAwait(false);
-    }
-
-    private async Task Observe(Task task)
-    {
-        try { await task.ConfigureAwait(false); }
-        catch { }
-        finally { lock (gate) operations.Remove(task); }
-    }
-
-    private async Task Complete(Pending entry)
-    {
-        await Task.Yield();
-        try
-        {
-            var token = entry.Cancellation.Token;
-            var value = await platform.ReadAsync(entry.Request.Platform, "lyrics", new
-            {
-                id = entry.Request.RecordingId,
-                musicInfo = new
-                {
-                    songmid = entry.Request.RecordingId,
-                    duration = entry.Request.DurationSeconds,
-                    albumAudioId = entry.Request.AlbumAudioId
-                }
-            }, token).ConfigureAwait(false);
-            token.ThrowIfCancellationRequested();
-            MusicLyricLookupResult? result = null;
-            string text = value.GetProperty("text").GetString()!;
-            if (text.Length > 0)
-            {
-                var lines = MusicLyricTiming.ParseLinesRecord(text,
-                    value.GetProperty("translation").GetString()!,
-                    entry.Request.DurationSeconds,
-                    value.GetProperty("romanization").GetString()!);
-                if (lines.Length > 0)
-                    result = new MusicLyricLookupResult("ready", lines);
-            }
-            lock (gate)
-            {
-                token.ThrowIfCancellationRequested();
-                MusicRules.Require(!closed && entry.Epoch == epochs.GetValueOrDefault(entry.Request.Platform), "STALE_SESSION");
-                entry.Result.TrySetResult(result);
-            }
-        }
-        catch (OperationCanceledException) { entry.Result.TrySetCanceled(); }
-        catch (Exception error) { entry.Result.TrySetException(error); }
-        finally
-        {
-            Task? cancelled;
-            lock (gate)
-            {
-                if (pending.TryGetValue(entry.Key, out var current) && ReferenceEquals(current, entry))
-                    pending.Remove(entry.Key);
-                cancelled = entry.Cancelling;
-            }
-            try { if (cancelled is not null) await cancelled.ConfigureAwait(false); }
-            finally { entry.Cancellation.Dispose(); }
-        }
-    }
-
-    internal object GetCacheStats()
-    {
-        lock (gate) return new { inFlightCount = pending.Count + scriptReads.Count, closed };
-    }
-
-    public void Invalidate(string? platform = null)
-    {
-        lock (gate)
-        {
-            if (platform is null) policyEpoch = checked(policyEpoch + 1);
-            foreach (var key in platform is null ? new[] { "wy", "tx", "kg", "kw", "mg" } : new[] { platform })
-                epochs[key] = checked(epochs.GetValueOrDefault(key) + 1);
-            foreach (var item in pending.Where(pair => platform is null || pair.Value.Request.Platform == platform).ToArray())
-            { pending.Remove(item.Key); item.Value.Cancel(); }
-            foreach (var item in scriptReads.Where(pair => platform is null || pair.Value.Platform == platform).ToArray())
-            { scriptReads.Remove(item.Key); item.Value.Cancel(); }
-        }
-    }
-
-    public ValueTask DisposeAsync()
-    {
-        lock (gate)
-        {
-            if (disposal is not null) return new(disposal);
-            closed = true;
-            return new(disposal = Close());
-        }
-    }
-
-    internal async Task DrainAsync()
-    {
-        Task[] active; lock (gate) active = operations.ToArray();
-        try { await Task.WhenAll(active).ConfigureAwait(false); }
-        catch { }
-    }
-
-    private async Task Close()
-    {
-        await Task.Yield();
-        await lifetime.CancelAsync().ConfigureAwait(false);
-        try { await DrainAsync().ConfigureAwait(false); }
-        finally { lifetime.Dispose(); }
-    }
+    internal Task DrainAsync() => Task.WhenAll(reads.Values.Where(item => item.IsValueCreated).Select(item => item.Value));
+    public async ValueTask DisposeAsync() { closed = true; await DrainAsync(); }
 }

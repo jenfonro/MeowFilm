@@ -31,6 +31,7 @@ public sealed unsafe class ArtworkPixels
     public int PixelWidth { get; }
     public int PixelHeight { get; }
     internal long Cost => byteCount;
+    public Color PaletteColor => Palettes.Palette;
     internal (Color Raw, Color Palette, Color Top, bool HasTopPalette) Palettes { get; }
 
     internal ArtworkPixels(int width, int height, IntPtr ownedNativePixels, int byteCount)

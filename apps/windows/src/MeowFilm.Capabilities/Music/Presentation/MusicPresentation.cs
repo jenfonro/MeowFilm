@@ -1,132 +1,58 @@
 using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Media.Animation;
-using Windows.UI;
-using MeowFilm.Threading;
 using MeowFilm.Desktop;
 using MeowFilm.Desktop.Artwork;
 
 namespace MeowFilm.Capabilities;
 
-// Visual instances and their resources belong to the presentation session, not to
-// a content page. Reading/restoring application state never constructs a view.
-internal sealed class MusicPresentation
+internal sealed class MusicPresentation(MusicCapability module)
 {
-    private readonly MusicCapability module;
     private MusicView? page;
     private MusicSettingsView? settings;
     private MusicAppearanceView? appearance;
-    private MusicHomeSourceSettingsView? homeSourceSettings;
-    private MusicCacheSettingsView? cacheSettings;
+    private MusicCacheSettingsView? cache;
     private MusicPlayerView? player;
     private MusicPlayerDetailView? detail;
     private MusicQueueView? queue;
-    private Brush playerSample = DesktopVisual.Brush("#696969");
-    private double scroll;
-    private bool restorePending;
-
-    internal MusicPresentation(MusicCapability module)
+    private Microsoft.UI.Xaml.Controls.ContentControl? playerHost;
+    private DesktopNavigationGroupAction? createPlaylist;
+    private IDisposable? pageVisibility, settingsVisibility;
+    private T WithArtwork<T>(T view) where T : FrameworkElement { ArtworkScope.SetLoader(view, module.ArtworkLoader); return view; }
+    internal DesktopNavigationGroupAction CreatePlaylistAction => createPlaylist ??= new("创建歌单", () => Page.OpenCreatePlaylistDialog(), () => module.CanEdit);
+    internal MusicView Page => page ??= CreatePage();
+    private MusicView CreatePage()
     {
-        this.module = module;
-        Dispatcher = OwnerDispatcher.Current;
-        CreatePlaylistAction = new("创建歌单", () => Page.OpenCreatePlaylistDialog(),
-            () => module.CanEdit && page?.IsPlaylistDialogOpen != true);
+        var view = WithArtwork(new MusicView(module.Library, module.Home, module.Explore,
+            module.Detail, module.Discovery, module.Application.Catalog, module.OptionalReads, CreatePlaylistAction, () => { }));
+        view.Loaded += (_, _) => pageVisibility ??= DesktopVisual.ObserveVisibility(view, module.SetContentVisible);
+        view.Unloaded += (_, _) => { if (!view.IsLoaded) { pageVisibility?.Dispose(); pageVisibility = null; module.SetContentVisible(false); } };
+        return view;
     }
-
-    internal OwnerDispatcher Dispatcher { get; }
-    private T WithArtwork<T>(T view) where T : FrameworkElement
-    { ArtworkScope.SetLoader(view, module.ArtworkLoader); return view; }
-    internal MusicView Page => page ??= WithArtwork(new MusicView(
-        module.Library, module.Catalog, module.Search, module.Discovery, module.Playback, module.Settings,
-        CreatePlaylistAction, PageLoaded));
-    internal MusicSettingsView Settings => settings ??= WithArtwork(new MusicSettingsView(module.Settings, module.Accounts));
+    internal MusicSettingsView Settings => settings ??= CreateSettings();
+    private MusicSettingsView CreateSettings()
+    {
+        var view = WithArtwork(new MusicSettingsView(module.Settings, module.Accounts));
+        view.Loaded += (_, _) => settingsVisibility ??= DesktopVisual.ObserveVisibility(view, visible =>
+        { if (visible) module.SetContentVisible(false); _ = view.SetActiveAsync(visible); });
+        view.Unloaded += (_, _) => { if (!view.IsLoaded) { settingsVisibility?.Dispose(); settingsVisibility = null; } };
+        return view;
+    }
     internal MusicAppearanceView Appearance => appearance ??= WithArtwork(new MusicAppearanceView(module.Settings));
-    internal MusicHomeSourceSettingsView HomeSourceSettings => homeSourceSettings ??= WithArtwork(new MusicHomeSourceSettingsView(module.Settings));
-    internal MusicCacheSettingsView CacheSettings => cacheSettings ??= WithArtwork(new MusicCacheSettingsView(module.Settings));
-    internal MusicPlayerView Player => player ??= WithArtwork(new MusicPlayerView(
-        module.Playback, module.Queue, module.Library, module.Lyrics, module.Settings, module.Catalog));
-    internal MusicPlayerDetailView Detail => detail ??= WithArtwork(new MusicPlayerDetailView(
-        module.Playback, module.Lyrics, module.Queue, module.Library, module.Settings, module.Catalog,
-        detailVisible => player?.SetBackgroundVisualsPaused(detailVisible)));
+    internal MusicCacheSettingsView CacheSettings => cache ??= WithArtwork(new MusicCacheSettingsView(module.Settings));
+    internal MusicPlayerView Player => player ??= WithArtwork(new MusicPlayerView(module.Playback, module.Queue, module.Lyrics, module.Application.Collections));
+    internal MusicPlayerDetailView Detail => detail ??= CreateDetail();
+    private MusicPlayerDetailView CreateDetail()
+    {
+        var view = WithArtwork(new MusicPlayerDetailView(module.Playback, module.Lyrics, Player));
+        view.PlayerReleased += released =>
+        {
+            if (playerHost is not null) playerHost.Content = released;
+        };
+        return view;
+    }
     internal MusicQueueView Queue => queue ??= WithArtwork(new MusicQueueView(module.Queue));
-    internal bool IsSettingsActive => settings is { IsLoaded: true, Visibility: Visibility.Visible };
-    internal bool IsPageActive => page is { IsLoaded: true, Visibility: Visibility.Visible };
     internal FrameworkElement ResolveModalAnchor(MusicModalAnchor anchor) => anchor switch
-    {
-        MusicModalAnchor.Page => Page,
-        MusicModalAnchor.Settings => Settings,
-        MusicModalAnchor.Player => Player,
-        _ => settings is { IsLoaded: true } s && DesktopVisual.IsVisible(s) ? s
-            : player is { IsLoaded: true } p ? p
-            : Page
-    };
-    internal DesktopNavigationGroupAction CreatePlaylistAction { get; }
-    internal Brush PlayerBackground { get; private set; } = MusicPlayerArtwork.Backdrop(DesktopVisual.Brush("#696969"));
-    internal Brush PlayerProgress { get; private set; } = MusicPlayerArtwork.Progress(DesktopVisual.Brush("#696969"));
-
-    internal XamlRoot? XamlRoot => Page.XamlRoot;
-    internal MusicDesktopLyricsWindow CreateDesktopLyricsWindow(Window owner, MusicDesktopLyricsGeometry? geometry) =>
-        new(module.Lyrics, module.Playback, module.Settings, owner, geometry);
-
-    internal double CaptureScroll() => page?.CaptureScroll() ?? scroll;
-    internal void RestoreScroll(double value)
-    {
-        scroll = value;
-        restorePending = true;
-        if (IsPageActive)
-        {
-            page!.RestoreScroll(value);
-            restorePending = false;
-        }
-    }
-    internal void PageLoaded()
-    {
-        if (!restorePending || page is null) return;
-        page.RestoreScroll(scroll);
-        restorePending = false;
-    }
-    internal void DeactivatePlayer() => player?.Deactivate();
+    { MusicModalAnchor.Settings => Settings, MusicModalAnchor.Player => Player, _ => settings is { IsLoaded: true } s && DesktopVisual.IsVisible(s) ? s : Player.IsLoaded ? Player : Page };
+    internal Task DeactivateSettingsAsync() => settings?.SetActiveAsync(false) ?? Task.CompletedTask;
+    internal void PrepareDetail() => playerHost = Player.Parent as Microsoft.UI.Xaml.Controls.ContentControl;
     internal void DeactivateDetail() => detail?.Deactivate();
-    internal void ResetSearchPresentation() => page?.ResetSearchPresentation();
-    private Color[]? backdropColors;
-    private Storyboard? backdropAnimation;
-
-    internal void RefreshAppearance(Brush sampled, bool animate = true)
-    {
-        playerSample = sampled;
-        var palette = module.Settings.PlayerPalette(sampled);
-        var next = (RadialGradientBrush)MusicPlayerArtwork.Backdrop(palette);
-        var prior = PlayerBackground as RadialGradientBrush;
-        var colors = next.GradientStops.Select(stop => stop.Color).ToArray();
-        bool colorsChanged = !(backdropColors ?? prior?.GradientStops.Select(stop => stop.Color).ToArray() ?? [])
-            .SequenceEqual(colors);
-        if (colorsChanged)
-        {
-            var visibleColors = prior?.GradientStops.Select(stop => stop.Color).ToArray();
-            backdropAnimation?.Stop(); backdropAnimation = null;
-            backdropColors = colors;
-            PlayerBackground = next;
-            if (animate && (page is not null && DesktopVisual.IsVisible(page) ||
-                player is not null && DesktopVisual.IsVisible(player) || detail is not null && DesktopVisual.IsVisible(detail)) &&
-                DesktopVisual.Animate &&
-                visibleColors is not null && visibleColors.Length == colors.Length)
-            {
-                var storyboard = new Storyboard();
-                for (int i = 0; i < next.GradientStops.Count; i++)
-                {
-                    var animation = new ColorAnimation { From = visibleColors[i], To = colors[i],
-                        Duration = TimeSpan.FromMilliseconds(300), EnableDependentAnimation = true };
-                    Storyboard.SetTarget(animation, next.GradientStops[i]); Storyboard.SetTargetProperty(animation, "Color");
-                    storyboard.Children.Add(animation);
-                }
-                backdropAnimation = storyboard;
-                storyboard.Completed += (_, _) =>
-                { if (ReferenceEquals(backdropAnimation, storyboard)) backdropAnimation = null; };
-                storyboard.Begin();
-            }
-        }
-        PlayerProgress = MusicPlayerArtwork.Progress(palette);
-        module.Playback.RefreshPlayerBackground();
-    }
-    internal void ReapplyAppearance() => RefreshAppearance(playerSample);
 }

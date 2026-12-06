@@ -38,13 +38,11 @@ public sealed class MusicLibrarySyncPlatformRow(string platform, string label) :
 public sealed class MusicLibrarySyncViewModel : INotifyPropertyChanged, IAsyncDisposable
 {
     private readonly MusicLibrarySyncService service;
-    private readonly Func<string, CancellationToken, Task<bool>>? confirmResetAccount;
     private readonly Func<bool> isClosed;
     private CancellationTokenSource? visibility;
-    private Task? active, disposal;
-    private Task retiring = Task.CompletedTask;
+    private Task? disposal;
     private bool busy, disposed;
-    private long revision, epoch;
+    private long revision;
     private string status = "", confirmation = "", confirmationToken = "", rebindPlatform = "";
 
     internal MusicLibrarySyncViewModel(
@@ -53,7 +51,6 @@ public sealed class MusicLibrarySyncViewModel : INotifyPropertyChanged, IAsyncDi
         Func<bool>? isClosed = null)
     {
         this.service = service ?? throw new ArgumentNullException(nameof(service));
-        this.confirmResetAccount = confirmResetAccount;
         this.isClosed = isClosed ?? (() => false);
     }
 
@@ -71,9 +68,8 @@ public sealed class MusicLibrarySyncViewModel : INotifyPropertyChanged, IAsyncDi
     public Task ActivateAsync(CancellationToken cancellationToken = default)
     {
         if (disposed) throw new ObjectDisposedException(nameof(MusicLibrarySyncViewModel));
-        if (visibility is not null) return active ?? Task.CompletedTask;
+        if (visibility is not null) return Task.CompletedTask;
         visibility = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        epoch++;
         Changed(nameof(IsActive));
         Changed(nameof(CanEdit));
         return RefreshStatusAsync();
@@ -137,7 +133,7 @@ public sealed class MusicLibrarySyncViewModel : INotifyPropertyChanged, IAsyncDi
             runAfterSave: false);
     }
 
-    private Task ExecuteWorkAsync(
+    private async Task ExecuteWorkAsync(
         Func<CancellationToken, Task<MusicLibrarySyncResult>> action,
         bool clearRebind,
         Func<bool>? matchesReadback,
@@ -145,103 +141,27 @@ public sealed class MusicLibrarySyncViewModel : INotifyPropertyChanged, IAsyncDi
         Func<CancellationToken, Task<MusicLibrarySyncResult>>? retryAfterRebind,
         bool runAfterSave)
     {
-        if (!CanEdit) return Task.CompletedTask;
-        long ticket = epoch;
-        var token = visibility!.Token;
-        busy = true;
-        Changed(nameof(CanEdit));
-        return active = Work();
-
-        async Task Work()
+        if (!CanEdit) return;
+        busy = true; Changed(nameof(CanEdit));
+        try
         {
-            try
+            var result = await action(CancellationToken.None);
+            Apply(result);
+            if (!result.Ok)
             {
-                var result = await action(token);
-                if (ticket != epoch || token.IsCancellationRequested) return;
-
-                if (!result.Ok && result.Code == "ACCOUNT_REBIND_REQUIRED" && rebindPlatformCandidate is not null)
-                {
+                if (result.Code == "ACCOUNT_REBIND_REQUIRED" && rebindPlatformCandidate is not null)
                     SetRebindPlatform(rebindPlatformCandidate);
-                    Apply(result);
-                    if (confirmResetAccount is not null &&
-                        await confirmResetAccount(rebindPlatformCandidate, token))
-                    {
-                        if (ticket != epoch || token.IsCancellationRequested) return;
-                        var latestBeforeReset = await service.GetStateAsync(token);
-                        if (ticket != epoch || token.IsCancellationRequested) return;
-                        Apply(latestBeforeReset);
-                        var resetResult = await service.ResetAccountAsync(rebindPlatformCandidate, revision, confirm: true, token);
-                        if (ticket != epoch || token.IsCancellationRequested) return;
-                        Apply(resetResult);
-                        if (!resetResult.Ok) return;
-                        SetRebindPlatform("");
-                        if (retryAfterRebind is not null)
-                        {
-                            result = await retryAfterRebind(token);
-                            if (ticket != epoch || token.IsCancellationRequested) return;
-                        }
-                        else
-                        {
-                            return;
-                        }
-                    }
-                    else
-                    {
-                        return;
-                    }
-                }
-
+                throw new MusicOperationException(result.Code);
+            }
+            if (clearRebind) SetRebindPlatform("");
+            if (runAfterSave && IsActive)
+            {
+                result = await service.RunAsync(CancellationToken.None);
                 Apply(result);
-                if (result.Ok)
-                {
-                    if (clearRebind) SetRebindPlatform("");
-                }
-                else
-                {
-                    string error = Status;
-                    var latest = await service.GetStateAsync(token);
-                    if (ticket != epoch || token.IsCancellationRequested) return;
-                    Apply(latest);
-                    if (!(latest.Ok && matchesReadback is not null && matchesReadback()))
-                    {
-                        Status = error;
-                        return;
-                    }
-                }
-
-                if (runAfterSave)
-                {
-                    result = await service.RunAsync(token);
-                    if (ticket != epoch || token.IsCancellationRequested) return;
-                    Apply(result);
-                    if (!result.Ok)
-                    {
-                        if (result.Code is "ACCOUNT_REBIND_REQUIRED" or "ACCOUNT_REPLACED" && rebindPlatformCandidate is not null)
-                            SetRebindPlatform(rebindPlatformCandidate);
-                        string error = Status;
-                        var latest = await service.GetStateAsync(token);
-                        if (ticket != epoch || token.IsCancellationRequested) return;
-                        Apply(latest);
-                        Status = error;
-                    }
-                }
-            }
-            catch (OperationCanceledException) { }
-            catch (Exception error)
-            {
-                DebugLog.Warn(DebugCategories.MusicLibrary, "sync", "sync_viewmodel_failed",
-                    new { error = error.Message });
-                if (ticket == epoch) Status = "同步设置保存失败";
-            }
-            finally
-            {
-                if (ticket == epoch)
-                {
-                    busy = false;
-                    Changed(nameof(CanEdit));
-                }
+                if (!result.Ok) throw new MusicOperationException(result.Code);
             }
         }
+        finally { busy = false; Changed(nameof(CanEdit)); }
     }
 
     private void SetRebindPlatform(string platform)
@@ -313,38 +233,13 @@ public sealed class MusicLibrarySyncViewModel : INotifyPropertyChanged, IAsyncDi
         };
     }
 
-    public async Task DeactivateAsync(CancellationToken cancellationToken = default)
+    public Task DeactivateAsync(CancellationToken cancellationToken = default)
     {
-        long ticket = ++epoch;
         var previous = visibility;
-        var pending = active;
         visibility = null;
-        active = null;
-        busy = false;
-        var drain = retiring = retiring.IsCompletedSuccessfully
-            ? pending ?? Task.CompletedTask
-            : pending is null ? retiring : Task.WhenAll(retiring, pending);
-        try
-        {
-            previous?.Cancel();
-            if (previous is not null)
-            {
-                if (pending is null || pending.IsCompleted) previous.Dispose();
-                else _ = pending.ContinueWith(_ => previous.Dispose(), CancellationToken.None,
-                    TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-            }
-            Changed(nameof(IsActive));
-            Changed(nameof(CanEdit));
-            await drain.WaitAsync(cancellationToken);
-        }
-        finally
-        {
-            if (ticket == epoch)
-            {
-                busy = false;
-                Changed(nameof(CanEdit));
-            }
-        }
+        previous?.Dispose();
+        Changed(nameof(IsActive)); Changed(nameof(CanEdit));
+        return Task.CompletedTask;
     }
 
     public ValueTask DisposeAsync()

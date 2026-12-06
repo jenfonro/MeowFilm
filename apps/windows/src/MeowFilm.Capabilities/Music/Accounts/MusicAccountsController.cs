@@ -1,8 +1,14 @@
-using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Runtime.CompilerServices;
 using MeowFilm.Capabilities.Accounts;
-using MeowFilm.Core.Runtime;
+using MeowFilm.Capabilities.Feedback;
+using MeowFilm.Capabilities.Library;
+using MeowFilm.Capabilities.Sync;
+using MeowFilm.Desktop;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Media.Imaging;
 
 namespace MeowFilm.Capabilities;
 
@@ -17,413 +23,230 @@ public sealed record MusicPlatformAccount(string Platform, string Name, string S
     public bool HasSession => State is "saved" or "verified" or "revoked";
 }
 
-/// <summary>Standalone Layer-2 owner for music platform accounts, QR/SMS login, details, sync, and import/export.</summary>
-public sealed partial class MusicAccountsController : MusicController
+public sealed partial class MusicAccountsController : INotifyPropertyChanged, IAsyncDisposable
 {
-    private readonly record struct AccountReadResult(long Epoch, long Observation, string? ErrorCode);
-    private readonly MusicSettingsController settings;
-    private readonly ConcurrentDictionary<string, long> platformObservations = new();
-
-    internal MusicAccountsController(MusicRuntimeContext ctx, MusicSettingsController settings) : base(ctx)
-    {
-        this.settings = settings;
-        LibrarySync = new(
-            application.LibrarySync,
-            ConfirmResetSyncAccountAsync,
-            () => stopping || disposed);
-        application.Accounts.SessionChanged += OnAccountSessionChanged;
-        application.LibrarySync.StateChanged += LibrarySyncChanged;
-        settings.PropertyChanged += OnSettingsChanged;
-        InitializePlatformSettings();
-    }
-
-    public MusicLibrarySyncViewModel LibrarySync { get; }
-
-    private void OnSettingsChanged(object? sender, PropertyChangedEventArgs e)
-    {
-        if (!stopping && !disposed && e.PropertyName == nameof(MusicSettingsController.CanEditFeedback))
-            RefreshPlatformSettings();
-    }
-
-    private void OnAccountSessionChanged(string platform)
-    {
-        RecordPlatformObservation(platform);
-        accountsLoaded = false;
-        if (ctx.Dispatcher.IsClosing) return;
-        _ = ctx.Dispatcher.EnqueueAsync(() =>
-        {
-            if (stopping || disposed) return;
-            PlatformSettings.FirstOrDefault(row => row.Platform == platform)?.InvalidateDetails();
-            _ = EnsureAccountsAsync();
-        });
-    }
-
-    internal long RecordPlatformObservation(string platform)
-    {
-        Interlocked.Increment(ref accountObservation);
-        return platformObservations.AddOrUpdate(platform, 1, (_, value) => value + 1);
-    }
-
-    internal long PlatformObservation(string platform) => platformObservations.GetValueOrDefault(platform);
-
-    public ObservableCollection<MusicPlatformAccount> Accounts { get; } =
-        [
-            new("wy", MusicPlatformInfo.DisplayName("wy"), "unknown"),
-            new("tx", MusicPlatformInfo.DisplayName("tx"), "unknown"),
-            new("kg", MusicPlatformInfo.DisplayName("kg"), "unknown")
-        ];
-
+    private readonly MusicAccountOwner accounts;
+    private readonly MusicPreferencesService preferences;
+    private readonly Func<FrameworkElement> modalOwner;
+    private readonly DispatcherQueue dispatcher;
+    private CancellationTokenSource? qrCancellation;
+    private Task qrWork = Task.CompletedTask;
+    private readonly SemaphoreSlim qrTransitions = new(1, 1);
+    private bool stopping, disposed;
+    private MusicFeedbackSettings? feedback;
     private MusicPlatformAccount? selectedAccount;
-    private CancellationTokenSource? accountCancellation;
-    private Task accountSettlement = Task.CompletedTask;
-    private string? accountOperationPlatform;
-    private bool accountQrOperation;
-    private bool publishingAccounts;
-    private long accountEpoch;
     private string accountStatus = "";
-    private long accountObservation;
-    private long loadedAccountObservation = -1;
-    private CancellationTokenSource? accountReadCancellation;
-    private Task<AccountReadResult> accountRead = Task.FromResult(new AccountReadResult(-1, -1, null));
-    private bool accountsLoaded;
+    private WriteableBitmap? accountQrImage;
+    private string? qrPlatform;
+    private Task? disposal;
 
-    internal long AccountEpoch => accountEpoch;
-    internal Task AccountReadTask => accountRead;
-    internal Task AccountSettlementTask => accountSettlement;
-    internal bool CanEditFeedback => settings.CanEditFeedback;
-
-    internal void MarkAccountsStale() => accountsLoaded = false;
-    internal bool HasSettledCurrentAccount(string platform) => accountsLoaded &&
-        loadedAccountObservation == Volatile.Read(ref accountObservation) &&
-        accountOperationPlatform != platform &&
-        Accounts.Single(account => account.Platform == platform).State is "saved" or "verified";
-
-    internal void CancelReadForShutdown()
+    public MusicAccountsController(MusicAccountOwner accounts, MusicPreferencesService preferences,
+        MusicLibrarySyncService sync, DispatcherQueue dispatcher, Func<FrameworkElement> modalOwner)
     {
-        // Cancellation settlement owns its confirming read. Cancelling that
-        // read here would turn an ordinary page exit into an unknown receipt.
-        if (accountSettlement.IsCompleted) accountReadCancellation?.Cancel();
-    }
-
-    internal override void RefreshAvailability()
-    {
-        base.RefreshAvailability();
-        AccountBindings();
-    }
-
-    public MusicPlatformAccount? SelectedAccount
-    {
-        get => selectedAccount;
-        set
+        this.accounts = accounts; this.preferences = preferences;
+        this.dispatcher = dispatcher; this.modalOwner = modalOwner;
+        LibrarySync = new(sync, ConfirmResetSyncAccountAsync, () => disposed);
+        foreach (string platform in AccountRules.Platforms)
         {
-            if (stopping || publishingAccounts || value is not null && !Accounts.Any(item => ReferenceEquals(item, value))) return;
-            if (selectedAccount?.Platform != value?.Platform)
-            {
-                // Cancel synchronously fences the UI epoch before changing platform.
-                if (HasAccountQr || HasAccountSms || AccountBusy) _ = CancelAccountAsync();
-                else { ClearAccountQrQuiet(); ClearAccountSmsQuiet(); }
-            }
-            selectedAccount = value; AccountBindings();
+            Accounts.Add(new(platform, MusicPlatformInfo.DisplayName(platform), "unknown"));
+            var row = new MusicFeedbackPlatformRow(platform);
+            FeedbackPlatforms.Add(row);
+            PlatformSettings.Add(new(this, row, platform, MusicPlatformInfo.DisplayName(platform), accounts));
         }
+        accounts.SessionChanged += SessionChanged;
+        preferences.FeedbackSettingsChanged += FeedbackChanged;
     }
-    public bool AccountBusy => accountCancellation is not null || !accountSettlement.IsCompleted;
-    public bool CanManageAccount => !stopping && !accountTransferBusy && selectedAccount is not null && !AccountBusy && !accountQrSaving;
+
+    public ObservableCollection<MusicPlatformAccount> Accounts { get; } = [];
+    public ObservableCollection<MusicPlatformSettingsRow> PlatformSettings { get; } = [];
+    public ObservableCollection<MusicFeedbackPlatformRow> FeedbackPlatforms { get; } = [];
+    public MusicLibrarySyncViewModel LibrarySync { get; }
+    public event PropertyChangedEventHandler? PropertyChanged;
+    public event Action<string>? Notice;
+    public bool CanEdit => !disposed;
+    internal bool CanEditFeedback => feedback is not null && !disposed;
+    public MusicPlatformAccount? SelectedAccount { get => selectedAccount; set { selectedAccount = value; AccountBindings(); } }
     public string AccountStatus => accountStatus;
-    public string AccountNotice => accountStatus is "等待扫码" or "等待确认" ? "" : accountStatus;
-
-    internal void AccountBindings()
+    private bool accountMutationBusy;
+    public bool AccountBusy => accountMutationBusy;
+    public bool CanManageAccount => !disposed && selectedAccount is not null && !accountTransferBusy && !accountMutationBusy;
+    public WriteableBitmap? AccountQrImage => accountQrImage;
+    public bool HasAccountQr => accountQrImage is not null;
+    public bool CanBeginAccountQr => CanManageAccount;
+    public bool CanCancelAccount => qrCancellation is not null;
+    public string AccountQrAccessibleName => (SelectedAccount?.Name ?? "") + "登录二维码";
+    private void Changed([CallerMemberName] string name = "") => PropertyChanged?.Invoke(this, new(name));
+    private void AccountBindings()
     {
-        Changed(nameof(Accounts));
-        Changed(nameof(SelectedAccount));
-        Changed(nameof(AccountBusy));
-        Changed(nameof(CanManageAccount));
-        Changed(nameof(CanTransferAccounts));
-        Changed(nameof(AccountStatus));
-        Changed(nameof(AccountNotice));
-        AccountQrBindings();
-        AccountSmsBindings();
-        AccountDetailsBindings();
+        Changed("");
+        foreach (var row in PlatformSettings) row.Refresh();
     }
-
-    private static string AccountError(Exception error) => ErrorCode(error) switch
+    private void SessionChanged(string platform) => dispatcher.TryEnqueue(() =>
     {
-        "AUTH_REQUIRED" or "AUTH_EXPIRED" => "会话无效或已过期",
-        "INVALID_CREDENTIALS" => "会话格式无效",
-        "FORBIDDEN" => "账号访问被拒绝",
-        "VERIFICATION_REQUIRED" => "需要平台验证",
-        "DEVICE_CONTEXT_REQUIRED" or "SIGNATURE_REQUIRED" => "平台设备认证未通过",
-        "DEVICE_LIMIT" => "平台登录设备数已达上限",
-        "STALE_SESSION" or "SESSION_CHANGED" or "IDENTITY_MISMATCH" or "SUPERSEDED" => "账号会话已变更",
-        "QR_EXPIRED" => "二维码已过期",
-        "BUSY" => "登录请求尚未结束",
-        "INVALID_CODE" => "验证码无效或已过期",
-        "INVALID_PHONE" => "验证码发送失败，手机号无效",
-        "ACCOUNT_SELECTION_REQUIRED" => "该手机号关联多个账号，请使用二维码登录",
-        "RATE_LIMITED" => "请求过于频繁，请稍后重试",
-        "SMS_SEND_UNCONFIRMED" => "短信发送结果未确认",
-        "UNSUPPORTED" => "此账号协议尚未支持",
-        _ => ErrorText(error)
-    };
-
-    private static MusicPlatformAccount AccountRow(MusicAccountStatusRecord item)
+        if (disposed) return;
+        PlatformSettings.First(row => row.Platform == platform).InvalidateDetails();
+        _ = ObserveAsync(ReadAccountsAsync());
+    });
+    private void FeedbackChanged(MusicFeedbackSettings value) => dispatcher.TryEnqueue(() => AcceptFeedback(value));
+    private void AcceptFeedback(MusicFeedbackSettings value)
     {
-        string name = MusicPlatformInfo.DisplayName(item.Platform);
-        if (item.Profile is not { } profile)
-            return new(item.Platform, name, item.State, Generation: item.Generation);
-        return new(item.Platform, name, item.State,
-            string.IsNullOrEmpty(profile.DisplayName) ? profile.UserId : profile.DisplayName,
-            profile.UserId, item.Generation);
-    }
-
-    private void UpdateAccount(MusicPlatformAccount value, bool notify = true)
-    {
-        int index = -1;
-        for (int i = 0; i < Accounts.Count; i++)
-            if (Accounts[i].Platform == value.Platform) { index = i; break; }
-        if (index < 0) return;
-        if (!Equals(Accounts[index], value))
-        {
-            bool selected = selectedAccount?.Platform == value.Platform;
-            // ComboBox temporarily emits null when the selected collection row is replaced.
-            // That is publication, not a user platform switch/cancellation of the successful CAS.
-            publishingAccounts = true;
-            try
-            {
-                if (selected) selectedAccount = value;
-                Accounts[index] = value;
-            }
-            finally { publishingAccounts = false; }
-        }
-        if (!notify) return;
-        // Publish after the collection replacement has finished its selection
-        // transaction, otherwise ComboBox can clear the newly rebound selection.
-        RecordPlatformObservation(value.Platform);
+        feedback = value;
+        foreach (var row in FeedbackPlatforms) row.Apply(value.Enabled.Contains(row.Platform));
         AccountBindings();
     }
-
-    internal async Task EnsureAccountsAsync()
+    private async Task ObserveAsync(Task work)
     {
-        _ = await StartAccountRead(force: false);
+        try { await work; }
+        catch (Exception error) { Notice?.Invoke(MusicErrors.ErrorText(error)); }
     }
-
-    internal async Task EnsureAccountsForRequestAsync(CancellationToken token = default)
-    {
-        while (true)
-        {
-            token.ThrowIfCancellationRequested();
-            var result = await StartAccountRead(force: false).WaitAsync(token);
-            if (stopping) throw new OperationCanceledException(token);
-            if (result.Epoch != accountEpoch || result.Observation != Volatile.Read(ref accountObservation)) continue;
-            if (result.ErrorCode is { } code) throw new MusicOperationException(code);
-            return;
-        }
-    }
-
     public async Task ReadAccountsAsync()
     {
-        var result = await StartAccountRead(force: true);
-        if (!stopping && result.ErrorCode is null && result.Epoch == accountEpoch &&
-            result.Observation == Volatile.Read(ref accountObservation))
+        var result = await accounts.ListAccountsAsync();
+        foreach (var item in result.Items)
         {
-            // An explicit read consumes the notice even when it joined a passive read.
-            accountStatus = "";
-            AccountBindings();
+            int index = Accounts.IndexOf(Accounts.First(row => row.Platform == item.Platform));
+            var next = new MusicPlatformAccount(item.Platform, MusicPlatformInfo.DisplayName(item.Platform), item.State,
+                item.Profile?.DisplayName ?? "", item.Profile?.UserId ?? "", item.Generation);
+            if (next.Generation < Accounts[index].Generation) continue;
+            if (Accounts[index] != next) Accounts[index] = next;
+            if (selectedAccount?.Platform == next.Platform) selectedAccount = next;
         }
-    }
-
-    private Task<AccountReadResult> StartAccountRead(bool force, bool allowStopping = false)
-    {
-        if (!accountRead.IsCompleted) return accountRead;
-        if (!force && accountsLoaded && loadedAccountObservation == Volatile.Read(ref accountObservation))
-            return Task.FromResult(new AccountReadResult(accountEpoch, loadedAccountObservation, null));
-        if (stopping && !allowStopping) return Task.FromResult(new AccountReadResult(accountEpoch, Volatile.Read(ref accountObservation), "CANCELLED"));
-        var priorCommands = ctx.CommandTail;
-        return accountRead = Observe();
-
-        async Task<AccountReadResult> Observe()
-        {
-            await Task.Yield(); // Publish accountRead before callbacks can request another read.
-            if (!allowStopping) await priorCommands;
-            if (stopping && !allowStopping)
-                return new(accountEpoch, Volatile.Read(ref accountObservation), "CANCELLED");
-            using var request = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
-            accountReadCancellation = request;
-            long epoch = -1;
-            long observation = -1;
-            string? errorCode = "CANCELLED";
-            async Task Read()
-            {
-                epoch = accountEpoch;
-                observation = Volatile.Read(ref accountObservation);
-                try
-                {
-                    var reply = await application.Accounts.ListAccountsAsync(request.Token);
-                    var rows = reply.Items.Select(AccountRow).ToArray();
-                    if (epoch != accountEpoch || observation != Volatile.Read(ref accountObservation) || stopping && !allowStopping) return;
-                    foreach (var row in rows) UpdateAccount(row, notify: false);
-                    accountsLoaded = true;
-                    loadedAccountObservation = observation;
-                    // Passive reconciliation must not consume an operation's result notice.
-                    errorCode = null;
-                    AccountBindings();
-                }
-                catch (Exception error)
-                {
-                    errorCode = ErrorCode(error) ?? "INVALID_RESPONSE";
-                    if ((!stopping || allowStopping) && epoch == accountEpoch &&
-                        observation == Volatile.Read(ref accountObservation) && (force || accountStatus.Length == 0))
-                    {
-                        accountStatus = AccountError(error);
-                        AccountBindings();
-                    }
-                }
-            }
-            // Wait for prior mutations, but do not occupy the foreground command
-            // lane. A later mutation fences this read with accountEpoch.
-            try { await Read(); }
-            finally { if (ReferenceEquals(accountReadCancellation, request)) accountReadCancellation = null; }
-            return new(epoch, observation, errorCode);
-        }
-    }
-
-    private bool IsCurrentAccount(MusicPlatformAccount account) =>
-        Accounts.Any(current => current.Platform == account.Platform && current.Generation == account.Generation &&
-            current.UserId == account.UserId && current.State is "saved" or "verified");
-
-    internal bool CanLogoutAccount(MusicPlatformAccount account) =>
-        !stopping && !disposed && !accountTransferBusy && !AccountBusy && IsCurrentAccount(account);
-
-    public Task LogoutAccountAsync(MusicPlatformAccount account, bool confirmed)
-    {
-        if (!confirmed || !CanLogoutAccount(account)) return Task.CompletedTask;
-        return ChangeAccountAsync(account.Platform, "logout",
-            token => application.Accounts.LogoutAccountAsync(account.Platform, token),
-            status => status, account);
-    }
-
-    private async Task ChangeAccountAsync<TResult>(string platform, string operation,
-        Func<CancellationToken, Task<TResult>> invoke,
-        Func<TResult, MusicAccountStatusRecord?> handle,
-        MusicPlatformAccount? expectedAccount = null, CancellationToken token = default)
-    {
-        bool changedAccount = false;
-        var epoch = ++accountEpoch;
-        accountCancellation?.Cancel();
-        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token, token);
-        // Admission is visible even while the shared command queue has not dispatched it.
-        accountCancellation = cancellation; accountOperationPlatform = platform;
-        accountQrOperation = operation.StartsWith("qr.", StringComparison.Ordinal);
-        accountSmsOperation = operation.StartsWith("sms.", StringComparison.Ordinal);
-        accountSmsSending = operation == "sms.send";
-        if (!accountSmsOperation) ClearAccountSmsQuiet();
-        if (operation != "qr.poll") { ClearAccountQrQuiet(); ctx.RetireCatalogSession(); }
-        if (operation != "qr.poll") accountStatus = "";
         AccountBindings();
-        try { await RunAsync(async () =>
-        {
-            if (stopping || epoch != accountEpoch) return;
-            if (expectedAccount is not null && !IsCurrentAccount(expectedAccount))
-            {
-                accountStatus = "账号会话已变更";
-                return;
-            }
-            try
-            {
-                var reply = accountSmsOperation
-                    ? await CallAccountSmsAsync(operation, invoke, cancellation.Token)
-                    : await invoke(cancellation.Token);
-                if (stopping || epoch != accountEpoch) return;
-                if (handle(reply) is not { } account) return;
-                UpdateAccount(AccountRow(account));
-                accountsLoaded = false;
-                changedAccount = true;
-                if (operation == "sms.login") ClearAccountSms();
-                accountStatus = operation == "logout" ? "已退出" : "会话验证成功";
-                // Retire request authority, not the last successful home display.
-                ctx.RetireCatalogSession();
-            }
-            catch (OperationCanceledException)
-            {
-                if (epoch == accountEpoch)
-                {
-                    if (operation.StartsWith("qr.", StringComparison.Ordinal)) ClearAccountQr();
-                    accountStatus = operation == "sms.send" ? "短信发送结果未确认" : "已取消";
-                }
-            }
-            catch (Exception error)
-            {
-                bool retryablePoll = operation == "qr.poll" &&
-                    ErrorCode(error) is "RATE_LIMITED" or "BUSY";
-                if (epoch == accountEpoch && operation.StartsWith("qr.", StringComparison.Ordinal) && !retryablePoll) ClearAccountQr();
-                if (epoch == accountEpoch) accountStatus = AccountError(error);
-            }
-        }); }
-        finally
-        {
-            if (ReferenceEquals(accountCancellation, cancellation))
-            {
-                accountCancellation = null; accountOperationPlatform = null; accountQrOperation = false;
-                accountSmsOperation = false; accountSmsSending = false;
-            }
-            AccountBindings();
-            if (changedAccount)
-            {
-                ctx.BeginHomeAccountRecovery(epoch == accountEpoch);
-                if (epoch == accountEpoch) ctx.RestoreLyricsIfNeeded();
-            }
-        }
     }
-
-    public Task CancelAccountAsync()
+    public async Task ActivatePlatformSettingsAsync(CancellationToken token = default)
     {
-        if (!accountSettlement.IsCompleted) return accountSettlement;
-        if (stopping || (accountOperationPlatform ?? accountQr?.Platform ?? (HasAccountSms ? "wy" : null)) is not { } platform)
-            return Task.CompletedTask;
-        bool sending = accountSmsSending;
-        long epoch = ++accountEpoch;
-        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        accountSettlement = completion.Task;
-        accountCancellation?.Cancel(); ClearAccountQrQuiet(); ClearAccountSmsQuiet();
-        accountStatus = sending ? "短信发送结果未确认" : "已取消";
-        ctx.RetireCatalogSession();
-        AccountBindings();
-        _ = Settle();
-        return completion.Task;
-
-        async Task Settle()
+        await ReadAccountsAsync();
+        token.ThrowIfCancellationRequested();
+        AcceptFeedback(await preferences.GetFeedbackSettingsAsync(token));
+        token.ThrowIfCancellationRequested();
+        await LibrarySync.ActivateAsync(token);
+        token.ThrowIfCancellationRequested();
+        await Task.WhenAll(PlatformSettings.Select(row => row.ActivateAsync(token)));
+    }
+    public async Task DeactivateAsync()
+    {
+        await CancelAccountAsync();
+        await Task.WhenAll(PlatformSettings.Select(row => row.DeactivateAsync()));
+        await LibrarySync.DeactivateAsync();
+    }
+    public async Task OpenPlatformLoginAsync(MusicPlatformSettingsRow row)
+    {
+        SelectedAccount = Accounts.First(account => account.Platform == row.Platform);
+        await BeginAccountQrAsync();
+    }
+    public async Task SetPlatformFeedbackAsync(MusicPlatformSettingsRow row, bool enabled)
+    {
+        var current = feedback ?? throw new MusicOperationException("NOT_READY");
+        var enabledPlatforms = current.Enabled.Where(p => p != row.Platform).ToList();
+        if (enabled) enabledPlatforms.Add(row.Platform);
+        AcceptFeedback(await preferences.SaveFeedbackSettingsAsync(current.Revision, enabledPlatforms, CancellationToken.None));
+    }
+    internal MusicPlatformAccount? AccountDetailsSelection(string platform) => Accounts.FirstOrDefault(row => row.Platform == platform && row.HasSession);
+    internal void AccountDetailsObserved(MusicAccountDetails details)
+    {
+        int index = Accounts.IndexOf(Accounts.First(row => row.Platform == details.Platform));
+        var old = Accounts[index];
+        if (details.Generation < old.Generation) return;
+        var next = old with { State = details.State, DisplayName = details.Profile?.DisplayName ?? "", UserId = details.Profile?.UserId ?? "", Generation = details.Generation };
+        if (next == old) return;
+        Accounts[index] = next; AccountBindings();
+    }
+    internal bool CanLogoutAccount(MusicPlatformAccount account) => !disposed && account.HasSession;
+    public async Task LogoutAccountAsync(MusicPlatformAccount account, bool confirmed)
+    {
+        if (!confirmed) return;
+        await CancelAccountAsync();
+        accountMutationBusy = true; AccountBindings();
+        try { await accounts.LogoutAccountAsync(account.Platform); await ReadAccountsAsync(); }
+        finally { accountMutationBusy = false; AccountBindings(); }
+    }
+    private Task<bool> ConfirmResetSyncAccountAsync(string platform, CancellationToken token) => ConfirmAsync("解绑旧账号的同步关系？", "平台同步", token);
+    public async Task ResetPlatformSyncAccountAsync(string platform)
+    {
+        if (await ConfirmResetSyncAccountAsync(platform, CancellationToken.None)) await LibrarySync.ResetAccountAsync(platform, true);
+    }
+    public async Task SetPlatformSyncAsync(MusicPlatformSettingsRow row, string kind, bool enabled)
+    {
+        bool confirmed = !enabled || await ConfirmAsync("开启" + row.Name + "同步？", "平台同步", CancellationToken.None);
+        await LibrarySync.SetAsync(row.Sync, kind, enabled, confirmed);
+    }
+    public async Task ConfirmPlatformSyncAsync()
+    {
+        if (await ConfirmAsync(LibrarySync.Confirmation, "平台同步", CancellationToken.None)) await LibrarySync.ConfirmAsync(true);
+    }
+    private async Task<bool> ConfirmAsync(string message, string title, CancellationToken token) =>
+        await DesktopModalHost.ShowDialogAsync(modalOwner(), new DesktopDialogRequest { Title = title, Message = message, PrimaryButtonText = "确认", CloseButtonText = "取消" }, token) == DesktopDialogResult.Primary;
+    private static string AccountError(Exception error) => MusicErrors.ErrorText(error);
+    public async Task BeginAccountQrAsync()
+    {
+        qrCancellation?.Cancel();
+        await qrTransitions.WaitAsync();
+        try
         {
-            bool settled = false;
-            await Task.Yield(); // Publish the settlement task before cancellation callbacks can re-enter.
-            try
+            await CancelQrCoreAsync();
+            if (SelectedAccount is not { } selected || disposed) return;
+            var cancellation = new CancellationTokenSource();
+            qrCancellation = cancellation; qrPlatform = selected.Platform;
+            qrWork = RunQrAsync(selected.Platform, cancellation);
+        }
+        finally { qrTransitions.Release(); }
+    }
+    private async Task RunQrAsync(string platform, CancellationTokenSource cancellation)
+    {
+        var token = cancellation.Token;
+        try
+        {
+            var challenge = await accounts.BeginQrAsync(platform, token);
+            token.ThrowIfCancellationRequested();
+            accountQrImage = challenge.DisplayKind == "png" ? MusicAccountQrImage.DecodePng(challenge.ImageBase64!) : MusicAccountQrImage.Create(challenge.Url!);
+            accountStatus = "等待扫码"; AccountBindings();
+            while (!token.IsCancellationRequested)
             {
-                await application.Accounts.CancelAccountAsync(platform, lifetime.Token);
-                if (epoch != accountEpoch) return;
-                AccountReadResult result;
-                bool joinedRead;
-                do
-                {
-                    joinedRead = !accountRead.IsCompleted;
-                    result = await StartAccountRead(force: false, allowStopping: true);
-                }
-                while (epoch == accountEpoch && (result.Epoch != epoch ||
-                    result.Observation != Volatile.Read(ref accountObservation) ||
-                    joinedRead && result.ErrorCode == "CANCELLED" && !lifetime.IsCancellationRequested));
-                if (epoch != accountEpoch) return;
-                if (result.ErrorCode is { } code) throw new MusicOperationException(code);
-                accountStatus = sending ? "短信发送结果未确认" : "已取消";
-                settled = true;
-            }
-            catch
-            {
-                if (epoch == accountEpoch)
-                    accountStatus = sending ? "短信发送结果未确认" : "操作失败，请重试";
-            }
-            finally
-            {
-                completion.TrySetResult();
+                long remainingToExpiresAtMs = challenge.ExpiresAt - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                if (remainingToExpiresAtMs <= 0) { accountStatus = "二维码已过期"; break; }
+                var reply = await accounts.PollQrAsync(platform, challenge.ChallengeId, token);
+                accountStatus = reply.Status switch { "waiting" => "等待扫码", "confirming" => "等待确认", "refused" => "已拒绝登录", "authenticated" => "登录成功", _ => "二维码已过期" };
                 AccountBindings();
-                if (settled && epoch == accountEpoch) ctx.RestoreLyricsIfNeeded();
+                if (reply.Status is not ("waiting" or "confirming")) { if (reply.Status == "authenticated") { qrPlatform = null; await ReadAccountsAsync(); } break; }
+                remainingToExpiresAtMs = challenge.ExpiresAt - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                if (remainingToExpiresAtMs <= 0) continue;
+                await Task.Delay(TimeSpan.FromMilliseconds(Math.Min(3000, remainingToExpiresAtMs)), token);
             }
         }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception error) when (token.IsCancellationRequested && MusicErrors.ErrorCode(error) is "CANCELLED" or "STALE_SESSION") { }
+        catch (Exception error) { Notice?.Invoke(MusicErrors.ErrorText(error)); }
+        finally { AccountBindings(); }
+    }
+    public async Task CancelAccountAsync()
+    {
+        qrCancellation?.Cancel();
+        await qrTransitions.WaitAsync();
+        try { await CancelQrCoreAsync(); HasAccountSms = false; AccountBindings(); }
+        finally { qrTransitions.Release(); }
+    }
+    private async Task CancelQrCoreAsync()
+    {
+        var cancellation = qrCancellation;
+        if (cancellation is null) return;
+        cancellation.Cancel();
+        var active = qrWork;
+        var cancel = qrPlatform is { } platform ? accounts.CancelAccountAsync(platform) : Task.CompletedTask;
+        await Task.WhenAll(active, cancel);
+        if (ReferenceEquals(qrCancellation, cancellation)) { qrCancellation = null; qrPlatform = null; accountQrImage = null; }
+        cancellation.Dispose(); AccountBindings();
+    }
+    public Task LeaveAccountQrAsync() => CancelAccountAsync();
+    public ValueTask DisposeAsync() => new(disposal ??= DisposeCoreAsync());
+    private async Task DisposeCoreAsync()
+    {
+        stopping = true;
+        await DeactivateAsync();
+        await accountTransferSettlement;
+        disposed = true;
+        accounts.SessionChanged -= SessionChanged;
+        preferences.FeedbackSettingsChanged -= FeedbackChanged;
+        foreach (var row in PlatformSettings) await row.DisposeAsync();
+        await LibrarySync.DisposeAsync();
     }
 }

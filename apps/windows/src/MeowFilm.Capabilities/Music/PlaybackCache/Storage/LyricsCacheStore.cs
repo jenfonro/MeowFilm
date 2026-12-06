@@ -16,6 +16,7 @@ internal sealed record CachedLyricsRecord(
     long StoredBytes,
     IReadOnlyList<CachedLyricLine> Lines);
 
+/// <summary>Normalized lyric rows; MusicLyricsCache owns the 30-day TTL and 1 MiB entry cap.</summary>
 internal static class LyricsCacheStore
 {
     internal static CachedLyricsRecord? ReadRecord(DatabaseSession db, string songId)

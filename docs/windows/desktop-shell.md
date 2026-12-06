@@ -8,7 +8,7 @@ Desktop 只拥有原生 WinUI 3 壳、导航/历史、设置展示、窗口及�
   - `Appearance/` — 应用外观、颜色选择器、通用设置页（`GeneralSettingsView`）与静态侧栏背景（`SidebarBackdrop`）
   - `Artwork/` — `SQLiteArtworkDiskStore` 公共图片磁盘缓存、HTTP 读取、解码、`CompositionMipmapSurface` 按级 `CompositionDrawingSurface` 呈现及 `ArtworkImage`（实现 `IDebugImageVisual`）
   - `Contracts/` — 壳与业务模块间的最小公开契约（`IDesktopModule`、`IDesktopPage`、`IDesktopSearchPage`、`IDesktopGlobalSurfaceSource`、`IDesktopSidebarSource`、`IDesktopImmersiveSource`、`IDesktopClosePreferences`、`IDesktopStartupParticipant`、`ModuleSession` 等）
-  - `Controls/` — 公共壳控件与输入协调（`DesktopPageHeader`、`DropdownPlacement`、`EqualWidthComboBox`、`FavoriteButton`、`NoticeOutlet`、`NoticeStack`、`PlayerMenuInput`、`PlayerSurfaceInput`、`LayoutPanels`）
+  - `Controls/` — 公共壳控件与输入协调（`DesktopPageHeader`、`DropdownPlacement`、`EqualWidthComboBox`、`FavoriteButton`、`NoticeOutlet`、`NoticeStack`、`PlayerMenuInput`、`PlayerSurfaceInput`、`SeekBar`、`LayoutPanels`）
   - `Dialogs/` — 全应用唯一窗口内模态通道（`DesktopModalHost`、`DesktopModalDialog`）与壳级系统确认层（`CloseWindowDialog`、`UserDataResetDialog`）
   - `Management/` — 虚拟化管理列表基础设施（`ManagementList`、`ManagementListStatus`）
   - `MediaControls/` — 媒体控制设置与全局/应用内快捷键窗口附件
@@ -65,7 +65,7 @@ Desktop 只拥有原生 WinUI 3 壳、导航/历史、设置展示、窗口及�
 - **按钮、开关、复选框、输入框与收藏**：常规与主操作按钮、筛选／模式 `ToggleButton`、下拉框、菜单与无文本复选框（`MeowFilm.ManagementCheck`，`MinWidth="0"`）直接继承 WinUI 3 `XamlControlsResources` 对应 `Default*Style`／`AccentButtonStyle` 并通过轻量主题画刷覆盖配色；`MeowFilm.Switch` 采用 WinUI 3 标准 `CombinedStates` 状态组；`MeowFilm.TextBox` 继承 `DefaultTextBoxStyle` 并绑定 `VerticalContentAlignment`、移除内置叠加删除按钮，密码框继承 `DefaultPasswordBoxStyle` 且需显隐切换的场景将紧凑按钮置于右侧独立列不覆盖输入文本；`FavoriteButton` 统一全应用心形收藏图标按钮样式（未收藏 `\uEB51`，已收藏 `\uEB52` 语义红 `#FC3D49`，高对比跟随前景色）。
 - **列表与网格容器过渡**：`Theme/Theme.xaml` 的基础样式 `MeowFilm.ListView`／`MeowFilm.GridView`（及全局隐式和派生公共列表样式）通过 `DesktopVisual.DisableContainerTransitions` 清空 `ItemContainerTransitions`，全端默认关闭容器级入场、增删与重排过渡动画。
 
-应用菜单使用 WinUI `MenuFlyout`；`MeowFilm.ContextMenu`／`MeowFilm.MenuItem` 分别作用于 `MenuFlyoutPresenter`／`MenuFlyoutItem`。图标、快捷键文字、勾选、子菜单及键盘访问沿用对应原生控件，不重造 WPF 菜单模板。文本控件的编辑菜单由 WinUI 提供，不拦截或重建剪贴板、拼写／IME 操作。窗口级 `PlayerMenuInput` 只协调当前菜单与队列的互斥和释放，不接管菜单的原生指针路由。
+应用菜单使用 WinUI `MenuFlyout`；`MeowFilm.ContextMenu`／`MeowFilm.MenuItem` 分别作用于 `MenuFlyoutPresenter`／`MenuFlyoutItem`。图标、快捷键文字、勾选、子菜单及键盘访问沿用对应原生控件，不重造 WPF 菜单模板。文本控件的编辑菜单由 WinUI 提供，不拦截或重建剪贴板、拼写／IME 操作。窗口级 `PlayerMenuInput` 只协调当前菜单与队列的互斥和释放，按当前按钮身份判断 `IsCurrent(anchor)`，不保存数字票据。异步菜单回执核对控件仍加载、锚点仍活跃及当前歌曲身份后才呈现；菜单项使用原生 `MenuFlyout`。
 
 底栏空白使用 `PlayerSurfaceInput` 配对同一轮左键 Down/Up，按下时记录活跃窗口及浮层／队列状态；按钮、滑条等不通过此准入。`DesktopWindow.NativeMessage` 观察窗口的 `WM_MOUSEACTIVATE`、原生按下和取消消息，WinUI 根监听按键、指针释放及取消；鼠标激活窗口的那一轮只激活，关闭层不使本轮重新准入，不使用延时冷却。队列事实登记在当前 `XamlRoot`，已活跃窗口中按下底栏空白关闭队列并消费该轮。释放 `PlayerSurfaceInput` 时取消资格并退订窗口／根事件。
 
@@ -81,6 +81,10 @@ Desktop 只拥有原生 WinUI 3 壳、导航/历史、设置展示、窗口及�
 
 侧栏项保留系统焦点轮廓和绑定到实际 owner／目的地的无障碍名称。搜索输入、图标、类别选择与竖向分隔位于同一字段；`Ctrl+K` 和 `Ctrl+F` 聚焦同一输入，普通 Enter 通过唯一壳入口提交。类别选择由唯一的 `ShellSearchScope` 持有，使用 `Button` 与原生 `MenuFlyout`；入口宽 92 DIP，标签在左右等宽图标槽之间居中。放大镜是不接收输入的图形，点击图标或类别均打开同一菜单，没有独立搜索按钮；类别选择只更新 `SelectedValue`，不提交搜索或改写输入。菜单宽度跟随入口，使用 `BottomEdgeAlignedLeft` 相对整个搜索字段下置，保留 Invoke／ExpandCollapse 自动化语义，并向 `DropdownPlacement` 登记活跃态。
 
+全局搜索的 `SearchResultsPage` 常驻独立 `MusicSearchResultsView`，仅绑定音乐搜索状态，不抢占或重挂音乐首页 `MusicView`。
+
+音乐普通底栏与完整播放器共用同一 `MusicPlayerView` 实例，主题随所在表面切换为 Light／Dark。进度控件为 `desktop:SeekBar`，顶部叠层承载悬停预览，底栏布局保持 80 DIP。完整播放器关闭时，外层透明 `PlayerDetailSurface` 保持静止并持续覆盖全窗吸收点击；仅内部内容执行 360ms 下滑，动画完成折叠后才恢复非客户区命中。
+
 ## 验证边界
 
 Desktop 窗口、非客户区、导航、模态弹层、下拉定位、图像加载与界面呈现统一通过正常构建产物的 `--debug` 模式完成实跑验收（共同协议见[跨端 Debug 模式与调试接口](../common/debug-mode.md)，Windows 端实现见[Debug 模式实现说明](debug-mode.md)），依据 `/debug/v1/ui/state`（含 `header`、`activeDropdown`、`activeDialog`、`nonClient`）、`/debug/v1/ui/content`、`/debug/v1/ui/images`、`/debug/v1/ui/action`、`/debug/v1/ui/wait`、`/debug/v1/ui/screenshot` 与分类结构化日志核对真实运行行为；不再保留或使用单元测试、业务替身或旧自动化采集夹具。
@@ -89,7 +93,7 @@ Desktop 窗口、非客户区、导航、模态弹层、下拉定位、图像加
 
 ## 通用外观与主题
 
-- AppHost 注入 `IDesktopAppearance`、`IDesktopCachePreferences`（`AppCachePreferences`，读写 `app_cache_settings`、`owner_revisions` 键 `'app.cache'`）与可选 `IDesktopDataManagement`，壳在模块设置类别之前提供“通用”（含外观、首页数据源、缓存控制、数据管理、窗口行为与快捷键）。通用页不伪装成业务模块；“缓存控制”顶部提供统一的「图片缓存」上限选择（预设 `不限制`、`128 MB`、`256 MB`、`512 MB`、`1 GB`、`2 GB` 及导入自定义正整数 MB）与「清空图片缓存」动作，统一约束与清理音乐、影视、小说三域图片缓存，业务通过 `IDesktopGeneralSettingsSource` 分别贡献外观、首页数据源、其余缓存控制内容，壳仅负责区域切换，设置返回仍恢复最初页面且不重放导航。
+- AppHost 注入 `IDesktopAppearance`、`IDesktopCachePreferences`（`AppCachePreferences`，读写 `app_cache_settings`、`owner_revisions` 键 `'app.cache'`）与可选 `IDesktopDataManagement`，壳在模块设置类别之前提供“通用”（含外观、缓存控制、数据管理、窗口行为与快捷键）。通用页不伪装成业务模块；“缓存控制”顶部提供统一的「图片缓存」上限选择（预设 `不限制`、`128 MB`、`256 MB`、`512 MB`、`1 GB`、`2 GB` 及导入自定义正整数 MB）与「清空图片缓存」动作，统一约束与清理音乐、影视、小说三域图片缓存，业务通过 `IDesktopGeneralSettingsSource` 贡献外观与其余缓存控制内容，壳仅负责区域切换，设置返回仍恢复最初页面且不重放导航。
 - `AppAppearance` 独占原生文档 `app.appearance.v1`，严格字段为 `{schema:1, themeColor:"#RRGGBB"}`。缺失只采用默认、不写盘；损坏或未知版本不覆盖，以 `HasLoadError` 驱动设置页重新读取；保存失败抛出异常并由 `NoticeOutlet.PostPersistent` 送达窗口顶部通知，使用读取指纹 CAS，已受理数据库写入在关闭前完成；同进程重置先封闭 owner 再释放存储。该 namespace 不开放给脚本桥。
 - `MeowFilm.Brush.AppBackground` 只属于壳的普通页面背景。默认纵向渐变为 `#E4F2FC/#EBF5FC/#F5F8FB/#F7F9FC`，位置 `0/.24/.58/1`，从浅蓝过渡到近白，底部不再变深；自定义色按各层固定权重着色，保留浅底与中性过渡，不铺纯色。存储的 `themeColor` 与默认选择标识 `#E6F3FB` 不变，不重置用户已保存的主题。普通页主操作为绿色，错误、删除、收藏心形及平台标识可保留语义红。
 - `SidebarBackdrop` 是轻量静态背景镜像控件，监听并同步 `ApplicationBackground` 的 `Background` 属性，叠加 40% 白色轻层（`SidebarTint`）、右侧分隔线与主内容侧 30 DIP 透明交界渐隐（`SidebarEdge`）；无全窗实时离屏模糊开销，缩放与拖动窗口时不产生额外离屏重绘或前景采样污染。装饰不接收输入，随侧栏退出沉浸画布；卸载退订源属性监听。高对比初始呈现和后续切换均隐藏 `SidebarMaterial`、`SidebarTint` 与 `SidebarEdge`，回退系统窗口背景和系统边界色。

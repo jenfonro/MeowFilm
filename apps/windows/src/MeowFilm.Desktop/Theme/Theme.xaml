@@ -6,6 +6,9 @@
  </ResourceDictionary.MergedDictionaries>
  <ResourceDictionary.ThemeDictionaries>
   <ResourceDictionary x:Key="Default">
+   <SolidColorBrush x:Key="MeowFilm.Player.Foreground" Color="#58565D"/>
+   <SolidColorBrush x:Key="MeowFilm.Player.ButtonBackground" Color="#08000000"/>
+   <SolidColorBrush x:Key="MeowFilm.Player.ButtonBorder" Color="#6658565D"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.SubtleHover" Color="#10000000"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.SubtlePressed" Color="#1C000000"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.PrimaryHoverOverlay" Color="#24FFFFFF"/>
@@ -96,6 +99,9 @@
    <SolidColorBrush x:Key="AccentButtonBorderBrushDisabled" Color="Transparent"/>
   </ResourceDictionary>
   <ResourceDictionary x:Key="Dark">
+   <SolidColorBrush x:Key="MeowFilm.Player.Foreground" Color="#E1DFE5"/>
+   <SolidColorBrush x:Key="MeowFilm.Player.ButtonBackground" Color="#10FFFFFF"/>
+   <SolidColorBrush x:Key="MeowFilm.Player.ButtonBorder" Color="#88E1DFE5"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.SubtleHover" Color="#1AFFFFFF"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.SubtlePressed" Color="#29FFFFFF"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.PrimaryHoverOverlay" Color="#24FFFFFF"/>
@@ -147,6 +153,9 @@
    <SolidColorBrush x:Key="AccentButtonBorderBrushDisabled" Color="Transparent"/>
   </ResourceDictionary>
   <ResourceDictionary x:Key="HighContrast">
+   <SolidColorBrush x:Key="MeowFilm.Player.Foreground" Color="{ThemeResource SystemColorWindowTextColor}"/>
+   <SolidColorBrush x:Key="MeowFilm.Player.ButtonBackground" Color="{ThemeResource SystemColorWindowColor}"/>
+   <SolidColorBrush x:Key="MeowFilm.Player.ButtonBorder" Color="{ThemeResource SystemColorWindowTextColor}"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.Window" Color="{ThemeResource SystemColorWindowColor}"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.DialogScrim" Color="{ThemeResource SystemColorWindowColor}"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.SidebarBorder" Color="{ThemeResource SystemColorWindowTextColor}"/>
@@ -606,5 +615,20 @@
     </ControlTemplate>
    </Setter.Value>
   </Setter>
+ </Style>
+ <Style x:Key="MeowFilm.PlayerDesktopLyricsButton" TargetType="Button" BasedOn="{StaticResource MeowFilm.GhostButton}">
+  <Setter Property="Foreground" Value="{ThemeResource MeowFilm.Player.Foreground}"/>
+  <Setter Property="FontWeight" Value="Normal"/><Setter Property="FontSize" Value="15"/>
+  <Setter Property="MinWidth" Value="36"/><Setter Property="MinHeight" Value="36"/>
+  <Setter Property="Padding" Value="6"/><Setter Property="Margin" Value="4,0"/><Setter Property="CornerRadius" Value="8"/>
+ </Style>
+ <Style x:Key="MeowFilm.PlayerQualityButton" TargetType="Button" BasedOn="{StaticResource MeowFilm.GhostButton}">
+  <Setter Property="Foreground" Value="{ThemeResource MeowFilm.Player.Foreground}"/>
+  <Setter Property="Background" Value="{ThemeResource MeowFilm.Player.ButtonBackground}"/>
+  <Setter Property="BorderBrush" Value="{ThemeResource MeowFilm.Player.ButtonBorder}"/>
+  <Setter Property="BorderThickness" Value="1"/><Setter Property="CornerRadius" Value="4"/>
+  <Setter Property="FontWeight" Value="Normal"/><Setter Property="FontSize" Value="10"/>
+  <Setter Property="MinWidth" Value="0"/><Setter Property="MinHeight" Value="24"/>
+  <Setter Property="Padding" Value="7,3"/><Setter Property="Margin" Value="4,0"/>
  </Style>
 </ResourceDictionary>

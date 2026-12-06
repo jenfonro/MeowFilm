@@ -1,86 +1,33 @@
+using MeowFilm.Capabilities.Library;
+
 namespace MeowFilm.Capabilities;
 
 public sealed partial class MusicLibraryController
 {
     public Task LoadMoreCollectionAsync()
     {
-        var selected = collection;
-        var origin = ctx.LoadGeneration;
-        var offset = LibrarySongsSource.Count;
-        var expectedTotal = total;
-        if (!CanLoadMoreCollection || selected is null || offset >= expectedTotal)
-            return Task.CompletedTask;
-
-        return RunAsync(async () =>
+        if (!CanLoadMoreCollection || collection is not { } selected) return Task.CompletedTask;
+        var target = location;
+        int offset = LibrarySongsSource.Count;
+        return collectionPage = TrackAsync(async () =>
         {
-            if (stopping || origin != ctx.LoadGeneration || collection?.Id != selected.Id ||
-                collection.Revision != selected.Revision || LibrarySongsSource.Count != offset ||
-                total != expectedTotal || offset >= expectedTotal)
-                return;
-
-            using var request = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
-            collectionPageCancellation = request;
-            ctx.RefreshBindings();
-            try
-            {
-                var reply = await application.Library.GetCollectionDetailAsync(selected.Id, offset, 100, request.Token);
-                var currentCollection = PlaylistRow.FromSummary(reply.Collection);
-                var currentTotal = reply.Total;
-                if (currentCollection.Id != selected.Id || currentCollection.Revision != selected.Revision ||
-                    currentTotal != expectedTotal)
-                    throw new MusicOperationException("REVISION_CONFLICT");
-                var rows = reply.Songs.Select(item => SongRow.FromRecord(item)).ToArray();
-                request.Token.ThrowIfCancellationRequested();
-                if (stopping || origin != ctx.LoadGeneration || collection?.Id != selected.Id ||
-                    collection.Revision != selected.Revision || LibrarySongsSource.Count != offset)
-                    return;
-                foreach (var row in rows) LibrarySongsSource.Add(row);
-            }
-            finally
-            {
-                if (ReferenceEquals(collectionPageCancellation, request))
-                    collectionPageCancellation = null;
-                ctx.RefreshBindings();
-            }
+            var page = await collections.GetCollectionDetailAsync(selected.Id, offset, 100);
+            if (page.Collection.Revision != selected.Revision || page.Total != total) throw new MusicLibraryException("REVISION_CONFLICT");
+            if (!IsActive || location != target || collection != selected) return;
+            MusicSongRowReconciler.Reconcile(LibrarySongsSource,
+                LibrarySongsSource.Concat(page.Songs.Select(song => SongRow.FromRecord(song))).ToArray());
+            NotifyAll();
         });
     }
-
-    public Task ReorderPlaylistSongAsync(SongRow source, SongRow target, bool after)
+    public Task ReorderPlaylistSongAsync(SongRow source, SongRow target, bool after) => TrackAsync(async () =>
     {
-        ctx.InvalidateCatalogAction();
-        var selected = collection;
-        var origin = ctx.LoadGeneration;
-        var sourceIndex = LibrarySongsSource.IndexOf(source);
-        var targetIndex = LibrarySongsSource.IndexOf(target);
-        if (!CanReorderPlaylist || selected is null || ReferenceEquals(source, target) ||
-            sourceIndex < 0 || targetIndex < 0)
-            return Task.CompletedTask;
-
-        return RunAsync(async () =>
-        {
-            var reply = await application.Library.ReorderSongInCollectionAsync(
-                selected.Id, selected.Revision, source.Id, target.Id, after, lifetime.Token);
-            var updated = PlaylistRow.FromSummary(reply);
-            if (stopping || origin != ctx.LoadGeneration || collection?.Id != selected.Id ||
-                !LibrarySongsSource.Contains(source) || !LibrarySongsSource.Contains(target))
-                return;
-
-            var currentSource = LibrarySongsSource.IndexOf(source);
-            LibrarySongsSource.RemoveAt(currentSource);
-            var currentTarget = LibrarySongsSource.IndexOf(target);
-            LibrarySongsSource.Insert(currentTarget + (after ? 1 : 0), source);
-            AcceptCollectionMutation(updated);
-            SelectedSong = source;
-        });
-    }
-
-    private void AcceptCollectionMutation(PlaylistRow updated)
-    {
-        libraryRead++;
-        collection = updated;
-        var index = Playlists.ToList().FindIndex(row => row.Id == updated.Id);
-        if (index >= 0) Playlists[index] = updated;
-        RebuildNavigation();
-        ctx.RefreshBindings();
-    }
+        if (collection is not { } selected) return;
+        var result = await collections.ReorderSongInCollectionAsync(selected.Id, selected.Revision, source.Id, target.Id, after);
+        if (collection != selected) return;
+        int origin = LibrarySongsSource.IndexOf(source);
+        int destination = LibrarySongsSource.IndexOf(target);
+        if (origin < 0 || destination < 0) return;
+        LibrarySongsSource.Move(origin, destination + (after && origin > destination ? 1 : !after && origin < destination ? -1 : 0));
+        collection = PlaylistRow.FromSummary(result); NotifyAll();
+    });
 }

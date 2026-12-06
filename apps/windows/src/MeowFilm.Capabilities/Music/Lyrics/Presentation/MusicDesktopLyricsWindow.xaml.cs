@@ -1,3 +1,4 @@
+using MeowFilm.Capabilities.Library;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using Microsoft.UI.Dispatching;
@@ -16,19 +17,18 @@ namespace MeowFilm.Capabilities;
 
 sealed partial class MusicDesktopLyricsWindow : Window
 {
-    public MusicLyricsController Lyrics { get; }
-    public MusicPlaybackController Playback { get; }
-    public MusicSettingsController Settings { get; }
-    private readonly DispatcherQueueTimer pointerObserver;
+    public MusicLyricCoordinator Lyrics { get; }
+    public MusicPlaybackCoordinator Playback { get; }
+    public DesktopLyricsController Settings { get; }
+    private bool trackingMouse;
     private readonly NativeWin32.SubclassProc hook;
     private readonly nint handle;
     private readonly NativeBorderlessChildHost childHost;
     private MusicDesktopLyricsUnlockWindow? unlockWindow;
-    private MusicDesktopLyricColorWindow? colorWindow;
     private MenuFlyout? settingsMenu;
     private RectInt32? toolbarClientRect;
     private bool locked, closed, sizing, closePending, closeReady, reposition, highContrast, subclassInstalled;
-    private MusicDesktopLyricsGeometry? geometryAtMove;
+    private MusicDesktopLyricsGeometryRecord? geometryAtMove;
     private Task closeWork = Task.CompletedTask;
     private double minimumHeight = 110;
     internal nint Handle => handle;
@@ -77,8 +77,8 @@ sealed partial class MusicDesktopLyricsWindow : Window
         };
     }
 
-    internal MusicDesktopLyricsWindow(MusicLyricsController lyrics, MusicPlaybackController playback,
-        MusicSettingsController settings, Window anchor, MusicDesktopLyricsGeometry? geometry = null)
+    internal MusicDesktopLyricsWindow(MusicLyricCoordinator lyrics, MusicPlaybackCoordinator playback,
+        DesktopLyricsController settings, Window anchor, MusicDesktopLyricsGeometryRecord? geometry = null)
     {
         Lyrics = lyrics;
         Playback = playback;
@@ -86,10 +86,8 @@ sealed partial class MusicDesktopLyricsWindow : Window
         InitializeComponent();
         Bindings?.Initialize();
         handle = WinRT.Interop.WindowNative.GetWindowHandle(this);
-        childHost = new NativeBorderlessChildHost(handle, IsBridgeHitTransparent);
+        childHost = new NativeBorderlessChildHost(handle, IsBridgeHitTransparent, ChildMouseMessage);
         hook = WindowMessage;
-        pointerObserver = DispatcherQueue.CreateTimer(); pointerObserver.Interval = TimeSpan.FromMilliseconds(100);
-        pointerObserver.Tick += (_, _) => ObservePointer();
         try
         {
             SystemBackdrop = new LyricsTransparentBackdrop();
@@ -124,9 +122,9 @@ sealed partial class MusicDesktopLyricsWindow : Window
                 }
                 if (!args.DidVisibilityChange) return;
                 if (!AppWindow.IsVisible)
-                { pointerObserver.Stop(); ClosePopups(); unlockWindow?.Hide(); ShowHover(false); }
+                { trackingMouse = false; ClosePopups(); unlockWindow?.Hide(); ShowHover(false); }
                 else if (locked) { unlockWindow?.Show(); QueueUnlockPlacement(); }
-                else if (LyricsFrame.IsLoaded) StartPointerObserver();
+                else if (LyricsFrame.IsLoaded) StartMouseTracking();
             };
             SystemAppearance.Changed += HighContrastChanged;
             Closed += (_, _) => Cleanup();
@@ -145,7 +143,7 @@ sealed partial class MusicDesktopLyricsWindow : Window
                 UpdatePlayback();
                 ApplyHighContrast(SystemAppearance.IsHighContrast);
                 UpdateToolbarHitBounds();
-                StartPointerObserver();
+                StartMouseTracking();
             };
         }
         catch
@@ -159,7 +157,7 @@ sealed partial class MusicDesktopLyricsWindow : Window
     {
         if (closed) return;
         closed = true;
-        pointerObserver.Stop();
+        trackingMouse = false;
         ClosePopups();
         unlockWindow?.Close();
         unlockWindow = null;
@@ -175,20 +173,20 @@ sealed partial class MusicDesktopLyricsWindow : Window
     }
 
     private double Dpi => NativeWin32.GetDpiForWindow(handle) / 96d;
-    internal void Show() { AppWindow.Show(false); childHost.RefreshChildren(); if (LyricsFrame.IsLoaded) StartPointerObserver(); }
+    internal void Show() { AppWindow.Show(false); childHost.RefreshChildren(); if (LyricsFrame.IsLoaded) StartMouseTracking(); }
 
     private void PlaybackChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (closed || closePending) return;
-        if (e.PropertyName is null or nameof(MusicPlaybackController.IsPlaying)) UpdatePlayback();
+        if (e.PropertyName is null or "" or nameof(MusicPlaybackCoordinator.IsPlaying)) UpdatePlayback();
     }
 
     private void SettingsChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (closed || closePending) return;
-        if (e.PropertyName is null or nameof(MusicSettingsController.DesktopLyricNormalColor)) UpdateNormalColor();
-        if (e.PropertyName is null or nameof(MusicSettingsController.DesktopLyricHighlightColor)) UpdateHighlightColor();
-        if (e.PropertyName is null or nameof(MusicSettingsController.DesktopLyricLayout)) UpdatePresentation();
+        if (e.PropertyName is null or "" or nameof(DesktopLyricsController.DesktopLyricNormalColor)) UpdateNormalColor();
+        if (e.PropertyName is null or "" or nameof(DesktopLyricsController.DesktopLyricHighlightColor)) UpdateHighlightColor();
+        if (e.PropertyName is null or "" or nameof(DesktopLyricsController.DesktopLyricLayout)) UpdatePresentation();
     }
 
     private void UpdatePlayback() => PlaybackButton.Content = Playback.IsPlaying ? "\uE769" : "\uE768";
@@ -213,7 +211,7 @@ sealed partial class MusicDesktopLyricsWindow : Window
         {
             var position = AppWindow.Position; int delta = height - AppWindow.Size.Height;
             AppWindow.MoveAndResize(new(position.X, position.Y - delta, Math.Max(AppWindow.Size.Width, (int)(340 * dpi)), height));
-            KeepReachableAndPersist();
+            KeepReachable();
         }
     }
 
@@ -273,13 +271,15 @@ sealed partial class MusicDesktopLyricsWindow : Window
                     return 2; // HTCAPTION -> native smooth OS dragging
             }
         }
+        if (message == 0x0200) { ShowHover(true); TrackPointer(); }
+        if (message == 0x02A3) { trackingMouse = false; if (!sizing && settingsMenu is null) ShowHover(false); }
         if (message == 0x0231) { sizing = true; geometryAtMove = TryCaptureGeometry(out var start) ? start : null; }
         else if (message == 0x0232 && sizing)
         {
             sizing = false;
             if (TryCaptureGeometry(out var current))
             {
-                if (geometryAtMove != current) _ = Settings.SaveDesktopLyricGeometryAsync(current);
+                if (geometryAtMove != current) RunUiAction(() => Settings.SaveDesktopLyricGeometryAsync(current));
             }
             else _ = Lyrics.Notify("桌面歌词位置和大小保存失败");
             geometryAtMove = null;
@@ -295,7 +295,7 @@ sealed partial class MusicDesktopLyricsWindow : Window
         return ((int)Math.Round(width > availableWidth ? ((long)monitor.WorkLeft + monitor.WorkRight - width) / 2d : Math.Clamp(x, monitor.WorkLeft, monitor.WorkRight - width)),
             (int)Math.Round(height > availableHeight ? monitor.WorkTop : Math.Clamp(y, monitor.WorkTop, monitor.WorkBottom - height)));
     }
-    private void RestoreGeometry(MusicDesktopLyricsGeometry geometry)
+    private void RestoreGeometry(MusicDesktopLyricsGeometryRecord geometry)
     {
         var monitors = MusicDesktopLyricsNative.Monitors();
         var monitor = monitors.FirstOrDefault(item => item.Device == geometry.Monitor);
@@ -306,7 +306,7 @@ sealed partial class MusicDesktopLyricsWindow : Window
         var (x, y) = ReachableOrigin(monitor, width, height, monitor.WorkLeft + geometry.X * dpi, monitor.WorkTop + geometry.Y * dpi);
         AppWindow.MoveAndResize(new(x, y, width, height));
     }
-    internal bool TryCaptureGeometry(out MusicDesktopLyricsGeometry geometry)
+    internal bool TryCaptureGeometry(out MusicDesktopLyricsGeometryRecord geometry)
     {
         try
         {
@@ -315,9 +315,9 @@ sealed partial class MusicDesktopLyricsWindow : Window
             geometry = new(monitor.Device, (bounds.Left - monitor.WorkLeft) / Dpi, (bounds.Top - monitor.WorkTop) / Dpi, (bounds.Right - bounds.Left) / Dpi, (bounds.Bottom - bounds.Top) / Dpi);
             return true;
         }
-        catch (Win32Exception) { geometry = default; return false; }
+        catch (Win32Exception) { geometry = null!; return false; }
     }
-    private void KeepReachableAndPersist()
+    private void KeepReachable()
     {
         if (closed || closePending) return;
         try
@@ -325,7 +325,6 @@ sealed partial class MusicDesktopLyricsWindow : Window
             var monitor = MusicDesktopLyricsNative.MonitorForWindow(handle);
             var (x, y) = ReachableOrigin(monitor, AppWindow.Size.Width, AppWindow.Size.Height, AppWindow.Position.X, AppWindow.Position.Y);
             AppWindow.Move(new(x, y));
-            if (Settings.DesktopLyricSettingsLoaded && TryCaptureGeometry(out var geometry)) _ = Settings.SaveDesktopLyricGeometryAsync(geometry);
         }
         catch (Win32Exception) { _ = Lyrics.Notify("无法定位桌面歌词窗口。"); }
     }
@@ -337,7 +336,6 @@ sealed partial class MusicDesktopLyricsWindow : Window
         highContrast = enabled;
         DesktopTheme.SetIsHighContrast(LyricsFrame, enabled);
         unlockWindow?.ApplyHighContrast(enabled);
-        colorWindow?.ApplyHighContrast(enabled);
         HoverSurface.Background = enabled ? SystemAppearance.GetElementBrush(UIElementType.Window) : DesktopVisual.Brush("#B3212121");
         UpdateNormalColor(); UpdateHighlightColor();
         var buttonForeground = enabled ? SystemAppearance.GetElementBrush(UIElementType.WindowText) : DesktopVisual.Brush("#F5F5F5");
@@ -348,13 +346,32 @@ sealed partial class MusicDesktopLyricsWindow : Window
         ? SystemAppearance.GetElementColor(UIElementType.WindowText) : SystemAppearance.ParseColor(Settings.DesktopLyricNormalColor));
     private void UpdateHighlightColor() => TopLine.Highlight = BottomLine.Highlight = new SolidColorBrush(highContrast
         ? SystemAppearance.GetElementColor(UIElementType.Highlight) : SystemAppearance.ParseColor(Settings.DesktopLyricHighlightColor));
-    private void StartPointerObserver() { if (closed || locked || !AppWindow.IsVisible) return; ObservePointer(); pointerObserver.Start(); }
+    private void StartMouseTracking() { if (closed || locked || !AppWindow.IsVisible) return; ObservePointer(); TrackPointer(); }
+    [StructLayout(LayoutKind.Sequential)] private struct MouseTrack { internal uint Size, Flags; internal nint Window; internal uint HoverTime; }
+    [DllImport("user32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool TrackMouseEvent(ref MouseTrack value);
+    private void ChildMouseMessage(nint hwnd, uint message)
+    {
+        if (message == 0x0200)
+        {
+            var track = new MouseTrack { Size = (uint)Marshal.SizeOf<MouseTrack>(), Flags = 2, Window = hwnd };
+            if (!TrackMouseEvent(ref track)) throw new Win32Exception();
+            ShowHover(true);
+        }
+        else ObservePointer();
+    }
+    private void TrackPointer()
+    {
+        if (trackingMouse) return;
+        var track = new MouseTrack { Size = (uint)Marshal.SizeOf<MouseTrack>(), Flags = 2, Window = handle };
+        if (!TrackMouseEvent(ref track)) throw new Win32Exception();
+        trackingMouse = true;
+    }
     private void ObservePointer() { if (NativeWin32.GetCursorPos(out var point)) RefreshHover(new(point.X, point.Y)); }
     internal void RefreshHover(Point point)
     {
         if (closed || locked || !AppWindow.IsVisible) return;
         bool over = NativeWin32.GetWindowRect(handle, out var rect) && point.X >= rect.Left && point.X < rect.Right && point.Y >= rect.Top && point.Y < rect.Bottom;
-        ShowHover(over || sizing || settingsMenu is not null || colorWindow is not null);
+        ShowHover(over || sizing || settingsMenu is not null);
     }
     private void ShowHover(bool value)
     {
@@ -375,7 +392,7 @@ sealed partial class MusicDesktopLyricsWindow : Window
         catch (OperationCanceledException) { }
         catch (Exception error)
         {
-            if (!closed) _ = Lyrics.Notify(MusicRuntimeContext.ErrorText(error));
+            if (!closed) _ = Lyrics.Notify(MusicErrors.ErrorText(error));
         }
     }
     private void Previous_Click(object sender, RoutedEventArgs e) => RunUiAction(() => Lyrics.ExecuteMediaShortcutAsync(MediaShortcutAction.Previous));
@@ -404,14 +421,12 @@ sealed partial class MusicDesktopLyricsWindow : Window
     private MenuFlyoutSubItem ColorMenu(string label, string role, string selected)
     {
         var menu = new MenuFlyoutSubItem { Text = label, IsEnabled = Settings.CanEditDesktopLyricSettings };
-        foreach (var preset in MusicDesktopLyricColorWindow.Presets) AddChoice(menu, preset.Name, selected == preset.Color, () => Settings.SetDesktopLyricColorAsync(role, preset.Color));
+        foreach (var preset in DesktopLyricsController.Presets) AddChoice(menu, preset.Name, selected == preset.Color, () => Settings.SetDesktopLyricColorAsync(role, preset.Color));
         menu.Items.Add(new MenuFlyoutSeparator()); var custom = new MenuFlyoutItem { Text = "自定义…" };
         custom.Click += (_, _) => RunUiAction(async () =>
         {
-            var prior = colorWindow; colorWindow = null; prior?.Close();
-            var editor = new MusicDesktopLyricColorWindow(Settings, role); colorWindow = editor;
-            editor.ApplyHighContrast(highContrast);
-            try { await editor.ShowModalAsync(); } finally { if (ReferenceEquals(colorWindow, editor)) colorWindow = null; ObservePointer(); }
+            await Settings.ChooseCustomColorAsync(role);
+            ObservePointer();
         });
         menu.Items.Add(custom); return menu;
     }
@@ -424,17 +439,17 @@ sealed partial class MusicDesktopLyricsWindow : Window
         if (closed || locked == value) return;
         if (value)
         {
-            ClosePopups(); LyricsFrame.ReleasePointerCaptures(); ShowHover(true); LyricsFrame.UpdateLayout();
+            ClosePopups(); LyricsFrame.ReleasePointerCaptures(); ShowHover(true);
             var unlock = new MusicDesktopLyricsUnlockWindow(this);
             try { unlock.ApplyHighContrast(highContrast); unlock.Show(); unlockWindow = unlock; PlaceUnlock(); MusicDesktopLyricsNative.SetInputStyle(handle, true); }
             catch { unlockWindow = null; unlock.Close(); throw; }
-            locked = true; pointerObserver.Stop(); ShowHover(false);
+            locked = true; trackingMouse = false; ShowHover(false);
         }
         else
         {
             MusicDesktopLyricsNative.SetInputStyle(handle, false); locked = false;
             var unlock = unlockWindow; unlockWindow = null; unlock?.Close();
-            MusicDesktopLyricsNative.BringToTop(handle); StartPointerObserver();
+            MusicDesktopLyricsNative.BringToTop(handle); StartMouseTracking();
         }
     }
     private void QueueUnlockPlacement()
@@ -459,7 +474,7 @@ sealed partial class MusicDesktopLyricsWindow : Window
         var start = new Point(AppWindow.Position.X + origin.X * dpi, AppWindow.Position.Y + origin.Y * dpi);
         MusicDesktopLyricsNative.Place(unlockWindow.Handle, start, new(start.X + 32 * dpi, start.Y + 32 * dpi));
     }
-    private void ClosePopups() { settingsMenu?.Hide(); settingsMenu = null; colorWindow?.Close(); colorWindow = null; }
+    private void ClosePopups() { settingsMenu?.Hide(); settingsMenu = null; }
     private void Close_Click(object sender, RoutedEventArgs e) => RunUiAction(CloseAsync);
     internal Task CloseAsync() { Close(); return closeWork; }
     private void Closing(AppWindow sender, AppWindowClosingEventArgs e)
@@ -467,7 +482,7 @@ sealed partial class MusicDesktopLyricsWindow : Window
         if (closeReady || closed || !Settings.DesktopLyricSettingsLoaded) return;
         e.Cancel = true; if (closePending) return;
         closePending = true; LyricsFrame.IsHitTestVisible = false;
-        NativeWin32.EnableWindow(handle, false); pointerObserver.Stop(); Lyrics.DesktopLyricsClosing();
+        NativeWin32.EnableWindow(handle, false); trackingMouse = false; Lyrics.DesktopLyricsClosing();
         closeWork = FinishCloseAsync();
     }
     private async Task FinishCloseAsync()

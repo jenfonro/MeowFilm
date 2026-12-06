@@ -2,10 +2,6 @@ using System.Collections;
 using System.Collections.Specialized;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Controls.Primitives;
-using Microsoft.UI.Xaml.Input;
-using Windows.Foundation;
-using Windows.System;
 using MeowFilm.Desktop;
 
 namespace MeowFilm.Capabilities;
@@ -34,19 +30,16 @@ public partial class SettingsPriorityList : UserControl
     public static readonly DependencyProperty ShowToggleProperty = DependencyProperty.Register(nameof(ShowToggle),
         typeof(bool), typeof(SettingsPriorityList), new PropertyMetadata(true, PresentationChanged));
     public static readonly DependencyProperty CanEditProperty = DependencyProperty.Register(nameof(CanEdit),
-        typeof(bool), typeof(SettingsPriorityList), new PropertyMetadata(false, AuthorityChanged));
-    private readonly SettingsReorderDrag drag;
+        typeof(bool), typeof(SettingsPriorityList), new PropertyMetadata(false));
     private readonly HashSet<Image> mountedLogos = [];
     private readonly HashSet<CheckBox> mountedToggles = [];
     private INotifyCollectionChanged? subscribed;
-    private sealed record KeyboardMove(object Row);
-    private KeyboardMove? keyboardMove;
+    private readonly HashSet<Button> mountedMoveButtons = [];
     private bool Ready => IsLoaded && DesktopVisual.IsVisible(this) && IsEnabled && CanEdit;
 
     public SettingsPriorityList()
     {
         InitializeComponent();
-        drag = new(PriorityItems, DragOverlay);
         Loaded += (_, _) =>
         {
             ObserveCollection();
@@ -55,12 +48,9 @@ public partial class SettingsPriorityList : UserControl
         Unloaded += (_, _) =>
         {
             if (IsLoaded) return;
-            drag.Cancel(); keyboardMove = null; Unsubscribe();
-            mountedLogos.Clear(); mountedToggles.Clear();
+            Unsubscribe();
+            mountedLogos.Clear(); mountedToggles.Clear(); mountedMoveButtons.Clear();
         };
-        IsEnabledChanged += (_, _) => { if (!IsEnabled) { drag.Cancel(); keyboardMove = null; } };
-        SizeChanged += (_, _) => { drag.Cancel(); };
-        DataContextChanged += (_, _) => { drag.Cancel(); keyboardMove = null; };
     }
 
     public IEnumerable? ItemsSource { get => (IEnumerable?)GetValue(ItemsSourceProperty); set => SetValue(ItemsSourceProperty, value); }
@@ -75,15 +65,8 @@ public partial class SettingsPriorityList : UserControl
     private static void ItemsChanged(DependencyObject sender, DependencyPropertyChangedEventArgs e)
     {
         var view = (SettingsPriorityList)sender;
-        view.drag?.Cancel();
-        view.keyboardMove = null;
         if (view.IsLoaded) view.ObserveCollection();
-    }
-    private static void AuthorityChanged(DependencyObject sender, DependencyPropertyChangedEventArgs e)
-    {
-        var view = (SettingsPriorityList)sender;
-        if (e.NewValue is false) view.drag?.Cancel();
-        else if (view.keyboardMove is { } move) view.RestoreKeyboardFocus(move);
+        view.RefreshMoveButtons();
     }
     private static void PresentationChanged(DependencyObject sender, DependencyPropertyChangedEventArgs e) =>
         ((SettingsPriorityList)sender).RefreshRowPresentation();
@@ -131,72 +114,48 @@ public partial class SettingsPriorityList : UserControl
     }
     private void CollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
-        drag.Cancel();
-        if (keyboardMove is { } move && !PriorityItems.Items.Contains(move.Row)) keyboardMove = null;
         if (!PriorityItems.Items.Contains(PriorityItems.SelectedItem)) PriorityItems.SelectedItem = null;
+        RefreshMoveButtons();
     }
-    protected override void OnLostFocus(RoutedEventArgs e)
+    private void MoveButton_Loaded(object sender, RoutedEventArgs e)
     {
-        base.OnLostFocus(e);
-        if (!ReferenceEquals(DesktopVisual.Focused(this), this)) keyboardMove = null;
+        if (sender is not Button button) return;
+        mountedMoveButtons.Add(button);
+        RefreshMoveButton(button);
     }
-    private void RestoreKeyboardFocus(KeyboardMove move)
+    private void MoveButton_Unloaded(object sender, RoutedEventArgs e)
     {
-        DispatcherQueue.TryEnqueue(() =>
-        {
-            if (!ReferenceEquals(keyboardMove, move)) return;
-            if (!IsLoaded || !DesktopVisual.IsVisible(this) || !IsEnabled || !ReferenceEquals(DesktopVisual.Focused(this), this))
-            { keyboardMove = null; return; }
-            if (!CanEdit || !PriorityItems.IsEnabled) return;
-            keyboardMove = null;
-            if (PriorityItems.ContainerFromItem(move.Row) is ListViewItem { ContentTemplateRoot: Border { Child: Grid rowGrid } } &&
-                rowGrid.Children.OfType<Thumb>().FirstOrDefault() is { IsLoaded: true, Visibility: Visibility.Visible, IsEnabled: true } handle &&
-                ReferenceEquals(handle.DataContext, move.Row)) handle.Focus(FocusState.Keyboard);
-        });
+        if (sender is Button button && !button.IsLoaded) mountedMoveButtons.Remove(button);
     }
-    internal bool CanMove(Thumb handle, int direction) => Ready && !drag.IsActive && handle.IsLoaded &&
-        handle.IsEnabled && DesktopVisual.Contains(PriorityItems, handle) &&
-        SettingsReorderDrag.KeyboardTarget(PriorityItems, handle.DataContext, direction) is not null;
-    internal void RequestMove(Thumb handle, int direction)
+    private void MoveButton_DataContextChanged(FrameworkElement sender, DataContextChangedEventArgs args)
     {
-        if (!CanMove(handle, direction)) return;
-        var source = handle.DataContext;
-        var target = SettingsReorderDrag.KeyboardTarget(PriorityItems, source, direction)!;
-        keyboardMove = null;
-        if (ReferenceEquals(DesktopVisual.Focused(this), handle) && Focus(FocusState.Programmatic)) keyboardMove = new(source);
-        MoveRequested?.Invoke(this, new(source, target));
-        if (keyboardMove is { } move) RestoreKeyboardFocus(move);
+        if (sender is Button button) RefreshMoveButton(button);
+    }
+    private void RefreshMoveButtons()
+    {
+        foreach (var button in mountedMoveButtons) RefreshMoveButton(button);
+    }
+    private void RefreshMoveButton(Button button)
+    {
+        int index = PriorityItems.Items.IndexOf(button.DataContext);
+        int adjacent = index + (button.Name == "MoveUpButton" ? -1 : 1);
+        button.IsEnabled = index >= 0 && adjacent >= 0 && adjacent < PriorityItems.Items.Count;
+    }
+    private void MoveUp_Click(object sender, RoutedEventArgs e) => RequestMove(sender, -1);
+    private void MoveDown_Click(object sender, RoutedEventArgs e) => RequestMove(sender, 1);
+    private void RequestMove(object sender, int direction)
+    {
+        if (!Ready || sender is not Button { IsEnabled: true, Tag: { } row }) return;
+        int index = PriorityItems.Items.IndexOf(row);
+        int adjacent = index + direction;
+        if (index < 0 || adjacent < 0 || adjacent >= PriorityItems.Items.Count) return;
+        MoveRequested?.Invoke(this, new(row, PriorityItems.Items[adjacent]));
     }
     private void Enabled_Click(object sender, RoutedEventArgs e)
     {
         if (!Ready || sender is not CheckBox { IsLoaded: true, Visibility: Visibility.Visible, IsEnabled: true, Tag: { } item } checkbox ||
             !PriorityItems.Items.Contains(item)) return;
-        drag.Cancel();
         ToggleRequested?.Invoke(this, new(item, checkbox.IsChecked == true));
         checkbox.IsChecked = item is ISettingsPriorityItem row && row.Enabled;
-    }
-    private void Grip_Started(object sender, DragStartedEventArgs e)
-    {
-        if (sender is not Thumb thumb || !Ready) return;
-        PriorityItems.SelectedItem = thumb.DataContext;
-        drag.Begin(thumb, PriorityItems, thumb.TransformToVisual(PriorityItems).TransformPoint(new Point(e.HorizontalOffset, e.VerticalOffset)));
-    }
-    private void Grip_Delta(object sender, DragDeltaEventArgs e) => drag.Delta(e.HorizontalChange, e.VerticalChange);
-    private void Grip_Completed(object sender, DragCompletedEventArgs e) => CompleteDrag(drag.Position, e.Canceled);
-    internal void CompleteDrag(Point point, bool cancelled)
-    {
-        var move = drag.Complete(point, cancelled);
-        if (Ready && move is not null) MoveRequested?.Invoke(this, new(move.Source, move.Target));
-    }
-    internal bool ProcessKey(Thumb handle, VirtualKey key, VirtualKeyModifiers modifiers)
-    {
-        if (modifiers.HasFlag(VirtualKeyModifiers.Menu) && key is VirtualKey.Up or VirtualKey.Down)
-        { RequestMove(handle, key == VirtualKey.Up ? -1 : 1); return true; }
-        if (key == VirtualKey.Escape) { drag.Cancel(); return true; }
-        return false;
-    }
-    private void Grip_KeyDown(object sender, KeyRoutedEventArgs e)
-    {
-        if (sender is Thumb handle) e.Handled = ProcessKey(handle, e.Key, DesktopVisual.Modifiers);
     }
 }

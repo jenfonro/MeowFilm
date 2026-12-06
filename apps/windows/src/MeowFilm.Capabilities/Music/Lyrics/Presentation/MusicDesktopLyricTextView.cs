@@ -18,6 +18,7 @@ public sealed class MusicDesktopLyricTextView : UserControl
     public string Text { get => (string)GetValue(TextProperty); set => SetValue(TextProperty, value); }
     public double MaxLineWidth { get => (double)GetValue(MaxLineWidthProperty); set => SetValue(MaxLineWidthProperty, value); }
 
+    private readonly MusicDesktopLyricRenderer.GeometryCache geometryCache = new();
     private readonly Image image = new() { Stretch = Stretch.None, IsHitTestVisible = false };
     private XamlRoot? xamlRoot;
     private IDisposable? themeObserver;
@@ -52,6 +53,7 @@ public sealed class MusicDesktopLyricTextView : UserControl
         xamlRoot = null;
         themeObserver?.Dispose();
         themeObserver = null;
+        geometryCache.Dispose();
         lastKey = null;
         image.Source = null;
     }
@@ -75,11 +77,11 @@ public sealed class MusicDesktopLyricTextView : UserControl
         bool highContrast = DesktopTheme.GetIsHighContrast(this);
         var fill = MusicDesktopLyricRenderer.ResolveColor(Foreground, Colors.White);
         var stroke = MusicDesktopLyricRenderer.ResolveStrokeColor(highContrast);
-        var key = (text, FontSize, maxWidth, Math.Round(scale, 3), FlowDirection, fill, stroke);
+        var key = (text, FontSize, maxWidth, Math.Round(scale, 3), FlowDirection, fill, stroke, geometryCache);
         if (lastKey == key) return;
         lastKey = key;
 
-        var rendered = MusicDesktopLyricRenderer.RenderSingle(text, FontSize, maxWidth, scale, FlowDirection, fill, stroke);
+        var rendered = MusicDesktopLyricRenderer.RenderSingle(text, FontSize, maxWidth, scale, FlowDirection, fill, stroke, geometryCache);
         if (rendered is null)
         {
             image.Source = null;

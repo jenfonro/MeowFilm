@@ -153,6 +153,7 @@ internal sealed class ShellModuleCoordinator
 
     public void ApplyPlayerPresentation(ModuleSession current)
     {
+        if (_shell.IsPlayerDetailOpen) return;
         var playerHost = _shell.PlayerHostElement;
         var currentPlayer = current.Module.PlayerView;
         if (currentPlayer is not null)

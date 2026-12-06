@@ -2,7 +2,7 @@
 
 ## 所有权
 
-- `MusicLibraryOwner` 是原生音乐数据库的唯一业务 writer；永久歌曲规则见[共同歌曲仓库](../common/music/smart-playback.md)，图片规则见[共享展示资源](../common/music/presentation-resources.md)。
+- `MusicSongService` 管理唯一歌曲仓库，`MusicPreferencesService` 管理元数据策略，`MusicLocalLyricsService` 管理本地歌词；永久歌曲规则见[共同歌曲仓库](../common/music/smart-playback.md)，图片规则见[共享展示资源](../common/music/presentation-resources.md)。
 - 元数据平台顺序、启用集合和本地歌词均属于当前曲库控制 area；设置页、歌词页、平台协议和脚本不能直接写保护存储。
 - 普通设置、读取本地歌词和保存本地歌词不调用脚本服务。只有实际查询已启用洛雪音源时才进入脚本执行边界。
 - 设置控件即时保存，没有“保存设置”或“重新读取设置”按钮，也没有独立服务端配置副本。
@@ -54,7 +54,7 @@ native-local-lyrics
 
 歌词遍历当前仓库已有、符合平台设置的候选，不为缺可选文本补搜其他歌曲。脚本歌词沿现有启用及声明入口顺序执行；原生不保留平台候选数量门禁。
 
-`MusicLyricApplication` 对同一当前请求合并在途操作，并用策略代次、平台代次、歌曲身份和取消令牌围住结果。设置、账号、脚本源集合或歌曲变化会使旧缓存与旧回执失效；关闭等待已准入工作真实结束。
+`MusicLyricApplication` 对同一当前请求合并在途操作，按实际策略、平台租约与歌曲身份判断结果归属。设置、账号、脚本源集合或歌曲变化会使旧缓存与旧回执失效；切歌、离页与策略变化只停发后续短请求，已在途读取自然完成并写入所属缓存，旧结果不更新新歌曲；关闭等待已准入工作真实结束。
 
 ## 本地歌词导入
 
@@ -65,7 +65,7 @@ native-local-lyrics
 → 原生只读快照
 → 用户确认关联
 → 当前时间轴解析
-→ MusicLibraryOwner CAS
+→ MusicLocalLyricsService 原子保存
 → 当前歌曲显示
 ```
 
@@ -84,9 +84,9 @@ native-local-lyrics
 
 ## 共享音乐图片与展示缓存
 
-在线展示歌词由 `MusicPresentationCache`／`LyricsCacheStore` 按永久 songId 拆分保存在缓存库共享强类型 SQLite 表 `cached_music_lyrics` / `cached_music_lyric_lines` / `cached_music_lyric_words`（无 JSON 歌词文件，30 天 TTL、单条歌词 1 MiB 上限，不再维护 `resources-v1/music-images`、`cached_images` 或 128 MiB 图文混合配额）。全局展示图片统一由 `SQLiteArtworkDiskStore` 在 `meowfilm-cache.sqlite3` `cached_images` 与 `<dataRoot>/resources-v1/artwork/` 管理（受 `app_cache_settings.image_cache_limit_mb` 约束，默认不限制，磁盘文件读写与删除全部在 SQLite 事务外执行）。音乐 `ArtworkService` 共享该 `SQLiteArtworkDiskStore`，内存解码缓存按 64 MiB 像素预算管理，无客户端 4 并发排队槽限制，在途图片下载离页不取消。
+在线展示歌词由 `MusicLyricsCache`／`LyricsCacheStore` 按永久 songId 拆分保存在缓存库共享强类型 SQLite 表 `cached_music_lyrics` / `cached_music_lyric_lines` / `cached_music_lyric_words`（无 JSON 歌词文件，30 天 TTL、单条歌词 1 MiB 上限，只保存歌词，不拥有图片索引、文件或音频配额）。全局展示图片统一由 `SQLiteArtworkDiskStore` 在 `meowfilm-cache.sqlite3` `cached_images` 与 `<dataRoot>/resources-v1/artwork/` 管理（受 `app_cache_settings.image_cache_limit_mb` 约束，默认不限制，磁盘文件读写与删除全部在 SQLite 事务外执行）。音乐、影视与小说共用全局唯一 `ArtworkService` 和该 `SQLiteArtworkDiskStore`，内存解码缓存按 64 MiB 像素预算管理，无客户端 4 并发排队槽限制，在途图片下载离页不取消。
 
-封面选择写入同一歌曲仓库，`artworkSourceKey/artworkSourceImage/cover_url` 区分平台原图与实际选定 URL。`SongMetadataChanged` 在提交后通知当前搜索、目录、队列和播放投影。具体换图／共享取消／清理语义只在共同资源契约维护。
+封面由 `MusicSongService` 在读取／投影时按已保存策略动态选择；来源原图保留在歌曲资料中，正常图片加载不写回歌曲记录。`SongMetadataChanged` 在提交后通知当前搜索、目录、队列和播放投影。音乐清空播放缓存保留全局图片，具体换图、等待者解绑与清理语义见共同资源契约。
 
 ## 取消、提交和错误
 

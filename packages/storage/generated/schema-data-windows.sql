@@ -1554,7 +1554,6 @@ CREATE TABLE windows_music_song_local_files (
 ) STRICT;
 
 CREATE INDEX idx_windows_music_song_local_file_id ON windows_music_song_local_files(local_file_id);
-CREATE INDEX idx_windows_music_songs_cover_url ON music_songs(cover_url, song_id) WHERE cover_url <> '';
 
 CREATE TABLE windows_music_play_context_extras (
     context_id TEXT PRIMARY KEY NOT NULL REFERENCES music_play_contexts(context_id) ON DELETE CASCADE,

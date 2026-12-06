@@ -2,31 +2,17 @@ using Microsoft.UI.Xaml;
 
 namespace MeowFilm.Capabilities;
 
-internal sealed class MusicCatalogContext
+/// <summary>Card presentation ports; views borrow actions without observing unrelated controller state.</summary>
+internal sealed record MusicCatalogContext(
+    MusicLibraryController Library,
+    Func<MusicCatalogCard, Task> Open,
+    Func<MusicCatalogCard, Task> Play,
+    Func<MusicCatalogCard, Task> Append,
+    Action<Exception> ReportError,
+    Action<MusicCatalogTab> SelectTab,
+    Func<Task>? Refresh = null,
+    Func<MusicCatalogSection, Task>? More = null,
+    Action<FrameworkElement, MusicCatalogCard?>? Visible = null)
 {
-    private readonly Action<FrameworkElement, MusicCatalogCard?> updateVisibleSlot;
-
-    internal MusicCatalogController Catalog { get; }
-    internal MusicSearchController Search { get; }
-    internal MusicLibraryController Library { get; }
-    internal MusicSettingsController Settings { get; }
-    internal MusicPlaybackController Playback { get; }
-
-    internal MusicCatalogContext(
-        MusicCatalogController catalog,
-        MusicSearchController search,
-        MusicLibraryController library,
-        MusicSettingsController settings,
-        MusicPlaybackController playback,
-        Action<FrameworkElement, MusicCatalogCard?> updateVisibleSlot)
-    {
-        Catalog = catalog;
-        Search = search;
-        Library = library;
-        Settings = settings;
-        Playback = playback;
-        this.updateVisibleSlot = updateVisibleSlot;
-    }
-
-    internal void UpdateVisibleSlot(FrameworkElement slot, MusicCatalogCard? card) => updateVisibleSlot(slot, card);
+    internal void UpdateVisibleSlot(FrameworkElement slot, MusicCatalogCard? card) => Visible?.Invoke(slot, card);
 }

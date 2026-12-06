@@ -5,7 +5,7 @@ namespace MeowFilm.Capabilities.Feedback;
 
 internal static class MusicFeedbackSettingsStore
 {
-    internal const string Owner = MusicFeedbackSettingsOwner.StorageOwner;
+    internal const string Owner = "music.feedback.v1";
 
     internal static Task<(MusicFeedbackSettings Settings, StorageRevision StorageRevision)> ReadAsync(
         IStorageDatabase database, CancellationToken token) =>

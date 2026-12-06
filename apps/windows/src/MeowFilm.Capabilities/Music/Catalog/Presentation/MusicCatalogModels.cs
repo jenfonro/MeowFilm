@@ -245,6 +245,7 @@ public sealed record MusicCatalogSection(string Title, IReadOnlyList<MusicCatalo
     public MusicCatalogSection DisplayableCards(bool includeAccountEntries = true) => this with
     {
         Items = Items.Where(item => item.Display && (includeAccountEntries || !item.RequiresAccount)).ToArray(),
+        Tabs = Tabs?.Select(tab => tab with { Items = tab.Items.Where(item => item.Display && (includeAccountEntries || !item.RequiresAccount)).ToArray() }).ToArray(),
         Action = Action is { } action && (!action.Display || !includeAccountEntries && action.RequiresAccount) ? null : Action
     };
 }

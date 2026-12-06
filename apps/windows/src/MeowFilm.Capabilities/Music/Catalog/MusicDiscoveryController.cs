@@ -1,333 +1,103 @@
 using System.Collections.ObjectModel;
+using MeowFilm.Capabilities.Accounts;
 using MeowFilm.Capabilities.Library;
 using MeowFilm.Capabilities.Search;
+using MeowFilm.Threading;
 
 namespace MeowFilm.Capabilities;
 
-public sealed record MusicDiscoveryKeyword(string Text, long Generation);
-public sealed record MusicDiscoverySong(SongRow Song, string ChartId, long Generation) : System.ComponentModel.INotifyPropertyChanged
+public sealed record MusicDiscoveryKeyword(string Text);
+public sealed record MusicDiscoverySong(SongRow Song, string ChartId)
 {
-    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
     public string Title => Song.Title;
     public string Artist => Song.Artist;
-    internal void RefreshSong(MusicSongRecord? value, long publication = -1)
-    {
-        if (!Song.ApplyRepository(value, publication)) return;
-        PropertyChanged?.Invoke(this, new(nameof(Title)));
-        PropertyChanged?.Invoke(this, new(nameof(Artist)));
-    }
 }
-public sealed record MusicDiscoveryChart(string Id, string Name, string Creator, string Cover,
-    MusicDiscoverySong[] Songs, long Generation)
-{
-    public string CountText => $"{Songs.Length} 首";
-}
+public sealed record MusicDiscoveryChart(string Id, string Name, string Creator, string Cover, MusicDiscoverySong[] Songs)
+{ public string CountText => $"{Songs.Length} 首"; }
 public sealed record MusicDiscoveryFailure(string Stage, string? ChartId, string Code)
+{ public string Text => MusicCatalogDto.ErrorText(Code); }
+
+/// <summary>Hot words, search history and charts; page visibility only controls new admissions.</summary>
+public sealed class MusicDiscoveryController : MusicContentController
 {
-    public string Text => $"{Stage switch { "hot" => "热搜", "toplist" => "排行榜", "default" => "推荐词", _ => "榜单歌曲" }} · {MusicCatalogDto.ErrorText(Code)}";
-}
-
-/// <summary>Standalone owner for music search-discovery state, hot keywords, and charts.</summary>
-public sealed class MusicDiscoveryController : MusicController
-{
-    private readonly MusicSettingsController settings;
-    private readonly MusicPlaybackController playbackController;
-    private MusicSearchDiscoverySnapshot? discoverySnapshot;
-    private CancellationTokenSource? discoveryRequest;
-    private Task discoveryTail = Task.CompletedTask;
-    private long discoveryEpoch, discoveryViewEpoch;
-    private bool discoveryViewVisible;
-    private string discoveryStatus = "";
-
-    internal MusicDiscoveryController(
-        MusicRuntimeContext ctx,
-        MusicSettingsController settings,
-        MusicPlaybackController playbackController) : base(ctx)
-    {
-        this.settings = settings;
-        this.playbackController = playbackController;
-        application.Accounts.SessionChanged += OnAccountSessionChanged;
-    }
-
+    private readonly NativeMusicSearchDiscovery discovery;
+    private readonly MusicPreferencesService preferences;
+    private readonly MusicAccountOwner accounts;
+    private readonly IMusicContentActions actions;
+    private Task? read;
+    private bool loading;
+    private MusicSearchDiscoverySnapshot? snapshot;
+    public ObservableCollection<string> HotKeywords { get; } = [];
+    public ObservableCollection<string> HistoryKeywords { get; } = [];
     public ObservableCollection<MusicDiscoveryKeyword> DiscoveryHot { get; } = [];
     public ObservableCollection<MusicDiscoveryKeyword> DiscoveryRecommended { get; } = [];
     public ObservableCollection<MusicDiscoveryChart> DiscoveryCharts { get; } = [];
     public ObservableCollection<MusicDiscoveryFailure> DiscoveryFailures { get; } = [];
-    public bool IsDiscovery => ctx.CurrentRoute == "catalog-discovery";
-    public bool CanUseDiscovery => !stopping && IsDiscovery && discoveryRequest is null &&
-        discoverySnapshot is { } value && application.Discovery.IsCurrent(value.Generation);
-    public bool CanRotateDiscovery => CanUseDiscovery && commands == 0 && DiscoveryRecommended.Count > 0;
-    public bool CanCancelDiscovery => !stopping && discoveryRequest is not null;
-    public string DiscoveryStatus => discoveryStatus;
-    internal bool HasActiveRequest => discoveryRequest is not null;
-
-    internal void Unsubscribe() => application.Accounts.SessionChanged -= OnAccountSessionChanged;
-
-    internal void CancelForShutdown()
+    public bool CanUseDiscovery => IsActive;
+    public bool CanRotateDiscovery => IsActive && snapshot is not null;
+    public bool IsLoading => loading;
+    public string DiscoveryStatus => Status;
+    internal MusicDiscoveryController(NativeMusicSearchDiscovery discovery, MusicPreferencesService preferences,
+        MusicAccountOwner accounts, IMusicContentActions actions, OwnerDispatcher dispatcher) : base(dispatcher)
     {
-        discoveryEpoch++;
-        discoveryRequest?.Cancel();
+        (this.discovery, this.preferences, this.accounts, this.actions) = (discovery, preferences, accounts, actions);
+        preferences.SearchHistoryChanged += HistoryChanged; accounts.SessionChanged += AccountChanged;
     }
-
-    internal override void RefreshAvailability()
+    public async Task ActivateAsync()
     {
-        base.RefreshAvailability();
-        DiscoveryBindings();
+        Activate();
+        var history = await preferences.GetSearchHistoryAsync();
+        Reconcile(HistoryKeywords, history.Items.Select(item => item.Text).Distinct(StringComparer.Ordinal).ToArray(), word => word);
+        if (snapshot is not null) Publish(snapshot);
+        else await LoadAsync(false);
     }
-
-    internal void NotifyRouteChanged()
+    public Task RefreshDiscoveryAsync() => LoadAsync(true);
+    private Task LoadAsync(bool refresh)
     {
-        Changed(nameof(IsDiscovery));
-        DiscoveryBindings();
-    }
-
-    internal void DiscoveryBindings()
-    {
-        Changed(nameof(CanUseDiscovery));
-        Changed(nameof(CanRotateDiscovery));
-        Changed(nameof(CanCancelDiscovery));
-        Changed(nameof(DiscoveryStatus));
-    }
-
-    private void OnAccountSessionChanged(string platform)
-    {
-        if (platform != "wy" || ctx.Dispatcher.IsClosing) return;
-        _ = ctx.Dispatcher.EnqueueAsync(() =>
+        if (read is { IsCompleted: false }) return read;
+        return read = TrackAsync(async () =>
         {
-            if (disposed || stopping) return;
-            if (discoverySnapshot is { } old && !application.Discovery.IsCurrent(old.Generation))
-            { ClearDiscovery(); discoveryStatus = "账号状态已变更"; }
-            DiscoveryBindings();
-        });
-    }
-
-    private void ClearDiscovery()
-    {
-        discoverySnapshot = null;
-        DiscoveryHot.Clear(); DiscoveryRecommended.Clear(); DiscoveryCharts.Clear(); DiscoveryFailures.Clear();
-    }
-
-    private void PublishDiscovery(MusicSearchDiscoverySnapshot value)
-    {
-        var charts = value.Charts.Select(c => new MusicDiscoveryChart(c.Id, c.Name, c.Creator, c.Cover,
-            c.Songs.Select(s => new MusicDiscoverySong(SongRow.Read(s), c.Id, value.Generation)).ToArray(), value.Generation)).ToArray();
-        ClearDiscovery(); discoverySnapshot = value;
-        foreach (var hot in value.Hot) DiscoveryHot.Add(new(hot.Keyword, value.Generation));
-        foreach (string text in value.Recommended) DiscoveryRecommended.Add(new(text, value.Generation));
-        foreach (var chart in charts) DiscoveryCharts.Add(chart);
-        foreach (var failure in value.Failures) DiscoveryFailures.Add(new(failure.Stage, failure.ChartId, failure.Code));
-        discoveryStatus = value.Hot.Length == 0 && value.Charts.Length == 0 && value.Recommended.Length == 0 ? "暂无内容" : "";
-        DiscoveryBindings();
-    }
-
-    internal Task LoadDiscoveryAsync(bool refresh, CancellationToken cancellationToken)
-    {
-        if (stopping) return Task.CompletedTask;
-        _ = settings.ActivateSearchHistoryAsync(SearchHistorySurface.Discovery);
-        bool retainCompleted = refresh && discoverySnapshot is { } completed &&
-            application.Discovery.IsCurrent(completed.Generation);
-        long epoch = ++discoveryEpoch, navigation = ctx.AdvanceLoadGeneration();
-        ctx.LoadCancellation?.Cancel(); discoveryRequest?.Cancel();
-        var previous = discoveryTail;
-        var request = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lifetime.Token);
-        discoveryRequest = request; ctx.LoadCancellation = request;
-        var previousSelection = ctx.CaptureContentSelection();
-        ctx.SetLocation(new("catalog-discovery"), heading: "搜索发现", clearLibrary: true);
-        ctx.ClearCatalogSectionsAndTags();
-        if (!retainCompleted) ClearDiscovery();
-        discoveryStatus = "加载中"; ctx.PublishContentSelection(previousSelection); ctx.RefreshBindings();
-        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        loadDrains.Add(done.Task);
-        return discoveryTail = Read();
-        async Task Read()
-        {
-            await Task.Yield();
+            await Task.Yield(); loading = true; NotifyAll();
             try
             {
-                await previous;
-                request.Token.ThrowIfCancellationRequested();
-                var result = await application.Discovery.ReadAsync(refresh, request.Token);
-                request.Token.ThrowIfCancellationRequested();
-                if (stopping || epoch != discoveryEpoch || navigation != ctx.LoadGeneration || !IsDiscovery) return;
-                if (!application.Discovery.IsCurrent(result.Generation)) throw new MusicOperationException("STALE_SESSION");
-                PublishDiscovery(result);
-                var target = ctx.Locations.GetValueOrDefault("catalog-discovery");
-                if (target is not null) _ = ctx.Dispatcher.EnqueueAsync(() =>
-                { if (epoch == discoveryEpoch && navigation == ctx.LoadGeneration && IsDiscovery) ctx.RestoreScroll(target.Scroll); });
+                var session = await accounts.AcquireAsync("wy");
+                var value = await discovery.ReadAsync(refresh);
+                if (session is not null && !accounts.IsCurrent(session)) return;
+                snapshot = value;
+                if (IsActive) Publish(value);
             }
-            catch (OperationCanceledException)
-            { if (epoch == discoveryEpoch && IsDiscovery) discoveryStatus = "已取消"; }
-            catch (Exception error)
-            {
-                if (!stopping && epoch == discoveryEpoch && navigation == ctx.LoadGeneration && IsDiscovery)
-                    discoveryStatus = ErrorCode(error) == "CANCELLED" ? "已取消" :
-                        MusicCatalogDto.ErrorText(ErrorCode(error) ?? "INVALID_RESPONSE");
-            }
-            finally
-            {
-                if (ReferenceEquals(discoveryRequest, request)) discoveryRequest = null;
-                if (ReferenceEquals(ctx.LoadCancellation, request)) ctx.LoadCancellation = null;
-                request.Dispose(); loadDrains.Remove(done.Task); done.TrySetResult();
-                if (!disposed) ctx.RefreshBindings();
-            }
-        }
+            finally { loading = false; NotifyAll(); }
+        });
     }
-
-    internal Task RetireDiscoveryAsync()
+    private void Publish(MusicSearchDiscoverySnapshot value)
     {
-        var previous = discoveryTail;
-        discoveryEpoch++;
-        discoveryRequest?.Cancel();
-        ClearDiscovery(); DiscoveryBindings();
-        return discoveryTail = Retire();
-        async Task Retire()
-        {
-            await Task.Yield();
-            await previous;
-        }
+        Reconcile(HotKeywords, value.Hot.Select(word => word.Keyword).ToArray(), word => word);
+        Reconcile(DiscoveryHot, value.Hot.Select(word => new MusicDiscoveryKeyword(word.Keyword)).ToArray(), word => word.Text);
+        Reconcile(DiscoveryRecommended, value.Recommended.Select(word => new MusicDiscoveryKeyword(word)).ToArray(), word => word.Text);
+        var charts = value.Charts.Select(chart => new MusicDiscoveryChart(chart.Id, chart.Name, chart.Creator, chart.Cover,
+            chart.Songs.Select(song => new MusicDiscoverySong(SongRow.Read(song), chart.Id)).ToArray())).ToArray();
+        Reconcile(DiscoveryCharts, charts, chart => chart.Id);
+        Reconcile(DiscoveryFailures, value.Failures.Select(failure => new MusicDiscoveryFailure(failure.Stage, failure.ChartId, failure.Code)).ToArray(), failure => (failure.Stage, failure.ChartId));
+        NotifyAll();
     }
-
-    public async Task CancelDiscoveryAsync()
-    {
-        if (stopping || !IsDiscovery) return;
-        await RetireDiscoveryAsync();
-        if (IsDiscovery && !stopping) { discoveryStatus = "已取消"; DiscoveryBindings(); }
-    }
-
-    public Task RefreshDiscoveryAsync() => !stopping && IsDiscovery && commands == 0
-        ? LoadDiscoveryAsync(true, lifetime.Token) : Task.CompletedTask;
-
-    public async Task ActivateDiscoveryViewAsync()
-    {
-        discoveryViewVisible = true;
-        var searchHistory = IsDiscovery
-            ? settings.ActivateSearchHistoryAsync(SearchHistorySurface.Discovery)
-            : Task.CompletedTask;
-        long visible = ++discoveryViewEpoch, work = discoveryEpoch;
-        var previous = discoveryTail;
-        bool needsRead = discoveryRequest is null || discoveryRequest.IsCancellationRequested;
-        await previous;
-        if (stopping || disposed || !discoveryViewVisible || visible != discoveryViewEpoch ||
-            work != discoveryEpoch || !IsDiscovery || !needsRead || CanUseDiscovery)
-        {
-            await searchHistory;
-            return;
-        }
-        await Task.WhenAll(LoadDiscoveryAsync(false, lifetime.Token), searchHistory);
-    }
-
-    public Task DeactivateDiscoveryViewAsync()
-    {
-        discoveryViewVisible = false; discoveryViewEpoch++;
-        if (IsDiscovery) ctx.RememberLocation();
-        return RetireDiscoveryPageAsync();
-    }
-
-    internal Task RetireDiscoveryPageAsync() => Task.WhenAll(
-        RetireDiscoveryAsync(),
-        settings.DeactivateSearchHistoryAsync(SearchHistorySurface.Discovery));
-
-    private void ApplyRotatedDiscovery(MusicSearchDiscoverySnapshot value)
-    {
-        discoverySnapshot = value;
-        for (int index = 0; index < value.Recommended.Length; index++)
-        {
-            var next = new MusicDiscoveryKeyword(value.Recommended[index], value.Generation);
-            if (index == DiscoveryRecommended.Count) DiscoveryRecommended.Add(next);
-            else if (DiscoveryRecommended[index] != next) DiscoveryRecommended[index] = next;
-        }
-        while (DiscoveryRecommended.Count > value.Recommended.Length)
-            DiscoveryRecommended.RemoveAt(DiscoveryRecommended.Count - 1);
-        discoveryStatus = value.Hot.Length == 0 && value.Charts.Length == 0 && value.Recommended.Length == 0 ? "暂无内容" : "";
-        DiscoveryBindings();
-    }
-
-    internal void PublishDiscoveryError(Exception error)
-    {
-        if (stopping || !IsDiscovery) return;
-        discoveryStatus = MusicCatalogDto.ErrorText(ErrorCode(error) ?? "INVALID_RESPONSE");
-        DiscoveryBindings();
-    }
-
+    private void HistoryChanged(MusicSearchHistoryRecord history) => _ = Dispatcher.EnqueueAsync(() =>
+        Reconcile(HistoryKeywords, history.Items.Select(item => item.Text).Distinct(StringComparer.Ordinal).ToArray(), word => word));
+    private void AccountChanged(string platform) => _ = Dispatcher.EnqueueAsync(async () =>
+    { if (platform != "wy") return; snapshot = null; discovery.Invalidate(platform); if (IsActive) await LoadAsync(true); });
     public Task RotateDiscoveryAsync()
+    { if (CanRotateDiscovery) { snapshot = discovery.Rotate(); Publish(snapshot); } return Task.CompletedTask; }
+    public Task SearchKeywordAsync(string word) => actions.SearchAsync(word);
+    public Task SearchDiscoveryKeywordAsync(MusicDiscoveryKeyword word) => actions.SearchAsync(word.Text);
+    public Task OpenDiscoveryChartAsync(MusicDiscoveryChart chart) => actions.OpenAsync(MusicCatalogDispatcher.Target("playlist", "wy", chart.Name, new(Id: chart.Id))
+        with { Artwork = chart.Cover, Subtitle = chart.Creator });
+    public Task UseDiscoverySongAsync(MusicDiscoverySong song, bool play)
     {
-        if (!CanRotateDiscovery || discoverySnapshot is not { } snapshot) return Task.CompletedTask;
-        long epoch = discoveryEpoch;
-        return RunAsync(async () =>
-        {
-            await Task.CompletedTask;
-            if (!CanUseDiscovery || epoch != discoveryEpoch || !ReferenceEquals(discoverySnapshot, snapshot)) return;
-            var next = application.Discovery.Rotate(snapshot.Generation);
-            if (!stopping && epoch == discoveryEpoch && IsDiscovery &&
-                application.Discovery.IsCurrent(next.Generation))
-                ApplyRotatedDiscovery(next);
-        });
+        var chart = DiscoveryCharts.First(chart => chart.Id == song.ChartId);
+        var context = MusicPlayContextRecord.Empty with { SourcePlatform = "wy", SourceId = chart.Id, SourceType = "playlist", SourceTitle = chart.Name };
+        return play ? actions.PlayAsync(chart.Songs.Select(row => row.Song.Record).ToArray(), Array.IndexOf(chart.Songs, song), context)
+            : actions.AppendAsync([song.Song.Record], context);
     }
-
-    public async Task SearchDiscoveryKeywordAsync(MusicDiscoveryKeyword word)
-    {
-        var keyword = word?.Text.Trim() ?? "";
-        if (!CanUseDiscovery || commands > 0 || word is null || keyword.Length == 0 || keyword.Any(char.IsControl) ||
-            !(DiscoveryHot.Any(r => ReferenceEquals(r, word)) || DiscoveryRecommended.Any(r => ReferenceEquals(r, word)))) return;
-        await ctx.SearchAsync(keyword, lifetime.Token);
-        if (!stopping && ctx.CurrentRoute == "catalog-search" && ctx.CurrentLocation.Query == keyword)
-            await RequestNavigationAsync("catalog-search");
-    }
-
-    private bool CurrentDiscoveryChart(MusicDiscoveryChart chart) =>
-        CanUseDiscovery && DiscoveryCharts.Any(c => ReferenceEquals(c, chart));
-
-    public Task OpenDiscoveryChartAsync(MusicDiscoveryChart chart)
-    {
-        if (!CurrentDiscoveryChart(chart) || commands > 0) return Task.CompletedTask;
-        string artwork = chart.Cover.Length > 0
-            ? chart.Cover
-            : chart.Songs.Select(s => s.Song.Cover).FirstOrDefault(c => c.Length > 0) ?? "";
-        var target = MusicCatalogDispatcher.Target("playlist", "wy", chart.Name, new(Id: chart.Id)) with
-        {
-            Artwork = artwork,
-            Subtitle = chart.Creator,
-            Count = chart.Songs.Length > 0 ? chart.Songs.Length : null
-        };
-        return ctx.OpenCatalogTargetAsync(target, chart.Id);
-    }
-
-    public Task UseDiscoverySongAsync(MusicDiscoverySong row, bool play)
-    {
-        if (!CanUseDiscovery || commands > 0 || row is null) return Task.CompletedTask;
-        var chart = DiscoveryCharts.FirstOrDefault(c => c.Songs.Any(s => ReferenceEquals(s, row)));
-        if (chart is null) return Task.CompletedTask;
-        long epoch = discoveryEpoch;
-        if (play)
-        {
-            playbackController.TrackMusicRecovery(playbackController.RetireMusicRecovery());
-            ctx.InvalidateCatalogAction(); playbackController.CancelOnline();
-            return RunPlaybackActionAsync(async generation =>
-            {
-                if (epoch != discoveryEpoch || !CurrentDiscoveryChart(chart)) return;
-                var context = MusicPlayContextRecord.Empty with { SourcePlatform = "wy", SourceType = "playlist", SourceId = chart.Id, SourceTitle = chart.Name };
-                var songs = chart.Songs.Select(s => s.Song.Record).ToArray();
-                int index = Array.IndexOf(chart.Songs, row);
-                await playbackController.QueueCallAsync(
-                    ct => application.Library.ReplaceQueueAsync(songs, index, context, cancellationToken: ct),
-                    clearsSearchRecommendation: true);
-                await playbackController.ReadQueue(lifetime.Token);
-                if (generation == ctx.PlaybackActionGeneration && epoch == discoveryEpoch && CurrentDiscoveryChart(chart))
-                    await playbackController.StartCurrent(lifetime.Token, admission: () => generation == ctx.PlaybackActionGeneration);
-            }, supersede: true);
-        }
-        return RunAsync(async () =>
-        {
-            if (epoch != discoveryEpoch || !CurrentDiscoveryChart(chart)) return;
-            var context = MusicPlayContextRecord.Empty with { SourcePlatform = "wy", SourceType = "playlist", SourceId = chart.Id, SourceTitle = chart.Name };
-            await playbackController.QueueCallAsync(ct => application.Library.AppendQueueAsync([row.Song.Record], context, next: true, cancellationToken: ct));
-            await playbackController.ReadQueue(lifetime.Token);
-        });
-    }
-
-    internal void RefreshSongsFromRepository(IReadOnlySet<string> ids, Func<string, MusicSongRecord?> read, long publication)
-    {
-        foreach (var row in DiscoveryCharts.SelectMany(chart => chart.Songs).Where(row => ids.Contains(row.Song.Id)))
-            row.RefreshSong(read(row.Song.Id), publication);
-    }
+    internal void PublishDiscoveryError(Exception error) => ReportUiError(error);
+    public override async ValueTask DisposeAsync()
+    { preferences.SearchHistoryChanged -= HistoryChanged; accounts.SessionChanged -= AccountChanged; await base.DisposeAsync(); }
 }

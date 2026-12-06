@@ -1,389 +1,263 @@
 using System.Text.Json;
+using System.Collections.Concurrent;
 using MeowFilm.Capabilities.Library;
 using MeowFilm.Capabilities.Platforms;
-using static MeowFilm.Capabilities.Recommendations.RecommendationJson;
+using MeowFilm.Platform.Storage;
 
 namespace MeowFilm.Capabilities.Recommendations;
 
-public sealed record MusicRecommendationStartRequest(
-    string Kind,
-    string Platform,
-    string? Mode = null,
-    string? Submode = null,
-    string? RuleId = null,
-    string? TabTagId = null,
-    string[]? SourceIds = null,
-    string? SourceType = null,
-    string? Entry = null,
-    string? SongId = null,
-    string? PlaylistId = null,
-    string? SeedEntryId = null,
-    bool Local = true,
-    bool Restore = false,
-    bool Continue = true,
-    bool Play = true);
-
-/// <summary>Event-driven, native recommendation sessions over the existing catalog and sole library writer.</summary>
-public sealed partial class MusicRecommendationCoordinator : IAsyncDisposable
+/// <summary>Recommendation requests finish naturally; only the active session may commit a new batch.</summary>
+public sealed class MusicRecommendationCoordinator(MusicPlatformCatalog catalog, MusicQueueService queue,
+    MusicSongService songs, IMusicPlayIntent play, IMusicPlatformSessionSource accounts, IStorageDatabase database) : IAsyncDisposable
 {
-    private readonly object gate = new();
-    private readonly MusicLibraryOwner library;
-    private readonly Func<MusicRecommendationRequest, CancellationToken, Task<JsonElement>> readAsync;
-    private readonly Func<MusicRecommendationSelection, CancellationToken, Task<bool>> selectAsync;
-    private static TimeProvider clock => TimeProvider.System;
-    private readonly SemaphoreSlim physical = new(1, 1);
-    private readonly HashSet<Task> work = [];
-    private Session? session;
-    private long revision;
-    private bool stopping, closed;
-    private Task? preparation, disposal;
-    private sealed record Configuration(string Kind, string Platform, MusicFmRequest? Fm,
-        string[] SourceIds, string SourceType, MusicHeartbeatRequest? Heartbeat, string Seed,
-        bool Restore, bool Continue, bool Play);
-    private sealed class Session(Configuration config, string? id = null)
-    {
-        internal readonly string Id = id ?? Guid.NewGuid().ToString("D");
-        internal Configuration Config = config;
-        internal Session? PreviousSession;
-        internal readonly Dictionary<string, MusicRecommendationFeedback> Feedback = [];
-        internal readonly HashSet<string> Attempted = [];
-        internal bool Active = true, Loading, Continue = config.Continue,
-            Play = config.Play, InitialPending = true, CommittingInitial, Returning, Exhausted, RecommendationStarted;
-        internal string Status = "idle", Error = "", Checkpoint = "", Anchor = "", FixedSeed = "";
-        internal int Offset;
-        internal int Batch, Generation, Navigation, MediaIntent, Failures, ModeIntent;
-        internal long QueueEpoch;
-        internal MusicRecommendationQueueSnapshot? Queue;
-        internal MusicRecommendationPlaybackState? Playback;
-        internal CancellationTokenSource? Cancellation;
-        internal Task Flight = Task.CompletedTask, Cleanup = Task.CompletedTask;
-        internal Task Predecessor = Task.CompletedTask;
-        internal CandidateBatch? Candidates;
-        internal HeartbeatContext? Heartbeat;
-    }
-    private sealed record Song(MusicSongRecord Record, string NativeId, string Algorithm, string FeedbackSource,
-        JsonElement? Context, JsonElement? Metadata);
-    private sealed record HeartbeatContext(string PlaylistId, string StartMusicId, string SongId, bool FromHome, long Count, string AccountId);
-    private sealed record Candidate(string Id, Song Song);
-    private sealed record CandidateBatch(long Epoch, MusicRecommendationRequest Request,
-        Candidate[] Items, bool HasMore, int Offset, int ModeIntent);
-    private sealed record PendingOperation(string Action, Song[] Songs,
-        MusicRecommendationRequest? Request, string Seed, bool Select, bool Automatic, long QueueEpoch,
-        int? SelectIndex = null, bool HasMore = true, HeartbeatContext? Heartbeat = null, int Offset = 0, int? Navigation = null,
-        int? ModeIntent = null);
-
-    public MusicRecommendationCoordinator(MusicPlatformCatalog catalog, MusicLibraryOwner library,
-        Func<MusicRecommendationSelection, CancellationToken, Task<bool>> selectAsync,
-        Func<MusicRecommendationRequest, CancellationToken, Task<JsonElement>>? readAsync = null)
-    {
-        ArgumentNullException.ThrowIfNull(catalog);
-        this.library = library ?? throw new ArgumentNullException(nameof(library));
-        this.selectAsync = selectAsync ?? throw new ArgumentNullException(nameof(selectAsync));
-        this.readAsync = readAsync ?? ((request, ct) =>
-        {
-            ct.ThrowIfCancellationRequested();
-            return request.ReadAsync(catalog, ct);
-        });
-        library.QueueChanging += QueueChanging;
-        library.QueueChanged += QueueChanged;
-        library.QueueEntrySelected += QueueSelected;
-        library.QueueSelectionSource = QueueSelectionSource;
-    }
+    private MusicRecommendationSession? session;
+    private readonly MusicFmPreferences fmPreferences = new(database);
+    private readonly ConcurrentDictionary<Task, byte> operations = new();
+    private bool closed;
     public event Action<MusicRecommendationSnapshot>? Changed;
-
-    public Task<MusicRecommendationSnapshot> StartAsync(MusicRecommendationStartRequest request, CancellationToken cancellationToken = default)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        return StartCoreAsync(Parse(request), cancellationToken);
-    }
-
+    public event Action<Exception>? Failed;
     public Task<MusicRecommendationSnapshot> GetAsync(string? id = null, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        lock (gate)
-        {
-            if (id is not null)
-            {
-                Require(session?.Id == id, "SESSION_NOT_FOUND");
-                return Task.FromResult(SnapshotLocked(session));
-            }
-            return Task.FromResult(SnapshotLocked(session));
-        }
+        if (id is not null && session?.Id != id) throw new RecommendationException("SESSION_NOT_FOUND");
+        return Task.FromResult(Snapshot());
     }
-
-    public async Task<MusicRecommendationSnapshot> CancelAsync(string id, CancellationToken cancellationToken = default)
+    public async Task<MusicRecommendationSnapshot> StartAsync(MusicRecommendationStartRequest request, CancellationToken cancellationToken = default)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        Session target; Task pending;
-        lock (gate)
+        MusicRules.Require(!closed, "CLOSED");
+        if (session is not null) session.Active = false;
+        var next = new MusicRecommendationSession(request); session = next;
+        if (request.Kind == "fm")
         {
-            target = RequireSessionLocked(id);
-            RetireLocked(target, "cancelled");
-            pending = target.Cleanup;
-        }
-        await pending.ConfigureAwait(false);
-        lock (gate) return SnapshotLocked(target);
-    }
-
-    public async Task<MusicRecommendationSnapshot> ReturnAsync(string id, CancellationToken cancellationToken = default)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        Session target; Task pending;
-        lock (gate)
-        {
-            target = RequireSessionLocked(id);
-            GuardLocked(); Require(CurrentLocked(target), "STALE_SESSION");
-            Require(target.Checkpoint.Length > 0 && target.Config.Restore, "CHECKPOINT_NOT_FOUND");
-            if (!target.Returning)
+            var account = await accounts.AcquireAsync(request.Platform, cancellationToken);
+            if (!ReferenceEquals(session, next) || !next.Active || closed) return Snapshot();
+            if (account is not null)
             {
-                target.Returning = true; target.Navigation++; target.Generation++;
-                CancelLocked(target.Cancellation);
-                target.Status = "returning"; PublishLocked();
-                var previous = target.Flight;
-                pending = target.Flight = LaunchLocked(() => ReturnAsync(target, previous, cancellationToken));
+                if (request.Mode is null)
+                {
+                    var saved = await fmPreferences.ReadAsync(account.UserId, cancellationToken);
+                    request = request with { Mode = saved.Mode, Submode = saved.Submode, RuleId = saved.RuleId, TabTagId = saved.TabTagId };
+                }
+                else await fmPreferences.SaveAsync(account.UserId,
+                    new(request.Mode, request.Submode ?? "", request.RuleId ?? "", request.TabTagId ?? ""),
+                    () => accounts.IsCurrent(account) && ReferenceEquals(session, next) && next.Active && !closed,
+                    CancellationToken.None);
             }
-            else pending = target.Flight;
         }
-        await pending.ConfigureAwait(false);
-        lock (gate) return SnapshotLocked(target);
+        if (!ReferenceEquals(session, next) || !next.Active || closed) return Snapshot();
+        next.Request = request;
+        next.Checkpoint = await queue.ReadQueueAsync(cancellationToken);
+        if (!ReferenceEquals(session, next) || !next.Active || closed) return Snapshot();
+        await LoadAsync(next, initial: true);
+        return Snapshot();
     }
-
+    public async Task<MusicRecommendationSnapshot> NextAsync(string id, CancellationToken cancellationToken = default)
+    {
+        var active = Require(id);
+        await LoadAsync(active, initial: false);
+        return Snapshot();
+    }
     public async Task<MusicRecommendationSnapshot> SetContinueAsync(string id, bool enabled, CancellationToken cancellationToken = default)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        Session target; Task? pending = null;
-        lock (gate)
-        {
-            target = RequireSessionLocked(id);
-            GuardLocked(); Require(CurrentLocked(target) && !target.Returning, "STALE_SESSION");
-            if (enabled)
-            {
-                int intent = ++target.ModeIntent;
-                pending = LaunchLocked(() => EnableContinuationAsync(target, intent, cancellationToken));
-            }
-            else DisableContinuationLocked(target);
-        }
-        if (pending is not null) await pending.ConfigureAwait(false);
-        lock (gate) return SnapshotLocked(target);
+        var active = Require(id); active.Continue = enabled;
+        await PersistAsync(active, cancellationToken); Publish(); return Snapshot();
     }
-
-    public async Task<MusicRecommendationSnapshot> RetryAsync(string id, CancellationToken cancellationToken = default)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        Session target; Task pending;
-        lock (gate)
-        {
-            target = RequireSessionLocked(id);
-            GuardLocked(); Require(CurrentLocked(target) && !target.Returning, "STALE_SESSION");
-            pending = BeginBatchLocked(target, target.InitialPending, target.RecommendationStarted, cancellationToken);
-        }
-        await pending.ConfigureAwait(false);
-        lock (gate) return SnapshotLocked(target);
-    }
-
     public async Task<MusicRecommendationSnapshot> ChooseAsync(string id, string candidateId, CancellationToken cancellationToken = default)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        Session target; Task pending;
-        lock (gate)
-        {
-            target = RequireSessionLocked(id);
-            GuardLocked(); Require(CurrentLocked(target) && !target.Returning, "STALE_SESSION");
-            Require(target.Config.Kind == "queue", "INVALID_REQUEST");
-            Require(!target.Loading, "BUSY");
-            pending = BeginChooseLocked(target, candidateId, cancellationToken);
-        }
-        await pending.ConfigureAwait(false);
-        lock (gate) return SnapshotLocked(target);
+        var active = Require(id);
+        var candidate = active.Candidates.Single(item => item.Id == candidateId);
+        await play.EnqueueAsync([candidate.Song], next: true);
+        var snapshot = await queue.ReadQueueAsync();
+        if (ReferenceEquals(session, active) && active.Active && snapshot.Priority.FirstOrDefault() is { } entry) await play.SelectAsync(entry);
+        active.Candidates = []; Publish(); return Snapshot();
     }
-
-    private Session RequireSessionLocked(string id)
+    public async Task<MusicRecommendationSnapshot> ReturnAsync(string id, CancellationToken cancellationToken = default)
     {
-        Require(session?.Id == id, "SESSION_NOT_FOUND");
-        return session!;
+        var active = Require(id); active.Active = false;
+        var current = await queue.ReadQueueAsync(cancellationToken);
+        var restored = await queue.SaveRecommendationStateAsync(current.Revision, active.Checkpoint!, null, [new(active.Id, null)], cancellationToken);
+        active.Queue = restored;
+        if (restored.CurrentId is { } selected) await play.SelectAsync(selected);
+        Publish(); return Snapshot();
     }
-
-    private static Configuration Parse(MusicRecommendationStartRequest p)
+    public async Task<MusicRecommendationSnapshot> CancelAsync(string id, CancellationToken cancellationToken = default)
     {
-        string kind = p.Kind ?? "", platform = p.Platform ?? "";
-        Require(kind is "fm" or "similar" or "heartbeat" or "queue");
-        Require(platform is "wy" or "tx" or "kw" or "kg" or "mg");
-        Require(platform == "wy", "UNSUPPORTED");
-        Require(p.Local, "REMOTE_NOT_SUPPORTED");
-        MusicFmRequest? fm = null; MusicHeartbeatRequest? heartbeat = null; string[] ids = [];
-        if (kind == "fm")
+        Require(id).Active = false;
+        await queue.SaveRecommendationSessionAsync(null, cancellationToken);
+        Publish(); return Snapshot();
+    }
+    public MusicRecommendationFeedback? GetFeedback(string entryId) => session is { Active: true } active ? active.Feedback.GetValueOrDefault(entryId) : null;
+    public void Invalidate(string? platform = null)
+    { if (session is { } active && (platform is null || active.Request.Platform == platform)) { active.Active = false; Publish(); } }
+    public void ObservePlayback(MusicRecommendationPlaybackState state)
+    {
+        if (session is not { Active: true } active || !state.HasStarted) return;
+        active.Started = true; Publish();
+    }
+    private Task LoadAsync(MusicRecommendationSession active, bool initial)
+    {
+        if (active.Flight is { IsCompleted: false } flight) return flight;
+        var task = LoadCoreAsync(active, initial); active.Flight = task; operations.TryAdd(task, 0);
+        _ = task.ContinueWith(done => { _ = done.Exception; operations.TryRemove(task, out _); }, TaskScheduler.Default);
+        return task;
+    }
+    private async Task LoadCoreAsync(MusicRecommendationSession active, bool initial)
+    {
+        active.Loading = true; Publish();
+        try
         {
-            string mode = p.Mode ?? "default";
-            Require(mode is "default" or "familiar" or "explore" or "puzzle" or "scene");
-            var value = mode switch
+            var request = active.Request;
+            var mode = request.Mode switch { "familiar" => MusicFmMode.Familiar, "explore" => MusicFmMode.Explore,
+                "puzzle" => MusicFmMode.Puzzle, "scene" => MusicFmMode.Scene, _ => MusicFmMode.Default };
+            var response = request.Kind switch
             {
-                "familiar" => MusicFmMode.Familiar,
-                "explore" => MusicFmMode.Explore,
-                "puzzle" => MusicFmMode.Puzzle,
-                "scene" => MusicFmMode.Scene,
-                _ => MusicFmMode.Default
+                "fm" => await catalog.FmAsync(new(request.Platform, mode, request.Submode ?? "", RuleId: request.RuleId, TabTagId: request.TabTagId, UnplaySongIds: active.Attempted.ToArray())),
+                "similar" => await catalog.SimilarAsync(new(request.Platform, request.SourceIds ?? [], request.SourceType ?? "song", active.Attempted.ToArray())),
+                "heartbeat" => await catalog.HeartbeatAsync(new(request.Platform, request.Entry == "favorites" ? MusicHeartbeatEntry.Favorites : MusicHeartbeatEntry.CurrentSong,
+                    active.HeartbeatSongId ?? request.SongId, active.Heartbeat?.PlaylistId ?? request.PlaylistId, active.Heartbeat)),
+                _ => await catalog.QueueRecommendationsAsync(new(request.Platform, request.SongId ?? "", active.Offset))
             };
-            fm = new(platform, value, p.Submode ?? "", false, p.RuleId, p.TabTagId);
-        }
-        else if (kind == "similar")
-        {
-            Require(p.SourceType is "song" or "artist");
-            Require(p.SourceIds is { Length: > 0 } && p.SourceIds.All(id => !string.IsNullOrEmpty(id)));
-            ids = p.SourceIds!.ToArray();
-        }
-        else if (kind == "heartbeat")
-        {
-            string entry = p.Entry ?? "", song = p.SongId ?? "";
-            Require(entry is "favorites" or "current");
-            Require(entry == "favorites" || song.Length > 0);
-            heartbeat = new(platform, entry == "favorites" ? MusicHeartbeatEntry.Favorites : MusicHeartbeatEntry.CurrentSong,
-                song.Length > 0 ? song : null, p.PlaylistId);
-        }
-        else Require(!string.IsNullOrEmpty(p.SeedEntryId));
-        return new(kind, platform, fm, ids, p.SourceType ?? "song", heartbeat, p.SeedEntryId ?? "",
-            kind == "heartbeat" || kind == "queue" && p.Restore,
-            (kind != "queue" || p.Restore) && p.Continue, p.Play);
-    }
-
-    private static bool SameTargetConfiguration(Configuration left, Configuration right) =>
-        left.Kind == right.Kind &&
-        left.Platform == right.Platform &&
-        left.Fm == right.Fm &&
-        left.SourceIds.SequenceEqual(right.SourceIds, StringComparer.Ordinal) &&
-        left.SourceType == right.SourceType && left.Restore == right.Restore &&
-        left.Heartbeat == right.Heartbeat &&
-        left.Seed == right.Seed &&
-        left.Continue == right.Continue;
-
-    internal Task<MusicRecommendationSnapshot>? TryReuseFmStart(MusicRecommendationStartRequest input, CancellationToken token)
-    {
-        token.ThrowIfCancellationRequested();
-        var config = Parse(input);
-        lock (gate)
-        {
-            GuardLocked();
-            if (session is not { Active: true, Returning: false } current || current.Config.Kind != "fm") return null;
-            if (input.Mode is null)
+            var records = response.GetProperty("items").EnumerateArray().Select(item => NativeMusicSong.Normalize(MusicNodeSongCodec.ReadSong(item)))
+                .Where(item => active.Attempted.Add(RecommendationJson.NativeId(item))).ToArray();
+            var seed = initial && active.Checkpoint is { } original && request.Kind is ("queue" or "heartbeat")
+                ? original.Entries.FirstOrDefault(item => item.EntryId == (request.SeedEntryId ?? original.CurrentId)) : null;
+            if (seed is not null)
             {
-                if (current.InitialPending) return null;
-                config = config with { Fm = current.Config.Fm };
+                var seedSong = await songs.ReadSongAsync(seed.SongId);
+                if (seedSong is null || request.Kind == "heartbeat" && request.Entry == "favorites" ||
+                    RecommendationJson.NativeId(seedSong) != request.SongId) seed = null;
+                else records = records.Where(item => RecommendationJson.NativeId(item) != request.SongId).ToArray();
             }
-            return SameTargetConfiguration(current.Config, config) ? StartCoreAsync(config, token) : null;
-        }
-    }
-
-    private async Task<MusicRecommendationSnapshot> StartCoreAsync(Configuration config, CancellationToken token)
-    {
-        Session next; Task flight;
-        MusicRecommendationSelection? resumeSelection = null;
-        lock (gate)
-        {
-            GuardLocked();
-            var old = session;
-            if (old is { Active: true, Returning: false } &&
-                SameTargetConfiguration(old.Config, config) &&
-                (old.Config.Kind == "fm" || old.Config.Play == config.Play))
+            if (initial && request.Kind == "heartbeat" && seed is null)
             {
-                next = old;
-                int intent = old.ModeIntent;
-                if (config.Continue && !old.Continue && !old.InitialPending) intent = ++old.ModeIntent;
-                flight = config.Continue && !old.Continue && !old.InitialPending
-                    ? LaunchLocked(() => EnableContinuationAsync(old, intent, token)) : old.Flight;
-                if (config.Play && !old.Play && !old.InitialPending && !old.Loading && old.Queue is { CurrentId.Length: > 0 } q)
-                {
-                    old.Play = true; old.MediaIntent++;
-                    resumeSelection = SelectionLocked(old, q.CurrentId, play: true, automatic: false, restoreOnly: false);
-                    PublishLocked();
-                }
+                var entrySong = response.GetProperty("entrySong");
+                if (entrySong.ValueKind == JsonValueKind.Null) throw new RecommendationException("EMPTY_RECOMMENDATIONS");
+                var first = NativeMusicSong.Normalize(MusicNodeSongCodec.ReadSong(entrySong));
+                string firstId = RecommendationJson.NativeId(first);
+                active.Attempted.Add(firstId);
+                records = new[] { first }.Concat(records.Where(item => RecommendationJson.NativeId(item) != firstId)).ToArray();
             }
-            else
+            active.Offset = request.Kind == "queue" ? response.GetProperty("offset").GetInt32() : active.Offset + records.Length;
+            active.Exhausted = records.Length == 0 || request.Kind == "queue" && !response.GetProperty("hasMore").GetBoolean();
+            if (request.Kind == "heartbeat" && response.TryGetProperty("context", out var context))
             {
-                Task predecessor = old?.Flight ?? Task.CompletedTask;
-                if (old?.PreviousSession is { } committed)
-                {
-                    old.PreviousSession = null;
-                    if (old.Checkpoint == committed.Checkpoint) old.Checkpoint = "";
-                    RetireLocked(old, "replaced");
-                    old = committed;
-                }
-                if (old is { InitialPending: true })
-                {
-                    RetireLocked(old, "replaced");
-                    old = null;
-                }
-                next = new(config) { QueueEpoch = library.QueueEpoch, Predecessor = predecessor };
-                if (old is { Active: true })
-                {
-                    if (config.Restore && old.Checkpoint.Length > 0) next.Checkpoint = old.Checkpoint;
-                    next.PreviousSession = old;
-                    old.Generation++; old.Navigation++; CancelLocked(old.Cancellation);
-                    next.Predecessor = Task.WhenAll(predecessor, old.Flight);
-                }
-                session = next;
-                flight = BeginBatchLocked(next, true, false, token);
+                active.Heartbeat = new(context.GetProperty("playlistId").GetString()!, context.GetProperty("startMusicId").GetString()!,
+                    context.GetProperty("accountId").GetString()!, context.GetProperty("count").GetInt64());
+                active.HeartbeatSongId = records.LastOrDefault() is { } last ? RecommendationJson.NativeId(last) : context.GetProperty("songId").GetString();
             }
+            if (!ReferenceEquals(session, active) || !active.Active || closed) return;
+            if (records.Length == 0)
+            {
+                if (initial) throw new RecommendationException("EMPTY_RECOMMENDATIONS");
+                await PersistAsync(active, CancellationToken.None); Publish(); return;
+            }
+            if (request.Kind == "queue" && (!active.Continue || initial && !request.Restore))
+            {
+                active.Candidates = records.Select(item => new MusicRecommendationCandidateSnapshot(Guid.NewGuid().ToString("D"), item)).ToArray();
+                Publish(); return;
+            }
+            var adopted = await songs.AdoptSongsAsync(records);
+            if (!ReferenceEquals(session, active) || !active.Active || closed) return;
+            var before = await queue.ReadQueueAsync();
+            if (!ReferenceEquals(session, active) || !active.Active || closed) return;
+            if (initial && active.Checkpoint is { } checkpoint && before.Revision != checkpoint.Revision)
+                throw new RecommendationException("STALE_QUEUE");
+            if (!initial && before.Source?.Id != active.Id) { active.Active = false; Publish(); return; }
+            long serial = before.Serial;
+            var playContext = MusicPlayContextRecord.Empty with { SourceTitle = request.Kind == "fm" ? "私人漫游" : "推荐",
+                SourcePlatform = request.Platform, SourceType = request.Kind,
+                SourceId = active.Heartbeat?.PlaylistId ?? request.SongId ?? active.Id };
+            var added = adopted.Select(item => new MusicQueueEntryRecord("entry-" + checked(++serial), item.SongId, playContext)).ToArray();
+            var source = new MusicQueueSourceRecord(active.Id, request.Kind == "fm" ? "私人 FM" : "推荐", request.Kind, request.Platform);
+            var retained = seed is not null ? new[] { seed } : [];
+            var next = before with { CurrentId = initial ? seed?.EntryId ?? added[0].EntryId : before.CurrentId, Serial = serial, Source = source,
+                Entries = initial ? retained.Concat(added).ToArray() : before.Entries.Concat(added).ToArray(),
+                Priority = initial ? [] : before.Priority };
+            var stored = new MusicRecommendationSessionRecord(active.Id, request.Kind, request.Platform, request.SourceType ?? "song",
+                request.SongId ?? "", request.SongId ?? "", request.Restore, active.Continue, active.Exhausted, active.Offset, ++active.Batch,
+                active.Started, request.Restore ? active.Id : "", request.Entry, active.Heartbeat?.PlaylistId,
+                active.Heartbeat?.StartMusicId, active.HeartbeatSongId, false, active.Heartbeat?.Count, active.Heartbeat?.AccountId,
+                request.SourceIds ?? [], active.Attempted.ToArray());
+            var saved = await queue.SaveRecommendationStateAsync(before.Revision, next, stored,
+                initial && request.Restore ? [new(active.Id, new(active.Id, active.Checkpoint!, [], []))] : []);
+            active.Queue = saved;
+            foreach (var admitted in added)
+                active.Feedback[admitted.EntryId] = new(active.Id, active.Batch.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    admitted.EntryId, request.Platform, request.Kind, "official", request.SourceType ?? "song", request.SongId ?? "",
+                    request.Kind, request.Mode ?? "default", request.Submode ?? "", !initial, request.Entry == "home")
+                {
+                    Context = response.TryGetProperty("context", out var provenanceContext) ? provenanceContext.Clone() : null,
+                    Metadata = response.TryGetProperty("recommendations", out var provenance) && provenance.ValueKind == JsonValueKind.Array
+                        ? provenance.EnumerateArray().FirstOrDefault(item => item.GetProperty("id").GetString() ==
+                            RecommendationJson.NativeId(adopted.Single(song => song.SongId == admitted.SongId))) is { ValueKind: JsonValueKind.Object } metadata
+                            ? metadata.Clone() : null : null
+                };
+            if (ReferenceEquals(session, active) && active.Active && request.Play && initial && saved.CurrentId is { } entry) await play.SelectAsync(entry);
         }
-        await flight.ConfigureAwait(false);
-        if (resumeSelection is not null) await SelectAsync(next, resumeSelection, token).ConfigureAwait(false);
-        lock (gate) return SnapshotLocked(!next.Active && !ReferenceEquals(session, next) ? session : next);
+        catch (Exception error) { if (ReferenceEquals(session, active) && active.Active) Failed?.Invoke(error); throw; }
+        finally { active.Loading = false; if (ReferenceEquals(session, active)) Publish(); }
     }
-    private bool CurrentLocked(Session s) => !closed && !stopping && ReferenceEquals(session, s) && s.Active;
-    private void GuardLocked() => Require(!closed && !stopping, "CLOSED");
-    private static string ErrorCode(Exception error) => error switch
+    /// <summary>Restores the durable session/checkpoint without starting transport or issuing new recommendations.</summary>
+    public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
-        RecommendationException e => e.Code,
-        MusicPlatformException e when SafeCode(e.Code) => e.Code,
-        MusicLibraryException e when SafeCode(e.Code) => e.Code,
-        OperationCanceledException => "CANCELLED",
-        _ => "INVALID_RESPONSE"
-    };
-    private static bool SafeCode(string code) => code.Length is > 0 and <= 64 &&
-        code.All(c => c is >= 'A' and <= 'Z' or >= '0' and <= '9' or '_');
-    private MusicRecommendationSnapshot SnapshotLocked(Session? s)
-    {
-        var source = s is { InitialPending: false } ? s : s?.PreviousSession;
-        var fm = CommittedFm(s);
-        return new MusicRecommendationSnapshot(
-            Id: s?.Id ?? "",
-            Revision: revision,
-            Kind: source?.Config.Kind ?? "",
-            Platform: source?.Config.Platform ?? "",
-            Active: s is not null && CurrentLocked(s) && source is { Active: true },
-            Status: s?.Status ?? "idle",
-            Loading: s?.Loading ?? false,
-            Continue: source?.Continue ?? false,
-            Play: s?.Play ?? false,
-            Error: s?.Error ?? "",
-            Batch: source?.Batch ?? 0,
-            CanRetry: s is not null && CurrentLocked(s) && !s.Loading && !s.Returning,
-            CanReturn: s is not null && CurrentLocked(s) && !s.Loading && s.Checkpoint.Length > 0 && s.Config.Restore,
-            QueueVersion: (source ?? s)?.Queue?.Version ?? 0,
-            CurrentId: (source ?? s)?.Queue?.CurrentId ?? "",
-            AnchorId: source?.Anchor ?? "",
-            Count: (source ?? s)?.Queue?.Entries.Length ?? 0,
-            Failures: s?.Failures ?? 0,
-            Candidates: s?.Candidates?.Items.Select(c => new MusicRecommendationCandidateSnapshot(c.Id, c.Song.Record)).ToArray() ?? [],
-            Exhausted: s?.Exhausted ?? false,
-            SourceType: source?.Config.SourceType ?? "",
-            SeedSongId: s?.FixedSeed ?? "",
-            Started: s?.RecommendationStarted ?? false,
-            Offset: s?.Offset ?? 0,
-            HeartbeatPlaylistId: source?.Heartbeat?.PlaylistId ?? "",
-            Mode: fm?.Mode.ToString().ToLowerInvariant() ?? "",
-            Submode: fm?.Submode ?? "",
-            RuleId: fm?.RuleId ?? "",
-            TabTagId: fm?.TabTagId ?? "");
-    }
-    private static MusicFmRequest? CommittedFm(Session? s) =>
-        s is { InitialPending: true } ? s.PreviousSession?.Config.Fm : s?.Config.Fm;
-    internal bool IsFmSelectionCurrent(MusicRecommendationSnapshot snapshot)
-    {
-        lock (gate)
+        var snapshot = await queue.ReadSnapshotAsync(cancellationToken);
+        if (session is not null || snapshot.RecommendationSession is not { } saved || closed) return;
+        var request = new MusicRecommendationStartRequest(saved.Kind, saved.Platform, SourceIds: saved.SourceIds,
+            SourceType: saved.SourceType, Entry: saved.HeartbeatEntry, SongId: saved.Seed, Restore: saved.Restore,
+            Continue: saved.ContinueEnabled, Play: false);
+        if (request.Kind == "fm" && await accounts.AcquireAsync(request.Platform, cancellationToken) is { } owner)
         {
-            var fm = CommittedFm(session);
-            return session is { } s && CurrentLocked(s) && s.Id == snapshot.Id && fm is not null &&
-                fm.Mode.ToString().ToLowerInvariant() == snapshot.Mode && fm.Submode == snapshot.Submode &&
-                (fm.RuleId ?? "") == snapshot.RuleId && (fm.TabTagId ?? "") == snapshot.TabTagId;
+            var selection = await fmPreferences.ReadAsync(owner.UserId, cancellationToken);
+            request = request with { Mode = selection.Mode, Submode = selection.Submode, RuleId = selection.RuleId, TabTagId = selection.TabTagId };
         }
+        if (session is not null || closed) return;
+        var checkpoint = snapshot.RecommendationCheckpoints.FirstOrDefault(item => item.CheckpointId == saved.CheckpointId)?.Queue;
+        var restored = new MusicRecommendationSession(request, checkpoint) { Id = saved.SessionId,
+            Queue = snapshot.Queue, Offset = saved.OffsetVal, Batch = saved.Batch,
+            Started = saved.RecommendationStarted, Exhausted = saved.Exhausted };
+        restored.Attempted.UnionWith(saved.Attempted);
+        if (saved.HeartbeatPlaylistId is { } playlist && saved.HeartbeatStartMusicId is { } start && saved.HeartbeatAccountId is { } account)
+            restored.Heartbeat = new(playlist, start, account, saved.HeartbeatCount ?? 0);
+        restored.HeartbeatSongId = saved.HeartbeatSongId;
+        session = restored; Publish();
     }
+    /// <summary>Called before normal queue stepping; extends the active queue only at its end.</summary>
+    public async Task<bool> AdvanceAsync(string entryId)
+    {
+        if (session is not { Active: true, Continue: true, Exhausted: false } active) return false;
+        var current = await queue.ReadQueueAsync();
+        if (current.CurrentId != entryId || current.Source?.Id != active.Id || current.Entries.LastOrDefault()?.EntryId != entryId) return false;
+        await LoadAsync(active, initial: false);
+        var next = await queue.ReadQueueAsync();
+        int index = Array.FindIndex(next.Entries, item => item.EntryId == entryId) + 1;
+        if (!ReferenceEquals(session, active) || !active.Active || next.CurrentId != entryId || index >= next.Entries.Length) return false;
+        await play.SelectAsync(next.Entries[index].EntryId); return true;
+    }
+    private async Task PersistAsync(MusicRecommendationSession active, CancellationToken token)
+    {
+        var current = await queue.ReadQueueAsync(token);
+        if (!ReferenceEquals(session, active) || !active.Active || closed) return;
+        var stored = new MusicRecommendationSessionRecord(active.Id, active.Request.Kind, active.Request.Platform,
+            active.Request.SourceType ?? "song", active.Request.SongId ?? "", active.Request.SongId ?? "",
+            active.Request.Restore, active.Continue, active.Exhausted, active.Offset, active.Batch, active.Started,
+            active.Request.Restore ? active.Id : "", active.Request.Entry, active.Heartbeat?.PlaylistId,
+            active.Heartbeat?.StartMusicId, active.HeartbeatSongId, false, active.Heartbeat?.Count, active.Heartbeat?.AccountId,
+            active.Request.SourceIds ?? [], active.Attempted.ToArray());
+        active.Queue = await queue.SaveRecommendationStateAsync(current.Revision, current, stored, [], token);
+    }
+    private MusicRecommendationSession Require(string id) => session is { } active && active.Id == id ? active : throw new RecommendationException("SESSION_NOT_FOUND");
+    private MusicRecommendationSnapshot Snapshot()
+    {
+        var active = session; var request = active?.Request;
+        return new(active?.Id ?? "", active?.Batch ?? 0, request?.Kind ?? "", request?.Platform ?? "", active?.Active == true,
+            active?.Loading == true ? "loading" : "ready", active?.Loading == true, active?.Continue == true, request?.Play == true,
+            "", active?.Batch ?? 0, request?.Restore == true && active?.Checkpoint is not null && active.Active,
+            active?.Queue?.Revision ?? 0, active?.Queue?.CurrentId ?? "", "", active?.Queue?.Entries.Length ?? 0, 0,
+            active?.Candidates ?? [], active?.Exhausted == true, request?.SourceType ?? "", request?.SongId ?? "", active?.Started == true,
+            active?.Offset ?? 0, active?.Heartbeat?.PlaylistId ?? "", request?.Mode ?? "default", request?.Submode ?? "", request?.RuleId ?? "", request?.TabTagId ?? "");
+    }
+    private void Publish() => Changed?.Invoke(Snapshot());
+    public async Task PrepareShutdownAsync(CancellationToken token = default)
+    { closed = true; if (session is not null) session.Active = false; await Task.WhenAll(operations.Keys.ToArray()).WaitAsync(token); }
+    public async ValueTask DisposeAsync() => await PrepareShutdownAsync();
 }

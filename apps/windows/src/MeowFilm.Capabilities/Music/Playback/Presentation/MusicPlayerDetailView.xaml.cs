@@ -14,11 +14,11 @@ namespace MeowFilm.Capabilities;
 
 public partial class MusicPlayerDetailView : UserControl
 {
-    public MusicPlaybackController Playback { get; }
-    public MusicLyricsController Lyrics { get; }
+    public MusicPlaybackCoordinator Playback { get; }
+    public MusicLyricCoordinator Lyrics { get; }
     private readonly Action<bool>? onDetailVisibilityChanged;
     private readonly MusicPlayerView footer;
-    private readonly DispatcherTimer lyricResumeTimer = new() { Interval = TimeSpan.FromSeconds(4) };
+    private CancellationTokenSource? lyricResume;
     private bool alignQueued;
     private Storyboard? needleMotion;
     private bool IsVisible => DesktopVisual.IsVisible(this);
@@ -32,12 +32,9 @@ public partial class MusicPlayerDetailView : UserControl
     private IDisposable? artworkPresentation;
 
     public MusicPlayerDetailView(
-        MusicPlaybackController playback,
-        MusicLyricsController lyrics,
-        MusicQueueController queue,
-        MusicLibraryController library,
-        MusicSettingsController settings,
-        MusicCatalogController catalog,
+        MusicPlaybackCoordinator playback,
+        MusicLyricCoordinator lyrics,
+        MusicPlayerView player,
         Action<bool>? onDetailVisibilityChanged = null)
     {
         Playback = playback;
@@ -46,24 +43,9 @@ public partial class MusicPlayerDetailView : UserControl
         lyricPresentationKey = playback.PlaybackPresentationKey;
         InitializeComponent();
         ArtworkScope.SetLoader(DetailRecord, playback.ArtworkLoader);
-        footer = new MusicPlayerView(playback, queue, library, lyrics, settings, catalog, showArtwork: false);
-        foreach (var resource in (ResourceDictionary)Resources["Player.FooterPalette"])
-            footer.Resources[resource.Key] = resource.Value;
-        footer.SetBackgroundVisualsPaused(true);
-        DetailPlayerHost.Content = footer;
-        DetailRecord.PaletteUpdated += (_, _) => Playback.RefreshPlayerAppearance(DetailRecord.PaletteBrush, animate: IsVisible);
-        lyricResumeTimer.Tick += (_, _) =>
-        {
-            lyricResumeTimer.Stop();
-            if (!IsVisible) return;
-            Lyrics.CancelLyricPreview();
-            AlignActiveLyric();
-        };
-        LyricList.BrowseInterrupted += () =>
-        {
-            lyricResumeTimer.Stop();
-            lyricResumeTimer.Start();
-        };
+        footer = player;
+        LyricList.AttachLyrics(lyrics);
+        LyricList.BrowseInterrupted += ScheduleLyricResume;
         LyricList.BrowsePreviewChanged += (row, _) =>
         {
             if (row is not null) Lyrics.PreviewLyric(row);
@@ -129,22 +111,24 @@ public partial class MusicPlayerDetailView : UserControl
 
     private void SyncBackgroundVisuals(bool detailVisible)
     {
-        footer.SetBackgroundVisualsPaused(!detailVisible);
+        if (detailVisible) AttachPlayer();
+        else ReleasePlayer();
+        Lyrics.SetPlayerDetailOpen(detailVisible);
         onDetailVisibilityChanged?.Invoke(detailVisible);
     }
 
     private void OnPlaybackChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName == nameof(MusicPlaybackController.PlayerBackground) && !DesktopTheme.GetIsHighContrast(this))
+        if ((string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(MusicPlaybackCoordinator.PlayerBackground)) && !DesktopTheme.GetIsHighContrast(this))
             PageBackdrop.Background = Playback.PlayerBackground;
-        if (e.PropertyName == nameof(MusicPlaybackController.PlaybackPresentationKey) &&
+        if ((string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(MusicPlaybackCoordinator.PlaybackPresentationKey)) &&
             lyricPresentationKey != Playback.PlaybackPresentationKey)
         {
             lyricPresentationKey = Playback.PlaybackPresentationKey;
             StopLyricMotion();
             QueueLyricAlignment();
         }
-        if (e.PropertyName == nameof(MusicPlaybackController.IsPlaying) && IsVisible)
+        if ((string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(MusicPlaybackCoordinator.IsPlaying)) && IsVisible)
             SyncNeedle();
     }
 
@@ -256,13 +240,13 @@ public partial class MusicPlayerDetailView : UserControl
 
     private void OnLyricsChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(MusicLyricsController.LyricDisplayIndex) or nameof(MusicLyricsController.HasLyricPreview) &&
-            IsVisible && !lyricResumeTimer.IsEnabled)
+        if ((string.IsNullOrEmpty(e.PropertyName) || e.PropertyName is nameof(MusicLyricCoordinator.LyricDisplayIndex) or nameof(MusicLyricCoordinator.HasLyricPreview)) &&
+            IsVisible && lyricResume is null)
         {
             if (Lyrics.HasLyricPreview) LyricList.InvalidateAlignment();
             QueueLyricAlignment();
         }
-        if (e.PropertyName == nameof(MusicLyricsController.ShowLyricTranslation))
+        if ((string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(MusicLyricCoordinator.ShowLyricTranslation)))
         {
             RefreshTranslation();
             LyricList.InvalidateAlignment();
@@ -301,10 +285,10 @@ public partial class MusicPlayerDetailView : UserControl
             if (Lyrics.HasLyricPreview)
             {
                 UpdatePreviewFrame();
-                if (!lyricResumeTimer.IsEnabled)
+                if (lyricResume is null)
                     LyricList.AlignIndex(Lyrics.LyricDisplayIndex, animate: true, preview: true);
             }
-            else if (!lyricResumeTimer.IsEnabled)
+            else if (lyricResume is null)
                 AlignActiveLyric();
         });
     }
@@ -316,9 +300,39 @@ public partial class MusicPlayerDetailView : UserControl
         LyricList.AlignIndex(index, animate: Lyrics.ActiveLyricIndex >= 0);
     }
 
+    private void CancelLyricResume() { lyricResume?.Cancel(); lyricResume = null; }
+
+    private async void ScheduleLyricResume()
+    {
+        CancelLyricResume();
+        var delay = new CancellationTokenSource(); lyricResume = delay;
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(4), delay.Token);
+            if (!ReferenceEquals(lyricResume, delay) || !IsVisible) return;
+            lyricResume = null; Lyrics.CancelLyricPreview(); AlignActiveLyric();
+        }
+        catch (OperationCanceledException) when (delay.IsCancellationRequested) { }
+        finally { if (ReferenceEquals(lyricResume, delay)) lyricResume = null; delay.Dispose(); }
+    }
+
+    public event Action<MusicPlayerView>? PlayerReleased;
+    private void AttachPlayer()
+    {
+        if (ReferenceEquals(DetailPlayerHost.Content, footer)) return;
+        if (footer.Parent is ContentControl host) host.Content = null;
+        else if (footer.Parent is Panel panel) panel.Children.Remove(footer);
+        footer.SetDetailMode(true); DetailPlayerHost.Content = footer;
+    }
+    private void ReleasePlayer()
+    {
+        if (!ReferenceEquals(DetailPlayerHost.Content, footer)) return;
+        DetailPlayerHost.Content = null; footer.SetDetailMode(false); PlayerReleased?.Invoke(footer);
+    }
+
     private void StopLyricMotion()
     {
-        lyricResumeTimer.Stop();
+        CancelLyricResume();
         Lyrics.CancelLyricPreview();
         alignQueued = false;
         LyricList.StopMotion();
@@ -327,7 +341,7 @@ public partial class MusicPlayerDetailView : UserControl
     private async void PlayLyric_Click(object sender, RoutedEventArgs e)
     {
         if (!Lyrics.CanConfirmLyricPreview) return;
-        lyricResumeTimer.Stop();
+        CancelLyricResume();
         LyricList.StopMotion();
         await Lyrics.ConfirmLyricPreviewAsync();
         QueueLyricAlignment();

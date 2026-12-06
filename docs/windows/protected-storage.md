@@ -11,8 +11,8 @@ Node 侧桌面驱动使用 `node:sqlite` 双 worker；跨进程文件锁由独�
 
 Windows 平台表定义按数据库角色与域组织在 `packages/storage/schema/{data,cache}/`，由 `scripts/storage/generate-schema.py` 生成两份独立产物并嵌入 `MeowFilm.Platform.csproj`：
 
-- `packages/storage/generated/schema-data-windows.sql`（125 张 `STRICT` 表、45 个索引，嵌入逻辑名 `MeowFilm.Storage.data-schema.sql`）
-- `packages/storage/generated/schema-cache-windows.sql`（29 张 `STRICT` 表、22 个索引，嵌入逻辑名 `MeowFilm.Storage.cache-schema.sql`）
+- `packages/storage/generated/schema-data-windows.sql`（125 张 `STRICT` 表、56 个索引，嵌入逻辑名 `MeowFilm.Storage.data-schema.sql`）
+- `packages/storage/generated/schema-cache-windows.sql`（28 张 `STRICT` 表、24 个索引，嵌入逻辑名 `MeowFilm.Storage.cache-schema.sql`）
 
 两份产物均不含任何 `ios_*` 表，同时由 Windows 聚合 Node runtime 以 `target: 'windows'` 校验同一对 schema identity。所有表均为手写强类型 `STRICT` 关系表，时间点列统一为 `INTEGER` UTC 毫秒（`*_at_ms`），零 `shape_mask`/`null_mask`/泛化内部扩展槽；仅对第三方来源/规则定义等真正动态结构使用纯强类型 `StorageValue` + `TypedValueNodes` 有界节点表。当前 schema identity／版本／hash 不匹配、损坏或孤立 journal 失败关闭，不执行升级或旧数据转换。
 
@@ -21,7 +21,7 @@ Windows 平台表定义按数据库角色与域组织在 `packages/storage/schem
 - `MeowFilm.Platform/Storage/Engine/`：`DatabaseRole`、`IStorageDatabase`、`NativeDatabase`、`DatabaseSession`、`PreparedStatementCache`、`TypedValueNodes`、`StorageError.cs`（`StorageError`／`StorageException`；`SQLITE_CONSTRAINT` 统一映射 `Constraint`，写通道有界容量 `128`）
 - `MeowFilm.Platform/Storage/Schema/`：`StorageSchema`（双角色嵌入资源加载与 schema identity/hash 校验）
 - `MeowFilm.Platform/Storage/Files/`：`DatabaseDirectory`、`RawResourceDirectory`、`UserDataDirectory`、`WindowsStorageFiles`
-- `MeowFilm.Capabilities/<Domain>/Storage/`：各业务域持久化仓库直接执行强类型 SQL ↔ 强类型领域/存储记录（`Film/Storage/`、`Pan/Storage/`、`Novel/Storage/`、`Accounts/Storage/`、`Feedback/Storage/`、`Recommendations/Storage/`、`Catalog/Storage/`、`PlaybackCache/Storage/`、`Library/Storage/`），进程内全链路采用纯强类型 C# 领域模型（`MusicLibrarySession` / `MusicLibraryRules` 等，仅在外部 Node 边界与调试原始投影使用 `MusicNodeSongCodec`），存储层内零 `System.Text.Json` / `JsonObject` / `JsonNode` / `LJ` / 写入前整表回读 Diff 或非清空路径整表重插。
+- `MeowFilm.Capabilities/<Domain>/Storage/`：各业务域持久化仓库直接执行强类型 SQL ↔ 强类型领域/存储记录（`Film/Storage/`、`Pan/Storage/`、`Novel/Storage/`、`Accounts/Storage/`、`Feedback/Storage/`、`Recommendations/Storage/`、`Catalog/Storage/`、`PlaybackCache/Storage/`、`Library/Storage/`），音乐由 `MusicSongService`、`MusicCollectionService`、`MusicQueueService`、`MusicHistoryService`、`MusicPreferencesService`、`MusicExclusionService`、`MusicLocalLyricsService` 七个聚焦异步服务分别持有领域写入；进程内采用强类型 C# 领域模型，仅在外部 Node 边界与调试原始投影使用 `MusicNodeSongCodec`，存储层内零 `System.Text.Json` / `JsonObject` / `JsonNode` / `LJ` / 写入前整表回读 Diff 或非清空路径整表重插。
 
 ## 数据 owner
 
@@ -46,7 +46,7 @@ Windows 平台表定义按数据库角色与域组织在 `packages/storage/schem
 
 `NativeDatabase` 采用 WAL 读写分离连接模型：写事务在单一 writer lane 串行执行，只读查询路由至独立只读连接（`ReadOnly` + `PRAGMA query_only=ON`），并内置有界 `PreparedStatementCache`（LRU 256）避免热点 SQL 重复编译。写连接打开时统一应用基准 PRAGMA：`foreign_keys=ON`、`trusted_schema=OFF`、`journal_mode=WAL`、`synchronous=FULL`（`data` 库）/`NORMAL`（`cache` 库）、`wal_autocheckpoint=0`、`auto_vacuum=INCREMENTAL`、`busy_timeout=5000`、`temp_store=MEMORY`、`cache_size=-16384`，并通过 `application_id`、`user_version = 1` 与 `storage_identity.schema_hash` 核对 schema 身份；只读连接配置 `busy_timeout=5000`、`foreign_keys=ON`、`trusted_schema=OFF`、`temp_store=MEMORY`、`cache_size=-16384`、`query_only=ON`。常规读写直接运行在已打开句柄之上，不执行每请求目录/文件 syscall，也不获取跨进程维护锁；仅开库与周期维护（checkpoint / incremental_vacuum）通过角色独立维护锁（`data-maintenance.lock` / `cache-maintenance.lock`）协调。数据库关闭先拒绝新操作并排空已接纳事务，然后释放连接；不在关闭时执行 checkpoint／vacuum。本地 SQLite 不等同于服务器集群或跨设备多主高可用。
 
-Node 侧维护锁由 `storage_native.node` 的 `acquireStorageLock` 获取，锁文件名与 `NativeDatabase.cs:62-63` 一致。
+`NativeDatabase` 与 `storage_native.node` 使用同名角色锁文件及 Win32 `LockFileEx`，锁定字节区间 `[0, 1)`，以共享读写／删除及 overlapped 句柄协调跨进程初始化和维护。非等待获取发生冲突立即返回忙碌；有界等待使用事件及 `WaitForSingleObject`，超时取消并结算锁请求后释放句柄，不使用 `Thread.Sleep` 或定时轮询。数据库公开读取入口为 `ReadAsync`／`ReadSnapshotAsync`，写入为 `WriteAsync`；调用方不通过同步读取或阻塞等待跨越数据库通道。
 
 缓存按所属表／记录策略失效，`meowfilm-cache.sqlite3` 故障不破坏或删除永久库 `meowfilm-data.sqlite3`。图片、音频、源码等原始 bytes 不进入数据库（在线展示歌词保存在缓存库 `cached_music_lyrics*`，手工本地歌词保存在永久库 `windows_music_local_lyrics*`）。`resources-v1` 是资源文件目录，不是第二份结构化数据库；`RawResourceDirectory` 读取时按文件存在性与记录字节长度 O(1) 校验（不做每读每写 SHA-256），`windows_music_audio_files` 仅保留长度与时间戳等实际消费列；所有运行期临时文件（含小说 WebView2 临时 profile）统一落在 `<dataRoot>/tmp` 并在启动时自动清扫。正常进程退出立即隐藏窗口并释放窗口附着、并行停止音视频内核、关闭 `NodeRuntime` 所属 Job 终止子进程树，并仅排空已入队受理的 SQLite 写事务后关闭双库句柄（不等待业务模块排空，不补存退出进度，不设秒数盲等）；同进程重置则经 `AppShutdown` 完成全量拓扑排空后再清除 `<dataRoot>`。
 

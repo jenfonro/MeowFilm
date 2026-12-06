@@ -226,7 +226,7 @@ public sealed class SQLiteArtworkDiskStore : IAsyncDisposable
             lockEntered = true;
             token.ThrowIfCancellationRequested();
 
-            newlyCreated = files.Write(encoded.AsSpan());
+            newlyCreated = await files.WriteAsync(encoded, token).ConfigureAwait(false);
             string committedFile = newlyCreated;
 
             var toDelete = await cacheDatabase.WriteAsync(db =>

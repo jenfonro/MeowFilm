@@ -14,7 +14,7 @@ public sealed record MusicLibrarySyncResult(
     IReadOnlyList<MusicSyncIssueRecord> Issues,
     bool LocalOnly = false)
 {
-    internal static MusicLibrarySyncResult FromSnapshot(MusicLibrarySyncSnapshot snapshot)
+    internal static MusicLibrarySyncResult FromSnapshot(MusicCollectionSyncSnapshot snapshot)
     {
         var s = snapshot.State;
         return new(true, s.StatusCode, s.StatusPhase, s.Revision, s.Platforms, s.Confirmation, s.Issues);
@@ -30,7 +30,9 @@ public sealed class MusicLibrarySyncService : IAsyncDisposable
     public const string ContractVersion = "1.1.0";
     public static readonly TimeSpan Interval = TimeSpan.FromMinutes(5);
     internal static readonly TimeSpan LocalEditDebounce = TimeSpan.FromMilliseconds(1500);
-    private readonly MusicLibraryOwner library;
+    private readonly MusicCollectionService library;
+    private readonly MusicSongService songs;
+    private readonly MusicExclusionService exclusions;
     private readonly IMusicPlatformSessionSource sessions;
     private readonly MusicPlatformClient client;
     private readonly object gate = new();
@@ -39,15 +41,13 @@ public sealed class MusicLibrarySyncService : IAsyncDisposable
     private CancellationTokenSource? schedulerCancellation, roundCancellation, localEditCancellation;
     private Task? scheduler, abortion;
     private Task<MusicLibrarySyncResult>? round;
-    private long generation;
     private bool closed, stopping, started, controlling, roundActive, localEditPending;
     public event Action? StateChanged;
 
-    internal MusicLibrarySyncService(MusicLibraryOwner library, IMusicPlatformSessionSource sessions,
+    internal MusicLibrarySyncService(MusicCollectionService library, MusicSongService songs, MusicExclusionService exclusions, IMusicPlatformSessionSource sessions,
         MusicPlatformClient client)
     {
-        this.library = library; this.sessions = sessions; this.client = client;
-        library.SynchronizeNetworkPlaylists = RunNetworkPlaylists;
+        this.library = library; this.songs = songs; this.exclusions = exclusions; this.sessions = sessions; this.client = client;
         library.LocalCollectionsChanged += RequestLocalEditSync;
     }
 
@@ -198,7 +198,7 @@ public sealed class MusicLibrarySyncService : IAsyncDisposable
         catch (OperationCanceledException) { throw; }
         catch (Exception error)
         {
-            // A deterministic local-state failure retires this scheduler generation.
+            // A deterministic local-state failure retires this scheduler.
             // Explicit reads retain the real error; background work must not retry-loop.
             DebugLog.Warn(DebugCategories.MusicLibrary, "sync", "sync_scheduler_retired",
                 new { code = MusicLibrarySyncEngine.Error(error), error = error.Message });
@@ -209,13 +209,13 @@ public sealed class MusicLibrarySyncService : IAsyncDisposable
 
     public void Invalidate(string? platform = null)
     {
-        if (platform is not null && !MusicLibraryOwner.SyncPlatforms.Contains(platform)) return;
+        if (platform is not null && !MusicCollectionService.SyncPlatforms.Contains(platform)) return;
         CancellationTokenSource? cts;
-        lock (gate) { generation++; cts = roundCancellation; }
+        lock (gate) { cts = roundCancellation; }
         try { cts?.Cancel(); } catch (ObjectDisposedException) { } catch (AggregateException) { }
     }
 
-    private async Task<MusicNetworkPlaylistSyncStatus> RunNetworkPlaylists(string platform, CancellationToken cancellationToken)
+    public async Task<MusicNetworkPlaylistSyncStatus> RunNetworkPlaylistsAsync(string platform, CancellationToken cancellationToken)
     {
         try
         {
@@ -250,13 +250,13 @@ public sealed class MusicLibrarySyncService : IAsyncDisposable
             if (!hasControl && controlling || roundActive)
                 return Task.FromResult(MusicLibrarySyncResult.Failed("SYNC_BUSY"));
             var source = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            roundCancellation = source; roundActive = true; long epoch = generation;
+            roundCancellation = source; roundActive = true;
             round = Task.Run(async () =>
             {
                 try
                 {
-                    void Check() { lock (gate) MusicRules.Require(!closed && !stopping && generation == epoch, "STALE_SESSION"); }
-                    return await new MusicLibrarySyncEngine(library, sessions, client, Check, source.Token)
+                    void Check() { lock (gate) MusicRules.Require(!closed && !stopping && ReferenceEquals(roundCancellation, source), "STALE_SESSION"); }
+                    return await new MusicLibrarySyncEngine(library, songs, exclusions, sessions, client, Check, source.Token)
                         .RunAsync(networkPlatform).ConfigureAwait(false);
                 }
                 catch (Exception e) { return MusicLibrarySyncResult.Failed(MusicLibrarySyncEngine.Error(e)); }
@@ -296,7 +296,7 @@ public sealed class MusicLibrarySyncService : IAsyncDisposable
         long ifRevision, bool confirm, CancellationToken cancellationToken = default) =>
         MutateControlAsync(ifRevision, confirm, async (data, state, token) =>
         {
-            MusicRules.Require(MusicLibraryOwner.SyncPlatforms.Contains(platform), "INVALID_REQUEST");
+            MusicRules.Require(MusicCollectionService.SyncPlatforms.Contains(platform), "INVALID_REQUEST");
             var platforms = new Dictionary<string, MusicSyncPlatformRecord>(state.Platforms, StringComparer.Ordinal);
             var currentSettings = platforms.TryGetValue(platform, out var ps) ? ps : new MusicSyncPlatformRecord(false, false, "");
             string accountId = currentSettings.AccountId;
@@ -330,7 +330,7 @@ public sealed class MusicLibrarySyncService : IAsyncDisposable
         CancellationToken cancellationToken = default) =>
         MutateControlAsync(ifRevision, confirm, (data, state, _) =>
         {
-            MusicRules.Require(MusicLibraryOwner.SyncPlatforms.Contains(platform), "INVALID_REQUEST");
+            MusicRules.Require(MusicCollectionService.SyncPlatforms.Contains(platform), "INVALID_REQUEST");
             // Reset never deletes local songs/playlists or touches a remote account. Re-enable is a separate consent.
             var platforms = new Dictionary<string, MusicSyncPlatformRecord>(state.Platforms, StringComparer.Ordinal)
             {
@@ -349,7 +349,7 @@ public sealed class MusicLibrarySyncService : IAsyncDisposable
             {
                 var removed = c.Bindings.Where(b => b.Platform == platform).ToArray();
                 if (removed.Length == 0) return c;
-                var keys = removed.Select(b => MusicLibraryOwner.BindingKey(platform, b.AccountId, b.RemoteId))
+                var keys = removed.Select(b => MusicCollectionService.BindingKey(platform, b.AccountId, b.RemoteId))
                     .ToHashSet(StringComparer.Ordinal);
                 var keptBindings = c.Bindings.Where(b => b.Platform != platform).ToArray();
                 var nextIntents = new Dictionary<string, MusicCollectionIntentRecord>(c.Intents.Count, StringComparer.Ordinal);
@@ -435,7 +435,7 @@ public sealed class MusicLibrarySyncService : IAsyncDisposable
         lock (gate)
         {
             if (closed) return;
-            stopping = true; generation++; localEditPending = false;
+            stopping = true; localEditPending = false;
             cts = schedulerCancellation; timer = scheduler;
             editCts = localEditCancellation;
         }
@@ -462,7 +462,6 @@ public sealed class MusicLibrarySyncService : IAsyncDisposable
         {
             closed = true; schedulerCancellation?.Dispose(); schedulerCancellation = null; StateChanged = null;
             library.LocalCollectionsChanged -= RequestLocalEditSync;
-            library.SynchronizeNetworkPlaylists = null;
         }
         controls.Dispose();
     }

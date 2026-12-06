@@ -27,12 +27,12 @@ public sealed partial class MusicAccountOwner
             try { await task.ConfigureAwait(false); } catch { /* Outcome remains with the owner. */ }
     }
     private sealed class DetailsFlight(StoredAccount before, StoredAccountDetails? cache,
-        MusicPlatformSession session, long epoch, TimeSpan remaining) : IDisposable
+        MusicPlatformSession session, object identity, TimeSpan remaining) : IDisposable
     {
         internal StoredAccount Before { get; } = before;
         internal StoredAccountDetails? Cache { get; } = cache;
         internal MusicPlatformSession Session { get; } = session;
-        internal long Epoch { get; } = epoch;
+        internal object Identity { get; } = identity;
         internal CancellationTokenSource Deadline { get; } = new(remaining);
         internal TaskCompletionSource<MusicAccountDetails> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal string? Revocation;
@@ -44,7 +44,7 @@ public sealed partial class MusicAccountOwner
         public void Dispose() => Deadline.Dispose();
         public override string ToString() => "AccountDetailsFlight (private)";
     }
-    private sealed record DetailsBaseline(StoredAccount Account, StoredAccountDetails? Cache, long Epoch, bool Hidden);
+    private sealed record DetailsBaseline(StoredAccount Account, StoredAccountDetails? Cache, object Identity, bool Hidden);
     private void FenceDetailsLocked(string platform)
     {
         foreach (var flight in detailsFlights.Where(f => f.Session.Platform == platform).ToArray())
@@ -62,14 +62,14 @@ public sealed partial class MusicAccountOwner
         {
             AccountRules.Require(!closed, "CLOSED");
             AccountRules.Require(flight.Revocation is null, flight.Revocation ?? "SESSION_CHANGED");
-            AccountRules.Require(states[flight.Session.Platform].Epoch == flight.Epoch && IsCurrent(flight.Session), "SESSION_CHANGED");
+            AccountRules.Require(states[flight.Session.Platform].Identity == flight.Identity && IsCurrent(flight.Session), "SESSION_CHANGED");
             AccountRules.Require(!flight.Deadline.IsCancellationRequested, "TIMEOUT");
         }
     }
     private async Task<DetailsBaseline> LoadDetails(string platform, CancellationToken token)
     {
-        long epoch;
-        lock (gate) { AccountRules.Require(!closed, "CLOSED"); epoch = states[platform].Epoch; }
+        object identity;
+        lock (gate) { AccountRules.Require(!closed, "CLOSED"); identity = states[platform].Identity; }
         bool changed = false;
         var result = await DiskAsync(async () =>
         {
@@ -80,16 +80,16 @@ public sealed partial class MusicAccountOwner
             {
                 AccountRules.Require(!closed, "CLOSED");
                 var state = states[platform];
-                AccountRules.Require(state.Epoch == epoch, "SESSION_CHANGED");
+                AccountRules.Require(state.Identity == identity, "SESSION_CHANGED");
                 AccountRules.Require(state.Active is null, "BUSY");
                 if (state.Current is not null && !Same(state.Current, account) ||
                     state.Verified is not null && !Same(state.Verified, account))
                 {
-                    state.Epoch++; state.Verified = null; changed = true;
+                    state.Identity = new(); state.Verified = null; changed = true;
                     FenceDetailsLocked(platform);
                 }
                 state.Current = account;
-                return new DetailsBaseline(account, null, state.Epoch, state.Revoked);
+                return new DetailsBaseline(account, null, state.Identity, state.Revoked);
             }
         }, token).ConfigureAwait(false);
         if (changed) Notify(platform);
@@ -107,7 +107,7 @@ public sealed partial class MusicAccountOwner
             token.ThrowIfCancellationRequested();
             lock (gate)
             {
-                AccountRules.Require(!closed && !readsStopping && states[platform].Epoch == baseline.Epoch, "SESSION_CHANGED");
+                AccountRules.Require(!closed && !readsStopping && states[platform].Identity == baseline.Identity, "SESSION_CHANGED");
                 return DetailsView(platform, baseline.Account, baseline.Cache, baseline.Hidden);
             }
         }
@@ -133,19 +133,19 @@ public sealed partial class MusicAccountOwner
             lock (gate)
             {
                 caller.ThrowIfCancellationRequested();
-                AccountRules.Require(!closed && !readsStopping && states[platform].Epoch == baseline.Epoch, "SESSION_CHANGED");
+                AccountRules.Require(!closed && !readsStopping && states[platform].Identity == baseline.Identity, "SESSION_CHANGED");
                 AccountRules.Require(baseline.Account.Generation == expectedGeneration, "SESSION_CHANGED");
                 AccountRules.Require(!baseline.Hidden && baseline.Account.Cookie is not null, "AUTH_REQUIRED");
-                flight = detailsFlights.FirstOrDefault(f => f.Session.Platform == platform && f.Epoch == baseline.Epoch &&
+                flight = detailsFlights.FirstOrDefault(f => f.Session.Platform == platform && f.Identity == baseline.Identity &&
                     Same(f.Before, baseline.Account) && !f.Completion.Task.IsCompleted && f.Revocation is null);
                 if (flight is null)
                 {
                     var account = baseline.Account;
                     var session = new MusicPlatformSession(platform, account.Scope!, account.Generation, account.Profile!.UserId, account.Cookie!);
-                    leases.Add(session, new(baseline.Epoch));
+                    leases.Add(session, new(baseline.Identity));
                     var left = TimeSpan.FromSeconds(25) - System.Diagnostics.Stopwatch.GetElapsedTime(started);
                     AccountRules.Require(left > TimeSpan.Zero, "TIMEOUT");
-                    flight = new(account, baseline.Cache, session, baseline.Epoch, left);
+                    flight = new(account, baseline.Cache, session, baseline.Identity, left);
                     detailsFlights.Add(flight); Enter(isPhysical: true); start = true;
                     _ = flight.Completion.Task.ContinueWith(t => { _ = t.Exception; }, CancellationToken.None,
                         TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
@@ -178,7 +178,7 @@ public sealed partial class MusicAccountOwner
             var persistRights = rights.Membership.Vip is null && platform is "wy" or "tx" &&
                 flight.Cache is { } old && old.BelongsTo(flight.Before) && old.Rights.Membership.Vip is not null
                     ? old.Rights : rights;
-            var next = new StoredAccountDetails(flight.Before.Generation,
+            var next = new StoredAccountDetails(
                 flight.Before.Scope!, flight.Session.UserId, profile,
                 observed.ProfileFetchedAt, observed.ProfileFetchedAt + StoredAccountDetails.ProfileTtl, persistRights);
             await SaveDetails(flight, next).ConfigureAwait(false);
@@ -225,7 +225,7 @@ public sealed partial class MusicAccountOwner
                 lock (gate)
                 {
                     var state = states[flight.Session.Platform];
-                    state.Epoch++; state.Current = actualAccount; state.Verified = null;
+                    state.Identity = new(); state.Current = actualAccount; state.Verified = null;
                     FenceDetailsLocked(flight.Session.Platform);
                 }
                 Notify(flight.Session.Platform);

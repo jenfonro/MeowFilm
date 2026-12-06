@@ -45,6 +45,7 @@ public partial class MusicDesktopLyricLineView : UserControl
     public bool IsPlaying { get => (bool)GetValue(IsPlayingProperty); set => SetValue(IsPlayingProperty, value); }
     public string PresentationKey { get => (string)GetValue(PresentationKeyProperty); set => SetValue(PresentationKeyProperty, value); }
 
+    private readonly MusicDesktopLyricRenderer.GeometryCache geometryCache = new();
     private InsetClip? normalClip;
     private InsetClip? highlightClip;
     private CompositionPropertySet? sweepProps;
@@ -99,6 +100,7 @@ public partial class MusicDesktopLyricLineView : UserControl
         themeObserver?.Dispose();
         themeObserver = null;
         DisposeSweepResources();
+        geometryCache.Dispose();
         lastRenderKey = null;
         StrokeImage.Source = NormalImage.Source = HighlightImage.Source = null;
     }
@@ -172,7 +174,7 @@ public partial class MusicDesktopLyricLineView : UserControl
         var highlightColor = MusicDesktopLyricRenderer.ResolveColor(Highlight, Windows.UI.Color.FromArgb(255, 255, 181, 197));
         var strokeColor = MusicDesktopLyricRenderer.ResolveStrokeColor(highContrast);
 
-        var key = (row, maxWidth, Math.Round(scale, 3), FlowDirection, normalColor, highlightColor, strokeColor);
+        var key = (row, maxWidth, Math.Round(scale, 3), FlowDirection, normalColor, highlightColor, strokeColor, geometryCache);
         if (lastRenderKey == key) return;
         lastRenderKey = key;
 
@@ -180,7 +182,7 @@ public partial class MusicDesktopLyricLineView : UserControl
         if (timed)
         {
             var rendered = MusicDesktopLyricRenderer.RenderTimedLine(
-                row.Words!, BaseMainFontSize, maxWidth, scale, FlowDirection, normalColor, highlightColor, strokeColor);
+                row.Words!, BaseMainFontSize, maxWidth, scale, FlowDirection, normalColor, highlightColor, strokeColor, geometryCache);
             if (rendered is null)
             {
                 ClearVisuals();
@@ -207,7 +209,7 @@ public partial class MusicDesktopLyricLineView : UserControl
             activeSpans = [];
             renderedWidth = 0;
             var rendered = MusicDesktopLyricRenderer.RenderSingle(
-                row.Text, BaseMainFontSize, maxWidth, scale, FlowDirection, normalColor, strokeColor);
+                row.Text, BaseMainFontSize, maxWidth, scale, FlowDirection, normalColor, strokeColor, geometryCache);
             if (rendered is null)
             {
                 ClearVisuals();

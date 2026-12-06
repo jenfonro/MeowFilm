@@ -136,7 +136,7 @@ internal sealed partial class ShellDebugAdapter
             settingsDomain = resolved.SettingsDomain,
             settingsSection = resolved.SettingsSection,
             sidebarVisible = shell.SidebarBackgroundElement.Visibility == Visibility.Visible,
-            playerBarVisible = shell.PlayerHostElement.Visibility == Visibility.Visible,
+            playerBarVisible = shell.PlayerFrameElement.Visibility == Visibility.Visible && shell.PlayerHostElement.Content is not null && !shell.IsPlayerDetailOpen,
             playerDetailOpen = shell.IsPlayerDetailOpen,
             queueOpen = shell.IsQueueOpen,
             navigationStack = stack,

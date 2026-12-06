@@ -2,9 +2,6 @@
  <ResourceDictionary.MergedDictionaries>
   <ResourceDictionary Source="ms-appx:///MeowFilm.Capabilities/Shared/Theme/CardBrushes.xaml"/>
  </ResourceDictionary.MergedDictionaries>
- <ControlTemplate x:Key="MeowFilm.SeekBarTemplate" TargetType="Slider">
-  <Canvas x:Name="RailCanvas"/>
- </ControlTemplate>
  <Style x:Key="Capability.Text" TargetType="TextBlock" BasedOn="{StaticResource MeowFilm.Text}"/>
  <Style x:Key="Capability.Muted" TargetType="TextBlock" BasedOn="{StaticResource MeowFilm.MutedText}"/>
  <Style x:Key="Capability.ShelfArrow" TargetType="Button" BasedOn="{StaticResource MeowFilm.Button}">

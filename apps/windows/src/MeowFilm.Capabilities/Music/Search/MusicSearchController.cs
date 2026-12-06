@@ -1,736 +1,161 @@
 using System.Collections.ObjectModel;
+using System.Text.Json;
+using MeowFilm.Capabilities.Accounts;
 using MeowFilm.Capabilities.Library;
 using MeowFilm.Capabilities.Search;
-using Microsoft.UI.Dispatching;
+using MeowFilm.Threading;
 
 namespace MeowFilm.Capabilities;
 
-/// <summary>Standalone owner for online comprehensive music search sessions, tabs, sections, and incremental results.</summary>
-public sealed class MusicSearchController : MusicController
+/// <summary>Search presentation owned exclusively by the search results page.</summary>
+public sealed class MusicSearchController : MusicContentController
 {
-    internal const string SearchOverview = "overview";
-    private readonly MusicSettingsController settings;
-    private readonly MusicAccountsController accounts;
-    private readonly ObservableCollection<MusicCatalogSection> songSections = [];
-    private readonly Dictionary<string, ObservableCollection<MusicCatalogSection>> searchSections;
-    private readonly Dictionary<string, MusicSearchSnapshot> searchSnapshots = [];
-    private readonly Dictionary<string, SearchCardsCache> searchCardCache = [];
-    private readonly Dictionary<string, double> searchScroll = [];
-    private readonly Dictionary<string, string> searchIds = [];
-    private SongRow? searchSelectedSong;
-    private string? searchSelectedKey;
-    private string searchKeyword = "", searchKind = "songs", searchView = SearchOverview, searchKindLabel = "歌曲";
-    private int searchTotal;
-    private long searchEpoch, searchAccountEpoch;
-    private bool searchStarting, searchRefresh;
-    private Task searchStartTail = Task.CompletedTask;
-    private readonly Dictionary<string, SearchStartFlight> searchStarts = [];
-
-    private sealed record SearchStartKey(string Keyword, string Kind, string Platforms, long AccountEpoch);
-    private sealed class SearchStartFlight(SearchStartKey key, long epoch)
-    {
-        internal SearchStartKey Key { get; } = key;
-        internal long Epoch { get; } = epoch;
-        internal Task Work { get; set; } = Task.CompletedTask;
-    }
-    private sealed record SearchCardsCache(MusicSongRecord[]? Songs, MusicSearchPlaylistRecord[]? Playlists, MusicCatalogCard[] Cards);
-
-    internal MusicSearchController(
-        MusicRuntimeContext ctx,
-        MusicSettingsController settings,
-        MusicAccountsController accounts) : base(ctx)
-    {
-        this.settings = settings;
-        this.accounts = accounts;
-        searchSections = new()
-        {
-            [SearchOverview] = OverviewSections,
-            ["songs"] = songSections,
-            ["playlists"] = PlaylistSections
-        };
-        application.Search.Changed += SearchChanged;
-        application.Library.SearchPolicyChanged += OnSearchPolicyChanged;
-        application.Accounts.SessionChanged += OnAccountSessionChanged;
-    }
-
-    private bool CanBrowse => !stopping && commands == 0;
-
-    public string[] SearchKinds { get; } = ["歌曲", "歌单"];
-    public string SearchKindLabel
-    {
-        get => searchKindLabel;
-        set
-        {
-            if (searchKindLabel == value) return;
-            searchKindLabel = value;
-            Changed();
-        }
-    }
-
-    public ObservableCollection<MusicCatalogSection> OverviewSections { get; } = [];
-    internal ObservableCollection<MusicCatalogSection> PlaylistSections { get; } = [];
-    internal ObservableCollection<MusicCatalogSection> ActiveSections => searchSections[searchView];
-    internal IEnumerable<MusicCatalogSection> AllSearchSections => searchSections.Values.SelectMany(value => value);
-
-    internal void ClearSearchSections()
-    {
-        foreach (var sections in searchSections.Values) sections.Clear();
-    }
-
-    public ObservableCollection<SongRow> SearchSongsSource { get; } = [];
-    public SongRow? SearchSelectedSong
-    {
-        get => IsSearchPage ? searchSelectedSong : SearchSongsSource.FirstOrDefault(song => song.SelectionKey == searchSelectedKey);
-        set { if (IsSearchPage) SetSelectedSong(value); }
-    }
-    internal void SetSelectedSong(SongRow? value)
-    {
-        if (ReferenceEquals(searchSelectedSong, value) && searchSelectedKey == value?.SelectionKey) return;
-        searchSelectedSong = value;
-        searchSelectedKey = value?.SelectionKey;
-        Changed(nameof(SearchSelectedSong));
-    }
-    public int SearchTotal => searchTotal;
-    public string SearchKeyword => searchKeyword;
-    internal string SearchView => searchView;
-    internal long SearchAccountEpoch => searchAccountEpoch;
-
-    public bool IsSearchPage => ctx.CurrentRoute == "catalog-search";
-    public string SearchTab => searchView;
-    public bool IsSearchOverview => IsSearchPage && searchView == SearchOverview;
-    public bool IsSearchSongs => IsSearchPage && searchView == "songs";
-    public bool IsSearchPlaylists => IsSearchPage && searchView == "playlists";
-    public bool HasSearchSession => searchKeyword.Length > 0 &&
-        (searchSnapshots.Count > 0 || searchStarts.Count > 0);
-    public bool CanSearchMore => CanBrowse && !IsSearchOverview && !searchStarting &&
-        searchSnapshots.TryGetValue(searchKind, out var snapshot) &&
-        !snapshot.Loading && snapshot.More;
+    private readonly MusicSearchCoordinator coordinator;
+    private readonly MusicPreferencesService preferences;
+    private readonly MusicAccountOwner accounts;
+    private readonly IMusicContentActions actions;
+    private readonly Dictionary<string, Task> starts = [];
+    private readonly Dictionary<string, MusicSearchSnapshot> snapshots = [];
+    private readonly Dictionary<string, string> sessionIds = [];
+    private readonly Dictionary<string, MusicCatalogCard> cards = [];
+    private readonly HashSet<Task> historyWrites = [];
+    private string signature = "";
+    public string ActiveQuery { get; private set; } = "";
+    public string ActiveTab { get; private set; } = "overview";
+    public string SearchKeyword => ActiveQuery;
+    public string SearchTab => ActiveTab;
+    public bool IsLoading => SearchSongsLoading || SearchPlaylistsLoading;
+    public ObservableCollection<MusicCatalogSection> ActiveSections => ActiveTab == "playlists" ? PlaylistSections : OverviewSections;
+    public bool IsSearchOverview => ActiveTab == "overview";
+    public bool IsSearchSongs => ActiveTab == "songs";
+    public bool IsSearchPlaylists => ActiveTab == "playlists";
+    public bool SearchSongsLoading => starts.ContainsKey(ActiveQuery + "\0songs\0" + signature) || snapshots.GetValueOrDefault("songs") is { Loading: true, Cancelled: false };
+    public bool SearchPlaylistsLoading => starts.ContainsKey(ActiveQuery + "\0playlists\0" + signature) || snapshots.GetValueOrDefault("playlists") is { Loading: true, Cancelled: false };
+    public bool ShowSearchLoading => IsSearchSongs && SearchSongsLoading && SearchSongsSource.Count == 0;
+    public bool CanSearchMore => IsActive && ActiveTab != "overview" && snapshots.GetValueOrDefault(ActiveTab) is { More: true, Loading: false, Cancelled: false };
     public bool CanLoadMoreSearchSongs => IsSearchSongs && CanSearchMore;
     public bool CanLoadMoreSearchPlaylists => IsSearchPlaylists && CanSearchMore;
-    public bool SearchSongsLoading => SearchKindLoading("songs");
-    public bool SearchPlaylistsLoading => SearchKindLoading("playlists");
-    public bool ShowSearchLoading => IsSearchSongs && SearchSongsLoading && SearchSongsSource.Count == 0;
-    public string SearchStatus { get; private set; } = "";
+    public string SearchStatus => Status;
+    public int SearchTotal => ActiveTab == "playlists" ? snapshots.GetValueOrDefault("playlists")?.ItemCount ?? 0 : SearchSongsSource.Count;
+    public ObservableCollection<MusicCatalogSection> OverviewSections { get; } = [];
+    public ObservableCollection<MusicCatalogSection> PlaylistSections { get; } = [];
+    public ObservableCollection<SongRow> SearchSongsSource { get; } = [];
+    public SongRow? SearchSelectedSong { get; set; }
 
-    private void OnSearchPolicyChanged(MusicSearchPolicyRecord policy)
+    internal MusicSearchController(MusicSearchCoordinator coordinator, MusicPreferencesService preferences,
+        MusicAccountOwner accounts, IMusicContentActions actions, OwnerDispatcher dispatcher) : base(dispatcher)
     {
-        if (ctx.Dispatcher.IsClosing) return;
-        _ = ctx.Dispatcher.EnqueueAsync(() =>
-        {
-            if (!stopping && !disposed) _ = RetireAndClearForPolicyChangeAsync();
-        });
+        (this.coordinator, this.preferences, this.accounts, this.actions) = (coordinator, preferences, accounts, actions);
+        coordinator.Changed += SearchChanged; preferences.SearchPolicyChanged += PolicyChanged; accounts.SessionChanged += AccountChanged;
     }
-
-    private void OnAccountSessionChanged(string platform)
+    public Task BeginSearchAsync(string query, string tab) => TrackAsync(async () =>
     {
-        if (ctx.Dispatcher.IsClosing) return;
-        _ = ctx.Dispatcher.EnqueueAsync(() =>
+        string word = query.Trim();
+        MusicRules.Require(word.Length > 0 && tab is "overview" or "songs" or "playlists");
+        bool changed = ActiveQuery != word;
+        ActiveQuery = word; ActiveTab = tab; Activate(); ClearStatus();
+        foreach (var (kind, id) in sessionIds.ToArray())
+            if (changed || tab != "overview" && kind != tab) _ = coordinator.CancelAsync(id);
+        if (changed)
         {
-            if (!stopping && !disposed) RetireSearchTracked();
-        });
-    }
-
-    internal void Unsubscribe()
-    {
-        application.Search.Changed -= SearchChanged;
-        application.Library.SearchPolicyChanged -= OnSearchPolicyChanged;
-        application.Accounts.SessionChanged -= OnAccountSessionChanged;
-    }
-
-    internal void CancelForShutdown() => searchEpoch++;
-    private IEnumerable<MusicCatalogCard> CachedSearchCards() => searchCardCache.Values.SelectMany(value => value.Cards);
-    internal void RefreshSongsFromRepository(IReadOnlySet<string> ids, Func<string, MusicSongRecord?> read, long publication)
-    {
-        foreach (var song in SearchSongsSource)
-            if (ids.Contains(song.Id)) song.ApplyRepository(read(song.Id), publication);
-        var cards = MusicCatalogSection.RepositoryCards(AllSearchSections)
-            .Concat(CachedSearchCards())
-            .Distinct<MusicCatalogCard>(ReferenceEqualityComparer.Instance);
-        foreach (var card in cards)
-        {
-            if (card.Song is { } song && ids.Contains(song.Id)) card.RefreshSong(read(song.Id), publication);
-            if (card.PreviewSongs.Any(preview => preview.Song is { } s && ids.Contains(s.Id)))
-                card.RefreshPreview(read, publication);
+            sessionIds.Clear(); snapshots.Clear();
+            MusicSongRowReconciler.Reconcile(SearchSongsSource, []);
+            ReconcileSections(OverviewSections, []); ReconcileSections(PlaylistSections, []);
         }
-    }
-
-    internal override void RefreshAvailability()
+        NotifyAll();
+        TrackHistory(word, tab);
+        await LoadKindsAsync(word, tab, false);
+    });
+    private void TrackHistory(string query, string tab)
     {
-        base.RefreshAvailability();
-        Changed(nameof(SearchSelectedSong));
-        Changed(nameof(SearchKindLabel));
-        SearchBindings();
-    }
-
-    internal void NotifyRouteChanged(bool refreshBindings = true)
-    {
-        Changed(nameof(IsSearchPage));
-        Changed(nameof(SearchTab));
-        Changed(nameof(IsSearchOverview));
-        Changed(nameof(IsSearchSongs));
-        Changed(nameof(IsSearchPlaylists));
-        if (refreshBindings) SearchBindings();
-    }
-
-    internal void NotifySelectionChanged() => Changed(nameof(SearchSelectedSong));
-
-    private void SearchChanged(MusicSearchSnapshot snapshot)
-    {
-        if (ctx.Dispatcher.IsClosing) return;
-        _ = ctx.Dispatcher.EnqueueAsync(() =>
+        var work = Save(); historyWrites.Add(work);
+        _ = Complete();
+        async Task Save()
         {
-            if (disposed || stopping) return;
-            try { AcceptSearchSnapshot(snapshot); }
-            catch { SearchStatus = "搜索结果格式无效"; SearchBindings(); }
-        }, DispatcherQueuePriority.Low);
-    }
-
-    internal void SearchBindings()
-    {
-        Changed(nameof(SearchKeyword));
-        Changed(nameof(SearchTotal));
-        Changed(nameof(HasSearchSession));
-        Changed(nameof(ShowSearchLoading));
-        Changed(nameof(CanSearchMore));
-        Changed(nameof(CanLoadMoreSearchSongs));
-        Changed(nameof(CanLoadMoreSearchPlaylists));
-        Changed(nameof(SearchSongsLoading));
-        Changed(nameof(SearchPlaylistsLoading));
-        Changed(nameof(SearchStatus));
-    }
-
-    internal void RememberSearch()
-    {
-        if (IsSearchPage)
-        {
-            searchScroll[searchView] = ctx.CaptureScroll();
-            if (searchSelectedSong is { } sel) searchSelectedKey = sel.SelectionKey;
+            try { await preferences.RecordSearchHistoryAsync(query, tab == "playlists" ? "playlists" : "songs"); }
+            catch (Exception error) { await Dispatcher.EnqueueAsync(() => ReportUiError(error)); }
         }
+        async Task Complete() { try { await work; } finally { historyWrites.Remove(work); } }
     }
-
-    internal async Task BeginSearchAsync(string keyword, CancellationToken token, bool refresh = false, bool overview = false)
+    private async Task LoadKindsAsync(string query, string tab, bool refresh)
     {
-        if (stopping) return;
-        RememberSearch();
-        var previousSelection = ctx.CaptureContentSelection();
-        string view = searchKeyword != keyword || overview ? SearchOverview : searchView;
-        string kind = view == "playlists" ? "playlists" : "songs";
-        if (!settings.SearchPreferencesLoaded(kind) &&
-            !await settings.EnsureSearchPreferencesLoadedAsync(kind, token))
+        var policy = await preferences.GetSearchPolicyAsync();
+        var identities = await Task.WhenAll(new[] { "wy", "tx", "kg" }.Select(async platform =>
         {
-            ctx.SetStatus(MusicCatalogDto.ErrorText("SEARCH_SETTINGS_UNCONFIRMED"));
-            return;
-        }
-        if (stopping) return;
-        token.ThrowIfCancellationRequested();
-        string[] platforms = settings.SearchDispatchPlatforms(kind);
-        var key = SearchStartIdentity(keyword, kind, platforms);
-        if (searchKeyword == keyword && searchAccountEpoch == accounts.AccountEpoch &&
-            searchStarts.TryGetValue(kind, out var pending) && pending.Epoch == searchEpoch &&
-            pending.Key == key)
-        {
-            await EnsureSearchViewAsync(pending.Work, pending.Epoch, token, kind);
-            return;
-        }
-        var previous = searchStartTail;
-        long epoch = ++searchEpoch, navigation = ctx.AdvanceLoadGeneration();
-        ctx.LoadCancellation?.Cancel();
-        bool retainContent = refresh && searchKeyword == keyword && searchAccountEpoch == accounts.AccountEpoch;
-        searchIds.Clear(); searchSnapshots.Clear();
-        if (!retainContent)
-        {
-            searchCardCache.Clear(); searchScroll.Clear();
-            ClearSearchSections();
-            SearchSongsSource.Clear(); searchSelectedSong = null; searchSelectedKey = null; searchTotal = 0; ctx.ResetSearchPresentation();
-        }
-        searchStarts.Clear();
-        searchKeyword = keyword; searchView = view; searchKind = kind; searchAccountEpoch = accounts.AccountEpoch;
-        SearchKindLabel = kind == "songs" ? "歌曲" : "歌单";
-        searchStarting = true; searchRefresh = refresh; SearchStatus = "";
-        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        loadDrains.Add(done.Task);
-        var flight = new SearchStartFlight(key, epoch);
-        searchStarts[kind] = flight;
-        ctx.SetLocation(new("catalog-search", keyword), heading: keyword, clearSelection: !retainContent);
-        ctx.BeginSearchCatalogState(keyword, SearchKindLabel);
-        searchStartTail = flight.Work = Start();
-        ctx.PublishContentSelection(previousSelection, false);
-        var work = EnsureSearchViewAsync(flight.Work, epoch, token, kind);
-        PublishSearchView(restore: false);
-        await work;
-
+            var session = await accounts.AcquireAsync(platform);
+            return platform + ":" + (session is null ? "public" : session.Scope + "/" + session.UserId);
+        }));
+        string capturedSignature = JsonSerializer.Serialize(policy) + "/" + string.Join("|", identities);
+        if (!IsActive || ActiveQuery != query || ActiveTab != tab) return;
+        signature = capturedSignature;
+        var kinds = tab == "overview" ? new[] { "songs", "playlists" } : new[] { tab };
+        await Task.WhenAll(kinds.Select(kind => StartKindAsync(query, kind, capturedSignature,
+            kind == "songs" ? policy.Songs : policy.Playlists, refresh)));
+    }
+    private Task StartKindAsync(string query, string kind, string capturedSignature, MusicSearchKindRecord policy, bool refresh)
+    {
+        string key = query + "\0" + kind + "\0" + capturedSignature;
+        if (starts.TryGetValue(key, out var pending)) return pending;
+        return starts[key] = Start();
         async Task Start()
         {
-            await Task.Yield();
+            await Task.Yield(); NotifyAll();
             try
             {
-                await previous;
-                if (stopping || epoch != searchEpoch || navigation != ctx.LoadGeneration) return;
-                token.ThrowIfCancellationRequested();
-                var snapshot = await application.StartSearchAsync(keyword, kind, platforms, refresh, token);
-                string id = snapshot.Id;
-                if (stopping || epoch != searchEpoch || navigation != ctx.LoadGeneration)
-                {
-                    try { await application.Search.CancelAsync(id, lifetime.Token); }
-                    catch (Exception error) when (error is OperationCanceledException || ErrorCode(error) is not null) { }
-                    return;
-                }
-                searchIds[kind] = id;
-                AcceptSearchSnapshot(snapshot);
-                AcceptSearchSnapshot(await application.Search.GetAsync(id, token));
+                if (!IsActive || ActiveQuery != query || signature != capturedSignature || ActiveTab != "overview" && ActiveTab != kind) return;
+                var value = await coordinator.StartAdmittedAsync(query, kind, policy.Enabled, (int)policy.Pages,
+                    (int)policy.Concurrency, refresh, CancellationToken.None, capturedSignature);
+                if (ActiveQuery != query || signature != capturedSignature) return;
+                sessionIds[kind] = value.Id;
+                Accept(await coordinator.GetAsync(value.Id));
             }
-            catch (OperationCanceledException)
-            {
-                if (epoch == searchEpoch)
-                    await CancelSearchIds(searchIds.Values.ToArray());
-            }
-            catch (Exception error)
-            {
-                if (!stopping && epoch == searchEpoch)
-                {
-                    SearchStatus = MusicCatalogDto.ErrorText(ErrorCode(error) ?? "INVALID_RESPONSE");
-                    await CancelSearchIds(searchIds.Values.ToArray());
-                }
-            }
-            finally
-            {
-                loadDrains.Remove(done.Task); done.TrySetResult();
-                CompleteSearchStart(flight);
-            }
+            finally { starts.Remove(key); NotifyAll(); }
         }
     }
-
-    private async Task EnsureSearchViewAsync(Task primary, long epoch, CancellationToken token,
-        string? attemptedKind = null)
+    private void SearchChanged(MusicSearchSnapshot value) => _ = Dispatcher.EnqueueAsync(() => Accept(value));
+    private void Accept(MusicSearchSnapshot value)
     {
-        if (stopping || epoch != searchEpoch || searchView != SearchOverview)
-        {
-            await primary.WaitAsync(token);
-            return;
-        }
-        List<Task> starts = [primary];
-        foreach (string kind in new[] { "songs", "playlists" })
-        {
-            if (kind == attemptedKind || searchSnapshots.ContainsKey(kind)) continue;
-            starts.Add(StartMissingSearchKindAsync(kind, token));
-        }
-        await Task.WhenAll(starts).WaitAsync(token);
+        if (value.Keyword != ActiveQuery || sessionIds.GetValueOrDefault(value.Kind) != value.Id) return;
+        if (snapshots.TryGetValue(value.Kind, out var previous) && previous.Revision > value.Revision) return;
+        snapshots[value.Kind] = value;
+        if (!IsActive || ActiveTab != "overview" && ActiveTab != value.Kind) return;
+        if (value.Kind == "songs") MusicSongRowReconciler.Reconcile(SearchSongsSource, value.Songs.Select(song => SongRow.FromRecord(song)).ToArray());
+        var songs = snapshots.GetValueOrDefault("songs")?.Songs.Select(MusicCatalogDto.SongCard).Select(Retain).ToArray() ?? [];
+        var playlists = snapshots.GetValueOrDefault("playlists")?.Playlists.Select(MusicCatalogDto.Collection).Select(Retain).ToArray() ?? [];
+        ReconcileSections(OverviewSections, [new("单曲", songs.Take(9).ToArray(), "search-songs", Layout: "song-columns", IsLoading: SearchSongsLoading),
+            new("歌单", playlists.Take(8).ToArray(), "search-playlists", Layout: "playlist-rail", IsLoading: SearchPlaylistsLoading)]);
+        ReconcileSections(PlaylistSections, [new("歌单", playlists, "search-playlists", Layout: "playlist-grid")]);
+        if (value.Code.Length > 0) ReportUiError(new MusicOperationException(value.Code));
+        NotifyAll();
     }
-
-    private SearchStartKey SearchStartIdentity(string keyword, string kind, string[] platforms) =>
-        new(keyword, kind, string.Join("\u001f", platforms), accounts.AccountEpoch);
-
-    private void CompleteSearchStart(SearchStartFlight flight)
+    private MusicCatalogCard Retain(MusicCatalogCard card)
     {
-        if (searchStarts.TryGetValue(flight.Key.Kind, out var current) &&
-            ReferenceEquals(current, flight))
-            searchStarts.Remove(flight.Key.Kind);
-        searchStarting = searchStarts.Values.Any(value => value.Epoch == searchEpoch);
-        if (disposed) return;
-        if (!stopping && flight.Epoch == searchEpoch && IsSearchPage &&
-            (searchView == SearchOverview || searchKind == flight.Key.Kind))
-        {
-            bool missing = !searchSnapshots.ContainsKey(flight.Key.Kind);
-            string message = SearchStatus;
-            PublishSearchView(restore: false);
-            if (missing && message.Length > 0)
-            {
-                SearchStatus = message;
-                Changed(nameof(SearchStatus));
-            }
-        }
-        else SearchBindings();
+        if (cards.TryGetValue(card.Key, out var old) && old.Title == card.Title && old.Subtitle == card.Subtitle && old.Cover == card.Cover && old.Count == card.Count)
+        { if (card.Song is { } song) old.RefreshSong(song.Record); return old; }
+        return cards[card.Key] = card;
     }
-
-    private void AcceptSearchSnapshot(MusicSearchSnapshot value)
+    public Task OpenSearchTabAsync(string tab) => BeginSearchAsync(ActiveQuery, tab);
+    public Task RefreshAsync() => TrackAsync(() => LoadKindsAsync(ActiveQuery, ActiveTab, true));
+    public Task LoadMoreAsync() => !CanSearchMore || !sessionIds.TryGetValue(ActiveTab, out var id) ? Task.CompletedTask :
+        TrackAsync(async () => Accept(await coordinator.NextAsync(id)));
+    public Task PlaySongAsync(SongRow song) => actions.PlayAsync([song.Record], 0,
+        MusicPlayContextRecord.Empty with { SourceType = "search", SearchKeyword = ActiveQuery },
+        new(ActiveQuery, ActiveQuery, "search", ""), searchDirect: true);
+    public Task AppendSongAsync(SongRow song) => actions.AppendAsync([song.Record],
+        MusicPlayContextRecord.Empty with { SourceType = "search", SearchKeyword = ActiveQuery });
+    public Task OpenCardAsync(MusicCatalogCard card) => card.Song is { } song ? PlaySongAsync(song) : MusicCatalogActions.OpenAsync(actions, card);
+    private void PolicyChanged(MusicSearchPolicyRecord policy) => _ = Dispatcher.EnqueueAsync(async () =>
+    { if (IsActive && ActiveQuery.Length > 0) await RefreshAsync(); });
+    private void AccountChanged(string platform) => _ = Dispatcher.EnqueueAsync(async () =>
+    { coordinator.Invalidate(platform); sessionIds.Clear(); snapshots.Clear(); if (IsActive && ActiveQuery.Length > 0) await RefreshAsync(); });
+    public override void Deactivate()
     {
-        if (value.Keyword != searchKeyword || !searchIds.TryGetValue(value.Kind, out var expected) || value.Id != expected) return;
-        if (searchSnapshots.TryGetValue(value.Kind, out var before) && value.Revision < before.Revision) return;
-        searchSnapshots[value.Kind] = value;
-        if (IsSearchPage && (searchView == SearchOverview || searchKind == value.Kind))
-            PublishSearchView(restore: false);
-        else SearchBindings();
+        base.Deactivate();
+        foreach (var id in sessionIds.Values) _ = coordinator.CancelAsync(id);
     }
-
-    private MusicCatalogCard[] SearchCards(string kind)
+    public override async ValueTask DisposeAsync()
     {
-        if (!searchSnapshots.TryGetValue(kind, out var snapshot))
-            return searchCardCache.TryGetValue(kind, out var retained) ? retained.Cards : [];
-        if (searchRefresh && snapshot.Loading && snapshot.ItemCount == 0 &&
-            searchCardCache.TryGetValue(kind, out var refreshing)) return refreshing.Cards;
-        if (kind == "songs")
-        {
-            var songs = snapshot.Songs;
-            if (searchCardCache.TryGetValue(kind, out var cached) && cached.Songs is { } prev)
-            {
-                if (ReferenceEquals(prev, songs) ||
-                    prev.Length == songs.Length && prev.Zip(songs).All(pair => pair.First.ContentEquals(pair.Second)))
-                {
-                    searchCardCache[kind] = new(songs, null, cached.Cards);
-                    return cached.Cards;
-                }
-                var cards = new MusicCatalogCard[songs.Length];
-                for (int i = 0; i < songs.Length; i++)
-                {
-                    bool unchanged = i < prev.Length && prev[i].ContentEquals(songs[i]);
-                    cards[i] = unchanged ? cached.Cards[i] : MusicCatalogDto.SongCard(songs[i]);
-                }
-                searchCardCache[kind] = new(songs, null, cards);
-                return cards;
-            }
-            var initial = songs.Select(MusicCatalogDto.SongCard).ToArray();
-            searchCardCache[kind] = new(songs, null, initial);
-            return initial;
-        }
-        else
-        {
-            var playlists = snapshot.Playlists;
-            if (searchCardCache.TryGetValue(kind, out var cached) && cached.Playlists is { } prev)
-            {
-                if (ReferenceEquals(prev, playlists) ||
-                    prev.Length == playlists.Length && prev.Zip(playlists).All(pair => pair.First.ContentEquals(pair.Second)))
-                {
-                    searchCardCache[kind] = new(null, playlists, cached.Cards);
-                    return cached.Cards;
-                }
-                var cards = new MusicCatalogCard[playlists.Length];
-                for (int i = 0; i < playlists.Length; i++)
-                {
-                    bool unchanged = i < prev.Length && prev[i].ContentEquals(playlists[i]);
-                    cards[i] = unchanged ? cached.Cards[i] : MusicCatalogDto.Collection(playlists[i]);
-                }
-                searchCardCache[kind] = new(null, playlists, cards);
-                return cards;
-            }
-            var initial = playlists.Select(MusicCatalogDto.Collection).ToArray();
-            searchCardCache[kind] = new(null, playlists, initial);
-            return initial;
-        }
-    }
-
-    private bool SearchKindLoading(string kind) =>
-        searchStarts.TryGetValue(kind, out var start) && start.Epoch == searchEpoch ||
-        searchSnapshots.TryGetValue(kind, out var snapshot) && snapshot.Loading;
-
-    private void PublishSearchView(bool restore)
-    {
-        var songCards = SearchCards("songs");
-        var playlistCards = SearchCards("playlists");
-        ctx.RetireCatalogPreviewSurface();
-        string? selected = restore || searchRefresh ? searchSelectedKey : searchSelectedSong?.SelectionKey;
-        var nextSongs = SearchSongs(songCards);
-        var (prefix, songsChanged) = SearchSongDelta(nextSongs);
-        bool reset = !restore && songsChanged && !prefix && IsSearchSongs;
-        double scroll = reset ? ctx.CaptureScroll() : searchScroll.GetValueOrDefault(searchView);
-        bool restoreScroll = restore || reset;
-        var sections = SearchSections(songCards, playlistCards);
-        ctx.Publishing = true;
-        try
-        {
-            string kindLabel = searchKind == "songs" ? "歌曲" : "歌单";
-            SearchKindLabel = kindLabel;
-            ctx.PublishSearchCatalogMetadata(searchKeyword, kindLabel);
-            bool sectionsChanged = ApplySearchSections(sections);
-            searchTotal = searchView == SearchOverview ? songCards.Length + playlistCards.Length :
-                searchView == "songs" ? songCards.Length : playlistCards.Length;
-            Changed(nameof(SearchKeyword));
-            Changed(nameof(SearchTotal));
-            ctx.ClearCatalogTags();
-            var songs = SearchSongsSource;
-            if (songsChanged) MusicRuntimeContext.ReconcileSongRows(songs, nextSongs);
-            if (restore || searchRefresh || songsChanged || sectionsChanged)
-            {
-                var restored = songs.FirstOrDefault(song => song.SelectionKey == selected);
-                if (!ReferenceEquals(searchSelectedSong, restored)) SetSelectedSong(restored);
-            }
-            SearchStatus = SearchViewStatus();
-            ctx.ClearStatusQuiet();
-            ctx.RefreshBindings();
-        }
-        finally { ctx.Publishing = false; }
-        if (!restoreScroll) return;
-        long generation = ctx.LoadGeneration, epoch = searchEpoch;
-        string view = searchView;
-        _ = ctx.Dispatcher.EnqueueAsync(() =>
-        {
-            if (!stopping && generation == ctx.LoadGeneration && epoch == searchEpoch && IsSearchPage && view == searchView)
-                ctx.RestoreScroll(scroll);
-        }, DispatcherQueuePriority.Low);
-    }
-
-    private (bool Prefix, bool Changed) SearchSongDelta(SongRow[] next)
-    {
-        var songs = SearchSongsSource;
-        bool prefix = next.Length >= songs.Count, changed = next.Length != songs.Count;
-        for (int index = 0; index < Math.Min(next.Length, songs.Count); index++)
-        {
-            if (ReferenceEquals(next[index], songs[index])) continue;
-            changed = true;
-            if (prefix && next[index].SelectionKey != songs[index].SelectionKey) prefix = false;
-        }
-        return (prefix, changed);
-    }
-
-    private static SongRow[] SearchSongs(MusicCatalogCard[] cards) =>
-        cards.Select(card => card.Song).OfType<SongRow>().ToArray();
-
-    private MusicCatalogSection[] SearchSections(MusicCatalogCard[] songCards, MusicCatalogCard[] playlistCards)
-    {
-        if (searchView == SearchOverview)
-            return [Section("songs", "单曲", songCards.Take(6).ToArray()), Section("playlists", "歌单", playlistCards.Take(6).ToArray())];
-        return searchView == "songs" ? [Section("songs", "", songCards)] : [Section("playlists", "", playlistCards)];
-    }
-
-    private MusicCatalogSection Section(string kind, string title, MusicCatalogCard[] cards)
-    {
-        var id = "catalog-search:" + kind;
-        var currentSections = ActiveSections;
-        if (currentSections.FirstOrDefault(section => section.Id == id && section.Title == title) is { } existing &&
-            existing.Items.SequenceEqual(cards, ReferenceEqualityComparer.Instance))
-            return existing;
-        return new(title, cards, Id: id, Layout: kind == "songs" ? "song-list" : "playlist-rail");
-    }
-
-    private bool ApplySearchSections(MusicCatalogSection[] sections)
-    {
-        var currentSections = ActiveSections;
-        bool changed = false;
-        bool sameLayout = currentSections.Count == sections.Length &&
-            sections.Select((section, index) => currentSections[index].Title == section.Title &&
-                currentSections[index].Id == section.Id && currentSections[index].Layout == section.Layout).All(same => same);
-        if (!sameLayout)
-        {
-            currentSections.Clear();
-            foreach (var section in sections) currentSections.Add(section);
-            return true;
-        }
-        for (int index = 0; index < sections.Length; index++)
-        {
-            if (ReferenceEquals(currentSections[index], sections[index])) continue;
-            currentSections[index] = sections[index];
-            changed = true;
-        }
-        return changed;
-    }
-
-    private string SearchViewStatus()
-    {
-        string[] kinds = searchView == SearchOverview ? ["songs", "playlists"] : [searchKind];
-        var snapshots = kinds.Where(searchSnapshots.ContainsKey).Select(kind => searchSnapshots[kind]).ToArray();
-        if (snapshots.Length == 0 || snapshots.Any(value => value.Loading)) return "";
-        var codes = snapshots.Select(value => value.Code).ToArray();
-        if (codes.Contains("FUSION_FAILED", StringComparer.Ordinal)) return "搜索结果排序失败";
-        if (codes.Contains("PARTIAL", StringComparer.Ordinal)) return "部分平台搜索失败";
-        int count = snapshots.Sum(value => value.ItemCount);
-        if (count > 0) return "";
-        if (codes.All(code => code == "NO_PLATFORMS")) return "未启用搜索平台";
-        if (codes.All(code => code == "CANCELLED")) return "已取消";
-        return snapshots.Length == kinds.Length ? "无搜索结果" : "";
-    }
-
-    internal Task RestoreSearchAsync(CancellationToken token, bool navigate = true)
-    {
-        token.ThrowIfCancellationRequested();
-        if (navigate) { ctx.AdvanceLoadGeneration(); ctx.LoadCancellation?.Cancel(); }
-        var previousSelection = ctx.CaptureContentSelection();
-        ctx.SetLocation(new("catalog-search", searchKeyword));
-        ctx.PublishContentSelection(previousSelection, false);
-        PublishSearchView(restore: true);
-        return Task.CompletedTask;
-    }
-
-    public Task ReturnToSearchAsync() => !HasSearchSession || stopping
-        ? Task.CompletedTask : RequestNavigationAsync("catalog-search");
-
-    public Task SwitchSearchKindAsync() => OpenSearchTabAsync(SearchKindLabel == "歌单" ? "playlists" : "songs");
-
-    public Task OpenSearchTabAsync(string tab)
-    {
-        if (ctx.Publishing || !IsSearchPage || stopping) return Task.CompletedTask;
-        if (tab is not (SearchOverview or "songs" or "playlists")) return Task.CompletedTask;
-        if (searchView != tab) ctx.InvalidateCatalogAction();
-        RememberSearch();
-        var previousSelection = ctx.CaptureContentSelection();
-        searchView = tab;
-        searchKind = tab == "playlists" ? "playlists" : "songs";
-        SearchKindLabel = searchKind == "songs" ? "歌曲" : "歌单";
-        ctx.PublishContentSelection(previousSelection, false);
-        PublishSearchView(restore: true);
-        return tab == SearchOverview
-            ? EnsureSearchViewAsync(Task.CompletedTask, searchEpoch, lifetime.Token)
-            : searchSnapshots.ContainsKey(searchKind)
-                ? Task.CompletedTask
-                : StartMissingSearchKindAsync(searchKind, lifetime.Token);
-    }
-
-    private async Task StartMissingSearchKindAsync(string kind, CancellationToken token)
-    {
-        long epoch = searchEpoch, navigation = ctx.LoadGeneration;
-        string keyword = searchKeyword;
-        bool refresh = searchRefresh;
-        if (stopping || keyword.Length == 0) return;
-        if (!settings.SearchPreferencesLoaded(kind) &&
-            !await settings.EnsureSearchPreferencesLoadedAsync(kind, token))
-        {
-            if (!stopping && epoch == searchEpoch && navigation == ctx.LoadGeneration)
-                ctx.SetStatus(MusicCatalogDto.ErrorText("SEARCH_SETTINGS_UNCONFIRMED"));
-            return;
-        }
-        if (stopping || epoch != searchEpoch || navigation != ctx.LoadGeneration) return;
-        token.ThrowIfCancellationRequested();
-        string[] platforms = settings.SearchDispatchPlatforms(kind);
-        var key = SearchStartIdentity(keyword, kind, platforms);
-        if (searchStarts.TryGetValue(kind, out var pending) && pending.Epoch == epoch &&
-            pending.Key == key)
-        {
-            await pending.Work.WaitAsync(token);
-            return;
-        }
-        if (searchView != SearchOverview && searchKind == kind) ClearSearchVisibleSnapshot();
-        var previous = searchStartTail;
-        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        loadDrains.Add(done.Task);
-        var flight = new SearchStartFlight(key, epoch);
-        searchStarts[kind] = flight;
-        searchStarting = true;
-        searchStartTail = flight.Work = Track();
-        SearchBindings();
-        await flight.Work;
-
-        async Task Track()
-        {
-            await Task.Yield();
-            string? startedId = null;
-            try
-            {
-                await previous;
-                if (stopping || epoch != searchEpoch || navigation != ctx.LoadGeneration) return;
-                if (searchSnapshots.ContainsKey(kind))
-                {
-                    if (IsSearchPage && (searchView == SearchOverview || searchKind == kind))
-                        PublishSearchView(restore: false);
-                    return;
-                }
-                token.ThrowIfCancellationRequested();
-                var snapshot = await application.StartSearchAsync(keyword, kind, platforms, refresh, token);
-                string id = snapshot.Id;
-                startedId = id;
-                if (stopping || epoch != searchEpoch || navigation != ctx.LoadGeneration)
-                {
-                    try { await application.Search.CancelAsync(id, lifetime.Token); }
-                    catch (Exception error) when (error is OperationCanceledException || ErrorCode(error) is not null) { }
-                    return;
-                }
-                searchIds[kind] = id;
-                AcceptSearchSnapshot(snapshot);
-                AcceptSearchSnapshot(await application.Search.GetAsync(id, token));
-            }
-            catch (OperationCanceledException)
-            {
-                if (startedId is not null && epoch == searchEpoch)
-                    await CancelSearchIds([startedId]);
-            }
-            catch (Exception error)
-            {
-                if (!stopping && epoch == searchEpoch)
-                {
-                    SearchStatus = MusicCatalogDto.ErrorText(ErrorCode(error) ?? "INVALID_RESPONSE");
-                    if (startedId is not null) await CancelSearchIds([startedId]);
-                }
-            }
-            finally
-            {
-                loadDrains.Remove(done.Task); done.TrySetResult();
-                CompleteSearchStart(flight);
-            }
-        }
-    }
-
-    public Task MoreSearchAsync() => !CanSearchMore ? Task.CompletedTask :
-        !searchIds.TryGetValue(searchKind, out string? id) ? Task.CompletedTask :
-        RunAsync(async () => AcceptSearchSnapshot(await application.Search.NextAsync(id, lifetime.Token)));
-
-    public Task CancelSearchAsync()
-    {
-        if (stopping) return Task.CompletedTask;
-        long epoch = ++searchEpoch; searchStarting = false;
-        string[] ids = searchIds.Values.ToArray();
-        var previous = searchStartTail;
-        return RunAsync(async () =>
-        {
-            await previous;
-            await CancelSearchIds(ids);
-            if (!stopping && epoch == searchEpoch)
-            {
-                SearchStatus = "已取消";
-                SearchBindings();
-            }
-        });
-    }
-
-    private async Task CancelSearchIds(string[] ids)
-    {
-        foreach (string id in ids)
-        {
-            try
-            {
-                var receipt = await application.Search.CancelAsync(id, lifetime.Token);
-                AcceptSearchSnapshot(receipt);
-            }
-            catch (OperationCanceledException) { }
-            catch (Exception error) when (ErrorCode(error) is { } code)
-            {
-                MeowFilm.Core.Debug.DebugLog.Warn(MeowFilm.Core.Debug.DebugCategories.Search,
-                    "search", "search_cancel_failed", new { id, code });
-            }
-        }
-    }
-
-    internal async Task RetireSearchAsync()
-    {
-        ++searchEpoch; searchStarting = false;
-        ctx.RetireCatalogPreviewSurface();
-        string[] ids = searchIds.Values.ToArray();
-        searchIds.Clear(); searchSnapshots.Clear(); searchCardCache.Clear(); searchScroll.Clear(); searchKeyword = ""; searchTotal = 0;
-        ClearSearchSections();
-        SearchSongsSource.Clear(); searchSelectedSong = null; searchSelectedKey = null;
-        ctx.ResetSearchPresentation();
-        var previousSelection = ctx.CaptureContentSelection();
-        searchView = SearchOverview; searchKind = "songs";
-        if (!ctx.PublishContentSelection(previousSelection, true)) SearchBindings();
-        await searchStartTail;
-        await CancelSearchIds(ids);
-    }
-
-    internal void RetireSearchTracked()
-    {
-        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        loadDrains.Add(done.Task);
-        _ = Retire();
-        async Task Retire()
-        {
-            try { await RetireSearchAsync(); }
-            catch { }
-            finally { loadDrains.Remove(done.Task); done.TrySetResult(); }
-        }
-    }
-
-    internal void ClearSearchVisibleSnapshot()
-    {
-        ctx.RetireCatalogPreviewSurface();
-        ActiveSections.Clear();
-        ctx.ClearCatalogTags();
-        if (IsSearchSongs || !HasSearchSession) SearchSongsSource.Clear();
-        SetSelectedSong(null);
-        searchTotal = 0;
-        Changed(nameof(SearchTotal));
-        SearchStatus = "";
-        ctx.RefreshBindings();
-    }
-
-    internal async Task RetireAndClearForPolicyChangeAsync()
-    {
-        await RetireSearchAsync();
-        if (IsSearchPage) ClearSearchVisibleSnapshot();
+        coordinator.Changed -= SearchChanged; preferences.SearchPolicyChanged -= PolicyChanged; accounts.SessionChanged -= AccountChanged;
+        await base.DisposeAsync(); await Task.WhenAll(historyWrites.ToArray());
     }
 }

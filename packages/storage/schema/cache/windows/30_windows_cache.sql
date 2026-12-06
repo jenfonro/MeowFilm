@@ -1,9 +1,7 @@
 -- Windows-specific rebuildable caches: account profile/rights details, playback sources, audio file index, source matches, and music home display snapshot.
 CREATE TABLE windows_music_account_details (
     platform TEXT PRIMARY KEY NOT NULL,
-    account_generation INTEGER NOT NULL CHECK (account_generation >= 0),
     account_scope TEXT NOT NULL,
-    account_fingerprint TEXT NOT NULL,
     user_id TEXT NOT NULL,
     profile_fetched_at_ms INTEGER,
     profile_expires_at_ms INTEGER,
