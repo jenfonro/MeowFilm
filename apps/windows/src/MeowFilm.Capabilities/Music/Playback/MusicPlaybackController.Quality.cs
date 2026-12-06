@@ -39,8 +39,8 @@ public sealed partial class MusicPlaybackController
         CurrentRecovery(state) && state.Media?.Target is not null && OwnsCurrent;
 
     public bool CanExcludeCurrentRecording => CanSwitchSource &&
-        musicRecovery is { Session: { } session, Media.Target.SourceKey: { Length: > 0 } sourceKey } &&
-        session.HasOtherUnexcludedRecording(sourceKey);
+        musicRecovery is { Session: { } session, Media.Target: { SourceKey: { Length: > 0 } sourceKey } target } &&
+        session.HasOtherUnexcludedRecording(sourceKey, target.Platform, target.Installation ?? MusicLibraryOwner.OfficialProvider);
 
     public string CurrentQualityLabel
     {
