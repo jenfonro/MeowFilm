@@ -64,7 +64,7 @@ internal sealed class MusicAccountRepository(IStorageDatabase database)
             AccountRules.Require(next.Generation == current.Generation + 1 && next.Generation <= AccountRules.MaxInteger, "LIMIT");
 
             db.Execute("""
-                INSERT INTO windows_music_accounts(
+                INSERT INTO music_accounts(
                     platform,generation,cookie,scope,validated_at_ms,
                     profile_platform,profile_user_id,profile_display_name,profile_avatar)
                 VALUES($plat,$gen,$cookie,$scope,$valAt,$pPlat,$pUid,$pName,$pAvatar)
@@ -98,7 +98,7 @@ internal sealed class MusicAccountRepository(IStorageDatabase database)
         if (!db.TryQuerySingle("""
             SELECT generation,cookie,scope,validated_at_ms,
                    profile_platform,profile_user_id,profile_display_name,profile_avatar
-            FROM windows_music_accounts
+            FROM music_accounts
             WHERE platform=$plat
             """,
             row =>

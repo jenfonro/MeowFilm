@@ -17,20 +17,8 @@ public sealed record MusicSourceExclusionChangeResult(
 internal static class MusicSourceExclusionsOwner
 {
     internal const string OfficialProvider = "official";
-    internal const string RecordingProviderPrefix = "recording:";
-
-    internal static bool IsRecordingProvider(string value) =>
-        value.StartsWith(RecordingProviderPrefix, StringComparison.Ordinal) &&
-        value.Length > RecordingProviderPrefix.Length;
-
-    internal static string MakeRecordingProvider(string sourceKey) =>
-        RecordingProviderPrefix + sourceKey;
-
-    internal static string? TryExtractRecordingSourceKey(string provider) =>
-        IsRecordingProvider(provider) ? provider[RecordingProviderPrefix.Length..] : null;
-
     internal static MusicSourceExclusionTier TierOf(MusicSourceExclusionRecord record) =>
-        IsRecordingProvider(record.Provider) ? MusicSourceExclusionTier.Recording : MusicSourceExclusionTier.ProviderPlatform;
+        record.SourceKey is { Length: > 0 } ? MusicSourceExclusionTier.Recording : MusicSourceExclusionTier.ProviderPlatform;
 
     internal static MusicSourceExclusionListResult List(
         MusicLibrarySession doc,
@@ -57,30 +45,35 @@ internal static class MusicSourceExclusionsOwner
         string platform,
         string providerName = "",
         string title = "",
-        string artist = "")
+        string artist = "",
+        string? sourceKey = null)
     {
         MusicRules.Require(
             MusicRules.IsValidId(songId, null) &&
-            provider.Length > 0 &&
+            (sourceKey is null ? provider.Trim().Length > 0 : sourceKey.Trim().Length > 0) &&
             NativeMusicSong.Platforms.Contains(platform),
             "INVALID_REQUEST");
         long savedRev = doc.ReadSourceExclusionsRevision() ?? 0;
         var rows = doc.ReadSourceExclusions();
-        var existing = rows.FirstOrDefault(row => row.SongId == songId && row.Provider == provider && row.Platform == platform);
+        var existing = rows.FirstOrDefault(row => row.SongId == songId && row.Platform == platform &&
+            (sourceKey is null ? row.SourceKey is null && row.Provider == provider : row.SourceKey == sourceKey));
 
         if (add == (existing is not null))
             return (new MusicSourceExclusionChangeResult(savedRev, false), false);
 
-        if (add && TryExtractRecordingSourceKey(provider) is { } recordingKey &&
+        if (add && sourceKey is { } recordingKey &&
             doc.Songs.Read(songId) is { } song)
         {
             var excludedRecordings = rows
                 .Where(row => row.SongId == songId)
-                .Select(row => TryExtractRecordingSourceKey(row.Provider))
-                .OfType<string>()
-                .ToHashSet(StringComparer.Ordinal);
+                .Where(row => row.SourceKey is not null)
+                .Select(row => (row.SourceKey, row.Platform))
+                .ToHashSet();
             bool hasOtherUnexcluded = song.Sources.Any(src =>
-                src.SourceKey != recordingKey && !excludedRecordings.Contains(src.SourceKey));
+                (src.SourceKey != recordingKey || src.Platform != platform) &&
+                !excludedRecordings.Contains((src.SourceKey, src.Platform)) &&
+                !rows.Any(row => row.SongId == songId && row.SourceKey is null &&
+                    row.Provider == provider && row.Platform == src.Platform));
             MusicRules.Require(hasOtherUnexcluded, "INVALID_REQUEST");
         }
 
@@ -97,7 +90,7 @@ internal static class MusicSourceExclusionsOwner
                 providerName,
                 title,
                 artist,
-                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())
+                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), sourceKey)
             : null;
 
         long nextRev = checked(savedRev + 1);
@@ -107,14 +100,14 @@ internal static class MusicSourceExclusionsOwner
     }
 
     internal static (HashSet<(string SongId, string Provider, string Platform)> ProviderPlatforms,
-        HashSet<(string SongId, string SourceKey)> RecordingKeys) ReadSyncSnapshot(MusicLibrarySession doc)
+        HashSet<(string SongId, string SourceKey, string Platform)> RecordingKeys) ReadSyncSnapshot(MusicLibrarySession doc)
     {
         var providerPlatforms = new HashSet<(string SongId, string Provider, string Platform)>();
-        var recordingKeys = new HashSet<(string SongId, string SourceKey)>();
+        var recordingKeys = new HashSet<(string SongId, string SourceKey, string Platform)>();
         foreach (var row in doc.ReadSourceExclusions())
         {
-            if (TryExtractRecordingSourceKey(row.Provider) is { } sourceKey)
-                recordingKeys.Add((row.SongId, sourceKey));
+            if (row.SourceKey is { Length: > 0 } sourceKey)
+                recordingKeys.Add((row.SongId, sourceKey, row.Platform));
             else
                 providerPlatforms.Add((row.SongId, row.Provider, row.Platform));
         }

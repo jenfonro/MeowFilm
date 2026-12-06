@@ -389,13 +389,13 @@ internal static class MusicSettingsStore
     {
         string sql = exclusionId is not null
             ? """
-              SELECT exclusion_id,position,song_id,provider,platform,provider_name,title,artist,excluded_at_ms
+              SELECT exclusion_id,position,song_id,provider,platform,provider_name,title,artist,excluded_at_ms,source_key
               FROM music_source_exclusions
               WHERE scope=$scope AND exclusion_id=$key
               ORDER BY position
               """
             : """
-              SELECT exclusion_id,position,song_id,provider,platform,provider_name,title,artist,excluded_at_ms
+              SELECT exclusion_id,position,song_id,provider,platform,provider_name,title,artist,excluded_at_ms,source_key
               FROM music_source_exclusions
               WHERE scope=$scope
               ORDER BY position
@@ -412,7 +412,7 @@ internal static class MusicSettingsStore
             r.GetString(5),
             r.GetString(6),
             r.GetString(7),
-            r.GetInt64(8)), parameters);
+            r.GetInt64(8), r.GetNullableString(9)), parameters);
     }
 
     internal static void ApplySourceExclusionMutation(DatabaseSession db, string scope, MusicSourceExclusionMutation mutation)
@@ -429,8 +429,8 @@ internal static class MusicSettingsStore
         var item = mutation.Next;
         db.Execute("""
             INSERT INTO music_source_exclusions(
-                scope,exclusion_id,position,song_id,provider,platform,provider_name,title,artist,excluded_at_ms)
-            VALUES($scope,$key,$pos,$sid,$prov,$plat,$pname,$title,$artist,$at)
+                scope,exclusion_id,position,song_id,provider,platform,provider_name,title,artist,excluded_at_ms,source_key)
+            VALUES($scope,$key,$pos,$sid,$prov,$plat,$pname,$title,$artist,$at,$sourceKey)
             ON CONFLICT(scope,exclusion_id) DO UPDATE SET
                 position=excluded.position,
                 song_id=excluded.song_id,
@@ -439,12 +439,13 @@ internal static class MusicSettingsStore
                 provider_name=excluded.provider_name,
                 title=excluded.title,
                 artist=excluded.artist,
-                excluded_at_ms=excluded.excluded_at_ms
+                excluded_at_ms=excluded.excluded_at_ms,
+                source_key=excluded.source_key
             """,
             ("$scope", scope), ("$key", mutation.ExclusionId), ("$pos", mutation.Ordinal),
             ("$sid", item.SongId), ("$prov", item.Provider), ("$plat", item.Platform),
             ("$pname", item.ProviderName), ("$title", item.Title), ("$artist", item.Artist),
-            ("$at", item.ExcludedAtMs));
+            ("$at", item.ExcludedAtMs), ("$sourceKey", item.SourceKey));
     }
 
     internal static IReadOnlyList<MusicLocalLyricSummaryRecord> ReadLocalLyricSummaries(

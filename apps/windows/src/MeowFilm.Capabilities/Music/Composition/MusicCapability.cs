@@ -29,14 +29,13 @@ public sealed partial class MusicCapability :
     private readonly MusicRuntimeContext ctx;
     private readonly MusicDebugAdapter debugAdapter;
     private readonly IDisposable? debugCacheRegistration;
-    private readonly Func<CancellationToken, Task>? clearGlobalImages;
     private readonly object accountCacheCleanupGate = new();
     private readonly List<Task> accountCacheCleanups = [];
     private Task? preparation, abortion;
 
     public MusicCapability(IRuntimeClient runtime, IStorageDatabase dataStore, IStorageDatabase cacheStore,
         MusicLibraryDatabase libraryStore, NativeAudioPlayback playback, string? playbackCacheRoot = null,
-        SQLiteArtworkDiskStore? artworkDiskStore = null, Func<CancellationToken, Task>? clearGlobalImages = null)
+        SQLiteArtworkDiskStore? artworkDiskStore = null)
     {
         ArgumentNullException.ThrowIfNull(runtime);
         ArgumentNullException.ThrowIfNull(dataStore);
@@ -44,7 +43,6 @@ public sealed partial class MusicCapability :
         ArgumentNullException.ThrowIfNull(libraryStore);
         ArgumentNullException.ThrowIfNull(playback);
 
-        this.clearGlobalImages = clearGlobalImages;
         var application = new MusicNativeApplication(dataStore, cacheStore, libraryStore, runtime);
         Presentation = new(this);
         ctx = new MusicRuntimeContext(application, dataStore, cacheStore, playback, playbackCacheRoot, Presentation, this, artworkDiskStore);
@@ -158,10 +156,6 @@ public sealed partial class MusicCapability :
     internal async Task ClearAllMusicCachesAsync(CancellationToken cancellationToken = default)
     {
         Playback.CancelMusicPreload();
-        if (clearGlobalImages is not null)
-            await clearGlobalImages(cancellationToken).ConfigureAwait(false);
-        else
-            await ctx.ArtworkLoader.ClearDiskAsync(cancellationToken).ConfigureAwait(false);
         await ctx.PresentationCache.ClearAllAsync(cancellationToken).ConfigureAwait(false);
         if (ctx.AudioFileCache is not null)
             await ctx.AudioFileCache.ClearAsync(cancellationToken).ConfigureAwait(false);
@@ -185,7 +179,7 @@ public sealed partial class MusicCapability :
             artwork = ctx.ArtworkLoader.GetStats(),
             presentation,
             audioFiles,
-            chorus = new { entryCount = chorus.EntryCount, maximumEntries = chorus.MaximumEntries },
+            chorus = new { entryCount = chorus.EntryCount, storedBytes = chorus.StoredBytes, maximumBytes = chorus.MaximumBytes },
             homeSnapshot = new
             {
                 hasSnapshot = homeSnapshot.HasSnapshot,

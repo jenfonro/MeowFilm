@@ -19,11 +19,11 @@ internal sealed partial class MusicLibrarySyncEngine(MusicLibraryOwner owner, IM
     private readonly HashSet<string> issueKeys = [];
     private readonly HashSet<string> reportedMappings = [];
     private (HashSet<(string SongId, string Provider, string Platform)> ProviderPlatforms,
-        HashSet<(string SongId, string SourceKey)> RecordingKeys) exclusionSnapshot = ([], []);
+        HashSet<(string SongId, string SourceKey, string Platform)> RecordingKeys) exclusionSnapshot = ([], []);
 
     private bool IsSourceExcluded(string songId, string platform, string? sourceKey) =>
         exclusionSnapshot.ProviderPlatforms.Contains((songId, MusicLibraryOwner.OfficialProvider, platform)) ||
-        !string.IsNullOrEmpty(sourceKey) && exclusionSnapshot.RecordingKeys.Contains((songId, sourceKey));
+        !string.IsNullOrEmpty(sourceKey) && exclusionSnapshot.RecordingKeys.Contains((songId, sourceKey, platform));
 
     private static string BindingKey(MusicCollectionBindingRecord b) =>
         MusicLibraryOwner.BindingKey(b.Platform, b.AccountId, b.RemoteId);

@@ -24,7 +24,7 @@ internal sealed class MusicSourceSession(
         string Installation,
         string Name,
         IReadOnlyDictionary<string, MusicScriptSiteCapability>? Sites);
-    private sealed record SourceExclusion(string Provider, string Platform);
+    private sealed record SourceExclusion(string? Provider, string Platform, string? SourceKey = null);
 
     private const long ScriptMediaTtl = 10 * 60 * 1000;
     internal readonly SongRow Song = song;
@@ -160,15 +160,16 @@ internal sealed class MusicSourceSession(
     internal bool Excluded(MusicOnlineTarget target) =>
         exclusions.Contains(new(target.Installation ?? MusicLibraryOwner.OfficialProvider, target.Platform)) ||
         (target.SourceKey is { Length: > 0 } sourceKey &&
-         exclusions.Contains(new(MusicSourceExclusionsOwner.MakeRecordingProvider(sourceKey), target.Platform)));
+         exclusions.Contains(new(null, target.Platform, sourceKey)));
 
-    internal bool HasOtherUnexcludedRecording(string sourceKey)
+    internal bool HasOtherUnexcludedRecording(string sourceKey, string platform, string provider)
     {
         RefreshSong();
         foreach (var src in expanded.Sources)
         {
-            if (src.SourceKey == sourceKey) continue;
-            if (!exclusions.Contains(new(MusicSourceExclusionsOwner.MakeRecordingProvider(src.SourceKey), src.Platform)))
+            if (src.SourceKey == sourceKey && src.Platform == platform) continue;
+            if (!exclusions.Contains(new(null, src.Platform, src.SourceKey)) &&
+                !exclusions.Contains(new(provider, src.Platform)))
                 return true;
         }
         return false;
@@ -194,7 +195,7 @@ internal sealed class MusicSourceSession(
         long revision = owner.ExclusionsRevision;
         if (revision == exclusionsRevision) return;
         var list = await owner.Application.Library.ListSourceExclusionsAsync(songId: Song.Id, cancellationToken: token);
-        var next = list.Items.Select(item => new SourceExclusion(item.Provider, item.Platform)).ToHashSet();
+        var next = list.Items.Select(item => new SourceExclusion(item.SourceKey is null ? item.Provider : null, item.Platform, item.SourceKey)).ToHashSet();
         bool restored = exclusions.Except(next).Any();
         exclusions = next;
         exclusionsRevision = revision;
@@ -591,9 +592,9 @@ internal sealed class MusicSourceSession(
         MusicQualityPolicy.SourceTiers.Any(value =>
             !exhausted.Contains(value.Category + ":" + string.Join(",", value.Levels)));
 
-    internal void Exclude(string provider, string platform)
+    internal void Exclude(string provider, string platform, string? sourceKey = null)
     {
-        exclusions.Add(new(provider, platform));
+        exclusions.Add(new(sourceKey is null ? provider : null, platform, sourceKey));
         foreach (var attempt in Attempts.Values.Where(attempt => Excluded(attempt.Target)))
         { attempt.State = SourceAttemptState.Unavailable; attempt.Code = "SOURCE_EXCLUDED"; attempt.Media = null; }
     }

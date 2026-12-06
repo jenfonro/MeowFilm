@@ -94,6 +94,123 @@ def index_column_lists(conn: sqlite3.Connection, table_name: str) -> list[list[s
     return covered
 
 
+def validate_value_tree(target_name: str, name: str, ddl: str, col_rows: list[tuple],
+                        pk_cols: list[str], foreign_keys: list[tuple]) -> None:
+    label = f"[{target_name}] value-tree {name}"
+    if not pk_cols or pk_cols[-1] != "node_id":
+        raise SystemExit(f"{label}: primary key must end in node_id")
+    prefix_cols = pk_cols[:-1]
+    self_fks: dict[int, list[tuple]] = {}
+    for fk in foreign_keys:
+        if fk[2] == name:
+            self_fks.setdefault(fk[0], []).append(fk)
+    if not any(
+        [row[3] for row in sorted(rows, key=lambda row: row[1])] == prefix_cols + ["parent_id"]
+        and [row[4] for row in sorted(rows, key=lambda row: row[1])] == pk_cols
+        for rows in self_fks.values()
+    ):
+        raise SystemExit(f"{label}: missing composite parent foreign key")
+
+    # Isolate the actual tree DDL from owner rows: preserve every CHECK and the
+    # self-FK, removing only external references so failures identify tree rules.
+    reference = r"REFERENCES\s+(\w+)\s*\([^)]*\)(?:\s+ON\s+(?:DELETE|UPDATE)\s+(?:CASCADE|RESTRICT|NO\s+ACTION|SET\s+(?:NULL|DEFAULT)))*"
+    tree_ddl = re.sub(
+        r",\s*FOREIGN\s+KEY\s*\([^)]*\)\s*" + reference,
+        lambda match: match.group(0) if match.group(1) == name else "",
+        ddl, flags=re.I,
+    )
+    tree_ddl = re.sub(
+        reference,
+        lambda match: match.group(0) if match.group(1) == name else "",
+        tree_ddl, flags=re.I,
+    )
+    probe = sqlite3.connect(":memory:")
+    try:
+        probe.execute("PRAGMA foreign_keys = ON")
+        probe.execute(tree_ddl)
+        col_types = {row[1]: row[2].upper() for row in col_rows}
+        root = {col: b"tree" if col_types[col] == "BLOB" else
+                1 if col_types[col] in ("INTEGER", "REAL") else "tree"
+                for col in prefix_cols}
+        for col in prefix_cols:
+            allowed = re.search(rf"\b{re.escape(col)}\s+IN\s*\(\s*('(?:[^']|'')*'|\d+)", ddl, re.I)
+            if allowed:
+                root[col] = probe.execute(f"SELECT {allowed.group(1)}").fetchone()[0]
+        root.update(node_id=0, parent_id=None, prop_key=None, item_index=None,
+                    kind="object", bool_value=None, int_value=None, real_value=None, text_value=None)
+        prop_key = "key".encode("utf-16le") if col_types["prop_key"] == "BLOB" else "key"
+        child = dict(root, node_id=1, parent_id=0, prop_key=prop_key, kind="null")
+
+        def insert(row: dict) -> None:
+            columns = ", ".join(f'"{col}"' for col in row)
+            placeholders = ", ".join("?" for _ in row)
+            probe.execute(f'INSERT INTO "{name}" ({columns}) VALUES ({placeholders})', tuple(row.values()))
+
+        def expect_rejected(description: str, row: dict) -> None:
+            probe.execute("SAVEPOINT invalid_node")
+            try:
+                try:
+                    insert(row)
+                except sqlite3.IntegrityError:
+                    pass
+                else:
+                    raise SystemExit(f"{label}: accepted {description}")
+            finally:
+                probe.execute("ROLLBACK TO invalid_node")
+                probe.execute("RELEASE invalid_node")
+
+        probe.execute("SAVEPOINT value_tree")
+        try:
+            for col, value in (("parent_id", 0), ("prop_key", prop_key), ("item_index", 0)):
+                expect_rejected(f"root with {col}", dict(root, **{col: value}))
+            insert(root)
+            for description, changes in (
+                ("child without parent", {"parent_id": None}),
+                ("negative parent", {"parent_id": -1}),
+                ("self parent", {"parent_id": 1}),
+                ("missing parent node", {"node_id": 2, "parent_id": 1}),
+                ("child without edge key", {"prop_key": None}),
+                ("child with both edge keys", {"item_index": 0}),
+                ("negative item index", {"prop_key": None, "item_index": -1}),
+                ("negative node id", {"node_id": -1}),
+            ):
+                expect_rejected(description, dict(child, **changes))
+            probe.execute("SAVEPOINT forward_parent")
+            insert(dict(child, node_id=2))
+            expect_rejected("existing forward parent", dict(child, parent_id=2))
+            probe.execute("ROLLBACK TO forward_parent")
+            probe.execute("RELEASE forward_parent")
+
+            # Text stored as ANY uses UTF-16 BLOBs; number_text remains TEXT.
+            values = {"boolean": ("bool_value", 1), "integer": ("int_value", 1),
+                      "real": ("real_value", 1.5),
+                      "text": ("text_value", b"ok" if col_types["text_value"] in ("BLOB", "ANY") else "ok"),
+                      "number_text": ("text_value", "1")}
+            for kind in ("null", "object", "array", *values):
+                valid = dict(child, kind=kind)
+                if kind in values:
+                    col, value = values[kind]
+                    valid[col] = value
+                    expect_rejected(f"{kind} without {col}", dict(valid, **{col: None}))
+                for col, value in (("bool_value", 1), ("int_value", 1), ("real_value", 1.5), ("text_value", "extra")):
+                    if kind not in values or values[kind][0] != col:
+                        expect_rejected(f"{kind} with {col}", dict(valid, **{col: value}))
+                probe.execute("SAVEPOINT valid_child")
+                insert(valid)
+                probe.execute("ROLLBACK TO valid_child")
+                probe.execute("RELEASE valid_child")
+            probe.execute("SAVEPOINT array_child")
+            insert(dict(child, prop_key=None, item_index=0))
+            probe.execute("ROLLBACK TO array_child")
+            probe.execute("RELEASE array_child")
+            insert(child)
+        finally:
+            probe.execute("ROLLBACK TO value_tree")
+            probe.execute("RELEASE value_tree")
+    finally:
+        probe.close()
+
+
 def validate_sql(target_name: str, layers: tuple[str, ...], modules: list[tuple[str, Path, str]]) -> dict[str, int]:
     conn = sqlite3.connect(":memory:")
     try:
@@ -153,7 +270,8 @@ def validate_sql(target_name: str, layers: tuple[str, ...], modules: list[tuple[
                     raise SystemExit(f"[{target_name}] non-INTEGER timestamp column: {name}.{col} ({col_type})")
 
             fk_groups: dict[int, tuple[str, list[tuple[int, str]]]] = {}
-            for fk in conn.execute(f'PRAGMA foreign_key_list("{name}")').fetchall():
+            foreign_keys = conn.execute(f'PRAGMA foreign_key_list("{name}")').fetchall()
+            for fk in foreign_keys:
                 fk_id, seq, ref_table, from_col = fk[0], fk[1], fk[2], fk[3]
                 if ref_table not in table_names:
                     raise SystemExit(f"[{target_name}] broken foreign key {name} -> {ref_table}")
@@ -180,6 +298,8 @@ def validate_sql(target_name: str, layers: tuple[str, ...], modules: list[tuple[
                     key=lambda item: item[0],
                 )
             ]
+            if any(row[1] == "node_id" for row in col_rows):
+                validate_value_tree(target_name, name, ddl, col_rows, pk_cols, foreign_keys)
             explicit_indexes: list[tuple[str, bool, bool, list[str]]] = []
             for idx in conn.execute(f'PRAGMA index_list("{name}")').fetchall():
                 idx_name, is_unique, origin, is_partial = idx[1], bool(idx[2]), idx[3], bool(idx[4])

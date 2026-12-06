@@ -548,7 +548,6 @@ struct MusicRecordingExclusionRecord: Equatable, Sendable {
 struct MusicFeedbackPlatformRecord: Equatable, Sendable {
     var platform: String
     var enabled: Bool
-    var generation: Int
 }
 
 struct MusicFMSelectionRecord: Equatable, Sendable {

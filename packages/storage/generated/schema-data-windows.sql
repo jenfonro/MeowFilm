@@ -81,16 +81,26 @@ CREATE TABLE music_script_declared_nodes (
     node_id INTEGER NOT NULL CHECK (node_id >= 0),
     parent_id INTEGER,
     prop_key TEXT,
-    item_index INTEGER,
+    item_index INTEGER CHECK (item_index IS NULL OR item_index >= 0),
     kind TEXT NOT NULL CHECK (kind IN ('null', 'boolean', 'integer', 'real', 'number_text', 'text', 'array', 'object')),
     bool_value INTEGER CHECK (bool_value IN (0, 1)),
     int_value INTEGER,
     real_value REAL,
     text_value TEXT,
+    CHECK ((kind = 'boolean') = (bool_value IS NOT NULL)
+        AND (kind = 'integer') = (int_value IS NOT NULL)
+        AND (kind = 'real') = (real_value IS NOT NULL)
+        AND (kind IN ('text', 'number_text')) = (text_value IS NOT NULL)),
+    CHECK (CASE WHEN node_id = 0 THEN parent_id IS NULL AND prop_key IS NULL AND item_index IS NULL
+        ELSE parent_id IS NOT NULL AND parent_id >= 0 AND parent_id < node_id AND (prop_key IS NULL) <> (item_index IS NULL) END),
     PRIMARY KEY (installation_id, site_id, node_id),
     FOREIGN KEY (installation_id, site_id)
-        REFERENCES music_script_declared_sites(installation_id, site_id) ON DELETE CASCADE
+        REFERENCES music_script_declared_sites(installation_id, site_id) ON DELETE CASCADE,
+    FOREIGN KEY (installation_id, site_id, parent_id)
+        REFERENCES music_script_declared_nodes(installation_id, site_id, node_id)
 ) STRICT;
+
+CREATE INDEX idx_music_script_declared_nodes_parent ON music_script_declared_nodes(installation_id, site_id, parent_id);
 
 -- Third-party LX guest script per-key dynamic KV values (bounded typed value tree).
 CREATE TABLE music_script_kv_nodes (
@@ -100,16 +110,26 @@ CREATE TABLE music_script_kv_nodes (
     node_id INTEGER NOT NULL CHECK (node_id >= 0),
     parent_id INTEGER,
     prop_key TEXT,
-    item_index INTEGER,
+    item_index INTEGER CHECK (item_index IS NULL OR item_index >= 0),
     kind TEXT NOT NULL CHECK (kind IN ('null', 'boolean', 'integer', 'real', 'number_text', 'text', 'array', 'object')),
     bool_value INTEGER CHECK (bool_value IN (0, 1)),
     int_value INTEGER,
     real_value REAL,
     text_value TEXT,
+    CHECK ((kind = 'boolean') = (bool_value IS NOT NULL)
+        AND (kind = 'integer') = (int_value IS NOT NULL)
+        AND (kind = 'real') = (real_value IS NOT NULL)
+        AND (kind IN ('text', 'number_text')) = (text_value IS NOT NULL)),
+    CHECK (CASE WHEN node_id = 0 THEN parent_id IS NULL AND prop_key IS NULL AND item_index IS NULL
+        ELSE parent_id IS NOT NULL AND parent_id >= 0 AND parent_id < node_id AND (prop_key IS NULL) <> (item_index IS NULL) END),
     PRIMARY KEY (installation_id, site_id, entry_key, node_id),
     FOREIGN KEY (installation_id, site_id, entry_key)
-        REFERENCES music_script_kv_entries(installation_id, site_id, entry_key) ON DELETE CASCADE
+        REFERENCES music_script_kv_entries(installation_id, site_id, entry_key) ON DELETE CASCADE,
+    FOREIGN KEY (installation_id, site_id, entry_key, parent_id)
+        REFERENCES music_script_kv_nodes(installation_id, site_id, entry_key, node_id)
 ) STRICT;
+
+CREATE INDEX idx_music_script_kv_nodes_parent ON music_script_kv_nodes(installation_id, site_id, entry_key, parent_id);
 
 CREATE TABLE music_script_checks (
     installation_id TEXT NOT NULL REFERENCES music_script_installations(installation_id) ON DELETE CASCADE,
@@ -213,14 +233,24 @@ CREATE TABLE source_definition_nodes (
     node_id INTEGER NOT NULL CHECK (node_id >= 0),
     parent_id INTEGER,
     prop_key TEXT,
-    item_index INTEGER,
+    item_index INTEGER CHECK (item_index IS NULL OR item_index >= 0),
     kind TEXT NOT NULL CHECK (kind IN ('null', 'boolean', 'integer', 'real', 'number_text', 'text', 'array', 'object')),
     bool_value INTEGER CHECK (bool_value IN (0, 1)),
     int_value INTEGER,
     real_value REAL,
     text_value TEXT,
-    PRIMARY KEY (installation_id, field, node_id)
+    CHECK ((kind = 'boolean') = (bool_value IS NOT NULL)
+        AND (kind = 'integer') = (int_value IS NOT NULL)
+        AND (kind = 'real') = (real_value IS NOT NULL)
+        AND (kind IN ('text', 'number_text')) = (text_value IS NOT NULL)),
+    CHECK (CASE WHEN node_id = 0 THEN parent_id IS NULL AND prop_key IS NULL AND item_index IS NULL
+        ELSE parent_id IS NOT NULL AND parent_id >= 0 AND parent_id < node_id AND (prop_key IS NULL) <> (item_index IS NULL) END),
+    PRIMARY KEY (installation_id, field, node_id),
+    FOREIGN KEY (installation_id, field, parent_id)
+        REFERENCES source_definition_nodes(installation_id, field, node_id)
 ) STRICT;
+
+CREATE INDEX idx_source_definition_nodes_parent ON source_definition_nodes(installation_id, field, parent_id);
 
 CREATE TABLE source_private_profiles (
     installation_id TEXT NOT NULL,
@@ -299,16 +329,26 @@ CREATE TABLE source_private_kv_nodes (
     node_id INTEGER NOT NULL CHECK (node_id >= 0),
     parent_id INTEGER,
     prop_key TEXT,
-    item_index INTEGER,
+    item_index INTEGER CHECK (item_index IS NULL OR item_index >= 0),
     kind TEXT NOT NULL CHECK (kind IN ('null', 'boolean', 'integer', 'real', 'number_text', 'text', 'array', 'object')),
     bool_value INTEGER CHECK (bool_value IN (0, 1)),
     int_value INTEGER,
     real_value REAL,
     text_value TEXT,
+    CHECK ((kind = 'boolean') = (bool_value IS NOT NULL)
+        AND (kind = 'integer') = (int_value IS NOT NULL)
+        AND (kind = 'real') = (real_value IS NOT NULL)
+        AND (kind IN ('text', 'number_text')) = (text_value IS NOT NULL)),
+    CHECK (CASE WHEN node_id = 0 THEN parent_id IS NULL AND prop_key IS NULL AND item_index IS NULL
+        ELSE parent_id IS NOT NULL AND parent_id >= 0 AND parent_id < node_id AND (prop_key IS NULL) <> (item_index IS NULL) END),
     PRIMARY KEY (installation_id, profile_suffix, entry_key, node_id),
     FOREIGN KEY (installation_id, profile_suffix, entry_key)
-        REFERENCES source_private_kv_entries(installation_id, profile_suffix, entry_key) ON DELETE CASCADE
+        REFERENCES source_private_kv_entries(installation_id, profile_suffix, entry_key) ON DELETE CASCADE,
+    FOREIGN KEY (installation_id, profile_suffix, entry_key, parent_id)
+        REFERENCES source_private_kv_nodes(installation_id, profile_suffix, entry_key, node_id)
 ) STRICT;
+
+CREATE INDEX idx_source_private_kv_nodes_parent ON source_private_kv_nodes(installation_id, profile_suffix, entry_key, parent_id);
 
 -- module: data/runtime/12_cat_runtime.sql
 -- Shared Cat gateway configuration (used by standalone runtime or native App owner) and CatNode script state.
@@ -364,16 +404,26 @@ CREATE TABLE cat_installation_config_nodes (
     node_id INTEGER NOT NULL CHECK (node_id >= 0),
     parent_id INTEGER,
     prop_key TEXT,
-    item_index INTEGER,
+    item_index INTEGER CHECK (item_index IS NULL OR item_index >= 0),
     kind TEXT NOT NULL CHECK (kind IN ('null', 'boolean', 'integer', 'real', 'number_text', 'text', 'array', 'object')),
     bool_value INTEGER CHECK (bool_value IN (0, 1)),
     int_value INTEGER,
     real_value REAL,
     text_value TEXT,
+    CHECK ((kind = 'boolean') = (bool_value IS NOT NULL)
+        AND (kind = 'integer') = (int_value IS NOT NULL)
+        AND (kind = 'real') = (real_value IS NOT NULL)
+        AND (kind IN ('text', 'number_text')) = (text_value IS NOT NULL)),
+    CHECK (CASE WHEN node_id = 0 THEN parent_id IS NULL AND prop_key IS NULL AND item_index IS NULL
+        ELSE parent_id IS NOT NULL AND parent_id >= 0 AND parent_id < node_id AND (prop_key IS NULL) <> (item_index IS NULL) END),
     PRIMARY KEY (mode, installation_id, node_id),
     FOREIGN KEY (mode, installation_id)
-        REFERENCES cat_installations(mode, installation_id) ON DELETE CASCADE
+        REFERENCES cat_installations(mode, installation_id) ON DELETE CASCADE,
+    FOREIGN KEY (mode, installation_id, parent_id)
+        REFERENCES cat_installation_config_nodes(mode, installation_id, node_id)
 ) STRICT;
+
+CREATE INDEX idx_cat_installation_config_nodes_parent ON cat_installation_config_nodes(mode, installation_id, parent_id);
 
 CREATE TABLE cat_installation_sites (
     mode TEXT NOT NULL,
@@ -788,14 +838,24 @@ CREATE TABLE novel_book_variables (
     node_id INTEGER NOT NULL CHECK (node_id >= 0),
     parent_id INTEGER,
     prop_key TEXT,
-    item_index INTEGER,
+    item_index INTEGER CHECK (item_index IS NULL OR item_index >= 0),
     kind TEXT NOT NULL CHECK (kind IN ('null', 'boolean', 'integer', 'real', 'number_text', 'text', 'array', 'object')),
     bool_value INTEGER CHECK (bool_value IN (0, 1)),
     int_value INTEGER,
     real_value REAL,
     text_value TEXT,
-    PRIMARY KEY (book_id, node_id)
+    CHECK ((kind = 'boolean') = (bool_value IS NOT NULL)
+        AND (kind = 'integer') = (int_value IS NOT NULL)
+        AND (kind = 'real') = (real_value IS NOT NULL)
+        AND (kind IN ('text', 'number_text')) = (text_value IS NOT NULL)),
+    CHECK (CASE WHEN node_id = 0 THEN parent_id IS NULL AND prop_key IS NULL AND item_index IS NULL
+        ELSE parent_id IS NOT NULL AND parent_id >= 0 AND parent_id < node_id AND (prop_key IS NULL) <> (item_index IS NULL) END),
+    PRIMARY KEY (book_id, node_id),
+    FOREIGN KEY (book_id, parent_id)
+        REFERENCES novel_book_variables(book_id, node_id)
 ) STRICT;
+
+CREATE INDEX idx_novel_book_variables_parent ON novel_book_variables(book_id, parent_id);
 
 CREATE TABLE novel_reading_settings (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -896,6 +956,10 @@ CREATE TABLE music_song_sources (
 ) STRICT;
 
 CREATE INDEX idx_music_song_sources_order ON music_song_sources(song_id, position);
+CREATE INDEX idx_music_song_sources_songmid ON music_song_sources(platform, songmid);
+CREATE INDEX idx_music_song_sources_mid ON music_song_sources(platform, mid);
+CREATE INDEX idx_music_song_sources_native_id ON music_song_sources(platform, native_id);
+CREATE INDEX idx_music_song_sources_hash ON music_song_sources(platform, hash);
 
 CREATE TABLE music_song_source_artists (
     song_id TEXT NOT NULL,
@@ -913,15 +977,25 @@ CREATE TABLE music_song_source_extras (
     node_id INTEGER NOT NULL CHECK (node_id >= 0),
     parent_id INTEGER,
     prop_key TEXT,
-    item_index INTEGER,
+    item_index INTEGER CHECK (item_index IS NULL OR item_index >= 0),
     kind TEXT NOT NULL CHECK (kind IN ('null', 'boolean', 'integer', 'real', 'number_text', 'text', 'array', 'object')),
     bool_value INTEGER CHECK (bool_value IN (0, 1)),
     int_value INTEGER,
     real_value REAL,
     text_value TEXT,
+    CHECK ((kind = 'boolean') = (bool_value IS NOT NULL)
+        AND (kind = 'integer') = (int_value IS NOT NULL)
+        AND (kind = 'real') = (real_value IS NOT NULL)
+        AND (kind IN ('text', 'number_text')) = (text_value IS NOT NULL)),
+    CHECK (CASE WHEN node_id = 0 THEN parent_id IS NULL AND prop_key IS NULL AND item_index IS NULL
+        ELSE parent_id IS NOT NULL AND parent_id >= 0 AND parent_id < node_id AND (prop_key IS NULL) <> (item_index IS NULL) END),
     PRIMARY KEY (song_id, source_key, node_id),
-    FOREIGN KEY (song_id, source_key) REFERENCES music_song_sources(song_id, source_key) ON DELETE CASCADE
+    FOREIGN KEY (song_id, source_key) REFERENCES music_song_sources(song_id, source_key) ON DELETE CASCADE,
+    FOREIGN KEY (song_id, source_key, parent_id)
+        REFERENCES music_song_source_extras(song_id, source_key, node_id)
 ) STRICT;
+
+CREATE INDEX idx_music_song_source_extras_parent ON music_song_source_extras(song_id, source_key, parent_id);
 
 -- module: data/music/31_music_contexts.sql
 -- Normalized content-addressed playback context shared across queue entries, history entries/days, and similar return queues.
@@ -1185,10 +1259,23 @@ CREATE TABLE music_source_exclusions (
     title TEXT NOT NULL DEFAULT '',
     artist TEXT NOT NULL DEFAULT '',
     excluded_at_ms INTEGER NOT NULL DEFAULT 0,
+    source_key TEXT,
+    CHECK (
+        (source_key IS NULL AND length(trim(provider)) > 0 AND length(trim(platform)) > 0)
+        OR (source_key IS NOT NULL AND length(trim(source_key)) > 0 AND length(trim(platform)) > 0)
+    ),
     PRIMARY KEY (scope, exclusion_id)
 ) STRICT;
 
 CREATE INDEX idx_music_source_exclusions_order ON music_source_exclusions(scope, position);
+
+CREATE TABLE music_feedback_platforms (
+    scope TEXT NOT NULL DEFAULT 'device',
+    platform TEXT NOT NULL CHECK (platform IN ('wy', 'tx', 'kg')),
+    enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+    position INTEGER NOT NULL DEFAULT 0 CHECK (position >= 0),
+    PRIMARY KEY (scope, platform)
+) STRICT;
 
 CREATE TABLE music_search_policy (
     scope TEXT PRIMARY KEY NOT NULL,
@@ -1208,6 +1295,27 @@ CREATE TABLE music_search_policy_platforms (
     position INTEGER NOT NULL CHECK (position >= 0),
     platform TEXT NOT NULL,
     PRIMARY KEY (scope, target_kind, list_kind, position)
+) STRICT;
+
+-- module: data/music/35_music_accounts.sql
+-- Shared native music platform credentials and account profiles.
+CREATE TABLE music_accounts (
+    platform TEXT PRIMARY KEY NOT NULL CHECK (platform IN ('wy', 'tx', 'kg')),
+    generation INTEGER NOT NULL CHECK (generation >= 1),
+    cookie TEXT,
+    scope TEXT,
+    validated_at_ms INTEGER,
+    profile_platform TEXT,
+    profile_user_id TEXT,
+    profile_display_name TEXT,
+    profile_avatar TEXT,
+    CHECK (
+        (cookie IS NULL AND scope IS NULL AND validated_at_ms IS NULL
+            AND profile_platform IS NULL AND profile_user_id IS NULL
+            AND profile_display_name IS NULL AND profile_avatar IS NULL)
+        OR (cookie IS NOT NULL AND scope IS NOT NULL
+            AND (profile_platform IS NULL) = (profile_user_id IS NULL))
+    )
 ) STRICT;
 
 -- module: data/windows/40_windows_app.sql
@@ -1271,14 +1379,24 @@ CREATE TABLE windows_novel_source_definition_nodes (
     node_id INTEGER NOT NULL CHECK (node_id >= 0),
     parent_id INTEGER,
     prop_key TEXT,
-    item_index INTEGER,
+    item_index INTEGER CHECK (item_index IS NULL OR item_index >= 0),
     kind TEXT NOT NULL CHECK (kind IN ('null', 'boolean', 'integer', 'real', 'number_text', 'text', 'array', 'object')),
     bool_value INTEGER CHECK (bool_value IN (0, 1)),
     int_value INTEGER,
     real_value REAL,
     text_value TEXT,
-    PRIMARY KEY (installation_id, node_id)
+    CHECK ((kind = 'boolean') = (bool_value IS NOT NULL)
+        AND (kind = 'integer') = (int_value IS NOT NULL)
+        AND (kind = 'real') = (real_value IS NOT NULL)
+        AND (kind IN ('text', 'number_text')) = (text_value IS NOT NULL)),
+    CHECK (CASE WHEN node_id = 0 THEN parent_id IS NULL AND prop_key IS NULL AND item_index IS NULL
+        ELSE parent_id IS NOT NULL AND parent_id >= 0 AND parent_id < node_id AND (prop_key IS NULL) <> (item_index IS NULL) END),
+    PRIMARY KEY (installation_id, node_id),
+    FOREIGN KEY (installation_id, parent_id)
+        REFERENCES windows_novel_source_definition_nodes(installation_id, node_id)
 ) STRICT;
+
+CREATE INDEX idx_windows_novel_source_definition_nodes_parent ON windows_novel_source_definition_nodes(installation_id, parent_id);
 
 -- Windows-specific novel bookshelf ordering, chapter metadata, and background image path.
 CREATE TABLE windows_novel_book_extras (
@@ -1297,26 +1415,7 @@ CREATE TABLE windows_novel_reading_background (
 ) STRICT;
 
 -- module: data/windows/42_windows_music.sql
--- Windows-specific permanent music accounts, FM preferences, feedback outbox, network playlists, sync state, policy revisions, desktop lyrics, and user-imported local lyrics.
-CREATE TABLE windows_music_accounts (
-    platform TEXT PRIMARY KEY NOT NULL,
-    generation INTEGER NOT NULL CHECK (generation >= 1),
-    cookie TEXT,
-    scope TEXT,
-    validated_at_ms INTEGER,
-    profile_platform TEXT,
-    profile_user_id TEXT,
-    profile_display_name TEXT,
-    profile_avatar TEXT,
-    CHECK (
-        (cookie IS NULL AND scope IS NULL AND validated_at_ms IS NULL AND
-         profile_platform IS NULL AND profile_user_id IS NULL AND profile_display_name IS NULL AND profile_avatar IS NULL)
-        OR
-        (cookie IS NOT NULL AND length(cookie) > 0 AND scope IS NOT NULL AND validated_at_ms IS NOT NULL AND
-         profile_platform IS NOT NULL AND profile_user_id IS NOT NULL AND profile_display_name IS NOT NULL)
-    )
-) STRICT;
-
+-- Windows-specific permanent music FM preferences, feedback outbox, network playlists, sync state, policy revisions, desktop lyrics, and user-imported local lyrics.
 CREATE TABLE windows_music_fm_preferences (
     account_id TEXT PRIMARY KEY NOT NULL,
     mode TEXT NOT NULL,
@@ -1336,7 +1435,6 @@ CREATE TABLE windows_music_feedback_outbox (
     start_confirmed INTEGER NOT NULL CHECK (start_confirmed IN (0, 1)),
     play_scene TEXT,
     account_scope TEXT NOT NULL,
-    account_generation INTEGER NOT NULL,
     account_user_id TEXT NOT NULL,
     start_event_id TEXT,
     start_at_ms INTEGER,
@@ -1489,10 +1587,6 @@ CREATE TABLE windows_music_search_history (
 ) STRICT;
 
 CREATE INDEX idx_windows_music_search_history_order ON windows_music_search_history(scope, position);
-
-CREATE TABLE windows_music_feedback_platforms (
-    platform TEXT PRIMARY KEY NOT NULL CHECK (platform IN ('wy', 'tx', 'kg'))
-) STRICT;
 
 CREATE TABLE windows_music_local_lyrics (
     scope TEXT NOT NULL,

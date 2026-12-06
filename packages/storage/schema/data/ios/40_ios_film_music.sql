@@ -53,15 +53,6 @@ CREATE TABLE ios_music_search_policy_extras (
     search_playlists INTEGER NOT NULL DEFAULT 1 CHECK (search_playlists IN (0, 1))
 ) STRICT;
 
-CREATE TABLE ios_music_feedback_settings (
-    scope TEXT NOT NULL REFERENCES music_playback_settings(scope) ON DELETE CASCADE,
-    platform TEXT NOT NULL,
-    enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
-    generation INTEGER NOT NULL DEFAULT 0 CHECK (generation >= 0),
-    position INTEGER NOT NULL DEFAULT 0 CHECK (position >= 0),
-    PRIMARY KEY (scope, platform)
-) STRICT;
-
 CREATE TABLE ios_music_play_context_extras (
     context_id TEXT PRIMARY KEY NOT NULL REFERENCES music_play_contexts(context_id) ON DELETE CASCADE,
     collection_id TEXT,
@@ -119,23 +110,6 @@ CREATE TABLE ios_music_playback_state (
     occurrence_id TEXT,
     position_seconds REAL NOT NULL DEFAULT 0
 ) STRICT;
-
-CREATE TABLE ios_music_recording_exclusions (
-    scope TEXT NOT NULL REFERENCES music_playback_settings(scope) ON DELETE CASCADE,
-    exclusion_id TEXT NOT NULL,
-    position INTEGER NOT NULL CHECK (position >= 0),
-    song_id TEXT NOT NULL,
-    provider TEXT NOT NULL DEFAULT '',
-    platform TEXT NOT NULL DEFAULT '',
-    provider_name TEXT NOT NULL DEFAULT '',
-    title TEXT NOT NULL DEFAULT '',
-    artist TEXT NOT NULL DEFAULT '',
-    source_key TEXT NOT NULL,
-    excluded_at_ms INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (scope, exclusion_id)
-) STRICT;
-
-CREATE INDEX idx_ios_music_recording_exclusions_order ON ios_music_recording_exclusions(scope, position);
 
 CREATE TABLE ios_music_fm_selections (
     scope TEXT NOT NULL REFERENCES music_playback_settings(scope) ON DELETE CASCADE,
@@ -357,7 +331,6 @@ CREATE TABLE ios_music_feedback_outbox (
     event_id TEXT PRIMARY KEY NOT NULL,
     instance TEXT NOT NULL,
     scope TEXT NOT NULL,
-    generation INTEGER NOT NULL CHECK (generation >= 0),
     phase TEXT NOT NULL CHECK (phase IN ('start', 'end')),
     native_id TEXT NOT NULL,
     source TEXT NOT NULL,

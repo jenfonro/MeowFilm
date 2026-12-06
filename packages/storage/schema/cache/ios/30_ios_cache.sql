@@ -44,7 +44,6 @@ CREATE TABLE ios_music_audio_files (
     native_id TEXT NOT NULL,
     requested_quality TEXT NOT NULL,
     provider TEXT NOT NULL,
-    generation INTEGER NOT NULL CHECK (generation > 0),
     file_size INTEGER NOT NULL CHECK (file_size > 0),
     container TEXT NOT NULL,
     codec TEXT NOT NULL,

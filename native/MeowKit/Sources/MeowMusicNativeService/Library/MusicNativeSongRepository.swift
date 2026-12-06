@@ -15,6 +15,9 @@ extension NativeMusicService {
         guard let writer = activeSongWriter else { throw MusicServiceError.storageConflict }
         let proposedInput = try input.map(MusicModel.cleanSong)
         var sourceOwners = try writer.sourceOwners(keys: Set(proposedInput.flatMap { $0.sources.map(\.sourceKey) }))
+        let indexedMatches = try writer.matchingSongIDs(sources: proposedInput.flatMap(\.sources).filter {
+            sourceOwners[$0.sourceKey] == nil
+        })
         let evidenceByInput = proposedInput.map { raw -> MusicRecordingIdentity? in
             guard !raw.sources.isEmpty else { return nil }
             return MusicModel.descriptor(raw)
@@ -46,12 +49,14 @@ extension NativeMusicService {
             if let knownOwner { id = knownOwner }
             else if try !explicit.isEmpty && writer.containsSong(id: explicit) { id = explicit }
             else {
-                let matches = try evidence.lookupKey.map { key in
-                    try candidateIDs[key, default: []].filter { candidate in
-                        guard let stored = try writer.song(id: candidate) else { return false }
-                        return MusicModel.descriptor(stored).matches(evidence)
-                    }
-                } ?? []
+                let indexedIDs = incoming.reduce(into: Set<String>()) { ids, source in
+                    ids.formUnion(indexedMatches[source.sourceKey] ?? [])
+                }
+                let candidates = indexedIDs.union(evidence.lookupKey.map { Set(candidateIDs[$0, default: []]) } ?? [])
+                let matches = try candidates.sorted().filter { candidate in
+                    guard let stored = try writer.song(id: candidate) else { return false }
+                    return MusicModel.descriptor(stored).matches(evidence)
+                }
                 id = matches.count == 1 ? matches[0] : UUID().uuidString.lowercased()
             }
 
@@ -158,6 +163,13 @@ extension NativeMusicService {
 
     func adoptSongs(_ input: [MusicSongRecord], authoritative: Bool = false) throws -> [MusicSongRecord] {
         guard !input.isEmpty else { return [] }
+        try check()
+        if !authoritative, input.allSatisfy({ !$0.songID.isEmpty }) {
+            let stored = try database.songs(ids: Set(input.map(\.songID)))
+            if input.allSatisfy({ stored[$0.songID] != nil }) {
+                return input.map { stored[$0.songID]! }
+            }
+        }
         return try transaction([.library]) { state in
             var projected: [String: MusicSongRecord] = [:]
             let ids = try registerSongs(input, library: &state.library, authoritative: authoritative, playback: state.playback,

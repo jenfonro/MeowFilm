@@ -234,6 +234,10 @@ public final class MusicNativeLibraryDatabase: @unchecked Sendable {
             return resolvedSourceOwners.filter { keys.contains($0.key) }
         }
 
+        func matchingSongIDs(sources: [MusicSongSourceRecord]) throws -> [String: Set<String>] {
+            try MusicSongRepository.matchingSongIDs(connection, sources: sources)
+        }
+
         func candidateIDs(matchKeys: Set<String>) throws -> [String: [String]] {
             let unresolved = matchKeys.subtracting(resolvedCandidateKeys)
             let values = Array(unresolved)

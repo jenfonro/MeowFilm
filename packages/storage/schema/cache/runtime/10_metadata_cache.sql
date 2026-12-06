@@ -27,11 +27,21 @@ CREATE TABLE metadata_cache_value_nodes (
     node_id INTEGER NOT NULL CHECK (node_id >= 0),
     parent_id INTEGER,
     prop_key TEXT,
-    item_index INTEGER,
+    item_index INTEGER CHECK (item_index IS NULL OR item_index >= 0),
     kind TEXT NOT NULL CHECK (kind IN ('null', 'boolean', 'integer', 'real', 'number_text', 'text', 'array', 'object')),
     bool_value INTEGER CHECK (bool_value IN (0, 1)),
     int_value INTEGER,
     real_value REAL,
     text_value TEXT,
-    PRIMARY KEY (cache_key, slot_name, node_id)
+    CHECK ((kind = 'boolean') = (bool_value IS NOT NULL)
+        AND (kind = 'integer') = (int_value IS NOT NULL)
+        AND (kind = 'real') = (real_value IS NOT NULL)
+        AND (kind IN ('text', 'number_text')) = (text_value IS NOT NULL)),
+    CHECK (CASE WHEN node_id = 0 THEN parent_id IS NULL AND prop_key IS NULL AND item_index IS NULL
+        ELSE parent_id IS NOT NULL AND parent_id >= 0 AND parent_id < node_id AND (prop_key IS NULL) <> (item_index IS NULL) END),
+    PRIMARY KEY (cache_key, slot_name, node_id),
+    FOREIGN KEY (cache_key, slot_name, parent_id)
+        REFERENCES metadata_cache_value_nodes(cache_key, slot_name, node_id)
 ) STRICT;
+
+CREATE INDEX idx_metadata_cache_value_nodes_parent ON metadata_cache_value_nodes(cache_key, slot_name, parent_id);

@@ -392,7 +392,8 @@ public sealed record MusicSourceExclusionRecord(
     string ProviderName,
     string Title,
     string Artist,
-    long ExcludedAtMs);
+    long ExcludedAtMs,
+    string? SourceKey = null);
 
 public sealed record MusicLyricWordRecord(
     double TimeSec,

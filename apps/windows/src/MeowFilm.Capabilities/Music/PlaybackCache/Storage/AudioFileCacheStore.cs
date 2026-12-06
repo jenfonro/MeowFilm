@@ -43,7 +43,7 @@ internal static class AudioFileCacheStore
 {
     private const string SelectColumns = """
         resource_key,file_name,file_size,signature,confirmed_at_ms,duration,
-        info_kind,info_platform,info_song_id,info_source_key,info_scope,info_generation,
+        info_kind,info_platform,info_song_id,info_source_key,info_scope,
         info_installation_id,info_provider_name,info_quality,info_requested_quality,info_actual_quality,
         info_quality_verified,info_playback_verified,info_quality_policy_signature,
         info_full,info_delivery,info_quality_evidence,
@@ -89,14 +89,14 @@ internal static class AudioFileCacheStore
         db.Execute("""
             INSERT INTO windows_music_audio_files(
                 resource_key,file_name,file_size,signature,confirmed_at_ms,duration,
-                info_kind,info_platform,info_song_id,info_source_key,info_scope,info_generation,
+                info_kind,info_platform,info_song_id,info_source_key,info_scope,
                 info_installation_id,info_provider_name,info_quality,info_requested_quality,info_actual_quality,
                 info_quality_verified,info_playback_verified,info_quality_policy_signature,
                 info_full,info_delivery,info_quality_evidence,
                 info_codec,info_sample_rate,info_bit_depth,info_channels,info_bitrate)
             VALUES(
                 $key,$file,$size,$sig,$conf,$dur,
-                $ikind,$iplat,$isong,$isrc,$iscope,$igen,
+                $ikind,$iplat,$isong,$isrc,$iscope,
                 $iinst,$iprov,$iqual,$ireq,$iact,
                 $iqv,$ipv,$iqps,
                 $ifull,$idel,$iqe,
@@ -112,7 +112,6 @@ internal static class AudioFileCacheStore
                 info_song_id=excluded.info_song_id,
                 info_source_key=excluded.info_source_key,
                 info_scope=excluded.info_scope,
-                info_generation=excluded.info_generation,
                 info_installation_id=excluded.info_installation_id,
                 info_provider_name=excluded.info_provider_name,
                 info_quality=excluded.info_quality,
@@ -141,7 +140,6 @@ internal static class AudioFileCacheStore
             ("$isong", info.SongId),
             ("$isrc", info.SourceKey),
             ("$iscope", info.Scope),
-            ("$igen", info.Generation),
             ("$iinst", info.InstallationId),
             ("$iprov", info.ProviderName),
             ("$iqual", info.Quality),
@@ -178,25 +176,25 @@ internal static class AudioFileCacheStore
                 row.GetNullableString(8),
                 row.GetNullableString(9),
                 row.GetNullableString(10),
-                row.GetNullableInt64(11),
+                null,
+                row.GetNullableString(11),
                 row.GetNullableString(12),
                 row.GetNullableString(13),
                 row.GetNullableString(14),
                 row.GetNullableString(15),
-                row.GetNullableString(16),
+                row.GetNullableBool(16),
                 row.GetNullableBool(17),
-                row.GetNullableBool(18),
-                row.GetNullableString(19),
+                row.GetNullableString(18),
                 signature,
                 duration,
                 fileSize,
-                row.GetNullableBool(20),
+                row.GetNullableBool(19),
+                row.GetNullableString(20),
                 row.GetNullableString(21),
                 row.GetNullableString(22),
-                row.GetNullableString(23),
+                row.GetNullableInt64(23),
                 row.GetNullableInt64(24),
                 row.GetNullableInt64(25),
-                row.GetNullableInt64(26),
-                row.GetNullableInt64(27)));
+                row.GetNullableInt64(26)));
     }
 }

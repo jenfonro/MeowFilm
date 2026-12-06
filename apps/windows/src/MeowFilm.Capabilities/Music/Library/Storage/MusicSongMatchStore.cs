@@ -35,21 +35,13 @@ internal sealed class MusicSongMatchStore(IStorageDatabase database) : IDisposab
     internal const string StorageOwner = "music.source-discovery.v1";
     private const long MaximumBytes = 4 * 1024 * 1024;
     private const long TtlMs = 30L * 86400000;
-    private readonly SemaphoreSlim gate = new(1, 1);
-    private int disposed;
 
     private static long Now => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
     internal async Task<IReadOnlyList<SongMatchRecord>> ReadAsync(CancellationToken token)
     {
-        await gate.WaitAsync(token).ConfigureAwait(false);
-        try
-        {
-            return await database.ReadSnapshotAsync(db => (IReadOnlyList<SongMatchRecord>)ReadEntries(db, Now), token)
-                .ConfigureAwait(false);
-        }
-        catch (StorageException) { return []; }
-        finally { gate.Release(); }
+        return await database.ReadSnapshotAsync(db => (IReadOnlyList<SongMatchRecord>)ReadEntries(db, Now), token)
+            .ConfigureAwait(false);
     }
 
     internal async Task ApplyChangesAsync(
@@ -58,83 +50,73 @@ internal sealed class MusicSongMatchStore(IStorageDatabase database) : IDisposab
         CancellationToken token)
     {
         if (updated.Count == 0 && removed.Count == 0) return;
-        await gate.WaitAsync(token).ConfigureAwait(false);
-        try
+        var prepared = new List<SongMatchRecord>(updated.Count);
+        foreach (var entry in updated)
         {
-            var prepared = new List<SongMatchRecord>(updated.Count);
-            foreach (var entry in updated)
+            long size = entry.EstimateBytes();
+            if (size > MaximumBytes) continue;
+            prepared.Add(entry with { StoredBytes = size });
+        }
+        var removeIds = removed.Where(id => Guid.TryParseExact(id, "D", out _)).Distinct(StringComparer.Ordinal).ToArray();
+        if (prepared.Count == 0 && removeIds.Length == 0) return;
+
+        long now = Now;
+        long cutoff = now - TtlMs;
+        await database.WriteAsync(db =>
+        {
+            db.Execute("DELETE FROM windows_music_source_matches WHERE updated_at_ms<=$cutoff",
+                ("$cutoff", cutoff));
+
+            foreach (string id in removeIds)
+                db.Execute("DELETE FROM windows_music_source_matches WHERE song_id=$id", ("$id", id));
+
+            foreach (var entry in prepared)
             {
-                long size = entry.EstimateBytes();
-                if (size > MaximumBytes) continue;
-                prepared.Add(entry with { StoredBytes = size });
-            }
-            var removeIds = removed.Where(id => Guid.TryParseExact(id, "D", out _)).Distinct(StringComparer.Ordinal).ToArray();
-            if (prepared.Count == 0 && removeIds.Length == 0) return;
+                db.Execute("""
+                    INSERT INTO windows_music_source_matches(song_id,updated_at_ms,stored_bytes)
+                    VALUES($id,$at,$bytes)
+                    ON CONFLICT(song_id) DO UPDATE SET updated_at_ms=excluded.updated_at_ms,stored_bytes=excluded.stored_bytes
+                    """, ("$id", entry.SongId), ("$at", now), ("$bytes", entry.StoredBytes));
 
-            long now = Now;
-            long cutoff = now - TtlMs;
-            await database.WriteAsync(db =>
-            {
-                db.Execute("DELETE FROM windows_music_source_matches WHERE updated_at_ms<=$cutoff",
-                    ("$cutoff", cutoff));
-
-                foreach (string id in removeIds)
-                    db.Execute("DELETE FROM windows_music_source_matches WHERE song_id=$id", ("$id", id));
-
-                foreach (var entry in prepared)
+                db.Execute("DELETE FROM windows_music_source_match_platforms WHERE song_id=$id", ("$id", entry.SongId));
+                foreach (var (plat, st) in entry.Platforms)
                 {
                     db.Execute("""
-                        INSERT INTO windows_music_source_matches(song_id,updated_at_ms,stored_bytes)
-                        VALUES($id,$at,$bytes)
-                        ON CONFLICT(song_id) DO UPDATE SET updated_at_ms=excluded.updated_at_ms,stored_bytes=excluded.stored_bytes
-                        """, ("$id", entry.SongId), ("$at", now), ("$bytes", entry.StoredBytes));
-
-                    db.Execute("DELETE FROM windows_music_source_match_platforms WHERE song_id=$id", ("$id", entry.SongId));
-                    foreach (var (plat, st) in entry.Platforms)
-                    {
-                        db.Execute("""
-                            INSERT INTO windows_music_source_match_platforms(
-                                song_id,platform,state,checked_at_ms,context,query_text,code,matched_at_ms)
-                            VALUES($id,$plat,$state,$chk,$ctx,$q,$code,$mat)
-                            """,
-                            ("$id", entry.SongId), ("$plat", plat),
-                            ("$state", st.State), ("$chk", st.CheckedAt),
-                            ("$ctx", st.Context), ("$q", st.Query),
-                            ("$code", st.Code), ("$mat", st.MatchedAt));
-                    }
+                        INSERT INTO windows_music_source_match_platforms(
+                            song_id,platform,state,checked_at_ms,context,query_text,code,matched_at_ms)
+                        VALUES($id,$plat,$state,$chk,$ctx,$q,$code,$mat)
+                        """,
+                        ("$id", entry.SongId), ("$plat", plat),
+                        ("$state", st.State), ("$chk", st.CheckedAt),
+                        ("$ctx", st.Context), ("$q", st.Query),
+                        ("$code", st.Code), ("$mat", st.MatchedAt));
                 }
+            }
 
-                long totalBytes = db.Scalar<long>("SELECT COALESCE(SUM(stored_bytes),0) FROM windows_music_source_matches");
-                if (totalBytes > MaximumBytes)
+            long totalBytes = db.Scalar<long>("SELECT COALESCE(SUM(stored_bytes),0) FROM windows_music_source_matches");
+            if (totalBytes > MaximumBytes)
+            {
+                foreach (var (songId, storedBytes) in db.Query(
+                    "SELECT song_id,stored_bytes FROM windows_music_source_matches ORDER BY updated_at_ms ASC, song_id ASC",
+                    r => (r.GetString(0), r.GetInt64(1))))
                 {
-                    foreach (var (songId, storedBytes) in db.Query(
-                        "SELECT song_id,stored_bytes FROM windows_music_source_matches ORDER BY updated_at_ms ASC, song_id ASC",
-                        r => (r.GetString(0), r.GetInt64(1))))
-                    {
-                        if (totalBytes <= MaximumBytes) break;
-                        if (db.Execute("DELETE FROM windows_music_source_matches WHERE song_id=$id", ("$id", songId)) > 0)
-                            totalBytes -= storedBytes;
-                    }
+                    if (totalBytes <= MaximumBytes) break;
+                    if (db.Execute("DELETE FROM windows_music_source_matches WHERE song_id=$id", ("$id", songId)) > 0)
+                        totalBytes -= storedBytes;
                 }
+            }
 
-                return db.CommitRevision(StorageOwner, db.Revision(StorageOwner));
-            }, token).ConfigureAwait(false);
-        }
-        finally { gate.Release(); }
+            return db.CommitRevision(StorageOwner, db.Revision(StorageOwner));
+        }, token).ConfigureAwait(false);
     }
 
     internal async Task ClearAsync(CancellationToken token)
     {
-        await gate.WaitAsync(token).ConfigureAwait(false);
-        try
+        await database.WriteAsync(db =>
         {
-            await database.WriteAsync(db =>
-            {
-                db.Execute("DELETE FROM windows_music_source_matches");
-                return db.CommitRevision(StorageOwner, db.Revision(StorageOwner));
-            }, token).ConfigureAwait(false);
-        }
-        finally { gate.Release(); }
+            db.Execute("DELETE FROM windows_music_source_matches");
+            return db.CommitRevision(StorageOwner, db.Revision(StorageOwner));
+        }, token).ConfigureAwait(false);
     }
 
     internal async Task<(int SongCount, long StoredBytes, long MaximumBytes)> GetStatsAsync(CancellationToken token = default)
@@ -189,9 +171,5 @@ internal sealed class MusicSongMatchStore(IStorageDatabase database) : IDisposab
             r.StoredBytes)).ToArray();
     }
 
-    public void Dispose()
-    {
-        if (Interlocked.Exchange(ref disposed, 1) == 0)
-            gate.Dispose();
-    }
+    public void Dispose() { }
 }

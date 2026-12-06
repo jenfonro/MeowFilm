@@ -119,7 +119,7 @@ struct NativeMusicAudioCacheInspector: Sendable {
         let decoder = AudioDecoder(input: MusicCacheAudioInput(file))
         let stream: AudioStreamInformation
         do {
-            stream = try await decoder.prepare()
+            stream = try await decoder.validateToEOF()
             try await decoder.close()
         } catch {
             try? await decoder.close()
@@ -132,10 +132,10 @@ struct NativeMusicAudioCacheInspector: Sendable {
         let channels = stream.sourceChannels > 0 ? stream.sourceChannels : Int(source.mChannelsPerFrame)
         guard duration.isFinite, duration > 0,
               sampleRate.isFinite, (8_000...192_000).contains(sampleRate),
-              (1...2).contains(channels) else {
+              (1...2).contains(channels), stream.decodedSourceFrames > 0 else {
             throw NativeMusicAudioCacheFailure.miss
         }
-        let decodedFrames = max(1, Int64((duration * sampleRate).rounded()))
+        let decodedFrames = stream.decodedSourceFrames
         let effectiveBytes = audioBytes > 0 && audioBytes <= UInt64(file.size) ? audioBytes : UInt64(file.size)
         return .init(container: container, codec: codec, duration: duration, decodedFrames: decodedFrames,
                      sampleRate: sampleRate, channels: channels,

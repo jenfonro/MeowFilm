@@ -45,6 +45,10 @@ CREATE TABLE music_song_sources (
 ) STRICT;
 
 CREATE INDEX idx_music_song_sources_order ON music_song_sources(song_id, position);
+CREATE INDEX idx_music_song_sources_songmid ON music_song_sources(platform, songmid);
+CREATE INDEX idx_music_song_sources_mid ON music_song_sources(platform, mid);
+CREATE INDEX idx_music_song_sources_native_id ON music_song_sources(platform, native_id);
+CREATE INDEX idx_music_song_sources_hash ON music_song_sources(platform, hash);
 
 CREATE TABLE music_song_source_artists (
     song_id TEXT NOT NULL,
@@ -62,12 +66,22 @@ CREATE TABLE music_song_source_extras (
     node_id INTEGER NOT NULL CHECK (node_id >= 0),
     parent_id INTEGER,
     prop_key TEXT,
-    item_index INTEGER,
+    item_index INTEGER CHECK (item_index IS NULL OR item_index >= 0),
     kind TEXT NOT NULL CHECK (kind IN ('null', 'boolean', 'integer', 'real', 'number_text', 'text', 'array', 'object')),
     bool_value INTEGER CHECK (bool_value IN (0, 1)),
     int_value INTEGER,
     real_value REAL,
     text_value TEXT,
+    CHECK ((kind = 'boolean') = (bool_value IS NOT NULL)
+        AND (kind = 'integer') = (int_value IS NOT NULL)
+        AND (kind = 'real') = (real_value IS NOT NULL)
+        AND (kind IN ('text', 'number_text')) = (text_value IS NOT NULL)),
+    CHECK (CASE WHEN node_id = 0 THEN parent_id IS NULL AND prop_key IS NULL AND item_index IS NULL
+        ELSE parent_id IS NOT NULL AND parent_id >= 0 AND parent_id < node_id AND (prop_key IS NULL) <> (item_index IS NULL) END),
     PRIMARY KEY (song_id, source_key, node_id),
-    FOREIGN KEY (song_id, source_key) REFERENCES music_song_sources(song_id, source_key) ON DELETE CASCADE
+    FOREIGN KEY (song_id, source_key) REFERENCES music_song_sources(song_id, source_key) ON DELETE CASCADE,
+    FOREIGN KEY (song_id, source_key, parent_id)
+        REFERENCES music_song_source_extras(song_id, source_key, node_id)
 ) STRICT;
+
+CREATE INDEX idx_music_song_source_extras_parent ON music_song_source_extras(song_id, source_key, parent_id);

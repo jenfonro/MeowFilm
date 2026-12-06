@@ -40,6 +40,7 @@ export const wyRecommendations = {
     const isContinuation = !preview && unplaySongIds.length > 0;
     const protocolMode = { default: 'DEFAULT', familiar: 'FAMILIAR', explore: 'EXPLORE', puzzle: 'PUZZLE_MODE_RCMD', scene: 'SCENE_RCMD' }[mode] ?? input(mode);
     const sub = text(submode), explicitRule = Boolean(ruleId || tabTagId);
+    if (protocolMode === 'SCENE_RCMD' && !explicitRule && !wySceneRuleIds[sub]) fail('INVALID_REQUEST');
     const rule = scalar(ruleId) || (!c.account && protocolMode === 'SCENE_RCMD' ? wySceneRuleIds[sub] ?? '' : '');
     const tab = scalar(tabTagId);
     if (rule || tab) {

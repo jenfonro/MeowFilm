@@ -161,6 +161,17 @@ internal sealed class MusicSongSession(MusicLibraryDatabase store,
         return song.SongId.Length > 0 && Contains(song.SongId) ? song.SongId : null;
     }
 
+    internal void PrimeSourceSongs(IReadOnlyList<MusicSongSourceRecord> sources)
+    {
+        foreach (var (id, song) in Store.FindSourceSongs(sources))
+        {
+            if (before is not null && before.ContainsKey(id)) continue;
+            ValidateSong(id, song, StorageError.Corrupt);
+            original.TryAdd(id, song);
+            foreach (var source in song.Sources) knownSources.TryAdd(source.SourceKey, id);
+        }
+    }
+
     internal string? Find(MusicSongRecord song, IReadOnlySet<string>? allowed = null)
     {
         if (Registered(song) is { } known) return allowed is null || allowed.Contains(known) ? known : null;

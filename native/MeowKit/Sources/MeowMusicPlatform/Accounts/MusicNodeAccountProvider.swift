@@ -25,10 +25,10 @@ actor MusicNodeAccountProvider {
     private func candidateObject(_ credential: AccountCredential) -> RuntimeObject {
         ["platform": .string(credential.siteKey), "userId": .string(credential.userID), "cookie": .string(credential.cookie)]
     }
-    func publish(_ credential: AccountCredential, scope: String, generation: Int,
+    func publish(_ credential: AccountCredential, scope: String,
                  authorization: MusicQueueAuthorization) async throws {
         var value = candidateObject(credential)
-        value["scope"] = .string(scope); value["generation"] = .number(Double(generation))
+        value["scope"] = .string(scope)
         try await client.publish(platform: platform.rawValue, session: .object(value),
                                  authorize: { try authorization.check() })
         revokePublicationFailed = false

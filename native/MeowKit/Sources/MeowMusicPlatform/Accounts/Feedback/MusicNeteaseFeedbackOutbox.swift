@@ -14,7 +14,7 @@ final class MusicNeteaseFeedbackOutbox: @unchecked Sendable {
         enum Phase: String, Codable { case start, end }
         enum State: String, Codable { case pending, inflight }
         let id: UUID, instance: UUID
-        let scope: String, generation: Int
+        let scope: String
         let phase: Phase
         let nativeID: String, source: String, sourceID: String, algorithm: String
         let heartbeat: Bool
@@ -24,8 +24,8 @@ final class MusicNeteaseFeedbackOutbox: @unchecked Sendable {
         var state: State = .pending
         var startConfirmed = false
 
-        init(_ report: MusicPlaybackFeedbackReport, scope: String, generation: Int, startConfirmed: Bool) {
-            id = UUID(); instance = report.instanceID; self.scope = scope; self.generation = generation
+        init(_ report: MusicPlaybackFeedbackReport, scope: String, startConfirmed: Bool) {
+            id = UUID(); instance = report.instanceID; self.scope = scope
             phase = report.event == .start ? .start : .end
             nativeID = report.target.nativeID; source = report.target.source; sourceID = report.target.sourceID
             algorithm = report.target.algorithm; listened = report.listened
@@ -35,27 +35,26 @@ final class MusicNeteaseFeedbackOutbox: @unchecked Sendable {
             self.startConfirmed = startConfirmed
         }
         init(cursor: SQLiteCursor) throws {
-            guard let phase = Phase(rawValue: try cursor.text(4)),
-                  let state = State(rawValue: try cursor.text(15)) else {
+            guard let phase = Phase(rawValue: try cursor.text(3)),
+                  let state = State(rawValue: try cursor.text(14)) else {
                 throw SQLiteStorageError.invalidValue
             }
             self.id = try cursor.uuid(0)
             self.instance = try cursor.uuid(1)
             self.scope = try cursor.text(2)
-            self.generation = try cursor.integer(3)
             self.phase = phase
-            self.nativeID = try cursor.text(5)
-            self.source = try cursor.text(6)
-            self.sourceID = try cursor.text(7)
-            self.algorithm = try cursor.text(8)
-            self.heartbeat = try cursor.bool(9)
-            self.listened = try cursor.double(10)
-            self.media = try cursor.double(11)
-            self.rate = try cursor.double(12)
-            self.occurredAt = Double(try cursor.int64(13)) / 1000.0
-            self.reason = try cursor.optionalText(14)
+            self.nativeID = try cursor.text(4)
+            self.source = try cursor.text(5)
+            self.sourceID = try cursor.text(6)
+            self.algorithm = try cursor.text(7)
+            self.heartbeat = try cursor.bool(8)
+            self.listened = try cursor.double(9)
+            self.media = try cursor.double(10)
+            self.rate = try cursor.double(11)
+            self.occurredAt = Double(try cursor.int64(12)) / 1000.0
+            self.reason = try cursor.optionalText(13)
             self.state = state
-            self.startConfirmed = try cursor.bool(16)
+            self.startConfirmed = try cursor.bool(15)
         }
         var sqliteValues: [SQLiteValue] {
             let occurredAtMs = Int64((occurredAt * 1000.0).rounded())
@@ -63,7 +62,6 @@ final class MusicNeteaseFeedbackOutbox: @unchecked Sendable {
                 .text(id.uuidString),
                 .text(instance.uuidString),
                 .text(scope),
-                .integer(generation),
                 .text(phase.rawValue),
                 .text(nativeID),
                 .text(source),
@@ -101,7 +99,7 @@ final class MusicNeteaseFeedbackOutbox: @unchecked Sendable {
     private let lock = NSLock()
     private let database: SQLiteDatabase?
     private static let columns = [
-        "event_id", "instance", "scope", "generation", "phase", "native_id", "source", "source_id",
+        "event_id", "instance", "scope", "phase", "native_id", "source", "source_id",
         "algorithm", "heartbeat", "listened", "media", "rate", "occurred_at_ms", "reason", "state", "start_confirmed"
     ]
     private var loaded = false, writable = true, frozen = false, armed = false, configured = false
@@ -158,7 +156,7 @@ final class MusicNeteaseFeedbackOutbox: @unchecked Sendable {
             if let database {
                 let saved = try database.readSync { db in
                     try db.query(
-                        "SELECT event_id, instance, scope, generation, phase, native_id, source, source_id, " +
+                        "SELECT event_id, instance, scope, phase, native_id, source, source_id, " +
                         "algorithm, heartbeat, listened, media, rate, occurred_at_ms, reason, state, start_confirmed " +
                         "FROM ios_music_feedback_outbox ORDER BY occurred_at_ms, event_id"
                     ) { try Entry(cursor: $0) }
@@ -185,11 +183,11 @@ final class MusicNeteaseFeedbackOutbox: @unchecked Sendable {
             try load(at: now)
             if !configured || setting != next {
                 authorization.revoke(); authorization = .init(); scope = nil; admissions.removeAll()
-                armed = next.enabled
             }
+            armed = next.enabled
             configured = true
             setting = next
-            let draft = pruned(entries.filter { next.enabled && $0.generation == next.generation }, at: now)
+            let draft = pruned(next.enabled ? entries : [], at: now)
             if draft.count != entries.count { try save(draft) }
         }
     }
@@ -201,7 +199,7 @@ final class MusicNeteaseFeedbackOutbox: @unchecked Sendable {
                 authorization.revoke(); authorization = .init(); admissions.removeAll()
             }
             scope = next
-            let draft = pruned(entries.filter { $0.scope == next && $0.generation == setting.generation }, at: now)
+            let draft = pruned(entries.filter { $0.scope == next }, at: now)
             if draft.count != entries.count { try save(draft) }
         }
     }
@@ -218,7 +216,7 @@ final class MusicNeteaseFeedbackOutbox: @unchecked Sendable {
             if value.event == .end {
                 guard admission?.scope == expected else { return .unconfirmed }
             }
-            let entry = Entry(value, scope: expected, generation: setting.generation, startConfirmed: admission?.confirmed == true)
+            let entry = Entry(value, scope: expected, startConfirmed: admission?.confirmed == true)
             _ = try entry.eventBody()
             let draft = pruned(entries + [entry], at: now)
             guard draft.contains(where: { $0.id == entry.id }) else { return .unconfirmed }
@@ -240,8 +238,7 @@ final class MusicNeteaseFeedbackOutbox: @unchecked Sendable {
     func reserve(_ id: UUID) throws -> (Entry, MusicQueueAuthorization)? {
         try locked {
             guard armed, !frozen, !dispatchStopped, setting.enabled, let index = entries.firstIndex(where: { $0.id == id }),
-                  entries[index].state == .pending, entries[index].scope == scope,
-                  entries[index].generation == setting.generation else { return nil }
+                  entries[index].state == .pending, entries[index].scope == scope else { return nil }
             try authorization.check()
             let value = entries[index]
             guard value.phase == .start || value.startConfirmed else { return nil }

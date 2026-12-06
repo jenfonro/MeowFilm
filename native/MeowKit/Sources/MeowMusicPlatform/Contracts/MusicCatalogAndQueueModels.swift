@@ -1386,8 +1386,7 @@ public struct MusicPlaybackFeedbackOrigin: Sendable, Equatable {
 
 public struct MusicPlaybackFeedbackSetting: Sendable, Equatable {
     public let enabled: Bool
-    public let generation: Int
-    public init(enabled: Bool = false, generation: Int = 0) { self.enabled = enabled; self.generation = generation }
+    public init(enabled: Bool = false) { self.enabled = enabled }
 }
 
 public struct MusicPlaybackFeedbackSettings: Sendable, Equatable {
@@ -1445,10 +1444,9 @@ public enum MusicPlaybackFeedbackReceipt: Sendable, Equatable {
 public struct MusicPlaybackFeedbackSession: Sendable, Equatable {
     public let id: UUID
     public let platform: MusicAccountPlatform
-    public let settingGeneration: Int
     public let registersLocally: Bool
-    public init(id: UUID = UUID(), platform: MusicAccountPlatform, settingGeneration: Int, registersLocally: Bool) {
+    public init(id: UUID = UUID(), platform: MusicAccountPlatform, registersLocally: Bool) {
         self.id = id; self.platform = platform
-        self.settingGeneration = settingGeneration; self.registersLocally = registersLocally
+        self.registersLocally = registersLocally
     }
 }

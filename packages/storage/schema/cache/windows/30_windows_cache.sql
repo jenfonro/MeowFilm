@@ -41,7 +41,6 @@ CREATE TABLE windows_music_playback_sources (
     info_platform TEXT,
     info_source_key TEXT,
     info_scope TEXT,
-    info_generation INTEGER,
     info_quality TEXT,
     info_actual_quality TEXT,
     info_quality_verified INTEGER CHECK (info_quality_verified IS NULL OR info_quality_verified IN (0, 1)),
@@ -93,16 +92,26 @@ CREATE TABLE windows_music_playback_source_rec_extras (
     node_id INTEGER NOT NULL CHECK (node_id >= 0),
     parent_id INTEGER,
     prop_key TEXT,
-    item_index INTEGER,
+    item_index INTEGER CHECK (item_index IS NULL OR item_index >= 0),
     kind TEXT NOT NULL CHECK (kind IN ('null', 'boolean', 'integer', 'real', 'number_text', 'text', 'array', 'object')),
     bool_value INTEGER CHECK (bool_value IN (0, 1)),
     int_value INTEGER,
     real_value REAL,
     text_value TEXT,
+    CHECK ((kind = 'boolean') = (bool_value IS NOT NULL)
+        AND (kind = 'integer') = (int_value IS NOT NULL)
+        AND (kind = 'real') = (real_value IS NOT NULL)
+        AND (kind IN ('text', 'number_text')) = (text_value IS NOT NULL)),
+    CHECK (CASE WHEN node_id = 0 THEN parent_id IS NULL AND prop_key IS NULL AND item_index IS NULL
+        ELSE parent_id IS NOT NULL AND parent_id >= 0 AND parent_id < node_id AND (prop_key IS NULL) <> (item_index IS NULL) END),
     PRIMARY KEY (account_scope, song_id, entry_kind, node_id),
     FOREIGN KEY (account_scope, song_id, entry_kind)
-        REFERENCES windows_music_playback_sources(account_scope, song_id, entry_kind) ON DELETE CASCADE
+        REFERENCES windows_music_playback_sources(account_scope, song_id, entry_kind) ON DELETE CASCADE,
+    FOREIGN KEY (account_scope, song_id, entry_kind, parent_id)
+        REFERENCES windows_music_playback_source_rec_extras(account_scope, song_id, entry_kind, node_id)
 ) STRICT;
+
+CREATE INDEX idx_windows_music_playback_source_rec_extras_parent ON windows_music_playback_source_rec_extras(account_scope, song_id, entry_kind, parent_id);
 
 CREATE TABLE windows_music_audio_files (
     resource_key TEXT PRIMARY KEY NOT NULL,
@@ -116,7 +125,6 @@ CREATE TABLE windows_music_audio_files (
     info_song_id TEXT,
     info_source_key TEXT,
     info_scope TEXT,
-    info_generation INTEGER,
     info_installation_id TEXT,
     info_provider_name TEXT,
     info_quality TEXT,
@@ -248,16 +256,6 @@ CREATE TABLE windows_music_home_tabs (
     tab_id TEXT,
     name TEXT,
     UNIQUE (section_uid, tab_index)
-) STRICT;
-
-CREATE TABLE windows_music_home_tags (
-    section_uid TEXT NOT NULL REFERENCES windows_music_home_sections(section_uid) ON DELETE CASCADE,
-    tag_index INTEGER NOT NULL CHECK (tag_index >= 0),
-    tag_id TEXT,
-    name TEXT,
-    group_name TEXT,
-    selected INTEGER CHECK (selected IS NULL OR selected IN (0, 1)),
-    PRIMARY KEY (section_uid, tag_index)
 ) STRICT;
 
 CREATE TABLE windows_music_home_cards (

@@ -9,41 +9,40 @@ public final class MusicNativeHomeSnapshotStorage: @unchecked Sendable {
     private let database: SQLiteDatabase
     public init(database: SQLiteDatabase) { self.database = database }
     func readDisplay() throws -> (source: MusicPublicBrowsePlatform, page: MusicNativePublicBrowseDiscovery)? {
-        do {
-            return try database.readSync { db in
-                try SQLiteDatabase.readSnapshot(db) { db in
-                    try MusicHomeSnapshotStore.read(db)
-                }
+        try database.readSync { db in
+            try SQLiteDatabase.readSnapshot(db) { db in
+                try MusicHomeSnapshotStore.read(db)
             }
-        } catch { throw MusicServiceError.storageFailed }
+        }
     }
     func writeDisplay(_ page: MusicNativePublicBrowseDiscovery, source: MusicPublicBrowsePlatform) throws {
         let bytes = MusicHomeSnapshotStore.estimatedBytes(page)
         guard bytes <= MusicNativeHomeSnapshot.maximumBytes else { throw MusicServiceError.limit }
-        do {
-            try database.transactionSync { db in
-                try MusicHomeSnapshotStore.write(db, page: page, source: source)
-            }
+        try database.transactionSync { db in
+            try MusicHomeSnapshotStore.write(db, page: page, source: source)
         }
-        catch { throw MusicServiceError.storageFailed }
     }
     public func clear() throws {
-        do { try database.transactionSync { try MusicHomeSnapshotStore.clear($0) } }
-        catch { throw MusicServiceError.storageFailed }
+        try database.transactionSync { try MusicHomeSnapshotStore.clear($0) }
     }
     public func debugStats() -> DebugJSONValue {
-        let (hasState, sectionCount, itemCount): (Bool, Int, Int) = (try? database.readSync { db in
-            let s = (try db.queryOne("SELECT count(*) FROM ios_music_home_state") { try $0.integer(0) } ?? 0) > 0
-            let sec = try db.queryOne("SELECT count(*) FROM ios_music_home_sections") { try $0.integer(0) } ?? 0
-            let itm = try db.queryOne("SELECT count(*) FROM ios_music_home_items") { try $0.integer(0) } ?? 0
-            return (s, sec, itm)
-        }) ?? (false, 0, 0)
-        return .object([
-            "hasSnapshot": .bool(hasState),
-            "sectionCount": .int(sectionCount),
-            "itemCount": .int(itemCount),
-            "maximumBytes": .int(MusicNativeHomeSnapshot.maximumBytes)
-        ])
+        do {
+            let (hasState, sectionCount, itemCount) = try database.readSync { db in
+                let s = (try db.queryOne("SELECT count(*) FROM ios_music_home_state") { try $0.integer(0) } ?? 0) > 0
+                let sec = try db.queryOne("SELECT count(*) FROM ios_music_home_sections") { try $0.integer(0) } ?? 0
+                let itm = try db.queryOne("SELECT count(*) FROM ios_music_home_items") { try $0.integer(0) } ?? 0
+                return (s, sec, itm)
+            }
+            return .object([
+                "hasSnapshot": .bool(hasState),
+                "sectionCount": .int(sectionCount),
+                "itemCount": .int(itemCount),
+                "maximumBytes": .int(MusicNativeHomeSnapshot.maximumBytes)
+            ])
+        } catch {
+            DebugRuntime.logError(.storage, sub: "music.homeSnapshot", event: "stats.error", error: error)
+            return .object(["error": .string(MusicServiceError.storageFailed.rawValue)])
+        }
     }
 }
 

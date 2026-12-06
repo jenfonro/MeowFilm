@@ -9,7 +9,7 @@ export function createPlatformCache() {
   const sizeOf = value => Buffer.byteLength(JSON.stringify(value));
   const remove = key => { const row = values.get(key); if (row) { bytes -= row.bytes; values.delete(key); } };
   const diagnostics = () => ({ entries: values.size, bytes, inFlight: flights.size });
-  const keyOf = (platform, account, parts) => JSON.stringify([platform, account?.scope ?? account?.cookie ?? 'anonymous', account?.generation ?? 0, parts]);
+  const keyOf = (platform, account, parts) => JSON.stringify([platform, account?.scope ?? account?.cookie ?? 'anonymous', parts]);
   function run(key, options, execute) {
     const cached = values.get(key);
     if (!options.refresh && cached) {

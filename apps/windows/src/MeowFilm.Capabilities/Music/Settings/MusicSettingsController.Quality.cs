@@ -33,11 +33,11 @@ public sealed class MusicSourceExclusionRow : INotifyPropertyChanged
     private bool canRestore;
 
     public MusicSourceExclusionRow(string songId, string provider, string platform, string title, string artist,
-        string providerName, MusicSourceExclusionTier tier = MusicSourceExclusionTier.ProviderPlatform, bool canRestore = true)
+        string providerName, MusicSourceExclusionTier tier = MusicSourceExclusionTier.ProviderPlatform, bool canRestore = true, string? recordingSourceKey = null)
     {
         SongId = songId; Provider = provider; Platform = platform;
         Title = title; Artist = artist; ProviderName = providerName;
-        Tier = tier;
+        Tier = tier; RecordingSourceKey = recordingSourceKey;
         this.canRestore = canRestore;
     }
 
@@ -49,7 +49,7 @@ public sealed class MusicSourceExclusionRow : INotifyPropertyChanged
     public string ProviderName { get; }
     public MusicSourceExclusionTier Tier { get; }
     public bool IsRecordingExclusion => Tier == MusicSourceExclusionTier.Recording;
-    public string? RecordingSourceKey => MusicSourceExclusionsOwner.TryExtractRecordingSourceKey(Provider);
+    public string? RecordingSourceKey { get; }
     public string DisplayScope => IsRecordingExclusion ? $"{ProviderName}（单录音）" : ProviderName;
     public string PlatformName => MusicSourceRow.PlatformName(Platform);
     public string SongText => Artist.Length == 0 ? Title : $"{Title} - {Artist}";
@@ -306,14 +306,14 @@ public sealed partial class MusicSettingsController
         var incoming = list.Items.Reverse()
             .Select(item => new MusicSourceExclusionRow(
                 item.SongId, item.Provider, item.Platform, item.Title, item.Artist, item.ProviderName,
-                MusicSourceExclusionsOwner.TierOf(item), editable))
+                MusicSourceExclusionsOwner.TierOf(item), editable, item.SourceKey))
             .ToArray();
-        var existing = SourceExclusions.ToDictionary(row => (row.SongId, row.Provider, row.Platform));
+        var existing = SourceExclusions.ToDictionary(row => (row.SongId, row.Provider, row.Platform, row.RecordingSourceKey));
         var nextRows = new MusicSourceExclusionRow[incoming.Length];
         for (int index = 0; index < incoming.Length; index++)
         {
             var candidate = incoming[index];
-            if (existing.TryGetValue((candidate.SongId, candidate.Provider, candidate.Platform), out var retained) &&
+            if (existing.TryGetValue((candidate.SongId, candidate.Provider, candidate.Platform, candidate.RecordingSourceKey), out var retained) &&
                 retained.Title == candidate.Title && retained.Artist == candidate.Artist &&
                 retained.ProviderName == candidate.ProviderName)
             {
@@ -344,7 +344,7 @@ public sealed partial class MusicSettingsController
             try
             {
                 if (row.RecordingSourceKey is { } sourceKey)
-                    await application.Library.RemoveRecordingExclusionAsync(row.SongId, sourceKey, row.Platform, lifetime.Token);
+                    await application.Library.RemoveRecordingExclusionAsync(row.SongId, row.Provider, sourceKey, row.Platform, lifetime.Token);
                 else
                     await application.Library.RemoveSourceExclusionAsync(row.SongId, row.Provider, row.Platform, lifetime.Token);
             }

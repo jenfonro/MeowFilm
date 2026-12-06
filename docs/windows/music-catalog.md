@@ -105,7 +105,7 @@
 - 目录动作使用播放 owner 分配的 occurrence epoch 登记交接，实际 `Started` 通过当前来源与录音检查后，解除页面对该动作 token 的取消所有权并结束卡片准备态；动作仍等待自己的 stage 清理回执。导航继续撤销尚未开始的播放，已接管的音频输入不因页面退休而撤权。播放替换、停止、账号撤权与 App 生命周期仍由既有播放／账号 owner 取消。
 - 网易云首页 `heartbeat` action 是保留展示曲 `songId` 的可播放原生入口；不被未知卡片过滤。云喜欢列表保留普通歌单打开／播放动作，另提供基于其真实 favorites 身份的心动入口；真实当前曲的入口参数及退出行为见[个人目录 UI](music-catalog-personal-ui.md)。
 - 只有搜索直接播放单曲成功建立队列之后，presentation 才在独立推荐工作生命周期中读取 native 当前 session，再准入 `kind:queue` 候选预览；普通栏目／歌单不自动建立推荐。不把网络预览串进暂停／下一首命令队列，也不从每帧播放通知启动推荐。候选选择和续播通过 recommendation command 转发，原目录条目的 source／context 继续由曲库 owner 保存。
-- FM 的目录预览选择与播放器已提交模式分别归属 Catalog 和 native session。播放器弹层只消费后者；四主模式与 43 场景、旧按钮代次拒绝以及非 FM 循环控件保持的规则见[个人目录 UI](music-catalog-personal-ui.md#全局播放器与候选)。
+- FM 的目录预览选择与播放器已提交模式分别归属 Catalog 和 native session。播放器弹层只消费后者；四主模式与 32 个具有官方 `ruleId` 的有效场景、旧按钮代次拒绝以及非 FM 循环控件保持的规则见[个人目录 UI](music-catalog-personal-ui.md#全局播放器与候选)。
 
 ## 横幅与榜单
 

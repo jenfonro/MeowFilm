@@ -7,6 +7,50 @@ internal static class MusicSongStore
 {
     private const int BatchChunkSize = 200;
 
+    internal static Dictionary<string, MusicSongRecord> FindSourceSongsBatch(
+        DatabaseSession db, IReadOnlyList<MusicSongSourceRecord> sources)
+    {
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var group in sources.GroupBy(source => source.Platform))
+        {
+            foreach (var (column, values) in new[]
+            {
+                ("songmid", group.Select(source => source.SongMid)),
+                ("mid", group.Select(source => source.Mid)),
+                ("native_id", group.Select(source => source.NativeId)),
+                ("hash", group.Select(source => source.Hash))
+            })
+            {
+                var unique = values.OfType<string>().Where(value => value.Length > 0).Distinct(StringComparer.Ordinal).ToArray();
+                foreach (var chunk in unique.Chunk(BatchChunkSize))
+                {
+                    var parameters = chunk.Select((value, index) => (Name: "$v" + index, Value: (object?)value)).ToList();
+                    string clause = string.Join(',', parameters.Select(parameter => parameter.Name));
+                    parameters.Add(("$platform", group.Key));
+                    ids.UnionWith(db.Query($"SELECT DISTINCT song_id FROM music_song_sources WHERE platform=$platform AND {column} IN ({clause})",
+                        row => row.GetString(0), parameters.ToArray()));
+                }
+            }
+        }
+        return LoadSongsBatch(db, ids.ToArray());
+    }
+
+    internal static HashSet<string> ReadCollectedSongIds(DatabaseSession db, IReadOnlyList<string> ids)
+    {
+        var result = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var chunk in ids.Distinct(StringComparer.Ordinal).Chunk(BatchChunkSize))
+        {
+            var parameters = chunk.Select((id, index) => (Name: "$id" + index, Value: (object?)id)).ToArray();
+            string clause = string.Join(',', parameters.Select(parameter => parameter.Name));
+            result.UnionWith(db.Query($"""
+                SELECT DISTINCT cs.song_id FROM music_collection_songs cs
+                JOIN music_collections c ON c.scope=cs.scope AND c.collection_id=cs.collection_id
+                WHERE c.deleted=0 AND cs.song_id IN ({clause})
+                """, row => row.GetString(0), parameters));
+        }
+        return result;
+    }
+
     internal static MusicSongRecord? ReadRecord(DatabaseSession db, string songId) =>
         LoadSongsBatch(db, [songId]).GetValueOrDefault(songId);
 

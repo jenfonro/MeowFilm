@@ -60,7 +60,8 @@ extension MusicPublicBrowseViewModel {
             displayedHomeSource = source
             sections = value.sections; notice = value.notice; loaded = true; contentIsCurrent = true
         } catch {
-            // A disposable snapshot must not prevent the actual home request.
+            guard !Task.isCancelled, !closed, pageEpoch == own else { return }
+            self.error = MusicServiceError.sanitized(error)
         }
     }
 

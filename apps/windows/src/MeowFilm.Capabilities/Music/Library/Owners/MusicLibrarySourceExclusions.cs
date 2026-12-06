@@ -39,35 +39,36 @@ public sealed partial class MusicLibraryOwner
         return result;
     }
 
-    public Task<MusicSourceExclusionChangeResult> AddRecordingExclusionAsync(
+    public async Task<MusicSourceExclusionChangeResult> AddRecordingExclusionAsync(
         string songId,
+        string provider,
         string sourceKey,
         string platform,
         string providerName,
         string title,
         string artist,
-        CancellationToken cancellationToken = default) =>
-        AddSourceExclusionAsync(
-            songId,
-            MusicSourceExclusionsOwner.MakeRecordingProvider(sourceKey),
-            platform,
-            providerName,
-            title,
-            artist,
-            cancellationToken);
+        CancellationToken cancellationToken = default)
+    {
+        var result = await RunLibraryWriteAsync(doc => MusicSourceExclusionsOwner.Mutate(
+            doc, true, songId, provider, platform, providerName, title, artist, sourceKey), cancellationToken).ConfigureAwait(false);
+        if (result.Changed) InvokeSafe(SourceExclusionsChanged);
+        return result;
+    }
 
-    public Task<MusicSourceExclusionChangeResult> RemoveRecordingExclusionAsync(
+    public async Task<MusicSourceExclusionChangeResult> RemoveRecordingExclusionAsync(
         string songId,
+        string provider,
         string sourceKey,
         string platform,
-        CancellationToken cancellationToken = default) =>
-        RemoveSourceExclusionAsync(
-            songId,
-            MusicSourceExclusionsOwner.MakeRecordingProvider(sourceKey),
-            platform,
-            cancellationToken);
+        CancellationToken cancellationToken = default)
+    {
+        var result = await RunLibraryWriteAsync(doc => MusicSourceExclusionsOwner.Mutate(
+            doc, false, songId, provider, platform, sourceKey: sourceKey), cancellationToken).ConfigureAwait(false);
+        if (result.Changed) InvokeSafe(SourceExclusionsChanged);
+        return result;
+    }
 
     internal Task<(HashSet<(string SongId, string Provider, string Platform)> ProviderPlatforms,
-        HashSet<(string SongId, string SourceKey)> RecordingKeys)> ReadSyncExclusionSnapshotAsync(CancellationToken token) =>
+        HashSet<(string SongId, string SourceKey, string Platform)> RecordingKeys)> ReadSyncExclusionSnapshotAsync(CancellationToken token) =>
         RunLibraryReadAsync(MusicSourceExclusionsOwner.ReadSyncSnapshot, token);
 }

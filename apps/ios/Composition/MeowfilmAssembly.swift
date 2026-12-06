@@ -398,9 +398,6 @@ final class MeowfilmAssembly: ObservableObject {
     func clearAllMusicCaches() async throws {
         guard let resources else { throw MusicServiceError.unavailable }
         URLCache.shared.removeAllCachedResponses()
-        initializedFilmImages?.debugClearMemoryCache()
-        musicImages.debugClearMemoryCache()
-        novel?.images.debugClearMemoryCache()
         await service?.clearCachedHome()
         try await resources.clearMusicCaches()
         try await appearance.clearSongPalettes()

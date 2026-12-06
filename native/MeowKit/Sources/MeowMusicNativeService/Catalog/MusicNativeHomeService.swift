@@ -238,14 +238,8 @@ extension NativeMusicService {
     public func restoredHome() async throws -> MusicPublicBrowsePage? {
         let source = try currentHomeSource(), own = epoch, revision = homeSourceRevision
         if !homeDisplayPrepared {
+            if let store = homeSnapshot { homeDisplay = try store.readDisplay() }
             homeDisplayPrepared = true
-            if let store = homeSnapshot {
-                do { homeDisplay = try store.readDisplay() }
-                catch {
-                    DebugRuntime.logError(.musicCatalog, sub: "home", event: "displaySnapshot.readFailed", error: error)
-                    homeDisplay = nil
-                }
-            }
         }
         guard let display = homeDisplay, display.source == source else { return nil }
         // Last-success snapshots deliberately carry no account binding. Retain
@@ -469,12 +463,7 @@ extension NativeMusicService {
                 homeCache = (load.source, load.binding.scope, load.binding.revision,
                              now().addingTimeInterval(3600), cachedDisplay)
             }
-            if let store = homeSnapshot {
-                do { try store.writeDisplay(display, source: load.source) }
-                catch {
-                    DebugRuntime.logError(.musicCatalog, sub: "home", event: "displaySnapshot.writeFailed", error: error)
-                }
-            }
+            if let store = homeSnapshot { try store.writeDisplay(display, source: load.source) }
             return page
         }
     }

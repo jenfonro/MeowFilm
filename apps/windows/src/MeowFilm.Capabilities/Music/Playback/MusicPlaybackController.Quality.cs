@@ -267,15 +267,14 @@ public sealed partial class MusicPlaybackController
     {
         if (!CanSwitchSource || musicRecovery is not { Session: not null, Media.Target: { } target } state) return Task.CompletedTask;
         string? recordingKey = null;
-        string exclusionProvider;
+        string exclusionProvider = target.Installation ?? MusicLibraryOwner.OfficialProvider;
         if (recordingOnly)
         {
-            if (target.SourceKey is not { Length: > 0 } key || !state.Session.HasOtherUnexcludedRecording(key))
+            if (target.SourceKey is not { Length: > 0 } key ||
+                !state.Session.HasOtherUnexcludedRecording(key, target.Platform, exclusionProvider))
                 return Task.CompletedTask;
             recordingKey = key;
-            exclusionProvider = MusicSourceExclusionsOwner.MakeRecordingProvider(key);
         }
-        else exclusionProvider = target.Installation ?? MusicLibraryOwner.OfficialProvider;
         string name = target.Official ? MusicSourceRow.OfficialName(target.Platform) : target.ProviderName ?? "JS 音源";
         string level = EffectiveLevel(state.Media!);
         var tier = MusicQualityPolicy.Category(level) == "spatial" ? new MusicQualityPolicy.Tier("spatial", [level]) :
@@ -284,13 +283,13 @@ public sealed partial class MusicPlaybackController
         state.Switching?.Cancel();
         sourceExpansion?.Cancel();
         state.Expiry?.Cancel();
-        state.Session.Exclude(exclusionProvider, target.Platform);
+        state.Session.Exclude(exclusionProvider, target.Platform, recordingKey);
         InvalidateFeedback();
         var stopped = playback.StopOutputForHandoffAsync();
         var persisted = PersistExclusion();
         return SwitchAsync(state, async (session, token) =>
         {
-            session.Exclude(exclusionProvider, target.Platform);
+            session.Exclude(exclusionProvider, target.Platform, recordingKey);
             session.ReleaseRecording();
             return await session.ExactAsync(tier, token, manualSource: target.ManualSource);
         }, new(Tier: tier, ManualSource: target.ManualSource), "未找到同音质的其他音源，已暂停",
@@ -300,12 +299,12 @@ public sealed partial class MusicPlaybackController
             await stopped;
             if (recordingKey is not null)
                 await application.Library.AddRecordingExclusionAsync(
-                    state.Song.Id, recordingKey, target.Platform, name, state.Song.Title, state.Song.Artist, lifetime.Token);
+                    state.Song.Id, exclusionProvider, recordingKey, target.Platform, name, state.Song.Title, state.Song.Artist, lifetime.Token);
             else
                 await application.Library.AddSourceExclusionAsync(
                     state.Song.Id, exclusionProvider, target.Platform, name, state.Song.Title, state.Song.Artist, lifetime.Token);
             IncrementExclusionsRevision();
-            state.Session!.Exclude(exclusionProvider, target.Platform);
+            state.Session!.Exclude(exclusionProvider, target.Platform, recordingKey);
             ForgetRecording(state.Song.Id);
         }
     }

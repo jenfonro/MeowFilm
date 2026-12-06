@@ -3,12 +3,12 @@ using MeowFilm.Platform.Storage;
 
 namespace MeowFilm.Capabilities.Feedback;
 
-internal sealed record NeteasePlaybackAccount(string Scope, long Generation, string UserId)
+internal sealed record NeteasePlaybackAccount(string Scope, string UserId)
 {
     internal static NeteasePlaybackAccount From(MusicPlatformSession account) =>
-        new(account.Scope, account.Generation, account.UserId);
+        new(account.Scope, account.UserId);
     internal bool Matches(MusicPlatformSession account) =>
-        account.Platform == "wy" && Scope == account.Scope && Generation == account.Generation && UserId == account.UserId;
+        account.Platform == "wy" && Scope == account.Scope && UserId == account.UserId;
 }
 
 internal sealed record NeteasePlaybackEvent(Guid Id, long At, bool Inflight,
@@ -41,7 +41,7 @@ internal static class NeteasePlaybackOutboxStore
             var rows = db.Query("""
                 SELECT playback_id,consent_revision,recording_id,source,source_id,algorithm,
                        start_confirmed,play_scene,
-                       account_scope,account_generation,account_user_id,
+                       account_scope,account_user_id,
                        start_event_id,start_at_ms,start_inflight,start_position_sec,start_realtime_sec,start_reason,start_rate,
                        end_event_id,end_at_ms,end_inflight,end_position_sec,end_realtime_sec,end_reason,end_rate
                 FROM windows_music_feedback_outbox
@@ -49,15 +49,15 @@ internal static class NeteasePlaybackOutboxStore
                 """,
                 row => new NeteasePlaybackPending(
                     Guid.Parse(row.GetString(0)),
-                    new NeteasePlaybackAccount(row.GetString(8), row.GetInt64(9), row.GetString(10)),
+                    new NeteasePlaybackAccount(row.GetString(8), row.GetString(9)),
                     row.GetInt64(1),
                     row.GetString(2),
                     row.GetNullableString(3),
                     row.GetNullableString(4),
                     row.GetNullableString(5),
                     row.GetBool(6),
-                    ReadEvent(row, 11),
-                    ReadEvent(row, 18),
+                    ReadEvent(row, 10),
+                    ReadEvent(row, 17),
                     row.GetNullableString(7))).ToArray();
             return (rows, revision);
         }, token);
@@ -100,13 +100,13 @@ internal static class NeteasePlaybackOutboxStore
                     INSERT INTO windows_music_feedback_outbox(
                         playback_id,position,consent_revision,recording_id,source,source_id,algorithm,
                         start_confirmed,play_scene,
-                        account_scope,account_generation,account_user_id,
+                        account_scope,account_user_id,
                         start_event_id,start_at_ms,start_inflight,start_position_sec,start_realtime_sec,start_reason,start_rate,
                         end_event_id,end_at_ms,end_inflight,end_position_sec,end_realtime_sec,end_reason,end_rate)
                     VALUES(
                         $pid,$pos,$crev,$rid,$src,$srcId,$alg,
                         $sconf,$scene,
-                        $ascope,$agen,$auid,
+                        $ascope,$auid,
                         $seid,$sat,$sinf,$stime,$sreal,$sres,$srate,
                         $eeid,$eat,$einf,$etime,$ereal,$eres,$erate)
                     ON CONFLICT(playback_id) DO UPDATE SET
@@ -119,7 +119,6 @@ internal static class NeteasePlaybackOutboxStore
                         start_confirmed=excluded.start_confirmed,
                         play_scene=excluded.play_scene,
                         account_scope=excluded.account_scope,
-                        account_generation=excluded.account_generation,
                         account_user_id=excluded.account_user_id,
                         start_event_id=excluded.start_event_id,
                         start_at_ms=excluded.start_at_ms,
@@ -146,7 +145,6 @@ internal static class NeteasePlaybackOutboxStore
                     ("$sconf", e.StartConfirmed),
                     ("$scene", e.PlayScene),
                     ("$ascope", e.Account.Scope),
-                    ("$agen", e.Account.Generation),
                     ("$auid", e.Account.UserId),
                     ("$seid", e.Start?.Id.ToString("D")),
                     ("$sat", e.Start?.At),

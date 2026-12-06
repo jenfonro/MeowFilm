@@ -10,7 +10,6 @@ internal sealed class MusicPlatformClient(IRuntimeClient runtime) : IAsyncDispos
 {
     private sealed class Scope
     {
-        internal long Epoch;
         internal CancellationTokenSource Reads = new();
         internal readonly SemaphoreSlim Publication = new(1, 1);
         internal Task Reset = Task.CompletedTask;
@@ -39,10 +38,10 @@ internal sealed class MusicPlatformClient(IRuntimeClient runtime) : IAsyncDispos
     private static bool Same(MusicPlatformSession? left, MusicPlatformSession? right) =>
         left?.Scope == right?.Scope && left?.Generation == right?.Generation &&
         left?.UserId == right?.UserId && left?.Cookie == right?.Cookie;
-    private void Current(Scope scope, long epoch, MusicPlatformSession? session)
+    private void Current(MusicPlatformSession? session)
     {
         lock (gate)
-            if (closed || scope.Epoch != epoch) throw new MusicPlatformException(closed ? "CLOSED" : "STALE_SESSION");
+            if (closed) throw new MusicPlatformException("CLOSED");
         if (session is not null && sessions is not null && !sessions.IsCurrent(session))
             throw new MusicPlatformException("STALE_SESSION");
     }
@@ -95,22 +94,24 @@ internal sealed class MusicPlatformClient(IRuntimeClient runtime) : IAsyncDispos
         catch (Exception error) when (error is JsonException or InvalidOperationException or KeyNotFoundException)
         { return WriteFailure("unknown", "INVALID_RESPONSE"); }
     }
-    private async Task Publish(string platform, Scope scope, long epoch, MusicPlatformSession? session, CancellationToken token)
+    private async Task Publish(string platform, Scope scope, MusicPlatformSession? session, CancellationToken token)
     {
         await scope.Publication.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            Current(scope, epoch, session);
+            token.ThrowIfCancellationRequested();
+            Current(session);
             if (scope.Initialized && Same(scope.Published, session)) return;
             var receipt = await Call("music.platform.session.update", new
             { platform, session = session is null ? null : new
-                { scope = session.Scope, generation = session.Generation, userId = session.UserId, cookie = session.Cookie }
+                { scope = session.Scope, userId = session.UserId, cookie = session.Cookie }
             }, token).ConfigureAwait(false);
             Published(receipt);
-            Current(scope, epoch, session);
+            Current(session);
             lock (gate)
             {
-                if (closed || scope.Epoch != epoch) throw new MusicPlatformException(closed ? "CLOSED" : "STALE_SESSION");
+                token.ThrowIfCancellationRequested();
+                if (closed) throw new MusicPlatformException("CLOSED");
                 scope.Published = session; scope.Initialized = true; scope.PublicationFailure = null;
             }
         }
@@ -152,11 +153,11 @@ internal sealed class MusicPlatformClient(IRuntimeClient runtime) : IAsyncDispos
         if (token.IsCancellationRequested)
             return write ? Task.FromResult(WriteFailure("notSent", "CANCELLED")) : Task.FromCanceled<JsonElement>(token);
         var scope = State(platform);
-        long epoch; CancellationToken revoked; Task reset;
+        CancellationToken revoked; Task reset;
         lock (gate)
         {
             if (closed) throw new MusicPlatformException("CLOSED");
-            epoch = scope.Epoch; revoked = scope.Reads.Token; reset = scope.Reset;
+            revoked = scope.Reads.Token; reset = scope.Reset;
         }
         var account = session?.UserId == "0" ? null : session;
         return Start(async () =>
@@ -166,8 +167,8 @@ internal sealed class MusicPlatformClient(IRuntimeClient runtime) : IAsyncDispos
             {
                 linked.Token.ThrowIfCancellationRequested(); authority?.Invoke();
                 await reset.WaitAsync(linked.Token).ConfigureAwait(false);
-                await Publish(platform, scope, epoch, account, linked.Token).ConfigureAwait(false);
-                Current(scope, epoch, account); authority?.Invoke(); linked.Token.ThrowIfCancellationRequested();
+                await Publish(platform, scope, account, linked.Token).ConfigureAwait(false);
+                Current(account); authority?.Invoke(); linked.Token.ThrowIfCancellationRequested();
             }
             catch (Exception error) when (write)
             {
@@ -180,16 +181,13 @@ internal sealed class MusicPlatformClient(IRuntimeClient runtime) : IAsyncDispos
                 });
             }
             var input = parameters();
-            var envelope = new
-            { platform, operation, @params = input,
-                expectedSession = account is null ? null : new { scope = account.Scope, generation = account.Generation }
-            };
+            var envelope = new { platform, operation, @params = input };
             if (write) return await CallWrite(envelope).ConfigureAwait(false);
             // The existing token worker owns a 45s budget. Only its preparation
             // request borrows the original 60s transport deadline.
             TimeSpan? timeout = platform == "wy" && operation == "sync.prepare" ? TimeSpan.FromSeconds(60) : null;
             var value = await Call("music.platform.request", envelope, linked.Token, timeout).ConfigureAwait(false);
-            Current(scope, epoch, account); authority?.Invoke();
+            Current(account); authority?.Invoke();
             return value;
         });
     }
@@ -198,11 +196,11 @@ internal sealed class MusicPlatformClient(IRuntimeClient runtime) : IAsyncDispos
     {
         token.ThrowIfCancellationRequested();
         var scope = State(platform);
-        long epoch; CancellationToken revoked; Task reset;
+        CancellationToken revoked; Task reset;
         lock (gate)
         {
             if (closed) throw new MusicPlatformException("CLOSED");
-            epoch = scope.Epoch; revoked = scope.Reads.Token; reset = scope.Reset;
+            revoked = scope.Reads.Token; reset = scope.Reset;
         }
         var input = JsonSerializer.SerializeToElement(parameters, Json);
         return Start(async () =>
@@ -218,7 +216,7 @@ internal sealed class MusicPlatformClient(IRuntimeClient runtime) : IAsyncDispos
             else
             {
                 await reset.WaitAsync(linked.Token).ConfigureAwait(false);
-                Current(scope, epoch, null);
+                Current(null);
                 Exception? failure; lock (gate) failure = scope.PublicationFailure;
                 if (failure is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
             }
@@ -239,18 +237,22 @@ internal sealed class MusicPlatformClient(IRuntimeClient runtime) : IAsyncDispos
             {
                 if (closed) return;
                 if (!scopes.TryGetValue(target, out var scope)) continue;
-                long epoch = ++scope.Epoch;
                 previousReads = scope.Reads;
                 scope.Reads = new();
                 scope.Initialized = false; scope.Published = null;
+                var previousReset = scope.Reset;
                 scope.Reset = Start(async () =>
                 {
-                    try { await Publish(target, scope, epoch, null, CancellationToken.None).ConfigureAwait(false); }
+                    try
+                    {
+                        await previousReset.ConfigureAwait(false);
+                        await Publish(target, scope, null, CancellationToken.None).ConfigureAwait(false);
+                    }
                     catch (MusicPlatformException error) when (error.Code is "STALE_SESSION" or "CLOSED")
                     { /* A newer publication or final close owns the physical reset. */ }
                     catch (Exception error)
                     {
-                        lock (gate) if (scope.Epoch == epoch) scope.PublicationFailure = error;
+                        lock (gate) scope.PublicationFailure = error;
                     }
                     return JsonSerializer.SerializeToElement(new { invalidated = true });
                 });
@@ -302,7 +304,6 @@ internal sealed class MusicPlatformClient(IRuntimeClient runtime) : IAsyncDispos
             int index = 0;
             foreach (var scope in scopes.Values)
             {
-                scope.Epoch++;
                 toCancel[index++] = scope.Reads;
             }
             cancelDone = new(TaskCreationOptions.RunContinuationsAsynchronously);

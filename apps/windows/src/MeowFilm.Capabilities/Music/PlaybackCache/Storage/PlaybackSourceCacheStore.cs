@@ -52,7 +52,7 @@ internal static class PlaybackSourceCacheStore
     {
         if (!db.TryQuerySingle("""
             SELECT signature,updated_at_ms,expires_until_ms,stored_bytes,
-                   info_ok,info_kind,info_platform,info_source_key,info_scope,info_generation,
+                   info_ok,info_kind,info_platform,info_source_key,info_scope,
                    info_quality,info_actual_quality,info_quality_verified,info_playback_verified,
                    info_quality_policy_signature,info_quality_cache_signature,info_url,info_expires_at_ms,
                    info_duration,info_size,info_full,info_delivery,info_requested_quality,
@@ -96,7 +96,7 @@ internal static class PlaybackSourceCacheStore
         db.Execute("""
             INSERT INTO windows_music_playback_sources(
                 account_scope,song_id,entry_kind,signature,updated_at_ms,expires_until_ms,stored_bytes,
-                info_ok,info_kind,info_platform,info_source_key,info_scope,info_generation,
+                info_ok,info_kind,info_platform,info_source_key,info_scope,
                 info_quality,info_actual_quality,info_quality_verified,info_playback_verified,
                 info_quality_policy_signature,info_quality_cache_signature,info_url,info_expires_at_ms,
                 info_duration,info_size,info_full,info_delivery,info_requested_quality,
@@ -104,7 +104,7 @@ internal static class PlaybackSourceCacheStore
                 rec_name,rec_singer,rec_album_name,rec_duration,rec_img,rec_quality_known)
             VALUES(
                 $scope,$song,$kind,$sig,$at,$until,$bytes,
-                $iok,$ikind,$iplat,$isrc,$iscope,$igen,
+                $iok,$ikind,$iplat,$isrc,$iscope,
                 $iqual,$iact,$iqv,$ipv,
                 $iqps,$iqcs,$iurl,$iexp,
                 $idur,$isize,$ifull,$idel,$ireq,
@@ -120,7 +120,6 @@ internal static class PlaybackSourceCacheStore
                 info_platform=excluded.info_platform,
                 info_source_key=excluded.info_source_key,
                 info_scope=excluded.info_scope,
-                info_generation=excluded.info_generation,
                 info_quality=excluded.info_quality,
                 info_actual_quality=excluded.info_actual_quality,
                 info_quality_verified=excluded.info_quality_verified,
@@ -151,7 +150,7 @@ internal static class PlaybackSourceCacheStore
             ("$scope", scope), ("$song", songId), ("$kind", entryKind),
             ("$sig", entry.Signature), ("$at", entry.At), ("$until", entry.Until), ("$bytes", entry.StoredBytes),
             ("$iok", entry.Ok), ("$ikind", entry.Kind), ("$iplat", entry.Platform), ("$isrc", entry.SourceKey),
-            ("$iscope", entry.Scope), ("$igen", entry.Generation),
+            ("$iscope", entry.Scope),
             ("$iqual", entry.Quality), ("$iact", entry.ActualQuality),
             ("$iqv", entry.QualityVerified), ("$ipv", entry.PlaybackVerified),
             ("$iqps", entry.QualityPolicySignature), ("$iqcs", entry.QualityCacheSignature),
@@ -183,27 +182,27 @@ internal static class PlaybackSourceCacheStore
 
     private static PlaybackSourceEntry ReadMainRow(SqliteDataReader row)
     {
-        string? recSourceKey = row.GetNullableString(23);
-        string? recPlatform = row.GetNullableString(24);
+        string? recSourceKey = row.GetNullableString(22);
+        string? recPlatform = row.GetNullableString(23);
         PlaybackRecordingSnapshot? recording = recSourceKey is not null || recPlatform is not null
             ? new PlaybackRecordingSnapshot(
-                recSourceKey, recPlatform, row.GetNullableString(25),
-                row.GetNullableString(26), row.GetNullableString(27), row.GetNullableString(28), row.GetNullableString(29),
-                row.GetNullableString(30), row.GetNullableString(31), row.GetNullableString(32),
-                row.GetNullableDouble(33), row.GetNullableString(34), row.GetNullableBool(35),
+                recSourceKey, recPlatform, row.GetNullableString(24),
+                row.GetNullableString(25), row.GetNullableString(26), row.GetNullableString(27), row.GetNullableString(28),
+                row.GetNullableString(29), row.GetNullableString(30), row.GetNullableString(31),
+                row.GetNullableDouble(32), row.GetNullableString(33), row.GetNullableBool(34),
                 Array.Empty<string>(), null)
             : null;
 
         return new PlaybackSourceEntry(
             row.GetString(0), row.GetInt64(1), row.GetInt64(2), row.GetInt64(3),
             row.GetNullableBool(4), row.GetNullableString(5), row.GetNullableString(6),
-            row.GetNullableString(7), row.GetNullableString(8), row.GetNullableInt64(9),
-            row.GetNullableString(10), row.GetNullableString(11),
-            row.GetNullableBool(12), row.GetNullableBool(13),
-            row.GetNullableString(14), row.GetNullableString(15),
-            row.GetNullableString(16), row.GetNullableInt64(17),
-            row.GetNullableDouble(18), row.GetNullableInt64(19),
-            row.GetNullableBool(20), row.GetNullableString(21), row.GetNullableString(22),
+            row.GetNullableString(7), row.GetNullableString(8), null,
+            row.GetNullableString(9), row.GetNullableString(10),
+            row.GetNullableBool(11), row.GetNullableBool(12),
+            row.GetNullableString(13), row.GetNullableString(14),
+            row.GetNullableString(15), row.GetNullableInt64(16),
+            row.GetNullableDouble(17), row.GetNullableInt64(18),
+            row.GetNullableBool(19), row.GetNullableString(20), row.GetNullableString(21),
             recording);
     }
 }

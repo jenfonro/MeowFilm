@@ -4,7 +4,7 @@
 
 ## 所有权
 
-- `MusicFeedbackSettingsOwner` 通过 `MeowFilm.Capabilities/Music/Feedback/Storage/MusicFeedbackSettingsStore` 独占反馈设置命名空间 `music.feedback.v1`（永久库 `meowfilm-data.sqlite3` 的 `owner_revisions` 与 Windows 专属强类型表 `windows_music_feedback_platforms`）；网易安全待发由 `NeteasePlaybackOutbox` 通过 `NeteasePlaybackOutboxStore` 独占命名空间 `music.playback-outbox.v1`（强类型表 `windows_music_feedback_outbox`），复用同一 App 永久 `NativeDatabase`。
+- `MusicFeedbackSettingsOwner` 通过 `MeowFilm.Capabilities/Music/Feedback/Storage/MusicFeedbackSettingsStore` 独占反馈设置命名空间 `music.feedback.v1`（永久库 `meowfilm-data.sqlite3` 的 `owner_revisions` 与共享强类型表 `music_feedback_platforms`）；网易安全待发由 `NeteasePlaybackOutbox` 通过 `NeteasePlaybackOutboxStore` 独占命名空间 `music.playback-outbox.v1`（强类型表 `windows_music_feedback_outbox`），复用同一 App 永久 `NativeDatabase`。
 - `MusicFeedbackController` 拥有唯一的当前听音事实与计量、平台资格和账号绑定、取消和关闭 drain。平台不各自维护媒体时钟。
 - `NativeMusicFeedbackProtocol` 拥有平台开始／结束协议会话；它显式借用当前账号 owner、同一 [Node 平台客户端](music-platform-client-context.md)。
 - 页面只投影三个平台开关和当前错误，不保存第二份草稿或后台设置。
@@ -14,7 +14,7 @@
 反馈设置直接以强类型 SQLite 表存储，不持久化 JSON 文档或扩展槽：
 
 - `owner_revisions` 维护 `music.feedback.v1` 的纯整数确认修订号；
-- `windows_music_feedback_platforms(platform)` 保存已启用播放反馈的平台集合（不重复的 `wy`、`tx`、`kg`），读取与保存按固定顺序输出。
+- `music_feedback_platforms(scope, platform, enabled, position)` 保存设备作用域（`scope = 'device'`）的反馈开关；平台为不重复的 `wy`、`tx`、`kg`，读取与保存按固定顺序输出。
 
 仅当设置行不存在时表示默认关闭；表结构或字段值损坏、版本不匹配或提交结果未知均明确失败并保留原始数据。开关使用 revision CAS 立即保存；CAS 准入前先冻结旧策略，写入回执不确定时所有上报保持禁用，直到 owner 在下一次准入前完成当前权威状态协调。
 
@@ -78,7 +78,7 @@ URL 解析、选择来源、恢复位置、缓存命中、页面打开或 `Play(
 
 ## 网易安全待发
 
-- 只保存必要播放事件、原发生时间、已证来源／alg、平台准入配对 ID、原账号 scope／generation／userId 与同意 revision；不保存 Cookie、token、请求头、设备或账号快照。原账号是恢复条件，不把待发转给新账号。
+- 只保存必要播放事件、原发生时间、已证来源／alg、平台准入配对 ID、原账号 platform／scope／userId 与同意 revision；不保存 Cookie、token、请求头、设备或账号快照。原账号是恢复条件，不把待发转给新账号。
 - 每遍 start／end 按顺序上传；确认 start 后才允许对应 end。只剩 end 的持久项必须带 start 已确认事实；start 结果未知则连同配对 end 丢弃，不猜上游幂等。
 - 首字节可发送前先持久 CAS 为 `inflight`；该写不确定则不上传。精确文件 ACK 后删除相应事件；已标记 inflight 的未知结果、取消或崩溃记录不恢复成可重试。写盘失败保持固定错误并阻止静默关闭成功，音频继续，不盲写/轮询协调。
 - 独立账号只读核对或本地准备失败时，播放文件尚未进入发送函数，才有明确未发送依据；保留为安全未发。后续仅启动、账号就绪和真实反馈事件触发有界 drain，没有业务重试定时器。本实现不把 .NET ConnectionError／TIMEOUT／IOException、HTTP 非 200 或任何笼统网络错误推断为未发送；一旦进入持久 `inflight` 发送边界，失败均按未知处理。未知 start 丢弃整遍而不补 end；start 已 ACK 后未知 end 也不重放。

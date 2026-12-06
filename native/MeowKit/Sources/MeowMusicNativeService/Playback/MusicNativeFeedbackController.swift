@@ -46,7 +46,7 @@ final class MusicNativeFeedbackController: @unchecked Sendable {
     private var active: [MusicAccountPlatform: Listen] = [:]
     private var work: [UUID: Listen] = [:]
     private var cleanupTasks: [UUID: Task<Void, Never>] = [:]
-    private var spent: [MusicAccountPlatform: Int] = [:]
+    private var spent: Set<MusicAccountPlatform> = []
     private var terminal = false
     private var retiringReason: MusicPlaybackFeedbackReport.Reason?
     private var idleWaiters: [CheckedContinuation<Void, Never>] = []
@@ -217,6 +217,7 @@ final class MusicNativeFeedbackController: @unchecked Sendable {
     func revoke(platform: MusicAccountPlatform) {
         let old: [Listen] = locked {
             active.removeValue(forKey: platform)
+            spent.remove(platform)
             let old = work.values.filter { $0.target.platform == platform }
             for item in old {
                 item.cancelled = true; item.pendingEnd = nil
@@ -243,7 +244,7 @@ final class MusicNativeFeedbackController: @unchecked Sendable {
 
     func consume(_ sample: MusicPlaybackFeedbackSample, settings: MusicPlaybackFeedbackSettings,
                  targets: [MusicPlaybackFeedbackTarget], accounts: NativeMusicAccountService,
-                 authorize: @escaping @Sendable (MusicAccountPlatform, Int) async throws -> Void) {
+                 authorize: @escaping @Sendable (MusicAccountPlatform) async throws -> Void) {
         guard Self.valid(sample) else {
             breakContinuity(sample)
             return
@@ -284,14 +285,14 @@ final class MusicNativeFeedbackController: @unchecked Sendable {
             } else if retiringReason == nil, sample.hasPlayed, sample.running, let startedAt {
                 for target in targets {
                     let setting = settings.platforms[target.platform] ?? .init()
-                    guard setting.enabled, active[target.platform] == nil, spent[target.platform] != setting.generation,
+                    guard setting.enabled, active[target.platform] == nil, !spent.contains(target.platform),
                           target.platform != .kugou || sample.duration > 0 && sample.rate >= 0.25 else { continue }
-                    let platform = target.platform, generation = setting.generation
+                    let platform = target.platform
                     let item = Listen(target: target, setting: setting,
-                                      authorize: { try await authorize(platform, generation) }, startedAt: startedAt)
+                                      authorize: { try await authorize(platform) }, startedAt: startedAt)
                     item.accounts = accounts
                     active[target.platform] = item; work[item.id] = item
-                    spent[target.platform] = setting.generation
+                    spent.insert(target.platform)
                     starts.append((item, report(item, sample: sample, event: .start)))
                 }
             }
@@ -331,7 +332,7 @@ final class MusicNativeFeedbackController: @unchecked Sendable {
             do {
                 try await item.checkAuthorization()
                 let session = try await accounts.beginPlaybackFeedback(
-                    platform: item.target.platform, settingGeneration: item.setting.generation
+                    platform: item.target.platform
                 )
                 let installed = locked { () -> Bool in
                     guard work[item.id] === item, !item.finished, !item.cancelled else { return false }

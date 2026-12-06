@@ -176,7 +176,7 @@ extension NativeMusicService {
         let identity = MusicAudioFileCacheIdentity(scope: scope.scope, songID: currentSong.songID,
             sourceKey: source.sourceKey, platform: source.platform, nativeID: source.nativeId,
             requestedQuality: selection.quality,
-            provider: selection.installationId, generation: selection.generation)
+            provider: selection.installationId)
         let authorization = MusicQueueAuthorization(parent: scope.authorization), captureID = UUID()
         let selectionAuthorization = MusicQueueAuthorization(parent: playbackAuthorization)
         var byteSource: NativeMusicAudioCacheSink?
