@@ -12,10 +12,7 @@
    </Grid>
   </DataTemplate>
  </ResourceDictionary></UserControl.Resources>
- <Grid Margin="40,20,24,20"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-  <TextBlock Text="{x:Bind Search.ActiveQuery,Mode=OneWay}" FontSize="23" FontWeight="Normal"/>
-  <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,14,0,20"><ToggleButton x:Name="OverviewTab" Content="综合" Tag="overview" Click="Tab_Click" FontWeight="Normal" Margin="0,0,12,0"/><ToggleButton x:Name="SongsTab" Content="单曲" Tag="songs" Click="Tab_Click" FontWeight="Normal" Margin="0,0,12,0"/><ToggleButton x:Name="PlaylistsTab" Content="歌单" Tag="playlists" Click="Tab_Click" FontWeight="Normal"/></StackPanel>
-  <Grid Grid.Row="2">
+ <Grid>
    <ScrollViewer x:Name="OverviewScroll" HorizontalScrollBarVisibility="Disabled"><ItemsControl x:Name="OverviewItems" ItemTemplate="{StaticResource Section}"/></ScrollViewer>
    <ListView x:Name="SongsList" ItemsSource="{x:Bind Search.SearchSongsSource,Mode=OneWay}" SelectedItem="{x:Bind Search.SearchSelectedSong,Mode=TwoWay}" ItemTemplate="{StaticResource Song}" SelectionMode="Single" IsItemClickEnabled="True" ItemClick="Song_Click" KeyDown="Song_KeyDown" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
     <ListView.ItemsPanel><ItemsPanelTemplate><ItemsStackPanel ItemsUpdatingScrollMode="KeepScrollOffset"/></ItemsPanelTemplate></ListView.ItemsPanel>
@@ -28,6 +25,5 @@
     <GridView.Footer><Border Height="1" EffectiveViewportChanged="End_Visible"/></GridView.Footer>
    </GridView>
    <ProgressRing IsActive="{x:Bind Search.ShowSearchLoading,Mode=OneWay}" Visibility="{x:Bind Search.ShowSearchLoading,Mode=OneWay,Converter={StaticResource MeowFilm.Visible}}"/>
-  </Grid>
  </Grid>
 </UserControl>

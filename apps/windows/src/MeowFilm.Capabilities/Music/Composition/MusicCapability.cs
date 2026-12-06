@@ -199,7 +199,7 @@ public sealed partial class MusicCapability : MusicStateObject, IDesktopModule, 
             () => Task.WhenAll(changes.ToArray()),
             () => desktopLyrics.DisposeAsync().AsTask(), () => Lyrics.DisposeAsync().AsTask(),
             () => recommendations.PrepareShutdownAsync(), () => Playback.DisposeAsync().AsTask(),
-            () => MusicErrors.ReleaseAllAsync(ContentControllers.Select<MusicContentController, Func<Task>>(
+            () => MusicErrors.ReleaseAllAsync(ContentControllers.Append(Search).Select<MusicContentController, Func<Task>>(
                 controller => () => controller.DisposeAsync().AsTask()).ToArray()),
             () => optionalReads.DisposeAsync().AsTask(), () => Accounts.DisposeAsync().AsTask(),
             () => Application.PrepareShutdownAsync());

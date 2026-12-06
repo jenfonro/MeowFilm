@@ -57,7 +57,11 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
         if (novel is not null) novel.Search.Changed -= NovelChanged;
         subscribed = false;
     }
-    private void NovelChanged(object? sender, EventArgs e) { if (!disposed && active && tab == "novel") view.PublishNovel(); }
+    private void NovelChanged(object? sender, EventArgs e)
+    {
+        Changed(nameof(IsLoading));
+        if (!disposed && active && tab == "novel") view.PublishNovel();
+    }
     private void FilmChanged(object? sender, EventArgs e)
     {
         if (disposed || !active || tab != "film") return;
@@ -75,6 +79,8 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
     }
     private void MusicSearchChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(MusicSearchController.IsLoading))
+            Changed(nameof(IsLoading));
         if (!string.IsNullOrEmpty(e.PropertyName) && e.PropertyName != nameof(MusicSearchController.SearchTab)) return;
         if (!disposed && active && tab is not ("film" or "novel") && tab != Music.Search.SearchTab)
         { tab = Music.Search.SearchTab; RefreshTabs(); view.Present(); }
@@ -97,6 +103,7 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
     public string SelectedTarget => tab is "film" or "novel" ? tab : "music";
     public string SelectedTab => tab;
     public string Query => query;
+    public bool IsLoading => active && (tab == "film" ? FilmLoading : tab == "novel" ? (novel?.Search.Loading ?? false) : Music.Search.IsLoading);
     public IReadOnlyList<SearchResultTab> Tabs { get; }
     public ObservableCollection<FilmSearchCardItem> Cards => shownCards;
     public string Error => error;
@@ -142,6 +149,7 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
     {
         RememberScroll();
         active = false;
+        Changed(nameof(IsLoading));
         UnsubscribeDomains();
         submission++;
         Music.Search.Deactivate();
@@ -173,6 +181,7 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
         error = ""; Changed(nameof(Error));
         tab = target is "film" or "novel" ? target : "overview";
         RefreshTabs();
+        view.Present();
         if (target == "film") { session = film.Search.Start(query, token); PublishFilm(); }
         else
         {
@@ -303,6 +312,7 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
     }
     private void PublishFilm()
     {
+        Changed(nameof(IsLoading));
         string nextError = session?.Error is { Length: > 0 } failure ? FilmPlaybackError.Message(failure, "搜索不可用") : "";
         if (error != nextError) { error = nextError; Changed(nameof(Error)); }
         var cards = (raw ? session?.RawCardItems : session?.CardItems) ?? emptyCards;

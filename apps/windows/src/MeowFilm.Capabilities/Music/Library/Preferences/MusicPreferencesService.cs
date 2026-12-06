@@ -172,11 +172,7 @@ public sealed class MusicPreferencesService(IStorageDatabase database)
                 throw new MusicLibraryException("INVALID_REQUEST");
 
             MusicDesktopLyricsGeometryRecord? nextGeometry = saved.Geometry;
-            if (includeGeometry)
-            {
-                MusicRules.Require(geometry is not null, "INVALID_REQUEST");
-                nextGeometry = geometry;
-            }
+            if (includeGeometry) nextGeometry = geometry;
 
             if (saved.Layout == layout &&
                 saved.NormalColor == normalHex &&
@@ -250,14 +246,15 @@ public sealed class MusicPreferencesService(IStorageDatabase database)
         bool mutated = false;
         var saved = await WriteAsync(doc =>
         {
-            var policy = MetadataPolicy(doc);
+            var stored = MusicSettingsStore.ReadMetadataPolicy(doc, scope);
+            var policy = stored ?? DefaultMetadataPolicy;
             MusicRules.Require(ifRevision == policy.Revision, "REVISION_CONFLICT");
             var next = new MusicMetadataPolicyRecord(
                 checked(policy.Revision + 1),
                 platforms.ToArray(),
                 enabled.ToArray());
             ValidateMetadataPolicy(next);
-            MusicSettingsStore.WriteMetadataPolicy(doc, scope, policy, next);
+            MusicSettingsStore.WriteMetadataPolicy(doc, scope, stored, next);
             return (next, true);
         }, cancellationToken, onCommitted: () => mutated = true).ConfigureAwait(false);
         if (mutated) InvokeSafe(MetadataPolicyChanged, saved);
@@ -318,11 +315,12 @@ public sealed class MusicPreferencesService(IStorageDatabase database)
         bool mutated = false;
         var saved = await WriteAsync(doc =>
         {
-            var policy = SearchPolicy(doc);
+            var stored = MusicSettingsStore.ReadSearchPolicy(doc, scope);
+            var policy = stored ?? DefaultSearchPolicy;
             MusicRules.Require(ifRevision == policy.Revision, "REVISION_CONFLICT");
             var next = new MusicSearchPolicyRecord(checked(policy.Revision + 1), songs, playlists);
             ValidateSearchPolicy(next);
-            MusicSettingsStore.WriteSearchPolicy(doc, scope, policy, next);
+            MusicSettingsStore.WriteSearchPolicy(doc, scope, stored, next);
             return (next, true);
         }, cancellationToken, onCommitted: () => mutated = true).ConfigureAwait(false);
         if (mutated) InvokeSafe(SearchPolicyChanged, saved);
@@ -393,13 +391,14 @@ public sealed class MusicPreferencesService(IStorageDatabase database)
         bool mutated = false;
         var saved = await WriteAsync(doc =>
         {
-            var settings = OfficialSources(doc);
+            var stored = MusicSettingsStore.ReadOfficialSources(doc, scope);
+            var settings = stored ?? DefaultOfficialSources;
             var nextEnabled = enabled.ToArray();
             ValidateOfficialSourceSet(nextEnabled);
             MusicRules.Require(ifRevision == settings.Revision, "REVISION_CONFLICT");
             var next = new MusicOfficialSourcesRecord(checked(settings.Revision + 1), OfficialSourcePlatforms, nextEnabled);
             cancellationToken.ThrowIfCancellationRequested();
-            MusicSettingsStore.WriteOfficialSources(doc, scope, settings, next);
+            MusicSettingsStore.WriteOfficialSources(doc, scope, stored, next);
             return (next, true);
         }, cancellationToken, onCommitted: () => mutated = true).ConfigureAwait(false);
         if (mutated) InvokeSafe(OfficialSourcesChanged, saved);
@@ -439,7 +438,8 @@ public sealed class MusicPreferencesService(IStorageDatabase database)
         bool mutated = false;
         var saved = await WriteAsync(doc =>
         {
-            var current = QualityPolicy(doc);
+            var stored = MusicSettingsStore.ReadQualityPolicy(doc, scope);
+            var current = stored ?? MusicQualityPolicy.Default();
             MusicRules.Require(ifRevision == current.Revision, "REVISION_CONFLICT");
             var next = new MusicQualityPolicyRecord(
                 checked(current.Revision + 1),
@@ -450,7 +450,7 @@ public sealed class MusicPreferencesService(IStorageDatabase database)
                 spatialEnabled.ToArray());
             MusicQualityPolicy.Validate(next);
             cancellationToken.ThrowIfCancellationRequested();
-            MusicSettingsStore.WriteQualityPolicy(doc, scope, current, next);
+            MusicSettingsStore.WriteQualityPolicy(doc, scope, stored, next);
             return (new MusicQualitySettingsResult(next, QualitySignature(next)), true);
         }, cancellationToken, onCommitted: () => mutated = true).ConfigureAwait(false);
         if (mutated) InvokeSafe(QualityPolicyChanged, saved);

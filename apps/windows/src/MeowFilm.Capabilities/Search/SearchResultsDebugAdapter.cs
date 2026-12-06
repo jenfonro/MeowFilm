@@ -245,8 +245,23 @@ internal sealed class SearchResultsDebugAdapter(SearchResultsPage page) : IDebug
                     return new { invoked = true, domain = "novel", title = book.Name };
                 }
                 var search = page.Music.Search;
-                var musicIndex = DebugParams.GetInt(parameters, "index") ?? 0;
-                var musicSong = DebugParams.GetString(parameters, "id") is { } musicId ? search.SearchSongsSource.First(row => row.Id == musicId) : search.SearchSongsSource[musicIndex];
+                SongRow musicSong;
+                if (idxParam is { } musicIndex)
+                {
+                    if (musicIndex < 0 || musicIndex >= search.SearchSongsSource.Count)
+                        throw DebugApiException.InvalidArgument("Music search index out of range.");
+                    musicSong = search.SearchSongsSource[musicIndex];
+                }
+                else if (!string.IsNullOrWhiteSpace(id))
+                {
+                    musicSong = search.SearchSongsSource.FirstOrDefault(row => row.Id == id)
+                        ?? throw DebugApiException.NotFound($"Music search item '{id}' not found.");
+                }
+                else
+                {
+                    if (search.SearchSongsSource.Count == 0) throw DebugApiException.InvalidState("No music search results.");
+                    musicSong = search.SearchSongsSource[0];
+                }
                 search.SearchSelectedSong = musicSong;
                 string musicVerb = DebugParams.GetString(parameters, "verb") ?? "play";
                 if (musicVerb == "favorite") await page.Music.Library.FavoriteSongAsync(musicSong);
@@ -284,11 +299,43 @@ internal sealed class SearchResultsDebugAdapter(SearchResultsPage page) : IDebug
     private async Task<object> InvokeMusicSectionAsync(string action, JsonElement? parameters)
     {
         var sections = page.Music.Search.ActiveSections;
-        var section = DebugParams.GetString(parameters, "sectionId") is { } id ? sections.First(item => item.Id == id) : sections[DebugParams.GetInt(parameters, "sectionIndex") ?? 0];
+        MusicCatalogSection section;
+        if (DebugParams.GetString(parameters, "sectionId") is { } id)
+        {
+            section = sections.FirstOrDefault(item => item.Id == id)
+                ?? throw DebugApiException.NotFound($"Music search section '{id}' not found.");
+        }
+        else if (DebugParams.GetInt(parameters, "sectionIndex") is { } sectionIndex)
+        {
+            if (sectionIndex < 0 || sectionIndex >= sections.Count)
+                throw DebugApiException.InvalidArgument("Music search section index out of range.");
+            section = sections[sectionIndex];
+        }
+        else
+        {
+            if (sections.Count == 0) throw DebugApiException.InvalidState("No music search sections.");
+            section = sections[0];
+        }
         if (action == "section.more") await page.Music.Search.OpenSearchTabAsync(section.Id == "search-playlists" ? "playlists" : "songs");
         else
         {
-            var card = DebugParams.GetString(parameters, "itemId") is { } cardId ? section.Items.First(item => item.Id == cardId || item.Key == cardId) : section.Items[DebugParams.GetInt(parameters, "itemIndex") ?? 0];
+            MusicCatalogCard card;
+            if (DebugParams.GetString(parameters, "itemId") is { } cardId)
+            {
+                card = section.Items.FirstOrDefault(item => item.Id == cardId || item.Key == cardId)
+                    ?? throw DebugApiException.NotFound($"Music search section item '{cardId}' not found.");
+            }
+            else if (DebugParams.GetInt(parameters, "itemIndex") is { } itemIndex)
+            {
+                if (itemIndex < 0 || itemIndex >= section.Items.Count)
+                    throw DebugApiException.InvalidArgument("Music search section item index out of range.");
+                card = section.Items[itemIndex];
+            }
+            else
+            {
+                if (section.Items.Count == 0) throw DebugApiException.InvalidState("No music search section items.");
+                card = section.Items[0];
+            }
             await page.Music.Search.OpenCardAsync(card);
         }
         return new { invoked = true };

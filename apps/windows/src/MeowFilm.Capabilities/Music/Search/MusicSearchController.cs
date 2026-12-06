@@ -20,6 +20,7 @@ public sealed class MusicSearchController : MusicContentController
     private readonly Dictionary<string, MusicCatalogCard> cards = [];
     private readonly HashSet<Task> historyWrites = [];
     private string signature = "";
+    private int loadingKinds;
     public string ActiveQuery { get; private set; } = "";
     public string ActiveTab { get; private set; } = "overview";
     public string SearchKeyword => ActiveQuery;
@@ -29,8 +30,8 @@ public sealed class MusicSearchController : MusicContentController
     public bool IsSearchOverview => ActiveTab == "overview";
     public bool IsSearchSongs => ActiveTab == "songs";
     public bool IsSearchPlaylists => ActiveTab == "playlists";
-    public bool SearchSongsLoading => starts.ContainsKey(ActiveQuery + "\0songs\0" + signature) || snapshots.GetValueOrDefault("songs") is { Loading: true, Cancelled: false };
-    public bool SearchPlaylistsLoading => starts.ContainsKey(ActiveQuery + "\0playlists\0" + signature) || snapshots.GetValueOrDefault("playlists") is { Loading: true, Cancelled: false };
+    public bool SearchSongsLoading => (loadingKinds > 0 && IsActive && ActiveTab is "overview" or "songs") || starts.ContainsKey(ActiveQuery + "\0songs\0" + signature) || snapshots.GetValueOrDefault("songs") is { Loading: true, Cancelled: false };
+    public bool SearchPlaylistsLoading => (loadingKinds > 0 && IsActive && ActiveTab is "overview" or "playlists") || starts.ContainsKey(ActiveQuery + "\0playlists\0" + signature) || snapshots.GetValueOrDefault("playlists") is { Loading: true, Cancelled: false };
     public bool ShowSearchLoading => IsSearchSongs && SearchSongsLoading && SearchSongsSource.Count == 0;
     public bool CanSearchMore => IsActive && ActiveTab != "overview" && snapshots.GetValueOrDefault(ActiveTab) is { More: true, Loading: false, Cancelled: false };
     public bool CanLoadMoreSearchSongs => IsSearchSongs && CanSearchMore;
@@ -79,18 +80,23 @@ public sealed class MusicSearchController : MusicContentController
     }
     private async Task LoadKindsAsync(string query, string tab, bool refresh)
     {
-        var policy = await preferences.GetSearchPolicyAsync();
-        var identities = await Task.WhenAll(new[] { "wy", "tx", "kg" }.Select(async platform =>
+        loadingKinds++; NotifyAll();
+        try
         {
-            var session = await accounts.AcquireAsync(platform);
-            return platform + ":" + (session is null ? "public" : session.Scope + "/" + session.UserId);
-        }));
-        string capturedSignature = JsonSerializer.Serialize(policy) + "/" + string.Join("|", identities);
-        if (!IsActive || ActiveQuery != query || ActiveTab != tab) return;
-        signature = capturedSignature;
-        var kinds = tab == "overview" ? new[] { "songs", "playlists" } : new[] { tab };
-        await Task.WhenAll(kinds.Select(kind => StartKindAsync(query, kind, capturedSignature,
-            kind == "songs" ? policy.Songs : policy.Playlists, refresh)));
+            var policy = await preferences.GetSearchPolicyAsync();
+            var identities = await Task.WhenAll(new[] { "wy", "tx", "kg" }.Select(async platform =>
+            {
+                var session = await accounts.AcquireAsync(platform);
+                return platform + ":" + (session is null ? "public" : session.Scope + "/" + session.UserId);
+            }));
+            string capturedSignature = JsonSerializer.Serialize(policy) + "/" + string.Join("|", identities);
+            if (!IsActive || ActiveQuery != query || ActiveTab != tab) return;
+            signature = capturedSignature;
+            var kinds = tab == "overview" ? new[] { "songs", "playlists" } : new[] { tab };
+            await Task.WhenAll(kinds.Select(kind => StartKindAsync(query, kind, capturedSignature,
+                kind == "songs" ? policy.Songs : policy.Playlists, refresh)));
+        }
+        finally { loadingKinds--; ReconcileResultSections(); NotifyAll(); }
     }
     private Task StartKindAsync(string query, string kind, string capturedSignature, MusicSearchKindRecord policy, bool refresh)
     {
@@ -107,6 +113,7 @@ public sealed class MusicSearchController : MusicContentController
                     (int)policy.Concurrency, refresh, CancellationToken.None, capturedSignature);
                 if (ActiveQuery != query || signature != capturedSignature) return;
                 sessionIds[kind] = value.Id;
+                starts.Remove(key);
                 Accept(await coordinator.GetAsync(value.Id));
             }
             finally { starts.Remove(key); NotifyAll(); }
@@ -118,15 +125,19 @@ public sealed class MusicSearchController : MusicContentController
         if (value.Keyword != ActiveQuery || sessionIds.GetValueOrDefault(value.Kind) != value.Id) return;
         if (snapshots.TryGetValue(value.Kind, out var previous) && previous.Revision > value.Revision) return;
         snapshots[value.Kind] = value;
-        if (!IsActive || ActiveTab != "overview" && ActiveTab != value.Kind) return;
         if (value.Kind == "songs") MusicSongRowReconciler.Reconcile(SearchSongsSource, value.Songs.Select(song => SongRow.FromRecord(song)).ToArray());
+        ReconcileResultSections();
+        if (IsActive && (ActiveTab == "overview" || ActiveTab == value.Kind) && value.Code.Length > 0)
+            ReportUiError(new MusicOperationException(value.Code));
+        NotifyAll();
+    }
+    private void ReconcileResultSections()
+    {
         var songs = snapshots.GetValueOrDefault("songs")?.Songs.Select(MusicCatalogDto.SongCard).Select(Retain).ToArray() ?? [];
         var playlists = snapshots.GetValueOrDefault("playlists")?.Playlists.Select(MusicCatalogDto.Collection).Select(Retain).ToArray() ?? [];
         ReconcileSections(OverviewSections, [new("单曲", songs.Take(9).ToArray(), "search-songs", Layout: "song-columns", IsLoading: SearchSongsLoading),
             new("歌单", playlists.Take(8).ToArray(), "search-playlists", Layout: "playlist-rail", IsLoading: SearchPlaylistsLoading)]);
         ReconcileSections(PlaylistSections, [new("歌单", playlists, "search-playlists", Layout: "playlist-grid")]);
-        if (value.Code.Length > 0) ReportUiError(new MusicOperationException(value.Code));
-        NotifyAll();
     }
     private MusicCatalogCard Retain(MusicCatalogCard card)
     {

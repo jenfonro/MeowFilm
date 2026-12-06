@@ -100,7 +100,7 @@ internal sealed partial class ShellDebugAdapter
             pageSession.SearchDraft = query;
             await shell.ActivatePageAsync(pageSession, token => searchPage.SubmitAsync(query.Trim(), domain, token));
         }
-        else
+        else if (!ReferenceEquals(shell.CurrentPage, pageSession))
         {
             await shell.ActivatePageAsync(pageSession);
         }

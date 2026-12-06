@@ -47,7 +47,6 @@ public partial class MusicSearchResultsView : UserControl
     }
     private void Refresh()
     {
-        OverviewTab.IsChecked = Search.IsSearchOverview; SongsTab.IsChecked = Search.IsSearchSongs; PlaylistsTab.IsChecked = Search.IsSearchPlaylists;
         OverviewScroll.Visibility = Search.IsSearchOverview ? Visibility.Visible : Visibility.Collapsed;
         SongsList.Visibility = Search.IsSearchSongs ? Visibility.Visible : Visibility.Collapsed;
         PlaylistsList.Visibility = Search.IsSearchPlaylists ? Visibility.Visible : Visibility.Collapsed;
@@ -55,8 +54,6 @@ public partial class MusicSearchResultsView : UserControl
     }
     private async void Run(Func<Task> action)
     { try { await action(); } catch (Exception error) { Search.ReportUiError(error); } }
-    private void Tab_Click(object sender, RoutedEventArgs args)
-    { if (sender is FrameworkElement { Tag: string tab }) Run(() => Search.OpenSearchTabAsync(tab)); }
     private void Song_Click(object sender, ItemClickEventArgs args)
     { if (args.ClickedItem is SongRow song) Run(() => Search.PlaySongAsync(song)); }
     private void Song_KeyDown(object sender, KeyRoutedEventArgs args)
