@@ -3,8 +3,8 @@ using System.Runtime.InteropServices.WindowsRuntime;
 using MeowFilm.Core.Debug;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Media.Imaging;
+using SkiaSharp;
 using Windows.Graphics.Imaging;
-using Windows.Storage.Streams;
 
 namespace MeowFilm.Desktop;
 
@@ -93,22 +93,19 @@ public static class DesktopWindowCapture
         }
     }
 
-    private static async Task<byte[]> EncodeBgraPngAsync(
+    private static Task<byte[]> EncodeBgraPngAsync(
         byte[] pixels,
         uint width,
         uint height,
         BitmapAlphaMode alphaMode,
         CancellationToken cancellationToken)
     {
-        using var ras = new InMemoryRandomAccessStream();
-        var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, ras);
-        encoder.SetPixelData(BitmapPixelFormat.Bgra8, alphaMode, width, height, 96, 96, pixels);
-        await encoder.FlushAsync();
-        ras.Seek(0);
-        using var stream = ras.AsStreamForRead();
-        using var ms = new MemoryStream();
-        await stream.CopyToAsync(ms, cancellationToken);
-        return ms.ToArray();
+        cancellationToken.ThrowIfCancellationRequested();
+        var info = new SKImageInfo((int)width, (int)height, SKColorType.Bgra8888,
+            alphaMode == BitmapAlphaMode.Premultiplied ? SKAlphaType.Premul : SKAlphaType.Opaque);
+        using var image = SKImage.FromPixelCopy(info, pixels);
+        using var encoded = image.Encode(SKEncodedImageFormat.Png, 100);
+        return Task.FromResult(encoded.ToArray());
     }
 
     private static bool HasVisiblePixels(byte[] pixels)

@@ -153,7 +153,7 @@ public sealed partial class MusicLibraryController : MusicContentController
                 revision = page.Revision; rows.AddRange(page.Items.Select(PlaylistRow.FromSummary));
                 if (rows.Count >= page.Total) break;
             }
-            Reconcile(Playlists, rows.Where(row => row.Kind != "network").ToArray(), row => row.Id);
+            Reconcile(Playlists, rows.Where(row => row.Kind == "playlist").ToArray(), row => row.Id);
             Reconcile(NetworkPlaylists, rows.Where(row => row.Kind == "network").ToArray(), row => row.Id);
             NavigationChanged?.Invoke(); NotifyAll();
         });

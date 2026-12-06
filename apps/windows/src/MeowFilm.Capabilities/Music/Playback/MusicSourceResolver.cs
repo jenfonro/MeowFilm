@@ -27,21 +27,28 @@ public sealed record MusicQualityChoice(string Key, string Label, bool Current)
 }
 
 internal sealed record MusicAudioCandidate(string Provider, string ProviderName, string Platform,
-    string SourceKey, string Quality, Func<Task<ResolvedMusic>> Resolve)
+    string SourceKey, string Quality, Func<Task<ResolvedMusic>> Resolve, bool Cached = false)
 {
-    internal string Key => MusicRules.CanonicalArray(Provider, Platform, SourceKey, Quality);
+    internal string Key => Cached ? MusicRules.CanonicalArray(Provider, Platform, SourceKey, Quality, "cache") :
+        MusicRules.CanonicalArray(Provider, Platform, SourceKey, Quality);
 }
 
-internal sealed record ResolvedMusic(Uri Uri, IReadOnlyDictionary<string, string> Headers,
-    MusicAudioCandidate Candidate, string Scope, string Signature, AudioFileInfoRecord Receipt, long? ExpiresAt = null, Action? Authority = null);
+internal sealed record ResolvedMusic(Uri? Uri, IReadOnlyDictionary<string, string> Headers,
+    MusicAudioCandidate Candidate, string Scope, string Signature, AudioFileInfoRecord Receipt, long? ExpiresAt = null,
+    Action? Authority = null, string? FileScope = null, string? FileSignature = null)
+{
+    internal string EffectiveFileScope => FileScope ?? Scope;
+    internal string EffectiveFileSignature => FileSignature ?? Signature;
+}
 
 /// <summary>Builds policy-ordered candidates; short resolutions are never owned by a player surface.</summary>
 internal sealed class MusicSourceResolver(MusicPreferencesService preferences, MusicExclusionService exclusions,
     MusicScriptOwner scripts, MusicOfficialAudioClient official, MusicSongMatcher matcher, MusicSongService songs,
-    MusicSourceCache cache)
+    MusicSourceCache cache, MusicAudioFileCache audioFiles)
 {
     internal async Task ConfirmAsync(ResolvedMusic media, MusicSongRecord song)
     {
+        if (media.Uri is null) return;
         var current = await songs.ReadSongAsync(song.SongId);
         var recording = current!.Sources.Single(row => row.SourceKey == media.Candidate.SourceKey);
         if (media.Candidate.Provider == "official") { await official.ConfirmAsync(media, recording); return; }
@@ -67,12 +74,27 @@ internal sealed class MusicSourceResolver(MusicPreferencesService preferences, M
             await matcher.MatchAsync(song, platform, "playback", contentFailed: explore);
         }
         song = (await songs.ReadSongAsync(song.SongId))!;
+        var scriptHistory = await audioFiles.ReadScriptHistoryAsync(song.SongId, CancellationToken.None);
         MusicQualityPolicy.Tier[] tiers = explore ? MusicQualityPolicy.SourceTiers : quality is null ? MusicQualityPolicy.Tiers(policy.Settings) :
             MusicQualityPolicy.Exact(quality, policy.Settings) is { } exact ? [exact] : [];
         var candidates = new List<MusicAudioCandidate[]>();
         foreach (var tier in tiers)
         {
             var items = new List<MusicAudioCandidate>();
+            var cachedItems = new List<MusicAudioCandidate>();
+            foreach (var level in tier.Levels)
+            foreach (var info in scriptHistory.Where(info => info.Quality == level &&
+                !excluded.Any(item => item.Platform == info.Platform &&
+                    (item.SourceKey is { } key ? key == info.SourceKey : item.Provider == info.InstallationId))))
+            {
+                MusicAudioCandidate candidate = null!;
+                candidate = new(info.InstallationId!, info.ProviderName!, info.Platform!, info.SourceKey!, level,
+                    () => Task.FromResult(new ResolvedMusic(null, new Dictionary<string, string>(), candidate,
+                        info.Scope!, info.QualityCacheSignature!, info, FileScope: info.Scope,
+                        FileSignature: info.QualityCacheSignature)), Cached: true);
+                cachedItems.Add(candidate);
+            }
+            if (cachedItems.Count > 0) candidates.Add(cachedItems.DistinctBy(item => item.Key).ToArray());
             foreach (var level in tier.Levels)
             foreach (var row in song.Sources)
             {
@@ -94,33 +116,39 @@ internal sealed class MusicSourceResolver(MusicPreferencesService preferences, M
                     candidate = new(installation.InstallationId, installation.Name, row.Platform, row.SourceKey, level, async () =>
                     {
                         string scope = "script:" + installation.InstallationId;
+                        string fileSignature = MusicAudioFileCache.ScriptSignature(installation.InstallationId, row.Platform, row.SourceKey, level);
+                        string fileScope = "script:" + fileSignature;
+                        double ExpectedDuration(double? duration) => duration is > 0 && double.IsFinite(duration.Value) ? duration.Value :
+                            song.Duration is > 0 && double.IsFinite(song.Duration.Value) ? song.Duration.Value :
+                            row.Duration is > 0 && double.IsFinite(row.Duration.Value) ? row.Duration.Value : 0d;
                         string signature = MusicRules.CanonicalTupleHash(installation.ExecutionHash, policy.Signature,
                             song.SongId, row.SourceKey, level, MusicNodeSongCodec.MusicInfoToElement(row).GetRawText());
                         var cached = await cache.ReadAsync(scope, song.SongId, signature, CancellationToken.None);
                         if (cached is not null)
                         {
                             var cachedReceipt = new AudioFileInfoRecord("script", row.Platform, song.SongId, row.SourceKey,
-                                scope, null, installation.InstallationId, installation.Name, level, level, "", false,
-                                false, policy.Signature, cached.QualityCacheSignature!, cached.Duration, null, null,
+                                fileScope, null, installation.InstallationId, installation.Name, level, level, "", false,
+                                false, policy.Signature, fileSignature, ExpectedDuration(cached.Duration), 0L, true,
                                 "script", null, null, null, null, null, null);
                             return new ResolvedMusic(new(cached.Url!), new Dictionary<string, string>(), candidate, scope,
-                                signature, cachedReceipt, cached.ExpiresAt);
+                                signature, cachedReceipt, cached.ExpiresAt, FileScope: fileScope, FileSignature: fileSignature);
                         }
                         var reply = await scripts.ResolveOnlineAsync(installation.InstallationId, row.Platform, song,
                             level, row.SourceKey, policy.Signature);
                         if (reply.Duration is { } actual && song.Duration is { } expected && expected > 0 && Math.Abs(actual - expected) > 10)
                             throw new MusicOperationException("RECORDING_MISMATCH");
                         var receipt = new AudioFileInfoRecord("script", row.Platform, song.SongId, row.SourceKey,
-                            "script:" + installation.InstallationId, null, installation.InstallationId, installation.Name,
-                            level, level, "", false, false, policy.Signature, reply.QualityCacheSignature,
-                            reply.Duration, null, null, "script", null, null, null, null, null, null);
+                            fileScope, null, installation.InstallationId, installation.Name,
+                            level, level, "", false, false, policy.Signature, fileSignature,
+                            ExpectedDuration(reply.Duration), 0L, true, "script", null, null, null, null, null, null);
                         if (reply.Headers.Count == 0)
                             await cache.PutAsync(scope, song.SongId, signature,
                                 new(signature, 0, 0, 0, true, "script", row.Platform, row.SourceKey, scope, null,
                                     level, "", false, false, policy.Signature, reply.QualityCacheSignature,
                                     reply.Uri.AbsoluteUri, reply.ExpiresAt, reply.Duration, null, null, "script", level, null),
                                 CancellationToken.None);
-                        return new(reply.Uri, reply.Headers, candidate, scope, signature, receipt, reply.ExpiresAt);
+                        return new(reply.Uri, reply.Headers, candidate, scope, signature, receipt, reply.ExpiresAt,
+                            FileScope: fileScope, FileSignature: fileSignature);
                     });
                     var history = await cache.ReadHistoryAsync("script:" + installation.InstallationId, song.SongId,
                         policy.Signature, level, CancellationToken.None);

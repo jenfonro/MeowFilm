@@ -586,11 +586,12 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
                 await using (var output = new FileStream(localPartPath, FileMode.CreateNew, FileAccess.Write,
                     FileShare.Read | FileShare.Delete, 0, FileOptions.Asynchronous))
                 {
+                    prepared.BeginTransfer();
                     long size = await NativeHttpMediaTransfer.CopyCompleteAsync(mediaUri,
                         headers, output, maximum, null, ct,
                         prepared.ReceivedBytes,
                         length => prepared.BeginFile(localPartPath, length)).ConfigureAwait(false);
-                    if (expectedSize > 0 && size != expectedSize) return;
+                    if (expectedSize > 0 && size != expectedSize) throw new PlaybackException(PlaybackError.HttpTruncated);
                     await output.FlushAsync(ct).ConfigureAwait(false);
                     output.Flush(flushToDisk: true);
                     prepared.CompleteBody(size);

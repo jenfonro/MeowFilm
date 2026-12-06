@@ -32,10 +32,12 @@ internal sealed class MusicPresentation(MusicCapability module)
     {
         var view = WithArtwork(new MusicSettingsView(module.Settings, module.Accounts));
         view.Loaded += (_, _) => settingsVisibility ??= DesktopVisual.ObserveVisibility(view, visible =>
-        { if (visible) module.SetContentVisible(false); _ = view.SetActiveAsync(visible); });
+        { if (visible) module.SetContentVisible(false); ObserveSettings(view.SetActiveAsync(visible)); });
         view.Unloaded += (_, _) => { if (!view.IsLoaded) { settingsVisibility?.Dispose(); settingsVisibility = null; } };
         return view;
     }
+    private static void ObserveSettings(Task task) => _ = task.ContinueWith(done => { _ = done.Exception; },
+        CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
     internal MusicAppearanceView Appearance => appearance ??= WithArtwork(new MusicAppearanceView(module.Settings));
     internal MusicCacheSettingsView CacheSettings => cache ??= WithArtwork(new MusicCacheSettingsView(module.Settings));
     internal MusicPlayerView Player => player ??= WithArtwork(new MusicPlayerView(module.Playback, module.Queue, module.Lyrics, module.Application.Collections));

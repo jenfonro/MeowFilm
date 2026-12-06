@@ -38,7 +38,7 @@ internal sealed class MusicOfficialAudioClient(MusicAccountOwner accounts, Music
         var info = media.Receipt;
         var entry = new PlaybackSourceEntry(media.Signature, 0, 0, 0, true, info.Kind, info.Platform,
             info.SourceKey, info.Scope, null, info.Quality, info.ActualQuality, info.QualityVerified, true,
-            info.QualityPolicySignature, info.QualityCacheSignature, media.Uri.AbsoluteUri, media.ExpiresAt,
+            info.QualityPolicySignature, info.QualityCacheSignature, media.Uri!.AbsoluteUri, media.ExpiresAt,
             info.Duration, info.Size, info.Full, info.Delivery, info.RequestedQuality, null);
         return cache.ConfirmAsync(media.Scope, info.SongId!, media.Signature,
             entry, recording, CancellationToken.None);

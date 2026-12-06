@@ -42,7 +42,7 @@ public sealed partial class MusicCapability : MusicStateObject, IDesktopModule, 
         audioFiles = new(playbackCacheRoot, cacheStore); chorus = new(cacheStore); homeSnapshots = new(cacheStore);
         var official = new MusicOfficialAudioClient(Application.Accounts, Application.Platform, Application.SourceCache);
         var resolver = new MusicSourceResolver(Preferences, Exclusions, Application.Scripts, official,
-            Application.SongMatcher, Application.Songs, Application.SourceCache);
+            Application.SongMatcher, Application.Songs, Application.SourceCache, audioFiles);
         Playback = new(audio, Application.Songs, Application.Queue, Application.History, Application.Collections,
             Preferences, Exclusions, resolver, audioFiles, localFiles, artwork, dispatcher, new(Application.PlatformCatalog, chorus));
         play = new(Application.Queue, Playback);

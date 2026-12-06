@@ -27,7 +27,12 @@ internal sealed class MusicPreloadCacheObserver(MusicQueueService queue, MusicSo
     internal void Retire()
     {
         observedEntry = null;
-        if (Interlocked.Exchange(ref session, null) is { } previous) { retired.Add(previous); _ = previous.DisposeAsync(); }
+        if (Interlocked.Exchange(ref session, null) is { } previous)
+        {
+            retired.Add(previous);
+            _ = previous.DisposeAsync().AsTask().ContinueWith(done => { _ = done.Exception; },
+                CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }
     }
     private async Task PrepareAsync(string entry)
     {
@@ -51,7 +56,8 @@ internal sealed class MusicPreloadCacheObserver(MusicQueueService queue, MusicSo
             bool Current() => !closed && observedEntry == entry && ReferenceEquals(session, prepared) && prepared.IsActive;
             if (!Current()) return;
             resolved.Authority?.Invoke();
-            prepared.Own(files.Prepare(resolved.Scope, song.SongId, resolved.Signature,
+            if (resolved.Uri is null || System.IO.Path.GetExtension(resolved.Uri.AbsolutePath).ToLowerInvariant() is ".m3u" or ".m3u8") return;
+            prepared.Own(files.Prepare(resolved.EffectiveFileScope, song.SongId, resolved.EffectiveFileSignature,
                 new(true, resolved.Uri.AbsoluteUri, resolved.Headers, resolved.ExpiresAt, resolved.Receipt),
                 Current, CancellationToken.None, speculative: true));
         }

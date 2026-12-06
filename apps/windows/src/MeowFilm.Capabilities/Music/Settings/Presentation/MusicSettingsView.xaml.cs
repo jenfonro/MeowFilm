@@ -52,10 +52,13 @@ public sealed partial class MusicSettingsView : UserControl
         }
         else
         {
-            var source = activation; activation = null;
-            source?.Cancel(); source?.Dispose();
-            DesktopModalHost.CloseFor(AccountsPanel);
-            await Accounts.DeactivateAsync(); await Settings.DeactivateSettingsAsync();
+            await SaveAsync("music.settings.deactivate", async () =>
+            {
+                var source = activation; activation = null;
+                source?.Cancel(); source?.Dispose();
+                DesktopModalHost.CloseFor(AccountsPanel);
+                await Accounts.DeactivateAsync(); await Settings.DeactivateSettingsAsync();
+            });
         }
     }
     private async Task SaveAsync(string settingKey, Func<Task> save)

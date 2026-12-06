@@ -197,7 +197,8 @@ public sealed class MusicFeedbackService : IAsyncDisposable
     private Task TrackAsync(Func<Task> action)
     {
         var task = Run(); lock (gate) pending.Add(task);
-        _ = task.ContinueWith(done => { lock (gate) pending.Remove(done); }, TaskScheduler.Default);
+        _ = task.ContinueWith(done => { _ = done.Exception; lock (gate) pending.Remove(done); },
+            CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         return task;
         async Task Run()
         {

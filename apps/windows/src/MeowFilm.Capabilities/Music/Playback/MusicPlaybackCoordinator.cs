@@ -187,27 +187,52 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
     }
     private async Task OpenAsync(MusicSourceSession session, ResolvedMusic resolved, SongRow selected)
     {
-        resolved.Authority?.Invoke();
-        var cached = await files.OpenAsync(resolved.Scope, selected.Id, resolved.Signature, CancellationToken.None);
+        var opened = await OpenCachedAsync(session, resolved, CancellationToken.None);
+        resolved = opened.Media;
+        var cached = opened.Lease;
         if (!ReferenceEquals(source, session) || !session.IsActive) { if (cached is not null) await cached.DisposeAsync(); return; }
         resolved.Authority?.Invoke();
         media = resolved;
         if (cached is not null) await audio.OpenReadAsync(selected.EntryId!, cached, selected.Title);
+        else if (System.IO.Path.GetExtension(resolved.Uri!.AbsolutePath).ToLowerInvariant() is ".m3u" or ".m3u8")
+            await audio.OpenAsync(selected.EntryId!, resolved.Uri!, selected.Title, resolved.Headers);
         else
         {
-            var prepared = files.Prepare(resolved.Scope, selected.Id, resolved.Signature,
-                new(true, resolved.Uri.AbsoluteUri, resolved.Headers, resolved.ExpiresAt, resolved.Receipt),
+            var prepared = files.Prepare(resolved.EffectiveFileScope, selected.Id, resolved.EffectiveFileSignature,
+                new(true, resolved.Uri!.AbsoluteUri, resolved.Headers, resolved.ExpiresAt, resolved.Receipt),
                 () => ReferenceEquals(source, session) && session.IsActive, CancellationToken.None, speculative: false);
             session.Own(prepared);
             var lease = await prepared.OpenAsync(CancellationToken.None);
             if (!ReferenceEquals(source, session) || !session.IsActive) { if (lease is not null) await lease.DisposeAsync(); return; }
             if (lease is not null) await audio.OpenReadAsync(selected.EntryId!, lease, selected.Title);
-            else await audio.OpenAsync(selected.EntryId!, resolved.Uri, selected.Title, resolved.Headers);
+            else await audio.OpenAsync(selected.EntryId!, resolved.Uri!, selected.Title, resolved.Headers);
         }
         if (!ReferenceEquals(source, session) || !session.IsActive || !ReferenceEquals(current, selected)) return;
         media = resolved;
         Publish();
         Track(ReadChorusAsync(session, resolved));
+    }
+    private async Task<(ResolvedMusic Media, MeowFilm.Core.Media.INativeMediaReadLease? Lease)> OpenCachedAsync(
+        MusicSourceSession session, ResolvedMusic resolved, CancellationToken token)
+    {
+        while (true)
+        {
+            resolved.Authority?.Invoke();
+            try
+            {
+                var cached = await files.OpenAsync(resolved.EffectiveFileScope, session.Song.SongId,
+                    resolved.EffectiveFileSignature, token);
+                if (cached is null && resolved.Uri is null)
+                    throw new System.IO.IOException(MeowFilm.Core.Media.PlaybackError.ReadFailed);
+                return (resolved, cached);
+            }
+            catch (System.IO.IOException error) when (resolved.Uri is null &&
+                error.Message == MeowFilm.Core.Media.PlaybackError.ReadFailed)
+            {
+                session.Reject(resolved);
+                resolved = await session.ResolveAsync().WaitAsync(token);
+            }
+        }
     }
     private async Task ReadChorusAsync(MusicSourceSession session, ResolvedMusic resolved)
     {
@@ -330,20 +355,24 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
                 if (!Current()) return;
                 resolved.Authority?.Invoke();
                 session.PreparedFile?.Dispose();
-                var cached = await files.OpenAsync(resolved.Scope, session.Song.SongId, resolved.Signature, token);
+                var opened = await OpenCachedAsync(session, resolved, token);
+                resolved = opened.Media;
+                var cached = opened.Lease;
                 if (!Current()) { if (cached is not null) await cached.DisposeAsync(); return; }
                 if (cached is not null) await audio.PrepareReadHandoffAsync(cached, token);
+                else if (System.IO.Path.GetExtension(resolved.Uri!.AbsolutePath).ToLowerInvariant() is ".m3u" or ".m3u8")
+                    await audio.PrepareHandoffAsync(resolved.Uri!, resolved.Headers, token);
                 else
                 {
-                    var prepared = files.Prepare(resolved.Scope, session.Song.SongId, resolved.Signature,
-                        new(true, resolved.Uri.AbsoluteUri, resolved.Headers, resolved.ExpiresAt, resolved.Receipt),
+                    var prepared = files.Prepare(resolved.EffectiveFileScope, session.Song.SongId, resolved.EffectiveFileSignature,
+                        new(true, resolved.Uri!.AbsoluteUri, resolved.Headers, resolved.ExpiresAt, resolved.Receipt),
                         () => ReferenceEquals(source, session) && session.IsActive && !closed,
                         CancellationToken.None, speculative: false);
                     session.Own(prepared);
                     var lease = await prepared.OpenAsync(token);
                     if (!Current()) { if (lease is not null) await lease.DisposeAsync(); return; }
                     if (lease is not null) await audio.PrepareReadHandoffAsync(lease, token);
-                    else await audio.PrepareHandoffAsync(resolved.Uri, resolved.Headers, token);
+                    else await audio.PrepareHandoffAsync(resolved.Uri!, resolved.Headers, token);
                 }
                 if (!Current()) return;
                 resolved.Authority?.Invoke();
@@ -466,7 +495,12 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
         source?.PreparedFile?.Played.TrySetResult(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         Started?.Invoke(entry, PositionSeconds, DurationSeconds, audio.Rate, mode);
         await history.RecordPlayedHistoryAsync(entry, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-        if (media is { } accepted && current is { } selected) await resolver.ConfirmAsync(accepted, selected.Record);
+        if (media is { } accepted && current is { } selected)
+        {
+            if (source?.PreparedFile is null)
+                Track(files.TouchAsync(accepted.EffectiveFileScope, selected.Id, accepted.EffectiveFileSignature, CancellationToken.None));
+            await resolver.ConfirmAsync(accepted, selected.Record);
+        }
     }));
     private void AudioEnded(object? sender, EventArgs args) => Track(dispatcher.EnqueueAsync(async () => { Finished?.Invoke("end"); await StepAsync(true, "ended"); }));
     private void AudioFailed(object? sender, EventArgs args) => Track(dispatcher.EnqueueAsync(async () =>
