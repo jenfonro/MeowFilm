@@ -106,10 +106,10 @@ public abstract class MusicContentController : INotifyPropertyChanged, IAsyncDis
             if (!retained.TryGetValue(section.Id, out var previous)) return section;
             var cards = previous.Items.Concat(previous.Tabs?.SelectMany(tab => tab.Items) ?? []).DistinctBy(card => card.Key).ToDictionary(card => card.Key, StringComparer.Ordinal);
             MusicCatalogCard Retain(MusicCatalogCard card) => cards.TryGetValue(card.Key, out var old) && SameCard(old, card) ? old : card;
-            var tabs = section.Tabs?.Select(tab => tab with { Items = tab.Items.Select(Retain).ToArray() }).ToArray();
+            var tabs = section.Tabs?.Select(tab => new MusicCatalogTab(tab.Id, tab.Title, tab.Items.Select(Retain).ToArray())).ToArray();
             var selected = tabs?.FirstOrDefault(tab => tab.Id == previous.SelectedTab);
             var items = selected?.Items ?? section.Items.Select(Retain).ToArray();
-            return section with { Items = items, Tabs = tabs, SelectedTab = selected?.Id ?? section.SelectedTab, HorizontalOffset = previous.HorizontalOffset };
+            return section.WithItems(items, tabs, selected?.Id ?? section.SelectedTab, section.Action, previous.HorizontalOffset);
         }).ToArray();
         Reconcile(target, projected, section => section.Id);
     }

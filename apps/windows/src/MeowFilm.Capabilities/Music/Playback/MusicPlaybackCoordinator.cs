@@ -368,7 +368,7 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
         var choices = source.Resolved.Values.Concat(sourceBrowser?.Resolved.Values ?? Enumerable.Empty<ResolvedMusic>())
             .DistinctBy(item => item.Candidate.Key).Select(item => new MusicSourceChoice(item.Candidate.Key, item.Candidate.ProviderName,
             MusicSourceRow.PlatformName(item.Candidate.Platform), MusicQualityLabels.Name(MusicQualityPolicy.Category(item.Candidate.Quality)),
-            "可用", item == media, true) { Recording = item.Candidate.SourceKey, Level = item.Candidate.Quality }).ToArray();
+            "可用", item == media, true, Recording: item.Candidate.SourceKey, Level: item.Candidate.Quality)).ToArray();
         for (int index = SourceChoices.Count - 1; index >= 0; index--) if (!choices.Any(item => item.Key == SourceChoices[index].Key)) SourceChoices.RemoveAt(index);
         for (int index = 0; index < choices.Length; index++)
             if (index >= SourceChoices.Count) SourceChoices.Add(choices[index]); else if (SourceChoices[index] != choices[index]) SourceChoices[index] = choices[index];

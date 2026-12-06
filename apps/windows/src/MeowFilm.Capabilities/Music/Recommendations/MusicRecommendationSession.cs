@@ -3,7 +3,11 @@ using MeowFilm.Capabilities.Platforms;
 
 namespace MeowFilm.Capabilities.Recommendations;
 
-public sealed record MusicPlaybackChoice(string Key, string Name);
+public sealed record MusicPlaybackChoice(string Key, string Name)
+{
+    public string Key { get; } = Key;
+    public string Name { get; } = Name;
+}
 public sealed record MusicRecommendationStartRequest(string Kind, string Platform, string? Mode = null,
     string? Submode = null, string? RuleId = null, string? TabTagId = null, string[]? SourceIds = null,
     string? SourceType = null, string? Entry = null, string? SongId = null, string? PlaylistId = null,

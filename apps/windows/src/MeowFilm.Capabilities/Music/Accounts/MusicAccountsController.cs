@@ -15,6 +15,13 @@ namespace MeowFilm.Capabilities;
 public sealed record MusicPlatformAccount(string Platform, string Name, string State,
     string DisplayName = "", string UserId = "", long Generation = 0)
 {
+    public string Platform { get; } = Platform;
+    public string Name { get; } = Name;
+    public string State { get; } = State;
+    public string DisplayName { get; } = DisplayName;
+    public string UserId { get; } = UserId;
+    public long Generation { get; } = Generation;
+
     public string StateText => State switch
     {
         "none" => "未登录", "saved" => "会话已保存，待验证", "verified" => "会话验证成功",
@@ -147,7 +154,8 @@ public sealed partial class MusicAccountsController : INotifyPropertyChanged, IA
         int index = Accounts.IndexOf(Accounts.First(row => row.Platform == details.Platform));
         var old = Accounts[index];
         if (details.Generation < old.Generation) return;
-        var next = old with { State = details.State, DisplayName = details.Profile?.DisplayName ?? "", UserId = details.Profile?.UserId ?? "", Generation = details.Generation };
+        var next = new MusicPlatformAccount(old.Platform, old.Name, details.State,
+            details.Profile?.DisplayName ?? "", details.Profile?.UserId ?? "", details.Generation);
         if (next == old) return;
         Accounts[index] = next; AccountBindings();
     }

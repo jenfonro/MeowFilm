@@ -25,6 +25,10 @@ public sealed class MusicPlatformPriorityRow(string platform, bool enabled) : IS
 
 public sealed record MusicAppearancePalette(string Key, string Name, string Color)
 {
+    public string Key { get; } = Key;
+    public string Name { get; } = Name;
+    public string Color { get; } = Color;
+
     public static IReadOnlyList<MusicAppearancePalette> Options { get; } = Array.AsReadOnly(new[]
     {
         new MusicAppearancePalette("lilac", "星紫", "#D7D1F7"),
@@ -106,7 +110,12 @@ public sealed class MusicSourceExclusionRow : INotifyPropertyChanged
 }
 
 /// <summary>A pickable value of the manual exclusion form.</summary>
-public sealed record MusicExclusionOption(string Key, string Name, string Detail = "");
+public sealed record MusicExclusionOption(string Key, string Name, string Detail = "")
+{
+    public string Key { get; } = Key;
+    public string Name { get; } = Name;
+    public string Detail { get; } = Detail;
+}
 
 public sealed class MusicSearchKindSettings(string kind) : INotifyPropertyChanged
 {

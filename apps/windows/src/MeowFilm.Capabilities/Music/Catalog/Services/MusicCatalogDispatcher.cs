@@ -275,7 +275,8 @@ internal static class MusicCatalogDispatcher
             else
             {
                 var existing = result[index];
-                var merged = section with { Items = existing.Items.Concat(section.Items).DistinctBy(card => card.Key).ToArray() };
+                var merged = section.WithItems(existing.Items.Concat(section.Items).DistinctBy(card => card.Key).ToArray(),
+                    section.Tabs, section.SelectedTab, section.Action, section.HorizontalOffset);
                 merged.HorizontalOffset = existing.HorizontalOffset;
                 result[index] = merged;
             }

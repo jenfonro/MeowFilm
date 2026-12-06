@@ -9,6 +9,9 @@ public enum MusicSourceKind { BuiltIn, Local, Network }
 /// <summary>One platform cell of a source row: ok, failed, idle (not checked) or unsupported.</summary>
 public sealed record MusicSourcePlatformState(string Platform, string State)
 {
+    public string Platform { get; } = Platform;
+    public string State { get; } = State;
+
     public string Name => MusicSourceRow.PlatformName(Platform);
     public string StateText => State switch
     {

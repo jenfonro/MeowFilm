@@ -4,19 +4,49 @@ using MeowFilm.Core.Debug;
 
 namespace MeowFilm.Capabilities;
 
-public sealed record PlaylistRow(string Id, string Name, string Kind, long Revision, int Count,
-    string Platform = "", string RemoteId = "", string Cover = "")
+public sealed class PlaylistRow : IEquatable<PlaylistRow>
 {
+    public PlaylistRow(string Id, string Name, string Kind, long Revision, int Count,
+        string Platform = "", string RemoteId = "", string Cover = "")
+    {
+        this.Id = Id;
+        this.Name = Name;
+        this.Kind = Kind;
+        this.Revision = Revision;
+        this.Count = Count;
+        this.Platform = Platform;
+        this.RemoteId = RemoteId;
+        this.Cover = Cover;
+    }
+
+    public string Id { get; }
+    public string Name { get; }
+    public string Kind { get; }
+    public long Revision { get; }
+    public int Count { get; }
+    public string Platform { get; }
+    public string RemoteId { get; }
+    public string Cover { get; }
+
     public string CountText => $"{Count} 首";
     public string Route => Kind == "network" ? "catalog-playlist/" + Platform + "/" + Uri.EscapeDataString(RemoteId)
         : Kind == "favorites" ? "favorites" : "playlist/" + Id;
 
     internal static PlaylistRow FromSummary(MusicCollectionSummaryRecord value) =>
         new(value.Id, value.Name, value.Kind, value.Revision, value.Count, value.Platform, value.RemoteId, value.Cover);
+    public bool Equals(PlaylistRow? other) => other is not null &&
+        (Id, Name, Kind, Revision, Count, Platform, RemoteId, Cover) ==
+        (other.Id, other.Name, other.Kind, other.Revision, other.Count, other.Platform, other.RemoteId, other.Cover);
+    public override bool Equals(object? obj) => obj is PlaylistRow other && Equals(other);
+    public override int GetHashCode() => HashCode.Combine(Id, Name, Kind, Revision, Count, Platform, RemoteId, Cover);
+    public static bool operator ==(PlaylistRow? left, PlaylistRow? right) => Equals(left, right);
+    public static bool operator !=(PlaylistRow? left, PlaylistRow? right) => !Equals(left, right);
 }
 
 public sealed record SongRow(MusicSongRecord Record, string? EntryId = null) : System.ComponentModel.INotifyPropertyChanged
 {
+    public string? EntryId { get; } = EntryId;
+
     public MusicSongRecord Record { get; private set; } = Record;
     public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
     internal long RepositoryPublication { get; private set; } = -1;
@@ -113,6 +143,10 @@ internal sealed class MusicOperationException(string code, int retryAfterSeconds
 
 public sealed record ArchivedPlaylist(string Id, string Title, int Count)
 {
+    public string Id { get; } = Id;
+    public string Title { get; } = Title;
+    public int Count { get; } = Count;
+
     public string CountText => $"{Count} 首";
 }
 

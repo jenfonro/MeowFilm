@@ -164,7 +164,7 @@ public sealed class MusicCatalogCardView : UserControl
     internal void HandleOpenClick() { if (context is { } owner && Card is { } card) RunUiAction(() => owner.Open(card)); }
     internal void HandlePlayClick() { if (context is { } owner && Card is { } card) RunUiAction(() => owner.Play(card)); }
     internal void HandleFavoriteClick() { if (context is { } owner && Card?.Song is { } song) RunUiAction(() => owner.Library.ToggleSongFavoriteAsync(song)); }
-    internal void HandleHeartbeatClick() { if (context is { } owner && Card is { } card) RunUiAction(() => owner.Play(card with { Kind = "heartbeat" })); }
+    internal void HandleHeartbeatClick() { if (context is { } owner && Card is { } card) RunUiAction(() => owner.Play(card.WithKind("heartbeat"))); }
     internal void HandleMoreClick(object sender) { if (sender is FrameworkElement anchor && Card is { } card) ShowMenu(anchor, card); }
     internal MenuFlyout? ShowMenu(FrameworkElement host, MusicCatalogCard card)
     {

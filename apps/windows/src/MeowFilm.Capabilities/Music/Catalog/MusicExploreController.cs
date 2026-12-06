@@ -92,7 +92,7 @@ public sealed class MusicExploreController : MusicContentController
                     key.Id, key.Tag, key.PageCode, 1, cursor, refresh, CancellationToken.None);
                 var sections = MusicCatalogDto.Read(reply, key.Platform, operation, "频道").Select(section => section.DisplayableCards(key.Account.Length > 0)).ToArray();
                 page.Receipts = append ? MusicCatalogDispatcher.MergeSections(page.Receipts, sections) : sections;
-                page.TagReceipts = MusicCatalogDto.Tags(reply).Select(tag => tag with { Selected = tag.Id == key.Tag || tag.Selected }).ToArray();
+                page.TagReceipts = MusicCatalogDto.Tags(reply).Select(tag => new MusicCatalogTag(tag.Id, tag.Name, tag.Group, tag.Id == key.Tag || tag.Selected)).ToArray();
                 page.More = MusicCatalogDto.Boolean(reply, "more", false);
                 page.Continuation = MusicCatalogDto.Field(reply, "continuation") is { ValueKind: not (JsonValueKind.Null or JsonValueKind.Undefined) } next ? next.Clone() : null;
                 page.Loaded = true;

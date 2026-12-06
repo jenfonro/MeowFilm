@@ -5,13 +5,26 @@ using MeowFilm.Capabilities.Scripting;
 namespace MeowFilm.Capabilities;
 
 public sealed record MusicSourceChoice(string Key, string Provider, string Platform, string Quality, string State,
-    bool Current, bool Selectable)
+    bool Current, bool Selectable, string QualitySymbol = "", string Recording = "", string Level = "")
 {
-    public string QualitySymbol { get; init; } = "";
-    public string Recording { get; init; } = "";
-    public string Level { get; init; } = "";
+    public string Key { get; } = Key;
+    public string Provider { get; } = Provider;
+    public string Platform { get; } = Platform;
+    public string Quality { get; } = Quality;
+    public string State { get; } = State;
+    public bool Current { get; } = Current;
+    public bool Selectable { get; } = Selectable;
+
+    public string QualitySymbol { get; } = QualitySymbol;
+    public string Recording { get; } = Recording;
+    public string Level { get; } = Level;
 }
-public sealed record MusicQualityChoice(string Key, string Label, bool Current);
+public sealed record MusicQualityChoice(string Key, string Label, bool Current)
+{
+    public string Key { get; } = Key;
+    public string Label { get; } = Label;
+    public bool Current { get; } = Current;
+}
 
 internal sealed record MusicAudioCandidate(string Provider, string ProviderName, string Platform,
     string SourceKey, string Quality, Func<Task<ResolvedMusic>> Resolve)

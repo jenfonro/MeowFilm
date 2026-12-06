@@ -20,7 +20,7 @@
      </Grid>
      <ItemsControl ItemsSource="{x:Bind Songs}"><ItemsControl.ItemTemplate><DataTemplate x:DataType="local:MusicDiscoverySong">
       <Grid Margin="0,4"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-       <StackPanel VerticalAlignment="Center"><TextBlock Text="{x:Bind Title,Mode=OneWay}" TextTrimming="CharacterEllipsis"/><TextBlock Text="{x:Bind Artist,Mode=OneWay}" Style="{StaticResource Capability.Muted}" TextTrimming="CharacterEllipsis" Margin="0,4,0,0"/></StackPanel>
+       <StackPanel VerticalAlignment="Center"><TextBlock Text="{x:Bind Song.Title,Mode=OneWay}" TextTrimming="CharacterEllipsis"/><TextBlock Text="{x:Bind Song.Artist,Mode=OneWay}" Style="{StaticResource Capability.Muted}" TextTrimming="CharacterEllipsis" Margin="0,4,0,0"/></StackPanel>
        <StackPanel Grid.Column="1" Orientation="Horizontal"><Button Content="播放" Tag="{x:Bind}" Click="Play_Click"/><Button Content="下一首播放" Tag="{x:Bind}" Click="Queue_Click"/></StackPanel>
       </Grid>
      </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>

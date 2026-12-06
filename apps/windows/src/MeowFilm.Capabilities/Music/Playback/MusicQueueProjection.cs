@@ -8,6 +8,8 @@ namespace MeowFilm.Capabilities;
 
 public sealed record MusicQueueSurfaceRow(SongRow Song, bool IsCurrent) : INotifyPropertyChanged
 {
+    public SongRow Song { get; } = Song;
+
     public bool IsCurrent { get; private set; } = IsCurrent;
     public event PropertyChangedEventHandler? PropertyChanged;
     internal void SetCurrent(bool value) { if (value == IsCurrent) return; IsCurrent = value; PropertyChanged?.Invoke(this, new(nameof(IsCurrent))); }
@@ -19,6 +21,10 @@ public sealed record MusicQueueSurfaceRow(SongRow Song, bool IsCurrent) : INotif
 }
 public sealed record MusicRecommendationCandidate(string SessionId, string Id, SongRow Song)
 {
+    public string SessionId { get; } = SessionId;
+    public string Id { get; } = Id;
+    public SongRow Song { get; } = Song;
+
     public string Title => Song.Title;
     public string Artist => Song.Artist;
     public string Cover => Song.Cover;

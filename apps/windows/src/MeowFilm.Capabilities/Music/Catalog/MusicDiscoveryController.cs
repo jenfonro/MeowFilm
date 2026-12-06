@@ -6,16 +6,32 @@ using MeowFilm.Threading;
 
 namespace MeowFilm.Capabilities;
 
-public sealed record MusicDiscoveryKeyword(string Text);
+public sealed record MusicDiscoveryKeyword(string Text)
+{
+    public string Text { get; } = Text;
+}
 public sealed record MusicDiscoverySong(SongRow Song, string ChartId)
 {
+    public SongRow Song { get; } = Song;
+    public string ChartId { get; } = ChartId;
+
     public string Title => Song.Title;
     public string Artist => Song.Artist;
 }
 public sealed record MusicDiscoveryChart(string Id, string Name, string Creator, string Cover, MusicDiscoverySong[] Songs)
-{ public string CountText => $"{Songs.Length} 首"; }
+{
+    public string Id { get; } = Id;
+    public string Name { get; } = Name;
+    public string Creator { get; } = Creator;
+    public string Cover { get; } = Cover;
+    public MusicDiscoverySong[] Songs { get; } = Songs;
+ public string CountText => $"{Songs.Length} 首"; }
 public sealed record MusicDiscoveryFailure(string Stage, string? ChartId, string Code)
-{ public string Text => MusicCatalogDto.ErrorText(Code); }
+{
+    public string Stage { get; } = Stage;
+    public string? ChartId { get; } = ChartId;
+    public string Code { get; } = Code;
+ public string Text => MusicCatalogDto.ErrorText(Code); }
 
 /// <summary>Hot words, search history and charts; page visibility only controls new admissions.</summary>
 public sealed class MusicDiscoveryController : MusicContentController
