@@ -66,10 +66,10 @@ export function createMusicPlatform({ dataRoot, openDatabase, debug, tokenProvid
       data: { platform, hasSession: session !== null, session },
     });
     const previous = sessions.get(platform);
-    const next = session === null ? null : { scope: input(session.scope), generation: session.generation,
+    const next = session === null ? null : { scope: input(session.scope),
       userId: input(session.userId), cookie: input(session.cookie) };
     if (!previous && !next) return { published: true };
-    if (next && previous?.scope === next.scope && previous?.generation === next.generation &&
+    if (next && previous?.scope === next.scope &&
         previous?.cookie === next.cookie && previous?.userId === next.userId) return { published: true };
     if (next) sessions.set(platform, Object.freeze(next)); else sessions.delete(platform);
     if (platform === 'wy') await xeapi.invalidate();
@@ -229,10 +229,9 @@ export function createMusicPlatform({ dataRoot, openDatabase, debug, tokenProvid
   function request(payload, { signal } = {}) {
     if (closed) fail('CLOSED');
     object(payload, 'INVALID_REQUEST');
-    const { platform, operation, params = {}, candidate, expectedSession } = payload;
+    const { platform, operation, params = {}, candidate } = payload;
     guardPlatform(platform); object(params, 'INVALID_REQUEST');
     if (candidate !== undefined && candidate !== null) object(candidate, 'INVALID_REQUEST');
-    if (expectedSession !== undefined && expectedSession !== null) object(expectedSession, 'INVALID_REQUEST');
     signal?.throwIfAborted();
     const startedAt = debug ? performance.now() : 0;
     const logCat = isAccountOperation(operation) ? 'music-account' : 'music-platform';
@@ -242,15 +241,13 @@ export function createMusicPlatform({ dataRoot, openDatabase, debug, tokenProvid
       cat: logCat,
       sub: logSub,
       event: 'request.start',
-      data: { platform, operation, params, candidate, expectedSession },
+      data: { platform, operation, params, candidate },
     });
     const action = Object.hasOwn(providers[platform], operation) ? providers[platform][operation] :
       Object.hasOwn(accounts.operations, operation) ? accounts.operations[operation] :
       Object.hasOwn(mutations.operations, operation) ? mutations.operations[operation] : undefined;
     if (typeof action !== 'function') fail('UNSUPPORTED');
     const controller = new AbortController(), session = sessions.get(platform);
-    if (expectedSession !== undefined && (expectedSession === null ? session !== undefined :
-      expectedSession.scope !== session?.scope || expectedSession.generation !== session?.generation)) fail('STALE_SESSION');
     const entry = { platform, operation, controller, session, committed: false, readback: null,
       candidate: candidate !== undefined,
       account: candidate === undefined ? session : candidate === null ? null :

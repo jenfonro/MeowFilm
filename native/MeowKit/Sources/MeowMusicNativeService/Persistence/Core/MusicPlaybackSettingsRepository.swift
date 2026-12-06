@@ -21,7 +21,7 @@ enum MusicPlaybackSettingsRepository {
         }
 
         let sourceExclusions = try db.query(
-            "SELECT exclusion_id,song_id,provider,platform,provider_name,title,artist,excluded_at_ms FROM music_source_exclusions WHERE scope=? ORDER BY position",
+            "SELECT exclusion_id,song_id,provider,platform,provider_name,title,artist,excluded_at_ms FROM music_source_exclusions WHERE scope=? AND source_key IS NULL ORDER BY position",
             [.text(scope)]
         ) { c in
             MusicSourceExclusionRecord(
@@ -31,7 +31,7 @@ enum MusicPlaybackSettingsRepository {
         }
 
         let recordingExclusions = try db.query(
-            "SELECT exclusion_id,song_id,provider,platform,provider_name,title,artist,source_key,excluded_at_ms FROM ios_music_recording_exclusions WHERE scope=? ORDER BY position",
+            "SELECT exclusion_id,song_id,provider,platform,provider_name,title,artist,source_key,excluded_at_ms FROM music_source_exclusions WHERE scope=? AND source_key IS NOT NULL ORDER BY position",
             [.text(scope)]
         ) { c in
             MusicRecordingExclusionRecord(
@@ -41,9 +41,9 @@ enum MusicPlaybackSettingsRepository {
         }
 
         let feedback = try db.query(
-            "SELECT platform,enabled,generation FROM ios_music_feedback_settings WHERE scope=? ORDER BY position,platform",
-            [.text(scope)]
-        ) { MusicFeedbackPlatformRecord(platform: try $0.text(0), enabled: try $0.bool(1), generation: try $0.integer(2)) }
+            "SELECT platform,enabled FROM music_feedback_platforms WHERE scope=? ORDER BY position,platform",
+            [.text("device")]
+        ) { MusicFeedbackPlatformRecord(platform: try $0.text(0), enabled: try $0.bool(1)) }
 
         let fmSelections = try db.query(
             "SELECT fm_scope,provider,mode,submode,rule_id,tab_tag_id FROM ios_music_fm_selections WHERE scope=? ORDER BY fm_scope",
@@ -113,7 +113,7 @@ enum MusicPlaybackSettingsRepository {
         }
 
         if previous == nil || previous?.sourceExclusions != next.sourceExclusions {
-            if previous == nil { try db.execute("DELETE FROM music_source_exclusions WHERE scope=?", [.text(scope)]) }
+            if previous == nil { try db.execute("DELETE FROM music_source_exclusions WHERE scope=? AND source_key IS NULL", [.text(scope)]) }
             let prevByID = Dictionary(uniqueKeysWithValues: (previous?.sourceExclusions ?? []).enumerated().map { ($1.id, (pos: $0, row: $1)) })
             let nextIDs = Set(next.sourceExclusions.map(\.id))
             for oldID in prevByID.keys where !nextIDs.contains(oldID) {
@@ -123,24 +123,24 @@ enum MusicPlaybackSettingsRepository {
                 if let old = prevByID[rec.id], old.pos == index, old.row == rec { continue }
                 try db.upsert(
                     "music_source_exclusions",
-                    columns: ["scope", "exclusion_id", "position", "song_id", "provider", "platform", "provider_name", "title", "artist", "excluded_at_ms"],
-                    values: [.text(scope), .text(rec.id), .integer(index), .text(rec.songID), .text(rec.provider), .text(rec.platform), .text(rec.providerName), .text(rec.title), .text(rec.artist), .integer(rec.excludedAtMs)],
+                    columns: ["scope", "exclusion_id", "position", "song_id", "provider", "platform", "provider_name", "title", "artist", "excluded_at_ms", "source_key"],
+                    values: [.text(scope), .text(rec.id), .integer(index), .text(rec.songID), .text(rec.provider), .text(rec.platform), .text(rec.providerName), .text(rec.title), .text(rec.artist), .integer(rec.excludedAtMs), .null],
                     key: ["scope", "exclusion_id"]
                 )
             }
         }
 
         if previous == nil || previous?.recordingExclusions != next.recordingExclusions {
-            if previous == nil { try db.execute("DELETE FROM ios_music_recording_exclusions WHERE scope=?", [.text(scope)]) }
+            if previous == nil { try db.execute("DELETE FROM music_source_exclusions WHERE scope=? AND source_key IS NOT NULL", [.text(scope)]) }
             let prevByID = Dictionary(uniqueKeysWithValues: (previous?.recordingExclusions ?? []).enumerated().map { ($1.id, (pos: $0, row: $1)) })
             let nextIDs = Set(next.recordingExclusions.map(\.id))
             for oldID in prevByID.keys where !nextIDs.contains(oldID) {
-                try db.execute("DELETE FROM ios_music_recording_exclusions WHERE scope=? AND exclusion_id=?", [.text(scope), .text(oldID)])
+                try db.execute("DELETE FROM music_source_exclusions WHERE scope=? AND exclusion_id=?", [.text(scope), .text(oldID)])
             }
             for (index, rec) in next.recordingExclusions.enumerated() {
                 if let old = prevByID[rec.id], old.pos == index, old.row == rec { continue }
                 try db.upsert(
-                    "ios_music_recording_exclusions",
+                    "music_source_exclusions",
                     columns: ["scope", "exclusion_id", "position", "song_id", "provider", "platform", "provider_name", "title", "artist", "source_key", "excluded_at_ms"],
                     values: [.text(scope), .text(rec.id), .integer(index), .text(rec.songID), .text(rec.provider), .text(rec.platform), .text(rec.providerName), .text(rec.title), .text(rec.artist), .text(rec.sourceKey), .integer(rec.excludedAtMs)],
                     key: ["scope", "exclusion_id"]
@@ -149,18 +149,18 @@ enum MusicPlaybackSettingsRepository {
         }
 
         if previous == nil || previous?.feedback != next.feedback {
-            if previous == nil { try db.execute("DELETE FROM ios_music_feedback_settings WHERE scope=?", [.text(scope)]) }
+            if previous == nil { try db.execute("DELETE FROM music_feedback_platforms WHERE scope=?", [.text("device")]) }
             let prevFeedback = Dictionary(uniqueKeysWithValues: (previous?.feedback ?? []).enumerated().map { ($1.platform, (pos: $0, row: $1)) })
             let nextPlatforms = Set(next.feedback.map(\.platform))
             for oldPlatform in prevFeedback.keys where !nextPlatforms.contains(oldPlatform) {
-                try db.execute("DELETE FROM ios_music_feedback_settings WHERE scope=? AND platform=?", [.text(scope), .text(oldPlatform)])
+                try db.execute("DELETE FROM music_feedback_platforms WHERE scope=? AND platform=?", [.text("device"), .text(oldPlatform)])
             }
             for (index, entry) in next.feedback.enumerated() {
                 if let old = prevFeedback[entry.platform], old.pos == index, old.row == entry { continue }
                 try db.upsert(
-                    "ios_music_feedback_settings",
-                    columns: ["scope", "platform", "enabled", "generation", "position"],
-                    values: [.text(scope), .text(entry.platform), .bool(entry.enabled), .integer(max(0, entry.generation)), .integer(index)],
+                    "music_feedback_platforms",
+                    columns: ["scope", "platform", "enabled", "position"],
+                    values: [.text("device"), .text(entry.platform), .bool(entry.enabled), .integer(index)],
                     key: ["scope", "platform"]
                 )
             }

@@ -6,7 +6,7 @@
 
 `MusicNativeApplication` 借用 App 的 `IRuntimeClient`，创建一个 `Platforms/MusicPlatformClient.cs`，绑定原生账号 session source。`MusicPlatformCatalog`、官方音频／歌词、账号 protocol、同步及反馈使用这个客户端，传业务 operation 和实际参数，不构造上游 HTTP。
 
-`ReadAsync` 取得当前会话后进入 `RequestAsync`；`Publish` 串行调用 `music.platform.session.update` 并要求真实 `published:true`。客户端携带 `expectedSession` 关联当前 scope／generation，读取取消和失效由 scope token 与实际 active task 跟踪。写请求由 Node 返回真实状态回执；丢失交换不冒充未发送。
+`ReadAsync` 取得当前会话后进入 `RequestAsync`；`Publish` 串行调用 `music.platform.session.update` 并要求真实 `published:true`。Node 请求使用当前已发布的 scope／userId／cookie 会话；读取取消和失效由 scope token 与实际 active task 跟踪。写请求由 Node 返回真实状态回执；丢失交换不冒充未发送。
 
 ## 文档与账号交接
 

@@ -17,8 +17,9 @@ internal static class MusicFeedbackSettingsStore
 
             var enabled = db.Query("""
                 SELECT platform
-                FROM windows_music_feedback_platforms
-                ORDER BY platform
+                FROM music_feedback_platforms
+                WHERE scope='device' AND enabled=1
+                ORDER BY position
                 """,
                 row => row.GetString(0)).ToArray();
 
@@ -36,12 +37,15 @@ internal static class MusicFeedbackSettingsStore
                 throw new StorageException(StorageError.Conflict);
 
             var nextSet = next.Enabled.ToHashSet(StringComparer.Ordinal);
-            foreach (string platform in new[] { "wy", "tx", "kg" })
+            string[] platforms = ["wy", "tx", "kg"];
+            for (int position = 0; position < platforms.Length; position++)
             {
-                if (nextSet.Contains(platform))
-                    db.Execute("INSERT OR IGNORE INTO windows_music_feedback_platforms(platform) VALUES($plat)", ("$plat", platform));
-                else
-                    db.Execute("DELETE FROM windows_music_feedback_platforms WHERE platform=$plat", ("$plat", platform));
+                string platform = platforms[position];
+                db.Execute("""
+                    INSERT INTO music_feedback_platforms(scope,platform,enabled,position)
+                    VALUES('device',$plat,$enabled,$position)
+                    ON CONFLICT(scope,platform) DO UPDATE SET enabled=excluded.enabled,position=excluded.position
+                    """, ("$plat", platform), ("$enabled", nextSet.Contains(platform)), ("$position", position));
             }
 
             return db.CommitRevision(Owner, expected);

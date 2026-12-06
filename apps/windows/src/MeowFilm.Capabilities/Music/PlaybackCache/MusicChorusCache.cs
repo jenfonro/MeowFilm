@@ -6,7 +6,7 @@ internal readonly record struct MusicChorusKey(string Scope, string Platform, st
 internal sealed class MusicChorusCache(IStorageDatabase database)
 {
     private const long Ttl = 30L * 86400000;
-    private const int MaximumEntries = 100;
+    private const int MaximumBytes = 1024 * 1024;
     private static long Now => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
     internal Task<(double Start, double End)?> ReadAsync(MusicChorusKey key, CancellationToken token) =>
@@ -20,51 +20,49 @@ internal sealed class MusicChorusCache(IStorageDatabase database)
         if (string.IsNullOrEmpty(key.Scope) || string.IsNullOrEmpty(key.Platform) || string.IsNullOrEmpty(key.NativeId) ||
             !double.IsFinite(key.RecordingDuration) || key.RecordingDuration <= 0)
             return null;
-        try
+        (double Start, double End)? Read(DatabaseSession db)
         {
-            (double Start, double End)? Read(DatabaseSession db)
-            {
-                long now = Now;
-                if (!db.TryQuerySingle("""
-                    SELECT expires_at_ms,start_sec,end_sec
-                    FROM cached_music_chorus
-                    WHERE scope=$scope AND platform=$platform AND native_id=$nid AND recording_duration=$dur
-                    """,
-                    row => (ExpiresAt: row.GetInt64(0), Start: row.GetDouble(1), End: row.GetDouble(2)),
-                    out var entry,
-                    ("$scope", key.Scope), ("$platform", key.Platform), ("$nid", key.NativeId), ("$dur", key.RecordingDuration)))
-                    return null;
-                if (entry.ExpiresAt <= now) return null;
-                return Fits(entry.Start, entry.End, key.RecordingDuration) ? (entry.Start, entry.End) : null;
-            }
-            if (point is not { } value) return await database.ReadAsync(Read, token).ConfigureAwait(false);
-            if (!Fits(value.Start, value.End, key.RecordingDuration)) return null;
-            return await database.WriteAsync(db =>
-            {
-                long now = Now;
-                db.Execute("""
-                    INSERT INTO cached_music_chorus(scope,platform,native_id,recording_duration,start_sec,end_sec,updated_at_ms,expires_at_ms)
-                    VALUES($scope,$platform,$nid,$dur,$start,$end,$at,$exp)
-                    ON CONFLICT(scope,platform,native_id,recording_duration) DO UPDATE SET
-                        start_sec=excluded.start_sec,
-                        end_sec=excluded.end_sec,
-                        updated_at_ms=excluded.updated_at_ms,
-                        expires_at_ms=excluded.expires_at_ms
-                    """,
-                    ("$scope", key.Scope), ("$platform", key.Platform), ("$nid", key.NativeId), ("$dur", key.RecordingDuration),
-                    ("$start", value.Start), ("$end", value.End), ("$at", now), ("$exp", now + Ttl));
-                db.Execute("DELETE FROM cached_music_chorus WHERE expires_at_ms<=$now",
-                    ("$now", now));
-                db.Execute("""
-                    DELETE FROM cached_music_chorus
-                    WHERE rowid IN (SELECT rowid FROM cached_music_chorus ORDER BY expires_at_ms DESC, rowid DESC LIMIT -1 OFFSET $limit)
-                    """,
-                    ("$limit", MaximumEntries));
-                return ((double Start, double End)?)value;
-            }, token).ConfigureAwait(false);
+            long now = Now;
+            if (!db.TryQuerySingle("""
+                SELECT expires_at_ms,start_sec,end_sec
+                FROM cached_music_chorus
+                WHERE scope=$scope AND platform=$platform AND native_id=$nid AND recording_duration=$dur
+                """,
+                row => (ExpiresAt: row.GetInt64(0), Start: row.GetDouble(1), End: row.GetDouble(2)),
+                out var entry,
+                ("$scope", key.Scope), ("$platform", key.Platform), ("$nid", key.NativeId), ("$dur", key.RecordingDuration)))
+                return null;
+            if (entry.ExpiresAt <= now) return null;
+            return Fits(entry.Start, entry.End, key.RecordingDuration) ? (entry.Start, entry.End) : null;
         }
-        catch (OperationCanceledException) { throw; }
-        catch (StorageException) { return null; }
+        if (point is not { } value) return await database.ReadSnapshotAsync(Read, token).ConfigureAwait(false);
+        if (!Fits(value.Start, value.End, key.RecordingDuration)) return null;
+        return await database.WriteAsync(db =>
+        {
+            long now = Now;
+            db.Execute("""
+                INSERT INTO cached_music_chorus(scope,platform,native_id,recording_duration,start_sec,end_sec,updated_at_ms,expires_at_ms)
+                VALUES($scope,$platform,$nid,$dur,$start,$end,$at,$exp)
+                ON CONFLICT(scope,platform,native_id,recording_duration) DO UPDATE SET
+                    start_sec=excluded.start_sec,
+                    end_sec=excluded.end_sec,
+                    updated_at_ms=excluded.updated_at_ms,
+                    expires_at_ms=excluded.expires_at_ms
+                """,
+                ("$scope", key.Scope), ("$platform", key.Platform), ("$nid", key.NativeId), ("$dur", key.RecordingDuration),
+                ("$start", value.Start), ("$end", value.End), ("$at", now), ("$exp", now + Ttl));
+            db.Execute("DELETE FROM cached_music_chorus WHERE expires_at_ms<=$now",
+                ("$now", now));
+            long total = db.Scalar<long>("SELECT coalesce(sum(64+length(CAST(scope AS BLOB))+length(CAST(platform AS BLOB))+length(CAST(native_id AS BLOB))),0) FROM cached_music_chorus");
+            foreach (var row in db.Query("SELECT rowid,64+length(CAST(scope AS BLOB))+length(CAST(platform AS BLOB))+length(CAST(native_id AS BLOB)) FROM cached_music_chorus ORDER BY updated_at_ms,rowid",
+                row => (Id: row.GetInt64(0), Bytes: row.GetInt64(1))))
+            {
+                if (total <= MaximumBytes) break;
+                db.Execute("DELETE FROM cached_music_chorus WHERE rowid=$id", ("$id", row.Id));
+                total -= row.Bytes;
+            }
+            return ((double Start, double End)?)value;
+        }, token).ConfigureAwait(false);
     }
 
     internal async Task ClearAsync(string? platform, CancellationToken token)
@@ -80,12 +78,12 @@ internal sealed class MusicChorusCache(IStorageDatabase database)
         }, token).ConfigureAwait(false);
     }
 
-    internal async Task<(int EntryCount, int MaximumEntries)> GetStatsAsync(CancellationToken token = default)
+    internal async Task<(int EntryCount, long StoredBytes, int MaximumBytes)> GetStatsAsync(CancellationToken token = default)
     {
-        int count = await database.ReadAsync(
-            db => db.Scalar<int>("SELECT count(*) FROM cached_music_chorus"),
-            token).ConfigureAwait(false);
-        return (count, MaximumEntries);
+        var stats = await database.ReadSnapshotAsync(db => db.Query(
+            "SELECT count(*),coalesce(sum(64+length(CAST(scope AS BLOB))+length(CAST(platform AS BLOB))+length(CAST(native_id AS BLOB))),0) FROM cached_music_chorus",
+            row => (Count: row.GetInt32(0), Bytes: row.GetInt64(1)))[0], token).ConfigureAwait(false);
+        return (stats.Count, stats.Bytes, MaximumBytes);
     }
 
     private static bool Fits(double start, double end, double duration) =>

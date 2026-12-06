@@ -44,10 +44,23 @@ CREATE TABLE music_source_exclusions (
     title TEXT NOT NULL DEFAULT '',
     artist TEXT NOT NULL DEFAULT '',
     excluded_at_ms INTEGER NOT NULL DEFAULT 0,
+    source_key TEXT,
+    CHECK (
+        (source_key IS NULL AND length(trim(provider)) > 0 AND length(trim(platform)) > 0)
+        OR (source_key IS NOT NULL AND length(trim(source_key)) > 0 AND length(trim(platform)) > 0)
+    ),
     PRIMARY KEY (scope, exclusion_id)
 ) STRICT;
 
 CREATE INDEX idx_music_source_exclusions_order ON music_source_exclusions(scope, position);
+
+CREATE TABLE music_feedback_platforms (
+    scope TEXT NOT NULL DEFAULT 'device',
+    platform TEXT NOT NULL CHECK (platform IN ('wy', 'tx', 'kg')),
+    enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+    position INTEGER NOT NULL DEFAULT 0 CHECK (position >= 0),
+    PRIMARY KEY (scope, platform)
+) STRICT;
 
 CREATE TABLE music_search_policy (
     scope TEXT PRIMARY KEY NOT NULL,

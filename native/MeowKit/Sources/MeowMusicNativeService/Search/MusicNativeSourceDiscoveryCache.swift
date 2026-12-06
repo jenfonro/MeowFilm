@@ -147,12 +147,7 @@ public actor MusicNativePersistentSourceDiscoveryCache {
     }
     public func persist(retaining songIDs: [String]) {
         let retained = Set(songIDs)
-        // Evict unretained songs from in-memory state as well as SQLite.
-        for id in Array(state.records.keys) where !retained.contains(id) {
-            state.records.removeValue(forKey: id)
-            loaded.remove(id)
-            dirty.remove(id)
-        }
+        // Temporary matches remain in the bounded session cache; only collected songs reach SQLite.
         let savedIDs = dirty.intersection(retained).filter { prepare($0) }
         let records = savedIDs.compactMap { id -> (songID: String, storedBytes: Int, platforms: [String: MusicSourceDiscoveryEntry])? in
             guard let platforms = state.records[id] else { return nil }
@@ -164,7 +159,9 @@ public actor MusicNativePersistentSourceDiscoveryCache {
                 try MusicSourceDiscoveryStore.persist(db, retained: retained, records: records,
                                                       maximumBytes: maximumBytes, nowMs: nowMs)
             }
-            dirty.subtract(savedIDs); dirty.formIntersection(state.records.keys)
+            dirty.subtract(savedIDs)
+            dirty.formUnion(Set(state.records.keys).subtracting(retained))
+            dirty.formIntersection(state.records.keys)
         } catch {
             DebugRuntime.logError(.storage, sub: "music.discoveryCache", event: "persist.error", error: error)
         }

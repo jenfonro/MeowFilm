@@ -591,7 +591,7 @@ public actor NativeMusicAccountService {
         publicationAuthorizations[platform] = authorization
         try await provider.publish(lease.credential,
             scope: nativeRecordScope(identity: token.identity, revision: lease.revision),
-            generation: revision, authorization: authorization)
+            authorization: authorization)
         try checkUpdate(token, platform: platform, own: own, revision: revision, binding: binding,
                         allowingTransition: allowingTransition)
     }

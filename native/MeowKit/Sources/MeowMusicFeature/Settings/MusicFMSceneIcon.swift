@@ -36,27 +36,18 @@ enum MusicFMSceneIcon {
     }
     private static func draw(_ code: String, in context: CGContext) {
         switch code {
-        case "NIGHT_EMO": NIGHT_EMO(in: context)
         case "EXERCISE": EXERCISE(in: context)
         case "SLEEP_HELP": SLEEP_HELP(in: context)
         case "RELAX": RELAX(in: context)
-        case "CHEERFUL": CHEERFUL(in: context)
-        case "LYRICAL": LYRICAL(in: context)
-        case "CURE": CURE(in: context)
         case "FOCUS": FOCUS(in: context)
         case "SWEET": SWEET(in: context)
         case "RHYTHM_BLUES": RHYTHM_BLUES(in: context)
-        case "RAINY": RAINY(in: context)
         case "GAMES": GAMES(in: context)
         case "RAP": RAP(in: context)
         case "K_POP": K_POP(in: context)
-        case "ORIGINAL_MUSICIAL": ORIGINAL_MUSICIAL(in: context)
         case "ELECTRONIC": ELECTRONIC(in: context)
         case "COMMUTE": COMMUTE(in: context)
-        case "TAKE_SHOWER": TAKE_SHOWER(in: context)
-        case "COFFEE_SHOP": COFFEE_SHOP(in: context)
         case "ROCK": ROCK(in: context)
-        case "INSPIRATIONAL": INSPIRATIONAL(in: context)
         case "CHINESE": CHINESE(in: context)
         case "ENGLISH": ENGLISH(in: context)
         case "YUEYU": YUEYU(in: context)
@@ -76,58 +67,8 @@ enum MusicFMSceneIcon {
         case "LATIN": LATIN(in: context)
         case "PUNK": PUNK(in: context)
         case "COUNTRY": COUNTRY(in: context)
-        case "MUSICAL": MUSICAL(in: context)
         case "YINGSHI": YINGSHI(in: context)
-        case "HOT_SONG": HOT_SONG(in: context)
         default: break
-        }
-    }
-    private static func HOT_SONG(in context: CGContext) {
-        let path = CGMutablePath()
-        path.move(to: .init(x: 18, y: 2))
-        path.addCurve(to: .init(x: 9, y: 15), control1: .init(x: 18, y: 8), control2: .init(x: 10, y: 9))
-        path.addLine(to: .init(x: 6, y: 11))
-        path.addCurve(to: .init(x: 5, y: 21), control1: .init(x: 4, y: 14), control2: .init(x: 3, y: 18))
-        path.addCurve(to: .init(x: 27, y: 21), control1: .init(x: 7, y: 33), control2: .init(x: 25, y: 33))
-        path.addCurve(to: .init(x: 18, y: 2), control1: .init(x: 30, y: 12), control2: .init(x: 21, y: 5))
-        path.closeSubpath()
-        path.move(to: .init(x: 16, y: 16))
-        path.addCurve(to: .init(x: 12, y: 23), control1: .init(x: 16, y: 19), control2: .init(x: 12, y: 20))
-        path.addCurve(to: .init(x: 21, y: 23), control1: .init(x: 12, y: 29), control2: .init(x: 21, y: 29))
-        path.addCurve(to: .init(x: 16, y: 16), control1: .init(x: 22, y: 20), control2: .init(x: 18, y: 18))
-        path.closeSubpath()
-        context.addPath(path); context.fillPath(using: .evenOdd)
-    }
-    private static func NIGHT_EMO(in context: CGContext) {
-        do {
-            let p = CGMutablePath()
-            p.addEllipse(in: .init(x: 19, y: 3, width: 6, height: 6))
-            context.addPath(p); context.fillPath(using: .winding)
-        }
-        do {
-            let p = CGMutablePath()
-            p.move(to: .init(x: 16, y: 9))
-            p.addCurve(to: .init(x: 7, y: 23), control1: .init(x: 11, y: 10), control2: .init(x: 7, y: 17))
-            p.addCurve(to: .init(x: 13, y: 27), control1: .init(x: 7, y: 27), control2: .init(x: 10, y: 29))
-            p.addLine(to: .init(x: 19, y: 20))
-            p.addLine(to: .init(x: 24, y: 28))
-            p.addCurve(to: .init(x: 25.84010303, y: 28.52030908), control1: .init(x: 24.44844053, y: 28.53466935), control2: .init(x: 25.17808097, y: 28.7409831))
-            p.addCurve(to: .init(x: 27, y: 27), control1: .init(x: 26.50212509, y: 28.29963506), control2: .init(x: 26.96204919, y: 27.6967998))
-            p.addLine(to: .init(x: 21, y: 17))
-            p.addCurve(to: .init(x: 19.61523743, y: 16.05857545), control1: .init(x: 20.69831605, y: 16.49876661), control2: .init(x: 20.19229736, y: 16.1547521))
-            p.addCurve(to: .init(x: 18, y: 16.5), control1: .init(x: 19.03817749, y: 15.96239879), control2: .init(x: 18.44793889, y: 16.12370375))
-            p.addLine(to: .init(x: 15, y: 19.5))
-            p.addLine(to: .init(x: 14, y: 15.5))
-            p.addLine(to: .init(x: 17, y: 11.5))
-            p.closeSubpath()
-            context.addPath(p); context.fillPath(using: .winding)
-        }
-        do {
-            let p = CGMutablePath()
-            p.move(to: .init(x: 17, y: 11))
-            p.addLine(to: .init(x: 21, y: 16))
-            p.addLine(to: .init(x: 26, y: 17))
-            context.addPath(p); context.setLineWidth(3); context.strokePath()
         }
     }
     private static func EXERCISE(in context: CGContext) {
@@ -202,92 +143,6 @@ enum MusicFMSceneIcon {
             context.addPath(p); context.setLineWidth(2.8); context.strokePath()
         }
     }
-    private static func CHEERFUL(in context: CGContext) {
-        do {
-            let p = CGMutablePath()
-            p.addEllipse(in: .init(x: 12, y: 3, width: 6, height: 6))
-            context.addPath(p); context.fillPath(using: .winding)
-        }
-        do {
-            let p = CGMutablePath()
-            p.move(to: .init(x: 16, y: 12))
-            p.addLine(to: .init(x: 14, y: 20))
-            p.addLine(to: .init(x: 23, y: 21))
-            p.addLine(to: .init(x: 18, y: 28))
-            p.move(to: .init(x: 14, y: 20))
-            p.addLine(to: .init(x: 6, y: 27))
-            p.move(to: .init(x: 16, y: 12))
-            p.addLine(to: .init(x: 9, y: 14))
-            p.addLine(to: .init(x: 4, y: 12))
-            p.move(to: .init(x: 16, y: 12))
-            p.addLine(to: .init(x: 22, y: 8))
-            p.addLine(to: .init(x: 25, y: 2))
-            context.addPath(p); context.setLineWidth(3.5); context.strokePath()
-        }
-    }
-    private static func LYRICAL(in context: CGContext) {
-        do {
-            let p = CGMutablePath()
-            p.addEllipse(in: .init(x: 9, y: 4, width: 6, height: 6))
-            context.addPath(p); context.fillPath(using: .winding)
-        }
-        do {
-            let p = CGMutablePath()
-            p.move(to: .init(x: 22, y: 6))
-            p.addCurve(to: .init(x: 22, y: 12), control1: .init(x: 18, y: 2), control2: .init(x: 15, y: 8))
-            p.addCurve(to: .init(x: 22, y: 6), control1: .init(x: 29, y: 8), control2: .init(x: 26, y: 2))
-            p.closeSubpath()
-            p.move(to: .init(x: 10, y: 12))
-            p.addCurve(to: .init(x: 9, y: 27), control1: .init(x: 8, y: 15), control2: .init(x: 8, y: 20))
-            p.addLine(to: .init(x: 13, y: 27))
-            p.addLine(to: .init(x: 13, y: 19))
-            p.addLine(to: .init(x: 17, y: 21))
-            p.addLine(to: .init(x: 17, y: 27))
-            p.addLine(to: .init(x: 26, y: 27))
-            p.addLine(to: .init(x: 26, y: 21))
-            p.addCurve(to: .init(x: 16, y: 16), control1: .init(x: 26, y: 17), control2: .init(x: 20, y: 14))
-            p.addLine(to: .init(x: 14, y: 12))
-            p.closeSubpath()
-            context.addPath(p); context.fillPath(using: .winding)
-        }
-        do {
-            let p = CGMutablePath()
-            p.move(to: .init(x: 8, y: 10))
-            p.addLine(to: .init(x: 5, y: 15))
-            p.addLine(to: .init(x: 6, y: 27))
-            context.addPath(p); context.setLineWidth(2.5); context.strokePath()
-        }
-    }
-    private static func CURE(in context: CGContext) {
-        do {
-            let p = CGMutablePath()
-            p.addEllipse(in: .init(x: 8, y: 4, width: 6, height: 6))
-            context.addPath(p); context.fillPath(using: .winding)
-        }
-        do {
-            let p = CGMutablePath()
-            p.addEllipse(in: .init(x: 18, y: 4, width: 6, height: 6))
-            context.addPath(p); context.fillPath(using: .winding)
-        }
-        do {
-            let p = CGMutablePath()
-            p.move(to: .init(x: 5, y: 27))
-            p.addLine(to: .init(x: 7, y: 16))
-            p.addQuadCurve(to: .init(x: 13, y: 14), control: .init(x: 8, y: 11))
-            p.addLine(to: .init(x: 18, y: 18))
-            p.addLine(to: .init(x: 24, y: 18))
-            p.move(to: .init(x: 27, y: 27))
-            p.addLine(to: .init(x: 25, y: 16))
-            p.addQuadCurve(to: .init(x: 19, y: 14), control: .init(x: 24, y: 11))
-            p.addLine(to: .init(x: 14, y: 18))
-            p.addLine(to: .init(x: 8, y: 18))
-            p.move(to: .init(x: 11, y: 21))
-            p.addLine(to: .init(x: 10, y: 27))
-            p.move(to: .init(x: 21, y: 21))
-            p.addLine(to: .init(x: 22, y: 27))
-            context.addPath(p); context.setLineWidth(3.5); context.strokePath()
-        }
-    }
     private static func FOCUS(in context: CGContext) {
         do {
             let p = CGMutablePath()
@@ -350,33 +205,6 @@ enum MusicFMSceneIcon {
             p.addCurve(to: .init(x: 14, y: 28), control1: .init(x: 6, y: 30), control2: .init(x: 11, y: 31))
             p.addLine(to: .init(x: 21, y: 20))
             p.addQuadCurve(to: .init(x: 28, y: 19), control: .init(x: 25, y: 16))
-            context.addPath(p); context.setLineWidth(2.5); context.strokePath()
-        }
-    }
-    private static func RAINY(in context: CGContext) {
-        do {
-            let p = CGMutablePath()
-            p.move(to: .init(x: 3, y: 17))
-            p.addCurve(to: .init(x: 16, y: 6), control1: .init(x: 4, y: 10), control2: .init(x: 9, y: 6))
-            p.addCurve(to: .init(x: 29, y: 17), control1: .init(x: 23, y: 6), control2: .init(x: 28, y: 10))
-            p.addCurve(to: .init(x: 21, y: 17), control1: .init(x: 26, y: 15), control2: .init(x: 24, y: 15))
-            p.addCurve(to: .init(x: 11, y: 17), control1: .init(x: 18, y: 15), control2: .init(x: 14, y: 15))
-            p.addCurve(to: .init(x: 3, y: 17), control1: .init(x: 8, y: 15), control2: .init(x: 6, y: 15))
-            p.closeSubpath()
-            context.addPath(p); context.fillPath(using: .winding)
-        }
-        do {
-            let p = CGMutablePath()
-            p.move(to: .init(x: 16, y: 6))
-            p.addLine(to: .init(x: 16, y: 25))
-            p.addCurve(to: .init(x: 12, y: 29), control1: .init(x: 16, y: 27.209139), control2: .init(x: 14.209139, y: 29))
-            p.addCurve(to: .init(x: 8, y: 25), control1: .init(x: 9.790861, y: 29), control2: .init(x: 8, y: 27.209139))
-            p.move(to: .init(x: 7, y: 3))
-            p.addLine(to: .init(x: 7, y: 5))
-            p.move(to: .init(x: 16, y: 1))
-            p.addLine(to: .init(x: 16, y: 3))
-            p.move(to: .init(x: 25, y: 3))
-            p.addLine(to: .init(x: 25, y: 5))
             context.addPath(p); context.setLineWidth(2.5); context.strokePath()
         }
     }
@@ -449,33 +277,6 @@ enum MusicFMSceneIcon {
             defer { context.restoreGState() }
             let local = context
             drawText("한", font: UIFont.systemFont(ofSize: 28, weight: .regular), centerX: 16, baseline: 26, in: local)
-        }
-    }
-    private static func ORIGINAL_MUSICIAL(in context: CGContext) {
-        do {
-            let p = CGMutablePath()
-            p.move(to: .init(x: 28, y: 16))
-            p.addCurve(to: .init(x: 16, y: 28), control1: .init(x: 28, y: 22.627417), control2: .init(x: 22.627417, y: 28))
-            p.addCurve(to: .init(x: 4, y: 16), control1: .init(x: 9.372583, y: 28), control2: .init(x: 4, y: 22.627417))
-            p.addCurve(to: .init(x: 16, y: 4), control1: .init(x: 4, y: 9.372583), control2: .init(x: 9.372583, y: 4))
-            p.addLine(to: .init(x: 16, y: 14))
-            p.closeSubpath()
-            p.move(to: .init(x: 16, y: 14))
-            p.addCurve(to: .init(x: 14, y: 16), control1: .init(x: 14.8954305, y: 14), control2: .init(x: 14, y: 14.8954305))
-            p.addCurve(to: .init(x: 16, y: 18), control1: .init(x: 14, y: 17.1045695), control2: .init(x: 14.8954305, y: 18))
-            p.addCurve(to: .init(x: 18, y: 16), control1: .init(x: 17.1045695, y: 18), control2: .init(x: 18, y: 17.1045695))
-            p.addCurve(to: .init(x: 16, y: 14), control1: .init(x: 18, y: 14.8954305), control2: .init(x: 17.1045695, y: 14))
-            p.closeSubpath()
-            context.addPath(p); context.fillPath(using: .evenOdd)
-        }
-        do {
-            let p = CGMutablePath()
-            p.move(to: .init(x: 19, y: 12))
-            p.addLine(to: .init(x: 24, y: 2))
-            p.addLine(to: .init(x: 30, y: 7))
-            p.addLine(to: .init(x: 19, y: 13))
-            p.closeSubpath()
-            context.addPath(p); context.fillPath(using: .winding)
         }
     }
     private static func ELECTRONIC(in context: CGContext) {
@@ -571,59 +372,6 @@ enum MusicFMSceneIcon {
             context.addPath(p); context.fillPath(using: .evenOdd)
         }
     }
-    private static func TAKE_SHOWER(in context: CGContext) {
-        do {
-            let p = CGMutablePath()
-            p.move(to: .init(x: 3, y: 16))
-            p.addLine(to: .init(x: 29, y: 16))
-            p.addLine(to: .init(x: 29, y: 21))
-            p.addCurve(to: .init(x: 23, y: 27), control1: .init(x: 29, y: 24.3137085), control2: .init(x: 26.3137085, y: 27))
-            p.addLine(to: .init(x: 9, y: 27))
-            p.addCurve(to: .init(x: 3, y: 21), control1: .init(x: 5.6862915, y: 27), control2: .init(x: 3, y: 24.3137085))
-            p.closeSubpath()
-            context.addPath(p); context.fillPath(using: .winding)
-        }
-        do {
-            let p = CGMutablePath()
-            p.move(to: .init(x: 2, y: 13))
-            p.addLine(to: .init(x: 30, y: 13))
-            p.move(to: .init(x: 8, y: 27))
-            p.addLine(to: .init(x: 8, y: 29))
-            p.move(to: .init(x: 24, y: 27))
-            p.addLine(to: .init(x: 24, y: 29))
-            p.move(to: .init(x: 22, y: 13))
-            p.addLine(to: .init(x: 22, y: 6))
-            p.addCurve(to: .init(x: 18, y: 2), control1: .init(x: 22, y: 3.790861), control2: .init(x: 20.209139, y: 2))
-            p.addCurve(to: .init(x: 14, y: 6), control1: .init(x: 15.790861, y: 2), control2: .init(x: 14, y: 3.790861))
-            p.addLine(to: .init(x: 14, y: 7))
-            context.addPath(p); context.setLineWidth(2.5); context.strokePath()
-        }
-    }
-    private static func COFFEE_SHOP(in context: CGContext) {
-        do {
-            let p = CGMutablePath()
-            p.move(to: .init(x: 3, y: 11))
-            p.addLine(to: .init(x: 23, y: 11))
-            p.addLine(to: .init(x: 23, y: 18))
-            p.addCurve(to: .init(x: 14, y: 27), control1: .init(x: 23, y: 22.97056275), control2: .init(x: 18.97056275, y: 27))
-            p.addCurve(to: .init(x: 5, y: 18), control1: .init(x: 9.02943725, y: 27), control2: .init(x: 5, y: 22.97056275))
-            p.closeSubpath()
-            context.addPath(p); context.fillPath(using: .winding)
-        }
-        do {
-            let p = CGMutablePath()
-            p.move(to: .init(x: 23, y: 12))
-            p.addLine(to: .init(x: 25, y: 12))
-            p.addCurve(to: .init(x: 30, y: 17), control1: .init(x: 27.76142375, y: 12), control2: .init(x: 30, y: 14.23857625))
-            p.addCurve(to: .init(x: 25, y: 22), control1: .init(x: 30, y: 19.76142375), control2: .init(x: 27.76142375, y: 22))
-            p.addLine(to: .init(x: 21, y: 22))
-            p.move(to: .init(x: 9, y: 29))
-            p.addLine(to: .init(x: 22, y: 29))
-            p.move(to: .init(x: 15, y: 11))
-            p.addLine(to: .init(x: 19, y: 3))
-            context.addPath(p); context.setLineWidth(2.5); context.strokePath()
-        }
-    }
     private static func ROCK(in context: CGContext) {
         do {
             let p = CGMutablePath()
@@ -654,40 +402,6 @@ enum MusicFMSceneIcon {
             p.addCurve(to: .init(x: 22, y: 15), control1: .init(x: 28, y: 14), control2: .init(x: 24, y: 12))
             p.addLine(to: .init(x: 17, y: 20))
             context.addPath(p); context.setLineWidth(2.3); context.strokePath()
-        }
-    }
-    private static func INSPIRATIONAL(in context: CGContext) {
-        do {
-            let p = CGMutablePath()
-            p.addEllipse(in: .init(x: 12, y: 3, width: 6, height: 6))
-            context.addPath(p); context.fillPath(using: .winding)
-        }
-        do {
-            let p = CGMutablePath()
-            p.move(to: .init(x: 15, y: 12))
-            p.addLine(to: .init(x: 10, y: 20))
-            p.addLine(to: .init(x: 20, y: 16))
-            p.addLine(to: .init(x: 23, y: 21))
-            p.move(to: .init(x: 10, y: 20))
-            p.addLine(to: .init(x: 5, y: 28))
-            p.move(to: .init(x: 15, y: 12))
-            p.addLine(to: .init(x: 22, y: 7))
-            p.addLine(to: .init(x: 27, y: 3))
-            p.move(to: .init(x: 13, y: 12))
-            p.addLine(to: .init(x: 7, y: 15))
-            p.addLine(to: .init(x: 5, y: 20))
-            context.addPath(p); context.setLineWidth(3); context.strokePath()
-        }
-        do {
-            let p = CGMutablePath()
-            p.move(to: .init(x: 17, y: 29))
-            p.addLine(to: .init(x: 29, y: 29))
-            p.addLine(to: .init(x: 29, y: 18))
-            p.addLine(to: .init(x: 23, y: 18))
-            p.addLine(to: .init(x: 23, y: 23))
-            p.addLine(to: .init(x: 17, y: 23))
-            p.closeSubpath()
-            context.addPath(p); context.fillPath(using: .winding)
         }
     }
     private static func CHINESE(in context: CGContext) {
@@ -1158,29 +872,6 @@ enum MusicFMSceneIcon {
             let p = CGMutablePath()
             p.move(to: .init(x: 2, y: 29))
             p.addLine(to: .init(x: 30, y: 29))
-            context.addPath(p); context.setLineWidth(2); context.strokePath()
-        }
-    }
-    private static func MUSICAL(in context: CGContext) {
-        do {
-            let p = CGMutablePath()
-            p.move(to: .init(x: 3, y: 6))
-            p.addQuadCurve(to: .init(x: 29, y: 6), control: .init(x: 16, y: 0))
-            p.addLine(to: .init(x: 29, y: 29))
-            p.addLine(to: .init(x: 25, y: 29))
-            p.addCurve(to: .init(x: 19, y: 13), control1: .init(x: 24, y: 21), control2: .init(x: 22, y: 18))
-            p.addCurve(to: .init(x: 25, y: 9), control1: .init(x: 22, y: 13), control2: .init(x: 24, y: 11))
-            p.addLine(to: .init(x: 7, y: 9))
-            p.addCurve(to: .init(x: 13, y: 13), control1: .init(x: 8, y: 11), control2: .init(x: 10, y: 13))
-            p.addCurve(to: .init(x: 7, y: 29), control1: .init(x: 10, y: 18), control2: .init(x: 8, y: 21))
-            p.addLine(to: .init(x: 3, y: 29))
-            p.closeSubpath()
-            context.addPath(p); context.fillPath(using: .winding)
-        }
-        do {
-            let p = CGMutablePath()
-            p.move(to: .init(x: 11, y: 29))
-            p.addLine(to: .init(x: 21, y: 29))
             context.addPath(p); context.setLineWidth(2); context.strokePath()
         }
     }

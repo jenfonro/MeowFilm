@@ -16,12 +16,10 @@ internal sealed partial class MusicAudioFileCache
         private string? publishedName;
         private string? leasedFinalName;
         private long length, received, visiblePrefix;
-        private int opened;
         private int readers;
         private bool bodyComplete, published, workFinished;
         internal bool KeepsFile { get { lock (bytesGate) return bodyComplete && (disposed == 0 || readers > 0); } }
         private Exception? failure;
-        internal bool Opened => Volatile.Read(ref opened) != 0;
         internal double BufferedFraction
         {
             get { lock (bytesGate) return published ? 1 : length > 0 ? (double)visiblePrefix / length : 0; }
@@ -89,6 +87,7 @@ internal sealed partial class MusicAudioFileCache
                 if (!bodyComplete && !SourceToken.IsCancellationRequested)
                     failure ??= new IOException(PlaybackError.HttpTruncated);
                 Available.TrySetResult(null); Ready.TrySetResult(null);
+                if (disposed != 0) Cancellation.Dispose();
             }
             Pulse();
             CleanupRetiredFile();
@@ -112,6 +111,7 @@ internal sealed partial class MusicAudioFileCache
             if (remove is not null)
             {
                 owner.UnregisterTemporary(Path.GetFileName(remove));
+                owner.ReleaseReservation(this);
                 try { if (File.Exists(remove)) File.Delete(remove); }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
             }

@@ -256,6 +256,18 @@ public sealed class MusicLibraryDatabase : IAsyncDisposable
         return database.ReadSnapshot(db => MusicSongStore.LoadSongsBatch(db, ids));
     }
 
+    public Dictionary<string, MusicSongRecord> FindSourceSongs(IReadOnlyList<MusicSongSourceRecord> sources)
+    {
+        Check();
+        return database.ReadSnapshot(db => MusicSongStore.FindSourceSongsBatch(db, sources));
+    }
+
+    internal Task<IReadOnlySet<string>> ReadCollectedSongIdsAsync(IReadOnlyList<string> ids, CancellationToken token)
+    {
+        Check();
+        return database.ReadSnapshotAsync(db => (IReadOnlySet<string>)MusicSongStore.ReadCollectedSongIds(db, ids), token);
+    }
+
     public bool ContainsSong(string id) =>
         Read(db => db.Scalar<long>("SELECT count(*) FROM music_songs WHERE song_id=$id", ("$id", id)) != 0);
 

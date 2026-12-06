@@ -160,7 +160,9 @@ public sealed partial class MusicLibraryOwner
         var platforms = MetadataOrder(policy);
         var enabled = policy.Enabled.ToHashSet(StringComparer.Ordinal);
         var ids = new List<string>();
-        foreach (var song in input)
+        var batch = input.ToArray();
+        doc.Songs.PrimeSourceSongs(batch.SelectMany(song => song.Sources).ToArray());
+        foreach (var song in batch)
         {
             var incoming = NativeMusicSong.Normalize(song);
             string? existing = doc.Songs.Find(incoming);

@@ -15,7 +15,6 @@ public actor MusicPlatformClient {
     }
     private var publications: [String: Publication] = [:]
     private var publicationOrder: [String: UUID] = [:]
-    private var sessions: [String: RuntimeValue] = [:]
     private var work: [UUID: (task: Task<RuntimeValue, Error>, writing: Bool)] = [:]
     private var closed = false
     private var shuttingDown = false
@@ -59,7 +58,6 @@ public actor MusicPlatformClient {
     public func publish(platform: String, session: RuntimeValue?,
                         authorize: (@Sendable () throws -> Void)? = nil) async throws {
         if session == nil, closed || connection?.isClosed == true {
-            sessions.removeValue(forKey: platform)
             return
         }
         guard !closed, !shuttingDown || session == nil else { throw MusicServiceError.closed }
@@ -74,7 +72,6 @@ public actor MusicPlatformClient {
             // There is no remote session to retire before this borrower has
             // ever connected. Closing an unused owner must not launch Node.
             if session == nil, connection == nil, connecting == nil {
-                sessions.removeValue(forKey: platform)
                 return
             }
             let runtime = try await runtime()
@@ -86,7 +83,6 @@ public actor MusicPlatformClient {
             }
             try authorization.check()
             guard publicationOrder[platform] == order, !closed else { throw MusicServiceError.staleResult }
-            sessions[platform] = session
         }
         publications[platform] = .init(task: task, authorization: authorization)
         do { try await task.value }
@@ -116,11 +112,6 @@ public actor MusicPlatformClient {
                 "platform": .string(platform), "operation": .string(operation), "params": .object(parameters)
             ]
             if let candidate { fields["candidate"] = candidate }
-            else if let session = sessions[platform] {
-                fields["expectedSession"] = .object([
-                    "scope": session[music: "scope"], "generation": session[music: "generation"]
-                ])
-            } else { fields["expectedSession"] = .null }
             let id = UUID(), payload = RuntimeValue.object(fields)
             // This operation waits for the existing token owner's 45s worker.
             // It is not an extension of ordinary platform-request budgets.
@@ -253,7 +244,7 @@ public actor MusicPlatformClient {
             prepareSession = nil
             for entry in running { _ = await entry.task.result }
             for publication in publications.values { _ = await publication.task.result }
-            sessions.removeAll(); publications.removeAll()
+            publications.removeAll()
             try result.get()
         }
         closing = task

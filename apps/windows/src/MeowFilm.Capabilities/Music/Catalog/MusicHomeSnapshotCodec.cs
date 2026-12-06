@@ -13,37 +13,30 @@ internal static class MusicHomeSnapshotCodec
         Func<string, MusicSongRecord?> song,
         CancellationToken token = default)
     {
-        try
-        {
-            var record = await store.ReadRecordAsync(token).ConfigureAwait(false);
-            if (record is null) return null;
+        var record = await store.ReadRecordAsync(token).ConfigureAwait(false);
+        if (record is null) return null;
 
-            var songCache = new Dictionary<string, SongRow?>(StringComparer.Ordinal);
-            SongRow? ResolveSong(string? songId)
-            {
-                if (songId is not { Length: > 0 }) return null;
-                token.ThrowIfCancellationRequested();
-                if (!songCache.TryGetValue(songId, out var resolved))
-                {
-                    var rec = song(songId);
-                    resolved = rec is not null ? SongRow.FromRecord(rec) : null;
-                    songCache[songId] = resolved;
-                }
-                return resolved;
-            }
-
-            var pages = new MusicCatalogSection[record.Pages.Count][];
-            for (int i = 0; i < record.Pages.Count; i++)
-            {
-                token.ThrowIfCancellationRequested();
-                pages[i] = ProjectPage(record.Pages[i], ResolveSong);
-            }
-            return new MusicHomeSnapshot(record.Platform, pages);
-        }
-        catch (Exception error) when (error is JsonException or FormatException or InvalidOperationException)
+        var songCache = new Dictionary<string, SongRow?>(StringComparer.Ordinal);
+        SongRow? ResolveSong(string? songId)
         {
-            return null;
+            if (songId is not { Length: > 0 }) return null;
+            token.ThrowIfCancellationRequested();
+            if (!songCache.TryGetValue(songId, out var resolved))
+            {
+                var rec = song(songId);
+                resolved = rec is not null ? SongRow.FromRecord(rec) : null;
+                songCache[songId] = resolved;
+            }
+            return resolved;
         }
+
+        var pages = new MusicCatalogSection[record.Pages.Count][];
+        for (int i = 0; i < record.Pages.Count; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            pages[i] = ProjectPage(record.Pages[i], ResolveSong);
+        }
+        return new MusicHomeSnapshot(record.Platform, pages);
     }
 
     internal static async Task SaveAsync(
@@ -52,12 +45,8 @@ internal static class MusicHomeSnapshotCodec
         CancellationToken token = default)
     {
         if (snapshot.Platform is not ("wy" or "kg") || snapshot.Pages.Length == 0) return;
-        try
-        {
-            var parsed = ToRecord(snapshot, token);
-            await store.SaveRecordAsync(parsed, token).ConfigureAwait(false);
-        }
-        catch (Exception error) when (error is JsonException or FormatException or InvalidOperationException) { }
+        var parsed = ToRecord(snapshot, token);
+        await store.SaveRecordAsync(parsed, token).ConfigureAwait(false);
     }
 
     private static MusicCatalogSection[] ProjectPage(HomePageRecord page, Func<string?, SongRow?> resolveSong)
@@ -66,39 +55,40 @@ internal static class MusicHomeSnapshotCodec
         var sections = new List<MusicCatalogSection>(page.Sections.Count);
         foreach (var sec in page.Sections)
         {
-            if (sec.HiddenOnly)
+            if (sec.HiddenOnly) continue;
+            try
             {
-                sections.Add(new MusicCatalogSection("", []));
-                continue;
+                var heading = sec.Title ?? "";
+                var tabs = sec.Tabs.Select(tab => new MusicCatalogTab(
+                    tab.Id ?? "",
+                    tab.Name ?? "",
+                    ProjectCards(tab.Items, platform, resolveSong))).ToArray();
+                MusicCatalogCard? sectionAction = null;
+                if (sec.Action is { } act)
+                {
+                    var actionEl = ActionToElement(act);
+                    sectionAction = new MusicCatalogCard(
+                        "", heading, "", "", act.Type ?? "", platform,
+                        ActionId: ActionId(act),
+                        Action: actionEl,
+                        Locator: act.Locator is { } loc ? LocatorToElement(loc) : null,
+                        PageCode: act.Channel?.PageCode ?? "",
+                        ChannelKind: act.Channel?.ChannelKind ?? "",
+                        RequiresAccount: sec.RequiresAccount ?? false);
+                }
+                sections.Add(new MusicCatalogSection(
+                    heading,
+                    ProjectCards(sec.Items, platform, resolveSong),
+                    sec.Id ?? "",
+                    sec.Type ?? "",
+                    Action: sectionAction,
+                    Layout: sec.Layout ?? "",
+                    Tabs: tabs,
+                    SelectedTab: sec.SelectedTab ?? "",
+                    ErrorCode: sec.ErrorCode ?? ""));
             }
-            var heading = sec.Title ?? "";
-            var tabs = sec.Tabs.Select(tab => new MusicCatalogTab(
-                tab.Id ?? "",
-                tab.Name ?? "",
-                ProjectCards(tab.Items, platform, resolveSong))).ToArray();
-            MusicCatalogCard? sectionAction = null;
-            if (sec.Action is { } act)
-            {
-                var actionEl = ActionToElement(act);
-                sectionAction = new MusicCatalogCard(
-                    "", heading, "", "", act.Type ?? "", platform,
-                    ActionId: ActionId(act),
-                    Action: actionEl,
-                    Locator: act.Locator is { } loc ? LocatorToElement(loc) : null,
-                    PageCode: act.Channel?.PageCode ?? "",
-                    ChannelKind: act.Channel?.ChannelKind ?? "",
-                    RequiresAccount: sec.RequiresAccount ?? false);
-            }
-            sections.Add(new MusicCatalogSection(
-                heading,
-                ProjectCards(sec.Items, platform, resolveSong),
-                sec.Id ?? "",
-                sec.Type ?? "",
-                Action: sectionAction,
-                Layout: sec.Layout ?? "",
-                Tabs: tabs,
-                SelectedTab: sec.SelectedTab ?? "",
-                ErrorCode: sec.ErrorCode ?? ""));
+            catch (Exception error) when (error is JsonException or FormatException or InvalidOperationException)
+            { /* This section is a cache miss; unrelated sections remain usable. */ }
         }
         return sections.ToArray();
     }
@@ -109,17 +99,19 @@ internal static class MusicHomeSnapshotCodec
         Func<string?, SongRow?> resolveSong)
     {
         if (cards is not { Count: > 0 }) return [];
-        var result = new MusicCatalogCard[cards.Count];
-        for (int i = 0; i < cards.Count; i++)
-            result[i] = ProjectCard(cards[i], platform, resolveSong);
-        return result;
+        var result = new List<MusicCatalogCard>(cards.Count);
+        foreach (var card in cards)
+        {
+            if (card.HiddenOnly || card.Display == false) continue;
+            try { result.Add(ProjectCard(card, platform, resolveSong)); }
+            catch (Exception error) when (error is JsonException or FormatException or InvalidOperationException)
+            { /* This card is a cache miss; unrelated cards remain usable. */ }
+        }
+        return result.ToArray();
     }
 
     private static MusicCatalogCard ProjectCard(HomeCardRecord c, string platform, Func<string?, SongRow?> resolveSong)
     {
-        if (c.HiddenOnly)
-            return new MusicCatalogCard("", "", "", "", "", platform, Display: false, UsesSongDisplay: false);
-
         var action = c.Action;
         var locator = c.Locator ?? action?.Locator;
         MusicRankPreview[] previews = c.Previews is { Count: > 0 } list
@@ -195,12 +187,12 @@ internal static class MusicHomeSnapshotCodec
             var sections = new List<HomeSectionRecord>(page.Length);
             foreach (var sec in page)
             {
-                var items = sec.Items.Select(ToCardRecord).ToList();
+                var items = sec.Items.Where(card => card.Display).Select(ToCardRecord).ToList();
                 var tabs = sec.Tabs is { Count: > 0 }
                     ? sec.Tabs.Select(tab => new HomeTabRecord(
                         NullIfEmpty(tab.Id),
                         NullIfEmpty(tab.Title),
-                        tab.Items.Select(ToCardRecord).ToList())).ToList()
+                        tab.Items.Where(card => card.Display).Select(ToCardRecord).ToList())).ToList()
                     : new List<HomeTabRecord>();
                 sections.Add(new HomeSectionRecord(
                     HiddenOnly: false,
@@ -222,9 +214,6 @@ internal static class MusicHomeSnapshotCodec
 
     private static HomeCardRecord ToCardRecord(MusicCatalogCard card)
     {
-        if (!card.Display)
-            return new HomeCardRecord(true, Display: false);
-
         string? presentation = card.Presentation switch
         {
             MusicCatalogEntryPresentation.Preview => "preview",

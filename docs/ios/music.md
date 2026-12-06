@@ -136,7 +136,7 @@
 
 `NativeMusicService` 通过 `MusicNativeLibraryDatabase` 借用 App 的永久 `SQLiteDatabase`（Application Support 下 `meowfilm/storage-v1/meowfilm-data.sqlite3`），可重建缓存（首页快照、来源发现、展示资源、音频缓存、调色板、高潮缓存）使用物理分离的缓存库 `meowfilm/storage-v1/meowfilm-cache.sqlite3`。Swift（`MeowStorage`）与内嵌 Node 的 `MeowStorageNative.framework` 同时链接锁定的 `MeowSQLite.framework`；不使用系统 sqlite3。`music_songs` 保存类型化单曲资料及统一录音匹配键 `match_key`，`music_song_sources` 与子关系保存唯一 sourceKey、永久歌曲归属、原有顺序和来源 musicInfo，`music_play_contexts` 对队列、历史与相似推荐的播放上下文做内容寻址去重。已登记来源先查唯一来源索引，只有未知来源才按既定录音算法查候选；永久 UUID、酷狗变体、固定基准时长和来源不重绑规则不变。
 
-library／queue／history／playback／feedback／fmSelections／catalogSource 控制状态分别保存在永久库的纯强类型关系中（全服务链路零 `MJ`、零整区文档翻译壳、零写入前整表回读 Diff；播放反馈设置、FM 选择、录音排除与译文/位置状态分别落至 `ios_music_feedback_settings`、`ios_music_fm_selections`、`ios_music_recording_exclusions` 与 `ios_music_playback_state`），不存控制 JSON。歌曲、来源、实际变化的控制关系与纯整数 `owner_revisions` CAS 进入同一短 SQLite WAL 事务。只读与重复采用不写行，不重建全库索引；K 条资料变化只读取／验证／维护相关记录。显式整库封面策略重选才枚举歌曲。候选只在本事务内可见，失败或提交前取消由 SQLite WAL 事务天然回滚。
+library／queue／history／playback／feedback／fmSelections／catalogSource 控制状态分别保存在永久库的纯强类型关系中（全服务链路零 `MJ`、零整区文档翻译壳、零写入前整表回读 Diff；播放反馈设置、FM 选择、录音排除与译文/位置状态分别落至 `music_feedback_platforms`、`ios_music_fm_selections`、`music_source_exclusions`（`source_key` 定位录音）与 `ios_music_playback_state`），不存控制 JSON。歌曲、来源、实际变化的控制关系与纯整数 `owner_revisions` CAS 进入同一短 SQLite WAL 事务。只读与重复采用不写行，不重建全库索引；K 条资料变化只读取／验证／维护相关记录。显式整库封面策略重选才枚举歌曲。候选只在本事务内可见，失败或提交前取消由 SQLite WAL 事务天然回滚。
 
 队列条目持久为 `{id,songId,context_id}`，播放历史和集合也保存永久引用。`repositoryTracks(songIDs:)` 与返回 `AsyncStream<Set<String>>` 的 `songChanges()` 供当前播放器、历史、集合、浏览和搜索按当前引用的交集更新；单批缓冲合并未消费 ID，不遗漏较早更新。`MusicCollectionMembershipServing` 只读取集合引用并以捕获的 revision 提交成员增删，收藏状态不持有完整歌曲资料。实际事务提交后才发布变化，资料更新不修改 queue revision 或媒体位置。文件和 WAL 由 SQLite 管理，永久库采用 WAL / FULL synchronous / foreign_keys，缓存库采用 WAL / NORMAL synchronous / foreign_keys；音乐 owner 排空后释放借用，App 在全部 owner 和 Node 排空后关闭双库。
 
@@ -182,15 +182,15 @@ library／queue／history／playback／feedback／fmSelections／catalogSource �
 
 平台编码、传输及精确文件 ACK 由共同 Node `feedback.upload` 与 `playback-log.mjs` 执行，规则见[真实播放反馈](../common/music/playback-feedback.md)。`MusicNodeAccountProvider` 接收中性 events，不保留 Swift NCBL／Zstd／平台 HTTP 实现。只有真实 confirmed 回执算确认；notSent、rejected 和 unknown 分别处理，不从页面取消或普通网络异常推断回滚。
 
-`NativeMusicAccountService` 持有 `MusicNeteaseFeedbackOutbox`，由 `MeowfilmResources` 从持久 documents 根注入独立 `music.platform.feedback-events.v1`，单文档 key 为 `music.platform-playback-pending`。该安全待发不与 URL／展示缓存共用文档，只读写当前格式，不读取或导入历史队列。不按事件数量截断；继续保留 7 天时效，并清除没有起始确认或待发起始事件的结束事件。
+`NativeMusicAccountService` 持有 `MusicNeteaseFeedbackOutbox`，借用 App 永久 SQLite 数据库并独占 `ios_music_feedback_outbox` 关系。该安全待发与 URL／展示缓存分库，只读写当前格式，不读取或导入历史队列。不按事件数量截断；继续保留 7 天时效，并清除没有起始确认或待发起始事件的结束事件。
 
-持久项只保存必要事实、原时间、原账号 scope 和同意代次，不保存 Cookie、token、媒体 URL 或 live proof。发送前先写 inflight，start 确认后才发 end；未知 start 及依赖 end 不重放。只有 Node 明确 notSent 才恢复安全 pending，坏 ACK、取消及已发送未知不自动重试。
+持久项存于 `ios_music_feedback_outbox`，只保存必要事实、原时间与原账号 scope，不保存 Cookie、token、媒体 URL 或 live proof。发送前先写 inflight，start 确认后才发 end；未知 start 及依赖 end 不重放。只有 Node 明确 notSent 才恢复安全 pending，坏 ACK、取消及已发送未知不自动重试。
 
 设置撤销、登出和换号取消并清相应授权；正常关闭保留安全未发，真实物理 cleanup 仍由账号／反馈 owner 收束。Node 配方、原生 owner、Feature 与实际媒体需分别在真实运行与 `--debug` 模式下取得证据，不能推断真实排行或推荐效果。
 
 ## 平台客户端上下文
 
-`MeowfilmResources`／`MeowfilmAssembly` 注入一个 actor `MusicPlatformClient`。客户端经 `.musicPlatform` 调共同 `request/session.update`，以 `expectedSession` 关联当前授权，原生账号安全保存后发布。旧 Swift 分平台 HTTP、Clients／Transport、客户端设备文档和专有 crypto 已由共同 Node 配方替代。
+`MeowfilmResources`／`MeowfilmAssembly` 注入一个 actor `MusicPlatformClient`。客户端经 `.musicPlatform` 调共同 `request/session.update`，请求使用当前已发布的 scope／userId／cookie 会话，原生账号安全保存后发布。旧 Swift 分平台 HTTP、Clients／Transport、客户端设备文档和专有 crypto 已由共同 Node 配方替代。
 
 Node 保管匿名设备及 prepare；Swift 账号 owner 保留明文 SQLite typed fields、credential lease 与最终撤销。候选认证和外部文件经当前 Node account ports 交接。实际 publication／close 仍等待物理工作，不把页面取消当作写回滚；账号并发收口与真实登录流程需在 `--debug` 与实网运行中分别验证。
 
@@ -216,9 +216,9 @@ Node 保管匿名设备及 prepare；Swift 账号 owner 保留明文 SQLite type
 
 `MusicNativeAccountURLCache` 是可重建的地址缓存：单条不可解码或过期只导致该项未命中，健康兄弟继续可读；坏文档不把后续健康写入永久禁用。磁盘读写失败仍不冒充持久成功，缓存内当前可用地址可继续服务播放。账号 scope、实际媒体 URL、期限与迟到失败不能淘汰新地址的判断保持在各自消费处。
 
-`NativeMusicAudioFileCache.preparePlayback` 继续提供从起点增长的顺序文件，受控音频字节输入的读取／seek 不改变下载位置，并通过 Active Read Lease 在播放持有期间延后回收删除，确保在播音频不被淘汰或清理打断。音频本身沿原 256 MiB／30 天预算，由 `MeowfilmAssembly` 独占关闭生命周期；账号切换／登出同步清理官方音频、URL、高潮与首页快照缓存。实际播放调用展示资源续期；单音频淘汰不删共享图／健康歌词，显式音乐缓存清理覆盖全部可重建音乐缓存域。音乐业务文档不设人为字节配额，CAS 保留。
+`NativeMusicAudioFileCache.preparePlayback` 继续提供从起点增长的顺序文件，受控音频字节输入的读取／seek 不改变下载位置，并通过 Active Read Lease 在播放持有期间延后回收删除，确保在播音频不被淘汰或清理打断。未完结的 `.part` 下载属于流式媒体长连接：暂停保持下载，切歌／换源立即关闭并清理未完成流。音频本身沿原 256 MiB／30 天预算，由 `MeowfilmAssembly` 独占关闭生命周期；账号切换／登出同步清理官方音频、URL、高潮与首页快照缓存。实际播放调用展示资源续期；单音频淘汰不删共享图／健康歌词，显式音乐缓存清理覆盖在线歌词、音频等可重建音乐缓存，保留全局图片字节、索引与三域内存图片缓存。音乐业务文档不设人为字节配额，CAS 保留。
 
-播放与缓存完整解码共用[独立音乐核心](music-audio-core.md)。缓存检查保留源结构、AudioFile 元数据及每个编码包的完整性核对，再由同一 FFmpeg decoder 消耗全部 PCM 至实际 EOF；不创建输出，不把重采样后的 float 精度冒充源位深。
+播放与缓存完整解码共用[独立音乐核心](music-audio-core.md)。`NativeMusicAudioCacheInspector` 保留源结构、AudioFile 元数据及每个编码包的完整性核对，再调用 `AudioDecoder.validateToEOF()` 消耗全部 PCM 至实际 EOF，将真实 `decodedSourceFrames` 保存为 `ios_music_audio_files.decoded_frames`；损坏或截断文件拒绝转正为 `.audio`。校验不创建输出，不把重采样后的 float 精度冒充源位深。
 
 音频文件缓存与统一图片目录均位于应用数据根 `resources-v1/` 下（音频为 `resources-v1/music-audio`，统一图片为 `resources-v1/artwork`），目录与缓存文件均设置 `isExcludedFromBackup = true`（不进 iCloud 备份），采用同目录临时文件写入 `fsync` 后原子 `rename` 发布，启动时自动清扫未完成临时文件与孤立残留；HTTP 缓存传输接受合法 HTTP／HTTPS 媒体地址并在重定向中保留调用方请求头（不硬编码窄域名白名单或强制 HTTPS），同时保留单文件 256 MiB 上限与真实 EOF 核对。
 

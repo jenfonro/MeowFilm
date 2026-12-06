@@ -12,7 +12,7 @@
 
 ## 当前账号关系
 
-`MusicAccountRepository`（位于 `MeowFilm.Capabilities/Music/Accounts/Storage/`）直接通过强类型 SQL 读写永久数据库 `meowfilm-data.sqlite3` 中的 `windows_music_accounts` 表。每个平台一行，当前账号命令选择 `wy`、`tx`、`kg`；字段包括单调递增的 `generation` 以及成组可空的 `cookie`、`scope`、`validated_at_ms` 与关联资料列（登出后保留 `generation`、置空凭据与资料，由表级 `CHECK` 约束保护）。凭据为明文类型字段，匿名平台设备状态由 Node owner 管理。
+`MusicAccountRepository`（位于 `MeowFilm.Capabilities/Music/Accounts/Storage/`）直接通过强类型 SQL 读写永久数据库 `meowfilm-data.sqlite3` 中的 `music_accounts` 表。每个平台一行，当前账号命令选择 `wy`、`tx`、`kg`；字段包括单调递增的 `generation` 以及成组可空的 `cookie`、`scope`、`validated_at_ms` 与关联资料列（登出后保留 `generation`、置空凭据与资料，由表级 `CHECK` 约束保护）。凭据为明文类型字段，匿名平台设备状态由 Node owner 管理。
 
 常规读取只投影所请求平台；列表读取当前三个槽位。仓库层直接映射强类型 `StoredAccount` / `AccountSnapshot` 领域模型（配 `MusicAccountProfile`），不经 JSON 文档中转；数据库并发由 `StorageRevision` 与事务 CAS 核对。缺少账号表示未登录，损坏字段或当前 schema 错误明确失败，不回退旧数据、不自动重置。
 

@@ -1,103 +1,76 @@
 using System.Text;
 using MeowFilm.Capabilities.Library;
-using MeowFilm.Core.Debug;
 using MeowFilm.Platform.Storage;
 
 namespace MeowFilm.Capabilities.PlaybackCache;
 
 /// <summary>
 /// Private resolution candidates and confirmed playback history, never library or download data.
-/// Unreadable or unusable cached values are misses; persistence is optional.
+/// Unusable cached values are misses; storage failures propagate to the caller.
 /// </summary>
 internal sealed class MusicSourceCache(IStorageDatabase database)
 {
     internal const long HistoryTtl = 30L * 86400000;
-    private const int MaximumBytes = 1024 * 1024, MaximumScopes = 4;
-    private readonly object gate = new();
-    private readonly Dictionary<(string Scope, string Song), int> pendingInvalidations = [];
+    private const int MaximumBytes = 1024 * 1024;
 
     private static long Now => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
     internal async Task<PlaybackSourceEntry?> ReadAsync(string scope, string song, string signature, CancellationToken token)
     {
         if (string.IsNullOrEmpty(scope) || string.IsNullOrEmpty(song) || string.IsNullOrEmpty(signature)) return null;
-        try
+        return await database.ReadSnapshotAsync(db =>
         {
-            return await database.ReadSnapshotAsync(db =>
-            {
-                long now = Now;
-                var entry = PlaybackSourceCacheStore.ReadEntry(db, scope, song, "urls");
-                if (entry is null || entry.At <= now - HistoryTtl || entry.Until <= now)
-                    return null;
-                lock (gate)
-                {
-                    if (pendingInvalidations.ContainsKey((scope, song)))
-                        return null;
-                }
-                if (entry.Signature != signature ||
-                    !Uri.TryCreate(entry.Url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https") ||
-                    entry.ExpiresAt is { } expiry && expiry <= now + 10000)
-                    return null;
-                return entry.Until > now ? entry : null;
-            }, token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) { throw; }
-        catch (StorageException) { return null; }
+            long now = Now;
+            var entry = PlaybackSourceCacheStore.ReadEntry(db, scope, song, "urls");
+            if (entry is null || entry.At <= now - HistoryTtl || entry.Until <= now)
+                return null;
+            if (entry.Signature != signature ||
+                !Uri.TryCreate(entry.Url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https") ||
+                entry.ExpiresAt is { } expiry && expiry <= now + 10000)
+                return null;
+            return entry.Until > now ? entry : null;
+        }, token).ConfigureAwait(false);
     }
 
     internal async Task<PlaybackSourceEntry?> ReadHistoryAsync(string scope, string song, string policy, string request,
         long generation, CancellationToken token)
     {
+        _ = generation; // Retained for native caller compatibility; scope owns account isolation.
         if (string.IsNullOrEmpty(scope) || string.IsNullOrEmpty(song) || string.IsNullOrEmpty(policy) ||
-            string.IsNullOrEmpty(request) || generation <= 0)
+            string.IsNullOrEmpty(request))
             return null;
-        try
+        return await database.ReadSnapshotAsync(db =>
         {
-            return await database.ReadSnapshotAsync(db =>
-            {
-                long now = Now;
-                var entry = PlaybackSourceCacheStore.ReadEntry(db, scope, song, "pointers");
-                if (entry is null || entry.At <= now - HistoryTtl)
-                    return null;
-                if (entry.QualityPolicySignature != policy ||
-                    entry.RequestedQuality != request ||
-                    entry.Generation != generation ||
-                    entry.Recording is null ||
-                    string.IsNullOrEmpty(entry.Platform) ||
-                    string.IsNullOrEmpty(entry.SourceKey))
-                    return null;
-                return entry;
-            }, token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) { throw; }
-        catch (StorageException) { return null; }
+            long now = Now;
+            var entry = PlaybackSourceCacheStore.ReadEntry(db, scope, song, "pointers");
+            if (entry is null || entry.At <= now - HistoryTtl)
+                return null;
+            if (entry.QualityPolicySignature != policy ||
+                entry.RequestedQuality != request ||
+                entry.Recording is null ||
+                string.IsNullOrEmpty(entry.Platform) ||
+                string.IsNullOrEmpty(entry.SourceKey))
+                return null;
+            return entry;
+        }, token).ConfigureAwait(false);
     }
 
     internal async Task PutAsync(string scope, string song, string signature, PlaybackSourceEntry info, CancellationToken token)
     {
-        try
+        await database.WriteAsync(db =>
         {
-            await database.WriteAsync(db =>
-            {
-                long at = Now;
-                long? expires = info.ExpiresAt;
-                long ttl = at > long.MaxValue - HistoryTtl ? long.MaxValue : at + HistoryTtl;
-                long until = expires is null ? ttl : Math.Min(expires.Value - 10000, ttl);
-                if (until <= at) return false;
-                var candidate = info with { Signature = signature, At = at, Until = until, Recording = null };
-                int bytes = EstimateEntryBytes(candidate);
-                if (bytes > MaximumBytes) return false;
-                PlaybackSourceCacheStore.SaveEntry(db, scope, song, "urls", candidate with { StoredBytes = bytes });
-                Trim(db, at);
-                return true;
-            }, token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) { throw; }
-        catch (StorageException error)
-        {
-            DebugLog.Warn(DebugCategories.Storage, "music.sourceCache", "storeUrl.failed",
-                new { scope, song }, error: error);
-        }
+            long at = Now;
+            long? expires = info.ExpiresAt;
+            long ttl = at > long.MaxValue - HistoryTtl ? long.MaxValue : at + HistoryTtl;
+            long until = expires is null ? ttl : Math.Min(expires.Value - 10000, ttl);
+            if (until <= at) return false;
+            var candidate = info with { Signature = signature, At = at, Until = until, Recording = null };
+            int bytes = EstimateEntryBytes(candidate);
+            if (bytes > MaximumBytes) return false;
+            PlaybackSourceCacheStore.SaveEntry(db, scope, song, "urls", candidate with { StoredBytes = bytes });
+            Trim(db, at);
+            return true;
+        }, token).ConfigureAwait(false);
     }
 
     internal async Task ConfirmAsync(string scope, string song, string signature, PlaybackSourceEntry info,
@@ -105,66 +78,35 @@ internal sealed class MusicSourceCache(IStorageDatabase database)
     {
         var durable = NativeMusicSong.DurableSource(recording);
         var snapshot = ToRecordingSnapshot(durable);
-        try
+        await database.WriteAsync(db =>
         {
-            await database.WriteAsync(db =>
-            {
-                long at = Now;
-                long until = at > long.MaxValue - HistoryTtl ? long.MaxValue : at + HistoryTtl;
-                var pointer = new PlaybackSourceEntry(
-                    signature, at, until, 0,
-                    Ok: null, Kind: null, Platform: info.Platform, SourceKey: info.SourceKey, Scope: scope,
-                    Generation: info.Generation, Quality: info.Quality, ActualQuality: info.ActualQuality,
-                    QualityVerified: info.QualityVerified, PlaybackVerified: null,
-                    QualityPolicySignature: info.QualityPolicySignature, QualityCacheSignature: null,
-                    Url: null, ExpiresAt: null, Duration: info.Duration, Size: null, Full: null,
-                    Delivery: info.Delivery, RequestedQuality: info.RequestedQuality,
-                    Recording: snapshot);
-                int bytes = EstimateEntryBytes(pointer);
-                if (bytes > MaximumBytes) return false;
-                PlaybackSourceCacheStore.SaveEntry(db, scope, song, "pointers", pointer with { StoredBytes = bytes });
-                Trim(db, at);
-                return true;
-            }, token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) { throw; }
-        catch (StorageException error)
-        {
-            DebugLog.Warn(DebugCategories.Storage, "music.sourceCache", "confirmPointer.failed",
-                new { scope, song }, error: error);
-        }
+            long at = Now;
+            long until = at > long.MaxValue - HistoryTtl ? long.MaxValue : at + HistoryTtl;
+            var pointer = new PlaybackSourceEntry(
+                signature, at, until, 0,
+                Ok: null, Kind: null, Platform: info.Platform, SourceKey: info.SourceKey, Scope: scope,
+                Generation: info.Generation, Quality: info.Quality, ActualQuality: info.ActualQuality,
+                QualityVerified: info.QualityVerified, PlaybackVerified: null,
+                QualityPolicySignature: info.QualityPolicySignature, QualityCacheSignature: null,
+                Url: null, ExpiresAt: null, Duration: info.Duration, Size: null, Full: null,
+                Delivery: info.Delivery, RequestedQuality: info.RequestedQuality,
+                Recording: snapshot);
+            int bytes = EstimateEntryBytes(pointer);
+            if (bytes > MaximumBytes) return false;
+            PlaybackSourceCacheStore.SaveEntry(db, scope, song, "pointers", pointer with { StoredBytes = bytes });
+            Trim(db, at);
+            return true;
+        }, token).ConfigureAwait(false);
     }
 
     internal async Task InvalidateAsync(string scope, string song, CancellationToken token)
     {
-        var id = (scope, song);
-        lock (gate) pendingInvalidations[id] = pendingInvalidations.GetValueOrDefault(id) + 1;
-        try
+        await database.WriteAsync(db =>
         {
-            await database.WriteAsync(db =>
-            {
-                PlaybackSourceCacheStore.DeleteEntry(db, scope, song, "urls");
-                Trim(db, Now);
-                return true;
-            }, token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) { throw; }
-        catch (StorageException error)
-        {
-            DebugLog.Warn(DebugCategories.Storage, "music.sourceCache", "invalidate.failed",
-                new { scope, song }, error: error);
-        }
-        finally
-        {
-            lock (gate)
-            {
-                if (pendingInvalidations.TryGetValue(id, out int count))
-                {
-                    if (count <= 1) pendingInvalidations.Remove(id);
-                    else pendingInvalidations[id] = count - 1;
-                }
-            }
-        }
+            PlaybackSourceCacheStore.DeleteEntry(db, scope, song, "urls");
+            Trim(db, Now);
+            return true;
+        }, token).ConfigureAwait(false);
     }
 
     internal async Task ClearAsync(string? platform, CancellationToken token)
@@ -173,13 +115,9 @@ internal sealed class MusicSourceCache(IStorageDatabase database)
         await database.WriteAsync(db =>
         {
             if (string.IsNullOrEmpty(platform))
-            {
                 db.Execute("DELETE FROM windows_music_playback_sources");
-            }
             else
-            {
                 db.Execute("DELETE FROM windows_music_playback_sources WHERE info_platform=$platform", ("$platform", platform));
-            }
             return true;
         }, token).ConfigureAwait(false);
     }
@@ -232,12 +170,6 @@ internal sealed class MusicSourceCache(IStorageDatabase database)
     private static void Trim(DatabaseSession db, long now)
     {
         db.Execute("DELETE FROM windows_music_playback_sources WHERE updated_at_ms<=$expired OR expires_until_ms<=$now", ("$expired", now - HistoryTtl), ("$now", now));
-        db.Execute("DELETE FROM windows_music_playback_sources WHERE account_scope IN (SELECT account_scope FROM windows_music_playback_sources GROUP BY account_scope ORDER BY max(updated_at_ms) DESC LIMIT -1 OFFSET $limit)", ("$limit", MaximumScopes));
-        var scopes = db.Query("SELECT DISTINCT account_scope FROM windows_music_playback_sources", row => row.GetString(0));
-        foreach (var (kind, limit) in new[] { ("urls", 50), ("pointers", 200) })
-            foreach (var scope in scopes)
-                db.Execute("DELETE FROM windows_music_playback_sources WHERE rowid IN (SELECT rowid FROM windows_music_playback_sources WHERE account_scope=$scope AND entry_kind=$kind ORDER BY updated_at_ms DESC,song_id DESC LIMIT -1 OFFSET $limit)",
-                    ("$scope", scope), ("$kind", kind), ("$limit", limit));
         long total = db.Scalar<long>("SELECT coalesce(sum(stored_bytes),0) FROM windows_music_playback_sources");
         if (total > MaximumBytes)
         {

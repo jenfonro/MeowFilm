@@ -10,8 +10,8 @@ public sealed partial class MusicLibraryOwner
             MusicRules.Require(!closed && !preparing, "CLOSED");
             await LoadAsync(cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
-            var songs = new MusicSongSession(store);
-            return ids.Distinct(StringComparer.Ordinal).Where(songs.Contains).ToHashSet(StringComparer.Ordinal);
+            return await store.ReadCollectedSongIdsAsync(ids.Distinct(StringComparer.Ordinal).ToArray(), cancellationToken)
+                .ConfigureAwait(false);
         }
         finally { gate.Release(); }
     }

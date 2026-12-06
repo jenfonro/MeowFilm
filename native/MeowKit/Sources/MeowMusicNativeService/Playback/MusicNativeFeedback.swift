@@ -90,10 +90,8 @@ extension NativeMusicService {
         let result = try transaction([.playback]) { draft in
             let old = try MusicNativeFeedbackSettings.decode(draft.playback)
             try musicRequire(old.revision == expectedRevision, .staleRevision)
-            let setting = old.platforms[platform] ?? .init()
-            try musicRequire(setting.generation < musicMaxSafeInteger &&
-                old.revision < musicMaxSafeInteger, .limit)
-            let updated = MusicFeedbackPlatformRecord(platform: platform.rawValue, enabled: enabled, generation: setting.generation + 1)
+            try musicRequire(old.revision < musicMaxSafeInteger, .limit)
+            let updated = MusicFeedbackPlatformRecord(platform: platform.rawValue, enabled: enabled)
             if let index = draft.playback.feedback.firstIndex(where: { $0.platform == platform.rawValue }) {
                 draft.playback.feedback[index] = updated
             } else {
@@ -136,9 +134,9 @@ extension NativeMusicService {
                 let settings = try MusicNativeFeedbackSettings.decode(draft.playback), own = epoch
                 playbackFeedback.consume(sample, settings: settings,
                     targets: previous.targets.filter { platformEnabled($0.platform.rawValue) },
-                    accounts: accounts) { [weak self] platform, generation in
+                    accounts: accounts) { [weak self] platform in
                     guard let self else { throw MusicServiceError.closed }
-                    try await self.checkFeedbackAuthorization(epoch: own, platform: platform, generation: generation)
+                    try await self.checkFeedbackAuthorization(epoch: own, platform: platform)
                 }
                 return
             }
@@ -187,9 +185,9 @@ extension NativeMusicService {
             ).filter { platformEnabled($0.platform.rawValue) }
             let settings = try MusicNativeFeedbackSettings.decode(draft.playback)
             let own = epoch
-            playbackFeedback.consume(sample, settings: settings, targets: targets, accounts: accounts) { [weak self] platform, generation in
+            playbackFeedback.consume(sample, settings: settings, targets: targets, accounts: accounts) { [weak self] platform in
                 guard let self else { throw MusicServiceError.closed }
-                try await self.checkFeedbackAuthorization(epoch: own, platform: platform, generation: generation)
+                try await self.checkFeedbackAuthorization(epoch: own, platform: platform)
             }
         } catch {
             if !Task.isCancelled, MusicServiceError.sanitized(error) != .cancelled {
@@ -200,11 +198,11 @@ extension NativeMusicService {
         }
     }
 
-    func checkFeedbackAuthorization(epoch own: UUID, platform: MusicAccountPlatform, generation: Int) throws {
+    func checkFeedbackAuthorization(epoch own: UUID, platform: MusicAccountPlatform) throws {
         try check(own)
         try requirePlatform(platform.rawValue)
         let setting = try MusicNativeFeedbackSettings.decode(read().playback).platforms[platform]
-        try musicRequire(setting?.enabled == true && setting?.generation == generation, .staleAccess)
+        try musicRequire(setting?.enabled == true, .staleAccess)
     }
 
     public func finishPlaybackFeedback(attemptID: String?, reason: MusicPlaybackFeedbackReport.Reason) async {
@@ -242,7 +240,7 @@ enum MusicNativeFeedbackSettings {
         let byPlatform = Dictionary(uniqueKeysWithValues: playback.feedback.map { ($0.platform, $0) })
         for platform in [MusicAccountPlatform.netease, .qq, .kugou] {
             if let row = byPlatform[platform.rawValue] {
-                result[platform] = .init(enabled: row.enabled, generation: row.generation)
+                result[platform] = .init(enabled: row.enabled)
             } else {
                 result[platform] = .init()
             }

@@ -21,7 +21,6 @@ public actor NativeMusicAudioFileCache {
     private var captureCutoff: Date?
     private var officialCaptureCutoff: Date?
     private static let lifetime: TimeInterval = 30 * 86_400
-    private static let maximumEntries = 2048
 
     private struct Pending {
         let id: UUID
@@ -452,9 +451,9 @@ public actor NativeMusicAudioFileCache {
             var next = entries; next[value.key] = entry
             let otherPendingKeys = Set(pending.values.filter { $0.id != id }.map(\.key))
             var totalBytes = next.values.reduce(Int64(0)) { $0 + $1.fileSize } + deferredDeleteBytes + replacedDeferredBytes
-            if next.count > Self.maximumEntries || totalBytes > capacity {
+            if totalBytes > capacity {
                 for victim in next.values.sorted(by: Self.oldest)
-                where (next.count > Self.maximumEntries || totalBytes > capacity) &&
+                where totalBytes > capacity &&
                     victim.key != value.key &&
                     !otherPendingKeys.contains(victim.key) &&
                     activeReadLeases[victim.file, default: 0] == 0 {
@@ -462,7 +461,7 @@ public actor NativeMusicAudioFileCache {
                     totalBytes -= victim.fileSize
                 }
             }
-            guard next.count <= Self.maximumEntries, totalBytes <= capacity else {
+            guard totalBytes <= capacity else {
                 throw NativeMusicAudioCacheFailure.miss
             }
             try commitIndex(next, directory: directory) {
@@ -483,7 +482,7 @@ public actor NativeMusicAudioFileCache {
         let value = try NativeMusicAudioCacheDirectory(url: rootURL)
         var loaded: [String: NativeMusicAudioCacheEntry] = [:]
         let saved = try database.readSync { db in
-            try db.query(NativeMusicAudioCacheEntry.selectSQL, maximumRows: Self.maximumEntries) { try NativeMusicAudioCacheEntry($0) }
+            try db.query(NativeMusicAudioCacheEntry.selectSQL) { try NativeMusicAudioCacheEntry($0) }
         }
         let now = Date()
         for entry in saved {
@@ -491,7 +490,7 @@ public actor NativeMusicAudioFileCache {
             loaded[entry.key] = entry
         }
         var total = loaded.values.reduce(Int64(0)) { $0 + $1.fileSize }
-        for entry in loaded.values.sorted(by: Self.oldest) where total > capacity || loaded.count > Self.maximumEntries {
+        for entry in loaded.values.sorted(by: Self.oldest) where total > capacity {
             loaded.removeValue(forKey: entry.key); total -= entry.fileSize
         }
         entries = Dictionary(uniqueKeysWithValues: saved.map { ($0.key, $0) })
@@ -554,7 +553,7 @@ public actor NativeMusicAudioFileCache {
     }
     private static func valid(_ value: MusicAudioFileCacheIdentity) -> Bool {
         !value.sourceKey.isEmpty && !value.nativeID.isEmpty &&
-            [value.scope, value.songID, value.requestedQuality, value.provider].allSatisfy(text) && value.generation > 0 &&
+            [value.scope, value.songID, value.requestedQuality, value.provider].allSatisfy(text) &&
             (value.isOfficial ? ["wy", "tx", "kg"] : ["wy", "tx", "kg", "kw", "mg"]).contains(value.platform)
     }
     private static func confirmed(_ date: Date, now: Date) -> Bool {
@@ -576,14 +575,14 @@ private struct NativeMusicAudioCacheEntry {
     var lastPlayedAt: Date
     var expiresAt: Date
     static let columns = ["cache_key", "file", "quality", "last_played_at_ms", "expires_at_ms",
-        "scope", "song_id", "source_key", "platform", "native_id", "requested_quality", "provider", "generation",
+        "scope", "song_id", "source_key", "platform", "native_id", "requested_quality", "provider",
         "file_size", "container", "codec", "duration", "decoded_frames", "sample_rate", "channels", "bitrate",
         "bit_depth", "lossless"]
     static let selectSQL = "SELECT " + columns.joined(separator: ",") + " FROM ios_music_audio_files"
     var cells: [SQLiteValue] {
         [.text(key), .text(file), .text(quality), .epochMillis(lastPlayedAt), .epochMillis(expiresAt),
          .text(identity.scope), .text(identity.songID), .text(identity.sourceKey), .text(identity.platform),
-         .text(identity.nativeID), .text(identity.requestedQuality), .text(identity.provider), .integer(identity.generation),
+         .text(identity.nativeID), .text(identity.requestedQuality), .text(identity.provider),
          .integer(fileSize), .text(inspection.container), .text(inspection.codec), .real(inspection.duration),
          .integer(inspection.decodedFrames), .real(inspection.sampleRate), .integer(inspection.channels),
          .real(inspection.bitrate), .optional(inspection.bitDepth), .bool(inspection.lossless)]
@@ -599,11 +598,11 @@ private struct NativeMusicAudioCacheEntry {
         expiresAt = try c.dateFromMillis(4)
         identity = .init(scope: try c.text(5), songID: try c.text(6), sourceKey: try c.text(7),
             platform: try c.text(8), nativeID: try c.text(9), requestedQuality: try c.text(10),
-            provider: try c.text(11), generation: try c.integer(12))
-        fileSize = try c.int64(13)
-        inspection = .init(container: try c.text(14), codec: try c.text(15), duration: try c.double(16),
-            decodedFrames: try c.int64(17), sampleRate: try c.double(18), channels: try c.integer(19),
-            bitrate: try c.double(20), bitDepth: try c.optionalInteger(21), lossless: try c.bool(22))
+            provider: try c.text(11))
+        fileSize = try c.int64(12)
+        inspection = .init(container: try c.text(13), codec: try c.text(14), duration: try c.double(15),
+            decodedFrames: try c.int64(16), sampleRate: try c.double(17), channels: try c.integer(18),
+            bitrate: try c.double(19), bitDepth: try c.optionalInteger(20), lossless: try c.bool(21))
     }
 }
 

@@ -1,23 +1,4 @@
--- Windows-specific permanent music accounts, FM preferences, feedback outbox, network playlists, sync state, policy revisions, desktop lyrics, and user-imported local lyrics.
-CREATE TABLE windows_music_accounts (
-    platform TEXT PRIMARY KEY NOT NULL,
-    generation INTEGER NOT NULL CHECK (generation >= 1),
-    cookie TEXT,
-    scope TEXT,
-    validated_at_ms INTEGER,
-    profile_platform TEXT,
-    profile_user_id TEXT,
-    profile_display_name TEXT,
-    profile_avatar TEXT,
-    CHECK (
-        (cookie IS NULL AND scope IS NULL AND validated_at_ms IS NULL AND
-         profile_platform IS NULL AND profile_user_id IS NULL AND profile_display_name IS NULL AND profile_avatar IS NULL)
-        OR
-        (cookie IS NOT NULL AND length(cookie) > 0 AND scope IS NOT NULL AND validated_at_ms IS NOT NULL AND
-         profile_platform IS NOT NULL AND profile_user_id IS NOT NULL AND profile_display_name IS NOT NULL)
-    )
-) STRICT;
-
+-- Windows-specific permanent music FM preferences, feedback outbox, network playlists, sync state, policy revisions, desktop lyrics, and user-imported local lyrics.
 CREATE TABLE windows_music_fm_preferences (
     account_id TEXT PRIMARY KEY NOT NULL,
     mode TEXT NOT NULL,
@@ -37,7 +18,6 @@ CREATE TABLE windows_music_feedback_outbox (
     start_confirmed INTEGER NOT NULL CHECK (start_confirmed IN (0, 1)),
     play_scene TEXT,
     account_scope TEXT NOT NULL,
-    account_generation INTEGER NOT NULL,
     account_user_id TEXT NOT NULL,
     start_event_id TEXT,
     start_at_ms INTEGER,
@@ -190,10 +170,6 @@ CREATE TABLE windows_music_search_history (
 ) STRICT;
 
 CREATE INDEX idx_windows_music_search_history_order ON windows_music_search_history(scope, position);
-
-CREATE TABLE windows_music_feedback_platforms (
-    platform TEXT PRIMARY KEY NOT NULL CHECK (platform IN ('wy', 'tx', 'kg'))
-) STRICT;
 
 CREATE TABLE windows_music_local_lyrics (
     scope TEXT NOT NULL,

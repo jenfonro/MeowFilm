@@ -156,7 +156,7 @@ extension NativeMusicAccountService {
         }
     }
 
-    public func beginPlaybackFeedback(platform: MusicAccountPlatform, settingGeneration: Int) async throws -> MusicPlaybackFeedbackSession {
+    public func beginPlaybackFeedback(platform: MusicAccountPlatform) async throws -> MusicPlaybackFeedbackSession {
         try check()
         guard !playbackFeedbackClosing else { throw MusicServiceError.closed }
         _ = try configured(platform)
@@ -174,7 +174,7 @@ extension NativeMusicAccountService {
         }
         let pendingScope: String?
         if platform == .netease {
-            guard playbackFeedbackSetting.enabled, playbackFeedbackSetting.generation == settingGeneration else {
+            guard playbackFeedbackSetting.enabled else {
                 throw MusicServiceError.cancelled
             }
             let scope = pendingFeedbackScope(credential)
@@ -183,7 +183,7 @@ extension NativeMusicAccountService {
         } else {
             pendingScope = nil
         }
-        let session = MusicPlaybackFeedbackSession(platform: platform, settingGeneration: settingGeneration,
+        let session = MusicPlaybackFeedbackSession(platform: platform,
                                                    registersLocally: platform == .netease)
         feedbackSessions[session.id] = ActiveFeedbackSession(
             session: session,
@@ -240,7 +240,7 @@ extension NativeMusicAccountService {
 
         if session.platform == .netease {
             guard let scope = active.pendingScope else { throw MusicServiceError.cancelled }
-            let setting = MusicPlaybackFeedbackSetting(enabled: true, generation: session.settingGeneration)
+            let setting = MusicPlaybackFeedbackSetting(enabled: true)
             let receipt = try playbackFeedbackOutbox.enqueue(value, scope: scope, setting: setting, at: now().timeIntervalSince1970)
             if value.event == .start { feedbackSessions[session.id]?.startReceipt = receipt }
             else { feedbackSessions[session.id]?.endReceipt = receipt }

@@ -84,7 +84,7 @@ export function nativeSong(raw, resourceCover = '') {
 
 function entryCard(card, c, { key, home = false } = {}) {
   const type = card.action?.type;
-  const requiresAccount = type === 'daily' || type === 'heartbeat';
+  const requiresAccount = type === 'daily' || type === 'heartbeat' || type === 'similar';
   const display = !requiresAccount || Boolean(c.account);
   const presentation = ['playlist', 'daily', 'album'].includes(type) ? 'preview' :
     type === 'similar' ? 'overlay' : ['fm', 'heartbeat'].includes(type) ? 'animated' : 'static';

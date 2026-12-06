@@ -68,16 +68,26 @@ CREATE TABLE music_script_declared_nodes (
     node_id INTEGER NOT NULL CHECK (node_id >= 0),
     parent_id INTEGER,
     prop_key TEXT,
-    item_index INTEGER,
+    item_index INTEGER CHECK (item_index IS NULL OR item_index >= 0),
     kind TEXT NOT NULL CHECK (kind IN ('null', 'boolean', 'integer', 'real', 'number_text', 'text', 'array', 'object')),
     bool_value INTEGER CHECK (bool_value IN (0, 1)),
     int_value INTEGER,
     real_value REAL,
     text_value TEXT,
+    CHECK ((kind = 'boolean') = (bool_value IS NOT NULL)
+        AND (kind = 'integer') = (int_value IS NOT NULL)
+        AND (kind = 'real') = (real_value IS NOT NULL)
+        AND (kind IN ('text', 'number_text')) = (text_value IS NOT NULL)),
+    CHECK (CASE WHEN node_id = 0 THEN parent_id IS NULL AND prop_key IS NULL AND item_index IS NULL
+        ELSE parent_id IS NOT NULL AND parent_id >= 0 AND parent_id < node_id AND (prop_key IS NULL) <> (item_index IS NULL) END),
     PRIMARY KEY (installation_id, site_id, node_id),
     FOREIGN KEY (installation_id, site_id)
-        REFERENCES music_script_declared_sites(installation_id, site_id) ON DELETE CASCADE
+        REFERENCES music_script_declared_sites(installation_id, site_id) ON DELETE CASCADE,
+    FOREIGN KEY (installation_id, site_id, parent_id)
+        REFERENCES music_script_declared_nodes(installation_id, site_id, node_id)
 ) STRICT;
+
+CREATE INDEX idx_music_script_declared_nodes_parent ON music_script_declared_nodes(installation_id, site_id, parent_id);
 
 -- Third-party LX guest script per-key dynamic KV values (bounded typed value tree).
 CREATE TABLE music_script_kv_nodes (
@@ -87,16 +97,26 @@ CREATE TABLE music_script_kv_nodes (
     node_id INTEGER NOT NULL CHECK (node_id >= 0),
     parent_id INTEGER,
     prop_key TEXT,
-    item_index INTEGER,
+    item_index INTEGER CHECK (item_index IS NULL OR item_index >= 0),
     kind TEXT NOT NULL CHECK (kind IN ('null', 'boolean', 'integer', 'real', 'number_text', 'text', 'array', 'object')),
     bool_value INTEGER CHECK (bool_value IN (0, 1)),
     int_value INTEGER,
     real_value REAL,
     text_value TEXT,
+    CHECK ((kind = 'boolean') = (bool_value IS NOT NULL)
+        AND (kind = 'integer') = (int_value IS NOT NULL)
+        AND (kind = 'real') = (real_value IS NOT NULL)
+        AND (kind IN ('text', 'number_text')) = (text_value IS NOT NULL)),
+    CHECK (CASE WHEN node_id = 0 THEN parent_id IS NULL AND prop_key IS NULL AND item_index IS NULL
+        ELSE parent_id IS NOT NULL AND parent_id >= 0 AND parent_id < node_id AND (prop_key IS NULL) <> (item_index IS NULL) END),
     PRIMARY KEY (installation_id, site_id, entry_key, node_id),
     FOREIGN KEY (installation_id, site_id, entry_key)
-        REFERENCES music_script_kv_entries(installation_id, site_id, entry_key) ON DELETE CASCADE
+        REFERENCES music_script_kv_entries(installation_id, site_id, entry_key) ON DELETE CASCADE,
+    FOREIGN KEY (installation_id, site_id, entry_key, parent_id)
+        REFERENCES music_script_kv_nodes(installation_id, site_id, entry_key, node_id)
 ) STRICT;
+
+CREATE INDEX idx_music_script_kv_nodes_parent ON music_script_kv_nodes(installation_id, site_id, entry_key, parent_id);
 
 CREATE TABLE music_script_checks (
     installation_id TEXT NOT NULL REFERENCES music_script_installations(installation_id) ON DELETE CASCADE,

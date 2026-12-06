@@ -11,14 +11,14 @@ iOS App 的内部业务数据和结构化缓存物理分离为 Application Suppo
 
 iOS 专属双库关系模式按数据库角色与职责分层位于 `packages/storage/schema/{data,cache}/`，由 `python3 -I -B scripts/storage/generate-schema.py` 合并生成并镜像至 `native/MeowKit/Sources/MeowStorage/Resources/`：
 
-- `packages/storage/generated/schema-data-ios.sql` → `storage-data-schema.sql`（123 张 `STRICT` 表、44 个索引）
-- `packages/storage/generated/schema-cache-ios.sql` → `storage-cache-schema.sql`（26 张 `STRICT` 表、12 个索引）
+- `packages/storage/generated/schema-data-ios.sql` → `storage-data-schema.sql`（123 张 `STRICT` 表、54 个索引）
+- `packages/storage/generated/schema-cache-ios.sql` → `storage-cache-schema.sql`（26 张 `STRICT` 表、13 个索引）
 
 两份产物均不包含任何 `windows_*` 表，无 `shape_mask` / `null_mask`，所有时间点列统一为 `INTEGER` UTC 毫秒（`*_at_ms`），所有外键子表均配有非部分覆盖索引，且无跨库外键。所有内部业务持久化均由各仓库手写强类型 SQL ↔ 强类型 Swift 模型直接映射，通过位置式 `SQLiteCursor` 零字典分配解码，全链路零 `MJ` / 零 `JSONEncoder`/`JSONDecoder` / 零 `RuntimeValue` 数据库往返、禁止 `SELECT *` 与 `SQLiteRow`、禁止写入前整表回读再 Diff 或非清空路径整表重插；仅外部第三方脚本／上游动态扩展字段使用有界 typed value tree（`SQLiteValueTree`）。
 
 目录职责划分：
 - `native/MeowKit/Sources/MeowStorage/`：`Engine/`（`SQLiteDatabase.swift`，支持 `.data` / `.cache` 双角色、零分配 `SQLiteCursor`、纯整数 `owner_revisions` CAS 与 `epochMillis` / `dateFromMillis` 辅助）、`Schema/`（`SQLiteSchema.swift`）、`Files/`（原始资源与文件读取）、`Values/`（`SQLiteValueTree.swift`）、`Debug/`（`SQLiteDebugQuery.swift`）。
-- `native/MeowKit/Sources/MeowMusicNativeService/`：`Model/`（`MusicNativeModel`、`MusicNativeDataCleaning` 与外部 wire 边界编解码 `MusicWireCodec`）、`Service/`（`NativeMusicService`，全链路纯强类型 `MusicDomainState`，零 `MJ` / 零整区文档翻译壳）、`Persistence/`（定点强类型 SQL 仓储：`Core/` 含 `MusicDomainModels`、`MusicNativeLibraryDatabase`、`MusicPlayContextStore`、`MusicCatalogSourceRepository`、`MusicPlaybackSettingsRepository`（含 iOS 专属表 `ios_music_feedback_settings`、`ios_music_playback_state`、`ios_music_recording_exclusions`、`ios_music_fm_selections`）；`Songs/` `MusicSongRepository`；`Library/` `MusicLibraryRepository` & `MusicSyncRepository`；`Queue/` `MusicQueueRepository`；`History/` `MusicHistoryRepository`；`Discovery/` 接入 `cache` 库；`Home/` 接入 `cache` 库）。
+- `native/MeowKit/Sources/MeowMusicNativeService/`：`Model/`（`MusicNativeModel`、`MusicNativeDataCleaning` 与外部 wire 边界编解码 `MusicWireCodec`）、`Service/`（`NativeMusicService`，全链路纯强类型 `MusicDomainState`，零 `MJ` / 零整区文档翻译壳）、`Persistence/`（定点强类型 SQL 仓储：`Core/` 含 `MusicDomainModels`、`MusicNativeLibraryDatabase`、`MusicPlayContextStore`、`MusicCatalogSourceRepository`、`MusicPlaybackSettingsRepository`（含共享表 `music_feedback_platforms`、`music_source_exclusions` 与 iOS 专属表 `ios_music_playback_state`、`ios_music_fm_selections`）；`Songs/` `MusicSongRepository`；`Library/` `MusicLibraryRepository` & `MusicSyncRepository`；`Queue/` `MusicQueueRepository`；`History/` `MusicHistoryRepository`；`Discovery/` 接入 `cache` 库；`Home/` 接入 `cache` 库）。
 - 各业务模块数据仓库独立收敛至强类型 `*Repository.swift` / `*Store.swift`（`FilmSettingsRepository`、`FilmFavoriteRepository`、`FilmSourceRepository`、`FilmPlayerPreferencesRepository`、`MusicAppearanceRepository`（外观设置入 `data` 库、歌曲调色板入 `cache` 库）、`MusicChannelSelectionRepository`、`MusicSearchPreferencesRepository`、`NovelLibraryRepository`、`PlaybackVolumeRepository`、`SearchHistoryRepository`），ViewModel / Store 不内联原始 SQL。
 
 | 数据 | 目标库 | 唯一 owner 与存储 |
@@ -26,7 +26,7 @@ iOS 专属双库关系模式按数据库角色与职责分层位于 `packages/st
 | UI 外观、音量、搜索、播放器与影视偏好 | `data` | 对应原生设置 owner 写永久库共享表（`music_appearance` / `ios_music_appearance_extras`、`playback_volume`、`music_search_*`、`ios_film_player_preferences`）；不使用 UserDefaults JSON 持久化 |
 | 影视规则、猫源设置、TMDB／豆瓣设置、网盘账号 | `data` | `MeowfilmResources` 直接持有 `FilmSettingsRepository`，提交 typed rows 与 revision；Node 直接读取相同 SQLite 关系，在线网盘登录／刷新以 provider revision CAS 回写同一账号行 |
 | 小说书架、进度、变量、阅读设置、净化规则与影视收藏／影视源 | `data` | iOS 原生业务 owner 写永久库共享关系表（`novel_*`、`film_favorites`、`film_source_*`、`film_video_*`） |
-| 音乐账号、歌曲、来源、上下文、队列、历史、播放反馈设置与出站箱 | `data` | 音乐原生 owner 写永久库音乐关系表（`music_songs`、`music_play_contexts`、`ios_music_feedback_settings`、`ios_music_*`）；Node 执行外部配方，不持久化第二份账号或歌曲事实 |
+| 音乐账号、歌曲、来源、上下文、队列、历史、播放反馈设置与出站箱 | `data` | 音乐原生 owner 写永久库音乐关系表（`ios_music_accounts`、`music_songs`、`music_play_contexts`、`music_feedback_platforms`、`music_source_exclusions`、`ios_music_*`）；Node 执行外部配方，不持久化第二份账号或歌曲事实 |
 | 歌曲调色板、图片索引、在线歌词、高潮缓存、音频文件/URL 缓存、来源发现与首页快照 | `cache` | 对应缓存 owner 写缓存库（`cached_images`、`cached_music_lyrics*`（共享 `cached_music_lyric_lines` 含 `romanization` 列）、`cached_music_chorus`、`ios_music_song_palettes`、`ios_music_audio_*`、`ios_music_source_discovery*`、`ios_music_home_*`） |
 | Cat/source/music 脚本安装事实、私有 KV、来源 Cookie 与影视播放历史/匹配/屏蔽 | `data` | 对应 Node owner 写永久库专属关系表；App 注入原生设置时，Node 不另存该配置 |
 | TMDB／豆瓣元数据缓存 | `cache` | Node metadata cache owner 写缓存库 `metadata_cache_*` |
@@ -37,6 +37,8 @@ iOS 专属双库关系模式按数据库角色与职责分层位于 `packages/st
 原生设置提交和运行器应用是两个独立结果。普通设置保存成功不等待网络或脚本装载；需要同步猫源状态的操作在本地提交后等待单次通知发布屏障；正在运行的 owner 收到不携带值的变更通知后，重新读取永久库中的最新行。SQLite WAL 事务串行化物理写入并天然保证原子性；业务 stale-write 通过纯整数 `owner_revisions` CAS 与具体行 revision 判定，不以整库内存快照覆盖其他 writer。受信 owner 契约限定可写关系和字段，但 SQLite 本身不提供表级应用 ACL。
 
 凭据与所属业务同库、同事务，以明文 typed fields 保存于 `meowfilm-data.sqlite3`。当前设计不使用 Keychain 凭据副本、应用层加密、密钥文件或解锁口令。系统沙盒权限、账号 owner 授权、撤销、HTTPS 与日志脱敏仍生效。
+
+音乐反馈开关使用共享表 `music_feedback_platforms(scope, platform, enabled, position)`，设备作用域为 `device`。音源与单录音排除共用 `music_source_exclusions`；`source_key` 为空表示音源级排除，非空时保存被排除录音的真实 sourceKey。账号仍由 iOS 原生 owner 读写 `ios_music_accounts`；反馈出站箱 `ios_music_feedback_outbox` 绑定原账号 scope，音频文件缓存 `ios_music_audio_files` 按真实缓存身份与媒体事实保存。
 
 `FilmSettingsRepository` 以具体 `RuntimeSettingsChange` 通知 `RuntimeSession`，后者对当前已连接或正在启动的会话发送 `POST /v1/settings/changed`；不为离线通知新建运行器。共享的七块 owner key 与关系映射见[共享存储契约](../common/settings-storage.md#共享设置直读与变更通知)，iOS 同样使用 `film.video-sources`。猫源管理等待一次通知发布后再同步状态；纯客户端偏好和测速结果不产生运行器通知。
 

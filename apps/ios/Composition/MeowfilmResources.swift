@@ -150,7 +150,6 @@ struct MeowfilmResources: Sendable {
 
     /// Unified explicit clear across all music cache domains; propagates real errors.
     func clearMusicCaches() async throws {
-        try await artworkByteCache.clear()
         try await musicPresentationCache.clear()
         try await musicAudioCache?.clear()
         if let musicAccounts {

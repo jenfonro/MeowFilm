@@ -4,7 +4,7 @@
 
 ## 唯一 owner 与数据身份
 
-- `MusicAccountOwner` 是 `music.accounts.v1` 的唯一原生 writer；底层使用永久 `NativeDatabase`（`meowfilm-data.sqlite3`）的 `windows_music_accounts` 强类型表，账号展示详情缓存使用缓存库（`meowfilm-cache.sqlite3`）的 `windows_music_account_details` / `windows_music_account_audio_levels`。
+- `MusicAccountOwner` 是 `music.accounts.v1` 的唯一原生 writer；底层使用永久 `NativeDatabase`（`meowfilm-data.sqlite3`）的 `music_accounts` 强类型表，账号展示详情缓存使用缓存库（`meowfilm-cache.sqlite3`）的 `windows_music_account_details` / `windows_music_account_audio_levels`。
 - Cookie、设备密钥及协议材料与账号字段同库同事务以明文 typed columns 保存，不使用 DPAPI、Keychain、应用层加密或第二凭据仓库。新 schema 不探测、迁移或兼容旧存储。
 - 凭据由账号 owner 严格事务管理；账号详情是独立可选展示缓存，不能由页面、平台 HTTP 或脚本直接写入。
 - 账号类型行保存原生凭据；匿名设备／prepare 状态由 Node 保存，不由原生账号 owner 代管。
@@ -27,7 +27,7 @@
 ## 写入与冲突
 
 - 写入在同一 owner 的磁盘串行边界内读取当前账号行、核对预期账号及 owner revision 并 CAS；安全保存确认后才向共同 Node 发布当前授权。
-- 原生持久化归口 `MeowFilm.Capabilities/Music/Accounts/Storage/`：`MusicAccountRepository` 直接读写强类型 `windows_music_accounts`（含登出后保留单调 `generation` 的可空凭据列与 `CHECK` 约束），`AccountDetailsStore` 直接读写 `windows_music_account_details` 与 `windows_music_account_audio_levels`，不再经 JSON 文档中转。
+- 原生持久化归口 `MeowFilm.Capabilities/Music/Accounts/Storage/`：`MusicAccountRepository` 直接读写强类型 `music_accounts`（含登出后保留单调 `generation` 的可空凭据列与 `CHECK` 约束），`AccountDetailsStore` 直接读写 `windows_music_account_details` 与 `windows_music_account_audio_levels`，不再经 JSON 文档中转。
 - 真实候选认证成功后由账号 CAS 保存凭据并发布会话；资料／权益为独立展示观察，不作为普通平台请求或登录的额外证明。
 - 冲突返回 `STORAGE_CONFLICT`；事务失败原子回滚，不自动重试、不重放登录或覆盖另一 writer。
 - 重新观察持久状态必须创建或使用新的明确读取操作。

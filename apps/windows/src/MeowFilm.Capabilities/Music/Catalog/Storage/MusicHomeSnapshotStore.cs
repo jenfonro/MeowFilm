@@ -1,5 +1,4 @@
 using MeowFilm.Platform.Storage;
-using Microsoft.Data.Sqlite;
 
 namespace MeowFilm.Capabilities;
 
@@ -106,118 +105,53 @@ internal sealed record HomeSnapshotRecord(string Platform, IReadOnlyList<HomePag
 internal sealed class MusicHomeSnapshotStore(IStorageDatabase database) : IAsyncDisposable
 {
     internal const string StorageOwner = "music.home.v1";
-    private readonly SemaphoreSlim gate = new(1, 1);
-    private readonly object stateGate = new();
-    private bool closed;
-    private int activeOps;
-    private TaskCompletionSource drained = CompletedDrained();
-    private Task? disposal;
-
-    private static TaskCompletionSource CompletedDrained()
-    {
-        var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        tcs.SetResult();
-        return tcs;
-    }
-
-    private bool TryEnterOp()
-    {
-        lock (stateGate)
-        {
-            if (closed) return false;
-            if (activeOps++ == 0) drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            return true;
-        }
-    }
-
-    private void LeaveOp()
-    {
-        lock (stateGate) if (--activeOps == 0) drained.TrySetResult();
-    }
+    private int closed;
 
     public ValueTask DisposeAsync()
     {
-        Task task;
-        lock (stateGate)
-        {
-            closed = true;
-            var wait = drained.Task;
-            task = disposal ??= DisposeCoreAsync(wait);
-        }
-        return new(task);
+        Interlocked.Exchange(ref closed, 1);
+        return new(database.DrainAsync());
     }
 
-    private async Task DisposeCoreAsync(Task wait)
+    internal Task<HomeSnapshotRecord?> ReadRecordAsync(CancellationToken token = default)
     {
-        await wait.ConfigureAwait(false);
-        gate.Dispose();
-    }
-
-    internal async Task<HomeSnapshotRecord?> ReadRecordAsync(CancellationToken token = default)
-    {
-        lock (stateGate) if (closed) return null;
-        try
-        {
-            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
-            return await database.ReadSnapshotAsync(db => ReadCore(db, token), token).ConfigureAwait(false);
-        }
-        catch (Exception error) when (IsStorageFailure(error)) { return null; }
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref closed) != 0, this);
+        return database.ReadSnapshotAsync(db => ReadCore(db, token), token);
     }
 
     internal async Task SaveRecordAsync(HomeSnapshotRecord record, CancellationToken token = default)
     {
-        if (record.Platform is not ("wy" or "kg") || record.Pages.Count == 0 || !TryEnterOp()) return;
-        try
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref closed) != 0, this);
+        if (record.Platform is not ("wy" or "kg") || record.Pages.Count == 0) return;
+        await database.WriteAsync(db =>
         {
-            await gate.WaitAsync(token).ConfigureAwait(false);
-            try
-            {
-                token.ThrowIfCancellationRequested();
-                await database.WriteAsync(db =>
-                {
-                    WriteCore(db, record, token);
-                    db.CommitRevision(StorageOwner, db.Revision(StorageOwner));
-                    return true;
-                }, token).ConfigureAwait(false);
-            }
-            catch (Exception error) when (IsStorageFailure(error)) { }
-            finally { gate.Release(); }
-        }
-        finally { LeaveOp(); }
+            WriteCore(db, record, token);
+            return db.CommitRevision(StorageOwner, db.Revision(StorageOwner));
+        }, token).ConfigureAwait(false);
     }
 
     internal async Task ClearAsync(CancellationToken token = default)
     {
-        if (!TryEnterOp()) return;
-        try
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref closed) != 0, this);
+        await database.WriteAsync(db =>
         {
-            await gate.WaitAsync(token).ConfigureAwait(false);
-            try
-            {
-                await database.WriteAsync(db =>
-                {
-                    db.Execute("DELETE FROM windows_music_home_state");
-                    db.Execute("DELETE FROM windows_music_home_pages");
-                    db.CommitRevision(StorageOwner, db.Revision(StorageOwner));
-                    return true;
-                }, token).ConfigureAwait(false);
-            }
-            finally { gate.Release(); }
-        }
-        finally { LeaveOp(); }
+            db.Execute("DELETE FROM windows_music_home_state");
+            db.Execute("DELETE FROM windows_music_home_pages");
+            return db.CommitRevision(StorageOwner, db.Revision(StorageOwner));
+        }, token).ConfigureAwait(false);
     }
 
-    internal async Task<(bool HasSnapshot, int PageCount, int SectionCount, int CardCount)> GetStatsAsync(CancellationToken token = default)
+    internal Task<(bool HasSnapshot, int PageCount, int SectionCount, int CardCount)> GetStatsAsync(CancellationToken token = default)
     {
-        lock (stateGate) if (closed) return (false, 0, 0, 0);
-        return await database.ReadSnapshotAsync(db =>
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref closed) != 0, this);
+        return database.ReadSnapshotAsync(db =>
         {
             bool hasState = db.Scalar<int>("SELECT count(*) FROM windows_music_home_state") > 0;
             int pages = db.Scalar<int>("SELECT count(*) FROM windows_music_home_pages");
             int sections = db.Scalar<int>("SELECT count(*) FROM windows_music_home_sections");
             int cards = db.Scalar<int>("SELECT count(*) FROM windows_music_home_cards");
             return (hasState, pages, sections, cards);
-        }, token).ConfigureAwait(false);
+        }, token);
     }
 
     private static HomeSnapshotRecord? ReadCore(DatabaseSession db, CancellationToken token)
@@ -314,30 +248,36 @@ internal sealed class MusicHomeSnapshotStore(IStorageDatabase database) : IAsync
             """, r =>
             {
                 token.ThrowIfCancellationRequested();
-                string cardUid = r.GetString(0);
-                string sectionUid = r.GetString(1);
-                string? tabUid = r.GetNullableString(2);
-                bool? display = r.GetNullableBool(18);
-                bool hiddenOnly = display == false && r.IsDBNull(4) && r.IsDBNull(6) && r.IsDBNull(12);
-                HomeLocatorRecord? loc = r.GetNullableString(32) is { } luid && locators.TryGetValue(luid, out var lv) ? lv : null;
-                HomeActionRecord? act = r.GetNullableString(33) is { } auid && actions.TryGetValue(auid, out var av) ? av : null;
-                HomeActionRecord? pb = r.GetNullableString(34) is { } puid && actions.TryGetValue(puid, out var pv) ? pv : null;
-                previewsByCard.TryGetValue(cardUid, out var previews);
-                var card = new HomeCardRecord(
-                    hiddenOnly,
-                    r.GetNullableString(3), r.GetNullableString(4), r.GetNullableString(5),
-                    r.GetNullableString(6), r.GetNullableString(7), r.GetNullableString(8),
-                    r.GetNullableString(9), r.GetNullableString(10), r.GetNullableString(11),
-                    r.GetNullableString(12), r.GetNullableString(13), r.GetNullableString(14),
-                    r.GetNullableBool(15), r.GetNullableString(16), r.GetNullableBool(17), display,
-                    r.GetNullableString(19), r.GetNullableBool(20), r.GetNullableString(21), r.GetNullableString(22),
-                    r.GetNullableString(23), r.GetNullableInt64(24), r.GetNullableInt64(25), r.GetNullableString(26),
-                    r.GetNullableInt64(27), r.GetNullableString(28), r.GetNullableString(29),
-                    r.GetNullableString(30), r.GetNullableString(31),
-                    loc, act, pb, previews);
-                return (SectionUid: sectionUid, TabUid: tabUid, Card: card);
+                try
+                {
+                    string cardUid = r.GetString(0);
+                    string sectionUid = r.GetString(1);
+                    string? tabUid = r.GetNullableString(2);
+                    bool? display = r.GetNullableBool(18);
+                    bool hiddenOnly = display == false && r.IsDBNull(4) && r.IsDBNull(6) && r.IsDBNull(12);
+                    HomeLocatorRecord? loc = r.GetNullableString(32) is { } luid && locators.TryGetValue(luid, out var lv) ? lv : null;
+                    HomeActionRecord? act = r.GetNullableString(33) is { } auid && actions.TryGetValue(auid, out var av) ? av : null;
+                    HomeActionRecord? pb = r.GetNullableString(34) is { } puid && actions.TryGetValue(puid, out var pv) ? pv : null;
+                    previewsByCard.TryGetValue(cardUid, out var previews);
+                    var card = new HomeCardRecord(
+                        hiddenOnly,
+                        r.GetNullableString(3), r.GetNullableString(4), r.GetNullableString(5),
+                        r.GetNullableString(6), r.GetNullableString(7), r.GetNullableString(8),
+                        r.GetNullableString(9), r.GetNullableString(10), r.GetNullableString(11),
+                        r.GetNullableString(12), r.GetNullableString(13), r.GetNullableString(14),
+                        r.GetNullableBool(15), r.GetNullableString(16), r.GetNullableBool(17), display,
+                        r.GetNullableString(19), r.GetNullableBool(20), r.GetNullableString(21), r.GetNullableString(22),
+                        r.GetNullableString(23), r.GetNullableInt64(24), r.GetNullableInt64(25), r.GetNullableString(26),
+                        r.GetNullableInt64(27), r.GetNullableString(28), r.GetNullableString(29),
+                        r.GetNullableString(30), r.GetNullableString(31),
+                        loc, act, pb, previews);
+                    return (SectionUid: sectionUid, TabUid: tabUid, Card: (HomeCardRecord?)card);
+                }
+                catch (Exception error) when (error is FormatException or InvalidCastException or OverflowException or InvalidOperationException)
+                { return (SectionUid: "", TabUid: (string?)null, Card: (HomeCardRecord?)null); }
             }))
         {
+            if (entry.Card is null) continue;
             if (entry.TabUid is not null)
             {
                 if (!cardsByTab.TryGetValue(entry.TabUid, out var list))
@@ -378,19 +318,25 @@ internal sealed class MusicHomeSnapshotStore(IStorageDatabase database) : IAsync
             """, r =>
             {
                 token.ThrowIfCancellationRequested();
-                string suid = r.GetString(0);
-                int pidx = r.GetInt32(1);
-                bool hiddenOnly = r.GetNullableBool(8) == false && r.IsDBNull(2) && r.IsDBNull(3) && r.IsDBNull(5);
-                HomeActionRecord? act = r.GetNullableString(10) is { } auid && actions.TryGetValue(auid, out var av) ? av : null;
-                directCardsBySection.TryGetValue(suid, out var cards);
-                var tabs = tabsBySection.TryGetValue(suid, out var tb) ? tb : (IReadOnlyList<HomeTabRecord>)[];
-                return (PageIndex: pidx, Section: new HomeSectionRecord(
-                    hiddenOnly,
-                    r.GetNullableString(2), r.GetNullableString(3), r.GetNullableString(4), r.GetNullableString(5),
-                    r.GetNullableString(6), r.GetNullableBool(7), r.GetNullableString(9),
-                    act, cards, tabs));
+                try
+                {
+                    string suid = r.GetString(0);
+                    int pidx = r.GetInt32(1);
+                    bool hiddenOnly = r.GetNullableBool(8) == false && r.IsDBNull(2) && r.IsDBNull(3) && r.IsDBNull(5);
+                    HomeActionRecord? act = r.GetNullableString(10) is { } auid && actions.TryGetValue(auid, out var av) ? av : null;
+                    directCardsBySection.TryGetValue(suid, out var cards);
+                    var tabs = tabsBySection.TryGetValue(suid, out var tb) ? tb : (IReadOnlyList<HomeTabRecord>)[];
+                    return (PageIndex: pidx, Section: (HomeSectionRecord?)new HomeSectionRecord(
+                        hiddenOnly,
+                        r.GetNullableString(2), r.GetNullableString(3), r.GetNullableString(4), r.GetNullableString(5),
+                        r.GetNullableString(6), r.GetNullableBool(7), r.GetNullableString(9),
+                        act, cards, tabs));
+                }
+                catch (Exception error) when (error is FormatException or InvalidCastException or OverflowException or InvalidOperationException)
+                { return (PageIndex: 0, Section: (HomeSectionRecord?)null); }
             }))
         {
+            if (sec.Section is null) continue;
             if (!sectionsByPage.TryGetValue(sec.PageIndex, out var list))
                 sectionsByPage[sec.PageIndex] = list = [];
             list.Add(sec.Section);
@@ -405,7 +351,7 @@ internal sealed class MusicHomeSnapshotStore(IStorageDatabase database) : IAsync
 
     private static void WriteCore(DatabaseSession db, HomeSnapshotRecord snapshot, CancellationToken token)
     {
-        // Deleting pages cascades locators, actions, action_items, sections, tabs, tags, cards, and previews cleanly.
+        // Deleting pages cascades locators, actions, action_items, sections, tabs, cards, and previews cleanly.
         db.Execute("DELETE FROM windows_music_home_pages");
         db.Execute("""
             INSERT INTO windows_music_home_state(singleton,platform) VALUES(1,$plat)
@@ -572,6 +518,4 @@ internal sealed class MusicHomeSnapshotStore(IStorageDatabase database) : IAsync
         }
     }
 
-    private static bool IsStorageFailure(Exception error) =>
-        error is StorageException or SqliteException or FormatException or InvalidOperationException;
 }

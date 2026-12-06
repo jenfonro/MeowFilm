@@ -2,6 +2,47 @@ import Foundation
 import MeowStorage
 
 enum MusicSongRepository {
+    private enum SourceIdentity: String, CaseIterable {
+        case songmid, mid, nativeID = "native_id", hash
+
+        var value: KeyPath<MusicSongSourceRecord, String?> {
+            switch self {
+            case .songmid: return \.songmid
+            case .mid: return \.mid
+            case .nativeID: return \.nativeID
+            case .hash: return \.hash
+            }
+        }
+    }
+
+    /// Read-only identity lookup; each query uses its (platform, identity) index.
+    static func matchingSongIDs(_ db: SQLiteConnection, sources: [MusicSongSourceRecord]) throws -> [String: Set<String>] {
+        var result: [String: Set<String>] = [:]
+        for (platform, platformSources) in Dictionary(grouping: sources, by: \.platform) {
+            for identity in SourceIdentity.allCases {
+                let byValue = Dictionary(grouping: platformSources.filter {
+                    $0[keyPath: identity.value]?.isEmpty == false
+                }, by: { $0[keyPath: identity.value]! })
+                let values = Array(byValue.keys)
+                for start in stride(from: 0, to: values.count, by: 500) {
+                    let batch = Array(values[start..<min(start + 500, values.count)])
+                    let placeholders = Array(repeating: "?", count: batch.count).joined(separator: ",")
+                    try db.scan(
+                        "SELECT \(identity.rawValue),song_id FROM music_song_sources " +
+                        "WHERE platform=? AND \(identity.rawValue) IN (\(placeholders))",
+                        [.text(platform)] + batch.map(SQLiteValue.text)
+                    ) { c in
+                        let value = try c.text(0), songID = try c.text(1)
+                        for source in byValue[value] ?? [] {
+                            result[source.sourceKey, default: []].insert(songID)
+                        }
+                    }
+                }
+            }
+        }
+        return result
+    }
+
     private static let sourceColumns: [String] = [
         "song_id", "source_key", "position", "platform", "info_source",
         "songmid", "mid", "native_id", "hash",

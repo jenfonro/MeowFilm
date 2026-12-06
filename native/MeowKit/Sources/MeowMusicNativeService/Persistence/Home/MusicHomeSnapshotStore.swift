@@ -69,9 +69,15 @@ enum MusicHomeSnapshotStore {
         try db.scan("SELECT section_id,tab_id,title FROM ios_music_home_section_tabs ORDER BY section_id,position") { c in
             tabsBySection[try c.text(0), default: []].append((try c.text(1), try c.text(2)))
         }
+        var invalidItems: Set<String> = []
         var listsByItem: [String: [String: [String]]] = [:]
         try db.scan("SELECT item_uid,list_kind,item_value FROM ios_music_home_item_lists ORDER BY item_uid,list_kind,position") { c in
-            listsByItem[try c.text(0), default: [:]][try c.text(1), default: []].append(try c.text(2))
+            let uid = try c.text(0)
+            do {
+                listsByItem[uid, default: [:]][try c.text(1), default: []].append(try c.text(2))
+            } catch SQLiteStorageError.invalidValue {
+                invalidItems.insert(uid)
+            }
         }
 
         var displayPreviewsByItem: [String: [MusicNativeTrackData.Display]] = [:]
@@ -80,53 +86,64 @@ enum MusicHomeSnapshotStore {
             "SELECT item_uid,preview_kind,preview_id,title,artist,album,artwork,duration,rank,last_rank " +
             "FROM ios_music_home_item_previews ORDER BY item_uid,preview_kind,position"
         ) { c in
-            let uid = try c.text(0), kind = try c.text(1)
-            let artwork = (try c.optionalText(6)).flatMap(URL.init(string:))
-            if kind == "displayOnly" {
-                displayPreviewsByItem[uid, default: []].append(MusicNativeTrackData.Display(
-                    title: try c.text(3), artist: try c.text(4), album: try c.optionalText(5) ?? "",
-                    duration: try c.optionalDouble(7) ?? 0, artwork: artwork
-                ))
-            } else {
-                rankingPreviewsByItem[uid, default: []].append(MusicPublicBrowseRanking.Entry(
-                    id: try c.optionalText(2) ?? "", title: try c.text(3), artist: try c.text(4),
-                    artwork: artwork, rank: try c.optionalInteger(8), lastRank: try c.optionalInteger(9)
-                ))
+            let uid = try c.text(0)
+            do {
+                let kind = try c.text(1)
+                let artwork = (try c.optionalText(6)).flatMap(URL.init(string:))
+                if kind == "displayOnly" {
+                    displayPreviewsByItem[uid, default: []].append(MusicNativeTrackData.Display(
+                        title: try c.text(3), artist: try c.text(4), album: try c.optionalText(5) ?? "",
+                        duration: try c.optionalDouble(7) ?? 0, artwork: artwork
+                    ))
+                } else {
+                    rankingPreviewsByItem[uid, default: []].append(MusicPublicBrowseRanking.Entry(
+                        id: try c.optionalText(2) ?? "", title: try c.text(3), artist: try c.text(4),
+                        artwork: artwork, rank: try c.optionalInteger(8), lastRank: try c.optionalInteger(9)
+                    ))
+                }
+            } catch SQLiteStorageError.invalidValue {
+                invalidItems.insert(uid)
             }
         }
 
         struct ParentKey: Hashable { let sectionID: String; let tabID: String? }
         var itemsByParent: [ParentKey: [MusicNativePublicBrowseItem]] = [:]
         try db.scan(itemSelectSQL) { c in
-            let uid = try c.text(0), sectionID = try c.text(1), tabID = try c.optionalText(2)
-            let lists = listsByItem[uid] ?? [:]
-            let content = try decodeContent(c, lists: lists)
-            let kind = (try c.optionalText(10)).flatMap(MusicPublicBrowseItem.Kind.init(rawValue:))
-            let coverRef: MusicPublicBrowseItem.CoverReference? = if let refPlatform = try c.optionalText(15),
-                let refKind = try c.optionalText(16), let refID = try c.optionalText(17),
-                let platform = MusicPublicBrowsePlatform(rawValue: refPlatform),
-                let colKind = MusicPublicBrowseCollection.Kind(rawValue: refKind) {
-                MusicPublicBrowseItem.CoverReference(platform: platform, kind: colKind, id: refID)
-            } else { nil }
+            do {
+                let uid = try c.text(0), sectionID = try c.text(1), tabID = try c.optionalText(2)
+                guard !invalidItems.contains(uid) else { return }
+                let lists = listsByItem[uid] ?? [:]
+                let content = try decodeContent(c, lists: lists)
+                let kind = (try c.optionalText(10)).flatMap(MusicPublicBrowseItem.Kind.init(rawValue:))
+                let coverRef: MusicPublicBrowseItem.CoverReference? = if let refPlatform = try c.optionalText(15),
+                    let refKind = try c.optionalText(16), let refID = try c.optionalText(17),
+                    let platform = MusicPublicBrowsePlatform(rawValue: refPlatform),
+                    let colKind = MusicPublicBrowseCollection.Kind(rawValue: refKind) {
+                    MusicPublicBrowseItem.CoverReference(platform: platform, kind: colKind, id: refID)
+                } else { nil }
 
-            let rankingPreviews = rankingPreviewsByItem[uid] ?? []
-            let rankingSongArtwork = (try c.optionalText(18)).flatMap(URL.init(string:))
-            let rankingUpdateFrequency = try c.optionalText(19)
-            let ranking: MusicPublicBrowseRanking? = (rankingUpdateFrequency != nil || rankingSongArtwork != nil || !rankingPreviews.isEmpty)
-                ? MusicPublicBrowseRanking(preview: rankingPreviews, songArtwork: rankingSongArtwork, updateFrequency: rankingUpdateFrequency ?? "")
-                : nil
-            let previewSongIDs: [String?] = (lists["previewSongIDs"] ?? []).map { $0.isEmpty ? nil : $0 }
-            let displayPreviews = (displayPreviewsByItem[uid] ?? []).map {
-                MusicNativeTrackData(platform: "", data: Data("null".utf8), display: $0)
+                let rankingPreviews = rankingPreviewsByItem[uid] ?? []
+                let rankingSongArtwork = (try c.optionalText(18)).flatMap(URL.init(string:))
+                let rankingUpdateFrequency = try c.optionalText(19)
+                let ranking: MusicPublicBrowseRanking? = (rankingUpdateFrequency != nil || rankingSongArtwork != nil || !rankingPreviews.isEmpty)
+                    ? MusicPublicBrowseRanking(preview: rankingPreviews, songArtwork: rankingSongArtwork, updateFrequency: rankingUpdateFrequency ?? "")
+                    : nil
+                let previewSongIDs: [String?] = (lists["previewSongIDs"] ?? []).map { $0.isEmpty ? nil : $0 }
+                let displayPreviews = (displayPreviewsByItem[uid] ?? []).map {
+                    MusicNativeTrackData(platform: "", data: Data("null".utf8), display: $0)
+                }
+                itemsByParent[ParentKey(sectionID: sectionID, tabID: tabID), default: []].append(MusicNativePublicBrowseItem(
+                    id: try c.text(3), title: try c.text(5), subtitle: try c.optionalText(6) ?? "",
+                    artwork: (try c.optionalText(7)).flatMap(URL.init(string:)), content: content, ranking: ranking,
+                    previewSongs: displayPreviews, coverLabel: try c.optionalText(8) ?? "", previewSongIDs: previewSongIDs,
+                    requiresAccount: try c.optionalBool(9) ?? false, kind: kind, label: try c.optionalText(11) ?? "",
+                    contextText: try c.optionalText(12) ?? "", playCount: try c.optionalInteger(13),
+                    presentation: try c.optionalText(14) ?? "", coverRef: coverRef
+                ))
+            } catch SQLiteStorageError.invalidValue {
+                // A malformed display item is a local cache miss. Query failures still propagate.
+                return
             }
-            itemsByParent[ParentKey(sectionID: sectionID, tabID: tabID), default: []].append(MusicNativePublicBrowseItem(
-                id: try c.text(3), title: try c.text(5), subtitle: try c.optionalText(6) ?? "",
-                artwork: (try c.optionalText(7)).flatMap(URL.init(string:)), content: content, ranking: ranking,
-                previewSongs: displayPreviews, coverLabel: try c.optionalText(8) ?? "", previewSongIDs: previewSongIDs,
-                requiresAccount: try c.optionalBool(9) ?? false, kind: kind, label: try c.optionalText(11) ?? "",
-                contextText: try c.optionalText(12) ?? "", playCount: try c.optionalInteger(13),
-                presentation: try c.optionalText(14) ?? "", coverRef: coverRef
-            ))
         }
 
         var sections: [MusicNativePublicBrowseSection] = []
