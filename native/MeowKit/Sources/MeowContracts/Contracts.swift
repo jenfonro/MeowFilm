@@ -86,12 +86,22 @@ public struct PlaybackSnapshot: Sendable, Equatable {
     public var owner: String?
     public var resourceID: String?
     public var phase: PlaybackPhase
-    public var position: TimeInterval
     public var duration: TimeInterval?
     public var error: String?
     public init(owner: String? = nil, resourceID: String? = nil, phase: PlaybackPhase = .idle,
-                position: TimeInterval = 0, duration: TimeInterval? = nil, error: String? = nil) {
+                duration: TimeInterval? = nil, error: String? = nil) {
         self.owner = owner; self.resourceID = resourceID; self.phase = phase
-        self.position = position; self.duration = duration; self.error = error
+        self.duration = duration; self.error = error
+    }
+}
+
+public struct PlaybackProgress: Sendable, Equatable {
+    public var position: TimeInterval
+    public var bufferedPosition: TimeInterval?
+    public var duration: TimeInterval?
+    public init(position: TimeInterval = 0, bufferedPosition: TimeInterval? = nil, duration: TimeInterval? = nil) {
+        self.position = position
+        self.bufferedPosition = bufferedPosition
+        self.duration = duration
     }
 }

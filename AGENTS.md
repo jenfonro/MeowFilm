@@ -18,7 +18,7 @@ apps/
   windows/
     app/                       应用入口与装配（Program.cs、App.xaml）
     runtime/                   Windows 私密启动管道与 aggregate entry，不保留 module 副本
-    native/AudioKernel/ MpvKernel/  独立音乐解码与影视 libmpv／D3D11 输出内核（C ABI）
+    native/AudioKernel/ MpvKernel/  独立音乐解码／WASAPI 输出与影视 libmpv／D3D11 输出内核（C ABI）
     src/
       MeowFilm.Core/           基础契约、播放作用域、运行器客户端
       MeowFilm.Threading/      DispatcherQueue 调度、取消与计时器
@@ -45,7 +45,7 @@ native/
     MeowMusicPlatform/         音乐平台、账号与播放缓存
     MeowFilmFeature/           影视
     MeowNovelFeature/          小说
-  AudioKernel/ VideoKernel/ AetherKernel/   iOS 音频、视频与可选 Aether 内核，不拥有业务或系统媒体会话
+  AudioKernel/ KSPlayer/ AetherKernel/   iOS 音频、KSPlayer 视频与可选 Aether 内核，不拥有业务或系统媒体会话
 packages/                      共享 Node 包（职责见 docs/runtime/）
   storage/                     双库 SQLite Schema（schema/）、生成产物（generated/）、引擎与原生存储驱动（native/）
   script-host/                 脚本实例生命周期；native/ 为 QuickJS 原生 addon
@@ -74,7 +74,7 @@ tmp/                           日志、构建暂存与任务工作记录 tmp/wo
 python3 -I -B scripts/ios/generate-ios-project.py         # 生成 apps/ios/Meowfilm.xcodeproj
 python3 -I -B scripts/ios/prepare-ios-runtime.py          # Node 24 + npm ci：准备内嵌运行器构建输入
 python3 -I -B scripts/ios/prepare-ios-audio-kernel.py --target ios-arm64 # 锁定独立音乐内核；原生校验入口选择对应 Mac/模拟器目标
-python3 -I -B scripts/ios/prepare-ios-video-kernel.py --target ios-arm64 # 锁定源码准备视频内核；原生校验入口选择对应 Mac/模拟器目标
+python3 -I -B scripts/ios/prepare-ios-video-kernel.py --target ios-arm64 # 锁定源码准备 KSPlayer 视频内核；原生校验入口选择对应 Mac/模拟器目标
 python3 -I -B scripts/ios/prepare-ios-aether-kernel.py --target ios-arm64 # 锁定可选 Aether 内核及动态依赖；不代表编译或播放验收
 python3 -I -B scripts/ios/check-source-scope.py           # 源码、依赖与工程成员检查
 bash scripts/verify-native.sh                         # macOS：源码边界、原生编译、链接与 Simulator 签名校验

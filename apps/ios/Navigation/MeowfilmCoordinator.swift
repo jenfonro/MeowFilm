@@ -646,7 +646,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
             self?.root.select(selected, duration: duration)
         }
         main = page
-        let content = MusicPlayerContentModel(model: model, playback: assembly.playback,
+        let content = MusicPlayerContentModel(model: model, playback: assembly.musicPlayback,
                                               appearance: appearance, presentation: primaryPlaybackPresentation)
         playerContent = content
         let surface = MusicPlayerSurface(content: content)

@@ -67,8 +67,29 @@
     "--extra-ldflags=-static-libgcc -Wl,--no-insert-timestamp",
     "--extra-libs=-Wl,-Bstatic -lwinpthread -Wl,-Bdynamic"
   ],
+  "wasapi": {
+    "file": "meowfilm_audio_wasapi.dll",
+    "abiVersion": 1,
+    "exports": [
+      "meow_audio_wasapi_abi_version",
+      "meow_audio_wasapi_build_identity",
+      "meow_audio_endpoint_monitor_create",
+      "meow_audio_endpoint_monitor_destroy",
+      "meow_audio_output_create",
+      "meow_audio_output_device_id",
+      "meow_audio_output_write",
+      "meow_audio_output_mark_eof",
+      "meow_audio_output_start",
+      "meow_audio_output_pause",
+      "meow_audio_output_set_volume",
+      "meow_audio_output_get_status",
+      "meow_audio_output_stop_immediate",
+      "meow_audio_output_destroy"
+    ]
+  },
   "systemImports": [
     "advapi32.dll",
+    "avrt.dll",
     "bcrypt.dll",
     "kernel32.dll",
     "msvcrt.dll",

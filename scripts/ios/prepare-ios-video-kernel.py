@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare the locked FFmpeg 8.1.2 static XCFrameworks for native/VideoKernel."""
+"""Verify the core-only KSPlayer sources and build their locked FFmpeg 8.1.2 closure."""
 import argparse
 import hashlib
 import json
@@ -30,7 +30,7 @@ from ios_prepare_common import (
 ROOT = Path(__file__).resolve().parents[2]
 CACHE = ROOT / ".cache/ios-video-kernel"
 SHARED_CACHE = cache_root() / "ffmpeg"
-PACKAGE = ROOT / "native/VideoKernel/.cache"
+PACKAGE = ROOT / "native/KSPlayer/.cache"
 LOCK_PATH = ROOT / "scripts/ios/ios-video-kernel.json"
 
 
@@ -60,7 +60,21 @@ def archive_for(name, source):
     return source_download(name, source["url"], source["sha256"], ".tar.gz")
 
 
+def file_for(name, source, relative, checksum):
+    # The fixed FFmpegKit repository contains binary XCFrameworks. Fetch only
+    # its reviewed source target and provenance files; none of those binaries
+    # is an accepted build input.
+    return source_download(name, source["url"] + relative, checksum, ".source")
+
+
 def source_members(name, source):
+    if "files" in source:
+        for relative, checksum in source["files"].items():
+            path = PurePosixPath(relative)
+            if path.is_absolute() or ".." in path.parts:
+                raise ValueError("unsafe source file path")
+            yield relative, file_for(name, source, relative, checksum).read_bytes(), False
+        return
     with tarfile.open(archive_for(name, source), "r:gz") as contents:
         for member in contents:
             parts = PurePosixPath(member.name).parts
@@ -75,9 +89,51 @@ def source_members(name, source):
             yield str(PurePosixPath(*parts[1:])), contents.extractfile(member).read(), bool(member.mode & 0o111)
 
 
+def verify_core_sources(lock, sources=None):
+    core = lock.get("corePackage")
+    if core is None:
+        return None
+    root = ROOT / core["path"]
+    manifest_path = ROOT / core["manifest"]
+    patch_path = ROOT / core["patch"]
+    manifest_digest = digest(manifest_path)
+    if manifest_digest != core["manifestSHA256"] or digest(patch_path) != core["patchSHA256"]:
+        raise ValueError("reviewed KSPlayer core source manifest or patch changed")
+    manifest = json.loads(manifest_path.read_text())
+    expected = manifest["files"]
+    actual = {"Package.swift"} | {
+        path.relative_to(root).as_posix()
+        for path in (root / "Sources").rglob("*") if path.is_file()
+    }
+    if actual != set(expected):
+        raise ValueError("unexpected KSPlayer core compile input")
+    for relative, checksum in expected.items():
+        path = root / relative
+        if (PurePosixPath(relative).is_absolute() or ".." in PurePosixPath(relative).parts
+                or path.is_symlink() or digest(path) != checksum):
+            raise ValueError("modified KSPlayer core source: " + relative)
+    if sources is not None:
+        with tempfile.TemporaryDirectory(prefix="core-verify-", dir=CACHE) as temporary:
+            staged = Path(temporary)
+            for relative, origin in manifest["origins"].items():
+                upstream_file = sources[origin["source"]] / origin["path"]
+                if not upstream_file.is_file() or digest(upstream_file) != origin["sha256"]:
+                    raise ValueError("KSPlayer core upstream identity mismatch")
+                target = staged / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(upstream_file, target)
+            run(["patch", "-f", "-F", "0", "-p1", "-i", str(patch_path)], cwd=staged,
+                log=CACHE / "source-prepare.log")
+            if {path.relative_to(staged).as_posix() for path in staged.rglob("*") if path.is_file()} != set(expected):
+                raise ValueError("KSPlayer core patch closure mismatch")
+            if any(digest(staged / relative) != checksum for relative, checksum in expected.items()):
+                raise ValueError("KSPlayer core patch output mismatch")
+    return manifest_digest
+
+
 def native_lock_digest(lock):
     recipe = {key: lock[key] for key in ("schema", "libraries", "patch", "configure",
-                                         "requiredComponents", "targets")
+                                         "requiredComponents", "requiredFilterSymbols", "targets")
               if key in lock}
     recipe["sources"] = {"ffmpeg": lock["sources"]["ffmpeg"]}
     return hashlib.sha256(json.dumps(recipe, sort_keys=True).encode()).hexdigest()
@@ -119,6 +175,7 @@ def prepare_sources(lock):
                     })
                     staged.rename(shared)
         sources[name] = destination
+    verify_core_sources(lock, sources)
     return sources
 
 
@@ -139,6 +196,11 @@ def verify_configuration(build, lock, name):
     for component in lock["requiredComponents"]:
         if "#define CONFIG_" + component + " 1" not in configuration:
             raise ValueError(name + " missing required component " + component)
+    if lock.get("requiredFilterSymbols"):
+        registry = (build / "libavfilter/filter_list.c").read_text()
+        for symbol in lock["requiredFilterSymbols"]:
+            if not re.search(r"^\s*&" + re.escape(symbol) + r"\s*,", registry, re.MULTILINE):
+                raise ValueError(name + " missing required filter " + symbol)
 
 
 def build_target(name, target, lock, jobs):
@@ -272,6 +334,7 @@ def current_recipe(name, receipt, lock):
 
 
 def package_artifacts(lock):
+    core_manifest_sha = verify_core_sources(lock)
     available = {}
     for name, target in lock["targets"].items():
         receipt = CACHE / "build" / name / "receipt.json"
@@ -295,6 +358,8 @@ def package_artifacts(lock):
     previous = json.loads(packaged.read_text()) if packaged.exists() else {}
     if previous.get("identity") == identity:
         previous["sourceLockSHA256"] = digest(LOCK_PATH)
+        if core_manifest_sha is not None:
+            previous["coreManifestSHA256"] = core_manifest_sha
         verify_packaged(previous, lock)
         write_json(packaged, previous)
         return previous
@@ -325,14 +390,19 @@ def package_artifacts(lock):
     files = {str(path.relative_to(output)): digest(path) for path in output.rglob("*") if path.is_file()}
     receipt = {"schema": 1, "status": "complete", "identity": identity, "sourceLockSHA256": digest(LOCK_PATH),
                "targets": available, "artifacts": files}
+    if core_manifest_sha is not None:
+        receipt["coreManifestSHA256"] = core_manifest_sha
     write_json(packaged, receipt)
     return receipt
 
 
 def verify_packaged(receipt, lock):
+    core_manifest_sha = verify_core_sources(lock)
     if (receipt.get("schema") != 1 or receipt.get("status") != "complete"
             or receipt.get("sourceLockSHA256") != digest(LOCK_PATH)):
         raise ValueError("source lock/schema changed after build")
+    if core_manifest_sha is not None and receipt.get("coreManifestSHA256") != core_manifest_sha:
+        raise ValueError("KSPlayer core manifest changed after build")
     if not receipt.get("targets") or any(not current_recipe(name, target, lock)
                                          for name, target in receipt["targets"].items()):
         raise ValueError("prepare source or target recipe changed after build")

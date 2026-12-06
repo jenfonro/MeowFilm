@@ -100,7 +100,7 @@ public sealed partial class MusicSettingsController : MusicController
         var settings = await application.Library.GetDeviceSettingsAsync(token);
         token.ThrowIfCancellationRequested();
         AcceptDeviceSettings(settings);
-        if (edit == volumeEdit && (playback.OwnerId is null || playback.OwnerId == Id))
+        if (edit == volumeEdit)
             playback.Volume = savedVolume;
     }
 

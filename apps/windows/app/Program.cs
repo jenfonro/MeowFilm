@@ -1,9 +1,11 @@
 using MeowFilm.AppHost;
 using MeowFilm.App;
+using MeowFilm.Audio;
 using MeowFilm.Capabilities;
 using MeowFilm.Capabilities.Library;
 using MeowFilm.Capabilities.Film.Rules;
 using MeowFilm.Core.Debug;
+using MeowFilm.Core.Media;
 using MeowFilm.Core.Runtime;
 using MeowFilm.Desktop;
 using MeowFilm.Media;
@@ -51,15 +53,14 @@ internal static class Program
                         : musicPlayback is { HasMedia: true } or { IsPlaying: true });
                 musicPlayback = new NativeAudioPlayback(acquireOutput: playbackCoordinator.AcquireMusicAsync);
                 filmPlayback = new FilmPlayback(acquireOutput: playbackCoordinator.AcquireFilmAsync);
-                musicPlayback.PropertyChanged += (_, args) =>
+                musicPlayback.StateChanged += (_, _) =>
                 {
-                    if (args.PropertyName is nameof(NativeAudioPlayback.HasMedia) or nameof(NativeAudioPlayback.IsPlaying) &&
-                        musicPlayback is { HasMedia: false, IsPlaying: false })
+                    if (musicPlayback is { HasMedia: false, IsPlaying: false })
                         playbackCoordinator?.ReleaseOwner("music");
                 };
-                filmPlayback.PropertyChanged += (_, args) =>
+                filmPlayback.StateChanged += (_, _) =>
                 {
-                    if (args.PropertyName == nameof(FilmPlayback.HasOutput) && filmPlayback is { HasOutput: false })
+                    if (filmPlayback is { HasOutput: false })
                         playbackCoordinator?.ReleaseOwner("film");
                 };
                 var cacheRoot = effectivePaths.Caches;
@@ -188,8 +189,11 @@ internal static class Program
                 historyPage = new HistoryPage(capabilities.OfType<FilmCapability>().Single(),
                     capabilities.OfType<NovelCapability>().Single())
             ],
-            stopPlayback: () => Task.WhenAll(musicPlayback?.StopAsync() ?? Task.CompletedTask,
-                filmCapability?.PrepareShutdownAsync() ?? filmPlayback?.StopAsync() ?? Task.CompletedTask),
+            stopPlayback: () =>
+            {
+                musicPlayback?.StopImmediateForProcessExit();
+                return filmPlayback?.StopForProcessExitAsync() ?? Task.CompletedTask;
+            },
             debugOptions: debugOptions.Enabled ? debugOptions : null,
             createDataManagement: (database, appearance, closePreferences, mediaControls, cachePreferences, capabilities) =>
             {

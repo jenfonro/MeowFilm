@@ -1,5 +1,6 @@
 using System.Text.Json;
 using MeowFilm.Core.Debug;
+using MeowFilm.Core.Media;
 using MeowFilm.Core.Runtime;
 using MeowFilm.Media;
 
@@ -149,9 +150,9 @@ internal sealed partial class FilmPlaybackSession
                     page?.Apply(resolution.Snapshot);
                     continue;
                 }
-                var nativeScope = media.Scope ?? throw new FilmPlaybackException(PlaybackError.OpenFailed);
-                await media.RateAsync(nativeScope, rate);
-                await media.AspectAsync(nativeScope, aspect);
+                string occurrenceId = resolution.OccurrenceId;
+                await media.RateAsync(occurrenceId, rate);
+                await media.AspectAsync(occurrenceId, aspect);
 
                 await control.WaitAsync(publication.Token);
                 try
@@ -160,11 +161,11 @@ internal sealed partial class FilmPlaybackSession
                         throw new OperationCanceledException(publication.Token);
                     current = input;
                     pending = null;
-                    current.NativeScope = media.Scope;
+                    current.LastConfirmedPosition = Math.Max(0, media.LastConfirmedPosition);
                     current.Started = true;
                     snapshot = resolution.Snapshot;
                     Apply(resolution.Snapshot, scheduleMedia: false);
-                    var chapters = await media.ReadChaptersAsync(current.NativeScope!);
+                    var chapters = await media.ReadChaptersAsync(current.OccurrenceId);
                     current.Chapters = chapters;
                     var segments = await client.RecognizeChaptersAsync(initialSnapshot.SessionId,
                         current.OccurrenceId, chapters, capturedConnection.Revoked);
@@ -183,16 +184,16 @@ internal sealed partial class FilmPlaybackSession
         {
             if (preparing is not null && ReferenceEquals(pending, preparing))
             {
-                if (media.Identity == preparing.OccurrenceId && media.Scope is { } scope)
-                    await media.StopAsync(scope);
+                if (media.Identity == preparing.OccurrenceId)
+                    await media.StopAsync(preparing.OccurrenceId);
                 pending = null;
             }
         }
         catch (Exception error)
         {
             var attempted = preparing;
-            if (attempted is not null && media.Identity == attempted.OccurrenceId && media.Scope is { } scope)
-                await media.StopAsync(scope);
+            if (attempted is not null && media.Identity == attempted.OccurrenceId)
+                await media.StopAsync(attempted.OccurrenceId);
             if (attempted is not null && ReferenceEquals(pending, attempted)) pending = null;
             if (generation == ownerGeneration && ticket == intentGeneration &&
                 !capturedConnection.Revoked.IsCancellationRequested)
@@ -255,27 +256,88 @@ internal sealed partial class FilmPlaybackSession
             throw new FilmPlaybackException("INVALID_RESPONSE");
     }
 
-    private void MediaChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
+    private void MediaStateChangedHandler(object? sender, EventArgs args)
     {
-        if (current is { } input && media.Scope is { } scope && scope.Identity == input.OccurrenceId)
-            input.NativeScope = scope;
-        if (args.PropertyName is "PositionSeconds" or "DurationSeconds" or "IsPaused")
-            QueueProgress(immediate: args.PropertyName == "IsPaused");
+        if (dispatcher.HasThreadAccess)
+        {
+            OnMediaStateChanged();
+            return;
+        }
+        if (!dispatcher.IsClosing)
+            _ = dispatcher.EnqueueAsync(OnMediaStateChanged);
+    }
+
+    private void MediaProgressChangedHandler(object? sender, EventArgs args)
+    {
+        if (dispatcher.HasThreadAccess)
+        {
+            OnMediaProgressChanged();
+            return;
+        }
+        if (Interlocked.Exchange(ref progressQueued, 1) != 0 || dispatcher.IsClosing) return;
+        _ = dispatcher.EnqueueAsync(() =>
+        {
+            Interlocked.Exchange(ref progressQueued, 0);
+            OnMediaProgressChanged();
+        });
+    }
+
+    private void OnMediaStateChanged()
+    {
+        if (closed) return;
+        if (current is { } input && HasOutput)
+        {
+            double confirmed = media.LastConfirmedPosition;
+            if (double.IsFinite(confirmed) && confirmed >= 0)
+                input.LastConfirmedPosition = confirmed;
+            if (MediaPaused != lastProgressPaused)
+                QueueProgress(immediate: true);
+        }
         NotifyMedia();
     }
 
-    private void MediaFailed(object? sender, EventArgs args) =>
-        Track(ReportTerminalAsync(failed: true, media.LastErrorCode ?? PlaybackError.PlaybackFailed), notifyError: false);
+    private void OnMediaProgressChanged()
+    {
+        if (closed) return;
+        if (current is { } input && HasOutput)
+        {
+            double confirmed = media.LastConfirmedPosition;
+            if (double.IsFinite(confirmed) && confirmed >= 0)
+                input.LastConfirmedPosition = confirmed;
+            QueueProgress(immediate: false);
+        }
+        NotifyMedia();
+    }
 
-    private void MediaEnded(object? sender, EventArgs args) =>
-        Track(ReportTerminalAsync(failed: false, null), notifyError: false);
+    private void MediaFailed(object? sender, FilmPlaybackFailedEventArgs args)
+    {
+        if (dispatcher.HasThreadAccess)
+        {
+            Track(ReportTerminalAsync(failed: true, args.ErrorCode, args.DuringUserSeek), notifyError: false);
+            return;
+        }
+        if (!dispatcher.IsClosing)
+            _ = dispatcher.EnqueueAsync(() => Track(ReportTerminalAsync(failed: true, args.ErrorCode, args.DuringUserSeek), notifyError: false));
+    }
 
-    private async Task ReportTerminalAsync(bool failed, string? code)
+    private void MediaEnded(object? sender, EventArgs args)
+    {
+        if (dispatcher.HasThreadAccess)
+        {
+            Track(ReportTerminalAsync(failed: false, null, duringUserSeek: false), notifyError: false);
+            return;
+        }
+        if (!dispatcher.IsClosing)
+            _ = dispatcher.EnqueueAsync(() => Track(ReportTerminalAsync(failed: false, null, duringUserSeek: false), notifyError: false));
+    }
+
+    private async Task ReportTerminalAsync(bool failed, string? code, bool duringUserSeek)
     {
         if (current is not { Started: true } input || snapshot is not { } state || rpc is not { } client ||
             connection is not { Revoked.IsCancellationRequested: false } activeConnection ||
             media.Identity != input.OccurrenceId || input.TerminalReported) return;
-        double position = media.PositionSeconds, duration = media.DurationSeconds;
+        double position = duringUserSeek ? input.LastConfirmedPosition : media.PositionSeconds;
+        double duration = media.DurationSeconds;
         bool paused = media.IsPaused;
         input.TerminalReported = true;
         long generation = ownerGeneration;
@@ -287,6 +349,13 @@ internal sealed partial class FilmPlaybackSession
             var targetPage = page;
             if (targetPage is null || generation != ownerGeneration || ticket != intentGeneration ||
                 !IsCurrentPage(targetPage) || !ReferenceEquals(current, input)) return;
+            if (failed && duringUserSeek)
+            {
+                string seekError = code ?? PlaybackError.ReadSeekFailed;
+                SetExecutionError(seekError);
+                OperationFailed?.Invoke(this, seekError);
+                return;
+            }
             if (failed && state.Mode == "direct")
                 throw new FilmPlaybackException(code ?? PlaybackError.PlaybackFailed);
             var request = new Dictionary<string, object?>
@@ -306,8 +375,8 @@ internal sealed partial class FilmPlaybackSession
         {
             if (ReferenceEquals(current, input))
             {
-                if (input.NativeScope is { } scope && media.Scope == scope)
-                    await media.StopAsync(scope);
+                if (media.Identity == input.OccurrenceId)
+                    await media.StopAsync(input.OccurrenceId);
                 current = null;
             }
             SetExecutionError(Code(error));

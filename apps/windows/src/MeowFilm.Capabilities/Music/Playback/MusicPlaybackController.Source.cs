@@ -1,7 +1,8 @@
 using MeowFilm.Capabilities.Library;
 using MeowFilm.Capabilities.PlaybackCache;
 using MeowFilm.Core.Debug;
-using MeowFilm.Media;
+using MeowFilm.Audio;
+using MeowFilm.Core.Media;
 
 namespace MeowFilm.Capabilities;
 

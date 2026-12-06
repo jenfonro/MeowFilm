@@ -52,8 +52,12 @@ export function verifyWindowsProjects(directory = root, {
     if (!business(entry) && dependsOn(entry, business))
       fail('shared project depends on application or business: ' + entry.name);
     const audio = inScope(entry, 'src/MeowFilm.Audio'), media = inScope(entry, 'src/MeowFilm.Media');
-    if ((audio || media) && dependsOn(entry, item => item.usesWinUI ||
-        inScope(item, audio ? 'src/MeowFilm.Media' : 'src/MeowFilm.Audio')))
+    if ((audio || media) && (entry.usesWinUI || dependsOn(entry, item => item.usesWinUI ||
+        inScope(item, 'src/MeowFilm.Threading') ||
+        inScope(item, 'src/MeowFilm.Desktop') ||
+        inScope(item, 'src/MeowFilm.Capabilities') ||
+        inScope(item, 'src/MeowFilm.AppHost') ||
+        inScope(item, audio ? 'src/MeowFilm.Media' : 'src/MeowFilm.Audio'))))
       fail('native playback core depends beyond its neutral input boundary: ' + entry.name);
     if (inScope(entry, 'src/MeowFilm.Threading') && dependsOn(entry, item => item.usesWinUI ||
         inScope(item, 'src/MeowFilm.Audio') || inScope(item, 'src/MeowFilm.Media')))

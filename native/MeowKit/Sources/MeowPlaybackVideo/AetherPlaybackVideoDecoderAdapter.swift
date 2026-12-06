@@ -34,10 +34,9 @@ final class AetherPlaybackVideoDecoderAdapter: PlaybackVideoDecoding {
     var diagnostics: PlaybackVideoDiagnostics? {
         let d = session.diagnostics
         let isDV = d.dolbyVisionProfile != nil
-        let isHDR = isDV || d.videoFormat.lowercased().contains("hdr") || d.videoFormat.lowercased().contains("hlg")
         return PlaybackVideoDiagnostics(
             hardwareDecoding: d.hardwareDecoding,
-            isHDR: isHDR,
+            isHDR: isDV,
             dolbyVision: isDV,
             dolbyVisionProfile: d.dolbyVisionProfile,
             videoFormat: d.videoFormat,
@@ -71,7 +70,10 @@ final class AetherPlaybackVideoDecoderAdapter: PlaybackVideoDecoding {
         do { try session.validateForCommit() } catch { throw Self.error(error) }
     }
     func commit(rate: Float, volume: Float) { session.commit(rate: rate, volume: volume) }
-    func setRate(_ rate: Float) { session.setRate(rate) }
+    func setRate(_ rate: Float) throws {
+        do { try session.setRate(rate) }
+        catch { throw Self.error(error) }
+    }
     func seek(to position: Double) async throws -> Double {
         do { return try await session.seek(to: position) } catch { throw Self.error(error) }
     }

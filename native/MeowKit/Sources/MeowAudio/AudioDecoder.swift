@@ -5,6 +5,10 @@ import CMeowAudioKernel
 public final class AudioDecoder: @unchecked Sendable {
     private static let readBlockFrames = 4_096
 
+    public static func setDebugLogHandler(_ handler: (@Sendable (Int32, String) -> Void)?) {
+        AudioDebugLogBridge.setHandler(handler)
+    }
+
     private let queue = DispatchQueue(label: "meow.audio.decoder." + UUID().uuidString, qos: .userInitiated)
     private let control = NSLock()
     private let callbacks: AudioInputCallbacks
@@ -20,25 +24,81 @@ public final class AudioDecoder: @unchecked Sendable {
 
     public func prepare() async throws -> AudioStreamInformation {
         try await run {
-            if self.native == nil {
-                var error: Int32 = 0
-                let input = MeowAudioInput(
-                    opaque: Unmanaged.passUnretained(self.callbacks).toOpaque(),
-                    read: audioRead, seek: audioSeek, interrupted: audioInterrupted
-                )
-                let created = self.withCString(self.callbacks.input.formatHint) { format in
-                    self.withCString(self.callbacks.input.loopbackRoot) { root in
-                        self.withCString(self.callbacks.input.primaryURL) { primary in
-                            meow_audio_decoder_create(input, 48_000, format, root, primary, &error)
-                        }
-                    }
-                }
-                guard let created else { throw self.failure(error) }
-                self.control.lock()
-                self.native = created
-                self.control.unlock()
-            }
+            _ = try self.ensureOpened()
             return try self.readInformation()
+        }
+    }
+
+    public func validateToEOF() async throws -> AudioStreamInformation {
+        try await run {
+            let native = try self.ensureOpened()
+            var position = 0.0
+            while true {
+                let count = meow_audio_decoder_read(native, nil, nil, Int32(Self.readBlockFrames), &position)
+                if count < 0 { throw self.failure(count) }
+                if count == 0 { break }
+            }
+            let info = try self.readInformation()
+            guard info.isComplete else { throw AudioCoreError.invalidMedia }
+            return info
+        }
+    }
+
+    private func ensureOpened() throws -> OpaquePointer {
+        if let existing = self.native { return existing }
+        var error: Int32 = 0
+        let input = MeowAudioInput(
+            opaque: Unmanaged.passUnretained(self.callbacks).toOpaque(),
+            read: audioRead, seek: audioSeek, interrupted: audioInterrupted
+        )
+        let created = self.withCString(self.callbacks.input.formatHint) { format in
+            self.withCString(self.callbacks.input.loopbackRoot) { root in
+                self.withCString(self.callbacks.input.primaryURL) { primary in
+                    meow_audio_decoder_create(input, 48_000, format, root, primary, &error)
+                }
+            }
+        }
+        guard let created else { throw self.failure(error) }
+        self.control.lock()
+        self.native = created
+        self.control.unlock()
+        return created
+    }
+
+    public func readInto(
+        left: UnsafeMutablePointer<Float>,
+        right: UnsafeMutablePointer<Float>,
+        maximumFrames: Int
+    ) async throws -> (frameCount: Int, position: Double)? {
+        guard maximumFrames > 0 else { return nil }
+        let leftAddr = Int(bitPattern: left)
+        let rightAddr = Int(bitPattern: right)
+        return try await run {
+            if let pending = self.pendingPCM {
+                let count = min(pending.frameCount, maximumFrames)
+                let leftPtr = UnsafeMutablePointer<Float>(bitPattern: leftAddr)!
+                let rightPtr = UnsafeMutablePointer<Float>(bitPattern: rightAddr)!
+                pending.left.withUnsafeBufferPointer { src in
+                    leftPtr.update(from: src.baseAddress!, count: count)
+                }
+                pending.right.withUnsafeBufferPointer { src in
+                    rightPtr.update(from: src.baseAddress!, count: count)
+                }
+                self.pendingPCM = pending.droppingFirstFrames(count)
+                return (count, pending.position)
+            }
+            guard let native = self.native else { throw AudioCoreError.invalidMedia }
+            var position = 0.0
+            let leftPtr = UnsafeMutablePointer<Float>(bitPattern: leftAddr)!
+            let rightPtr = UnsafeMutablePointer<Float>(bitPattern: rightAddr)!
+            let clampedMax = min(maximumFrames, Self.readBlockFrames)
+            let count = meow_audio_decoder_read(native, leftPtr, rightPtr, Int32(clampedMax), &position)
+            guard count >= 0 else { throw self.failure(count) }
+            guard count > 0 else { return nil }
+            guard Int(count) <= clampedMax, position.isFinite, position >= 0 else {
+                throw AudioCoreError.invalidMedia
+            }
+            return (Int(count), position)
         }
     }
 
@@ -95,30 +155,31 @@ public final class AudioDecoder: @unchecked Sendable {
 
     /// Strict unidirectional teardown: cancel signals -> drain worker & destroy FFmpeg -> close input.
     public func close() async throws {
-        control.lock()
-        if closing == nil {
-            closed = true
-            active?.cancel()
-            if let native { meow_audio_decoder_cancel(native) }
-            let input = callbacks.input
-            closing = Task { [self] in
-                input.cancelReads()
-                await withCheckedContinuation { continuation in
-                    queue.async { [self] in
-                        control.lock()
-                        let retiring = native
-                        native = nil
-                        pendingPCM = nil
-                        control.unlock()
-                        if let retiring { meow_audio_decoder_destroy(retiring) }
-                        continuation.resume()
+        let task: Task<Void, Error> = control.withLock {
+            if closing == nil {
+                closed = true
+                active?.cancel()
+                if let native { meow_audio_decoder_cancel(native) }
+                let input = callbacks.input
+                closing = Task { [self] in
+                    input.cancelReads()
+                    await withCheckedContinuation { continuation in
+                        queue.async { [self] in
+                            let retiring: OpaquePointer? = control.withLock {
+                                let value = native
+                                native = nil
+                                pendingPCM = nil
+                                return value
+                            }
+                            if let retiring { meow_audio_decoder_destroy(retiring) }
+                            continuation.resume()
+                        }
                     }
+                    try await input.close()
                 }
-                try await input.close()
             }
+            return closing!
         }
-        let task = closing!
-        control.unlock()
         try await task.value
     }
 
@@ -277,4 +338,28 @@ private let audioSeek: @convention(c) (UnsafeMutableRawPointer?, Int64, Int32) -
 private let audioInterrupted: @convention(c) (UnsafeMutableRawPointer?) -> Int32 = { opaque in
     guard let opaque else { return 1 }
     return Unmanaged<AudioInputCallbacks>.fromOpaque(opaque).takeUnretainedValue().input.isReadCancelled ? 1 : 0
+}
+
+private enum AudioDebugLogBridge {
+    private static let lock = NSLock()
+    private static var handler: (@Sendable (Int32, String) -> Void)?
+
+    static func setHandler(_ newHandler: (@Sendable (Int32, String) -> Void)?) {
+        lock.lock()
+        handler = newHandler
+        lock.unlock()
+        meow_audio_set_log_callback(newHandler != nil ? audioKernelLogCallback : nil)
+    }
+
+    static func emit(level: Int32, message: String) {
+        lock.lock()
+        let current = handler
+        lock.unlock()
+        current?(level, message)
+    }
+}
+
+private let audioKernelLogCallback: @convention(c) (Int32, UnsafePointer<CChar>?) -> Void = { level, message in
+    guard let message else { return }
+    AudioDebugLogBridge.emit(level: level, message: String(cString: message))
 }

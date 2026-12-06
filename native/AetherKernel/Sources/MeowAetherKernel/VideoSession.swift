@@ -141,12 +141,17 @@ public final class AetherVideoSession {
     private var seekOperation: Task<Double, Error>?
     private var renderings: [UUID: Task<Void, Error>] = [:]
     private var closing: Task<Void, Never>?
-    private var progress: Task<Void, Never>?
+    #if os(iOS)
+    private var displayLink: CADisplayLink?
+    #else
+    private var progressTimer: Timer?
+    #endif
+    private var lastProgressEmitUptime: TimeInterval = 0
+    private var confirmedPosition: Double = 0
     private var cancelled = false
     private var committed = false
     private var presented = false
     private var failure: AetherVideoFailure?
-    private var seekRevision = UUID()
     private var lastLayer: ObjectIdentifier?
     private var lastRate: Float = 0
     private var desiredGravity: AVLayerVideoGravity = .resizeAspect
@@ -169,8 +174,11 @@ public final class AetherVideoSession {
     public var onDisplayLayerChanged: (() -> Void)?
 
     public var position: Double {
+        if activeSeekState == .inFlight { return confirmedPosition }
         let value = engine.currentTime
-        return value.isFinite ? max(0, value) : 0
+        guard value.isFinite else { return confirmedPosition }
+        confirmedPosition = max(0, value)
+        return confirmedPosition
     }
     public var duration: Double? {
         engine.duration.isFinite && engine.duration > 0 ? engine.duration : nil
@@ -224,6 +232,7 @@ public final class AetherVideoSession {
     public var rate: Float { cancelled || !committed ? 0 : engine.outputRate }
     public var playerLayer: AVPlayerLayer? { engine.nativePlayerLayer }
     public var displayLayer: AVSampleBufferDisplayLayer? { engine.softwarePiPSource?.layer }
+    public var presentationViewObject: AnyObject { view }
     #if os(iOS)
     public var presentationView: UIView { view }
     #else
@@ -300,13 +309,10 @@ public final class AetherVideoSession {
                         position: Double, headers: [String: String]) async throws {
         try check()
         guard clearKeys.isEmpty else { throw AetherVideoFailure.unsupportedFormat }
-        let transportManaged: Set<String> = [
-            "connection", "keep-alive", "te", "trailer", "transfer-encoding",
-            "upgrade", "expect", "range", "accept-encoding", "if-range", "content-length", "host"
-        ]
+        confirmedPosition = max(0, position)
         var options = LoadOptions()
         options.autoplay = false
-        options.httpHeaders = headers.filter { !transportManaged.contains($0.key.lowercased()) }
+        options.httpHeaders = headers
         options.displayCriteriaOwner = .host
         // Prefer Aether's loopback pipeline when supported; if Aether reroutes standard HLS onto
         // NativeAVPlayerHost, runtime-host.patch keeps AVURLAssetHTTPCookiesKey empty and all
@@ -372,34 +378,25 @@ public final class AetherVideoSession {
     private func waitForPresentedFrame(requireNewSurface: Bool) async throws {
         try check()
         if presented { return }
-        let revision = seekRevision
         let task = Task { [self] in
             defer { self.precedingDisplayedSurfaceID = nil }
             let deadline = ContinuousClock.now.advanced(by: .seconds(15))
-            // Event-driven wait for engine readiness before inspecting displayed IOSurface.
-            if !engine.hasFirstFrameReadyForDisplay {
-                await waitForFirstFrameSignal(until: deadline)
-            }
             while true {
                 try check()
-                guard revision == seekRevision else { throw AetherVideoFailure.cancelled }
                 if case .error = engine.state {
                     throw Self.classify(info: engine.errorInfo)
                 }
                 if activeSeekState == .failed {
                     throw AetherVideoFailure.seekFailed
                 }
-                if let image = displayedPixelBuffer(),
+                if engine.hasFirstFrameReadyForDisplay,
+                   let image = displayedPixelBuffer(),
                    CVPixelBufferGetWidth(image) > 0, CVPixelBufferGetHeight(image) > 0 {
                     let currentID = Self.surfaceID(of: image)
                     let surfaceChanged: Bool
                     if !requireNewSurface || displayLayer != nil {
-                        // Software path already flushed displayLayer removing old image, so any
-                        // non-nil displayedPixelBuffer() is a freshly rendered frame even if the
-                        // CVPixelBufferPool recycled the same IOSurfaceID.
                         surfaceChanged = true
                     } else if activeSeekState == .landed {
-                        // Native AVPlayerLayer confirmed seek landing via SeekEvent.Outcome.landed.
                         surfaceChanged = true
                     } else if let prevID = precedingDisplayedSurfaceID, let curID = currentID {
                         surfaceChanged = (prevID != curID)
@@ -414,7 +411,7 @@ public final class AetherVideoSession {
                     }
                 }
                 guard ContinuousClock.now < deadline else { throw AetherVideoFailure.timedOut }
-                try await Task.sleep(for: .milliseconds(30))
+                await waitForFirstFrameSignal(until: deadline)
             }
         }
         let renderingID = UUID()
@@ -445,8 +442,7 @@ public final class AetherVideoSession {
         defer { timeoutTask.cancel() }
         await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                if self.cancelled || self.failure != nil || self.engine.hasFirstFrameReadyForDisplay ||
-                   self.activeSeekState == .failed {
+                if self.cancelled || self.failure != nil || self.activeSeekState == .failed {
                     continuation.resume()
                 } else {
                     self.firstFrameWaiters[token] = continuation
@@ -479,18 +475,19 @@ public final class AetherVideoSession {
         self.volume = volume
         engine.videoGravity = desiredGravity
         notifyLayer()
-        setRate(rate)
+        try? setRate(rate)
         if rate > 0 { startProgressLoop() }
     }
 
-    public func setRate(_ rate: Float) {
-        guard !cancelled, committed, rate.isFinite else { return }
+    public func setRate(_ rate: Float) throws {
+        guard !cancelled, committed else { return }
+        guard rate.isFinite else { throw AetherVideoFailure.outputFailed }
         if rate <= 0 {
             engine.pause()
             stopProgressLoop()
         } else {
-            let clamped = max(0.25, min(rate, 2))
-            engine.setRate(clamped)
+            guard (0.5...2.0).contains(rate) else { throw AetherVideoFailure.outputFailed }
+            engine.setRate(rate)
             if engine.state != .playing { engine.play() }
             startProgressLoop()
         }
@@ -503,13 +500,11 @@ public final class AetherVideoSession {
         let previous = seekOperation
         previous?.cancel()
         renderings.values.forEach { $0.cancel() }
-        let revision = UUID()
-        seekRevision = revision
+        let previousConfirmed = confirmedPosition
         presented = false
         let operation = Task<Double, Error> { [self] in
             if let previous { _ = await previous.result }
             try check()
-            guard seekRevision == revision else { throw AetherVideoFailure.cancelled }
             precedingDisplayedSurfaceID = displayedPixelBuffer().flatMap(Self.surfaceID(of:))
             activeSeekState = .inFlight
             displayLayer?.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
@@ -517,38 +512,44 @@ public final class AetherVideoSession {
             if case .error = engine.state {
                 precedingDisplayedSurfaceID = nil
                 activeSeekState = .none
+                confirmedPosition = previousConfirmed
                 throw AetherVideoFailure.seekFailed
             }
             if activeSeekState == .failed {
                 precedingDisplayedSurfaceID = nil
                 activeSeekState = .none
+                confirmedPosition = previousConfirmed
                 throw AetherVideoFailure.seekFailed
             }
             try check()
-            guard seekRevision == revision else {
-                precedingDisplayedSurfaceID = nil
-                activeSeekState = .none
-                throw AetherVideoFailure.cancelled
-            }
             if !committed { engine.pause() }
             try await waitForPresentedFrame(requireNewSurface: true)
             activeSeekState = .none
-            guard seekRevision == revision else { throw AetherVideoFailure.cancelled }
-            return self.position
+            let landed = self.position
+            confirmedPosition = landed
+            return landed
         }
         seekOperation = operation
-        defer { if seekRevision == revision { seekOperation = nil } }
-        return try await withTaskCancellationHandler {
-            try await operation.value
-        } onCancel: {
-            operation.cancel()
-            Task { @MainActor [weak self] in
-                guard let self, self.seekRevision == revision else { return }
-                self.precedingDisplayedSurfaceID = nil
-                self.activeSeekState = .none
-                self.renderings.values.forEach { $0.cancel() }
-                self.wakeFirstFrameWaiters()
+        defer { seekOperation = nil }
+        do {
+            return try await withTaskCancellationHandler {
+                try await operation.value
+            } onCancel: {
+                operation.cancel()
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.precedingDisplayedSurfaceID = nil
+                    self.activeSeekState = .none
+                    self.confirmedPosition = previousConfirmed
+                    self.renderings.values.forEach { $0.cancel() }
+                    self.wakeFirstFrameWaiters()
+                }
             }
+        } catch {
+            confirmedPosition = previousConfirmed
+            engine.pause()
+            publishRateIfChanged()
+            throw error
         }
     }
 
@@ -582,20 +583,43 @@ public final class AetherVideoSession {
     }
 
     private func startProgressLoop() {
-        guard progress == nil, !cancelled, committed else { return }
-        progress = Task { [weak self] in
-            while !Task.isCancelled {
-                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
-                guard let self, !self.cancelled, self.committed else { return }
-                self.publishRateIfChanged()
-                self.onProgress?(self.position)
-            }
+        #if os(iOS)
+        guard displayLink == nil, !cancelled, committed else { return }
+        let link = CADisplayLink(target: self, selector: #selector(handleDisplayTick))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 4, maximum: 8, preferred: 4)
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+        #else
+        guard progressTimer == nil, !cancelled, committed else { return }
+        progressTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.emitProgressIfDue() }
         }
+        #endif
     }
 
     private func stopProgressLoop() {
-        progress?.cancel()
-        progress = nil
+        #if os(iOS)
+        displayLink?.invalidate()
+        displayLink = nil
+        #else
+        progressTimer?.invalidate()
+        progressTimer = nil
+        #endif
+    }
+
+    #if os(iOS)
+    @objc private func handleDisplayTick() {
+        emitProgressIfDue()
+    }
+    #endif
+
+    private func emitProgressIfDue() {
+        guard !cancelled, committed else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastProgressEmitUptime >= 0.25 else { return }
+        lastProgressEmitUptime = now
+        publishRateIfChanged()
+        onProgress?(position)
     }
 
     private func publishRateIfChanged() {
@@ -614,6 +638,7 @@ public final class AetherVideoSession {
             lastLayer = identity
             engine.videoGravity = desiredGravity
             onDisplayLayerChanged?()
+            wakeFirstFrameWaiters()
         }
     }
 

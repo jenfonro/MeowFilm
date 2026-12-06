@@ -98,7 +98,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
 
     private func buildExportDocument(assembly: MeowfilmAssembly, resources: MeowfilmResources) async throws -> [String: Any] {
         let appearancePrefs = assembly.appearance.preferences
-        let volumes = assembly.volumePreferences.exportedVolumes()
+        let volumes = assembly.volumeStore.exportedVolumes()
         let playerPrefs = assembly.playerPreferences.preferences
 
         let homeSelection = try? await assembly.service?.homeSourceSelection()
@@ -539,10 +539,12 @@ final class MeowfilmSettingsTransfer: ObservableObject {
 
         if let vols = general.flatMap({ Self.dict($0["playbackVolumes"]) }) {
             if let musicVol = Self.double(vols["music"]), (0.0...1.0).contains(musicVol) {
-                assembly.volumePreferences.saveVolume(musicVol, for: "music")
+                assembly.volumeStore.saveVolume(musicVol, for: "music")
+                Task { await assembly.musicPlayback.reloadSavedVolume() }
             }
             if let filmVol = Self.double(vols["film"]), (0.0...1.0).contains(filmVol) {
-                assembly.volumePreferences.saveVolume(filmVol, for: "film")
+                assembly.volumeStore.saveVolume(filmVol, for: "film")
+                Task { await assembly.videoPlayback.reloadSavedVolume() }
             }
         }
 
@@ -552,10 +554,10 @@ final class MeowfilmSettingsTransfer: ObservableObject {
             if let raw = Self.str(fp["engine"]), let eng = PlaybackVideoEngine(rawValue: raw) {
                 candidate.engine = eng
             }
-            if let r = Self.double(fp["defaultRate"]), FilmPlayerPreferences.defaultRates(for: .native).contains(r) {
+            if let r = Self.double(fp["defaultRate"]), FilmPlayerPreferences.defaultRates(for: .ksplayer).contains(r) {
                 candidate.defaultRate = min(r, candidate.engine.maximumRate)
             }
-            if let hr = Self.double(fp["holdRate"]), FilmPlayerPreferences.holdRates(for: .native).contains(hr) {
+            if let hr = Self.double(fp["holdRate"]), FilmPlayerPreferences.holdRates(for: .ksplayer).contains(hr) {
                 candidate.holdRate = min(hr, candidate.engine.maximumRate)
             }
             if let ss = Self.double(fp["seekStep"]), FilmPlayerPreferences.seekSteps.contains(ss) {

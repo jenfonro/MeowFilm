@@ -234,7 +234,7 @@ public static class AppLauncher
                     }),
                     new(() => artworkDiskStore?.DisposeAsync() ?? ValueTask.CompletedTask),
                     new(() => disposeResources?.Invoke() ?? ValueTask.CompletedTask),
-                    new(() => runtime?.DisposeAsync() ?? ValueTask.CompletedTask, InterruptsPendingOperations: true),
+                    new(() => runtime?.DisposeAsync() ?? ValueTask.CompletedTask),
                     new(() => cacheStore?.DisposeAsync() ?? ValueTask.CompletedTask),
                     new(() => dataStore?.DisposeAsync() ?? ValueTask.CompletedTask)
                 ], sharedParticipants: new IAsyncDisposable?[] { dataManagement as IAsyncDisposable, mediaControls, appearance, closePreferences, cachePreferences }
@@ -374,42 +374,34 @@ public static class AppLauncher
 
                 async Task CloseProcessAsync()
                 {
-                    var drainTask = DrainShutdownAsync();
-                    var completed = await Task.WhenAny(drainTask, Task.Delay(TimeSpan.FromSeconds(8)));
-                    if (!ReferenceEquals(completed, drainTask))
+                    if (!shellClosed) shell?.Hide();
+                    if (windowAttachment is { } attachment)
                     {
-                        cleanDrain = false;
-                        DebugLog.Warn(DebugCategories.Lifecycle, "app.exit", "shutdown.drain_timeout",
-                            new { timeoutMs = 8000, runtimePid = runtime.RuntimePid });
-                        try
+                        windowAttachment = null;
+                        try { await attachment.DisposeAsync(); }
+                        catch (Exception ex)
                         {
-                            if (runtime.RuntimePid is { } pid)
-                            {
-                                using var child = System.Diagnostics.Process.GetProcessById(pid);
-                                if (!child.HasExited) child.Kill(entireProcessTree: true);
-                            }
+                            cleanDrain = false;
+                            DebugLog.Warn(DebugCategories.Lifecycle, "app.exit", "shutdown.window_attachment_error", error: ex);
                         }
-                        catch { /* Runtime child may already have exited. */ }
-                        return;
                     }
-                    try { await drainTask; }
-                    catch (Exception ex)
-                    {
-                        cleanDrain = false;
-                        DebugLog.Warn(DebugCategories.Lifecycle, "app.exit", "shutdown.drain_error", error: ex);
-                        System.Diagnostics.Trace.TraceError("APP_EXIT_DRAIN_FAILED");
-                    }
-                }
 
-                async Task DrainShutdownAsync()
-                {
-                    try { await (stopPlayback?.Invoke() ?? Task.CompletedTask); }
-                    catch (Exception ex)
+                    await Task.WhenAll(
+                        RunExitStepAsync("shutdown.stop_playback_error", () => stopPlayback?.Invoke() ?? Task.CompletedTask),
+                        RunExitStepAsync("shutdown.runtime_error", () => runtime.DisposeAsync().AsTask()),
+                        RunExitStepAsync("shutdown.cache_store_error", () => cacheStore.DisposeAsync().AsTask()),
+                        RunExitStepAsync("shutdown.data_store_error", () => dataStore.DisposeAsync().AsTask()));
+
+                    async Task RunExitStepAsync(string eventName, Func<Task> step)
                     {
-                        cleanDrain = false;
-                        DebugLog.Warn(DebugCategories.Lifecycle, "app.exit", "shutdown.stop_playback_error", error: ex);
+                        try { await step(); }
+                        catch (Exception ex)
+                        {
+                            cleanDrain = false;
+                            DebugLog.Warn(DebugCategories.Lifecycle, "app.exit", eventName, error: ex);
+                            System.Diagnostics.Trace.TraceError($"APP_EXIT_STEP_FAILED:{eventName}");
+                        }
                     }
-                    await lifecycle.CloseAsync();
                 }
 
                 async Task ReopenAsync()

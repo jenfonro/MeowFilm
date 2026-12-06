@@ -1,7 +1,8 @@
 using System.Collections.ObjectModel;
 using MeowFilm.Capabilities.Library;
 using MeowFilm.Core.Debug;
-using MeowFilm.Media;
+using MeowFilm.Audio;
+using MeowFilm.Core.Media;
 
 namespace MeowFilm.Capabilities;
 
@@ -481,10 +482,10 @@ public sealed partial class MusicPlaybackController
             if (state.Session.Excluded(next.Target!)) throw new MusicOperationException("SOURCE_EXCLUDED");
             if (MediaDurationMismatch(state.Song, playback.PreparedHandoffDurationSeconds))
                 throw new MusicOperationException("RECORDING_MISMATCH");
-            await playback.CommitHandoffAsync(() =>
+            await playback.CommitHandoffAsync(() => { }, pending.Access.Token);
+            SampleFeedback();
+            if (CommitPendingMedia(state, pending, out _, published: true))
             {
-                SampleFeedback();
-                if (!CommitPendingMedia(state, pending, out _, published: true)) return;
                 accepted();
                 AcceptOfficialSong(state.Song, next.Target);
                 UpdateFeedbackSelection();
@@ -492,7 +493,7 @@ public sealed partial class MusicPlaybackController
                 ScheduleExpiry(state);
                 ctx.UpdateLyricSources();
                 PlaybackSourceBindings();
-            }, pending.Access.Token);
+            }
         }
         catch
         {

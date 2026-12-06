@@ -462,15 +462,18 @@ extension MeowfilmDebugNavigator {
     // MARK: - Playback & Novel Direct Control
 
     func playbackState() -> DebugJSONValue {
-        let playback = assembly?.playback
+        let playback = assembly?.musicPlayback
         let musicJSON = assembly?.music.flatMap { m in
             playback.map { m.debugPlaybackState(playback: $0) }
         } ?? .null
         let filmModel = assembly?.filmMediaPlayback ?? assembly?.filmPlayback
         let activePlayer = coordinator?.filmPlayer.flatMap { $0.viewIfLoaded?.window != nil ? $0 : nil }
         let filmJSON = filmModel?.debugPlaybackState(activePanel: activePlayer?.debugActivePanel ?? "none", controlsVisible: activePlayer?.debugControlsVisible ?? false, panOptions: activePlayer?.debugPanOptionTitles ?? [], qualityOptions: activePlayer?.debugQualityOptionTitles ?? []) ?? .null
+        let activeOwner: String? = (assembly?.videoPlayback.snapshot.owner == "film" && assembly?.videoPlayback.snapshot.phase != .idle)
+            ? "film"
+            : playback?.snapshot.owner
         return .object([
-            "activeOwner": .optional(playback?.snapshot.owner),
+            "activeOwner": .optional(activeOwner),
             "music": musicJSON,
             "film": filmJSON
         ])
@@ -484,7 +487,7 @@ extension MeowfilmDebugNavigator {
         let params = body["params"]?.objectValue ?? [:]
         switch domain {
         case "music":
-            guard let music = assembly?.music, let playback = assembly?.playback else {
+            guard let music = assembly?.music, let playback = assembly?.musicPlayback else {
                 throw DebugAPIError.invalidState("Music playback is not ready")
             }
             let updated = try await music.debugPerformPlaybackCommand(command, params: params, playback: playback)

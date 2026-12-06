@@ -23,7 +23,7 @@ extension MeowfilmAssembly {
             guard !closed, !Task.isCancelled else { return nil }
             let model = try await makeModel()
             guard !closed, !Task.isCancelled else { await model.close(); return nil }
-            systemMetadata = MusicSystemMetadataCoordinator(model: model, playback: playback, appearance: appearance)
+            systemMetadata = MusicSystemMetadataCoordinator(model: model, playback: musicPlayback, appearance: appearance)
             automaticSync = MusicAutomaticLibrarySync(service: service, onLibraryChanged: { [weak model] in
                 await model?.load()
             })
@@ -41,7 +41,7 @@ extension MeowfilmAssembly {
 
     func bindPlayback(_ model: MusicViewModel) {
         do {
-            lease = try playback.bind(owner: "music", onPlayPause: { [weak model] attempt, command in
+            lease = try musicPlayback.bind(owner: "music", onPlayPause: { [weak model] attempt, command in
                 model?.acceptPlayPause(command, attempt: attempt) ?? false
             }, onOutputUnavailable: { [weak model] in
                 model?.onOutputUnavailable()

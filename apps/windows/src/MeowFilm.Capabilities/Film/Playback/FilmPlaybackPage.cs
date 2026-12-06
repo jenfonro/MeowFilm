@@ -60,13 +60,19 @@ public sealed partial class FilmPlaybackPage : INotifyPropertyChanged
         nameof(PlayerRecoveryActionsVisible), nameof(PlayerStageProgress), nameof(StatusText), nameof(SkipIntroVisible), nameof(SkipOutroVisible)
     ];
 
-    private static readonly string[] MediaProperties =
+    private static readonly string[] MediaStateProperties =
     [
         nameof(HasOutput), nameof(NoOutput), nameof(OwnsNativeMedia), nameof(IsPlaying),
-        nameof(Position), nameof(Duration), nameof(BufferedFraction), nameof(CanSeek), nameof(PlaybackRate), nameof(PlaybackAspect),
-        nameof(ProgressLabel), nameof(Volume), nameof(PlayerBuffering), nameof(PlayerStatusVisible), nameof(PlayerRecoveryActionsVisible),
-        nameof(SkipIntroVisible), nameof(SkipOutroVisible), nameof(PlayerSourceLabel), nameof(PlayerEpisodeLabel),
+        nameof(CanSeek), nameof(PlaybackRate), nameof(PlaybackAspect),
+        nameof(Volume), nameof(PlayerBuffering), nameof(PlayerStatusVisible), nameof(PlayerRecoveryActionsVisible),
+        nameof(PlayerSourceLabel), nameof(PlayerEpisodeLabel),
         nameof(PlayerStatusText), nameof(StatusText), nameof(MediaView), nameof(MediaIdentity)
+    ];
+
+    private static readonly string[] MediaProgressProperties =
+    [
+        nameof(Position), nameof(Duration), nameof(BufferedFraction),
+        nameof(ProgressLabel), nameof(SkipIntroVisible), nameof(SkipOutroVisible)
     ];
 
     internal FilmPlaybackPage(FilmCardItem item, FilmEntry entry,
@@ -336,7 +342,13 @@ public sealed partial class FilmPlaybackPage : INotifyPropertyChanged
 
     internal void NotifyMedia(params string[] properties)
     {
-        foreach (string property in properties.Length > 0 ? properties : MediaProperties) Changed(property);
+        if (properties.Length > 0)
+        {
+            foreach (string property in properties) Changed(property);
+            return;
+        }
+        foreach (string property in MediaStateProperties) Changed(property);
+        foreach (string property in MediaProgressProperties) Changed(property);
     }
 
     internal void ExecutionEnded()

@@ -87,17 +87,21 @@ public struct FilmPlayPayload: Sendable {
     }
 
     private static func headers(_ primary: RuntimeValue?, _ secondary: RuntimeValue?) throws -> [String: String] {
-        var result: [String: String] = [:]
+        var sources: [[String: String]] = []
         for value in [primary, secondary].compactMap({ $0 }) {
             guard case .object(let fields) = value else { throw FilmPlaybackError.invalidResponse }
-            for (rawName, field) in fields {
-                guard let text = field.filmText else { throw FilmPlaybackError.invalidResponse }
-                let name = rawName.lowercased()
-                if let old = result[name], old != text { throw FilmPlaybackError(code: "MEDIA_INVALID_HEADERS") }
-                result[name] = text
+            var map: [String: String] = [:]
+            for name in fields.keys.sorted(by: { $0.utf8.lexicographicallyPrecedes($1.utf8) }) {
+                guard let text = fields[name]?.filmText else { throw FilmPlaybackError.invalidResponse }
+                map[name] = text
             }
+            sources.append(map)
         }
-        return result
+        do {
+            return try PlaybackHTTPHeaderPolicy.normalize(sources)
+        } catch {
+            throw FilmPlaybackError(code: "MEDIA_INVALID_HEADERS")
+        }
     }
 
     private static func format(_ value: RuntimeValue?) -> PlaybackVideoInput.Format {

@@ -1,9 +1,68 @@
 import Foundation
 
 /// Validation errors never contain an offending header name or value.
-public enum PlaybackVideoRequestContextError: Error, Equatable, LocalizedError, Sendable {
+public enum PlaybackHTTPHeaderError: Error, Equatable, LocalizedError, Sendable {
     case invalidHeaders
     public var errorDescription: String? { "媒体请求头无效" }
+}
+
+/// Centralized RFC 9110 header validation, transport-managed header stripping,
+/// and deterministic case-insensitive merging for external playback sources.
+public enum PlaybackHTTPHeaderPolicy {
+    private static let headerNameBytes = Set(
+        "!#$%&'*+-.^_`|~0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ".utf8)
+
+    private static let transportManagedHeaders: Set<String> = [
+        "host",
+        "connection",
+        "keep-alive",
+        "te",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+        "expect",
+        "range",
+        "accept-encoding",
+        "if-range",
+        "content-length",
+    ]
+
+    public static func isValidName(_ name: String) -> Bool {
+        !name.isEmpty && name.utf8.allSatisfy { headerNameBytes.contains($0) }
+    }
+
+    public static func isValidValue(_ value: String) -> Bool {
+        value.utf8.allSatisfy { $0 == 9 || ($0 >= 32 && $0 != 127) }
+    }
+
+    public static func normalize(_ sources: [[String: String]?], explicitCookie: String? = nil) throws -> [String: String] {
+        var normalized: [String: String] = [:]
+        for source in sources {
+            guard let source else { continue }
+            for name in source.keys.sorted() {
+                guard let value = source[name] else { continue }
+                guard isValidName(name), isValidValue(value) else {
+                    throw PlaybackHTTPHeaderError.invalidHeaders
+                }
+                let key = name.lowercased()
+                guard !transportManagedHeaders.contains(key) else { continue }
+                normalized[key] = value
+            }
+        }
+        if let explicitCookie {
+            guard isValidValue(explicitCookie) else {
+                throw PlaybackHTTPHeaderError.invalidHeaders
+            }
+            if !explicitCookie.isEmpty {
+                normalized["cookie"] = explicitCookie
+            }
+        }
+        return normalized
+    }
+
+    public static func normalize(_ headers: [String: String]?, explicitCookie: String? = nil) throws -> [String: String] {
+        try normalize([headers], explicitCookie: explicitCookie)
+    }
 }
 
 /// Immutable HTTP request context for one native media instance, not a cookie jar,
@@ -17,31 +76,8 @@ public struct PlaybackVideoRequestContext: Sendable, CustomStringConvertible,
     public let headers: [String: String]
     public var cookie: String? { headers["cookie"] }
 
-    /// Cookie may be supplied here or in headers, never both. No Set-Cookie
-    /// parsing, shared cookie storage, automatic updates or network I/O.
     public init(headers: [String: String] = [:], cookie: String? = nil) throws {
-        var normalized: [String: String] = [:]
-        for (name, value) in headers {
-            guard !name.isEmpty, name.utf8.allSatisfy({ Self.headerNameBytes.contains($0) }),
-                  Self.isValidValue(value) else { throw PlaybackVideoRequestContextError.invalidHeaders }
-            let key = name.lowercased()
-            guard normalized[key] == nil else { throw PlaybackVideoRequestContextError.invalidHeaders }
-            normalized[key] = value
-        }
-        if let cookie {
-            guard normalized["cookie"] == nil, Self.isValidValue(cookie) else {
-                throw PlaybackVideoRequestContextError.invalidHeaders
-            }
-            normalized["cookie"] = cookie
-        }
-        self.headers = normalized
-    }
-
-    private static let headerNameBytes = Set(
-        "!#$%&'*+-.^_`|~0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ".utf8)
-
-    private static func isValidValue(_ value: String) -> Bool {
-        value.utf8.allSatisfy { $0 == 9 || ($0 >= 32 && $0 != 127) }
+        self.headers = try PlaybackHTTPHeaderPolicy.normalize(headers, explicitCookie: cookie)
     }
 
     public var description: String { "PlaybackVideoRequestContext(redacted)" }

@@ -35,13 +35,14 @@ public enum PlaybackVideoPictureInPictureState: String, Equatable, Sendable {
 /// ClearKey material, HTTP headers or an FFmpeg/OS error description.
 public struct PlaybackVideoEvent {
     public enum Kind: Equatable, Sendable {
-        case preparing, prepared, started, progress, paused, ended, failed, stopped
+        case preparing, prepared, started, progress, paused, ended, failed, seekFailed, stopped
         case pictureInPictureChanged, systemOwnerEnded
     }
     public let attemptID: String
     public let nativeAttempt: PlayAttempt?
     public let kind: Kind
     public let snapshot: PlaybackSnapshot
+    public let position: Double
     public let wantsPlayback: Bool
     public let error: PlaybackVideoError?
     public let pictureInPicture: PlaybackVideoPictureInPictureState

@@ -1,6 +1,6 @@
 namespace MeowFilm.AppHost;
 
-public sealed record ShutdownResource(Func<ValueTask> Release, bool InterruptsPendingOperations = false);
+public sealed record ShutdownResource(Func<ValueTask> Release);
 
 /// <summary>One-way retirement of an App generation. Stop executors and owners together;
 /// release their borrowed resources only after all owners have stopped using them.</summary>
@@ -14,7 +14,7 @@ public sealed class AppShutdown
     }
 
     private readonly Release[] owners;
-    private readonly (Release Release, bool Interrupts)[] resources;
+    private readonly Release[] resources;
     private Task? closing;
     public bool IsReleased { get; private set; }
 
@@ -30,7 +30,7 @@ public sealed class AppShutdown
         this.resources = (resources ?? throw new ArgumentNullException(nameof(resources))).Select(item =>
         {
             if (item?.Release is null) throw new ArgumentException("Invalid release callback", nameof(resources));
-            return (new Release(item.Release), item.InterruptsPendingOperations);
+            return new Release(item.Release);
         }).ToArray();
     }
 
@@ -49,25 +49,14 @@ public sealed class AppShutdown
         Exception? firstFailure = null;
         try
         {
-            // Drain business modules and shared owners FIRST while Node runtime is still alive so
-            // playback progress flushes and session/media release RPCs complete cleanly.
-            // If any owner stalls beyond 5s, trigger InterruptsPendingOperations resources to unblock it.
+            // Drain business modules and shared owners FIRST while Node runtime is still alive,
+            // then release platform/runtime/database resources strictly in topological order.
             var ownerTasks = owners.Select(owner => owner.Run()).ToArray();
-            var allOwners = Task.WhenAll(ownerTasks);
-            using var drainTimeout = new CancellationTokenSource();
-            var completed = await Task.WhenAny(allOwners, Task.Delay(TimeSpan.FromSeconds(5), drainTimeout.Token));
-            drainTimeout.Cancel();
-            if (!ReferenceEquals(completed, allOwners))
-            {
-                var interrupts = resources.Where(item => item.Interrupts).Select(item => item.Release.Run()).ToArray();
-                try { await Task.WhenAll(interrupts); } catch (Exception error) { firstFailure ??= error; }
-            }
-            try { await allOwners; } catch (Exception error) { firstFailure ??= error; }
+            try { await Task.WhenAll(ownerTasks); } catch (Exception error) { firstFailure ??= error; }
 
-            // Release all platform/runtime/database resources strictly in topological order.
             foreach (var resource in resources)
             {
-                try { await resource.Release.Run(); }
+                try { await resource.Run(); }
                 catch (Exception error) { firstFailure ??= error; }
             }
 

@@ -8,7 +8,7 @@
 - `SystemMediaWindowAttachment` 保留中性窗口生命周期 owner，公开构造入口接收 `Window`、`ISystemPlayback`、`WindowsSystemMediaBackend`、显式注入的 `OwnerDispatcher` 和 enabled。App 的 `AppSystemMediaAttachment` 组合此 helper，自己持有 typed 音乐／电影投影；helper 负责真实 `Closed` 的会话 suspend、设置转发和实际 `DisposeAsync`，不依赖某个具体播放内核。
 - `Program` 从 `ShellWindow.MediaControls` 获取启动时已恢复的设置，并显式调用 `music.Lyrics.AttachDesktopLyricsOwner(window)`；媒体动作统一交给 `ExecuteMediaShortcutAsync`，不创建第二播放器或隐式主窗口依赖。
 - `AppMediaWindowAttachment` 统一持有系统媒体附件、快捷键附件和设置订阅；初始及后续 SMTC 开关为 `IsAvailable && Preferences.SystemMediaEnabled`，不受全局快捷键开关或录制状态影响。未完成装配时的附件仍由入口持有并清理。
-- `ISystemPlayback` 投影当前播放器状态及 play、pause、stop、seek；外层附件持有 App 的 `AppSystemMediaAttachment`，以 App 输出协调器选中的 owner 选择独立音乐或视频来源。音乐来自 `NativeAudioPlayback`；Film 使用同一 `FilmCapability.PlaybackMedia`，包含当前原生输出的真实时钟和暂停状态。两个播放内核不共享解码／输出，SMTC 仍只有一个系统会话。
+- `ISystemPlayback` 投影当前播放器状态及 play、pause、stop、seek；外层附件持有 App 的 `AppSystemMediaAttachment`，以 App 输出协调器选中的 owner 选择独立音乐或视频来源。音乐来自 `NativeAudioPlayback`（通过 `(HasMedia || ContinuationPending) ? "music" : null` 暴露 owner 并订阅低频 `StateChanged`）；Film 使用同一 `FilmCapability.PlaybackMedia` 并订阅 `FilmPlayback.StateChanged`（取代高频进度属性通知），读取状态时按需无锁读取当前原生输出的真实时钟与暂停状态。两个播放内核不共享解码／输出，SMTC 仍只有一个系统会话。
 - `SystemPlaybackOwner` 按 `OwnerId` 注册 next／previous 和 audio／video kind，可提供 Play 回调执行业务恢复准入；提供后不再回退到原生 Play。音乐用此入口阻止恢复已排除的错源，未提供回调的 owner 保持原生恢复行为。未注册 owner 的媒体不会向系统控制面声明可操作。
 - 系统只接收标题、播放状态、位置、时长、播放速率与能力标志（含 `CanSeek`）；不接收平台凭据、媒体 URL、文件路径或脚本状态。`WindowsSystemMediaBackend` 同步 `PlaybackRate` 并按 `elapsed * rate` 预测时间线，仅在曲目／状态／速率／时长／可定位性变化、播放态漂移达到 1.5 秒或暂停态位置变化达到 0.05 秒时推送 `UpdateTimelineProperties`，消除稳态 1 Hz WinRT 刷屏并确保暂停态细粒度定位即时同步；不可定位流将 `MinSeekTime`/`MaxSeekTime` 设为 0 并在会话层拒绝系统 Seek。错误与命令执行均经 `MeowFilm.Core` `DebugLog` 纳入 `--debug` 日志观测。
 
@@ -48,7 +48,7 @@
 
 系统 Play／Next／Previous 走各业务 owner 的恢复与切集入口。App typed attachment 将 Film 的 Pause／Stop／Seek 交回准确 Film owner；Film 的 session／occurrence 围栏拒绝退休或替换后的操作。音乐直接控制交给 App 持有的 `NativeAudioPlayback`；两个播放器各自的命令门与 disposing 围栏继续管理原生操作。
 
-真正释放由 App 生命周期调用 attachment 的 `DisposeAsync`：正常关闭先完成模块 preparation 和 disposal，强制清理则等待 owner 的 Abort 实际完成。两条路径都在释放 attachment 后，才通过 App 的资源回调分别释放 `NativeAudioPlayback` 和 `FilmPlayback`。准备失败后取消退出不会释放 attachment。
+真正退出准备按路径分离：正常进程退出立即隐藏窗口并释放系统媒体与快捷键附件，同时并行调用 `NativeAudioPlayback.StopImmediateForProcessExit()` 与 `FilmPlayback.StopForProcessExitAsync()` 快速止播，不等待业务模块或 `PrepareShutdownAsync()`；同进程数据重置与启动失败回滚则经 `AppShutdown` 完成模块与共享参与者拓扑排空后，再释放系统媒体附件与 `NativeAudioPlayback`／`FilmPlayback`。准备失败后取消退出不会释放 attachment。
 
 实际 `Closed` 或附件 `DisposeAsync` 才永久封准入并解绑。系统媒体附件的重复释放不重复释放 backend，实际关闭或会话释放调用不可恢复的 `Suspend`：
 

@@ -5,7 +5,8 @@ using MeowFilm.Core.Debug;
 using MeowFilm.Core.Runtime;
 using MeowFilm.Desktop;
 using MeowFilm.Desktop.Artwork;
-using MeowFilm.Media;
+using MeowFilm.Audio;
+using MeowFilm.Core.Media;
 using MeowFilm.Platform.Storage;
 
 namespace MeowFilm.Capabilities;

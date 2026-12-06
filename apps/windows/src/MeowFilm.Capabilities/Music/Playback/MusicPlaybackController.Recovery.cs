@@ -1,5 +1,6 @@
 using MeowFilm.Capabilities.PlaybackCache;
-using MeowFilm.Media;
+using MeowFilm.Audio;
+using MeowFilm.Core.Media;
 
 namespace MeowFilm.Capabilities;
 
@@ -269,7 +270,7 @@ public sealed partial class MusicPlaybackController
                         }
                         catch { await lease.DisposeAsync(); throw; }
                         state.Cached = state.Media.Bytes is null;
-                        try { await playback.OpenReadAsync(Id, song.EntryId!, lease, song.Title, state.Token); }
+                        try { await playback.OpenReadAsync(song.EntryId!, lease, song.Title, state.Token); }
                         catch (Exception error) when (state.Cached && (error is PlaybackException native && native.Code != PlaybackError.AudioDeviceUnavailable || error is NotSupportedException))
                         {
                             await ReselectFile();
@@ -286,7 +287,7 @@ public sealed partial class MusicPlaybackController
                     {
                         if (!CurrentRecovery(state) || admission is not null && !admission())
                             throw new OperationCanceledException(state.Token);
-                        await playback.OpenAsync(Id, song.EntryId!, state.Media.Uri!, song.Title, state.Media.Headers, state.Token);
+                        await playback.OpenAsync(song.EntryId!, state.Media.Uri!, song.Title, state.Media.Headers, state.Token);
                     }
                     break;
                 }
@@ -399,7 +400,6 @@ public sealed partial class MusicPlaybackController
     {
         if (!CurrentRecovery(state) || state.RecoveryDisabled || state.Recovering ||
             state.Media?.Target is null ||
-            playback.OwnerId != Id ||
             playback.Identity != state.Song.EntryId ||
             !mismatch && !expired && !RecoverableMusicError(state, playback.LastErrorCode) ||
             (expired || mismatch) && (mismatch || state.Attempted) && !CanChangeFailedSource(state, PlaybackError.HttpExpired))
@@ -553,7 +553,7 @@ public sealed partial class MusicPlaybackController
             DiscardPendingMedia(state);
             if (CurrentRecovery(state) && !continuation.Revoked.IsCancellationRequested)
             {
-                if (playback.OwnerId == Id && playback.Identity == state.Song.EntryId) await playback.StopAsync();
+                if (playback.Identity == state.Song.EntryId) await playback.StopAsync();
                 ReportRecoveryFailed();
             }
             throw;
@@ -563,7 +563,7 @@ public sealed partial class MusicPlaybackController
             DiscardPendingMedia(state);
             if (CurrentRecovery(state))
             {
-                if (playback.OwnerId == Id && playback.Identity == state.Song.EntryId) await playback.StopAsync();
+                if (playback.Identity == state.Song.EntryId) await playback.StopAsync();
                 ReportRecoveryFailed(error);
             }
             return false;
@@ -640,7 +640,7 @@ public sealed partial class MusicPlaybackController
             musicRecovery is { Recovering: false } or { Switching: not null } or { Cached: true }) return;
         var epoch = playbackEpoch; var identity = openedEntry;
         await RetireMusicRecovery();
-        if (epoch == playbackEpoch && playback.OwnerId == Id && playback.Identity == identity)
+        if (epoch == playbackEpoch && playback.Identity == identity)
             await playback.StopAsync();
     }
 
@@ -675,7 +675,7 @@ public sealed partial class MusicPlaybackController
                 {
                     var epoch = state.Epoch;
                     await RetireMusicRecovery();
-                    if (epoch == playbackEpoch && playback.OwnerId == Id && playback.Identity == state.Song.EntryId)
+                    if (epoch == playbackEpoch && playback.Identity == state.Song.EntryId)
                         await playback.StopAsync();
                 }
             });

@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using MeowFilm.Audio;
 using MeowFilm.Threading;
 using MeowFilm.Capabilities;
 using MeowFilm.Desktop;
@@ -54,11 +55,12 @@ internal sealed class AppSystemMediaAttachment : IAsyncDisposable
         internal void Attach()
         {
             music.PropertyChanged += Changed;
-            video.PropertyChanged += Changed;
+            video.StateChanged += VideoStateChanged;
             film.PropertyChanged += FilmChanged;
             coordinator.ActiveOwnerChanged += OwnerChanged;
         }
         private void Changed(object? sender, PropertyChangedEventArgs args) => PropertyChanged?.Invoke(this, args);
+        private void VideoStateChanged(object? sender, EventArgs args) => PropertyChanged?.Invoke(this, new(nameof(State)));
         private void OwnerChanged(object? sender, EventArgs args) => PropertyChanged?.Invoke(this, new(nameof(State)));
         private void FilmChanged(object? sender, PropertyChangedEventArgs args)
         {
@@ -71,25 +73,36 @@ internal sealed class AppSystemMediaAttachment : IAsyncDisposable
         public void Dispose()
         {
             music.PropertyChanged -= Changed;
-            video.PropertyChanged -= Changed;
+            video.StateChanged -= VideoStateChanged;
             film.PropertyChanged -= FilmChanged;
             coordinator.ActiveOwnerChanged -= OwnerChanged;
+            if (music is IDisposable disposable) disposable.Dispose();
         }
     }
 
-    private sealed class AudioSource(NativeAudioPlayback native) : ISystemPlayback
+    private sealed class AudioSource : ISystemPlayback, IDisposable
     {
-        public SystemPlaybackState State => new(native.OwnerId, native.Identity, native.Title,
+        private readonly NativeAudioPlayback native;
+
+        internal AudioSource(NativeAudioPlayback native)
+        {
+            this.native = native;
+            native.StateChanged += OnNativeStateChanged;
+        }
+
+        public SystemPlaybackState State => new((native.HasMedia || native.ContinuationPending) ? "music" : null,
+            native.Identity, native.Title,
             native.HasMedia || native.ContinuationPending, native.IsPlaying, native.PositionSeconds, native.DurationSeconds,
             CanSeek: native.CanSeek, PlaybackRate: native.Rate);
-        public event PropertyChangedEventHandler? PropertyChanged
-        {
-            add => native.PropertyChanged += value;
-            remove => native.PropertyChanged -= value;
-        }
+        public event PropertyChangedEventHandler? PropertyChanged;
+
+        private void OnNativeStateChanged(object? sender, EventArgs args) =>
+            PropertyChanged?.Invoke(this, new(nameof(State)));
+
         public Task PlayAsync() => native.ResumeAsync();
         public Task PauseAsync() => native.PauseAsync();
         public Task StopAsync() => native.StopAsync();
         public Task SeekAsync(double seconds) => native.SeekAsync(seconds);
+        public void Dispose() => native.StateChanged -= OnNativeStateChanged;
     }
 }

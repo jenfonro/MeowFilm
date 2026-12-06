@@ -13,7 +13,8 @@ using MeowFilm.Core.Debug;
 using MeowFilm.Core.Runtime;
 using MeowFilm.Desktop;
 using MeowFilm.Desktop.Artwork;
-using MeowFilm.Media;
+using MeowFilm.Audio;
+using MeowFilm.Core.Media;
 using MeowFilm.Platform.Files;
 using MeowFilm.Platform.Storage;
 using MeowFilm.Threading;
@@ -314,7 +315,6 @@ internal sealed class MusicRuntimeContext
     {
         PlaybackException { Code: PlaybackError.InvalidRate } or MusicOperationException { Code: PlaybackError.InvalidRate } => "播放倍速须为 0.5–3，间隔 0.1",
         PlaybackException { Code: PlaybackError.AudioDeviceUnavailable } or MusicOperationException { Code: PlaybackError.AudioDeviceUnavailable } => "当前没有可用的音频输出设备",
-        PlaybackException { Code: PlaybackError.Superseded } or MusicOperationException { Code: PlaybackError.Superseded } => "播放内容已变更",
         InvalidDataException => "文件不可用",
         MusicLibraryException native => ErrorText(new MusicOperationException(native.Code)),
         MusicAccountException native => ErrorText(new MusicOperationException(native.Code, native.RetryAfterSeconds)),

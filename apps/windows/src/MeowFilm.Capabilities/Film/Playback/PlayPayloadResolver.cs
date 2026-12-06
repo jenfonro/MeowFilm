@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using MeowFilm.Core.Media;
 using MeowFilm.Media;
 
 namespace MeowFilm.Capabilities;
@@ -105,10 +106,10 @@ internal static class PlayPayloadResolver
 
     private static IReadOnlyDictionary<string, string> ReadHeaders(JsonElement primary, JsonElement secondary)
     {
-        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var rawHeaders = new List<KeyValuePair<string, string>>();
         Add(primary);
         Add(secondary);
-        return result;
+        return NativeHttpMediaPolicy.NormalizeHeaders(rawHeaders);
 
         void Add(JsonElement raw)
         {
@@ -118,7 +119,7 @@ internal static class PlayPayloadResolver
             {
                 if (property.Value.ValueKind != JsonValueKind.String)
                     throw new FilmPlaybackException("INVALID_RESPONSE");
-                result[property.Name.ToLowerInvariant()] = property.Value.GetString()!;
+                rawHeaders.Add(new KeyValuePair<string, string>(property.Name, property.Value.GetString()!));
             }
         }
     }

@@ -18,7 +18,7 @@ public enum FilmVideoScale: String, CaseIterable, Sendable {
 public struct FilmMediaState: Equatable, Sendable {
     public var occurrenceID: String?
     public var sessionID: UUID?
-    public var engine: PlaybackVideoEngine = .native
+    public var engine: PlaybackVideoEngine = .ksplayer
     public var chapters: [PlaybackVideoChapter] = []
     public var tracks: [PlaybackVideoTrack] = []
     public var position: Double = 0
@@ -42,6 +42,7 @@ public enum FilmMediaEvent: Sendable {
     case state(FilmMediaState)
     case started(occurrenceID: String)
     case failed(occurrenceID: String, error: FilmPlaybackError)
+    case seekFailed(occurrenceID: String, error: FilmPlaybackError)
     case ended(occurrenceID: String)
     case systemOwnerEnded(occurrenceID: String)
 }
@@ -52,8 +53,11 @@ public final class FilmPlaybackMedia {
     public var models: [FilmPlaybackModel] { [pending, current].compactMap { $0?.model } }
     public var restoreUI: (@MainActor (UUID) async -> Bool)?
 
-    private let playback: PlaybackController
+    private let playback: VideoPlaybackCoordinator
     private let preferences: FilmPlayerPreferencesStore
+    #if os(iOS)
+    private let surface = PlaybackVideoSurface()
+    #endif
     private var preferencesObservation: AnyCancellable?
     weak var model: FilmPlaybackModel?
     private var pending: Media?
@@ -115,12 +119,12 @@ public final class FilmPlaybackMedia {
         func stopPictureInPicture(sessionID: UUID) { owner.stopPictureInPicture(sessionID: sessionID) }
         func hasSystemOwner(sessionID: UUID) -> Bool { owner.hasSystemOwner(sessionID: sessionID) }
         #if os(iOS)
-        func makeVideoView(sessionID: UUID) -> UIView { owner.lease.surface }
+        func makeVideoView(sessionID: UUID) -> UIView { owner.surface }
         func setVideoScale(sessionID: UUID, scale: FilmVideoScale) { owner.setVideoScale(scale) }
         #endif
     }
 
-    public init(playback: PlaybackController, preferences: FilmPlayerPreferencesStore,
+    public init(playback: VideoPlaybackCoordinator, preferences: FilmPlayerPreferencesStore,
                 willCommit: @escaping @MainActor () -> (@MainActor () -> Void)?) throws {
         self.playback = playback; self.preferences = preferences
         lease = try playback.bindVideo(owner: "film", commands: .init(
@@ -128,6 +132,10 @@ public final class FilmPlaybackMedia {
             next: { [weak self] attempt in self?.navigate(attempt, forward: true) ?? false }
         ), willCommit: willCommit, onEvent: { [weak self] event in self?.receive(event) })
         #if os(iOS)
+        lease.onStageOutput = { [weak self] output in self?.surface.stage(output) }
+        lease.onCommitOutput = { [weak self] output in self?.surface.commit(output) }
+        lease.onRemoveOutput = { [weak self] output in self?.surface.remove(output) }
+        lease.onReapplyGravity = { [weak self] in self?.surface.reapplyGravity() }
         lease.restorePictureInPictureUI = { [weak self] in
             guard let self, let sessionID = self.current?.sessionID else { return false }
             return await self.restoreUI?(sessionID) ?? false
@@ -187,7 +195,7 @@ public final class FilmPlaybackMedia {
             : pending?.playIdentity == event.attemptID ? pending : nil
         guard let record else { return }
         let occurrenceID = record.occurrenceID
-        record.state.position = event.snapshot.position
+        record.state.position = event.position
         record.state.duration = event.snapshot.duration ?? 0
         record.state.bufferedPosition = event.bufferedPosition
         record.state.videoWidth = Int(event.videoSize.width); record.state.videoHeight = Int(event.videoSize.height)
@@ -213,6 +221,10 @@ public final class FilmPlaybackMedia {
             if current === record {
                 record.receive(.failed(occurrenceID: occurrenceID, error: Self.failure(event.error ?? .outputFailed)))
             }
+        case .seekFailed:
+            if current === record {
+                record.receive(.seekFailed(occurrenceID: occurrenceID, error: Self.failure(event.error ?? .seekFailed)))
+            }
         case .ended:
             if current === record {
                 record.receive(.ended(occurrenceID: occurrenceID))
@@ -230,7 +242,8 @@ public final class FilmPlaybackMedia {
     }
     private func setTemporaryRate(sessionID: UUID, rate: Double?) {
         guard current?.sessionID == sessionID, let attempt = lastAttempt else { return }
-        _ = playback.setTemporaryVideoRate(rate, attempt: attempt)
+        do { _ = try playback.setTemporaryVideoRate(rate, attempt: attempt) }
+        catch { current?.model.reportMediaControlError(Self.failure(error)) }
     }
     private func resume(sessionID: UUID, userInitiated: Bool) {
         guard current?.sessionID == sessionID else { return }
@@ -240,7 +253,11 @@ public final class FilmPlaybackMedia {
         guard current?.sessionID == sessionID else { return }
         playback.seek(to: position)
     }
-    private func setRate(sessionID: UUID, rate: Double) { if current?.sessionID == sessionID, let attempt = lastAttempt { _ = playback.setPreferredRate(rate, attempt: attempt) } }
+    private func setRate(sessionID: UUID, rate: Double) {
+        guard current?.sessionID == sessionID, let attempt = lastAttempt else { return }
+        do { _ = try playback.setPreferredRate(rate, attempt: attempt) }
+        catch { current?.model.reportMediaControlError(Self.failure(error)) }
+    }
     private func setVolume(sessionID: UUID, volume: Double) { if current?.sessionID == sessionID, let attempt = lastAttempt { _ = playback.setVolume(volume, attempt: attempt) } }
     private func selectTrack(sessionID: UUID, id: Int, kind: PlaybackVideoTrack.Kind) async throws { guard let attempt = lastAttempt else { throw FilmPlaybackError(code: "MEDIA_UNAVAILABLE") }; try await lease.selectTrack(id, kind: kind, attempt: attempt) }
     private func disableSubtitle(sessionID: UUID) throws { guard let attempt = lastAttempt else { throw FilmPlaybackError(code: "MEDIA_UNAVAILABLE") }; try lease.disableSubtitle(attempt: attempt) }
@@ -263,7 +280,7 @@ public final class FilmPlaybackMedia {
     private func hasSystemOwner(sessionID: UUID) -> Bool { current?.sessionID == sessionID && lease.canContinueInBackground }
     #if os(iOS)
     private func setVideoScale(_ scale: FilmVideoScale) {
-        switch scale { case .fit: lease.surface.aspect = .fit; case .fill: lease.surface.aspect = .fill; case .stretch: lease.surface.aspect = .stretch }
+        switch scale { case .fit: surface.aspect = .fit; case .fill: surface.aspect = .fill; case .stretch: surface.aspect = .stretch }
     }
     #endif
     private func stop(sessionID: UUID) async throws {

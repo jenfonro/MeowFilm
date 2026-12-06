@@ -147,7 +147,7 @@ import MeowUI
     let recommendations = MusicRecommendationCoordinator()
     var isClosing = false
     nonisolated(unsafe) private var closingTask: Task<Void, Never>?
-    let playback: PlaybackController
+    let playback: MusicPlaybackCoordinator
     var primaryPlayback: (intent: UUID, presentation: MusicMiniPlayerPresentation,
                                   receipt: MusicMiniPlayerPlaybackIdentity?)?
     var lifecycle = UUID()
@@ -206,7 +206,7 @@ import MeowUI
     }
 
     #if os(iOS)
-    public init(service: NativeMusicService, playback: PlaybackController,
+    public init(service: NativeMusicService, playback: MusicPlaybackCoordinator,
                 accounts: NativeMusicAccountService? = nil,
                 scriptSources: NativeMusicScriptService? = nil,
                 artworkImages: MusicArtworkImages? = nil) {
@@ -220,7 +220,7 @@ import MeowUI
         observeSongRepository()
     }
     #else
-    public init(service: NativeMusicService, playback: PlaybackController,
+    public init(service: NativeMusicService, playback: MusicPlaybackCoordinator,
                 accounts: NativeMusicAccountService? = nil,
                 scriptSources: NativeMusicScriptService? = nil) {
         self.service = service; self.playback = playback

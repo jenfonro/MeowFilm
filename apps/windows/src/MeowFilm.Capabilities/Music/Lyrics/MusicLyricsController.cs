@@ -2,7 +2,8 @@ using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.ComponentModel;
 using MeowFilm.Capabilities.Library;
-using MeowFilm.Media;
+using MeowFilm.Audio;
+using MeowFilm.Core.Media;
 using MeowFilm.Platform.Files;
 
 namespace MeowFilm.Capabilities;
@@ -52,7 +53,7 @@ public sealed partial class MusicLyricsController : MusicController
         this.settings = settings;
         this.playbackController = playbackController;
         lyricRows.CollectionChanged += OnLyricRowsChanged;
-        playback.PropertyChanged += OnPlaybackDeviceChanged;
+        playback.StateChanged += OnPlaybackDeviceChanged;
         application.Library.DesktopLyricsChanged += OnDesktopLyricsChanged;
         application.Library.QualityPolicyChanged += OnQualityPolicyChanged;
         application.Library.MetadataPolicyChanged += OnMetadataPolicyChanged;
@@ -63,7 +64,7 @@ public sealed partial class MusicLyricsController : MusicController
 
     internal void Unsubscribe()
     {
-        playback.PropertyChanged -= OnPlaybackDeviceChanged;
+        playback.StateChanged -= OnPlaybackDeviceChanged;
         application.Library.DesktopLyricsChanged -= OnDesktopLyricsChanged;
         application.Library.QualityPolicyChanged -= OnQualityPolicyChanged;
         application.Library.MetadataPolicyChanged -= OnMetadataPolicyChanged;
@@ -72,11 +73,10 @@ public sealed partial class MusicLyricsController : MusicController
         application.Accounts.SessionChanged -= OnAccountSessionChanged;
     }
 
-    private void OnPlaybackDeviceChanged(object? sender, PropertyChangedEventArgs e)
+    private void OnPlaybackDeviceChanged(object? sender, EventArgs e)
     {
-        if (stopping || disposed) return;
-        if (e.PropertyName is not (nameof(NativeAudioPlayback.PositionSeconds) or nameof(NativeAudioPlayback.Volume) or nameof(NativeAudioPlayback.IsBuffering)))
-            DesktopLyricBindings();
+        if (stopping || disposed || ctx.Dispatcher.IsClosing) return;
+        _ = ctx.Dispatcher.EnqueueAsync(() => { if (!stopping && !disposed) DesktopLyricBindings(); });
     }
 
     private void OnDesktopLyricsChanged(MusicDesktopLyricsRecord desktopRecord)
@@ -591,7 +591,7 @@ public sealed partial class MusicLyricsController : MusicController
             if (epoch != playbackController.PlaybackEpoch || !Lyrics.Contains(row) ||
                 !playbackController.OwnsCurrent || !playback.HasMedia || !playbackController.QueueSaved) return;
             await playbackController.SeekWithFeedbackGuardAsync(LyricAudioPosition(row), epoch);
-            if (epoch == playbackController.PlaybackEpoch && playback.OwnerId == Id && playback.HasMedia && !playback.IsPlaying)
+            if (epoch == playbackController.PlaybackEpoch && playbackController.OwnsCurrent && playback.HasMedia && !playback.IsPlaying)
                 await playbackController.ResumePlaybackAsync();
         }, supersede: false);
     }

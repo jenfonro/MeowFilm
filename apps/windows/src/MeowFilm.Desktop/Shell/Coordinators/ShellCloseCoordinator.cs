@@ -1,6 +1,3 @@
-using MeowFilm.Threading;
-using DispatcherQueuePriority = Microsoft.UI.Dispatching.DispatcherQueuePriority;
-
 namespace MeowFilm.Desktop;
 
 internal sealed class ShellCloseCoordinator(
@@ -43,14 +40,12 @@ internal sealed class ShellCloseCoordinator(
 
     public void CompleteShutdownWithoutWork() => _shutdownCompletion.TrySetResult();
 
-    public async Task RequestFinalCloseAsync()
+    public Task RequestFinalCloseAsync()
     {
-        if (_closeQueued || shell.IsClosed || shell.Dispatcher.IsClosing) return;
+        if (_closeQueued || shell.IsClosed || shell.Dispatcher.IsClosing) return Task.CompletedTask;
         _closeQueued = true;
         try
         {
-            await OwnerDispatcher.YieldAsync(DispatcherQueuePriority.Low);
-            if (shell.IsClosed || shell.Dispatcher.IsClosing) return;
             _allowClose = true;
             shell.Close();
             if (!shell.IsClosed) _allowClose = false;
@@ -58,6 +53,7 @@ internal sealed class ShellCloseCoordinator(
         catch (OperationCanceledException) { }
         catch (InvalidOperationException) when (shell.Dispatcher.IsClosing) { }
         finally { _closeQueued = false; }
+        return Task.CompletedTask;
     }
 
     public async Task ShutdownAndCloseAsync()
@@ -106,7 +102,7 @@ internal sealed class ShellCloseCoordinator(
         try
         {
             // Do not change visibility or re-enter Close inside the native Closing callback.
-            await OwnerDispatcher.YieldAsync(DispatcherQueuePriority.Low);
+            await shell.Dispatcher.EnqueueAsync(() => { });
             if (shell.IsClosing || shell.IsClosed || _sessionEnding) return;
             switch (closePreferences!.Behavior)
             {
@@ -124,6 +120,7 @@ internal sealed class ShellCloseCoordinator(
             }
         }
         catch (OperationCanceledException) { /* Dispatcher teardown owns the window. */ }
+        catch (InvalidOperationException) when (shell.Dispatcher.IsClosing) { }
         finally { _closeChoiceQueued = false; }
     }
 

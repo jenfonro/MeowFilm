@@ -401,7 +401,7 @@ public sealed partial class MusicQueueController
         if (!Current()) return false;
         if (selection.Action == MusicRecommendationPlaybackAction.Stop)
         {
-            if (playback.OwnerId == Id && playback.Identity == selection.EntryId)
+            if (playback.Identity == selection.EntryId)
                 return await playbackController.StopOwnedPlayback(Current) && Current();
             return Current();
         }
@@ -420,7 +420,7 @@ public sealed partial class MusicQueueController
             }
             else
             {
-                bool sameMedia = playbackController.OpenedEntry == selection.EntryId && playback.OwnerId == Id &&
+                bool sameMedia = playbackController.OpenedEntry == selection.EntryId &&
                     playback.Identity == selection.EntryId && playback.HasMedia;
                 playbackController.ApplyQueue(state);
                 if (!Current()) return false;
@@ -433,8 +433,8 @@ public sealed partial class MusicQueueController
             }
             if (!Current())
             {
-                if (playback.OwnerId == Id && playback.Identity == selection.EntryId && epoch == playbackController.PlaybackEpoch)
-                    await playbackController.StopOwnedPlayback(() => playback.OwnerId == Id &&
+                if (playback.Identity == selection.EntryId && epoch == playbackController.PlaybackEpoch)
+                    await playbackController.StopOwnedPlayback(() =>
                         playback.Identity == selection.EntryId && epoch == playbackController.PlaybackEpoch);
                 return false;
             }
@@ -444,10 +444,10 @@ public sealed partial class MusicQueueController
         catch (Exception error)
         {
             // Never stop a newer user's selection while retiring a stale resolver.
-            if (playbackController.CurrentSong?.EntryId == selection.EntryId && playback.OwnerId == Id &&
+            if (playbackController.CurrentSong?.EntryId == selection.EntryId &&
                 playback.Identity == selection.EntryId && epoch == playbackController.PlaybackEpoch)
                 await playbackController.StopOwnedPlayback(() => playbackController.CurrentSong?.EntryId == selection.EntryId &&
-                    playback.OwnerId == Id && playback.Identity == selection.EntryId && epoch == playbackController.PlaybackEpoch);
+                    playback.Identity == selection.EntryId && epoch == playbackController.PlaybackEpoch);
             if (Current()) { await Notify(ErrorText(error)); RecommendationBindings(); }
             return false;
         }
@@ -459,7 +459,7 @@ public sealed partial class MusicQueueController
         // Opening an input publishes "not playing" before its first frame. That
         // is not a user Pause and must not invalidate this very selection.
         if (!playbackController.Recorded || playbackController.OpenedEntry != id) return;
-        bool owns = playback.OwnerId == Id && playback.Identity == id;
+        bool owns = playback.Identity == id;
         var state = new MusicRecommendationPlaybackState(id, owns && playback.IsPlaying,
             owns && playbackController.Recorded && playbackController.OpenedEntry == id, owns && playback.HasMedia,
             IsLocal: true, PlaybackEvent: playbackController.PlaybackEvent);
@@ -472,7 +472,7 @@ public sealed partial class MusicQueueController
     {
         if (stopping || playbackController.CurrentSong?.EntryId is not { } id) return;
         var state = new MusicRecommendationPlaybackState(id, false, playbackController.Recorded && playbackController.OpenedEntry == id,
-            playback.OwnerId == Id && playback.Identity == id && playback.HasMedia, PlaybackEvent: playbackController.PlaybackEvent);
+            playback.Identity == id && playback.HasMedia, PlaybackEvent: playbackController.PlaybackEvent);
         recommendationObservation = state;
         TrackRecommendation(application.Recommendations.OnPlaybackAsync(state, recommendationLifetime.Token));
     }
@@ -524,7 +524,7 @@ public sealed partial class MusicQueueController
     internal void ReleaseRecommendations()
     {
         application.Library.QueueChanged -= OnLibraryQueueChanged;
-        playback.PropertyChanged -= OnPlaybackDeviceChanged;
+        playback.StateChanged -= OnPlaybackDeviceChanged;
         playbackController.PropertyChanged -= OnPlaybackControllerChanged;
         accounts.PropertyChanged -= OnAccountsPropertyChanged;
         application.Recommendations.Changed -= RecommendationChanged;

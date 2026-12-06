@@ -144,7 +144,7 @@ public extension FilmPlaybackModel {
             guard let rate = (params["rate"] ?? params["value"])?.doubleValue, rate.isFinite else {
                 throw DebugAPIError.invalidArgument("Missing numeric 'rate'")
             }
-            let maxRate = min(3.0, actualEngine.maximumRate)
+            let maxRate = actualEngine.maximumRate
             guard (0.5...maxRate).contains(rate) else {
                 throw DebugAPIError.invalidArgument("Rate \(rate) out of range (0.5...\(maxRate)) for engine \(actualEngine.rawValue)")
             }

@@ -1,536 +1,691 @@
-using System.ComponentModel;
-using System.Runtime.CompilerServices;
 using MeowFilm.Core.Debug;
-using MeowFilm.Threading;
-using Microsoft.UI.Dispatching;
+using MeowFilm.Core.Media;
 
-namespace MeowFilm.Media;
+namespace MeowFilm.Audio;
 
-public sealed record AudioPlaybackRate(NativePlaybackScope Scope, double RequestedRate);
+public sealed record AudioPlaybackRate(string Identity, double RequestedRate);
 
 /// <summary>A single-use, in-memory capability; stop, replacement and authorization cancellation revoke it.</summary>
 public sealed class NativePlaybackContinuation
 {
-    internal NativePlaybackContinuation(NativePlaybackScope scope, double position, CancellationToken revoked)
-    { Scope = scope; PositionSeconds = position; Revoked = revoked; }
-    public NativePlaybackScope Scope { get; }
+    internal NativePlaybackContinuation(object ownerToken, string identity, double position, CancellationToken revoked)
+    {
+        OwnerToken = ownerToken;
+        Identity = identity;
+        PositionSeconds = position;
+        Revoked = revoked;
+    }
+
+    internal object OwnerToken { get; }
+    public string Identity { get; }
     public double PositionSeconds { get; }
     public CancellationToken Revoked { get; }
     internal bool Used;
 }
 
-// Music owns its decoder, PCM pipeline and output. The neutral occurrence/lease
-// capabilities are shared with video, not its player, tracks or native engine.
-public sealed class NativeAudioPlayback : INotifyPropertyChanged, IAsyncDisposable
+/// <summary>
+/// Off-UI serial audio playback coordinator owning decoder, native WASAPI output,
+/// endpoint rebuilds and seamless handoff.
+/// </summary>
+public sealed class NativeAudioPlayback : IAsyncDisposable
 {
-    private readonly OwnerDispatcher dispatcher;
-    private readonly Func<CancellationToken, Task<IDisposable>>? acquireOutput;
-    private readonly AudioEndpointMonitor endpointMonitor;
-    private readonly SemaphoreSlim commands = new(1);
-    private readonly HashSet<Task> operations = [];
-    private readonly HashSet<Task> inputs = [];
-    private readonly object readGate = new();
-    private readonly HashSet<Task> readRequests = [];
-    private CancellationTokenSource? readQueue = new();
-    private readonly DispatcherQueueTimer progress;
-    private readonly IDisposable? leaseRegistration;
-    private Session? session, prepared;
-    private CancellationTokenSource? authority, opening, preparing, deviceRebuildDebounce;
-    private NativePlaybackContinuation? continuation;
-    private long generation, handoffSequence, releaseFaultSerial;
-    private int releaseFaulted, retiringCount;
-    private bool disposed, pauseRequested, devicePaused, recoverable, hasMedia, isPlaying, isBuffering;
-    private string? ownerId, identity, lastErrorCode;
-    private string title = "";
-    private int volume = 100;
-    private double position, duration, rate = 1;
-    private Task? disposal;
-    private AudioKernelDebugSnapshot debugSnapshot;
+    private readonly Func<CancellationToken, Task<IDisposable>>? _acquireOutput;
+    private readonly AudioEndpointMonitor _endpointMonitor;
+    private readonly SemaphoreSlim _serial = new(1, 1);
+    private readonly List<Task> _retiredSessions = [];
+    private readonly IDisposable? _leaseRegistration;
 
-    public NativeAudioPlayback(OwnerDispatcher? dispatcher = null, Func<CancellationToken, Task<IDisposable>>? acquireOutput = null)
+    private Session? _session;
+    private Session? _prepared;
+    private CancellationTokenSource? _authority;
+    private CancellationTokenSource? _openingCts;
+    private NativePlaybackContinuation? _continuation;
+    private Task? _disposal;
+
+    private volatile bool _disposed;
+    private volatile bool _pauseRequested;
+    private volatile bool _devicePaused;
+    private volatile bool _recoverable;
+    private volatile bool _hasMedia;
+    private volatile bool _isPlaying;
+    private volatile bool _isBuffering;
+    private volatile string? _identity;
+    private volatile string? _lastErrorCode;
+    private volatile string _title = "";
+    private int _volume = 100;
+    private double _basePosition;
+    private double _stoppedPosition;
+    private double _duration;
+    private double _rate = 1.0;
+
+    public NativeAudioPlayback(Func<CancellationToken, Task<IDisposable>>? acquireOutput = null)
     {
-        this.dispatcher = dispatcher ?? OwnerDispatcher.Current;
-        if (!this.dispatcher.HasThreadAccess || Thread.CurrentThread.GetApartmentState() != ApartmentState.STA)
-            throw Error(PlaybackError.WrongThread);
-        this.acquireOutput = acquireOutput;
-        progress = this.dispatcher.CreateTimer(TimeSpan.FromMilliseconds(200), UpdatePosition);
-        progress.Stop();
-        endpointMonitor = new AudioEndpointMonitor();
-        endpointMonitor.DefaultRenderDeviceChanged += id =>
-            Post(() => ScheduleDeviceRebuildAsync("default_device_changed", id));
-        endpointMonitor.RenderDeviceUnavailable += id =>
-            Post(() => ScheduleDeviceRebuildAsync("device_unavailable", id));
-        endpointMonitor.RenderDeviceAvailable += id =>
-            Post(() => ScheduleDeviceRebuildAsync("device_available", id));
-        endpointMonitor.Start();
-        debugSnapshot = BuildDebugSnapshot();
+        _acquireOutput = acquireOutput;
+        _endpointMonitor = new AudioEndpointMonitor();
+        _endpointMonitor.DefaultRenderDeviceChanged += id =>
+            EnqueueBackground(() => RebuildOutputForDeviceChangeAsync("default_device_changed", id));
+        _endpointMonitor.RenderDeviceUnavailable += id =>
+            EnqueueBackground(() => RebuildOutputForDeviceChangeAsync("device_unavailable", id));
+        _endpointMonitor.RenderDeviceAvailable += id =>
+            EnqueueBackground(() => RebuildOutputForDeviceChangeAsync("device_available", id));
+        _endpointMonitor.Start();
+
         if (DebugLog.IsEnabled)
-            leaseRegistration = DebugLeaseRegistry.Register("audio.kernel", () => Volatile.Read(ref debugSnapshot));
+            _leaseRegistration = DebugLeaseRegistry.Register("audio.kernel", BuildDebugSnapshot);
     }
 
-    public string? OwnerId => ownerId;
-    public string? Identity => identity;
-    public string Title => title;
-    public bool HasMedia => hasMedia;
-    public bool IsPlaying => isPlaying;
-    public bool IsBuffering => isBuffering;
-    public bool CanSeek => session?.Decoder.CanSeek == true;
-    public double Rate => rate;
-    public double BufferedSeconds => session?.Output?.BufferedSeconds ?? 0;
-    public long UnderrunCount => session?.Output?.UnderrunCount ?? 0;
-    public string? ActiveDeviceId => session?.Output?.ActiveDeviceId;
-    public bool PauseRequested => pauseRequested;
-    public bool ContinuationPending => continuation is not null && !continuation.Revoked.IsCancellationRequested;
-    public double PositionSeconds => position;
-    public double DurationSeconds => duration;
-    public string? LastErrorCode => lastErrorCode;
-    public int Volume
+    public string? Identity => _identity;
+    public string Title => _title;
+    public bool HasMedia => _hasMedia;
+    public bool IsPlaying => _isPlaying;
+    public bool IsBuffering => _isBuffering;
+    public bool CanSeek => Volatile.Read(ref _session)?.Decoder.CanSeek == true;
+    public double Rate => Volatile.Read(ref _rate);
+    public double BufferedSeconds => Volatile.Read(ref _session)?.Output?.BufferedSeconds ?? 0;
+    public long UnderrunCount => Volatile.Read(ref _session)?.Output?.UnderrunCount ?? 0;
+    public string? ActiveDeviceId => Volatile.Read(ref _session)?.Output?.ActiveDeviceId;
+    public bool PauseRequested => _pauseRequested;
+    public bool ContinuationPending => _continuation is { Used: false } c && !c.Revoked.IsCancellationRequested;
+    public double DurationSeconds => Volatile.Read(ref _duration);
+    public string? LastErrorCode => _lastErrorCode;
+
+    public double PositionSeconds
     {
-        get => volume;
-        set
+        get
         {
-            RequireDispatcher();
-            ThrowIfDisposed();
-            Set(ref volume, Math.Clamp(value, 0, 100));
-            if (session?.Output is { } output) output.Volume = volume;
+            var active = Volatile.Read(ref _session);
+            if (active?.Output is { } output)
+            {
+                double next = Volatile.Read(ref _basePosition) + output.MediaPositionSeconds * Volatile.Read(ref _rate);
+                double dur = Volatile.Read(ref _duration);
+                return dur > 0 ? Math.Min(dur, next) : next;
+            }
+            return Volatile.Read(ref _stoppedPosition);
         }
     }
-    public event PropertyChangedEventHandler? PropertyChanged;
+
+    public int Volume
+    {
+        get => Volatile.Read(ref _volume);
+        set
+        {
+            ThrowIfDisposed();
+            int clamped = Math.Clamp(value, 0, 100);
+            if (Interlocked.Exchange(ref _volume, clamped) != clamped)
+            {
+                if (Volatile.Read(ref _session)?.Output is { } output)
+                    output.Volume = clamped;
+                RaiseStateChanged();
+            }
+        }
+    }
+
+    public event EventHandler? StateChanged;
     public event EventHandler? Started;
     public event EventHandler? Ended;
     public event EventHandler? Failed;
 
-    public Task OpenAsync(string owner, string identity, Uri uri, string title, CancellationToken token = default) =>
-        OpenAsync(owner, identity, uri, title, new Dictionary<string, string>(), token);
-    public Task OpenAsync(string owner, string identity, Uri uri, string title,
-        IReadOnlyDictionary<string, string> headers, CancellationToken token = default) =>
-        DispatchAsync(() =>
-        {
-            var snapshot = AudioDecoder.ValidateRequest(uri, headers);
-            return Track(() => TrackInput(prior => OpenCoreAsync(owner, identity, title,
-                lifetime => AudioDecoder.OpenValidatedAsync(uri, snapshot, lifetime), token, priorInputs: prior)));
-        });
-    public Task OpenReadAsync(string owner, string identity, INativeMediaReadLease lease, string title,
-        CancellationToken token = default) =>
-        WithReadLeaseAsync(lease, (factory, prior) => OpenCoreAsync(owner, identity, title, factory, token, priorInputs: prior), token);
+    public Task OpenAsync(string identity, Uri uri, string title, CancellationToken token = default) =>
+        OpenAsync(identity, uri, title, new Dictionary<string, string>(), token);
 
-    private async Task WithReadLeaseAsync(INativeMediaReadLease lease,
-        Func<Func<CancellationToken, Task<AudioDecoder>>, Task[], Task> operation, CancellationToken token)
+    public Task OpenAsync(string identity, Uri uri, string title,
+        IReadOnlyDictionary<string, string> headers, CancellationToken token = default)
     {
-        if (lease is null) throw Error(PlaybackError.InvalidReadLease);
-        var receipt = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        CancellationTokenSource? queued = null;
-        bool transferred = false;
-        try
-        {
-            lock (readGate)
-            {
-                if (readQueue is null) throw Error(PlaybackError.Disposed);
-                queued = CancellationTokenSource.CreateLinkedTokenSource(token, readQueue.Token);
-                readRequests.Add(receipt.Task);
-            }
-            try
-            {
-                lease.Revoked.ThrowIfCancellationRequested();
-                var content = lease.Content;
-                if (!content.CanRead || !content.CanSeek || content.CanWrite || lease.Length < 0 ||
-                    content.Length != lease.Length)
-                    throw Error(PlaybackError.InvalidReadLease);
-            }
-            catch (Exception error) when (error is not PlaybackException)
-            {
-                throw Error(lease.Revoked.IsCancellationRequested
-                    ? PlaybackError.ReadRevoked : PlaybackError.InvalidReadLease);
-            }
-            await DispatchAsync(() =>
-            {
-                if (lease.Revoked.IsCancellationRequested) throw Error(PlaybackError.ReadRevoked);
-                return Track(() => TrackInput(prior => operation(lifetime =>
-                {
-                    transferred = true;
-                    return AudioDecoder.OpenReadAsync(lease, lifetime);
-                }, prior)));
-            }, queued.Token).ConfigureAwait(false);
-        }
-        finally
-        {
-            try { if (!transferred) await lease.DisposeAsync().ConfigureAwait(false); }
-            catch
-            {
-                MarkReleaseFault();
-                throw Error(PlaybackError.ReleaseFailed);
-            }
-            finally
-            {
-                queued?.Dispose();
-                lock (readGate)
-                {
-                    readRequests.Remove(receipt.Task);
-                    receipt.TrySetResult();
-                }
-            }
-        }
+        var validated = AudioDecoder.ValidateRequest(uri, headers);
+        return RunSerialAsync(() => OpenCoreAsync(
+            identity, title, lifetime => AudioDecoder.OpenValidatedAsync(uri, validated, lifetime), token), token);
     }
 
-    private Task CancelQueuedReads(bool closing = false)
+    public Task OpenReadAsync(string identity, INativeMediaReadLease lease, string title,
+        CancellationToken token = default)
     {
-        CancellationTokenSource? queue;
-        Task[] pending;
-        lock (readGate)
-        {
-            queue = readQueue;
-            readQueue = closing ? null : new();
-            pending = readRequests.ToArray();
-        }
-        // Queue cancellation must not replace the caller's session lifetime.
-        // Receipts include rejection cleanup, even if the dispatcher never ran.
-        queue?.Cancel();
-        queue?.Dispose();
-        return Task.WhenAll(pending);
+        if (lease is null) return Task.FromException(new PlaybackException(PlaybackError.InvalidReadLease));
+        return RunSerialWithLeaseAsync(lease, lifetime => AudioDecoder.OpenReadAsync(lease, lifetime),
+            (open, ct) => OpenCoreAsync(identity, title, open, ct), token);
     }
 
-    private async Task OpenCoreAsync(string owner, string mediaIdentity, string mediaTitle,
-        Func<CancellationToken, Task<AudioDecoder>> open, CancellationToken token,
-        NativePlaybackContinuation? reopening = null, Task[]? priorInputs = null)
+    public Task PauseAsync() => RunSerialAsync(() =>
     {
         ThrowIfDisposed();
-        TryClearDrainedReleaseFault();
-        if (Volatile.Read(ref releaseFaulted) != 0) throw Error(PlaybackError.ReleaseFailed);
-        if (string.IsNullOrWhiteSpace(owner) || string.IsNullOrWhiteSpace(mediaIdentity) || mediaTitle is null)
-            throw Error(PlaybackError.InvalidRequest);
-        token.ThrowIfCancellationRequested();
-        CancelDeviceRebuild();
-        devicePaused = false;
-        if (reopening is null)
+        _pauseRequested = true;
+        _devicePaused = false;
+        if (_session?.Output is { } output)
         {
-            RevokeAuthority();
-            authority = CancellationTokenSource.CreateLinkedTokenSource(token);
-            Set(ref pauseRequested, false, nameof(PauseRequested));
-            Set(ref position, 0, nameof(PositionSeconds));
-            Set(ref rate, 1, nameof(Rate));
+            output.Pause();
+            Volatile.Write(ref _stoppedPosition, PositionSeconds);
         }
-        long version = ++generation;
-        opening?.Cancel();
-        var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token, authority!.Token);
-        opening = lifetime;
-        Session? candidate = null;
-        Set(ref ownerId, owner, nameof(OwnerId));
-        Set(ref identity, mediaIdentity, nameof(Identity));
-        Set(ref title, mediaTitle, nameof(Title));
-        Set(ref lastErrorCode, null, nameof(LastErrorCode));
-        recoverable = true;
-        Set(ref hasMedia, false, nameof(HasMedia));
-        Set(ref isPlaying, false, nameof(IsPlaying));
-        Set(ref isBuffering, false, nameof(IsBuffering));
-        progress.Stop();
-        await DiscardPreparedCoreAsync();
-        try
-        {
-            await commands.WaitAsync();
-            try
-            {
-                Check(version, lifetime.Token);
-                await RetireSessionAsync();
-            }
-            finally { commands.Release(); }
-            if (priorInputs is { Length: > 0 })
-            {
-                foreach (var prior in priorInputs)
-                    try { await prior; } catch { }
-            }
-            Check(version, lifetime.Token);
-            candidate = new(await open(lifetime.Token), lifetime, token);
-            if (reopening is { PositionSeconds: > 0 } && !candidate.Decoder.CanSeek)
-                throw Error(PlaybackError.NotSeekable);
-            candidate.BasePosition = reopening?.PositionSeconds ?? 0;
-            await ConfigureOutputAsync(candidate, candidate.BasePosition, rate, lifetime.Token);
-            Check(version, lifetime.Token);
-            await commands.WaitAsync(lifetime.Token);
-            try
-            {
-                Check(version, lifetime.Token);
-                session = candidate;
-                AttachSession(candidate);
-                opening = null;
-                Set(ref duration, candidate.Decoder.DurationSeconds, nameof(DurationSeconds));
-                Set(ref position, candidate.BasePosition, nameof(PositionSeconds));
-                Set(ref hasMedia, true, nameof(HasMedia));
-                Changed(nameof(CanSeek));
-                continuation = null;
-                Changed(nameof(ContinuationPending));
-                if (DebugLog.IsEnabled)
-                    DebugLog.Info(DebugCategories.MusicPlayback, "audiokernel", "open.ok",
-                        new
-                        {
-                            ownerId,
-                            identity,
-                            title,
-                            inputKind = candidate.Decoder.InputKind,
-                            canSeek = candidate.Decoder.CanSeek,
-                            durationSeconds = Math.Round(duration, 3),
-                            basePositionSeconds = Math.Round(candidate.BasePosition, 3),
-                            rate,
-                            deviceId = candidate.Output?.ActiveDeviceId
-                        });
-                try
-                {
-                    await StartOutputAsync(candidate, lifetime.Token);
-                    candidate = null;
-                }
-                catch
-                {
-                    if (ReferenceEquals(session, candidate))
-                    {
-                        await RetireSessionAsync();
-                        candidate = null;
-                    }
-                    throw;
-                }
-            }
-            finally { commands.Release(); }
-        }
-        catch (Exception error)
-        {
-            if (candidate is not null) await ReleaseOwnedAsync(candidate);
-            else if (!ReferenceEquals(session?.Lifetime, lifetime)) { lifetime.Cancel(); lifetime.Dispose(); }
-            if (version == generation && !disposed && !token.IsCancellationRequested &&
-                authority?.IsCancellationRequested == false)
-            {
-                continuation = null;
-                Changed(nameof(ContinuationPending));
-                PublishFailure(error);
-            }
-            else if (version == generation && !disposed)
-            {
-                RevokeAuthority();
-                Set(ref ownerId, null, nameof(OwnerId));
-                Set(ref identity, null, nameof(Identity));
-            }
-            throw;
-        }
-        finally
-        {
-            if (ReferenceEquals(opening, lifetime)) opening = null;
-            PublishDebugSnapshot();
-        }
-    }
+        _isPlaying = false;
+        _isBuffering = false;
+        if (DebugLog.IsEnabled)
+            DebugLog.Debug(DebugCategories.MusicPlayback, "audiokernel", "state.paused",
+                new { identity = _identity, title = _title, positionSeconds = Math.Round(PositionSeconds, 3) });
+        RaiseStateChanged();
+        return Task.CompletedTask;
+    });
 
-    public Task PauseAsync() => DispatchAsync(() => Track(async () =>
+    public Task ResumeAsync() => RunSerialAsync(async () =>
     {
         ThrowIfDisposed();
-        Set(ref pauseRequested, true, nameof(PauseRequested));
-        devicePaused = false;
-        await commands.WaitAsync();
-        try
+        _pauseRequested = false;
+        var target = _session;
+        if (target is null)
         {
-            session?.Output?.Pause();
-            UpdatePosition();
-            progress.Stop();
-            Set(ref isPlaying, false, nameof(IsPlaying));
-            Set(ref isBuffering, false, nameof(IsBuffering));
-            if (DebugLog.IsEnabled)
-                DebugLog.Debug(DebugCategories.MusicPlayback, "audiokernel", "state.paused",
-                    new { ownerId, identity, title, positionSeconds = Math.Round(position, 3) });
+            RaiseStateChanged();
+            return;
         }
-        finally { commands.Release(); }
-    }));
-
-    public Task ResumeAsync() => DispatchAsync(() => Track(async () =>
-    {
-        ThrowIfDisposed();
-        Set(ref pauseRequested, false, nameof(PauseRequested));
-        var target = session;
-        if (target is null) return;
-        await commands.WaitAsync();
         try
         {
-            if (!ReferenceEquals(target, session)) return;
             target.Lifetime.Token.ThrowIfCancellationRequested();
             if (target.Output is null)
             {
-                await ConfigureOutputAsync(target, position, rate, target.Lifetime.Token, rewind: target.Decoder.CanSeek);
-                if (!ReferenceEquals(target, session)) return;
-                devicePaused = false;
-                if (lastErrorCode == PlaybackError.AudioDeviceUnavailable)
-                    Set(ref lastErrorCode, null, nameof(LastErrorCode));
-                Set(ref position, target.BasePosition, nameof(PositionSeconds));
+                await ConfigureOutputAsync(target, Volatile.Read(ref _stoppedPosition), Volatile.Read(ref _rate),
+                    target.Lifetime.Token, rewind: target.Decoder.CanSeek).ConfigureAwait(false);
+                if (!ReferenceEquals(target, _session)) return;
+                _devicePaused = false;
+                if (_lastErrorCode == PlaybackError.AudioDeviceUnavailable)
+                    _lastErrorCode = null;
             }
-            if (!pauseRequested) await StartOutputAsync(target, target.Lifetime.Token);
+            if (!_pauseRequested)
+                await StartOutputAsync(target, target.Lifetime.Token).ConfigureAwait(false);
+            else
+                RaiseStateChanged();
         }
         catch (PlaybackException error) when (error.Code == PlaybackError.AudioDeviceUnavailable &&
-            ReferenceEquals(target, session) && !disposed)
+            ReferenceEquals(target, _session) && !_disposed)
         {
-            devicePaused = !pauseRequested;
-            Set(ref lastErrorCode, PlaybackError.AudioDeviceUnavailable, nameof(LastErrorCode));
+            _devicePaused = !_pauseRequested;
+            _lastErrorCode = PlaybackError.AudioDeviceUnavailable;
+            RaiseStateChanged();
             throw;
         }
-        finally { commands.Release(); }
-    }));
+    });
 
-    public Task SeekAsync(double seconds) => DispatchAsync(() => Track(async () =>
+    public Task SeekAsync(double seconds) => RunSerialAsync(async () =>
     {
         ThrowIfDisposed();
-        if (!double.IsFinite(seconds) || seconds < 0) throw Error(PlaybackError.InvalidSeek);
-        if (session is not { } current) return;
-        double clamped = duration > 0 ? Math.Min(seconds, duration) : seconds;
-        await ReconfigureAsync(current, clamped, rate, CancellationToken.None, "seek");
-    }));
+        if (!double.IsFinite(seconds) || seconds < 0)
+            throw new PlaybackException(PlaybackError.InvalidSeek);
+        if (_session is not { } current) return;
+        double dur = Volatile.Read(ref _duration);
+        double clamped = dur > 0 ? Math.Min(seconds, dur) : seconds;
+        await ReconfigureAsync(current, clamped, Volatile.Read(ref _rate), CancellationToken.None, "seek")
+            .ConfigureAwait(false);
+    });
 
-    public Task<AudioPlaybackRate?> ReadRateAsync(CancellationToken token = default) => DispatchValueAsync(() =>
+    public Task<AudioPlaybackRate?> ReadRateAsync(CancellationToken token = default) => RunSerialAsync(() =>
     {
-        ThrowIfDisposed(); token.ThrowIfCancellationRequested();
-        return Task.FromResult<AudioPlaybackRate?>(session is null ? null : new(Scope(), rate));
+        ThrowIfDisposed();
+        token.ThrowIfCancellationRequested();
+        return Task.FromResult<AudioPlaybackRate?>(_session is null || _identity is null
+            ? null
+            : new AudioPlaybackRate(_identity, Volatile.Read(ref _rate)));
     }, token);
-    public Task<AudioPlaybackRate> SetRateAsync(NativePlaybackScope scope, double value,
-        CancellationToken token = default) => DispatchValueAsync(() => Track(async () =>
-    {
-        ThrowIfDisposed(); token.ThrowIfCancellationRequested();
-        if (!double.IsFinite(value) || value is < 0.5 or > 3) throw Error(PlaybackError.InvalidRate);
-        var target = RequireScope(scope);
-        if (Math.Abs(rate - value) > .000001)
-        {
-            UpdatePosition();
-            await ReconfigureAsync(target, position, value, token, "rate");
-        }
-        RequireScope(scope);
-        return new AudioPlaybackRate(scope, rate);
-    }), token);
 
-    private async Task ReconfigureAsync(Session target, double seconds, double requestedRate, CancellationToken token, string reason)
+    public Task<AudioPlaybackRate> SetRateAsync(string identity, double value, CancellationToken token = default) =>
+        RunSerialAsync(async () =>
+        {
+            ThrowIfDisposed();
+            token.ThrowIfCancellationRequested();
+            if (!double.IsFinite(value) || value is < 0.5 or > 3)
+                throw new PlaybackException(PlaybackError.InvalidRate);
+            var target = _session;
+            if (target is null || !string.Equals(_identity, identity, StringComparison.Ordinal))
+                throw new PlaybackException(PlaybackError.CommandFailed);
+            if (Math.Abs(Volatile.Read(ref _rate) - value) > 0.000001)
+            {
+                await ReconfigureAsync(target, PositionSeconds, value, token, "rate").ConfigureAwait(false);
+            }
+            return new AudioPlaybackRate(identity, Volatile.Read(ref _rate));
+        }, token);
+
+    public NativePlaybackContinuation? CaptureContinuation()
     {
-        if (!target.Decoder.CanSeek) throw Error(PlaybackError.NotSeekable);
-        long version = generation;
-        using var operation = CancellationTokenSource.CreateLinkedTokenSource(token, target.Lifetime.Token);
-        await commands.WaitAsync(operation.Token);
+        if (_disposed || !_recoverable || _authority is null || _authority.IsCancellationRequested || _identity is null)
+            return null;
+        if (_continuation is not null) return _continuation.Used ? null : _continuation;
+        _continuation = new NativePlaybackContinuation(_authority, _identity, PositionSeconds, _authority.Token);
+        RaiseStateChanged();
+        return _continuation;
+    }
+
+    public Task ReopenAsync(NativePlaybackContinuation capability, Uri uri,
+        IReadOnlyDictionary<string, string> headers, CancellationToken token = default)
+    {
+        var validated = AudioDecoder.ValidateRequest(uri, headers);
+        return RunSerialAsync(() => ReopenCoreAsync(
+            capability, lifetime => AudioDecoder.OpenValidatedAsync(uri, validated, lifetime), token), token);
+    }
+
+    public Task ReopenReadAsync(NativePlaybackContinuation capability, INativeMediaReadLease lease,
+        CancellationToken token = default)
+    {
+        if (lease is null) return Task.FromException(new PlaybackException(PlaybackError.InvalidReadLease));
+        return RunSerialWithLeaseAsync(lease, lifetime => AudioDecoder.OpenReadAsync(lease, lifetime),
+            (open, ct) => ReopenCoreAsync(capability, open, ct), token);
+    }
+
+    public Task StopOutputForHandoffAsync() => RunSerialAsync(async () =>
+    {
+        ThrowIfDisposed();
+        Volatile.Write(ref _stoppedPosition, PositionSeconds);
+        await RetireSessionAsync().ConfigureAwait(false);
+        RaiseStateChanged();
+    });
+
+    public double PreparedHandoffDurationSeconds => Volatile.Read(ref _prepared)?.Decoder.DurationSeconds ?? 0;
+
+    public Task PrepareHandoffAsync(Uri uri, IReadOnlyDictionary<string, string> headers, CancellationToken token)
+    {
+        var validated = AudioDecoder.ValidateRequest(uri, headers);
+        return RunSerialAsync(() => PrepareCoreAsync(
+            lifetime => AudioDecoder.OpenValidatedAsync(uri, validated, lifetime), token), token);
+    }
+
+    public Task PrepareReadHandoffAsync(INativeMediaReadLease lease, CancellationToken token)
+    {
+        if (lease is null) return Task.FromException(new PlaybackException(PlaybackError.InvalidReadLease));
+        return RunSerialWithLeaseAsync(lease, lifetime => AudioDecoder.OpenReadAsync(lease, lifetime),
+            PrepareCoreAsync, token);
+    }
+
+    public Task CommitHandoffAsync(Action committed, CancellationToken token) => RunSerialAsync(async () =>
+    {
+        ThrowIfDisposed();
+        token.ThrowIfCancellationRequested();
+        var candidate = _prepared ?? throw new PlaybackException(PlaybackError.CommandFailed);
+        candidate.Lifetime.Token.ThrowIfCancellationRequested();
+
+        var donor = _session;
+        double handoffPosition = PositionSeconds;
+        if (handoffPosition > 0 && !candidate.Decoder.CanSeek)
+            throw new PlaybackException(PlaybackError.NotSeekable);
+
+        // Prepare, seek and prime candidate output in the background while donor continues playing uninterrupted.
+        await ConfigureOutputAsync(candidate, handoffPosition, Volatile.Read(ref _rate),
+            candidate.Lifetime.Token, rewind: handoffPosition > 0).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+
+        // Candidate is ready: atomically stop donor output, swap active session, retire donor to background, and start new output.
+        donor?.Output?.StopImmediate();
+        _isPlaying = false;
+        _isBuffering = false;
+        _prepared = null;
+        _session = candidate;
+        _continuation = null;
+        _devicePaused = false;
+        AttachSession(candidate);
+        candidate.Started = true;
+        committed();
+
+        if (donor is not null) RetireToBackground(donor);
+
         try
         {
-            Check(version, operation.Token);
-            if (!ReferenceEquals(target, session)) throw Error(PlaybackError.Superseded);
-            Set(ref isPlaying, false, nameof(IsPlaying));
-            Set(ref isBuffering, false, nameof(IsBuffering));
-            progress.Stop();
-            await ConfigureOutputAsync(target, seconds, requestedRate, operation.Token, rewind: true);
-            Check(version, operation.Token);
-            devicePaused = false;
-            if (lastErrorCode == PlaybackError.AudioDeviceUnavailable)
-                Set(ref lastErrorCode, null, nameof(LastErrorCode));
-            Set(ref rate, requestedRate, nameof(Rate));
-            Set(ref position, target.BasePosition, nameof(PositionSeconds));
+            candidate.Lifetime.Token.ThrowIfCancellationRequested();
+            Volatile.Write(ref _duration, candidate.Decoder.DurationSeconds);
+            Volatile.Write(ref _basePosition, candidate.BasePosition);
+            Volatile.Write(ref _stoppedPosition, candidate.BasePosition);
+            _hasMedia = true;
+            _lastErrorCode = null;
+            if (DebugLog.IsEnabled)
+                DebugLog.Info(DebugCategories.MusicPlayback, "audiokernel", "handoff.commit",
+                    new
+                    {
+                        handoffPositionSeconds = Math.Round(handoffPosition, 3),
+                        actualPositionSeconds = Math.Round(candidate.BasePosition, 3),
+                        inputKind = candidate.Decoder.InputKind
+                    });
+            await StartOutputAsync(candidate, candidate.Lifetime.Token).ConfigureAwait(false);
+        }
+        catch (Exception error)
+        {
+            if (ReferenceEquals(_session, candidate))
+                await RetireSessionAsync().ConfigureAwait(false);
+            if (!_disposed && error is not OperationCanceledException &&
+                !token.IsCancellationRequested && _authority?.IsCancellationRequested == false)
+                PublishFailure(error);
+            throw;
+        }
+    }, token);
+
+    public Task DiscardHandoffAsync() => RunSerialAsync(DiscardPreparedCoreAsync);
+
+    public Task StopAsync() => RunSerialAsync(StopCoreAsync);
+
+    public void StopImmediateForProcessExit()
+    {
+        _disposed = true;
+        _isPlaying = false;
+        _isBuffering = false;
+        _openingCts?.Cancel();
+        _authority?.Cancel();
+        Volatile.Read(ref _prepared)?.Decoder.Cancel();
+        var active = Volatile.Read(ref _session);
+        if (active is not null)
+        {
+            active.Lifetime.Cancel();
+            active.Decoder.Cancel();
+            active.Output?.StopImmediate();
+        }
+    }
+
+    public ValueTask DisposeAsync() => new(_disposal ??= DisposeCoreAsync());
+
+    private async Task OpenCoreAsync(string mediaIdentity, string mediaTitle,
+        Func<CancellationToken, Task<AudioDecoder>> open, CancellationToken token,
+        NativePlaybackContinuation? reopening = null)
+    {
+        ThrowIfDisposed();
+        if (string.IsNullOrWhiteSpace(mediaIdentity) || mediaTitle is null)
+            throw new PlaybackException(PlaybackError.InvalidRequest);
+        token.ThrowIfCancellationRequested();
+        _devicePaused = false;
+
+        if (reopening is null)
+        {
+            RevokeAuthority();
+            _authority = CancellationTokenSource.CreateLinkedTokenSource(token);
+            _pauseRequested = false;
+            Volatile.Write(ref _basePosition, 0);
+            Volatile.Write(ref _stoppedPosition, 0);
+            Volatile.Write(ref _rate, 1.0);
+        }
+
+        _openingCts?.Cancel();
+        var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token, _authority!.Token);
+        _openingCts = lifetime;
+        Session? candidate = null;
+
+        _identity = mediaIdentity;
+        _title = mediaTitle;
+        _lastErrorCode = null;
+        _recoverable = true;
+        _hasMedia = false;
+        _isPlaying = false;
+        _isBuffering = false;
+        RaiseStateChanged();
+
+        await DiscardPreparedCoreAsync().ConfigureAwait(false);
+        await RetireSessionAsync().ConfigureAwait(false);
+        await DrainRetiredAsync().ConfigureAwait(false);
+
+        try
+        {
+            lifetime.Token.ThrowIfCancellationRequested();
+            candidate = new Session(await open(lifetime.Token).ConfigureAwait(false), lifetime, token);
+            if (reopening is { PositionSeconds: > 0 } && !candidate.Decoder.CanSeek)
+                throw new PlaybackException(PlaybackError.NotSeekable);
+            candidate.BasePosition = reopening?.PositionSeconds ?? 0;
+            await ConfigureOutputAsync(candidate, candidate.BasePosition, Volatile.Read(ref _rate), lifetime.Token)
+                .ConfigureAwait(false);
+
+            lifetime.Token.ThrowIfCancellationRequested();
+            _session = candidate;
+            AttachSession(candidate);
+            _openingCts = null;
+            Volatile.Write(ref _duration, candidate.Decoder.DurationSeconds);
+            Volatile.Write(ref _basePosition, candidate.BasePosition);
+            Volatile.Write(ref _stoppedPosition, candidate.BasePosition);
+            _hasMedia = true;
+            _continuation = null;
+
+            if (DebugLog.IsEnabled)
+                DebugLog.Info(DebugCategories.MusicPlayback, "audiokernel", "open.ok",
+                    new
+                    {
+                        identity = _identity,
+                        title = _title,
+                        inputKind = candidate.Decoder.InputKind,
+                        canSeek = candidate.Decoder.CanSeek,
+                        durationSeconds = Math.Round(_duration, 3),
+                        basePositionSeconds = Math.Round(candidate.BasePosition, 3),
+                        rate = _rate,
+                        deviceId = candidate.Output?.ActiveDeviceId
+                    });
+
+            try
+            {
+                await StartOutputAsync(candidate, lifetime.Token).ConfigureAwait(false);
+                candidate = null;
+            }
+            catch
+            {
+                if (ReferenceEquals(_session, candidate))
+                {
+                    await RetireSessionAsync().ConfigureAwait(false);
+                    candidate = null;
+                }
+                throw;
+            }
+        }
+        catch (Exception error)
+        {
+            if (candidate is not null)
+                await ReleaseOwnedAsync(candidate).ConfigureAwait(false);
+            else if (!ReferenceEquals(_session?.Lifetime, lifetime))
+            {
+                lifetime.Cancel();
+                lifetime.Dispose();
+            }
+
+            if (!_disposed && !token.IsCancellationRequested && _authority?.IsCancellationRequested == false)
+            {
+                _continuation = null;
+                PublishFailure(error);
+            }
+            else if (!_disposed)
+            {
+                RevokeAuthority();
+                _identity = null;
+                RaiseStateChanged();
+            }
+            throw;
+        }
+        finally
+        {
+            if (ReferenceEquals(_openingCts, lifetime)) _openingCts = null;
+        }
+    }
+
+    private Task ReopenCoreAsync(NativePlaybackContinuation capability,
+        Func<CancellationToken, Task<AudioDecoder>> open, CancellationToken token)
+    {
+        ThrowIfDisposed();
+        if (!ReferenceEquals(_continuation, capability) || capability.Used ||
+            !ReferenceEquals(capability.OwnerToken, _authority) ||
+            !string.Equals(capability.Identity, _identity, StringComparison.Ordinal))
+            throw new PlaybackException(PlaybackError.CommandFailed);
+        capability.Revoked.ThrowIfCancellationRequested();
+        token.ThrowIfCancellationRequested();
+        capability.Used = true;
+        return OpenCoreAsync(_identity!, _title, open, token, capability);
+    }
+
+    private async Task PrepareCoreAsync(Func<CancellationToken, Task<AudioDecoder>> open, CancellationToken token)
+    {
+        ThrowIfDisposed();
+        token.ThrowIfCancellationRequested();
+        if (_authority is null || _identity is null)
+            throw new PlaybackException(PlaybackError.CommandFailed);
+        await DiscardPreparedCoreAsync().ConfigureAwait(false);
+        var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token, _authority.Token);
+        Session? candidate = null;
+        try
+        {
+            candidate = new Session(await open(lifetime.Token).ConfigureAwait(false), lifetime, token);
+            lifetime.Token.ThrowIfCancellationRequested();
+            _prepared = candidate;
+            candidate = null;
+        }
+        catch
+        {
+            if (candidate is not null)
+                await ReleaseOwnedAsync(candidate).ConfigureAwait(false);
+            else if (!ReferenceEquals(_prepared?.Lifetime, lifetime))
+            {
+                lifetime.Cancel();
+                lifetime.Dispose();
+            }
+            throw;
+        }
+    }
+
+    private async Task ReconfigureAsync(Session target, double seconds, double requestedRate,
+        CancellationToken token, string reason)
+    {
+        if (!target.Decoder.CanSeek)
+            throw new PlaybackException(PlaybackError.NotSeekable);
+        using var operation = CancellationTokenSource.CreateLinkedTokenSource(token, target.Lifetime.Token);
+        try
+        {
+            operation.Token.ThrowIfCancellationRequested();
+            if (!ReferenceEquals(target, _session))
+                throw new PlaybackException(PlaybackError.CommandFailed);
+
+            _isPlaying = false;
+            _isBuffering = false;
+            RaiseStateChanged();
+
+            await ConfigureOutputAsync(target, seconds, requestedRate, operation.Token, rewind: true)
+                .ConfigureAwait(false);
+            operation.Token.ThrowIfCancellationRequested();
+
+            _devicePaused = false;
+            if (_lastErrorCode == PlaybackError.AudioDeviceUnavailable)
+                _lastErrorCode = null;
+            Volatile.Write(ref _rate, requestedRate);
+            Volatile.Write(ref _basePosition, target.BasePosition);
+            Volatile.Write(ref _stoppedPosition, target.BasePosition);
+
             if (DebugLog.IsEnabled)
                 DebugLog.Debug(DebugCategories.MusicPlayback, "audiokernel", reason,
-                    new { requestedSeconds = Math.Round(seconds, 3), actualSeconds = Math.Round(target.BasePosition, 3), rate });
-            await StartOutputAsync(target, operation.Token);
+                    new { requestedSeconds = Math.Round(seconds, 3), actualSeconds = Math.Round(target.BasePosition, 3), rate = _rate });
+
+            await StartOutputAsync(target, operation.Token).ConfigureAwait(false);
         }
-        catch (PlaybackException error) when (error.Code == PlaybackError.AudioDeviceUnavailable && version == generation && !disposed)
+        catch (PlaybackException error) when (error.Code == PlaybackError.AudioDeviceUnavailable && !_disposed)
         {
-            devicePaused = !pauseRequested;
-            Set(ref lastErrorCode, PlaybackError.AudioDeviceUnavailable, nameof(LastErrorCode));
+            _devicePaused = !_pauseRequested;
+            _lastErrorCode = PlaybackError.AudioDeviceUnavailable;
+            RaiseStateChanged();
             throw;
         }
         catch (Exception error)
         {
-            if (version == generation && !disposed && error is not OperationCanceledException)
+            if (!_disposed && error is not OperationCanceledException)
             {
-                await RetireSessionAsync();
-                if (version == generation && !disposed) PublishFailure(error);
+                await RetireSessionAsync().ConfigureAwait(false);
+                if (!_disposed) PublishFailure(error);
             }
             throw;
         }
-        finally { commands.Release(); }
     }
 
-    private async Task ConfigureOutputAsync(Session target, double seconds, double requestedRate, CancellationToken token,
-        bool rewind = false)
+    private async Task ConfigureOutputAsync(Session target, double seconds, double requestedRate,
+        CancellationToken token, bool rewind = false)
     {
-        bool shouldSeek = rewind || (target.Output is not null && target.Decoder.CanSeek) || (seconds > 0 && target.Decoder.CanSeek);
+        bool shouldSeek = rewind || (target.Output is not null && target.Decoder.CanSeek) ||
+            (seconds > 0 && target.Decoder.CanSeek);
+
         if (target.Output is { } old)
         {
-            target.Output = null; // Fences late stopped callbacks before joining the render thread.
+            target.Output = null;
             old.Pause();
-            await old.DisposeAsync();
+            await old.DisposeAsync().ConfigureAwait(false);
         }
+
         double actualPosition = seconds;
         if (shouldSeek || requestedRate != target.Decoder.Rate)
         {
-            await AudioWorkerQueue.RunAsync(() =>
+            await Task.Run(() =>
             {
                 token.ThrowIfCancellationRequested();
                 double resolved = target.Decoder.Reconfigure(requestedRate, shouldSeek ? seconds : null, token);
                 if (shouldSeek) actualPosition = resolved;
-            });
+            }, token).ConfigureAwait(false);
         }
+
         token.ThrowIfCancellationRequested();
         var output = new AudioOutputSession(target.Decoder);
         target.Output = output;
-        output.Stopped += error => Post(() => FinishAsync(target, output, error));
-        output.DeviceInvalidated += deviceId => Post(() => ScheduleDeviceRebuildAsync("output_invalidated", deviceId));
-        output.BufferingChanged += state => Post(() =>
+        output.Stopped += error => EnqueueBackground(() => FinishSessionAsync(target, output, error));
+        output.DeviceInvalidated += deviceId =>
+            EnqueueBackground(() => RebuildOutputForDeviceChangeAsync("output_invalidated", deviceId));
+        output.BufferingChanged += state =>
         {
-            if (ReferenceEquals(session, target) && ReferenceEquals(target.Output, output))
+            if (ReferenceEquals(_session, target) && ReferenceEquals(target.Output, output))
             {
-                Set(ref isBuffering, state && isPlaying, nameof(IsBuffering));
-                if (DebugLog.IsEnabled)
-                    DebugLog.Debug(DebugCategories.MusicPlayback, "audiokernel", "state.buffering",
-                        new { buffering = isBuffering, bufferedSeconds = Math.Round(output.BufferedSeconds, 3), underrunCount = output.UnderrunCount });
+                bool next = state && _isPlaying;
+                if (_isBuffering != next)
+                {
+                    _isBuffering = next;
+                    if (DebugLog.IsEnabled)
+                        DebugLog.Debug(DebugCategories.MusicPlayback, "audiokernel", "state.buffering",
+                            new { buffering = _isBuffering, bufferedSeconds = Math.Round(output.BufferedSeconds, 3), underrunCount = output.UnderrunCount });
+                    RaiseStateChanged();
+                }
             }
-            return Task.CompletedTask;
-        });
+        };
+
         try
         {
-            await output.PrepareAsync(token);
+            await output.PrepareAsync(token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             target.BasePosition = actualPosition;
-            output.Volume = volume;
+            Volatile.Write(ref _basePosition, actualPosition);
+            Volatile.Write(ref _stoppedPosition, actualPosition);
+            output.Volume = Volatile.Read(ref _volume);
         }
         catch
         {
             target.Output = null;
-            await output.DisposeAsync();
+            await output.DisposeAsync().ConfigureAwait(false);
             throw;
         }
     }
 
-    // Called with commands held. Output admission may stop the other owner, so
-    // never wait for it while retaining this owner's command gate.
     private async Task StartOutputAsync(Session target, CancellationToken token)
     {
-        if (pauseRequested) return;
-        long version = generation;
-        var output = target.Output;
-        IDisposable? admission = null;
-        if (acquireOutput is not null)
+        if (_pauseRequested)
         {
-            commands.Release();
-            try { admission = await acquireOutput(token); }
-            finally { await commands.WaitAsync(); }
+            RaiseStateChanged();
+            return;
         }
+
+        var output = target.Output ?? throw new PlaybackException(PlaybackError.NativeUnavailable);
+        IDisposable? admission = null;
+        if (_acquireOutput is not null)
+        {
+            admission = await _acquireOutput(token).ConfigureAwait(false);
+        }
+
         using (admission)
         {
-            Check(version, token);
+            token.ThrowIfCancellationRequested();
             target.Lifetime.Token.ThrowIfCancellationRequested();
-            if (!ReferenceEquals(session, target) || !ReferenceEquals(target.Output, output))
-                throw Error(PlaybackError.Superseded);
-            if (pauseRequested) return;
+            if (!ReferenceEquals(_session, target) || !ReferenceEquals(target.Output, output))
+                return;
+            if (_pauseRequested) return;
+
             target.Decoder.CheckAvailable();
-            await output!.PlayAsync(token);
-            Check(version, token);
-            if (!ReferenceEquals(session, target) || !ReferenceEquals(target.Output, output))
-                throw Error(PlaybackError.Superseded);
-            Set(ref isPlaying, true, nameof(IsPlaying));
-            Set(ref isBuffering, output.IsBuffering, nameof(IsBuffering));
-            progress.Start();
+            await output.PlayAsync(token).ConfigureAwait(false);
+            if (!ReferenceEquals(_session, target) || !ReferenceEquals(target.Output, output))
+                return;
+
+            _isPlaying = true;
+            _isBuffering = output.IsBuffering;
             if (DebugLog.IsEnabled)
                 DebugLog.Info(DebugCategories.MusicPlayback, "audiokernel", "state.playing",
                     new
                     {
-                        ownerId,
-                        identity,
-                        title,
-                        positionSeconds = Math.Round(position, 3),
-                        durationSeconds = Math.Round(duration, 3),
-                        rate,
+                        identity = _identity,
+                        title = _title,
+                        positionSeconds = Math.Round(PositionSeconds, 3),
+                        durationSeconds = Math.Round(_duration, 3),
+                        rate = _rate,
                         deviceId = output.ActiveDeviceId
                     });
+            RaiseStateChanged();
             if (!target.Started)
             {
                 target.Started = true;
@@ -539,603 +694,378 @@ public sealed class NativeAudioPlayback : INotifyPropertyChanged, IAsyncDisposab
         }
     }
 
-    private void CancelDeviceRebuild()
+    private async Task RebuildOutputForDeviceChangeAsync(string reason, string? deviceId)
     {
-        var previous = deviceRebuildDebounce;
-        deviceRebuildDebounce = null;
-        if (previous is not null)
-        {
-            try { previous.Cancel(); } catch { }
-            previous.Dispose();
-        }
-    }
+        if (_disposed || _session is not { } target || target.Lifetime.IsCancellationRequested)
+            return;
 
-    private async Task ScheduleDeviceRebuildAsync(string reason, string? deviceId)
-    {
-        if (disposed || session is null) return;
-        var activeId = session.Output?.ActiveDeviceId;
-        if (reason == "device_available")
+        string? activeId = target.Output?.ActiveDeviceId;
+        if (reason == "device_available" && !_devicePaused) return;
+        if (reason == "device_unavailable")
         {
-            if (!devicePaused) return;
-        }
-        else if (reason == "device_unavailable")
-        {
-            if (session.Output is null) return;
+            if (target.Output is null) return;
             if (activeId is not null && deviceId is not null &&
                 !string.Equals(activeId, deviceId, StringComparison.OrdinalIgnoreCase))
                 return;
         }
-        else if (reason == "default_device_changed" && !devicePaused &&
+        if (reason == "default_device_changed" && !_devicePaused &&
             activeId is not null && deviceId is not null &&
             string.Equals(activeId, deviceId, StringComparison.OrdinalIgnoreCase))
-        {
             return;
-        }
-        CancelDeviceRebuild();
-        var debounce = new CancellationTokenSource();
-        deviceRebuildDebounce = debounce;
-        try
-        {
-            await Task.Delay(120, debounce.Token);
-        }
-        catch (OperationCanceledException) { return; }
-        finally
-        {
-            if (ReferenceEquals(deviceRebuildDebounce, debounce))
-                deviceRebuildDebounce = null;
-            debounce.Dispose();
-        }
-        if (disposed || session is null) return;
-        await RebuildOutputForDeviceChangeAsync(reason, deviceId);
-    }
 
-    private async Task RebuildOutputForDeviceChangeAsync(string reason, string? deviceId)
-    {
-        long version = generation;
-        await commands.WaitAsync();
+        double resumePos = PositionSeconds;
+        bool shouldResume = (_isPlaying || _devicePaused) && !_pauseRequested;
+        if (DebugLog.IsEnabled)
+            DebugLog.Info(DebugCategories.MusicPlayback, "audiokernel", "device.rebuild.start",
+                new { reason, deviceId, positionSeconds = Math.Round(resumePos, 3), shouldResume });
+
+        _isPlaying = false;
+        _isBuffering = false;
+        RaiseStateChanged();
+
         try
         {
-            if (disposed || generation != version || session is not { } target || target.Lifetime.IsCancellationRequested)
-                return;
-            UpdatePosition();
-            double resumePos = position;
-            bool shouldResume = (isPlaying || devicePaused) && !pauseRequested;
+            await ConfigureOutputAsync(target, resumePos, Volatile.Read(ref _rate),
+                target.Lifetime.Token, rewind: target.Decoder.CanSeek).ConfigureAwait(false);
+            if (_disposed || !ReferenceEquals(_session, target)) return;
+
+            _devicePaused = false;
+            if (_lastErrorCode == PlaybackError.AudioDeviceUnavailable)
+                _lastErrorCode = null;
+            if (shouldResume)
+                await StartOutputAsync(target, target.Lifetime.Token).ConfigureAwait(false);
+            else
+                RaiseStateChanged();
+
             if (DebugLog.IsEnabled)
-                DebugLog.Info(DebugCategories.MusicPlayback, "audiokernel", "device.rebuild.start",
-                    new { reason, deviceId, positionSeconds = Math.Round(resumePos, 3), shouldResume });
-            progress.Stop();
-            Set(ref isPlaying, false, nameof(IsPlaying));
-            Set(ref isBuffering, false, nameof(IsBuffering));
-            try
-            {
-                await ConfigureOutputAsync(target, resumePos, rate, target.Lifetime.Token, rewind: target.Decoder.CanSeek);
-                if (disposed || generation != version || !ReferenceEquals(session, target)) return;
-                devicePaused = false;
-                if (lastErrorCode == PlaybackError.AudioDeviceUnavailable)
-                    Set(ref lastErrorCode, null, nameof(LastErrorCode));
-                Set(ref position, target.BasePosition, nameof(PositionSeconds));
-                if (shouldResume)
-                    await StartOutputAsync(target, target.Lifetime.Token);
-                if (DebugLog.IsEnabled)
-                    DebugLog.Info(DebugCategories.MusicPlayback, "audiokernel", "device.rebuild.ok",
-                        new
-                        {
-                            reason,
-                            activeDeviceId = target.Output?.ActiveDeviceId,
-                            positionSeconds = Math.Round(position, 3),
-                            resumed = shouldResume && isPlaying
-                        });
-            }
-            catch (PlaybackException ex) when (ex.Code == PlaybackError.AudioDeviceUnavailable)
-            {
-                devicePaused = shouldResume;
-                Set(ref isPlaying, false, nameof(IsPlaying));
-                Set(ref isBuffering, false, nameof(IsBuffering));
-                Set(ref lastErrorCode, PlaybackError.AudioDeviceUnavailable, nameof(LastErrorCode));
-                if (DebugLog.IsEnabled)
-                    DebugLog.Warn(DebugCategories.MusicPlayback, "audiokernel", "device.unavailable",
-                        new { reason, deviceId, positionSeconds = Math.Round(resumePos, 3) });
-            }
-            catch (OperationCanceledException) { }
-            catch (Exception error)
-            {
-                if (generation == version && !disposed)
-                {
-                    await RetireSessionAsync();
-                    if (generation == version && !disposed) PublishFailure(error);
-                }
-            }
+                DebugLog.Info(DebugCategories.MusicPlayback, "audiokernel", "device.rebuild.ok",
+                    new
+                    {
+                        reason,
+                        activeDeviceId = target.Output?.ActiveDeviceId,
+                        positionSeconds = Math.Round(PositionSeconds, 3),
+                        resumed = shouldResume && _isPlaying
+                    });
         }
-        finally
+        catch (PlaybackException ex) when (ex.Code == PlaybackError.AudioDeviceUnavailable)
         {
-            commands.Release();
-            PublishDebugSnapshot();
+            _devicePaused = shouldResume;
+            _isPlaying = false;
+            _isBuffering = false;
+            _lastErrorCode = PlaybackError.AudioDeviceUnavailable;
+            if (DebugLog.IsEnabled)
+                DebugLog.Warn(DebugCategories.MusicPlayback, "audiokernel", "device.unavailable",
+                    new { reason, deviceId, positionSeconds = Math.Round(resumePos, 3) });
+            RaiseStateChanged();
         }
-    }
-
-    private void UpdatePosition()
-    {
-        if (session?.Output is not { } output) return;
-        double next = session.BasePosition + output.MediaPositionSeconds * rate;
-        if (!Set(ref position, duration > 0 ? Math.Min(duration, next) : next, nameof(PositionSeconds)))
-            PublishDebugSnapshot();
+        catch (OperationCanceledException) { }
+        catch (Exception error)
+        {
+            if (!_disposed)
+            {
+                await RetireSessionAsync().ConfigureAwait(false);
+                if (!_disposed) PublishFailure(error);
+            }
+        }
     }
 
     private void AttachSession(Session target)
     {
-        target.Generation = generation;
-        target.Cancellation = target.Lifetime.Token.Register(() => Post(() => CancelSessionAsync(target)));
+        target.Cancellation = target.Lifetime.Token.Register(() =>
+            EnqueueBackground(StopCoreAsync));
         target.Revocation = target.Decoder.Revoked.Register(() =>
-            Post(() => FinishAsync(target, target.Output, Error(PlaybackError.ReadRevoked))));
+            EnqueueBackground(() => FinishSessionAsync(target, target.Output, new PlaybackException(PlaybackError.ReadRevoked))));
     }
-    private async Task CancelSessionAsync(Session target)
+
+    private async Task FinishSessionAsync(Session target, AudioOutputSession? output, Exception? error)
     {
-        if (!ReferenceEquals(session, target) || target.Generation != generation) return;
-        await StopAsync();
-    }
-    private async Task FinishAsync(Session target, AudioOutputSession? output, Exception? error)
-    {
-        bool cancelled = false;
-        await commands.WaitAsync();
-        try
+        if (!ReferenceEquals(_session, target) || target.Lifetime.IsCancellationRequested ||
+            !ReferenceEquals(target.Output, output))
+            return;
+
+        Volatile.Write(ref _stoppedPosition, PositionSeconds);
+        bool ended = error is null && output?.IsDrained == true;
+        var ownerCancellation = _authority?.Token ?? default;
+        await RetireSessionAsync().ConfigureAwait(false);
+        if (_disposed) return;
+
+        bool cancelled = ownerCancellation.IsCancellationRequested || target.RequestCancellation.IsCancellationRequested;
+        if (cancelled)
         {
-            if (!ReferenceEquals(session, target) || target.Generation != generation || target.Lifetime.IsCancellationRequested ||
-                !ReferenceEquals(target.Output, output)) return;
-            UpdatePosition();
-            bool ended = error is null && output?.IsDrained == true;
-            var ownerCancellation = authority?.Token ?? default;
-            await RetireSessionAsync();
-            if (disposed || target.Generation != generation) return;
-            cancelled = ownerCancellation.IsCancellationRequested || target.RequestCancellation.IsCancellationRequested;
-            if (!cancelled)
-            {
-                if (ended)
-                {
-                    recoverable = false;
-                    Set(ref position, duration > 0 ? duration : position, nameof(PositionSeconds));
-                    if (DebugLog.IsEnabled)
-                        DebugLog.Info(DebugCategories.MusicPlayback, "audiokernel", "state.ended",
-                            new { ownerId, identity, title, positionSeconds = Math.Round(position, 3) });
-                    Ended?.Invoke(this, EventArgs.Empty);
-                }
-                else PublishFailure(error ?? Error(PlaybackError.PlaybackFailed));
-            }
+            await StopCoreAsync().ConfigureAwait(false);
+            return;
         }
-        finally { commands.Release(); }
-        if (cancelled && !disposed && target.Generation == generation) await StopCoreAsync();
+
+        if (ended)
+        {
+            _recoverable = false;
+            double dur = Volatile.Read(ref _duration);
+            if (dur > 0) Volatile.Write(ref _stoppedPosition, dur);
+            if (DebugLog.IsEnabled)
+                DebugLog.Info(DebugCategories.MusicPlayback, "audiokernel", "state.ended",
+                    new { identity = _identity, title = _title, positionSeconds = Math.Round(PositionSeconds, 3) });
+            RaiseStateChanged();
+            Ended?.Invoke(this, EventArgs.Empty);
+        }
+        else
+        {
+            PublishFailure(error ?? new PlaybackException(PlaybackError.PlaybackFailed));
+        }
     }
+
     private void PublishFailure(Exception error)
     {
-        Set(ref isPlaying, false, nameof(IsPlaying));
-        Set(ref isBuffering, false, nameof(IsBuffering));
-        Set(ref hasMedia, false, nameof(HasMedia));
-        Changed(nameof(CanSeek));
-        Set(ref lastErrorCode, error is PlaybackException known ? known.Code : PlaybackError.OpenFailed,
-            nameof(LastErrorCode));
+        _isPlaying = false;
+        _isBuffering = false;
+        _hasMedia = false;
+        _lastErrorCode = error is PlaybackException known ? known.Code : PlaybackError.OpenFailed;
         if (DebugLog.IsEnabled)
             DebugLog.Error(DebugCategories.MusicPlayback, "audiokernel", "playback.error",
-                new { ownerId, identity, title, code = lastErrorCode }, error: error);
-        if (lastErrorCode == PlaybackError.ReadRevoked) { recoverable = false; RevokeAuthority(); }
+                new { identity = _identity, title = _title, code = _lastErrorCode }, error: error);
+        if (_lastErrorCode == PlaybackError.ReadRevoked)
+        {
+            _recoverable = false;
+            RevokeAuthority();
+        }
+        RaiseStateChanged();
         Failed?.Invoke(this, EventArgs.Empty);
     }
 
-    public NativePlaybackContinuation? CaptureContinuation()
-    {
-        RequireDispatcher();
-        if (disposed || !recoverable || authority is null || authority.IsCancellationRequested ||
-            ownerId is null || identity is null) return null;
-        UpdatePosition();
-        if (continuation is not null) return continuation.Used ? null : continuation;
-        continuation = new(Scope(), position, authority.Token);
-        Changed(nameof(ContinuationPending));
-        return continuation;
-    }
-    public Task ReopenAsync(NativePlaybackContinuation capability, Uri uri,
-        IReadOnlyDictionary<string, string> headers, CancellationToken token = default) =>
-        DispatchAsync(() =>
-        {
-            var snapshot = AudioDecoder.ValidateRequest(uri, headers);
-            return Track(() => TrackInput(prior => ReopenCoreAsync(capability,
-                lifetime => AudioDecoder.OpenValidatedAsync(uri, snapshot, lifetime), token, prior)));
-        });
-    public Task ReopenReadAsync(NativePlaybackContinuation capability, INativeMediaReadLease lease,
-        CancellationToken token = default) =>
-        WithReadLeaseAsync(lease, (factory, prior) => ReopenCoreAsync(capability, factory, token, prior), token);
-    private Task ReopenCoreAsync(NativePlaybackContinuation capability,
-        Func<CancellationToken, Task<AudioDecoder>> open, CancellationToken token, Task[] priorInputs)
-    {
-        ThrowIfDisposed();
-        if (!ReferenceEquals(continuation, capability) || capability.Used || capability.Scope != Scope())
-            throw Error(PlaybackError.Superseded);
-        capability.Revoked.ThrowIfCancellationRequested();
-        token.ThrowIfCancellationRequested();
-        capability.Used = true;
-        return OpenCoreAsync(ownerId!, identity!, title, open, token, capability, priorInputs);
-    }
-
-    public Task StopOutputForHandoffAsync() => DispatchAsync(() => Track(async () =>
-    {
-        ThrowIfDisposed();
-        await commands.WaitAsync();
-        try { UpdatePosition(); await RetireSessionAsync(); }
-        finally { commands.Release(); }
-    }));
-    public double PreparedHandoffDurationSeconds => prepared?.Decoder.DurationSeconds ?? 0;
-    public Task PrepareHandoffAsync(Uri uri, IReadOnlyDictionary<string, string> headers, CancellationToken token) =>
-        DispatchAsync(() =>
-        {
-            var snapshot = AudioDecoder.ValidateRequest(uri, headers);
-            return Track(() => TrackInput(_ =>
-                PrepareCoreAsync(lifetime => AudioDecoder.OpenValidatedAsync(uri, snapshot, lifetime), token)));
-        });
-    public Task PrepareReadHandoffAsync(INativeMediaReadLease lease, CancellationToken token) =>
-        WithReadLeaseAsync(lease, (factory, _) => PrepareCoreAsync(factory, token), token);
-
-    private async Task PrepareCoreAsync(Func<CancellationToken, Task<AudioDecoder>> open, CancellationToken token)
-    {
-        ThrowIfDisposed(); token.ThrowIfCancellationRequested();
-        TryClearDrainedReleaseFault();
-        if (Volatile.Read(ref releaseFaulted) != 0) throw Error(PlaybackError.ReleaseFailed);
-        if (authority is null || ownerId is null || identity is null) throw Error(PlaybackError.Superseded);
-        long version = generation;
-        await DiscardPreparedCoreAsync();
-        long sequence = handoffSequence;
-        var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token, authority.Token);
-        preparing = lifetime;
-        Session? candidate = null;
-        try
-        {
-            // Open and validate the decoder silently without creating a premature WASAPI renderer.
-            candidate = new(await open(lifetime.Token), lifetime, token);
-            Check(version, lifetime.Token);
-            if (sequence != handoffSequence) throw Error(PlaybackError.Superseded);
-            prepared = candidate;
-            candidate = null;
-        }
-        catch
-        {
-            if (candidate is not null) await ReleaseOwnedAsync(candidate);
-            else if (!ReferenceEquals(prepared?.Lifetime, lifetime)) { lifetime.Cancel(); lifetime.Dispose(); }
-            throw;
-        }
-        finally { if (ReferenceEquals(preparing, lifetime)) preparing = null; }
-    }
-
-    public Task CommitHandoffAsync(Action committed, CancellationToken token) => DispatchAsync(() => Track(async () =>
-    {
-        ThrowIfDisposed(); token.ThrowIfCancellationRequested();
-        var candidate = prepared ?? throw Error(PlaybackError.Superseded);
-        long version = generation, sequence = handoffSequence;
-        await commands.WaitAsync(token);
-        try
-        {
-            Check(version, token);
-            candidate.Lifetime.Token.ThrowIfCancellationRequested();
-            var donor = session;
-            bool donorWasPlaying = isPlaying;
-            // Freeze donor clock before configuring candidate so handoff seeks once to the exact final position.
-            donor?.Output?.Pause();
-            UpdatePosition();
-            double handoffPosition = position;
-            try
-            {
-                if (handoffPosition > 0 && !candidate.Decoder.CanSeek)
-                    throw Error(PlaybackError.NotSeekable);
-                await ConfigureOutputAsync(candidate, handoffPosition, rate, candidate.Lifetime.Token,
-                    rewind: handoffPosition > 0);
-                Check(version, token);
-                if (!ReferenceEquals(prepared, candidate) || sequence != handoffSequence)
-                    throw Error(PlaybackError.Superseded);
-            }
-            catch
-            {
-                if (donorWasPlaying && !pauseRequested && ReferenceEquals(session, donor) &&
-                    donor?.Output is { } activeDonor && !donor.Lifetime.IsCancellationRequested)
-                {
-                    try { await activeDonor.PlayAsync(donor.Lifetime.Token); }
-                    catch { }
-                }
-                throw;
-            }
-            progress.Stop();
-            Set(ref isPlaying, false, nameof(IsPlaying));
-            Set(ref isBuffering, false, nameof(IsBuffering));
-            if (donor?.Output is { } donorOutput)
-            {
-                donor.Output = null;
-                await donorOutput.StopRenderingAsync();
-            }
-            Check(version, token);
-            prepared = null;
-            session = candidate;
-            long publishedVersion = ++generation;
-            continuation = null;
-            devicePaused = false;
-            AttachSession(candidate);
-            candidate.Started = true; // Same logical occurrence, not a second song start.
-            committed();
-            // Provenance publication precedes lease release. Only the donor's
-            // renderer had to stop before publication, not its input ownership.
-            if (donor is not null) await ReleaseOwnedAsync(donor);
-            try
-            {
-                Check(publishedVersion, token);
-                candidate.Lifetime.Token.ThrowIfCancellationRequested();
-                if (!ReferenceEquals(session, candidate)) throw Error(PlaybackError.Superseded);
-                Set(ref duration, candidate.Decoder.DurationSeconds, nameof(DurationSeconds));
-                Set(ref position, candidate.BasePosition, nameof(PositionSeconds));
-                Set(ref hasMedia, true, nameof(HasMedia));
-                Changed(nameof(CanSeek));
-                Set(ref lastErrorCode, null, nameof(LastErrorCode));
-                Changed(nameof(ContinuationPending));
-                if (DebugLog.IsEnabled)
-                    DebugLog.Info(DebugCategories.MusicPlayback, "audiokernel", "handoff.commit",
-                        new { handoffPositionSeconds = Math.Round(handoffPosition, 3), actualPositionSeconds = Math.Round(candidate.BasePosition, 3), inputKind = candidate.Decoder.InputKind });
-                await StartOutputAsync(candidate, candidate.Lifetime.Token);
-            }
-            catch (Exception error)
-            {
-                if (ReferenceEquals(session, candidate)) await RetireSessionAsync();
-                if (publishedVersion == generation && !disposed && error is not OperationCanceledException &&
-                    !token.IsCancellationRequested && authority?.IsCancellationRequested == false)
-                    PublishFailure(error);
-                throw;
-            }
-        }
-        finally { commands.Release(); }
-    }));
-    public Task DiscardHandoffAsync() => DispatchAsync(() => Track(DiscardPreparedCoreAsync));
     private async Task DiscardPreparedCoreAsync()
     {
-        ++handoffSequence;
-        preparing?.Cancel();
-        var old = prepared;
-        prepared = null;
+        var old = _prepared;
+        _prepared = null;
         if (old is null) return;
         old.Lifetime.Cancel();
         old.Decoder.Cancel();
-        await commands.WaitAsync();
-        try { await ReleaseOwnedAsync(old); }
-        finally { commands.Release(); }
+        await ReleaseOwnedAsync(old).ConfigureAwait(false);
     }
 
-    public Task StopAsync() => DispatchAsync(() => Track(StopCoreAsync));
     private async Task StopCoreAsync()
     {
-        ThrowIfDisposed();
-        long faultBefore = Volatile.Read(ref releaseFaultSerial);
-        long version = ++generation;
-        CancelDeviceRebuild();
-        devicePaused = false;
-        var pendingReads = CancelQueuedReads();
+        if (_disposed) return;
+        _devicePaused = false;
         RevokeAuthority();
-        opening?.Cancel();
-        var pending = inputs.ToArray();
-        try { await DiscardPreparedCoreAsync(); }
-        catch (PlaybackException error) when (error.Code == PlaybackError.ReleaseFailed) { }
-        await commands.WaitAsync();
-        try
+        _openingCts?.Cancel();
+        await DiscardPreparedCoreAsync().ConfigureAwait(false);
+        await RetireSessionAsync().ConfigureAwait(false);
+        await DrainRetiredAsync().ConfigureAwait(false);
+        if (!_disposed)
         {
-            if (generation == version)
-            {
-                try { await RetireSessionAsync(); }
-                catch (PlaybackException error) when (error.Code == PlaybackError.ReleaseFailed) { }
-                if (generation == version && !disposed)
-                {
-                    Set(ref ownerId, null, nameof(OwnerId));
-                    Set(ref identity, null, nameof(Identity));
-                    Set(ref title, "", nameof(Title));
-                    Set(ref position, 0, nameof(PositionSeconds));
-                    Set(ref duration, 0, nameof(DurationSeconds));
-                    Set(ref pauseRequested, false, nameof(PauseRequested));
-                    if (DebugLog.IsEnabled)
-                        DebugLog.Debug(DebugCategories.MusicPlayback, "audiokernel", "state.stopped");
-                }
-            }
+            _identity = null;
+            _title = "";
+            Volatile.Write(ref _basePosition, 0);
+            Volatile.Write(ref _stoppedPosition, 0);
+            Volatile.Write(ref _duration, 0);
+            _pauseRequested = false;
+            if (DebugLog.IsEnabled)
+                DebugLog.Debug(DebugCategories.MusicPlayback, "audiokernel", "state.stopped");
+            RaiseStateChanged();
         }
-        finally { commands.Release(); }
-        foreach (var input in pending)
-            try { await input; } catch { /* The input caller observes its cancellation/failure. */ }
-        await pendingReads;
-        bool faultedNow = Volatile.Read(ref releaseFaultSerial) != faultBefore;
-        TryClearDrainedReleaseFault();
-        PublishDebugSnapshot();
-        if (faultedNow) throw Error(PlaybackError.ReleaseFailed);
     }
+
     private async Task RetireSessionAsync()
     {
-        var old = session;
-        session = null;
-        progress.Stop();
-        Set(ref isPlaying, false, nameof(IsPlaying));
-        Set(ref isBuffering, false, nameof(IsBuffering));
-        Set(ref hasMedia, false, nameof(HasMedia));
-        Changed(nameof(CanSeek));
-        if (old is not null) await ReleaseOwnedAsync(old);
+        var old = _session;
+        _session = null;
+        _isPlaying = false;
+        _isBuffering = false;
+        _hasMedia = false;
+        if (old is not null) await ReleaseOwnedAsync(old).ConfigureAwait(false);
     }
-    private async Task ReleaseOwnedAsync(Session owned)
+
+    private void RetireToBackground(Session owned)
     {
-        Interlocked.Increment(ref retiringCount);
-        try { await owned.DisposeAsync(); }
+        var task = Task.Run(() => ReleaseOwnedAsync(owned));
+        lock (_retiredSessions)
+        {
+            _retiredSessions.Add(task);
+        }
+        _ = task.ContinueWith(t =>
+        {
+            lock (_retiredSessions) _retiredSessions.Remove(t);
+        }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
+    private async Task DrainRetiredAsync()
+    {
+        Task[] pending;
+        lock (_retiredSessions)
+        {
+            if (_retiredSessions.Count == 0) return;
+            pending = _retiredSessions.ToArray();
+        }
+        await Task.WhenAll(pending).ConfigureAwait(false);
+    }
+
+    private static async Task ReleaseOwnedAsync(Session owned)
+    {
+        try
+        {
+            await owned.DisposeAsync().ConfigureAwait(false);
+        }
         catch (Exception error)
         {
-            MarkReleaseFault();
-            Set(ref lastErrorCode, PlaybackError.ReleaseFailed, nameof(LastErrorCode));
             if (DebugLog.IsEnabled)
                 DebugLog.Error(DebugCategories.MusicPlayback, "audiokernel", "release.failed", error: error);
-            throw Error(PlaybackError.ReleaseFailed);
+            throw new PlaybackException(PlaybackError.ReleaseFailed, error);
+        }
+    }
+
+    private void RevokeAuthority()
+    {
+        _recoverable = false;
+        _continuation = null;
+        var old = _authority;
+        _authority = null;
+        old?.Cancel();
+        old?.Dispose();
+    }
+
+    private async Task DisposeCoreAsync()
+    {
+        _leaseRegistration?.Dispose();
+        _disposed = true;
+        _endpointMonitor.Dispose();
+        RevokeAuthority();
+        _openingCts?.Cancel();
+        await _serial.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            await DiscardPreparedCoreAsync().ConfigureAwait(false);
+            await RetireSessionAsync().ConfigureAwait(false);
+            await DrainRetiredAsync().ConfigureAwait(false);
         }
         finally
         {
-            Interlocked.Decrement(ref retiringCount);
-            PublishDebugSnapshot();
+            _serial.Release();
         }
     }
-    private void MarkReleaseFault()
-    {
-        Volatile.Write(ref releaseFaulted, 1);
-        Interlocked.Increment(ref releaseFaultSerial);
-    }
-    private void TryClearDrainedReleaseFault()
-    {
-        if (Volatile.Read(ref releaseFaulted) != 0 &&
-            Volatile.Read(ref retiringCount) == 0 &&
-            session is null && prepared is null)
-        {
-            Volatile.Write(ref releaseFaulted, 0);
-        }
-    }
-    private void RevokeAuthority()
-    {
-        recoverable = false;
-        continuation = null;
-        var old = authority;
-        authority = null;
-        old?.Cancel();
-        old?.Dispose();
-        Changed(nameof(ContinuationPending));
-    }
 
-    public ValueTask DisposeAsync() => new(DispatchAsync(() => disposal ??= DisposeCoreAsync()));
-    private async Task DisposeCoreAsync()
+    private void EnqueueBackground(Func<Task> operation)
     {
-        long faultBefore = Volatile.Read(ref releaseFaultSerial);
-        leaseRegistration?.Dispose();
-        disposed = true;
-        ++generation;
-        CancelDeviceRebuild();
-        endpointMonitor.Dispose();
-        var pendingReads = CancelQueuedReads(closing: true);
-        RevokeAuthority();
-        opening?.Cancel();
-        try { await DiscardPreparedCoreAsync(); }
-        catch (PlaybackException error) when (error.Code == PlaybackError.ReleaseFailed) { }
-        await commands.WaitAsync();
-        try { await RetireSessionAsync(); }
-        catch (PlaybackException error) when (error.Code == PlaybackError.ReleaseFailed) { }
-        finally { commands.Release(); }
-        var pending = operations.ToArray();
-        foreach (var operation in pending)
-            try { await operation; } catch { /* Each accepted operation retains its own failure. */ }
-        await pendingReads;
-        PublishDebugSnapshot();
-        if (Volatile.Read(ref releaseFaultSerial) != faultBefore || Volatile.Read(ref releaseFaulted) != 0)
-            throw Error(PlaybackError.ReleaseFailed);
-    }
-
-    private NativePlaybackScope Scope() => new(ownerId!, identity!, generation);
-    private Session RequireScope(NativePlaybackScope scope) =>
-        scope == Scope() && session is not null ? session : throw Error(PlaybackError.Superseded);
-    private void Check(long version, CancellationToken token)
-    {
-        token.ThrowIfCancellationRequested();
-        if (disposed || generation != version) throw Error(PlaybackError.Superseded);
-    }
-    private async Task Track(Func<Task> operation)
-    {
-        var task = operation();
-        operations.Add(task);
-        try { await task; }
-        finally { operations.Remove(task); }
-    }
-    private async Task<T> Track<T>(Func<Task<T>> operation)
-    {
-        var task = operation();
-        operations.Add(task);
-        try { return await task; }
-        finally { operations.Remove(task); }
-    }
-    private async Task TrackInput(Func<Task[], Task> operation)
-    {
-        var prior = inputs.ToArray();
-        var task = operation(prior);
-        inputs.Add(task);
-        try { await task; }
-        finally { inputs.Remove(task); }
-    }
-    private void Post(Func<Task> operation)
-    {
-        if (dispatcher.IsClosing) return;
-        _ = dispatcher.EnqueueAsync(async () =>
+        if (_disposed) return;
+        _ = Task.Run(async () =>
         {
-            if (disposed) return;
-            long version = generation;
-            try { await Track(operation); }
+            try
+            {
+                await _serial.WaitAsync().ConfigureAwait(false);
+                try
+                {
+                    if (!_disposed) await operation().ConfigureAwait(false);
+                }
+                finally
+                {
+                    _serial.Release();
+                }
+            }
             catch (Exception error)
             {
-                if (!disposed && version == generation && error is not OperationCanceledException &&
-                    error is not PlaybackException { Code: PlaybackError.Superseded })
+                if (!_disposed && error is not OperationCanceledException)
                     PublishFailure(error);
             }
         });
     }
-    private Task DispatchAsync(Func<Task> operation, CancellationToken token = default)
+
+    private async Task RunSerialAsync(Func<Task> operation, CancellationToken token = default)
     {
-        if (dispatcher.IsClosing)
-            return Task.FromException(Error(PlaybackError.DispatcherUnavailable));
-        if (token.IsCancellationRequested) return Task.FromCanceled(token);
-        return dispatcher.HasThreadAccess ? operation() :
-            dispatcher.EnqueueAsync(operation, DispatcherQueuePriority.Normal, token);
-    }
-    private Task<T> DispatchValueAsync<T>(Func<Task<T>> operation, CancellationToken token = default)
-    {
-        if (dispatcher.IsClosing)
-            return Task.FromException<T>(Error(PlaybackError.DispatcherUnavailable));
-        if (token.IsCancellationRequested) return Task.FromCanceled<T>(token);
-        return dispatcher.HasThreadAccess ? operation() :
-            dispatcher.EnqueueAsync(operation, DispatcherQueuePriority.Normal, token);
-    }
-    private void RequireDispatcher()
-    {
-        if (!dispatcher.HasThreadAccess) throw Error(PlaybackError.WrongThread);
-    }
-    private void ThrowIfDisposed() { if (disposed) throw Error(PlaybackError.Disposed); }
-    private static PlaybackException Error(string code) => new(code);
-    private void Changed(string property)
-    {
-        PublishDebugSnapshot();
-        PropertyChanged?.Invoke(this, new(property));
-    }
-    private bool Set<T>(ref T field, T value, [CallerMemberName] string property = "")
-    {
-        if (EqualityComparer<T>.Default.Equals(field, value)) return false;
-        field = value;
-        Changed(property);
-        return true;
+        ThrowIfDisposed();
+        token.ThrowIfCancellationRequested();
+        await _serial.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            ThrowIfDisposed();
+            await operation().ConfigureAwait(false);
+        }
+        finally
+        {
+            _serial.Release();
+        }
     }
 
-    private void PublishDebugSnapshot()
+    private async Task<T> RunSerialAsync<T>(Func<Task<T>> operation, CancellationToken token = default)
     {
-        if (leaseRegistration is not null)
-            Volatile.Write(ref debugSnapshot, BuildDebugSnapshot());
+        ThrowIfDisposed();
+        token.ThrowIfCancellationRequested();
+        await _serial.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            ThrowIfDisposed();
+            return await operation().ConfigureAwait(false);
+        }
+        finally
+        {
+            _serial.Release();
+        }
     }
 
-    private AudioKernelDebugSnapshot BuildDebugSnapshot() => new(
-        HasMedia: hasMedia,
-        IsPlaying: isPlaying,
-        IsBuffering: isBuffering,
-        PauseRequested: pauseRequested,
-        DevicePaused: devicePaused,
-        CanSeek: session?.Decoder.CanSeek == true,
-        Rate: rate,
-        InputKind: session?.Decoder.InputKind,
-        DeviceId: session?.Output?.ActiveDeviceId,
-        OwnerId: ownerId,
-        Identity: identity,
-        Title: title,
-        PositionSeconds: Math.Round(position, 3),
-        DurationSeconds: Math.Round(duration, 3),
-        BufferedSeconds: Math.Round(session?.Output?.BufferedSeconds ?? 0, 3),
-        UnderrunCount: session?.Output?.UnderrunCount ?? 0,
-        Volume: volume,
-        LastErrorCode: lastErrorCode,
-        Generation: generation,
-        InFlightOps: operations.Count,
-        InFlightInputs: inputs.Count,
-        RetiringCount: Volatile.Read(ref retiringCount),
-        HasPrepared: prepared is not null,
-        ReleaseFaulted: Volatile.Read(ref releaseFaulted) != 0,
-        Disposed: disposed);
+    private async Task RunSerialWithLeaseAsync(INativeMediaReadLease lease,
+        Func<CancellationToken, Task<AudioDecoder>> openFactory,
+        Func<Func<CancellationToken, Task<AudioDecoder>>, CancellationToken, Task> operation,
+        CancellationToken token)
+    {
+        bool transferred = false;
+        try
+        {
+            ThrowIfDisposed();
+            token.ThrowIfCancellationRequested();
+            await _serial.WaitAsync(token).ConfigureAwait(false);
+            try
+            {
+                ThrowIfDisposed();
+                if (lease.Revoked.IsCancellationRequested)
+                    throw new PlaybackException(PlaybackError.ReadRevoked);
+                await operation(lifetime =>
+                {
+                    transferred = true;
+                    return openFactory(lifetime);
+                }, token).ConfigureAwait(false);
+            }
+            finally
+            {
+                _serial.Release();
+            }
+        }
+        finally
+        {
+            if (!transferred)
+                await lease.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    private void ThrowIfDisposed()
+    {
+        if (_disposed) throw new PlaybackException(PlaybackError.Disposed);
+    }
+
+    private void RaiseStateChanged() => StateChanged?.Invoke(this, EventArgs.Empty);
+
+    private AudioKernelDebugSnapshot BuildDebugSnapshot()
+    {
+        var active = Volatile.Read(ref _session);
+        var output = active?.Output;
+        return new AudioKernelDebugSnapshot(
+            HasMedia: _hasMedia,
+            IsPlaying: _isPlaying,
+            IsBuffering: _isBuffering,
+            PauseRequested: _pauseRequested,
+            DevicePaused: _devicePaused,
+            CanSeek: active?.Decoder.CanSeek == true,
+            Rate: Volatile.Read(ref _rate),
+            InputKind: active?.Decoder.InputKind,
+            DeviceId: output?.ActiveDeviceId,
+            Identity: _identity,
+            Title: _title,
+            PositionSeconds: Math.Round(PositionSeconds, 3),
+            DurationSeconds: Math.Round(Volatile.Read(ref _duration), 3),
+            BufferedSeconds: Math.Round(output?.BufferedSeconds ?? 0, 3),
+            UnderrunCount: output?.UnderrunCount ?? 0,
+            LastUnderrunUnixMs: output?.LastUnderrunUnixMs ?? 0,
+            Volume: Volatile.Read(ref _volume),
+            LastErrorCode: _lastErrorCode,
+            HasPrepared: Volatile.Read(ref _prepared) is not null,
+            Disposed: _disposed);
+    }
 
     private sealed record AudioKernelDebugSnapshot(
         bool HasMedia,
@@ -1147,21 +1077,16 @@ public sealed class NativeAudioPlayback : INotifyPropertyChanged, IAsyncDisposab
         double Rate,
         string? InputKind,
         string? DeviceId,
-        string? OwnerId,
         string? Identity,
         string Title,
         double PositionSeconds,
         double DurationSeconds,
         double BufferedSeconds,
         long UnderrunCount,
+        long LastUnderrunUnixMs,
         int Volume,
         string? LastErrorCode,
-        long Generation,
-        int InFlightOps,
-        int InFlightInputs,
-        int RetiringCount,
         bool HasPrepared,
-        bool ReleaseFaulted,
         bool Disposed);
 
     private sealed class Session(AudioDecoder decoder, CancellationTokenSource lifetime,
@@ -1174,19 +1099,23 @@ public sealed class NativeAudioPlayback : INotifyPropertyChanged, IAsyncDisposab
         internal CancellationTokenRegistration Cancellation, Revocation;
         internal double BasePosition;
         internal bool Started;
-        internal long Generation;
-        private Task? release;
-        public ValueTask DisposeAsync() => new(release ??= ReleaseAsync());
+        private Task? _release;
+
+        public ValueTask DisposeAsync() => new(_release ??= ReleaseAsync());
+
         private async Task ReleaseAsync()
         {
             Cancellation.Dispose();
             Revocation.Dispose();
             Lifetime.Cancel();
-            Decoder.Cancel(); // Closes the input before joining decoder/render workers.
-            try { if (Output is not null) await Output.DisposeAsync(); }
+            Decoder.Cancel();
+            try
+            {
+                if (Output is not null) await Output.DisposeAsync().ConfigureAwait(false);
+            }
             finally
             {
-                try { await AudioWorkerQueue.RunAsync(Decoder.Dispose); }
+                try { await Task.Run(Decoder.Dispose).ConfigureAwait(false); }
                 finally { Lifetime.Dispose(); }
             }
         }

@@ -19,7 +19,7 @@ struct MusicPlayerClockState: Equatable {
 @MainActor
 public final class MusicPlayerContentModel {
     let model: MusicViewModel
-    let playback: PlaybackController
+    let playback: MusicPlaybackCoordinator
     let appearance: MusicAppearancePreferencesStore
     let presentation: MusicMiniPlayerPresentation
     let favorites: MusicMiniPlayerFavorites
@@ -121,14 +121,14 @@ public final class MusicPlayerContentModel {
               settingsRevision: model.state.settingsRevision)
     }
 
-    public convenience init(model: MusicViewModel, playback: PlaybackController,
+    public convenience init(model: MusicViewModel, playback: MusicPlaybackCoordinator,
                             appearance: MusicAppearancePreferencesStore,
                             presentation: MusicMiniPlayerPresentation) {
         self.init(model: model, playback: playback, appearance: appearance,
                   presentation: presentation, artworkImages: model.artworkImages)
     }
 
-    init(model: MusicViewModel, playback: PlaybackController,
+    init(model: MusicViewModel, playback: MusicPlaybackCoordinator,
          appearance: MusicAppearancePreferencesStore,
          presentation: MusicMiniPlayerPresentation, artworkImages: MusicArtworkImages) {
         self.model = model

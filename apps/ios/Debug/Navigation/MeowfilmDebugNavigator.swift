@@ -235,7 +235,7 @@ final class MeowfilmDebugNavigator {
 
         case "music.fm":
             let coordinator = try requireCoordinator()
-            guard let music = assembly?.music, let playback = assembly?.playback else {
+            guard let music = assembly?.music, let playback = assembly?.musicPlayback else {
                 throw DebugAPIError.invalidState("Music service is not ready")
             }
             if params["picker"]?.boolValue == true {

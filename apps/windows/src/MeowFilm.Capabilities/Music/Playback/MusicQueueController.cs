@@ -2,7 +2,8 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using MeowFilm.Capabilities.Library;
 using MeowFilm.Capabilities.Recommendations;
-using MeowFilm.Media;
+using MeowFilm.Audio;
+using MeowFilm.Core.Media;
 
 namespace MeowFilm.Capabilities;
 
@@ -59,7 +60,7 @@ public sealed partial class MusicQueueController : MusicController
         this.accounts = accounts;
         QueueSurfaceRows = new(queueSurfaceRows);
         application.Library.QueueChanged += OnLibraryQueueChanged;
-        playback.PropertyChanged += OnPlaybackDeviceChanged;
+        playback.StateChanged += OnPlaybackDeviceChanged;
         playbackController.PropertyChanged += OnPlaybackControllerChanged;
         accounts.PropertyChanged += OnAccountsPropertyChanged;
         InitializeRecommendations();
@@ -74,14 +75,15 @@ public sealed partial class MusicQueueController : MusicController
         });
     }
 
-    private void OnPlaybackDeviceChanged(object? sender, PropertyChangedEventArgs e)
+    private void OnPlaybackDeviceChanged(object? sender, EventArgs e)
     {
-        if (stopping || disposed) return;
-        if (e.PropertyName is not (nameof(NativeAudioPlayback.PositionSeconds) or nameof(NativeAudioPlayback.Volume) or nameof(NativeAudioPlayback.IsBuffering)))
+        if (stopping || disposed || ctx.Dispatcher.IsClosing) return;
+        _ = ctx.Dispatcher.EnqueueAsync(() =>
         {
+            if (stopping || disposed) return;
             ObserveRecommendationPlayback();
             NotifyRecommendationPlaybackChanged();
-        }
+        });
     }
 
     private void OnPlaybackControllerChanged(object? sender, PropertyChangedEventArgs e)
@@ -410,7 +412,7 @@ public sealed partial class MusicQueueController : MusicController
         if (!queueSurfaceRows.Contains(row) || string.IsNullOrEmpty(row.EntryId)) return Task.CompletedTask;
         return RunAsync(async () =>
         {
-            var playing = playback.OwnerId == Id && playback.IsPlaying;
+            var playing = playbackController.OwnsCurrent && playback.IsPlaying;
             var reply = await playbackController.QueueCallAsync(token => application.Library.RemoveQueueEntryAsync(row.EntryId, token));
             var removedCurrent = reply.WasCurrent;
             if (removedCurrent) await playbackController.StopOwnedPlayback();

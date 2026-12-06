@@ -671,15 +671,12 @@ been established, and rights must be confirmed before distributing these assets.
   `https://m.kugou.com/v3/static/images/img/icon_kugou2.png`.
   No resizing, recolouring or redrawing was applied.
 
-## Windows music audio kernel — NAudio and FFmpeg
+## Windows music audio kernel — WASAPI native output and FFmpeg
 
-- `NAudio.Core` and `NAudio.Wasapi` 3.3.0: Copyright 2008–2026 Mark Heath,
-  MIT. Upstream tag `v3.3.0`, revision
-  `4f8889e2bd34c3978a25652c6c172fa1502ccba3`:
-  <https://github.com/naudio/NAudio/tree/4f8889e2bd34c3978a25652c6c172fa1502ccba3>.
-  The license text is reproduced in `NAudio-MIT.txt` (SHA-256
-  `8e5bf44655c5acb5cd41fa0c1ff70d4468b7aa54cff192921481d4eac2bb7b58`).
-  `NAudio.Effects` is part of Core, not an additional package.
+- In-tree C11 WASAPI output library `meowfilm_audio_wasapi.dll`
+  (`apps/windows/native/AudioKernel/`): project-owned native C11/Win32 WASAPI
+  render pump and lock-free SPSC ring buffer compiled alongside the 5 LGPL
+  FFmpeg 9.0.1 DLLs without third-party managed audio wrapper dependencies.
 - `FFmpeg.AutoGen` 9.0.1.1: Copyright (c) 2025 Ruslan Balanukhin
   (Rationale One), MIT. Upstream revision
   `7ec3390be7216bd1f8482b824f90c27cb601cd89`:
@@ -687,12 +684,6 @@ been established, and rights must be confirmed before distributing these assets.
   The original license is reproduced in `FFmpeg.AutoGen-MIT.txt` (SHA-256
   `2c450b77bf632b5b3ba04674324caa28ae322e02773c09af71514343ba32dea2`).
   This is a managed C API binding; it does not supply FFmpeg binaries.
-- Core's `System.Numerics.Tensors` 9.0.0 dependency: Copyright (c)
-  .NET Foundation and Contributors, MIT. The package identifies dotnet/runtime
-  revision `9d5a6a9aa463d6d10b0b0ba6d5982cc82f363dc3`:
-  <https://github.com/dotnet/runtime/tree/9d5a6a9aa463d6d10b0b0ba6d5982cc82f363dc3>.
-  Its license is reproduced in `dotnet-runtime-MIT.txt` (SHA-256
-  `cfc21f5e8bd655ae997eec916138b707b1d290b83272c02a95c9f821b8c87310`).
 
 The independent audio FFmpeg 9.0.1 libraries are built from the unmodified
 official release archive:
@@ -774,7 +765,7 @@ Dynamic encapsulation, code signing and iOS installation restrictions do not
 waive those obligations; a signed App or a prepared XCFramework alone is not
 a claim of redistribution compliance.
 
-## Video playback kernel — FFmpeg and libxml2
+## Video playback kernel — FFmpeg, KSPlayer and libxml2
 
 FFmpeg 8.1.2 is built from the pinned upstream revision
 `38b88335f99e76ed89ff3c93f877fdefce736c13`:
@@ -785,15 +776,39 @@ The upstream licensing overview is reproduced in `FFmpeg-LICENSE.md`; the
 LGPL texts are `LGPL-2.1-only.txt` and `LGPL-3.0-only.txt`. These filenames
 identify the texts, not a removal of upstream's “or later” grant.
 
-- iOS (`native/VideoKernel`) is a self-owned Swift + C bridge playback kernel
-  under GPL-3.0-only (`GPL-3.0-only.txt`) linking static FFmpeg 8.1.2
-  (`avformat`, `avcodec`, `avutil`, `swresample`, `swscale`), built with
-  `--enable-gpl --disable-nonfree --enable-version3` (GPLv3 or later).
+- iOS (`native/KSPlayer`) uses static FFmpeg 8.1.2 (`avformat`, `avcodec`,
+  `avutil`, `avfilter`, `swresample` and `swscale`), built with
+  `--enable-gpl --disable-nonfree --enable-version3` (GPLv3 or later),
+  including the core's upstream deinterlacing and audio tempo filters.
   The exact recipe and source adaptations are in `scripts/ios/ios-video-kernel.json`
-  and `native/VideoKernel/patches/ffmpeg-native-output.patch`.
+  and `native/KSPlayer/patches/ffmpeg-native-output.patch`.
 - This software is based in part on the work of the Independent JPEG Group.
   The upstream IJG notices and the unchanged-source statement are reproduced
   in `FFmpeg-IJG-NOTICE.txt` for the iOS decoding build.
+
+The iOS native player compiles the complete necessary KSPlayer core by
+kintan/kingslay and its contributors, fixed at
+`d0d063ab1f045735129b6617591ad2148d88d5db`:
+<https://github.com/kingslay/KSPlayer/tree/d0d063ab1f045735129b6617591ad2148d88d5db>.
+This revision's `LICENSE` is GPLv3, **not MIT** (upstream text SHA-256
+`8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903`).
+The repository's existing `GPL-3.0-only.txt` supplies the same license terms;
+no duplicate GPLv3 body is kept. `native/KSPlayer` contains the source-only
+core target, exact upstream file mapping and local patch
+`native/KSPlayer/patches/core-only.patch`. It includes decoding,
+filtering, native audio, VideoToolbox, Metal/sample-buffer output, tracks and
+subtitle parsing, while excluding upstream player controls, pages and demos.
+The local changes keep system media ownership in the App and provide explicit
+native cancellation, output confirmation and resource drain.
+
+The source-only FFmpegKit C/header bridge is pinned to
+`c32be9bfb628042737ad3ef622e930c5c7b15954` in kingslay/FFmpegKit:
+<https://github.com/kingslay/FFmpegKit/tree/c32be9bfb628042737ad3ef622e930c5c7b15954>.
+Only the reviewed source closure is compiled against the locally built FFmpeg;
+no FFmpegKit XCFramework, Vulkan, libplacebo or mpv binary is shipped. Its exact
+source hashes, license source and local adaptations are recorded by the player
+source manifest and `scripts/ios/ios-video-kernel.json`. This revision's root
+`LICENSE` is GPLv3; the existing `GPL-3.0-only.txt` supplies its license text.
 
 Windows also builds libxml2 2.14.6 from
 <https://download.gnome.org/sources/libxml2/2.14/libxml2-2.14.6.tar.xz>,
@@ -855,7 +870,7 @@ dav1d 1.5.4 `54706fc6bc0cdecab7e9593974a4039cc038fca7`, zimg 3.0.6
 `f819b14e8f39d1282400b0d9543e8ef73c1b2bbd`, and libzvbi 0.2.46
 `34bb6f660c5c1bacd4a66cc7b22311e4ca3c1ab5` with its published LGPL stub
 adaptation. Nine dynamic AetherLib frameworks are consumed, separate from the
-static `native/VideoKernel` FFmpeg 8.1.2 build. Prefixes alone do not isolate C symbols: Aether source and its
+static `native/KSPlayer` FFmpeg 8.1.2 build. Prefixes alone do not isolate C symbols: Aether source and its
 FFmpeg references stay in the dynamic `MeowAetherKernel` wrapper. App linkage
 checks must verify the actual imported symbol libraries and binary closure.
 
