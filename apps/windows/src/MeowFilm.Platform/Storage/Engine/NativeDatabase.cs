@@ -599,10 +599,17 @@ public sealed class NativeDatabase : IStorageDatabase, IDebugStorageQueryHost
     private unsafe SafeFileHandle? EnterLock(string name, bool exclusive, bool wait)
     {
         if (directory is null) return null;
-        var lockPath = Path.Combine(Path.GetDirectoryName(directory.DatabasePath)!, name);
-        var handle = WindowsStorageFiles.OpenHandle(lockPath, FileMode.OpenOrCreate,
-            FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete,
-            options: FileOptions.Asynchronous)!;
+        var lockPath = WindowsStorageFiles.ValidateRoot(Path.Combine(Path.GetDirectoryName(directory.DatabasePath)!, name));
+        // Keep event-based LockFileEx completions off the .NET thread pool's IOCP.
+        var handle = CreateFileW(lockPath, 0xC0000000u /* GENERIC_READ | GENERIC_WRITE */,
+            7u /* FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE */, IntPtr.Zero,
+            4u /* OPEN_ALWAYS */, 0x40000000u /* FILE_FLAG_OVERLAPPED */, IntPtr.Zero);
+        if (handle.IsInvalid)
+        {
+            int error = Marshal.GetLastWin32Error();
+            handle.Dispose();
+            throw new StorageException(error is 32 or 33 ? StorageError.Busy : StorageError.Storage);
+        }
         bool acquired = false;
         try
         {
@@ -645,6 +652,9 @@ public sealed class NativeDatabase : IStorageDatabase, IDebugStorageQueryHost
             if (!acquired) handle.Dispose();
         }
 
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+        static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr attributes,
+            uint creationDisposition, uint flags, IntPtr template);
         [DllImport("kernel32.dll", SetLastError = true)]
         static extern bool LockFileEx(SafeFileHandle file, uint flags, uint reserved, uint low, uint high, NativeOverlapped* overlapped);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
