@@ -218,7 +218,7 @@ public partial class MusicPlayerView : UserControl
     private async void RateReset_Click(object sender, RoutedEventArgs e) => await RunAsync(() => Playback.ChangePlaybackRateAsync(1));
     private static bool IsRangeKey(VirtualKey key) => key is VirtualKey.Left or VirtualKey.Right or VirtualKey.Up or VirtualKey.Down or VirtualKey.Home or VirtualKey.End or VirtualKey.PageUp or VirtualKey.PageDown;
     private double ToVolumeDouble(int volume) => volume;
-    private void FromVolumeDouble(double value) => Playback.Volume = (int)Math.Round(value);
+    private int FromVolumeDouble(double value) => (int)Math.Round(value);
     private double ChorusRatio(double seconds, double duration) => duration > 0 ? seconds / duration : double.NaN;
     private void RestoreProgress() { scrubKey = null; Progress.Value = Clock.PositionSeconds; }
     private void ClockChanged(object? sender, PropertyChangedEventArgs args) { if (scrubKey is null) Progress.Value = Clock.PositionSeconds; }

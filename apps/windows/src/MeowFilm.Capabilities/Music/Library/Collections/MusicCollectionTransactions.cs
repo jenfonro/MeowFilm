@@ -21,7 +21,7 @@ public sealed partial class MusicCollectionService(IStorageDatabase database)
         MusicSongService.Adopt(db, songs).Songs;
     private static MusicSongRecord SongReference(DatabaseSession db, string songId) =>
         MusicSongService.Project(db, MusicSongStore.ReadRecord(db, songId) ?? throw new MusicLibraryException("SONG_NOT_FOUND"));
-    private void SaveLibrary(DatabaseSession db, MusicLibraryAreaRecord next) =>
+    private static void SaveLibrary(DatabaseSession db, MusicLibraryAreaRecord next) =>
         MusicCollectionsStore.Save(db, scope, MusicCollectionsStore.ReadRecord(db, scope), next);
 
     internal static MusicLibrarySyncStateRecord EmptyLibrarySync() => new(0,

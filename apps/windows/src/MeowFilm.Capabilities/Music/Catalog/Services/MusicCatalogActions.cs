@@ -35,7 +35,7 @@ internal static class MusicCatalogActions
                 (port, token) => port.CompletePlaylistAsync(new(card.Platform, card.ActionId, Personal: card.Locator), token))
             : await MusicCatalogDispatcher.InvokeOperationAsync(catalog, target.Operation, target.Platform, target,
                 null, "", "", 1, null, false, CancellationToken.None);
-        var records = MusicCatalogDto.Rows(MusicCatalogDto.Field(reply, "items")).Select(MusicNodeSongCodec.ReadSong).ToArray();
+        var records = MusicCatalogDto.Rows(MusicCatalogDto.Field(reply, "items")).Select(item => MusicNodeSongCodec.ReadSong(item)).ToArray();
         var context = MusicPlayContextRecord.Empty with { SourceType = card.Kind, SourceId = card.ActionId,
             SourcePlatform = card.Platform, SourceTitle = card.Title };
         if (append) await actions.AppendAsync(records, context);

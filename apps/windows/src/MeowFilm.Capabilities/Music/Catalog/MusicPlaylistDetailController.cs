@@ -126,7 +126,7 @@ public sealed class MusicPlaylistDetailController : MusicContentController
             var target = detail.Target;
             var reply = await catalog.QueryAsync(target.Platform, MusicPlatformSongShape.Page,
                 (port, token) => port.CompletePlaylistAsync(new(target.Platform, target.Params.Id!, Personal: target.Params.Personal), token));
-            records = reply.GetProperty("items").EnumerateArray().Select(MusicNodeSongCodec.ReadSong).ToArray();
+            records = reply.GetProperty("items").EnumerateArray().Select(item => MusicNodeSongCodec.ReadSong(item)).ToArray();
         }
         int occurrence = row is null ? 0 : detail.Songs.TakeWhile(song => song.SelectionKey != row.SelectionKey).Count(song => song.Id == row.Id);
         int seen = 0;

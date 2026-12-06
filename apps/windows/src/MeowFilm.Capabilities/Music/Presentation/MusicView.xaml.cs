@@ -110,7 +110,7 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
         : detailPage ? Detail.RefreshAsync() : route == "catalog-channels" || route.StartsWith("catalog-channel/", StringComparison.Ordinal) ? Explore.RefreshAsync() : Library.RefreshAsync();
     private async Task DeletePlaylistAsync(CancellationToken token)
     {
-        var request = new DesktopDialogRequest { Title = "删除歌单", Content = "删除此歌单？", PrimaryButtonText = "删除", CloseButtonText = "取消" };
+        var request = new DesktopDialogRequest { Title = "删除歌单", Message = "删除此歌单？", PrimaryButtonText = "删除", CloseButtonText = "取消" };
         if (await DesktopModalHost.ShowDialogAsync(this, request, token) == DesktopDialogResult.Primary) await Library.DeletePlaylistAsync();
     }
     private async Task RenamePlaylistNameAsync(CancellationToken token)

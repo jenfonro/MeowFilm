@@ -77,7 +77,7 @@ public sealed class MusicDesktopLyricTextView : UserControl
         bool highContrast = DesktopTheme.GetIsHighContrast(this);
         var fill = MusicDesktopLyricRenderer.ResolveColor(Foreground, Colors.White);
         var stroke = MusicDesktopLyricRenderer.ResolveStrokeColor(highContrast);
-        var key = (text, FontSize, maxWidth, Math.Round(scale, 3), FlowDirection, fill, stroke, geometryCache);
+        var key = (text, FontSize, maxWidth, Math.Round(scale, 3), FlowDirection, fill, stroke);
         if (lastKey == key) return;
         lastKey = key;
 

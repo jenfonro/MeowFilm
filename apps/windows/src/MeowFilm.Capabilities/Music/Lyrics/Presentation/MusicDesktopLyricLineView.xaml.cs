@@ -174,7 +174,7 @@ public partial class MusicDesktopLyricLineView : UserControl
         var highlightColor = MusicDesktopLyricRenderer.ResolveColor(Highlight, Windows.UI.Color.FromArgb(255, 255, 181, 197));
         var strokeColor = MusicDesktopLyricRenderer.ResolveStrokeColor(highContrast);
 
-        var key = (row, maxWidth, Math.Round(scale, 3), FlowDirection, normalColor, highlightColor, strokeColor, geometryCache);
+        var key = (row, maxWidth, Math.Round(scale, 3), FlowDirection, normalColor, highlightColor, strokeColor);
         if (lastRenderKey == key) return;
         lastRenderKey = key;
 

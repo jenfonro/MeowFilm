@@ -82,7 +82,7 @@ public sealed class MusicNativeCatalogOwner : IAsyncDisposable
         collections.SaveNetworkPlaylistAsync(platform, id, name, cover, count, cancellationToken);
     public Task<MusicQueuePositionResult> CommitPlaylistAsync(string token, string action, long expectedVersion,
         int index = 0, string? memberId = null, string? songId = null, int memberOccurrence = 0,
-        CancellationToken cancellationToken = default) => RunAsync(async () =>
+        CancellationToken cancellationToken = default) => RunAsync<MusicQueuePositionResult>(async () =>
     {
         Stage stage;
         lock (gate)
