@@ -39,7 +39,6 @@ public actor NativeMusicScriptService {
     private var starting: Task<Void, Error>?
     private var closing: Task<Void, Error>?
     private var closed = false
-    private var sourceChanges: [String: UUID] = [:]
     private struct Work: Sendable {
         let cancel: @Sendable () -> Void
         let drain: @Sendable () async -> Void
@@ -103,7 +102,7 @@ public actor NativeMusicScriptService {
         pending[id] = Work(cancel: { task.cancel() }, drain: { _ = await task.result })
         defer { pending[id] = nil }
         do {
-            return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+            return try await task.value
         } catch {
             if Task.isCancelled || task.isCancelled { throw MusicServiceError.cancelled }
             if let declaration = error as? MusicSourceDeclarationFailure { throw declaration }
@@ -155,19 +154,20 @@ public actor NativeMusicScriptService {
                                      installationID: UUID().uuidString.lowercased())
         }
     }
+    private var uploadRevision = 0
+
     private func upload(_ data: Data, fileName: String, operation: String,
                         installationID: String) async throws -> MusicScriptSourceItem {
-        let revision = Int.random(in: 1...9_007_199_254_740_991)
+        uploadRevision += 1
+        let revision = uploadRevision
         do {
             try await transport().upload(data, installationID: installationID, revision: revision, basename: fileName)
             try Task.checkCancellation()
-            if operation == "sources.update" { invalidate(installationID) }
             let result = try await row(operation, ["installationId": .string(installationID),
                                                    "sourceRevision": .number(Double(revision))])
             return try Self.item(result)
         } catch { throw Self.failure(error) }
     }
-    private func invalidate(_ id: String) { sourceChanges[id] = UUID() }
     public func downloadScriptSource(from url: URL) async throws -> MusicScriptSourceItem {
         try await perform { service in
             try Self.item(await service.row("sources.download", ["url": .string(url.absoluteString)]))
@@ -175,13 +175,11 @@ public actor NativeMusicScriptService {
     }
     public func setScriptSourceEnabled(_ id: String, enabled: Bool) async throws -> MusicScriptSourceItem {
         try await perform { service in
-            service.invalidate(id)
             return try Self.item(await service.row(enabled ? "sources.enable" : "sources.disable", ["installationId": .string(id)]))
         }
     }
     public func removeScriptSource(_ id: String) async throws {
         try await perform { service in
-            service.invalidate(id)
             _ = try await service.call("sources.remove", ["installationId": .string(id)])
         }
     }
@@ -201,7 +199,6 @@ public actor NativeMusicScriptService {
     }
     public func updateScriptSource(_ id: String) async throws -> MusicScriptSourceItem {
         try await perform { service in
-            service.invalidate(id)
             return try Self.item(await service.row("sources.update", ["installationId": .string(id)]))
         }
     }
@@ -212,7 +209,6 @@ public actor NativeMusicScriptService {
     }
     public func rollbackScriptSource(_ id: String) async throws -> MusicScriptSourceItem {
         try await perform { service in
-            service.invalidate(id)
             return try Self.item(await service.row("sources.rollback", ["installationId": .string(id)]))
         }
     }
@@ -241,10 +237,10 @@ public actor NativeMusicScriptService {
     }
     private func request(_ request: MusicScriptRequest, operation: String,
                          parameters: RuntimeObject) async throws -> MusicScriptResult<RuntimeValue> {
-        let change = sourceChanges[request.installationID]
         try musicRequire(request.source.isCandidate, .sourceUnavailable)
         let result = try await call(operation, parameters)
-        try musicRequire(sourceChanges[request.installationID] == change, .sourceUnavailable)
+        let after = try await sourceSnapshot(installationID: request.installationID)
+        try Self.pin(after, to: request.source)
         if operation == "resolve" {
             guard result.scriptField("installationId") == .string(request.source.installationID),
                   let generation = result.scriptField("generation")?.scriptInteger, generation > 0,
@@ -264,12 +260,6 @@ public actor NativeMusicScriptService {
             )
             return .init(value: result, source: executed)
         }
-        if request.source.state == .ready, request.source.generation > 0 {
-            return .init(value: result, source: request.source)
-        }
-        let after = try await sourceSnapshot(installationID: request.installationID)
-        try musicRequire(sourceChanges[request.installationID] == change, .sourceUnavailable)
-        try Self.pin(after, to: request.source)
         try musicRequire(after.state == .ready && after.generation > 0, .sourceUnavailable)
         return .init(value: result, source: after)
     }

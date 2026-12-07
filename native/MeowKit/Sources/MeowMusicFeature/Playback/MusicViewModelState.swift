@@ -1,4 +1,7 @@
 #if os(iOS) || os(macOS)
+import MeowUI
+import MeowMusicNativeService
+import MeowMusicPlatform
 import Foundation
 import MeowContracts
 import MeowPlayback
@@ -43,11 +46,17 @@ public extension MusicViewModel {
     var isChangingQueueRecommendations: Bool { playbackState.isChangingQueueRecommendations }
     var queueRecommendations: MusicQueueRecommendationSnapshot? {
         guard recommendations.recommendationQueueRevision == state.revision,
-              recommendations.recommendationAccount == searchAccessGeneration,
+              recommendations.recommendationAccount == accountSnapshots,
               playbackState.queueRecommendations?.currentEntryID == current?.id,
               !isFMActive, similarMode?.active != true else { return nil }
         return playbackState.queueRecommendations
     }
     var activeHomeFM: MusicHomeAction? { playbackState.activeHomeFM }
+}
+#endif
+
+#if os(iOS) || os(macOS)
+struct MusicPlaybackSelectionIdentity: Equatable {
+    let occurrenceID: String?
 }
 #endif

@@ -1,6 +1,6 @@
 import Foundation
 import AudioToolbox
-import MeowAudio
+import MeowContracts
 
 struct NativeMusicAudioCacheInspection: Sendable {
     let container: String
@@ -39,6 +39,7 @@ struct NativeMusicAudioCacheInspection: Sendable {
 }
 
 struct NativeMusicAudioCacheInspector: Sendable {
+    let validator: any AudioFileValidating
     func inspect(_ file: NativeMusicAudioCacheFile) async throws -> NativeMusicAudioCacheInspection {
         guard file.size > 0, file.size <= NativeMusicAudioCacheHTTPPolicy.maximumBytes else {
             throw NativeMusicAudioCacheFailure.miss
@@ -116,15 +117,7 @@ struct NativeMusicAudioCacheInspector: Sendable {
         var estimatedDuration = 0.0
         _ = try? Self.property(audio, kAudioFilePropertyEstimatedDuration, &estimatedDuration)
 
-        let decoder = AudioDecoder(input: MusicCacheAudioInput(file))
-        let stream: AudioStreamInformation
-        do {
-            stream = try await decoder.validateToEOF()
-            try await decoder.close()
-        } catch {
-            try? await decoder.close()
-            throw NativeMusicAudioCacheFailure.miss
-        }
+        let stream = try await validator.validate(file, formatHint: nil)
         try file.checkCancellation()
 
         let duration = stream.duration ?? estimatedDuration
@@ -151,44 +144,4 @@ struct NativeMusicAudioCacheInspector: Sendable {
         try ok(AudioFileGetProperty(file, id, &size, &value))
         guard size == UInt32(MemoryLayout<T>.size) else { throw NativeMusicAudioCacheFailure.miss }
     }
-}
-
-private final class MusicCacheAudioInput: AudioByteInput, @unchecked Sendable {
-    let formatHint: String? = nil
-    let loopbackRoot: String? = nil
-    private let file: NativeMusicAudioCacheFile
-    private let lock = NSLock()
-    private var cancelled = false
-    private var closed = false
-    private var position: Int64 = 0
-    init(_ file: NativeMusicAudioCacheFile) { self.file = file }
-    var isReadCancelled: Bool { lock.lock(); defer { lock.unlock() }; return cancelled || closed }
-    func read(maximumBytes: Int) throws -> Data {
-        guard !isReadCancelled else { throw CancellationError() }
-        try file.checkCancellation()
-        let count = Int(min(Int64(maximumBytes), file.size - position))
-        guard count > 0 else { return Data() }
-        var bytes = Data(count: count)
-        let actual = try bytes.withUnsafeMutableBytes { try file.read(offset: position, into: $0.baseAddress, count: count) }
-        if actual < count { bytes.removeSubrange(actual..<count) }
-        position += Int64(actual)
-        return bytes
-    }
-    func seek(_ request: AudioByteSeek) throws -> Int64 {
-        guard !isReadCancelled else { throw CancellationError() }
-        try file.checkCancellation()
-        switch request {
-        case .size: return file.size
-        case .offset(let offset, let origin):
-            let base: Int64
-            switch origin { case .start: base = 0; case .current: base = position; case .end: base = file.size }
-            let (target, overflow) = base.addingReportingOverflow(offset)
-            guard !overflow, target >= 0, target <= file.size else { throw AudioCoreError.seekFailed }
-            position = target
-            return target
-        }
-    }
-    func cancelReads() { lock.lock(); cancelled = true; lock.unlock() }
-    func resumeReads() { lock.lock(); if !closed { cancelled = false }; lock.unlock() }
-    func close() async throws { lock.lock(); closed = true; lock.unlock() }
 }

@@ -1,4 +1,7 @@
 #if os(iOS) || os(macOS)
+import MeowUI
+import MeowMusicNativeService
+import MeowMusicPlatform
 import Foundation
 import MeowContracts
 import MeowPlayback
@@ -7,15 +10,14 @@ import MeowStorage
 @MainActor
 extension MusicViewModel {
     func clearRecommendationSnapshots() {
-        recommendations.recommendationReadID = UUID()
-        recommendations.recommendationPreviewReadID = nil
+        recommendations.recommendationReadTask = nil
+        recommendations.recommendationPreviewReadTask = nil
         recommendations.recommendationQueueRevision = nil; recommendations.recommendationAccount = nil
         playbackState.similarMode = nil; playbackState.queueRecommendations = nil
         playbackState.canEnterSimilarMode = false; playbackState.canEnterSongRecommendations = false
         playbackState.fmPlayback = nil
     }
     func cancelRecommendationOperation() {
-        recommendations.recommendationCommandID = UUID()
         recommendations.recommendationReturnID = nil
         recommendations.recommendationIntent?.revoke(); recommendations.recommendationIntent = nil
         recommendations.recommendationTask?.cancel(); recommendations.recommendationTask = nil
@@ -24,30 +26,28 @@ extension MusicViewModel {
         playbackState.isChangingQueueRecommendations = false
     }
     func stopSimilarObservation() {
-        recommendations.similarObservationID = UUID()
         recommendations.similarObservation?.cancel(); recommendations.similarObservation = nil
         cancelRecommendationOperation()
         cancelQueueRecommendationPreview()
         clearRecommendationSnapshots()
     }
     func observeSimilarMode() {
-        guard recommendations.similarObservation == nil, !isClosed, let service else { return }
-        let own = lifecycle, id = UUID(); recommendations.similarObservationID = id
+        guard recommendations.similarObservation == nil, !isClosed, let queueService else { return }
+        let own = accountSnapshots
         recommendations.similarObservation = Task { [weak self] in
-            let events = await service.similarModeChanges()
+            let events = await queueService.similarModeChanges()
             for await _ in events {
-                guard let self, !Task.isCancelled, self.lifecycle == own,
-                      self.recommendations.similarObservationID == id else { return }
+                guard let self, !Task.isCancelled, self.accountSnapshots == own else { return }
                 await self.loadRecommendationState()
             }
         }
     }
     func requestRecommendationRefresh() {
-        guard service != nil else { return }
-        let own = lifecycle, account = searchAccessGeneration, read = recommendations.recommendationReadID
+        guard queueService != nil else { return }
+        let own = accountSnapshots, account = accountSnapshots, read = recommendations.recommendationReadTask
         Task { [weak self] in
-            guard let self, self.lifecycle == own, self.searchAccessGeneration == account,
-                  self.recommendations.recommendationReadID == read else { return }
+            guard let self, self.accountSnapshots == own, self.accountSnapshots == account,
+                  self.recommendations.recommendationReadTask == read else { return }
             await self.loadRecommendationState()
         }
     }
@@ -58,54 +58,62 @@ extension MusicViewModel {
         await loadRecommendationState(previewQueue: true)
     }
     public func cancelQueueRecommendationPreview() {
-        recommendations.recommendationReadID = UUID()
-        recommendations.recommendationPreviewReadID = nil
-        guard let service else { return }
+        recommendations.recommendationReadTask = nil
+        recommendations.recommendationPreviewReadTask = nil
+        guard let queueService else { return }
         let previous = recommendations.queuePreviewCancellation
         recommendations.queuePreviewCancellation = Task {
             await previous?.value
-            await service.cancelQueueRecommendationPreview()
+            await queueService.cancelQueueRecommendationPreview()
         }
     }
     /// Read the queue and both recommendation projections as one fenced view.
     /// Events refresh rows; they never select, resolve or restart playback.
     func loadRecommendationState(previewSimilar: Bool = false, previewQueue: Bool = false,
                                  refreshQueue: Bool = true) async {
-        guard !isClosed, let service,
+        guard !isClosed, let queueService,
               !isChangingQueue, !isNavigating, !isChangingSimilarMode, !isChangingQueueRecommendations else { return }
+        if let work = recommendations.recommendationReadTask { await work.value; return }
+        let work = Task { await self.readRecommendationState(previewSimilar: previewSimilar, previewQueue: previewQueue, refreshQueue: refreshQueue) }
+        recommendations.recommendationReadTask = work
+        defer { if recommendations.recommendationReadTask == work { recommendations.recommendationReadTask = nil } }
+        await work.value
+    }
+
+    private func readRecommendationState(previewSimilar: Bool, previewQueue: Bool, refreshQueue: Bool) async {
+        guard let queueService else { return }
         let preview = previewSimilar || previewQueue
         // Stream refreshes cannot invalidate an explicit preview before it has
         // even submitted its candidate request.
-        guard preview || recommendations.recommendationPreviewReadID != recommendations.recommendationReadID else { return }
+        guard preview || recommendations.recommendationPreviewReadTask != recommendations.recommendationReadTask else { return }
         observeSimilarMode()
-        let own = lifecycle, account = searchAccessGeneration, read = UUID()
-        let revision = state.revision, selection = selectionID
-        recommendations.recommendationReadID = read
-        if preview { recommendations.recommendationPreviewReadID = read }
+        let own = accountSnapshots, account = accountSnapshots, read = recommendations.recommendationReadTask
+        let revision = state.revision, selection = selectionIdentity
+        if preview { recommendations.recommendationPreviewReadTask = read }
         defer {
-            if recommendations.recommendationPreviewReadID == read { recommendations.recommendationPreviewReadID = nil }
+            if recommendations.recommendationPreviewReadTask == read { recommendations.recommendationPreviewReadTask = nil }
         }
         func admitted() throws {
-            try check(own)
-            guard recommendations.recommendationReadID == read, searchAccessGeneration == account,
-                  state.revision == revision, selectionID == selection,
+            try checkAccess(own)
+            guard recommendations.recommendationReadTask == read, accountSnapshots == account,
+                  state.revision == revision, selectionIdentity == selection,
                   !isChangingQueue, !isNavigating, !isChangingSimilarMode, !isChangingQueueRecommendations
             else { throw MusicServiceError.cancelled }
         }
         do {
-            if previewSimilar { recommendations.recommendationPreviewReadID = nil }
-            let mode = try await (previewSimilar ? service.previewSimilarMode() : service.similarModeSnapshot())
-            let canEnter = try await service.canEnterSimilarMode()
-            let canRecommend = try await service.canEnterSongRecommendations()
-            let radio = try await service.fmPlaybackSnapshot()
+            if previewSimilar { recommendations.recommendationPreviewReadTask = nil }
+            let mode = try await (previewSimilar ? queueService.previewSimilarMode() : queueService.similarModeSnapshot())
+            let canEnter = try await queueService.canEnterSimilarMode()
+            let canRecommend = try await queueService.canEnterSongRecommendations()
+            let radio = try await queueService.fmPlaybackSnapshot()
             let batch: MusicQueueRecommendationSnapshot?
             if previewQueue {
                 await recommendations.queuePreviewCancellation?.value
                 try admitted()
-                recommendations.recommendationPreviewReadID = nil
-                batch = try await service.previewQueueRecommendations()
-            } else { batch = try await service.queueRecommendationSnapshot() }
-            let next = try await service.state(), rows = try await service.queue()
+                recommendations.recommendationPreviewReadTask = nil
+                batch = try await queueService.previewQueueRecommendations()
+            } else { batch = try await queueService.queueRecommendationSnapshot() }
+            let next = try await queueService.state(), rows = try await queueService.queue()
             try admitted()
             guard next.revision == rows.revision, next.currentId == rows.currentId,
                   next.revision >= state.revision, next.settingsRevision >= state.settingsRevision else { return }
@@ -139,7 +147,7 @@ extension MusicViewModel {
             if let failureID, failureID != recommendations.lastRecommendationFailure,
                let failure = mode?.error ?? batch?.error ?? radio?.error {
                 recommendations.lastRecommendationFailure = failureID
-                report(failure, epoch: own, operation: "读取后续歌曲")
+                report(failure, account: own, operation: "读取后续歌曲")
             }
         } catch {
             do { try admitted() } catch { return }
@@ -147,7 +155,7 @@ extension MusicViewModel {
             if failure.isAuthenticationFailure || [.accessUnavailable, .staleAccess, .unsupported].contains(failure) {
                 clearRecommendationSnapshots()
             }
-            if previewQueue || previewSimilar { report(error, epoch: own, operation: "读取推荐歌曲") }
+            if previewQueue || previewSimilar { report(error, account: own, operation: "读取推荐歌曲") }
         }
     }
 
@@ -156,23 +164,22 @@ extension MusicViewModel {
     func performRecommendation(ordinary: Bool = false,
         _ operation: @escaping @MainActor () async throws -> MusicSimilarModeResult
     ) async throws {
-        let own = try enter()
+        let own = try requireOpen()
         guard !isChangingSimilarMode, !isChangingQueueRecommendations, !isChangingQueue, !isNavigating else {
             throw MusicServiceError.busy
         }
-        let account = searchAccessGeneration, selection = selectionID, command = UUID()
+        let account = accountSnapshots, selection = selectionIdentity
         let intent = MusicQueueAuthorization(), audio = MusicQueueAuthorization()
-        let control = playbackControlRevision
+        let control = wantsPlayback
         recommendations.recommendationPlaybackIntent?.revoke()
-        recommendations.recommendationCommandID = command
         recommendations.recommendationIntent = intent
         recommendations.recommendationPlaybackIntent = audio
-        recommendations.recommendationReadID = UUID()
+        recommendations.recommendationReadTask = nil
         if ordinary { playbackState.isChangingQueueRecommendations = true }
         else { playbackState.isChangingSimilarMode = true }
         defer {
             intent.revoke(); audio.revoke()
-            if recommendations.recommendationCommandID == command {
+            if recommendations.recommendationIntent === intent {
                 recommendations.recommendationTask = nil
                 recommendations.recommendationIntent = nil
                 recommendations.recommendationPlaybackIntent = nil
@@ -180,14 +187,14 @@ extension MusicViewModel {
             }
         }
         func admitted() throws {
-            try check(own)
-            guard intent.isActive, searchAccessGeneration == account,
-                  recommendations.recommendationCommandID == command else { throw MusicServiceError.cancelled }
+            try checkAccess(own)
+            guard intent.isActive, accountSnapshots == account,
+                  recommendations.recommendationIntent === intent else { throw MusicServiceError.cancelled }
         }
         cancelRemoteQueuePreparation(); cancelFMNavigation()
         await flushPlaybackFacts()
         try admitted()
-        guard selectionID == selection else { throw MusicServiceError.cancelled }
+        guard selectionIdentity == selection else { throw MusicServiceError.cancelled }
         let task = Task {
             try Task.checkCancellation()
             return try await operation()
@@ -198,7 +205,7 @@ extension MusicViewModel {
                 try await task.value
             } onCancel: { intent.revoke(); audio.revoke(); task.cancel() }
             try admitted()
-            guard selectionID == selection,
+            guard selectionIdentity == selection,
                   result.state.revision >= state.revision,
                   result.state.settingsRevision >= state.settingsRevision else { throw MusicServiceError.cancelled }
             stopFM()
@@ -207,16 +214,16 @@ extension MusicViewModel {
             case .keepCurrent, .togglePlayback: break
             }
             playbackState.state = result.state; notices.queueNotice = nil
-            try await refreshQueue(try requireService(), epoch: own, selection: selectionID)
+            try await refreshQueue(try requireQueue(), account: own, selection: selectionIdentity)
             try admitted()
             switch result.action {
             case .playCurrent:
-                if audio.isActive, playbackControlRevision == control {
+                if audio.isActive, wantsPlayback == control {
                     await prepareCurrent(forceSelection: false, automatic: false,
                                          admission: QueuePlaybackAdmission(source: nil, intent: audio))
                 } else { playbackState.phase = .paused }
             case .togglePlayback:
-                if audio.isActive, playbackControlRevision == control {
+                if audio.isActive, wantsPlayback == control {
                     playbackState.isChangingSimilarMode = false; playbackState.isChangingQueueRecommendations = false
                     await togglePlayback()
                 }
@@ -229,148 +236,149 @@ extension MusicViewModel {
         }
     }
     func performSimilarMode(
-        _ operation: @escaping @MainActor (NativeMusicService) async throws -> MusicSimilarModeResult
+        _ operation: @escaping @MainActor (MusicQueueService) async throws -> MusicSimilarModeResult
     ) async throws {
-        let service = try requireService()
-        let own = lifecycle, account = searchAccessGeneration
-        do { try await performRecommendation { try await operation(service) } }
+        let queueService = try requireQueue()
+        let own = accountSnapshots, account = accountSnapshots
+        do { try await performRecommendation { try await operation(queueService) } }
         catch {
-            if lifecycle == own, searchAccessGeneration == account, !Task.isCancelled { await loadRecommendationState() }
+            if accountSnapshots == own, accountSnapshots == account, !Task.isCancelled { await loadRecommendationState() }
             throw error
         }
-        if lifecycle == own, searchAccessGeneration == account, !Task.isCancelled { await loadRecommendationState() }
+        if accountSnapshots == own, accountSnapshots == account, !Task.isCancelled { await loadRecommendationState() }
     }
     public func startHeartbeat() async {
-        let own = lifecycle, account = searchAccessGeneration
+        let own = accountSnapshots, account = accountSnapshots
         do { try await playHomeAction(.heartbeat, title: "心动模式") }
         catch {
-            if searchAccessGeneration == account, !Task.isCancelled { report(error, epoch: own, operation: "开启心动模式") }
+            if accountSnapshots == account, !Task.isCancelled { report(error, account: own, operation: "开启心动模式") }
         }
     }
     public func startSongRecommendations(occurrenceID: String, expectedRevision: Int) async {
-        let own = lifecycle, account = searchAccessGeneration
+        let own = accountSnapshots, account = accountSnapshots
         guard current?.id == occurrenceID, state.revision == expectedRevision else { return }
         do {
             try await performSimilarMode {
                 try await $0.startSimilarMode(.recommendations(occurrenceID: occurrenceID, expectedRevision: expectedRevision))
             }
         } catch {
-            if searchAccessGeneration == account, !Task.isCancelled { report(error, epoch: own, operation: "开启单曲推荐") }
+            if accountSnapshots == account, !Task.isCancelled { report(error, account: own, operation: "开启单曲推荐") }
         }
     }
     public func setFMContinue(_ enabled: Bool, sessionID: UUID) async {
-        let own = lifecycle, account = searchAccessGeneration
-        guard !isClosed, fmPlayback?.id == sessionID, !Task.isCancelled, let service else { return }
+        let own = accountSnapshots, account = accountSnapshots
+        guard !isClosed, fmPlayback?.id == sessionID, !Task.isCancelled, let queueService else { return }
         do {
-            try await service.setFMContinue(enabled, sessionID: sessionID)
-            try check(own)
-            guard searchAccessGeneration == account else { return }
+            try await queueService.setFMContinue(enabled, sessionID: sessionID)
+            try checkAccess(own)
+            guard accountSnapshots == account else { return }
             await loadRecommendationState()
         } catch {
-            if searchAccessGeneration == account, !Task.isCancelled {
-                report(error, epoch: own, operation: "保存漫游续播设置", kind: .settings)
+            if accountSnapshots == account, !Task.isCancelled {
+                report(error, account: own, operation: "保存漫游续播设置", kind: .settings)
             }
         }
     }
     public func startCurrentHeartbeat(occurrenceID: String, expectedRevision: Int) async {
-        let own = lifecycle, account = searchAccessGeneration
+        let own = accountSnapshots, account = accountSnapshots
         guard current?.id == occurrenceID, state.revision == expectedRevision else { return }
         do {
             try await performSimilarMode {
                 try await $0.startSimilarMode(.currentHeartbeat(occurrenceID: occurrenceID, expectedRevision: expectedRevision))
             }
         } catch {
-            if searchAccessGeneration == account, !Task.isCancelled { report(error, epoch: own, operation: "开启心动模式") }
+            if accountSnapshots == account, !Task.isCancelled { report(error, account: own, operation: "开启心动模式") }
         }
     }
     public func enterSimilarMode() async {
-        let own = lifecycle, account = searchAccessGeneration
+        let own = accountSnapshots, account = accountSnapshots
         do { try await performSimilarMode { try await $0.enterSimilarMode() } }
-        catch { if searchAccessGeneration == account, !Task.isCancelled { report(error, epoch: own) } }
+        catch { if accountSnapshots == account, !Task.isCancelled { report(error, account: own) } }
     }
     public func exitSimilarMode() async {
         // Return drains an entry still waiting for its first batch before exit
         // restores the checkpoint. It must not erase that checkpoint via cancel.
         guard recommendations.recommendationReturnID == nil else { return }
-        let pending = recommendations.recommendationTask, own = lifecycle, account = searchAccessGeneration
+        let pending = recommendations.recommendationTask, own = accountSnapshots, account = accountSnapshots
         cancelRecommendationOperation()
-        let command = recommendations.recommendationCommandID
-        recommendations.recommendationReturnID = command
-        defer { if recommendations.recommendationReturnID == command { recommendations.recommendationReturnID = nil } }
+        let intent = MusicQueueAuthorization()
+        recommendations.recommendationIntent = intent
+        recommendations.recommendationReturnID = intent
+        defer { if recommendations.recommendationReturnID === intent { recommendations.recommendationReturnID = nil } }
         playbackState.isChangingSimilarMode = true
         _ = await pending?.result
-        guard lifecycle == own, searchAccessGeneration == account,
-              recommendations.recommendationCommandID == command else { return }
+        guard accountSnapshots == own, accountSnapshots == account,
+              recommendations.recommendationIntent === intent else { return }
         playbackState.isChangingSimilarMode = false
         do { try await performSimilarMode { try await $0.exitSimilarMode() } }
-        catch { if searchAccessGeneration == account, !Task.isCancelled { report(error, epoch: own) } }
+        catch { if accountSnapshots == account, !Task.isCancelled { report(error, account: own) } }
     }
     public func playSimilarCandidate(snapshotID: UUID, candidateID: String) async {
-        let own = lifecycle, account = searchAccessGeneration
+        let own = accountSnapshots, account = accountSnapshots
         guard similarMode?.id == snapshotID else { return }
         do { try await performSimilarMode { try await $0.playSimilarCandidate(snapshotID: snapshotID, candidateID: candidateID) } }
         catch {
-            if searchAccessGeneration == account, !Task.isCancelled { report(error, epoch: own, operation: "播放相似歌曲") }
+            if accountSnapshots == account, !Task.isCancelled { report(error, account: own, operation: "播放相似歌曲") }
         }
     }
     public func setSimilarContinue(_ enabled: Bool, snapshotID: UUID) async {
-        let own = lifecycle, account = searchAccessGeneration
-        guard !isClosed, similarMode?.id == snapshotID, !Task.isCancelled, let service else { return }
+        let own = accountSnapshots, account = accountSnapshots
+        guard !isClosed, similarMode?.id == snapshotID, !Task.isCancelled, let queueService else { return }
         do {
-            try await service.setSimilarContinue(enabled, snapshotID: snapshotID)
-            try check(own)
-            guard searchAccessGeneration == account else { return }
+            try await queueService.setSimilarContinue(enabled, snapshotID: snapshotID)
+            try checkAccess(own)
+            guard accountSnapshots == account else { return }
             await loadRecommendationState()
         } catch {
-            if searchAccessGeneration == account, !Task.isCancelled {
-                report(error, epoch: own, operation: "保存推荐续播设置", kind: .settings)
+            if accountSnapshots == account, !Task.isCancelled {
+                report(error, account: own, operation: "保存推荐续播设置", kind: .settings)
             }
         }
     }
     public func retrySimilarMode(snapshotID: UUID) async {
-        let own = lifecycle, account = searchAccessGeneration
+        let own = accountSnapshots, account = accountSnapshots
         guard similarMode?.id == snapshotID else { return }
         do { try await performSimilarMode { try await $0.retrySimilarMode(snapshotID: snapshotID) } }
-        catch { if searchAccessGeneration == account, !Task.isCancelled { report(error, epoch: own) } }
+        catch { if accountSnapshots == account, !Task.isCancelled { report(error, account: own) } }
     }
     public func playQueueRecommendation(snapshotID: UUID, candidateID: String) async {
-        let own = lifecycle, account = searchAccessGeneration
-        guard queueRecommendations?.id == snapshotID, let service else { return }
+        let own = accountSnapshots, account = accountSnapshots
+        guard queueRecommendations?.id == snapshotID, let queueService else { return }
         do {
             try await performRecommendation(ordinary: true) {
-                try await service.playQueueRecommendation(snapshotID: snapshotID, candidateID: candidateID)
+                try await queueService.playQueueRecommendation(snapshotID: snapshotID, candidateID: candidateID)
             }
             await loadRecommendationState()
         } catch {
-            guard searchAccessGeneration == account, !Task.isCancelled else { return }
+            guard accountSnapshots == account, !Task.isCancelled else { return }
             await loadRecommendationState()
-            if searchAccessGeneration == account { report(error, epoch: own, operation: "播放推荐歌曲") }
+            if accountSnapshots == account { report(error, account: own, operation: "播放推荐歌曲") }
         }
     }
     public func setQueueRecommendationContinue(_ enabled: Bool, snapshotID: UUID) async {
-        let own = lifecycle, account = searchAccessGeneration
-        guard !isClosed, queueRecommendations?.id == snapshotID, !Task.isCancelled, let service else { return }
+        let own = accountSnapshots, account = accountSnapshots
+        guard !isClosed, queueRecommendations?.id == snapshotID, !Task.isCancelled, let queueService else { return }
         do {
-            try await service.setQueueRecommendationContinue(enabled, snapshotID: snapshotID)
-            try check(own)
-            guard searchAccessGeneration == account else { return }
+            try await queueService.setQueueRecommendationContinue(enabled, snapshotID: snapshotID)
+            try checkAccess(own)
+            guard accountSnapshots == account else { return }
             await loadRecommendationState()
         } catch {
-            if searchAccessGeneration == account, !Task.isCancelled {
-                report(error, epoch: own, operation: "保存推荐续播设置", kind: .settings)
+            if accountSnapshots == account, !Task.isCancelled {
+                report(error, account: own, operation: "保存推荐续播设置", kind: .settings)
             }
         }
     }
     public func retryQueueRecommendations(snapshotID: UUID) async {
-        let own = lifecycle, account = searchAccessGeneration
-        guard queueRecommendations?.id == snapshotID, let service else { return }
+        let own = accountSnapshots, account = accountSnapshots
+        guard queueRecommendations?.id == snapshotID, let queueService else { return }
         do {
-            try await performRecommendation(ordinary: true) { try await service.retryQueueRecommendations(snapshotID: snapshotID) }
+            try await performRecommendation(ordinary: true) { try await queueService.retryQueueRecommendations(snapshotID: snapshotID) }
             await loadRecommendationState()
         } catch {
-            guard searchAccessGeneration == account, !Task.isCancelled else { return }
+            guard accountSnapshots == account, !Task.isCancelled else { return }
             await loadRecommendationState()
-            if searchAccessGeneration == account { report(error, epoch: own, operation: "重试推荐歌曲") }
+            if accountSnapshots == account { report(error, account: own, operation: "重试推荐歌曲") }
         }
     }
 }

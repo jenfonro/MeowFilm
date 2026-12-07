@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Presentation rules from iWebPlus b900c259, mini-player.js / mini-swipe.js.
+import MeowUI
+import MeowContracts
+import MeowMusicNativeService
+import MeowMusicPlatform
 import Foundation
 
 struct MusicMiniPlayerLifecycle: Equatable, Sendable {

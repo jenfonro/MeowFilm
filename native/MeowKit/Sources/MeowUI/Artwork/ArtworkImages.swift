@@ -1,5 +1,6 @@
 #if os(iOS)
 import UIKit
+import MeowContracts
 import MeowDebug
 
 public enum ArtworkLoadError: Error, Sendable, Equatable {

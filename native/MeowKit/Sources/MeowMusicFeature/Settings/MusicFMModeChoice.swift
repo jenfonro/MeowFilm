@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Fixed iWebPlus b900c259 recommendation.js mode names and native spellings.
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
+import MeowUI
 import Foundation
 
 public struct MusicFMModeChoice: Identifiable, Equatable, Sendable {

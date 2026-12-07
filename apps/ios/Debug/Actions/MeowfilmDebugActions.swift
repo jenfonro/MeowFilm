@@ -5,6 +5,8 @@ import MeowRuntime
 import MeowUI
 import MeowPlayback
 import MeowMusicFeature
+import MeowMusicNativeService
+import MeowMusicPlatform
 import MeowFilmFeature
 import MeowNovelFeature
 
@@ -246,15 +248,15 @@ extension MeowfilmDebugNavigator {
                 switch key {
                 case "requestQuality":
                     guard let q = val.stringValue else { throw DebugAPIError.invalidArgument("requestQuality must be string") }
-                    await music.updateSettings(.init(ifRevision: music.state.settingsRevision, requestQuality: q))
+                    await music.updateSettings(.init(ifRevision: music.playbackState.state.settingsRevision, requestQuality: q))
                     return .object(["key": .string(key), "value": .string(q)])
                 case "lyricsEnabled":
                     guard let b = val.boolValue else { throw DebugAPIError.invalidArgument("lyricsEnabled must be bool") }
-                    await music.updateSettings(.init(ifRevision: music.state.settingsRevision, lyricsEnabled: b))
+                    await music.updateSettings(.init(ifRevision: music.playbackState.state.settingsRevision, lyricsEnabled: b))
                     return .object(["key": .string(key), "value": .bool(b)])
                 case "showTranslation":
                     guard let b = val.boolValue else { throw DebugAPIError.invalidArgument("showTranslation must be bool") }
-                    await music.updateSettings(.init(ifRevision: music.state.settingsRevision, showTranslation: b))
+                    await music.updateSettings(.init(ifRevision: music.playbackState.state.settingsRevision, showTranslation: b))
                     return .object(["key": .string(key), "value": .bool(b)])
                 default:
                     return nil

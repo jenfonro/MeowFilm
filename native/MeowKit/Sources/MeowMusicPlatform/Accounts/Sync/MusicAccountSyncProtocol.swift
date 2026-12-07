@@ -1,68 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import Foundation
-import MeowAccounts
 
-/// Per-write proof, independent of the account owner's early cancellation gate.
-/// Once stopped, even a non-cooperative token completion cannot start the send.
-final class MusicAccountSyncDispatch: @unchecked Sendable {
-    private let lock = NSLock()
-    private var stopped = false, started = false
-    func begin() throws {
-        lock.lock(); defer { lock.unlock() }
-        guard !stopped, !Task.isCancelled else { throw MusicServiceError.cancelled }
-        started = true
-    }
-    func stopBeforeDispatch() -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        stopped = true
-        return !started
-    }
-}
-
-/// The owner revokes this synchronously before crossing an actor during
-/// protection/logout/relogin. Providers check it before each write, not only
-/// when accepting the final result.
-final class MusicAccountSyncAuthorization: @unchecked Sendable {
-    private let lock = NSLock()
-    private var active = true
-    private let parent: MusicAccountSyncAuthorization?
-    private let dispatch: MusicAccountSyncDispatch?
+/// The content owner provides current durable account validation before each
+/// subsequent request. Already dispatched writes settle through the client.
+struct MusicAccountSyncAuthorization: Sendable {
     let current: @Sendable () async throws -> Void
-    init(current: @escaping @Sendable () async throws -> Void) {
-        self.current = current; parent = nil; dispatch = nil
-    }
-    init(parent: MusicAccountSyncAuthorization, dispatch: MusicAccountSyncDispatch) {
-        self.parent = parent; self.dispatch = dispatch; current = parent.current
-    }
-    func revoke() { lock.lock(); active = false; lock.unlock() }
-    func checkLocal() throws {
-        try parent?.checkLocal()
-        lock.lock(); let allowed = active; lock.unlock()
-        guard allowed else { throw MusicServiceError.staleResult }
-        if Task.isCancelled { throw MusicServiceError.cancelled }
-    }
-    func check() async throws { try checkLocal(); try await current(); try checkLocal() }
-    func beginDispatch() throws {
-        // Linearize the send boundary with the session's synchronous revoke,
-        // not a check whose lock is released before marking dispatch started.
-        try (parent ?? self).beginDispatch(dispatch)
-    }
-    private func beginDispatch(_ dispatch: MusicAccountSyncDispatch?) throws {
-        lock.lock(); defer { lock.unlock() }
-        guard active else { throw MusicServiceError.staleResult }
-        if Task.isCancelled { throw MusicServiceError.cancelled }
-        try dispatch?.begin()
-    }
-}
-
-struct MusicAccountSyncBinding {
-    let session: MusicLibrarySyncSession
-    let lease: AccountCredentialUpdateLease
-    let epoch: UUID
-    let revision: Int
-    let expires: Date
-    let authorization: MusicAccountSyncAuthorization
-    func revoke() { authorization.revoke(); lease.revoke() }
+    func check() async throws { try await current() }
+    func beginDispatch() throws { try Task.checkCancellation() }
 }
 
 enum MusicAccountSyncPreflight {

@@ -18,7 +18,7 @@
 
 ## 当前歌曲会话
 
-`NativeMusicService.sourceSession` 拥有当前 occurrence 的 `MusicNativeSourceInspection`。自动播放、指定音质、查看更多、加载更多和指定结果共用取链记录。`MusicSourceInspectionLease` 关闭只取消页面加载，不丢弃播放会话。
+`MusicSourceResolutionService.sourceSession` 拥有当前 occurrence 的 `MusicNativeSourceInspection`。自动播放、指定音质、查看更多、加载更多和指定结果共用取链记录。`MusicSourceInspectionLease` 关闭只取消页面加载，不丢弃播放会话。
 
 播放与来源页并发首次进入时也复用同一有效会话；失效或配置变更后的旧创建请求不能覆盖已发布的新会话。已有会话的复用也核对其自身关闭状态，不能在账号撤权后返回已关闭的实例。
 

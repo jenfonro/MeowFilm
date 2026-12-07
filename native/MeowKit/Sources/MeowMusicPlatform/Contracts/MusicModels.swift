@@ -286,25 +286,20 @@ public enum MusicAccountTransferError: Error, LocalizedError, Sendable, Equatabl
     }
 }
 
-public enum MusicAccountImportPolicy: Sendable, Equatable { case skip, overwrite }
+public enum MusicAccountConflictResolution: Sendable, Equatable { case skip, overwrite, cancel }
 
-public final class MusicAccountImportPlan: @unchecked Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+public struct MusicAccountImportPlan: Sendable, CustomStringConvertible, CustomReflectable {
     public let conflicts: [MusicAccountPlatform]
-    public let id = UUID()
-    private let lock = NSLock()
-    private var cancellation: (@Sendable (UUID) -> Void)?
-    public init(conflicts: [MusicAccountPlatform], cancel: @escaping @Sendable (UUID) -> Void) {
-        self.conflicts = conflicts; cancellation = cancel
-    }
-    public func cancel() {
-        lock.lock(); let action = cancellation; cancellation = nil; lock.unlock()
-        action?(id)
-    }
-    public var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return cancellation == nil }
-    deinit { cancel() }
-    public var description: String { "MusicAccountImportPlan(<opaque>)" }
-    public var debugDescription: String { description }
-    public var customMirror: Mirror { Mirror(self, children: ["value": "<opaque>"]) }
+    let entries: [MusicAccountTransferEntry]
+    let baselines: [MusicAccountPlatform: MusicAccountSnapshot]
+    public var description: String { "MusicAccountImportPlan(<redacted>)" }
+    public var customMirror: Mirror { Mirror(self, children: ["value": "<redacted>"]) }
+}
+
+public struct MusicAccountImportReceipt: Sendable, Equatable {
+    public let imported: [MusicAccountPlatform]
+    public let skipped: [MusicAccountPlatform]
+    public let cancelled: Bool
 }
 
 public struct MusicAccountImportSummary: Sendable, Equatable {
@@ -694,38 +689,6 @@ public struct MusicAudioDelivery: Codable, Sendable, Equatable {
                 sampleRate: Double? = nil, duration: Double? = nil) {
         self.quality = quality; self.evidence = evidence
         self.bitrate = bitrate; self.sampleRate = sampleRate; self.duration = duration
-    }
-}
-
-public enum MusicOperationDeadline {
-    public static func run<T: Sendable>(
-        seconds: Double,
-        operation: @escaping @Sendable () async throws -> T
-    ) async throws -> T {
-        guard seconds.isFinite, seconds > 0, seconds <= 35 else { throw MusicServiceError.invalidRequest }
-        try Task.checkCancellation()
-        let gate = SingleShotAsyncGate<T>()
-        let task = Task {
-            do {
-                let value = try await operation()
-                try Task.checkCancellation()
-                gate.finish(.success(value))
-            } catch {
-                gate.finish(.failure(error))
-            }
-        }
-        let timer = Task {
-            do { try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)) } catch { return }
-            gate.finish(.failure(MusicServiceError.timeout)); task.cancel()
-        }
-        defer { timer.cancel() }
-        return try await withTaskCancellationHandler {
-            let result = try await gate.value()
-            try Task.checkCancellation()
-            return result
-        } onCancel: {
-            task.cancel(); gate.finish(.failure(MusicServiceError.cancelled))
-        }
     }
 }
 

@@ -3,7 +3,7 @@ import Foundation
 import MeowDebug
 import MeowMusicPlatform
 
-extension NativeMusicService {
+extension MusicCollectionService {
     public func librarySyncState() async throws -> MusicLibrarySyncState {
         let library = try read().library, ledger = try MusicNativeSyncLedger.load(library)
         let pending = library.collections.reduce(0) { count, c in
@@ -91,16 +91,16 @@ extension NativeMusicService {
     }
 
     func syncCurrent(_ round: MusicNativeSyncRound) async throws {
-        try check(round.epoch)
+        try check()
         for session in round.sessions.values {
             try requirePlatform(session.platform.rawValue)
-            try await round.checkSession(session); try check(round.epoch)
+            try await round.checkSession(session); try check()
         }
         try musicRequire(try read().library.revision == round.revision, .revisionConflict)
     }
 
     func syncCheckpoint(_ round: inout MusicNativeSyncRound) throws {
-        try check(round.epoch)
+        try check()
         let expected = round.revision
         let syncRecord = round.ledger.toRecord()
         var library = round.library
@@ -132,18 +132,20 @@ extension NativeMusicService {
         let songs = try snapshot.collections.flatMap(\.members).map {
             try MusicModel.normalize(.init(platform: session.platform.rawValue, data: $0.track))
         }
-        _ = try adoptSongs(songs, authoritative: true)
+        _ = try transaction([.library]) { state in
+            guard let writer = activeSongWriter else { throw MusicServiceError.storageConflict }
+            return try self.songs.registerSongs(songs, writer: writer, playback: state.playback, durable: true, authoritative: true)
+        }
         return snapshot
     }
 
-    func performLibrarySync(_ request: MusicLibrarySyncRequest, port: NativeMusicAccountService,
+    func performLibrarySync(_ request: MusicLibrarySyncRequest, port: MusicAccountContentPort,
                             relationshipsOnly: Bool = false,
                             automaticBindings: [String: MusicNativeAutomaticSyncBinding]? = nil,
                             automaticAuthorization: MusicQueueAuthorization? = nil) async throws -> MusicLibrarySyncState {
         let initial = try read()
         var round = MusicNativeSyncRound(
             request: request,
-            epoch: epoch,
             port: port,
             automaticBindings: automaticBindings,
             automaticAuthorization: automaticAuthorization,
@@ -157,7 +159,7 @@ extension NativeMusicService {
         try syncCheckpoint(&round)
         do {
             for selection in request.selections {
-                try check(round.epoch)
+                try check()
                 let session = try await round.beginSession(platform: selection.platform)
                 round.sessions[selection.platform.rawValue] = session
                 try musicRequire(session.platform == selection.platform, .targetChanged)

@@ -1,4 +1,7 @@
 #if os(iOS)
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
 import UIKit
 import Combine
 import UniformTypeIdentifiers
@@ -17,13 +20,13 @@ final class MusicAccountsViewController: SettingsListViewController, UIDocumentP
     private var dialogPlatform: MusicAccountPlatform?
     private var isDestructiveSyncAlertPresented = false
 
-    init(model: MusicViewModel, appearance: MusicAppearancePreferencesStore, router: (any MusicUIRouting)?) {
+    init(model: MusicViewModel, appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding, tempRoot: URL, router: (any MusicUIRouting)?) {
         owner = model
         self.appearance = appearance
         state = MusicAccountsSettingsState(owner: model)
-        transfer = MusicAccountTransferState(owner: model)
+        transfer = MusicAccountTransferState(owner: model, tempRoot: tempRoot)
         self.router = router
-        super.init(themeProvider: appearance)
+        super.init(themeProvider: themeProvider)
         pageTitle = "平台账号"
     }
 
@@ -35,32 +38,22 @@ final class MusicAccountsViewController: SettingsListViewController, UIDocumentP
         transfer.exported = { [weak self] in self?.saveFile($0) }
         transfer.result = { [weak self] in self?.showTransferResult($0) }
 
-        observe(owner.accountChanges) { [weak self] platform in
+        observeDistinct(owner.accountChanges) { [weak self] platform in
             guard let self else { return }
-            state.accountSessionChanged(platform)
-            if dialogPlatform == platform || isDestructiveSyncAlertPresented { dismissPresentedAlert() }
+            state.accountSessionChanged(platform.current.platform)
+            if dialogPlatform == platform.current.platform || isDestructiveSyncAlertPresented { dismissPresentedAlert() }
             render()
         }
-        var changePublishers: [AnyPublisher<Void, Never>] = [
-            state.$rows.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            state.$busy.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            state.$syncActionBusy.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            state.$pendingAccounts.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            transfer.$busy.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-        ]
+        observeDistinct(state.$rows.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.closeDetailIfSignedOut(); self?.render() }
+        observeDistinct(state.$busy.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.closeDetailIfSignedOut(); self?.render() }
+        observeDistinct(state.$syncActionBusy.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.closeDetailIfSignedOut(); self?.render() }
+        observeDistinct(state.$pendingAccounts.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.closeDetailIfSignedOut(); self?.render() }
+        observeDistinct(transfer.$busy.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.closeDetailIfSignedOut(); self?.render() }
         if let sync = state.sync {
-            changePublishers.append(contentsOf: [
-                sync.$state.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                sync.$busy.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            ])
+            observeDistinct(sync.$contentState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+            observeDistinct(sync.$activityState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
         }
-        let uiChanges = Publishers.MergeMany(changePublishers)
-        observe(uiChanges.eraseToAnyPublisher(), whenVisible: true) { [weak self] in
-            guard let self else { return }
-            closeDetailIfSignedOut()
-            render()
-        }
-        observe(state.errorChanges) { [weak self] in self?.showFailure() }
+        observeDistinct(state.errorChanges) { [weak self] _ in self?.showFailure() }
         render()
     }
 
@@ -222,7 +215,7 @@ final class MusicAccountsViewController: SettingsListViewController, UIDocumentP
     func openAccountFile() {
         guard canPresentPageAlert, transfer.beginSelection() else { return }
         exportingFile = false
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.json], asCopy: false)
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.json], asCopy: true)
         picker.allowsMultipleSelection = false
         picker.delegate = self
         filePicker = picker
@@ -249,25 +242,13 @@ final class MusicAccountsViewController: SettingsListViewController, UIDocumentP
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
         guard controller === filePicker else { return }
-        if exportingFile {
-            filePicker = nil
-            dismissPageModal(controller) { [weak self] in
-                // Destination belongs to the user. Cleanup touches only our private staging directory.
-                self?.transfer.exportFinished()
-            }
-            return
+        filePicker = nil
+        if controller.presentingViewController != nil { dismissPageModal(controller) }
+        if exportingFile { transfer.exportFinished(); return }
+        guard isPageActive, transfer.canTransfer, let file = urls.first else {
+            transfer.selectionCancelled(); return
         }
-        let selection = transfer.selectionID
-        dismissPageModal(controller) { [weak self] in
-            guard let self, controller === filePicker else { return }
-            filePicker = nil
-            guard transfer.selectionID == selection else { return }
-            guard isPageActive, transfer.canTransfer, let file = urls.first else {
-                transfer.selectionCancelled()
-                return
-            }
-            transfer.importFile(file)
-        }
+        transfer.importFile(file)
     }
 
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
@@ -320,7 +301,7 @@ final class MusicAccountsViewController: SettingsListViewController, UIDocumentP
         let controller = MusicAccountDetailViewController(
             state: state,
             platform: platform,
-            appearance: appearance,
+            appearance: appearance, themeProvider: themeProvider,
             artworkImages: owner.artworkImages,
             actions: MusicAccountDetailActions(
                 perform: { [weak self] in self?.performCurrent($0, platform: platform) },
@@ -439,10 +420,10 @@ final class MusicAccountsViewController: SettingsListViewController, UIDocumentP
     }
 
     private func openLogin(_ row: MusicAccountStatus, context: MusicAccountSettingsContext) {
-        guard row.canLogin, state.isCurrent(context), let service = owner.accounts else { return }
+        guard row.canLogin, state.isCurrent(context), let service = owner.accountSessions else { return }
         presentPageModal(
             MusicAccountLoginViewController(
-                owner: owner, service: service, platform: row.platform, appearance: appearance
+                owner: owner, service: service, platform: row.platform, appearance: appearance, themeProvider: themeProvider
             )
         )
     }

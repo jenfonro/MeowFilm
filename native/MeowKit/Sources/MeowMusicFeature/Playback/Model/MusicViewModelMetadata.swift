@@ -1,4 +1,6 @@
 #if os(iOS) || os(macOS)
+import MeowMusicNativeService
+import MeowMusicPlatform
 import Foundation
 import MeowContracts
 import MeowDebug
@@ -10,10 +12,11 @@ import MeowUI
 extension MusicViewModel {
     func observeSongRepository() {
         songRepositoryObservation?.cancel(); songRepositoryObservation = nil
-        guard !isClosed, let repository = service else { return }
-        let access = lifecycle
+        guard !isClosed, let repository = songRepository else { return }
+        let access = accountSnapshots
         songRepositoryObservation = Task { [weak self] in
-            let changes = await repository.songChanges()
+            let changes: AsyncStream<Set<String>>
+            do { changes = try await repository.songChanges() } catch { self?.error = MusicServiceError.sanitized(error).localizedDescription; return }
             await self?.refreshRepositoryProjections(repository, access: access)
             for await changed in changes {
                 guard !Task.isCancelled else { return }
@@ -21,17 +24,16 @@ extension MusicViewModel {
             }
         }
     }
-    func refreshRepositoryProjections(_ repository: NativeMusicService, access: UUID, changed: Set<String>? = nil) async {
-        guard !Task.isCancelled, !isClosed, lifecycle == access else { return }
-        let projection = UUID()
+    func refreshRepositoryProjections(_ repository: MusicSongRepositoryService, access: [MusicAccountPlatform: MusicAccountSnapshot], changed: Set<String>? = nil) async {
+        guard !Task.isCancelled, !isClosed, accountSnapshots == access else { return }
+        let snapshot = queue, history = playedSongs
         let referenced = Set(queue.map { $0.track.songId } + playedSongs.map { $0.track.songId })
         let ids = changed.map { referenced.intersection($0) } ?? referenced
         guard !ids.isEmpty else { return }
-        songRepositoryProjectionID = projection
         do {
             let songs = try await repository.repositoryTracks(songIDs: ids)
-            try check(access)
-            guard songRepositoryProjectionID == projection else { return }
+            try checkAccess(access)
+            guard queue == snapshot, playedSongs == history else { return }
             playbackState.queue = queue.map {
                 guard songs[$0.track.songId] != nil else { return $0 }
                 return .init(id: $0.id, track: $0.track.projected(songs), sourceTitle: $0.sourceTitle,
@@ -49,7 +51,7 @@ extension MusicViewModel {
         }
     }
     func configureMetadata() {
-        playbackMetadata.configure(service: service, accounts: accounts) { [weak self] value in
+        playbackMetadata.configure(service: sourceResolutionService, accounts: accountContent) { [weak self] value in
             guard let self else { return }
             self.metadataOccurrenceID = value.occurrenceID
             metadataState.lyricLines = value.lines; metadataState.lyricState = value.lyricState
@@ -60,7 +62,8 @@ extension MusicViewModel {
                                      artworkByteCache: (any ArtworkByteCaching)? = nil) {
         playbackMetadata.setDisplayCache(cache)
         #if os(iOS)
-        artworkImages.configure(byteCache: artworkByteCache, selector: service)
+        artworkImages.configure(byteCache: artworkByteCache, sourceResolution: sourceResolutionService)
+        artworkImages.bind(songs: songRepository, sourceResolution: sourceResolutionService)
         #endif
     }
     public func artworkFailed(_ url: URL?) { playbackMetadata.artworkFailed(url) }
@@ -71,11 +74,11 @@ extension MusicViewModel {
                                 force: force, refreshSources: refreshSources)
     }
     public func metadataPreferencesChanged() async {
-        let own = lifecycle
+        let own = accountSnapshots
         do {
-            let value = try await requireService().state(); try check(own); playbackState.state = value
+            let value = try await requireQueue().state(); try checkAccess(own); playbackState.state = value
             beginPlaybackMetadata(force: true)
-        } catch { report(error, epoch: own, operation: "读取歌词与封面设置", kind: .settings) }
+        } catch { report(error, account: own, operation: "读取歌词与封面设置", kind: .settings) }
     }
     func scheduleMetadataPreferencesRefresh() {
         guard !isClosed else { return }

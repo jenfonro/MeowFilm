@@ -1,4 +1,8 @@
 #if os(iOS) || os(macOS)
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
+import MeowUI
 import Foundation
 import Combine
 
@@ -23,7 +27,9 @@ final class MusicQualitySettingsState: ObservableObject {
     @Published private(set) var busy = false
     @Published private var movingOrder: (spatial: Bool, values: [String])?
     private let model: MusicViewModel
+    weak var noticeHost: (any PageNoticeHost)?
     private var active = false
+    var visible = false
     private var work: Task<Void, Never>?
 
     var isActive: Bool { active && !model.isClosed }
@@ -49,14 +55,8 @@ final class MusicQualitySettingsState: ObservableObject {
         return spatial ? value.spatialOrder : value.qualityOrder
     }
 
-    func locked(_ id: String, spatial: Bool) -> Bool {
-        spatial
-            ? MusicQualityTogglePolicy.locksSpatial(id, qualities: value.qualityEnabled, spatial: value.spatialEnabled)
-            : MusicQualityTogglePolicy.locksQuality(id, qualities: value.qualityEnabled, spatial: value.spatialEnabled)
-    }
-
     func setEnabled(_ id: String, _ enabled: Bool, spatial: Bool) {
-        guard enabled != self.enabled(id, spatial: spatial), enabled || !locked(id, spatial: spatial) else { return }
+        guard enabled != self.enabled(id, spatial: spatial) else { return }
         var values = spatial ? value.spatialEnabled : value.qualityEnabled
         if enabled { values.append(id) } else { values.removeAll { $0 == id } }
         save(spatial ? .init(ifRevision: value.revision, spatialEnabled: values)
@@ -77,24 +77,34 @@ final class MusicQualitySettingsState: ObservableObject {
     }
 
     func close() {
-        active = false; busy = false; movingOrder = nil; work?.cancel()
+        active = false
     }
 
     private func save(_ change: MusicSettingsChange, movingOrder: (spatial: Bool, values: [String])? = nil) {
         guard isActive, work == nil else { return }
         if let movingOrder { self.movingOrder = movingOrder }
         busy = true
-        work = Task { [weak self] in
-            guard let self else { return }
+        work = Task { [self] in
             defer {
                 work = nil
-                if isActive { reconcileSettings(); self.movingOrder = nil; busy = false }
+                self.movingOrder = nil; busy = false
+                if isActive { reconcileSettings() }
             }
             guard !Task.isCancelled, isActive else { return }
-            await model.updateSettings(change)
+            guard let service = model.queueService else { return }
+            do {
+                let receipt = try await service.updateSettings(change)
+                value = MusicQualitySettingsSnapshot(receipt)
+                noticeHost?.clearNotice(key: "music.settings.quality")
+                await model.load()
+            } catch {
+                let message = MusicServiceError.sanitized(error).localizedDescription
+                if !visible { noticeHost?.enqueueNotice(.init(key: "music.settings.quality", text: message, persistent: true)) }
+                else { model.error = message }
+            }
         }
     }
 
-    deinit { work?.cancel() }
+
 }
 #endif

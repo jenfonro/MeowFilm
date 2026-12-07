@@ -3,16 +3,16 @@
 import Foundation
 import MeowMusicPlatform
 
-extension NativeMusicService {
+extension MusicQueueService {
     public func historyDetail(id: String) async throws -> MusicHistoryDetail {
-        let own = epoch
+
         let state = try read()
         let raw = try historySnapshot(id: id, in: state)
         let snapshot = try MusicNativeHistorySnapshot(raw, songs: state.referenceSongs(raw.entries.map(\.songID)))
         let result = MusicHistoryDetail(
             summary: snapshot.summary, entries: snapshot.displayEntries,
             selectedIndex: snapshot.selectedIndex, sourceLabel: snapshot.sourceLabel)
-        try check(own)
+        try check()
         return result
     }
 
@@ -59,7 +59,7 @@ extension NativeMusicService {
             return stateDTO(d)
         }
         clearSimilarRuntime()
-        invalidatePlayback(reason: .ui)
+        await invalidatePlayback(reason: .ui)
         return result
     }
 

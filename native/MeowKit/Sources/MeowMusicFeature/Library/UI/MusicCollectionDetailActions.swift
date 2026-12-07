@@ -1,4 +1,7 @@
 #if os(iOS)
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
 import UIKit
 import MeowUI
 
@@ -34,7 +37,7 @@ extension MusicCollectionViewController {
     func openDailyStyle() {
         guard canPresentPageAlert, let page = remotePage, canActRemotely(page),
               let source = page.remoteSource, source.dailyStyle != nil else { return }
-        let editor = MusicDailyStyleViewController(page: page, source: source, appearance: appearance)
+        let editor = MusicDailyStyleViewController(page: page, source: source, appearance: appearance, themeProvider: themeProvider)
         presentPageSheet(editor, prefersGrabberVisible: false)
     }
 
@@ -267,7 +270,7 @@ extension MusicCollectionViewController {
         let sources = MusicSourcesViewController(
             model: model,
             tracks: [track],
-            appearance: appearance,
+            appearance: appearance, themeProvider: themeProvider,
             originIsCurrent: { [weak page] in page?.actionPageID == request }
         )
         presentPageSheet(sources)

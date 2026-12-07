@@ -1,4 +1,7 @@
 #if os(iOS)
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
 import UIKit
 import MeowUI
 
@@ -50,12 +53,12 @@ final class MusicChannelsPickerViewController: PageViewController, UICollectionV
     override var usesPageHeader: Bool { false }
 
     init(channels: [MusicPublicBrowseChannel], selectedID: String?, emptyTitle: String,
-         appearance: MusicAppearancePreferencesStore, onSelect: @escaping (MusicPublicBrowseChannel) -> Void) {
+         appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding, onSelect: @escaping (MusicPublicBrowseChannel) -> Void) {
         self.channels = channels
         self.selectedID = selectedID
         self.emptyTitle = emptyTitle
         self.onSelect = onSelect
-        super.init(themeProvider: appearance)
+        super.init(themeProvider: themeProvider)
     }
 
     override func viewDidLoad() {
@@ -142,7 +145,7 @@ final class MusicChannelsPickerViewController: PageViewController, UICollectionV
         super.viewDidLayoutSubviews()
         if abs(lastLayoutWidth - collectionView.bounds.width) > 0.5 {
             lastLayoutWidth = collectionView.bounds.width
-            layout.invalidateLayout()
+
         }
         updateFadeMask()
     }

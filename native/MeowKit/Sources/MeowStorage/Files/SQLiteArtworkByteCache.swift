@@ -1,6 +1,6 @@
 import Foundation
 import MeowDebug
-import MeowStorage
+import MeowContracts
 
 private final class ArtworkCacheRevisions: @unchecked Sendable {
     private let lock = NSLock()

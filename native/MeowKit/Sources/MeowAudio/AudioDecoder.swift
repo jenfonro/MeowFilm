@@ -22,14 +22,14 @@ public final class AudioDecoder: @unchecked Sendable {
         callbacks = AudioInputCallbacks(input)
     }
 
-    public func prepare() async throws -> AudioStreamInformation {
+    func prepare() async throws -> AudioStreamInformation {
         try await run {
             _ = try self.ensureOpened()
             return try self.readInformation()
         }
     }
 
-    public func validateToEOF() async throws -> AudioStreamInformation {
+    func validateToEOF() async throws -> AudioStreamInformation {
         try await run {
             let native = try self.ensureOpened()
             var position = 0.0
@@ -65,7 +65,7 @@ public final class AudioDecoder: @unchecked Sendable {
         return created
     }
 
-    public func readInto(
+    func readInto(
         left: UnsafeMutablePointer<Float>,
         right: UnsafeMutablePointer<Float>,
         maximumFrames: Int
@@ -102,38 +102,7 @@ public final class AudioDecoder: @unchecked Sendable {
         }
     }
 
-    public func read() async throws -> AudioPCMChunk? {
-        try await run({
-            if let pending = self.pendingPCM { return pending }
-            guard let native = self.native else { throw AudioCoreError.invalidMedia }
-            var position = 0.0
-            var count: Int32 = 0
-            var right: [Float] = []
-            let left = [Float](unsafeUninitializedCapacity: Self.readBlockFrames) { leftBuf, leftCount in
-                right = [Float](unsafeUninitializedCapacity: Self.readBlockFrames) { rightBuf, rightCount in
-                    count = meow_audio_decoder_read(
-                        native,
-                        leftBuf.baseAddress,
-                        rightBuf.baseAddress,
-                        Int32(Self.readBlockFrames),
-                        &position
-                    )
-                    rightCount = count > 0 ? min(Int(count), Self.readBlockFrames) : 0
-                }
-                leftCount = count > 0 ? min(Int(count), Self.readBlockFrames) : 0
-            }
-            guard count >= 0 else { throw self.failure(count) }
-            guard count > 0 else { return nil }
-            guard Int(count) <= Self.readBlockFrames, position.isFinite, position >= 0 else {
-                throw AudioCoreError.invalidMedia
-            }
-            let chunk = AudioPCMChunk(left: left, right: right, position: position)
-            self.pendingPCM = chunk
-            return chunk
-        }, delivered: { _ in self.pendingPCM = nil })
-    }
-
-    public func seek(to position: Double) async throws {
+    func seek(to position: Double) async throws {
         guard position.isFinite, position >= 0 else { throw AudioCoreError.seekFailed }
         try await run {
             guard let native = self.native else { throw AudioCoreError.invalidMedia }
@@ -145,7 +114,7 @@ public final class AudioDecoder: @unchecked Sendable {
 
     /// Physical interruption is scoped to the operation that is actually
     /// running. Cancelling an enqueued seek must not interrupt another read.
-    public func interrupt() {
+    func interrupt() {
         control.lock()
         active?.cancel()
         if let native { meow_audio_decoder_cancel(native) }
@@ -154,7 +123,7 @@ public final class AudioDecoder: @unchecked Sendable {
     }
 
     /// Strict unidirectional teardown: cancel signals -> drain worker & destroy FFmpeg -> close input.
-    public func close() async throws {
+    func close() async throws {
         let task: Task<Void, Error> = control.withLock {
             if closing == nil {
                 closed = true

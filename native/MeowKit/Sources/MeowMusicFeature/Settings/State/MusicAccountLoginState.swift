@@ -1,4 +1,8 @@
 #if os(iOS)
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
+import MeowUI
 import Foundation
 import UIKit
 import Combine
@@ -16,7 +20,7 @@ final class MusicSMSLoginFieldsState: ObservableObject {
     init(model: MusicAccountsViewModel) {
         self.model = model
         value = .init(countryCode: model.countryCode, phone: model.phone, code: model.code)
-        subscription = Publishers.CombineLatest3(model.$countryCode, model.$phone, model.$code)
+        subscription = Publishers.CombineLatest3(model.$smsState.map(\.countryCode), model.$smsState.map(\.phone), model.$smsState.map(\.code))
             .dropFirst()
             .map { country, phone, code in MusicSMSLoginInputs(countryCode: country, phone: phone, code: code) }
             .removeDuplicates()
@@ -41,21 +45,30 @@ final class MusicSMSLoginActionsState: ObservableObject {
     private let model: MusicAccountsViewModel
     private var subscription: AnyCancellable?
     private var sentPhone: String?
+    private var clock: AnyCancellable?
 
     init(model: MusicAccountsViewModel) {
         self.model = model
         value = .init(resendSeconds: model.resendSeconds, canSend: model.canSendSMS, canSubmit: model.canSubmitSMS)
         let changes = [
-            model.$resendSeconds.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            model.$isBusy.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            model.$loginMethod.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            model.$loginPlatform.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            model.$countryCode.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            model.$phone.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            model.$code.dropFirst().map { _ -> Void in }.eraseToAnyPublisher()
+            model.$smsState.map { max(0, Int(ceil($0.retryAt?.timeIntervalSinceNow ?? 0))) }.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
+            model.$accountState.map(\.isBusy).dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
+            model.$loginState.map(\.method).dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
+            model.$loginState.map(\.platform).dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
+            model.$smsState.map(\.countryCode).dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
+            model.$smsState.map(\.phone).dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
+            model.$smsState.map(\.code).dropFirst().map { _ -> Void in }.eraseToAnyPublisher()
         ]
         subscription = Publishers.MergeMany(changes).receive(on: RunLoop.main)
             .sink { [weak self] in self?.refresh() }
+    }
+
+    func setVisible(_ visible: Bool) {
+        clock = nil
+        guard visible else { return }
+        clock = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+            .sink { [weak self] _ in self?.refresh() }
+        refresh()
     }
 
     func send() { model.sendSMS() }
@@ -74,21 +87,71 @@ final class MusicSMSLoginActionsState: ObservableObject {
 
 @MainActor
 final class MusicAccountLoginState: ObservableObject {
-    @Published private(set) var method = MusicAccountLoginMethod.qr
-    @Published private(set) var image: UIImage?
-    @Published private(set) var status: String?
-    @Published private(set) var canRetry = false
-    @Published private(set) var signedIn = false
-    @Published private(set) var checkingAccount = false
+    public struct SelectionState: Equatable {
+        public var method: MusicAccountLoginMethod = MusicAccountLoginMethod.qr
+        public static func == (lhs: Self, rhs: Self) -> Bool {
+            (lhs.method == rhs.method)
+        }
+    }
+    @Published private(set) var selectionState = SelectionState()
+    public struct ContentState: Equatable {
+        public var image: UIImage? = nil
+        public static func == (lhs: Self, rhs: Self) -> Bool {
+            (lhs.image == rhs.image)
+        }
+    }
+    @Published private(set) var contentState = ContentState()
+    public struct FeedbackState: Equatable {
+        public var status: String? = nil
+        public var canRetry: Bool = false
+        public static func == (lhs: Self, rhs: Self) -> Bool {
+            (lhs.status == rhs.status) &&
+            (lhs.canRetry == rhs.canRetry)
+        }
+    }
+    @Published private(set) var feedbackState = FeedbackState()
+    public struct ActivityState: Equatable {
+        public var signedIn: Bool = false
+        public var checkingAccount: Bool = false
+        public static func == (lhs: Self, rhs: Self) -> Bool {
+            (lhs.signedIn == rhs.signedIn) &&
+            (lhs.checkingAccount == rhs.checkingAccount)
+        }
+    }
+    @Published private(set) var activityState = ActivityState()
+
+    private(set) var method: MusicAccountLoginMethod {
+        get { selectionState.method }
+        set { selectionState.method = newValue }
+    }
+    private(set) var image: UIImage? {
+        get { contentState.image }
+        set { contentState.image = newValue }
+    }
+    private(set) var status: String? {
+        get { feedbackState.status }
+        set { feedbackState.status = newValue }
+    }
+    private(set) var canRetry: Bool {
+        get { feedbackState.canRetry }
+        set { feedbackState.canRetry = newValue }
+    }
+    private(set) var signedIn: Bool {
+        get { activityState.signedIn }
+        set { activityState.signedIn = newValue }
+    }
+    private(set) var checkingAccount: Bool {
+        get { activityState.checkingAccount }
+        set { activityState.checkingAccount = newValue }
+    }
     let fields: MusicSMSLoginFieldsState
     let actions: MusicSMSLoginActionsState
     let supportsSMS: Bool
     let model: MusicAccountsViewModel
     let platform: MusicAccountPlatform
-    private nonisolated let owner: MusicViewModel
+    private let owner: MusicViewModel
     private var started = false
     private var activatedOnce = false
-    private nonisolated(unsafe) var loginTransitionToken: UUID?
     private var imageData: Data?
     private var cachedImage: UIImage?
     private var subscriptions: Set<AnyCancellable> = []
@@ -97,35 +160,33 @@ final class MusicAccountLoginState: ObservableObject {
 
     init(
         owner: MusicViewModel,
-        service: NativeMusicAccountService,
+        service: MusicAccountSessionService,
         platform: MusicAccountPlatform
     ) {
         self.owner = owner; self.platform = platform
-        model = MusicAccountsViewModel(service: service, onSessionChanged: { [weak owner] platform in
-            owner?.accountSessionsChanged(platform)
-        })
+        model = MusicAccountsViewModel(service: service, onSessionChanged: { _ in })
         fields = MusicSMSLoginFieldsState(model: model)
         actions = MusicSMSLoginActionsState(model: model)
         supportsSMS = model.supportsSMS(platform)
-        model.$challenge.dropFirst().map { $0?.image }.removeDuplicates()
+        model.$loginState.map(\.challenge).dropFirst().map { $0?.image }.removeDuplicates()
             .sink { [weak self] in self?.updateImage($0) }
             .store(in: &subscriptions)
         let changes = [
-            model.$loginMethod.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            model.$progress.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            model.$isBusy.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            model.$loginPlatform.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            model.$challenge.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            model.$rows.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            model.$submittingSMS.dropFirst().map { _ -> Void in }.eraseToAnyPublisher()
+            model.$loginState.map(\.method).dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
+            model.$loginState.map(\.progress).dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
+            model.$accountState.map(\.isBusy).dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
+            model.$loginState.map(\.platform).dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
+            model.$loginState.map(\.challenge).dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
+            model.$accountState.map(\.rows).dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
+            model.$smsState.map(\.submitting).dropFirst().map { _ -> Void in }.eraseToAnyPublisher()
         ]
         Publishers.MergeMany(changes).receive(on: RunLoop.main)
             .sink { [weak self] in self?.refreshPresentation() }
             .store(in: &subscriptions)
-        model.$statusesRevision.dropFirst().receive(on: RunLoop.main)
+        model.$accountState.map(\.statusesRevision).dropFirst().receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.finishAccountCheck() }
             .store(in: &subscriptions)
-        model.$error.dropFirst().compactMap { $0 }.receive(on: RunLoop.main)
+        model.$accountState.map(\.error).dropFirst().compactMap { $0 }.receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.finishAccountCheck() }
             .store(in: &subscriptions)
     }
@@ -137,11 +198,8 @@ final class MusicAccountLoginState: ObservableObject {
     func start() {
         guard !started else { reconcileAccess(); return }
         started = true
-        if loginTransitionToken == nil {
-            loginTransitionToken = owner.beginAccountLoginTransition()
-        }
+        actions.setVisible(true)
         reconcileAccess()
-        if isActive { model.selectLogin(platform) }
         actions.refresh()
         refreshPresentation()
     }
@@ -159,7 +217,7 @@ final class MusicAccountLoginState: ObservableObject {
         guard !activatedOnce else { return }
         activatedOnce = true
         checkingAccount = false
-        model.activate()
+        model.activate(loginPlatform: platform)
         actions.refresh()
         refreshPresentation()
     }
@@ -181,28 +239,11 @@ final class MusicAccountLoginState: ObservableObject {
     }
 
     func close() {
+        actions.setVisible(false)
         started = false; activatedOnce = false; checkingAccount = false
-        let token = loginTransitionToken
-        loginTransitionToken = nil
         model.deactivate()
-        if let token {
-            let accountsModel = model
-            let owner = self.owner
-            Task { @MainActor in
-                await accountsModel.flushCleanup()
-                await Task.yield()
-                owner.endAccountLoginTransition(token)
-            }
-        }
         imageData = nil; cachedImage = nil; image = nil
         actions.refresh()
-    }
-
-    nonisolated deinit {
-        guard let token = loginTransitionToken else { return }
-        loginTransitionToken = nil
-        let owner = self.owner
-        Task { @MainActor in owner.endAccountLoginTransition(token) }
     }
 
     private func finishAccountCheck() {

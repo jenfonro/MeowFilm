@@ -1,4 +1,7 @@
 #if os(iOS)
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
 import UIKit
 import MeowUI
 
@@ -8,7 +11,7 @@ extension MusicSearchResultsViewController {
         if case .heading? = rowID(in: tableView, at: indexPath) { return 44 }
         if case .status(let section)? = rowID(in: tableView, at: indexPath) {
             if footerState(kind: Kind.music[tableView.tag], section: section)?.showsSkeleton == true {
-                return MusicLoadingSkeletonView.preferredHeight + 72
+                return MeowUI.LoadingSkeletonView.preferredHeight + 72
             }
             guard let footer = statusView(in: tableView, section: section) else { return .leastNormalMagnitude }
             return max(52, footer.systemLayoutSizeFitting(CGSize(width: tableView.bounds.width, height: 0),
@@ -262,7 +265,7 @@ extension MusicSearchResultsViewController {
         let request = results.requestID
         results.holdPagination()
         let sources = MusicSourcesViewController(model: model, tracks: song.variants,
-            appearance: appearance, originIsCurrent: { [weak results] in results?.requestID == request })
+            appearance: appearance, themeProvider: themeProvider, originIsCurrent: { [weak results] in results?.requestID == request })
         presentPageSheet(sources)
     }
     private func statusView(in tableView: UITableView, section: Int) -> UIView? {
@@ -271,10 +274,10 @@ extension MusicSearchResultsViewController {
         let footer = UIStackView()
         footer.axis = .vertical; footer.spacing = 8
         if state.showsSkeleton, let page = pages[kind] {
-            let skeleton = page.skeletons[section] ?? MusicLoadingSkeletonView()
+            let skeleton = page.skeletons[section] ?? MeowUI.LoadingSkeletonView()
             if page.skeletons[section] == nil {
                 page.skeletons[section] = skeleton
-                skeleton.heightAnchor.constraint(equalToConstant: MusicLoadingSkeletonView.preferredHeight).isActive = true
+                skeleton.heightAnchor.constraint(equalToConstant: MeowUI.LoadingSkeletonView.preferredHeight).isActive = true
             }
             skeleton.configure(loading: true, visible: isPageVisible && selected == kind, theme: theme)
             footer.addArrangedSubview(skeleton)
@@ -340,7 +343,7 @@ extension MusicSearchResultsViewController {
         } else if cancelled {
             message = "已取消"
         } else if loading {
-            if !showsSkeleton { message = section == 0 ? "单曲加载中" : "歌单加载中" }
+            if !showsSkeleton { message = section == 0 ? "" : "" }
             label = "取消"; action = .cancel
         } else if loaded && empty { message = section == 0 ? "未找到歌曲" : "未找到歌单" }
         else if kind == .all, (section == 0 ? results.songs.count : results.playlists.count) > 5 {

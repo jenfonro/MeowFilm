@@ -1,4 +1,7 @@
 #if os(iOS)
+import MeowContracts
+import MeowMusicNativeService
+import MeowMusicPlatform
 import UIKit
 import Combine
 import AVKit
@@ -47,7 +50,6 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
     let backdropMask = CAGradientLayer()
     let lyricMask = CAGradientLayer()
     var blurTask: Task<Void, Never>?
-    var blurGeneration: UInt64 = 0
     var blurKey: String?
     lazy var contentTap: UITapGestureRecognizer = {
         let value = UITapGestureRecognizer(target: self, action: #selector(contentTapped))
@@ -64,7 +66,6 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
     var followedLine: Int?
     var centerAfterSeekSample = false
     var applyingLyrics = false
-    var lyricRevision = UUID()
     var lyricExpanded = false
     var rendering = false
     var recordWidth: CGFloat = 0
@@ -88,10 +89,11 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
 
     init(content: MusicPlayerContentModel) {
         self.content = content
-        lyricColors = MusicPlayerBackgroundView.lyricColors(palette: content.appearance.effectivePalette,
+        lyricColors = MusicPlayerBackgroundView.lyricColors(palette: content.appearance.effectivePalette, dark: UITraitCollection.current.userInterfaceStyle == .dark,
             artwork: content.appearance.preferences.lyricBackground)
         controls = MusicPlaybackControlsView(content: content, layout: .full)
-        super.init(style: .full, palette: content.appearance.effectivePalette)
+        super.init(style: .full, palette: content.appearance.effectivePalette, dark: UITraitCollection.current.userInterfaceStyle == .dark)
+        for disc in discs { disc.textures = content.recordTextures }
         accessibilityIdentifier = "music.player.page"
         for item in [lyricBackdrop, recordScroll, tonearm, lyricPreview, lyricViewport, controls,
                      translationToggle, backgroundToggle, close, routeContainer, sourceButton,
@@ -202,16 +204,11 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
             content.artworkChanges.sink { [weak self] in self?.updateArtwork() },
             content.seekChanges.sink { [weak self] _ in
                 guard let self else { return }
-                self.centerAfterSeekSample = self.centerAfterSeekSample || self.lyricSelection.isManual
-                _ = self.lyricSelection.confirm(accepted: true, current: self.content.fence,
-                                               permitted: !self.content.model.isClosed)
-                // The accepted media position, not the slider's requested time,
-                // remains the source of the next scrolling destination.
-                self.followedLine = self.activeLine ?? self.lines.first?.id
+                self.centerAfterSeekSample = true
+                self.lyricSelection.endInteraction(resumeAt: .distantPast)
+                self.followedLine = nil
+                self.updateLyricClock(forceCalibrate: true)
                 self.updatePreviewControls()
-                if self.rendering, self.lyricExpanded {
-                    self.updateLyricClock(forceCalibrate: true)
-                }
             },
             content.positionSamples.sink { [weak self] _ in
                 guard let self, self.rendering else { return }
@@ -228,6 +225,7 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
                 self.updateRotation()
             }
         ]
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: MusicFullPlayerView, _: UITraitCollection) in view.updateAppearance() }
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
             (view: MusicFullPlayerView, _: UITraitCollection) in
             view.controls.updateFonts(compatibleWith: view.traitCollection)
@@ -250,7 +248,7 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
         picker.prioritizesVideoDevices = false
         picker.accessibilityLabel = "音频输出"
         picker.accessibilityIdentifier = "music.player.audioOutput"
-        let theme = PageTheme(colors: content.appearance.effectivePalette, dark: false)
+        let theme = PageTheme(colors: content.appearance.effectivePalette, dark: traitCollection.userInterfaceStyle == .dark)
         picker.tintColor = UIColor(theme.ink)
         picker.activeTintColor = UIColor(theme.accent)
         picker.frame = routeContainer.bounds
@@ -385,7 +383,6 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
         previewRule.frame = CGRect(x: 56, y: markerTop + 21.5,
                                    width: max(0, width - 112), height: 1)
         followLyrics.frame = CGRect(x: 12, y: lyricViewport.frame.maxY - 48, width: 44, height: 44)
-        controls.layoutIfNeeded()
         let moreAnchor = controls.moreAnchor
         let moreFrame = moreAnchor.convert(moreAnchor.bounds, to: self)
         backgroundToggle.frame = CGRect(x: moreFrame.minX, y: controls.frame.minY - 52,
@@ -485,7 +482,7 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
         }
         records.synchronize(current: content.model.current, previous: content.model.recordPreview(.previous),
                             next: content.model.recordPreview(.next))
-        let theme = PageTheme(colors: content.appearance.effectivePalette, dark: false)
+        let theme = PageTheme(colors: content.appearance.effectivePalette, dark: traitCollection.userInterfaceStyle == .dark)
         tonearm.configure(theme: theme)
         for slot in records.slots {
             discs[slot.id].configure(theme: theme, image: content.artwork(for: slot.entry))
@@ -527,7 +524,6 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
                 if outgoing != self.records.center { self.discs[outgoing].resetAfterDeparture() }
                 self.synchronizeRecords()
                 self.setNeedsLayout()
-                self.layoutIfNeeded()
                 self.recordScroll.setContentOffset(CGPoint(x: self.recordScroll.bounds.width, y: 0),
                                                    animated: false)
             } else if !self.records.accepts(self.content.fence) {
@@ -566,7 +562,6 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
         if blurKey != currentKey {
             blurTask?.cancel()
             blurTask = nil
-            blurGeneration &+= 1
             blurKey = nil
             lyricBackdrop.image = nil
         }
@@ -574,15 +569,12 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
               let image, let key = currentKey else {
             blurTask?.cancel()
             blurTask = nil
-            blurGeneration &+= 1
             return
         }
         if blurKey == key && lyricBackdrop.image != nil { return }
         if blurKey == key && blurTask != nil { return }
         blurTask?.cancel()
         blurTask = nil
-        blurGeneration &+= 1
-        let generation = blurGeneration
         blurKey = key
         if let cached = content.artworkImages.effects.cachedBlur(forKey: key) {
             lyricBackdrop.image = cached
@@ -590,7 +582,7 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
             let effects = content.artworkImages.effects
             blurTask = Task { [weak self] in
                 let blurred = await effects.blurredImage(for: image, key: key, radius: 3)
-                guard let self, !Task.isCancelled, self.blurGeneration == generation else { return }
+                guard let self, !Task.isCancelled, self.blurKey == key else { return }
                 self.blurTask = nil
                 self.lyricBackdrop.image = blurred ?? image
             }
@@ -598,14 +590,14 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
     }
 
     func updateAppearance() {
-        apply(palette: content.appearance.effectivePalette,
+        apply(palette: content.appearance.effectivePalette, dark: traitCollection.userInterfaceStyle == .dark,
               animated: rendering && window != nil && content.appearance.animatesPaletteChanges)
-        let theme = PageTheme(colors: content.appearance.effectivePalette, dark: false)
+        let theme = PageTheme(colors: content.appearance.effectivePalette, dark: traitCollection.userInterfaceStyle == .dark)
         close.tintColor = UIColor(theme.ink)
         previewSeek.tintColor = UIColor(theme.accent)
         followLyrics.tintColor = UIColor(theme.muted)
         sourceButton.configuration?.baseForegroundColor = UIColor(theme.ink)
-        let colors = MusicPlayerBackgroundView.lyricColors(palette: content.appearance.effectivePalette,
+        let colors = MusicPlayerBackgroundView.lyricColors(palette: content.appearance.effectivePalette, dark: traitCollection.userInterfaceStyle == .dark,
             artwork: content.appearance.preferences.lyricBackground)
         lyricStatus.textColor = UIColor(colors.normal)
         lyricLoading.color = UIColor(colors.normal)

@@ -1,5 +1,5 @@
 import Foundation
-import MeowAccounts
+import MeowAudio
 import MeowContracts
 import MeowDebug
 import MeowStorage
@@ -20,7 +20,15 @@ struct MeowfilmResources: Sendable {
     let database: SQLiteDatabase
     let cacheDatabase: SQLiteDatabase
     let musicLibrary: MusicNativeLibraryDatabase
-    let musicAccounts: NativeMusicAccountService?
+    let accountSessions: MusicAccountSessionService
+    let accountContent: MusicAccountContentPort
+    let accountTransfers: MusicAccountTransferService
+    let feedbackDispatcher: MusicPlaybackFeedbackDispatcher
+    let songRepository: MusicSongRepositoryService
+    let homeCatalogService: MusicHomeCatalogService
+    let queueService: MusicQueueService
+    let collectionService: MusicCollectionService
+    let sourceResolutionService: MusicSourceResolutionService
     let musicAudioCache: NativeMusicAudioFileCache?
     let musicPresentationCache: MusicNativePresentationCache
     let artworkByteCache: SQLiteArtworkByteCache
@@ -79,7 +87,7 @@ struct MeowfilmResources: Sendable {
         artworkByteCache = SQLiteArtworkByteCache(database: cacheDatabase, limitMegabytes: initialImageCacheLimitMb)
         musicPresentationCache = MusicNativePresentationCache(database: cacheDatabase)
         musicAudioCache = NativeMusicAudioFileCache(database: cacheDatabase,
-            rootURL: resources.appendingPathComponent("music-audio", isDirectory: true))
+            rootURL: resources.appendingPathComponent("music-audio", isDirectory: true), validator: AudioFileValidator())
         musicSourceDiscoveryCache = MusicNativePersistentSourceDiscoveryCache(database: cacheDatabase)
         musicHomeSnapshot = MusicNativeHomeSnapshotStorage(database: cacheDatabase)
         let scriptSession = RuntimeSession(launcher: MeowfilmScriptRuntime.launcher(
@@ -111,27 +119,9 @@ struct MeowfilmResources: Sendable {
             runtimeSourceRoot: root.appendingPathComponent("cat"),
             observeConnection: { await scriptSession.connectionIfStarted() },
             notifySettingsChanged: { [scriptSession] change in await scriptSession.notifySettingsChanged(change) })
-        let credentialStore = MusicSQLiteCredentialStore(database: database)
-        let coordinator = AccountSessionCoordinator(store: credentialStore)
-        let installation = UUID(uuidString: "62e4342a-73e2-4f6b-a965-e227f5724000")!
-        let slots: [(MusicAccountPlatform, String)] = [
-            (.netease, "62e4342a-73e2-4f6b-a965-e227f5724001"),
-            (.qq, "62e4342a-73e2-4f6b-a965-e227f5724002"),
-            (.kugou, "62e4342a-73e2-4f6b-a965-e227f5724003")
-        ]
-        var scopes: [MusicAccountPlatform: AccountIdentity] = [:]
-        for (platform, id) in slots {
-            scopes[platform] = AccountIdentity(
-                source: try SourceAddress(installationID: installation, siteKey: platform.rawValue),
-                accountID: UUID(uuidString: id)!
-            )
-        }
-        musicAccounts = NativeMusicAccountService(
-            accounts: coordinator,
-            scopes: scopes,
-            platformClient: musicPlatform,
+        let accountSessions = MusicAccountSessionService(
             database: database,
-            cacheDatabase: cacheDatabase,
+            platformClient: musicPlatform,
             cacheLifecycle: { [musicAudioCache, musicHomeSnapshot] event in
                 switch event {
                 case .accountChanged:
@@ -146,15 +136,37 @@ struct MeowfilmResources: Sendable {
                 }
             }
         )
+        self.accountSessions = accountSessions
+        let accountContent = MusicAccountContentPort(sessions: accountSessions, platformClient: musicPlatform, cacheDatabase: cacheDatabase)
+        self.accountContent = accountContent
+        accountTransfers = MusicAccountTransferService(sessions: accountSessions)
+        let feedbackDispatcher = MusicPlaybackFeedbackDispatcher(sessions: accountSessions, platformClient: musicPlatform, database: database)
+        self.feedbackDispatcher = feedbackDispatcher
+        let songRepository = MusicSongRepositoryService(database: musicLibrary)
+        self.songRepository = songRepository
+        let homeCatalogService = MusicHomeCatalogService(database: musicLibrary, songs: songRepository,
+            accounts: accountContent, platformClient: musicPlatform, sessions: accountSessions,
+            sourceDiscovery: musicSourceDiscoveryCache, homeSnapshot: musicHomeSnapshot)
+        self.homeCatalogService = homeCatalogService
+        let queueService = MusicQueueService(database: musicLibrary, songs: songRepository,
+            accounts: accountContent, platformClient: musicPlatform, scripts: musicScripts,
+            audioFileCache: musicAudioCache, presentationCache: musicPresentationCache,
+            catalog: homeCatalogService, feedbackDispatcher: feedbackDispatcher)
+        self.queueService = queueService
+        collectionService = MusicCollectionService(database: musicLibrary, songs: songRepository,
+            accounts: accountContent, platformClient: musicPlatform, sessions: accountSessions,
+            queue: queueService, sourceDiscovery: musicSourceDiscoveryCache)
+        sourceResolutionService = MusicSourceResolutionService(database: musicLibrary, songs: songRepository,
+            accounts: accountContent, platformClient: musicPlatform, scripts: musicScripts,
+            audioFileCache: musicAudioCache, presentationCache: musicPresentationCache,
+            queue: queueService, sourceDiscovery: musicSourceDiscoveryCache)
     }
 
     /// Unified explicit clear across all music cache domains; propagates real errors.
     func clearMusicCaches() async throws {
         try await musicPresentationCache.clear()
         try await musicAudioCache?.clear()
-        if let musicAccounts {
-            try await musicAccounts.clearAccountCaches()
-        }
+        try await accountContent.clearAccountCaches()
         try await musicSourceDiscoveryCache.clear()
         try musicHomeSnapshot.clear()
         if await scriptSession.connectionIfStarted() != nil {

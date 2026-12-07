@@ -2,7 +2,7 @@ import Foundation
 import MeowDebug
 import MeowMusicPlatform
 
-extension NativeMusicService {
+extension MusicQueueService {
     public func queueRecommendationSnapshot() async throws -> MusicQueueRecommendationSnapshot? {
         guard let item = try await prepareQueueRecommendations() else { return nil }
         item.currentEntryID = try read().queue.currentID ?? ""
@@ -26,7 +26,7 @@ extension NativeMusicService {
             throw MusicServiceError.targetChanged
         }
         let state = try appendQueueRecommendations(item, selectedIndex: index)
-        invalidatePlayback(reason: .ui)
+        await invalidatePlayback(reason: .ui)
         similarMode.playing = nil
         emitSimilar()
         return .init(state: state, action: .playCurrent)
@@ -63,7 +63,7 @@ extension NativeMusicService {
     public func cancelQueueRecommendationPreview() async {}
 }
 
-extension NativeMusicService {
+extension MusicQueueService {
     func prepareQueueRecommendations() async throws -> MusicNativeQueueRecommendations? {
         let d = try read()
         if let item = similarMode.queue {
@@ -75,11 +75,10 @@ extension NativeMusicService {
               d.queue.source?.sourceType == "search-song",
               let seedEntryID = d.queue.source?.seedEntryId,
               let row = d.queue.entries.first(where: { $0.id == seedEntryID }) else { return nil }
-        let navigation = similarMode.navigation
         let seed = try entrySong(row, d)
         let current = try read()
         if let existing = similarMode.queue { return existing }
-        guard navigation == similarMode.navigation, current.queue.source == d.queue.source,
+        guard current.queue.source == d.queue.source,
               MusicNativeSimilarData.nativeID(seed) != nil else { return nil }
         let item = MusicNativeQueueRecommendations(revision: current.queue.revision,
             currentEntryID: current.queue.currentID ?? "", seed: seed)
@@ -109,7 +108,6 @@ extension NativeMusicService {
         guard let seed = MusicNativeSimilarData.nativeID(item.seed) else { throw MusicServiceError.sourceUnavailable }
         let requestID = UUID(), token = item.id
         item.pendingID = requestID; item.pendingTail = append ? String(item.offset) : nil
-        item.pendingToken = token
         item.status = .loading; item.error = nil; item.errorID = nil
         item.pending = Task {
             await loadQueueRecommendations(item, requestID: requestID, token: token,
@@ -121,36 +119,21 @@ extension NativeMusicService {
     func loadQueueRecommendations(_ item: MusicNativeQueueRecommendations, requestID: UUID, token: UUID,
                                   request: MusicNativeSimilarModeRequest) async {
         defer {
-            similarMode.deadlines.removeValue(forKey: requestID)
             if item.pendingID == requestID {
                 item.pending = nil; item.pendingID = nil; item.pendingTail = nil
-                item.pendingToken = nil
                 if item.status == .loading { item.status = .ready }
                 if similarMode.queue === item {
                     emitSimilar()
                 }
             }
         }
-        let own = epoch
+
         do {
             let owner = try similarOwner()
             let lease: MusicAccountQueueLease
             if let existing = item.lease { lease = existing }
             else {
-                let opening = MusicAccountQueueOpening()
-                do {
-                    lease = try await similarWork(requestID) {
-                        let value = try await owner.beginAccountQueue(platform: .netease)
-                        guard opening.receive(value) else {
-                            value.revoke(); await owner.endAccountQueue(value); throw MusicServiceError.cancelled
-                        }
-                        try Task.checkCancellation(); return value
-                    }
-                    _ = opening.finish()
-                } catch {
-                    if let value = opening.finish() { value.revoke(); await owner.endAccountQueue(value) }
-                    throw error
-                }
+                lease = try await similarWork(requestID) { try await owner.beginAccountQueue(platform: .netease) }
                 guard similarMode.queue === item, item.id == token, !Task.isCancelled else {
                     releaseSimilarLease(lease); return
                 }
@@ -161,12 +144,12 @@ extension NativeMusicService {
                 return try await owner.similarModeBatch(lease, request: request)
             }
             try await owner.checkAccountQueue(lease)
-            try check(own); try lease.authorization.check()
+            try check(); try lease.authorization.check()
             guard similarMode.queue === item, item.id == token, item.pendingID == requestID else { return }
             guard queueRecommendationsAreCurrent(item, try read()) else { return }
             let songs = try adoptSongs(MusicNativeSimilarData.songs(response), authoritative: true)
             let recommendations = try MusicNativeSimilarData.recommendations(response.items)
-            try check(own); try lease.authorization.check()
+            try check(); try lease.authorization.check()
             guard similarMode.queue === item, item.id == token, item.pendingID == requestID,
                   queueRecommendationsAreCurrent(item, try read()) else { return }
             let current = try read()
@@ -187,7 +170,7 @@ extension NativeMusicService {
             }
         } catch {
             guard similarMode.queue === item, item.id == token, item.pendingID == requestID else { return }
-            if epoch != own || item.lease?.authorization.isActive == false {
+            if closed || item.lease?.authorization.isActive == false {
                 discardQueueRecommendations(); return
             }
             let failure = MusicServiceError.sanitized(error)

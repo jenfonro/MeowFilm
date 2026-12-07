@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 public struct MusicNativeTrackData: Sendable {
     public struct Display: Codable, Sendable {
@@ -226,14 +227,13 @@ public struct MusicAudioFileCacheVersion: Equatable, Sendable {
     public init(rawValue: String) { self.rawValue = rawValue }
 }
 
-public final class MusicAudioFileReadLease: @unchecked Sendable {
-    private let lock = NSLock()
-    private var onRelease: (@Sendable () -> Void)?
-    public init(onRelease: @escaping @Sendable () -> Void) { self.onRelease = onRelease }
+public final class MusicAudioFileReadLease: Sendable {
+    private let onRelease: Mutex<(@Sendable () -> Void)?>
+    public init(onRelease: @escaping @Sendable () -> Void) { self.onRelease = Mutex(onRelease) }
     public func release() {
-        let callback: (@Sendable () -> Void)? = lock.withLock {
-            let current = onRelease
-            onRelease = nil
+        let callback = onRelease.withLock { value in
+            let current = value
+            value = nil
             return current
         }
         callback?()
@@ -309,16 +309,14 @@ public struct MusicCachedPlayback: Sendable {
 
 public struct MusicNativeCacheScope: Sendable, Equatable {
     public let scope: String
-    public let revision: UUID
     public let authorization: MusicQueueAuthorization
 
-    public init(scope: String, revision: UUID = UUID(),
-                authorization: MusicQueueAuthorization = MusicQueueAuthorization()) {
-        self.scope = scope; self.revision = revision; self.authorization = authorization
+    public init(scope: String, authorization: MusicQueueAuthorization = MusicQueueAuthorization()) {
+        self.scope = scope; self.authorization = authorization
     }
 
     public static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.scope == rhs.scope && lhs.revision == rhs.revision && lhs.authorization === rhs.authorization
+        lhs.scope == rhs.scope && lhs.authorization === rhs.authorization
     }
 }
 

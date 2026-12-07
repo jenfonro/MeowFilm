@@ -1,4 +1,8 @@
 #if os(iOS) || os(macOS)
+import MeowUI
+import MeowContracts
+import MeowMusicNativeService
+import MeowMusicPlatform
 import Foundation
 import MeowDebug
 import MeowPlayback
@@ -9,7 +13,7 @@ extension MusicViewModel {
     /// play. All peers, caches and media failures remain in the same session.
     func recoverSourceAudio(_ fact: MusicPlaybackFact) -> Bool {
         guard fact.kind == .failed,
-              let service, let previous = candidate, let selection = lastSelection else { return false }
+              let queueService, let previous = candidate, let selection = lastSelection else { return false }
         if sourcePlayback.sourceCommit?.attemptID == previous.attemptId {
             sourcePlayback.sourceCommit?.failure = fact
             return true
@@ -25,7 +29,7 @@ extension MusicViewModel {
             playbackState.isResolving = true
             return true
         }
-        let epoch = lifecycle, token = selectionID, intent = sourcePlayback.sourceIntent
+        let account = accountSnapshots, token = selectionIdentity, intent = sourcePlayback.sourceIntent
         let automatic = feedbackAutomatic, prior = eventTail, operation = sourcePlayback.sourceSwitchID
         let recoveryPosition = sourcePlayback.sourceRecoveryWantsPlayback != nil && lastProgressWrite == nil && fact.position == 0
             ? previous.startPosition : fact.position
@@ -41,14 +45,13 @@ extension MusicViewModel {
         terminalAttempt = previous.attemptId
         playbackState.isResolving = true
         let drainID = UUID()
-        sourcePlayback.sourceRecoveryID = drainID
         let task = Task { [weak self] in
             await prior?.value
             guard let self else { return }
             await self.feedbackConsumer.flush()
             defer {
                 self.sourcePlayback.recoveryDrains[drainID] = nil
-                if self.lifecycle == epoch, self.selectionID == token, self.sourcePlayback.sourceRecoveryID == drainID {
+                if self.accountSnapshots == account, self.selectionIdentity == token, self.sourcePlayback.sourceRecoveryTask == self.sourcePlayback.recoveryDrains[drainID] {
                     self.sourcePlayback.sourceRecoveryTask = nil
                     self.sourcePlayback.sourceRecoveryWantsPlayback = nil
                     if self.sourcePlayback.sourceSwitchTask == nil { self.playbackState.isResolving = false }
@@ -57,8 +60,8 @@ extension MusicViewModel {
             var retiredPrevious = false
             var rejectedRenewal: MusicPlaybackRecovery?
             @MainActor func checkRecovery() throws {
-                try self.checkSelection(epoch, token: token, occurrenceID: fact.occurrenceId, admission: admission)
-                guard self.sourcePlayback.sourceRecoveryID == drainID, self.sourcePlayback.sourceSwitchID == operation,
+                try self.checkSelection(account, token: token, occurrenceID: fact.occurrenceId, admission: admission)
+                guard self.sourcePlayback.sourceRecoveryTask == self.sourcePlayback.recoveryDrains[drainID], self.sourcePlayback.sourceSwitchID === operation,
                       retiredPrevious ? self.candidate == nil : self.candidate?.attemptId == previous.attemptId else {
                     throw MusicServiceError.staleResult
                 }
@@ -70,7 +73,7 @@ extension MusicViewModel {
                 if mayRenew, self.lastProgressWrite != nil {
                     var renewed: MusicPlaybackRecovery?
                     do {
-                        renewed = try await service.recoverPlayback(previousAttemptID: previous.attemptId,
+                        renewed = try await queueService.recoverPlayback(previousAttemptID: previous.attemptId,
                             attemptID: UUID().uuidString.lowercased(), rejectedURL: previous.url, position: recoveryPosition)
                         try checkRecovery()
                         if let renewed {
@@ -81,8 +84,8 @@ extension MusicViewModel {
                             self.sourcePlayback.sourceRecoveryTask = nil
                             let accepted = try self.acceptResolvedCandidate(renewed.candidate, selection: renewed.selection,
                                 attemptID: renewed.candidate.attemptId, occurrenceID: fact.occurrenceId,
-                                epoch: epoch, token: token, admission: admission)
-                            if !accepted { await self.releaseUnacceptedAttempt(renewed.candidate.attemptId, service: service) }
+                                account: account, token: token, admission: admission)
+                            if !accepted { await self.releaseUnacceptedAttempt(renewed.candidate.attemptId, queueService: queueService) }
                             else {
                                 if !shouldResume, let native = self.nativeAttempt { self.playback.pause(attempt: native) }
                                 self.beginPlaybackMetadata()
@@ -90,19 +93,19 @@ extension MusicViewModel {
                             return
                         }
                     } catch {
-                        if self.lifecycle == epoch, self.selectionID == token,
-                           self.sourcePlayback.sourceRecoveryID == drainID, self.sourcePlayback.sourceSwitchID == operation {
+                        if self.accountSnapshots == account, self.selectionIdentity == token,
+                           self.sourcePlayback.sourceRecoveryTask == self.sourcePlayback.recoveryDrains[drainID], self.sourcePlayback.sourceSwitchID === operation {
                             self.sourcePlayback.sourceRecoveryTask = self.sourcePlayback.recoveryDrains[drainID]
                         }
                         if let renewed {
                             // Clear only this unaccepted item before suspending for
                             // cleanup. Never retire a reentrant/newer recovery.
-                            if self.lifecycle == epoch, self.selectionID == token,
-                               self.sourcePlayback.sourceRecoveryID == drainID, self.sourcePlayback.sourceSwitchID == operation,
+                            if self.accountSnapshots == account, self.selectionIdentity == token,
+                               self.sourcePlayback.sourceRecoveryTask == self.sourcePlayback.recoveryDrains[drainID], self.sourcePlayback.sourceSwitchID === operation,
                                self.candidate?.attemptId == renewed.candidate.attemptId {
                                 self.stopOwned()
                             }
-                            await self.releaseUnacceptedAttempt(renewed.candidate.attemptId, service: service)
+                            await self.releaseUnacceptedAttempt(renewed.candidate.attemptId, queueService: queueService)
                         }
                         try checkRecovery()
                         let failure = MusicServiceError.sanitized(error)
@@ -111,7 +114,7 @@ extension MusicViewModel {
                         rejectedRenewal = renewed
                     }
                 }
-                let session = try await service.sourceSession(occurrenceID: fact.occurrenceId,
+                let session = try await self.requireSourceResolution().sourceSession(occurrenceID: fact.occurrenceId,
                                                               expectedQueueRevision: self.state.revision)
                 try checkRecovery()
                 await session.rejectMedia(candidate: previous, selection: selection)
@@ -124,15 +127,15 @@ extension MusicViewModel {
                 self.position = recoveryPosition
                 await self.selectSource(intent: intent, automatic: automatic, admission: admission,
                                         recovering: true, recoveryPosition: recoveryPosition)
-                try self.checkSelection(epoch, token: token, occurrenceID: fact.occurrenceId, admission: admission)
-                guard self.sourcePlayback.sourceRecoveryID == drainID else { return }
+                try self.checkSelection(account, token: token, occurrenceID: fact.occurrenceId, admission: admission)
+                guard self.sourcePlayback.sourceRecoveryTask == self.sourcePlayback.recoveryDrains[drainID] else { return }
                 if let native = self.nativeAttempt {
                     if !shouldResume { self.playback.pause(attempt: native) }
                 } else if self.phase == .failed {
                     // Only exhaustion is a terminal song failure. Some failures
                     // precede the first native fact, so no old writer may exist.
                     do {
-                        _ = try await service.record(.init(attemptId: previous.attemptId, occurrenceId: fact.occurrenceId,
+                        _ = try await queueService.record(.init(attemptId: previous.attemptId, occurrenceId: fact.occurrenceId,
                             resourceId: previous.resourceId, kind: .failed, position: fact.position))
                     } catch {
                         if !Task.isCancelled, MusicServiceError.sanitized(error) != .staleResult {
@@ -140,18 +143,18 @@ extension MusicViewModel {
                         }
                     }
                     await self.feedbackConsumer.finish(reason: .exception)
-                    let state = try await service.state()
-                    try self.checkSelection(epoch, token: token, occurrenceID: fact.occurrenceId, admission: admission)
+                    let state = try await queueService.state()
+                    try self.checkSelection(account, token: token, occurrenceID: fact.occurrenceId, admission: admission)
                     self.playbackState.state = state
                 }
             } catch {
-                guard self.lifecycle == epoch, self.selectionID == token,
-                      self.sourcePlayback.sourceRecoveryID == drainID, !Task.isCancelled else { return }
+                guard self.accountSnapshots == account, self.selectionIdentity == token,
+                      self.sourcePlayback.sourceRecoveryTask == self.sourcePlayback.recoveryDrains[drainID], !Task.isCancelled else { return }
                 if MusicServiceError.sanitized(error) == .cancelled {
                     self.stopOwned(); self.position = recoveryPosition
                     self.playbackState.phase = .paused
                 } else {
-                    self.report(error, epoch: epoch)
+                    self.report(error, account: account)
                     self.playbackState.phase = .failed
                     await self.feedbackConsumer.finish(reason: .exception)
                 }

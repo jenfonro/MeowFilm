@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import MeowMusicNativeService
+import MeowContracts
+import MeowUI
 import Foundation
 import MeowMusicPlatform
 

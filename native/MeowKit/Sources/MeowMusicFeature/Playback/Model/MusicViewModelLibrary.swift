@@ -1,4 +1,7 @@
 #if os(iOS) || os(macOS)
+import MeowUI
+import MeowMusicNativeService
+import MeowMusicPlatform
 import Foundation
 import MeowContracts
 import MeowPlayback
@@ -28,129 +31,117 @@ extension MusicViewModel {
     }
     func updateLibrary(operation: String,
                                action: @MainActor () async throws -> [MusicCollection]?) async {
-        let epoch: UUID
-        do { epoch = try enter() } catch { return }
+        let account: [MusicAccountPlatform: MusicAccountSnapshot]
+        do { account = try requireOpen() } catch { return }
         do {
             let next = try await action()
-            try check(epoch)
+            try checkAccess(account)
             if let next { publishCollections(next) }
-        } catch { report(error, epoch: epoch, operation: operation, kind: .library) }
+        } catch { report(error, account: account, operation: operation, kind: .library) }
     }
     public func loadHistory() async {
-        let epoch: UUID
-        do { epoch = try enter() } catch { return }
-        let request = UUID()
-        libraryState.songsRead = request; libraryState.playlistsRead = request
+        let account: [MusicAccountPlatform: MusicAccountSnapshot]
+        do { account = try requireOpen() } catch { return }
         do {
             let value = try await libraryActions.history()
-            try check(epoch)
-            if libraryState.songsRead == request { libraryState.playedSongs = value.songs }
-            if libraryState.playlistsRead == request { libraryState.playedPlaylists = value.playlists }
-        } catch { report(error, epoch: epoch, operation: "读取播放历史", kind: .library) }
+            try checkAccess(account)
+            libraryState.playedSongs = value.songs
+            libraryState.playedPlaylists = value.playlists
+        } catch { report(error, account: account, operation: "读取播放历史", kind: .library) }
     }
     public func restoreHistory(_ playlist: MusicPlayedPlaylist) async {
         cancelRemoteQueuePreparation(); cancelFMNavigation()
-        let epoch: UUID
-        do { epoch = try enter() } catch { return }
+        let account: [MusicAccountPlatform: MusicAccountSnapshot]
+        do { account = try requireOpen() } catch { return }
         guard !isChangingQueue, !isNavigating else { return }
         playbackState.isChangingQueue = true
-        defer { if lifecycle == epoch { playbackState.isChangingQueue = false } }
+        defer { if accountSnapshots == account { playbackState.isChangingQueue = false } }
         do {
-            await flushPlaybackFacts(); try check(epoch)
-            let service = try requireService(), before = try await service.state()
-            try check(epoch)
-            let restored = try await service.restoreHistory(id: playlist.id, expectedRevision: before.revision)
-            try check(epoch); stopFM(); invalidateSelection(stopMedia: true, reason: .ui); playbackState.state = restored; notices.queueNotice = nil
-            try await refreshQueue(service, epoch: epoch)
+            await flushPlaybackFacts(); try checkAccess(account)
+            let queueService = try requireQueue(), before = try await queueService.state()
+            try checkAccess(account)
+            let restored = try await queueService.restoreHistory(id: playlist.id, expectedRevision: before.revision)
+            try checkAccess(account); stopFM(); invalidateSelection(stopMedia: true, reason: .ui); playbackState.state = restored; notices.queueNotice = nil
+            try await refreshQueue(queueService, account: account)
             // History restore, like app restore, does not auto-sound.
-        } catch { report(error, epoch: epoch, operation: "恢复历史队列", kind: .queue) }
+        } catch { report(error, account: account, operation: "恢复历史队列", kind: .queue) }
     }
     public func historyDetail(id: String) async throws -> MusicHistoryDetail {
-        let epoch = try enter()
-        let detail = try await requireService().historyDetail(id: id)
-        try check(epoch); return detail
+        let account = try requireOpen()
+        let detail = try await requireQueue().historyDetail(id: id)
+        try checkAccess(account); return detail
     }
     public func removeHistory(detail: MusicHistoryDetail) async {
-        let epoch: UUID
-        do { epoch = try enter() } catch { return }
+        let account: [MusicAccountPlatform: MusicAccountSnapshot]
+        do { account = try requireOpen() } catch { return }
         do {
-            try await requireService().removeHistory(detail: detail)
-            try await refreshHistory(.playlists, epoch: epoch)
+            try await requireQueue().removeHistory(detail: detail)
+            try await refreshHistory(.playlists, account: account)
         } catch {
-            report(error, epoch: epoch, operation: "删除播放历史", kind: .library)
+            report(error, account: account, operation: "删除播放历史", kind: .library)
         }
     }
     public func clearHistory(_ category: MusicHistoryCategory) async {
-        let epoch: UUID
-        do { epoch = try enter() } catch { return }
+        let account: [MusicAccountPlatform: MusicAccountSnapshot]
+        do { account = try requireOpen() } catch { return }
         do {
-            let service = try requireService()
-            if category == .songs { await flushPlaybackFacts(); try check(epoch) }
-            try await service.clearHistory(category)
-            try await refreshHistory(category, epoch: epoch)
+            let queueService = try requireQueue()
+            if category == .songs { await flushPlaybackFacts(); try checkAccess(account) }
+            try await queueService.clearHistory(category)
+            try await refreshHistory(category, account: account)
         } catch {
-            report(error, epoch: epoch, operation: category == .songs ? "清空已播歌曲" : "清空已播歌单", kind: .library)
+            report(error, account: account, operation: category == .songs ? "清空已播歌曲" : "清空已播歌单", kind: .library)
         }
     }
-    private func beginHistoryRead(_ category: MusicHistoryCategory, epoch: UUID) throws -> UUID {
-        guard lifecycle == epoch, !isClosed else { throw MusicServiceError.cancelled }
-        let request = UUID()
-        switch category {
-        case .songs: libraryState.songsRead = request
-        case .playlists: libraryState.playlistsRead = request
-        }
-        return request
-    }
-    private func refreshHistory(_ category: MusicHistoryCategory, epoch: UUID) async throws {
+    private func refreshHistory(_ category: MusicHistoryCategory, account: [MusicAccountPlatform: MusicAccountSnapshot]) async throws {
         // Invalidate older reads only after the mutation commits. The two
         // histories have independent reads, so clearing one cannot stale the other.
-        let request = try beginHistoryRead(category, epoch: epoch)
-        try check(epoch)
-        let service = try requireService()
+        try checkAccess(account)
+        let queueService = try requireQueue()
         switch category {
         case .songs:
-            let next = try await service.playedSongs()
-            try check(epoch)
-            if libraryState.songsRead == request { libraryState.playedSongs = next }
+            let next = try await queueService.playedSongs()
+            try checkAccess(account)
+            libraryState.playedSongs = next
         case .playlists:
-            let next = try await service.playedPlaylists()
-            try check(epoch)
-            if libraryState.playlistsRead == request { libraryState.playedPlaylists = next }
+            let next = try await queueService.playedPlaylists()
+            try checkAccess(account)
+            libraryState.playedPlaylists = next
         }
     }
     /// Restores the selected history detail and explicitly continues playback.
     public func restoreHistory(detail: MusicHistoryDetail, startIndex: Int? = nil) async {
         cancelRemoteQueuePreparation(); cancelFMNavigation()
-        let epoch: UUID
-        do { epoch = try enter() } catch { return }
+        let account: [MusicAccountPlatform: MusicAccountSnapshot]
+        do { account = try requireOpen() } catch { return }
         guard !isChangingQueue, !isNavigating else { return }
-        let navigation = navigationID
-        var token = selectionID
+        let navigation = navigationTask
+        var token = selectionIdentity
         playbackState.isChangingQueue = true
         defer {
-            if lifecycle == epoch, navigationID == navigation { playbackState.isChangingQueue = false }
+            if accountSnapshots == account, navigationTask == navigation { playbackState.isChangingQueue = false }
         }
         func checkRequest() throws {
-            try check(epoch)
-            guard navigationID == navigation, selectionID == token else { throw MusicServiceError.cancelled }
+            try checkAccess(account)
+            guard navigationTask == navigation, selectionIdentity == token else { throw MusicServiceError.cancelled }
         }
         do {
-            let service = try requireService()
+            let queueService = try requireQueue()
             await flushPlaybackFacts(); try checkRequest()
-            let before = try await service.state()
+            let before = try await queueService.state()
             try checkRequest()
-            let restored = try await service.restoreHistory(detail: detail, startIndex: startIndex,
+            let restored = try await queueService.restoreHistory(detail: detail, startIndex: startIndex,
                                                             expectedRevision: before.revision)
             try checkRequest()
-            try await service.cancelSimilarMode()
-            try checkRequest(); stopFM(); invalidateSelection(stopMedia: true, reason: .ui); token = selectionID
+            try await queueService.cancelSimilarMode()
+            try checkRequest(); stopFM(); invalidateSelection(stopMedia: true, reason: .ui); token = selectionIdentity
             playbackState.state = restored; notices.queueNotice = nil
-            try await refreshQueue(service, epoch: epoch, selection: token)
+            try await refreshQueue(queueService, account: account, selection: token)
             try checkRequest()
             await prepareCurrent()
         } catch {
-            guard lifecycle == epoch, navigationID == navigation, selectionID == token else { return }
-            report(error, epoch: epoch, operation: "继续播放历史歌单")
+            guard accountSnapshots == account, navigationTask == navigation, selectionIdentity == token else { return }
+            report(error, account: account, operation: "继续播放历史歌单")
         }
     }
 

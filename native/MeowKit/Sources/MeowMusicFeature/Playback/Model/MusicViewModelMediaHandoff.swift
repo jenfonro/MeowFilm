@@ -1,4 +1,8 @@
 #if os(iOS) || os(macOS)
+import MeowUI
+import MeowContracts
+import MeowMusicNativeService
+import MeowMusicPlatform
 import Foundation
 import MeowPlayback
 
@@ -8,10 +12,10 @@ extension MusicViewModel {
     /// Native exit delivery precedes this completion; a reentrant new music
     /// selection/control request must not be cancelled by the older handoff.
     public func mediaHandoffCompletion() -> @MainActor () -> Void {
-        let epoch = lifecycle, selection = selectionID, control = playbackControlRevision
+        let account = accountSnapshots, selection = selectionIdentity, native = nativeAttempt, attempt = candidate?.attemptId
         return { [weak self] in
-            guard let self, self.lifecycle == epoch, self.selectionID == selection,
-                  self.playbackControlRevision == control else { return }
+            guard let self, self.accountSnapshots == account, self.selectionIdentity == selection,
+                  self.nativeAttempt == native, self.candidate?.attemptId == attempt else { return }
             self.stopForMediaHandoff()
         }
     }
@@ -43,7 +47,6 @@ extension MusicViewModel {
         // continuations. Keep candidate/feedback ownership for accepted
         // history/progress; a later explicit selection replaces it normally.
         if let nativeAttempt { playback.stop(attempt: nativeAttempt) }
-        selectionID = UUID()
         nativeAttempt = nil; pendingNativeResourceID = nil
         playbackState.phase = .idle
     }

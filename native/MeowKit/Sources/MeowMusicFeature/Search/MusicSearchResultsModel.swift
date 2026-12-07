@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #if os(iOS) || os(macOS)
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowUI
 import Foundation
 import Combine
 import MeowContracts
 import MeowDebug
 
 public enum MusicSearchSection: Hashable, Sendable { case songs, playlists }
-public struct MusicSearchPlatformFailure: Sendable, Identifiable {
+public struct MusicSearchPlatformFailure: Equatable, Sendable, Identifiable {
     public let platform: MusicPublicBrowsePlatform
     public let error: MusicServiceError
     public let diagnosticID: String?
@@ -16,20 +19,106 @@ public struct MusicSearchPlatformFailure: Sendable, Identifiable {
 /// Owns the query's independent song/playlist rounds and cursors.
 /// Queue, account, library writes and playback remain with their existing owners.
 @MainActor public final class MusicSearchResultsModel: ObservableObject {
-    @Published public private(set) var query = ""
-    @Published public private(set) var requestID = UUID()
-    @Published public private(set) var preferences = MusicSearchPreferences()
-    @Published public private(set) var songs: [MusicSearchSong] = []
-    @Published public private(set) var playlists: [MusicPublicBrowseCollection] = []
-    @Published public private(set) var songsLoading = false
-    @Published public private(set) var playlistsLoading = false
-    @Published public private(set) var songsCancelled = false
-    @Published public private(set) var playlistsCancelled = false
-    @Published public private(set) var songFailures: [MusicSearchPlatformFailure] = []
-    @Published public private(set) var playlistFailures: [MusicSearchPlatformFailure] = []
-    @Published public private(set) var songsLoaded = false
-    @Published public private(set) var playlistsLoaded = false
-    @Published public private(set) var automaticPaginationHeld = false
+    public struct SelectionState: Equatable {
+        public var query: String = ""
+        public var requestID: UUID = UUID()
+        public var preferences: MusicSearchPreferences = MusicSearchPreferences()
+        public var songsCancelled: Bool = false
+        public var playlistsCancelled: Bool = false
+        public var automaticPaginationHeld: Bool = false
+        public static func == (lhs: Self, rhs: Self) -> Bool {
+            (lhs.query == rhs.query) &&
+            (lhs.requestID == rhs.requestID) &&
+            (lhs.preferences == rhs.preferences) &&
+            (lhs.songsCancelled == rhs.songsCancelled) &&
+            (lhs.playlistsCancelled == rhs.playlistsCancelled) &&
+            (lhs.automaticPaginationHeld == rhs.automaticPaginationHeld)
+        }
+    }
+    @Published public private(set) var selectionState = SelectionState()
+    public struct ContentState: Equatable {
+        public var songs: [MusicSearchSong] = []
+        public var playlists: [MusicPublicBrowseCollection] = []
+        public var songFailures: [MusicSearchPlatformFailure] = []
+        public var playlistFailures: [MusicSearchPlatformFailure] = []
+        public static func == (lhs: Self, rhs: Self) -> Bool {
+            (lhs.songs == rhs.songs) &&
+            (lhs.playlists == rhs.playlists) &&
+            (lhs.songFailures == rhs.songFailures) &&
+            (lhs.playlistFailures == rhs.playlistFailures)
+        }
+    }
+    @Published public private(set) var contentState = ContentState()
+    public struct ActivityState: Equatable {
+        public var songsLoading: Bool = false
+        public var playlistsLoading: Bool = false
+        public var songsLoaded: Bool = false
+        public var playlistsLoaded: Bool = false
+        public static func == (lhs: Self, rhs: Self) -> Bool {
+            (lhs.songsLoading == rhs.songsLoading) &&
+            (lhs.playlistsLoading == rhs.playlistsLoading) &&
+            (lhs.songsLoaded == rhs.songsLoaded) &&
+            (lhs.playlistsLoaded == rhs.playlistsLoaded)
+        }
+    }
+    @Published public private(set) var activityState = ActivityState()
+
+    public private(set) var query: String {
+        get { selectionState.query }
+        set { selectionState.query = newValue }
+    }
+    public private(set) var requestID: UUID {
+        get { selectionState.requestID }
+        set { selectionState.requestID = newValue }
+    }
+    public private(set) var preferences: MusicSearchPreferences {
+        get { selectionState.preferences }
+        set { selectionState.preferences = newValue }
+    }
+    public private(set) var songs: [MusicSearchSong] {
+        get { contentState.songs }
+        set { contentState.songs = newValue }
+    }
+    public private(set) var playlists: [MusicPublicBrowseCollection] {
+        get { contentState.playlists }
+        set { contentState.playlists = newValue }
+    }
+    public private(set) var songsLoading: Bool {
+        get { activityState.songsLoading }
+        set { activityState.songsLoading = newValue }
+    }
+    public private(set) var playlistsLoading: Bool {
+        get { activityState.playlistsLoading }
+        set { activityState.playlistsLoading = newValue }
+    }
+    public private(set) var songsCancelled: Bool {
+        get { selectionState.songsCancelled }
+        set { selectionState.songsCancelled = newValue }
+    }
+    public private(set) var playlistsCancelled: Bool {
+        get { selectionState.playlistsCancelled }
+        set { selectionState.playlistsCancelled = newValue }
+    }
+    public private(set) var songFailures: [MusicSearchPlatformFailure] {
+        get { contentState.songFailures }
+        set { contentState.songFailures = newValue }
+    }
+    public private(set) var playlistFailures: [MusicSearchPlatformFailure] {
+        get { contentState.playlistFailures }
+        set { contentState.playlistFailures = newValue }
+    }
+    public private(set) var songsLoaded: Bool {
+        get { activityState.songsLoaded }
+        set { activityState.songsLoaded = newValue }
+    }
+    public private(set) var playlistsLoaded: Bool {
+        get { activityState.playlistsLoaded }
+        set { activityState.playlistsLoaded = newValue }
+    }
+    public private(set) var automaticPaginationHeld: Bool {
+        get { selectionState.automaticPaginationHeld }
+        set { selectionState.automaticPaginationHeld = newValue }
+    }
 
     private struct PlatformState<Item: Sendable> {
         var items: [Item] = []
@@ -47,10 +136,9 @@ public struct MusicSearchPlatformFailure: Sendable, Identifiable {
     private var playlistStates: [MusicPublicBrowsePlatform: PlatformState<MusicPublicBrowseCollection>] = [:]
     private var songTask: Task<Void, Never>?, playlistTask: Task<Void, Never>?
     private var songObservation: Task<Void, Never>?, songProjectionTask: Task<Void, Never>?
-    private var songProjectionID = UUID()
-    private var songToken = UUID(), playlistToken = UUID()
-    private var recoveryID: UUID?
-    private var access = UUID()
+    private var songProjectionRead: Task<[String: MusicRemoteTrack], Error>?
+    private var recoveryTask: Task<MusicRemoteTrack, Error>?
+    private var accountSnapshot: [MusicAccountPlatform: MusicAccountSnapshot] = [:]
     private var available = false, visible = false
     private var songRound = 0, playlistRound = 0
     private var cache: MusicSearchResultsCache.Storage
@@ -67,15 +155,15 @@ public struct MusicSearchPlatformFailure: Sendable, Identifiable {
     public var playlistPlatformsEmpty: Bool { preferences.effectivePlaylistPlatforms.isEmpty }
 
     @discardableResult
-    public func syncAccess() -> Bool {
+    public func syncAccess(accountChanged: Bool = false) -> Bool {
         let available = owner.map { !$0.isClosed } ?? false
-        let generation = owner?.searchAccessGeneration ?? access
-        guard access != generation || self.available != available else { return false }
+        let generation = owner?.accountSnapshots ?? [:]
+        guard accountChanged || self.available != available else { return false }
         clear()
-        if access != generation || !available {
+        if accountSnapshot != generation || !available {
             cache = owner?.searchResultsCache ?? MusicSearchResultsCache.make()
         }
-        access = generation; self.available = available
+        accountSnapshot = generation; self.available = available
         songObservation?.cancel(); songObservation = nil
         songProjectionTask?.cancel(); songProjectionTask = nil
         observeSongs()
@@ -89,7 +177,7 @@ public struct MusicSearchPlatformFailure: Sendable, Identifiable {
         if !playlistsCancelled { loadPlaylists(.initial) }
     }
     public func disappear() {
-        visible = false; recoveryID = nil
+        visible = false; recoveryTask = nil
         songObservation?.cancel(); songObservation = nil
         songProjectionTask?.cancel(); songProjectionTask = nil
         cancel(.songs, byUser: false); cancel(.playlists, byUser: false)
@@ -97,26 +185,32 @@ public struct MusicSearchPlatformFailure: Sendable, Identifiable {
     }
     public func resumePagination() { if usable { automaticPaginationHeld = false } }
     private func observeSongs() {
-        guard visible, available, songObservation == nil, let repository = owner?.service else { return }
+        guard visible, available, songObservation == nil, let repository = owner?.songRepository else { return }
         songObservation = Task { [weak self] in
-            let changes = await repository.songChanges()
-            await self?.refreshSongProjections()
-            for await changed in changes {
-                guard !Task.isCancelled else { return }
-                await self?.refreshSongProjections(changed: changed)
+            do {
+                let changes = try await repository.songChanges()
+                await self?.refreshSongProjections()
+                for await changed in changes {
+                    guard !Task.isCancelled else { return }
+                    await self?.refreshSongProjections(changed: changed)
+                }
+            } catch {
+                DebugRuntime.logError(.search, sub: "music.songs", event: "observe.error", error: error)
             }
         }
     }
     private func refreshSongProjections(changed: Set<String>? = nil) async {
-        guard !Task.isCancelled, usable, let repository = owner?.service else { return }
-        let own = UUID(), request = requestID, generation = access
+        guard !Task.isCancelled, usable, let repository = owner?.songRepository else { return }
+        let request = query, generation = accountSnapshot
         let referenced = Set(songStates.values.flatMap { $0.items + $0.roundItems + $0.pages.flatMap(\.items) }.map(\.songId))
         let ids = changed.map { referenced.intersection($0) } ?? referenced
         guard !ids.isEmpty else { return }
-        songProjectionID = own
+        let work = Task { try await repository.repositoryTracks(songIDs: ids) }
+        songProjectionRead = work
+        defer { if songProjectionRead == work { songProjectionRead = nil } }
         do {
-            let current = try await repository.repositoryTracks(songIDs: ids)
-            guard accepts(request, generation), songProjectionID == own else { return }
+            let current = try await work.value
+            guard accepts(request, generation), songProjectionRead == work else { return }
             for platform in Array(songStates.keys) {
                 guard var state = songStates[platform] else { continue }
                 state.items = state.items.map { $0.projected(current) }
@@ -154,8 +248,8 @@ public struct MusicSearchPlatformFailure: Sendable, Identifiable {
         loadSongs(.initial); loadPlaylists(.initial)
     }
     public func clear() {
-        songProjectionID = UUID(); songProjectionTask?.cancel(); songProjectionTask = nil
-        recoveryID = nil
+        songProjectionRead = nil; songProjectionTask = nil
+        recoveryTask = nil
         cancel(.songs, byUser: false); cancel(.playlists, byUser: false)
         requestID = UUID(); query = ""; songs = []; playlists = []
         songStates = [:]; playlistStates = [:]; songFailures = []; playlistFailures = []
@@ -166,10 +260,10 @@ public struct MusicSearchPlatformFailure: Sendable, Identifiable {
     public func cancel(_ section: MusicSearchSection, byUser: Bool = true) {
         switch section {
         case .songs:
-            songToken = UUID(); songTask?.cancel(); songTask = nil; songsLoading = false
-            if byUser { songsCancelled = true; recoveryID = nil }
+            songTask = nil; songsLoading = false
+            if byUser { songsCancelled = true; recoveryTask = nil }
         case .playlists:
-            playlistToken = UUID(); playlistTask?.cancel(); playlistTask = nil; playlistsLoading = false
+            playlistTask = nil; playlistsLoading = false
             if byUser { playlistsCancelled = true }
         }
     }
@@ -202,13 +296,15 @@ public struct MusicSearchPlatformFailure: Sendable, Identifiable {
     public func refreshTrack(_ row: MusicSearchSong, variant: MusicRemoteTrack? = nil) async throws -> MusicRemoteTrack {
         try Task.checkCancellation()
         guard usable, let owner else { throw MusicServiceError.accessUnavailable }
-        guard recoveryID == nil else { throw MusicServiceError.busy }
+        guard recoveryTask == nil else { throw MusicServiceError.busy }
         let target = try batchTarget(row, preferred: variant)
-        let own = UUID(), request = requestID, generation = access, keyword = query
-        holdPagination(); recoveryID = own
-        defer { if recoveryID == own { recoveryID = nil } }
-        let result = try await owner.searchRecording(.init(query: keyword, targets: [target]))
-        guard accepts(request, generation), recoveryID == own else { throw MusicServiceError.staleResult }
+        let request = query, generation = accountSnapshot, keyword = query
+        holdPagination()
+        let work = Task { try await owner.searchRecording(.init(query: keyword, targets: [target])) }
+        recoveryTask = work
+        defer { if recoveryTask == work { recoveryTask = nil } }
+        let result = try await work.value
+        guard accepts(request, generation), recoveryTask == work else { throw MusicServiceError.staleResult }
         return result
     }
     private func batchTarget(_ row: MusicSearchSong, preferred: MusicRemoteTrack? = nil) throws -> MusicSearchBatchTarget {
@@ -227,7 +323,7 @@ public struct MusicSearchPlatformFailure: Sendable, Identifiable {
         }
     }
     private func loadSongs(_ mode: ReadMode) {
-        guard usable, !songsLoading, recoveryID == nil else { return }
+        guard usable, !songsLoading, recoveryTask == nil else { return }
         let platforms = preferences.songPlatforms.filter {
             songStates[$0].map { eligible($0, mode: mode, cancelled: songsCancelled) } == true
         }
@@ -237,20 +333,22 @@ public struct MusicSearchPlatformFailure: Sendable, Identifiable {
             return
         }
         if mode != .initial || songRound == 0 { songRound += 1 }
-        let first = songRound == 1, own = UUID(), request = requestID, generation = access
+        let first = songRound == 1, request = query, generation = accountSnapshot
         let keyword = query, settings = preferences.songs
-        songToken = own; songsLoading = true; songsCancelled = false
-        songTask = Task { [weak self] in
+        songsLoading = true; songsCancelled = false
+        var work: Task<Void, Never>?
+        work = Task { [weak self] in
             guard let self else { return }
+            let active = work
             await withTaskGroup(of: Void.self) { group in
                 for platform in platforms {
                     group.addTask { @MainActor in
                         await self.readSongPlatform(platform, keyword: keyword, settings: settings,
-                            request: request, generation: generation, token: own, first: first)
+                            request: request, generation: generation, work: active, first: first)
                     }
                 }
             }
-            guard self.accepts(request, generation), self.songToken == own else { return }
+            guard self.accepts(request, generation), self.songTask == work && !self.songsCancelled else { return }
             let pages = self.preferences.songPlatforms.flatMap { self.songStates[$0]?.pages ?? [] }
             let references = Array(Set(self.preferences.songPlatforms.flatMap {
                 self.songStates[$0]?.items.map(\.ref) ?? []
@@ -261,14 +359,15 @@ public struct MusicSearchPlatformFailure: Sendable, Identifiable {
                     DebugRuntime.logError(.search, sub: "music.results", event: "writeObservations.error", error: error)
                 }
             }
-            guard self.accepts(request, generation), self.songToken == own else { return }
+            guard self.accepts(request, generation), self.songTask == work && !self.songsCancelled else { return }
             self.publishSongs(first: first)
             self.songsLoading = false; self.songTask = nil
         }
+        songTask = work
     }
     private func readSongPlatform(_ platform: MusicPublicBrowsePlatform, keyword: String,
-        settings: MusicSearchPreferences.Kind, request: UUID, generation: UUID, token: UUID, first: Bool) async {
-        guard accepts(request, generation), songToken == token, let start = songStates[platform]?.next else { return }
+        settings: MusicSearchPreferences.Kind, request: String, generation: [MusicAccountPlatform: MusicAccountSnapshot], work: Task<Void, Never>?, first: Bool) async {
+        guard accepts(request, generation), songTask == work, let start = songStates[platform]?.next else { return }
         songStates[platform]?.error = nil; songStates[platform]?.diagnosticID = nil
         let trace = MusicRequestTrace(.search, platform: platform)
         trace.record(.started)
@@ -276,34 +375,32 @@ public struct MusicSearchPlatformFailure: Sendable, Identifiable {
         do {
             try await MusicSearchRoundReader.read(platform: platform, start: start,
                 pages: settings.pages, concurrency: settings.concurrency, load: { range in
-                    guard self.accepts(request, generation), self.songToken == token else { throw MusicServiceError.cancelled }
+                    guard self.accepts(request, generation), self.songTask == work else { throw MusicServiceError.cancelled }
                     let key = CacheKey(kind: .songs, platform: platform, query: keyword, request: range)
                     let cached = try await cache.value(for: key, lifetime: TimeInterval(settings.cacheMinutes) * 60,
                         observe: { trace.record($0 == .hit ? .cacheHit : $0 == .miss ? .cacheMiss : .coalesced) }) { [weak self] in
                         guard let owner = await self?.owner else { throw MusicServiceError.closed }
                         let value = try await MusicRequestTrace.$current.withValue(trace) {
-                            try await MusicOperationDeadline.run(seconds: 25) {
-                                try await owner.searchPage(platform: platform.rawValue, query: keyword, page: range.page, limit: range.limit)
-                            }
+                            try await owner.searchPage(platform: platform.rawValue, query: keyword, page: range.page, limit: range.limit)
                         }
                         return .songs(value)
                     }
                     guard case .songs(let value) = cached else { throw MusicServiceError.invalidResponse }
                     return value
                 }, accept: { range, result in
-                    guard self.accepts(request, generation), self.songToken == token else { throw MusicServiceError.cancelled }
+                    guard self.accepts(request, generation), self.songTask == work else { throw MusicServiceError.cancelled }
                     try self.acceptSong(result, platform: platform, range: range, first: first)
                     return result.nextPage
                 })
             trace.record(.completed)
         } catch {
             trace.failed(error)
-            guard accepts(request, generation), songToken == token else { return }
+            guard accepts(request, generation), songTask == work else { return }
             let failure = MusicServiceError.sanitized(error)
             songStates[platform]?.error = failure == .cancelled ? nil : failure
             songStates[platform]?.diagnosticID = failure == .cancelled ? nil : trace.logicalID
         }
-        if accepts(request, generation), songToken == token { songsLoaded = true }
+        if accepts(request, generation), songTask == work { songsLoaded = true }
     }
     private func acceptSong(_ page: MusicSearchPage, platform: MusicPublicBrowsePlatform,
                             range: MusicSearchPagination.Request, first: Bool) throws {
@@ -337,27 +434,30 @@ public struct MusicSearchPlatformFailure: Sendable, Identifiable {
             return
         }
         if mode != .initial || playlistRound == 0 { playlistRound += 1 }
-        let first = playlistRound == 1, own = UUID(), request = requestID, generation = access
+        let first = playlistRound == 1, request = query, generation = accountSnapshot
         let keyword = query, settings = preferences.playlists
-        playlistToken = own; playlistsLoading = true; playlistsCancelled = false
-        playlistTask = Task { [weak self] in
+        playlistsLoading = true; playlistsCancelled = false
+        var work: Task<Void, Never>?
+        work = Task { [weak self] in
             guard let self else { return }
+            let active = work
             await withTaskGroup(of: Void.self) { group in
                 for platform in platforms {
                     group.addTask { @MainActor in
                         await self.readPlaylistPlatform(platform, keyword: keyword, settings: settings,
-                            request: request, generation: generation, token: own, first: first)
+                            request: request, generation: generation, work: active, first: first)
                     }
                 }
             }
-            guard self.accepts(request, generation), self.playlistToken == own else { return }
+            guard self.accepts(request, generation), self.playlistTask == work && !self.playlistsCancelled else { return }
             self.publishPlaylists(first: first)
             self.playlistsLoading = false; self.playlistTask = nil
         }
+        playlistTask = work
     }
     private func readPlaylistPlatform(_ platform: MusicPublicBrowsePlatform, keyword: String,
-        settings: MusicSearchPreferences.Kind, request: UUID, generation: UUID, token: UUID, first: Bool) async {
-        guard accepts(request, generation), playlistToken == token, let start = playlistStates[platform]?.next else { return }
+        settings: MusicSearchPreferences.Kind, request: String, generation: [MusicAccountPlatform: MusicAccountSnapshot], work: Task<Void, Never>?, first: Bool) async {
+        guard accepts(request, generation), playlistTask == work, let start = playlistStates[platform]?.next else { return }
         playlistStates[platform]?.error = nil; playlistStates[platform]?.diagnosticID = nil
         let trace = MusicRequestTrace(.playlist, platform: platform)
         trace.record(.started)
@@ -365,34 +465,32 @@ public struct MusicSearchPlatformFailure: Sendable, Identifiable {
         do {
             try await MusicSearchRoundReader.read(platform: platform, start: start,
                 pages: settings.pages, concurrency: settings.concurrency, load: { range in
-                    guard self.accepts(request, generation), self.playlistToken == token else { throw MusicServiceError.cancelled }
+                    guard self.accepts(request, generation), self.playlistTask == work else { throw MusicServiceError.cancelled }
                     let key = CacheKey(kind: .playlists, platform: platform, query: keyword, request: range)
                     let cached = try await cache.value(for: key, lifetime: TimeInterval(settings.cacheMinutes) * 60,
                         observe: { trace.record($0 == .hit ? .cacheHit : $0 == .miss ? .cacheMiss : .coalesced) }) { [weak self] in
                         guard let owner = await self?.owner else { throw MusicServiceError.closed }
                         let value = try await MusicRequestTrace.$current.withValue(trace) {
-                            try await MusicOperationDeadline.run(seconds: 25) {
-                                try await owner.searchPlaylistPage(platform: platform, query: keyword, page: range.page, limit: range.limit)
-                            }
+                            try await owner.searchPlaylistPage(platform: platform, query: keyword, page: range.page, limit: range.limit)
                         }
                         return .playlists(value)
                     }
                     guard case .playlists(let value) = cached else { throw MusicServiceError.invalidResponse }
                     return value
                 }, accept: { range, result in
-                    guard self.accepts(request, generation), self.playlistToken == token else { throw MusicServiceError.cancelled }
+                    guard self.accepts(request, generation), self.playlistTask == work else { throw MusicServiceError.cancelled }
                     self.acceptPlaylist(result, platform: platform, range: range, first: first)
                     return result.nextPage
                 })
             trace.record(.completed)
         } catch {
             trace.failed(error)
-            guard accepts(request, generation), playlistToken == token else { return }
+            guard accepts(request, generation), playlistTask == work else { return }
             let failure = MusicServiceError.sanitized(error)
             playlistStates[platform]?.error = failure == .cancelled ? nil : failure
             playlistStates[platform]?.diagnosticID = failure == .cancelled ? nil : trace.logicalID
         }
-        if accepts(request, generation), playlistToken == token { playlistsLoaded = true }
+        if accepts(request, generation), playlistTask == work { playlistsLoaded = true }
     }
     private func acceptPlaylist(_ page: MusicPlaylistSearchPage, platform: MusicPublicBrowsePlatform,
                                 range: MusicSearchPagination.Request, first: Bool) {
@@ -407,8 +505,8 @@ public struct MusicSearchPlatformFailure: Sendable, Identifiable {
         playlistStates[platform] = state; playlistsLoaded = true
         if first { publishPlaylists(first: true) }
     }
-    private func accepts(_ request: UUID, _ generation: UUID) -> Bool {
-        !Task.isCancelled && usable && requestID == request && access == generation
+    private func accepts(_ request: String, _ generation: [MusicAccountPlatform: MusicAccountSnapshot]) -> Bool {
+        !Task.isCancelled && usable && query == request && accountSnapshot == generation && owner?.accountSnapshots == generation
     }
     private func publishSongs(first: Bool) {
         let batches = preferences.songPlatforms.map {
@@ -419,7 +517,7 @@ public struct MusicSearchPlatformFailure: Sendable, Identifiable {
         songs = first ? MusicSearchFusion.songs(batches, platformOrder: preferences.songPlatforms)
             : MusicSearchFusion.appendSongs(displayed: songs, adding: batches, platformOrder: preferences.songPlatforms)
         for platform in preferences.songPlatforms { songStates[platform]?.roundItems = [] }
-        if owner?.service != nil {
+        if owner?.songRepository != nil {
             songProjectionTask?.cancel()
             songProjectionTask = Task { [weak self] in await self?.refreshSongProjections() }
         }
@@ -441,6 +539,6 @@ public struct MusicSearchPlatformFailure: Sendable, Identifiable {
             playlistStates[platform]?.error.map { .init(platform: platform, error: $0, diagnosticID: playlistStates[platform]?.diagnosticID) }
         }
     }
-    deinit { songTask?.cancel(); playlistTask?.cancel(); songObservation?.cancel(); songProjectionTask?.cancel() }
+    deinit { songObservation?.cancel(); songProjectionTask?.cancel() }
 }
 #endif

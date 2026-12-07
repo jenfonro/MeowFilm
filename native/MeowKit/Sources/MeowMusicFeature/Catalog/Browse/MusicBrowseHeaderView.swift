@@ -1,4 +1,7 @@
 #if os(iOS)
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
 import UIKit
 import MeowUI
 
@@ -58,16 +61,9 @@ final class MusicBrowseHeader: UICollectionReusableView {
         choiceAction = nil
         choices.menu = nil
         tabIDs.removeAll()
-        cancelPendingAvatarLoads()
+
     }
 
-    func cancelPendingAvatarLoads() {
-        for avatar in avatars { avatar.cancelPendingArtworkLoad() }
-    }
-
-    func resumePendingAvatarLoads() {
-        for avatar in avatars where !avatar.isHidden { avatar.resumePendingLoadIfNeeded() }
-    }
 
     func configure(section: MusicPublicBrowseSection,
                    theme: PageTheme, images: MusicArtworkImages, showsSectionPlayback: Bool = true, onPlay: @escaping () -> Void,
@@ -90,7 +86,6 @@ final class MusicBrowseHeader: UICollectionReusableView {
         for (index, avatar) in avatars.enumerated() {
             avatar.isHidden = index >= section.avatars.count
             if !avatar.isHidden { avatar.load(section.avatars[index], images: images); avatar.layer.cornerRadius = 12.5 }
-            else { avatar.cancelPendingArtworkLoad() }
         }
         play.tintColor = UIColor(theme.ink); choices.tintColor = UIColor(theme.ink)
         let actions: [UIMenuElement] = section.filters.map { filter in

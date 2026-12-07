@@ -1,4 +1,7 @@
 #if os(iOS) || os(macOS)
+import MeowUI
+import MeowMusicNativeService
+import MeowMusicPlatform
 import Foundation
 import MeowContracts
 import MeowPlayback
@@ -10,12 +13,12 @@ extension MusicViewModel {
     public func performPrimaryPlayback(presentation: MusicMiniPlayerPresentation?,
                                        operation: @escaping @MainActor () async throws -> Void) async throws {
         guard let presentation else { try await operation(); return }
-        let epoch = lifecycle, intent = presentation.beginHomePlayback()
+        let account = accountSnapshots, intent = presentation.beginHomePlayback()
         if let old = primaryPlayback { old.presentation.cancelHomePlayback(old.intent) }
         primaryPlayback = (intent, presentation, nil)
         do {
             try await MusicPrimaryPlaybackContext.$intent.withValue(intent) { try await operation() }
-            try check(epoch)
+            try checkAccess(account)
             guard primaryPlayback?.intent == intent else { return }
             if primaryPlayback?.receipt == nil {
                 presentation.cancelHomePlayback(intent); primaryPlayback = nil
@@ -74,27 +77,27 @@ extension MusicViewModel {
 
     public func openAccountQueue(platform: MusicAccountPlatform, kind: MusicAccountQueueKind,
                                  title: String) async throws -> MusicRemoteQueueSource {
-        let epoch = try enter()
-        let service = try requireService()
-        let source = try await service.openAccountQueue(platform: platform, kind: kind, title: title)
-        do { try check(epoch); return source }
+        let account = try requireOpen()
+        let queueService = try requireQueue()
+        let source = try await queueService.openAccountQueue(platform: platform, kind: kind, title: title)
+        do { try checkAccess(account); return source }
         catch { source.revoke(); await source.close(); throw error }
     }
     public func openHomeActionQueue(_ action: MusicHomeAction, title: String) async throws -> MusicRemoteQueueSource {
-        let epoch = try enter()
-        let service = try requireService()
-        let source = try await service.openHomeActionQueue(action, title: title)
-        do { try check(epoch); return source }
+        let account = try requireOpen()
+        let queueService = try requireQueue()
+        let source = try await queueService.openHomeActionQueue(action, title: title)
+        do { try checkAccess(account); return source }
         catch { source.revoke(); await source.close(); throw error }
     }
     public func playHomeAction(_ requested: MusicHomeAction, title: String, forceReload: Bool = false) async throws {
-        let epoch = try enter(), account = searchAccessGeneration, selection = selectionID
+        let account = try requireOpen(), selection = selectionIdentity
         let action: MusicHomeAction
-        if !forceReload, case .fm(.default, "", nil) = requested, let service {
-            action = try await service.rememberedFM()
+        if !forceReload, case .fm(.default, "", nil) = requested, let queueService {
+            action = try await queueService.rememberedFM()
         } else { action = requested }
-        try check(epoch)
-        guard searchAccessGeneration == account, selectionID == selection else { throw MusicServiceError.cancelled }
+        try checkAccess(account)
+        guard accountSnapshots == account, selectionIdentity == selection else { throw MusicServiceError.cancelled }
         switch action {
         case .similar(let ids, let name):
             try await performSimilarMode { try await $0.startSimilarMode(.songRoaming(sourceIDs: ids, sourceName: name)) }
@@ -117,57 +120,57 @@ extension MusicViewModel {
         }
         let source = try await openHomeActionQueue(action, title: title)
         defer { releaseRemoteQueueSource(source) }
-        try check(epoch)
-        guard searchAccessGeneration == account, selectionID == selection else { throw MusicServiceError.cancelled }
+        try checkAccess(account)
+        guard accountSnapshots == account, selectionIdentity == selection else { throw MusicServiceError.cancelled }
         let first = try await remoteQueuePage(source, cursor: nil)
-        try check(epoch)
-        guard searchAccessGeneration == account, selectionID == selection else { throw MusicServiceError.cancelled }
+        try checkAccess(account)
+        guard accountSnapshots == account, selectionIdentity == selection else { throw MusicServiceError.cancelled }
         guard !first.items.isEmpty else { throw MusicServiceError.notFound }
         try await prepareRemoteQueue(source, start: .init(index: 0))
-        try check(epoch)
-        guard searchAccessGeneration == account else { throw MusicServiceError.cancelled }
+        try checkAccess(account)
+        guard accountSnapshots == account else { throw MusicServiceError.cancelled }
         if recommendations.fmSource?.id == source.id, source.authorization.isActive { playbackState.activeHomeFM = action }
     }
     public func remoteQueuePage(_ source: MusicRemoteQueueSource, cursor: String?) async throws -> MusicBrowsePage {
-        let epoch = try enter()
-        let service = try requireService()
-        let page = try await service.remoteQueuePage(source, cursor: cursor)
-        try check(epoch); try source.authorization.check(); return page
+        let account = try requireOpen()
+        let queueService = try requireQueue()
+        let page = try await queueService.remoteQueuePage(source, cursor: cursor)
+        try checkAccess(account); try source.authorization.check(); return page
     }
     public func filteredRemoteQueue(_ source: MusicRemoteQueueSource, query: String) async throws -> MusicRemoteQueueSource {
-        let epoch = try enter()
-        let service = try requireService()
+        let account = try requireOpen()
+        let queueService = try requireQueue()
         let intent = MusicQueueAuthorization()
         defer { intent.revoke() }
         let filtered = try await withTaskCancellationHandler {
-            try await service.filteredRemoteQueue(source: source, query: query, intent: intent)
+            try await requireCollections().filteredRemoteQueue(source: source, query: query, intent: intent)
         } onCancel: { intent.revoke() }
-        do { try check(epoch); try intent.check(); return filtered }
+        do { try checkAccess(account); try intent.check(); return filtered }
         catch { filtered.revoke(); await filtered.close(); throw error }
     }
     public func saveRemoteCollection(_ source: MusicRemoteQueueSource, name: String) async throws {
-        let epoch = try enter()
-        let service = try requireService()
+        let account = try requireOpen()
+        let queueService = try requireQueue()
         let intent = MusicQueueAuthorization()
         defer { intent.revoke() }
         _ = try await withTaskCancellationHandler {
-            try await service.saveRemoteCollection(source: source, name: name, intent: intent)
+            try await requireCollections().saveRemoteCollection(source: source, name: name, intent: intent)
         } onCancel: { intent.revoke() }
-        try check(epoch); try intent.check()
-        let next = try await service.collections()
-        try check(epoch); publishCollections(next)
+        try checkAccess(account); try intent.check()
+        let next = try await requireCollections().collections()
+        try checkAccess(account); publishCollections(next)
     }
     /// Search owns its selected query/platform/page order. Rehydrate that exact
     /// selection once, commit once, and carry the same page intent into playback.
     public func playSearchBatch(_ batch: MusicSearchBatchRequest) async {
-        await playPreparedQueue { service, revision, intent in
-            try await service.replaceSearchBatch(batch, expectedRevision: revision, intent: intent)
+        await playPreparedQueue { queueService, revision, intent in
+            try await queueService.replaceSearchBatch(batch, expectedRevision: revision, intent: intent)
         }
     }
     public func playDisplayed(_ tracks: [MusicRemoteTrack], index: Int,
                               origin: MusicDisplayedQueueOrigin) async {
-        await playPreparedQueue { service, revision, intent in
-            try await service.replaceDisplayedQueue(tracks, index: index, origin: origin,
+        await playPreparedQueue { queueService, revision, intent in
+            try await queueService.replaceDisplayedQueue(tracks, index: index, origin: origin,
                 expectedRevision: revision, intent: intent)
         }
     }
@@ -175,20 +178,20 @@ extension MusicViewModel {
         await playDisplayed([row.track], index: 0, origin: .history(date: row.date))
     }
     func playPreparedQueue(_ prepare: @escaping @Sendable
-        (NativeMusicService, Int, MusicQueueAuthorization) async throws -> MusicPlaybackState) async {
+        (MusicQueueService, Int, MusicQueueAuthorization) async throws -> MusicPlaybackState) async {
         cancelRemoteQueuePreparation(); cancelFMNavigation()
-        let own: UUID
-        do { own = try enter() } catch { return }
+        let own: [MusicAccountPlatform: MusicAccountSnapshot]
+        do { own = try requireOpen() } catch { return }
         guard !isChangingQueue, !isNavigating, !isChangingSimilarMode, !isChangingQueueRecommendations,
-              let service else {
-            report(MusicServiceError.busy, epoch: own); return
+              let queueService else {
+            report(MusicServiceError.busy, account: own); return
         }
-        let request = UUID(), intent = MusicQueueAuthorization(), selection = selectionID
-        recommendations.remoteQueueRequest = request; recommendations.remoteQueueIntent = intent
+        let intent = MusicQueueAuthorization(), selection = selectionIdentity
+        recommendations.remoteQueueIntent = intent
         playbackState.isPreparingRemoteQueue = true; playbackState.isChangingQueue = true
         defer {
             intent.revoke()
-            if recommendations.remoteQueueRequest == request {
+            if recommendations.remoteQueueIntent === intent {
                 recommendations.remoteQueueTask = nil
                 recommendations.remoteQueueIntent = nil
                 recommendations.remoteQueueSourceID = nil
@@ -197,47 +200,46 @@ extension MusicViewModel {
             }
         }
         do {
-            await service.pauseSimilarNavigation()
-            await flushPlaybackFacts(); try check(own); try intent.check()
-            let before = try await service.state()
-            try check(own); try intent.check()
-            guard selection == selectionID, request == recommendations.remoteQueueRequest else { throw MusicServiceError.staleResult }
+            await queueService.pauseSimilarNavigation()
+            await flushPlaybackFacts(); try checkAccess(own); try intent.check()
+            let before = try await queueService.state()
+            try checkAccess(own); try intent.check()
+            guard selection == selectionIdentity, recommendations.remoteQueueIntent === intent else { throw MusicServiceError.staleResult }
             let task = Task {
-                try await prepare(service, before.revision, intent)
+                try await prepare(queueService, before.revision, intent)
             }
             recommendations.remoteQueueTask = task
             let next = try await withTaskCancellationHandler { try await task.value } onCancel: {
                 intent.revoke(); task.cancel()
             }
-            try check(own); try intent.check()
-            guard selection == selectionID, request == recommendations.remoteQueueRequest else { throw MusicServiceError.staleResult }
+            try checkAccess(own); try intent.check()
+            guard selection == selectionIdentity, recommendations.remoteQueueIntent === intent else { throw MusicServiceError.staleResult }
             recommendations.remoteQueueTask = nil; stopFM()
             invalidateSelection(stopMedia: true, reason: .ui, preservingQueueIntent: intent)
             playbackState.state = next; notices.queueNotice = nil
-            try await refreshQueue(service, epoch: own, selection: selectionID)
+            try await refreshQueue(queueService, account: own, selection: selectionIdentity)
             try intent.check()
             await prepareCurrent(forceSelection: false, automatic: false,
                                  admission: QueuePlaybackAdmission(source: nil, intent: intent))
         } catch {
-            if recommendations.remoteQueueRequest == request { report(error, epoch: own) }
+            if recommendations.remoteQueueIntent === intent { report(error, account: own) }
         }
     }
     /// Public playlist/album consumers use the same complete-snapshot path.
     /// Only this explicit action commits a queue; page reads are side-effect free.
     public func playRemoteQueue(_ source: MusicRemoteQueueSource, start: MusicRemoteQueueStart) async {
-        let epoch = lifecycle
+        let account = accountSnapshots
         do { try await prepareRemoteQueue(source, start: start) }
-        catch { report(error, epoch: epoch) }
+        catch { report(error, account: account) }
     }
     func prepareRemoteQueue(_ source: MusicRemoteQueueSource, start: MusicRemoteQueueStart) async throws {
         cancelRemoteQueuePreparation(); cancelFMNavigation()
-        let epoch = try enter()
+        let account = try requireOpen()
         guard !isChangingQueue, !isNavigating, !isChangingSimilarMode, !isChangingQueueRecommendations,
-              let service else {
+              let queueService else {
             throw MusicServiceError.busy
         }
-        let request = UUID(), intent = MusicQueueAuthorization(), selection = selectionID
-        recommendations.remoteQueueRequest = request
+        let intent = MusicQueueAuthorization(), selection = selectionIdentity
         recommendations.remoteQueueIntent = intent
         recommendations.remoteQueueSourceID = source.id
         recommendations.remoteQueueIsFM = source.context.kind == .fm
@@ -245,7 +247,7 @@ extension MusicViewModel {
         playbackState.isPreparingRemoteQueue = true; playbackState.isChangingQueue = true
         defer {
             intent.revoke()
-            if recommendations.remoteQueueRequest == request {
+            if recommendations.remoteQueueIntent === intent {
                 recommendations.remoteQueueTask = nil
                 recommendations.remoteQueueIntent = nil
                 recommendations.remoteQueueSourceID = nil
@@ -255,34 +257,34 @@ extension MusicViewModel {
             }
         }
         do {
-            await flushPlaybackFacts(); try check(epoch); try intent.check(); try source.authorization.check()
-            let before = try await service.state()
-            try check(epoch); try intent.check()
-            guard selection == selectionID, request == recommendations.remoteQueueRequest else { throw MusicServiceError.staleResult }
+            await flushPlaybackFacts(); try checkAccess(account); try intent.check(); try source.authorization.check()
+            let before = try await queueService.state()
+            try checkAccess(account); try intent.check()
+            guard selection == selectionIdentity, recommendations.remoteQueueIntent === intent else { throw MusicServiceError.staleResult }
             let task = Task {
-                try await service.replaceRemoteQueue(source, start: start,
+                try await queueService.replaceRemoteQueue(source, start: start,
                     expectedRevision: before.revision, intent: intent)
             }
             recommendations.remoteQueueTask = task
             let next = try await withTaskCancellationHandler { try await task.value } onCancel: { intent.revoke(); task.cancel() }
-            try check(epoch); try intent.check(); try source.authorization.check()
-            guard selection == selectionID, request == recommendations.remoteQueueRequest else { throw MusicServiceError.staleResult }
+            try checkAccess(account); try intent.check(); try source.authorization.check()
+            guard selection == selectionIdentity, recommendations.remoteQueueIntent === intent else { throw MusicServiceError.staleResult }
             // Keep this admission through queue refresh and audio resolution.
             // A committed queue is not permission for a late page callback to
             // sound after departure/cancellation/account revocation.
             recommendations.remoteQueueTask = nil
             if source.context.kind == .fm { activateFM(source) } else { stopFM() }
             invalidateSelection(stopMedia: true, reason: .ui, preservingQueueIntent: intent)
-            let committedSelection = selectionID
+            let committedSelection = selectionIdentity
             let admission = QueuePlaybackAdmission(source: source, intent: intent)
-            playbackState.state = next; try await refreshQueue(service, epoch: epoch, selection: committedSelection)
+            playbackState.state = next; try await refreshQueue(queueService, account: account, selection: committedSelection)
             notices.queueNotice = source.context.availabilityNotice
             try admission.check()
             if source.context.kind != .fm || recommendations.fmShouldPlay {
                 await prepareCurrent(forceSelection: false, automatic: false, admission: admission)
             } else { playbackState.phase = .paused }
         } catch {
-            guard recommendations.remoteQueueRequest == request else { throw MusicServiceError.cancelled }
+            guard recommendations.remoteQueueIntent === intent else { throw MusicServiceError.cancelled }
             throw error
         }
     }
@@ -294,7 +296,6 @@ extension MusicViewModel {
         recommendations.remoteQueueTask?.cancel(); recommendations.remoteQueueTask = nil
         recommendations.remoteQueueSourceID = nil
         recommendations.remoteQueueIsFM = false
-        recommendations.remoteQueueRequest = UUID()
         playbackState.isPreparingRemoteQueue = false
         if wasPreparing { playbackState.isChangingQueue = false }
     }
@@ -340,13 +341,13 @@ extension MusicViewModel {
         guard recommendations.fmAdvanceIntent != nil else { return }
         recommendations.fmAdvanceIntent?.revoke(); recommendations.fmAdvanceIntent = nil
         navigationTask?.cancel(); navigationTask = nil
-        navigationID = UUID(); playbackState.isNavigating = false; playbackState.isChangingQueue = false
+        playbackState.isNavigating = false; playbackState.isChangingQueue = false
     }
     func retirePlaybackNavigation() {
-        let ownsQueue = navigationQueueID == navigationID
+        let ownsQueue = navigationQueueTask == navigationTask
         navigationTask?.cancel(); navigationTask = nil
-        navigationID = UUID(); playbackState.isNavigating = false
-        if ownsQueue { navigationQueueID = nil; playbackState.isChangingQueue = false }
+        playbackState.isNavigating = false
+        if ownsQueue { navigationQueueTask = nil; playbackState.isChangingQueue = false }
         // Keep selection/fact delivery intact: an exit still owns its history,
         // but neither an old queue acknowledgement nor an ended fact may play.
     }
@@ -355,21 +356,20 @@ extension MusicViewModel {
     public func previous() async { await advance(.previous, reason: .manual) }
     func advance(_ direction: MusicDirection, reason: MusicAdvanceReason,
                          onSelection: (@MainActor (MusicQueueEntry) -> Void)? = nil) async {
-        let epoch: UUID
-        do { epoch = try enter() } catch { return }
+        let account: [MusicAccountPlatform: MusicAccountSnapshot]
+        do { account = try requireOpen() } catch { return }
         guard !isChangingQueue, !isChangingSimilarMode, !isChangingQueueRecommendations else { return }
-        let account = searchAccessGeneration
         playbackState.isChangingQueue = true
-        let navigation = navigationID
-        navigationQueueID = navigation
+        let navigation = navigationTask
+        navigationQueueTask = navigation
         defer {
-            if navigationQueueID == navigation { navigationQueueID = nil }
-            if lifecycle == epoch, navigationID == navigation {
+            if navigationQueueTask == navigation { navigationQueueTask = nil }
+            if accountSnapshots == account, navigationTask == navigation {
                 playbackState.isChangingQueue = false
                 requestRecommendationRefresh()
             }
         }
-        let token = selectionID
+        let token = selectionIdentity
         let fm = recommendations.fmSource
         let intent = MusicQueueAuthorization()
         if fm == nil { navigationPlaybackIntent = intent }
@@ -380,30 +380,30 @@ extension MusicViewModel {
             if recommendations.fmAdvanceIntent === intent { recommendations.fmAdvanceIntent = nil }
         }
         do {
-            await flushPlaybackFacts(); try check(epoch)
-            guard navigationID == navigation, searchAccessGeneration == account else { return }
-            let service = try requireService(), before = try await service.state()
-            try check(epoch)
-            guard navigationID == navigation, token == selectionID, searchAccessGeneration == account else { return }
+            await flushPlaybackFacts(); try checkAccess(account)
+            guard navigationTask == navigation, accountSnapshots == account else { return }
+            let queueService = try requireQueue(), before = try await queueService.state()
+            try checkAccess(account)
+            guard navigationTask == navigation, token == selectionIdentity, accountSnapshots == account else { return }
             let result: MusicAdvanceResult
             if let fm {
-                result = try await service.advanceFM(fm, direction: direction, reason: reason,
+                result = try await queueService.advanceFM(fm, direction: direction, reason: reason,
                     expectedRevision: before.revision, intent: intent)
                 try intent.check(); try fm.authorization.check()
                 guard recommendations.fmSource?.id == fm.id else { throw MusicServiceError.staleResult }
             } else {
-                result = try await service.advance(direction, reason: reason, expectedRevision: before.revision)
+                result = try await queueService.advance(direction, reason: reason, expectedRevision: before.revision)
             }
-            try check(epoch)
-            guard navigationID == navigation, token == selectionID, searchAccessGeneration == account else { return }
+            try checkAccess(account)
+            guard navigationTask == navigation, token == selectionIdentity, accountSnapshots == account else { return }
             if result.selectedId != nil {
                 invalidateSelection(stopMedia: true, reason: reason == .ended ? .playend : .ui,
                                     preservingQueueIntent: intent)
             }
-            let committedSelection = selectionID
+            let committedSelection = selectionIdentity
             let admission = QueuePlaybackAdmission(source: fm, intent: intent)
-            playbackState.state = result.state; try await refreshQueue(service, epoch: epoch, selection: committedSelection)
-            guard navigationID == navigation, searchAccessGeneration == account else { return }
+            playbackState.state = result.state; try await refreshQueue(queueService, account: account, selection: committedSelection)
+            guard navigationTask == navigation, accountSnapshots == account else { return }
             try fm?.authorization.check()
             if let selected = result.selectedId, let entry = current, entry.id == selected {
                 // A visual transition receives the actual committed occurrence,
@@ -415,7 +415,7 @@ extension MusicViewModel {
             }
             else if result.selectedId != nil { playbackState.phase = .paused }
         } catch {
-            if navigationID == navigation, searchAccessGeneration == account { report(error, epoch: epoch) }
+            if navigationTask == navigation, accountSnapshots == account { report(error, account: account) }
         }
     }
     /// Synchronous admission for the product's system-command closures.
@@ -435,11 +435,11 @@ extension MusicViewModel {
                            onCompletion: (@MainActor () -> Void)? = nil) -> Bool {
         guard direction == .next ? canNext : canPrevious else { return false }
         if reason == .manual { cancelPlayPauseCommands() }
-        let token = UUID(); navigationID = token; playbackState.isNavigating = true
+        playbackState.isNavigating = true
         navigationTask = Task { [weak self] in
-            guard let self, !Task.isCancelled, self.navigationID == token else { return }
+            guard let self, !Task.isCancelled, !self.isClosed, !self.isClosing else { return }
             await self.advance(direction, reason: reason, onSelection: onSelection)
-            if self.navigationID == token {
+            if !Task.isCancelled {
                 self.navigationTask = nil; playbackState.isNavigating = false
                 self.requestRecommendationRefresh()
             }

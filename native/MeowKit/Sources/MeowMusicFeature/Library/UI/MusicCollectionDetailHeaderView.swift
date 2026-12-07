@@ -1,4 +1,7 @@
 #if os(iOS)
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
 import UIKit
 import MeowUI
 
@@ -66,7 +69,7 @@ final class MusicCollectionDetailActionBar: UIView {
     /// The pinned bar paints the same window-projected canvas as the page.
     func updateBackgroundPosition() {
         background.setNeedsLayout()
-        background.layoutIfNeeded()
+
     }
 
     func applyTheme(_ theme: PageTheme) {
@@ -90,7 +93,7 @@ final class MusicCollectionDetailActionBar: UIView {
             CGRect(x: width - 16 - 44, y: 9, width: 44, height: 44)
         searchField.frame = searchVisible ?
             CGRect(x: 16, y: Self.actionHeight + 6, width: max(0, width - 32), height: 40) : .zero
-        background.layoutIfNeeded()
+
     }
 }
 
@@ -306,13 +309,6 @@ final class MusicCollectionDetailHeaderView: UIView, UITextFieldDelegate {
         actionBar.applyTheme(theme)
     }
 
-    func cancelPendingArtworkLoad() {
-        artwork.cancelPendingArtworkLoad()
-    }
-
-    func resumePendingArtworkLoad() {
-        artwork.resumePendingLoadIfNeeded()
-    }
 
     override func layoutSubviews() {
         super.layoutSubviews()

@@ -1,7 +1,10 @@
 #if os(iOS)
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
+import MeowUI
 import Foundation
 import Combine
-import MeowStorage
 
 private final class MusicAccountExportStagingFile {
     let directory: URL
@@ -17,11 +20,10 @@ private final class MusicAccountExportStagingFile {
 final class MusicAccountTransferState: ObservableObject {
     @Published private(set) var busy = false
     @Published private(set) var summary: MusicAccountImportSummary?
-    let service: NativeMusicAccountService?
+    let service: MusicAccountTransferService?
+    private let tempRoot: URL
     private let owner: MusicViewModel
     private var active = false
-    private var operation = UUID()
-    var selectionID: UUID { operation }
     private var task: Task<Void, Never>?
     private(set) var plan: MusicAccountImportPlan?
     private var committing = false
@@ -30,9 +32,10 @@ final class MusicAccountTransferState: ObservableObject {
     var exported: ((URL) -> Void)?
     var result: ((String) -> Void)?
 
-    init(owner: MusicViewModel) {
+    init(owner: MusicViewModel, tempRoot: URL) {
         self.owner = owner
-        service = owner.accounts
+        service = owner.accountTransfers
+        self.tempRoot = tempRoot
     }
     var canTransfer: Bool { active && !owner.isClosed && service != nil }
     func start() { active = true }
@@ -40,81 +43,93 @@ final class MusicAccountTransferState: ObservableObject {
         guard active, owner.isClosed else { return }
         selectionCancelled()
     }
-    private func current(_ id: UUID) -> Bool {
-        canTransfer && operation == id && !Task.isCancelled
+    private func current(_ account: [MusicAccountPlatform: MusicAccountSnapshot]) -> Bool {
+        canTransfer && owner.accountSnapshots == account && busy && !Task.isCancelled
     }
     func beginSelection() -> Bool {
         guard canTransfer, !busy else { return false }
-        busy = true; summary = nil; operation = UUID()
+        busy = true; summary = nil
         return true
     }
     func importFile(_ url: URL) {
         guard busy, let service else { return }
-        let id = operation
-        task = Task { [weak self] in
+        let account = owner.accountSnapshots
+        var work: Task<Void, Never>?
+        work = Task { [weak self] in
             guard let self else { return }
             do {
                 let bytes = try await ImportedFileReader.read(url)
-                guard current(id) else { return }
-                let next = try await service.prepareAccountImport(MusicAccountFilePayload(fileData: bytes))
-                guard current(id) else { next.cancel(); await service.discardAccountImport(next); return }
+                guard current(account), task == work else { return }
+                let next = try await service.prepareAccountImport(bytes)
+                guard current(account), task == work else { return }
                 plan = next
                 if next.conflicts.isEmpty { commit(.overwrite) }
                 else { confirm?(next) }
             } catch {
-                guard current(id) else { return }
+                guard current(account), task == work else { return }
                 busy = false; result?(Self.message(error))
             }
         }
+        task = work
     }
-    func commit(_ policy: MusicAccountImportPolicy) {
+    func commit(_ policy: MusicAccountConflictResolution) {
         guard let plan, let service, !committing else { return }
         committing = true
-        let id = operation
-        task = Task { [weak self] in
-            guard let self, current(id) else { return }
-            let report = await service.importAccounts(plan, policy: policy)
-            guard current(id) else { return }
+        let account = owner.accountSnapshots
+        var work: Task<Void, Never>?
+        work = Task { [weak self] in
+            guard let self, current(account), task == work else { return }
+            let report: MusicAccountImportSummary
+            do {
+                let receipt = try await service.executeAccountImport(plan, resolution: policy)
+                var summary = MusicAccountImportSummary()
+                summary.imported = receipt.imported; summary.skipped = receipt.skipped
+                report = summary
+            } catch {
+                guard current(account), task == work else { return }
+                committing = false; busy = false; result?(Self.message(error)); return
+            }
+            guard current(account), task == work else { return }
             self.plan = nil; committing = false; busy = false; summary = report
             result?(report.message)
         }
+        task = work
     }
     func exportFile() {
         guard beginSelection(), let service else { return }
-        let id = operation
-        task = Task { [weak self] in
+        let account = owner.accountSnapshots
+        var work: Task<Void, Never>?
+        work = Task { [weak self] in
             guard let self else { return }
             do {
-                let payload = try await service.exportAccountFile()
-                guard current(id) else { return }
+                let payload = try await service.exportAccountDocument()
+                guard current(account), task == work else { return }
                 let url = try makeTemporaryFile(payload)
-                guard current(id) else { cleanupExport(); return }
+                guard current(account), task == work else { cleanupExport(); return }
                 exported?(url)
             } catch {
-                guard current(id) else { return }
+                guard current(account), task == work else { return }
                 cleanupExport(); busy = false; result?(Self.message(error))
             }
         }
+        task = work
     }
-    private func makeTemporaryFile(_ payload: MusicAccountFilePayload) throws -> URL {
+    private func makeTemporaryFile(_ payload: Data) throws -> URL {
         cleanupExport()
         guard stagingFile == nil else { throw MusicAccountTransferError.fileOperation }
-        let root = AppTempDirectory.rootURL()
+        let root = tempRoot
         let directory = root.appendingPathComponent("music-account-export-" + UUID().uuidString, isDirectory: true)
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                 attributes: [.protectionKey: FileProtectionType.complete])
             stagingFile = MusicAccountExportStagingFile(directory: directory)
             let file = directory.appendingPathComponent("meowfilm-music-accounts.json")
-            try payload.dataForFile().write(to: file, options: [.atomic, .completeFileProtection])
+            try payload.write(to: file, options: [.atomic, .completeFileProtection])
             return file
         } catch { cleanupExport(); throw MusicAccountTransferError.fileOperation }
     }
     func selectionCancelled() {
-        operation = UUID(); task?.cancel(); task = nil
-        if let plan, let service {
-            plan.cancel(); Task { await service.discardAccountImport(plan) }
-        }
+        task = nil
         plan = nil; committing = false; busy = false; summary = nil; cleanupExport()
     }
     func exportFinished() {
@@ -140,7 +155,6 @@ final class MusicAccountTransferState: ObservableObject {
     }
     deinit {
         task?.cancel()
-        plan?.cancel()
     }
 }
 #endif

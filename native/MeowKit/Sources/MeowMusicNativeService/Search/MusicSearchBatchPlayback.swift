@@ -1,7 +1,7 @@
 import Foundation
 import MeowMusicPlatform
 
-extension NativeMusicService {
+extension MusicQueueService {
     public func searchRecording(_ request: MusicSearchBatchRequest) async throws -> MusicRemoteTrack {
         try musicRequire(request.targets.count == 1)
         return try repositoryTrack(song(request.targets[0].track.ref, read()))
@@ -37,7 +37,7 @@ extension NativeMusicService {
                 return stateDTO(state)
             }
         }
-        invalidatePlayback(reason: .ui); similarDidChangeQueue(.replace)
+        await invalidatePlayback(reason: .ui); similarDidChangeQueue(.replace)
         if request.targets.count == 1, platformEnabled("wy"), accounts != nil,
            let current = result.currentId {
             let song = try song(.init(kind: .queue, id: current), read())

@@ -3,16 +3,11 @@ import Foundation
 import MeowMusicPlatform
 
 /// Queued callbacks and owner admission share the same close fence.
-final class MusicSourceSessionLifetime: @unchecked Sendable {
-    private let lock = NSRecursiveLock()
-    private var closed = false
-    func close() { lock.lock(); closed = true; lock.unlock() }
-    func perform<T>(_ operation: () throws -> T) throws -> T {
-        lock.lock(); defer { lock.unlock() }
-        if closed { throw MusicServiceError.closed }
-        return try operation()
-    }
-    func check() throws { try perform {} }
+final class MusicSourceSessionLifetime: Sendable {
+    private let authorization = MusicQueueAuthorization()
+    func close() { authorization.revoke() }
+    func perform<T>(_ operation: () throws -> T) throws -> T { try authorization.perform(operation) }
+    func check() throws { try authorization.check() }
 }
 
 struct MusicSourceInspectionSeed: Sendable {
@@ -20,7 +15,6 @@ struct MusicSourceInspectionSeed: Sendable {
     let song: MusicSongRecord
     let state: MusicPlaybackState
     let playback: MusicPlaybackSettingsState
-    let epoch: UUID
     let lifetime: MusicSourceSessionLifetime
 }
 
@@ -29,24 +23,24 @@ struct MusicSourceInspectionResult: Sendable {
     let option: MusicPlaybackOption
 }
 
-extension NativeMusicService {
+extension MusicSourceResolutionService {
     private static let supportedScriptQualities: Set<String> = [
         "128k", "192k", "320k", "flac", "flac24bit", "master"
     ]
 
     public func inspectSources(for reference: MusicReference) async throws -> MusicNativeSourceInspection {
-        let d = try read()
+        let d = try await queue.domainSnapshot()
         if reference.kind == .queue, d.queue.currentID == reference.id {
             return try await sourceSession(occurrenceID: reference.id, expectedQueueRevision: d.queue.revision)
         }
         let seed = MusicSourceInspectionSeed(ref: reference, song: try song(reference, d),
-            state: stateDTO(d), playback: d.playback, epoch: epoch, lifetime: MusicSourceSessionLifetime())
+            state: stateDTO(d), playback: d.playback, lifetime: MusicSourceSessionLifetime())
         return MusicNativeSourceInspection(owner: self, seed: seed, cached: [], sharedWithPlayback: false)
     }
 
-    func inspectionCheck(_ seed: MusicSourceInspectionSeed) throws {
-        try seed.lifetime.check(); try check(seed.epoch)
-        let d = try read()
+    func inspectionCheck(_ seed: MusicSourceInspectionSeed) async throws {
+        try seed.lifetime.check(); try check()
+        let d = try await queue.domainSnapshot()
         try musicRequire(d.playback.revision == seed.state.settingsRevision, .staleRevision)
         try musicRequire(try song(seed.ref, d).songID == seed.song.songID, .targetChanged)
         if seed.ref.kind == .queue {
@@ -55,24 +49,20 @@ extension NativeMusicService {
         }
     }
 
-    func cancelSourceWork(_ label: String) async {
-        let tasks = operationLabels.filter { $0.value == label }.keys.compactMap { operationTasks[$0] }
-        cancelWork(label)
-        for task in tasks { await task.value }
-    }
+    func drainSourceWork() async { await requests.drain() }
 
     private func sourceDiscoveryScope(seed: MusicSourceInspectionSeed, label: String) async throws -> Set<String> {
-        try inspectionCheck(seed)
+        try await inspectionCheck(seed)
         var result = Set<String>()
         if let accounts {
             let platforms = await accounts.candidatePlatforms()
-            try inspectionCheck(seed)
+            try await inspectionCheck(seed)
             let playback = try read().playback
             result.formUnion(platforms.map(\.rawValue).filter { Self.officialEnabled($0, playback) })
         }
         if let scripts {
             do {
-                let sources = try await work(label: label) { try await scripts.sources() }
+                let sources = try await requests.perform(label: label) { try await scripts.sources() }
                 for source in sources where source.isCandidate {
                     for capability in source.capabilities where capability.actions.contains("musicUrl") {
                         result.insert(capability.siteID)
@@ -83,20 +73,20 @@ extension NativeMusicService {
                 guard MusicSourceFailureClassifier.mayTryAnother(failure) else { throw failure }
             }
         }
-        try inspectionCheck(seed)
+        try await inspectionCheck(seed)
         return result
     }
 
     func inspectionDiscover(_ seed: MusicSourceInspectionSeed, label: String,
                             force: Bool, contentFailed: Set<String> = [], recheckOnly: Bool = false)
         async throws -> (song: MusicSongRecord, searched: Set<String>) {
-        try inspectionCheck(seed)
+        try await inspectionCheck(seed)
         let scope: Set<String>
         if seed.ref.kind == .queue, seed.ref.id == seed.state.currentId {
             scope = try await sourceDiscoveryScope(seed: seed, label: label)
         } else { scope = Set(MusicModel.sites) }
         let state = try await sourceDiscoveryState(seed.song)
-        try inspectionCheck(seed)
+        try await inspectionCheck(seed)
         let cache = state.current(window: MusicSourceDiscoveryWindow.playback)
         let staged = try currentSongMetadata(seed.song)
         let query = staged.title + " " + staged.artist
@@ -126,34 +116,33 @@ extension NativeMusicService {
             for try await value in group { values.append(value) }
             return values
         }
-        try inspectionCheck(seed)
+        try await inspectionCheck(seed)
         return (try currentSongMetadata(staged), Set(observations.map(\.platform)))
     }
 
     private func inspectionSearch(_ seed: MusicSourceInspectionSeed, platform: String,
                                   query: String, label: String) async throws -> MusicNativeTrackPage {
-        try inspectionCheck(seed); try requirePlatform(platform)
+        try await inspectionCheck(seed); try requirePlatform(platform)
         let port = publicPlatforms
         let request = beginSourceDiscoveryObservation(platform: platform, query: query)
         do {
-            let value = try await MusicOperationDeadline.run(seconds: 12) {
-                try await self.work(label: label) {
+            let value = try await requests.perform {
+                try await self.requests.perform(label: label) {
                     try await port.search(platform: platform, query: query, page: 1, limit: 30)
                 }
             }
-            try inspectionCheck(seed)
             let completed = finishSourceDiscoveryObservation(request)
             try await recordSourceDiscovery(seed.song, platform: platform, page: value, observation: completed)
-            try inspectionCheck(seed)
+            try await inspectionCheck(seed)
             return value
         } catch {
-            try inspectionCheck(seed)
+            try await inspectionCheck(seed)
             let failure = MusicServiceError.sanitized(error)
             if ![.cancelled, .closed, .accessUnavailable, .staleAccess, .staleRevision, .targetChanged,
                  .storageFailed, .storageConflict, .corruptStorage].contains(failure) {
                 let completed = finishSourceDiscoveryObservation(request, failure: failure)
                 try await recordSourceDiscovery(seed.song, platform: platform, rows: [], observation: completed)
-                try inspectionCheck(seed)
+                try await inspectionCheck(seed)
             }
             throw failure
         }
@@ -203,9 +192,9 @@ extension NativeMusicService {
 
     func inspectionOptions(_ seed: MusicSourceInspectionSeed, staged: MusicSongRecord, label: String,
                            receive: @escaping @Sendable ([MusicPlaybackOption]) async -> Void) async throws {
-        try inspectionCheck(seed)
+        try await inspectionCheck(seed)
         let excluded = try recordingSourceExclusions(seed.song)
-        try inspectionCheck(seed)
+        try await inspectionCheck(seed)
         let song = try currentSongMetadata(staged)
         let rows = MusicModel.sources(song).filter { platformEnabled($0.platform) && !excluded.contains($0.sourceKey) }
         try await withThrowingTaskGroup(of: [MusicPlaybackOption].self) { group in
@@ -217,7 +206,7 @@ extension NativeMusicService {
                 group.addTask { try await self.inspectionScriptOptions(seed, staged: song, label: label, excluded: excluded) }
             }
             while let options = try await group.next() {
-                try inspectionCheck(seed)
+                try await inspectionCheck(seed)
                 await receive(options)
             }
         }
@@ -225,15 +214,15 @@ extension NativeMusicService {
 
     private func inspectionOption(_ seed: MusicSourceInspectionSeed, source: MusicNativeSource,
                                   label: String) async throws -> [MusicPlaybackOption] {
-        try inspectionCheck(seed)
+        try await inspectionCheck(seed)
         guard let accounts, let platform = MusicAccountPlatform(rawValue: source.platform) else { return [] }
         do {
-            let options = try await MusicOperationDeadline.run(seconds: 8.5) {
-                try await self.work(label: label) {
+            let options = try await requests.perform {
+                try await self.requests.perform(label: label) {
                     try await accounts.nativeOptions(platform: platform, nativeID: source.nativeId, sourceKey: source.sourceKey)
                 }
             }
-            try inspectionCheck(seed)
+            try await inspectionCheck(seed)
             return options.compactMap { value in
                 let qualities = value.qualities
                 if !qualities.isEmpty {
@@ -244,7 +233,7 @@ extension NativeMusicService {
                 return nil
             }
         } catch {
-            try inspectionCheck(seed)
+            try await inspectionCheck(seed)
             let failure = MusicServiceError.sanitized(error)
             guard MusicSourceFailureClassifier.mayTryAnother(failure) ||
                 failure.isAuthenticationFailure || [.verificationRequired, .unavailable].contains(failure) else { throw failure }
@@ -254,17 +243,17 @@ extension NativeMusicService {
 
     private func inspectionScriptOptions(_ seed: MusicSourceInspectionSeed, staged: MusicSongRecord,
                                          label: String, excluded: Set<String>) async throws -> [MusicPlaybackOption] {
-        try inspectionCheck(seed)
+        try await inspectionCheck(seed)
         guard let scripts else { return [] }
         do {
-            let snapshots = try await MusicOperationDeadline.run(seconds: 8.5) {
-                try await self.work(label: label) { try await scripts.sources() }
+            let snapshots = try await requests.perform {
+                try await self.requests.perform(label: label) { try await scripts.sources() }
             }
-            try inspectionCheck(seed)
+            try await inspectionCheck(seed)
             return try scriptOptions(song: currentSongMetadata(staged), playback: seed.playback, snapshots: snapshots,
                                      excluded: excluded, manual: true)
         } catch {
-            try inspectionCheck(seed)
+            try await inspectionCheck(seed)
             let failure = MusicServiceError.sanitized(error)
             guard failure == .unavailable || MusicSourceFailureClassifier.mayTryAnother(failure) else { throw failure }
             return []
@@ -273,13 +262,13 @@ extension NativeMusicService {
 
     func inspectionExactOption(_ seed: MusicSourceInspectionSeed, staged: MusicSongRecord,
                                selection: MusicPlaybackSelection, label: String) async throws -> MusicPlaybackOption {
-        try inspectionCheck(seed)
+        try await inspectionCheck(seed)
         let (source, _) = try target(currentSongMetadata(staged), selection.sourceKey)
         try requirePlatform(source.platform)
         try musicRequire(source.platform == selection.siteId, .targetChanged)
         try admitSource(seed.song, selection: selection)
         let excluded = try recordingSourceExclusions(seed.song)
-        try inspectionCheck(seed)
+        try await inspectionCheck(seed)
         try musicRequire(!excluded.contains(source.sourceKey), .sourceUnavailable)
         let values: [MusicPlaybackOption]
         if selection.installationId.hasPrefix("official:") {
@@ -287,10 +276,10 @@ extension NativeMusicService {
             values = try await inspectionOption(seed, source: source, label: label)
         } else {
             guard let scripts else { throw MusicServiceError.sourceUnavailable }
-            let live = try await MusicOperationDeadline.run(seconds: 8.5) {
-                try await self.work(label: label) { try await scripts.source(installationID: selection.installationId) }
+            let live = try await requests.perform {
+                try await self.requests.perform(label: label) { try await scripts.source(installationID: selection.installationId) }
             }
-            try inspectionCheck(seed)
+            try await inspectionCheck(seed)
             values = try scriptOptions(song: currentSongMetadata(staged), playback: seed.playback, snapshots: [live],
                                        excluded: excluded, manual: true)
         }
@@ -310,7 +299,7 @@ extension NativeMusicService {
                            option: MusicPlaybackOption, quality: String, label: String,
                            automaticQuality: Bool = false) async throws -> MusicSourceInspectionResult {
         try await admitRecordingSource(seed.song, sourceKey: option.sourceKey)
-        try inspectionCheck(seed)
+        try await inspectionCheck(seed)
         let (source, _) = try target(currentSongMetadata(staged), option.sourceKey)
         try requirePlatform(source.platform)
         try musicRequire(source.platform == option.siteId, .targetChanged)
@@ -324,22 +313,22 @@ extension NativeMusicService {
                 throw MusicServiceError.sourceUnavailable
             }
             try musicRequire(option.qualities.contains(quality), .sourceUnavailable)
-            audio = try await work(label: label) {
+            audio = try await requests.perform(label: label) {
                 try await accounts.nativeResolve(platform: platform, nativeID: source.nativeId, selection: selection)
             }
         } else {
             guard let scripts else { throw MusicServiceError.sourceUnavailable }
             try musicRequire(option.qualities.contains(quality), .sourceUnavailable)
             let snapshot = try await sourceDeclaration(scripts, installationID: option.installationId, label: label)
-            try inspectionCheck(seed)
+            try await inspectionCheck(seed)
             try inspectionScriptPin(snapshot, option: option, quality: quality)
             let (_, infoRow) = try target(currentSongMetadata(staged), option.sourceKey)
             let infoBytes = try MusicWireCodec.buildMusicInfoData(infoRow, cleanedLocator: true)
             let request = MusicScriptRequest(source: snapshot,
                 siteID: option.siteId, sourceKey: option.sourceKey, quality: quality, musicInfo: infoBytes)
-            let execution = try await work(label: label) { try await scripts.resolve(request: request) }
+            let execution = try await requests.perform(label: label) { try await scripts.resolve(request: request) }
             try executedScript(execution.source, from: snapshot)
-            try inspectionCheck(seed)
+            try await inspectionCheck(seed)
             let live = execution.source
             try inspectionScriptPin(live, option: option, quality: quality)
             audio = execution.value
@@ -347,7 +336,7 @@ extension NativeMusicService {
                 siteId: option.siteId, sourceKey: option.sourceKey, qualities: option.qualities,
                 title: option.title, version: live.version, contentHash: live.contentHash, revisionHash: live.revisionHash)
         }
-        try inspectionCheck(seed)
+        try await inspectionCheck(seed)
         let valid = try media(audio)
         if automaticQuality, let delivery = valid.delivery {
             try musicRequire(!Self.officialQualities([delivery.quality], seed.playback).isEmpty, .invalidMediaCandidate)
@@ -358,7 +347,7 @@ extension NativeMusicService {
     func inspectionAdopt(_ seed: MusicSourceInspectionSeed, staged: MusicSongRecord, option: MusicPlaybackOption,
                          quality: String, occurrenceID: String, expectedRevision: Int,
                          label: String) async throws {
-        try inspectionCheck(seed)
+        try await inspectionCheck(seed)
         try musicRequire(seed.ref.kind == .queue && seed.ref.id == occurrenceID &&
             seed.state.revision == expectedRevision, .targetChanged)
         let (source, _) = try target(staged, option.sourceKey)
@@ -371,28 +360,28 @@ extension NativeMusicService {
             }
         } else {
             guard let scripts else { throw MusicServiceError.sourceUnavailable }
-            let live = try await work(label: label) { try await scripts.source(installationID: option.installationId) }
-            try inspectionCheck(seed)
+            let live = try await requests.perform(label: label) { try await scripts.source(installationID: option.installationId) }
+            try await inspectionCheck(seed)
             try inspectionScriptPin(live, option: option, quality: quality)
         }
         try await admitRecordingSource(seed.song, sourceKey: option.sourceKey)
-        try inspectionCheck(seed)
+        try await inspectionCheck(seed)
     }
 
     func inspectionReject(_ seed: MusicSourceInspectionSeed, sourceKey: String, occurrenceID: String,
                           expectedRevision: Int) async throws -> MusicSourceInspectionSeed {
-        try inspectionCheck(seed)
+        try await inspectionCheck(seed)
         try musicRequire(seed.ref.kind == .queue && seed.ref.id == occurrenceID && seed.state.revision == expectedRevision, .targetChanged)
         try await excludeRecordingSource(seed.song, sourceKey: sourceKey)
-        try inspectionCheck(seed)
+        try await inspectionCheck(seed)
         return seed
     }
 }
 
-extension NativeMusicService {
+extension MusicSourceResolutionService {
     func sourceDeclaration(_ scripts: NativeMusicScriptService, installationID: String,
                            label: String) async throws -> MusicScriptSource {
-        do { return try await work(label: label) { try await scripts.source(installationID: installationID) } }
+        do { return try await requests.perform(label: label) { try await scripts.source(installationID: installationID) } }
         catch MusicServiceError.permissionDenied {
             throw MusicSourceDeclarationFailure(failure: .permissionDenied)
         }

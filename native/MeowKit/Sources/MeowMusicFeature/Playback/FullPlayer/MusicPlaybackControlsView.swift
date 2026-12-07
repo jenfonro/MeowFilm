@@ -1,4 +1,7 @@
 #if os(iOS)
+import MeowContracts
+import MeowMusicNativeService
+import MeowMusicPlatform
 import UIKit
 import Combine
 import MeowUI
@@ -50,7 +53,7 @@ final class MusicPlaybackControlsView: UIView {
     private var displayedTheme: PageTheme?
     private struct ModeMenuState: Equatable {
         let fence: MusicReferencePlayerFence
-        let command: UUID
+        let command: ObjectIdentifier?
         let similarID: UUID?
         let recommendationID: UUID?
         let fmID: UUID?
@@ -185,7 +188,7 @@ final class MusicPlaybackControlsView: UIView {
     }
 
     private var currentTheme: PageTheme {
-        content.controlTheme(dark: layout != .full && traitCollection.userInterfaceStyle == .dark)
+        content.controlTheme(dark: traitCollection.userInterfaceStyle == .dark)
     }
 
     @available(*, unavailable)
@@ -418,7 +421,7 @@ final class MusicPlaybackControlsView: UIView {
     private var modeMenuState: ModeMenuState {
         let model = content.model, similar = model.similarMode, recommendations = model.queueRecommendations
         let radio = model.fmPlayback
-        return ModeMenuState(fence: content.fence, command: model.recommendations.recommendationCommandID,
+        return ModeMenuState(fence: content.fence, command: model.recommendations.recommendationIntent.map(ObjectIdentifier.init),
             similarID: similar?.id, recommendationID: recommendations?.id, fmID: radio?.id,
             presentation: .init(mode: model.state.mode, similar: similar, recommendations: recommendations, fm: radio),
             source: model.playbackSourceTitle,
@@ -607,7 +610,7 @@ final class MusicPlaybackControlsView: UIView {
             ? muted : (card ? ink : UIColor(theme.accent))
         progress.tintColor = progress.minimumTrackTintColor
         progress.maximumTrackTintColor = muted.withAlphaComponent(layout == .full ? 0.18 : card ? 0.22 : 0.15)
-        progress.thumbColor = layout == .full ? muted : (card ? ink : .white)
+        progress.thumbColor = layout == .full ? muted : ink
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         compactTrack.strokeColor = ink.withAlphaComponent(0.18).cgColor

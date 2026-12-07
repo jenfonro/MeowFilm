@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import MeowContracts
+import MeowMusicNativeService
+import MeowMusicPlatform
 import Foundation
 import MeowDebug
 import MeowUI
@@ -99,29 +102,9 @@ public struct MusicLockScreenMetadata: Equatable, Sendable {
     public let album: String
 }
 
-/// A callback ticket belongs to one store, selected song and cover revision.
-/// It must be captured BEFORE asynchronous image work, not on completion.
-public struct MusicAppearanceCoverTicket: Equatable, Sendable {
-    fileprivate let generation: UUID
-    fileprivate let songKey: String
+public struct MusicArtworkIdentity: Equatable, Sendable {
+    public let songKey: String
     public let artworkID: String
-}
-
-// Ephemeral display-image admission is independent of fixed/song palette mode.
-// Captured before AsyncImage mounts; never persisted with appearance settings.
-struct MusicDisplayedArtworkTicket: Equatable {
-    let generation: UUID
-    let songKey: String
-    let artworkID: String
-}
-
-struct MusicDisplayedArtwork {
-    let ticket: MusicDisplayedArtworkTicket
-    let data: Data
-
-    func matches(_ track: MusicRemoteTrack) -> Bool {
-        ticket.songKey.utf16.elementsEqual(MusicAppearanceSongIdentity(track: track).stableKey.utf16)
-    }
 }
 
 #if os(iOS) || os(macOS)
@@ -129,29 +112,14 @@ import Combine
 
 /// One owner is injected into the music root, settings and player. No singleton,
 /// notification bus or another persistence authority.
-@MainActor public final class MusicAppearancePreferencesStore: ObservableObject, PageThemeProviding {
+@MainActor public final class MusicAppearancePreferencesStore: ObservableObject {
     @Published public private(set) var preferences = MusicAppearancePreferences()
     @Published public private(set) var effectivePalette: PagePalette = .preset(.lilac)
     @Published public private(set) var persistenceError: String?
-    // A mode round-trip can end on the same value before SwiftUI renders.
-    // This revision still invalidates/re-samples the already displayed cover.
-    @Published private(set) var coverPreferenceRevision = UUID()
-    @Published private(set) var displayedArtwork: MusicDisplayedArtwork?
-    @Published private(set) var displayedArtworkRevision = UUID()
-    private var displayGeneration = UUID()
-    private var displayArtworkID: String?
-    private var systemArtworkEnabled = true
-    private var systemArtworkTarget: (songKey: String, artworkID: String)?
-    /// Only song/cover changes fade. Preference and system scheme changes sync.
+    let nowPlayingArtwork = MusicSystemArtworkState()
     public private(set) var animatesPaletteChanges = false
-    public var pagePalette: PagePalette { effectivePalette }
-    public var animatesPageColorway: Bool { animatesPaletteChanges }
-    public var pageThemeChanges: AnyPublisher<Void, Never> {
-        $effectivePalette.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher()
-    }
     private var database: SQLiteDatabase?
     private var cacheDatabase: SQLiteDatabase?
-    private var epoch = UUID()
     private var closed = false
     private var pendingColors: [Data: (key: String, palette: PageColorway)] = [:]
     private var pendingLast: PageColorway?
@@ -159,7 +127,6 @@ import Combine
     private var colorWriter: Task<Void, Never>?
     private var cache = MusicSongColorCache()
     private var songKey = ""
-    private var generation = UUID()
     private var artworkID: String?
     private var previewPalette: PagePalette?
 
@@ -182,17 +149,15 @@ import Combine
     /// A palette read is not a cache touch; matches the reference Map order.
     public func reload() async {
         guard !closed, let database else { return }
-        let ticket = UUID(); epoch = ticket
         do {
             let next = try await database.read { try MusicAppearanceRepository.loadPreferences($0) }
-            guard epoch == ticket, !closed else { return }
+            guard !closed else { return }
             publishPreferences(next); persistenceError = nil
-        } catch { if epoch == ticket, !closed { persistenceError = "音乐偏好读取失败" } }
+        } catch { if !closed { persistenceError = "音乐偏好读取失败" } }
     }
     private func publishPreferences(_ next: MusicAppearancePreferences) {
         let colorChanged = next.colorMode != preferences.colorMode || next.colorPalette != preferences.colorPalette
         if colorChanged {
-            generation = UUID(); coverPreferenceRevision = UUID()
             if next.colorMode == .song, !songKey.isEmpty {
                 cache.last = cache.color(for: songKey) ?? MusicSongPalette.fallback(for: songKey)
             }
@@ -239,14 +204,13 @@ import Combine
     /// Explicit recovery only; never removes the original export or library.
     public func resetPreferences() async {
         guard !closed else { return }
-        let ticket = UUID(); epoch = ticket
         do {
             if let database {
                 try await database.transaction { try MusicAppearanceRepository.resetPreferences($0) }
             }
-            if !closed, epoch == ticket { publishPreferences(.init()); persistenceError = nil }
+            if !closed { publishPreferences(.init()); persistenceError = nil }
         } catch {
-            if !closed, epoch == ticket { persistenceError = "音乐偏好保存失败" }
+            if !closed { persistenceError = "音乐偏好保存失败" }
         }
     }
 
@@ -256,9 +220,7 @@ import Combine
     public func selectSong(_ identity: MusicAppearanceSongIdentity?) {
         let nextKey = identity?.stableKey ?? ""
         guard !songKey.utf16.elementsEqual(nextKey.utf16) else { return }
-        generation = UUID()
         artworkID = nil
-        displayGeneration = UUID(); displayArtworkID = nil; displayedArtwork = nil
         songKey = nextKey
         if !songKey.isEmpty {
             cache.last = cache.color(for: songKey) ?? MusicSongPalette.fallback(for: songKey)
@@ -266,92 +228,26 @@ import Combine
         publishPalette(animated: true); persistColors()
     }
 
-    /// The caller must pass the chosen DISPLAY cover, not an obsolete source
-    /// cover. Reuses its existing decoded image; this owner does not fetch it.
     public func beginCover(for identity: MusicAppearanceSongIdentity, artworkID: String,
-                           isPlaceholder: Bool = false) -> MusicAppearanceCoverTicket? {
-        guard preferences.colorMode == .song, !isPlaceholder, !artworkID.isEmpty,
-              !songKey.isEmpty, songKey.utf16.elementsEqual(identity.stableKey.utf16) else { return nil }
-        // Mini-player and full player can display the same cover concurrently.
-        // A second consumer of that exact cover shares its admission revision.
-        if self.artworkID?.utf16.elementsEqual(artworkID.utf16) != true {
-            generation = UUID()
-            self.artworkID = artworkID
-        }
-        return .init(generation: generation, songKey: songKey, artworkID: artworkID)
+                           isPlaceholder: Bool = false) -> MusicArtworkIdentity? {
+        guard !closed, preferences.colorMode == .song, !isPlaceholder, !artworkID.isEmpty,
+              !songKey.isEmpty, songKey == identity.stableKey else { return nil }
+        self.artworkID = artworkID
+        return .init(songKey: songKey, artworkID: artworkID)
     }
-
-    func beginDisplayedArtwork(for identity: MusicAppearanceSongIdentity,
-                               artworkID: String) -> MusicDisplayedArtworkTicket? {
-        guard !artworkID.isEmpty, !songKey.isEmpty,
-              songKey.utf16.elementsEqual(identity.stableKey.utf16) else { return nil }
-        if let target = systemArtworkTarget {
-            guard target.songKey.utf16.elementsEqual(identity.stableKey.utf16),
-                  target.artworkID.utf16.elementsEqual(artworkID.utf16) else { return nil }
-        }
-        if displayArtworkID?.utf16.elementsEqual(artworkID.utf16) != true {
-            displayGeneration = UUID(); displayArtworkID = artworkID
-        }
-        return .init(generation: displayGeneration, songKey: songKey, artworkID: artworkID)
+    func accepts(_ identity: MusicArtworkIdentity) -> Bool {
+        !closed && preferences.colorMode == .song && songKey == identity.songKey && artworkID == identity.artworkID
     }
-
-    func acceptsDisplayedArtwork(_ ticket: MusicDisplayedArtworkTicket) -> Bool {
-        systemArtworkEnabled && ticket.generation == displayGeneration &&
-            ticket.songKey.utf16.elementsEqual(songKey.utf16) &&
-            displayArtworkID?.utf16.elementsEqual(ticket.artworkID.utf16) == true
-    }
-
-    @discardableResult
-    func applyDisplayedArtwork(_ data: Data, ticket: MusicDisplayedArtworkTicket) -> Bool {
-        guard acceptsDisplayedArtwork(ticket), !data.isEmpty else { return false }
-        if displayedArtwork?.ticket != ticket || displayedArtwork?.data != data {
-            displayedArtwork = .init(ticket: ticket, data: data)
-        }
-        return true
-    }
-
-    func selectSystemArtwork(_ track: MusicRemoteTrack) {
-        let identity = MusicAppearanceSongIdentity(track: track)
-        let url = track.artwork?.absoluteString ?? ""
-        let targetChanged = systemArtworkTarget.map {
-            !$0.songKey.utf16.elementsEqual(identity.stableKey.utf16) || !$0.artworkID.utf16.elementsEqual(url.utf16)
-        } ?? false
-        systemArtworkTarget = (identity.stableKey, url)
-        selectSong(identity) // Idempotent: progress/lyrics never reset tickets.
-        if displayArtworkID?.utf16.elementsEqual(url.utf16) != true {
-            displayGeneration = UUID(); displayArtworkID = url
-        }
-        if targetChanged, systemArtworkEnabled { displayedArtworkRevision = UUID() }
-        setSystemArtworkEnabled(true)
-    }
-
-    /// Called by the product-owned metadata bridge, not a view disappearance.
-    /// Revocation drops bytes and invalidates in-flight producers synchronously.
-    /// Re-enable may reuse a previously displayed Image, never a late old load.
-    func setSystemArtworkEnabled(_ enabled: Bool) {
-        guard systemArtworkEnabled != enabled else { return }
-        systemArtworkEnabled = enabled
-        if !enabled {
-            displayGeneration = UUID(); displayedArtwork = nil
-        }
-        displayedArtworkRevision = UUID()
-    }
-
-    @discardableResult public func applyCover(rgba: [UInt8], ticket: MusicAppearanceCoverTicket) -> Bool {
-        guard accepts(ticket), let found = MusicSongPalette.fromPixels(rgba) else { return false }
+    @discardableResult public func applyCover(rgba: [UInt8], identity: MusicArtworkIdentity) -> Bool {
+        guard accepts(identity), let found = MusicSongPalette.fromPixels(rgba) else { return false }
         if cache.color(for: songKey) != found { pendingColors[Data(songKey.utf8)] = (songKey, found) }
         cache.insert(found, for: songKey); cache.last = found
         publishPalette(animated: true); persistColors()
         return true
     }
 
-    func accepts(_ ticket: MusicAppearanceCoverTicket) -> Bool {
-        ticket.generation == generation && ticket.songKey.utf16.elementsEqual(songKey.utf16) &&
-        preferences.colorMode == .song
-    }
     @discardableResult private func edit(_ change: @escaping @Sendable (inout MusicAppearancePreferences) -> Void) async -> Bool {
         guard !closed else { return false }
-        let ticket = UUID(); epoch = ticket
         do {
             let next: MusicAppearancePreferences
             if let database {
@@ -364,10 +260,10 @@ import Combine
             } else {
                 var local = preferences; change(&local); next = local
             }
-            if epoch == ticket, !closed { publishPreferences(next); persistenceError = nil; persistColors() }
+            if !closed { publishPreferences(next); persistenceError = nil; persistColors() }
             return true
         } catch {
-            if epoch == ticket, !closed { persistenceError = "音乐偏好保存失败" }
+            if !closed { persistenceError = "音乐偏好保存失败" }
             return false
         }
     }
@@ -399,7 +295,7 @@ import Combine
         }
     }
     public func close() async {
-        closed = true; epoch = UUID()
+        closed = true
         await colorWriter?.value
         _ = try? await cacheDatabase?.flush()
         _ = try? await database?.flush()

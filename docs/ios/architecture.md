@@ -49,27 +49,28 @@ App 总设置与音乐／影视／小说全部设置页共用 `MeowUI/Settings/`
 
 | 模块 | 职责 | 依赖 |
 | --- | --- | --- |
-| `MeowContracts` | 通用请求、生命周期和错误契约 | 无 |
+| `MeowContracts` | 通用请求、生命周期、错误、`ArtworkBytes`／`ArtworkByteCaching` 与 `AudioFileValidating` 契约 | 无 |
 | `MeowJSON` | Codable DTO 值、JSON 语法解析、UTF-8 成员与数字原文转发 | 无 |
 | `MeowDebug` | `--debug` 配置解析、分类日志、Blob 外置、HTTP Control Server、诊断采集与 `DebugDialogControllable`／`DebugAlertActionRegistry` 契约 | MeowJSON |
-| `MeowStorage` | 共享 SQLite（`Engine`/`Schema`/`Files`/`Values`/`Debug`，WAL 读写分离与语句 LRU 缓存）及原始资源目录 | Debug、MeowSQLite |
-| `MeowAccounts` | 凭据与账号状态基础设施 | Contracts |
-| `MeowAudio` | 独立音频解码、有界 PCM、原生保音高变速与 AVAudioEngine 输出 | Debug、CMeowAudioKernel |
-| `MeowPlayback` | 受控媒体输入、音乐播放、唯一系统媒体会话与播放所有权 | Contracts、Debug、MeowAudio、Storage |
+| `MeowStorage` | 共享 SQLite（`Engine`/`Schema`/`Files`/`Values`/`Debug`，WAL 读写分离与语句 LRU 缓存）、原始资源目录与 `SQLiteArtworkByteCache` | Contracts、Debug、MeowSQLite |
+| `MeowAudio` | 独立音频解码、有界 PCM、原生保音高变速与 AVAudioEngine 输出；`AudioFileValidator` 实现音频完整性校验端口 | Contracts、Debug、CMeowAudioKernel |
+| `MeowPlayback` | 受控媒体输入、音乐播放、唯一系统媒体会话与播放所有权 | Contracts、Debug、MeowAudio |
 | `MeowPlaybackVideo` | 显式注入共享协调器的视频解码／原生视图输出、候选内核选择与有界能力回退 | Contracts、Debug、Playback、KSPlayer、MeowAetherKernel |
-| `MeowUI` | 纯 UIKit 中性主题、窗口渐变、页面生命周期、自绘页头、导航栈与转场、统一设置底座、三层弹层、搜索页与图片加载基建 | Debug、Storage |
+| `MeowUI` | 纯 UIKit 中性主题、窗口渐变、页面生命周期、自绘页头、导航栈与转场、统一设置底座、三层弹层、搜索页与图片加载基建 | Contracts、Debug |
 | `MeowRuntime` | runtime.http.v1 客户端、精确 JSON 值、事件观察／取消／关闭与单次内嵌启动机制；启动 fd 自 `node_start` 起由 Node 独占，其 `Socket` 销毁时关闭，Swift 不二次关闭 | Debug、JSON、Storage |
-| `MeowMusicPlatform` | 音乐领域公开模型／错误契约、网易／QQ／酷狗协议、账号、HTTP 与文件缓存 | Audio、Contracts、Debug、JSON、Accounts、Storage、Runtime、UI |
+| `MeowMusicPlatform` | 音乐领域公开模型／错误契约、网易／QQ／酷狗协议、账号会话／内容／传输／反馈协调器、HTTP 与文件缓存 | Contracts、Debug、JSON、Storage、Runtime |
 | `MeowMusicNativeService` | SQLite 强类型音乐持久化（`Persistence/{Core,Songs,Library,Queue,History,Discovery,Home}`）、队列、搜索、推荐、歌词、缓存编排及音乐脚本薄适配 | Contracts、Debug、JSON、Platform、Runtime、Storage |
-| `MeowMusicFeature` | 音乐界面、交互、视图模型与音乐外观策略（直接消费 `NativeMusicService`／`NativeMusicAccountService`／`NativeMusicScriptService` 具体类型，仅保留 `MusicUIRouting` 解耦 App 导航） | Contracts、Debug、Storage、Playback、UI、Platform、NativeService |
-| `MeowFilmFeature` | 影视页面、播放器偏好、规则／搜索 RPC 消费者及来源 owner，见[影视能力](film.md)与[设置](film-settings.md) | Contracts、Debug、UI、Storage、Runtime |
-| `MeowNovelFeature` | 小说发现、搜索、书架／历史、CoreText 原生阅读器、书源与净化管理，见[小说](novel.md) | Debug、UI、Storage、Runtime |
+| `MeowMusicFeature` | 音乐界面、交互、按领域切片的视图状态、音乐外观与 `SearchHistory*`；显式消费独立音乐服务，`MusicUIRouting` 解耦 App 导航 | Contracts、Debug、Storage、Playback、UI、Platform、NativeService |
+| `MeowFilmFeature` | 影视页面、播放器偏好、规则／搜索 RPC 消费者及来源 owner，见[影视能力](film.md)与[设置](film-settings.md) | Contracts、Debug、Playback、UI、Storage、Runtime |
+| `MeowNovelFeature` | 小说发现、搜索、书架／历史、CoreText 原生阅读器、书源与净化管理，见[小说](novel.md) | Contracts、Debug、UI、Storage、Runtime |
 | `native/KSPlayer` | 锁定 Core-only `KSPlayer` 主视频内核：静态 FFmpeg 8.1.2（含 `libavfilter`）、VideoToolbox、`MetalPlayView`、内置 `AssParse`+`PGS` 字幕与轨道／章节 | 锁定静态 FFmpeg 8.1.2 与 Apple 系统媒体框架，无业务或系统媒体会话 owner |
 | `native/AetherKernel` | 唯一公开 dynamic `MeowAetherKernel`、Aether 宿主生命周期与输出适配 | AetherEngine 7.68.0、动态 FFmpegBuild 3.15.0、内部静态 Dovi；无业务或系统媒体 owner |
 | `native/AudioKernel` | 锁定 FFmpeg 9.0.1 音频闭包、隐藏上游符号的动态框架与最小 C ABI | 无业务或视频依赖 |
 | `packages/film-rules`／`packages/film-search` | Node 加载的共享规则／搜索程序，不再作为 SwiftPM 依赖 | 共享 script-host 原生载体 |
 
 共享模块不依赖音乐模块。业务差异通过显式参数、契约或注入实现表达；模块边界由 `scripts/ios/check-source-scope.py` 检查。源码按 target 的实际输入和工程成员核对，未使用的 App 职责目录不必存在或非空，整个 target 仍须有有效源码。系统模块按 SwiftPM 声明类型、接口成员和实际 import 核对依赖；`CSQLite` 保留 SDK sqlite3 头及链接要求，不限制系统模块名称、消费者或接口文件的完整文本形状。
+
+`MeowUI` 的图片加载器只消费 `MeowContracts.ArtworkByteCaching`，不依赖 `MeowStorage`；装配根注入 `MeowStorage.SQLiteArtworkByteCache`。搜索历史的状态与仓储归 `MeowMusicFeature.SearchHistoryStore`／`SearchHistoryRepository`。`MeowMusicPlatform` 内的 `MusicAccountSessionService`、`MusicAccountContentPort`、`MusicAccountTransferService` 与 `MusicPlaybackFeedbackDispatcher` 分别拥有账号会话、受授权内容访问、账号交换与反馈派发；该模块不依赖 `MeowAudio` 或 `MeowUI`。音频缓存只消费 `MeowContracts.AudioFileValidating`，装配根注入 `MeowAudio.AudioFileValidator`，平台层不接触解码器实现。
 
 音乐依赖闭包不包含视频目标；应用装配共享一个 `FilmPlayerPreferencesStore` 给设置、播放模型与媒体桥接，候选工厂通过 `makePlaybackVideoDecoder(engine:)` 读取首选内核。出厂默认 `KSPlayer`（`ksplayer`），设置变更只对下一媒体候选生效，当前实例不热切；播放页消费事件里的实际内核，不用首选值代替运行事实。选择、能力过滤及控制生效时机见[播放器设置](film-settings.md#播放器设置)，候选回退见[影视](film.md#内核选择与候选回退)。音乐 PCM／输出与取消排空边界见[独立音乐核心](music-audio-core.md)，系统会话仍由[系统媒体控制](system-media.md)说明。
 
@@ -97,10 +98,11 @@ iOS 端所有页面、设置表单、浮窗、列表、播放器与阅读器均�
 
 ### 主题传播、布局与外观策略
 
+- `PageAppearanceStore` 是唯一 `PageThemeProviding` owner，保有系统深浅色模式并向页面显式注入。`MusicAppearancePreferencesStore` 保存音乐外观偏好，结合当前曲目取色发布 `effectivePalette` 与 `animatesPaletteChanges`；装配层将其桥接至 `PageAppearanceStore`，音乐偏好 owner 不兼任页面主题提供者。播放器临时封面状态归 `MusicNowPlayingArtworkState`。
 - 主题刷新通过显式 `PageThemeable` 协议与类型化控件引用向下分发（`SettingsDividerView`、`SettingsSectionHeaderView`、`SettingsSegmentedControl` 等），禁止递归遍历 `subviews` 猜测叶子视图或分割线刷色。
 - 子视图不得反向调用 `superview?.layoutIfNeeded()` 或 `window?.layoutIfNeeded()`，容器布局动画统一由拥有者协调。
 - `PageViewController` 通过声明式 `PageChromePolicy` 暴露底部栏／迷你播放器／沉浸态／设置根分支能力，`MeowfilmCoordinator` 与 `MeowfilmRootContainerViewController` 只消费该策略；主页面自定义页头通过中性协议 `PrimaryPageHeaderConfiguring` 注入，`MeowfilmPrimaryShellViewController` 消费 `PageHeaderDescriptor`，`MeowfilmRootContainerViewController`／`MeowfilmDockView` 消费 `PageDockPlayerHosting`，主壳与底座由 `PageAppearanceStore` 驱动，均不依赖或强转具体业务控制器类型。
-- 系统深浅色跟随系统外观（已移除工程与窗口 `.light` 硬锁）；停靠迷你播放栏（`MusicPlayerSurface` 胶囊与 `.card` 展开态）、`MusicPlaybackControlsView` 非全屏态及全局搜索子页均响应 `UITraitUserInterfaceStyle` 动态切换深浅色（仅全屏 `MusicFullPlayerViewController`／`MusicFMSettingsViewController` 暂保留 `.light`）。
+- 系统深浅色跟随系统外观；停靠迷你播放栏（`MusicPlayerSurface` 胶囊与 `.card` 展开态）、`MusicPlaybackControlsView`、全局搜索子页、全屏 `MusicFullPlayerViewController` 与 `MusicFMSettingsViewController` 均响应 `UITraitUserInterfaceStyle` 动态切换深浅色。播放器背景、唱片材质、唱臂与歌词采用对应外观，不重建播放会话。
 
 ### 三层浮层与唯一反馈通道
 
@@ -142,10 +144,11 @@ iOS 端所有页面、设置表单、浮窗、列表、播放器与阅读器均�
 ## 页面加载与刷新
 
 - 页面在导航栈中叠加；被覆盖的页面保留内容、滚动位置和状态，滑动返回时直接露出上一页。被覆盖不取消页面已经开始的加载。
-- 页面从导航栈移除后释放，并取消其未完成的请求；搜索历史等持久数据不受影响。
+- 页面从导航栈移除后释放，停止新请求并撤销旧 UI 发布资格；已在途图片与普通短请求由稳定 owner 自然完成并写入缓存，长连接立即关闭。搜索历史等持久数据不受影响。
 - 页面内容在创建时构建并加载一次，返回页面不重新构建、不重新请求。主题、深浅色和字体大小变化仍更新样式与布局。
 - 推荐、频道、我的和歌单页提供下拉刷新，失败时提供重试。搜索结果不刷新，获取不同结果需要重新搜索。
 - 本地数据变化（收藏、新建／重命名／删除歌单、当前播放等）同步到已显示的页面，包括插入和删除列表项，只更新受影响的部分，不重载整页；这是本地状态同步，不等同于网络刷新。
+- 浏览、搜索发现与结果列表复用 `IndexedDiffableProjection`，按稳定身份与显示签名更新变化项并保留未变控件和资源。`RetainedPagesController` 在首次选择或横滑需求时创建子控制器，加载后保留其 containment 与内容，只向选中页转发外观生命周期；`visibleIndices`／`setVisibleIndices(_:)` 调整可见 Tab 及顺序，隐藏 Tab 不释放已加载子控制器。容器持有分页滚动视图与子页引用，不扫描 `subviews`。
 - 默认不自动重新拉取网络数据，账号／数据源变化及按日期内容失效除外：
   - 登录、退出或切换账号后，旧账号的数据与结果立即失效，依赖账号的页面清空并按新账号及页面需要加载。已确认无本地账号的普通业务准入只返回鉴权结果，不重建账号范围或触发首页刷新；显式验证仍核对凭据并保留原失效边界。
   - 音乐数据源由原生业务服务独立持久化，设置在网易云／酷狗间切换；首页、频道与标签随来源失效，隐藏页不读取，恢复可见后按需读取一次。网易云账号变化不影响酷狗匿名目录；资源详情和已交接播放仍按各自平台与生命周期运行。

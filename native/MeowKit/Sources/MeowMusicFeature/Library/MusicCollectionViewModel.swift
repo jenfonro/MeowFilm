@@ -1,4 +1,8 @@
 #if os(iOS) || os(macOS)
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
+import MeowUI
 import Foundation
 import Combine
 import MeowDebug
@@ -61,27 +65,117 @@ struct MusicCollectionPageSnapshot: Sendable {
 }
 
 @MainActor public final class MusicCollectionViewModel: ObservableObject {
-    public let collectionID: String
-    @Published public private(set) var collection: MusicCollection?
-    @Published public private(set) var tracks: [MusicRemoteTrack] = []
-    @Published public private(set) var isLoading = false
-    @Published public private(set) var isActing = false
-    @Published public private(set) var isMissing = false
-    @Published public private(set) var error: MusicServiceError?
-    @Published public private(set) var presentationID = UUID()
-    @Published public var searchQuery = "" {
-        didSet {
-            guard !oldValue.utf8.elementsEqual(searchQuery.utf8) else { return }
-            filterID = UUID()
-            if action?.filterSensitive == true { action?.task.cancel() }
+    public struct ContentState: Equatable {
+        public var collection: MusicCollection? = nil
+        public var tracks: [MusicRemoteTrack] = []
+        public var editor: MusicCollectionEditorDraft? = nil
+        public static func == (lhs: Self, rhs: Self) -> Bool {
+            (lhs.collection == rhs.collection) &&
+            (lhs.tracks == rhs.tracks) &&
+            (lhs.editor === rhs.editor)
         }
     }
-    @Published public private(set) var editor: MusicCollectionEditorDraft?
-    @Published public private(set) var favoritesLoaded = false
-    @Published public private(set) var favoritesLoading = false
-    @Published public private(set) var favoritesError: MusicServiceError?
-    @Published public private(set) var actionError: String?
-    @Published public private(set) var filterID = UUID()
+    @Published public private(set) var contentState = ContentState()
+    public struct ActivityState: Equatable {
+        public var isLoading: Bool = false
+        public var isActing: Bool = false
+        public var isMissing: Bool = false
+        public var favoritesLoaded: Bool = false
+        public var favoritesLoading: Bool = false
+        public static func == (lhs: Self, rhs: Self) -> Bool {
+            (lhs.isLoading == rhs.isLoading) &&
+            (lhs.isActing == rhs.isActing) &&
+            (lhs.isMissing == rhs.isMissing) &&
+            (lhs.favoritesLoaded == rhs.favoritesLoaded) &&
+            (lhs.favoritesLoading == rhs.favoritesLoading)
+        }
+    }
+    @Published public private(set) var activityState = ActivityState()
+    public struct FeedbackState: Equatable {
+        public var error: MusicServiceError? = nil
+        public var favoritesError: MusicServiceError? = nil
+        public var actionError: String? = nil
+        public static func == (lhs: Self, rhs: Self) -> Bool {
+            (lhs.error == rhs.error) &&
+            (lhs.favoritesError == rhs.favoritesError) &&
+            (lhs.actionError == rhs.actionError)
+        }
+    }
+    @Published public private(set) var feedbackState = FeedbackState()
+    public struct SelectionState: Equatable {
+        public var presentationID: UUID = UUID()
+        public var searchQuery: String = ""
+        public var filterID: UUID = UUID()
+        public static func == (lhs: Self, rhs: Self) -> Bool {
+            (lhs.presentationID == rhs.presentationID) &&
+            (lhs.searchQuery == rhs.searchQuery) &&
+            (lhs.filterID == rhs.filterID)
+        }
+    }
+    @Published public private(set) var selectionState = SelectionState()
+
+    public let collectionID: String
+    public private(set) var collection: MusicCollection? {
+        get { contentState.collection }
+        set { contentState.collection = newValue }
+    }
+    public private(set) var tracks: [MusicRemoteTrack] {
+        get { contentState.tracks }
+        set { contentState.tracks = newValue }
+    }
+    public private(set) var isLoading: Bool {
+        get { activityState.isLoading }
+        set { activityState.isLoading = newValue }
+    }
+    public private(set) var isActing: Bool {
+        get { activityState.isActing }
+        set { activityState.isActing = newValue }
+    }
+    public private(set) var isMissing: Bool {
+        get { activityState.isMissing }
+        set { activityState.isMissing = newValue }
+    }
+    public private(set) var error: MusicServiceError? {
+        get { feedbackState.error }
+        set { feedbackState.error = newValue }
+    }
+    public private(set) var presentationID: UUID {
+        get { selectionState.presentationID }
+        set { selectionState.presentationID = newValue }
+    }
+    public var searchQuery: String {
+        get { selectionState.searchQuery }
+        set {
+            let oldValue = selectionState.searchQuery
+            selectionState.searchQuery = newValue
+            guard !oldValue.utf8.elementsEqual(searchQuery.utf8) else { return }
+            filterID = UUID()
+        }
+    }
+    public private(set) var editor: MusicCollectionEditorDraft? {
+        get { contentState.editor }
+        set { contentState.editor = newValue }
+    }
+    public private(set) var favoritesLoaded: Bool {
+        get { activityState.favoritesLoaded }
+        set { activityState.favoritesLoaded = newValue }
+    }
+    public private(set) var favoritesLoading: Bool {
+        get { activityState.favoritesLoading }
+        set { activityState.favoritesLoading = newValue }
+    }
+    public private(set) var favoritesError: MusicServiceError? {
+        get { feedbackState.favoritesError }
+        set { feedbackState.favoritesError = newValue }
+    }
+    public private(set) var actionError: String? {
+        get { feedbackState.actionError }
+        set { feedbackState.actionError = newValue }
+    }
+    public private(set) var filterID: UUID {
+        get { selectionState.filterID }
+        set { selectionState.filterID = newValue }
+    }
     public var filteredTracks: [MusicRemoteTrack] { Self.filter(tracks, query: searchQuery) }
     private static let jsWhitespace = CharacterSet(
         charactersIn: "\u{0009}\u{000A}\u{000B}\u{000C}\u{000D}\u{0020}\u{00A0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}"
@@ -118,10 +212,11 @@ struct MusicCollectionPageSnapshot: Sendable {
     private var needsReload = false
     private var reads: [UUID: Task<Void, Never>] = [:]
     private var songObservation: Task<Void, Never>?
-    private var songProjectionID = UUID()
-    private var action: (id: UUID, task: Task<Void, Never>, filterSensitive: Bool)?
+    private var songProjectionRead: Task<[String: MusicRemoteTrack], Error>?
+    private var action: (task: Task<Void, Never>, filterSensitive: Bool)?
     private var favoriteSnapshot: (collection: MusicCollection, refs: Set<MusicReference>)?
-    private var favoriteReadID: UUID?
+    private var favoriteReadTask: Task<Void, Never>?
+    private var loadTask: Task<Void, Never>?
 
     public init(model: MusicViewModel, collectionID: String) {
         self.model = model; self.collectionID = collectionID
@@ -142,27 +237,33 @@ struct MusicCollectionPageSnapshot: Sendable {
     }
     private func observeSongs() {
         songObservation?.cancel(); songObservation = nil
-        guard visible, !model.isClosed, let repository = model.service else { return }
+        guard visible, !model.isClosed, let repository = model.songRepository else { return }
         songObservation = Task { [weak self] in
-            let changes = await repository.songChanges()
-            await self?.refreshSongProjections(repository)
-            for await changed in changes {
-                guard !Task.isCancelled else { return }
-                await self?.refreshSongProjections(repository, changed: changed)
+            do {
+                let changes = try await repository.songChanges()
+                await self?.refreshSongProjections(repository)
+                for await changed in changes {
+                    guard !Task.isCancelled else { return }
+                    await self?.refreshSongProjections(repository, changed: changed)
+                }
+            } catch {
+                self?.error = MusicServiceError.sanitized(error)
             }
         }
     }
-    private func refreshSongProjections(_ repository: NativeMusicService, changed: Set<String>? = nil) async {
+    private func refreshSongProjections(_ repository: MusicSongRepositoryService, changed: Set<String>? = nil) async {
         guard !Task.isCancelled, visible, !model.isClosed else { return }
-        let id = presentationID, projection = UUID()
+        let id = collectionID, expected = collection
         let referenced = Set((tracks + (editor?.tracks ?? [])).map(\.songId))
         let ids = changed.map { referenced.intersection($0) } ?? referenced
         guard !ids.isEmpty else { return }
-        songProjectionID = projection
+        let work = Task { try await repository.repositoryTracks(songIDs: ids) }
+        songProjectionRead = work
+        defer { if songProjectionRead == work { songProjectionRead = nil } }
         do {
-            let songs = try await repository.repositoryTracks(songIDs: ids)
+            let songs = try await work.value
             guard !Task.isCancelled, visible, !model.isClosed,
-                  presentationID == id, songProjectionID == projection else { return }
+                  collectionID == id, collection == expected, songProjectionRead == work else { return }
             tracks = tracks.map { $0.projected(songs) }; editor?.project(songs)
         } catch {
             if !Task.isCancelled, MusicServiceError.sanitized(error) != .cancelled {
@@ -173,10 +274,9 @@ struct MusicCollectionPageSnapshot: Sendable {
 
     private func invalidate() {
         editor?.revoked = true; editor = nil
-        for task in reads.values { task.cancel() }
-        action?.task.cancel()
-        favoriteReadID = nil; favoriteSnapshot = nil
+        favoriteReadTask = nil; favoriteSnapshot = nil
         favoritesLoaded = false; favoritesLoading = false; favoritesError = nil; actionError = nil
+        loadTask = nil
         presentationID = UUID()
         collection = nil; tracks = []; error = nil
         isLoading = false; isActing = action != nil; needsReload = false
@@ -198,8 +298,6 @@ struct MusicCollectionPageSnapshot: Sendable {
         }
         if let draft = editor, !draft.consumed {
             draft.revoked = true
-            for task in reads.values { task.cancel() }
-            action?.task.cancel()
             error = .staleRevision; needsReload = true; isLoading = false
             return
         }
@@ -213,23 +311,24 @@ struct MusicCollectionPageSnapshot: Sendable {
         guard visible, !model.isClosed, !isMissing else { return nil }
         if let retained { collection = retained.0; tracks = retained.1 }
         let own = UUID(); presentationID = own; isLoading = true
-        let task = Task { [weak self] in
+        var work: Task<Void, Never>?
+        work = Task { [weak self] in
             guard let self else { return }
             defer {
                 self.reads.removeValue(forKey: own)
-                if self.presentationID == own { self.isLoading = false }
+                if self.loadTask == work { self.loadTask = nil; self.isLoading = false }
             }
             do {
                 let snapshot = try await self.model.readCollectionPage(id: self.collectionID, origin: own)
-                guard !Task.isCancelled, self.visible, !self.model.isClosed, self.presentationID == own else { return }
+                guard !Task.isCancelled, self.visible, !self.model.isClosed, self.loadTask == work else { return }
                 guard let snapshot else { self.invalidate(); self.isMissing = true; return }
                 self.collection = snapshot.collection; self.tracks = snapshot.tracks
                 if snapshot.collection.kind == "favorites" {
                     self.favoriteSnapshot = (snapshot.collection, Set(snapshot.tracks.map(\.ref))); self.favoritesLoaded = true
                 } else { self.refreshFavorites() }
-                if let repository = self.model.service { await self.refreshSongProjections(repository) }
+                if let repository = self.model.songRepository { await self.refreshSongProjections(repository) }
             } catch {
-                guard !Task.isCancelled, self.visible, !self.model.isClosed, self.presentationID == own else { return }
+                guard !Task.isCancelled, self.visible, !self.model.isClosed, self.loadTask == work else { return }
                 let safe = MusicServiceError.sanitized(error)
                 if safe == .notFound { self.invalidate(); self.isMissing = true }
                 else {
@@ -240,15 +339,13 @@ struct MusicCollectionPageSnapshot: Sendable {
                 }
             }
         }
-        reads[own] = task
-        return task
+        loadTask = work; reads[own] = work
+        return work
     }
 
     @discardableResult public func refreshFavorites() -> Task<Void, Never>? {
         guard visible, !model.isClosed, collection != nil else { return nil }
-        let own = presentationID
-        if let previous = favoriteReadID { reads[previous]?.cancel() }
-        favoriteReadID = nil; favoritesLoading = false; favoritesLoaded = false
+        favoriteReadTask = nil; favoritesLoading = false; favoritesLoaded = false
         favoriteSnapshot = nil; favoritesError = nil
         guard let target = model.collections.first(where: { $0.kind == "favorites" }) else {
             favoritesError = .notFound; return nil
@@ -257,24 +354,26 @@ struct MusicCollectionPageSnapshot: Sendable {
             favoriteSnapshot = (target, Set(tracks.map(\.ref))); favoritesLoaded = true
             return nil
         }
-        let id = UUID(); favoriteReadID = id; favoritesLoading = true
-        let task = Task { [weak self] in
+        let id = UUID(), expected = collection
+        favoritesLoading = true
+        var work: Task<Void, Never>?
+        work = Task { [weak self] in
             guard let self else { return }
             defer {
                 self.reads.removeValue(forKey: id)
-                if self.favoriteReadID == id { self.favoriteReadID = nil; self.favoritesLoading = false }
+                if self.favoriteReadTask == work { self.favoriteReadTask = nil; self.favoritesLoading = false }
             }
             do {
                 let refs = try await self.model.readCollectionReferences(target)
-                guard !Task.isCancelled, self.favoriteReadID == id, self.presentationID == own, !self.model.isClosed else { return }
+                guard !Task.isCancelled, self.favoriteReadTask == work, self.collection == expected, !self.model.isClosed else { return }
                 self.favoriteSnapshot = (target, Set(refs)); self.favoritesLoaded = true
             } catch {
-                guard !Task.isCancelled, self.favoriteReadID == id, self.presentationID == own, !self.model.isClosed else { return }
+                guard !Task.isCancelled, self.favoriteReadTask == work, self.collection == expected, !self.model.isClosed else { return }
                 self.favoritesError = MusicServiceError.sanitized(error)
             }
         }
-        reads[id] = task
-        return task
+        favoriteReadTask = work; reads[id] = work
+        return work
     }
     public func isFavorite(_ ref: MusicReference) -> Bool { favoriteSnapshot?.refs.contains(ref) == true }
 
@@ -368,12 +467,12 @@ struct MusicCollectionPageSnapshot: Sendable {
                      reloadAfterMutation: Bool = true, reportsModelError: Bool = false, filterSensitive: Bool = false,
                      operation: @escaping @MainActor (MusicViewModel) async throws -> Void) -> Task<Void, Never>? {
         guard canAct, action == nil, self.presentationID == presentationID else { return nil }
-        let id = UUID()
         isActing = true; error = nil; actionError = nil
         if reportsModelError { model.error = nil }
-        let task = Task { [weak self] in
+        var task: Task<Void, Never>?
+        task = Task { [weak self] in
             guard let self else { return }
-            defer { if self.action?.id == id { self.action = nil; self.isActing = false } }
+            defer { if self.action?.task == task { self.action = nil; self.isActing = false } }
             do {
                 try Task.checkCancellation()
                 guard self.visible, !self.model.isClosed, self.presentationID == presentationID else { return }
@@ -398,13 +497,11 @@ struct MusicCollectionPageSnapshot: Sendable {
                 }
             }
         }
-        action = (id, task, filterSensitive)
+        if let task { action = (task, filterSensitive) }
         return task
     }
     deinit {
         songObservation?.cancel()
-        for task in reads.values { task.cancel() }
-        action?.task.cancel()
     }
 }
 #endif

@@ -1,7 +1,6 @@
 import Foundation
 import Combine
 import MeowStorage
-import MeowUI
 
 @MainActor
 final class AppCachePreferencesStore: ObservableObject {

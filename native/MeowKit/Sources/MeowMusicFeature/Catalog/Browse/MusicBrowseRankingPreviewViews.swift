@@ -1,4 +1,7 @@
 #if os(iOS)
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
 import UIKit
 import MeowUI
 
@@ -141,16 +144,9 @@ final class MusicBrowsePreviewButton: UIButton {
         pressFeedback.reset()
     }
 
-    func cancelPendingArtworkLoad() {
-        cover.cancelPendingArtworkLoad()
-    }
-
-    func resumePendingArtworkLoad() {
-        cover.resumePendingLoadIfNeeded()
-    }
 
     func resetForUnusedSlot() {
-        cancelPendingArtworkLoad()
+
         resetPressFeedback()
         action = nil
         reference = nil

@@ -2,7 +2,7 @@
 import Foundation
 import MeowMusicPlatform
 
-extension NativeMusicService {
+extension MusicHomeCatalogService {
     func publicSongMetadataKey(_ track: MusicNativeTrackData) -> Data {
         Data(track.platform.utf8) + Data([0]) + track.data
     }
@@ -18,10 +18,7 @@ extension NativeMusicService {
                 tracks += item.previewSongs
             }
         }
-        let candidates = tracks.compactMap { track -> (MusicNativeTrackData, MusicSongRecord)? in
-            guard let song = try? MusicModel.normalize(track) else { return nil }
-            return (track, song)
-        }
+        let candidates = try tracks.filter { !$0.platform.isEmpty }.map { track in (track, try MusicModel.normalize(track)) }
         let songs = try adoptSongs(candidates.map(\.1), authoritative: true)
         var result: [Data: MusicSongRecord] = [:]
         for (candidate, song) in zip(candidates, songs) { result[publicSongMetadataKey(candidate.0)] = song }

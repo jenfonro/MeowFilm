@@ -1,4 +1,7 @@
 #if os(iOS)
+import MeowContracts
+import MeowMusicNativeService
+import MeowMusicPlatform
 import UIKit
 import MeowUI
 
@@ -27,7 +30,7 @@ class MusicPlayerBackgroundView: UIView {
         guard next != colors else { return }
         let previous = gradient.presentation()?.colors ?? gradient.colors
         colors = next
-        backgroundColor = next.last.map(UIColor.init(cgColor:)) ?? .white
+        backgroundColor = next.last.map(UIColor.init(cgColor:)) ?? UIColor(PageTheme(colors: palette, dark: dark).surface)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         gradient.removeAnimation(forKey: "player.palette")
@@ -47,10 +50,10 @@ class MusicPlayerBackgroundView: UIView {
     }
 
     static func backgroundColors(palette: PagePalette, style: Style, dark: Bool = false) -> [UIColor] {
-        if style == .card, dark {
+        if dark {
             let theme = PageTheme(colors: palette, dark: true)
-            let head = UIColor(theme.top.mixed(with: theme.surface, ratio: 0.35))
-            let tail = UIColor(theme.surface)
+            let head = UIColor(theme.top.mixed(with: theme.surface, ratio: style == .full ? 0.2 : 0.35))
+            let tail = UIColor(style == .full ? theme.bottom.mixed(with: theme.surface, ratio: 0.65) : theme.surface)
             return [head, tail]
         }
         var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
@@ -67,14 +70,14 @@ class MusicPlayerBackgroundView: UIView {
         return [head, pale]
     }
 
-    static func lyricColors(palette: PagePalette, artwork: Bool) -> MusicLyricColors {
-        let backgrounds = backgroundColors(palette: palette, style: .full).map { color -> PageColor in
+    static func lyricColors(palette: PagePalette, dark: Bool, artwork: Bool) -> MusicLyricColors {
+        let backgrounds = backgroundColors(palette: palette, style: .full, dark: dark).map { color -> PageColor in
             var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
             color.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
             return PageColor(rgb: UInt32((red * 255).rounded()) << 16 |
                 UInt32((green * 255).rounded()) << 8 | UInt32((blue * 255).rounded()))
         }
-        return MusicLyricColors(backgrounds: backgrounds, accent: palette.lightAccent, artwork: artwork)
+        return MusicLyricColors(backgrounds: backgrounds, accent: PageTheme(colors: palette, dark: dark).accent, artwork: artwork)
     }
 
     override func layoutSubviews() {

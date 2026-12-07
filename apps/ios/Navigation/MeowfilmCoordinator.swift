@@ -3,6 +3,9 @@ import Combine
 import MeowDebug
 import MeowUI
 import MeowMusicFeature
+import MeowMusicNativeService
+import MeowMusicPlatform
+import MeowContracts
 import MeowFilmFeature
 import MeowNovelFeature
 
@@ -35,7 +38,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
         self.assembly = assembly
         self.resetUserData = resetUserData
         navigation = PageNavigationController()
-        root = MeowfilmRootContainerViewController(navigation: navigation, themeProvider: assembly.appearance)
+        root = MeowfilmRootContainerViewController(navigation: navigation, themeProvider: assembly.pageAppearance)
         super.init()
     }
 
@@ -82,7 +85,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
             guard let self, let feature else { return }
             feature.web.present = { [weak self, rules = feature.rules] request in
                 guard let self, UIApplication.shared.applicationState == .active else { throw CancellationError() }
-                let page = NovelWebViewController(request: request, rules: rules, themeProvider: assembly.appearance)
+                let page = NovelWebViewController(request: request, rules: rules, themeProvider: assembly.pageAppearance)
                 page.noticeHost = root
                 return try await page.result(from: presenter())
             }
@@ -157,13 +160,13 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
     func showSearch(animated: Bool, initialTargetID: String? = nil) {
         guard let model = assembly.music, let service = assembly.filmSearch else { return }
         let category = MeowfilmSearchComposition.category(service: service, images: assembly.filmImages,
-            themeProvider: assembly.appearance) { [weak self] in self?.showFilmSearchResult($0) }
+            themeProvider: assembly.pageAppearance) { [weak self] in self?.showFilmSearchResult($0) }
         var categories = [category]
         if let novel = assembly.novel {
-            categories.append(MeowfilmSearchComposition.novelCategory(feature: novel, themeProvider: assembly.appearance) { [weak self] in self?.showNovel($0) })
+            categories.append(MeowfilmSearchComposition.novelCategory(feature: novel, themeProvider: assembly.pageAppearance) { [weak self] in self?.showNovel($0) })
         }
         navigation.pushViewController(MusicSearchViewController(
-            model: model, appearance: assembly.appearance, router: self,
+            model: model, appearance: assembly.appearance, themeProvider: assembly.pageAppearance, router: self,
             primaryTarget: MeowfilmSearchComposition.music, additionalCategories: categories,
             initialTargetID: initialTargetID ?? MeowfilmSearchComposition.defaultTarget(on: main?.selectedPage ?? .recommend)
         ), animated: animated)
@@ -175,7 +178,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
 
     func makeDataManagementViewController() -> MeowfilmDataManagementViewController {
         MeowfilmDataManagementViewController(
-            themeProvider: assembly.appearance,
+            themeProvider: assembly.pageAppearance,
             transferProvider: { [weak self] in
                 guard let self, self.assembly.resources != nil, !self.assembly.closed else { return nil }
                 return self.assembly.settingsTransfer
@@ -186,16 +189,17 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
     }
 
     func makeSettingsViewController() -> MeowfilmSettingsViewController {
-        let page = MeowfilmSettingsViewController(themeProvider: assembly.appearance)
+        let page = MeowfilmSettingsViewController(themeProvider: assembly.pageAppearance)
         page.noticeHost = root
         page.openMusic = { [weak self, weak page] in
             guard let self else { return }
-            guard let model = assembly.music else {
+            guard let model = assembly.music, let resources = assembly.resources else {
                 page?.enqueueError("音乐设置暂不可用")
                 return
             }
             navigation.pushViewController(MusicSettingsViewController(
-                model: model, appearance: assembly.appearance, router: self
+                model: model, appearance: assembly.appearance, themeProvider: assembly.pageAppearance,
+                tempRoot: resources.tempRoot, noticeHost: root, router: self
             ), animated: true)
         }
         page.openFilm = { [weak self, weak page] in
@@ -205,12 +209,12 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
                 return
             }
             navigation.pushViewController(FilmSettingsViewController(
-                model: settings, themeProvider: assembly.appearance
+                model: settings, themeProvider: assembly.pageAppearance
             ), animated: true)
         }
         page.openPreferences = { [weak self] in
             guard let self else { return }
-            navigation.pushViewController(MusicAppearanceSettingsViewController(store: assembly.appearance), animated: true)
+            navigation.pushViewController(MusicAppearanceSettingsViewController(store: assembly.appearance, themeProvider: assembly.pageAppearance), animated: true)
         }
         page.openCache = { [weak self] in
             guard let self else { return }
@@ -226,7 +230,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
         page.openNovel = { [weak self, weak page] in
             guard let self else { return }
             guard let novel = assembly.novel else { page?.enqueueError("小说设置暂不可用"); return }
-            navigation.pushViewController(NovelSettingsViewController(feature: novel, themeProvider: assembly.appearance), animated: true)
+            navigation.pushViewController(NovelSettingsViewController(feature: novel, themeProvider: assembly.pageAppearance), animated: true)
         }
         return page
     }
@@ -240,11 +244,11 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
 
     func showNovel(_ book: NovelBook, animated: Bool = true) {
         guard let novel = assembly.novel else { return }
-        let page = NovelDetailViewController(book: book, feature: novel, themeProvider: assembly.appearance)
+        let page = NovelDetailViewController(book: book, feature: novel, themeProvider: assembly.pageAppearance)
         page.onRead = { [weak self, weak novel] book in
             guard let self, let novel else { return }
             let session = novel.makeReader(book: book)
-            navigation.pushViewController(NovelReaderViewController(session: session, themeProvider: assembly.appearance), animated: true)
+            navigation.pushViewController(NovelReaderViewController(session: session, themeProvider: assembly.pageAppearance), animated: true)
         }
         navigation.pushViewController(page, animated: animated)
     }
@@ -256,7 +260,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
             library: assembly.filmLibrary,
             history: history,
             images: assembly.filmImages,
-            themeProvider: assembly.appearance
+            themeProvider: assembly.pageAppearance
         )
         category.onSelectItem = { [weak self] item in
             self?.showFilm(item, kind: item.kind == .movie ? .movie : .tv)
@@ -269,7 +273,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
         let category = NovelPersonalCategoryViewController(
             kind: sectionKind,
             feature: novel,
-            themeProvider: assembly.appearance
+            themeProvider: assembly.pageAppearance
         )
         category.onSelectBook = { [weak self] book in self?.showNovel(book) }
         navigation.pushViewController(category, animated: animated)
@@ -281,7 +285,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
             page.isLoading = !assembly.startupFailed
             return page
         }
-        let page = MeowfilmLaunchViewController(themeProvider: assembly.appearance)
+        let page = MeowfilmLaunchViewController(themeProvider: assembly.pageAppearance)
         page.isLoading = !assembly.startupFailed
         page.openSettings = { [weak self] in self?.showSettings() }
         return page
@@ -289,26 +293,26 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
 
     func showPublicBrowse(_ request: MusicPublicBrowseRequest, title: String) {
         guard let model = assembly.music else { return }
-        if request.dailyPlatform != nil, let service = model.service {
+        if request.dailyPlatform != nil, let service = model.homeCatalogService, let queueService = model.queueService {
             navigation.pushViewController(MusicCollectionViewController(
-                model: model, recommendation: request, service: service,
-                appearance: assembly.appearance, router: self
+                model: model, recommendation: request, service: service, queueService: queueService,
+                appearance: assembly.appearance, themeProvider: assembly.pageAppearance, router: self
             ), animated: true)
             return
         }
         navigation.pushViewController(MusicBrowseViewController(
             title: title, model: model, request: request,
-            appearance: assembly.appearance, router: self
+            appearance: assembly.appearance, themeProvider: assembly.pageAppearance, router: self
         ), animated: true)
     }
 
     func showPublicCollection(_ collection: MusicPublicBrowseCollection) {
-        guard let model = assembly.music, let service = model.service else { return }
+        guard let model = assembly.music, let service = model.homeCatalogService, let queueService = model.queueService else { return }
         navigation.pushViewController(MusicCollectionViewController(
             model: model,
             collection: collection,
-            service: service,
-            appearance: assembly.appearance,
+            service: service, queueService: queueService,
+            appearance: assembly.appearance, themeProvider: assembly.pageAppearance,
             router: self
         ), animated: true)
     }
@@ -316,7 +320,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
     func showLocalCollection(_ collection: MusicCollection) {
         guard let model = assembly.music else { return }
         navigation.pushViewController(MusicCollectionViewController(
-            model: model, collectionID: collection.id, appearance: assembly.appearance, router: self
+            model: model, collectionID: collection.id, appearance: assembly.appearance, themeProvider: assembly.pageAppearance, router: self
         ), animated: true)
     }
 
@@ -330,7 +334,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
             let host = presenter()
             guard queueSheet == nil, !host.isBeingPresented, !host.isBeingDismissed,
                   host.viewIfLoaded?.window != nil else { return }
-            let page = MusicQueueViewController(model: model, appearance: assembly.appearance)
+            let page = MusicQueueViewController(model: model, appearance: assembly.appearance, themeProvider: assembly.pageAppearance)
             page.noticeHost = root
             host.present(page, animated: true)
             if page.presentingViewController != nil || host.presentedViewController === page {
@@ -345,7 +349,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
         guard let playerContent else { return }
         let host = presenter()
         guard !host.isBeingPresented, !host.isBeingDismissed, host.viewIfLoaded?.window != nil else { return }
-        let page = MusicPlayerViewController(content: playerContent, appearance: assembly.appearance)
+        let page = MusicPlayerViewController(content: playerContent, appearance: assembly.appearance, themeProvider: assembly.pageAppearance)
         page.noticeHost = root
         page.onPresent = { [weak self] destination in self?.showPlayer(destination) }
         page.onDismiss = { [weak self] in
@@ -410,7 +414,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
             return
         }
         let page = FilmDetailViewController(detail: FilmDetail(item: item), library: assembly.filmLibrary,
-            images: assembly.filmImages, themeProvider: assembly.appearance, model: model)
+            images: assembly.filmImages, themeProvider: assembly.pageAppearance, model: model)
         presentFilmDetail(page, model: model, animated: animated)
     }
 
@@ -418,7 +422,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
         do {
             let model = try assembly.makeFilmPlayback(context: context)
             let page = FilmDetailViewController(searchContext: context, library: assembly.filmLibrary,
-                images: assembly.filmImages, themeProvider: assembly.appearance, model: model)
+                images: assembly.filmImages, themeProvider: assembly.pageAppearance, model: model)
             presentFilmDetail(page, model: model)
         } catch {
             (navigation.topViewController as? PageViewController)?.enqueueError(error.localizedDescription)
@@ -475,7 +479,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
               root.presentedViewController == nil, !root.isBeingPresented, !root.isBeingDismissed,
               root.viewIfLoaded?.window != nil,
               applicationState == .active || restoring && applicationState != .background else { return false }
-        let page = FilmPlayerViewController(model: model, themeProvider: assembly.appearance)
+        let page = FilmPlayerViewController(model: model, themeProvider: assembly.pageAppearance)
         page.noticeHost = root
         filmPlayer = page
         page.onDismiss = { [weak self] in
@@ -499,12 +503,12 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
             { [weak self] in
                 guard let self else { return UIViewController() }
                 return MusicBrowseViewController(title: "推荐", model: model,
-                    request: .discovery(.home), appearance: appearance, router: self, embedded: true)
+                    request: .discovery(.home), appearance: appearance, themeProvider: self.assembly.pageAppearance, router: self, embedded: true)
             },
             { [weak self] in
                 guard let self else { return UIViewController() }
                 let page = MusicChannelsViewController(model: model,
-                    appearance: appearance, router: self)
+                    appearance: appearance, themeProvider: self.assembly.pageAppearance, router: self)
                 self.channels = page
                 if let pending = self.pendingChannel {
                     self.pendingChannel = nil
@@ -516,7 +520,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
                 guard let self else { return UIViewController() }
                 let page = FilmHomeViewController(model: filmHome,
                                                   images: self.assembly.filmImages,
-                                                  themeProvider: appearance)
+                                                  themeProvider: self.assembly.pageAppearance)
                 page.onSelectPlaybackItem = { [weak self, weak page] item, category in
                     guard let category else {
                         page?.enqueueError("缺少影片类型")
@@ -527,7 +531,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
                 page.onSelectCategory = { [weak self] model in
                     guard let self else { return }
                     let category = FilmCategoryViewController(model: model, images: self.assembly.filmImages,
-                                                               themeProvider: appearance)
+                                                               themeProvider: self.assembly.pageAppearance)
                     category.onSelectItem = { [weak self] in
                         self?.showFilm($0, kind: model.category == .movie ? .movie : .tv)
                     }
@@ -537,14 +541,14 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
             },
             { [weak self] in
                 guard let self, let novel = self.assembly.novel else { return UIViewController() }
-                let page = NovelHomeViewController(feature: novel, themeProvider: appearance)
+                let page = NovelHomeViewController(feature: novel, themeProvider: self.assembly.pageAppearance)
                 page.onSelect = { [weak self] in self?.showNovel($0) }
                 page.onSelectCategory = { [weak self] model in
                     guard let self, let novel = self.assembly.novel else { return }
                     let category = NovelCategoryViewController(
                         model: model,
                         feature: novel,
-                        themeProvider: appearance
+                        themeProvider: self.assembly.pageAppearance
                     )
                     category.onSelectItem = { [weak self] in self?.showNovel($0) }
                     self.navigation.pushViewController(category, animated: true)
@@ -556,7 +560,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
                 let tabFactories: [@MainActor () -> UIViewController] = [
                     { [weak self] in
                         guard let self, let model = self.assembly.music else { return UIViewController() }
-                        return MusicLibraryViewController(model: model, appearance: self.assembly.appearance, router: self)
+                        return MusicLibraryViewController(model: model, appearance: self.assembly.appearance, themeProvider: self.assembly.pageAppearance, router: self)
                     },
                     { [weak self] in
                         guard let self, let filmHistory = self.assembly.filmHistory else { return UIViewController() }

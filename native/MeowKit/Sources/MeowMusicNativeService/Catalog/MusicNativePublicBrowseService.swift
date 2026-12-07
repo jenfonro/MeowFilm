@@ -7,12 +7,12 @@ import MeowRuntime
 struct MusicNativePublicBrowseCursor {
     let offset: Int
     let remote: RuntimeValue
-    static func read(_ text: String?, key: String, epoch: UUID) throws -> Self {
+    static func read(_ text: String?, key: String) throws -> Self {
         guard let text else { return .init(offset: 0, remote: .object([:])) }
         guard let data = Data(base64Encoded: text) else { throw MusicServiceError.invalidRequest }
         let row: RuntimeValue
         do { row = try RuntimeJSON.decode(data) } catch { throw MusicServiceError.invalidRequest }
-        try musicRequire(row[music: "key"].musicText == key && row[music: "epoch"].musicText == epoch.uuidString, .staleResult)
+        try musicRequire(row[music: "key"].musicText == key, .staleResult)
         guard let num = row[music: "offset"].musicNumber, num.isFinite, num.rounded(.towardZero) == num,
               let offset = Int(exactly: num) else {
             throw MusicServiceError.invalidRequest
@@ -20,10 +20,9 @@ struct MusicNativePublicBrowseCursor {
         let remote = row[music: "remote"]
         return .init(offset: offset, remote: remote == .null ? .object([:]) : remote)
     }
-    func encode(key: String, epoch: UUID, offset: Int, remote: RuntimeValue = .object([:])) throws -> String {
+    func encode(key: String, offset: Int, remote: RuntimeValue = .object([:])) throws -> String {
         let payload: RuntimeValue = .object([
             "key": .string(key),
-            "epoch": .string(epoch.uuidString),
             "offset": .number(Double(offset)),
             "remote": remote
         ])
@@ -31,82 +30,61 @@ struct MusicNativePublicBrowseCursor {
     }
 }
 
-extension NativeMusicService {
+extension MusicHomeCatalogService {
     public func publicPlaylistSummaries(platform: MusicPublicBrowsePlatform, ids: [String]) async throws -> [MusicPublicBrowseCollection] {
         try check(); try requirePlatform(platform.rawValue)
-        let own = epoch, revision = homeSourceRevision, port = publicPlatforms
-        let result = try await work(label: "publicBrowse") {
+        let port = publicPlatforms
+        let result = try await requests.perform(label: "publicBrowse") {
             try await port.playlistSummaries(platform: platform, ids: ids)
         }
-        try check(own); try musicRequire(homeSourceRevision == revision, .staleResult)
+        try check()
         return result
     }
     public func refreshPublicCollection(_ collection: MusicPublicBrowseCollection) async {
         guard !closed else { return }
-        publicCollectionRefreshes += 1
-        defer { publicCollectionRefreshes -= 1 }
-        publicCollectionRevision = UUID()
-        let retired = publicQueueSources.filter { $0.value.collectionID == collection.id }
-        for (id, entry) in retired {
-            entry.authorization.revoke(); publicQueueSources.removeValue(forKey: id)
-        }
-        for entry in retired.values { await entry.reader.close() }
         await publicPlatforms.invalidateCollection(collection)
     }
     public func publicPlaylists(platform: MusicPublicBrowsePlatform, query: String,
                                 cursor: String?) async throws -> MusicPublicBrowseCollectionPage {
         try check(); try requirePlatform(platform.rawValue)
-        let limit = 30, key = "search:" + platform.rawValue + ":" + query, own = epoch
-        let position = try MusicNativePublicBrowseCursor.read(cursor, key: key, epoch: own)
+        let limit = 30, key = "search:" + platform.rawValue + ":" + query
+        let position = try MusicNativePublicBrowseCursor.read(cursor, key: key)
         let page = position.offset / limit + 1
         let result = try await searchPublicPlaylists(platform: platform, query: query, page: page, limit: limit)
-        try check(own)
-        let next = try result.nextPage.map { try position.encode(key: key, epoch: own, offset: ($0 - 1) * limit) }
+        try check()
+        let next = try result.nextPage.map { try position.encode(key: key, offset: ($0 - 1) * limit) }
         return .init(items: result.items, total: result.total, cursor: next)
     }
     public func searchPublicPlaylists(platform: MusicPublicBrowsePlatform, query: String,
                                       page: Int, limit: Int) async throws -> MusicPlaylistSearchPage {
         try check(); try requirePlatform(platform.rawValue)
-        let own = epoch, port = publicPlatforms
-        let result = try await work(label: "publicBrowse") {
+        let port = publicPlatforms
+        let result = try await requests.perform(label: "publicBrowse") {
             try await port.browsePlaylists(platform: platform, query: query, page: page, limit: limit)
         }
-        try check(own)
+        try check()
         return .init(platform: platform, query: query, page: page, limit: limit, total: result.total,
                      nextPage: result.nextPage, items: result.items)
     }
     public func publicDetail(_ collection: MusicPublicBrowseCollection, cursor: String?) async throws -> MusicPublicBrowseDetail {
         try check(); try requirePlatform(collection.platform.rawValue)
-        try musicRequire(publicCollectionRefreshes == 0, .busy)
-        let key = "detail:" + collection.id, own = epoch, revision = publicCollectionRevision
-        let position = try MusicNativePublicBrowseCursor.read(cursor, key: key, epoch: own)
+        let key = "detail:" + collection.id
+        let position = try MusicNativePublicBrowseCursor.read(cursor, key: key)
         let port = publicPlatforms
-        let result = try await work(label: "publicBrowse") {
+        let result = try await requests.perform(label: "publicBrowse") {
             try await port.browseDetail(collection, continuation: position.remote)
         }
-        try check(own); try musicRequire(revision == publicCollectionRevision, .staleResult)
-        let next = try result.continuation.map { try position.encode(key: key, epoch: own,
+        try check()
+        let next = try result.continuation.map { try position.encode(key: key,
             offset: position.offset + result.consumed, remote: $0) }
         let rows = try await metadataPage(.init(items: result.tracks)).items
-        try check(own); try musicRequire(revision == publicCollectionRevision, .staleResult)
+        try check()
         let members = try rows.enumerated().map { index, track in
             MusicPublicBrowseMember(nativeID: try MusicWireCodec.extractSongmid(from: result.tracks[index].data),
                 sourcePosition: result.sourcePositions.indices.contains(index) ? result.sourcePositions[index] : nil, track: track)
         }
         return .init(collection: result.collection, members: members, total: result.total, cursor: next,
                      notice: result.notice, consumed: result.consumed)
-    }
-    func publicQueueSnapshot(_ request: MusicPublicBrowseQueueRequest) async throws
-        -> (collection: MusicPublicBrowseCollection, tracks: [MusicQueueTrackReference]) {
-        try check(); try requirePlatform(request.collection.platform.rawValue)
-        try musicRequire(publicCollectionRefreshes == 0, .busy)
-        let port = publicPlatforms, own = epoch, revision = publicCollectionRevision
-        let result = try await work(label: "publicBrowseQueue") { try await port.browseComplete(request.collection) }
-        try check(own); try musicRequire(revision == publicCollectionRevision, .staleResult)
-        let authorization = MusicQueueAuthorization()
-        let references = try adoptQueueTracks(result.tracks, epoch: own, authorization: authorization, intent: authorization)
-        try check(own)
-        return (result.collection, references)
     }
     public func publicDiscovery(_ destination: MusicPublicBrowseDestination, cursor: String?) async throws -> MusicPublicBrowsePage {
         try check()
@@ -118,36 +96,36 @@ extension NativeMusicService {
         }
         if case .daily(let platform) = destination {
             try requirePlatform(platform.rawValue)
-            let key = "daily:" + platform.rawValue, own = epoch
-            let position = try MusicNativePublicBrowseCursor.read(cursor, key: key, epoch: own)
+            let key = "daily:" + platform.rawValue
+            let position = try MusicNativePublicBrowseCursor.read(cursor, key: key)
             guard let accounts else { throw MusicServiceError.authRequired }
             let remote = position.remote[music: "cursor"].musicText
-            let page = try await work(label: "publicBrowse") {
+            let page = try await requests.perform(label: "publicBrowse") {
                 try await accounts.nativeRecommendations(platform: platform, kind: "daily", cursor: remote.isEmpty ? nil : remote)
             }
-            try check(own)
+            try check()
             let tracks = try await metadataPage(page).items
             let items = tracks.map { MusicPublicBrowseItem(id: $0.songId, title: $0.title, subtitle: $0.artist,
                 artwork: $0.artwork, content: .track($0)) }
-            let next = try page.cursor.map { try position.encode(key: key, epoch: own, offset: position.offset + items.count,
+            let next = try page.cursor.map { try position.encode(key: key, offset: position.offset + items.count,
                 remote: .object(["cursor": .string($0)])) }
             return .init(sections: [.init(id: key, title: "每日推荐", items: items)], cursor: next)
         }
-        let selectedSource = try currentHomeSource(), sourceRevision = homeSourceRevision, own = epoch
+        let selectedSource = try currentHomeSource(), sourceRevision = try loadHomeSource().revision
         let source: MusicPublicBrowsePlatform
         if case .channel(let channel, _) = destination {
             try requireHomeSource(channel.platform); source = channel.platform
         } else { source = selectedSource }
-        let key = source.rawValue + ":" + MusicNativePublicBrowseDiscovery.key(destination) + ":" + sourceRevision.uuidString
-        let position = try MusicNativePublicBrowseCursor.read(cursor, key: key, epoch: own), port = publicPlatforms
-        let result = try await work(label: "musicHome") {
+        let key = source.rawValue + ":" + MusicNativePublicBrowseDiscovery.key(destination) + ":" + String(sourceRevision)
+        let position = try MusicNativePublicBrowseCursor.read(cursor, key: key), port = publicPlatforms
+        let result = try await requests.perform(label: "musicHome") {
             try await port.browseDiscovery(destination, source: source, remote: position.remote)
         }
-        try checkHomeSource(selectedSource, revision: sourceRevision, epoch: own)
+        try checkHomeSource(selectedSource, revision: sourceRevision)
         let songs = try await publicSongMetadata(result)
-        try checkHomeSource(selectedSource, revision: sourceRevision, epoch: own)
+        try checkHomeSource(selectedSource, revision: sourceRevision)
         let sections = try publicSections(result, prefix: key + ":", songs: songs)
-        let next = try result.next.map { try position.encode(key: key, epoch: own, offset: position.offset + 1, remote: $0) }
+        let next = try result.next.map { try position.encode(key: key, offset: position.offset + 1, remote: $0) }
         return .init(sections: sections, cursor: next, filters: result.filters, selectedFilter: result.selected,
                      notice: result.notice, consumed: result.consumed)
     }

@@ -7,7 +7,8 @@ enum MusicAccountFeedbackNotSent: Error {
     case notSent(code: String)
 }
 
-final class MusicNeteaseFeedbackOutbox: @unchecked Sendable {
+/// Confined to MusicPlaybackFeedbackDispatcher.
+final class MusicNeteaseFeedbackOutbox {
     static let retention: TimeInterval = 7 * 86_400
 
     struct Entry: Codable, Equatable, Sendable {
@@ -96,7 +97,6 @@ final class MusicNeteaseFeedbackOutbox: @unchecked Sendable {
         let scope: String
         var confirmed = false
     }
-    private let lock = NSLock()
     private let database: SQLiteDatabase?
     private static let columns = [
         "event_id", "instance", "scope", "phase", "native_id", "source", "source_id",
@@ -111,8 +111,8 @@ final class MusicNeteaseFeedbackOutbox: @unchecked Sendable {
     private var authorization = MusicQueueAuthorization()
 
     init(database: SQLiteDatabase?) { self.database = database }
-    private func locked<T>(_ action: () throws -> T) rethrows -> T {
-        lock.lock(); defer { lock.unlock() }; return try action()
+    private func mutate<T>(_ action: () throws -> T) rethrows -> T {
+        try action()
     }
     private func save(_ draft: [Entry], clearAll: Bool = false) throws {
         guard writable || draft.isEmpty else { throw MusicServiceError.storageFailed }
@@ -179,7 +179,7 @@ final class MusicNeteaseFeedbackOutbox: @unchecked Sendable {
         return safe
     }
     func configure(_ next: MusicPlaybackFeedbackSetting, at now: TimeInterval) throws {
-        try locked {
+        try mutate {
             try load(at: now)
             if !configured || setting != next {
                 authorization.revoke(); authorization = .init(); scope = nil; admissions.removeAll()
@@ -192,7 +192,7 @@ final class MusicNeteaseFeedbackOutbox: @unchecked Sendable {
         }
     }
     func activate(scope next: String, at now: TimeInterval) throws {
-        try locked {
+        try mutate {
             try load(at: now)
             guard armed, setting.enabled, !frozen, writable else { throw MusicServiceError.cancelled }
             if scope != next || (!authorization.isActive && !dispatchStopped) {
@@ -205,7 +205,7 @@ final class MusicNeteaseFeedbackOutbox: @unchecked Sendable {
     }
     func enqueue(_ value: MusicPlaybackFeedbackReport, scope expected: String,
                  setting expectedSetting: MusicPlaybackFeedbackSetting, at now: TimeInterval) throws -> MusicPlaybackFeedbackReceipt {
-        try locked {
+        try mutate {
             guard armed, !frozen, setting.enabled, setting == expectedSetting, scope == expected else { throw MusicServiceError.cancelled }
             guard authorization.isActive || dispatchStopped else { throw MusicServiceError.cancelled }
             try Task.checkCancellation()
@@ -228,7 +228,7 @@ final class MusicNeteaseFeedbackOutbox: @unchecked Sendable {
         }
     }
     func candidates(at now: TimeInterval) throws -> [UUID] {
-        try locked {
+        try mutate {
             guard armed, !frozen, !dispatchStopped, setting.enabled, authorization.isActive else { return [] }
             let draft = pruned(entries, at: now)
             if draft.count != entries.count { try save(draft) }
@@ -236,7 +236,7 @@ final class MusicNeteaseFeedbackOutbox: @unchecked Sendable {
         }
     }
     func reserve(_ id: UUID) throws -> (Entry, MusicQueueAuthorization)? {
-        try locked {
+        try mutate {
             guard armed, !frozen, !dispatchStopped, setting.enabled, let index = entries.firstIndex(where: { $0.id == id }),
                   entries[index].state == .pending, entries[index].scope == scope else { return nil }
             try authorization.check()
@@ -248,7 +248,7 @@ final class MusicNeteaseFeedbackOutbox: @unchecked Sendable {
         }
     }
     func stopDispatching() {
-        locked {
+        mutate {
             guard !dispatchStopped else { return }
             dispatchStopped = true; authorization.revoke()
             guard loaded, writable else { return }
@@ -259,7 +259,7 @@ final class MusicNeteaseFeedbackOutbox: @unchecked Sendable {
         }
     }
     func complete(_ entry: Entry, confirmed: Bool, notSent: Bool) throws {
-        try locked {
+        try mutate {
             guard let index = entries.firstIndex(where: { $0.id == entry.id }), entries[index].state == .inflight else { return }
             var draft = entries
             if notSent { draft[index].state = .pending }
@@ -279,7 +279,7 @@ final class MusicNeteaseFeedbackOutbox: @unchecked Sendable {
         }
     }
     func suspend(preserving: Bool, closing: Bool = false, revokingConsent: Bool = false) {
-        locked {
+        mutate {
             authorization.revoke(); scope = nil; admissions.removeAll()
             frozen = frozen || closing
             if revokingConsent { armed = false }

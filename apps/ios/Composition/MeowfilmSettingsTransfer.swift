@@ -74,7 +74,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         isBusy = true
         defer { isBusy = false }
 
-        await applyImportRoot(root, assembly: assembly, resources: resources)
+        try await applyImportRoot(root, assembly: assembly, resources: resources)
     }
 
     func exportToFile(path: String) async throws -> URL {
@@ -101,7 +101,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         let volumes = assembly.volumeStore.exportedVolumes()
         let playerPrefs = assembly.playerPreferences.preferences
 
-        let homeSelection = try? await assembly.service?.homeSourceSelection()
+        let homeSelection = try? await resources.homeCatalogService.homeSourceSelection()
         let catalogPlatform = homeSelection?.selected.rawValue ?? "wy"
 
         let tmdb = try await resources.filmMetadata.settings()
@@ -112,11 +112,11 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         let (catSettings, videoSources) = try await resources.filmSourceSettings.exportSettings()
         let panAccounts = try await resources.filmSettings.exportPanAccountRecords()
 
-        let musicAccounts = (try? await resources.musicAccounts?.exportOfflineAccounts()) ?? []
-        let playbackState = (try? await assembly.service?.state()) ?? MusicPlaybackState()
-        let metadataPrefs = try? await assembly.service?.metadataPreferences()
-        let feedbackSettings = try? await assembly.service?.playbackFeedbackSettings()
-        let autoSyncPrefs = try? await assembly.service?.automaticLibrarySyncPreferences()
+        let musicAccounts = try await resources.accountTransfers.exportTransferEntries()
+        let playbackState = (try? await resources.queueService.state()) ?? MusicPlaybackState()
+        let metadataPrefs = try? await resources.sourceResolutionService.metadataPreferences()
+        let feedbackSettings = try? await resources.queueService.playbackFeedbackSettings()
+        let autoSyncPrefs = try? await resources.collectionService.automaticLibrarySyncPreferences()
         let searchPrefs = assembly.music?.searchPreferences.preferences ?? MusicSearchPreferences()
         let musicScripts = await exportMusicNetworkScripts(resources: resources)
 
@@ -214,16 +214,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
             if !creds.isEmpty { panAccountsObj[acc.provider] = creds }
         }
 
-        var musicAccountsObj: [String: Any] = [:]
-        for acc in musicAccounts {
-            musicAccountsObj[acc.platform.rawValue] = [
-                "userId": acc.userID,
-                "displayName": acc.displayName,
-                "avatar": acc.avatar as Any? ?? NSNull(),
-                "cookie": acc.cookie,
-                "credentials": acc.credentials,
-            ] as [String: Any]
-        }
+        let musicAccountsJSON = try JSONSerialization.jsonObject(with: MusicAccountTransfer.encode(musicAccounts))
 
         let feedbackEnabled = MusicAccountPlatform.allCases.compactMap { plat -> String? in
             feedbackSettings?.platforms[plat]?.enabled == true ? plat.rawValue : nil
@@ -388,7 +379,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
                 "accounts": panAccountsObj,
             ],
             "music": [
-                "accounts": musicAccountsObj,
+                "accounts": musicAccountsJSON,
                 "playback": [
                     "mode": playbackState.mode.rawValue,
                     "lyricsEnabled": playbackState.lyricsEnabled,
@@ -457,7 +448,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
 
     // MARK: - Import (Tolerant Partial Consumption)
 
-    private func applyImportRoot(_ root: [String: Any], assembly: MeowfilmAssembly, resources: MeowfilmResources) async {
+    private func applyImportRoot(_ root: [String: Any], assembly: MeowfilmAssembly, resources: MeowfilmResources) async throws {
         var filmTouched = false
 
         let generalBlock = Self.dict(root["general"])
@@ -482,7 +473,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         }
 
         if let musicBlock = Self.dict(root["music"]) {
-            await applyMusicBlock(musicBlock, iosBlock: iosBlock, assembly: assembly, resources: resources)
+            try await applyMusicBlock(musicBlock, iosBlock: iosBlock, assembly: assembly, resources: resources)
         }
 
         if let novelBlock = Self.dict(root["novel"]) {
@@ -531,7 +522,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         if let catStr = general.flatMap({ Self.str($0["musicCatalogSource"]) }),
            ["wy", "kg"].contains(catStr),
            let plat = MusicPublicBrowsePlatform(rawValue: catStr),
-           let service = assembly.service {
+           let service = assembly.resources?.homeCatalogService {
             if let cur = try? await service.homeSourceSelection(), cur.selected != plat {
                 _ = try? await service.selectHomeSource(plat, ifRevision: cur.revision)
             }
@@ -809,36 +800,15 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         iosBlock: [String: Any]?,
         assembly: MeowfilmAssembly,
         resources: MeowfilmResources
-    ) async {
-        if let accountsObj = Self.dict(block["accounts"]), let musicAccounts = resources.musicAccounts {
-            var targets: [MusicAccountPlatform: MusicOfflineAccountRecord?] = [:]
-            for plat in MusicAccountPlatform.allCases {
-                guard let item = Self.dict(accountsObj[plat.rawValue]) else {
-                    targets[plat] = nil
-                    continue
-                }
-                let uid = Self.str(item["userId"]) ?? ""
-                let dname = Self.str(item["displayName"]) ?? ""
-                let avatar = Self.str(item["avatar"])
-                let cookie = Self.str(item["cookie"]) ?? ""
-                let creds = Self.strDict(item["credentials"])
-                if creds.isEmpty && cookie.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    targets[plat] = nil
-                } else {
-                    targets[plat] = MusicOfflineAccountRecord(
-                        platform: plat,
-                        userID: uid,
-                        displayName: dname,
-                        avatar: avatar,
-                        cookie: cookie,
-                        credentials: creds
-                    )
-                }
-            }
-            try? await musicAccounts.replaceOfflineAccounts(targets)
+    ) async throws {
+        if let accounts = block["accounts"] {
+            let data = try JSONSerialization.data(withJSONObject: accounts)
+            let entries = try MusicAccountTransfer.decode(data)
+            try await resources.accountTransfers.importOfflineTransferEntries(entries)
         }
 
-        if let pbObj = Self.dict(block["playback"]), let service = assembly.service {
+        if let pbObj = Self.dict(block["playback"]) {
+            let service = resources.queueService
             if let current = try? await service.state() {
                 let mode = Self.int(pbObj["mode"]).flatMap(MusicPlaybackMode.init(rawValue:))
                 let lyricsEnabled = Self.bool(pbObj["lyricsEnabled"])
@@ -888,7 +858,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
             }
 
             if pbObj["metadataPlatforms"] != nil || pbObj["metadataEnabled"] != nil,
-               let curMeta = try? await service.metadataPreferences() {
+               let curMeta = try? await resources.sourceResolutionService.metadataPreferences() {
                 let mOrder: [MusicPublicBrowsePlatform]? = Self.strArray(pbObj["metadataPlatforms"]).map { arr in
                     Self.normalizeSubset(arr, allowed: Self.musicFivePlatforms, appendMissing: true)
                         .compactMap(MusicPublicBrowsePlatform.init(rawValue:))
@@ -896,7 +866,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
                 let mEnabled: Set<MusicPublicBrowsePlatform>? = Self.strArray(pbObj["metadataEnabled"]).map { arr in
                     Set(arr.compactMap(MusicPublicBrowsePlatform.init(rawValue:)))
                 }
-                _ = try? await service.updateMetadataPreferences(MusicMetadataPreferencesChange(
+                _ = try? await resources.sourceResolutionService.updateMetadataPreferences(MusicMetadataPreferencesChange(
                     ifRevision: curMeta.revision,
                     platforms: mOrder,
                     enabledPlatforms: mEnabled
@@ -925,7 +895,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
 
         if let fbObj = Self.dict(block["feedback"]),
            let fbEnabled = Self.strArray(fbObj["enabled"]),
-           let service = assembly.service {
+           let service = assembly.resources?.queueService {
             let targetSet = Set(fbEnabled.compactMap(MusicAccountPlatform.init(rawValue:)))
             for plat in MusicAccountPlatform.allCases {
                 guard let current = try? await service.playbackFeedbackSettings() else { break }
@@ -935,7 +905,8 @@ final class MeowfilmSettingsTransfer: ObservableObject {
             }
         }
 
-        if let syncObj = Self.dict(block["sync"]), let service = assembly.service {
+        if let syncObj = Self.dict(block["sync"]) {
+            let service = resources.collectionService
             var selections: [MusicLibrarySyncSelection] = []
             for plat in MusicAccountPlatform.allCases {
                 guard let pObj = Self.dict(syncObj[plat.rawValue]) else { continue }

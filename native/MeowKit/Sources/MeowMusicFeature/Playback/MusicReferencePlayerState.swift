@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // iWebPlus b900c259: index.html full-player, player-layout.css, lyrics.js.
+import MeowUI
+import MeowContracts
+import MeowMusicNativeService
+import MeowMusicPlatform
 import Foundation
 
 /// A gesture/queued UI intent belongs to the displayed occurrence and attempt,
@@ -7,7 +11,7 @@ import Foundation
 struct MusicReferencePlayerFence: Equatable, Sendable {
     let occurrence: String?
     let attempt: UUID?
-    let access: UUID
+    let access: [MusicAccountPlatform: MusicAccountSnapshot]
     let queueRevision: Int
     let settingsRevision: Int
 

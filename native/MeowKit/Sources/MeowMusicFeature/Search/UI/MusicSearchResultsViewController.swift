@@ -1,11 +1,14 @@
 #if os(iOS)
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
 import UIKit
 import Combine
 import MeowUI
 
 @MainActor
 public final class MusicSearchResultsViewController: SearchPageViewController,
-    UIPageViewControllerDataSource, UIPageViewControllerDelegate, UITableViewDelegate
+    UITableViewDelegate
 {
     enum Kind: Hashable {
         case all, songs, playlists, additional(String)
@@ -26,9 +29,10 @@ public final class MusicSearchResultsViewController: SearchPageViewController,
     let results: MusicSearchResultsModel
     let actions: MusicSearchActions
     private let categories = MusicSearchResultTabsView()
-    private let pager = UIPageViewController(transitionStyle: .scroll, navigationOrientation: .horizontal)
-    private weak var pagerScrollView: UIScrollView?
-    private var pagerOffsetObservation: NSKeyValueObservation?
+    private lazy var pager = MeowUI.RetainedPagesController(
+        pageFactories: (Kind.music + additionalCategories.map { .additional($0.target.id) }).map { kind in
+            { [unowned self] in self.controller(for: kind)! }
+        }, allowsHorizontalPaging: true)
     private var categoriesHeight: NSLayoutConstraint!
     var pages: [Kind: MusicSearchTableController] = [:]
     var selected = Kind.all
@@ -41,6 +45,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController,
     var renderedPlaylists: [MusicPublicBrowseCollection] = []
     private var renderedRequest: UUID?
     var submittedKeyword: String
+    var allKinds: [Kind] { Kind.music + additionalCategories.map { .additional($0.target.id) } }
     var kinds: [Kind] {
         if !additionalCategories.isEmpty { return Kind.music + additionalCategories.map { .additional($0.target.id) } }
         return results.preferences.searchPlaylists ? Kind.music : [.songs]
@@ -50,7 +55,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController,
         return pages[kind]
     }
 
-    public init(model: MusicViewModel, query: String, appearance: MusicAppearancePreferencesStore,
+    public init(model: MusicViewModel, query: String, appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding,
          router: (any MusicUIRouting)?, history: SearchHistoryStore,
          primaryTarget: SearchTargetOption = .init(id: "music", title: "音乐", placeholder: "搜索歌曲、歌手、歌单"),
          additionalCategories: [SearchResultCategory] = [], initialTargetID: String? = nil) {
@@ -62,7 +67,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController,
         preferences = model.searchPreferences
         actions = MusicSearchActions(model: model)
         results = MusicSearchResultsModel(owner: model)
-        super.init(themeProvider: appearance, query: query)
+        super.init(themeProvider: themeProvider, query: query)
         searchTargets = [primaryTarget] + additionalCategories.map(\.target)
         searchTargetID = initialTargetID ?? primaryTarget.id
     }
@@ -77,28 +82,6 @@ public final class MusicSearchResultsViewController: SearchPageViewController,
         }
         view.addSubview(categories)
         categories.translatesAutoresizingMaskIntoConstraints = false
-        addChild(pager)
-        pager.dataSource = self; pager.delegate = self
-        view.addSubview(pager.view)
-        pager.view.translatesAutoresizingMaskIntoConstraints = false
-        categoriesHeight = categories.heightAnchor.constraint(equalToConstant: 48)
-        NSLayoutConstraint.activate([
-            categories.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
-            categories.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
-            categories.topAnchor.constraint(equalTo: contentTopAnchor),
-            categoriesHeight,
-            pager.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            pager.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            pager.view.topAnchor.constraint(equalTo: categories.bottomAnchor),
-            pager.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-        ])
-        pager.didMove(toParent: self)
-        if let scroll = pager.view.subviews.compactMap({ $0 as? UIScrollView }).first {
-            pagerScrollView = scroll
-            pagerOffsetObservation = scroll.observe(\.contentOffset, options: [.new]) { [weak self] scroll, _ in
-                MainActor.assumeIsolated { self?.updatePagingProgress(scroll) }
-            }
-        }
         additionalContents = Dictionary(
             additionalCategories.map { ($0.target.id, $0.makeContent()) },
             uniquingKeysWith: { first, _ in first }
@@ -131,38 +114,49 @@ public final class MusicSearchResultsViewController: SearchPageViewController,
             }
             pages[kind] = page
         }
-        let resultChanges = Publishers.MergeMany([
-            results.$requestID.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            results.$preferences.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            results.$songs.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            results.$playlists.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            results.$songsLoading.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            results.$playlistsLoading.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            results.$songsCancelled.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            results.$playlistsCancelled.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            results.$songsLoaded.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            results.$playlistsLoaded.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            results.$songFailures.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            results.$playlistFailures.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-        ]).eraseToAnyPublisher()
-        observe(resultChanges, whenVisible: true) { [weak self] in self?.render() }
-        let actionVisuals = Publishers.Merge(
-            actions.$favorites.removeDuplicates().dropFirst().map { _ -> Void in },
-            actions.$busy.removeDuplicates().dropFirst().map { _ -> Void in }
-        ).eraseToAnyPublisher()
-        observe(actionVisuals, whenVisible: true) { [weak self] in self?.updateVisibleSongs() }
-        let actionErrors = Publishers.Merge(
-            actions.$actionError.removeDuplicates().dropFirst().map { _ -> Void in },
-            actions.$error.removeDuplicates().dropFirst().map { _ -> Void in }
-        ).eraseToAnyPublisher()
-        observe(actionErrors, whenVisible: true) { [weak self] in self?.showActionError() }
-        observe(model.searchAccessChanges) { [weak self] in self?.reconcileAccess() }
-        observe(model.libraryChanges, whenVisible: true) { [weak self] in
+        addChild(pager)
+        pager.onScrollProgress = { [weak self] in self?.categories.setPosition($0) }
+        pager.didSelect = { [weak self] index in
+            guard let self else { return }
+            let all = Kind.music + additionalCategories.map { Kind.additional($0.target.id) }
+            selected = all[index]
+            synchronizeSearchTarget(); finishPagingTransition(at: selected); activateSelectedContent()
+        }
+        view.addSubview(pager.view)
+        pager.view.translatesAutoresizingMaskIntoConstraints = false
+        categoriesHeight = categories.heightAnchor.constraint(equalToConstant: 48)
+        NSLayoutConstraint.activate([
+            categories.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
+            categories.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+            categories.topAnchor.constraint(equalTo: contentTopAnchor),
+            categoriesHeight,
+            pager.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            pager.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            pager.view.topAnchor.constraint(equalTo: categories.bottomAnchor),
+            pager.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
+        pager.didMove(toParent: self)
+        observeDistinct(results.$selectionState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(results.$contentState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(results.$activityState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+
+        observeDistinct(actions.$contentState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisibleSongs() }
+        observeDistinct(actions.$activityState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisibleSongs() }
+
+        observeDistinct(actions.$feedbackState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.showActionError() }
+
+        observeDistinct(model.accountChanges) { [weak self] _ in
+            guard let self else { return }
+            _ = results.syncAccess(accountChanged: true)
+            if isPageVisible { activateSelectedContent() }
+            render()
+        }
+        observeDistinct(model.libraryState.$collections.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
             self?.actions.refreshFavorites()
             self?.updateVisibleSongs()
         }
-        observe(model.playbackChanges, whenVisible: true) { [weak self] in self?.updateVisibleSongs() }
-        observe(appearance.$preferences.map(\.playlistView).removeDuplicates().dropFirst().eraseToAnyPublisher(), whenVisible: true) {
+        observeDistinct(model.playbackState.$transport.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisibleSongs() }
+        observeDistinct(appearance.$preferences.map(\.playlistView).removeDuplicates().dropFirst().eraseToAnyPublisher(), whenVisible: true) {
             [weak self] _ in self?.render()
         }
         select(selected, animated: false)
@@ -183,6 +177,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController,
         updateLoadingSkeletons()
     }
     public override func pageDidBecomeHidden() {
+        results.disappear()
         results.holdPagination()
         paging = false
         pendingKind = nil
@@ -191,6 +186,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController,
         updatePlaylistDisplayVisibility(visible: false)
     }
     public override func pageDidBecomeVisible() {
+        activateSelectedContent()
         updateLoadingSkeletons()
         updateVisibleSongs()
         updatePlaylistDisplayVisibility(visible: true)
@@ -220,55 +216,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController,
     }
 
     public override func shouldBeginInteractiveBack(at point: CGPoint, in view: UIView) -> Bool {
-        // UIPageViewController keeps the visible page at the middle offset.
-        // Its selected kind, not that implementation offset, owns admission.
         kinds.firstIndex(of: selected) == 0 && !paging
-    }
-
-    public func pageViewController(_ pageViewController: UIPageViewController, viewControllerBefore page: UIViewController)
-        -> UIViewController? { neighbor(page, step: -1) }
-    public func pageViewController(_ pageViewController: UIPageViewController, viewControllerAfter page: UIViewController)
-        -> UIViewController? { neighbor(page, step: 1) }
-    public func pageViewController(_ pageViewController: UIPageViewController,
-                            willTransitionTo pendingViewControllers: [UIViewController]) {
-        guard let page = pendingViewControllers.first,
-              let kind = kinds.first(where: { controller(for: $0) === page }) else { return }
-        paging = true
-        beginPagingTransition(to: kind)
-    }
-    public func pageViewController(_ pageViewController: UIPageViewController, didFinishAnimating finished: Bool,
-                            previousViewControllers: [UIViewController], transitionCompleted completed: Bool) {
-        if completed, let page = pager.viewControllers?.first,
-           let kind = kinds.first(where: { controller(for: $0) === page }) {
-            selected = kind
-            synchronizeSearchTarget()
-        }
-        finishPagingTransition(at: selected)
-        paging = false
-        if let pending = pendingKind { pendingKind = nil; select(pending, animated: true); return }
-        if !kinds.contains(selected) { select(.songs, animated: false) }
-        else { activateSelectedContent() }
-        showSearchFailure()
-    }
-
-    private func beginPagingTransition(to kind: Kind) {
-        results.holdPagination()
-        resetPlaylistPressFeedback()
-        guard let origin = kinds.firstIndex(of: selected), let target = kinds.firstIndex(of: kind) else {
-            pagingOriginIndex = nil; pagingTargetIndex = nil
-            return
-        }
-        pagingOriginIndex = origin
-        pagingTargetIndex = target
-        categories.setSelectedIndex(origin)
-        categories.setPosition(CGFloat(origin))
-    }
-
-    private func updatePagingProgress(_ scroll: UIScrollView) {
-        guard let origin = pagingOriginIndex, let target = pagingTargetIndex,
-              scroll.bounds.width > 0 else { return }
-        let progress = min(1, max(0, abs(scroll.contentOffset.x - scroll.bounds.width) / scroll.bounds.width))
-        categories.setPosition(CGFloat(origin) + CGFloat(target - origin) * progress)
     }
 
     private func finishPagingTransition(at kind: Kind) {
@@ -285,7 +233,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController,
         else { searchTargetID = primaryTarget.id }
     }
     private func activateSelectedContent() {
-        guard isPageActive, !submittedKeyword.isEmpty else { return }
+        guard isPageVisible, !submittedKeyword.isEmpty else { return }
         for (id, content) in additionalContents {
             if selected != .additional(id) { content.cancel() }
         }
@@ -328,7 +276,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController,
         let open = !model.isClosed
         let keyword = submittedKeyword
         guard results.syncAccess() else { return }
-        if isPageActive, open, !selected.isAdditional, !keyword.isEmpty {
+        if isPageVisible, open, !selected.isAdditional, !keyword.isEmpty {
             results.submit(keyword, preferences: preferences.preferences)
             results.holdPagination()
         }
@@ -337,7 +285,9 @@ public final class MusicSearchResultsViewController: SearchPageViewController,
     }
     private func render() {
         guard isViewLoaded else { return }
-        if !paging, !kinds.contains(selected) { select(.songs, animated: false) }
+        if !paging, !kinds.contains(selected) { selected = .songs }
+        pager.setVisibleIndices(kinds.compactMap { allKinds.firstIndex(of: $0) })
+        if !paging { pager.select(allKinds.firstIndex(of: selected)!, animated: false) }
         let titles = kinds.map { kind -> String in
             if case .additional(let id) = kind { return additionalCategories.first { $0.target.id == id }?.target.title ?? "" }
             return kind.title
@@ -405,13 +355,13 @@ public final class MusicSearchResultsViewController: SearchPageViewController,
                     }
                 }
             }
-            var builder = DiffableSnapshotBuilder<Int, MusicSearchResultRowID>()
-            builder.appendSection(0)
-            if headers[0] != nil { builder.appendItems([.heading(0)], toSection: 0) }
+            var sectionRows: [[MusicSearchResultRowID]] = [[], []]
+            if headers[0] != nil { sectionRows[0].append(contentsOf: [.heading(0)]) }
             if kind != .playlists {
                 let songs = kind == .all ? Array(results.songs.prefix(5)) : results.songs
                 let songIDs = songs.map { MusicSearchResultRowID.song(Data($0.id.utf8)) }
-                let admitted = builder.appendItems(songIDs, toSection: 0)
+                sectionRows[0].append(contentsOf: songIDs)
+                let admitted = songIDs
                 if updateSongs {
                     changed += admitted.filter {
                         if case .song(let id) = $0 { return previousItems.contains($0) && changedSongs.contains(id) }
@@ -419,14 +369,13 @@ public final class MusicSearchResultsViewController: SearchPageViewController,
                     }
                 }
             }
-            if footers[0] != nil { builder.appendItems([.status(0)], toSection: 0) }
-            builder.appendSection(1)
-            if headers[1] != nil { builder.appendItems([.heading(1)], toSection: 1) }
+            if footers[0] != nil { sectionRows[0].append(contentsOf: [.status(0)]) }
+            if headers[1] != nil { sectionRows[1].append(contentsOf: [.heading(1)]) }
             if kind != .songs {
                 let playlistIDs = page.playlistRowIDs.map(MusicSearchResultRowID.playlists)
-                _ = builder.appendItems(playlistIDs, toSection: 1)
+                sectionRows[1].append(contentsOf: playlistIDs)
             }
-            if footers[1] != nil { builder.appendItems([.status(1)], toSection: 1) }
+            if footers[1] != nil { sectionRows[1].append(contentsOf: [.status(1)]) }
             for section in 0...1 {
                 if headers[section] != nil, page.headerStates[section] != nil,
                    headers[section] != page.headerStates[section] {
@@ -441,63 +390,33 @@ public final class MusicSearchResultsViewController: SearchPageViewController,
             page.headerStates = headers
             page.footerStates = footers
             let reconfigured = changed.filter { previousItems.contains($0) }
-            let snapshot = builder.build(reconfiguring: reconfigured)
-            if previous.sectionIdentifiers != snapshot.sectionIdentifiers ||
-                previous.itemIdentifiers != snapshot.itemIdentifiers || !reconfigured.isEmpty {
-                page.dataSource.apply(snapshot, animatingDifferences: false)
-            }
+            let update = page.projection.update(sections: sectionRows.enumerated().map { section, ids in
+                (id: section, items: ids.map { id in
+                    let song: MusicSearchSong?
+                    let playlists: [MusicPublicBrowseCollection]
+                    switch id {
+                    case .song(let key): song = songRows[key]?.song; playlists = []
+                    case .playlists(let key): song = nil; playlists = page.playlistRows[key] ?? []
+                    default: song = nil; playlists = []
+                    }
+                    return MusicSearchTableController.RowProjection(id: id, song: song, playlists: playlists,
+                        header: headers[section], footer: footers[section], columns: columns)
+                })
+            }, id: \.id)
+            let snapshot = update.snapshot
+            page.dataSource.applyIfNeeded(update, animatingDifferences: false)
         }
         showActionError()
         showSearchFailure()
     }
 
     func select(_ kind: Kind, animated: Bool) {
-        guard let target = kinds.firstIndex(of: kind), let page = controller(for: kind) else { return }
-        if paging { pendingKind = kind; return }
-        let origin = selected
-        let originIndex = kinds.firstIndex(of: origin) ?? 0
-        if origin == kind, pager.viewControllers?.first === page {
-            synchronizeSearchTarget()
-            activateSelectedContent()
-            finishPagingTransition(at: kind)
-            showSearchFailure()
-            return
-        }
-        let direction: UIPageViewController.NavigationDirection = target >= originIndex ? .forward : .reverse
-        guard animated && isPageVisible && view.window != nil && !UIAccessibility.isReduceMotionEnabled else {
-            results.holdPagination()
-            selected = kind
-            synchronizeSearchTarget()
-            pager.setViewControllers([page], direction: direction, animated: false)
-            finishPagingTransition(at: kind)
-            activateSelectedContent()
-            showSearchFailure()
-            return
-        }
-        paging = true
-        beginPagingTransition(to: kind)
-        pager.setViewControllers([page], direction: direction, animated: true) { [weak self] finished in
-            guard let self else { return }
-            self.selected = finished ? kind : origin
-            if finished { self.synchronizeSearchTarget() }
-            self.finishPagingTransition(at: self.selected)
-            self.paging = false
-            if let pending = self.pendingKind {
-                self.pendingKind = nil
-                self.select(pending, animated: true)
-                return
-            }
-            if !self.kinds.contains(self.selected) { self.select(.songs, animated: false) }
-            else { self.activateSelectedContent() }
-            self.showSearchFailure()
-        }
-        showSearchFailure()
+        let all = Kind.music + additionalCategories.map { Kind.additional($0.target.id) }
+        guard let index = all.firstIndex(of: kind) else { return }
+        selected = kind
+        results.holdPagination()
+        pager.select(index, animated: animated)
+        synchronizeSearchTarget(); finishPagingTransition(at: kind); activateSelectedContent()
     }
-    private func neighbor(_ page: UIViewController, step: Int) -> UIViewController? {
-        guard let index = kinds.firstIndex(where: { controller(for: $0) === page }),
-              kinds.indices.contains(index + step) else { return nil }
-        return controller(for: kinds[index + step])
-    }
-
 }
 #endif

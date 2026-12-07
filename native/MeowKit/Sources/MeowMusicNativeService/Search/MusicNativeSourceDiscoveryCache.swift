@@ -213,11 +213,11 @@ struct MusicSourceDiscoveryState: Sendable {
     }
 }
 
-extension NativeMusicService {
+extension MusicSourceDiscoveryDomain {
     func sourceDiscoveryState(_ song: MusicSongRecord, query: String? = nil, context: String = "public") async throws -> MusicSourceDiscoveryState {
-        let own = epoch, id = song.songID
+        let id = song.songID
         let stored = await sourceDiscovery.entries(songID: id)
-        try check(own)
+        try check()
         let current = try repositorySong(id, read()), at = now().timeIntervalSince1970 * 1000
         let excluded = try recordingSourceExclusions(current)
         let knownKeys = Set(current.sources.map(\.sourceKey)).subtracting(excluded)
@@ -243,7 +243,7 @@ extension NativeMusicService {
         try musicRequire(!recordingSourceExclusions(song).contains(sourceKey), .sourceUnavailable)
     }
     func recordSourceDiscovery(_ song: MusicSongRecord, platform: String, rows: [MusicSongSourceRecord], observation: MusicSearchObservation) async throws {
-        let own = epoch, id = song.songID
+        let id = song.songID
         let input = rows.map { source -> MusicSongRecord in
             MusicSongRecord(
                 title: source.name ?? "",
@@ -263,7 +263,7 @@ extension NativeMusicService {
         }
         noteSourceObservation(observation, songID: id)
         await sourceDiscovery.observe(songID: id, observation: observation, sourceKeys: Array(Set(keys)).sorted())
-        try check(own); scheduleSourceDiscoveryPersist()
+        try check(); scheduleSourceDiscoveryPersist()
     }
     func recordSourceDiscovery(_ song: MusicSongRecord, platform: String, page: MusicNativeTrackPage,
                                observation: MusicSearchObservation) async throws {

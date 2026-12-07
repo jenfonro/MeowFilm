@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // iWebPlus b900c259 queue-sheet.js: occurrence rows, three pages, confirmation.
+import MeowUI
+import MeowContracts
+import MeowMusicNativeService
+import MeowMusicPlatform
 import Foundation
 
 struct MusicReferenceQueueIntent: Hashable, Sendable {

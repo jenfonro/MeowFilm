@@ -17,7 +17,7 @@ struct MusicNativeAudioCacheAttempt: Sendable {
     var fileVersion: MusicAudioFileCacheVersion?
 }
 
-extension NativeMusicService {
+extension MusicQueueService {
     func retireAudioCacheAttempt() {
         if let value = audioCacheAttempt {
             value.source?.retire()
@@ -35,10 +35,10 @@ extension NativeMusicService {
         }
     }
 
-    private func cacheScope(_ provider: NativeMusicAccountService) async throws -> MusicNativeCacheScope {
-        let own = epoch
+    private func cacheScope(_ provider: MusicAccountContentPort) async throws -> MusicNativeCacheScope {
+
         let scope = try await provider.nativeCacheScope()
-        try check(own); try scope.authorization.check()
+        try check(); try scope.authorization.check()
         if let previous = lastAudioCacheScope, previous != scope.scope {
             if audioCacheAttempt?.identity.isOfficial == true { retireAudioCacheAttempt() }
             if let cache = audioFileCache {
@@ -48,7 +48,7 @@ extension NativeMusicService {
                     DebugRuntime.logError(.storage, sub: "music.audioCache", event: "clearOfficial.error", error: error)
                 }
             }
-            try check(own); try await provider.checkNativeCacheScope(scope)
+            try check(); try await provider.checkNativeCacheScope(scope)
         }
         lastAudioCacheScope = scope.scope
         return scope
@@ -64,15 +64,15 @@ extension NativeMusicService {
                         requestedQuality: String?, preparing: Bool) async throws -> MusicCachedPlayback? {
         try check()
         guard let audioFileCache else { return nil }
-        let own = epoch, d = try read()
+        let d = try read()
         try musicRequire(d.queue.currentID == occurrenceID, .targetChanged)
         try musicRequire(UUID(uuidString: attemptID)?.uuidString.lowercased() == attemptID &&
             !spent.contains(attemptID), .staleResult)
         let original = try self.song(.init(kind: .queue, id: occurrenceID), d)
         let song = try currentSongMetadata(original)
-        try check(own)
+        try check()
         let excluded = try recordingSourceExclusions(song)
-        try check(own)
+        try check()
         let sources = MusicModel.sources(song).filter { platformEnabled($0.platform) && !excluded.contains($0.sourceKey) }
         let songID = song.songID, playback = d.playback
         let exclusions = playback.sourceExclusions.filter { $0.songID == songID }
@@ -88,7 +88,7 @@ extension NativeMusicService {
                       let accounts else { continue }
                 do { scope = try await cacheScope(accounts) }
                 catch {
-                    try check(own)
+                    try check()
                     if ![.authRequired, .sessionExpired, .verificationRequired, .storageFailed, .unsupported, .busy].contains(MusicServiceError.sanitized(error)) { throw error }
                     continue
                 }
@@ -107,13 +107,13 @@ extension NativeMusicService {
                         selection!.sourceKey == identity.sourceKey)
             }
             if let hit { ownedLease = hit.readLease }
-            try check(own)
+            try check()
             if official, let accounts { try await accounts.checkNativeCacheScope(scope) }
-            try check(own)
+            try check()
             if let hit { found = (hit, scope); break }
         }
-        if let (hit, _) = found { try await admitRecordingSource(song, sourceKey: hit.identity.sourceKey) }
-        try check(own)
+        if let (hit, _) = found { try musicRequire(!recordingSourceExclusions(song).contains(hit.identity.sourceKey), .sourceUnavailable) }
+        try check()
         let current = try read()
         try musicRequire(current.queue.currentID == occurrenceID, .targetChanged)
         let currentSong = try repositorySong(songID, current)
@@ -162,13 +162,13 @@ extension NativeMusicService {
         guard let audioFileCache else { return nil }
         if ["m3u", "m3u8"].contains(audio.url.pathExtension.lowercased()) { return nil }
         try audio.playbackAuthorization?.check()
-        let own = epoch, official = selection.installationId.hasPrefix("official:")
+        let official = selection.installationId.hasPrefix("official:")
         let scope: MusicNativeCacheScope
         if official {
             guard let accounts else { return nil }
             scope = try await cacheScope(accounts)
         } else { scope = scriptAudioCacheScope }
-        try check(own)
+        try check()
         try audio.playbackAuthorization?.check()
         try playbackAuthorization.check()
         if !preparing { try musicRequire(attempt?.id == attemptID, .staleResult) }
@@ -185,7 +185,7 @@ extension NativeMusicService {
                 expectedDuration: currentSong.effectiveDuration, authorization: authorization,
                 playbackAuthorization: selectionAuthorization))
             byteSource = bytes
-            try check(own); try playbackAuthorization.check()
+            try check(); try playbackAuthorization.check()
             try audio.playbackAuthorization?.check()
             if !preparing { try musicRequire(attempt?.id == attemptID, .staleResult) }
             return .init(attemptID: attemptID, identity: identity, authorization: authorization,
@@ -195,7 +195,7 @@ extension NativeMusicService {
         } catch {
             byteSource?.retire()
             selectionAuthorization.revoke(); authorization.revoke()
-            try check(own)
+            try check()
             try playbackAuthorization.check()
             throw error
         }

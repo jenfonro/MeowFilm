@@ -269,8 +269,7 @@ struct MusicNativeAutomaticSyncPreferences: Equatable, Sendable {
 
 struct MusicNativeSyncRound {
     let request: MusicLibrarySyncRequest
-    let epoch: UUID
-    let port: NativeMusicAccountService
+    let port: MusicAccountContentPort
     var automaticBindings: [String: MusicNativeAutomaticSyncBinding]? = nil
     var automaticAuthorization: MusicQueueAuthorization? = nil
     var sessions: [String: MusicLibrarySyncSession] = [:]

@@ -8,12 +8,13 @@ public final class RetainedPagesController: UIViewController, UIScrollViewDelega
     public weak var noticeHost: (any PageNoticeHost)? {
         didSet { for page in pages.compactMap({ $0 as? PageViewController }) { page.noticeHost = noticeHost } }
     }
+    public private(set) var visibleIndices: [Int]
     public private(set) var selectedIndex: Int
     public var didSelect: ((Int) -> Void)?
     /// Called when a selection starts, after its page is loaded and before the
     /// horizontal transition, with that transition's duration (0 when immediate).
     public var willSelect: ((Int, TimeInterval) -> Void)?
-    /// Continuous normalized horizontal scroll progress (`0...CGFloat(pageCount - 1)`),
+    /// Continuous normalized horizontal progress through `visibleIndices`,
     /// emitted when `allowsHorizontalPaging` is enabled.
     public var onScrollProgress: ((CGFloat) -> Void)?
 
@@ -25,6 +26,7 @@ public final class RetainedPagesController: UIViewController, UIScrollViewDelega
     private var appearingPage: UIViewController?
     private var switchingPages: (previous: UIViewController, next: UIViewController)?
     private var transitioning = false
+    private var pendingVisibleIndices: [Int]?
     private var pendingSelection: (index: Int, animated: Bool)?
     private var pagingScrollView: UIScrollView?
     private var lastLaidOutSize: CGSize = .zero
@@ -35,6 +37,7 @@ public final class RetainedPagesController: UIViewController, UIScrollViewDelega
         allowsHorizontalPaging: Bool = false
     ) {
         precondition(!pageFactories.isEmpty && pageFactories.indices.contains(selectedIndex))
+        visibleIndices = Array(pageFactories.indices)
         self.pageFactories = pageFactories
         self.allowsHorizontalPaging = allowsHorizontalPaging
         pages = Array(repeating: nil, count: pageFactories.count)
@@ -74,15 +77,40 @@ public final class RetainedPagesController: UIViewController, UIScrollViewDelega
         let size = view.bounds.size
         guard size.width > 0, size != lastLaidOutSize else { return }
         lastLaidOutSize = size
-        scroll.contentSize = CGSize(width: size.width * CGFloat(pageFactories.count), height: size.height)
+        layoutVisiblePages(in: scroll)
+    }
+
+    /// Change page admission and ordering without releasing retained children.
+    public func setVisibleIndices(_ indices: [Int]) {
+        precondition(!indices.isEmpty && Set(indices).count == indices.count && indices.allSatisfy(pageFactories.indices.contains))
+        guard indices != visibleIndices else { pendingVisibleIndices = nil; return }
+        if transitioning || appearance == .appearing || appearance == .disappearing {
+            pendingVisibleIndices = indices
+            return
+        }
+        pendingVisibleIndices = nil
+        finishSwitchAppearance()
+        transitioning = false
+        pendingSelection = nil
+        visibleIndices = indices
+        if !indices.contains(selectedIndex) { select(indices[0], animated: false) }
+        if let scroll = pagingScrollView { layoutVisiblePages(in: scroll) }
+    }
+
+    private func layoutVisiblePages(in scroll: UIScrollView) {
+        let size = view.bounds.size
+        scroll.contentSize = CGSize(width: size.width * CGFloat(visibleIndices.count), height: size.height)
         for (index, page) in pages.enumerated() {
-            page?.view.frame = CGRect(x: CGFloat(index) * size.width, y: 0, width: size.width, height: size.height)
+            guard let page else { continue }
+            let position = visibleIndices.firstIndex(of: index)
+            page.view.isHidden = position == nil
+            if let position {
+                page.view.frame = CGRect(x: CGFloat(position) * size.width, y: 0, width: size.width, height: size.height)
+            }
         }
-        let targetOffset = CGPoint(x: CGFloat(selectedIndex) * size.width, y: 0)
-        if abs(scroll.contentOffset.x - targetOffset.x) > 0.5 {
-            scroll.setContentOffset(targetOffset, animated: false)
-        }
-        onScrollProgress?(CGFloat(selectedIndex))
+        let position = visibleIndices.firstIndex(of: selectedIndex)!
+        scroll.setContentOffset(CGPoint(x: CGFloat(position) * size.width, y: 0), animated: false)
+        onScrollProgress?(CGFloat(position))
     }
 
     public override var shouldAutomaticallyForwardAppearanceMethods: Bool { false }
@@ -138,7 +166,7 @@ public final class RetainedPagesController: UIViewController, UIScrollViewDelega
     }
 
     public func select(_ index: Int, animated: Bool = true) {
-        guard pages.indices.contains(index) else { return }
+        guard visibleIndices.contains(index) else { return }
         if transitioning || appearance == .appearing || appearance == .disappearing {
             pendingSelection = (index, animated)
             return
@@ -165,10 +193,11 @@ public final class RetainedPagesController: UIViewController, UIScrollViewDelega
         }
         willSelect?(index, duration)
         if allowsHorizontalPaging, let scroll = pagingScrollView {
-            let target = CGPoint(x: CGFloat(index) * max(1, scroll.bounds.width), y: 0)
+            let position = visibleIndices.firstIndex(of: index)!
+            let target = CGPoint(x: CGFloat(position) * max(1, scroll.bounds.width), y: 0)
             if duration == 0 {
                 scroll.setContentOffset(target, animated: false)
-                onScrollProgress?(CGFloat(index))
+                onScrollProgress?(CGFloat(position))
                 finishSwitchAppearance()
                 transitioning = false
                 didSelect?(index)
@@ -178,7 +207,7 @@ public final class RetainedPagesController: UIViewController, UIScrollViewDelega
                     scroll.contentOffset = target
                 } completion: { [weak self] _ in
                     guard let self else { return }
-                    self.onScrollProgress?(CGFloat(index))
+                    self.onScrollProgress?(CGFloat(position))
                     self.finishSwitchAppearance()
                     self.transitioning = false
                     self.didSelect?(index)
@@ -217,12 +246,12 @@ public final class RetainedPagesController: UIViewController, UIScrollViewDelega
         guard allowsHorizontalPaging, scrollView === pagingScrollView,
               scrollView.bounds.width > 0 else { return }
         let raw = scrollView.contentOffset.x / scrollView.bounds.width
-        let clamped = min(CGFloat(pageFactories.count - 1), max(0, raw))
+        let clamped = min(CGFloat(visibleIndices.count - 1), max(0, raw))
         if scrollView.isDragging || scrollView.isDecelerating {
             let lower = Int(floor(clamped))
             let upper = Int(ceil(clamped))
-            if pages.indices.contains(lower) { _ = loadPage(at: lower) }
-            if pages.indices.contains(upper) { _ = loadPage(at: upper) }
+            if visibleIndices.indices.contains(lower) { _ = loadPage(at: visibleIndices[lower]) }
+            if visibleIndices.indices.contains(upper) { _ = loadPage(at: visibleIndices[upper]) }
             onScrollProgress?(clamped)
         }
     }
@@ -245,8 +274,9 @@ public final class RetainedPagesController: UIViewController, UIScrollViewDelega
     private func settlePagedSelection(in scrollView: UIScrollView) {
         guard scrollView.bounds.width > 0 else { return }
         let rawIndex = Int((scrollView.contentOffset.x / scrollView.bounds.width).rounded())
-        let targetIndex = min(pageFactories.count - 1, max(0, rawIndex))
-        onScrollProgress?(CGFloat(targetIndex))
+        let position = min(visibleIndices.count - 1, max(0, rawIndex))
+        let targetIndex = visibleIndices[position]
+        onScrollProgress?(CGFloat(position))
         guard targetIndex != selectedIndex else { return }
         let previousIndex = selectedIndex
         let previous = loadPage(at: previousIndex)
@@ -270,7 +300,7 @@ public final class RetainedPagesController: UIViewController, UIScrollViewDelega
         addChild(page)
         if allowsHorizontalPaging, let scroll = pagingScrollView {
             let size = scroll.bounds.size
-            page.view.frame = CGRect(x: CGFloat(index) * size.width, y: 0, width: size.width, height: size.height)
+            page.view.frame = CGRect(x: CGFloat(visibleIndices.firstIndex(of: index)!) * size.width, y: 0, width: size.width, height: size.height)
             page.view.isHidden = false
             scroll.addSubview(page.view)
         } else {
@@ -297,8 +327,9 @@ public final class RetainedPagesController: UIViewController, UIScrollViewDelega
     }
 
     private func selectPendingPage() {
-        guard !transitioning, appearance == .visible || appearance == .hidden,
-              let pending = pendingSelection else { return }
+        guard !transitioning, appearance == .visible || appearance == .hidden else { return }
+        if let indices = pendingVisibleIndices { setVisibleIndices(indices) }
+        guard let pending = pendingSelection else { return }
         pendingSelection = nil
         select(pending.index, animated: pending.animated)
     }

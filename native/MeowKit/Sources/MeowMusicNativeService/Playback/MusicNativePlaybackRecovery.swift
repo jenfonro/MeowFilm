@@ -3,7 +3,6 @@ import MeowMusicPlatform
 
 struct MusicNativePlaybackRecoveryPin: Sendable {
     let id = UUID()
-    let epoch: UUID
     let occurrenceID: String
     let selection: MusicPlaybackSelection
     let songID: String
@@ -14,7 +13,7 @@ struct MusicNativePlaybackRecoveryPin: Sendable {
     var refreshAttemptID: String? = nil
 }
 
-extension NativeMusicService {
+extension MusicQueueService {
     func pinPlaybackRecovery(candidate: MusicPlaybackCandidate, song: MusicSongRecord, state: MusicDomainState) throws {
         try check()
         let song = try currentSongMetadata(song)
@@ -35,7 +34,6 @@ extension NativeMusicService {
         try requirePlatform(source.platform)
         _ = try media(.init(url: candidate.url, headers: candidate.headers))
         let pin = MusicNativePlaybackRecoveryPin(
-            epoch: epoch,
             occurrenceID: current.occurrence,
             selection: selection,
             songID: song.songID,
@@ -74,7 +72,7 @@ extension NativeMusicService {
 
         let live = try await recoveryOption(accounts, platform: platform, source: source,
             pin: pin, activeAttemptID: previousAttemptID, reservedAttemptID: attemptID, ready: true)
-        let audio = try await work(label: "playback") {
+        let audio = try await requests.perform(label: "playback") {
             try await accounts.nativeRefreshAudio(platform: platform, nativeID: nativeID,
                 selection: selection, rejectedURL: rejectedURL)
         }
@@ -106,10 +104,13 @@ extension NativeMusicService {
                 resolvedSelection: selection,
                 expiresAt: valid.expiresAt.map { $0.timeIntervalSince1970 * 1000 },
                 delivery: valid.delivery, playbackAuthorization: authorization, byteSource: audioCacheAttempt?.source)
+            try authorization.check()
+            await replaceFeedbackAttempt(attemptID: attemptID, occurrenceID: pin.occurrenceID,
+                                         song: song, sourceKey: selection.sourceKey,
+                                         authorization: authorization, preservingListen: true)
+            try checkPlaybackRecoveryAttempt(pin, activeAttemptID: attemptID,
+                reservedAttemptID: attemptID, ready: false)
             try authorization.perform {
-                replaceFeedbackAttempt(attemptID: attemptID, occurrenceID: pin.occurrenceID,
-                                       song: song, sourceKey: selection.sourceKey,
-                                       authorization: authorization, preservingListen: true)
                 attempt?.recovery?.attemptID = attemptID
                 attempt?.recovery?.url = valid.url
                 attempt?.authorization = authorization
@@ -120,7 +121,7 @@ extension NativeMusicService {
             if attempt?.id == attemptID, attempt?.recovery?.id == pin.id {
                 retireAudioCacheAttempt()
                 attempt = nil
-                if (try? check(pin.epoch)) != nil {
+                if (try? check()) != nil {
                     attempt = suspended
                 }
             }
@@ -129,7 +130,7 @@ extension NativeMusicService {
     }
 
     private func checkPlaybackRecoveryState(_ pin: MusicNativePlaybackRecoveryPin) throws {
-        try check(pin.epoch)
+        try check()
         let d = try read()
         try musicRequire(d.queue.currentID == pin.occurrenceID, .targetChanged)
         try musicRequire(d.queue.revision == pin.queueRevision &&
@@ -155,12 +156,12 @@ extension NativeMusicService {
         try current.authorization?.check()
     }
 
-    private func recoveryOption(_ accounts: NativeMusicAccountService, platform: MusicAccountPlatform,
+    private func recoveryOption(_ accounts: MusicAccountContentPort, platform: MusicAccountPlatform,
         source: MusicNativeSource, pin: MusicNativePlaybackRecoveryPin, activeAttemptID: String,
         reservedAttemptID: String, ready: Bool) async throws -> MusicPlaybackOption {
         try checkPlaybackRecoveryAttempt(pin, activeAttemptID: activeAttemptID,
             reservedAttemptID: reservedAttemptID, ready: ready)
-        let values = try await work(label: "playback") {
+        let values = try await requests.perform(label: "playback") {
             try await accounts.nativeRecoveryOptions(platform: platform, nativeID: source.nativeId, selection: pin.selection)
         }
         try checkPlaybackRecoveryAttempt(pin, activeAttemptID: activeAttemptID,

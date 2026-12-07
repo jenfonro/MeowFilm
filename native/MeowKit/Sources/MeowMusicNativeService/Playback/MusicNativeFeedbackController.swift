@@ -3,7 +3,7 @@ import MeowDebug
 import MeowMusicPlatform
 
 /// One native timeline for the listening occurrence.
-final class MusicNativeFeedbackController: @unchecked Sendable {
+actor MusicNativeFeedbackController {
     private final class Listen: @unchecked Sendable {
         let id = UUID()
         let target: MusicPlaybackFeedbackTarget
@@ -13,7 +13,7 @@ final class MusicNativeFeedbackController: @unchecked Sendable {
         let startedAt: TimeInterval
         var startOccurredAt: TimeInterval
         var session: MusicPlaybackFeedbackSession?
-        var accounts: NativeMusicAccountService?
+        var accounts: MusicPlaybackFeedbackDispatcher?
         var listened = 0.0, media = 0.0
         var admittedAt: TimeInterval?
         var dispatched = false
@@ -38,7 +38,6 @@ final class MusicNativeFeedbackController: @unchecked Sendable {
         }
     }
 
-    private let lock = NSLock()
     private var current: String?, occurrence: String?, nativeID: UUID?, sequence: UInt64 = 0
     private var last: MusicPlaybackFeedbackSample?
     private var continuous = false
@@ -53,7 +52,7 @@ final class MusicNativeFeedbackController: @unchecked Sendable {
     private var registrationWaiters: [CheckedContinuation<Void, Never>] = []
     init() {}
 
-    private func locked<T>(_ body: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return body() }
+    private func locked<T>(_ body: () -> T) -> T { body() }
 
     func flush() async {
         await withCheckedContinuation { continuation in
@@ -70,7 +69,7 @@ final class MusicNativeFeedbackController: @unchecked Sendable {
         }
     }
 
-    private func retireSession(_ session: MusicPlaybackFeedbackSession, accounts: NativeMusicAccountService?) {
+    private func retireSession(_ session: MusicPlaybackFeedbackSession, accounts: MusicPlaybackFeedbackDispatcher?) {
         guard let accounts else { return }
         locked {
             guard cleanupTasks[session.id] == nil else { return }
@@ -243,7 +242,7 @@ final class MusicNativeFeedbackController: @unchecked Sendable {
     }
 
     func consume(_ sample: MusicPlaybackFeedbackSample, settings: MusicPlaybackFeedbackSettings,
-                 targets: [MusicPlaybackFeedbackTarget], accounts: NativeMusicAccountService,
+                 targets: [MusicPlaybackFeedbackTarget], accounts: MusicPlaybackFeedbackDispatcher,
                  authorize: @escaping @Sendable (MusicAccountPlatform) async throws -> Void) {
         guard Self.valid(sample) else {
             breakContinuity(sample)
@@ -325,7 +324,7 @@ final class MusicNativeFeedbackController: @unchecked Sendable {
     }
 
     private func start(_ item: Listen, value: MusicPlaybackFeedbackReport, observedAt: TimeInterval,
-                       accounts: NativeMusicAccountService) {
+                       accounts: MusicPlaybackFeedbackDispatcher) {
         let operation = UUID()
         let task = Task {
             defer { item.authorization.remove(operation); completed(item) }

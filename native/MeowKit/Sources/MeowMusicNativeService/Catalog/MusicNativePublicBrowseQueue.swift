@@ -68,16 +68,15 @@ actor MusicNativePublicBrowseQueueRead {
         await closing?.value
     }
 }
-extension NativeMusicService {
+extension MusicQueueService {
     public func openPublicQueue(_ request: MusicPublicBrowseQueueRequest) async throws -> MusicRemoteQueueSource {
         try check()
-        let own = epoch, revision = publicCollectionRevision, id = UUID()
+        let id = UUID()
         // This entry is reached only by explicit playback/filter actions, not by
         // displaying a detail page. Resolve one complete snapshot before issuing authority
         // so its visibility loss is available to every action consumer.
         let snapshot = try await publicQueueSnapshot(request)
-        try check(own)
-        try musicRequire(revision == publicCollectionRevision, .staleResult)
+        try check()
         try musicRequire(!snapshot.tracks.isEmpty, .contentUnavailable)
         for (id, entry) in publicQueueSources where !entry.authorization.isActive {
             entry.authorization.revoke()
@@ -87,7 +86,7 @@ extension NativeMusicService {
         let authorization = MusicQueueAuthorization()
         let reader = MusicNativePublicBrowseQueueRead { [weak self] _ in
             guard let self else { throw MusicServiceError.closed }
-            try await self.check(own)
+            try await self.check()
             return snapshot.tracks
         }
         publicQueueSources[id] = (request.collection.id, authorization, reader)
@@ -98,15 +97,29 @@ extension NativeMusicService {
             authorization: authorization, loadReferences: { try await reader.page($0, intent: $1) },
             validate: { [weak self] in
                 guard let self else { throw MusicServiceError.closed }
-                try await self.check(own)
+                try await self.check()
             }, close: { [weak self] in
                 await reader.close(); await self?.endPublicQueueSource(id)
             })
         _ = await bindQueueSource(source)
         do {
-            try check(own); try authorization.check()
+            try check(); try authorization.check()
             return source
         } catch { await source.close(); throw error }
     }
     func endPublicQueueSource(_ id: UUID) { publicQueueSources.removeValue(forKey: id) }
+}
+
+extension MusicQueueService {
+    func publicQueueSnapshot(_ request: MusicPublicBrowseQueueRequest) async throws
+        -> (collection: MusicPublicBrowseCollection, tracks: [MusicQueueTrackReference]) {
+        try check(); try requirePlatform(request.collection.platform.rawValue)
+        let port = publicPlatforms
+        let result = try await requests.perform(label: "publicBrowseQueue") { try await port.browseComplete(request.collection) }
+        try check()
+        let authorization = MusicQueueAuthorization()
+        let references = try adoptQueueTracks(result.tracks, authorization: authorization, intent: authorization)
+        try check()
+        return (result.collection, references)
+    }
 }

@@ -1,4 +1,8 @@
 #if os(iOS) || os(macOS)
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
+import MeowUI
 import Foundation
 import Combine
 
@@ -63,7 +67,7 @@ enum MusicAccountSettingsAction {
 
 struct MusicAccountSettingsContext {
     let platform: MusicAccountPlatform
-    let sessionRevision: UUID?
+    let snapshot: MusicAccountSnapshot?
     let phase: MusicAccountStatus.Phase
 }
 
@@ -84,7 +88,6 @@ final class MusicAccountsSettingsState: ObservableObject {
     private var syncTask: Task<Void, Never>? {
         didSet { syncActionBusy = syncTask != nil }
     }
-    private var sessionRevisions: [MusicAccountPlatform: UUID] = [:]
     private var reloadRequested = false
     private var loadingInitialSettings = false
     private var lastNeedsDestructiveConfirmation = false
@@ -132,46 +135,44 @@ final class MusicAccountsSettingsState: ObservableObject {
         isActive && syncTask == nil && !pendingAccounts.contains(platform) &&
             sync?.busy == false && canResetSync(for: platform)
     }
-    var errorChanges: AnyPublisher<Void, Never> {
-        let accountsError = accounts?.$error.dropFirst().eraseToAnyPublisher() ?? Empty<String?, Never>().eraseToAnyPublisher()
-        let syncError = sync?.$error.dropFirst().eraseToAnyPublisher() ?? Empty<String?, Never>().eraseToAnyPublisher()
+    var errorChanges: AnyPublisher<String?, Never> {
+        let accountsError = accounts?.$accountState.map(\.error).dropFirst().eraseToAnyPublisher() ?? Empty<String?, Never>().eraseToAnyPublisher()
+        let syncError = sync?.$feedbackState.map(\.error).dropFirst().eraseToAnyPublisher() ?? Empty<String?, Never>().eraseToAnyPublisher()
         let feedbackError = feedback?.$error.dropFirst().eraseToAnyPublisher() ?? Empty<String?, Never>().eraseToAnyPublisher()
-        return Publishers.Merge3(accountsError, syncError, feedbackError).map { _ -> Void in }.eraseToAnyPublisher()
+        return Publishers.Merge3(accountsError, syncError, feedbackError).eraseToAnyPublisher()
     }
 
     init(owner: MusicViewModel) {
         self.owner = owner
-        accounts = owner.accounts.map { service in
-            MusicAccountsViewModel(service: service, onSessionChanged: { [weak owner] platform in
-                owner?.accountSessionsChanged(platform)
-            })
+        accounts = owner.accountSessions.map { service in
+            MusicAccountsViewModel(service: service, onSessionChanged: { _ in })
         }
-        sync = owner.service.map {
-            MusicLibrarySyncViewModel(service: $0, accounts: owner.accounts) { [weak owner] in
+        sync = owner.collectionService.map {
+            MusicLibrarySyncViewModel(service: $0, accounts: owner.accountSessions) { [weak owner] in
                 await owner?.load()
             }
         }
-        feedback = owner.service.map {
+        feedback = owner.queueService.map {
             MusicPlaybackFeedbackSettingsModel(service: $0) { [weak owner] in
                 try await owner?.reconcilePlaybackFeedbackSettings()
             }
         }
-        let statuses = accounts?.$rows.dropFirst().eraseToAnyPublisher() ?? Empty<[MusicAccountStatus], Never>().eraseToAnyPublisher()
+        let statuses = accounts?.$accountState.map(\.rows).dropFirst().eraseToAnyPublisher() ?? Empty<[MusicAccountStatus], Never>().eraseToAnyPublisher()
         statuses.map { $0.map { MusicAccountSettingsSummary(account: $0) } }
             .removeDuplicates()
             .sink { [weak self] in self?.rows = $0 }
             .store(in: &subscriptions)
         if let accounts {
-            accounts.$isBusy.dropFirst().removeDuplicates().sink { [weak self] in self?.busy = $0 }
+            accounts.$accountState.map(\.isBusy).dropFirst().removeDuplicates().sink { [weak self] in self?.busy = $0 }
                 .store(in: &subscriptions)
-            accounts.$statusesRevision.dropFirst().sink { [weak self] _ in
+            accounts.$accountState.map(\.statusesRevision).dropFirst().sink { [weak self] _ in
                 guard let self, !pendingAccounts.isEmpty else { return }
                 pendingAccounts = []
             }
             .store(in: &subscriptions)
         }
         if let sync {
-            sync.$state.dropFirst().sink { [weak self] _ in
+            sync.$contentState.map(\.state).dropFirst().sink { [weak self] _ in
                 guard let self else { return }
                 let current = sync.needsDestructiveConfirmation
                 let previous = self.lastNeedsDestructiveConfirmation
@@ -182,7 +183,7 @@ final class MusicAccountsSettingsState: ObservableObject {
             }
             .store(in: &subscriptions)
         }
-        owner.settingsChanges.receive(on: RunLoop.main).sink { [weak self] in
+        owner.playbackState.$state.map(MusicSettingsProjection.init).eraseToAnyPublisher().receive(on: RunLoop.main).sink { [weak self] _ in
             guard let self, isActive else { return }
             feedback?.settingsChanged(revision: owner.state.settingsRevision)
         }
@@ -202,7 +203,7 @@ final class MusicAccountsSettingsState: ObservableObject {
             syncTask?.cancel(); syncTask = nil
             reloadRequested = false
             lastNeedsDestructiveConfirmation = false
-            sessionRevisions = [:]; pendingAccounts = []
+            pendingAccounts = []
             accounts?.deactivate()
             sync?.deactivate()
             feedback?.deactivate()
@@ -229,7 +230,6 @@ final class MusicAccountsSettingsState: ObservableObject {
 
     func accountSessionChanged(_ platform: MusicAccountPlatform) {
         guard isActive else { return }
-        sessionRevisions[platform] = UUID()
         pendingAccounts.insert(platform)
         if platform == .kugou { feedback?.dismissConfirmation() }
         accounts?.reloadStatuses()
@@ -238,12 +238,12 @@ final class MusicAccountsSettingsState: ObservableObject {
     func context(for row: MusicAccountStatus) -> MusicAccountSettingsContext? {
         guard isActive, !pendingAccounts.contains(row.platform),
               accounts?.rows.first(where: { $0.platform == row.platform })?.phase == row.phase else { return nil }
-        return .init(platform: row.platform, sessionRevision: sessionRevisions[row.platform], phase: row.phase)
+        return .init(platform: row.platform, snapshot: owner.accountSnapshots[row.platform], phase: row.phase)
     }
 
     func isCurrent(_ context: MusicAccountSettingsContext) -> Bool {
         isActive && !pendingAccounts.contains(context.platform) &&
-            sessionRevisions[context.platform] == context.sessionRevision &&
+            owner.accountSnapshots[context.platform] == context.snapshot &&
             accounts?.rows.first(where: { $0.platform == context.platform })?.phase == context.phase
     }
 
@@ -295,7 +295,7 @@ final class MusicAccountsSettingsState: ObservableObject {
         lastNeedsDestructiveConfirmation = false
         loadTask?.cancel(); loadTask = nil
         syncTask?.cancel(); syncTask = nil
-        sessionRevisions = [:]; pendingAccounts = []
+        pendingAccounts = []
         accounts?.deactivate(); sync?.deactivate()
         feedback?.deactivate()
     }

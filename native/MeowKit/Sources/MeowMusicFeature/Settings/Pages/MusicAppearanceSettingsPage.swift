@@ -1,4 +1,7 @@
 #if os(iOS)
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
 import UIKit
 import Combine
 import MeowUI
@@ -26,11 +29,13 @@ final class MusicAppearanceSettingsState: ObservableObject {
 
 @MainActor
 public final class MusicAppearanceSettingsViewController: SettingsListViewController {
-    private let state: MusicAppearanceSettingsState
+    let state: MusicAppearanceSettingsState
+    let appearance: MusicAppearancePreferencesStore
 
-    public init(store: MusicAppearancePreferencesStore) {
+    public init(store: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding) {
+        appearance = store
         state = MusicAppearanceSettingsState(store: store)
-        super.init(themeProvider: store)
+        super.init(themeProvider: themeProvider)
         pageTitle = "偏好设置"
     }
 
@@ -58,7 +63,7 @@ public final class MusicAppearanceSettingsViewController: SettingsListViewContro
     }
 
     func showColors() {
-        navigationController?.pushViewController(MusicColorSettingsViewController(state: state), animated: true)
+        navigationController?.pushViewController(MusicColorSettingsViewController(state: state, themeProvider: themeProvider), animated: true)
     }
 }
 
@@ -66,9 +71,9 @@ public final class MusicAppearanceSettingsViewController: SettingsListViewContro
 final class MusicColorSettingsViewController: SettingsListViewController {
     private let state: MusicAppearanceSettingsState
 
-    init(state: MusicAppearanceSettingsState) {
+    init(state: MusicAppearanceSettingsState, themeProvider: any PageThemeProviding) {
         self.state = state
-        super.init(themeProvider: state.store)
+        super.init(themeProvider: themeProvider)
         pageTitle = "配色设置"
     }
 

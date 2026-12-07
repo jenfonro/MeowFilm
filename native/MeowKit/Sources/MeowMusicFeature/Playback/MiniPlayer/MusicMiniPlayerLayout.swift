@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import MeowUI
+import MeowContracts
+import MeowMusicNativeService
+import MeowMusicPlatform
 import CoreGraphics
 
 /// Measured text heights keep metadata, progress and controls in separate rows.

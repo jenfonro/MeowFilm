@@ -1,4 +1,7 @@
 #if os(iOS) || os(macOS)
+import MeowUI
+import MeowMusicNativeService
+import MeowMusicPlatform
 import Foundation
 import MeowContracts
 import MeowPlayback
@@ -8,7 +11,7 @@ import MeowStorage
 extension MusicViewModel {
     private var hasPendingPlayCommand: Bool {
         guard let pending = playPauseCommandTask else { return false }
-        return pending.id == playbackControlRevision && pending.attempt == nativeAttempt && !pending.task.isCancelled
+        return wantsPlayback && pending.attempt == nativeAttempt && !pending.task.isCancelled
     }
 
     /// Physical output loss cancels pending playback even before a native
@@ -44,7 +47,7 @@ extension MusicViewModel {
                 } else if let nativeAttempt { playback.pause(attempt: nativeAttempt) }
             }
             playbackState.phase = .paused
-            await service?.pauseSimilarNavigation()
+            await queueService?.pauseSimilarNavigation()
             return
         }
         if pausePlaybackRecovery() { return }
@@ -53,9 +56,9 @@ extension MusicViewModel {
             playbackState.phase = .paused
             return
         }
-        let own = lifecycle, token = selectionID, control = playbackControlRevision
-        await service?.pauseSimilarNavigation()
-        guard !isClosed, lifecycle == own, selectionID == token, playbackControlRevision == control else { return }
+        let own = accountSnapshots, token = selectionIdentity, control = wantsPlayback
+        await queueService?.pauseSimilarNavigation()
+        guard !isClosed, accountSnapshots == own, selectionIdentity == token, wantsPlayback == control else { return }
         if let fmSource = recommendations.fmSource, !fmSource.authorization.isActive {
             cancelFMNavigation(); stopFM(); invalidateSelection(stopMedia: true)
             error = MusicServiceError.staleAccess.localizedDescription; return
@@ -103,48 +106,49 @@ extension MusicViewModel {
 
     private func schedulePlayCommand(_ nativeAttempt: PlayAttempt, occurrenceID: String,
                                      replay: Bool) -> Task<Void, Never> {
-        let own = lifecycle, token = selectionID, control = playbackControlRevision
+        wantsPlayback = true
+        let own = accountSnapshots, token = selectionIdentity, control = wantsPlayback
         let previous = playPauseCommandTask?.task
         let task = Task { [weak self] in
             await previous?.value
             guard let self else { return }
-            defer { if self.playPauseCommandTask?.id == control { self.playPauseCommandTask = nil } }
+            defer { if !Task.isCancelled { self.playPauseCommandTask = nil } }
             if replay {
                 do {
                     try self.checkSelection(own, token: token, occurrenceID: occurrenceID, admission: nil)
-                    guard self.nativeAttempt == nativeAttempt, self.terminalAttempt != nil,
-                          self.playbackControlRevision == control else { return }
+                    guard !Task.isCancelled, self.nativeAttempt == nativeAttempt, self.terminalAttempt != nil,
+                          self.wantsPlayback == control else { return }
                     await self.prepareCurrent()
                 } catch {
-                    if self.selectionID == token, self.playbackControlRevision == control { self.report(error, epoch: own) }
+                    if self.selectionIdentity == token, self.wantsPlayback == control { self.report(error, account: own) }
                 }
             } else {
-                await self.resumePlayback(nativeAttempt, epoch: own, token: token, control: control)
+                await self.resumePlayback(nativeAttempt, account: own, token: token, control: control)
             }
         }
-        playPauseCommandTask = (control, nativeAttempt, task)
+        playPauseCommandTask = (nativeAttempt, task)
         return task
     }
 
     func cancelPlayPauseCommands() {
-        playbackControlRevision = UUID()
+        wantsPlayback = false
         playPauseCommandTask?.task.cancel()
     }
 
-    private func resumePlayback(_ native: PlayAttempt, epoch: UUID, token: UUID, control: UUID) async {
+    private func resumePlayback(_ native: PlayAttempt, account: [MusicAccountPlatform: MusicAccountSnapshot], token: MusicPlaybackSelectionIdentity, control: Bool) async {
         guard let current else { return }
         do {
-            try checkSelection(epoch, token: token, occurrenceID: current.id, admission: nil)
-            guard nativeAttempt == native, terminalAttempt == nil, playbackControlRevision == control else { return }
+            try checkSelection(account, token: token, occurrenceID: current.id, admission: nil)
+            guard !Task.isCancelled, nativeAttempt == native, terminalAttempt == nil, wantsPlayback == control else { return }
             try recommendations.fmSource?.authorization.check()
             try candidate?.fileAuthorization?.check()
             try candidate?.playbackAuthorization?.check()
             // Both the App and system resume reuse this exact admission. An
             // already admitted stream is not stopped merely by a settings write.
-            if let service, let selection = lastSelection {
-                let rows = try await service.sourceExclusions()
-                try checkSelection(epoch, token: token, occurrenceID: current.id, admission: nil)
-                guard nativeAttempt == native, terminalAttempt == nil, playbackControlRevision == control else { return }
+            if let queueService, let selection = lastSelection {
+                let rows = try await requireSourceResolution().sourceExclusions()
+                try checkSelection(account, token: token, occurrenceID: current.id, admission: nil)
+                guard !Task.isCancelled, nativeAttempt == native, terminalAttempt == nil, wantsPlayback == control else { return }
                 try recommendations.fmSource?.authorization.check()
                 try candidate?.fileAuthorization?.check()
                 try candidate?.playbackAuthorization?.check()
@@ -165,7 +169,7 @@ extension MusicViewModel {
             playback.resume(attempt: native)
             capturePrimaryPlayback()
         } catch {
-            if selectionID == token, playbackControlRevision == control { report(error, epoch: epoch) }
+            if selectionIdentity == token, wantsPlayback == control { report(error, account: account) }
         }
     }
     @discardableResult
@@ -291,14 +295,14 @@ extension MusicViewModel {
         // seconds plus pause/end/exit; request targets aren't playback facts.
         if fact.kind == .progress, let lastProgressWrite, abs(fact.position - lastProgressWrite) < 5 { return }
         if [.ended, .failed, .stopped].contains(fact.kind) { terminalAttempt = fact.attemptId }
-        let epoch = lifecycle, token = selectionID, navigation = navigationID, prior = eventTail
-        guard let service else { return }
+        let account = accountSnapshots, token = selectionIdentity, navigation = navigationTask, prior = eventTail
+        guard let queueService else { return }
         eventTail = Task { [weak self] in
             await prior?.value
             await observation?.value
             guard let self else { return }
             do {
-                try self.check(epoch)
+                try self.checkAccess(account)
                 // The captured candidate already admitted this fact. Retiring
                 // its UI selection must not discard accepted playback accounting;
                 // the service still checks the fact's own attempt at commit.
@@ -306,42 +310,42 @@ extension MusicViewModel {
                 try candidate.fileAuthorization?.check()
                 try candidate.playbackAuthorization?.check()
                 if [.paused, .stopped].contains(fact.kind),
-                   self.navigationID == navigation {
+                   self.navigationTask == navigation {
                     // Retiring a source selection does not retire this donor's
                     // pause. Only a newer navigation may supersede its cancel.
-                    await service.pauseSimilarNavigation()
-                    try self.check(epoch)
+                    await queueService.pauseSimilarNavigation()
+                    try self.checkAccess(account)
                     guard self.candidate?.attemptId == candidate.attemptId else { return }
                     try candidate.fileAuthorization?.check()
                     try candidate.playbackAuthorization?.check()
                 }
                 let accepted: Bool
-                if token == self.selectionID, self.candidate?.attemptId == fact.attemptId {
-                    accepted = try await service.recordSimilarPlaybackFact(fact)
-                } else { accepted = try await service.record(fact) }
-                try self.check(epoch)
-                guard token == self.selectionID, self.candidate?.attemptId == fact.attemptId else { return }
+                if token == self.selectionIdentity, self.candidate?.attemptId == fact.attemptId {
+                    accepted = try await queueService.recordSimilarPlaybackFact(fact)
+                } else { accepted = try await queueService.record(fact) }
+                try self.checkAccess(account)
+                guard token == self.selectionIdentity, self.candidate?.attemptId == fact.attemptId else { return }
                 if accepted { self.lastProgressWrite = fact.position }
-                if accepted && fact.kind == .ended && self.navigationID == navigation {
+                if accepted && fact.kind == .ended && self.navigationTask == navigation {
                     // Schedule after this fact task, rather than awaiting a
                     // navigation that must itself drain earlier facts.
                     _ = self.requestNavigation(.next, reason: .ended)
                 } else if fact.kind == .failed {
-                    self.report(MusicServiceError.invalidMediaCandidate, epoch: epoch, operation: "播放音频", kind: .media)
-                    let updated = try await service.state()
-                    try self.check(epoch)
-                    guard token == self.selectionID, self.candidate?.attemptId == fact.attemptId else { return }
+                    self.report(MusicServiceError.invalidMediaCandidate, account: account, operation: "播放音频", kind: .media)
+                    let updated = try await queueService.state()
+                    try self.checkAccess(account)
+                    guard token == self.selectionIdentity, self.candidate?.attemptId == fact.attemptId else { return }
                     playbackState.state = updated
                 }
             } catch {
-                guard self.lifecycle == epoch, self.selectionID == token,
+                guard self.accountSnapshots == account, self.selectionIdentity == token,
                       self.candidate?.attemptId == fact.attemptId else { return }
                 if self.terminalAttempt == fact.attemptId { self.terminalAttempt = nil }
-                self.report(error, epoch: epoch)
+                self.report(error, account: account)
             }
         }
     }
-    /// Finite logical event drain for lifecycle/tests; no native frame polling.
+    /// Finite logical event drain for accountSnapshots/tests; no native frame polling.
     public func flushPlaybackFacts() async {
         await feedbackConsumer.flush() // Admission only, never awaits network feedback.
         await eventTail?.value

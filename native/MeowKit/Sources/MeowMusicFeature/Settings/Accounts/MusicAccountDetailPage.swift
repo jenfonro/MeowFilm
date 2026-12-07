@@ -1,4 +1,7 @@
 #if os(iOS)
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
 import UIKit
 import Combine
 import MeowDebug
@@ -33,7 +36,7 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
     private var currentAvatarURL: URL?
     private var displayedMoreMenu: MoreMenuSignature?
 
-    private let platformMark: AccountPlatformMarkView
+    private let platformMark: SettingsBadgeView
     private let moreButton = UIButton(type: .system)
 
     private let profileRow = UIStackView()
@@ -56,17 +59,17 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
     private let syncDivider = SettingsDividerView()
     private let syncPlaylistsSwitch = SettingsSwitch()
     private let syncPlaylistsLabel = UILabel()
-    private var syncConfirmButton: AccountCardButton!
-    private var syncResetButton: AccountCardButton!
+    private var syncConfirmButton: SettingsActionButton!
+    private var syncResetButton: SettingsActionButton!
 
     private let buttonsRow = UIStackView()
-    private var refreshProfileButton: AccountCardButton!
-    private var logoutButton: AccountCardButton!
+    private var refreshProfileButton: SettingsActionButton!
+    private var logoutButton: SettingsActionButton!
 
     init(
         state: MusicAccountsSettingsState,
         platform: MusicAccountPlatform,
-        appearance: MusicAppearancePreferencesStore,
+        appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding,
         artworkImages: MusicArtworkImages,
         actions: MusicAccountDetailActions
     ) {
@@ -74,8 +77,8 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
         self.platform = platform
         self.artworkImages = artworkImages
         self.actions = actions
-        platformMark = AccountPlatformMarkView(assetName: platform.settingsLogoName, symbol: "music.note", size: 34)
-        super.init(title: platform.title, themeProvider: appearance)
+        platformMark = SettingsBadgeView(assetName: platform.settingsLogoName, symbol: "music.note", size: 34)
+        super.init(title: platform.title, themeProvider: themeProvider)
     }
 
     override func viewDidLoad() {
@@ -250,14 +253,14 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
         playlistsRow.spacing = 12
         playlistsRow.heightAnchor.constraint(greaterThanOrEqualToConstant: SettingsVisualMetrics.rowHeight).isActive = true
 
-        syncConfirmButton = AccountCardButton(title: "继续同步", style: .primary, theme: theme) { [weak self] in
+        syncConfirmButton = SettingsActionButton(title: "继续同步", style: .primary, theme: theme) { [weak self] in
             self?.actions.confirmDestructiveSync()
         }
         syncConfirmButton.accessibilityIdentifier = "music.accounts.detail.confirmDestructiveSync"
         syncConfirmButton.isHidden = true
         registerThemeable(syncConfirmButton)
 
-        syncResetButton = AccountCardButton(title: "重置同步状态", style: .destructive, theme: theme) { [weak self] in
+        syncResetButton = SettingsActionButton(title: "重置同步状态", style: .destructive, theme: theme) { [weak self] in
             self?.actions.resetSync()
         }
         syncResetButton.accessibilityIdentifier = "music.accounts.detail.resetSync"
@@ -278,13 +281,13 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
     }
 
     private func buildActionButtons() {
-        refreshProfileButton = AccountCardButton(title: "刷新资料", style: .primary, theme: theme) { [weak self] in
+        refreshProfileButton = SettingsActionButton(title: "刷新资料", style: .primary, theme: theme) { [weak self] in
             self?.actions.perform(.refreshProfile)
         }
         refreshProfileButton.accessibilityIdentifier = "music.accounts.detail.refreshProfile"
         registerThemeable(refreshProfileButton)
 
-        logoutButton = AccountCardButton(title: "退出登录", style: .destructive, theme: theme) { [weak self] in
+        logoutButton = SettingsActionButton(title: "退出登录", style: .destructive, theme: theme) { [weak self] in
             self?.actions.logout()
         }
         logoutButton.accessibilityIdentifier = "music.accounts.detail.logout"
@@ -307,11 +310,11 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
         ]
         if let sync = state.sync {
             publishers.append(contentsOf: [
-                sync.$state.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                sync.$selections.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                sync.$busy.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                sync.$isActive.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                sync.$automaticRevision.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
+                sync.$contentState.map(\.state).dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
+                sync.$contentState.map(\.selections).dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
+                sync.$activityState.map(\.busy).removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
+                sync.$activityState.map(\.isActive).removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
+                sync.$selectionState.map(\.automaticRevision).removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
             ])
         }
         if let feedback = state.feedback {

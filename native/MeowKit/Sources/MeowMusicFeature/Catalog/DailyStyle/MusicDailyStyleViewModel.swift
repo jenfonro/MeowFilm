@@ -1,28 +1,77 @@
 #if os(iOS) || os(macOS)
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
+import MeowUI
 import Foundation
 import Combine
 
 @MainActor
 final class MusicDailyStyleViewModel: ObservableObject {
-    @Published private(set) var categories: [MusicDailyStyleCategory] = []
-    @Published private(set) var category = ""
-    @Published private(set) var choices: [String: Set<String>] = [:]
-    @Published private(set) var requestID: UUID?
-    @Published private(set) var error: String?
-    @Published private(set) var saved = false
+    public struct ContentState: Equatable {
+        public var categories: [MusicDailyStyleCategory] = []
+        public var choices: [String: Set<String>] = [:]
+        public static func == (lhs: Self, rhs: Self) -> Bool {
+            (lhs.categories == rhs.categories) &&
+            (lhs.choices == rhs.choices)
+        }
+    }
+    @Published private(set) var contentState = ContentState()
+    public struct SelectionState: Equatable {
+        public var category: String = ""
+        public var requestID: UUID? = nil
+        public static func == (lhs: Self, rhs: Self) -> Bool {
+            (lhs.category == rhs.category) &&
+            (lhs.requestID == rhs.requestID)
+        }
+    }
+    @Published private(set) var selectionState = SelectionState()
+    public struct FeedbackState: Equatable {
+        public var error: String? = nil
+        public var saved: Bool = false
+        public static func == (lhs: Self, rhs: Self) -> Bool {
+            (lhs.error == rhs.error) &&
+            (lhs.saved == rhs.saved)
+        }
+    }
+    @Published private(set) var feedbackState = FeedbackState()
+
+    private(set) var categories: [MusicDailyStyleCategory] {
+        get { contentState.categories }
+        set { contentState.categories = newValue }
+    }
+    private(set) var category: String {
+        get { selectionState.category }
+        set { selectionState.category = newValue }
+    }
+    private(set) var choices: [String: Set<String>] {
+        get { contentState.choices }
+        set { contentState.choices = newValue }
+    }
+    private(set) var requestID: UUID? {
+        get { selectionState.requestID }
+        set { selectionState.requestID = newValue }
+    }
+    private(set) var error: String? {
+        get { feedbackState.error }
+        set { feedbackState.error = newValue }
+    }
+    private(set) var saved: Bool {
+        get { feedbackState.saved }
+        set { feedbackState.saved = newValue }
+    }
     private let page: MusicPublicBrowseViewModel
     private let source: MusicRemoteQueueSource
     private var sourceObservation: AnyCancellable?
     private var revocations: Task<Void, Never>?
     private var work: Task<Void, Never>?
-    private var workID: UUID?
     private var requested = false
     private var closed = false
 
     init(page: MusicPublicBrowseViewModel, source: MusicRemoteQueueSource) {
         self.page = page
         self.source = source
-        sourceObservation = page.$remoteSource.map { $0?.id }.removeDuplicates()
+        sourceObservation = page.$selectionState.map(\.remoteSource).map { $0?.id }.removeDuplicates()
             .receive(on: RunLoop.main)
             .sink { [weak self] id in
                 guard let self, !self.closed, id != self.source.id else { return }
@@ -70,24 +119,23 @@ final class MusicDailyStyleViewModel: ObservableObject {
         }
         let id = UUID()
         requestID = id
-        workID = id
         error = nil
         work = Task { [weak self] in
             guard let self else { return }
-            defer { finish(id) }
-            guard current(id) else { return }
+            defer { finish() }
+            guard current else { return }
             do {
                 try await source.validate()
                 let values = try await editor.categories()
                 let selection = try await source.page(cursor: nil).dailyStyle
-                guard current(id) else { return }
+                guard current else { return }
                 categories = values
                 category = values.first { $0.id == selection?.category }?.id ?? values.first?.id ?? ""
                 if let selection {
                     choices = [selection.category: Set(selection.tags.map(\.id))]
                 }
             } catch {
-                if current(id) { self.error = MusicServiceError.sanitized(error).localizedDescription }
+                if current { self.error = MusicServiceError.sanitized(error).localizedDescription }
             }
         }
     }
@@ -117,18 +165,17 @@ final class MusicDailyStyleViewModel: ObservableObject {
         )
         let id = UUID()
         requestID = id
-        workID = id
         error = nil
         work = Task { [weak self] in
             guard let self else { return }
-            defer { finish(id) }
-            guard current(id) else { return }
+            defer { finish() }
+            guard current else { return }
             do {
                 try selection.validate(in: categories)
                 try await source.validate()
-                guard current(id) else { return }
+                guard current else { return }
                 let result = try await page.saveDailyStyle(selection)
-                guard current(id) else { return }
+                guard current else { return }
                 if let actual = page.dailyStyle {
                     category = actual.category
                     choices = [actual.category: Set(actual.tags.map(\.id))]
@@ -139,7 +186,7 @@ final class MusicDailyStyleViewModel: ObservableObject {
                 }
                 saved = true
             } catch {
-                if current(id) {
+                if current {
                     let failure = error as? MusicServiceError ?? MusicServiceError.sanitized(error)
                     self.error = failure.localizedDescription
                 }
@@ -162,20 +209,17 @@ final class MusicDailyStyleViewModel: ObservableObject {
         invalidate()
     }
 
-    private func current(_ id: UUID) -> Bool {
-        available && !Task.isCancelled && requestID == id
+    private var current: Bool {
+        available && !Task.isCancelled
     }
 
-    private func finish(_ id: UUID) {
-        guard workID == id else { return }
+    private func finish() {
         requestID = nil
         work = nil
-        workID = nil
     }
 
     private func invalidate() {
         requestID = nil
-        work?.cancel()
         categories = []
         category = ""
         choices = [:]
@@ -183,6 +227,6 @@ final class MusicDailyStyleViewModel: ObservableObject {
         error = nil
     }
 
-    deinit { work?.cancel(); revocations?.cancel() }
+    deinit { revocations?.cancel() }
 }
 #endif

@@ -1,4 +1,8 @@
 #if os(iOS) || os(macOS)
+import MeowUI
+import MeowContracts
+import MeowMusicNativeService
+import MeowMusicPlatform
 import Foundation
 
 /// Owns similar-mode, queue-recommendation, remote-queue preparation, and FM
@@ -8,29 +12,26 @@ import Foundation
 @MainActor
 final class MusicRecommendationCoordinator {
     var lastRecommendationFailure: UUID?
-    nonisolated(unsafe) var similarObservation: Task<Void, Never>?
-    var similarObservationID = UUID()
-    var recommendationReadID = UUID()
-    var recommendationPreviewReadID: UUID?
-    nonisolated(unsafe) var queuePreviewCancellation: Task<Void, Never>?
+    var similarObservation: Task<Void, Never>?
+    var recommendationReadTask: Task<Void, Never>?
+    var recommendationPreviewReadTask: Task<Void, Never>?
+    var queuePreviewCancellation: Task<Void, Never>?
     var recommendationQueueRevision: Int?
-    var recommendationAccount: UUID?
-    var recommendationCommandID = UUID()
-    var recommendationReturnID: UUID?
-    nonisolated(unsafe) var recommendationTask: Task<MusicSimilarModeResult, Error>?
-    nonisolated(unsafe) var recommendationIntent: MusicQueueAuthorization?
-    nonisolated(unsafe) var recommendationPlaybackIntent: MusicQueueAuthorization?
-    nonisolated(unsafe) var remoteQueueTask: Task<MusicPlaybackState, Error>?
-    nonisolated(unsafe) var remoteQueueIntent: MusicQueueAuthorization?
-    var remoteQueueRequest = UUID()
+    var recommendationAccount: [MusicAccountPlatform: MusicAccountSnapshot]?
+    var recommendationReturnID: MusicQueueAuthorization?
+    var recommendationTask: Task<MusicSimilarModeResult, Error>?
+    var recommendationIntent: MusicQueueAuthorization?
+    var recommendationPlaybackIntent: MusicQueueAuthorization?
+    var remoteQueueTask: Task<MusicPlaybackState, Error>?
+    var remoteQueueIntent: MusicQueueAuthorization?
     var remoteQueueSourceID: UUID?
     var remoteQueueIsFM = false
     private static let maxRetainedFMSources = 16
-    nonisolated(unsafe) var fmSource: MusicRemoteQueueSource?
-    nonisolated(unsafe) var retainedFMSources: [MusicRemoteQueueSource] = []
-    nonisolated(unsafe) private var closingFMSources: [UUID: (token: UUID, task: Task<Void, Never>)] = [:]
-    nonisolated(unsafe) var fmRevocationTask: Task<Void, Never>?
-    nonisolated(unsafe) var fmAdvanceIntent: MusicQueueAuthorization?
+    var fmSource: MusicRemoteQueueSource?
+    var retainedFMSources: [MusicRemoteQueueSource] = []
+    private var closingFMSources: [UUID: Task<Void, Never>] = [:]
+    var fmRevocationTask: Task<Void, Never>?
+    var fmAdvanceIntent: MusicQueueAuthorization?
     var fmShouldPlay = true
 
     func ownsFMSource(_ id: UUID) -> Bool {
@@ -81,15 +82,11 @@ final class MusicRecommendationCoordinator {
     private func closeFMSourceAsync(_ source: MusicRemoteQueueSource) {
         source.revoke()
         let id = source.id
-        let token = UUID()
-        let previous = closingFMSources[id]?.task
-        closingFMSources[id] = (token, Task { [weak self] in
-            await previous?.value
+        guard closingFMSources[id] == nil else { return }
+        closingFMSources[id] = Task { [weak self] in
             await source.close()
-            if self?.closingFMSources[id]?.token == token {
-                self?.closingFMSources.removeValue(forKey: id)
-            }
-        })
+            self?.closingFMSources.removeValue(forKey: id)
+        }
     }
 
     private func detachAllFMSources() -> [MusicRemoteQueueSource] {
@@ -115,19 +112,19 @@ final class MusicRecommendationCoordinator {
         for source in toClose { source.revoke() }
         for source in toClose { await source.close() }
         while !closingFMSources.isEmpty {
-            let pending = closingFMSources.values.map(\.task)
+            let pending = Array(closingFMSources.values)
             for task in pending { await task.value }
         }
     }
 
-    nonisolated func cancelAllInDeinit() {
+    func cancelAllInDeinit() {
         remoteQueueIntent?.revoke()
         remoteQueueTask?.cancel()
         fmAdvanceIntent?.revoke()
         fmRevocationTask?.cancel()
         fmSource?.revoke()
         for source in retainedFMSources { source.revoke() }
-        for entry in closingFMSources.values { entry.task.cancel() }
+        for entry in closingFMSources.values { entry.cancel() }
         similarObservation?.cancel()
         recommendationTask?.cancel()
         queuePreviewCancellation?.cancel()

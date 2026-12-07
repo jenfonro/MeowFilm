@@ -1,7 +1,7 @@
 import Foundation
 import MeowMusicPlatform
 
-extension NativeMusicService {
+extension MusicQueueService {
     public func replaceDisplayedQueue(_ tracks: [MusicRemoteTrack], index: Int,
                                       origin: MusicDisplayedQueueOrigin, expectedRevision: Int,
                                       intent: MusicQueueAuthorization) async throws -> MusicPlaybackState {
@@ -40,7 +40,7 @@ extension NativeMusicService {
                 return stateDTO(state)
             }
         }
-        invalidatePlayback(reason: .ui); similarDidChangeQueue(.replace)
+        await invalidatePlayback(reason: .ui); similarDidChangeQueue(.replace)
         return result
     }
 }

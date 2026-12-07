@@ -1,4 +1,7 @@
 #if os(iOS)
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
 import UIKit
 import MeowUI
 
@@ -71,11 +74,20 @@ final class MusicSearchPlaylistCell: UITableViewCell {
 final class MusicSearchTableController: UIViewController {
     let table = MusicSearchResultsTableView(frame: .zero, style: .plain)
     var dataSource: UITableViewDiffableDataSource<Int, MusicSearchResultRowID>!
+    struct RowProjection: Equatable {
+        let id: MusicSearchResultRowID
+        let song: MusicSearchSong?
+        let playlists: [MusicPublicBrowseCollection]
+        let header: MusicSearchHeaderState?
+        let footer: MusicSearchFooterState?
+        let columns: Int
+    }
+    var projection = MeowUI.IndexedDiffableProjection<Int, MusicSearchResultRowID, RowProjection>()
     var playlistRows: [Data: [MusicPublicBrowseCollection]] = [:]
     var playlistRowIDs: [Data] = []
     var headerStates: [Int: MusicSearchHeaderState] = [:]
     var footerStates: [Int: MusicSearchFooterState] = [:]
-    var skeletons: [Int: MusicLoadingSkeletonView] = [:]
+    var skeletons: [Int: MeowUI.LoadingSkeletonView] = [:]
     var columns = 1
     var onLayout: (() -> Void)?
     override func loadView() { view = table }

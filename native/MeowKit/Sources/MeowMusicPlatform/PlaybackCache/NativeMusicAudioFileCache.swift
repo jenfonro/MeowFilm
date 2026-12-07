@@ -10,7 +10,7 @@ public actor NativeMusicAudioFileCache {
     private let rootURL: URL
     private let database: SQLiteDatabase
     private let transport = URLSessionNativeMusicAudioCacheTransport()
-    private let inspector = NativeMusicAudioCacheInspector()
+    private let inspector: NativeMusicAudioCacheInspector
     private let capacity = NativeMusicAudioCacheHTTPPolicy.maximumBytes
     private var directory: NativeMusicAudioCacheDirectory?
     private var entries: [String: NativeMusicAudioCacheEntry] = [:]
@@ -33,7 +33,8 @@ public actor NativeMusicAudioFileCache {
         var mayPublish = true
     }
 
-    public init(database: SQLiteDatabase, rootURL: URL) {
+    public init(database: SQLiteDatabase, rootURL: URL, validator: any AudioFileValidating) {
+        self.inspector = NativeMusicAudioCacheInspector(validator: validator)
         self.database = database; self.rootURL = rootURL
     }
 
@@ -606,18 +607,14 @@ private struct NativeMusicAudioCacheEntry {
     }
 }
 
-final class NativeMusicAudioCacheFence: @unchecked Sendable {
-    private let lock = NSLock()
+final class NativeMusicAudioCacheFence: Sendable {
     private let authorization: MusicQueueAuthorization
-    private var cancelled = false
-    init(authorization: MusicQueueAuthorization) { self.authorization = authorization }
-    func cancel() { lock.withLock { cancelled = true } }
+    init(authorization: MusicQueueAuthorization) { self.authorization = MusicQueueAuthorization(parent: authorization) }
+    func cancel() { authorization.revoke() }
     func check() throws { try perform {} }
     func perform<T>(_ body: () throws -> T) throws -> T {
         try authorization.perform {
-            guard !lock.withLock({ cancelled }), !Task.isCancelled else {
-                throw NativeMusicAudioCacheFailure.miss
-            }
+            try Task.checkCancellation()
             return try body()
         }
     }
@@ -977,7 +974,7 @@ public final class NativeMusicAudioCacheSink: PlaybackByteSource, @unchecked Sen
 
 /// Read-only pinned descriptor for native inspection: the decoder never follows
 /// a URL path, symlink, redirect or external container reference.
-final class NativeMusicAudioCacheFile: @unchecked Sendable {
+final class NativeMusicAudioCacheFile: AudioRandomAccessSource, @unchecked Sendable {
     private let descriptor: Int32
     private let fence: NativeMusicAudioCacheFence
     let size: Int64

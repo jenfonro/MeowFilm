@@ -2,6 +2,9 @@ import UIKit
 import MeowDebug
 import MeowUI
 import MeowMusicFeature
+import MeowMusicNativeService
+import MeowMusicPlatform
+import MeowContracts
 
 @MainActor
 extension MeowfilmDebugNavigator {

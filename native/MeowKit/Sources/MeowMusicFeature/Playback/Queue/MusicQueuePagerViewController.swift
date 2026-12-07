@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #if os(iOS)
+import MeowContracts
+import MeowMusicNativeService
+import MeowMusicPlatform
 import UIKit
 import MeowUI
 
@@ -46,7 +49,6 @@ final class MusicQueuePagerViewController: UIViewController, UIScrollViewDelegat
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         appeared = true
-        view.layoutIfNeeded()
         updateVisiblePages()
     }
 
@@ -82,14 +84,12 @@ final class MusicQueuePagerViewController: UIViewController, UIScrollViewDelegat
         selectedID = selected
         needsPosition = true
         view.setNeedsLayout()
-        view.layoutIfNeeded()
     }
 
     func select(_ id: String, animated: Bool = true) {
         guard ids.contains(id) else { return }
         selectedID = id
         onSelect?()
-        view.layoutIfNeeded()
         guard let x = positions[id] else { return }
         scroll.setContentOffset(CGPoint(x: x, y: 0),
                                 animated: animated && appeared && !UIAccessibility.isReduceMotionEnabled)
@@ -174,7 +174,7 @@ final class MusicQueuePagerViewController: UIViewController, UIScrollViewDelegat
         page.endAppearanceTransition()
     }
 
-    nonisolated deinit {
+    isolated deinit {
         MainActor.assumeIsolated {
             for page in pages.values { PageViewController.invalidatePages(in: page) }
         }

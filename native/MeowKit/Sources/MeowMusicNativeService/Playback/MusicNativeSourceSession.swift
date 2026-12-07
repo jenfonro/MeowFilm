@@ -32,31 +32,28 @@ struct MusicNativePreparedCacheSource: Sendable {
     var armed = false
 }
 
-extension NativeMusicService {
+extension MusicSourceResolutionService {
     public func sourceConfigurationChanged() async {
         let previous = await sourceSessionStore.invalidateConfiguration()
-        for id in preparedSources.filter({ !$0.value.armed }).keys { discardSource(attemptID: id) }
-        for id in preparedCacheSources.filter({ !$0.value.armed }).keys { discardSource(attemptID: id) }
+        await queue.discardUnarmedSources()
         await previous?.close()
     }
 
     public func sourceSession(occurrenceID: String, expectedQueueRevision: Int) async throws -> MusicNativeSourceInspection {
-        let d = try read()
+        let d = try await queue.domainSnapshot()
         try musicRequire(d.queue.currentID == occurrenceID && d.queue.revision == expectedQueueRevision, .staleRevision)
-        let revision = await sourceSessionStore.currentRevision()
+
         let ref = MusicReference(kind: .queue, id: occurrenceID), song = try song(ref, d)
         let seed = MusicSourceInspectionSeed(ref: ref, song: song, state: stateDTO(d), playback: d.playback,
-            epoch: epoch, lifetime: MusicSourceSessionLifetime())
+            lifetime: MusicSourceSessionLifetime())
         var excluded: Set<String>?
         while true {
-            try inspectionCheck(seed)
-            let rev1 = await sourceSessionStore.currentRevision()
-            try musicRequire(rev1 == revision, .staleResult)
+            try await inspectionCheck(seed)
+
             if let current = await sourceSessionStore.current() {
                 let valid = await current.session.isCurrent()
-                try inspectionCheck(seed)
-                let rev2 = await sourceSessionStore.currentRevision()
-                try musicRequire(rev2 == revision, .staleResult)
+                try await inspectionCheck(seed)
+
                 guard await sourceSessionStore.current()?.session === current.session else { continue }
                 if current.occurrence == occurrenceID, valid {
                     try current.session.lifetime.check()
@@ -68,16 +65,15 @@ extension NativeMusicService {
             }
             if let excluded {
                 let cachedAll = await sourceSessionStore.cachedResults(songID: song.songID)
-                try inspectionCheck(seed)
-                let rev3 = await sourceSessionStore.currentRevision()
-                try musicRequire(rev3 == revision, .staleResult)
+                try await inspectionCheck(seed)
+
                 let cached = try cachedAll.filter { value in
                     guard !excluded.contains(value.option.sourceKey) else { return false }
                     return try !sourceExcluded(song, provider: value.option.installationId, platform: value.option.siteId)
                 }
                 let session = MusicNativeSourceInspection(owner: self, seed: seed, cached: cached)
                 let outcome = await sourceSessionStore.installIfEmpty(
-                    occurrence: occurrenceID, session: session, expectedRevision: revision
+                    occurrence: occurrenceID, session: session
                 )
                 if outcome.installed {
                     return session
@@ -85,9 +81,8 @@ extension NativeMusicService {
                 await session.close()
                 if let existing = outcome.existing, existing.occurrence == occurrenceID {
                     let valid = await existing.session.isCurrent()
-                    try inspectionCheck(seed)
-                    let rev4 = await sourceSessionStore.currentRevision()
-                    try musicRequire(rev4 == revision, .staleResult)
+                    try await inspectionCheck(seed)
+
                     if valid {
                         try existing.session.lifetime.check()
                         return existing.session
@@ -105,7 +100,7 @@ extension NativeMusicService {
 
     func cachedSourceAllowed(_ value: MusicNativeResolvedSource, seed: MusicSourceInspectionSeed) async throws -> Bool {
         let excluded = try recordingSourceExclusions(seed.song)
-        try inspectionCheck(seed)
+        try await inspectionCheck(seed)
         return try !excluded.contains(value.option.sourceKey) &&
             !sourceExcluded(seed.song, provider: value.option.installationId, platform: value.option.siteId) &&
             value.audio.playbackAuthorization?.isActive != false &&
@@ -117,194 +112,29 @@ extension NativeMusicService {
         await sourceSessionStore.forget(selection: selection, songID: songID)
     }
 
-    func prepareSource(_ value: MusicNativeResolvedSource, seed: MusicSourceInspectionSeed)
-        async throws -> MusicPreparedSource {
-        try inspectionCheck(seed)
-        let song = try currentSongMetadata(seed.song)
-        try admitSource(song, selection: value.choice.selection)
-        try value.audio.playbackAuthorization?.check()
-        try musicRequire(value.audio.expiresAt.map { $0 > now() } ?? true, .invalidMediaCandidate)
-        let id = UUID().uuidString.lowercased(), audio = value.audio
-        let authorization = audio.playbackAuthorization.map { MusicQueueAuthorization(parent: $0) } ?? MusicQueueAuthorization()
-        var cache: MusicNativeAudioCacheAttempt?
-        do {
-            cache = try await prepareAudioCache(audio: audio, song: song, selection: value.choice.selection,
-                attemptID: id, playbackAuthorization: authorization, preparing: true)
-            try inspectionCheck(seed)
-            let song = try currentSongMetadata(seed.song)
-            let candidate = MusicPlaybackCandidate(attemptId: id, occurrenceId: seed.ref.id, resourceId: "music:" + id,
-                url: audio.url, headers: audio.headers, title: song.title,
-                startPosition: try read().playback.positionSeconds, requestedQuality: value.quality,
-                resolvedSelection: value.choice.selection,
-                expiresAt: audio.expiresAt.map { $0.timeIntervalSince1970 * 1000 }, delivery: audio.delivery,
-                playbackAuthorization: authorization, byteSource: cache?.source)
-            _ = try candidate.resource()
-            preparedSources[id] = .init(seed: seed, result: value, candidate: candidate, cache: cache)
-            observeAudioCacheCapture(cache)
-            return .init(candidate: candidate, selection: value.choice.selection)
-        } catch {
-            authorization.revoke(); cache?.source?.retire()
-            if let cache { cache.authorization.revoke() }
-            throw error
-        }
+    func prepareSource(_ value: MusicNativeResolvedSource, seed: MusicSourceInspectionSeed) async throws -> MusicPreparedSource {
+        try await inspectionCheck(seed)
+        return try await queue.prepareSource(value, seed: seed)
     }
-
-    public func activateSource(attemptID: String) async throws {
-        if let value = preparedCacheSources[attemptID] {
-            let d = try read(), song = try song(.init(kind: .queue, id: value.playback.candidate.occurrenceId), d)
-            try await admitRecordingSource(song, sourceKey: value.playback.selection.sourceKey)
-            try musicRequire(preparedCacheSources[attemptID] != nil, .staleResult)
-            try checkPreparedCache(value); preparedCacheSources[attemptID]?.armed = true; return
-        }
-        guard let value = preparedSources[attemptID] else { throw MusicServiceError.staleResult }
-        try await admitRecordingSource(value.seed.song, sourceKey: value.result.option.sourceKey)
-        try musicRequire(preparedSources[attemptID] != nil, .staleResult)
-        try inspectionCheck(value.seed)
-        let song = try currentSongMetadata(value.seed.song)
-        try admitSource(song, selection: value.result.choice.selection)
-        try value.candidate.playbackAuthorization?.check()
-        try musicRequire(value.result.audio.expiresAt.map { $0 > now() } ?? true, .invalidMediaCandidate)
-        preparedSources[attemptID]?.armed = true
-    }
-
-    func commitPreparedSource(_ fact: MusicPlaybackFact) throws {
-        if let value = preparedCacheSources[fact.attemptId], value.armed {
-            let candidate = value.playback.candidate, selection = value.playback.selection
-            try value.cache.authorization.check()
-            let d = try activeSourceState(occurrenceID: candidate.occurrenceId,
-                                          songID: value.songID, selection: selection)
-            try musicRequire(fact.resourceId == candidate.resourceId && fact.occurrenceId == candidate.occurrenceId, .staleResult)
-            let song = try repositorySong(value.songID, d)
-            let isSeamlessHandoff = attempt?.occurrence == candidate.occurrenceId &&
-                attempt?.ended == false && attempt?.ready == true &&
-                playbackFeedbackAdmission?.retiringReason == nil
-            replaceFeedbackAttempt(attemptID: fact.attemptId, occurrenceID: candidate.occurrenceId,
-                                   song: song, sourceKey: selection.sourceKey, authorization: value.cache.authorization,
-                                   preservingListen: isSeamlessHandoff)
-            retireAudioCacheAttempt()
-            cancelWork("playback"); spent.insert(fact.attemptId)
-            attempt = .init(id: fact.attemptId, occurrence: candidate.occurrenceId, sourceKey: selection.sourceKey,
-                            selection: selection, ready: true, authorization: value.cache.authorization)
-            audioCacheAttempt = value.cache; preparedCacheSources[fact.attemptId] = nil
-            return
-        }
-        guard let value = preparedSources[fact.attemptId], value.armed else { return }
-        try check(value.seed.epoch)
-        let selection = value.result.choice.selection
-        let d = try activeSourceState(occurrenceID: value.seed.ref.id,
-                                      songID: value.seed.song.songID, selection: selection)
-        let song = try repositorySong(value.seed.song.songID, d)
-        try musicRequire(fact.occurrenceId == value.seed.ref.id && fact.resourceId == value.candidate.resourceId, .staleResult)
-        try value.candidate.playbackAuthorization?.check()
-        let isSeamlessHandoff = attempt?.occurrence == value.seed.ref.id &&
-            attempt?.ended == false && attempt?.ready == true &&
-            playbackFeedbackAdmission?.retiringReason == nil
-        replaceFeedbackAttempt(attemptID: fact.attemptId, occurrenceID: value.seed.ref.id,
-                               song: song, sourceKey: value.result.option.sourceKey,
-                               authorization: value.candidate.playbackAuthorization,
-                               preservingListen: isSeamlessHandoff)
-        retireAudioCacheAttempt()
-        cancelWork("playback"); spent.insert(fact.attemptId)
-        attempt = .init(id: fact.attemptId, occurrence: value.seed.ref.id, sourceKey: value.result.option.sourceKey,
-            selection: selection, authorization: value.candidate.playbackAuthorization)
-        preparedSources[fact.attemptId] = nil
-        if selection.installationId.hasPrefix("official:"), platformEnabled(selection.siteId),
-           Self.officialEnabled(selection.siteId, d.playback) {
-            try pinPlaybackRecovery(candidate: value.candidate, song: song, state: d)
-        }
-        attempt?.ready = true
-        audioCacheAttempt = value.cache
-    }
-
-    private func activeSourceState(occurrenceID: String, songID: String,
-                                   selection: MusicPlaybackSelection) throws -> MusicDomainState {
-        let d = try read()
-        try musicRequire(d.queue.currentID == occurrenceID, .targetChanged)
-        let song = try song(.init(kind: .queue, id: occurrenceID), d)
-        try musicRequire(song.songID == songID, .targetChanged)
-        let (source, _) = try target(song, selection.sourceKey)
-        try musicRequire(source.platform == selection.siteId, .targetChanged)
-        try admitSource(song, selection: selection)
-        return d
-    }
-
-    public func discardSource(attemptID: String) {
-        if let value = preparedSources.removeValue(forKey: attemptID) {
-            value.candidate.playbackAuthorization?.revoke()
-            value.cache?.source?.retire()
-            if let cache = value.cache, cache.captureCompleted {
-                cache.authorization.revoke()
-            }
-        }
-        if let value = preparedCacheSources.removeValue(forKey: attemptID) {
-            value.cache.readLease?.release()
-            value.cache.authorization.revoke()
-        }
-    }
-
-    func clearPreparedSources() {
-        for value in preparedSources.values {
-            value.candidate.playbackAuthorization?.revoke()
-            value.cache?.source?.retire()
-            if let cache = value.cache, cache.captureCompleted {
-                cache.authorization.revoke()
-            }
-        }
-        preparedSources = [:]
-        for value in preparedCacheSources.values {
-            value.cache.readLease?.release()
-            value.cache.authorization.revoke()
-        }
-        preparedCacheSources = [:]
-    }
-
-    private func checkPreparedCache(_ value: MusicNativePreparedCacheSource) throws {
-        let d = try read(), candidate = value.playback.candidate
-        try musicRequire(d.queue.currentID == candidate.occurrenceId &&
-            d.queue.revision == value.queueRevision && d.playback.revision == value.settingsRevision, .staleRevision)
-        try value.cache.authorization.check()
-        let song = try song(.init(kind: .queue, id: candidate.occurrenceId), d)
-        try admitSource(song, selection: value.playback.selection)
-    }
-
+    public func activateSource(attemptID: String) async throws { try await queue.activateSource(attemptID: attemptID) }
+    public func discardSource(attemptID: String) async { await queue.discardSource(attemptID: attemptID) }
+    public func discardCachedPlayback(attemptID: String) async { await queue.discardCachedPlayback(attemptID: attemptID) }
     func prepareCachedSource(seed: MusicSourceInspectionSeed, quality: String,
                              selection: MusicPlaybackSelection? = nil) async throws -> MusicPreparedSource? {
-        try inspectionCheck(seed)
-        let hit = try await cachedPlayback(attemptID: UUID().uuidString.lowercased(), occurrenceID: seed.ref.id,
-                                          selection: selection, requestedQuality: quality, preparing: true)
-        do { try inspectionCheck(seed) }
-        catch { if let hit { discardSource(attemptID: hit.candidate.attemptId) }; throw error }
+        try await inspectionCheck(seed)
+        let hit = try await queue.cachedPlayback(attemptID: UUID().uuidString.lowercased(), occurrenceID: seed.ref.id,
+            selection: selection, requestedQuality: quality, preparing: true)
+        do { try await inspectionCheck(seed) }
+        catch { if let hit { await queue.discardSource(attemptID: hit.candidate.attemptId) }; throw error }
         return hit.map { .init(candidate: $0.candidate, selection: $0.selection) }
     }
 
-    public func chorus(attemptID: String, actualDuration: Double) async throws -> MusicChorusPoint? {
-        try check()
-        guard let current = attempt, current.id == attemptID, current.ready, !current.ended,
-              let accounts else { return nil }
-        let own = epoch, d = try read(), selection = current.selection
-        guard d.queue.currentID == current.occurrence else { return nil }
-        let song = try self.song(.init(kind: .queue, id: current.occurrence), d)
-        let (source, row) = try target(song, selection.sourceKey)
-        guard platformEnabled(source.platform), selection.siteId == source.platform,
-              ["wy", "kg"].contains(source.platform) else { return nil }
-        let recorded = row.resolvedDuration
-        guard recorded.isFinite, recorded > 0, actualDuration.isFinite, actualDuration > 0 else { return nil }
-        let cachedOnly = audioCacheAttempt?.attemptID == attemptID && audioCacheAttempt?.audio == nil
-        let point = try await work(label: "chorus") {
-            try await accounts.nativeChorus(nativeID: source.nativeId, selection: selection,
-                                            recordingDuration: recorded, actualDuration: actualDuration, cachedOnly: cachedOnly)
-        }
-        try check(own)
-        guard attempt?.id == attemptID, attempt?.ready == true, attempt?.ended == false,
-              attempt?.selection == selection,
-              try read().queue.currentID == current.occurrence else { throw MusicServiceError.staleResult }
-        return point?.fits(recordingDuration: recorded, actualDuration: actualDuration) == true ? point : nil
-    }
+
 }
 
 public actor MusicNativeSourceInspection {
     private static let maxConcurrentProbes = 3
-    private let owner: NativeMusicService
+    private let owner: MusicSourceResolutionService
     private let sharedWithPlayback: Bool
     nonisolated let lifetime: MusicSourceSessionLifetime
     private var seed: MusicSourceInspectionSeed
@@ -326,11 +156,10 @@ public actor MusicNativeSourceInspection {
     private var pageTasks: [UUID: Task<Void, Never>] = [:]
     private var busyProviders = Set<String>()
     private var authorizations: [ObjectIdentifier: Task<Void, Never>] = [:]
-    private var revision = UUID()
     private let label = "source-session:" + UUID().uuidString
     private var observers: [UUID: AsyncThrowingStream<MusicResolvedSourcesSnapshot, Error>.Continuation] = [:]
 
-    init(owner: NativeMusicService, seed: MusicSourceInspectionSeed,
+    init(owner: MusicSourceResolutionService, seed: MusicSourceInspectionSeed,
          cached: [MusicNativeResolvedSource], sharedWithPlayback: Bool = true) {
         self.owner = owner; self.seed = seed; self.lifetime = seed.lifetime
         self.sharedWithPlayback = sharedWithPlayback
@@ -394,7 +223,7 @@ public actor MusicNativeSourceInspection {
         let task = Task { try await self.collectOptions(discover: discover, force: force) }
         optionRead = task
         defer { optionRead = nil }
-        return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+        return try await task.value
     }
 
     private func collectOptions(discover: Bool, force: Bool) async throws -> [MusicPlaybackOption] {
@@ -463,10 +292,8 @@ public actor MusicNativeSourceInspection {
 
     private func resolve(_ option: MusicPlaybackOption, quality: String,
                          automaticQuality: Bool = false) async throws -> MusicNativeResolvedSource {
-        let execution = try await MusicOperationDeadline.run(seconds: 8.5) { [owner, seed, staged, label] in
-            try await owner.inspectionResolve(seed, staged: staged, option: option, quality: quality,
-                                              label: label, automaticQuality: automaticQuality)
-        }
+        let execution = try await owner.inspectionResolve(seed, staged: staged, option: option, quality: quality,
+                                                         label: label, automaticQuality: automaticQuality)
         try await check()
         return .init(option: execution.option, quality: execution.audio.delivery?.quality ?? quality, requestedQuality: quality,
                      audio: execution.audio, resolvedAt: Date())
@@ -483,7 +310,6 @@ public actor MusicNativeSourceInspection {
             if lo != ro { return lo }
             return lhs.key < rhs.key
         }
-        let own = revision
         DebugRuntime.log(.musicPlayback, sub: "sourceSession", event: "explore.start", level: .debug, data: .object([
             "songId": .string(staged.songID),
             "quality": .string(quality),
@@ -503,7 +329,6 @@ public actor MusicNativeSourceInspection {
             while let value = try await group.next() {
                 inFlight -= 1
                 try await check()
-                guard revision == own else { throw MusicServiceError.cancelled }
                 if let value, winner == nil { winner = value }
                 if winner != nil, firstOnly {
                     DebugRuntime.log(.musicPlayback, sub: "sourceSession", event: "explore.winner", level: .info, data: .object([
@@ -512,7 +337,6 @@ public actor MusicNativeSourceInspection {
                         "provider": .string(winner!.option.installationId),
                         "platform": .string(winner!.option.siteId)
                     ]))
-                    group.cancelAll()
                     return winner
                 }
                 if let (key, options) = iterator.next() {
@@ -607,6 +431,7 @@ public actor MusicNativeSourceInspection {
 
     private func matchSource(intent: MusicSourceIntent) async throws -> MusicPreparedSource {
         try await check()
+        try musicRequire(!MusicSourceQualityPolicy.ordered(seed.state, automatic: true).isEmpty, .qualityDisabled)
         guard !matching else { throw MusicServiceError.busy }
         matching = true; publish()
         defer { matching = false; publish() }
@@ -663,6 +488,7 @@ public actor MusicNativeSourceInspection {
                         if let value = try await explore(quality: tier, firstOnly: true, automaticQuality: automaticQuality) { found = value; break }
                     }
                 }
+                guard !requested.isEmpty else { throw MusicServiceError.qualityDisabled }
                 guard let found else { throw MusicServiceError.sourceUnavailable }
                 winner = found
             }
@@ -787,12 +613,12 @@ public actor MusicNativeSourceInspection {
     public func close() async {
         if closing == nil {
             let optionTask = optionRead; optionTask?.cancel(); optionRead = nil
-            let physicalPages = Array(pageTasks.values), owner = owner, label = label
-            closed = true; seed.lifetime.close(); revision = UUID(); cancelInspection()
+            let physicalPages = Array(pageTasks.values), owner = owner
+            closed = true; seed.lifetime.close(); cancelInspection()
             for task in authorizations.values { task.cancel() }; authorizations = [:]
             for observer in observers.values { observer.finish() }; observers = [:]
             closing = Task {
-                await owner.cancelSourceWork(label)
+                await owner.drainSourceWork()
                 _ = await optionTask?.result
                 for task in physicalPages { await task.value }
             }
@@ -834,11 +660,11 @@ private extension MusicPlaybackOption {
     func attemptKey(quality: String) -> String { id + ":" + String(generation) + ":" + quality }
 }
 
-extension NativeMusicService {
+extension MusicSourceResolutionService {
     func inspectionCachedScriptCurrent(_ option: MusicPlaybackOption) async throws -> Bool {
         guard let scripts else { return false }
         let live: MusicScriptSource
-        do { live = try await work { try await scripts.source(installationID: option.installationId) } }
+        do { live = try await requests.perform { try await scripts.source(installationID: option.installationId) } }
         catch {
             if MusicSourceFailureClassifier.mayTryAnother(MusicServiceError.sanitized(error)) { return false }
             throw error

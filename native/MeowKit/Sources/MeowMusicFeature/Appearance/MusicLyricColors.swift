@@ -1,3 +1,6 @@
+import MeowContracts
+import MeowMusicNativeService
+import MeowMusicPlatform
 import MeowUI
 
 struct MusicLyricColors: Equatable {

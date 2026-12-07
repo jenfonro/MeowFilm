@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #if os(iOS) || os(macOS)
+import MeowUI
+import MeowContracts
+import MeowMusicNativeService
+import MeowMusicPlatform
 import Foundation
 import Combine
 

@@ -2,57 +2,14 @@
 // Artwork adapted from iWebPlus starlight/disc.svg and generate-starlight-assets.mjs.
 // Theme-colored default cover follows static/utils.js and app-colors.css.
 #if os(iOS)
+import MeowContracts
+import MeowMusicNativeService
+import MeowMusicPlatform
 import UIKit
 import MeowUI
 
 @MainActor
-private final class MusicRecordRotorView: UIView {
-    private var theme = PageTheme()
-    private var image: UIImage?
-
-    private struct Fleck {
-        let rect: CGRect
-        let color: UIColor
-    }
-
-    private static let flecks: [Fleck] = {
-        var seed: UInt32 = 0x51a711
-        func random() -> Double {
-            seed = seed &* 1_664_525 &+ 1_013_904_223
-            return Double(seed) / 4_294_967_296
-        }
-        func rounded(_ value: Double) -> CGFloat { CGFloat((value * 100).rounded() / 100) }
-        let colors: [UInt32] = [0xffffff, 0xffffff, 0xfffdf1, 0xeadcfe]
-        return (0..<340).map { _ in
-            let angle = random() * .pi * 2
-            let radius = sqrt(300 * 300 + random() * (486 * 486 - 300 * 300))
-            let size = rounded(0.65 + random() * 1.4)
-            let color = UIColor(PageColor(rgb: colors[Int(random() * 4)]))
-                .withAlphaComponent(rounded(0.28 + random() * 0.65))
-            return Fleck(rect: CGRect(x: rounded(500 + cos(angle) * radius) - size,
-                                      y: rounded(500 + sin(angle) * radius) - size,
-                                      width: size * 2, height: size * 2), color: color)
-        }
-    }()
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        backgroundColor = .clear
-        isOpaque = false
-        isUserInteractionEnabled = false
-        contentMode = .redraw
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    func configure(theme: PageTheme, image: UIImage?) {
-        guard self.theme != theme || self.image !== image else { return }
-        self.theme = theme
-        self.image = image
-        setNeedsDisplay()
-    }
-
+final class MusicRecordTextureCache {
     private struct SizeKey: Hashable {
         let width: Int
         let height: Int
@@ -68,18 +25,10 @@ private final class MusicRecordRotorView: UIView {
         let accent: UInt32
     }
 
-    private static var ringCache: [SizeKey: UIImage] = [:]
-    private static var defaultCoverCache: [DefaultCoverKey: UIImage] = [:]
+    private var ringCache: [SizeKey: UIImage] = [:]
+    private var defaultCoverCache: [DefaultCoverKey: UIImage] = [:]
 
-    override func draw(_ rect: CGRect) {
-        guard bounds.width > 0, bounds.height > 0, let context = UIGraphicsGetCurrentContext() else { return }
-        if let ring = Self.cachedGlassRing(size: bounds.size, scale: traitCollection.displayScale) {
-            ring.draw(in: bounds)
-        }
-        drawCover(in: context)
-    }
-
-    private static func cachedGlassRing(size: CGSize, scale: CGFloat) -> UIImage? {
+    func cachedGlassRing(size: CGSize, scale: CGFloat) -> UIImage? {
         let effectiveScale = max(1, scale)
         let key = SizeKey(
             width: Int(size.width.rounded()),
@@ -133,7 +82,7 @@ private final class MusicRecordRotorView: UIView {
                 context.strokeEllipse(in: CGRect(x: 500 - radius, y: 500 - radius,
                                                  width: radius * 2, height: radius * 2))
             }
-            for fleck in Self.flecks {
+            for fleck in MusicRecordRotorView.flecks {
                 context.setFillColor(fleck.color.cgColor)
                 context.fillEllipse(in: fleck.rect)
             }
@@ -143,42 +92,7 @@ private final class MusicRecordRotorView: UIView {
         return image
     }
 
-    private func drawCover(in context: CGContext) {
-        let size = bounds.width * 0.548
-        let cover = CGRect(x: (bounds.width - size) / 2, y: (bounds.height - size) / 2,
-                           width: size, height: size)
-        context.saveGState()
-        context.addRect(bounds)
-        context.addEllipse(in: cover)
-        context.clip(using: .evenOdd)
-        // A pearl separator, without an inner drop shadow or a dark colored spread.
-        context.setFillColor(UIColor(PageColor(rgba: theme.dark ? 0xffffff22 : 0xffffff55)).cgColor)
-        context.fillEllipse(in: cover.insetBy(dx: -10, dy: -10))
-        context.setFillColor(UIColor(theme.top).withAlphaComponent(theme.dark ? 0.08 : 0.18).cgColor)
-        context.fillEllipse(in: cover.insetBy(dx: -9, dy: -9))
-        context.restoreGState()
-
-        context.saveGState()
-        context.addEllipse(in: cover)
-        context.clip()
-        if let image, image.size.width > 0, image.size.height > 0 {
-            context.interpolationQuality = .high
-            let scale = max(size / image.size.width, size / image.size.height)
-            let width = image.size.width * scale, height = image.size.height * scale
-            image.draw(in: CGRect(x: cover.midX - width / 2, y: cover.midY - height / 2,
-                                  width: width, height: height))
-        } else {
-            if let fallback = Self.cachedDefaultCover(size: cover.width, scale: traitCollection.displayScale, theme: theme) {
-                fallback.draw(in: cover)
-            }
-        }
-        context.setStrokeColor(UIColor(PageColor(rgba: theme.dark ? 0xdfd0ed55 : 0xffffff99)).cgColor)
-        context.setLineWidth(1)
-        context.strokeEllipse(in: cover.insetBy(dx: 0.5, dy: 0.5))
-        context.restoreGState()
-    }
-
-    private static func cachedDefaultCover(size: CGFloat, scale: CGFloat, theme: PageTheme) -> UIImage? {
+    func cachedDefaultCover(size: CGFloat, scale: CGFloat, theme: PageTheme) -> UIImage? {
         guard size > 0 else { return nil }
         let effectiveScale = max(1, scale)
         let key = DefaultCoverKey(
@@ -201,12 +115,12 @@ private final class MusicRecordRotorView: UIView {
         return image
     }
 
-    private static func drawDefaultCover(in cover: CGRect, theme: PageTheme, context: CGContext) {
+    func drawDefaultCover(in cover: CGRect, theme: PageTheme, context: CGContext) {
         context.saveGState()
         context.translateBy(x: cover.minX, y: cover.minY)
         context.scaleBy(x: cover.width / 320, y: cover.height / 320)
         let base = theme.dark ? theme.top.mixed(with: theme.accent, ratio: 0.23)
-            : theme.top.mixed(with: PageColor(rgb: 0xffffff), ratio: 0.20)
+            : theme.top.mixed(with: theme.surface, ratio: 0.20)
         let body = theme.dark ? theme.top.mixed(with: theme.accent, ratio: 0.16)
             : theme.top.mixed(with: theme.accent, ratio: 0.08)
         let edge = theme.dark ? theme.bottom.mixed(with: theme.accent, ratio: 0.12)
@@ -289,6 +203,190 @@ private final class MusicRecordRotorView: UIView {
         context.fillEllipse(in: CGRect(x: 156, y: 156, width: 8, height: 8))
         context.restoreGState()
     }
+    private struct MaskKey: Hashable {
+        let width: Int
+        let height: Int
+        let scale: Int
+    }
+    private var maskCache: [MaskKey: CGImage] = [:]
+
+    func cachedRingMask(bounds: CGRect, scale: CGFloat) -> CGImage? {
+        let effectiveScale = max(1, scale)
+        let key = MaskKey(
+            width: Int(bounds.width.rounded()),
+            height: Int(bounds.height.rounded()),
+            scale: Int((effectiveScale * 10).rounded())
+        )
+        if let cached = maskCache[key] { return cached }
+        if maskCache.count >= 4 { maskCache.removeAll(keepingCapacity: true) }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = effectiveScale
+        format.opaque = false
+        let mask = UIGraphicsImageRenderer(size: bounds.size, format: format).image { renderer in
+            let context = renderer.cgContext
+            let rect = CGRect(origin: .zero, size: bounds.size)
+            context.addEllipse(in: rect)
+            context.clip()
+            let colors = [UIColor.clear.cgColor, UIColor.black.cgColor]
+            if let gradient = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB),
+                                         colors: colors as CFArray, locations: [0.39, 0.40]) {
+                let center = CGPoint(x: rect.midX, y: rect.midY)
+                context.drawRadialGradient(gradient, startCenter: center, startRadius: 0,
+                                           endCenter: center, endRadius: rect.width / sqrt(2),
+                                           options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+            }
+        }
+        guard let cg = mask.cgImage else { return nil }
+        maskCache[key] = cg
+        return cg
+    }
+
+}
+
+@MainActor
+fileprivate final class MusicRecordRotorView: UIView {
+    var textures = MusicRecordTextureCache()
+    private var theme = PageTheme()
+    private var image: UIImage?
+    private var stars: [CAShapeLayer] = []
+    private var twinkling = false
+
+    fileprivate struct Fleck {
+        let rect: CGRect
+        let color: UIColor
+    }
+
+    fileprivate static let flecks: [Fleck] = {
+        var seed: UInt32 = 0x51a711
+        func random() -> Double {
+            seed = seed &* 1_664_525 &+ 1_013_904_223
+            return Double(seed) / 4_294_967_296
+        }
+        func rounded(_ value: Double) -> CGFloat { CGFloat((value * 100).rounded() / 100) }
+        let colors: [UInt32] = [0xffffff, 0xffffff, 0xfffdf1, 0xeadcfe]
+        return (0..<340).map { _ in
+            let angle = random() * .pi * 2
+            let radius = sqrt(300 * 300 + random() * (486 * 486 - 300 * 300))
+            let size = rounded(0.65 + random() * 1.4)
+            let color = UIColor(PageColor(rgb: colors[Int(random() * 4)]))
+                .withAlphaComponent(rounded(0.28 + random() * 0.65))
+            return Fleck(rect: CGRect(x: rounded(500 + cos(angle) * radius) - size,
+                                      y: rounded(500 + sin(angle) * radius) - size,
+                                      width: size * 2, height: size * 2), color: color)
+        }
+    }()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+        isUserInteractionEnabled = false
+        contentMode = .redraw
+        stars = (0..<24).map { index in
+            let star = CAShapeLayer()
+            star.fillColor = UIColor(theme.accent.mixed(with: theme.surface, ratio: 0.65)).cgColor
+            star.opacity = Float(0.3 + Double(index % 5) * 0.1)
+            layer.addSublayer(star)
+            return star
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func configure(theme: PageTheme, image: UIImage?) {
+        guard self.theme != theme || self.image !== image else { return }
+        self.theme = theme
+        self.image = image
+        for star in stars { star.fillColor = UIColor(theme.accent.mixed(with: theme.surface, ratio: 0.65)).cgColor }
+        setNeedsDisplay()
+    }
+
+    func setTwinkling(_ enabled: Bool) {
+        let enabled = enabled && !UIAccessibility.isReduceMotionEnabled
+        guard twinkling != enabled else { return }
+        twinkling = enabled
+        for (index, star) in stars.enumerated() {
+            star.removeAnimation(forKey: "record.star")
+            guard enabled else { continue }
+            let pulse = CAKeyframeAnimation(keyPath: "opacity")
+            pulse.values = [0.18, 0.88, 0.28, 0.18]
+            pulse.keyTimes = [0, 0.35, 0.72, 1]
+            pulse.duration = 2.1 + Double(index % 7) * 0.37
+            pulse.timeOffset = Double(index) * 0.43
+            pulse.repeatCount = .infinity
+            pulse.calculationMode = .cubic
+            star.add(pulse, forKey: "record.star")
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for (index, star) in stars.enumerated() {
+            let angle = CGFloat(index) * .pi * 2 / 24 + CGFloat(index % 3) * 0.07
+            let radius = bounds.width * (0.33 + CGFloat((index * 7) % 11) * 0.014)
+            let center = CGPoint(x: bounds.midX + cos(angle) * radius, y: bounds.midY + sin(angle) * radius)
+            let size = max(1.5, bounds.width * (0.007 + CGFloat(index % 3) * 0.0015))
+            let path = UIBezierPath()
+            path.move(to: CGPoint(x: center.x, y: center.y - size))
+            path.addLine(to: CGPoint(x: center.x + size * 0.24, y: center.y - size * 0.24))
+            path.addLine(to: CGPoint(x: center.x + size, y: center.y))
+            path.addLine(to: CGPoint(x: center.x + size * 0.24, y: center.y + size * 0.24))
+            path.addLine(to: CGPoint(x: center.x, y: center.y + size))
+            path.addLine(to: CGPoint(x: center.x - size * 0.24, y: center.y + size * 0.24))
+            path.addLine(to: CGPoint(x: center.x - size, y: center.y))
+            path.addLine(to: CGPoint(x: center.x - size * 0.24, y: center.y - size * 0.24))
+            path.close()
+            star.frame = bounds; star.path = path.cgPath
+        }
+        CATransaction.commit()
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard bounds.width > 0, bounds.height > 0, let context = UIGraphicsGetCurrentContext() else { return }
+        if let ring = textures.cachedGlassRing(size: bounds.size, scale: traitCollection.displayScale) {
+            ring.draw(in: bounds)
+        }
+        drawCover(in: context)
+    }
+
+    private func drawCover(in context: CGContext) {
+        let size = bounds.width * 0.548
+        let cover = CGRect(x: (bounds.width - size) / 2, y: (bounds.height - size) / 2,
+                           width: size, height: size)
+        context.saveGState()
+        context.addRect(bounds)
+        context.addEllipse(in: cover)
+        context.clip(using: .evenOdd)
+        // A pearl separator, without an inner drop shadow or a dark colored spread.
+        context.setFillColor(UIColor(PageColor(rgba: theme.dark ? 0xffffff22 : 0xffffff55)).cgColor)
+        context.fillEllipse(in: cover.insetBy(dx: -10, dy: -10))
+        context.setFillColor(UIColor(theme.top).withAlphaComponent(theme.dark ? 0.08 : 0.18).cgColor)
+        context.fillEllipse(in: cover.insetBy(dx: -9, dy: -9))
+        context.restoreGState()
+
+        context.saveGState()
+        context.addEllipse(in: cover)
+        context.clip()
+        if let image, image.size.width > 0, image.size.height > 0 {
+            context.interpolationQuality = .high
+            let scale = max(size / image.size.width, size / image.size.height)
+            let width = image.size.width * scale, height = image.size.height * scale
+            image.draw(in: CGRect(x: cover.midX - width / 2, y: cover.midY - height / 2,
+                                  width: width, height: height))
+        } else {
+            if let fallback = textures.cachedDefaultCover(size: cover.width, scale: traitCollection.displayScale, theme: theme) {
+                fallback.draw(in: cover)
+            }
+        }
+        context.setStrokeColor(UIColor(PageColor(rgba: theme.dark ? 0xdfd0ed55 : 0xffffff99)).cgColor)
+        context.setLineWidth(1)
+        context.strokeEllipse(in: cover.insetBy(dx: 0.5, dy: 0.5))
+        context.restoreGState()
+    }
+
 }
 
 @MainActor
@@ -296,6 +394,7 @@ final class MusicRecordDiscView: UIView {
     private let outerShadow = CALayer()
     private let shadowMask = CAShapeLayer()
     private let coverHost = MusicRecordRotorView()
+    var textures = MusicRecordTextureCache() { didSet { coverHost.textures = textures } }
     private let sheen = CAGradientLayer()
     private let sheenMask = CALayer()
     private var theme = PageTheme()
@@ -353,7 +452,7 @@ final class MusicRecordDiscView: UIView {
             configuredTheme = theme
             self.theme = theme
             setNeedsDisplay()
-            let material = MusicRecordMaterials(colors: theme.palette)
+            let material = MusicRecordMaterials(colors: theme.palette, dark: theme.dark)
             let reflect = UIColor(material.reflect)
             let sheenAngle = 36 * Double.pi / 180
             let highlight = theme.dark ? UIColor(PageColor(rgba: 0xe8deff30))
@@ -394,6 +493,7 @@ final class MusicRecordDiscView: UIView {
     /// Entering, cancellation, artwork updates and visibility changes never reset it.
     func resetAfterDeparture() {
         rotating = false
+        coverHost.setTwinkling(false)
         freezeRotation()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -419,6 +519,7 @@ final class MusicRecordDiscView: UIView {
     }
 
     private func updateRotation() {
+        coverHost.setTwinkling(rotating && window != nil && !isHidden && !suspended)
         guard rotating, window != nil, !isHidden, !suspended else {
             freezeRotation()
             return
@@ -471,44 +572,6 @@ final class MusicRecordDiscView: UIView {
         rotationStartTime = nil
     }
 
-    private struct MaskKey: Hashable {
-        let width: Int
-        let height: Int
-        let scale: Int
-    }
-    private static var maskCache: [MaskKey: CGImage] = [:]
-
-    private static func cachedRingMask(bounds: CGRect, scale: CGFloat) -> CGImage? {
-        let effectiveScale = max(1, scale)
-        let key = MaskKey(
-            width: Int(bounds.width.rounded()),
-            height: Int(bounds.height.rounded()),
-            scale: Int((effectiveScale * 10).rounded())
-        )
-        if let cached = maskCache[key] { return cached }
-        if maskCache.count >= 4 { maskCache.removeAll(keepingCapacity: true) }
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = effectiveScale
-        format.opaque = false
-        let mask = UIGraphicsImageRenderer(size: bounds.size, format: format).image { renderer in
-            let context = renderer.cgContext
-            let rect = CGRect(origin: .zero, size: bounds.size)
-            context.addEllipse(in: rect)
-            context.clip()
-            let colors = [UIColor.clear.cgColor, UIColor.black.cgColor]
-            if let gradient = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB),
-                                         colors: colors as CFArray, locations: [0.39, 0.40]) {
-                let center = CGPoint(x: rect.midX, y: rect.midY)
-                context.drawRadialGradient(gradient, startCenter: center, startRadius: 0,
-                                           endCenter: center, endRadius: rect.width / sqrt(2),
-                                           options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
-            }
-        }
-        guard let cg = mask.cgImage else { return nil }
-        maskCache[key] = cg
-        return cg
-    }
-
     override func layoutSubviews() {
         super.layoutSubviews()
         let scale = traitCollection.displayScale
@@ -528,7 +591,7 @@ final class MusicRecordDiscView: UIView {
         let maskChanged = sheenMask.bounds.size != bounds.size || scaleChanged || sheenMask.contents == nil
         sheenMask.frame = bounds
         if maskChanged, bounds.width > 0, bounds.height > 0,
-           let maskCG = Self.cachedRingMask(bounds: bounds, scale: traitCollection.displayScale) {
+           let maskCG = textures.cachedRingMask(bounds: bounds, scale: traitCollection.displayScale) {
             sheenMask.contents = maskCG
         }
         // CSS outer box-shadow excludes the disc interior, even through transparent covers.
@@ -546,12 +609,11 @@ final class MusicRecordDiscView: UIView {
     override func draw(_ rect: CGRect) {
         guard let context = UIGraphicsGetCurrentContext(),
               let space = CGColorSpace(name: CGColorSpace.sRGB) else { return }
-        let material = MusicRecordMaterials(colors: theme.palette)
+        let material = MusicRecordMaterials(colors: theme.palette, dark: theme.dark)
         // Keep the reference colored glass. Lift only its inner edge toward the
         // page color, so removing the dark collar does not erase the whole disc.
-        let ring = UIColor(theme.dark ? material.ring :
-            PageColor(rgb: material.ring.mixed(with: theme.top, ratio: 0.55).rgb,
-                      alpha: material.ring.alpha))
+        let ring = UIColor(PageColor(rgb: material.ring.mixed(with: theme.surface, ratio: 0.55).rgb,
+                                      alpha: material.ring.alpha))
         let colors = [ring.withAlphaComponent(0), ring, UIColor(material.tone), UIColor(material.mist),
                       UIColor(material.mist).withAlphaComponent(0)].map(\.cgColor)
         guard let gradient = CGGradient(colorsSpace: space, colors: colors as CFArray,

@@ -3,6 +3,7 @@ import MeowDebug
 import MeowRuntime
 import MeowStorage
 import MeowMusicFeature
+import MeowContracts
 import MeowMusicPlatform
 import MeowMusicNativeService
 
@@ -92,12 +93,12 @@ final class MeowfilmDebugDiagnosticsBridge: @unchecked Sendable {
         }
         let resources = try await requireResources()
         let targetDB = dbName == "cache" ? resources.cacheDatabase : resources.database
-        let result = try await targetDB.debugReadOnlyQuery(
-            sql: sql,
-            params: params,
-            maxRows: maxRows
-        )
-        return result.toJSON()
+        do {
+            let result = try await targetDB.debugReadOnlyQuery(sql: sql, params: params, maxRows: maxRows)
+            return result.toJSON()
+        } catch SQLiteStorageError.invalidQuery(let message) {
+            throw DebugAPIError.invalidArgument(message)
+        }
     }
 
     // MARK: - Diagnostics
@@ -301,12 +302,6 @@ final class MeowfilmDebugDiagnosticsBridge: @unchecked Sendable {
         } else {
             presentationCacheStats = .null
         }
-        let accountCacheStats: DebugJSONValue
-        if let accounts = resources?.musicAccounts {
-            accountCacheStats = await accounts.debugCacheStats()
-        } else {
-            accountCacheStats = .null
-        }
         let discoveryCacheStats: DebugJSONValue
         if let discovery = resources?.musicSourceDiscoveryCache {
             discoveryCacheStats = await discovery.debugStats()
@@ -336,7 +331,6 @@ final class MeowfilmDebugDiagnosticsBridge: @unchecked Sendable {
             "activeFilmModelsCount": .int(filmModelsCount),
             "musicAudioFileCache": audioCacheStats,
             "musicPresentationCache": presentationCacheStats,
-            "musicAccountCaches": accountCacheStats,
             "musicSourceDiscoveryCache": discoveryCacheStats,
             "musicHomeSnapshot": homeSnapshotStats,
             "musicSongPalettes": songPaletteStats,

@@ -1,4 +1,7 @@
 #if os(iOS)
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
 import UIKit
 import MeowDebug
 import MeowUI
@@ -20,7 +23,7 @@ extension MusicSettingsViewController: DebugPageInspectable, DebugPageActionable
             open(.playback, animated: false)
         case "quality":
             open(.playback, animated: false)
-            let qualityVC = MusicQualitySettingsViewController(model: model, spatial: false, appearance: appearance)
+            let qualityVC = MusicQualitySettingsViewController(model: model, spatial: false, appearance: appearance, themeProvider: themeProvider)
             navigationController?.pushViewController(qualityVC, animated: false)
         case "metadata":
             open(.metadata, animated: false)
@@ -44,7 +47,7 @@ extension MusicSettingsViewController: DebugPageInspectable, DebugPageActionable
     }
 
     public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
-        var values = model.debugSettingsJSON(appearance: appearance).objectValue ?? [:]
+        var values = model.debugSettingsJSON(appearance: appearance, themeProvider: themeProvider).objectValue ?? [:]
         if let sel = sourceSettings.selection {
             values["homeSourceSelected"] = .string(sel.selected.rawValue)
             values["homeSourceAvailable"] = .array(sel.available.map { .string($0.rawValue) })
@@ -145,7 +148,7 @@ extension MusicAppearanceSettingsViewController: DebugPageInspectable, DebugPage
     }
 
     private func appearancePreferencesDebug() -> MusicAppearancePreferences {
-        (themeProvider as? MusicAppearancePreferencesStore)?.preferences ?? MusicAppearancePreferences()
+        appearance.preferences
     }
 }
 

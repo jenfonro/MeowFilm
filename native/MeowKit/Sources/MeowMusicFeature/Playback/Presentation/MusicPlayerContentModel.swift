@@ -1,4 +1,6 @@
 #if os(iOS)
+import MeowMusicNativeService
+import MeowMusicPlatform
 import UIKit
 import Combine
 import MeowContracts
@@ -26,10 +28,11 @@ public final class MusicPlayerContentModel {
     private(set) var clock = MusicPlayerClockState()
     private var mini = MusicMiniPlayerLifecycle()
     private let artworkAdmission = MusicNowPlayingArtworkState()
+    let recordTextures = MusicRecordTextureCache()
     let artworkImages: MusicArtworkImages
     private var artworkIdentity: MusicNowPlayingArtworkRequest?
     private var artworkBinding: MusicSystemMetadataBinding?
-    private var artworkContextRevision: UUID?
+    private var artworkContextRevision: MusicArtworkIdentity?
     private var images: [URL: UIImage] = [:]
     private var artworkResources: [URL: URL] = [:]
     private var wantedImages: Set<URL> = []
@@ -38,7 +41,7 @@ public final class MusicPlayerContentModel {
     private var artworkDemandRevision: UUID
     private var retainedArtwork: UIImage?
     private var retainedSongID: String?
-    private var artworkReads: [URL: (id: UUID, task: Task<Void, Never>)] = [:]
+    private var artworkReads: [URL: Task<Void, Never>] = [:]
     private struct DiscretePlaybackState: Equatable {
         let owner: String?
         let resourceID: String?
@@ -50,8 +53,8 @@ public final class MusicPlayerContentModel {
     private struct ArtworkProcessingKey: Equatable {
         let url: URL
         let imageID: ObjectIdentifier
-        let samplingRevision: UUID
-        let artworkRevision: UUID
+        let samplingRevision: MusicArtworkIdentity?
+        let artworkRevision: MusicArtworkIdentity?
         let wantsArtwork: Bool
         let wantsPalette: Bool
     }
@@ -84,7 +87,7 @@ public final class MusicPlayerContentModel {
     private var lastFullPresentation = false
     private var observedTrack: MusicRemoteTrack?
     private var observedOccurrence: String?
-    private var accessGeneration: UUID
+    private var observedAccounts: [MusicAccountPlatform: MusicAccountSnapshot]
     private let playbackUpdates = PassthroughSubject<Void, Never>()
     private let queueUpdates = PassthroughSubject<Void, Never>()
     private let metadataUpdates = PassthroughSubject<Void, Never>()
@@ -111,13 +114,12 @@ public final class MusicPlayerContentModel {
         artworkIdentity?.url.flatMap { images[$0] } ??
             (retainedSongID == model.displayTrack?.songId ? retainedArtwork : nil)
     }
-    var controlTheme: PageTheme { controlTheme(dark: false) }
     func controlTheme(dark: Bool) -> PageTheme {
         .init(colors: appearance.effectivePalette, dark: dark)
     }
     var fence: MusicReferencePlayerFence {
         .init(occurrence: model.current?.id, attempt: model.activeNativeAttemptID,
-              access: model.searchAccessGeneration, queueRevision: model.state.revision,
+              access: model.accountSnapshots, queueRevision: model.state.revision,
               settingsRevision: model.state.settingsRevision)
     }
 
@@ -138,19 +140,34 @@ public final class MusicPlayerContentModel {
         self.artworkImages = artworkImages
         artworkDemandRevision = artworkImages.revision
         favorites = model.favorites
-        accessGeneration = model.searchAccessGeneration
+        observedAccounts = model.accountSnapshots
         foreground = UIApplication.shared.applicationState == .active
-        observe(model.searchAccessChanges) { [weak self] in self?.reconcileAccess() }
-        observe(model.playbackChanges) { [weak self] in self?.reconcilePlayback() }
-        observe(model.queueChanges) { [weak self] in self?.queueUpdates.send() }
-        observe(model.libraryChanges) { [weak self] in
+        observe(model.accountChanges.map { _ in }.eraseToAnyPublisher()) { [weak self] in self?.reconcileAccess() }
+        observeDistinct(model.playbackState.$state.map(MusicQueueProjection.init).eraseToAnyPublisher()) { [weak self] _ in self?.reconcilePlayback() }
+        observeDistinct(model.playbackState.$transport.eraseToAnyPublisher()) { [weak self] _ in self?.reconcilePlayback() }
+        observeDistinct(model.playbackState.$sources.eraseToAnyPublisher()) { [weak self] _ in self?.reconcilePlayback() }
+        observeDistinct(model.playbackState.$discovery.eraseToAnyPublisher()) { [weak self] _ in self?.reconcilePlayback() }
+        observeDistinct(model.playbackState.$queue.eraseToAnyPublisher()) { [weak self] _ in self?.queueUpdates.send() }
+        observeDistinct(model.playbackState.$state.map(MusicQueueProjection.init).eraseToAnyPublisher()) { [weak self] _ in self?.queueUpdates.send() }
+        observeDistinct(model.playbackState.$transport.eraseToAnyPublisher()) { [weak self] _ in self?.queueUpdates.send() }
+        observeDistinct(model.playbackState.$discovery.eraseToAnyPublisher()) { [weak self] _ in self?.queueUpdates.send() }
+        observeDistinct(model.notices.$queueNotice.eraseToAnyPublisher()) { [weak self] _ in self?.queueUpdates.send() }
+        observeDistinct(model.libraryState.$collections.eraseToAnyPublisher()) { [weak self] _ in
             self?.queueUpdates.send()
         }
-        observe(model.metadataChanges) { [weak self] in
-            self?.reconcileArtwork()
-            self?.metadataUpdates.send()
-            self?.updateClock()
+        observeDistinct(model.libraryState.$platforms.eraseToAnyPublisher()) { [weak self] _ in
+            self?.queueUpdates.send()
         }
+        observeDistinct(model.libraryState.$loadState.eraseToAnyPublisher()) { [weak self] _ in
+            self?.queueUpdates.send()
+        }
+        subscriptions.append(Publishers.CombineLatest(model.metadataState.$track, model.metadataState.$artworkURL)
+            .map { track, cover in (track?.songId, cover) }
+            .removeDuplicates { $0 == $1 }
+            .dropFirst().sink { [weak self] _ in self?.reconcileArtwork() })
+        observeDistinct(model.metadataState.$track.eraseToAnyPublisher()) { [weak self] _ in self?.metadataUpdates.send() }
+        observeDistinct(model.metadataState.$lyricLines.eraseToAnyPublisher()) { [weak self] _ in self?.metadataUpdates.send() }
+        observeDistinct(model.metadataState.$lyricState.eraseToAnyPublisher()) { [weak self] _ in self?.metadataUpdates.send() }
         observe(model.clock.$duration.dropFirst().map { _ in }.eraseToAnyPublisher()) { [weak self] in self?.updateClock() }
         subscriptions.append(model.clock.$position.dropFirst().receive(on: RunLoop.main).sink { [weak self] position in
             guard let self, position == self.model.position else { return }
@@ -174,9 +191,6 @@ public final class MusicPlayerContentModel {
             playback.$preferredRate.removeDuplicates()
         )
         .dropFirst().map { _ in }.eraseToAnyPublisher()) { [weak self] in self?.updateClock() }
-        observe(Publishers.CombineLatest(playback.$currentAttempt, playback.$snapshot.map(\.phase).removeDuplicates())
-            .removeDuplicates { $0.0 == $1.0 && $0.1 == $1.1 }
-            .dropFirst().map { _ in }.eraseToAnyPublisher()) { [weak self] in self?.reconcileArtwork() }
         observe(Publishers.CombineLatest(presentation.$activation, presentation.$isFullPlayerPresented)
             .dropFirst().map { _ in }.eraseToAnyPublisher()) { [weak self] in self?.reconcilePresentation() }
         observe(Publishers.CombineLatest(appearance.$preferences, appearance.$effectivePalette)
@@ -186,13 +200,7 @@ public final class MusicPlayerContentModel {
                 self?.acceptArtwork()
                 self?.appearanceUpdates.send()
             }
-        observe(appearance.$coverPreferenceRevision.dropFirst().map { _ in }.eraseToAnyPublisher()) { [weak self] in
-            self?.artworkAdmission.preferencesChanged()
-            self?.acceptArtwork()
-        }
-        observe(appearance.$displayedArtworkRevision.dropFirst().map { _ in }.eraseToAnyPublisher()) { [weak self] in
-            self?.reconcileArtwork()
-        }
+        observe(Publishers.CombineLatest(appearance.nowPlayingArtwork.$systemArtworkTarget, appearance.nowPlayingArtwork.$systemArtworkEnabled).removeDuplicates { $0.0 == $1.0 && $0.1 == $1.1 }.dropFirst().map { _ in }.eraseToAnyPublisher()) { [weak self] in self?.reconcileArtwork() }
         observe(favorites.favoriteChanges) { [weak self] in self?.favoriteUpdates.send() }
         for name in [UIApplication.didBecomeActiveNotification, UIApplication.willResignActiveNotification] {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) {
@@ -306,6 +314,10 @@ public final class MusicPlayerContentModel {
         }
     }
 
+    private func observeDistinct<Value: Equatable>(_ changes: AnyPublisher<Value, Never>, update: @escaping @MainActor (Value) -> Void) {
+        subscriptions.append(changes.removeDuplicates().dropFirst().receive(on: RunLoop.main).sink { value in update(value) })
+    }
+
     private func observe(_ changes: AnyPublisher<Void, Never>, update: @escaping @MainActor () -> Void) {
         subscriptions.append(changes.receive(on: RunLoop.main).sink { update() })
     }
@@ -313,13 +325,13 @@ public final class MusicPlayerContentModel {
     private func runModeCommand(expected: MusicReferencePlayerFence,
                                 operation: @escaping @MainActor (MusicViewModel) async -> Void) {
         guard expected.admits(fence, permitted: !model.isClosed) else { return }
-        let id = UUID(), model = model, account = model.searchAccessGeneration
-        let command = model.recommendations.recommendationCommandID
+        let id = UUID(), model = model, account = model.accountSnapshots
+        let command = model.recommendations.recommendationIntent
         let similarID = model.similarMode?.id, recommendationID = model.queueRecommendations?.id, fmID = model.fmPlayback?.id
         modeTasks[id] = Task { [weak self] in
             defer { self?.modeTasks[id] = nil }
             guard !Task.isCancelled, self?.fence == expected, self?.model.isClosed == false,
-                  model.searchAccessGeneration == account, model.recommendations.recommendationCommandID == command,
+                  model.accountSnapshots == account, model.recommendations.recommendationIntent === command,
                   model.similarMode?.id == similarID, model.queueRecommendations?.id == recommendationID,
                   model.fmPlayback?.id == fmID else { return }
             await operation(model)
@@ -346,7 +358,7 @@ public final class MusicPlayerContentModel {
     }
 
     private func reconcileAccess() {
-        if model.isClosed || accessGeneration != model.searchAccessGeneration {
+        if model.isClosed || observedAccounts != model.accountSnapshots {
             for task in playbackTasks.values { task.cancel() }
             for task in modeTasks.values { task.cancel() }
             collapseDock()
@@ -358,10 +370,9 @@ public final class MusicPlayerContentModel {
             cancelledImages.removeAll()
             retainedArtwork = nil; retainedSongID = nil
             artworkProcessing?.task.cancel(); artworkProcessing = nil
-            for read in artworkReads.values { read.task.cancel() }
             artworkUpdates.send()
         }
-        accessGeneration = model.searchAccessGeneration
+        observedAccounts = model.accountSnapshots
         reconcilePlayback()
     }
 
@@ -414,12 +425,12 @@ public final class MusicPlayerContentModel {
         let songID = !model.isClosed ? model.displayTrack?.songId : nil
         if retainedSongID != songID { retainedArtwork = nil }
         retainedSongID = songID
-        let binding = currentArtworkBinding, context = appearance.displayedArtworkRevision
+        let binding = currentArtworkBinding, context = appearance.nowPlayingArtwork.systemArtworkTarget
         var changed = request != artworkIdentity
-        let scopeChanged = artworkBinding != binding || artworkContextRevision != context
+        let scopeChanged = artworkContextRevision != context
+        artworkBinding = binding
         if changed || scopeChanged {
             artworkProcessing?.task.cancel(); artworkProcessing = nil
-            for read in artworkReads.values { read.task.cancel() }
             artworkBinding = binding; artworkContextRevision = context
         }
         if changed {
@@ -435,13 +446,12 @@ public final class MusicPlayerContentModel {
                 if let url = model.recordPreview(direction)?.track.artwork { wantedImages.insert(url) }
             }
         }
-        for (url, read) in artworkReads where !wantedImages.contains(url) { read.task.cancel() }
         artworkResources = artworkResources.filter { wantedImages.contains($0.key) }
         let wantedResources = Set(wantedImages.map { artworkResources[$0] ?? $0 })
         images = images.filter { wantedResources.contains($0.key) }
         failedImages.formIntersection(wantedImages)
         cancelledImages.formIntersection(wantedImages)
-        for url in wantedImages where images[artworkResources[url] ?? url] == nil && artworkReads[url] == nil &&
+        for url in wantedImages where foreground && images[artworkResources[url] ?? url] == nil && artworkReads[url] == nil &&
             !failedImages.contains(url) && !cancelledImages.contains(url) {
             let resourceURL = artworkResources[url] ?? url
             if let cached = artworkImages.cached(resourceURL) {
@@ -455,14 +465,14 @@ public final class MusicPlayerContentModel {
     }
 
     private func readArtwork(_ url: URL) {
-        let id = UUID()
-        let access = model.searchAccessGeneration, expected = artworkIdentity
-        let revision = artworkAdmission.artworkRevision, binding = artworkBinding
+        let access = model.accountSnapshots, expected = artworkIdentity
+        let revision = artworkAdmission.artworkRevision
         let context = artworkContextRevision
         let demand = artworkImages.revision
-        let task = Task { [weak self] in
+        var task: Task<Void, Never>?
+        task = Task { [weak self] in
             defer {
-                if self?.artworkReads[url]?.id == id {
+                if self?.artworkReads[url] == task {
                     self?.artworkReads[url] = nil
                     self?.reconcileArtwork()
                 }
@@ -473,9 +483,9 @@ public final class MusicPlayerContentModel {
                 try Task.checkCancellation()
                 let previewSongIDs: Set<String>
                 if let self, self.wantedImages.contains(url), !self.model.isClosed,
-                   self.model.searchAccessGeneration == access,
-                   self.artworkReads[url]?.id == id, self.artworkAdmission.artworkRevision == revision,
-                   self.currentArtworkBinding == binding, self.appearance.displayedArtworkRevision == context,
+                   self.model.accountSnapshots == access, self.artworkReads[url] == task,
+                   self.artworkAdmission.artworkRevision == revision,
+                   self.appearance.nowPlayingArtwork.systemArtworkTarget == context,
                    MusicNowPlayingArtworkRequest(track: self.model.displayTrack) == expected {
                     // Never register rendition bytes under the original URL.
                     self.images[resourceURL] = image
@@ -496,7 +506,7 @@ public final class MusicPlayerContentModel {
                 } else { return }
                 for songID in previewSongIDs {
                     try Task.checkCancellation()
-                    guard self?.model.isClosed == false, self?.model.searchAccessGeneration == access,
+                    guard self?.model.isClosed == false, self?.model.accountSnapshots == access,
                           self?.presentation.isFullPlayerPresented == true,
                           [MusicDirection.previous, .next].contains(where: { direction in
                               let preview = self?.model.recordPreview(direction)
@@ -506,9 +516,10 @@ public final class MusicPlayerContentModel {
                 }
             } catch {
                 guard !Task.isCancelled, let self, self.wantedImages.contains(url), !self.model.isClosed,
-                      self.model.searchAccessGeneration == access,
-                      self.artworkReads[url]?.id == id, self.artworkAdmission.artworkRevision == revision,
-                      self.currentArtworkBinding == binding, self.appearance.displayedArtworkRevision == context,
+                      self.model.accountSnapshots == access,
+                      self.artworkReads[url] == task,
+                      self.artworkAdmission.artworkRevision == revision,
+                      self.appearance.nowPlayingArtwork.systemArtworkTarget == context,
                       MusicNowPlayingArtworkRequest(track: self.model.displayTrack) == expected else { return }
                 // A cleared cache epoch can cancel the shared producer without
                 // cancelling this subscriber. It is not an artwork failure and
@@ -525,7 +536,7 @@ public final class MusicPlayerContentModel {
                 if self.artworkIdentity?.url == url { self.model.artworkFailed(url) }
             }
         }
-        artworkReads[url] = (id, task)
+        artworkReads[url] = task
     }
 
     private func acceptArtwork() {
@@ -539,7 +550,7 @@ public final class MusicPlayerContentModel {
         let artworkRevision = artworkAdmission.artworkRevision
         let canCaptureArtwork = artworkBinding != nil &&
             artworkBinding == currentArtworkBinding &&
-            artworkContextRevision == appearance.displayedArtworkRevision
+            artworkContextRevision == appearance.nowPlayingArtwork.systemArtworkTarget
         let wantsArtwork = canCaptureArtwork && artworkAdmission.needsArtwork(revision: artworkRevision)
         let wantsPalette = artworkAdmission.needsPalette(revision: samplingRevision)
         guard wantsArtwork || wantsPalette else {
@@ -560,7 +571,7 @@ public final class MusicPlayerContentModel {
         let expectedIdentity = artworkIdentity
         let expectedBinding = artworkBinding
         let expectedContext = artworkContextRevision
-        let expectedAccess = model.searchAccessGeneration
+        let expectedAccess = model.accountSnapshots
         let cgImage = wantsPalette ? image.cgImage : nil
         let task = Task { [weak self] in
             defer {
@@ -583,7 +594,7 @@ public final class MusicPlayerContentModel {
             guard !Task.isCancelled, let self,
                   self.artworkProcessing?.key == key,
                   !self.model.isClosed,
-                  self.model.searchAccessGeneration == expectedAccess,
+                  self.model.accountSnapshots == expectedAccess,
                   self.artworkIdentity == expectedIdentity,
                   self.images[url] === image else { return }
             if wantsArtwork,
@@ -592,7 +603,7 @@ public final class MusicPlayerContentModel {
                self.artworkBinding == expectedBinding,
                expectedBinding == self.currentArtworkBinding,
                self.artworkContextRevision == expectedContext,
-               expectedContext == self.appearance.displayedArtworkRevision {
+               expectedContext == self.appearance.nowPlayingArtwork.systemArtworkTarget {
                 _ = self.artworkAdmission.captureArtwork(revision: artworkRevision) { jpeg }
             }
             if wantsPalette, let rgba = processed.rgba {
@@ -616,10 +627,7 @@ public final class MusicPlayerContentModel {
     private func reconcileChorus() {
         let expected = chorusRequest
         if chorusSettlement?.request != expected { chorusSettlement = nil }
-        if let read = chorusRead {
-            if read.request != expected { read.task.cancel() }
-            return
-        }
+        if chorusRead != nil { return }
         guard presentation.isFullPlayerPresented, let expected, chorusSettlement?.request != expected else { return }
         let model = model
         let task = Task { [weak self] in
@@ -699,7 +707,7 @@ public final class MusicPlayerContentModel {
         for task in modeTasks.values { task.cancel() }
         chorusRead?.task.cancel()
         artworkProcessing?.task.cancel()
-        for read in artworkReads.values { read.task.cancel() }
+        for read in artworkReads.values { read.cancel() }
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
     }
 }

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Geometry and colors adapted from iWebPlus static/themes/starlight/tonearm.svg.
 #if os(iOS)
+import MeowContracts
+import MeowMusicNativeService
+import MeowMusicPlatform
 import UIKit
 import MeowUI
 

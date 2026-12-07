@@ -1,3 +1,7 @@
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
+import MeowUI
 import Foundation
 import Combine
 
@@ -6,14 +10,15 @@ final class MusicMetadataSettingsModel: ObservableObject {
     @Published private(set) var value: MusicMetadataPreferences?
     @Published private(set) var error: String?
     @Published private(set) var busy = false
-    private let service: NativeMusicService
+    private let service: MusicSourceResolutionService
     private let onChanged: @MainActor (MusicMetadataPreferences) -> Void
     private var active = false
-    private var epoch = UUID()
+    var visible = false
+    weak var noticeHost: (any PageNoticeHost)?
     private var work: Task<Void, Never>?
     private var reloadRequested = false
 
-    init(service: NativeMusicService,
+    init(service: MusicSourceResolutionService,
          onChanged: @escaping @MainActor (MusicMetadataPreferences) -> Void = { _ in }) {
         self.service = service; self.onChanged = onChanged
     }
@@ -25,14 +30,14 @@ final class MusicMetadataSettingsModel: ObservableObject {
     }
 
     func cancel() {
-        epoch = UUID(); work?.cancel(); reloadRequested = false
+        reloadRequested = false
         value = nil; error = nil; busy = false
     }
 
     func reload() {
         guard active else { return }
-        epoch = UUID(); value = nil; error = nil
-        if work != nil { work?.cancel(); reloadRequested = true; busy = true }
+        value = nil; error = nil
+        if work != nil { reloadRequested = true; busy = true }
         else { start(nil) }
     }
 
@@ -53,8 +58,8 @@ final class MusicMetadataSettingsModel: ObservableObject {
     private func start(_ change: MusicMetadataPreferencesChange?) {
         guard active, work == nil else { return }
         busy = true; error = nil
-        let own = epoch, isWrite = change != nil
-        work = Task { [weak self, service] in
+        let isWrite = change != nil
+        work = Task { [self, service] in
             var fresh: MusicMetadataPreferences?
             var failure: MusicServiceError?
             do {
@@ -71,14 +76,19 @@ final class MusicMetadataSettingsModel: ObservableObject {
                     fresh = try? await service.metadataPreferences()
                 }
             }
-            if isWrite, let fresh { self?.onChanged(fresh) }
-            self?.finish(fresh, failure: failure, epoch: own, isWrite: isWrite)
+            if isWrite, let fresh { self.onChanged(fresh) }
+            self.finish(fresh, failure: failure, isWrite: isWrite)
         }
     }
 
-    private func finish(_ fresh: MusicMetadataPreferences?, failure: MusicServiceError?, epoch own: UUID, isWrite: Bool) {
+    private func finish(_ fresh: MusicMetadataPreferences?, failure: MusicServiceError?, isWrite: Bool) {
         work = nil
-        if own == epoch, active, !Task.isCancelled {
+        if isWrite {
+            let key = "music.settings.metadata"
+            if let failure, !visible { noticeHost?.enqueueNotice(.init(key: key, text: failure.localizedDescription, persistent: true)) }
+            else if failure == nil { noticeHost?.clearNotice(key: key) }
+        }
+        if active {
             busy = false
             let changed = fresh != nil && value != fresh
             if let fresh { value = fresh } else if !isWrite { value = nil }
@@ -88,5 +98,5 @@ final class MusicMetadataSettingsModel: ObservableObject {
         if reloadRequested, active { reloadRequested = false; start(nil) }
     }
 
-    deinit { work?.cancel() }
+
 }

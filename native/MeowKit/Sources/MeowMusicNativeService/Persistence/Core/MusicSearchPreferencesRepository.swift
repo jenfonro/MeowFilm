@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import Foundation
+import MeowMusicPlatform
 import MeowStorage
 
-#if os(iOS) || os(macOS)
 enum MusicSearchPreferencesRepository {
-    private static let scopeKey = "device"
-
-    static func load(_ db: SQLiteConnection) throws -> (MusicSearchPreferences, Int) {
+    static func load(_ db: SQLiteConnection, scopeKey: String) throws -> (MusicSearchPreferences, Int) {
         guard let row = try db.queryOne(
             "SELECT e.search_playlists, p.songs_pages, p.songs_concurrency, p.songs_cache_minutes, " +
             "p.playlists_pages, p.playlists_concurrency, p.playlists_cache_minutes, p.revision " +
@@ -60,7 +58,7 @@ enum MusicSearchPreferencesRepository {
         return (prefs, row.7)
     }
 
-    static func save(_ value: MusicSearchPreferences, expectedRevision expected: Int, _ db: SQLiteConnection) throws {
+    static func save(_ value: MusicSearchPreferences, expectedRevision expected: Int, _ db: SQLiteConnection, scopeKey: String) throws {
         let current = try db.queryOne(
             "SELECT revision FROM music_search_policy WHERE scope=?",
             [.text(scopeKey)]
@@ -102,4 +100,3 @@ enum MusicSearchPreferencesRepository {
         }
     }
 }
-#endif

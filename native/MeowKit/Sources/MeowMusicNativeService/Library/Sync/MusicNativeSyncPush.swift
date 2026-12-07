@@ -2,7 +2,7 @@
 import Foundation
 import MeowMusicPlatform
 
-extension NativeMusicService {
+extension MusicCollectionService {
     func syncConfirm(_ fence: MusicNativeSyncFence, snapshot: MusicLibrarySyncSnapshot,
                      round: inout MusicNativeSyncRound) throws {
         if fence.mutation.action.isSubscription {
@@ -80,7 +80,7 @@ extension NativeMusicService {
             try await syncCurrent(round)
         } catch {
             round.ledger.fences.removeAll { $0.mutation.id == mutation.id }
-            try await syncDiscardNotDispatched(fence, epoch: round.epoch)
+            try await syncDiscardNotDispatched(fence)
             throw error
         }
         do {
@@ -93,7 +93,7 @@ extension NativeMusicService {
                     round.issue(MusicNativeSyncLogic.code(reason), platform: session.platform, collection: localID)
                     try syncCheckpoint(&round)
                 } catch {
-                    try await syncDiscardNotDispatched(fence, epoch: round.epoch)
+                    try await syncDiscardNotDispatched(fence)
                     throw error
                 }
                 return false
@@ -131,9 +131,9 @@ extension NativeMusicService {
         try syncCheckpoint(&round); return false
     }
 
-    private func syncDiscardNotDispatched(_ fence: MusicNativeSyncFence, epoch own: UUID) async throws {
+    private func syncDiscardNotDispatched(_ fence: MusicNativeSyncFence) async throws {
         try await Task {
-            try check(own)
+            try check()
             let ledger = try MusicNativeSyncLedger.load(read().library)
             guard ledger.fences.contains(where: { $0.mutation.id == fence.mutation.id }) else { return }
             try transaction([.library]) { state in
