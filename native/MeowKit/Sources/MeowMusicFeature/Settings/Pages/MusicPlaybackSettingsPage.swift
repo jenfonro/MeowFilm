@@ -1,16 +1,22 @@
 #if os(iOS)
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
 import UIKit
+import Combine
 import MeowUI
+
+struct MusicQualitySettingsProjection: Equatable { let value: MusicQualitySettingsSnapshot; let busy: Bool }
 
 @MainActor
 final class MusicPlaybackSettingsViewController: SettingsListViewController {
     private let model: MusicViewModel
     private let appearance: MusicAppearancePreferencesStore
 
-    init(model: MusicViewModel, appearance: MusicAppearancePreferencesStore) {
+    init(model: MusicViewModel, appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding) {
         self.model = model
         self.appearance = appearance
-        super.init(themeProvider: appearance)
+        super.init(themeProvider: themeProvider)
         pageTitle = "播放设置"
     }
 
@@ -37,10 +43,9 @@ final class MusicPlaybackSettingsViewController: SettingsListViewController {
     }
 
     private func openQuality(spatial: Bool) {
-        navigationController?.pushViewController(
-            MusicQualitySettingsViewController(model: model, spatial: spatial, appearance: appearance),
-            animated: true
-        )
+        let controller = MusicQualitySettingsViewController(model: model, spatial: spatial, appearance: appearance, themeProvider: themeProvider)
+        controller.noticeHost = noticeHost
+        navigationController?.pushViewController(controller, animated: true)
     }
 }
 
@@ -52,22 +57,24 @@ final class MusicQualitySettingsViewController: SettingsListViewController {
 
     override var allowsRowReordering: Bool { true }
 
-    init(model: MusicViewModel, spatial: Bool, appearance: MusicAppearancePreferencesStore) {
+    init(model: MusicViewModel, spatial: Bool, appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding) {
         self.model = model
         self.spatial = spatial
         state = MusicQualitySettingsState(model: model)
-        super.init(themeProvider: appearance)
+        super.init(themeProvider: themeProvider)
         pageTitle = spatial ? "空间／全景音频设置" : "音质设置"
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        observe(model.settingsChanges) { [weak state] in state?.reconcileSettings() }
-        observe(state, whenVisible: true) { [weak self] in self?.render() }
+        observeDistinct(model.playbackState.$state.map(MusicSettingsProjection.init).eraseToAnyPublisher()) { [weak state] _ in state?.reconcileSettings() }
+        observeDistinct(state.$value.combineLatest(state.$busy).map { MusicQualitySettingsProjection(value: $0, busy: $1) }.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
         render()
     }
 
-    override func pageDidBecomeActive() { state.start() }
+    override func pageDidBecomeActive() { state.noticeHost = noticeHost; state.start() }
+    override func pageDidBecomeVisible() { super.pageDidBecomeVisible(); state.noticeHost = noticeHost; state.visible = true }
+    override func pageDidBecomeHidden() { super.pageDidBecomeHidden(); state.visible = false }
     override func pageDidBecomeInactive() { state.close() }
 
     private func render() {
@@ -97,7 +104,7 @@ final class MusicQualitySettingsViewController: SettingsListViewController {
             let name = MusicQualityLabel.name(id)
             let symbol = MusicQualityLabel.symbol(id)
             let detail = (!symbol.isEmpty && symbol != name) ? symbol : nil
-            let toggleEnabled = interactive && !state.locked(id, spatial: spatial)
+            let toggleEnabled = interactive
             return SettingsListRow(
                 id: "music.settings." + (spatial ? "spatial." : "quality.") + id,
                 title: name,

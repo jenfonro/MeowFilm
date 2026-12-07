@@ -2,23 +2,16 @@ import Foundation
 import MeowMusicPlatform
 
 /// Dedicated actor owning the active source-inspection session and bounded
-/// resolved-source LRU cache off NativeMusicService's main transaction mailbox.
+/// resolved-source LRU cache off MusicSourceResolutionService's main transaction mailbox.
 actor MusicNativeSourceSessionStore {
     private var currentSession: (occurrence: String, session: MusicNativeSourceInspection)?
-    private var revision = UUID()
     private var results: [String: [MusicNativeResolvedSource]] = [:]
     private var order: [String] = []
     private let maxCachedSongs = 128
 
-    func currentRevision() -> UUID { revision }
-
     func current() -> (occurrence: String, session: MusicNativeSourceInspection)? { currentSession }
 
-    func installIfEmpty(occurrence: String, session: MusicNativeSourceInspection,
-                        expectedRevision: UUID) -> (installed: Bool, existing: (occurrence: String, session: MusicNativeSourceInspection)?) {
-        guard revision == expectedRevision else {
-            return (false, currentSession)
-        }
+    func installIfEmpty(occurrence: String, session: MusicNativeSourceInspection) -> (installed: Bool, existing: (occurrence: String, session: MusicNativeSourceInspection)?) {
         if let existing = currentSession {
             return (false, existing)
         }
@@ -33,14 +26,12 @@ actor MusicNativeSourceSessionStore {
     }
 
     func invalidateConfiguration() -> MusicNativeSourceInspection? {
-        revision = UUID()
         let previous = currentSession?.session
         currentSession = nil
         return previous
     }
 
     func resetAll() -> MusicNativeSourceInspection? {
-        revision = UUID()
         let previous = currentSession?.session
         currentSession = nil
         results.removeAll()

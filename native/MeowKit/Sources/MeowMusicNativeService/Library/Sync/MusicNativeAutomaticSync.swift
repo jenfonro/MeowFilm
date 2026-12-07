@@ -14,7 +14,7 @@ struct MusicNativeAutomaticSyncRuntime {
     var attemptedIntent: (preferences: Int, mutation: Int)?
 }
 
-extension NativeMusicService {
+extension MusicCollectionService {
     public func automaticLibrarySyncPreferences() async throws -> MusicAutomaticLibrarySyncPreferences {
         let saved = try MusicNativeSyncLedger.load(read().library).automatic
         return .init(revision: saved.revision, selections: saved.selections)
@@ -128,7 +128,7 @@ extension NativeMusicService {
     public func saveAutomaticLibrarySync(_ preferences: MusicAutomaticLibrarySyncPreferences, requestID: UUID,
                                          authorization: MusicQueueAuthorization) async throws -> MusicAutomaticLibrarySyncSaveResult {
         try check(); try authorization.check()
-        let selected = try automaticSelections(preferences.selections), own = epoch
+        let selected = try automaticSelections(preferences.selections)
         try musicRequire((0..<(musicMaxSafeInteger - 1)).contains(preferences.revision), .limit)
         let savedRevision = preferences.revision + 1
         let previous = automaticLibrarySyncRuntime.settingsSync?.task, drain = librarySyncRun?.drain
@@ -150,7 +150,7 @@ extension NativeMusicService {
         let task = Task {
             await withTaskCancellationHandler {
                 await self.completeAutomaticSettingsSync(committed, requestID: requestID, accessID: accessID,
-                    epoch: own, authorization: permission, previous: previous, drain: drain)
+                    authorization: permission, previous: previous, drain: drain)
             } onCancel: { permission.revoke() }
         }
         automaticLibrarySyncRuntime.settingsSync = (requestID, permission, task)
@@ -161,7 +161,7 @@ extension NativeMusicService {
     }
 
     private func completeAutomaticSettingsSync(_ committed: MusicAutomaticLibrarySyncPreferences,
-        requestID: UUID, accessID: UUID, epoch own: UUID, authorization: MusicQueueAuthorization,
+        requestID: UUID, accessID: UUID, authorization: MusicQueueAuthorization,
         previous: Task<Result<MusicLibrarySyncState, MusicServiceError>, Never>?,
         drain: (@Sendable () async -> Void)?) async -> Result<MusicLibrarySyncState, MusicServiceError> {
         defer {
@@ -173,7 +173,7 @@ extension NativeMusicService {
         _ = await previous?.value
         await drain?()
         do {
-            try check(own); try authorization.check()
+            try check(); try authorization.check()
             guard automaticLibrarySyncRuntime.saving == requestID else { throw MusicServiceError.staleAccess }
             if committed.selections.isEmpty { return .success(try await librarySyncState()) }
             try await bindAutomaticLibraryAccounts(revision: committed.revision, authorization: authorization)
@@ -191,17 +191,17 @@ extension NativeMusicService {
     private func bindAutomaticLibraryAccounts(revision: Int, authorization: MusicQueueAuthorization) async throws {
         try check(); try authorization.check(); try musicRequire(librarySyncRun == nil, .busy)
         guard let accounts else { throw MusicServiceError.unavailable }
-        let own = epoch, library = try read().library, ledger = try MusicNativeSyncLedger.load(library)
+        let library = try read().library, ledger = try MusicNativeSyncLedger.load(library)
         let preferences = ledger.automatic
         try musicRequire(preferences.revision == revision, .revisionConflict)
         var bindings: [String: MusicNativeAutomaticSyncBinding] = [:]
         for selection in preferences.selections {
-            try check(own); try authorization.check()
+            try check(); try authorization.check()
             let session = try await accounts.beginLibrarySync(platform: selection.platform)
             do {
-                try check(own); try authorization.check()
+                try check(); try authorization.check()
                 try await accounts.checkLibrarySync(session)
-                try check(own); try authorization.check()
+                try check(); try authorization.check()
                 try musicRequire(!session.accountID.isEmpty, .invalidResponse)
                 _ = try musicText(session.scope)
                 let previous = library.accountID(for: selection.platform.rawValue)
@@ -212,7 +212,7 @@ extension NativeMusicService {
             } catch { await accounts.endLibrarySync(session); throw error }
             await accounts.endLibrarySync(session)
         }
-        try check(own); try authorization.check()
+        try check(); try authorization.check()
         try changeAutomaticPreferences(expected: revision, authorization: authorization) { value, _ in
             value.bindings = bindings
         }
@@ -317,7 +317,7 @@ extension NativeMusicService {
         }
     }
 
-    private func performAutomaticOrderSync(_ request: MusicLibrarySyncRequest, port: NativeMusicAccountService,
+    private func performAutomaticOrderSync(_ request: MusicLibrarySyncRequest, port: MusicAccountContentPort,
                                            bindings: [String: MusicNativeAutomaticSyncBinding],
                                            authorization: MusicQueueAuthorization,
                                            collectionID: String) async throws -> MusicLibrarySyncState {
@@ -326,7 +326,6 @@ extension NativeMusicService {
         guard let kind = MusicLibrarySyncKind(rawValue: local.kind) else { throw MusicServiceError.corruptStorage }
         var round = MusicNativeSyncRound(
             request: request,
-            epoch: epoch,
             port: port,
             automaticBindings: bindings,
             automaticAuthorization: authorization,

@@ -1,4 +1,8 @@
 #if os(iOS)
+import MeowUI
+import MeowContracts
+import MeowMusicNativeService
+import MeowMusicPlatform
 import UIKit
 
 /// UISlider tracks a touch that starts on its thumb. Any other touch on the
@@ -147,7 +151,6 @@ final class MusicProgressSlider: UISlider {
         setThumb(diameter: 8)
         // A tap may leave the value unchanged; iOS 26 resizes the thumb only on layout.
         setNeedsLayout()
-        layoutIfNeeded()
     }
 
     /// The value whose thumb center lies under `x`, clamped to the track ends.

@@ -3,8 +3,8 @@ import Foundation
 import Combine
 import MeowContracts
 import MeowDebug
-@_exported import MeowMusicNativeService
-@_exported import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowMusicPlatform
 import MeowPlayback
 import MeowStorage
 import MeowUI
@@ -26,7 +26,7 @@ import MeowUI
     public let searchHistory = SearchHistoryStore()
     public let channelSelection = MusicChannelSelection()
     public func bindPreferences(database: SQLiteDatabase) async throws {
-        await searchPreferences.bind(database: database)
+        await searchPreferences.bind(homeCatalog: homeCatalogService)
         await searchHistory.bind(database: database)
         try await channelSelection.bind(database: database)
         guard searchPreferences.persistenceError == nil, searchHistory.persistenceError == nil else {
@@ -39,8 +39,8 @@ import MeowUI
     public let metadataState = MusicMetadataState()
     public var query = ""
     public let notices = MusicNoticeState()
-    nonisolated(unsafe) private var favoritesStorage: MusicMiniPlayerFavorites?
-    nonisolated(unsafe) private var favoritesObservation: AnyCancellable?
+    private var favoritesStorage: MusicMiniPlayerFavorites?
+    private var favoritesObservation: AnyCancellable?
     public var favorites: MusicMiniPlayerFavorites {
         if let favoritesStorage { return favoritesStorage }
         let favorites = MusicMiniPlayerFavorites(model: self)
@@ -53,9 +53,9 @@ import MeowUI
         favorites.reconcile()
         return favorites
     }
-    let accountEvents = PassthroughSubject<MusicAccountPlatform, Never>()
+    let accountEvents = PassthroughSubject<MusicAccountChange, Never>()
     let cacheClearEvents = PassthroughSubject<Void, Never>()
-    nonisolated(unsafe) var accountObservation: Task<Void, Never>?
+    var accountObservation: Task<Void, Never>?
     private var activeAccountLoginTransitions: Set<UUID> = []
     var isAccountLoginInProgress: Bool { !activeAccountLoginTransitions.isEmpty }
     func beginAccountLoginTransition() -> UUID {
@@ -66,7 +66,7 @@ import MeowUI
     func endAccountLoginTransition(_ token: UUID) {
         activeAccountLoginTransitions.remove(token)
     }
-    public var accountChanges: AnyPublisher<MusicAccountPlatform, Never> {
+    public var accountChanges: AnyPublisher<MusicAccountChange, Never> {
         accountEvents.eraseToAnyPublisher()
     }
     public var onRequestPresentation: (@MainActor (MusicPlaybackDestination) -> Void)?
@@ -76,29 +76,47 @@ import MeowUI
     }
 
     public func accountSessionsChanged(_ platform: MusicAccountPlatform? = nil) {
-        guard accounts == nil, !isClosed else { return }
-        publishAccountSessionChanges(platform.map({ [$0] }) ?? MusicAccountPlatform.allCases)
+        guard let accountSessions, !isClosed else { return }
+        Task { [weak self] in
+            do {
+                for platform in platform.map({ [$0] }) ?? MusicAccountPlatform.allCases {
+                    let snapshot = try await accountSessions.snapshot(platform: platform)
+                    guard let self, !self.isClosed else { return }
+                    self.accountSnapshots[platform] = snapshot
+                }
+            } catch { self?.error = MusicServiceError.sanitized(error).localizedDescription }
+        }
     }
 
-    private func publishAccountSessionChanges(_ platforms: [MusicAccountPlatform]) {
-        searchAccessGeneration = UUID()
-        if platforms.contains(.netease) {
+    private func publishAccountSessionChange(_ change: MusicAccountChange) {
+        accountSnapshots[change.current.platform] = change.current
+        let previous = searchResultsCache
+        searchResultsCache = MusicSearchResultsCache.make()
+        Task { await previous.invalidate() }
+        if change.current.platform == .netease {
             cancelRecommendationOperation()
             navigationPlaybackIntent?.revoke()
             cancelQueueRecommendationPreview()
             clearRecommendationSnapshots()
             stopFM()
         }
-        for platform in platforms { accountEvents.send(platform) }
+        accountEvents.send(change)
     }
 
     func observeAccountSessions() {
-        guard accountObservation == nil, let source = accounts else { return }
+        guard accountObservation == nil, let source = accountSessions else { return }
         accountObservation = Task { [weak self] in
-            let changes = await source.accountSessionChanges()
-            for await platform in changes {
+            let changes = await source.accountChanges()
+            do {
+                for platform in MusicAccountPlatform.allCases {
+                    let snapshot = try await source.snapshot(platform: platform)
+                    guard let self, !self.isClosed, !Task.isCancelled else { return }
+                    self.accountSnapshots[platform] = snapshot
+                }
+            } catch { self?.error = MusicServiceError.sanitized(error).localizedDescription; return }
+            for await change in changes {
                 guard let self, !Task.isCancelled, !self.isClosed else { return }
-                self.publishAccountSessionChanges([platform])
+                self.publishAccountSessionChange(change)
             }
         }
     }
@@ -115,11 +133,11 @@ import MeowUI
         activeNativeAttemptID == nil ? nil : candidate?.isCachedAudio
     }
     func chorus(actualDuration: Double) async throws -> MusicChorusPoint? {
-        guard !isClosed, let candidate, nativeAttempt != nil, let service else { return nil }
-        let epoch = lifecycle, selection = selectionID
-        let point = try await service.chorus(attemptID: candidate.attemptId, actualDuration: actualDuration)
+        guard !isClosed, let candidate, nativeAttempt != nil, sourceResolutionService != nil else { return nil }
+        let account = accountSnapshots, selection = selectionIdentity
+        let point = try await requireSourceResolution().chorus(attemptID: candidate.attemptId, actualDuration: actualDuration)
         try Task.checkCancellation()
-        guard lifecycle == epoch, selectionID == selection, self.candidate?.attemptId == candidate.attemptId,
+        guard accountSnapshots == account, selectionIdentity == selection, self.candidate?.attemptId == candidate.attemptId,
               !isClosed else { throw MusicServiceError.staleResult }
         return point
     }
@@ -137,45 +155,43 @@ import MeowUI
         set { if clock.duration != newValue { clock.duration = newValue } }
     }
 
-    public let service: NativeMusicService?
+    public let queueService: MusicQueueService?
     lazy var libraryActions = MusicLibraryActions(owner: self, state: libraryState)
-    public let accounts: NativeMusicAccountService?
+    public let songRepository: MusicSongRepositoryService?
+    public let collectionService: MusicCollectionService?
+    public let homeCatalogService: MusicHomeCatalogService?
+    public let sourceResolutionService: MusicSourceResolutionService?
+    public let accountSessions: MusicAccountSessionService?
+    public let accountContent: MusicAccountContentPort?
+    public let accountTransfers: MusicAccountTransferService?
+    public let feedbackDispatcher: MusicPlaybackFeedbackDispatcher?
     /// Installed script sources; built-in sources are part of the playback settings.
     public let scriptSources: NativeMusicScriptService?
     let feedbackConsumer: MusicPlaybackFeedbackConsumer
     let sourcePlayback = MusicSourcePlaybackCoordinator()
     let recommendations = MusicRecommendationCoordinator()
     var isClosing = false
-    nonisolated(unsafe) private var closingTask: Task<Void, Never>?
+    private var closingTask: Task<Void, Never>?
     let playback: MusicPlaybackCoordinator
     var primaryPlayback: (intent: UUID, presentation: MusicMiniPlayerPresentation,
                                   receipt: MusicMiniPlayerPlaybackIdentity?)?
-    var lifecycle = UUID()
-    var selectionID = UUID(), loadID = UUID()
+    var selectionIdentity: MusicPlaybackSelectionIdentity { .init(occurrenceID: state.currentId) }
+    var loadTask: Task<Void, Never>?
     var collectionConsumers: [UUID: WeakMusicCollectionConsumer] = [:]
-    var collectionCatalogueID = UUID()
-    public private(set) var searchAccessGeneration = UUID() {
-        didSet {
-            let previous = searchResultsCache
-            searchResultsCache = MusicSearchResultsCache.make()
-            Task { await previous.invalidate() }
-        }
-    }
+    public private(set) var accountSnapshots: [MusicAccountPlatform: MusicAccountSnapshot] = [:]
     var searchResultsCache = MusicSearchResultsCache.make()
     let playbackMetadata = MusicPlaybackMetadata()
-    nonisolated(unsafe) var metadataPreferencesRefreshTask: Task<Void, Never>?
-    nonisolated(unsafe) var songRepositoryObservation: Task<Void, Never>?
-    var songRepositoryProjectionID = UUID()
+    var metadataPreferencesRefreshTask: Task<Void, Never>?
+    var songRepositoryObservation: Task<Void, Never>?
     var metadataPreferencesRefreshRequested = false
 
     var feedbackAutomatic = false
-    var playbackControlRevision = UUID()
-    nonisolated(unsafe) var playPauseCommandTask: (id: UUID, attempt: PlayAttempt, task: Task<Void, Never>)?
-    nonisolated(unsafe) var eventTail: Task<Void, Never>?
-    nonisolated(unsafe) var navigationTask: Task<Void, Never>?
-    var navigationID = UUID()
-    var navigationQueueID: UUID?
-    nonisolated(unsafe) var navigationPlaybackIntent: MusicQueueAuthorization?
+    var wantsPlayback = false
+    var playPauseCommandTask: (attempt: PlayAttempt, task: Task<Void, Never>)?
+    var eventTail: Task<Void, Never>?
+    var navigationTask: Task<Void, Never>?
+    var navigationQueueTask: Task<Void, Never>?
+    var navigationPlaybackIntent: MusicQueueAuthorization?
     var pendingNativeResourceID: String?
     var candidate: MusicPlaybackCandidate?
     var nativeAttempt: PlayAttempt?
@@ -206,30 +222,38 @@ import MeowUI
     }
 
     #if os(iOS)
-    public init(service: NativeMusicService, playback: MusicPlaybackCoordinator,
-                accounts: NativeMusicAccountService? = nil,
+    public init(songRepository: MusicSongRepositoryService, collectionService: MusicCollectionService,
+                queueService: MusicQueueService, homeCatalogService: MusicHomeCatalogService,
+                sourceResolutionService: MusicSourceResolutionService, playback: MusicPlaybackCoordinator,
+                accountSessions: MusicAccountSessionService? = nil, accountContent: MusicAccountContentPort? = nil,
+                accountTransfers: MusicAccountTransferService? = nil, feedbackDispatcher: MusicPlaybackFeedbackDispatcher? = nil,
                 scriptSources: NativeMusicScriptService? = nil,
                 artworkImages: MusicArtworkImages? = nil) {
         self.artworkImages = artworkImages ?? MusicArtworkImages()
-        self.service = service; self.playback = playback
-        self.accounts = accounts ?? service.accounts
-        self.scriptSources = scriptSources ?? service.scripts
-        feedbackConsumer = MusicPlaybackFeedbackConsumer(service: service)
-        configureMetadata()
-        observeAccountSessions()
-        observeSongRepository()
+        self.songRepository = songRepository; self.collectionService = collectionService
+        self.queueService = queueService; self.homeCatalogService = homeCatalogService
+        self.sourceResolutionService = sourceResolutionService; self.playback = playback
+        self.accountSessions = accountSessions; self.accountContent = accountContent
+        self.accountTransfers = accountTransfers; self.feedbackDispatcher = feedbackDispatcher
+        self.scriptSources = scriptSources
+        feedbackConsumer = MusicPlaybackFeedbackConsumer(service: queueService)
+        configureMetadata(); observeAccountSessions(); observeSongRepository()
     }
     #else
-    public init(service: NativeMusicService, playback: MusicPlaybackCoordinator,
-                accounts: NativeMusicAccountService? = nil,
+    public init(songRepository: MusicSongRepositoryService, collectionService: MusicCollectionService,
+                queueService: MusicQueueService, homeCatalogService: MusicHomeCatalogService,
+                sourceResolutionService: MusicSourceResolutionService, playback: MusicPlaybackCoordinator,
+                accountSessions: MusicAccountSessionService? = nil, accountContent: MusicAccountContentPort? = nil,
+                accountTransfers: MusicAccountTransferService? = nil, feedbackDispatcher: MusicPlaybackFeedbackDispatcher? = nil,
                 scriptSources: NativeMusicScriptService? = nil) {
-        self.service = service; self.playback = playback
-        self.accounts = accounts ?? service.accounts
-        self.scriptSources = scriptSources ?? service.scripts
-        feedbackConsumer = MusicPlaybackFeedbackConsumer(service: service)
-        configureMetadata()
-        observeAccountSessions()
-        observeSongRepository()
+        self.songRepository = songRepository; self.collectionService = collectionService
+        self.queueService = queueService; self.homeCatalogService = homeCatalogService
+        self.sourceResolutionService = sourceResolutionService; self.playback = playback
+        self.accountSessions = accountSessions; self.accountContent = accountContent
+        self.accountTransfers = accountTransfers; self.feedbackDispatcher = feedbackDispatcher
+        self.scriptSources = scriptSources
+        feedbackConsumer = MusicPlaybackFeedbackConsumer(service: queueService)
+        configureMetadata(); observeAccountSessions(); observeSongRepository()
     }
     #endif
     public var current: MusicQueueEntry? { queue.first { $0.id == state.currentId } }
@@ -242,7 +266,7 @@ import MeowUI
             artistNames: current.artistNames, sourcePosition: current.sourcePosition)
     }
     public var canNavigate: Bool {
-        !isClosed && !isClosing && service != nil && current != nil &&
+        !isClosed && !isClosing && queueService != nil && current != nil &&
         recommendations.fmSource?.authorization.isActive != false &&
         !isResolving && !isNavigating && !isChangingQueue && !isChangingSimilarMode && !isChangingQueueRecommendations
     }
@@ -265,17 +289,17 @@ import MeowUI
     public var requestedQuality: String? { candidate?.requestedQuality }
     public var currentLyricIndex: Int? { MusicLyricTimeline.activeIndex(lines: lyricLines, at: position) }
 
-    func enter() throws -> UUID {
+    func requireOpen() throws -> [MusicAccountPlatform: MusicAccountSnapshot] {
         guard !isClosed, !isClosing else { throw MusicServiceError.closed }
-        return lifecycle
+        return accountSnapshots
     }
-    func check(_ epoch: UUID) throws {
+    func checkAccess(_ account: [MusicAccountPlatform: MusicAccountSnapshot]) throws {
         try Task.checkCancellation()
-        guard !isClosed, lifecycle == epoch else { throw MusicServiceError.cancelled }
+        guard !isClosed, !isClosing, accountSnapshots == account else { throw MusicServiceError.cancelled }
     }
-    func report(_ error: Error, epoch: UUID? = nil, operation: String? = nil,
+    func report(_ error: Error, account: [MusicAccountPlatform: MusicAccountSnapshot]? = nil, operation: String? = nil,
                         kind: MusicRequestTrace.Operation = .playback, trace explicitTrace: MusicRequestTrace? = nil) {
-        guard !isClosed, epoch == nil || lifecycle == epoch else { return }
+        guard !isClosed, !isClosing, account == nil || accountSnapshots == account else { return }
         let failure = MusicServiceError.sanitized(error)
         let trace = explicitTrace ?? MusicRequestTrace.current ?? MusicRequestTrace(kind,
             platform: kind == .playback || kind == .audio
@@ -286,8 +310,17 @@ import MeowUI
                                          diagnosticID: trace.logicalID)
         }
     }
-    func requireService() throws -> NativeMusicService {
-        guard let service else { throw MusicServiceError.unavailable }; return service
+    func requireQueue() throws -> MusicQueueService {
+        guard let queueService else { throw MusicServiceError.unavailable }; return queueService
+    }
+    func requireCollections() throws -> MusicCollectionService {
+        guard let collectionService else { throw MusicServiceError.unavailable }; return collectionService
+    }
+    func requireHomeCatalog() throws -> MusicHomeCatalogService {
+        guard let homeCatalogService else { throw MusicServiceError.unavailable }; return homeCatalogService
+    }
+    func requireSourceResolution() throws -> MusicSourceResolutionService {
+        guard let sourceResolutionService else { throw MusicServiceError.unavailable }; return sourceResolutionService
     }
     func stopOwned() {
         sourcePlayback.cachedAudioObservation?.cancel(); sourcePlayback.cachedAudioObservation = nil
@@ -322,7 +355,6 @@ import MeowUI
         }
         if !retainsPlayback { feedbackAutomatic = false }
         sourcePlayback.cancel(retainsPlayback ? [.resetSelection] : [.resetSelection, .clearRecoveryState, .clearIntent])
-        selectionID = UUID()
         if metadataOccurrenceID != current?.id { playbackMetadata.clearSelection() }
         playbackState.isResolving = false; playbackState.options = []; playbackState.scriptSourceError = nil
         if metadataOccurrenceID != current?.id { metadataState.lyricLines = []; metadataState.lyricState = "idle" }
@@ -330,30 +362,40 @@ import MeowUI
     }
 
     public func load() async {
-        let epoch: UUID
-        do { epoch = try enter() } catch { return }
-        let token = UUID(); loadID = token; libraryState.isLoading = true
-        defer { if loadID == token { libraryState.isLoading = false } }
+        do { _ = try requireOpen() } catch { return }
+        if let loadTask { await loadTask.value; return }
+        var work: Task<Void, Never>?
+        work = Task { await self.loadSnapshot(work: work) }
+        loadTask = work
+        defer { if loadTask == work { loadTask = nil; libraryState.isLoading = false } }
+        await work?.value
+    }
+
+    private func loadSnapshot(work: Task<Void, Never>?) async {
+        let account = accountSnapshots
+        libraryState.isLoading = true
         let started = DispatchTime.now().uptimeNanoseconds
         DebugRuntime.log(.musicLibrary, sub: "model", event: "load.start", level: .debug)
         do {
-            if let service {
-                let nextState = try await service.state()
-                let nextQueue = try await service.queue()
-                let catalogueID = collectionCatalogueID
-                let nextCollections = try await service.collections()
-                let nextPlatforms = try await service.platforms()
-                try check(epoch); guard loadID == token else { return }
+            if let queueService {
+                let nextState = try await queueService.state()
+                let nextQueue = try await queueService.queue()
+                let catalogueID = collections
+                let nextCollections = try await requireCollections().collections()
+                let nextPlatforms = try await requireHomeCatalog().platforms()
+                try checkAccess(account)
+                guard loadTask == work else { return }
                 guard nextState.revision == nextQueue.revision, nextState.currentId == nextQueue.currentId,
                       nextState.revision >= state.revision, nextState.settingsRevision >= state.settingsRevision else { throw MusicServiceError.staleRevision }
                 if nextQueue.entries.map(\.id) != queue.map(\.id) { notices.queueNotice = nil }
                 playbackState.state = nextState; playbackState.queue = nextQueue.entries
                 pruneRetainedFMSources()
-                if collectionCatalogueID == catalogueID { publishCollections(nextCollections) }
+                if collections == catalogueID { publishCollections(nextCollections) }
                 libraryState.platforms = nextPlatforms
                 libraryState.isLoaded = true
-                await refreshRepositoryProjections(service, access: epoch)
-                try check(epoch); guard loadID == token else { return }
+                if let songRepository { await refreshRepositoryProjections(songRepository, access: account) }
+                try checkAccess(account)
+                guard loadTask == work else { return }
                 // Persistence never means playback. No prepare, resolve, play,
                 // resume, audio-session activation or synthetic played event.
                 if candidate == nil { position = nextState.position; playbackState.phase = .paused }
@@ -369,23 +411,23 @@ import MeowUI
             }
         } catch {
             DebugRuntime.logError(.musicLibrary, sub: "model", event: "load.error", error: error)
-            report(error, epoch: epoch, operation: "读取曲库与播放状态", kind: .library)
+            report(error, account: account, operation: "读取曲库与播放状态", kind: .library)
         }
     }
 
     public func updateSettings(_ change: MusicSettingsChange) async {
         guard !Task.isCancelled else { return }
-        let epoch: UUID
-        do { epoch = try enter() } catch { return }
+        let account: [MusicAccountPlatform: MusicAccountSnapshot]
+        do { account = try requireOpen() } catch { return }
         // A settings action supersedes an in-flight selection, not an already
         // playing resource. Do this before the first await, even if the write fails.
         if isResolving { invalidateSelection(stopMedia: candidate == nil) }
-        let service: NativeMusicService
-        do { service = try requireService() } catch { return }
+        let queueService: MusicQueueService
+        do { queueService = try requireQueue() } catch { return }
         do {
-            _ = try await service.updateSettings(change)
+            _ = try await queueService.updateSettings(change)
             try await reconcilePlaybackFeedbackSettings()
-            try check(epoch)
+            try checkAccess(account)
             if change.mode != nil { await loadRecommendationState() }
             if !state.lyricsEnabled {
                 beginPlaybackMetadata(); metadataState.lyricLines = []; metadataState.lyricState = "disabled"
@@ -398,12 +440,12 @@ import MeowUI
             if [.staleRevision, .storageConflict].contains(failure) {
                 do { try await reconcilePlaybackFeedbackSettings() }
                 catch {
-                    if !Task.isCancelled { report(error, epoch: epoch, operation: "读取播放设置", kind: .settings) }
+                    if !Task.isCancelled { report(error, account: account, operation: "读取播放设置", kind: .settings) }
                     return
                 }
             }
             if !Task.isCancelled {
-                report(error, epoch: epoch, operation: "保存播放设置", kind: .settings)
+                report(error, account: account, operation: "保存播放设置", kind: .settings)
             }
         }
     }
@@ -411,11 +453,11 @@ import MeowUI
         await updateSettings(MusicSettingsChange(ifRevision: state.settingsRevision, mode: mode))
     }
     func reconcilePlaybackFeedbackSettings() async throws {
-        let own = lifecycle
+        let own = accountSnapshots
         guard !isClosed else { throw MusicServiceError.staleAccess }
-        let service = try requireService()
-        let next = try await service.state()
-        guard !isClosed, lifecycle == own else { throw MusicServiceError.staleAccess }
+        let queueService = try requireQueue()
+        let next = try await queueService.state()
+        guard !isClosed, accountSnapshots == own else { throw MusicServiceError.staleAccess }
         guard next.settingsRevision >= state.settingsRevision else { return }
         let current = state, navigation = next.revision == current.revision ? next : current
         let reconciled = MusicPlaybackState(
@@ -436,7 +478,6 @@ import MeowUI
     public func prepareForClose() {
         guard !isClosed, !isClosing else { return }
         isClosing = true
-        service?.stopPlaybackFeedbackDispatchForClose()
         cancelPlayPauseCommands()
         navigationTask?.cancel()
         sourcePlayback.cancel()
@@ -451,17 +492,17 @@ import MeowUI
         guard MusicSearchPreferences.platforms.contains(where: { $0.rawValue == platform }) else {
             throw MusicServiceError.unsupported
         }
-        return try await requireService().search(platform: platform, query: query, page: page, limit: limit)
+        return try await requireHomeCatalog().search(platform: platform, query: query, page: page, limit: limit)
     }
     public func searchRecording(_ request: MusicSearchBatchRequest) async throws -> MusicRemoteTrack {
-        try await requireService().searchRecording(request)
+        try await requireQueue().searchRecording(request)
     }
     public func observeSearchPages(_ pages: [MusicSearchPage], references: [MusicReference]) async throws {
-        try await service?.observeSearchPages(pages, references: references)
+        try await sourceResolutionService?.observeSearchPages(pages, references: references)
     }
     public func searchPlaylistPage(platform: MusicPublicBrowsePlatform, query: String,
                                    page: Int, limit: Int) async throws -> MusicPlaylistSearchPage {
-        try await requireService().searchPublicPlaylists(platform: platform, query: query, page: page, limit: limit)
+        try await requireHomeCatalog().searchPublicPlaylists(platform: platform, query: query, page: page, limit: limit)
     }
 
     public func close() async {
@@ -496,28 +537,29 @@ import MeowUI
         await feedbackConsumer.flush()
         await eventTail?.value
         await feedbackConsumer.finish(reason: .interrupt)
+        await queueService?.prepareForClose()
         favoritesObservation?.cancel(); favoritesObservation = nil
         favoritesStorage?.suspend()
         accountObservation?.cancel(); accountObservation = nil
         songRepositoryObservation?.cancel(); songRepositoryObservation = nil
         cancelRemoteQueuePreparation(); cancelFMNavigation(); await stopFMAndDrain()
         stopSimilarObservation()
-        isClosed = true; lifecycle = UUID(); searchAccessGeneration = UUID(); navigationTask?.cancel(); eventTail?.cancel()
+        isClosed = true; accountSnapshots.removeAll(); navigationTask?.cancel(); eventTail?.cancel()
         metadataPreferencesRefreshRequested = false
         metadataPreferencesRefreshTask?.cancel()
         await playbackMetadata.close()
         await searchResultsCache.invalidate()
         notifyCollectionPagesClosed()
-        navigationID = UUID(); playbackState.isNavigating = false; playbackState.isChangingQueue = false
+        navigationTask = nil; playbackState.isNavigating = false; playbackState.isChangingQueue = false
         invalidateSelection(stopMedia: true)
         playbackState.queue = []; notices.queueNotice = nil; metadataState.lyricLines = []
         libraryState.isLoaded = false
         await favoritesStorage?.flush()
-        if let service {
-            if let attemptID { do { try await service.cancel(attemptId: attemptID) } catch { self.error = MusicServiceError.sanitized(error).localizedDescription } }
+        if let queueService {
+            if let attemptID { do { try await queueService.cancel(attemptId: attemptID) } catch { self.error = MusicServiceError.sanitized(error).localizedDescription } }
         }
     }
-    nonisolated deinit {
+    isolated deinit {
         favoritesObservation?.cancel()
         if let favorites = favoritesStorage {
             Task { @MainActor in favorites.suspend() }

@@ -1,3 +1,7 @@
+import MeowUI
+import MeowContracts
+import MeowMusicNativeService
+import MeowMusicPlatform
 import Foundation
 import MeowPlayback
 
@@ -7,15 +11,15 @@ import MeowPlayback
 public final class MusicPlaybackFeedbackConsumer {
     private static let steadyProgressInterval: TimeInterval = 1.0
 
-    private let service: NativeMusicService?
+    private let service: MusicQueueService?
     private var tail: Task<Void, Never>?
-    private var generation = UUID(), nativeID: UUID?, attemptID: String?
-    private var draining: [UUID: String] = [:]
+    private var nativeID: UUID?, attemptID: String?
+    private var draining: [String: String] = [:]
     private var sequence: UInt64 = 0
     private var played = false, broken = false, submitted = false
     private var lastProgressSubmittedAt: TimeInterval?
 
-    public init(service: NativeMusicService?) {
+    public init(service: MusicQueueService?) {
         self.service = service
     }
 
@@ -69,13 +73,13 @@ public final class MusicPlaybackFeedbackConsumer {
         } else {
             lastProgressSubmittedAt = nil
         }
-        let previous = tail, own = generation
+        let previous = tail, own = candidate.attemptId
         tail = Task { [weak self] in
             await previous?.value
             await admission?.value
             guard let self else { return }
-            guard own == self.generation || self.draining[own] != nil, !Task.isCancelled else { return }
-            if own == self.generation { self.submitted = true }
+            guard own == self.attemptID || self.draining[own] != nil, !Task.isCancelled else { return }
+            if own == self.attemptID { self.submitted = true }
             await service.consumePlaybackFeedback(sample)
         }
         return tail
@@ -84,20 +88,19 @@ public final class MusicPlaybackFeedbackConsumer {
     public func invalidate(rejecting: Bool = false, reason: MusicPlaybackFeedbackReport.Reason = .interrupt) {
         let retired = rejecting ? Array(draining.values) : []
         if rejecting { draining.removeAll() }
-        generation = UUID()
         let previous = tail, old = attemptID
         if old != nil || rejecting { previous?.cancel() }
         nativeID = nil; attemptID = nil; sequence = 0; played = false; broken = true; submitted = false
         lastProgressSubmittedAt = nil
         if let service, old != nil || !retired.isEmpty {
-            let own = generation
+            let own = attemptID
             tail = Task {
                 for id in Set(retired) { await service.rejectPlaybackFeedback(attemptID: id) }
                 if rejecting {
                     if let old { await service.rejectPlaybackFeedback(attemptID: old) }
                 } else {
                     await previous?.value
-                    guard own == self.generation, !Task.isCancelled, let old else { return }
+                    guard own == self.attemptID, !Task.isCancelled, let old else { return }
                     await service.finishPlaybackFeedback(attemptID: old, reason: reason)
                 }
             }
@@ -107,9 +110,8 @@ public final class MusicPlaybackFeedbackConsumer {
     func retire(reason: MusicPlaybackFeedbackReport.Reason) {
         guard submitted else { invalidate(reason: reason); return }
         guard let old = attemptID, let service else { return }
-        let previous = tail, own = generation
+        let previous = tail, own = old
         draining[own] = old
-        generation = UUID()
         nativeID = nil; attemptID = nil; sequence = 0; played = false; broken = true; submitted = false
         lastProgressSubmittedAt = nil
         tail = Task { [weak self] in
@@ -126,9 +128,9 @@ public final class MusicPlaybackFeedbackConsumer {
     }
 
     public func finish(reason: MusicPlaybackFeedbackReport.Reason) async {
-        let old = attemptID, own = generation
+        let old = attemptID, own = attemptID
         await tail?.value
-        guard own == generation, !Task.isCancelled else { return }
+        guard own == attemptID, !Task.isCancelled else { return }
         if let old { await service?.finishPlaybackFeedback(attemptID: old, reason: reason) }
     }
 

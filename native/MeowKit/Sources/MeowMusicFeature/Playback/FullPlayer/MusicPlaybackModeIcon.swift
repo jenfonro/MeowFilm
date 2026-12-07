@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // iWebPlus-derived heart/FM artwork retains Apache-2.0 attribution; see LICENSES/NOTICE.md.
 #if os(iOS)
+import MeowUI
+import MeowContracts
+import MeowMusicNativeService
+import MeowMusicPlatform
 import UIKit
 
 @MainActor

@@ -1,4 +1,8 @@
 #if os(iOS)
+import MeowUI
+import MeowContracts
+import MeowMusicNativeService
+import MeowMusicPlatform
 import CoreImage
 import UIKit
 import MeowDebug
@@ -121,7 +125,6 @@ final class MusicArtworkEffectsCache {
     private var paletteKeys: Set<String> = []
     private var blurFlights: [String: Task<UIImage?, Never>] = [:]
     private var paletteFlights: [String: Task<MusicBrowseSampledPalette?, Never>] = [:]
-    private var generation = UUID()
     private var blurHits: Int64 = 0
     private var blurMisses: Int64 = 0
     private var paletteHits: Int64 = 0
@@ -168,7 +171,6 @@ final class MusicArtworkEffectsCache {
         guard let cgSource = image.cgImage else { return image }
         let scale = image.scale
         let orientation = image.imageOrientation
-        let currentGen = generation
         let task = Task<UIImage?, Never>.detached(priority: .userInitiated) {
             guard !Task.isCancelled else { return nil }
             let input = CIImage(cgImage: cgSource)
@@ -185,7 +187,7 @@ final class MusicArtworkEffectsCache {
         let rendered = await task.value
         if blurFlights[key] == task { blurFlights.removeValue(forKey: key) }
         guard !Task.isCancelled, let rendered else { return nil }
-        if generation == currentGen {
+        if !task.isCancelled {
             let cost = max(1, Int(rendered.size.width * rendered.scale * rendered.size.height * rendered.scale * 4))
             if let old = blurCosts.updateValue(cost, forKey: key) {
                 blurEstimatedBytes = max(0, blurEstimatedBytes - Int64(old))
@@ -214,7 +216,6 @@ final class MusicArtworkEffectsCache {
             return await existing.value
         }
         guard let cgImage = image.cgImage else { return nil }
-        let currentGen = generation
         let task = Task<MusicBrowseSampledPalette?, Never>.detached(priority: .utility) {
             guard !Task.isCancelled else { return nil }
             return MusicBrowseSampledPalette.sample(cgImage: cgImage)
@@ -223,7 +224,7 @@ final class MusicArtworkEffectsCache {
         let sampled = await task.value
         if paletteFlights[key] == task { paletteFlights.removeValue(forKey: key) }
         guard !Task.isCancelled, let sampled else { return nil }
-        if generation == currentGen {
+        if !task.isCancelled {
             paletteKeys.insert(key)
             paletteCache.setObject(PaletteBox(key: key, value: sampled), forKey: key as NSString)
         }
@@ -231,7 +232,6 @@ final class MusicArtworkEffectsCache {
     }
 
     func clear() {
-        generation = UUID()
         for task in blurFlights.values { task.cancel() }
         for task in paletteFlights.values { task.cancel() }
         blurFlights.removeAll()

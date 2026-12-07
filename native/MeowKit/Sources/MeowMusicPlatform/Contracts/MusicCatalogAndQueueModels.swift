@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 public enum MusicPublicBrowsePlatform: String, Codable, CaseIterable, Sendable, Identifiable {
     case netease = "wy", qq = "tx", kugou = "kg", kuwo = "kw", migu = "mg"
@@ -381,17 +382,17 @@ public struct MusicHomeSourceSelection: Sendable, Equatable {
 
 public struct MusicNativeHomeBinding: Sendable, Equatable {
     public let scope: String
-    public let revision: UUID
+    public let generation: Int
     public let loggedIn: Bool
     public let authorization: MusicQueueAuthorization
 
-    public init(scope: String, revision: UUID, loggedIn: Bool,
+    public init(scope: String, generation: Int, loggedIn: Bool,
                 authorization: MusicQueueAuthorization = MusicQueueAuthorization()) {
-        self.scope = scope; self.revision = revision; self.loggedIn = loggedIn
+        self.scope = scope; self.generation = generation; self.loggedIn = loggedIn
         self.authorization = authorization
     }
     public static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.scope == rhs.scope && lhs.revision == rhs.revision && lhs.loggedIn == rhs.loggedIn &&
+        lhs.scope == rhs.scope && lhs.generation == rhs.generation && lhs.loggedIn == rhs.loggedIn &&
             lhs.authorization === rhs.authorization
     }
 }
@@ -494,11 +495,15 @@ public struct MusicFMPlaybackSnapshot: Sendable, Equatable {
     }
 }
 
-public final class MusicQueueAuthorization: @unchecked Sendable, CustomStringConvertible, CustomReflectable {
-    private let lock = NSRecursiveLock()
-    private var active = true
-    private var observers: [UUID: AsyncStream<Void>.Continuation] = [:]
-    private var children: [UUID: @Sendable () -> Void] = [:]
+/// A revocable capability shared with synchronous playback I/O. Mutex protects
+/// this actual cross-thread lifetime, never an account generation ticket.
+public final class MusicQueueAuthorization: Sendable, CustomStringConvertible, CustomReflectable {
+    private struct State {
+        var active = true
+        var observers: [UUID: AsyncStream<Void>.Continuation] = [:]
+        var children: [UUID: @Sendable () -> Void] = [:]
+    }
+    private let state = Mutex(State())
     private let parent: MusicQueueAuthorization?
     private let parentRegistration = UUID()
     public init() { parent = nil }
@@ -506,59 +511,57 @@ public final class MusicQueueAuthorization: @unchecked Sendable, CustomStringCon
         self.parent = parent
         parent.addChild(parentRegistration) { [weak self] in self?.revoke() }
     }
-    public var isActive: Bool {
-        guard parent?.isActive != false else { return false }
-        lock.lock(); defer { lock.unlock() }; return active
-    }
+    public var isActive: Bool { parent?.isActive != false && state.withLock { $0.active } }
     public func revoke() {
-        lock.lock(); active = false
-        let values = Array(observers.values), descendants = Array(children.values)
-        observers.removeAll(); children.removeAll(); lock.unlock()
-        for revoke in descendants { revoke() }
-        for value in values { value.yield(()); value.finish() }
+        let (observers, children) = state.withLock { value in
+            value.active = false
+            let result = (Array(value.observers.values), Array(value.children.values))
+            value.observers.removeAll(); value.children.removeAll()
+            return result
+        }
+        for cancel in children { cancel() }
+        for observer in observers { observer.yield(()); observer.finish() }
     }
     private func addChild(_ id: UUID, revoke: @escaping @Sendable () -> Void) {
-        lock.lock()
-        if active { children[id] = revoke; lock.unlock() }
-        else { lock.unlock(); revoke() }
+        let added = state.withLock { value in
+            guard value.active else { return false }
+            value.children[id] = revoke
+            return true
+        }
+        if !added { revoke() }
     }
-    private func removeChild(_ id: UUID) {
-        lock.lock(); children.removeValue(forKey: id); lock.unlock()
-    }
+    private func removeChild(_ id: UUID) { state.withLock { $0.children.removeValue(forKey: id) } }
     public func revocations() -> AsyncStream<Void> {
         AsyncStream { continuation in
             let id = UUID()
-            lock.lock()
-            if active { observers[id] = continuation; lock.unlock() }
-            else { lock.unlock(); continuation.yield(()); continuation.finish() }
+            let added = state.withLock { value in
+                guard value.active else { return false }
+                value.observers[id] = continuation
+                return true
+            }
+            if !added { continuation.yield(()); continuation.finish() }
             continuation.onTermination = { [weak self] _ in self?.removeObserver(id) }
         }
     }
-    private func removeObserver(_ id: UUID) {
-        lock.lock(); observers.removeValue(forKey: id); lock.unlock()
-    }
-    public func check() throws {
-        try perform {}
-    }
+    private func removeObserver(_ id: UUID) { state.withLock { $0.observers.removeValue(forKey: id) } }
+    public func check() throws { guard isActive else { throw MusicServiceError.staleAccess } }
     public func register(_ id: UUID, cancel: @escaping @Sendable () -> Void) throws {
-        do { try perform { children[id] = cancel } }
-        catch { cancel(); throw error }
+        try check()
+        addChild(id, revoke: cancel)
     }
-    public func remove(_ id: UUID) {
-        removeChild(id)
-    }
+    public func remove(_ id: UUID) { removeChild(id) }
     public func perform<T>(_ operation: () throws -> T) throws -> T {
         if let parent { return try parent.perform { try performLocal(operation) } }
         return try performLocal(operation)
     }
     private func performLocal<T>(_ operation: () throws -> T) throws -> T {
-        lock.lock(); defer { lock.unlock() }
-        guard active else { throw MusicServiceError.staleAccess }
+        // Operations may check the same capability recursively (file commit).
+        // The resource owner drains work before releasing it; do not hold the
+        // state mutex across client code or synchronous POSIX I/O.
+        try check()
         return try operation()
     }
-    deinit {
-        parent?.removeChild(parentRegistration)
-    }
+    deinit { parent?.removeChild(parentRegistration) }
     public var description: String { "MusicQueueAuthorization" }
     public var customMirror: Mirror { Mirror(self, children: [:]) }
 }

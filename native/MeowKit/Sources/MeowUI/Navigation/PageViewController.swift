@@ -642,17 +642,18 @@ open class PageViewController: UIViewController {
         }
         var transition = modal.transitionCoordinator
         if modal.isBeingPresented, let presentingTransition = transition {
-            _ = presentingTransition.animate(alongsideTransition: nil, completion: { [weak self, weak modal] _ in
+            let observing = presentingTransition.animate(alongsideTransition: nil, completion: { [weak self, weak modal] _ in
                 guard let self, let modal else {
                     fireOnce()
                     return
                 }
                 self.dismissPageModal(modal, animated: animated, completion: fireOnce)
             })
+            if !observing { fireOnce() }
             return
         }
         if modal.isBeingDismissed, let transition {
-            _ = transition.animate(alongsideTransition: nil, completion: { [weak self, weak modal, weak transition] context in
+            let observing = transition.animate(alongsideTransition: nil, completion: { [weak self, weak modal, weak transition] context in
                 guard let self else {
                     fireOnce()
                     return
@@ -664,11 +665,15 @@ open class PageViewController: UIViewController {
                     fireOnce()
                 }
             })
+            if !observing { fireOnce() }
             return
         }
         if presentedPageModal === modal { presentedPageModal = nil }
-        if presentedViewController !== modal, modal.presentingViewController == nil,
-           modal.viewIfLoaded?.window == nil, !modal.isBeingPresented, !modal.isBeingDismissed {
+        if presentedViewController !== modal, modal.presentingViewController == nil {
+            finishAppearance(transition: transition, completion: fireOnce)
+            return
+        }
+        if modal.isBeingPresented || modal.isBeingDismissed {
             finishAppearance(transition: transition, completion: fireOnce)
             return
         }
@@ -681,6 +686,10 @@ open class PageViewController: UIViewController {
             }
         }
         transition = modal.transitionCoordinator ?? transition
+        if modal.presentingViewController == nil, presentedViewController !== modal,
+           !modal.isBeingPresented, !modal.isBeingDismissed {
+            finishAppearance(transition: transition, completion: fireOnce)
+        }
     }
 
     private func updateVisibility() {

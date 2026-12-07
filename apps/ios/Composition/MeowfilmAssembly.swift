@@ -126,7 +126,6 @@ final class MeowfilmAssembly: ObservableObject {
     var loading: Task<Void, Never>?
     var closed = false
     private var observers: [NSObjectProtocol] = []
-    var service: NativeMusicService?
     var lease: PlaybackOwnerLease?
     var commandObservation: AnyCancellable?
     var commandRefresh: Task<Void, Never>?
@@ -171,15 +170,15 @@ final class MeowfilmAssembly: ObservableObject {
         self.dataRootOverride = dataRootOverride
         pageAppearance.applySnapshot(
             palette: appearance.effectivePalette,
-            colorMode: .system,
-            animates: appearance.animatesPageColorway
+            colorMode: pageAppearance.colorMode,
+            animates: appearance.animatesPaletteChanges
         )
-        appearanceBridge = appearance.pageThemeChanges.sink { [weak self] in
+        appearanceBridge = appearance.$effectivePalette.sink { [weak self] palette in
             guard let self else { return }
             self.pageAppearance.applySnapshot(
-                palette: self.appearance.effectivePalette,
-                colorMode: .system,
-                animates: self.appearance.animatesPageColorway
+                palette: palette,
+                colorMode: self.pageAppearance.colorMode,
+                animates: self.appearance.animatesPaletteChanges
             )
         }
         let center = NotificationCenter.default
@@ -328,23 +327,14 @@ final class MeowfilmAssembly: ObservableObject {
         self.filmHistory = FilmHistoryModel(transport: FilmPlaybackTransport {
             try await resources.scriptSession.connection()
         })
-        await resources.musicAccounts?.bindPlatformSessions()
-        guard !closed, !Task.isCancelled else { return }
-        let service = NativeMusicService(
-            database: resources.musicLibrary, scripts: resources.musicScripts,
-            accounts: resources.musicAccounts, platformClient: resources.musicPlatform,
-            sourceDiscovery: resources.musicSourceDiscoveryCache,
-            enabledPlatforms: [.netease, .qq, .kugou, .kuwo, .migu],
-            homeSnapshot: resources.musicHomeSnapshot,
-            audioFileCache: resources.musicAudioCache,
-            presentationCache: resources.musicPresentationCache
-        )
-        let model = await prepareMusic(service, prepareAccounts: {
-            guard let accounts = resources.musicAccounts else { throw MusicServiceError.accessUnavailable }
-            try await accounts.prepareLocalAccounts()
-        }, makeModel: {
-            let model = MusicViewModel(service: service, playback: musicPlayback, accounts: resources.musicAccounts,
-                                       scriptSources: resources.musicScripts, artworkImages: self.musicImages)
+        let model = await prepareMusic(resources, makeModel: {
+            let model = MusicViewModel(songRepository: resources.songRepository,
+                collectionService: resources.collectionService, queueService: resources.queueService,
+                homeCatalogService: resources.homeCatalogService, sourceResolutionService: resources.sourceResolutionService,
+                playback: musicPlayback, accountSessions: resources.accountSessions, accountContent: resources.accountContent,
+                accountTransfers: resources.accountTransfers, feedbackDispatcher: resources.feedbackDispatcher,
+                scriptSources: resources.musicScripts, artworkImages: self.musicImages)
+            self.musicImages.bind(songs: resources.songRepository, sourceResolution: resources.sourceResolutionService)
             model.setPresentationCache(resources.musicPresentationCache, artworkByteCache: resources.artworkByteCache)
             try await model.bindPreferences(database: resources.database)
             return model
@@ -398,7 +388,7 @@ final class MeowfilmAssembly: ObservableObject {
     func clearAllMusicCaches() async throws {
         guard let resources else { throw MusicServiceError.unavailable }
         URLCache.shared.removeAllCachedResponses()
-        await service?.clearCachedHome()
+        await resources.homeCatalogService.clearCachedHome()
         try await resources.clearMusicCaches()
         try await appearance.clearSongPalettes()
         await music?.debugClearMemoryCaches()
@@ -426,7 +416,7 @@ final class MeowfilmAssembly: ObservableObject {
         // its Node session. Stopping only music here must not bypass that drain.
         initializedMusicPlayback?.stop()
         endFilmBackgroundTask()
-        let closeMusic = closeMusic, service = service
+        let closeMusic = closeMusic
         let resources = resources, pendingScripts = scriptStartup, lease = lease
         let pendingStartup = startup
         let ownership = initializedOwnership
@@ -446,7 +436,6 @@ final class MeowfilmAssembly: ObservableObject {
             let firstError = await Self.drainResources(
                 resources: resources,
                 closeMusic: closeMusic,
-                service: service,
                 pendingStartup: pendingStartup,
                 closeNovel: { await novel?.close() },
                 filmSearch: filmSearch,
@@ -491,8 +480,7 @@ final class MeowfilmAssembly: ObservableObject {
     /// Resources produced after cancellation still belong to this start attempt.
     /// No service may survive just because its install was never published.
     private nonisolated static func closeSettings(_ resources: MeowfilmResources) async {
-        async let executor: Void = resources.scriptSession.close()
-        async let platform: Void = resources.musicPlatform.close()
+        await closeMusicServices(resources) { message in NSLog("%@", message) }
         await resources.novelRules.close()
         do { try await resources.novelRuntime.close() }
         catch { DebugRuntime.logError(.lifecycle, sub: "assembly", event: "closeSettings.novelRuntime.error", error: error) }
@@ -501,22 +489,34 @@ final class MeowfilmAssembly: ObservableObject {
         await resources.filmSourceSettings.close()
         do { try await resources.musicScripts.close() }
         catch { DebugRuntime.logError(.lifecycle, sub: "assembly", event: "closeSettings.musicScripts.error", error: error) }
-        _ = await resources.musicAccounts?.close()
-        do { try await platform }
+        do { try await resources.musicPlatform.close() }
         catch { DebugRuntime.logError(.lifecycle, sub: "assembly", event: "closeSettings.musicPlatform.error", error: error) }
-        await executor
+        await resources.scriptSession.close()
         await resources.musicAudioCache?.close()
         await resources.musicPresentationCache.close()
         await resources.artworkByteCache.close()
-        do { try resources.musicLibrary.close() } catch { NSLog("Music repository shutdown failed") }
         do { try await resources.cacheDatabase.close() } catch { NSLog("Cache database shutdown failed") }
         do { try await resources.database.close() } catch { NSLog("Database shutdown failed") }
+    }
+
+    private static func closeMusicServices(_ resources: MeowfilmResources,
+                                           record: (String) -> Void) async {
+        await resources.queueService.prepareForClose()
+        do { try await resources.collectionService.close() } catch { record(error.localizedDescription) }
+        do { try await resources.sourceResolutionService.close() } catch { record(error.localizedDescription) }
+        do { try await resources.queueService.close() } catch { record(error.localizedDescription) }
+        do { try await resources.homeCatalogService.close() } catch { record(error.localizedDescription) }
+        do { try await resources.songRepository.close() } catch { record(error.localizedDescription) }
+        do { try await resources.feedbackDispatcher.flushPendingPlaybackFeedback() } catch { record(error.localizedDescription) }
+        do { try await resources.feedbackDispatcher.close() } catch { record(error.localizedDescription) }
+        do { try await resources.accountContent.close() } catch { record(error.localizedDescription) }
+        do { try await resources.accountSessions.close() } catch { record(error.localizedDescription) }
+        do { try await resources.musicLibrary.close() } catch { record(error.localizedDescription) }
     }
 
     private static func drainResources(
         resources: MeowfilmResources?,
         closeMusic: (@MainActor @Sendable () async -> Void)?,
-        service: NativeMusicService?,
         pendingStartup: Task<Void, Never>?,
         closeNovel: (@MainActor @Sendable () async -> Void)?,
         filmSearch: FilmSearchService?,
@@ -539,7 +539,7 @@ final class MeowfilmAssembly: ObservableObject {
         // Strict topological shutdown: drain business sessions & flush progress while
         // Node Runtime is still alive, then drain native playback, then close Node & DBs.
         await closeMusic?()
-        await service?.prepareForClose()
+        await resources?.queueService.prepareForClose()
         await pendingStartup?.value
         await closeNovel?()
         await filmSearch?.close()
@@ -563,14 +563,11 @@ final class MeowfilmAssembly: ObservableObject {
             _ = await (rules, sources)
         }
         await pendingScripts?.value
-        await service?.close()
+        if let resources { await closeMusicServices(resources, record: record) }
         await filmImages?.close()
         await musicImages.close()
         do { try await resources?.musicScripts.close() }
         catch { record(error.localizedDescription) }
-        if let report = await resources?.musicAccounts?.close(), !report.cleanupComplete {
-            record("音乐账号关闭清理未完成")
-        }
         do { try await resources?.musicPlatform.close() }
         catch { record(error.localizedDescription) }
         await resources?.scriptSession.close()
@@ -590,7 +587,7 @@ final class MeowfilmAssembly: ObservableObject {
         runtimeAvailability?.cancel()
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
         startup?.cancel(); scriptStartup?.cancel(); loading?.cancel(); commandRefresh?.cancel()
-        let closeMusic = closeMusic, service = service, resources = resources, lease = lease
+        let closeMusic = closeMusic, resources = resources, lease = lease
         let pendingScripts = scriptStartup, stopping = stopping, filmSearch = filmSearch
         let film = filmPlayback, filmMedia = filmMedia, filmBackground = filmBackground
         let closeNovel = closeNovel
@@ -609,7 +606,6 @@ final class MeowfilmAssembly: ObservableObject {
             if let error = await Self.drainResources(
                 resources: resources,
                 closeMusic: closeMusic,
-                service: service,
                 pendingStartup: nil,
                 closeNovel: closeNovel,
                 filmSearch: filmSearch,

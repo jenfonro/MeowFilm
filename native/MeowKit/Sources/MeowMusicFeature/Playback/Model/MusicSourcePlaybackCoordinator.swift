@@ -1,4 +1,8 @@
 #if os(iOS) || os(macOS)
+import MeowUI
+import MeowContracts
+import MeowMusicNativeService
+import MeowMusicPlatform
 import Foundation
 import MeowPlayback
 
@@ -17,23 +21,22 @@ final class MusicSourcePlaybackCoordinator {
 
     var sourceIntent = MusicSourceIntent.automatic
     var sourceCommittedSettingsRevision: Int?
-    nonisolated(unsafe) var pendingSourceSelection: (id: UUID, intent: MusicSourceIntent, lifetime: MusicQueueAuthorization)?
-    var pendingSourceFailure: (id: UUID, fact: MusicPlaybackFact)?
+    var pendingSourceSelection: (id: MusicQueueAuthorization, intent: MusicSourceIntent, lifetime: MusicQueueAuthorization)?
+    var pendingSourceFailure: (id: MusicQueueAuthorization, fact: MusicPlaybackFact)?
     // Synchronous native commit can publish a failure before returning. Defer
     // its recovery until the successful commit publishes the new intent.
     var sourceCommit: (attemptID: String, failure: MusicPlaybackFact?)?
     var sourceRenewed = Set<String>()
-    var sourceRecoveryID = UUID()
-    nonisolated(unsafe) var sourceRecoveryTask: Task<Void, Never>?
+    var sourceRecoveryTask: Task<Void, Never>?
     var sourceRecoveryWantsPlayback: Bool?
-    nonisolated(unsafe) var sourceSwitchTask: Task<MusicPreparedSource, Error>?
-    var sourceSwitchID = UUID()
-    nonisolated(unsafe) var sourceMediaTask: Task<PlaybackPreparedReplacement, Error>?
-    nonisolated(unsafe) var cachedAudioObservation: Task<Void, Never>?
-    nonisolated(unsafe) var remoteAudioRecoveryTask: Task<Void, Never>?
+    var sourceSwitchTask: Task<MusicPreparedSource, Error>?
+    var sourceSwitchID: MusicQueueAuthorization?
+    var sourceMediaTask: Task<PlaybackPreparedReplacement, Error>?
+    var cachedAudioObservation: Task<Void, Never>?
+    var remoteAudioRecoveryTask: Task<Void, Never>?
     // Keep cancelled continuations until their exact attempt cleanup finishes.
     // Clearing the active pointer is not evidence that a late result drained.
-    nonisolated(unsafe) var recoveryDrains: [UUID: Task<Void, Never>] = [:]
+    var recoveryDrains: [UUID: Task<Void, Never>] = [:]
     var remoteAudioRecoveryTried = false
 
     var hasActiveWork: Bool {
@@ -50,10 +53,9 @@ final class MusicSourcePlaybackCoordinator {
             cachedAudioObservation = nil
         }
         if options.contains(.resetSelection) {
-            sourceSwitchID = UUID()
+            sourceSwitchID = nil
             sourceSwitchTask = nil
             sourceMediaTask = nil
-            sourceRecoveryID = UUID()
             sourceRecoveryTask = nil
             sourceRecoveryWantsPlayback = nil
             pendingSourceSelection?.lifetime.revoke()
@@ -70,7 +72,7 @@ final class MusicSourcePlaybackCoordinator {
         }
     }
 
-    nonisolated func cancelAllInDeinit() {
+    func cancelAllInDeinit() {
         sourceSwitchTask?.cancel()
         sourceMediaTask?.cancel()
         sourceRecoveryTask?.cancel()

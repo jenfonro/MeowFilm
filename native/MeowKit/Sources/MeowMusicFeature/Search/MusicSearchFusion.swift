@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Dual-platform reciprocal-rank fusion matching Windows MusicRankFusion.cs.
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
+import MeowUI
 import Foundation
 
 public struct MusicSearchSong: Equatable, Sendable, Identifiable {

@@ -1,4 +1,8 @@
 #if os(iOS)
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
+import MeowUI
 import UIKit
 
 enum MusicSettingsDestination: CaseIterable, Hashable {

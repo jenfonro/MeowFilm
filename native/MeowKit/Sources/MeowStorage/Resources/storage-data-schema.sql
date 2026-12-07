@@ -1319,7 +1319,7 @@ CREATE TABLE music_accounts (
 ) STRICT;
 
 -- module: data/ios/40_ios_film_music.sql
--- iOS-specific permanent film player preferences and music accounts, appearance/playback/library extras, similar queue, network references, sync fences, and feedback outbox.
+-- iOS-specific permanent film player preferences and music appearance/playback/library extras, similar queue, network references, sync fences, and feedback outbox.
 CREATE TABLE ios_film_player_preferences (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     engine TEXT NOT NULL,
@@ -1350,16 +1350,6 @@ CREATE TABLE ios_novel_reading_background (
 CREATE TABLE ios_music_channel_selection (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     channel_key TEXT NOT NULL
-) STRICT;
-
-CREATE TABLE ios_music_accounts (
-    installation_id TEXT NOT NULL,
-    site_key TEXT NOT NULL,
-    account_id TEXT NOT NULL,
-    user_id TEXT NOT NULL,
-    cookie TEXT NOT NULL,
-    credential_revision TEXT NOT NULL,
-    PRIMARY KEY (installation_id, site_key, account_id)
 ) STRICT;
 
 CREATE TABLE ios_search_history (

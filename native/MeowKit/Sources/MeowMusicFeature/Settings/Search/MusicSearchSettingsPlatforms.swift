@@ -1,4 +1,7 @@
 #if os(iOS)
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
 import Combine
 import UIKit
 import MeowUI
@@ -36,7 +39,7 @@ final class MusicSearchPlatformsViewController: FloatingCardDialogController, UI
     var order: [MusicPublicBrowsePlatform]
     private var desiredEnabled: Set<MusicPublicBrowsePlatform>
     private var mutationTask: Task<Void, Never>?
-    private var mutationToken = UUID()
+    private var pendingMutations = 0
     private var isActive = true
     private var observations: Set<AnyCancellable> = []
     private let table = MusicSearchPlatformTableView(frame: .zero, style: .plain)
@@ -44,13 +47,13 @@ final class MusicSearchPlatformsViewController: FloatingCardDialogController, UI
     private var dataSource: DataSource!
 
     init(state: MusicSearchSettingsState, kind: MusicSearchSettingsKind,
-         appearance: MusicAppearancePreferencesStore) {
+         appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding) {
         self.state = state
         self.kind = kind
         let enabled = state.settings(kind).platforms
         self.order = enabled + MusicSearchPreferences.platforms.filter { !enabled.contains($0) }
         self.desiredEnabled = Set(enabled)
-        super.init(title: kind.platformTitle, themeProvider: appearance)
+        super.init(title: kind.platformTitle, themeProvider: themeProvider)
     }
 
     override func viewDidLoad() {
@@ -148,8 +151,7 @@ final class MusicSearchPlatformsViewController: FloatingCardDialogController, UI
 
     private func enqueueMutation(_ updated: [MusicPublicBrowsePlatform]) -> Task<Void, Never> {
         let previous = mutationTask
-        let token = UUID()
-        mutationToken = token
+        pendingMutations += 1
         let state = self.state, kind = self.kind
         let task = Task { [weak self] in
             await previous?.value
@@ -158,7 +160,8 @@ final class MusicSearchPlatformsViewController: FloatingCardDialogController, UI
                 await state.reload()
             }
             guard let self else { return }
-            if self.mutationToken == token {
+            self.pendingMutations -= 1
+            if self.pendingMutations == 0 {
                 self.mutationTask = nil
                 guard self.isActive else { return }
                 self.syncOrderAndRender(forceReconfigure: !saved)

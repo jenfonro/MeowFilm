@@ -1,4 +1,8 @@
 #if os(iOS)
+import MeowUI
+import MeowContracts
+import MeowMusicNativeService
+import MeowMusicPlatform
 import UIKit
 
 /// Hit testing admits only a touch that starts on a visible disc. Once admitted,

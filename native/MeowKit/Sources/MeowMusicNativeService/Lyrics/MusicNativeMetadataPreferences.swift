@@ -48,12 +48,12 @@ private struct NativeMetadataPreferences {
     }
 }
 
-extension NativeMusicService {
+extension MusicSourceResolutionService {
     public func metadataPreferences() async throws -> MusicMetadataPreferences {
-        let own = epoch, d = try read()
+        let d = try read()
         let value = NativeMetadataPreferences(d.playback)
             .visible(revision: d.playback.revision, available: enabledPlatforms)
-        try check(own)
+        try check()
         return value
     }
 
@@ -83,15 +83,12 @@ extension NativeMusicService {
             return (prefs.visible(revision: change.ifRevision + 1, available: enabledPlatforms),
                     before.order != prefs.order || before.enabled != prefs.enabled)
         }
-        if result.1 {
-            lyricEpoch = UUID(); cancelWork("lyrics")
-        }
         return result.0
     }
 
     public func metadataCandidates(occurrenceID: String) async throws -> MusicMetadataCandidates {
         try musicRequire(!occurrenceID.isEmpty)
-        let d = try read()
+        let d = try await queue.domainSnapshot()
         try musicRequire(d.queue.currentID == occurrenceID, .targetChanged)
         let ref = MusicReference(kind: .queue, id: occurrenceID)
         let song = try self.song(ref, d), track = MusicModel.track(song, ref)
@@ -117,7 +114,7 @@ extension NativeMusicService {
     private static let metadataSortLocale = Locale(identifier: "en_US")
 }
 
-extension NativeMusicService {
+extension MusicSourceResolutionService {
     public func failedArtwork(songID: String, url: URL, attempted: Set<URL>) throws -> URL? {
         try transaction([.library]) { state in
             var song = try repositorySong(songID, state)

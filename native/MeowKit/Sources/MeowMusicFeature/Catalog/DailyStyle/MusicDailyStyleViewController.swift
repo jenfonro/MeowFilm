@@ -1,4 +1,7 @@
 #if os(iOS)
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
 import UIKit
 import Combine
 import MeowUI
@@ -19,10 +22,10 @@ public final class MusicDailyStyleViewController: PageViewController {
     public init(
         page: MusicPublicBrowseViewModel,
         source: MusicRemoteQueueSource,
-        appearance: MusicAppearancePreferencesStore
+        appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding
     ) {
         model = MusicDailyStyleViewModel(page: page, source: source)
-        super.init(themeProvider: appearance)
+        super.init(themeProvider: themeProvider)
         pageTitle = "选择推荐风格"
     }
 
@@ -74,15 +77,10 @@ public final class MusicDailyStyleViewController: PageViewController {
         contentStack.addArrangedSubview(categoryWrap)
         contentStack.addArrangedSubview(tagWrap)
 
-        let changes = Publishers.MergeMany([
-            model.$categories.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            model.$category.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            model.$choices.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            model.$requestID.map { $0 != nil }.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            model.$error.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            model.$saved.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-        ])
-        observe(changes.eraseToAnyPublisher(), whenVisible: true) { [weak self] in self?.render() }
+        observeDistinct(model.$contentState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(model.$selectionState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(model.$feedbackState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+
         render()
     }
 
@@ -213,7 +211,7 @@ private final class MusicWrappingChipsView: UIView {
             button.addAction(UIAction(identifier: UIAction.Identifier("chip")) { _ in item.action() }, for: .touchUpInside)
         }
         setNeedsLayout()
-        layoutIfNeeded()
+
     }
 
     func applyTheme(_ theme: PageTheme) {

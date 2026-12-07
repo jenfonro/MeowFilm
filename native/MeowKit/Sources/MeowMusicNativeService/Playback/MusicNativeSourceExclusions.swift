@@ -1,7 +1,7 @@
 import Foundation
 import MeowMusicPlatform
 
-extension NativeMusicService {
+extension MusicSourceResolutionService {
     public func sourceExclusions() async throws -> [MusicSourceExclusion] {
         let playback = try read().playback
         return playback.sourceExclusions.map {
@@ -18,8 +18,10 @@ extension NativeMusicService {
         _ = try musicText(provider, maximum: 128)
         try musicRequire(MusicModel.sites.contains(platform))
         let provider = MusicSourceExclusion.providerID(provider, platform: platform)
+        let snapshot = try await queue.domainSnapshot()
+        let resolved = try song(reference, snapshot)
         let songID = try transaction([.playback]) { d -> String in
-            let song = try song(reference, d)
+            let song = try repositorySong(resolved.songID, d)
             if !d.playback.sourceExclusions.contains(where: {
                 $0.songID == song.songID && $0.provider == provider && $0.platform == platform
             }) {
@@ -36,15 +38,7 @@ extension NativeMusicService {
             }
             return song.songID
         }
-        func matches(_ selection: MusicPlaybackSelection) -> Bool {
-            selection.siteId == platform && MusicSourceExclusion.providerID(selection.installationId, platform: platform) == provider
-        }
-        for (id, value) in preparedSources where value.seed.song.songID == songID && matches(value.result.choice.selection) {
-            discardSource(attemptID: id)
-        }
-        for (id, value) in preparedCacheSources where value.cache.identity.songID == songID && matches(value.playback.selection) {
-            discardSource(attemptID: id)
-        }
+        await queue.discardExcludedSources(songID: songID, provider: provider, platform: platform)
         if let session = await sourceSessionStore.current()?.session {
             await session.exclusionsChanged(songID: songID, provider: provider, platform: platform, excluded: true)
         }
@@ -76,34 +70,10 @@ extension NativeMusicService {
         }
     }
 
-    func sourceExcluded(_ song: MusicSongRecord, provider: String, platform: String) throws -> Bool {
-        let provider = MusicSourceExclusion.providerID(provider, platform: platform)
-        return try read().playback.sourceExclusions.contains {
-            $0.songID == song.songID && $0.provider == provider && $0.platform == platform
-        }
-    }
-
-    func admitSource(_ song: MusicSongRecord, selection: MusicPlaybackSelection) throws {
-        try musicRequire(!recordingSourceExclusions(song).contains(selection.sourceKey), .sourceUnavailable)
-        try musicRequire(!sourceExcluded(song, provider: selection.installationId, platform: selection.siteId), .sourceUnavailable)
-    }
-
     public func checkOfficialSource(_ platform: MusicAccountPlatform) async throws {
         try check(); try requirePlatform(platform.rawValue)
         guard let accounts else { throw MusicServiceError.unsupported }
-        try await work(label: "source-check:" + platform.rawValue) { try await accounts.checkOfficialSource(platform) }
-    }
-
-    func recordingSourceExclusions(_ song: MusicSongRecord) throws -> Set<String> {
-        var keys = Set(try read().playback.recordingExclusions.filter { $0.songID == song.songID }.map(\.sourceKey))
-        // Single-recording guard: preserve valid exclusions on multi-recording songs
-        // (including sources.first), only releasing the primary key if every recording
-        // would otherwise be excluded.
-        if let primary = song.sources.first?.sourceKey,
-           song.sources.allSatisfy({ keys.contains($0.sourceKey) }) {
-            keys.remove(primary)
-        }
-        return keys
+        try await requests.perform(label: "source-check:" + platform.rawValue) { try await accounts.checkOfficialSource(platform) }
     }
 
     func excludeRecordingSource(_ song: MusicSongRecord, sourceKey: String) async throws {
@@ -117,7 +87,7 @@ extension NativeMusicService {
         }
         try musicRequire(MusicModel.sites.contains(platform), .invalidRequest)
         try transaction([.playback]) { d in
-            let currentSong = (try? repositorySong(song.songID, d)) ?? song
+            let currentSong = try repositorySong(song.songID, d)
             let existing = Set(d.playback.recordingExclusions.filter { $0.songID == song.songID }.map(\.sourceKey))
             let hasOtherPlayable = currentSong.sources.contains {
                 $0.sourceKey != sourceKey && !existing.contains($0.sourceKey)
@@ -136,10 +106,7 @@ extension NativeMusicService {
                 excludedAtMs: Int64((now().timeIntervalSince1970 * 1000).rounded())
             ))
         }
-        for (id, value) in preparedSources where value.seed.song.songID == song.songID &&
-            value.result.option.sourceKey == sourceKey && !value.armed { discardSource(attemptID: id) }
-        for (id, value) in preparedCacheSources where value.cache.identity.sourceKey == sourceKey &&
-            value.cache.identity.songID == song.songID && !value.armed { discardSource(attemptID: id) }
+        await queue.discardRecordingSources(songID: song.songID, sourceKey: sourceKey)
         await sourceSessionStore.forget(sourceKey: sourceKey, songID: song.songID)
         if let session = await sourceSessionStore.current()?.session {
             await session.recordingExcluded(songID: song.songID, sourceKey: sourceKey)

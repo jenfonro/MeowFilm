@@ -4,7 +4,7 @@
 import Foundation
 import MeowMusicPlatform
 
-extension NativeMusicService {
+extension MusicQueueService {
     public func changeCollectionQueue(collection requested: MusicCollection, refs: [MusicReference],
                                       index: Int, expectedRevision: Int) async throws -> MusicPlaybackState {
         let result = try transaction([.queue, .playback, .history]) { d in
@@ -31,7 +31,7 @@ extension NativeMusicService {
             d.resetPosition()
             return stateDTO(d)
         }
-        invalidatePlayback(reason: .ui)
+        await invalidatePlayback(reason: .ui)
         similarDidChangeQueue(.replace)
         return result
     }

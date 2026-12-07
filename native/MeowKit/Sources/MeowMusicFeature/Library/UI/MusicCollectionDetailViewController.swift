@@ -1,4 +1,7 @@
 #if os(iOS)
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
 import UIKit
 import Combine
 import MeowUI
@@ -49,10 +52,15 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
     var cachedLocalTracks: [MusicRemoteTrack]?
     var cachedLocalQuery = ""
     var localOriginalIndices: [MusicReference: Int] = [:]
-    var rowActionsRevision = UUID()
+    struct RowActionsIdentity: Equatable {
+        let page: RowActionsKey?
+        let collections: [MusicCollection]
+    }
+    var rowActionsRevision: RowActionsIdentity { .init(page: renderedRowActions, collections: model.collections) }
     var renderedRowActions: RowActionsKey?
     struct RowActionsKey: Equatable {
-        let presentation: UUID
+        let presentation: UUID?
+        var remoteRequest: MusicPublicBrowseRequest? = nil
         let filter: UUID?
         let remoteFilter: String
         let canEdit: Bool
@@ -71,49 +79,49 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
     public convenience init(
         model: MusicViewModel,
         collectionID: String,
-        appearance: MusicAppearancePreferencesStore,
+        appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding,
         router: any MusicUIRouting
     ) {
         let page = MusicCollectionViewModel(model: model, collectionID: collectionID)
-        self.init(model: model, content: .local(page), appearance: appearance, router: router)
+        self.init(model: model, content: .local(page), appearance: appearance, themeProvider: themeProvider, router: router)
     }
 
     convenience init(
         model: MusicViewModel,
         page: MusicCollectionViewModel,
-        appearance: MusicAppearancePreferencesStore,
+        appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding,
         router: any MusicUIRouting
     ) {
-        self.init(model: model, content: .local(page), appearance: appearance, router: router)
+        self.init(model: model, content: .local(page), appearance: appearance, themeProvider: themeProvider, router: router)
     }
 
     public convenience init(
         model: MusicViewModel,
         collection: MusicPublicBrowseCollection,
-        service: NativeMusicService,
-        appearance: MusicAppearancePreferencesStore,
+        service: MusicHomeCatalogService, queueService: MusicQueueService,
+        appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding,
         router: any MusicUIRouting
     ) {
-        let page = MusicPublicBrowseViewModel(service: service, request: .detail(collection), owner: model)
-        self.init(model: model, content: .remote(collection, page), appearance: appearance, router: router)
+        let page = MusicPublicBrowseViewModel(service: service, queueService: queueService, request: .detail(collection), owner: model)
+        self.init(model: model, content: .remote(collection, page), appearance: appearance, themeProvider: themeProvider, router: router)
     }
 
     public convenience init(
         model: MusicViewModel,
         recommendation request: MusicPublicBrowseRequest,
-        service: NativeMusicService,
-        appearance: MusicAppearancePreferencesStore,
+        service: MusicHomeCatalogService, queueService: MusicQueueService,
+        appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding,
         router: any MusicUIRouting
     ) {
         precondition(request.dailyPlatform != nil)
-        let page = MusicPublicBrowseViewModel(service: service, request: request, owner: model)
-        self.init(model: model, content: .remote(nil, page), appearance: appearance, router: router)
+        let page = MusicPublicBrowseViewModel(service: service, queueService: queueService, request: request, owner: model)
+        self.init(model: model, content: .remote(nil, page), appearance: appearance, themeProvider: themeProvider, router: router)
     }
 
     private init(
         model: MusicViewModel,
         content: Content,
-        appearance: MusicAppearancePreferencesStore,
+        appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding,
         router: any MusicUIRouting
     ) {
         self.model = model
@@ -124,7 +132,7 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
             favorites = nil
         }
         _ = router
-        super.init(appearance: appearance)
+        super.init(appearance: appearance, themeProvider: themeProvider)
     }
 
     public override func viewDidLoad() {
@@ -213,58 +221,33 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
 
         switch content {
         case .local(let page):
-            observe(page.$tracks.combineLatest(page.$searchQuery)
-                .dropFirst()
-                .removeDuplicates { lhs, rhs in
-                    lhs.0 == rhs.0 && lhs.1.utf8.elementsEqual(rhs.1.utf8)
-                }
-                .map { _ in }.eraseToAnyPublisher(), whenVisible: true) { [weak self] in self?.render() }
-            let localState = Publishers.MergeMany([
-                page.$collection.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                page.$isLoading.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                page.$isActing.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                page.$isMissing.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                page.$error.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                page.$actionError.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                page.$favoritesLoaded.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                page.$presentationID.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                page.$filterID.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            ])
-            observe(localState.eraseToAnyPublisher(), whenVisible: true) { [weak self] in self?.renderState() }
+            observeDistinct(page.$contentState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+            observeDistinct(page.$selectionState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+            observeDistinct(page.$activityState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderState() }
+            observeDistinct(page.$feedbackState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderState() }
+            observeDistinct(page.$selectionState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderState() }
+
         case .remote(_, let page):
-            observe(page.$sections.dropFirst().map { _ in }.eraseToAnyPublisher(), whenVisible: true) { [weak self] in self?.render() }
-            let remoteState = Publishers.MergeMany([
-                page.$isLoading.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                page.$loaded.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                page.$isActing.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                page.$contentIsCurrent.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                page.$error.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                page.$actionError.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                page.$collection.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                page.$total.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                page.$nextCursor.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                page.$requiresExplicitNext.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                page.$usesPageNavigation.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                page.$dailyStyle.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                page.$remoteSource.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                page.$request.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            ])
-            observe(remoteState.eraseToAnyPublisher(), whenVisible: true) { [weak self] in self?.renderState() }
+            observeDistinct(page.$contentState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+            observeDistinct(page.$activityState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderState() }
+            observeDistinct(page.$selectionState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderState() }
+            observeDistinct(page.$feedbackState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderState() }
+
             if let favorites {
-                observe(favorites.favoriteChanges, whenVisible: true) { [weak self] in
-                    self?.updateVisibleCells(force: true)
-                }
-                observe(favorites.$error.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(), whenVisible: true) { [weak self] in
+                observeDistinct(favorites.$references.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisibleCells(force: true) }
+                observeDistinct(favorites.$loaded.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisibleCells(force: true) }
+                observeDistinct(favorites.$loading.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisibleCells(force: true) }
+                observeDistinct(favorites.$busy.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisibleCells(force: true) }
+                observeDistinct(favorites.$error.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
                     self?.showFavoriteError()
                 }
             }
         }
-        observe(model.playbackChanges, whenVisible: true) { [weak self] in
+        observeDistinct(model.playbackState.$transport.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
             self?.updateVisibleCells()
             self?.renderHeader()
         }
-        observe(model.libraryChanges, whenVisible: true) { [weak self] in
-            self?.rowActionsRevision = UUID()
+        observeDistinct(model.libraryState.$collections.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
             self?.renderNavigationActions()
             self?.updateVisibleCells(force: true)
         }
@@ -294,9 +277,9 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
             runPageTask { await page.refreshForDateIfNeeded() }
         }
         renderState()
-        detailHeader.resumePendingArtworkLoad()
+
         for case let cell as MusicCollectionTrackCell in table.visibleCells {
-            cell.resumePendingArtworkLoad()
+
         }
         model.artworkImages.retryFailedVisible()
     }
@@ -306,9 +289,9 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
         statusFooter.setDisplayVisible(false)
         remotePage?.setDisplayVisible(false)
         if remotePage != nil { automaticPaginationHeld = true }
-        detailHeader.cancelPendingArtworkLoad()
+
         for case let cell as MusicCollectionTrackCell in table.visibleCells {
-            cell.cancelPendingArtworkLoad()
+
         }
     }
 
@@ -320,9 +303,9 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
 
     public override func pageDidBecomeInactive() {
         statusFooter.setDisplayVisible(false)
-        detailHeader.cancelPendingArtworkLoad()
+
         for case let cell as MusicCollectionTrackCell in table.visibleCells {
-            cell.cancelPendingArtworkLoad()
+
         }
         if let editor = activeEditor,
            navigationController?.viewControllers.contains(where: { $0 === editor }) == true {
@@ -610,12 +593,11 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
             key = .init(presentation: page.presentationID, filter: page.filterID,
                         remoteFilter: "", canEdit: page.canEdit)
         case .remote(_, let page):
-            key = .init(presentation: page.actionPageID, filter: nil,
+            key = .init(presentation: nil, remoteRequest: page.actionPageID, filter: nil,
                         remoteFilter: remoteFilter, canEdit: false)
         }
         guard key != renderedRowActions else { return }
         renderedRowActions = key
-        rowActionsRevision = UUID()
     }
 
     func updateHeaderFrame() {

@@ -2,23 +2,8 @@ import Foundation
 import MeowDebug
 import MeowMusicPlatform
 
-final class MusicAccountQueueOpening: @unchecked Sendable {
-    private let lock = NSLock()
-    private var lease: MusicAccountQueueLease?
-    private var finished = false
-    func receive(_ value: MusicAccountQueueLease) -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        guard !finished else { return false }
-        lease = value; return true
-    }
-    func finish() -> MusicAccountQueueLease? {
-        lock.lock(); defer { lock.unlock() }
-        finished = true
-        let value = lease; lease = nil; return value
-    }
-}
 
-extension NativeMusicService {
+extension MusicQueueService {
     public func openAccountQueue(platform: MusicAccountPlatform, kind: MusicAccountQueueKind,
                                  title: String) async throws -> MusicRemoteQueueSource {
         try check(); try requirePlatform(platform.rawValue)
@@ -34,16 +19,8 @@ extension NativeMusicService {
         case .recommendation(let kind):
             context = .init(kind: kind == "fm" ? .fm : .recommendation, id: kind, title: title, platform: platform.rawValue)
         }
-        let opening = MusicAccountQueueOpening(), own = epoch
+        let lease = try await requests.perform { try await accounts.beginAccountQueue(platform: platform) }
         do {
-            let lease = try await work {
-                let value = try await accounts.beginAccountQueue(platform: platform)
-                guard opening.receive(value) else {
-                    value.revoke(); await accounts.endAccountQueue(value); throw MusicServiceError.cancelled
-                }
-                if Task.isCancelled { throw MusicServiceError.cancelled }
-                return value
-            }
             try check(); try lease.authorization.check()
             try musicRequire(lease.platform == platform, .targetChanged)
             let source = MusicRemoteQueueSource(context: context, authorization: lease.authorization, loadPage: { cursor in
@@ -56,24 +33,23 @@ extension NativeMusicService {
             }, close: { await accounts.endAccountQueue(lease) },
                 homeAction: platform == .netease && kind == .recommendation(kind: "daily") ? .daily(branch: .default) : nil)
             _ = await bindQueueSource(source)
-            try check(own); try lease.authorization.check()
-            _ = opening.finish()
+            try check(); try lease.authorization.check()
             return source
         } catch {
-            if let lease = opening.finish() { lease.revoke(); await accounts.endAccountQueue(lease) }
+            lease.revoke(); await accounts.endAccountQueue(lease)
             throw error
         }
     }
 
     public func remoteQueuePage(_ source: MusicRemoteQueueSource, cursor: String?) async throws -> MusicBrowsePage {
         try check(); try requirePlatform(source.context.platform)
-        let own = epoch
+
         _ = await bindQueueSource(source)
-        try check(own); try source.authorization.check()
-        let page = try await work { try await source.referencePage(cursor: cursor) }
+        try check(); try source.authorization.check()
+        let page = try await requests.perform { try await source.referencePage(cursor: cursor) }
         try source.authorization.check()
         let result = try metadataReferencePage(page)
-        try check(own); try source.authorization.check()
+        try check(); try source.authorization.check()
         return result
     }
 
@@ -105,11 +81,11 @@ extension NativeMusicService {
                                    expectedRevision: Int, intent: MusicQueueAuthorization) async throws -> MusicPlaybackState {
         try intent.check(); try source.authorization.check()
         try check(); try requirePlatform(source.context.platform)
-        let own = epoch
+
         try musicRequire(try read().queue.revision == expectedRevision, .staleRevision)
         let context = try remoteContext(source)
         let hadActiveFM = source.context.kind == .fm && fmPlayback?.source.authorization.isActive == true
-        let modeSelection = similarMode.modeSelection
+        let modeSelection = try read().playback.revision
         let action = source.homeAction
         if source.context.kind == .fm {
             try musicRequire(action?.isPersonalFM == true, .invalidRequest)
@@ -119,11 +95,11 @@ extension NativeMusicService {
             preference = try MusicFMSelectionRecord.fromAction(fmScope: scope, action: config)
         } else { preference = nil }
         _ = await bindQueueSource(source)
-        try check(own); try intent.check(); try source.authorization.check()
-        let references = try await work { try await source.completeReferences(intent: intent) }
+        try check(); try intent.check(); try source.authorization.check()
+        let references = try await requests.perform { try await source.completeReferences(intent: intent) }
         try musicRequire(references.indices.contains(start.index) && !references.isEmpty, .notFound)
-        try await work { try await source.validate() }
-        try check(own); try intent.check(); try source.authorization.check()
+        try await requests.perform { try await source.validate() }
+        try check(); try intent.check(); try source.authorization.check()
         try musicRequire(try read().queue.revision == expectedRevision, .staleRevision)
         var live: [String: MusicRecommendationMetadata] = [:]
         let result = try source.authorization.perform {
@@ -131,7 +107,7 @@ extension NativeMusicService {
                 try transaction([.queue, .playback, .history]) { d in
                     try musicRequire(d.queue.revision == expectedRevision, .staleRevision)
                     if source.context.kind == .fm && !hadActiveFM {
-                        try musicRequire(similarMode.modeSelection == modeSelection, .targetChanged)
+                        try musicRequire(d.playback.revision == modeSelection, .targetChanged)
                     }
                     let old = d.queue
                     let songs = try repositorySongs(references.map(\.songID), d)
@@ -167,7 +143,7 @@ extension NativeMusicService {
         default: seeds = []
         }
         retainQueueFeedbackOrigins(live, authorization: source.authorization, action: source.homeAction, seedIDs: seeds)
-        invalidatePlayback(reason: .ui)
+        await invalidatePlayback(reason: .ui)
         similarDidChangeQueue(.replace)
         if source.context.kind == .fm {
             installFMPlayback(source: source, action: action!, continueEnabled: true, ownsSource: false)

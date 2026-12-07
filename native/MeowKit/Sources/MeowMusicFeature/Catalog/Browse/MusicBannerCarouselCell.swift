@@ -1,4 +1,7 @@
 #if os(iOS)
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
 import UIKit
 import MeowUI
 
@@ -18,6 +21,7 @@ final class MusicBannerCarouselCell: UICollectionViewCell, UIScrollViewDelegate 
 
     override init(frame: CGRect) {
         super.init(frame: frame)
+        scroll.delaysContentTouches = false
         contentView.layer.cornerRadius = 14; contentView.clipsToBounds = true
         scroll.isPagingEnabled = true; scroll.showsHorizontalScrollIndicator = false
         scroll.delegate = self

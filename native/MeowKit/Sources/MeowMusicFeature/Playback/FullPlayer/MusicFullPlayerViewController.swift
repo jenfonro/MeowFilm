@@ -1,4 +1,7 @@
 #if os(iOS)
+import MeowContracts
+import MeowMusicNativeService
+import MeowMusicPlatform
 import UIKit
 import MeowUI
 
@@ -14,11 +17,10 @@ public final class MusicPlayerViewController: MusicPageViewController {
     private var sourcesQueued = false
     private var finished = false
 
-    public init(content: MusicPlayerContentModel, appearance: MusicAppearancePreferencesStore) {
+    public init(content: MusicPlayerContentModel, appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding) {
         self.content = content
         playerView = MusicFullPlayerView(content: content)
-        super.init(appearance: appearance)
-        overrideUserInterfaceStyle = .light
+        super.init(appearance: appearance, themeProvider: themeProvider)
         modalPresentationStyle = .custom
         transitioningDelegate = transition
         modalPresentationCapturesStatusBarAppearance = true
@@ -121,7 +123,7 @@ public final class MusicPlayerViewController: MusicPageViewController {
     private func showMore() {
         guard isPageVisible, presentedViewController == nil else { return }
         let occurrence = content.model.current?.id
-        let displayed = content.fence, account = content.model.searchAccessGeneration
+        let displayed = content.fence, account = content.model.accountSnapshots
         var actions: [PageAlertAction] = [
             PageAlertAction(title: "播放倍速") { [weak self] in
                 self?.showRates()
@@ -141,7 +143,7 @@ public final class MusicPlayerViewController: MusicPageViewController {
         if content.model.isFMActive {
             actions.append(PageAlertAction(title: "私人漫游模式") { [weak self] in
                 guard let self, self.content.fence == displayed,
-                      self.content.model.searchAccessGeneration == account else { return }
+                      self.content.model.accountSnapshots == account else { return }
                 self.openFMSettings()
             })
         }
@@ -162,12 +164,12 @@ public final class MusicPlayerViewController: MusicPageViewController {
 
     private func loadSources() {
         guard let current = content.model.current, isPageVisible, presentedViewController == nil else { return }
-        presentPageSheet(MusicSourcesViewController(model: content.model, tracks: [current.track], appearance: appearance))
+        presentPageSheet(MusicSourcesViewController(model: content.model, tracks: [current.track], appearance: appearance, themeProvider: themeProvider))
     }
 
     private func openFMSettings() {
         guard content.model.isFMActive, !content.model.isClosed, isPageVisible, presentedViewController == nil else { return }
-        let page = MusicFMSettingsViewController(model: content.model, appearance: appearance)
+        let page = MusicFMSettingsViewController(model: content.model, themeProvider: themeProvider)
         presentPageModal(page, animated: !UIAccessibility.isReduceMotionEnabled)
     }
 }

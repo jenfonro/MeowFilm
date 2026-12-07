@@ -3,24 +3,10 @@ import Dispatch
 import MeowContracts
 import MeowMusicPlatform
 
-extension NativeMusicService {
-    private func waitForSimilarRestoration(_ task: Task<MusicServiceError?, Error>, own: UUID) async throws -> MusicServiceError? {
-        let waiter = SingleShotAsyncGate<MusicServiceError?>()
-        let bridge = Task {
-            do {
-                waiter.finish(.success(try await task.value))
-            } catch {
-                waiter.finish(.failure(error))
-            }
-        }
-        defer { bridge.cancel() }
-        let softFailure = try await withTaskCancellationHandler {
-            try await waiter.value()
-        } onCancel: {
-            bridge.cancel()
-            waiter.finish(.failure(MusicServiceError.cancelled))
-        }
-        try check(own)
+extension MusicQueueService {
+    private func waitForSimilarRestoration(_ task: Task<MusicServiceError?, Error>) async throws -> MusicServiceError? {
+        let softFailure = try await task.value
+        try check()
         return softFailure
     }
 
@@ -31,7 +17,7 @@ extension NativeMusicService {
             return
         }
         if let activeTask = similarMode.restorationTask {
-            let softFailure = try await waitForSimilarRestoration(activeTask, own: epoch)
+            let softFailure = try await waitForSimilarRestoration(activeTask)
             if force, let softFailure { throw softFailure }
             return
         }
@@ -47,19 +33,18 @@ extension NativeMusicService {
         }
         let d = try read()
         guard let saved = d.queue.similar else { similarMode.restorationState = .restored; return }
-        let restoration = UUID(), own = epoch
+        let restoration = UUID()
         similarMode.restoring = restoration
         let task = Task<MusicServiceError?, Error> { [self] in
-            try await self.runSimilarRestoration(id: restoration, saved: saved, own: own)
+            try await self.runSimilarRestoration(id: restoration, saved: saved)
         }
         similarMode.restorationTask = task
-        let softFailure = try await waitForSimilarRestoration(task, own: own)
+        let softFailure = try await waitForSimilarRestoration(task)
         if force, let softFailure { throw softFailure }
     }
 
-    private func runSimilarRestoration(id restoration: UUID, saved: MusicQueueSimilarState, own: UUID) async throws -> MusicServiceError? {
+    private func runSimilarRestoration(id restoration: UUID, saved: MusicQueueSimilarState) async throws -> MusicServiceError? {
         defer {
-            similarMode.deadlines.removeValue(forKey: restoration)
             if similarMode.restoring == restoration {
                 similarMode.restoring = nil
                 similarMode.restorationTask = nil
@@ -74,7 +59,7 @@ extension NativeMusicService {
             let lease = try await openSimilarLease(provider: provider, workID: restoration)
             acquired = lease
             let scope = try await similarWork(restoration) { try await self.similarScope(lease) }
-            try await checkSimilarLease(lease); try check(own); try lease.authorization.check()
+            try await checkSimilarLease(lease); try check(); try lease.authorization.check()
             let current = try read()
             try musicRequire(similarMode.restoring == restoration &&
                 current.queue.similar == saved, .targetChanged)
@@ -113,7 +98,7 @@ extension NativeMusicService {
         } catch {
             if let acquired { releaseSimilarLease(acquired) }
             let failure = MusicServiceError.sanitized(error)
-            try check(own)
+            try check()
             guard similarMode.restoring == restoration else { throw MusicServiceError.cancelled }
             if failure.isAuthenticationFailure || [.staleAccess, .notFound].contains(failure) {
                 if saved.returnQueue == nil {

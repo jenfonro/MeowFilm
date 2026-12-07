@@ -2,7 +2,7 @@
 import Foundation
 import MeowMusicPlatform
 
-extension NativeMusicService {
+extension MusicCollectionService {
     func syncMergeSubscriptions(_ round: inout MusicNativeSyncRound) throws {
         var references = round.library.networkReferences
         for selection in round.request.selections where selection.playlists {

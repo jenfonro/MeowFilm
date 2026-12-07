@@ -1,3 +1,4 @@
+import MeowMusicPlatform
 import CryptoKit
 import Foundation
 import MeowStorage

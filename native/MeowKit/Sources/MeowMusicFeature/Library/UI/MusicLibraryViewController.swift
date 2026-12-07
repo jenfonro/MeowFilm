@@ -1,4 +1,7 @@
 #if os(iOS)
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
 import UIKit
 import MeowDebug
 import MeowUI
@@ -12,9 +15,9 @@ public final class MusicLibraryViewController: MusicPageViewController, UICollec
     private lazy var collection = UICollectionView(frame: .zero, collectionViewLayout: UICollectionViewFlowLayout())
     private lazy var heartbeat = MusicLibraryHeartbeatButton { [weak self] in
         guard let self, self.isPageActive else { return }
-        let account = self.model.searchAccessGeneration
+
         self.runPageTask { [weak self] in
-            guard let self, self.model.searchAccessGeneration == account else { return }
+            guard let self, !self.model.isClosed else { return }
             await self.model.startHeartbeat()
         }
     }
@@ -23,14 +26,14 @@ public final class MusicLibraryViewController: MusicPageViewController, UICollec
     private let emptyLabel = UILabel()
     private let loadingIndicator = UIActivityIndicatorView(style: .medium)
     private var activated = false
-    private var request = UUID()
+    private var request: [MusicAccountPlatform: MusicAccountSnapshot] { model.accountSnapshots }
     var loading = false
     var loadError: String?
     private var renderedPlaylistAppearance: MusicPlaylistAppearance?
     public override var usesPageHeader: Bool { false }
-    public init(model: MusicViewModel, appearance: MusicAppearancePreferencesStore, router: any MusicUIRouting) {
+    public init(model: MusicViewModel, appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding, router: any MusicUIRouting) {
         self.model = model; self.router = router
-        super.init(appearance: appearance)
+        super.init(appearance: appearance, themeProvider: themeProvider)
     }
     public override func viewDidLoad() {
         super.viewDidLoad()
@@ -77,8 +80,8 @@ public final class MusicLibraryViewController: MusicPageViewController, UICollec
         ])
         emptyLabel.textAlignment = .center
         loadingIndicator.hidesWhenStopped = true
-        observe(model.libraryChanges, whenVisible: true) { [weak self] in self?.render() }
-        observe(model.playbackChanges, whenVisible: true) { [weak self] in self?.renderHeartbeat() }
+        observeDistinct(model.libraryState.$collections.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(model.playbackState.$transport.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderHeartbeat() }
         observeDistinct(appearance.$preferences.map(\.playlistView).dropFirst().eraseToAnyPublisher(), immediateOnMain: false, whenVisible: true) {
             [weak self] _ in
             self?.updatePlaylistLayout()
@@ -89,24 +92,15 @@ public final class MusicLibraryViewController: MusicPageViewController, UICollec
         reconcileAccess()
     }
     public override func pageDidBecomeInactive() {
-        request = UUID()
-        cancelVisibleArtworkLoads()
     }
     public override func pageDidBecomeHidden() {
         collection.refreshControl?.endRefreshing()
-        cancelVisibleArtworkLoads()
     }
     public override func pageDidBecomeVisible() {
         renderState()
-        for cell in collection.visibleCells.compactMap({ $0 as? MusicLibraryCell }) {
-            cell.resumePendingArtworkLoad()
-        }
         model.artworkImages.retryFailedVisible()
     }
     private func cancelVisibleArtworkLoads() {
-        for cell in collection.visibleCells.compactMap({ $0 as? MusicLibraryCell }) {
-            cell.cancelPendingArtworkLoad()
-        }
     }
     public override func applyTheme() {
         super.applyTheme()
@@ -143,11 +137,6 @@ public final class MusicLibraryViewController: MusicPageViewController, UICollec
     }
     public func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell,
                                forItemAt indexPath: IndexPath) {
-        if isPageVisible { (cell as? MusicLibraryCell)?.resumePendingArtworkLoad() }
-    }
-    public func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell,
-                               forItemAt indexPath: IndexPath) {
-        (cell as? MusicLibraryCell)?.cancelPendingArtworkLoad()
     }
     public func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout,
                                sizeForItemAt indexPath: IndexPath) -> CGSize {
@@ -235,8 +224,8 @@ public final class MusicLibraryViewController: MusicPageViewController, UICollec
             left.1.minY == right.1.minY ? left.1.minX < right.1.minX : left.1.minY < right.1.minY
         }
         let relativeY = anchor.map { $0.1.minY - collection.contentOffset.y }
-        collection.collectionViewLayout.invalidateLayout()
-        collection.layoutIfNeeded()
+
+
         if let anchor, let relativeY, let frame = collection.layoutAttributesForItem(at: anchor.0)?.frame {
             let top = -collection.adjustedContentInset.top
             let bottom = max(top, collection.contentSize.height - collection.bounds.height + collection.adjustedContentInset.bottom)
@@ -249,14 +238,14 @@ public final class MusicLibraryViewController: MusicPageViewController, UICollec
     private func reconcileAccess() {
         guard isPageActive else { return }
         guard !model.isClosed else {
-            activated = false; request = UUID(); loading = false; loadError = nil
+            activated = false; loading = false; loadError = nil
             collection.refreshControl?.endRefreshing()
             render()
             return
         }
         guard !activated else { return }
         activated = true
-        request = UUID(); loading = false; loadError = nil
+        loading = false; loadError = nil
         collection.refreshControl?.endRefreshing()
         render()
         if !model.hasLoadedLibrary, !model.isLoading { loadLibrary(refresh: false) }
@@ -268,8 +257,8 @@ public final class MusicLibraryViewController: MusicPageViewController, UICollec
             return
         }
         if refresh { model.artworkImages.retryFailedVisible() }
-        let own = UUID()
-        request = own; loading = true; loadError = nil
+        let own = request
+        loading = true; loadError = nil
         clearErrorSource("library")
         renderState()
         DebugRuntime.log(.musicLibrary, sub: "library", event: "load.start", level: .debug, data: .object([
@@ -365,16 +354,11 @@ private final class MusicLibraryCell: UICollectionViewCell, PageThemeable {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func prepareForReuse() {
         super.prepareForReuse()
-        artwork.cancelPendingArtworkLoad()
+
         placeholderIcon.isHidden = true
     }
-    func cancelPendingArtworkLoad() {
-        artwork.cancelPendingArtworkLoad()
-    }
-    func resumePendingArtworkLoad() {
-        artwork.resumePendingLoadIfNeeded()
-        placeholderIcon.isHidden = artwork.image != nil
-    }
+
+
     func configure(_ item: MusicCollection, grid: Bool, theme: PageTheme, images: MusicArtworkImages) {
         self.grid = grid
         placeholderIcon.image = item.kind == "favorites"

@@ -19,7 +19,7 @@ iOS 原生客户端、Windows 原生客户端及同一 App 内的 Node 运行器
 - 固定输出六份独立产物（并同步两份 iOS 镜像）：
   - `packages/storage/generated/schema-data-standalone.sql`（44 表 / 13 索引）、`schema-cache-standalone.sql`（5 表 / 3 索引）（`core + runtime`）：独立 Node 运行器与验收工具使用。
   - `packages/storage/generated/schema-data-windows.sql`（125 表 / 56 索引）、`schema-cache-windows.sql`（28 表 / 24 索引）（`core + runtime + shared + music + windows`）：Windows 原生客户端嵌入资源与 Windows Node 运行器校验使用，不得包含任何 `ios_*` 表。
-  - `packages/storage/generated/schema-data-ios.sql`（123 表 / 54 索引）、`schema-cache-ios.sql`（26 表 / 13 索引）（`core + runtime + shared + music + ios`，同步镜像至 `native/MeowKit/Sources/MeowStorage/Resources/storage-data-schema.sql` 与 `storage-cache-schema.sql`）：iOS 原生客户端与 iOS Node 运行器校验使用，不得包含任何 `windows_*` 表。
+  - `packages/storage/generated/schema-data-ios.sql`（122 表 / 54 索引）、`schema-cache-ios.sql`（26 表 / 13 索引）（`core + runtime + shared + music + ios`，同步镜像至 `native/MeowKit/Sources/MeowStorage/Resources/storage-data-schema.sql` 与 `storage-cache-schema.sql`）：iOS 原生客户端与 iOS Node 运行器校验使用，不得包含任何 `windows_*` 表。
 - `@meowfilm/storage`（目录按职责分为 `packages/storage/src/{engine,schema,query,values}/`）由运行器装配根调用 `createStorageHost({ driver, initialize, target, observer })` 构造宿主（`target` 为 `standalone | windows | ios`，schema SQL 缓存归宿主实例），宿主按 `openDatabase(dataRoot, { role: 'data' | 'cache' })` 分别打开与校验双库，`close()` 等待全部连接排空；运行时业务模块由装配根显式注入 `openDatabase` 函数给各自构造入口。任一库的根 schema identity（`application_id`、`user_version = 1` 与 `storage_identity.schema_hash`）不匹配即启动失败，不执行数据库升级。
 
 ## 存储格式与边界

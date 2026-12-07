@@ -1,7 +1,7 @@
 import Foundation
 import MeowMusicPlatform
 
-extension NativeMusicService {
+extension MusicSourceDiscoveryDomain {
     func sourceDiscoveryQuery(_ song: MusicSongRecord) -> String { song.title + " " + song.artist }
     func beginSourceDiscoveryObservation(platform: String, query: String, page: Int = 1, limit: Int = 30,
         context: String = "public", scope: MusicSearchObservation.Scope = .recording) -> MusicSearchObservation {
@@ -13,38 +13,18 @@ extension NativeMusicService {
     func finishSourceDiscoveryObservation(_ request: MusicSearchObservation, failure: MusicServiceError? = nil) -> MusicSearchObservation {
         request.result(failure == nil ? .incomplete : .failed, checkedAt: now().timeIntervalSince1970 * 1000, failure: failure)
     }
-    func sharedSongMetadata(_ song: MusicSongRecord) async throws -> MusicSongRecord { try await sharedSongMetadata([song])[0] }
-    func sharedSongMetadata(_ songs: [MusicSongRecord]) async throws -> [MusicSongRecord] { try adoptSongs(songs) }
-    func currentSongMetadata(_ song: MusicSongRecord) throws -> MusicSongRecord { try repositorySong(song.songID, read()) }
-    func projectSongMetadata(_ songs: [MusicSongRecord]) async throws -> [MusicSongRecord] {
-        let state = try read()
-        return try songs.map { try repositorySong($0.songID, state) }
-    }
-    func metadataPage(_ value: MusicNativeTrackPage) async throws -> MusicBrowsePage {
-        let candidates = value.items.map { try? MusicModel.normalize($0) }
-        let songs = try adoptSongs(candidates.compactMap { $0 }, authoritative: true)
-        return .init(items: try displayTracks(value.items, candidates: candidates, songs: songs),
-            cursor: value.cursor, dailyStyle: value.dailyStyle)
-    }
-    func displayTracks(_ tracks: [MusicNativeTrackData], candidates: [MusicSongRecord?], songs: [MusicSongRecord]) throws -> [MusicRemoteTrack] {
-        var adopted = songs.makeIterator()
-        return try zip(tracks, candidates).map { track, candidate in
-            guard candidate != nil, let song = adopted.next() else { return MusicModel.displayTrack(track) }
-            return try repositoryTrack(song, occurrence: UUID().uuidString, sourcePosition: track.sourcePosition)
-        }
-    }
     func searchObservationIsDedicated(_ observation: MusicSearchObservation, song: MusicSongRecord) -> Bool {
         observation.scope == .recording || observation.page == 1 &&
             MusicRecordingIdentity.normalize(observation.query) == MusicRecordingIdentity.normalize(sourceDiscoveryQuery(song))
     }
     @discardableResult
     func recordSearchPage(_ page: MusicNativeTrackPage, observation: MusicSearchObservation) async throws -> [MusicSongRecord] {
-        let own = epoch
-        let rows = page.items.compactMap { try? MusicModel.normalize($0) }
+
+        let rows = try page.items.map { try MusicModel.normalize($0) }
         // A single snapshot keeps row decisions together; no await intervenes
         // between the final owner read and applying the complete page.
         let checks = await sourceDiscovery.entries()
-        try check(own)
+        try check()
         let songs = try adoptSearchSongs(rows, observation: observation, checks: checks)
         let found = Set(songs.map(\.songID))
         let state = try read()
@@ -56,7 +36,7 @@ extension NativeMusicService {
             noteSourceObservation(observation, songID: id)
             await sourceDiscovery.observe(songID: id, observation: observation.result(.incomplete,
                 scope: searchObservationIsDedicated(observation, song: song) ? .recording : .page), sourceKeys: keys)
-            try check(own)
+            try check()
         }
         scheduleSourceDiscoveryPersist()
         return songs
@@ -83,23 +63,23 @@ extension NativeMusicService {
         sourceDiscoveryLatest[songID, default: [:]][observation.platform] = observation
     }
     func recordSearchFailure(_ request: MusicSearchObservation, failure: MusicServiceError) async {
-        guard !Task.isCancelled, ![.cancelled, .closed, .accessUnavailable, .staleAccess].contains(failure),
+        guard ![.cancelled, .closed, .accessUnavailable, .staleAccess].contains(failure),
               let state = try? read() else { return }
-        let own = epoch, observation = finishSourceDiscoveryObservation(request, failure: failure)
+        let observation = finishSourceDiscoveryObservation(request, failure: failure)
         guard let ids = try? state.songRows.querySongIDs(query: MusicRecordingIdentity.normalize(observation.query)) else { return }
         for id in ids {
             guard let song = try? state.song(id), searchObservationIsDedicated(observation, song: song) else { continue }
             noteSourceObservation(observation, songID: song.songID)
             await sourceDiscovery.observe(songID: song.songID, observation: observation.result(.failed, scope: .recording, failure: failure), sourceKeys: [])
-            if (try? check(own)) == nil { return }
+            if (try? check()) == nil { return }
         }
         scheduleSourceDiscoveryPersist()
     }
 }
 
-extension NativeMusicService {
-    public func observeSearchPages(_ pages: [MusicSearchPage], references: [MusicReference]) async throws {
-        let own = epoch, state = try read()
+extension MusicSourceDiscoveryDomain {
+    func recordObservedSearchPages(_ pages: [MusicSearchPage], references: [MusicReference]) async throws {
+        let state = try read()
         let songs = try references.map { try song($0, state) }
         for page in pages {
             guard let observation = page.observation else { continue }
@@ -109,7 +89,7 @@ extension NativeMusicService {
                 let keys = found.contains(id) ? target.sources.filter { $0.platform == page.platform }.map(\.sourceKey) : []
                 noteSourceObservation(observation, songID: id)
                 await sourceDiscovery.observe(songID: id, observation: observation.result(.incomplete, scope: .recording), sourceKeys: keys)
-                try check(own)
+                try check()
             }
         }
         scheduleSourceDiscoveryPersist()

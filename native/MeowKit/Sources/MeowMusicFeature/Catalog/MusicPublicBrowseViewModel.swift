@@ -1,3 +1,7 @@
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
+import MeowUI
 import Foundation
 import Combine
 import MeowDebug
@@ -27,28 +31,163 @@ public enum MusicPublicBrowseRequest: Sendable, Hashable {
 
 /// Owns page tasks only, not a library, account session, source selection or player.
 @MainActor public final class MusicPublicBrowseViewModel: ObservableObject {
-    @Published public internal(set) var sections: [MusicPublicBrowseSection] = []
-    @Published public internal(set) var filters: [MusicPublicBrowseFilter] = []
-    @Published public internal(set) var selectedFilter = ""
-    @Published public internal(set) var collection: MusicPublicBrowseCollection?
-    @Published public internal(set) var total: Int?
-    @Published public internal(set) var isLoading = false
-    @Published public internal(set) var isActing = false
-    @Published public internal(set) var error: MusicServiceError?
-    @Published public internal(set) var errorDiagnosticID: String?
-    @Published public internal(set) var sectionDiagnosticIDs: [String: String] = [:]
-    @Published public internal(set) var notice: String?
-    @Published public internal(set) var actionError: MusicServiceError?
-    @Published public internal(set) var actionDiagnosticID: String?
-    @Published public internal(set) var actionOperation = "歌单操作"
-    @Published public internal(set) var requiresExplicitNext = false
-    @Published public internal(set) var usesPageNavigation = false
-    @Published public internal(set) var loaded = false
-    @Published public internal(set) var contentIsCurrent = false
-    @Published public internal(set) var pageNumber = 1
-    @Published public internal(set) var nextCursor: String?
-    @Published public internal(set) var remoteSource: MusicRemoteQueueSource?
-    @Published public internal(set) var dailyStyle: MusicDailyStyleSelection?
+    public struct ContentState: Equatable {
+        public var sections: [MusicPublicBrowseSection] = []
+        public var filters: [MusicPublicBrowseFilter] = []
+        public var collection: MusicPublicBrowseCollection? = nil
+        public var total: Int? = nil
+        public static func == (lhs: Self, rhs: Self) -> Bool {
+            (lhs.sections.count == rhs.sections.count && zip(lhs.sections, rhs.sections).allSatisfy { a, b in a.id == b.id && a.title == b.title && a.items == b.items && a.layout == b.layout && a.avatars == b.avatars && a.channel == b.channel && a.filters == b.filters && a.selectedFilter == b.selectedFilter && a.error == b.error && a.tabs.map(\.id) == b.tabs.map(\.id) && a.tabs.map(\.title) == b.tabs.map(\.title) && a.tabs.map(\.items) == b.tabs.map(\.items) && a.selectedTab == b.selectedTab }) &&
+            (lhs.filters == rhs.filters) &&
+            (lhs.collection == rhs.collection) &&
+            (lhs.total == rhs.total)
+        }
+    }
+    @Published public private(set) var contentState = ContentState()
+    public struct SelectionState: Equatable {
+        public var selectedFilter: String = ""
+        public var requiresExplicitNext: Bool = false
+        public var usesPageNavigation: Bool = false
+        public var pageNumber: Int = 1
+        public var nextCursor: String? = nil
+        public var remoteSource: MusicRemoteQueueSource? = nil
+        public var dailyStyle: MusicDailyStyleSelection? = nil
+        public var request: MusicPublicBrowseRequest = .discovery(.home)
+        public var previewResetRevision: Int = 0
+        public static func == (lhs: Self, rhs: Self) -> Bool {
+            (lhs.selectedFilter == rhs.selectedFilter) &&
+            (lhs.requiresExplicitNext == rhs.requiresExplicitNext) &&
+            (lhs.usesPageNavigation == rhs.usesPageNavigation) &&
+            (lhs.pageNumber == rhs.pageNumber) &&
+            (lhs.nextCursor == rhs.nextCursor) &&
+            (lhs.remoteSource?.id == rhs.remoteSource?.id) &&
+            (lhs.dailyStyle == rhs.dailyStyle) &&
+            (lhs.request == rhs.request) &&
+            (lhs.previewResetRevision == rhs.previewResetRevision)
+        }
+    }
+    @Published public private(set) var selectionState = SelectionState()
+    public struct ActivityState: Equatable {
+        public var isLoading: Bool = false
+        public var isActing: Bool = false
+        public var loaded: Bool = false
+        public var contentIsCurrent: Bool = false
+        public static func == (lhs: Self, rhs: Self) -> Bool {
+            (lhs.isLoading == rhs.isLoading) &&
+            (lhs.isActing == rhs.isActing) &&
+            (lhs.loaded == rhs.loaded) &&
+            (lhs.contentIsCurrent == rhs.contentIsCurrent)
+        }
+    }
+    @Published public private(set) var activityState = ActivityState()
+    public struct FeedbackState: Equatable {
+        public var error: MusicServiceError? = nil
+        public var errorDiagnosticID: String? = nil
+        public var sectionDiagnosticIDs: [String: String] = [:]
+        public var notice: String? = nil
+        public var actionError: MusicServiceError? = nil
+        public var actionDiagnosticID: String? = nil
+        public var actionOperation: String = "歌单操作"
+        public static func == (lhs: Self, rhs: Self) -> Bool {
+            (lhs.error == rhs.error) &&
+            (lhs.errorDiagnosticID == rhs.errorDiagnosticID) &&
+            (lhs.sectionDiagnosticIDs == rhs.sectionDiagnosticIDs) &&
+            (lhs.notice == rhs.notice) &&
+            (lhs.actionError == rhs.actionError) &&
+            (lhs.actionDiagnosticID == rhs.actionDiagnosticID) &&
+            (lhs.actionOperation == rhs.actionOperation)
+        }
+    }
+    @Published public private(set) var feedbackState = FeedbackState()
+
+    public internal(set) var sections: [MusicPublicBrowseSection] {
+        get { contentState.sections }
+        set { contentState.sections = newValue }
+    }
+    public internal(set) var filters: [MusicPublicBrowseFilter] {
+        get { contentState.filters }
+        set { contentState.filters = newValue }
+    }
+    public internal(set) var selectedFilter: String {
+        get { selectionState.selectedFilter }
+        set { selectionState.selectedFilter = newValue }
+    }
+    public internal(set) var collection: MusicPublicBrowseCollection? {
+        get { contentState.collection }
+        set { contentState.collection = newValue }
+    }
+    public internal(set) var total: Int? {
+        get { contentState.total }
+        set { contentState.total = newValue }
+    }
+    public internal(set) var isLoading: Bool {
+        get { activityState.isLoading }
+        set { activityState.isLoading = newValue }
+    }
+    public internal(set) var isActing: Bool {
+        get { activityState.isActing }
+        set { activityState.isActing = newValue }
+    }
+    public internal(set) var error: MusicServiceError? {
+        get { feedbackState.error }
+        set { feedbackState.error = newValue }
+    }
+    public internal(set) var errorDiagnosticID: String? {
+        get { feedbackState.errorDiagnosticID }
+        set { feedbackState.errorDiagnosticID = newValue }
+    }
+    public internal(set) var sectionDiagnosticIDs: [String: String] {
+        get { feedbackState.sectionDiagnosticIDs }
+        set { feedbackState.sectionDiagnosticIDs = newValue }
+    }
+    public internal(set) var notice: String? {
+        get { feedbackState.notice }
+        set { feedbackState.notice = newValue }
+    }
+    public internal(set) var actionError: MusicServiceError? {
+        get { feedbackState.actionError }
+        set { feedbackState.actionError = newValue }
+    }
+    public internal(set) var actionDiagnosticID: String? {
+        get { feedbackState.actionDiagnosticID }
+        set { feedbackState.actionDiagnosticID = newValue }
+    }
+    public internal(set) var actionOperation: String {
+        get { feedbackState.actionOperation }
+        set { feedbackState.actionOperation = newValue }
+    }
+    public internal(set) var requiresExplicitNext: Bool {
+        get { selectionState.requiresExplicitNext }
+        set { selectionState.requiresExplicitNext = newValue }
+    }
+    public internal(set) var usesPageNavigation: Bool {
+        get { selectionState.usesPageNavigation }
+        set { selectionState.usesPageNavigation = newValue }
+    }
+    public internal(set) var loaded: Bool {
+        get { activityState.loaded }
+        set { activityState.loaded = newValue }
+    }
+    public internal(set) var contentIsCurrent: Bool {
+        get { activityState.contentIsCurrent }
+        set { activityState.contentIsCurrent = newValue }
+    }
+    public internal(set) var pageNumber: Int {
+        get { selectionState.pageNumber }
+        set { selectionState.pageNumber = newValue }
+    }
+    public internal(set) var nextCursor: String? {
+        get { selectionState.nextCursor }
+        set { selectionState.nextCursor = newValue }
+    }
+    public internal(set) var remoteSource: MusicRemoteQueueSource? {
+        get { selectionState.remoteSource }
+        set { selectionState.remoteSource = newValue }
+    }
+    public internal(set) var dailyStyle: MusicDailyStyleSelection? {
+        get { selectionState.dailyStyle }
+        set { selectionState.dailyStyle = newValue }
+    }
     /// Offset of the first displayed song in the source snapshot. Account
     /// pages are not necessarily 30 rows; never infer this from pageNumber.
     public internal(set) var trackOffset = 0
@@ -83,10 +222,16 @@ public enum MusicPublicBrowseRequest: Sendable, Hashable {
         return !Calendar.current.isDate(contentDay, inSameDayAs: Date())
     }
 
-    let service: NativeMusicService
-    @Published public internal(set) var request: MusicPublicBrowseRequest
-    @Published var previewResetRevision = 0
-    var pageEpoch = UUID(), actionEpoch = UUID(), loadEpoch = UUID()
+    let service: MusicHomeCatalogService
+    let queueService: MusicQueueService
+    public internal(set) var request: MusicPublicBrowseRequest {
+        get { selectionState.request }
+        set { selectionState.request = newValue }
+    }
+    var previewResetRevision: Int {
+        get { selectionState.previewResetRevision }
+        set { selectionState.previewResetRevision = newValue }
+    }
     var homeNeedsRefresh = true
     var playlistNeedsRefresh = true
     var displayedHomeSource: MusicHomeSourceSelection?
@@ -95,7 +240,7 @@ public enum MusicPublicBrowseRequest: Sendable, Hashable {
     /// that are about to be replaced. This never gates user actions.
     var canLoadDisplayPreviews: Bool { !isHome || (!homeNeedsRefresh && !isLoading) }
     /// Module-local identity for page-owned presentations, never queue authority.
-    var actionPageID: UUID { pageEpoch }
+    var actionPageID: MusicPublicBrowseRequest { request }
     static let discoveryCacheTTL: TimeInterval = 3600
     var closed = false, visible = false, displayVisible = false
     var contentDay: Date?
@@ -134,19 +279,18 @@ public enum MusicPublicBrowseRequest: Sendable, Hashable {
     var failedRequest: MusicPublicBrowseRequest?
     var back: [String?] = []
     var loadedPages: [String: Loaded] = [:]
-    var homeTask: (id: UUID, work: Task<Void, Never>)?
+    var homeTask: Task<Void, Never>?
     var task: Task<Loaded, Error>?
     var tabTask: Task<[MusicPublicBrowseItem], Error>?
     var actionTask: Task<Void, Error>?
     var revocationTask: Task<Void, Never>?
     var songObservation: Task<Void, Never>?
-    var songProjectionID = UUID()
+    var songProjectionTask: Task<[String: MusicRemoteTrack], Error>?
     enum ArtworkReadState {
         case loading, settled(URL?), failed(MusicServiceError)
     }
     var artworkReads: [MusicPublicBrowseItem.CoverReference: ArtworkReadState] = [:]
     var artworkDemand: Set<MusicPublicBrowseItem.CoverReference> = []
-    var artworkEpoch = UUID()
     var artworkTask: Task<Void, Never>?
     weak var owner: MusicViewModel?
 
@@ -161,13 +305,13 @@ public enum MusicPublicBrowseRequest: Sendable, Hashable {
         var homeSource: MusicHomeSourceSelection?
     }
 
-    public init(service: NativeMusicService, request: MusicPublicBrowseRequest, owner: MusicViewModel? = nil) {
-        self.service = service; self.request = request; self.owner = owner
+    public init(service: MusicHomeCatalogService, queueService: MusicQueueService, request: MusicPublicBrowseRequest, owner: MusicViewModel? = nil) {
+        self.service = service; self.queueService = queueService; self.request = request; self.owner = owner
     }
 
     func remotePage(_ source: MusicRemoteQueueSource, cursor: String?) async throws -> MusicBrowsePage {
         if let owner { return try await owner.remoteQueuePage(source, cursor: cursor) }
-        let page = try await service.remoteQueuePage(source, cursor: cursor)
+        let page = try await queueService.remoteQueuePage(source, cursor: cursor)
         try source.authorization.check()
         return page
     }
@@ -235,7 +379,6 @@ public enum MusicPublicBrowseRequest: Sendable, Hashable {
     public func disappear() {
         visible = false; displayVisible = false
         songObservation?.cancel(); songObservation = nil
-        invalidate(clear: true)
     }
 
     func invalidateCachedDiscovery() {
@@ -247,10 +390,9 @@ public enum MusicPublicBrowseRequest: Sendable, Hashable {
     func invalidate(clear: Bool) {
         retireArtwork()
         previewResetRevision &+= 1
-        pageEpoch = UUID(); actionEpoch = UUID(); loadEpoch = UUID()
-        homeTask?.work.cancel(); homeTask = nil
-        task?.cancel(); task = nil; actionTask?.cancel(); actionTask = nil
-        tabTask?.cancel(); tabTask = nil
+        homeTask = nil
+        task = nil; actionTask = nil
+        tabTask = nil
         revocationTask?.cancel(); revocationTask = nil
         isLoading = false; isActing = false; error = nil; actionError = nil; notice = nil
         errorDiagnosticID = nil; actionDiagnosticID = nil
@@ -278,10 +420,9 @@ public enum MusicPublicBrowseRequest: Sendable, Hashable {
     func invalidateHomeRead() {
         retireArtwork()
         previewResetRevision &+= 1
-        loadEpoch = UUID()
-        homeTask?.work.cancel(); homeTask = nil
-        task?.cancel(); task = nil
-        tabTask?.cancel(); tabTask = nil
+        homeTask = nil
+        task = nil
+        tabTask = nil
         isLoading = false
         error = nil; errorDiagnosticID = nil
         failedPage = nil; failedRequest = nil
@@ -327,11 +468,6 @@ public enum MusicPublicBrowseRequest: Sendable, Hashable {
 
     deinit {
         songObservation?.cancel()
-        artworkTask?.cancel()
-        homeTask?.work.cancel()
-        task?.cancel()
-        tabTask?.cancel()
-        actionTask?.cancel()
         revocationTask?.cancel()
     }
 }

@@ -4,25 +4,25 @@
 
 ## 所有权与入口
 
-- `NativeMusicService` 统一持有队列 CAS、真实播放事件、FM、搜索候选、主动推荐／相似／心动会话和返回 checkpoint，没有第二个播放器或队列。
+- `MusicQueueService` 持有队列 CAS、真实播放事件、FM、搜索候选、主动推荐／相似／心动会话和返回 checkpoint，没有第二个播放器或队列。`MusicHomeCatalogService` 负责目录与预览，`MusicSongRepositoryService` 负责歌曲采用，`MusicSourceResolutionService` 负责实际选源，`MusicCollectionService` 负责收藏与同步，反馈派发归 `MusicPlaybackFeedbackDispatcher`。
 - `MusicSimilarModeServing` 提供 `.recommendations(occurrenceID:expectedRevision:)`、`.currentHeartbeat`、`.heartbeatSong(songID:)`、`.heartbeat`、`.songRoaming` 与 `.artistRoaming`。`MusicQueueRecommendationServing` 负责搜索单曲候选；`MusicFMPlaybackServing` 负责 FM 记忆、会话投影和续播开关。
 - `MusicSearchBatchPlaying.replaceSearchBatch` 只在直接播放一个搜索目标时写入 `sourceType=search-song` 和固定 `seedEntryId`；搜索批量播放、首页已展示列表及普通单曲不借队列长度取得搜索推荐身份。搜索“下一首播放”解析真实录音后走既有插队事务。
 - 入口资格读取仓库已有网易定位，不为菜单补搜。普通网络／本地歌单不据名称取得心动来源资格；当前 occurrence 和真实入口来源由原生区分，Node 负责实际喜欢歌单定位及请求，不验证旧完整成员快照。仅缺登录的有效入口由执行时统一提示登录。
-- `NativeMusicAccountService` 与平台适配器使用原始账号 lease，挂起前后校验账号、访问代次和授权，不刷新后换账号接着提交。FM 使用独立的当前首页 binding。
+- `MusicAccountContentPort` 经 `MusicAccountSessionService` 与平台适配器使用原始账号 lease，挂起前后校验账号、访问代次和授权，不刷新后换账号接着提交。FM 使用独立的当前首页 binding。
 
 ## UIKit
 
 `MusicPlaybackControlsView` 将来源模式与普通三方式合并到播放模式按钮，收藏左侧不再放独立 ∞ 或保留其占位。图标、菜单顺序、退出资格和续播互斥遵循共同契约；循环图形保留原造型并增加纵向弧度。顶部私人 FM 入口显示当前具体频道／场景，菜单不重复频道项。
 
-`MusicPlaybackControlsView`、`MusicPlayerContentModel`、队列页和更多菜单共用同一 `MusicViewModel`。模式回调绑定 occurrence、attempt、队列／设置 revision、账号、来源快照、命令代次及当前菜单状态；隐藏、布局切换或身份失效的旧菜单不能执行。队列页保留真实候选、分组、错误重试和适用的返回按钮，不提供独立续播控件。真实失败使用统一错误提醒并以 `errorID` 去重。
+`MusicPlaybackControlsView`、`MusicPlayerContentModel`、队列页和更多菜单消费同一播放会话投影；`MusicRecommendationCoordinator`、`MusicSourcePlaybackCoordinator` 与 `MeowPlayback.MusicPlaybackCoordinator` 分别承担推荐、选源和媒体播放协调。模式回调绑定 occurrence、attempt、队列／设置 revision、账号、来源快照、命令代次及当前菜单状态；隐藏、布局切换或身份失效的旧菜单不能执行。队列页保留真实候选、分组、错误重试和适用的返回按钮，不提供独立续播控件。真实失败使用统一错误提醒并以 `errorID` 去重。
 
-私人漫游选择页使用共享 `VerticalPageTransition(edge: .top)`；全屏播放器仍从底部进入。页头为当前频道名、15pt 常规字（Regular），背景使用 `MusicPlayerBackgroundView(.full)` 与播放器有效调色，贯穿全高，页头不叠加通用短渐变。主模式与场景卡片保留排列，显示边框和选中标记；旋转、交互取消、账号失效与关闭继续走既有页面生命周期。
+私人漫游选择页 `MusicFMSettingsViewController` 使用共享 `VerticalPageTransition(edge: .top)`；全屏播放器仍从底部进入。两者均接收唯一 `PageAppearanceStore` 提供的 `PageThemeProviding`，随系统深浅色动态刷新。页头为当前频道名、15pt 常规字（Regular），背景使用 `MusicPlayerBackgroundView(.full)` 与播放器有效调色，贯穿全高，页头不叠加通用短渐变。主模式与场景卡片保留排列，显示边框和选中标记；旋转、交互取消、账号失效与关闭继续走既有页面生命周期。播放器的星光材质和实例纹理缓存、seek 后歌词居中及临时歌曲持久化边界见[音乐能力](music.md#播放与音质)。
 
 ## FM 记忆与取数
 
 `MusicHomeAction.fmConfiguration` 去除展示用 entry／sourceName，保留真实 mode、subMode 或规则选择。首页默认 FM 动作先调用 `rememberedFM()`；显式频道选择直接使用所选配置。主模式与 32 项具有官方 `ruleId` 的有效场景由 `MusicFMModeChoice` 提供，保留官方 `FRANCH`、`PUNK` 等协议键。
 
-成功提交 FM 队列时，将规范化动作写入设备音乐文档 `playback.fmSelections[scope]`。登录 scope 为 `wy-fm:` 加真实网易 UID 的 SHA-256，游客使用独立 guest scope；不存凭据，不借短期账号 revision 作为跨重启身份。首次未保存使用 DEFAULT，存储或解码失败不冒充首次默认值。没有云同步。
+成功提交 FM 队列时，将规范化动作写入永久库 `ios_music_fm_selections`，按 scope 保存。登录 scope 为 `wy-fm:` 加真实网易 UID 的 SHA-256，游客使用独立 guest scope；不存凭据，不借短期账号 revision 作为跨重启身份。首次未保存使用 DEFAULT，存储或解码失败不冒充首次默认值。没有云同步。
 
 `MusicRemoteQueueSource.homeAction` 携带真实入口动作，包括 FM 配置、相似种子和日推分支。进入 FM 或切换 FM 频道／场景先取得新批，再创建新会话、替换队列并选择新批首项，由 owner 一致设置列表顺序和续播开启；漫游队列与活会话仅保留在当前运行内存、不落盘持久化，跨重启仅持久化 `playback.fmSelections` 选择参数。预览与首次进入共享共同 Node 运行器的 1 小时首批缓存并以首曲封面作为 `cover`（原生不再重复维护 `fmPreviews` 首批缓存），后续 `nextFMReferences` 携带当前队列 `unplaySongIds` 实时获取新随机批次并按已有录音去重。
 
@@ -54,7 +54,7 @@
 
 同来源同游标只保留一个在途请求。成功续批只追加，不抢当前；请求在途、失败或耗尽不阻塞既有队列循环。关闭续播保留候选、种子及迟到结果，但不自动并入；重新开启在真实播放边界消费缓冲批。页面关闭只退休显示读取，不撤销播放拥有的搜索候选。替换、清队、账号或访问撤销拒绝旧响应；物理 worker 仍追踪到 drain，取消 ACK 不冒充收尾。
 
-原列表来源、推荐 provider 和音频 provider 分离。`_recommendation` 是无凭据标签；只有活 lease 下实际入队且网易录音一致的 occurrence 才获得 `MusicPlaybackRecommendationProof`。`NativeMusicService` 的统一 occurrence map 在队列 CAS 后保留逐曲来源，队列移除后修剪，访问撤销／关闭时清除；新插入的同曲 occurrence 不继承旧 proof。
+原列表来源、推荐 provider 和音频 provider 分离。`_recommendation` 是无凭据标签；只有活 lease 下实际入队且网易录音一致的 occurrence 才获得 `MusicPlaybackRecommendationProof`。`MusicQueueService` 的统一 occurrence map 在队列 CAS 后保留逐曲来源，队列移除后修剪，访问撤销／关闭时清除；新插入的同曲 occurrence 不继承旧 proof。
 
 FM 首批、续取及关闭续播时缓冲的批次同时保留歌曲和逐曲 alg；补展示元数据不覆盖响应外层 alg。相似保留真实歌曲／艺人 seed IDs；心动保留真实喜欢歌单与本次实际 seed；单曲推荐保留原始 `algMap/sourceMap`。FM／相似／风格日推通过中性 `MusicPlaybackFeedbackOrigin` 传递真实动作与来源，不据接口名称猜造网易 wire source。搜索保留关键词，外平台歌单／专辑 ID 不作为网易集合 ID。新暴露的算法文本同样拒绝反射凭据。
 

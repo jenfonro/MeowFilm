@@ -5,7 +5,7 @@ import Foundation
 import MeowDebug
 import MeowMusicPlatform
 
-extension NativeMusicService {
+extension MusicCollectionService {
     func syncProtectPull(_ round: inout MusicNativeSyncRound) throws -> Bool {
         if round.request.confirmDestructive { return true }
         var blocked = false
@@ -275,7 +275,7 @@ extension NativeMusicService {
                     let observation = beginSourceDiscoveryObservation(platform: platform, query: query)
                     do {
                         let port = publicPlatforms
-                        let result = try await work {
+                        let result = try await requests.perform {
                             try await port.search(platform: platform, query: query, page: 1, limit: 30)
                         }
                         try await syncCurrent(round)

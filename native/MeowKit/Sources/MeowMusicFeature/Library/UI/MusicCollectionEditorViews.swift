@@ -1,4 +1,7 @@
 #if os(iOS)
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
 import UIKit
 import MeowUI
 
@@ -257,13 +260,6 @@ final class MusicCollectionEditorTrackCell: UITableViewCell {
         artwork.load(nil)
     }
 
-    func cancelPendingArtworkLoad() {
-        artwork.cancelPendingArtworkLoad()
-    }
-
-    func resumePendingArtworkLoad() {
-        artwork.resumePendingLoadIfNeeded()
-    }
 
     func configure(
         track: MusicRemoteTrack,

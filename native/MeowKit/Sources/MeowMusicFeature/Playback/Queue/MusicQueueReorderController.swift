@@ -1,4 +1,8 @@
 #if os(iOS)
+import MeowUI
+import MeowContracts
+import MeowMusicNativeService
+import MeowMusicPlatform
 import UIKit
 
 /// UIKit owns the lifted item, neighbour movement and edge autoscrolling.

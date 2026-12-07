@@ -1,4 +1,7 @@
 #if os(iOS)
+import MeowContracts
+import MeowMusicNativeService
+import MeowMusicPlatform
 import UIKit
 import MeowDebug
 import MeowUI
@@ -159,8 +162,7 @@ private final class MusicTimedLyricView: UIView {
     private var active = false
     private var playing = false
     private var rate: Double = 1
-    private nonisolated(unsafe) var boundaryWork: DispatchWorkItem?
-    private var clockGeneration: UInt = 0
+    private var boundaryTask: Task<Void, Never>?
     private var hasActiveSchedule = false
     private var maskNeedsDraw = true
     private var settledAtLineEnd = false
@@ -322,8 +324,8 @@ private final class MusicTimedLyricView: UIView {
         }
     }
 
-    nonisolated deinit {
-        boundaryWork?.cancel()
+    isolated deinit {
+        boundaryTask?.cancel()
     }
 
     func reset() {
@@ -347,20 +349,15 @@ private final class MusicTimedLyricView: UIView {
     }
 
     private func stopClock() {
-        clockGeneration &+= 1
-        boundaryWork?.cancel()
-        boundaryWork = nil
+        boundaryTask?.cancel()
+        boundaryTask = nil
         hasActiveSchedule = false
         maskLayer.removeAnimation(forKey: "lyric.word")
     }
 
     private var isDisplayed: Bool {
         guard window != nil else { return false }
-        var view: UIView? = self
-        while let current = view {
-            if current.isHidden { return false }
-            view = current.superview
-        }
+        guard !isHidden else { return false }
         return true
     }
 
@@ -436,15 +433,13 @@ private final class MusicTimedLyricView: UIView {
             maskLayer.add(animation, forKey: "lyric.word")
             DebugUIMetrics.shared.increment("lyric.animationCreates")
         }
-        let generation = clockGeneration
-        let work = DispatchWorkItem { [weak self] in
-            guard let self, self.clockGeneration == generation else { return }
+        hasActiveSchedule = true
+        boundaryTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(max(0, now + duration - CACurrentMediaTime()))) }
+            catch { return }
+            guard !Task.isCancelled, let self, self.active, self.playing, self.isDisplayed else { return }
             self.drawMask()
         }
-        boundaryWork = work
-        hasActiveSchedule = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, now + duration - CACurrentMediaTime()),
-                                       execute: work)
     }
 
     private func measureWords(line: MusicLyricLine, font: UIFont) {

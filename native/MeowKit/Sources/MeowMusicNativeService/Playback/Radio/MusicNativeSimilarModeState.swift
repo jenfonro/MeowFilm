@@ -14,7 +14,7 @@ enum MusicNativeSimilarLease: Sendable {
     }
 }
 
-// All mutable session/preview fields are confined to NativeMusicService's actor.
+// All mutable session/preview fields are confined to MusicQueueService's actor.
 final class MusicNativeSimilarPreview {
     let id = UUID()
     let seed: MusicSongRecord
@@ -23,7 +23,6 @@ final class MusicNativeSimilarPreview {
     let provider: MusicSimilarModeProvider
     var sourceIDs: [String]
     let revision: Int
-    let navigation: UUID
     var enterAfter = false
     var scope = ""
     var lease: MusicNativeSimilarLease?
@@ -37,9 +36,9 @@ final class MusicNativeSimilarPreview {
     var errorID: UUID?
     var task: Task<Void, Never>?
     init(seed: MusicSongRecord, entryID: String?, fromHome: Bool, provider: MusicSimilarModeProvider,
-         sourceIDs: [String], revision: Int, navigation: UUID) {
+         sourceIDs: [String], revision: Int) {
         self.seed = seed; self.entryID = entryID; self.fromHome = fromHome; self.provider = provider
-        self.sourceIDs = sourceIDs; self.revision = revision; self.navigation = navigation
+        self.sourceIDs = sourceIDs; self.revision = revision
     }
 }
 
@@ -114,8 +113,6 @@ struct MusicNativeSimilarRuntime {
     var active: MusicNativeSimilarSession?
     var preview: MusicNativeSimilarPreview?
     var queue: MusicNativeQueueRecommendations?
-    var navigation = UUID()
-    var modeSelection = UUID()
     var offlineSnapshotID = UUID()
     var restorationState: RestorationState = .pending
     var restoring: UUID?
@@ -123,8 +120,6 @@ struct MusicNativeSimilarRuntime {
     var playing: (attempt: String, occurrence: String)?
     var watchers: [UUID: Task<Void, Never>] = [:]
     var observers: [UUID: AsyncStream<Void>.Continuation] = [:]
-    var timedOut = Set<UUID>()
-    var deadlines: [UUID: UInt64] = [:]
     var retiring: [UUID: Task<Void, Never>] = [:]
     var workers: [UUID: Task<Void, Never>] = [:]
 }
@@ -148,7 +143,6 @@ final class MusicNativeQueueRecommendations {
     var attempted = Set<String>()
     var pending: Task<Void, Never>?
     var pendingID: UUID?
-    var pendingToken: UUID?
     var pendingTail: String?
     init(revision: Int, currentEntryID: String, seed: MusicSongRecord) {
         self.revision = revision; self.currentEntryID = currentEntryID

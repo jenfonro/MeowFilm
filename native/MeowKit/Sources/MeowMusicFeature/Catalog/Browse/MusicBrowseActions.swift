@@ -1,4 +1,7 @@
 #if os(iOS)
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
 import UIKit
 import MeowUI
 
@@ -93,7 +96,7 @@ extension MusicBrowseViewController {
         pageHeader.setTrailing([moreButton])
     }
 
-    func runMenuAction(pageID: UUID, _ action: @escaping @MainActor () async -> Void) {
+    func runMenuAction(pageID: MusicPublicBrowseRequest, _ action: @escaping @MainActor () async -> Void) {
         guard page?.actionPageID == pageID else { return }
         runPageTask { [weak self] in
             guard self?.page?.actionPageID == pageID else { return }
@@ -126,7 +129,7 @@ extension MusicBrowseViewController {
     func play(_ item: MusicPublicBrowseItem, section: MusicPublicBrowseSection,
                       startingAt selected: MusicRemoteTrack? = nil) {
         guard let page else { return }
-        let account = model.searchAccessGeneration
+
         let origin = PlaybackOrigin(page: page.actionPageID, section: section.id, item: item, preview: selected?.ref)
         perform(operation: "播放歌曲") { [weak self] in
             guard let self else { return }
@@ -157,18 +160,18 @@ extension MusicBrowseViewController {
                     }
                 case .collection(let value):
                     guard !self.model.isClosed else { throw MusicServiceError.closed }
-                    guard let service = self.model.service else { throw MusicServiceError.unavailable }
-                    let detail = MusicPublicBrowseViewModel(service: service, request: .detail(value), owner: self.model)
+                    guard let service = self.model.homeCatalogService, let queueService = self.model.queueService else { throw MusicServiceError.unavailable }
+                    let detail = MusicPublicBrowseViewModel(service: service, queueService: queueService, request: .detail(value), owner: self.model)
                     detail.appear()
                     defer { detail.disappear() }
                     await detail.loadIfNeeded()
                     let (source, _) = try await detail.playbackSource()
                     try await self.playSource(source, selected: selected)
                 case .action(let value):
-                    guard self.model.searchAccessGeneration == account else { throw MusicServiceError.cancelled }
+                    guard !self.model.isClosed else { throw MusicServiceError.cancelled }
                     do { try await self.model.playHomeAction(value, title: item.title) }
                     catch {
-                        guard self.model.searchAccessGeneration == account else { throw MusicServiceError.cancelled }
+                        guard !self.model.isClosed else { throw MusicServiceError.cancelled }
                         throw error
                     }
                 case .daily(let value):
@@ -225,7 +228,7 @@ extension MusicBrowseViewController {
     func showSources(_ track: MusicRemoteTrack) {
         guard let page, canPresentPageAlert else { return }
         let request = page.actionPageID
-        let sources = MusicSourcesViewController(model: model, tracks: [track], appearance: appearance,
+        let sources = MusicSourcesViewController(model: model, tracks: [track], appearance: appearance, themeProvider: themeProvider,
             originIsCurrent: { [weak page] in page?.actionPageID == request })
         presentPageSheet(sources)
     }

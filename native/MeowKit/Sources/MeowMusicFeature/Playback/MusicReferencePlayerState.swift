@@ -1,15 +1,35 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // iWebPlus b900c259: index.html full-player, player-layout.css, lyrics.js.
+import MeowUI
+import MeowContracts
+import MeowMusicNativeService
+import MeowMusicPlatform
 import Foundation
 
 /// A gesture/queued UI intent belongs to the displayed occurrence and attempt,
 /// not just a song ID (the same recording may occur twice in the queue).
-struct MusicReferencePlayerFence: Equatable, Sendable {
+struct MusicReferencePlayerFence: Hashable, Sendable {
     let occurrence: String?
     let attempt: UUID?
-    let access: UUID
+    let access: [MusicAccountPlatform: MusicAccountSnapshot]
     let queueRevision: Int
     let settingsRevision: Int
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(occurrence)
+        hasher.combine(attempt)
+        hasher.combine(queueRevision)
+        hasher.combine(settingsRevision)
+        for platform in MusicAccountPlatform.allCases {
+            if let snapshot = access[platform] {
+                hasher.combine(platform)
+                hasher.combine(snapshot.generation)
+                hasher.combine(snapshot.scope)
+                hasher.combine(snapshot.validatedAt)
+                hasher.combine(snapshot.userID)
+            }
+        }
+    }
 
     func admits(_ current: Self, permitted: Bool) -> Bool { permitted && self == current }
     static func ownsAttempt(active: UUID?, observed: UUID?, owner: String?) -> Bool {

@@ -2,48 +2,11 @@ import Foundation
 import MeowDebug
 import MeowStorage
 
-private final class PresentationCacheRevisions: @unchecked Sendable {
-    private let lock = NSLock()
-    private var lyric = UUID()
-    private var lyricClears = 0
-
-    var value: UUID { lock.withLock { lyric } }
-
-    func permits(_ expected: UUID) -> Bool {
-        lock.withLock { lyric == expected && lyricClears == 0 }
-    }
-
-    func perform(_ expected: UUID, _ operation: () throws -> Void) throws {
-        try lock.withLock {
-            guard !Task.isCancelled, lyric == expected, lyricClears == 0 else {
-                throw CancellationError()
-            }
-            try operation()
-        }
-    }
-
-    func beginClear() {
-        lock.withLock {
-            lyric = UUID()
-            lyricClears += 1
-        }
-    }
-
-    func endClear() {
-        lock.withLock {
-            lyricClears = max(0, lyricClears - 1)
-        }
-    }
-}
-
 /// Typed lyric lines/words cache in the evictable cache database (`cached_music_lyrics*`).
 /// Retains 30-day TTL and 1 MiB per-lyric entry cap.
 public actor MusicNativePresentationCache {
     public static let lifetime: TimeInterval = 30 * 86_400
     public static let maximumLyricBytes = 1024 * 1024
-
-    private nonisolated let revisions = PresentationCacheRevisions()
-    public nonisolated var lyricRevision: UUID { revisions.value }
 
     private let database: SQLiteDatabase
     private var closed = false
@@ -58,9 +21,7 @@ public actor MusicNativePresentationCache {
     }
 
     public func lyrics(songID: String, authorization: MusicQueueAuthorization) -> MusicLyricDisplaySnapshot? {
-        let expected = lyricRevision
-        guard !closed, !Task.isCancelled, authorization.isActive,
-              revisions.permits(expected) else { return nil }
+        guard !closed, !Task.isCancelled, authorization.isActive else { return nil }
         do {
             let value = try database.readSync { db in
                 try SQLiteDatabase.readSnapshot(db) { db -> MusicLyricDisplaySnapshot? in
@@ -105,7 +66,7 @@ public actor MusicNativePresentationCache {
                     return .init(songID: songID, sourceKey: sourceKey, lines: lines)
                 }
             }
-            return try authorization.perform { !Task.isCancelled && revisions.permits(expected) ? value : nil }
+            return try authorization.perform { !Task.isCancelled ? value : nil }
         } catch {
             if !(error is CancellationError) {
                 DebugRuntime.logError(.storage, sub: "music.presentationCache", event: "readLyrics.error", error: error)
@@ -115,8 +76,8 @@ public actor MusicNativePresentationCache {
     }
 
     public func storeLyrics(_ lines: [MusicLyricLine], sourceKey: String, songID: String,
-                            revision expected: UUID, authorization: MusicQueueAuthorization) {
-        guard !closed, !Task.isCancelled, revisions.permits(expected), authorization.isActive,
+                            authorization: MusicQueueAuthorization) {
+        guard !closed, !Task.isCancelled, authorization.isActive,
               !lines.isEmpty, Self.usableLyrics(lines) else { return }
         let bytes = lines.reduce(songID.utf8.count + sourceKey.utf8.count) {
             $0 + 96 + $1.text.utf8.count + $1.translation.utf8.count + $1.romanization.utf8.count +
@@ -126,10 +87,9 @@ public actor MusicNativePresentationCache {
 
         do {
             try database.writeSync { db in
-                guard revisions.permits(expected) else { throw CancellationError() }
                 let at = Date()
                 try SQLiteDatabase.transaction(db, commit: { action in
-                    try authorization.perform { try revisions.perform(expected, action) }
+                    try authorization.perform { try action() }
                 }) { db in
                     try db.execute("DELETE FROM cached_music_lyrics WHERE song_id=?", [.text(songID)])
                     try pruneInTransaction(db, at: at)
@@ -173,13 +133,13 @@ public actor MusicNativePresentationCache {
     public func played(songID: String, confirmedAt: Date) {
         guard !closed, !Task.isCancelled, confirmedAt.timeIntervalSince1970.isFinite,
               confirmedAt.timeIntervalSince1970 > 0 else { return }
-        let lyric = lyricRevision, oldest = Date().addingTimeInterval(-Self.lifetime)
+        let oldest = Date().addingTimeInterval(-Self.lifetime)
         let confirmedMs = SQLiteValue.epochMillis(confirmedAt)
         let oldestMs = SQLiteValue.epochMillis(oldest)
         do {
             try database.writeSync { db in
-                if revisions.permits(lyric) {
-                    try SQLiteDatabase.transaction(db, commit: { try revisions.perform(lyric, $0) }) { db in
+                if !closed {
+                    try SQLiteDatabase.transaction(db, commit: { try $0() }) { db in
                         try db.execute(
                             "UPDATE cached_music_lyrics SET updated_at_ms=? WHERE song_id=? AND updated_at_ms<? AND updated_at_ms>?",
                             [confirmedMs, .text(songID), confirmedMs, oldestMs]
@@ -194,10 +154,8 @@ public actor MusicNativePresentationCache {
         }
     }
 
-    public nonisolated func clear() async throws {
-        revisions.beginClear()
-        defer { revisions.endClear() }
-        try await removeCleared()
+    public func clear() throws {
+        try removeCleared()
     }
 
     private func removeCleared() throws {
@@ -256,7 +214,5 @@ public actor MusicNativePresentationCache {
 
     public func close() {
         closed = true
-        revisions.beginClear()
-        revisions.endClear()
     }
 }

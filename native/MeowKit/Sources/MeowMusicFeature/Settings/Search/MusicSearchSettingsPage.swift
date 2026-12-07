@@ -1,4 +1,7 @@
 #if os(iOS)
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
 import UIKit
 import Combine
 import MeowUI
@@ -14,6 +17,8 @@ enum MusicSearchSettingsKind: String, CaseIterable {
 final class MusicSearchSettingsState: ObservableObject {
     @Published private(set) var value: MusicSearchPreferences
     @Published private(set) var error: String?
+    weak var noticeHost: (any PageNoticeHost)?
+    var visible = false
     private let store: MusicSearchPreferencesStore
     private var subscriptions: Set<AnyCancellable> = []
 
@@ -36,14 +41,14 @@ final class MusicSearchSettingsState: ObservableObject {
         var value = store.preferences
         if kind == .songs { value.songs.platforms = platforms }
         else { value.playlists.platforms = platforms }
-        return await store.update(value)
+        return await save(value)
     }
 
     @discardableResult
     func setSearchPlaylists(_ enabled: Bool) async -> Bool {
         var value = store.preferences
         value.searchPlaylists = enabled
-        return await store.update(value)
+        return await save(value)
     }
 
     @discardableResult
@@ -52,7 +57,15 @@ final class MusicSearchSettingsState: ObservableObject {
         var value = store.preferences
         if kind == .songs { value.songs[keyPath: field] = number }
         else { value.playlists[keyPath: field] = number }
-        return await store.update(value)
+        return await save(value)
+    }
+
+    private func save(_ value: MusicSearchPreferences) async -> Bool {
+        let succeeded = await store.update(value)
+        let key = "music.settings.search"
+        if succeeded { noticeHost?.clearNotice(key: key) }
+        else if !visible, let message = store.persistenceError { noticeHost?.enqueueNotice(.init(key: key, text: message, persistent: true)) }
+        return succeeded
     }
 
     func reload() async {
@@ -68,10 +81,10 @@ final class MusicSearchSettingsViewController: SettingsListViewController {
     weak var platformWindow: MusicSearchPlatformsViewController?
     private var steppers: [String: MusicSearchStepperRowView] = [:]
 
-    init(appearance: MusicAppearancePreferencesStore, store: MusicSearchPreferencesStore) {
+    init(appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding, store: MusicSearchPreferencesStore) {
         self.appearance = appearance
         state = MusicSearchSettingsState(store: store)
-        super.init(themeProvider: appearance)
+        super.init(themeProvider: themeProvider)
         pageTitle = "搜索设置"
     }
 
@@ -88,7 +101,13 @@ final class MusicSearchSettingsViewController: SettingsListViewController {
 
     override func pageDidBecomeVisible() {
         super.pageDidBecomeVisible()
+        state.noticeHost = noticeHost; state.visible = true
         syncError()
+    }
+
+    override func pageDidBecomeHidden() {
+        super.pageDidBecomeHidden()
+        state.visible = false
     }
 
     private func syncError() {
@@ -99,6 +118,7 @@ final class MusicSearchSettingsViewController: SettingsListViewController {
         if let window = platformWindow {
             dismissPageModal(window, animated: false)
         }
+        state.visible = false
         super.pageDidBecomeInactive()
     }
 
@@ -112,7 +132,7 @@ final class MusicSearchSettingsViewController: SettingsListViewController {
                     accessory: .toggle(isOn: state.value.searchPlaylists, enabled: true) { [weak self] value in
                         guard let self else { return }
                         let state = self.state
-                        self.runPageTask(key: "searchPlaylists") { [weak self] in
+                        Task { [weak self] in
                             if !(await state.setSearchPlaylists(value)) {
                                 await state.reload()
                                 self?.render()
@@ -161,7 +181,7 @@ final class MusicSearchSettingsViewController: SettingsListViewController {
             let created = MusicSearchStepperRowView(title: title, identifier: id, maximum: maximum) { [weak self] next in
                 guard let self else { return }
                 let state = self.state
-                self.runPageTask(key: id) { [weak self] in
+                Task { [weak self] in
                     if !(await state.setAdvanced(kind, field: field, to: next)) {
                         await state.reload()
                         self?.render()
@@ -176,7 +196,7 @@ final class MusicSearchSettingsViewController: SettingsListViewController {
     }
 
     private func openPlatforms(_ kind: MusicSearchSettingsKind) {
-        let controller = MusicSearchPlatformsViewController(state: state, kind: kind, appearance: appearance)
+        let controller = MusicSearchPlatformsViewController(state: state, kind: kind, appearance: appearance, themeProvider: themeProvider)
         platformWindow = controller
         if !presentPageModal(controller) { platformWindow = nil }
     }

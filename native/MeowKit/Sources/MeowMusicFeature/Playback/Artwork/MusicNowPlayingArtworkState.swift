@@ -3,6 +3,9 @@
 // image, never initiate a second fetch for a palette. The native mount gate
 // obtains its cover ticket BEFORE AsyncImage exists. Request identity separates
 // old phases; preference changes re-sample the retained successful Image.
+import MeowContracts
+import MeowMusicNativeService
+import MeowMusicPlatform
 import Foundation
 import MeowUI
 #if os(iOS) || os(macOS)
@@ -26,115 +29,90 @@ struct MusicNowPlayingArtworkRequest: Hashable {
     }
 }
 
-/// Admission for the product's loaded image and foreground rendering, not an
-/// image loader/cache. System-image tickets outlive foreground render revisions.
-@MainActor final class MusicNowPlayingArtworkState: ObservableObject {
-    @Published private(set) var isReady = false
-    @Published private(set) var samplingRevision = UUID()
-    private(set) var artworkRevision = UUID()
-    private var active = false
+struct MusicSystemArtwork: Equatable {
+    let identity: MusicArtworkIdentity
+    let data: Data
+    func matches(_ track: MusicRemoteTrack) -> Bool {
+        identity.songKey == MusicAppearanceSongIdentity(track: track).stableKey
+    }
+}
+
+@MainActor final class MusicSystemArtworkState: ObservableObject {
+    @Published private(set) var displayedArtwork: MusicSystemArtwork?
+    @Published private(set) var systemArtworkTarget: MusicArtworkIdentity?
+    @Published private(set) var systemArtworkEnabled = true
+    private(set) var displayArtworkID: String?
+
+    func select(_ track: MusicRemoteTrack) {
+        let identity = MusicArtworkIdentity(songKey: MusicAppearanceSongIdentity(track: track).stableKey,
+                                           artworkID: track.artwork?.absoluteString ?? "")
+        if systemArtworkTarget != identity {
+            systemArtworkTarget = identity; displayArtworkID = identity.artworkID
+            displayedArtwork = nil
+        }
+        setEnabled(true)
+    }
+    func setEnabled(_ enabled: Bool) {
+        guard systemArtworkEnabled != enabled else { return }
+        systemArtworkEnabled = enabled
+        if !enabled { displayedArtwork = nil }
+    }
+    func accepts(_ identity: MusicArtworkIdentity) -> Bool {
+        systemArtworkEnabled && systemArtworkTarget == identity
+    }
+    func apply(_ data: Data, identity: MusicArtworkIdentity) -> Bool {
+        guard accepts(identity), !data.isEmpty else { return false }
+        let next = MusicSystemArtwork(identity: identity, data: data)
+        if displayedArtwork != next { displayedArtwork = next }
+        return true
+    }
+}
+
+@MainActor final class MusicNowPlayingArtworkState {
+    private(set) var isReady = false
+    private(set) var samplingRevision: MusicArtworkIdentity?
+    var artworkRevision: MusicArtworkIdentity? { identity }
     private var rendering = false
     private var sampled = false
     private var request: MusicNowPlayingArtworkRequest?
     private weak var appearance: MusicAppearancePreferencesStore?
-    private var ticket: MusicAppearanceCoverTicket?
-    private var displayTicket: MusicDisplayedArtworkTicket?
 
     @discardableResult func activate(_ request: MusicNowPlayingArtworkRequest,
-                                    appearance: MusicAppearancePreferencesStore?,
-                                    rendering: Bool = true) -> Bool {
-        guard !active || self.request != request || self.appearance !== appearance else { return false }
-        active = true; self.rendering = rendering; self.request = request; self.appearance = appearance
-        sampled = false; ticket = nil; samplingRevision = UUID(); artworkRevision = UUID()
-        appearance?.selectSong(request.identity) // Same identity is a store-level no-op.
-        refreshTicket()
-        refreshDisplayTicket()
-        isReady = true // Artwork may mount only after the preceding admission.
+                                    appearance: MusicAppearancePreferencesStore?, rendering: Bool = true) -> Bool {
+        guard self.request != request || self.appearance !== appearance || !isReady else { return false }
+        self.request = request; self.appearance = appearance; self.rendering = rendering
+        appearance?.selectSong(request.identity)
+        sampled = false; isReady = true; preferencesChanged()
         return true
     }
-
     func preferencesChanged() {
-        guard active else { return }
-        refreshTicket()
+        guard isReady, let request, let identity = request.identity else { samplingRevision = nil; return }
+        let next = appearance?.beginCover(for: identity, artworkID: request.artworkID)
+        if samplingRevision != next { sampled = false; samplingRevision = next }
     }
-
-    func becameActive() {
-        guard active else { return }
-        let suspended = !rendering
-        rendering = true
-        let needsArtwork = displayTicket.map {
-            appearance?.acceptsDisplayedArtwork($0) == true && appearance?.displayedArtwork?.ticket != $0
-        } ?? false
-        guard suspended || !sampled || needsArtwork else { return }
-        samplingRevision = UUID()
+    func becameActive() { rendering = true }
+    func suspendRendering() { rendering = false }
+    func artworkContextChanged() { preferencesChanged() }
+    func deactivate() { isReady = false; rendering = false; sampled = false; samplingRevision = nil; request = nil }
+    private var identity: MusicArtworkIdentity? {
+        guard let request, let identity = request.identity else { return nil }
+        return .init(songKey: identity.stableKey, artworkID: request.artworkID)
     }
-
-    func suspendRendering() {
-        guard active, rendering else { return }
-        rendering = false
-        // Background completion cannot commit even if its View captured an
-        // earlier scenePhase. The actual local state revokes that revision.
-        samplingRevision = UUID()
+    func needsArtwork(revision: MusicArtworkIdentity?) -> Bool {
+        guard isReady, let identity, let appearance else { return false }
+        return appearance.nowPlayingArtwork.accepts(identity) && appearance.nowPlayingArtwork.displayedArtwork?.identity != identity
     }
-    func artworkContextChanged() {
-        guard active else { return }
-        // New consumers capture this revision before reading. A callback from
-        // the preceding playback/account scope cannot acquire the new ticket.
-        refreshDisplayTicket()
-        samplingRevision = UUID(); artworkRevision = UUID()
+    func needsPalette(revision: MusicArtworkIdentity?) -> Bool {
+        isReady && rendering && !sampled && revision == samplingRevision && revision != nil
     }
-
-    func deactivate() {
-        active = false; rendering = false; ticket = nil; sampled = false; isReady = false
-        displayTicket = nil
-        samplingRevision = UUID(); artworkRevision = UUID()
-        // Do not cancel the shared store's cover: another visible surface may
-        // still own the same ticket. This view's callbacks are locally rejected.
-    }
-
-    func needsArtwork(revision: UUID) -> Bool {
-        guard active, isReady, revision == artworkRevision, let appearance, let displayTicket,
-              appearance.acceptsDisplayedArtwork(displayTicket) else { return false }
-        return appearance.displayedArtwork?.ticket != displayTicket
-    }
-    func needsPalette(revision: UUID) -> Bool {
-        guard active, rendering, isReady, !sampled, revision == samplingRevision, let appearance, let ticket else { return false }
-        return appearance.accepts(ticket)
-    }
-
-    @discardableResult func sample(revision: UUID, pixels: () -> [UInt8]?) -> Bool {
-        guard active, rendering, isReady, !sampled, revision == samplingRevision,
-              let appearance, let ticket, appearance.accepts(ticket) else { return false }
-        guard let rgba = pixels() else { return false }
-        // No async suspension occurs between admission, render and commit.
+    @discardableResult func sample(revision: MusicArtworkIdentity?, pixels: () -> [UInt8]?) -> Bool {
+        guard needsPalette(revision: revision), let revision, let rgba = pixels() else { return false }
         sampled = true
-        return appearance.applyCover(rgba: rgba, ticket: ticket)
+        return appearance?.applyCover(rgba: rgba, identity: revision) == true
     }
-
-    @discardableResult func captureArtwork(revision: UUID, encode: () -> Data?) -> Bool {
-        guard active, isReady, revision == artworkRevision,
-              let appearance, let displayTicket,
-              appearance.acceptsDisplayedArtwork(displayTicket) else { return false }
-        // Mini and full player share the same ticket/cache, including fixed
-        // palette mode. Do not re-encode on lyric/progress/preference updates.
-        if appearance.displayedArtwork?.ticket == displayTicket { return true }
-        guard let data = encode() else { return false }
-        return appearance.applyDisplayedArtwork(data, ticket: displayTicket)
-    }
-
-    private func refreshDisplayTicket() {
-        if let request, let identity = request.identity, request.url != nil {
-            displayTicket = appearance?.beginDisplayedArtwork(for: identity, artworkID: request.artworkID)
-        } else { displayTicket = nil }
-    }
-
-    private func refreshTicket() {
-        let next: MusicAppearanceCoverTicket?
-        if let request, let identity = request.identity, request.url != nil {
-            next = appearance?.beginCover(for: identity, artworkID: request.artworkID)
-        } else { next = nil }
-        guard ticket != next else { return }
-        ticket = next; sampled = false; samplingRevision = UUID()
+    @discardableResult func captureArtwork(revision: MusicArtworkIdentity?, encode: () -> Data?) -> Bool {
+        guard needsArtwork(revision: revision), let identity, let data = encode() else { return false }
+        return appearance?.nowPlayingArtwork.apply(data, identity: identity) == true
     }
 }
 #endif

@@ -19,41 +19,6 @@ public enum ContractError: Error, Equatable, LocalizedError {
     }
 }
 
-public struct SourceAddress: Codable, Hashable, Sendable {
-    public let installationID: UUID
-    public let siteKey: String
-    public init(installationID: UUID, siteKey: String) throws {
-        guard !siteKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw ContractError.invalidIdentifier
-        }
-        self.installationID = installationID
-        self.siteKey = siteKey
-    }
-    private enum CodingKeys: CodingKey { case installationID, siteKey }
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        try self.init(installationID: container.decode(UUID.self, forKey: .installationID),
-                      siteKey: container.decode(String.self, forKey: .siteKey))
-    }
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(installationID.uuidString.lowercased(), forKey: .installationID)
-        try container.encode(siteKey, forKey: .siteKey)
-    }
-    // A source key is an opaque protocol identifier, not display text. Swift's
-    // default String equality canonicalizes Unicode. Keep byte-distinct
-    // upstream keys distinct in native requests and account storage.
-    public static func == (lhs: SourceAddress, rhs: SourceAddress) -> Bool {
-        lhs.installationID == rhs.installationID && lhs.siteKey.utf8.elementsEqual(rhs.siteKey.utf8)
-    }
-    public func hash(into hasher: inout Hasher) {
-        hasher.combine(installationID)
-        hasher.combine(siteKey.utf8.count)
-        for byte in siteKey.utf8 { hasher.combine(byte) }
-    }
-}
-
-
 public struct PlaybackResource: Sendable, Equatable {
     public let id: String
     public let url: URL

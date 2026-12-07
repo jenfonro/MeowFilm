@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // iWebPlus b900c259: lyrics.js and player-layout.css.
+import MeowUI
+import MeowContracts
+import MeowMusicNativeService
+import MeowMusicPlatform
 import Foundation
 
 /// Like lyrics.js, scrolling previews a line indefinitely. No timeout seeks,
@@ -44,5 +48,6 @@ struct MusicReferenceLyricSelection: Equatable, Sendable {
         cancel()
         return true
     }
+    mutating func endInteraction(resumeAt: Date) { cancel() }
     mutating func cancel() { fence = nil; selected = nil; playbackLine = nil; isDragging = false }
 }

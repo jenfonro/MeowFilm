@@ -1,4 +1,7 @@
 #if os(iOS)
+import MeowContracts
+import MeowMusicNativeService
+import MeowMusicPlatform
 import UIKit
 import Combine
 import MeowUI
@@ -32,8 +35,8 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
     private let cardBackground: MusicPlayerBackgroundView
     private var morphAnimator: UIViewPropertyAnimator?
     private var titleTransition = MusicRecordTransition()
-    private var titleRecommendation: UUID?
-    private var titleNavigation: UUID?
+    private var titleRecommendation: MusicQueueAuthorization?
+    private var titleNavigation: Task<Void, Never>?
     private var titleSelectedRevision: Int?
     private var titleSwipeSize = CGSize.zero
     private var titleSwipeMoved = false
@@ -157,7 +160,7 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
                 previous: content.model.recordPreview(.previous), next: content.model.recordPreview(.next))
             guard titleTransition.begin(content.fence) else { return }
             titleSwipeSize = bounds.size
-            titleRecommendation = content.model.recommendations.recommendationCommandID
+            titleRecommendation = content.model.recommendations.recommendationIntent
             let initialX = gesture.translation(in: self).x
             titleSwipeMoved = initialX != 0
             controls.beginTitleSwipe(previous: titleTransition.slots[titleTransition.neighbor(.previous)].entry,
@@ -209,7 +212,7 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
                 if self.titleTransition.phase == .awaiting { self.returnTitleSwipe() }
             })
             if accepted {
-                titleNavigation = content.model.navigationID
+                titleNavigation = content.model.navigationTask
                 controls.titleSwipe.settle(toward: direction, animated: animatesTitleSwipe) { [weak self] in
                     self?.finishTitleSwipe(token)
                 }
@@ -250,14 +253,14 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
         guard titleTransition.phase != .idle else { return }
         if content.model.isClosed || !titleTransition.accepts(content.fence) ||
             (titleTransition.phase == .dragging && !content.model.canNavigate) ||
-            titleRecommendation != content.model.recommendations.recommendationCommandID ||
-            (titleNavigation != nil && titleNavigation != content.model.navigationID) ||
+            titleRecommendation !== content.model.recommendations.recommendationIntent ||
+            (titleNavigation != nil && titleNavigation != content.model.navigationTask) ||
             (titleSelectedRevision != nil && titleSelectedRevision != content.model.state.revision) {
             cancelTitleSwipe()
         }
     }
 
-    private func finishTitleSwipe(_ token: UUID) {
+    private func finishTitleSwipe(_ token: MusicRecordTransition.Command) {
         reconcileTitleSwipe()
         guard !controls.titleSwipe.isAnimating,
               titleTransition.finish(token, currentID: content.model.current?.id) else { return }
@@ -340,7 +343,6 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
         cardCover.frame = CGRect(x: 16, y: 16,
                                  width: 84, height: 84)
         cardCover.layer.cornerRadius = 10
-        controls.layoutIfNeeded()
         if titleTransition.phase != .idle, bounds.size != titleSwipeSize { cancelTitleSwipe() }
     }
 
@@ -374,7 +376,6 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
             self.onSizeChanged?()
             self.onDockLayoutChange?()
             self.setNeedsLayout()
-            self.layoutIfNeeded()
             if duration > 0, let shadow {
                 let animation = CABasicAnimation(keyPath: "shadowPath")
                 animation.fromValue = shadow
@@ -406,8 +407,7 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
     private func updateArtwork() {
         UIView.performWithoutAnimation {
             for button in [cover, cardCover] {
-                button.setImage(content.artwork, for: .normal)
-                button.layoutIfNeeded()
+                if button.image(for: .normal) !== content.artwork { button.setImage(content.artwork, for: .normal) }
             }
         }
     }
@@ -424,7 +424,7 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
         let isDark = traitCollection.userInterfaceStyle == .dark
         let palette = content.appearance.effectivePalette
         let theme = PageTheme(colors: palette, dark: isDark)
-        backgroundColor = isDark ? UIColor(theme.surface) : .white
+        backgroundColor = UIColor(theme.surface)
         let placeholder = UIColor(theme.ink).withAlphaComponent(isDark ? 0.12 : 0.06)
         cover.backgroundColor = placeholder
         cardCover.backgroundColor = placeholder
@@ -435,7 +435,7 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
         )
     }
 
-    nonisolated deinit {
+    isolated deinit {
         MainActor.assumeIsolated {
             morphAnimator?.stopAnimation(true)
             morphAnimator = nil

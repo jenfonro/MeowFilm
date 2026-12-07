@@ -1,3 +1,7 @@
+import MeowUI
+import MeowContracts
+import MeowMusicNativeService
+import MeowMusicPlatform
 import Foundation
 
 final class MusicArtworkHTTP: @unchecked Sendable {

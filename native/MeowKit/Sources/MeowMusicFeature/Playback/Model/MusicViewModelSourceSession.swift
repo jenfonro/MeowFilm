@@ -1,4 +1,7 @@
 #if os(iOS) || os(macOS)
+import MeowUI
+import MeowMusicNativeService
+import MeowMusicPlatform
 import Foundation
 import MeowContracts
 import MeowPlayback
@@ -15,31 +18,31 @@ extension MusicViewModel {
     }
     public func rejectCurrentSource() async {
         guard canRejectCurrentSource, let current, let selection = lastSelection,
-              let service else { return }
-        let control = playbackControlRevision
+              sourceResolutionService != nil else { return }
+        let control = wantsPlayback
         // Autoplay already carries play intent before its first native fact.
         let shouldResume = phase == .preparing || phase == .playing || phase == .buffering
         let quality = candidate?.delivery?.quality ?? selection.quality
         await replaceExcludedSource(intent: .quality(quality), resumeControl: shouldResume ? control : nil) {
-            try await service.excludeSource(for: current.track.ref, provider: selection.installationId, platform: selection.siteId)
+            try await requireSourceResolution().excludeSource(for: current.track.ref, provider: selection.installationId, platform: selection.siteId)
         }
     }
-    func replaceExcludedSource(intent: MusicSourceIntent, resumeControl: UUID?,
+    func replaceExcludedSource(intent: MusicSourceIntent, resumeControl: Bool?,
                                exclude: @MainActor () async throws -> Void = {}) async {
         guard let current else { return }
-        let own = lifecycle, start = position, oldAttempt = candidate?.attemptId
+        let own = accountSnapshots, start = position, oldAttempt = candidate?.attemptId
         // Excluded media is not a valid handoff donor or resume target.
         // Retire it before any further suspension; keep the song/position.
         feedbackConsumer.invalidate(rejecting: true)
         invalidateSelection(stopMedia: true)
-        let token = selectionID
+        let token = selectionIdentity
         position = start; playbackState.phase = .paused
         await feedbackConsumer.flush()
         // Stop observing/owning the rejected item before the durable write can
         // revoke a still-armed candidate. Its revocation is not a newer user intent.
         var exclusionFailure: Error?
         do { try await exclude() } catch { exclusionFailure = error }
-        if let oldAttempt, let service { await releaseUnacceptedAttempt(oldAttempt, service: service) }
+        if let oldAttempt, let queueService { await releaseUnacceptedAttempt(oldAttempt, queueService: queueService) }
         do {
             try checkSelection(own, token: token, occurrenceID: current.id, admission: nil)
             if let exclusionFailure { throw exclusionFailure }
@@ -47,13 +50,13 @@ extension MusicViewModel {
             await selectSource(intent: intent, wrongSource: true, recoveryPosition: start,
                                resumeAfterExclusion: resumeControl)
         } catch {
-            if selectionID == token { report(error, epoch: own) }
+            if selectionIdentity == token { report(error, account: own) }
         }
     }
     func selectSource(intent: MusicSourceIntent, automatic: Bool = false,
                       admission: QueuePlaybackAdmission? = nil, wrongSource: Bool = false,
                       recovering: Bool = false, recoveryPosition: Double? = nil,
-                      resumeAfterExclusion: UUID? = nil, selectionLifetime: MusicQueueAuthorization? = nil) async {
+                      resumeAfterExclusion: Bool? = nil, selectionLifetime: MusicQueueAuthorization? = nil) async {
         let lifetime = selectionLifetime ?? MusicQueueAuthorization()
         await withTaskCancellationHandler {
             await selectSourceRequest(intent: intent, automatic: automatic, admission: admission, wrongSource: wrongSource,
@@ -64,15 +67,15 @@ extension MusicViewModel {
     private func selectSourceRequest(intent: MusicSourceIntent, automatic: Bool,
                       admission: QueuePlaybackAdmission?, wrongSource: Bool,
                       recovering: Bool, recoveryPosition: Double?,
-                      resumeAfterExclusion: UUID?, lifetime: MusicQueueAuthorization) async {
-        let selection = selectionID
+                      resumeAfterExclusion: Bool?, lifetime: MusicQueueAuthorization) async {
+        let selection = selectionIdentity
         await feedbackConsumer.flushRetirements()
-        guard selection == selectionID else { return }
-        guard !isClosing, let current, let service else { return }
-        let own = lifecycle
+        guard selection == selectionIdentity else { return }
+        guard !isClosing, let current, let queueService else { return }
+        let own = accountSnapshots
         let admission = admission ?? recommendations.fmSource.map { QueuePlaybackAdmission(source: $0, intent: nil) }
         do {
-            try check(own); try admission?.check()
+            try checkAccess(own); try admission?.check()
             guard lifetime.isActive else { throw MusicServiceError.cancelled }
         } catch { return }
         let oldMatch = sourcePlayback.sourceSwitchTask, oldMedia = sourcePlayback.sourceMediaTask
@@ -81,7 +84,6 @@ extension MusicViewModel {
             sourcePlayback.pendingSourceSelection?.lifetime.revoke()
             sourcePlayback.sourceRecoveryTask?.cancel(); sourcePlayback.sourceRecoveryTask = nil
             sourcePlayback.sourceRecoveryWantsPlayback = nil
-            sourcePlayback.sourceRecoveryID = UUID()
             sourcePlayback.pendingSourceFailure = nil
         }
         // A terminal item cannot be a handoff donor. Explicit play starts a new
@@ -94,7 +96,7 @@ extension MusicViewModel {
             invalidateSelection(stopMedia: true, preservingQueueIntent: admission?.intent)
             if wasTerminal { sourcePlayback.sourceIntent = committedIntent }
         }
-        let token = selectionID, operation = UUID()
+        let token = selectionIdentity, operation = lifetime
         sourcePlayback.sourceSwitchID = operation
         sourcePlayback.pendingSourceSelection = (operation, intent, lifetime)
         playbackState.isResolving = true; error = nil
@@ -102,8 +104,8 @@ extension MusicViewModel {
         var committed = false, rejectedDonor = false, mediaWithoutDonor = false
         defer {
             if !committed { media?.cancel() }
-            if sourcePlayback.pendingSourceSelection?.id == operation { sourcePlayback.pendingSourceSelection = nil }
-            if sourcePlayback.sourceSwitchID == operation {
+            if sourcePlayback.pendingSourceSelection?.id === operation { sourcePlayback.pendingSourceSelection = nil }
+            if sourcePlayback.sourceSwitchID === operation {
                 sourcePlayback.sourceSwitchTask = nil; sourcePlayback.sourceMediaTask = nil
                 playbackState.isResolving = sourcePlayback.sourceRecoveryTask != nil
             }
@@ -111,8 +113,8 @@ extension MusicViewModel {
         func checkRequest() throws {
             guard lifetime.isActive else { throw MusicServiceError.cancelled }
             try checkSelection(own, token: token, occurrenceID: current.id, admission: admission)
-            guard sourcePlayback.sourceSwitchID == operation, nativeAttempt == previousNative,
-                  previousNative == nil || terminalAttempt == nil || sourcePlayback.pendingSourceFailure?.id == operation else {
+            guard sourcePlayback.sourceSwitchID === operation, nativeAttempt == previousNative,
+                  previousNative == nil || terminalAttempt == nil || (sourcePlayback.pendingSourceFailure?.id === operation) else {
                 throw MusicServiceError.staleResult
             }
         }
@@ -120,9 +122,12 @@ extension MusicViewModel {
             // Cancellation is not proof the session's matching flag is released.
             // Drain before admitting the latest intent, including the current tier.
             _ = await oldMatch?.result
-            if let oldMedia, case .success(let value) = await oldMedia.result { value.cancel() }
+            if let oldMedia {
+                let result = await oldMedia.result
+                if case .success(let value) = result { value.cancel() }
+            }
             try checkRequest()
-            let session = try await service.sourceSession(occurrenceID: current.id, expectedQueueRevision: state.revision)
+            let session = try await requireSourceResolution().sourceSession(occurrenceID: current.id, expectedQueueRevision: state.revision)
             try checkRequest()
             if !recovering { await session.beginSelection(); try checkRequest() }
             while true {
@@ -156,7 +161,7 @@ extension MusicViewModel {
                     prepared = nil
                 }
                 func rejectFailedDonor() async throws {
-                    guard sourcePlayback.pendingSourceFailure?.id == operation,
+                    guard sourcePlayback.pendingSourceFailure?.id === operation,
                           let previousCandidate, let previousSelection else { return }
                     if !rejectedDonor {
                         await session.rejectMedia(candidate: previousCandidate, selection: previousSelection)
@@ -166,7 +171,7 @@ extension MusicViewModel {
                     if result.candidate.url == previousCandidate.url { throw MusicServiceError.invalidMediaCandidate }
                 }
                 func prepareMedia() async throws {
-                    if let failure = sourcePlayback.pendingSourceFailure, failure.id == operation {
+                    if let failure = sourcePlayback.pendingSourceFailure, failure.id === operation {
                         result = result.starting(at: failure.fact.position)
                         prepared = result
                     }
@@ -203,7 +208,7 @@ extension MusicViewModel {
                 try checkRequest()
                 do {
                     try await rejectFailedDonor()
-                    try await service.activateSource(attemptID: result.candidate.attemptId)
+                    try await requireSourceResolution().activateSource(attemptID: result.candidate.attemptId)
                 } catch {
                     // Preparation and fact draining can outlive the URL. This
                     // is still the same candidate's media admission, not exhaustion.
@@ -216,7 +221,7 @@ extension MusicViewModel {
                         while true {
                             guard let media else { throw MusicServiceError.staleResult }
                             try await rejectFailedDonor()
-                            let donorFailure = sourcePlayback.pendingSourceFailure.flatMap { $0.id == operation ? $0 : nil }
+                            let donorFailure = sourcePlayback.pendingSourceFailure.flatMap { $0.id === operation ? $0 : nil }
                             if let donorFailure {
                                 result = result.starting(at: donorFailure.fact.position)
                                 prepared = result
@@ -226,15 +231,15 @@ extension MusicViewModel {
                             let synchronization = Task { try await self.playback.synchronizeReplacement(media); return media }
                             sourcePlayback.sourceMediaTask = synchronization
                             do {
-                                _ = try await withTaskCancellationHandler { try await synchronization.value }
-                                    onCancel: { synchronization.cancel() }
+                                _ = try await withTaskCancellationHandler(operation: { try await synchronization.value },
+                                    onCancel: { synchronization.cancel() })
                             } catch {
                                 try checkRequest()
-                                if donorFailure == nil, sourcePlayback.pendingSourceFailure?.id == operation { continue }
+                                if donorFailure == nil, sourcePlayback.pendingSourceFailure?.id === operation { continue }
                                 throw error
                             }
                             try checkRequest()
-                            if donorFailure == nil, sourcePlayback.pendingSourceFailure?.id == operation { continue }
+                            if donorFailure == nil, sourcePlayback.pendingSourceFailure?.id === operation { continue }
                             try result.candidate.fileAuthorization?.check()
                             try result.candidate.playbackAuthorization?.check()
                             guard result.candidate.expiresAt.map({ $0 > Date().timeIntervalSince1970 * 1000 }) ?? true else {
@@ -247,7 +252,6 @@ extension MusicViewModel {
                             let oldRemoteRecovery = sourcePlayback.remoteAudioRecoveryTried
                             let oldTerminal = terminalAttempt
                             let oldRecoveryTask = sourcePlayback.sourceRecoveryTask
-                            let oldRecoveryID = sourcePlayback.sourceRecoveryID
                             sourcePlayback.sourceCommittedSettingsRevision = state.settingsRevision
                             if !recovering { sourcePlayback.sourceRenewed = []; sourcePlayback.remoteAudioRecoveryTried = false }
                             sourcePlayback.pendingSourceSelection = nil
@@ -278,7 +282,7 @@ extension MusicViewModel {
                                 if mediaWithoutDonor {
                                     position = result.candidate.startPosition
                                     if wrongSource { playbackState.phase = .paused }
-                                    if wrongSource, resumeAfterExclusion == playbackControlRevision { playback.resume(attempt: started) }
+                                    if wrongSource, resumeAfterExclusion == wantsPlayback { playback.resume(attempt: started) }
                                 }
                                 committed = true; capturePrimaryPlayback(); beginPlaybackMetadata(refreshSources: true)
                                 if let failure = committedFailure?.failure {
@@ -292,7 +296,7 @@ extension MusicViewModel {
                                 sourcePlayback.sourceCommittedSettingsRevision = oldSettingsRevision
                                 lastProgressWrite = oldProgressWrite; feedbackAutomatic = oldAutomatic
                                 sourcePlayback.remoteAudioRecoveryTried = oldRemoteRecovery
-                                if recovering, sourcePlayback.sourceRecoveryID == oldRecoveryID {
+                                if recovering, sourcePlayback.sourceRecoveryTask == nil {
                                     sourcePlayback.sourceRecoveryTask = oldRecoveryTask
                                 }
                                 sourcePlayback.pendingSourceSelection = (operation, intent, lifetime)
@@ -302,7 +306,7 @@ extension MusicViewModel {
                                 pendingNativeResourceID = nil
                                 // An actor scheduling gap may move the donor again.
                                 // The native synchronizer retains the same deadline.
-                                if donorFailure == nil, sourcePlayback.pendingSourceFailure?.id == operation { continue }
+                                if donorFailure == nil, sourcePlayback.pendingSourceFailure?.id === operation { continue }
                                 if error as? NativePlaybackError == .seekFailed { continue }
                                 throw error
                             }
@@ -319,7 +323,7 @@ extension MusicViewModel {
                     do {
                         committed = try acceptResolvedCandidate(result.candidate, selection: result.selection,
                             attemptID: result.candidate.attemptId, occurrenceID: current.id,
-                            epoch: own, token: token, admission: admission)
+                            account: own, token: token, admission: admission)
                     } catch {
                         sourcePlayback.pendingSourceSelection = (operation, intent, lifetime)
                         try await rejectMediaFailure(error)
@@ -336,19 +340,19 @@ extension MusicViewModel {
                 break
             }
         } catch {
-            if sourcePlayback.sourceSwitchID == operation, lifecycle == own, self.current?.id == current.id {
+            if sourcePlayback.sourceSwitchID === operation, accountSnapshots == own, self.current?.id == current.id {
                 let failure = MusicServiceError.sanitized(error)
                 if failure != .cancelled {
                     if case .quality = intent, failure == .sourceUnavailable { self.error = "未匹配到对应音质" }
-                    else { report(error, epoch: own) }
+                    else { report(error, account: own) }
                 }
                 if wrongSource, let nativeAttempt { playback.pause(attempt: nativeAttempt) }
                 if previousNative == nil { playbackState.phase = recovering && failure != .cancelled ? .failed : .paused }
             }
         }
-        if !committed, let prepared { await service.discardSource(attemptID: prepared.candidate.attemptId) }
-        if !committed, sourcePlayback.sourceSwitchID == operation, lifecycle == own, self.current?.id == current.id,
-           let failure = sourcePlayback.pendingSourceFailure, failure.id == operation {
+        if !committed, let prepared { await sourceResolutionService?.discardSource(attemptID: prepared.candidate.attemptId) }
+        if !committed, sourcePlayback.sourceSwitchID === operation, accountSnapshots == own, self.current?.id == current.id,
+           let failure = sourcePlayback.pendingSourceFailure, failure.id === operation {
             sourcePlayback.pendingSourceFailure = nil
             sourcePlayback.pendingSourceSelection = nil
             sourcePlayback.sourceSwitchTask = nil; sourcePlayback.sourceMediaTask = nil

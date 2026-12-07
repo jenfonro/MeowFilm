@@ -9,7 +9,6 @@ public final class MusicNativeLibraryDatabase: @unchecked Sendable {
     private let database: SQLiteDatabase
     private let scope: String
     private let ownerKey: String
-    private let stateLock = NSLock()
     private var closed = false
     private var active = false
 
@@ -20,10 +19,18 @@ public final class MusicNativeLibraryDatabase: @unchecked Sendable {
     }
 
     private func read<T>(_ action: (SQLiteConnection) throws -> T) throws -> T {
-        try database.readSync { db in
-            try musicRequire(!stateLock.withLock { closed }, .closed)
+        try database.writeSync { db in
+            try musicRequire(!closed, .closed)
             return try action(db)
         }
+    }
+
+    func withSongAccess<T>(_ action: () throws -> T) throws -> T {
+        try database.writeSync { _ in try action() }
+    }
+
+    func withSongAccessAsync<T: Sendable>(_ action: @Sendable @escaping () throws -> T) async throws -> T {
+        try await database.write { _ in try action() }
     }
 
     private func revision(_ db: SQLiteConnection) throws -> Int {
@@ -113,33 +120,51 @@ public final class MusicNativeLibraryDatabase: @unchecked Sendable {
         try read { try $0.query("SELECT song_id FROM music_songs ORDER BY song_id") { try $0.text(0) } }
     }
 
-    func withTransaction<T>(commit: (_ action: () throws -> Void) throws -> Void,
-                            _ body: (Writer) throws -> T) throws -> T {
+    func searchPreferences() throws -> (MusicSearchPreferences, Int) {
+        try read { db in
+            try SQLiteDatabase.readSnapshot(db) { try MusicSearchPreferencesRepository.load($0, scopeKey: scope) }
+        }
+    }
+
+    func saveSearchPreferences(_ value: MusicSearchPreferences, expectedRevision: Int) throws {
         try database.writeSync { db in
-            try stateLock.withLock {
-                try musicRequire(!closed && !active, .storageConflict)
-                active = true
-            }
-            let writer = Writer(database: self, connection: db)
-            defer {
-                writer.active = false
-                stateLock.withLock { active = false }
-            }
-            return try SQLiteDatabase.transaction(db, commit: commit) { db in
-                let before = try revision(db)
-                let result = try body(writer)
-                if writer.changed {
-                    try musicRequire(before < musicMaxSafeInteger, .limit)
-                    let committed = try db.commitOwnerRevision(ownerKey, expectedRevision: Int64(before))
-                    guard Int(exactly: committed) != nil else { throw MusicServiceError.limit }
-                }
-                return result
+            try musicRequire(!closed, .closed)
+            try SQLiteDatabase.transaction(db, commit: { try $0() }) {
+                try MusicSearchPreferencesRepository.save(value, expectedRevision: expectedRevision, $0, scopeKey: scope)
             }
         }
     }
 
-    public func close() throws {
-        stateLock.withLock { closed = true }
+    func withTransaction<T>(commit: (_ action: () throws -> Void) throws -> Void,
+                            _ body: (Writer) throws -> T) throws -> T {
+        try database.writeSync { db in
+            try musicRequire(!closed && !active, .storageConflict)
+            active = true
+            let writer = Writer(database: self, connection: db)
+            defer {
+                writer.active = false
+                active = false
+            }
+            do {
+                return try SQLiteDatabase.transaction(db, commit: commit) { db in
+                    let before = try revision(db)
+                    let result = try body(writer)
+                    if writer.changed {
+                        try musicRequire(before < musicMaxSafeInteger, .limit)
+                        let committed = try db.commitOwnerRevision(ownerKey, expectedRevision: Int64(before))
+                        guard Int(exactly: committed) != nil else { throw MusicServiceError.limit }
+                    }
+                    return result
+                }
+            } catch {
+                for restore in writer.onRollback.reversed() { restore() }
+                throw error
+            }
+        }
+    }
+
+    public func close() async throws {
+        try await database.write { [self] _ in closed = true }
     }
 
     final class Writer: @unchecked Sendable {
@@ -148,6 +173,7 @@ public final class MusicNativeLibraryDatabase: @unchecked Sendable {
         var active = true
         var changed = false
         var changedSongIDs: Set<String> = []
+        var onRollback: [() -> Void] = []
 
         private var loadedSongs: [String: MusicSongRecord] = [:]
         private var missingSongs: Set<String> = []
@@ -162,7 +188,7 @@ public final class MusicNativeLibraryDatabase: @unchecked Sendable {
         }
 
         private func check() throws {
-            let isDatabaseActive = database.stateLock.withLock { database.active }
+            let isDatabaseActive = database.active
             try musicRequire(active && isDatabaseActive && connection.isInTransaction, .storageConflict)
         }
 
@@ -262,17 +288,54 @@ public final class MusicNativeLibraryDatabase: @unchecked Sendable {
             changed = true
         }
 
+        private func persistentQueue(_ value: MusicQueueState) throws -> MusicQueueState {
+            var result = value
+            let permanent = try containsSongs(ids: Set(value.entries.map(\.songID)))
+            result.entries.removeAll { !permanent.contains($0.songID) }
+            let entries = Set(result.entries.map(\.id))
+            if let current = result.currentID, !entries.contains(current) { result.currentID = nil }
+            result.priority.removeAll { !entries.contains($0) }
+            result.history.removeAll { !entries.contains($0) }
+            result.failed.removeAll { !entries.contains($0) }
+            if let similar = value.similar {
+                let ids = (similar.returnQueue?.entries.map(\.songID) ?? []) +
+                    [similar.seedSongID].compactMap { $0 } + similar.batches.compactMap(\.basedOnSongID)
+                if try containsSongs(ids: Set(ids)).count != Set(ids).count { result.similar = nil }
+            }
+            return result
+        }
+        private func persistentHistory(_ value: MusicHistoryState) throws -> MusicHistoryState {
+            var result = value
+            let ids = value.playlists.flatMap { $0.entries.map(\.songID) } + value.days.flatMap { $0.songs.map(\.songID) }
+            let permanent = try containsSongs(ids: Set(ids))
+            for i in result.playlists.indices {
+                result.playlists[i].entries.removeAll { !permanent.contains($0.songID) }
+                let entries = Set(result.playlists[i].entries.map(\.id))
+                if let current = result.playlists[i].currentID, !entries.contains(current) { result.playlists[i].currentID = nil }
+                result.playlists[i].priority.removeAll { !entries.contains($0) }
+                result.playlists[i].history.removeAll { !entries.contains($0) }
+            }
+            result.playlists.removeAll { $0.entries.isEmpty }
+            for i in result.days.indices { result.days[i].songs.removeAll { !permanent.contains($0.songID) } }
+            result.days.removeAll { $0.songs.isEmpty }
+            return result
+        }
         func applyQueueChanges(from previous: MusicQueueState?, to next: MusicQueueState) throws {
             try check()
-            if previous == next { return }
-            try MusicQueueRepository.applyChanges(connection, scope: database.scope, previous: previous, next: next)
+            let previous = try MusicQueueRepository.read(connection, scope: database.scope)
+            let next = try persistentQueue(next)
+            guard previous != next else { return }
+            try MusicQueueRepository.applyChanges(connection, scope: database.scope,
+                previous: previous, next: next)
             changed = true
         }
-
         func applyHistoryChanges(from previous: MusicHistoryState?, to next: MusicHistoryState) throws {
             try check()
-            if previous == next { return }
-            try MusicHistoryRepository.applyChanges(connection, scope: database.scope, previous: previous, next: next)
+            let previous = try MusicHistoryRepository.read(connection, scope: database.scope)
+            let next = try persistentHistory(next)
+            guard previous != next else { return }
+            try MusicHistoryRepository.applyChanges(connection, scope: database.scope,
+                previous: previous, next: next)
             changed = true
         }
 

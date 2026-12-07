@@ -1,57 +1,66 @@
 import Foundation
-import CoreFoundation
-import MeowAccounts
-import MeowRuntime
 import MeowJSON
 
-/// File-only representation; never used by account presentation or diagnostics.
-struct MusicAccountTransferEntry: Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
-    let platform: MusicAccountPlatform
-    let userID: String
-    let fields: [String: String]
-    var description: String { "MusicAccountTransferEntry(<redacted>)" }
-    var debugDescription: String { description }
-    var customMirror: Mirror { Mirror(self, children: ["value": "<redacted>"]) }
+/// Explicit file-transfer value; diagnostics never reveal credentials.
+public struct MusicAccountTransferEntry: Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public let platform: MusicAccountPlatform
+    public let userID: String
+    public let credentials: [String: String]
+    public init(platform: MusicAccountPlatform, userID: String, credentials: [String: String]) {
+        self.platform = platform; self.userID = userID; self.credentials = credentials
+    }
+    public var description: String { "MusicAccountTransferEntry(<redacted>)" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: ["value": "<redacted>"]) }
 }
 
-enum MusicAccountTransferCodec {
-    static func decode(_ payload: MusicAccountFilePayload) throws -> [MusicAccountTransferEntry] {
-        do {
-            var data = payload.dataForFile()
-            if data.starts(with: [0xEF, 0xBB, 0xBF]) { data.removeFirst(3) }
-            guard String(data: data, encoding: .utf8) != nil,
-                  let root = try? JSONObject.decode(data),
-                  root["format"] as? String == "meowfilm.music-accounts",
-                  let version = root["version"] as? NSNumber,
-                  CFGetTypeID(version) != CFBooleanGetTypeID(), version == 1,
-                  let rows = root["accounts"] as? [[String: Any]], rows.count <= 3 else {
-                throw MusicAccountTransferError.invalidFile
-            }
-            var seen = Set<MusicAccountPlatform>()
-            let entries = try rows.map { row -> MusicAccountTransferEntry in
-                guard let name = row["platform"] as? String, let platform = MusicAccountPlatform(rawValue: name),
-                      seen.insert(platform).inserted, let id = row["userId"] as? String,
-                      let credentials = row["credentials"] as? [String: Any] else {
-                    throw MusicAccountTransferError.invalidFile
-                }
-                let projected = credentials.filter { consumed(platform: platform, key: $0.key) }
-                guard let fields = projected as? [String: String] else { throw MusicAccountTransferError.invalidFile }
-                return .init(platform: platform, userID: id, fields: fields)
-            }
-            return MusicAccountPlatform.allCases.compactMap { p in entries.first { $0.platform == p } }
-        } catch { throw MusicAccountTransferError.invalidFile }
+public enum MusicAccountTransfer {
+    public static func decode(_ data: Data) throws -> [MusicAccountTransferEntry] {
+        try entries(JSONObject.decodeValue(data))
     }
-
-    static func encode(_ entries: [MusicAccountTransferEntry]) throws -> MusicAccountFilePayload {
-        let rows: [[String: Any]] = MusicAccountPlatform.allCases.compactMap { platform in
-            guard let row = entries.first(where: { $0.platform == platform }) else { return nil }
-            return ["platform": platform.rawValue, "userId": row.userID, "credentials": row.fields]
+    public static func encode(_ entries: [MusicAccountTransferEntry]) throws -> Data {
+        try JSONEncoder().encode(value(entries))
+    }
+    public static func decodeDocument(_ data: Data) throws -> [MusicAccountTransferEntry] {
+        guard let root = try JSONObject.decodeValue(data) as? JSONObject.Fields,
+              root["format"] as? String == "meowfilm.music-accounts",
+              let version = root["version"] as? JSONNumber, version.exactDouble == 1,
+              let accounts = root["accounts"] else { throw MusicAccountTransferError.invalidFile }
+        return try entries(accounts)
+    }
+    public static func encodeDocument(_ entries: [MusicAccountTransferEntry]) throws -> Data {
+        try JSONEncoder().encode(JSONValue.object([
+            "format": .string("meowfilm.music-accounts"), "version": .number(1), "accounts": try value(entries)
+        ]))
+    }
+    private static func entries(_ value: Any) throws -> [MusicAccountTransferEntry] {
+        guard let rows = value as? [Any] else { throw MusicAccountTransferError.invalidFile }
+        var seen = Set<MusicAccountPlatform>()
+        return try rows.map { item in
+            guard let row = item as? JSONObject.Fields, let name = row["platform"] as? String,
+                  let platform = MusicAccountPlatform(rawValue: name), seen.insert(platform).inserted,
+                  let userID = row["userId"] as? String,
+                  let input = row["credentials"] as? JSONObject.Fields else { throw MusicAccountTransferError.invalidFile }
+            var fields: [String: String] = [:]
+            for (key, value) in input where consumed(platform: platform, key: key) {
+                guard let text = value as? String else { throw MusicAccountTransferError.invalidFile }
+                fields[key] = text
+            }
+            let entry = MusicAccountTransferEntry(platform: platform, userID: userID,
+                credentials: try canonical(fields, platform: platform))
+            _ = try credential(entry)
+            return entry
         }
-        do {
-            return try .init(fileData: JSONSerialization.data(withJSONObject: [
-                "format": "meowfilm.music-accounts", "version": 1, "accounts": rows
-            ], options: [.sortedKeys, .prettyPrinted, .withoutEscapingSlashes]))
-        } catch { throw MusicAccountTransferError.invalidFile }
+    }
+    private static func value(_ entries: [MusicAccountTransferEntry]) throws -> JSONValue {
+        var seen = Set<MusicAccountPlatform>()
+        return .array(try entries.map { entry in
+            guard seen.insert(entry.platform).inserted else { throw MusicAccountTransferError.invalidFile }
+            let fields = try canonical(entry.credentials, platform: entry.platform)
+            _ = try credential(entry)
+            return .object(["platform": .string(entry.platform.rawValue), "userId": .string(entry.userID),
+                            "credentials": .object(fields.mapValues(JSONValue.string))])
+        })
     }
 
     private static let allowed: [MusicAccountPlatform: Set<String>] = [
@@ -91,7 +100,7 @@ enum MusicAccountTransferCodec {
     }
 
     static func credential(_ row: MusicAccountTransferEntry) throws -> AccountCredential {
-        let fields = try canonical(row.fields, platform: row.platform)
+        let fields = try canonical(row.credentials, platform: row.platform)
         guard !row.userID.isEmpty, row.userID.utf8.count <= 128,
               row.userID.utf8.allSatisfy({ $0 >= 33 && $0 <= 126 }),
               fields.allSatisfy({ key, value in
@@ -127,7 +136,7 @@ enum MusicAccountTransferCodec {
             }
         }
         let result = MusicAccountTransferEntry(platform: platform, userID: credential.userID,
-                                               fields: try canonical(fields, platform: platform))
+                                               credentials: try canonical(fields, platform: platform))
         _ = try self.credential(result)
         return result
     }

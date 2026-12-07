@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Title-track motion adapted from iWebPlus b900c259 static/mini-swipe.js.
 #if os(iOS)
+import MeowContracts
+import MeowMusicNativeService
+import MeowMusicPlatform
 import UIKit
 import MeowUI
 
@@ -45,7 +48,6 @@ final class MusicMiniPlayerTitleSwipeView: UIView {
         self.previous.attributedText = previous
         nextTitle.attributedText = next
         setNeedsLayout()
-        layoutIfNeeded()
     }
 
     func showOutgoing() {
@@ -100,7 +102,7 @@ final class MusicMiniPlayerTitleSwipeView: UIView {
         if window == nil { cancel() }
     }
 
-    nonisolated deinit {
+    isolated deinit {
         MainActor.assumeIsolated {
             animator?.stopAnimation(true)
             animator = nil

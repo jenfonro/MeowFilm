@@ -2,250 +2,123 @@ import Foundation
 import MeowDebug
 import MeowRuntime
 
-/// Borrows the App's existing runtime. Account publication follows the native
-/// durable receipt; no credential or song store is owned by this adapter.
+/// Borrows the app runtime; account owners publish only durable sessions.
 public actor MusicPlatformClient {
     private let connect: @Sendable () async throws -> RuntimeHTTPClient
     private var connection: RuntimeHTTPClient?
     private var connecting: Task<RuntimeHTTPClient, Error>?
     private var prepareSession: (@Sendable (String) async throws -> Void)?
-    private struct Publication {
-        let task: Task<Void, Error>
-        let authorization: MusicQueueAuthorization
-    }
-    private var publications: [String: Publication] = [:]
-    private var publicationOrder: [String: UUID] = [:]
-    private var work: [UUID: (task: Task<RuntimeValue, Error>, writing: Bool)] = [:]
+    private var publications: [String: Task<Void, Error>] = [:]
+    private var scopes: [String: String] = [:]
+    private var work: [UUID: (platform: String, writing: Bool, task: Task<RuntimeValue, Error>)] = [:]
     private var closed = false
-    private var shuttingDown = false
     private var closing: Task<Void, Error>?
     private static let writes: Set<String> = [
         "dailyStyle.save", "sync.write", "feedback.send", "feedback.upload", "vip.checkIn", "sms.send"
     ]
-
-    public init(connection: @escaping @Sendable () async throws -> RuntimeHTTPClient) {
-        connect = connection
-    }
+    public init(connection: @escaping @Sendable () async throws -> RuntimeHTTPClient) { connect = connection }
     private func runtime() async throws -> RuntimeHTTPClient {
         guard !closed else { throw MusicServiceError.closed }
         if let connection { return connection }
-        if let connecting {
-            let value = try await connecting.value
-            guard !closed else { throw MusicServiceError.closed }
-            return value
-        }
+        if let connecting { return try await connecting.value }
         let task = Task { try await connect() }
         connecting = task
         defer { connecting = nil }
         let value = try await task.value
+        connection = value
+        return value
+    }
+    public func bindSessions(_ prepare: @escaping @Sendable (String) async throws -> Void) { prepareSession = prepare }
+    public func contentRevision(platform: String) async throws -> String? {
         guard !closed else { throw MusicServiceError.closed }
-        connection = value; return value
-    }
-    public func bindSessions(_ prepare: @escaping @Sendable (String) async throws -> Void) {
-        prepareSession = prepare
-    }
-    /// Local metadata reuse is scoped to the same published account session as reads.
-    public func contentRevision(platform: String) async throws -> UUID? {
-        guard !closed, !shuttingDown else { throw MusicServiceError.closed }
         try await prepareSession?(platform)
-        let revision = publicationOrder[platform]
-        if let publication = publications[platform] { try await publication.task.value }
-        guard !closed, !shuttingDown, revision == publicationOrder[platform] else { throw MusicServiceError.staleResult }
-        try Task.checkCancellation()
-        return revision
+        if let publication = publications[platform] { try await publication.value }
+        return scopes[platform]
     }
-
-    public func publish(platform: String, session: RuntimeValue?,
-                        authorize: (@Sendable () throws -> Void)? = nil) async throws {
-        if session == nil, closed || connection?.isClosed == true {
-            return
-        }
-        guard !closed, !shuttingDown || session == nil else { throw MusicServiceError.closed }
-        try authorize?()
-        let order = UUID(), previous = publications[platform]
-        previous?.authorization.revoke()
-        let authorization = MusicQueueAuthorization()
-        publicationOrder[platform] = order
+    public func publish(platform: String, session: RuntimeValue?, authorize: (@Sendable () throws -> Void)? = nil) async throws {
+        guard !closed else { throw MusicServiceError.closed }
+        let previous = publications[platform]
         let task = Task { [self] in
-            if let previous { _ = await previous.task.result }
-            try authorization.check()
-            // There is no remote session to retire before this borrower has
-            // ever connected. Closing an unused owner must not launch Node.
-            if session == nil, connection == nil, connecting == nil {
-                return
-            }
+            if let previous { _ = await previous.result }
+            try authorize?()
+            if session == nil, connection == nil, connecting == nil { return }
             let runtime = try await runtime()
             let receipt = try await runtime.call(module: .musicPlatform, operation: "session.update", parameters: .object([
                 "platform": .string(platform), "session": session ?? .null
-            ]), onDispatch: { try authorization.perform { try authorize?() } })
-            guard receipt[music: "published"].musicBool else {
-                throw MusicServiceError.upstreamFailed
-            }
-            try authorization.check()
-            guard publicationOrder[platform] == order, !closed else { throw MusicServiceError.staleResult }
+            ]), onDispatch: { try authorize?() })
+            guard receipt[music: "published"].musicBool else { throw MusicServiceError.upstreamFailed }
         }
-        publications[platform] = .init(task: task, authorization: authorization)
-        do { try await task.value }
-        catch { throw Self.error(error) }
+        publications[platform] = task
+        try await task.value
+        scopes[platform] = session?[music: "scope"].musicText
     }
-
     public func request(platform: String, operation: String, parameters: RuntimeObject = [:],
                         candidate: RuntimeValue? = nil,
                         authorize: (@Sendable () throws -> Void)? = nil) async throws -> RuntimeValue {
-        let writing = Self.writes.contains(operation), dispatch = MusicPlatformDispatch()
-        let debugEnabled = DebugRuntime.isEnabled
-        let started = debugEnabled ? DispatchTime.now().uptimeNanoseconds : 0
-        do {
-            guard !closed, !shuttingDown else { throw MusicServiceError.closed }
-            try Task.checkCancellation()
-            if candidate == nil { try await prepareSession?(platform) }
-            guard !closed, !shuttingDown else { throw MusicServiceError.closed }
-            let order = publicationOrder[platform]
-            if let publication = publications[platform], candidate == nil { try await publication.task.value }
-            let runtime = try await runtime()
-            guard !closed, !shuttingDown else { throw MusicServiceError.closed }
-            guard candidate != nil || order == publicationOrder[platform] else {
-                throw MusicServiceError.staleResult
-            }
-            try Task.checkCancellation()
-            var fields: RuntimeObject = [
-                "platform": .string(platform), "operation": .string(operation), "params": .object(parameters)
-            ]
-            if let candidate { fields["candidate"] = candidate }
-            let id = UUID(), payload = RuntimeValue.object(fields)
-            // This operation waits for the existing token owner's 45s worker.
-            // It is not an extension of ordinary platform-request budgets.
-            let timeout: RuntimeCallTimeout = platform == "wy" && operation == "sync.prepare" ? .seconds(60) : .standard
-            let task = Task { try await runtime.call(module: .musicPlatform, operation: "request", parameters: payload,
-                timeout: timeout, onDispatch: { try authorize?(); try dispatch.begin() }) }
-            work[id] = (task, writing)
-            defer { work.removeValue(forKey: id) }
-            let value = try await withTaskCancellationHandler {
-                try await task.value
-            } onCancel: {
-                if !writing || dispatch.stopBeforeDispatch() { task.cancel() }
-            }
-            // A dispatched write receipt must survive page/account cancellation.
-            if !writing {
-                try Task.checkCancellation()
-                guard !closed, candidate != nil || order == publicationOrder[platform] else {
-                    throw MusicServiceError.staleResult
-                }
-            }
-            if debugEnabled {
-                let ms = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000.0
-                DebugRuntime.log(.musicPlatform, sub: "\(platform).\(operation)", event: "request.ok",
-                                 level: .debug, durationMs: ms, data: .object([
-                                    "platform": .string(platform),
-                                    "operation": .string(operation),
-                                    "writing": .bool(writing)
-                                 ]))
-            }
-            return value
-        } catch {
-            if debugEnabled {
-                let ms = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000.0
-                DebugRuntime.logError(.musicPlatform, sub: "\(platform).\(operation)", event: "request.error",
-                                      error: error, durationMs: ms, data: .object([
-                                        "platform": .string(platform),
-                                        "operation": .string(operation)
-                                      ]))
-            }
-            if writing && operation != "sms.send" {
-                // Node returns dispatched outcomes in a receipt. A valid remote
-                // error envelope rejects the operation before that boundary.
-                if dispatch.hasStarted, let remote = error as? RuntimeHTTPError,
-                   case .remote(let code) = remote {
+        guard !closed else { throw MusicServiceError.closed }
+        try Task.checkCancellation()
+        if candidate == nil {
+            try await prepareSession?(platform)
+            if let publication = publications[platform] { try await publication.value }
+        }
+        let runtime = try await runtime()
+        var fields: RuntimeObject = ["platform": .string(platform), "operation": .string(operation), "params": .object(parameters)]
+        if let candidate { fields["candidate"] = candidate }
+        let payload = RuntimeValue.object(fields)
+        let timeout: RuntimeCallTimeout = platform == "wy" && operation == "sync.prepare" ? .seconds(60) : .standard
+        let task = Task { try await runtime.call(module: .musicPlatform, operation: "request", parameters: payload,
+            timeout: timeout, preservingAcceptedReceipt: Self.writes.contains(operation), onDispatch: { try authorize?() }) }
+        let id = UUID()
+        work[id] = (platform, Self.writes.contains(operation), task)
+        defer { work.removeValue(forKey: id) }
+        do { return try await task.value }
+        catch {
+            if Self.writes.contains(operation), operation != "sms.send" {
+                if let remote = error as? RuntimeHTTPError, case .remote(let code) = remote {
                     return .object(["status": .string("notSent"), "errorCode": .string(code)])
                 }
-                let status = dispatch.hasStarted ? "unknown" : "notSent"
-                return .object(["status": .string(status), "errorCode": .string(
-                    dispatch.hasStarted ? "UPSTREAM_HTTP" : Self.error(error).rawValue)])
+                return .object(["status": .string("unknown"), "errorCode": .string(Self.error(error).rawValue)])
             }
             if let remote = error as? RuntimeHTTPError, case .remote(let code) = remote {
-                if code == "INVALID_CODE" {
-                    throw MusicSMSFailure(reason: .requestRejected, detail: .invalidCode)
+                switch code {
+                case "INVALID_CODE": throw MusicSMSFailure(reason: .requestRejected, detail: .invalidCode)
+                case "INVALID_PHONE": throw MusicSMSFailure(reason: .invalidRequest, detail: .invalidPhone)
+                case "ACCOUNT_SELECTION_REQUIRED": throw MusicSMSFailure(reason: .verificationRequired, detail: .accountSelectionRequired)
+                default: break
                 }
-                if code == "INVALID_PHONE" {
-                    throw MusicSMSFailure(reason: .invalidRequest, detail: .invalidPhone)
-                }
-                if code == "ACCOUNT_SELECTION_REQUIRED" {
-                    throw MusicSMSFailure(reason: .verificationRequired, detail: .accountSelectionRequired)
-                }
-                if code == "SMS_SEND_UNCONFIRMED" {
-                    throw MusicSMSFailure(reason: .upstreamFailed, retryAt: Date().addingTimeInterval(60))
-                }
-            } else if operation == "sms.send", dispatch.hasStarted {
-                throw MusicSMSFailure(reason: .upstreamFailed, retryAt: Date().addingTimeInterval(60))
             }
             throw Self.error(error)
         }
     }
+    public func retireRequests(platform: String) async {
+        let pending = Array(work.values).filter { $0.platform == platform }
+        for entry in pending where !entry.writing { entry.task.cancel() }
+        for entry in pending { _ = await entry.task.result }
+    }
     public func clear(platform: String? = nil) async throws {
-        guard !closed, !shuttingDown else { throw MusicServiceError.closed }
-        try Task.checkCancellation()
         let runtime = try await runtime()
-        guard !closed, !shuttingDown else { throw MusicServiceError.closed }
-        try Task.checkCancellation()
         var parameters: RuntimeObject = [:]
         if let platform { parameters["platform"] = .string(platform) }
-        let id = UUID(), payload = RuntimeValue.object(parameters)
-        let task = Task { try await runtime.call(module: .musicPlatform, operation: "cache.clear", parameters: payload) }
-        work[id] = (task, false)
-        defer { work.removeValue(forKey: id) }
-        do {
-            _ = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
-        } catch { throw Self.error(error) }
+        _ = try await runtime.call(module: .musicPlatform, operation: "cache.clear", parameters: .object(parameters))
     }
     public func revoke() async throws {
-        var failure: Error?
-        for platform in ["wy", "tx", "kg", "kw", "mg"] {
-            do { try await publish(platform: platform, session: nil) }
-            catch {
-                // The App owns executor exit. A closed transport cannot retain
-                // a usable published session in this borrower.
-                if connection?.isClosed != true, failure == nil { failure = error }
-            }
-        }
-        if let failure, connection?.isClosed != true { throw failure }
+        for platform in ["wy", "tx", "kg", "kw", "mg"] { try await publish(platform: platform, session: nil) }
+    }
+    func drainPublications() async throws {
+        for publication in Array(publications.values) { try await publication.value }
     }
     public func drain() async throws {
-        var failure: Error?
-        do { try await drainPublications() }
-        catch { failure = error }
+        try await drainPublications()
         for entry in Array(work.values) { _ = await entry.task.result }
-        if let failure { throw Self.error(failure) }
-    }
-    // Account close drains publication, but reports its own retained business
-    // tasks as pending. The App's client close still waits for every request.
-    func drainPublications() async throws {
-        var failure: Error?
-        for publication in Array(publications.values) {
-            do { try await publication.task.value }
-            catch { if failure == nil { failure = error } }
-        }
-        if let failure, connection?.isClosed != true { throw failure }
     }
     public func close() async throws {
         if let closing { return try await closing.value }
-        shuttingDown = true
-        let running = Array(work.values)
-        for entry in running { entry.task.cancel() }
-        for publication in publications.values {
-            publication.authorization.revoke()
-            publication.task.cancel()
-        }
-        connecting?.cancel()
         let task = Task { [self] in
-            let result: Result<Void, Error>
-            do { try await revoke(); result = .success(()) }
-            catch { result = .failure(error) }
+            for entry in work.values where !entry.writing { entry.task.cancel() }
+            try await drain()
+            try await revoke()
             closed = true
             prepareSession = nil
-            for entry in running { _ = await entry.task.result }
-            for publication in publications.values { _ = await publication.task.result }
-            publications.removeAll()
-            try result.get()
         }
         closing = task
         try await task.value
@@ -291,25 +164,6 @@ public actor MusicPlatformClient {
         return .upstreamFailed
     }
 }
-
-/// Linearizes cancellation with the actual runtime HTTP dispatch. A write
-/// which crossed this boundary waits for its receipt rather than being replayed.
-private final class MusicPlatformDispatch: @unchecked Sendable {
-    private let lock = NSLock()
-    private var started = false, stopped = false
-    func begin() throws {
-        lock.lock(); defer { lock.unlock() }
-        guard !stopped, !Task.isCancelled else { throw MusicServiceError.cancelled }
-        started = true
-    }
-    func stopBeforeDispatch() -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        stopped = true
-        return !started
-    }
-    var hasStarted: Bool { lock.lock(); defer { lock.unlock() }; return started }
-}
-
 public extension RuntimeValue {
     subscript(music key: String) -> RuntimeValue {
         if case .object(let fields) = self { return fields[key] ?? .null }

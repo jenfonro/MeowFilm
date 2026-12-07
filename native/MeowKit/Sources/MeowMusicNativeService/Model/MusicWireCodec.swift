@@ -239,7 +239,7 @@ enum MusicWireCodec {
         if let platformOverride {
             setField("source", .text(platformOverride), in: &rawFields)
         }
-        let info = try MusicModel.cleanNativeMetadata(.object(rawFields))
+        let info = MusicModel.durableTree(.object(rawFields))
         let platform = stringValue(field("source", in: info))
         let songmidVal = readIDAsText(field("songmid", in: info))
         let midVal = readIDAsText(field("mid", in: info))
@@ -347,7 +347,7 @@ enum MusicWireCodec {
 
         var tree: SQLiteTreeValue = .object(infoFields)
         if cleanedLocator {
-            tree = try MusicModel.cleanNativeTree(tree)
+            tree = MusicModel.durableTree(tree)
         }
         if let recommendation {
             let recTree = try decodeTree(recommendation)

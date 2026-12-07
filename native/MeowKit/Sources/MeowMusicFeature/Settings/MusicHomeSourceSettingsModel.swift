@@ -1,4 +1,10 @@
 #if os(iOS) || os(macOS)
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
+#if os(iOS)
+import MeowUI
+#endif
 import Foundation
 import Combine
 
@@ -6,34 +12,47 @@ import Combine
 public final class MusicHomeSourceSettingsModel: ObservableObject {
     @Published public private(set) var selection: MusicHomeSourceSelection?
     @Published public private(set) var isSaving = false
+    #if os(iOS)
+    public weak var noticeHost: (any PageNoticeHost)?
+    #endif
     public var onError: ((String) -> Void)?
     private let model: MusicViewModel
     private var active = false
-    private var request: UUID?
     private var work: Task<Void, Never>?
 
     public init(model: MusicViewModel) { self.model = model }
 
     public func activate() {
         guard !active else { return }
-        active = true; loadSelection()
+        active = true
+        if work == nil { loadSelection() }
     }
 
-    public func deactivate() { active = false; invalidate() }
+    public func deactivate() { active = false }
 
     public func select(_ platform: MusicPublicBrowsePlatform) {
         guard active, !model.isClosed,
-              let service = model.service, let current = selection, current.selected != platform,
+              let service = model.homeCatalogService, let current = selection, current.selected != platform,
               current.available.contains(platform), !isSaving else { return }
-        let id = UUID(); request = id; isSaving = true
-        work = Task { [weak self] in
+        isSaving = true
+        work = Task { [self] in
             do {
                 let value = try await service.selectHomeSource(platform, ifRevision: current.revision)
-                guard let self, isCurrent(id) else { return }
+                #if os(iOS)
+                noticeHost?.clearNotice(key: "music.settings.homeSource")
+                #endif
+                if !active { work = nil; isSaving = false; return }
+                guard isCurrent else { return }
                 work = nil; selection = value; isSaving = false
             } catch {
+                if !active {
+                    #if os(iOS)
+                    noticeHost?.enqueueNotice(PageNoticeItem(key: "music.settings.homeSource", text: MusicServiceError.sanitized(error).localizedDescription, persistent: true))
+                    #endif
+                    work = nil; isSaving = false; return
+                }
                 let value = try? await service.homeSourceSelection()
-                guard let self, isCurrent(id) else { return }
+                guard isCurrent else { return }
                 work = nil; selection = value; isSaving = false
                 report(error, operation: "保存数据源")
             }
@@ -42,26 +61,25 @@ public final class MusicHomeSourceSettingsModel: ObservableObject {
 
     private func loadSelection() {
         invalidate()
-        guard active, !model.isClosed, let service = model.service else { return }
-        let id = UUID(); request = id
-        work = Task { [weak self] in
+        guard active, !model.isClosed, let service = model.homeCatalogService else { return }
+        work = Task { [self] in
             do {
                 let value = try await service.homeSourceSelection()
-                guard let self, isCurrent(id) else { return }
+                guard isCurrent else { return }
                 work = nil; selection = value
             } catch {
-                guard let self, isCurrent(id) else { return }
+                guard isCurrent else { return }
                 work = nil; selection = nil; report(error, operation: "读取数据源")
             }
         }
     }
 
-    private func isCurrent(_ id: UUID) -> Bool {
-        active && request == id && !model.isClosed && !Task.isCancelled
+    private var isCurrent: Bool {
+        !model.isClosed && !Task.isCancelled
     }
 
     private func invalidate() {
-        request = nil; work?.cancel(); work = nil; selection = nil; isSaving = false
+        guard work == nil else { return }; selection = nil; isSaving = false
     }
 
     private func report(_ error: Error, operation: String) {
@@ -69,6 +87,6 @@ public final class MusicHomeSourceSettingsModel: ObservableObject {
         if failure != .cancelled { onError?(failure.message(operation: operation)) }
     }
 
-    deinit { work?.cancel() }
+
 }
 #endif

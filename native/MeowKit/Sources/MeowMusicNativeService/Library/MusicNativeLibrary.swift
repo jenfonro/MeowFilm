@@ -3,22 +3,11 @@
 import Foundation
 import MeowMusicPlatform
 
-extension NativeMusicService {
-    func collection(_ id: String, _ d: MusicDomainState) throws -> MusicCollectionRecord {
-        guard let c = d.library.collections.first(where: { $0.id == id && !$0.deleted }) else {
-            throw MusicServiceError.notFound
-        }
-        try musicRequire((id == "favorites") == (c.kind == "favorites"), .favoritesProtected)
-        return c
-    }
-
-    func collectionDTO(_ c: MusicCollectionRecord) -> MusicCollection {
-        .init(id: c.id, title: c.name, kind: c.kind, count: c.order.count, revision: c.revision)
-    }
-
+extension MusicCollectionService {
     func upsert(_ input: [MusicSongRecord], library: inout MusicLibraryState) throws -> [String] {
         var seen = Set<String>()
-        return try registerSongs(input, library: &library).filter { seen.insert($0).inserted }
+        guard let writer = activeSongWriter else { throw MusicServiceError.storageConflict }
+        return try songs.registerSongs(input, writer: writer, playback: read().playback, durable: true).filter { seen.insert($0).inserted }
     }
 
     func saveCollection(_ c: MusicCollectionRecord, _ d: inout MusicDomainState) throws {
@@ -62,6 +51,7 @@ extension NativeMusicService {
 
     public func createPlaylist(name: String, refs: [MusicReference]) async throws -> MusicCollection {
         _ = try musicText(name)
+        let refs = try await resolvedCollectionReferences(refs)
         let result = try transaction([.library]) { d in
             try musicRequire(d.library.nextID < musicMaxSafeInteger, .limit)
             let newID = "playlist:\(d.library.nextID)"
@@ -85,10 +75,12 @@ extension NativeMusicService {
 
     public func editPlaylist(_ requested: MusicCollection, name: String?, refs: [MusicReference]?, order: [String]?) async throws -> MusicCollection {
         try musicRequire(requested.networkReference == nil, .unsupported)
+        let resolved: [MusicReference]?
+        if let refs { resolved = try await resolvedCollectionReferences(refs) } else { resolved = nil }
         let result = try transaction([.library]) { d in
             var c = try collection(requested.id, d)
             try musicRequire(c.revision == requested.revision, .revisionConflict)
-            var next = try refs.map { try collectionSongIDs($0, state: d) } ?? c.order
+            var next = try resolved.map { try collectionSongIDs($0, state: d) } ?? c.order
             if let order {
                 try musicRequire(order.count == next.count && Set(order).count == order.count && Set(order) == Set(next))
                 next = order
@@ -107,9 +99,22 @@ extension NativeMusicService {
         return c.order.map { .init(kind: .library, id: $0) }
     }
 
+    public func collectionMembership(for references: [MusicReference]) async throws -> [String: Set<String>] {
+        let references = try await resolvedCollectionReferences(references)
+        let state = try read()
+        let ids = Set(references.map(\.id))
+        var result = Dictionary(uniqueKeysWithValues: ids.map { ($0, Set<String>()) })
+        for row in state.library.collections where !row.deleted {
+            for id in row.order where ids.contains(id) { result[id, default: []].insert(row.id) }
+        }
+        return result
+    }
+
     public func changeCollectionMembership(_ requested: MusicCollection, adding: [MusicReference],
                                            removing: [MusicReference]) async throws -> MusicCollection {
         try musicRequire(requested.networkReference == nil, .unsupported)
+        let adding = try await resolvedCollectionReferences(adding)
+        let removing = try await resolvedCollectionReferences(removing)
         let result = try transaction([.library]) { d in
             var c = try collection(requested.id, d)
             try musicRequire(c.revision == requested.revision, .revisionConflict)
@@ -128,6 +133,16 @@ extension NativeMusicService {
         return result
     }
 
+    private func resolvedCollectionReferences(_ refs: [MusicReference]) async throws -> [MusicReference] {
+        guard refs.contains(where: { $0.kind == .queue }) else { return refs }
+        let snapshot = try await queue.domainSnapshot()
+        return try refs.map { ref in
+            guard ref.kind == .queue else { return ref }
+            let row = try song(ref, snapshot)
+            return .init(kind: .library, id: row.songID)
+        }
+    }
+
     private func collectionSongIDs(_ refs: [MusicReference], state: MusicDomainState) throws -> [String] {
         var seen = Set<String>()
         var ids: [String] = []
@@ -142,10 +157,13 @@ extension NativeMusicService {
             }
             guard seen.insert(id).inserted else { continue }
             try musicRequire(UUID(uuidString: id) != nil, .songIDConflict)
+            if let row = try songs.song(id: id), let writer = activeSongWriter {
+                try songs.saveRepositorySong(row, writer: writer, durable: true)
+            }
             ids.append(id)
         }
         if !ids.isEmpty {
-            let existing = try activeSongWriter?.containsSongs(ids: Set(ids)) ?? database.containsSongs(ids: Set(ids))
+            let existing = try songs.containsSongs(ids: Set(ids))
             for id in ids {
                 try musicRequire(existing.contains(id), .notFound)
             }

@@ -1,4 +1,7 @@
 #if os(iOS)
+import MeowContracts
+import MeowMusicNativeService
+import MeowMusicPlatform
 import UIKit
 import MeowUI
 
@@ -6,7 +9,7 @@ import MeowUI
 public final class MusicFMSettingsViewController: PageViewController {
     private let owner: MusicViewModel
     let model: MusicFMSettingsViewModel
-    private let account: UUID
+    private let account: [MusicAccountPlatform: MusicAccountSnapshot]
     private let closeOnFMDeactivation: Bool
     private let transition = VerticalPageTransition(edge: .top)
     private var closeQueued = false
@@ -18,18 +21,17 @@ public final class MusicFMSettingsViewController: PageViewController {
 
     public init(
         model: MusicViewModel,
-        appearance: MusicAppearancePreferencesStore,
+        themeProvider: any PageThemeProviding,
         onSelected: @escaping @MainActor () -> Void = {}
     ) {
         owner = model
-        account = model.searchAccessGeneration
+        account = model.accountSnapshots
         let activeAtOpen = model.isFMActive
         closeOnFMDeactivation = activeAtOpen
         self.model = MusicFMSettingsViewModel(owner: model, requireActiveFM: activeAtOpen)
         self.onSelected = onSelected
-        super.init(themeProvider: appearance)
+        super.init(themeProvider: themeProvider)
         pageTitle = MusicFMModeChoice.title(for: model.activeHomeFM)
-        overrideUserInterfaceStyle = .light
         modalPresentationStyle = .custom
         transitioningDelegate = transition
         transition.onTransitionEnded = { [weak self] presenting, completed in
@@ -38,11 +40,12 @@ public final class MusicFMSettingsViewController: PageViewController {
     }
 
     public override func loadView() {
-        view = MusicPlayerBackgroundView(style: .full, palette: themeProvider.pagePalette)
+        view = MusicPlayerBackgroundView(style: .full, palette: themeProvider.pagePalette, dark: traitCollection.userInterfaceStyle == .dark)
     }
 
     public override func viewDidLoad() {
         super.viewDidLoad()
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (controller: MusicFMSettingsViewController, _: UITraitCollection) in controller.applyTheme() }
         view.accessibilityIdentifier = "music.fm.settings"
         pageHeader.titleFont = .systemFont(ofSize: 15)
         pageHeader.background.isHidden = true
@@ -121,9 +124,15 @@ public final class MusicFMSettingsViewController: PageViewController {
             index += columns
         }
 
-        observe(model, whenVisible: true) { [weak self] in self?.render() }
-        observe(owner.searchAccessChanges) { [weak self] in self?.syncAccess() }
-        observe(owner.playbackChanges, whenVisible: true) { [weak self] in self?.render() }
+        observeDistinct(model.$pendingChoice.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(model.$error.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(model.$selectionCompleted.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(model.$selection.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observe(owner.accountChanges.map { _ in }.eraseToAnyPublisher()) { [weak self] in self?.syncAccess() }
+        observeDistinct(owner.playbackState.$state.map(MusicQueueProjection.init).eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(owner.playbackState.$transport.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(owner.playbackState.$sources.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(owner.playbackState.$discovery.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
         render()
     }
 
@@ -142,7 +151,7 @@ public final class MusicFMSettingsViewController: PageViewController {
     public override func applyTheme() {
         super.applyTheme()
         (viewIfLoaded as? MusicPlayerBackgroundView)?.apply(
-            palette: themeProvider.pagePalette, animated: themeProvider.animatesPageColorway
+            palette: themeProvider.pagePalette, dark: traitCollection.userInterfaceStyle == .dark, animated: themeProvider.animatesPageColorway
         )
         guard isViewLoaded else { return }
         sceneHeader.textColor = UIColor(theme.muted)
@@ -157,7 +166,7 @@ public final class MusicFMSettingsViewController: PageViewController {
 
     private func render() {
         guard isViewLoaded else { return }
-        if account != owner.searchAccessGeneration || owner.isClosed ||
+        if account != owner.accountSnapshots || owner.isClosed ||
             (closeOnFMDeactivation && !owner.isFMActive) {
             model.close()
             close()
@@ -176,9 +185,9 @@ public final class MusicFMSettingsViewController: PageViewController {
             )
         }
         if model.hasAccess, let error = model.error {
-            let access = owner.searchAccessGeneration
+            let access = owner.accountSnapshots
             enqueueError(error, acknowledged: { [weak self] in
-                guard let self, self.owner.searchAccessGeneration == access else { return }
+                guard let self, self.owner.accountSnapshots == access else { return }
                 self.model.dismissError(error)
             })
         }

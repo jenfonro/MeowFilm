@@ -1,11 +1,14 @@
 #if os(iOS)
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
 import UIKit
 import MeowUI
 
 @MainActor
 final class MusicCollectionStatusFooterView: UIView {
     private let label = UILabel()
-    private let skeleton = MusicLoadingSkeletonView()
+    private let skeleton = MeowUI.LoadingSkeletonView()
     private let previousButton = UIButton(type: .system)
     private let nextButton = UIButton(type: .system)
     private var hasContent = false
@@ -14,7 +17,7 @@ final class MusicCollectionStatusFooterView: UIView {
 
     var onPrevious: (() -> Void)?
     var onNext: (() -> Void)?
-    var preferredHeight: CGFloat { isLoading ? MusicLoadingSkeletonView.preferredHeight : hasContent ? 92 : 0.01 }
+    var preferredHeight: CGFloat { isLoading ? MeowUI.LoadingSkeletonView.preferredHeight : hasContent ? 92 : 0.01 }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -132,7 +135,7 @@ final class MusicCollectionTrackCell: UITableViewCell {
     private var currentTheme = PageTheme()
     private var favoriteSelected = false
     private var configuredTrack: MusicRemoteTrack?
-    private var configuredActionRevision: UUID?
+    private var configuredActionRevision: MusicCollectionViewController.RowActionsIdentity?
     private var configuredFilteredIndex: Int?
     private var configuredOriginalIndex: Int?
 
@@ -177,7 +180,7 @@ final class MusicCollectionTrackCell: UITableViewCell {
 
     override func prepareForReuse() {
         super.prepareForReuse()
-        artwork.cancelPendingArtworkLoad()
+
         representedReference = nil
         representedActive = false
         configuredTrack = nil
@@ -190,13 +193,6 @@ final class MusicCollectionTrackCell: UITableViewCell {
         more.menu = nil
     }
 
-    func cancelPendingArtworkLoad() {
-        artwork.cancelPendingArtworkLoad()
-    }
-
-    func resumePendingArtworkLoad() {
-        artwork.resumePendingLoadIfNeeded()
-    }
 
     func configure(
         track: MusicRemoteTrack,
@@ -206,7 +202,7 @@ final class MusicCollectionTrackCell: UITableViewCell {
         actionsEnabled: Bool,
         theme: PageTheme,
         images: MusicArtworkImages,
-        actionRevision: UUID,
+        actionRevision: MusicCollectionViewController.RowActionsIdentity,
         menu: @autoclosure () -> UIMenu?,
         filteredIndex: Int?,
         originalIndex: Int?,

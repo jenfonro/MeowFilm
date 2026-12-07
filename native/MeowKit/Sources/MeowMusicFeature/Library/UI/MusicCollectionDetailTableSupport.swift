@@ -1,4 +1,7 @@
 #if os(iOS)
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
 import UIKit
 import MeowUI
 
@@ -174,20 +177,9 @@ extension MusicCollectionViewController {
         willDisplay cell: UITableViewCell,
         forRowAt indexPath: IndexPath
     ) {
-        if isPageVisible {
-            (cell as? MusicCollectionTrackCell)?.resumePendingArtworkLoad()
-        }
         guard remotePage != nil, remoteFilter.isEmpty,
               indexPath.row >= max(0, orderedRows.count - 3) else { return }
         loadAutomaticRemoteNextPage()
-    }
-
-    public func tableView(
-        _ tableView: UITableView,
-        didEndDisplaying cell: UITableViewCell,
-        forRowAt indexPath: IndexPath
-    ) {
-        (cell as? MusicCollectionTrackCell)?.cancelPendingArtworkLoad()
     }
 
     public func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {

@@ -1,4 +1,7 @@
 #if os(iOS)
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
 import UIKit
 import MeowUI
 
@@ -29,7 +32,6 @@ final class MusicBrowseCell: UICollectionViewCell, UIGestureRecognizerDelegate {
     private var featurePalette = MusicBrowseSampledPalette.fallback
     private var featurePaletteRole = MusicBrowseSampledPalette.Role.standard
     private var paletteTask: Task<Void, Never>?
-    private var paletteGeneration: UInt64 = 0
     private var rankingShowsFallback = false
     private var currentTheme = PageTheme()
     private var openAction: (() -> Void)?
@@ -112,33 +114,18 @@ final class MusicBrowseCell: UICollectionViewCell, UIGestureRecognizerDelegate {
 
     override func prepareForReuse() {
         super.prepareForReuse()
-        paletteTask?.cancel()
         paletteTask = nil
-        paletteGeneration &+= 1
-        artwork.cancelPendingArtworkLoad()
-        for button in previewButtons {
-            button.cancelPendingArtworkLoad()
-        }
+
         resetPressFeedback()
         setPlaybackLoading(nil, visible: false)
     }
 
-    deinit {
-        paletteTask?.cancel()
-    }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
         updatePlaybackLoading()
         guard window != nil else { resetPressFeedback(); return }
-        var ancestor = superview
-        while let view = ancestor {
-            if let scroll = view as? UIScrollView {
-                scroll.delaysContentTouches = false
-                scroll.canCancelContentTouches = true
-            }
-            ancestor = view.superview
-        }
+
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -184,23 +171,7 @@ final class MusicBrowseCell: UICollectionViewCell, UIGestureRecognizerDelegate {
         displayVisible = visible
         updatePlaybackLoading()
         guard changed else { return }
-        if !visible {
-            paletteTask?.cancel()
-            paletteTask = nil
-            paletteGeneration &+= 1
-            artwork.cancelPendingArtworkLoad()
-            for button in previewButtons {
-                button.cancelPendingArtworkLoad()
-            }
-        } else {
-            artwork.resumePendingLoadIfNeeded()
-            if let image = artwork.image {
-                applyFeatureColor(from: image)
-            }
-            for button in previewButtons where !button.isHidden {
-                button.resumePendingArtworkLoad()
-            }
-        }
+        if visible, let image = artwork.image { applyFeatureColor(from: image) }
     }
 
     private func updatePlaybackLoading() {
@@ -244,9 +215,9 @@ final class MusicBrowseCell: UICollectionViewCell, UIGestureRecognizerDelegate {
         artworkImages = images
         if itemID != item.id || style != layout { resetPressFeedback(); playbackLoading = nil }
         style = layout; action = onPlay; itemID = item.id; currentTheme = theme
-        artwork.contentMode = layout == .banner ? .scaleAspectFit : .scaleAspectFill
+        artwork.contentMode = .scaleAspectFill
         artwork.layer.cornerRadius = layout == .banner || layout == .artistUpdates ? 0 : 8
-        artwork.backgroundColor = layout == .artistUpdates ? .clear : UIColor.white.withAlphaComponent(0.18)
+        artwork.backgroundColor = layout == .artistUpdates ? .clear : UIColor(theme.chip)
         featurePaletteRole = MusicBrowseSampledPalette.Role(item)
         if item.kind == nil, case .track(let track) = item.content { representedTrack = track }
         else { representedTrack = nil }
@@ -349,9 +320,7 @@ final class MusicBrowseCell: UICollectionViewCell, UIGestureRecognizerDelegate {
     private func loadArtwork(_ url: URL?) {
         if representedArtworkURL != url {
             representedArtworkURL = url
-            paletteTask?.cancel()
-            paletteTask = nil
-            paletteGeneration &+= 1
+                paletteTask = nil
             if let key = url?.absoluteString, let cached = artworkImages?.effects.cachedBrowsePalette(for: key) {
                 featurePalette = cached
             } else {
@@ -380,13 +349,10 @@ final class MusicBrowseCell: UICollectionViewCell, UIGestureRecognizerDelegate {
             }
             return
         }
-        paletteTask?.cancel()
-        paletteGeneration &+= 1
-        let generation = paletteGeneration
         let effects = artworkImages.effects
         paletteTask = Task { [weak self] in
-            guard let sampled = await effects.sampleBrowsePalette(for: image, key: key) else { return }
-            guard let self, !Task.isCancelled, self.paletteGeneration == generation else { return }
+            guard let sampled = await effects.sampleBrowsePalette(for: image, key: key),
+                  let self, self.representedArtworkURL?.absoluteString == key, self.artwork.image === image else { return }
             self.paletteTask = nil
             self.featurePalette = sampled
             self.applyTextGradient()
@@ -471,12 +437,10 @@ final class MusicBrowseCell: UICollectionViewCell, UIGestureRecognizerDelegate {
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        var node = touch.view
-        while let current = node, current !== contentView {
-            if current is UIControl { return false }
-            node = current.superview
+        let point = touch.location(in: contentView)
+        return !([play] + previewButtons).contains {
+            !$0.isHidden && $0.alpha > 0 && $0.point(inside: $0.convert(point, from: contentView), with: nil)
         }
-        return true
     }
 
     override func layoutSubviews() {

@@ -1,24 +1,35 @@
 #if os(iOS)
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
 import UIKit
+import Combine
 import MeowUI
+
+struct MusicHomeSourceSettingsProjection: Equatable { let selection: MusicHomeSourceSelection?; let saving: Bool }
 
 @MainActor
 public final class MusicSettingsViewController: SettingsListViewController {
     let model: MusicViewModel
     let appearance: MusicAppearancePreferencesStore
+    let tempRoot: URL
     weak var router: (any MusicUIRouting)?
     let sourceSettings: MusicHomeSourceSettingsModel
 
     public init(
         model: MusicViewModel,
-        appearance: MusicAppearancePreferencesStore,
+        appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding,
+        tempRoot: URL, noticeHost: (any PageNoticeHost)? = nil,
         router: any MusicUIRouting
     ) {
         self.model = model
         self.appearance = appearance
+        self.tempRoot = tempRoot
         self.router = router
         sourceSettings = MusicHomeSourceSettingsModel(model: model)
-        super.init(themeProvider: appearance)
+        super.init(themeProvider: themeProvider)
+        self.noticeHost = noticeHost
+        sourceSettings.noticeHost = noticeHost
         pageTitle = "音乐设置"
         sourceSettings.onError = { [weak self] in self?.enqueueError($0) }
     }
@@ -29,7 +40,7 @@ public final class MusicSettingsViewController: SettingsListViewController {
         observeDistinct(appearance.$preferences.map(\.lockLyric).dropFirst().eraseToAnyPublisher(), immediateOnMain: false, whenVisible: true) { [weak self] _ in
             self?.render()
         }
-        observe(sourceSettings, whenVisible: true) { [weak self] in self?.render() }
+        observeDistinct(sourceSettings.$selection.combineLatest(sourceSettings.$isSaving).map { MusicHomeSourceSettingsProjection(selection: $0, saving: $1) }.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
         render()
     }
 
@@ -84,11 +95,14 @@ public final class MusicSettingsViewController: SettingsListViewController {
             accessory: .toggle(isOn: appearance.preferences.lockLyric, enabled: true) { [weak self] value in
                 guard let self else { return }
                 let appearance = self.appearance
-                self.runPageTask(key: "lockLyric") { [weak self] in
+                Task { [self] in
                     if !(await appearance.set(\.lockLyric, value)) {
-                        self?.render()
-                        if let message = appearance.persistenceError { self?.enqueueError(message) }
-                    }
+                        self.render()
+                        if let message = appearance.persistenceError {
+                            if self.isPageVisible { self.enqueueError(message) }
+                            else { self.noticeHost?.enqueueNotice(.init(key: "music.settings.lockLyric", text: message, persistent: true)) }
+                        }
+                    } else { self.noticeHost?.clearNotice(key: "music.settings.lockLyric") }
                 }
             }
         )
@@ -103,18 +117,19 @@ public final class MusicSettingsViewController: SettingsListViewController {
         let controller: UIViewController
         switch destination {
         case .aggregation:
-            controller = MusicAccountsViewController(model: model, appearance: appearance, router: router)
+            controller = MusicAccountsViewController(model: model, appearance: appearance, themeProvider: themeProvider, tempRoot: tempRoot, router: router)
         case .sources:
-            controller = MusicSourceManagementViewController(model: model, appearance: appearance)
+            controller = MusicSourceManagementViewController(model: model, appearance: appearance, themeProvider: themeProvider)
         case .exclusions:
-            controller = MusicSourceExclusionsViewController(model: model, appearance: appearance)
+            controller = MusicSourceExclusionsViewController(model: model, appearance: appearance, themeProvider: themeProvider)
         case .search:
-            controller = MusicSearchSettingsViewController(appearance: appearance, store: model.searchPreferences)
+            controller = MusicSearchSettingsViewController(appearance: appearance, themeProvider: themeProvider, store: model.searchPreferences)
         case .playback:
-            controller = MusicPlaybackSettingsViewController(model: model, appearance: appearance)
+            controller = MusicPlaybackSettingsViewController(model: model, appearance: appearance, themeProvider: themeProvider)
         case .metadata:
-            controller = MusicMetadataSettingsViewController(model: model, appearance: appearance)
+            controller = MusicMetadataSettingsViewController(model: model, appearance: appearance, themeProvider: themeProvider)
         }
+        (controller as? PageViewController)?.noticeHost = noticeHost
         navigationController?.pushViewController(controller, animated: animated)
     }
 }

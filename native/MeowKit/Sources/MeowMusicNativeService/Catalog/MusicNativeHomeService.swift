@@ -6,7 +6,7 @@ import MeowMusicPlatform
 struct MusicNativeHomeLoad {
     let id: UUID
     let source: MusicPublicBrowsePlatform
-    let sourceRevision: UUID
+    let sourceRevision: Int
     let binding: MusicNativeHomeBinding
     var nextCursor: String?
     var sections: [MusicNativePublicBrowseSection] = []
@@ -26,7 +26,7 @@ struct MusicNativeHomeFirstRead {
     var handoff = false
 }
 
-extension NativeMusicService {
+extension MusicHomeCatalogService {
     /// Implemented home/channel catalogue providers, in settings order.
     static let homeSources: [MusicPublicBrowsePlatform] = [.netease, .kugou]
     public func homeSourceSelection() throws -> MusicHomeSourceSelection {
@@ -79,11 +79,10 @@ extension NativeMusicService {
         homeCache = nil
     }
     private func retireHomeSource() {
-        homeSourceRevision = UUID()
         homeCache = nil; homeLoad = nil
-        homeFirstRead?.task.cancel(); homeFirstRead = nil
+        homeFirstRead = nil
         lastHomeRefreshObservation = nil
-        cancelWork("musicHome")
+
         for observer in homeObservers.values { observer.yield(()) }
     }
     func currentHomeSource() throws -> MusicPublicBrowsePlatform {
@@ -97,72 +96,72 @@ extension NativeMusicService {
         try musicRequire(Self.homeSources.contains(source), .unsupported)
     }
     /// A result publishes only for the source and revision it was requested for.
-    func checkHomeSource(_ source: MusicPublicBrowsePlatform, revision: UUID, epoch own: UUID) throws {
-        try check(own); try requireHomeSource(source)
-        try musicRequire(homeSource?.platform == source && homeSourceRevision == revision, .staleResult)
+    func checkHomeSource(_ source: MusicPublicBrowsePlatform, revision: Int) throws {
+        try check(); try requireHomeSource(source)
+        try musicRequire(homeSource?.platform == source && (homeSource?.revision ?? 0) == revision, .staleResult)
     }
     /// Each guest source owns a revocable binding; a NetEase account change
     /// never retires or reloads KuGou content.
     private func anonymousHomeBinding(_ source: MusicPublicBrowsePlatform) -> MusicNativeHomeBinding {
         if let value = anonymousHomeBindings[source] { return value }
         let value = MusicNativeHomeBinding(scope: source == .netease ? "netease:guest" : "kugou:guest",
-                                           revision: UUID(), loggedIn: false)
+                                           generation: 0, loggedIn: false)
         anonymousHomeBindings[source] = value
         return value
     }
     private func currentHomeDisplayScope(source: MusicPublicBrowsePlatform = .netease) async throws -> MusicNativeCacheScope {
         try check(); try requireHomeSource(source)
-        let own = epoch
+
         let value: MusicNativeCacheScope
         if source == .netease, let accounts {
             value = try await accounts.nativeHomeDisplayScope()
         } else {
             let guest = anonymousHomeBinding(source)
-            value = .init(scope: guest.scope, revision: guest.revision, authorization: guest.authorization)
+            value = .init(scope: guest.scope, authorization: guest.authorization)
         }
-        try check(own)
+        try check()
         try value.authorization.check()
         if source == .netease { lastHomeScope = value.scope }
         return value
     }
     func currentHomeBinding(source: MusicPublicBrowsePlatform = .netease) async throws -> MusicNativeHomeBinding {
         try check(); try requireHomeSource(source)
-        let own = epoch
+
         let binding: MusicNativeHomeBinding
         if source == .netease, let accounts {
-            binding = try await work(label: "musicHome") { try await accounts.nativeHomeBinding() }
+            binding = try await requests.perform(label: "musicHome") { try await accounts.nativeHomeBinding() }
         } else { binding = anonymousHomeBinding(source) }
-        try check(own); try binding.authorization.check()
+        try check(); try binding.authorization.check()
         if source == .netease { lastHomeScope = binding.scope }
         return binding
     }
-    func checkHomeBinding(_ binding: MusicNativeHomeBinding, epoch own: UUID) async throws {
-        try check(own); try binding.authorization.check()
+    func checkHomeBinding(_ binding: MusicNativeHomeBinding) async throws {
+        try check(); try binding.authorization.check()
         if !anonymousHomeBindings.values.contains(binding) {
             guard let accounts else { throw MusicServiceError.staleResult }
             try await accounts.checkNativeHomeBinding(binding)
         }
-        try check(own); try binding.authorization.check()
+        try check(); try binding.authorization.check()
     }
     public func homeChanges() async -> AsyncStream<Void> {
         guard !closed else { return AsyncStream { $0.finish() } }
-        let own = epoch, id = UUID(), pair = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let id = UUID(), pair = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         let continuation = pair.continuation
         homeObservers[id] = continuation
         let task: Task<Void, Never>?
-        if let accounts {
+        if accounts != nil {
             let previousScope = lastHomeScope
             let previousObservation = lastHomeObservation
             let baseline = try? await currentHomeDisplayScope()
             let initialChange = previousScope != nil && (previousScope != baseline?.scope ||
                 (previousObservation != nil && previousObservation != baseline))
             if let baseline { lastHomeObservation = baseline }
-            let stream = await accounts.nativeHomeChanges()
+            let stream = await sessions.accountChanges()
             task = Task { [weak self] in
                 var previous = baseline, pending = initialChange
                 for await _ in stream {
                     guard !Task.isCancelled, let self else { break }
-                    let change = await self.homeAccountChange(previous: previous, pending: pending, epoch: own)
+                    let change = await self.homeAccountChange(previous: previous, pending: pending)
                     guard !Task.isCancelled else { break }
                     previous = change.binding; pending = false
                     if change.changed { continuation.yield(()) }
@@ -174,7 +173,7 @@ extension NativeMusicService {
             task?.cancel()
             Task { await self?.removeHomeObserver(id) }
         }
-        if epoch != own || closed || Task.isCancelled {
+        if closed || Task.isCancelled {
             task?.cancel(); removeHomeObserver(id); continuation.finish()
         }
         return pair.stream
@@ -182,13 +181,13 @@ extension NativeMusicService {
     private func removeHomeObserver(_ id: UUID) { homeObservers.removeValue(forKey: id) }
     /// A source not yet read is treated as NetEase-scoped (conservative reload).
     private func homeFollowsNeteaseAccount() async -> Bool { homeSource?.platform != .kugou }
-    private func homeAccountChange(previous: MusicNativeCacheScope?, pending: Bool, epoch own: UUID) async
+    private func homeAccountChange(previous: MusicNativeCacheScope?, pending: Bool) async
         -> (binding: MusicNativeCacheScope?, changed: Bool) {
-        guard epoch == own, !closed else { return (previous, false) }
+        guard !closed else { return (previous, false) }
         let knownScope = lastHomeScope
         do {
             let current = try await currentHomeDisplayScope()
-            try check(own); try current.authorization.check()
+            try check(); try current.authorization.check()
             // Initial acquisition may have been busy while a page succeeded.
             // Its recorded scope/revision must still participate in detecting
             // a logout coalesced into the first notification.
@@ -203,7 +202,7 @@ extension NativeMusicService {
                 homeLoad?.binding.authorization.isActive == false { homeCache = nil }
             guard changed, homeSource?.platform != .kugou else { return (current, false) }
             if var read = homeFirstRead, read.load.source == .netease,
-               read.load.sourceRevision == homeSourceRevision, !read.load.binding.loggedIn,
+               read.load.sourceRevision == (homeSource?.revision ?? 0), !read.load.binding.loggedIn,
                read.load.binding.scope == current.scope, read.load.binding.authorization.isActive {
                 // A late account notification must not start another guest
                 // read after success or failure was already delivered. If the
@@ -214,7 +213,7 @@ extension NativeMusicService {
             lastHomeRefreshObservation = current
             return (current, true)
         } catch {
-            guard epoch == own, !Task.isCancelled else { return (previous, false) }
+            guard !closed, !Task.isCancelled else { return (previous, false) }
             let failure = MusicServiceError.sanitized(error)
             let revoked = previous?.authorization.isActive == false
             let changed = pending || revoked ||
@@ -223,7 +222,7 @@ extension NativeMusicService {
                homeCache?.source == .netease { homeCache = nil }
             if changed, homeSource?.platform != .kugou,
                var read = homeFirstRead, read.load.source == .netease,
-               read.load.sourceRevision == homeSourceRevision, !read.load.binding.loggedIn,
+               read.load.sourceRevision == (homeSource?.revision ?? 0), !read.load.binding.loggedIn,
                read.load.binding.authorization.isActive {
                 // A transient local observation failure can retire a waiter
                 // too. Hand off the active guest task before yielding.
@@ -236,7 +235,7 @@ extension NativeMusicService {
         }
     }
     public func restoredHome() async throws -> MusicPublicBrowsePage? {
-        let source = try currentHomeSource(), own = epoch, revision = homeSourceRevision
+        let source = try currentHomeSource(), revision = homeSource?.revision ?? 0
         if !homeDisplayPrepared {
             if let store = homeSnapshot { homeDisplay = try store.readDisplay() }
             homeDisplayPrepared = true
@@ -263,53 +262,53 @@ extension NativeMusicService {
         }
         let songs = try await publicSongMetadata(page)
         let sections = try publicSections(page, prefix: source.rawValue + ":home:", songs: songs)
-        try checkHomeSource(source, revision: revision, epoch: own)
+        try checkHomeSource(source, revision: revision)
         return .init(sections: sections)
     }
     public func homePage(cursor: String?, refresh: Bool) async throws -> MusicPublicBrowsePage {
         try await scopedHomePage(.home, cursor: cursor, refresh: refresh)
     }
     func scopedHomePage(_ destination: MusicPublicBrowseDestination, cursor: String?, refresh: Bool) async throws -> MusicPublicBrowsePage {
-        let own = epoch
-        let selectedSource = try currentHomeSource(), sourceRevision = homeSourceRevision
+
+        let selectedSource = try currentHomeSource(), sourceRevision = homeSource?.revision ?? 0
         let source: MusicPublicBrowsePlatform
         if case .channel(let channel, _) = destination {
             try requireHomeSource(channel.platform); source = channel.platform
         } else { source = selectedSource }
         let binding = try await currentHomeBinding(source: source)
-        try checkHomeSource(selectedSource, revision: sourceRevision, epoch: own)
+        try checkHomeSource(selectedSource, revision: sourceRevision)
         if destination == .home {
             if cursor == nil {
                 let read = beginHomeFirstRead(source: source, sourceRevision: sourceRevision,
-                                             binding: binding, refresh: refresh, epoch: own)
-                return try await waitForHomeFirstRead(read, epoch: own)
+                                             binding: binding, refresh: refresh)
+                return try await waitForHomeFirstRead(read)
             }
             guard let load = homeLoad, load.source == source, load.sourceRevision == sourceRevision,
                   load.binding == binding, load.nextCursor == cursor else { throw MusicServiceError.staleResult }
-            do { return try await readHomeBatch(load, cursor: cursor, epoch: own) }
+            do { return try await readHomeBatch(load, cursor: cursor) }
             catch {
                 let failure = MusicServiceError.sanitized(error)
                 if failure.isAuthenticationFailure, binding.loggedIn, source == .netease {
                     // A continuation caller must never append guest page one
                     // to its old account's tail. Transfer replacement to the
                     // observed first-page refresh instead.
-                    _ = try await recoverHomeFirstRead(after: load, epoch: own, notify: true)
+                    _ = try await recoverHomeFirstRead(after: load, notify: true)
                 }
                 throw failure
             }
         }
         let name = source.rawValue + ":" + MusicNativePublicBrowseDiscovery.key(destination)
-        let key = name + ":" + sourceRevision.uuidString + ":" + binding.revision.uuidString
-        let position = try MusicNativePublicBrowseCursor.read(cursor, key: key, epoch: own)
+        let key = name + ":" + String(sourceRevision) + ":" + String(binding.generation)
+        let position = try MusicNativePublicBrowseCursor.read(cursor, key: key)
         let value = try await readHomeContent(destination, position: position, source: source, binding: binding)
-        try await checkHomeBinding(binding, epoch: own)
-        try checkHomeSource(selectedSource, revision: sourceRevision, epoch: own)
+        try await checkHomeBinding(binding)
+        try checkHomeSource(selectedSource, revision: sourceRevision)
         let songs = try await publicSongMetadata(value)
-        try await checkHomeBinding(binding, epoch: own)
-        try checkHomeSource(selectedSource, revision: sourceRevision, epoch: own)
+        try await checkHomeBinding(binding)
+        try checkHomeSource(selectedSource, revision: sourceRevision)
         return try binding.authorization.perform {
             try finishHome(value, destination: destination, position: position, key: key,
-                           source: source, epoch: own, songs: songs)
+                           source: source, songs: songs)
         }
     }
 
@@ -317,7 +316,7 @@ extension NativeMusicService {
                                  source: MusicPublicBrowsePlatform, binding: MusicNativeHomeBinding) async throws
         -> MusicNativePublicBrowseDiscovery {
         let port = publicPlatforms, account = accounts
-        return try await work(label: "musicHome") {
+        return try await requests.perform(label: "musicHome") {
             if source == .netease, case .channel(let channel, _) = destination, channel.kind == .vip {
                 return try await port.browseVIP(binding: binding)
             }
@@ -332,13 +331,13 @@ extension NativeMusicService {
         }
     }
 
-    private func beginHomeFirstRead(source: MusicPublicBrowsePlatform, sourceRevision: UUID,
-                                    binding: MusicNativeHomeBinding, refresh: Bool, epoch own: UUID)
+    private func beginHomeFirstRead(source: MusicPublicBrowsePlatform, sourceRevision: Int,
+                                    binding: MusicNativeHomeBinding, refresh: Bool)
         -> MusicNativeHomeFirstRead {
         // Callers have fenced the source after acquiring this binding. A late
         // binding acquisition alone must never evict a newer source's cache.
         if let cached = homeCache, cached.source == source,
-           cached.scope != binding.scope || cached.revision != binding.revision { homeCache = nil }
+           cached.scope != binding.scope || cached.revision != binding.generation { homeCache = nil }
         if var read = homeFirstRead, read.load.source == source, read.load.sourceRevision == sourceRevision,
            read.load.binding == binding, !read.completed || read.handoff {
             read.handoff = false; homeFirstRead = read
@@ -346,13 +345,13 @@ extension NativeMusicService {
         }
         let cached: MusicNativePublicBrowseDiscovery?
         if !refresh, let value = homeCache, value.source == source, value.scope == binding.scope,
-           value.revision == binding.revision, value.expires > now() { cached = value.page }
+           value.revision == binding.generation, value.expires > now() { cached = value.page }
         else { cached = nil }
         // Even the same account's first-page replay gets its own cursor chain.
         let load = MusicNativeHomeLoad(id: UUID(), source: source, sourceRevision: sourceRevision,
                                        binding: binding, nextCursor: nil)
         homeLoad = load
-        let task = Task { await self.runHomeFirstRead(load, cached: cached, epoch: own) }
+        let task = Task { await self.runHomeFirstRead(load, cached: cached) }
         let notified = !binding.loggedIn && lastHomeRefreshObservation?.scope == binding.scope &&
             lastHomeRefreshObservation?.authorization.isActive == true
         let read = MusicNativeHomeFirstRead(load: load, task: task, notificationHandled: notified)
@@ -360,19 +359,18 @@ extension NativeMusicService {
         return read
     }
 
-    private func runHomeFirstRead(_ load: MusicNativeHomeLoad, cached: MusicNativePublicBrowseDiscovery?,
-                                  epoch own: UUID) async -> MusicNativeHomeReadResult {
+    private func runHomeFirstRead(_ load: MusicNativeHomeLoad, cached: MusicNativePublicBrowseDiscovery?) async -> MusicNativeHomeReadResult {
         defer {
             if homeFirstRead?.load.id == load.id { homeFirstRead?.completed = true }
         }
         do {
-            let page = try await readHomeBatch(load, cursor: nil, cached: cached, epoch: own)
+            let page = try await readHomeBatch(load, cursor: nil, cached: cached)
             return .init(id: load.id, result: .success(page))
         } catch {
             let failure = MusicServiceError.sanitized(error)
             if failure.isAuthenticationFailure, load.binding.loggedIn, load.source == .netease {
                 do {
-                    let guest = try await recoverHomeFirstRead(after: load, epoch: own, notify: false)
+                    let guest = try await recoverHomeFirstRead(after: load, notify: false)
                     return await guest.task.value
                 } catch {
                     return .init(id: load.id, result: .failure(MusicServiceError.sanitized(error)))
@@ -382,10 +380,10 @@ extension NativeMusicService {
         }
     }
 
-    private func recoverHomeFirstRead(after failed: MusicNativeHomeLoad, epoch own: UUID, notify: Bool) async throws
+    private func recoverHomeFirstRead(after failed: MusicNativeHomeLoad, notify: Bool) async throws
         -> MusicNativeHomeFirstRead {
         let binding = try await currentHomeBinding(source: failed.source)
-        try checkHomeSource(failed.source, revision: failed.sourceRevision, epoch: own)
+        try checkHomeSource(failed.source, revision: failed.sourceRevision)
         try musicRequire(!binding.loggedIn && binding != failed.binding, .staleResult)
         // Account observation may have already started this exact guest read
         // while binding acquisition suspended. Reuse success and failure once.
@@ -396,7 +394,7 @@ extension NativeMusicService {
         } else {
             try musicRequire(homeLoad?.id == failed.id, .staleResult)
             read = beginHomeFirstRead(source: failed.source, sourceRevision: failed.sourceRevision,
-                                      binding: binding, refresh: true, epoch: own)
+                                      binding: binding, refresh: true)
         }
         if notify, !read.delivered, !read.notificationHandled, homeFirstRead?.load.id == read.load.id {
             homeFirstRead?.handoff = true; homeFirstRead?.notificationHandled = true
@@ -405,22 +403,13 @@ extension NativeMusicService {
         return read
     }
 
-    private func waitForHomeFirstRead(_ read: MusicNativeHomeFirstRead, epoch own: UUID) async throws -> MusicPublicBrowsePage {
-        // The service owns the read; a UI retirement only releases this waiter.
-        // Source/access retirement still cancels physical musicHome work.
-        let waiter = SingleShotAsyncGate<MusicNativeHomeReadResult>()
-        let task = Task { waiter.finish(.success(await read.task.value)) }
-        defer { task.cancel() }
-        let result = try await withTaskCancellationHandler {
-            try await waiter.value()
-        } onCancel: {
-            task.cancel(); waiter.finish(.failure(MusicServiceError.cancelled))
-        }
-        try check(own)
+    private func waitForHomeFirstRead(_ read: MusicNativeHomeFirstRead) async throws -> MusicPublicBrowsePage {
+        let result = await read.task.value
+        try check()
         try musicRequire(homeLoad?.id == result.id, .staleResult)
         if case .success = result.result, let load = homeLoad {
-            try await checkHomeBinding(load.binding, epoch: own)
-            try checkHomeSource(load.source, revision: load.sourceRevision, epoch: own)
+            try await checkHomeBinding(load.binding)
+            try checkHomeSource(load.source, revision: load.sourceRevision)
             try musicRequire(homeLoad?.id == result.id, .staleResult)
             return try load.binding.authorization.perform {
                 if homeFirstRead?.load.id == result.id { homeFirstRead?.delivered = true }
@@ -432,36 +421,35 @@ extension NativeMusicService {
     }
 
     private func readHomeBatch(_ load: MusicNativeHomeLoad, cursor: String?,
-                               cached: MusicNativePublicBrowseDiscovery? = nil, epoch own: UUID) async throws -> MusicPublicBrowsePage {
-        try checkHomeSource(load.source, revision: load.sourceRevision, epoch: own)
+                               cached: MusicNativePublicBrowseDiscovery? = nil) async throws -> MusicPublicBrowsePage {
+        try checkHomeSource(load.source, revision: load.sourceRevision)
         try musicRequire(homeLoad?.id == load.id, .staleResult)
-        let key = load.source.rawValue + ":home:" + load.sourceRevision.uuidString + ":" +
-            load.binding.revision.uuidString + ":" + load.id.uuidString
-        let position = try MusicNativePublicBrowseCursor.read(cursor, key: key, epoch: own)
+        let key = load.source.rawValue + ":home:" + String(load.sourceRevision) + ":" +
+            String(load.binding.generation) + ":" + load.id.uuidString
+        let position = try MusicNativePublicBrowseCursor.read(cursor, key: key)
         let value: MusicNativePublicBrowseDiscovery
         if let cached { value = cached }
         else { value = try await readHomeContent(.home, position: position, source: load.source, binding: load.binding) }
-        try await checkHomeBinding(load.binding, epoch: own)
-        try checkHomeSource(load.source, revision: load.sourceRevision, epoch: own)
+        try await checkHomeBinding(load.binding)
+        try checkHomeSource(load.source, revision: load.sourceRevision)
         let songs = try await publicSongMetadata(value)
-        try await checkHomeBinding(load.binding, epoch: own)
-        try checkHomeSource(load.source, revision: load.sourceRevision, epoch: own)
+        try await checkHomeBinding(load.binding)
+        try checkHomeSource(load.source, revision: load.sourceRevision)
         guard var current = homeLoad, current.id == load.id,
               cursor == nil || current.nextCursor == cursor else { throw MusicServiceError.staleResult }
         return try load.binding.authorization.perform {
             let page = try finishHome(value, destination: .home, position: position, key: key,
-                                      source: load.source, epoch: own, songs: songs)
+                                      source: load.source, songs: songs)
             if value.sections.contains(where: { $0.error != nil }) { return page }
             current.nextCursor = page.cursor
             current.sections = cursor == nil ? value.sections : mergeHomeSections(current.sections, value.sections)
             let display = try MusicNativeHomeSnapshot.references(.init(sections: current.sections), sourceOwner: { try database.sourceOwner(key: $0) })
-            let cachedDisplay = try MusicNativeHomeSnapshot.references(value, sourceOwner: { try database.sourceOwner(key: $0) })
             homeLoad = current
             if cached != nil { return page }
-            homeDisplay = (load.source, display); homeDisplayPrepared = true
+            homeDisplay = (load.source, .init(sections: current.sections)); homeDisplayPrepared = true
             if cursor == nil {
-                homeCache = (load.source, load.binding.scope, load.binding.revision,
-                             now().addingTimeInterval(3600), cachedDisplay)
+                homeCache = (load.source, load.binding.scope, load.binding.generation,
+                             now().addingTimeInterval(3600), value)
             }
             if let store = homeSnapshot { try store.writeDisplay(display, source: load.source) }
             return page
@@ -482,13 +470,13 @@ extension NativeMusicService {
         return result
     }
     private func finishHome(_ value: MusicNativePublicBrowseDiscovery, destination: MusicPublicBrowseDestination,
-                            position: MusicNativePublicBrowseCursor, key: String, source: MusicPublicBrowsePlatform, epoch own: UUID,
+                            position: MusicNativePublicBrowseCursor, key: String, source: MusicPublicBrowsePlatform,
                             songs: [Data: MusicSongRecord]) throws -> MusicPublicBrowsePage {
-        try check(own)
+        try check()
         let prefix = source.rawValue + ":" + MusicNativePublicBrowseDiscovery.key(destination) + ":"
         let sections = try publicSections(value, prefix: prefix, songs: songs)
         let next = try value.next.map { remote in
-            return try position.encode(key: key, epoch: own, offset: position.offset + 1, remote: remote)
+            return try position.encode(key: key, offset: position.offset + 1, remote: remote)
         }
         return .init(sections: sections, cursor: next, filters: value.filters, selectedFilter: value.selected,
                      notice: value.notice, consumed: value.consumed)

@@ -1,6 +1,5 @@
 import CryptoKit
 import Foundation
-import MeowAccounts
 import MeowRuntime
 
 public func musicSHA256Hex(_ data: Data) -> String {
@@ -21,6 +20,7 @@ struct MusicAccountVerified: Sendable {
     let credential: AccountCredential
     let nickname: String
     let nativeID: String
+    let profile: MusicAccountProfile
 }
 
 struct MusicAccountLoginResult: Sendable {

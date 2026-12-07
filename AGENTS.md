@@ -39,7 +39,7 @@ native/
   MeowKit/Sources/             iOS Swift Package
     MeowUI/                    通用 UI：Navigation（页面基类、反馈）、Settings、List、Catalog、Artwork 等
     MeowPlayback/ MeowAudio/ MeowPlaybackVideo/                  播放控制、音频会话、视频适配
-    MeowStorage/ MeowRuntime/ MeowAccounts/ MeowContracts/ MeowJSON/ MeowDebug/   存储、运行器客户端、账号、契约、JSON、调试
+    MeowStorage/ MeowRuntime/ MeowContracts/ MeowJSON/ MeowDebug/   存储、运行器客户端、契约、JSON、调试
     MeowMusicFeature/          音乐界面
     MeowMusicNativeService/    音乐原生业务
     MeowMusicPlatform/         音乐平台、账号与播放缓存

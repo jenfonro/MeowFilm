@@ -1,3 +1,7 @@
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
+import MeowUI
 import Foundation
 
 @MainActor
@@ -35,13 +39,15 @@ extension MusicPublicBrowseViewModel {
             .sorted { ($0.platform.rawValue, $0.id) < ($1.platform.rawValue, $1.id) }
         guard let first = missing.first else { return }
         let batch = Array(missing.filter { $0.platform == first.platform }.prefix(30))
-        let own = artworkEpoch, service = service
+        let service = service, account = owner?.accountSnapshots
         for ref in batch { artworkReads[ref] = .loading }
         artworkTask = Task { [weak self] in
             let result: Result<[MusicPublicBrowseCollection], Error>
             do { result = .success(try await service.publicPlaylistSummaries(platform: first.platform, ids: batch.map(\.id))) }
             catch { result = .failure(error) }
-            guard let self, !Task.isCancelled, !self.closed, self.artworkEpoch == own else { return }
+            guard let self else { return }
+            defer { self.artworkTask = nil; self.loadArtworkDemand() }
+            guard !Task.isCancelled, !self.closed, self.owner?.accountSnapshots == account else { return }
             for ref in batch {
                 switch result {
                 case .success(let rows):
@@ -51,9 +57,7 @@ extension MusicPublicBrowseViewModel {
                 case .failure(let error): self.artworkReads[ref] = .failed(MusicServiceError.sanitized(error))
                 }
             }
-            self.artworkTask = nil
             self.publishArtwork()
-            self.loadArtworkDemand()
         }
     }
 
@@ -79,37 +83,41 @@ extension MusicPublicBrowseViewModel {
     }
 
     func retireArtwork() {
-        artworkEpoch = UUID()
-        artworkTask?.cancel(); artworkTask = nil
         artworkDemand = []; artworkReads = [:]
     }
 
     func observeSongs() {
         guard !closed, visible, songObservation == nil else { return }
-        let repository = service
+        let repository = service.songs
         songObservation = Task { [weak self] in
-            let changes = await repository.songChanges()
-            await self?.refreshSongProjections(repository)
-            for await changed in changes {
-                guard !Task.isCancelled else { return }
-                await self?.refreshSongProjections(repository, changed: changed)
+            do {
+                let changes = try await repository.songChanges()
+                await self?.refreshSongProjections(repository)
+                for await changed in changes {
+                    guard !Task.isCancelled else { return }
+                    await self?.refreshSongProjections(repository, changed: changed)
+                }
+            } catch {
+                self?.error = MusicServiceError.sanitized(error)
             }
         }
     }
 
-    func refreshSongProjections(_ repository: NativeMusicService, changed: Set<String>? = nil) async {
+    func refreshSongProjections(_ repository: MusicSongRepositoryService, changed: Set<String>? = nil) async {
         guard !Task.isCancelled, !closed, visible else { return }
-        let projection = UUID(), page = pageEpoch
+        let page = request, account = owner?.accountSnapshots
         let songs: [String: MusicRemoteTrack]
         let referenced = (sections + loadedPages.values.flatMap { $0.page.sections })
             .reduce(into: Set<String>()) { $0.formUnion($1.songIDs) }
         let ids = changed.map { referenced.intersection($0) } ?? referenced
         guard !ids.isEmpty else { return }
-        songProjectionID = projection
-        do { songs = try await repository.repositoryTracks(songIDs: ids) }
+        let work = Task { try await repository.repositoryTracks(songIDs: ids) }
+        songProjectionTask = work
+        defer { if songProjectionTask == work { songProjectionTask = nil } }
+        do { songs = try await work.value }
         catch { return } // A display read never reverses a committed mutation.
         guard !Task.isCancelled, !closed, visible,
-              pageEpoch == page, songProjectionID == projection else { return }
+              request == page, owner?.accountSnapshots == account, songProjectionTask == work else { return }
         sections = sections.map { $0.projected(songs) }
         for key in Array(loadedPages.keys) {
             guard var value = loadedPages[key] else { continue }

@@ -4,17 +4,20 @@ import UIKit
 public struct PageNoticeItem {
     public let key: String
     public let text: String
+    public let persistent: Bool
     public let retry: (@MainActor () -> Void)?
     public let acknowledged: (@MainActor () -> Void)?
 
     public init(
         key: String,
         text: String,
+        persistent: Bool = false,
         retry: (@MainActor () -> Void)? = nil,
         acknowledged: (@MainActor () -> Void)? = nil
     ) {
         self.key = key
         self.text = text
+        self.persistent = persistent
         self.retry = retry
         self.acknowledged = acknowledged
     }
@@ -173,7 +176,14 @@ public final class PageNoticeBannerView: UIView, PageThemeable {
     }
 
     public func enqueue(_ item: PageNoticeItem) {
-        if current?.key == item.key || queue.contains(where: { $0.key == item.key }) { return }
+        if current?.key == item.key {
+            present(item)
+            return
+        }
+        if let index = queue.firstIndex(where: { $0.key == item.key }) {
+            queue[index] = item
+            return
+        }
         queue.append(item)
         if current == nil { presentNext() }
     }
@@ -188,27 +198,34 @@ public final class PageNoticeBannerView: UIView, PageThemeable {
     @objc private func dismissTapped() { settle(runRetry: false) }
 
     private func presentNext() {
-        guard current == nil, !queue.isEmpty, let superview else {
+        guard current == nil, !queue.isEmpty, superview != nil else {
             if current == nil, queue.isEmpty { isHidden = true }
             return
         }
         let item = queue.removeFirst()
+        present(item)
+    }
+
+    private func present(_ item: PageNoticeItem) {
+        dismissTask?.cancel()
+        dismissTask = nil
         current = item
         label.text = item.text
         accessibilityLabel = item.text
         retryButton.isHidden = item.retry == nil
         isHidden = false
-        superview.bringSubviewToFront(self)
+        superview?.bringSubviewToFront(self)
         UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.22,
                        delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
             self.alpha = 1
             self.transform = .identity
         }
-        dismissTask?.cancel()
-        dismissTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(item.retry == nil ? 2.4 : 3.6))
-            guard !Task.isCancelled else { return }
-            self?.settle(runRetry: false)
+        if !item.persistent {
+            dismissTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(item.retry == nil ? 2.4 : 3.6))
+                guard !Task.isCancelled else { return }
+                self?.settle(runRetry: false)
+            }
         }
     }
 

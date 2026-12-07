@@ -1,4 +1,8 @@
 #if os(iOS) || os(macOS)
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
+import MeowUI
 import Foundation
 import Combine
 import MeowDebug
@@ -7,7 +11,51 @@ import MeowDebug
 /// transactions remain with their existing owners.
 @MainActor
 final class MusicSearchDiscoveryModel: ObservableObject {
-    enum ChartContent {
+    public struct ContentState: Equatable {
+        public var hot: [MusicSearchHotKeyword] = []
+        public var charts: [MusicSearchDiscoveryChart] = []
+        public var chartContent: [String: ChartContent] = [:]
+        public var loadedComponents: Set<MusicSearchDiscoveryFailure.Component> = []
+        public var componentFailures: [MusicSearchDiscoveryFailure.Component: MusicServiceError] = [:]
+        public static func == (lhs: Self, rhs: Self) -> Bool {
+            (lhs.hot == rhs.hot) &&
+            (lhs.charts.map(\.collection) == rhs.charts.map(\.collection)) &&
+            (lhs.chartContent == rhs.chartContent) &&
+            (lhs.loadedComponents == rhs.loadedComponents) &&
+            (lhs.componentFailures == rhs.componentFailures)
+        }
+    }
+    @Published private(set) var contentState = ContentState()
+    public struct ActivityState: Equatable {
+        public var loadingComponents: Set<MusicSearchDiscoveryFailure.Component> = []
+        public var hotCanPlay: Bool = false
+        public var isPreparingPlayback: Bool = false
+        public static func == (lhs: Self, rhs: Self) -> Bool {
+            (lhs.loadingComponents == rhs.loadingComponents) &&
+            (lhs.hotCanPlay == rhs.hotCanPlay) &&
+            (lhs.isPreparingPlayback == rhs.isPreparingPlayback)
+        }
+    }
+    @Published private(set) var activityState = ActivityState()
+    public struct SelectionState: Equatable {
+        public var suggestionOffset: Int = 0
+        public static func == (lhs: Self, rhs: Self) -> Bool {
+            (lhs.suggestionOffset == rhs.suggestionOffset)
+        }
+    }
+    @Published private(set) var selectionState = SelectionState()
+
+    public enum ChartContent: Equatable {
+        public static func == (lhs: Self, rhs: Self) -> Bool {
+            switch (lhs, rhs) {
+            case (.idle, .idle), (.loading, .loading): return true
+            case (.failed(let a), .failed(let b)): return a == b
+            case (.loaded(let a), .loaded(let b)):
+                return a.collection == b.collection && a.members.count == b.members.count && zip(a.members, b.members).allSatisfy { $0.nativeID == $1.nativeID && $0.sourcePosition == $1.sourcePosition && $0.track == $1.track } && a.total == b.total &&
+                    a.cursor == b.cursor && a.notice == b.notice && a.consumed == b.consumed
+            default: return false
+            }
+        }
         case idle, loading, loaded(MusicPublicBrowseDetail), failed(MusicServiceError)
     }
     enum Target: Hashable {
@@ -22,26 +70,52 @@ final class MusicSearchDiscoveryModel: ObservableObject {
         let index: Int
     }
 
-    @Published private(set) var hot: [MusicSearchHotKeyword] = []
-    @Published private(set) var charts: [MusicSearchDiscoveryChart] = []
-    @Published private(set) var chartContent: [String: ChartContent] = [:]
-    @Published private(set) var loadedComponents: Set<MusicSearchDiscoveryFailure.Component> = []
-    @Published private(set) var componentFailures: [MusicSearchDiscoveryFailure.Component: MusicServiceError] = [:]
-    @Published private(set) var loadingComponents: Set<MusicSearchDiscoveryFailure.Component> = []
-    @Published private(set) var suggestionOffset = 0
-    @Published private(set) var hotCanPlay = false
-    @Published private(set) var isPreparingPlayback = false
-    private let service: NativeMusicService
+    private(set) var hot: [MusicSearchHotKeyword] {
+        get { contentState.hot }
+        set { contentState.hot = newValue }
+    }
+    private(set) var charts: [MusicSearchDiscoveryChart] {
+        get { contentState.charts }
+        set { contentState.charts = newValue }
+    }
+    private(set) var chartContent: [String: ChartContent] {
+        get { contentState.chartContent }
+        set { contentState.chartContent = newValue }
+    }
+    private(set) var loadedComponents: Set<MusicSearchDiscoveryFailure.Component> {
+        get { contentState.loadedComponents }
+        set { contentState.loadedComponents = newValue }
+    }
+    private(set) var componentFailures: [MusicSearchDiscoveryFailure.Component: MusicServiceError] {
+        get { contentState.componentFailures }
+        set { contentState.componentFailures = newValue }
+    }
+    private(set) var loadingComponents: Set<MusicSearchDiscoveryFailure.Component> {
+        get { activityState.loadingComponents }
+        set { activityState.loadingComponents = newValue }
+    }
+    private(set) var suggestionOffset: Int {
+        get { selectionState.suggestionOffset }
+        set { selectionState.suggestionOffset = newValue }
+    }
+    private(set) var hotCanPlay: Bool {
+        get { activityState.hotCanPlay }
+        set { activityState.hotCanPlay = newValue }
+    }
+    private(set) var isPreparingPlayback: Bool {
+        get { activityState.isPreparingPlayback }
+        set { activityState.isPreparingPlayback = newValue }
+    }
+    private let service: MusicHomeCatalogService
     private var visible = false, closed = false
-    private var request = UUID(), action = UUID()
     private var visibleCharts: Set<String> = []
     private var discoveryTask: Task<Void, Never>?
     private var memberTask: Task<Void, Never>?
     private var hotPlaybackTask: Task<[MusicRemoteTrack], Error>?
     private var songObservation: Task<Void, Never>?
-    private var songProjectionID = UUID()
+    private var songProjectionRead: Task<[String: MusicRemoteTrack], Error>?
 
-    init(service: NativeMusicService) {
+    init(service: MusicHomeCatalogService) {
         self.service = service
     }
 
@@ -104,29 +178,35 @@ final class MusicSearchDiscoveryModel: ObservableObject {
     private func observeSongs() {
         songObservation?.cancel(); songObservation = nil
         guard visible, !closed else { return }
-        let repository = service
+        let repository = service.songs
         songObservation = Task { [weak self] in
-            let changes = await repository.songChanges()
-            await self?.refreshSongProjections(repository)
-            for await changed in changes {
-                guard !Task.isCancelled else { return }
-                await self?.refreshSongProjections(repository, changed: changed)
+            do {
+                let changes = try await repository.songChanges()
+                await self?.refreshSongProjections(repository)
+                for await changed in changes {
+                    guard !Task.isCancelled else { return }
+                    await self?.refreshSongProjections(repository, changed: changed)
+                }
+            } catch {
+                DebugRuntime.logError(.search, sub: "music.songs", event: "observe.error", error: error)
             }
         }
     }
-    private func refreshSongProjections(_ repository: NativeMusicService, changed: Set<String>? = nil) async {
+    private func refreshSongProjections(_ repository: MusicSongRepositoryService, changed: Set<String>? = nil) async {
         guard !Task.isCancelled, visible, !closed else { return }
-        let own = request, projection = UUID()
+        let expected = charts.map(\.collection)
         let referenced = Set(chartContent.values.flatMap { value -> [String] in
             guard case .loaded(let detail) = value else { return [] }
             return detail.members.map { $0.track.songId }
         })
         let ids = changed.map { referenced.intersection($0) } ?? referenced
         guard !ids.isEmpty else { return }
-        songProjectionID = projection
+        let work = Task { try await repository.repositoryTracks(songIDs: ids) }
+        songProjectionRead = work
+        defer { if songProjectionRead == work { songProjectionRead = nil } }
         do {
-            let songs = try await repository.repositoryTracks(songIDs: ids)
-            guard admits(own), visible, songProjectionID == projection else { return }
+            let songs = try await work.value
+            guard !closed, visible, charts.map(\.collection) == expected, songProjectionRead == work else { return }
             for key in Array(chartContent.keys) {
                 guard case .loaded(let detail) = chartContent[key],
                       detail.members.contains(where: { songs[$0.track.songId] != nil }) else { continue }
@@ -181,8 +261,8 @@ final class MusicSearchDiscoveryModel: ObservableObject {
         guard !keywords.isEmpty else {
             throw MusicServiceError.contentUnavailable
         }
-        let own = UUID(), page = request, service = service
-        action = own; isPreparingPlayback = true
+        let service = service
+        isPreparingPlayback = true
         let trace = MusicRequestTrace(.playback, platform: .netease)
         let task = Task {
             try await MusicRequestTrace.$current.withValue(trace) {
@@ -191,11 +271,11 @@ final class MusicSearchDiscoveryModel: ObservableObject {
         }
         hotPlaybackTask = task
         defer {
-            if action == own { hotPlaybackTask = nil; isPreparingPlayback = false }
+            if hotPlaybackTask == task { hotPlaybackTask = nil; isPreparingPlayback = false }
         }
-        let tracks = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+        let tracks = try await task.value
         try Task.checkCancellation()
-        guard visible, !closed, request == page, action == own else {
+        guard visible, !closed, hot.map(\.keyword) == keywords, hotPlaybackTask == task else {
             throw MusicServiceError.cancelled
         }
         return .init(tracks: tracks, index: 0)
@@ -209,18 +289,18 @@ final class MusicSearchDiscoveryModel: ObservableObject {
 
     private func loadDiscovery(_ components: Set<MusicSearchDiscoveryFailure.Component>) {
         guard visible, !closed, discoveryTask == nil, !components.isEmpty else { return }
-        let own = request, service = service
+        let service = service
         loadingComponents = components
         for component in components { componentFailures.removeValue(forKey: component) }
         discoveryTask = Task { [weak self] in
             defer {
-                if let self, self.request == own {
+                if let self, !self.closed {
                     self.discoveryTask = nil; self.loadingComponents = []
                 }
             }
             do {
                 let result = try await service.searchDiscovery(components: components)
-                guard let self, self.admits(own) else { return }
+                guard let self, !self.closed && !Task.isCancelled else { return }
                 let failed = Set(result.failures.map(\.component))
                 for failure in result.failures { self.componentFailures[failure.component] = failure.error }
                 if components.contains(.hot), !failed.contains(.hot) {
@@ -237,7 +317,7 @@ final class MusicSearchDiscoveryModel: ObservableObject {
                 }
                 self.loadVisibleMembers()
             } catch {
-                guard let self, self.admits(own) else { return }
+                guard let self, !self.closed && !Task.isCancelled else { return }
                 let failure = MusicServiceError.sanitized(error)
                 for component in components { self.componentFailures[component] = failure }
             }
@@ -251,11 +331,11 @@ final class MusicSearchDiscoveryModel: ObservableObject {
                   if case .idle = chartContent[$0.id] ?? .idle { return true }
                   return false
               }) else { return }
-        let own = request, service = service
+        let service = service
         chartContent[chart.id] = .loading
         memberTask = Task { [weak self] in
             defer {
-                if let self, self.request == own {
+                if let self, !self.closed {
                     self.memberTask = nil
                     self.loadVisibleMembers()
                 }
@@ -265,7 +345,7 @@ final class MusicSearchDiscoveryModel: ObservableObject {
                 let result = try await MusicRequestTrace.$current.withValue(trace) {
                     try await service.publicDetail(chart.collection, cursor: nil)
                 }
-                guard let self, self.admits(own) else { return }
+                guard let self, !self.closed && !Task.isCancelled else { return }
                 var seenMembers = Set<String>()
                 let uniqueMembers = result.members.filter { seenMembers.insert($0.nativeID).inserted }
                 let normalized = MusicPublicBrowseDetail(
@@ -273,37 +353,30 @@ final class MusicSearchDiscoveryModel: ObservableObject {
                     cursor: result.cursor, notice: result.notice, consumed: result.consumed
                 )
                 self.chartContent[chart.id] = .loaded(normalized)
-                await self.refreshSongProjections(service)
+                await self.refreshSongProjections(service.songs)
             } catch {
-                guard let self, self.admits(own) else { return }
+                guard let self, !self.closed && !Task.isCancelled else { return }
                 self.chartContent[chart.id] = .failed(MusicServiceError.sanitized(error))
             }
         }
     }
 
-    private func admits(_ own: UUID) -> Bool {
-        !Task.isCancelled && !closed && request == own
-    }
 
     private func invalidate() {
         songObservation?.cancel(); songObservation = nil
-        request = UUID(); action = UUID()
-        discoveryTask?.cancel(); discoveryTask = nil
-        memberTask?.cancel(); memberTask = nil
-        hotPlaybackTask?.cancel(); hotPlaybackTask = nil
+        discoveryTask = nil
+        memberTask = nil
+        hotPlaybackTask = nil
         hot = []; charts = []; chartContent = [:]; visibleCharts = []
         loadedComponents = []; componentFailures = [:]; loadingComponents = []
         suggestionOffset = 0; hotCanPlay = false; isPreparingPlayback = false
     }
 
     private func cancelPlaybackAction() {
-        action = UUID()
-        hotPlaybackTask?.cancel(); hotPlaybackTask = nil
+        hotPlaybackTask = nil
     }
 
     deinit {
-        discoveryTask?.cancel(); memberTask?.cancel()
-        hotPlaybackTask?.cancel()
         songObservation?.cancel()
     }
 }

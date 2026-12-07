@@ -1,9 +1,11 @@
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
+import MeowUI
 import Foundation
 import Combine
 
 struct MusicPlaybackFeedbackConfirmation: Equatable {
-    let id: UUID
-    let epoch: UUID
     let settings: MusicPlaybackFeedbackSettings
 }
 
@@ -13,13 +15,12 @@ final class MusicPlaybackFeedbackSettingsModel: ObservableObject {
     @Published private(set) var error: String?
     @Published private(set) var busy = false
     @Published private(set) var confirmation: MusicPlaybackFeedbackConfirmation?
-    private let service: NativeMusicService
+    private let service: MusicQueueService
     private let onChanged: @MainActor () async throws -> Void
     private var active = false
-    private var epoch = UUID()
     private var work: Task<Void, Never>?
 
-    init(service: NativeMusicService, onChanged: @escaping @MainActor () async throws -> Void = {}) {
+    init(service: MusicQueueService, onChanged: @escaping @MainActor () async throws -> Void = {}) {
         self.service = service; self.onChanged = onChanged
     }
 
@@ -34,12 +35,11 @@ final class MusicPlaybackFeedbackSettingsModel: ObservableObject {
     }
 
     func cancel() {
-        epoch = UUID(); work?.cancel(); work = nil
+        guard work == nil else { confirmation = nil; return }
         busy = false; confirmation = nil; value = nil; error = nil
     }
 
     func load() async {
-        cancel()
         guard active else { return }
         startRead()
         await work?.value
@@ -55,15 +55,15 @@ final class MusicPlaybackFeedbackSettingsModel: ObservableObject {
 
     private func startRead() {
         guard work == nil, active else { return }
-        let own = epoch, readError = error
+        let readError = error
         busy = true
         work = Task { [weak self, service] in
             do {
                 let result = try await service.playbackFeedbackSettings()
-                if let self, own == self.epoch, self.active, !Task.isCancelled { try await self.onChanged() }
-                self?.finish(result, error: readError, epoch: own)
+                if let self, self.active, !Task.isCancelled { try await self.onChanged() }
+                self?.finish(result, error: readError)
             } catch {
-                self?.finish(nil, error: MusicServiceError.sanitized(error).localizedDescription, epoch: own)
+                self?.finish(nil, error: MusicServiceError.sanitized(error).localizedDescription)
             }
         }
     }
@@ -72,7 +72,7 @@ final class MusicPlaybackFeedbackSettingsModel: ObservableObject {
         guard let value, !busy, work == nil, active else { return }
         confirmation = nil
         if platform == .kugou, enabled, value.platforms[.kugou]?.enabled != true {
-            confirmation = .init(id: UUID(), epoch: epoch, settings: value)
+            confirmation = .init(settings: value)
             return
         }
         save(platform, enabled, expected: value)
@@ -81,7 +81,7 @@ final class MusicPlaybackFeedbackSettingsModel: ObservableObject {
     func dismissConfirmation() { confirmation = nil }
 
     func confirm(_ ticket: MusicPlaybackFeedbackConfirmation) {
-        guard active, !busy, work == nil, confirmation == ticket, epoch == ticket.epoch,
+        guard active, !busy, work == nil, confirmation == ticket,
               value == ticket.settings else { return }
         confirmation = nil
         save(.kugou, true, expected: ticket.settings)
@@ -90,7 +90,7 @@ final class MusicPlaybackFeedbackSettingsModel: ObservableObject {
     private func save(_ platform: MusicAccountPlatform, _ enabled: Bool, expected: MusicPlaybackFeedbackSettings) {
         guard !busy, work == nil, active else { return }
         confirmation = nil; busy = true; error = nil
-        let own = epoch, service = service
+        let service = service
         work = Task {
             var result: MusicPlaybackFeedbackSettings?
             var failure: MusicServiceError?
@@ -103,7 +103,7 @@ final class MusicPlaybackFeedbackSettingsModel: ObservableObject {
                     do { result = try await service.playbackFeedbackSettings() }
                     catch { failure = MusicServiceError.sanitized(error) }
                 } else {
-                    finish(expected, error: problem.localizedDescription, epoch: own)
+                    finish(expected, error: problem.localizedDescription)
                     return
                 }
             }
@@ -111,13 +111,13 @@ final class MusicPlaybackFeedbackSettingsModel: ObservableObject {
                 do { try await onChanged() }
                 catch { result = nil; failure = MusicServiceError.sanitized(error) }
             }
-            finish(result, error: failure?.localizedDescription, epoch: own)
+            finish(result, error: failure?.localizedDescription)
         }
     }
 
-    private func finish(_ value: MusicPlaybackFeedbackSettings?, error: String?, epoch own: UUID) {
-        work = nil
-        guard own == epoch, active, !Task.isCancelled else { return }
+    private func finish(_ value: MusicPlaybackFeedbackSettings?, error: String?) {
+        work = nil; busy = false
+        guard active, !Task.isCancelled else { return }
         self.value = value; self.error = error; busy = false
     }
 

@@ -27,7 +27,7 @@ enum MusicNativeNetworkPlaylists {
     }
 }
 
-extension NativeMusicService {
+extension MusicCollectionService {
     func networkCollectionDTO(_ row: MusicNetworkReferenceRecord) throws -> MusicCollection {
         guard let platform = MusicPublicBrowsePlatform(rawValue: row.platform),
               !row.remoteID.isEmpty else { throw MusicServiceError.corruptStorage }

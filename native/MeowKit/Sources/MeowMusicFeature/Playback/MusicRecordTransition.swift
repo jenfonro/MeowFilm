@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // iWebPlus b900c259 record-swipe.js: resident three-slot identity and commands.
 // Movement, snapping and cancellation are owned by the native pager.
+import MeowUI
+import MeowContracts
+import MeowMusicNativeService
+import MeowMusicPlatform
 import Foundation
 
 /// Presentation state only. Selection is supplied by MusicViewModel's real
@@ -16,7 +20,12 @@ struct MusicRecordTransition: Equatable, Sendable {
     private(set) var slots = (0..<3).map { Slot(id: $0, entry: nil) }
     private(set) var center = 1
     private(set) var phase: Phase = .idle
-    private(set) var token: UUID?
+    struct Command: Equatable, Sendable {
+        let fence: MusicReferencePlayerFence
+        let direction: MusicDirection?
+        let returning: Bool
+    }
+    private(set) var token: Command?
     private(set) var origin: MusicReferencePlayerFence?
     private(set) var direction: MusicDirection?
     private(set) var selectedID: String?
@@ -37,10 +46,10 @@ struct MusicRecordTransition: Equatable, Sendable {
         phase = .dragging; origin = fence
         return true
     }
-    mutating func request(_ direction: MusicDirection, fence: MusicReferencePlayerFence) -> UUID? {
+    mutating func request(_ direction: MusicDirection, fence: MusicReferencePlayerFence) -> Command? {
         guard phase == .idle || phase == .dragging,
               origin == nil || origin == fence, fence.occurrence != nil else { return nil }
-        let token = UUID()
+        let token = Command(fence: fence, direction: direction, returning: false)
         self.token = token; self.direction = direction; origin = fence
         phase = .awaiting; selectedID = nil
         return token
@@ -55,7 +64,7 @@ struct MusicRecordTransition: Equatable, Sendable {
         }
         return origin == fence
     }
-    mutating func selected(_ entry: MusicQueueEntry, token: UUID,
+    mutating func selected(_ entry: MusicQueueEntry, token: Command,
                            current: MusicReferencePlayerFence) -> Bool {
         guard self.token == token, phase == .awaiting, accepts(current),
               current.occurrence == entry.id, let direction else { return false }
@@ -63,14 +72,15 @@ struct MusicRecordTransition: Equatable, Sendable {
         selectedID = entry.id; phase = .settling
         return true
     }
-    mutating func returnToOrigin() -> UUID? {
+    mutating func returnToOrigin() -> Command? {
         guard phase != .idle, phase != .settling else { return nil }
-        let token = UUID(); self.token = token
+        guard let origin else { return nil }
+        let token = Command(fence: origin, direction: direction, returning: true); self.token = token
         phase = .returning; selectedID = nil
         return token
     }
     @discardableResult
-    mutating func finish(_ token: UUID, currentID: String?) -> Bool {
+    mutating func finish(_ token: Command, currentID: String?) -> Bool {
         guard self.token == token else { return false }
         if phase == .settling, selectedID == currentID, let direction {
             center = neighbor(direction)

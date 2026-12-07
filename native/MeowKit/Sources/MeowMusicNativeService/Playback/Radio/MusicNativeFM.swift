@@ -21,12 +21,12 @@ final class MusicNativeFMSession {
     }
 }
 
-extension NativeMusicService {
+extension MusicQueueService {
     public func rememberedFM() async throws -> MusicHomeAction {
-        let own = epoch
+
         let binding = try await currentHomeBinding()
         let scope = try await fmPreferenceScope(binding)
-        try await checkHomeBinding(binding, epoch: own)
+        try await checkHomeBinding(binding)
         guard let saved = try read().playback.fmSelections.first(where: { $0.fmScope == scope }) else {
             return .fm(mode: .default, submode: "", entry: nil)
         }
@@ -115,11 +115,11 @@ extension NativeMusicService {
     }
     func loadFMBatch(_ session: MusicNativeFMSession) async {
         defer { session.pending = nil; if fmPlayback === session { emitSimilar() } }
-        let own = epoch, source = session.source
+        let source = session.source
         do {
-            let batch = try await work(label: "fmBatch", draining: true) { try await source.nextFMReferences(intent: source.authorization) }
+            let batch = try await requests.perform(label: "fmBatch", draining: true) { try await source.nextFMReferences(intent: source.authorization) }
             try await source.validate()
-            try check(own); try source.authorization.check()
+            try check(); try source.authorization.check()
             guard fmPlayback === session, !Task.isCancelled else { return }
             if session.continueEnabled {
                 let appended = try appendFMBatch(session, tracks: batch)
@@ -129,7 +129,7 @@ extension NativeMusicService {
                 session.buffered = batch
             }
         } catch {
-            guard fmPlayback === session, epoch == own, source.authorization.isActive else { return }
+            guard fmPlayback === session, !closed, source.authorization.isActive else { return }
             let failure = MusicServiceError.sanitized(error)
             if failure != .cancelled { session.error = failure; session.errorID = UUID() }
         }

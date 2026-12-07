@@ -1,19 +1,15 @@
 import Foundation
 import CoreImage
-import MeowAccounts
 import MeowDebug
 import MeowRuntime
 
-/// Borrows the one platform module; the native coordinator owns every durable
-/// account and admits publication only after its actual secure-store receipt.
+/// Fixed platform recipes; durable account ownership stays in the session service.
 actor MusicNodeAccountProvider {
     let platform: MusicAccountPlatform
     let client: MusicPlatformClient
     private var collectionTargets: [String: RuntimeObject] = [:]
-    private var epoch = UUID()
     private var challenges = Set<UUID>()
     private var smsWork: [UUID: Task<RuntimeValue, Error>] = [:]
-    private(set) var revokePublicationFailed = false
     init(platform: MusicAccountPlatform, client: MusicPlatformClient) {
         self.platform = platform; self.client = client
     }
@@ -25,17 +21,6 @@ actor MusicNodeAccountProvider {
     private func candidateObject(_ credential: AccountCredential) -> RuntimeObject {
         ["platform": .string(credential.siteKey), "userId": .string(credential.userID), "cookie": .string(credential.cookie)]
     }
-    func publish(_ credential: AccountCredential, scope: String,
-                 authorization: MusicQueueAuthorization) async throws {
-        var value = candidateObject(credential)
-        value["scope"] = .string(scope)
-        try await client.publish(platform: platform.rawValue, session: .object(value),
-                                 authorize: { try authorization.check() })
-        revokePublicationFailed = false
-    }
-    func nativeID(_ credential: AccountCredential) -> String {
-        credential.userID
-    }
     private func verified(_ value: RuntimeValue, reusing original: AccountCredential? = nil) throws -> MusicAccountVerified {
         let id = try value[music: "userId"].musicRequiredText()
         let cookie = try value[music: "cookie"].musicRequiredText()
@@ -46,7 +31,9 @@ actor MusicNodeAccountProvider {
             do { credential = try AccountCredential(siteKey: platform.rawValue, userID: id, cookie: cookie) }
             catch { throw MusicServiceError.invalidResponse }
         }
-        return .init(credential: credential, nickname: value[music: "profile"][music: "displayName"].musicText, nativeID: id)
+        return .init(credential: credential, nickname: value[music: "profile"][music: "displayName"].musicText, nativeID: id,
+            profile: .init(nickname: value[music: "profile"][music: "displayName"].musicText,
+                           avatarURL: MusicArtworkURL.normalized(value[music: "profile"][music: "avatar"].musicText)))
     }
     func verify(_ credential: AccountCredential) async throws -> MusicAccountVerified {
         try verified(await call("account.verify", candidate: .object(candidateObject(credential))), reusing: credential)
@@ -104,25 +91,7 @@ actor MusicNodeAccountProvider {
             _ = try? await call("qr.cancel", ["challengeId": .string(id.uuidString.lowercased())], candidate: .null)
         }.value
     }
-    func revoke() async {
-        epoch = UUID()
-        collectionTargets.removeAll()
-        let retired = challenges; challenges.removeAll()
-        let sms = Array(smsWork.values)
-        for work in sms { work.cancel() }
-        // Admit the reset before suspending on retired work, so a later login's
-        // publication cannot be overtaken by this revocation.
-        do {
-            try await client.publish(platform: platform.rawValue, session: nil)
-            revokePublicationFailed = false
-        } catch {
-            revokePublicationFailed = true
-            DebugRuntime.logError(.musicAccount, sub: platform.rawValue, event: "revoke.publishFailed", error: error)
-        }
-        for id in retired { await cancelQRRequest(id) }
-        // smsWork, the native operation slot and the client retain physical
-        // settlement. Revoking admission must not await a dispatched send.
-    }
+    func clearContent() { collectionTargets.removeAll() }
     private func sms(_ operation: String, parameters: RuntimeObject, attemptID: UUID) async throws -> RuntimeValue {
         guard smsWork[attemptID] == nil else { throw MusicServiceError.busy }
         let client = client, platform = platform
@@ -135,10 +104,9 @@ actor MusicNodeAccountProvider {
     func sendSMS(countryCode: String, phone: String, attemptID: UUID) async throws -> MusicSMSSendReceipt {
         let value = try await sms("sms.send", parameters: ["phone": .string(phone), "countryCode": .string(countryCode)],
                                   attemptID: attemptID)
-        guard value[music: "confirmed"].musicBool else {
-            throw MusicSMSFailure(reason: .upstreamFailed, retryAt: Date().addingTimeInterval(60))
-        }
-        return .init(retryAt: Date().addingTimeInterval(value[music: "retryAfterSeconds"].musicNumber ?? 60))
+        guard value[music: "confirmed"].musicBool,
+              let interval = value[music: "retryAfterSeconds"].musicNumber else { throw MusicServiceError.upstreamInvalid }
+        return .init(retryAt: Date().addingTimeInterval(interval))
     }
     func loginSMS(countryCode: String, phone: String, code: String, attemptID: UUID) async throws -> MusicAccountVerified {
         try verified(await sms("sms.login", parameters: ["phone": .string(phone), "countryCode": .string(countryCode),
@@ -153,14 +121,12 @@ actor MusicNodeAccountProvider {
             ["kind": .string(kind), "page": .number(Double(page))]))
     }
     func collectionRows() async throws -> [RuntimeValue] {
-        let own = epoch
         var result: [RuntimeValue] = [], page = 1
         var continuation: RuntimeValue = .null
         var targets: [String: RuntimeObject] = [:]
         while true {
             let value = try await call("personalPlaylists", ["page": .number(Double(page)),
                 "kind": .string("all"), "continuation": continuation])
-            guard own == epoch else { throw MusicServiceError.staleResult }
             for row in value[music: "items"].musicArray {
                 let id = row[music: "id"].musicText
                 let action = row[music: "action"]
@@ -182,12 +148,10 @@ actor MusicNodeAccountProvider {
         }
     }
     func tracks(collectionID: String) async throws -> [RuntimeValue] {
-        let own = epoch
         // A restored private collection needs its real cloud/public locator,
         // not a comparison with the contents of an earlier page.
         if platform == .kugou, collectionTargets[collectionID] == nil, collectionID.contains(":") {
             _ = try await collectionRows()
-            guard own == epoch else { throw MusicServiceError.staleResult }
             guard collectionTargets[collectionID] != nil else { throw MusicServiceError.notFound }
         }
         return try MusicPlatformDTO.rows(await call("playlist.complete",

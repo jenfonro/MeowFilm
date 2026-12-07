@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #if os(iOS) || os(macOS)
+import MeowUI
+import MeowMusicNativeService
+import MeowMusicPlatform
 import Foundation
 import Combine
 import MeowContracts
@@ -14,7 +17,7 @@ import MeowPlayback
     private let playback: MusicPlaybackCoordinator
     private let appearance: MusicAppearancePreferencesStore
     private let favorites: MusicMiniPlayerFavorites
-    private nonisolated let lifetime: Lifetime
+    private let lifetime: Lifetime
     private var observations: Set<AnyCancellable> {
         get { lifetime.observations }
         set { lifetime.observations = newValue }
@@ -23,7 +26,6 @@ import MeowPlayback
         get { lifetime.pendingUpdate }
         set { lifetime.pendingUpdate = newValue }
     }
-    private var updateRevision = UUID()
     private var closed: Bool {
         get { lifetime.closed }
         set { lifetime.closed = newValue }
@@ -50,10 +52,44 @@ import MeowPlayback
         self.lifetime = Lifetime(playback: playback, appearance: appearance)
         favorites = model.favorites
 
-        Publishers.MergeMany(model.playbackChanges, model.metadataChanges, model.libraryChanges,
-                             model.noticeChanges).sink { [weak self] in
-            self?.observedLyricIndex = nil
-            self?.schedule()
+        model.playbackState.$state.map(MusicQueueProjection.init).removeDuplicates().sink { [weak self] _ in
+            self?.observedLyricIndex = nil; self?.schedule()
+        }.store(in: &observations)
+        model.playbackState.$transport.removeDuplicates().sink { [weak self] _ in
+            self?.observedLyricIndex = nil; self?.schedule()
+        }.store(in: &observations)
+        model.playbackState.$sources.removeDuplicates().sink { [weak self] _ in
+            self?.observedLyricIndex = nil; self?.schedule()
+        }.store(in: &observations)
+        model.playbackState.$discovery.removeDuplicates().sink { [weak self] _ in
+            self?.observedLyricIndex = nil; self?.schedule()
+        }.store(in: &observations)
+        model.metadataState.$track.removeDuplicates().sink { [weak self] _ in
+            self?.observedLyricIndex = nil; self?.schedule()
+        }.store(in: &observations)
+        model.metadataState.$artworkURL.removeDuplicates().sink { [weak self] _ in
+            self?.observedLyricIndex = nil; self?.schedule()
+        }.store(in: &observations)
+        model.metadataState.$lyricLines.removeDuplicates().sink { [weak self] _ in
+            self?.observedLyricIndex = nil; self?.schedule()
+        }.store(in: &observations)
+        model.metadataState.$lyricState.removeDuplicates().sink { [weak self] _ in
+            self?.observedLyricIndex = nil; self?.schedule()
+        }.store(in: &observations)
+        model.libraryState.$collections.removeDuplicates().sink { [weak self] _ in
+            self?.observedLyricIndex = nil; self?.schedule()
+        }.store(in: &observations)
+        model.libraryState.$platforms.removeDuplicates().sink { [weak self] _ in
+            self?.observedLyricIndex = nil; self?.schedule()
+        }.store(in: &observations)
+        model.libraryState.$loadState.removeDuplicates().sink { [weak self] _ in
+            self?.observedLyricIndex = nil; self?.schedule()
+        }.store(in: &observations)
+        model.notices.$error.removeDuplicates().sink { [weak self] _ in
+            self?.observedLyricIndex = nil; self?.schedule()
+        }.store(in: &observations)
+        model.notices.$queueNotice.removeDuplicates().sink { [weak self] _ in
+            self?.observedLyricIndex = nil; self?.schedule()
         }.store(in: &observations)
         model.clock.$position.sink { [weak self] position in
             guard let self, !self.closed,
@@ -90,25 +126,24 @@ import MeowPlayback
             if let next, next.owner == "music" {
                 _ = self.playback.clearNowPlayingMetadata(attempt: next)
             } else if next != nil {
-                self.appearance.setSystemArtworkEnabled(false)
+                self.appearance.nowPlayingArtwork.setEnabled(false)
             }
             self.schedule()
         }.store(in: &observations)
+        appearance.nowPlayingArtwork.$displayedArtwork.removeDuplicates().sink { [weak self] _ in self?.schedule() }.store(in: &observations)
         refresh()
     }
 
     /// Idempotent and synchronous. Does not stop playback or clear a successor
     /// domain's system information. No queued callback can reopen this bridge.
     public func close() {
-        updateRevision = UUID()
         lifetime.close()
     }
 
     private func schedule() {
         guard !closed, pendingUpdate == nil else { return }
-        let revision = updateRevision
         pendingUpdate = Task { @MainActor [weak self] in
-            guard let self, !Task.isCancelled, !self.closed, self.updateRevision == revision else { return }
+            guard let self, !Task.isCancelled, !self.closed else { return }
             self.pendingUpdate = nil
             self.refresh()
         }
@@ -131,14 +166,14 @@ import MeowPlayback
         }
         if let old = binding, old != next { revoke() }
         binding = next
-        appearance.selectSystemArtwork(model.displayTrack ?? entry.track)
+        appearance.nowPlayingArtwork.select(model.displayTrack ?? entry.track)
 
         let value = Self.metadata(
             track: model.displayTrack ?? entry.track,
             lines: model.metadataOccurrenceID == entry.id ? model.lyricLines : [], position: model.position,
             preferences: appearance.preferences,
             favorite: favorites.loaded && favorites.isFavorite(entry.track),
-            artwork: appearance.displayedArtwork
+            artwork: appearance.nowPlayingArtwork.displayedArtwork
         )
         guard publishedAttempt != attempt || publishedMetadata != value else { return }
         if playback.setNowPlayingMetadata(value, attempt: attempt) {
@@ -148,7 +183,7 @@ import MeowPlayback
 
     static func metadata(track: MusicRemoteTrack, lines: [MusicLyricLine], position: Double,
                          preferences: MusicAppearancePreferences, favorite: Bool,
-                         artwork: MusicDisplayedArtwork?) -> PlaybackNowPlayingMetadata {
+                         artwork: MusicSystemArtwork?) -> PlaybackNowPlayingMetadata {
         let lyric = MusicLyricTimeline.activeIndex(lines: lines, at: position).map { lines[$0].text }
         let text = preferences.lockScreenMetadata(songTitle: track.title, songArtist: track.artist,
                                                   lyric: lyric, isFavorite: favorite)
@@ -165,14 +200,7 @@ import MeowPlayback
         lifetime.revoke()
     }
 
-    nonisolated deinit {
-        let holder = lifetime
-        if Thread.isMainThread {
-            MainActor.assumeIsolated { holder.close() }
-        } else {
-            DispatchQueue.main.async { MainActor.assumeIsolated { holder.close() } }
-        }
-    }
+    isolated deinit { lifetime.close() }
 
     @MainActor
     private final class Lifetime {
@@ -193,7 +221,7 @@ import MeowPlayback
         func revoke() {
             let old = publishedAttempt ?? binding?.attempt
             binding = nil; publishedAttempt = nil; publishedMetadata = nil
-            appearance.setSystemArtworkEnabled(false)
+            appearance.nowPlayingArtwork.setEnabled(false)
             if let old { _ = playback.clearNowPlayingMetadata(attempt: old) }
         }
 

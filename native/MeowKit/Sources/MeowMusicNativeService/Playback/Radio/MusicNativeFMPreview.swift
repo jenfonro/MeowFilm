@@ -23,7 +23,7 @@ actor MusicNativeFMRead {
         let task = Task { try await load(isContinuation) }
         loading = task
         defer { loading = nil }
-        let value = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+        let value = try await task.value
         try Task.checkCancellation(); try musicRequire(!closed, .closed)
         return .init(items: value.tracks, total: value.tracks.count, cursor: nil)
     }
@@ -38,18 +38,18 @@ actor MusicNativeFMRead {
     }
 }
 
-extension NativeMusicService {
+extension MusicQueueService {
     public func fmPreview(_ action: MusicHomeAction) async throws -> MusicFMPreview? {
         try check(); try requirePlatform("wy")
         guard let key = action.fmConfiguration else { throw MusicServiceError.invalidRequest }
-        let own = epoch, binding = try await currentHomeBinding()
-        try check(own)
+        let binding = try await currentHomeBinding()
+        try check()
         let value: MusicNativeFMResponse?
-        do { value = try await loadFM(key, preview: true, binding: binding, epoch: own) }
+        do { value = try await loadFM(key, preview: true, binding: binding) }
         catch is CancellationError { throw CancellationError() }
         catch { value = nil } // Optional preview never becomes a page/playback error.
         try Task.checkCancellation()
-        try await checkHomeBinding(binding, epoch: own)
+        try await checkHomeBinding(binding)
         let authorization = MusicQueueAuthorization(parent: binding.authorization)
         guard authorization.isActive else { return nil }
         return .init(artwork: value?.artwork, authorization: authorization)
@@ -63,41 +63,41 @@ extension NativeMusicService {
         return result
     }
     private func loadFM(_ action: MusicHomeAction, preview: Bool, unplaySongIds: [String] = [],
-                        binding: MusicNativeHomeBinding, epoch own: UUID) async throws -> MusicNativeFMResponse {
-        try await checkHomeBinding(binding, epoch: own)
+                        binding: MusicNativeHomeBinding) async throws -> MusicNativeFMResponse {
+        try await checkHomeBinding(binding)
         let owner = accounts, port = publicPlatforms
-        let value = try await work(label: "musicFM", draining: true) {
+        let value = try await requests.perform(label: "musicFM", draining: true) {
             if let owner { return try await owner.nativeFM(action, preview: preview, unplaySongIds: unplaySongIds, binding: binding) }
             return try await port.homeAction(action, preview: preview, unplaySongIds: unplaySongIds)
         }
-        try await checkHomeBinding(binding, epoch: own)
+        try await checkHomeBinding(binding)
         return value
     }
     func openFMQueue(_ action: MusicHomeAction, context: MusicRemoteQueueContext) async throws -> MusicRemoteQueueSource {
         guard let key = action.fmConfiguration else { throw MusicServiceError.invalidRequest }
-        let own = epoch, binding = try await currentHomeBinding()
-        try await checkHomeBinding(binding, epoch: own)
+        let binding = try await currentHomeBinding()
+        try await checkHomeBinding(binding)
         let preferenceScope = try await fmPreferenceScope(binding)
-        try await checkHomeBinding(binding, epoch: own)
+        try await checkHomeBinding(binding)
         for (id, value) in fmQueues where !value.1.isActive { releaseFMQueue(id) }
         let id = UUID(), authorization = MusicQueueAuthorization(parent: binding.authorization)
         let reader = MusicNativeFMRead { [weak self] isContinuation in
             guard let self else { throw MusicServiceError.closed }
             let unplay = isContinuation ? try await self.fmKnownSongIDs() : []
-            return try await self.loadFM(action, preview: false, unplaySongIds: unplay, binding: binding, epoch: own)
+            return try await self.loadFM(action, preview: false, unplaySongIds: unplay, binding: binding)
         }
         fmQueues[id] = (key, authorization, reader)
         let source = MusicRemoteQueueSource(context: context, authorization: authorization,
             loadPage: { try await reader.page($0) },
             validate: { [weak self] in
                 guard let self else { throw MusicServiceError.closed }
-                try await self.checkHomeBinding(binding, epoch: own)
+                try await self.checkHomeBinding(binding)
             }, close: { [weak self] in
                 await reader.close(); await self?.releaseFMQueue(id)
             }, homeAction: action, fmPreferenceScope: preferenceScope)
         _ = await bindQueueSource(source)
         do {
-            try check(own); try authorization.check()
+            try check(); try authorization.check()
             return source
         } catch { await source.close(); throw error }
     }

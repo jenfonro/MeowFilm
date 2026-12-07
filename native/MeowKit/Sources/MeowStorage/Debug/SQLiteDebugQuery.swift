@@ -30,7 +30,7 @@ extension SQLiteConnection {
     ) throws -> SQLiteDebugQueryResult {
         let trimmed = sql.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !trimmed.utf8.contains(0) else {
-            throw DebugAPIError.invalidArgument("SQL statement must be non-empty")
+            throw SQLiteStorageError.invalidQuery("SQL statement must be non-empty")
         }
 
         let started = DispatchTime.now().uptimeNanoseconds
@@ -39,7 +39,7 @@ extension SQLiteConnection {
             statement = try prepareUncached(trimmed, bindings)
         } catch {
             let errMsg = String(cString: sqlite3_errmsg(handle))
-            throw DebugAPIError.invalidArgument("SQLite prepare failed: \(errMsg)")
+            throw SQLiteStorageError.invalidQuery("SQLite prepare failed: \(errMsg)")
         }
         defer { sqlite3_finalize(statement) }
 
@@ -58,7 +58,7 @@ extension SQLiteConnection {
             if stepRC == SQLITE_DONE { break }
             guard stepRC == SQLITE_ROW else {
                 let errMsg = String(cString: sqlite3_errmsg(handle))
-                throw DebugAPIError.invalidArgument("Read-only SQL query failed: \(errMsg)")
+                throw SQLiteStorageError.invalidQuery("Read-only SQL query failed: \(errMsg)")
             }
             if rows.count >= limit {
                 truncated = true
@@ -98,7 +98,7 @@ extension SQLiteDatabase {
             case .number(let d): return .real(d)
             case .string(let s): return .text(s)
             default:
-                throw DebugAPIError.invalidArgument("SQL parameters must be scalar JSON values")
+                throw SQLiteStorageError.invalidQuery("SQL parameters must be scalar JSON values")
             }
         }
         let dbName = role.rawValue
@@ -119,16 +119,16 @@ extension SQLiteDatabase {
                 ])
             )
             return result
-        } catch let apiError as DebugAPIError {
+        } catch SQLiteStorageError.invalidQuery(let message) {
             DebugRuntime.log(
                 .storage,
                 sub: "debug.sql",
                 event: "query.rejected",
                 level: .warn,
                 data: .object(["db": .string(dbName), "sql": .string(sql)]),
-                error: DebugErrorPayload(code: apiError.code.rawValue, type: "DebugAPIError", message: apiError.message)
+                error: DebugErrorPayload(code: "INVALID_QUERY", type: "SQLiteStorageError", message: message)
             )
-            throw apiError
+            throw SQLiteStorageError.invalidQuery(message)
         } catch {
             DebugRuntime.logError(.storage, sub: "debug.sql", event: "query.error", error: error,
                                   data: .object(["db": .string(dbName), "sql": .string(sql)]))

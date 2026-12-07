@@ -1,4 +1,7 @@
 #if os(iOS)
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
 import UIKit
 import Combine
 import MeowDebug
@@ -22,7 +25,7 @@ final class MusicAccountLoginViewController: FloatingCardDialogController {
     let state: MusicAccountLoginState
     private var subscriptions: Set<AnyCancellable> = []
 
-    private let platformMark: AccountPlatformMarkView
+    private let platformMark: SettingsBadgeView
     private let signedInBox = UIStackView()
     private let signedInLabel = UILabel()
     private let signedInSpinner = UIActivityIndicatorView(style: .medium)
@@ -34,37 +37,38 @@ final class MusicAccountLoginViewController: FloatingCardDialogController {
     private let qrImageView = UIImageView()
     private let qrSpinner = UIActivityIndicatorView(style: .medium)
     private let qrStatusLabel = UILabel()
-    private var qrActionButton: AccountCardButton!
+    private var qrActionButton: SettingsActionButton!
+    private var qrRefreshButton: SettingsActionButton!
 
     private let smsContainer = UIStackView()
     private let phoneTitleLabel = UILabel()
-    private let phoneCapsule = AccountInputCapsuleView()
+    private let phoneCapsule = SettingsCapsuleView(theme: PageTheme())
     private let regionLabel = UILabel()
     private let regionButton = UIButton(type: .system)
     private let phoneDivider = SettingsDividerView(axis: .vertical)
     private let phoneField = UITextField()
 
     private let codeTitleLabel = UILabel()
-    private let codeCapsule = AccountInputCapsuleView()
+    private let codeCapsule = SettingsCapsuleView(theme: PageTheme())
     private let codeField = UITextField()
     private let codeDivider = SettingsDividerView(axis: .vertical)
     private let sendCodeButton = UIButton(type: .system)
 
-    private var submitSMSButton: AccountCardButton!
-    private var smsRetryButton: AccountCardButton!
+    private var submitSMSButton: SettingsActionButton!
+    private var smsRetryButton: SettingsActionButton!
     private let smsStatusLabel = UILabel()
     private var renderedCountryCode: String?
 
     init(
         owner: MusicViewModel,
-        service: NativeMusicAccountService,
+        service: MusicAccountSessionService,
         platform: MusicAccountPlatform,
-        appearance: MusicAppearancePreferencesStore
+        appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding
     ) {
         self.owner = owner
         state = MusicAccountLoginState(owner: owner, service: service, platform: platform)
-        platformMark = AccountPlatformMarkView(assetName: platform.settingsLogoName, symbol: "music.note", size: 34)
-        super.init(title: platform.title + "登录", themeProvider: appearance)
+        platformMark = SettingsBadgeView(assetName: platform.settingsLogoName, symbol: "music.note", size: 34)
+        super.init(title: platform.title + "登录", themeProvider: themeProvider)
     }
 
     override func viewDidLoad() {
@@ -86,6 +90,11 @@ final class MusicAccountLoginViewController: FloatingCardDialogController {
         state.start()
         render()
         finishIfSignedIn()
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        state.close()
     }
 
     override func dialogWillClose() {
@@ -159,7 +168,7 @@ final class MusicAccountLoginViewController: FloatingCardDialogController {
         qrStatusLabel.textAlignment = .center
         registerMutedLabel(qrStatusLabel)
 
-        qrActionButton = AccountCardButton(title: "保存二维码", style: .primary, theme: theme) { [weak self] in
+        qrActionButton = SettingsActionButton(title: "保存二维码", style: .primary, theme: theme) { [weak self] in
             guard let self else { return }
             if state.canRetry {
                 state.retry()
@@ -170,10 +179,20 @@ final class MusicAccountLoginViewController: FloatingCardDialogController {
         qrActionButton.accessibilityIdentifier = "music.accounts.login.qrAction"
         registerThemeable(qrActionButton)
 
+        qrRefreshButton = SettingsActionButton(title: "刷新二维码", style: .secondary, theme: theme) { [weak self] in
+            self?.state.refreshQR()
+        }
+        qrRefreshButton.accessibilityIdentifier = "music.accounts.login.qrRefresh"
+        registerThemeable(qrRefreshButton)
+        let qrActions = UIStackView(arrangedSubviews: [qrRefreshButton, qrActionButton])
+        qrActions.axis = .horizontal
+        qrActions.distribution = .fillEqually
+        qrActions.spacing = 12
+
         qrContainer.addArrangedSubview(qrBox)
         qrContainer.addArrangedSubview(qrStatusLabel)
-        qrContainer.addArrangedSubview(qrActionButton)
-        qrActionButton.widthAnchor.constraint(equalTo: qrContainer.widthAnchor).isActive = true
+        qrContainer.addArrangedSubview(qrActions)
+        qrActions.widthAnchor.constraint(equalTo: qrContainer.widthAnchor).isActive = true
         addBodyView(qrContainer)
     }
 
@@ -288,7 +307,7 @@ final class MusicAccountLoginViewController: FloatingCardDialogController {
         codeCapsule.stack.addArrangedSubview(sendCodeButton)
         smsContainer.addArrangedSubview(codeCapsule)
 
-        submitSMSButton = AccountCardButton(title: "登录", style: .primary, theme: theme) { [weak self] in
+        submitSMSButton = SettingsActionButton(title: "登录", style: .primary, theme: theme) { [weak self] in
             self?.state.actions.submit()
         }
         submitSMSButton.accessibilityIdentifier = "music.accounts.login.submit"
@@ -296,7 +315,7 @@ final class MusicAccountLoginViewController: FloatingCardDialogController {
         smsContainer.setCustomSpacing(18, after: codeCapsule)
         smsContainer.addArrangedSubview(submitSMSButton)
 
-        smsRetryButton = AccountCardButton(title: "重试", style: .primary, theme: theme) { [weak self] in
+        smsRetryButton = SettingsActionButton(title: "重试", style: .primary, theme: theme) { [weak self] in
             self?.state.retry()
         }
         smsRetryButton.accessibilityIdentifier = "music.accounts.login.retry"
@@ -315,19 +334,20 @@ final class MusicAccountLoginViewController: FloatingCardDialogController {
 
     private func bindState() {
         owner.accountChanges.receive(on: RunLoop.main).sink { [weak self] platform in
-            self?.state.accountSessionChanged(platform)
+            self?.state.accountSessionChanged(platform.current.platform)
         }.store(in: &subscriptions)
 
         let updates = Publishers.MergeMany([
-            state.$method.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            state.$signedIn.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            state.$checkingAccount.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            state.$status.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            state.$canRetry.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            state.$image.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
+            state.$selectionState.map(\.method).removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
+            state.$activityState.map(\.signedIn).removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
+            state.$activityState.map(\.checkingAccount).removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
+            state.$feedbackState.map(\.status).dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
+            state.$feedbackState.map(\.canRetry).removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
+            state.$canRefreshQR.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
+            state.$contentState.map(\.image).dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
             state.fields.$value.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
             state.actions.$value.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            state.model.$error.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
+            state.model.$accountState.map(\.error).dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
         ])
         updates.receive(on: RunLoop.main).sink { [weak self] in
             guard let self else { return }
@@ -383,6 +403,7 @@ final class MusicAccountLoginViewController: FloatingCardDialogController {
         smsContainer.isHidden = isQR
 
         if isQR {
+            qrRefreshButton.isHidden = !state.canRefreshQR
             if let image = state.image {
                 qrImageView.image = image
                 qrImageView.isHidden = false
@@ -481,6 +502,9 @@ final class MusicAccountLoginViewController: FloatingCardDialogController {
         ]
         if !state.signedIn {
             if state.method == .qr {
+                if state.canRefreshQR {
+                    actions.append(DebugDialogActionDescriptor(index: actions.count, label: "刷新二维码", kind: "default", enabled: true))
+                }
                 if state.canRetry {
                     actions.append(DebugDialogActionDescriptor(index: actions.count, label: "重试", kind: "default", enabled: true))
                 } else if state.image != nil {
@@ -502,7 +526,7 @@ final class MusicAccountLoginViewController: FloatingCardDialogController {
         if let index {
             chosen = actions.first { $0.index == index }
         } else if let label {
-            chosen = actions.first { $0.label == label }
+            chosen = actions.first { $0.label == (label == "刷新" ? "刷新二维码" : label) }
         } else if let kind {
             chosen = actions.first { $0.kind == kind }
         } else {
@@ -519,6 +543,8 @@ final class MusicAccountLoginViewController: FloatingCardDialogController {
             closeCard()
         case "重试":
             state.retry()
+        case "刷新二维码", "刷新":
+            state.refreshQR()
         case "登录":
             state.actions.submit()
         case "保存二维码":

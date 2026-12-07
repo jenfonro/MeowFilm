@@ -11,6 +11,7 @@ import Glibc
 public enum SQLiteStorageError: Error, Equatable, Sendable {
     case invalidPath, invalidSchema, invalidValue, constraint, conflict, busy
     case full, readOnly, corrupt, io, closed, queueFull, mainThreadAccess
+    case rowLimitExceeded, depthLimitExceeded, invalidQuery(String)
 }
 
 public enum SQLiteValue: Equatable, Hashable, Sendable {
@@ -340,7 +341,7 @@ public final class SQLiteConnection {
                 let result = sqlite3_step(statement)
                 if result == SQLITE_DONE { return }
                 guard result == SQLITE_ROW else { throw Self.failure(result) }
-                guard emitted < maximumRows else { throw SQLiteStorageError.queueFull }
+                guard emitted < maximumRows else { throw SQLiteStorageError.rowLimitExceeded }
                 emitted += 1
                 try consume(cursor)
             }

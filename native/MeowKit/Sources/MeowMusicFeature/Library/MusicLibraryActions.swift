@@ -1,4 +1,8 @@
 #if os(iOS) || os(macOS)
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
+import MeowUI
 import Foundation
 
 /// Library commands depend on the library, not the player or a page.
@@ -13,9 +17,9 @@ final class MusicLibraryActions {
         self.state = state
     }
 
-    private func begin() throws -> NativeMusicService {
+    private func begin() throws -> MusicCollectionService {
         guard let owner, !owner.isClosed else { throw MusicServiceError.closed }
-        guard let service = owner.service else { throw MusicServiceError.unavailable }
+        guard let service = owner.collectionService else { throw MusicServiceError.unavailable }
         try Task.checkCancellation()
         return service
     }
@@ -67,9 +71,10 @@ final class MusicLibraryActions {
     }
 
     func history() async throws -> (songs: [MusicPlayedSong], playlists: [MusicPlayedPlaylist]) {
-        let service = try begin()
-        let songs = try await service.playedSongs()
-        let playlists = try await service.playedPlaylists()
+        _ = try begin()
+        guard let queue = owner?.queueService else { throw MusicServiceError.unavailable }
+        let songs = try await queue.playedSongs()
+        let playlists = try await queue.playedPlaylists()
         try check()
         return (songs, playlists)
     }

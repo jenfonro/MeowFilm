@@ -1,6 +1,12 @@
 #if os(iOS)
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
 import UIKit
+import Combine
 import MeowUI
+
+struct MusicMetadataSettingsProjection: Equatable { let value: MusicMetadataPreferences?; let error: String?; let busy: Bool }
 
 @MainActor
 final class MusicMetadataSettingsViewController: SettingsListViewController {
@@ -10,21 +16,21 @@ final class MusicMetadataSettingsViewController: SettingsListViewController {
 
     override var allowsRowReordering: Bool { true }
 
-    init(model: MusicViewModel, appearance: MusicAppearancePreferencesStore) {
+    init(model: MusicViewModel, appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding) {
         owner = model
-        state = model.service.map { service in
+        state = model.sourceResolutionService.map { service in
             MusicMetadataSettingsModel(service: service) { [weak model] _ in
                 model?.scheduleMetadataPreferencesRefresh()
             }
         }
-        super.init(themeProvider: appearance)
+        super.init(themeProvider: themeProvider)
         pageTitle = "歌词／封面设置"
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         if let state {
-            observe(state, whenVisible: true) { [weak self] in
+            observeDistinct(state.$value.combineLatest(state.$error, state.$busy).map { MusicMetadataSettingsProjection(value: $0, error: $1, busy: $2) }.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
                 self?.render()
                 self?.showFailure()
             }
@@ -42,8 +48,12 @@ final class MusicMetadataSettingsViewController: SettingsListViewController {
 
     override func pageDidBecomeVisible() {
         super.pageDidBecomeVisible()
+        state?.noticeHost = noticeHost
+        state?.visible = true
         showFailure()
     }
+
+    override func pageDidBecomeHidden() { super.pageDidBecomeHidden(); state?.visible = false }
 
     override func pageDidBecomeInactive() {
         started = false

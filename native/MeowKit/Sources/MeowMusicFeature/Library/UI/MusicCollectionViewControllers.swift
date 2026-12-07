@@ -1,7 +1,12 @@
 #if os(iOS)
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
 import UIKit
 import Combine
 import MeowUI
+
+struct MusicCollectionDraftProjection: Equatable { let tracks: [MusicRemoteTrack]; let selected: Set<MusicReference> }
 
 @MainActor
 final class MusicCollectionEditorViewController: MusicPageViewController,
@@ -91,12 +96,12 @@ final class MusicCollectionEditorViewController: MusicPageViewController,
         draft: MusicCollectionEditorDraft,
         owner: MusicViewModel,
         origin: MusicCollectionViewController,
-        appearance: MusicAppearancePreferencesStore
+        appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding
     ) {
         content = .local(page, draft)
         self.owner = owner
         self.origin = origin
-        super.init(appearance: appearance)
+        super.init(appearance: appearance, themeProvider: themeProvider)
         pageTitle = draft.title
     }
 
@@ -105,12 +110,12 @@ final class MusicCollectionEditorViewController: MusicPageViewController,
         title: String,
         owner: MusicViewModel,
         origin: MusicCollectionViewController,
-        appearance: MusicAppearancePreferencesStore
+        appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding
     ) {
         content = .remote(page)
         self.owner = owner
         self.origin = origin
-        super.init(appearance: appearance)
+        super.init(appearance: appearance, themeProvider: themeProvider)
         pageTitle = title
     }
 
@@ -178,35 +183,23 @@ final class MusicCollectionEditorViewController: MusicPageViewController,
 
         switch content {
         case .local(let page, let draft):
-            observe(draft, whenVisible: true) { [weak self] in
+            observeDistinct(draft.$tracks.combineLatest(draft.$selected).map { MusicCollectionDraftProjection(tracks: $0, selected: $1) }.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
                 self?.renderTracks()
                 self?.updateSelection()
                 self?.renderActions()
             }
-            let localChanges = Publishers.MergeMany([
-                page.$isLoading.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                page.$isActing.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                page.$editor.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                page.$error.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                page.$actionError.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                page.$presentationID.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            ])
-            observe(localChanges.eraseToAnyPublisher(), whenVisible: true) { [weak self] in self?.renderActions() }
+            observeDistinct(page.$activityState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderActions() }
+            observeDistinct(page.$contentState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderActions() }
+            observeDistinct(page.$feedbackState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderActions() }
+            observeDistinct(page.$selectionState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderActions() }
+
         case .remote(let page):
-            let remoteChanges = Publishers.MergeMany([
-                page.$sections.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                page.$loaded.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                page.$contentIsCurrent.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                page.$isLoading.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                page.$isActing.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                page.$actionError.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            ])
-            observe(remoteChanges.eraseToAnyPublisher(), whenVisible: true) { [weak self] in
-                self?.renderTracks()
-                self?.renderActions()
-            }
+            observeDistinct(page.$activityState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderTracks(); self?.renderActions() }
+            observeDistinct(page.$contentState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderTracks(); self?.renderActions() }
+            observeDistinct(page.$feedbackState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderTracks(); self?.renderActions() }
+
         }
-        observe(owner.libraryChanges, whenVisible: true) { [weak self] in self?.renderActions() }
+        observeDistinct(owner.libraryState.$collections.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderActions() }
         renderActions()
     }
 
@@ -217,14 +210,14 @@ final class MusicCollectionEditorViewController: MusicPageViewController,
             return
         }
         for cell in table.visibleCells {
-            (cell as? MusicCollectionEditorTrackCell)?.resumePendingArtworkLoad()
+
         }
         renderActions()
     }
 
     public override func pageDidBecomeHidden() {
         for cell in table.visibleCells {
-            (cell as? MusicCollectionEditorTrackCell)?.cancelPendingArtworkLoad()
+
         }
     }
 
@@ -236,7 +229,7 @@ final class MusicCollectionEditorViewController: MusicPageViewController,
 
     public override func pageDidBecomeInactive() {
         for cell in table.visibleCells {
-            (cell as? MusicCollectionEditorTrackCell)?.cancelPendingArtworkLoad()
+
         }
         // A popped editor has no navigation controller; ask its detail owner instead.
         guard origin?.navigationController == nil else {
@@ -315,14 +308,8 @@ final class MusicCollectionEditorViewController: MusicPageViewController,
     }
 
     public func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
-        if isPageVisible {
-            (cell as? MusicCollectionEditorTrackCell)?.resumePendingArtworkLoad()
-        }
     }
 
-    public func tableView(_ tableView: UITableView, didEndDisplaying cell: UITableViewCell, forRowAt indexPath: IndexPath) {
-        (cell as? MusicCollectionEditorTrackCell)?.cancelPendingArtworkLoad()
-    }
 
     public func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)

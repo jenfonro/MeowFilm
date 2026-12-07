@@ -1,3 +1,7 @@
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
+import MeowUI
 import Foundation
 import MeowDebug
 
@@ -37,19 +41,19 @@ extension MusicPublicBrowseViewModel {
               let tab = sections[index].tabs.first(where: { $0.id == id }),
               sections[index].selectedTab != id else { return }
         let old = sections[index]
-        pageEpoch = UUID()
-        let own = pageEpoch, readEpoch = loadEpoch
-        tabTask?.cancel()
+        guard tabTask == nil else { return }
+        let own = request, account = owner?.accountSnapshots
         var items = tab.items
         let trace = MusicRequestTrace(.browse, platform: requestPlatform)
-        defer { if pageEpoch == own { tabTask = nil } }
+        var read: Task<[MusicPublicBrowseItem], Error>?
+        defer { if tabTask == read { tabTask = nil } }
         do {
             if let load = tab.loadItems {
                 let work = Task { try await MusicRequestTrace.$current.withValue(trace) { try await load() } }
-                tabTask = work
-                items = try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+                read = work; tabTask = work
+                items = try await work.value
             }
-            guard !closed, visible, pageEpoch == own, loadEpoch == readEpoch, !Task.isCancelled else { return }
+            guard !closed, visible, request == own, owner?.accountSnapshots == account, tabTask == read, sections.indices.contains(index), sections[index].selectedTab == old.selectedTab, !Task.isCancelled else { return }
             let tabs = old.tabs.map { value in
                 value.id == id ? MusicPublicBrowseSectionTab(id: value.id, title: value.title, items: items) : value
             }
@@ -65,9 +69,9 @@ extension MusicPublicBrowseViewModel {
             }
             sectionDiagnosticIDs[sectionID] = nil
             publishArtwork()
-            await refreshSongProjections(service)
+            await refreshSongProjections(service.songs)
         } catch {
-            guard !closed, visible, pageEpoch == own, loadEpoch == readEpoch, !Task.isCancelled else { return }
+            guard !closed, visible, request == own, owner?.accountSnapshots == account, tabTask == read, sections.indices.contains(index), sections[index].selectedTab == old.selectedTab, !Task.isCancelled else { return }
             let failure = MusicServiceError.sanitized(error)
             guard failure != .cancelled else { return }
             trace.failed(error); sectionDiagnosticIDs[sectionID] = trace.logicalID
@@ -92,15 +96,14 @@ extension MusicPublicBrowseViewModel {
     public func saveDailyStyle(_ selection: MusicDailyStyleSelection) async throws -> MusicDailyStyleSave {
         guard !closed, visible, !isLoading, !isActing, let source = remoteSource,
               source.dailyStyle != nil else { throw MusicServiceError.staleResult }
-        let own = pageEpoch
-        let action = UUID(); actionEpoch = action
+        let own = request
         isActing = true
-        defer { if actionEpoch == action { isActing = false } }
+        defer { if request == own { isActing = false } }
         let result: MusicDailyStyleSave
         do {
             result = try await source.saveDailyStyle(selection)
         } catch {
-            if !Task.isCancelled, !closed, visible, pageEpoch == own, remoteSource?.id == source.id {
+            if !Task.isCancelled, !closed, visible, request == own, remoteSource?.id == source.id {
                 sections = []; nextCursor = nil; currentCursor = nil
                 cursorOffsets = ["": 0]; back = []; pageNumber = 1; trackOffset = 0; dailyStyle = nil
                 detailSourcePositions = [:]
@@ -109,7 +112,7 @@ extension MusicPublicBrowseViewModel {
             }
             throw error
         }
-        guard !Task.isCancelled, !closed, visible, pageEpoch == own, remoteSource?.id == source.id else { return result }
+        guard !Task.isCancelled, !closed, visible, request == own, remoteSource?.id == source.id else { return result }
         cursorOffsets = ["": 0]; back = []; currentCursor = nil
         await load(cursor: nil, direction: 0)
         return result
@@ -119,15 +122,15 @@ extension MusicPublicBrowseViewModel {
     /// playback action opens it, and resolves the selected occurrence.
     public func playbackSource(for track: MusicRemoteTrack? = nil) async throws -> (MusicRemoteQueueSource, Int) {
         guard !closed, visible, loaded, contentIsCurrent, !isLoading else { throw MusicServiceError.staleResult }
-        let own = pageEpoch
+        let own = request
         let source: MusicRemoteQueueSource
         if let remoteSource { source = remoteSource }
         else {
-            guard let request = queueRequest else {
+            guard let queueReq = queueRequest else {
                 throw MusicServiceError.unsupported
             }
-            let opened = try await service.openPublicQueue(request)
-            guard !closed, visible, pageEpoch == own, !Task.isCancelled else {
+            let opened = try await queueService.openPublicQueue(queueReq)
+            guard !closed, visible, self.request == own, !Task.isCancelled else {
                 release(opened); throw MusicServiceError.cancelled
             }
             remoteSource = opened; source = opened; watchSource()
@@ -151,7 +154,7 @@ extension MusicPublicBrowseViewModel {
         repeat {
             let page = try await remotePage(source, cursor: cursor)
             try Task.checkCancellation(); try source.authorization.check()
-            guard !closed, visible, pageEpoch == own else { throw MusicServiceError.staleResult }
+            guard !closed, visible, request == own else { throw MusicServiceError.staleResult }
             for (index, row) in page.items.enumerated() {
                 if let position, row.sourcePosition == position {
                     return (source, count + index)
@@ -178,12 +181,12 @@ extension MusicPublicBrowseViewModel {
         guard remoteSource?.id == source.id, index >= 0 else {
             throw MusicServiceError.staleResult
         }
-        let own = pageEpoch
+        let own = request
         var cursor: String?, seen = Set<String>(), offset = 0, matches = 0
         repeat {
             let page = try await remotePage(source, cursor: cursor)
             try Task.checkCancellation(); try source.authorization.check()
-            guard !closed, visible, pageEpoch == own else { throw MusicServiceError.staleResult }
+            guard !closed, visible, request == own else { throw MusicServiceError.staleResult }
             for row in page.items {
                 let included = MusicRemoteCollectionFilter.matches(row, query: query)
                 if offset == index {
@@ -199,9 +202,9 @@ extension MusicPublicBrowseViewModel {
         throw MusicServiceError.notFound
     }
 
-    var actionErrorID: UUID? { actionError == nil ? nil : actionEpoch }
+    var actionErrorID: String? { actionError == nil ? nil : actionDiagnosticID }
 
-    func dismissActionError(id: UUID) {
+    func dismissActionError(id: String) {
         guard actionErrorID == id else { return }
         actionError = nil; actionDiagnosticID = nil
     }
@@ -210,26 +213,26 @@ extension MusicPublicBrowseViewModel {
                         kind: MusicRequestTrace.Operation = .library,
                         _ body: @escaping @MainActor () async throws -> Void) async {
         guard !closed, visible, contentIsCurrent, !isActing, isHome || !isLoading else { return }
-        let own = UUID()
+        let own = request, account = owner?.accountSnapshots
         let trace = MusicRequestTrace(kind, platform: requestPlatform)
         trace.record(.started)
-        actionEpoch = own; isActing = true; actionError = nil; actionDiagnosticID = nil; actionOperation = operation
+        isActing = true; actionError = nil; actionDiagnosticID = nil; actionOperation = operation
         let newTask = Task { @MainActor in
             try await MusicRequestTrace.$current.withValue(trace) {
                 try Task.checkCancellation()
-                guard !self.closed, self.visible, self.actionEpoch == own else { throw MusicServiceError.staleAccess }
+                guard !self.closed, self.visible, self.request == own && self.owner?.accountSnapshots == account else { throw MusicServiceError.staleAccess }
                 try self.remoteSource?.authorization.check()
                 try await body()
             }
         }
         actionTask = newTask
-        defer { if actionEpoch == own { isActing = false; actionTask = nil } }
+        defer { if actionTask == newTask { isActing = false; actionTask = nil } }
         do {
-            try await withTaskCancellationHandler { try await newTask.value } onCancel: { newTask.cancel() }
+            try await newTask.value
             trace.record(.completed)
         } catch {
             trace.failed(error)
-            if !closed, visible, actionEpoch == own, !Task.isCancelled {
+            if !closed, visible, actionTask == newTask, request == own, owner?.accountSnapshots == account, !Task.isCancelled {
                 let safe = MusicServiceError.sanitized(error)
                 if safe != .cancelled { actionError = safe; actionDiagnosticID = trace.logicalID }
             }

@@ -1,19 +1,70 @@
 #if os(iOS)
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
 import UIKit
 import Combine
 import MeowUI
 
 @MainActor
 final class MusicSourceExclusionsState: ObservableObject {
-    @Published var rows: [MusicSourceExclusion] = []
-    @Published var scripts: [MusicScriptSourceItem] = []
-    @Published var song = ""
-    @Published var provider = "official:"
-    @Published var platform = "wy"
-    @Published var busy = false
+    public struct ContentState: Equatable {
+        public var rows: [MusicSourceExclusion] = []
+        public var scripts: [MusicScriptSourceItem] = []
+        public static func == (lhs: Self, rhs: Self) -> Bool {
+            (lhs.rows == rhs.rows) &&
+            (lhs.scripts == rhs.scripts)
+        }
+    }
+    @Published private(set) var contentState = ContentState()
+    public struct SelectionState: Equatable {
+        public var song: String = ""
+        public var provider: String = "official:"
+        public var platform: String = "wy"
+        public static func == (lhs: Self, rhs: Self) -> Bool {
+            (lhs.song == rhs.song) &&
+            (lhs.provider == rhs.provider) &&
+            (lhs.platform == rhs.platform)
+        }
+    }
+    @Published private(set) var selectionState = SelectionState()
+    public struct ActivityState: Equatable {
+        public var busy: Bool = false
+        public static func == (lhs: Self, rhs: Self) -> Bool {
+            (lhs.busy == rhs.busy)
+        }
+    }
+    @Published private(set) var activityState = ActivityState()
+
+    var rows: [MusicSourceExclusion] {
+        get { contentState.rows }
+        set { contentState.rows = newValue }
+    }
+    var scripts: [MusicScriptSourceItem] {
+        get { contentState.scripts }
+        set { contentState.scripts = newValue }
+    }
+    var song: String {
+        get { selectionState.song }
+        set { selectionState.song = newValue }
+    }
+    var provider: String {
+        get { selectionState.provider }
+        set { selectionState.provider = newValue }
+    }
+    var platform: String {
+        get { selectionState.platform }
+        set { selectionState.platform = newValue }
+    }
+    var busy: Bool {
+        get { activityState.busy }
+        set { activityState.busy = newValue }
+    }
+    weak var noticeHost: (any PageNoticeHost)?
+    var visible = false
     let model: MusicViewModel
     init(model: MusicViewModel) { self.model = model }
-    var service: NativeMusicService? { model.service }
+    var service: MusicSourceResolutionService? { model.sourceResolutionService }
     func reload() async throws {
         guard let service else { throw MusicServiceError.unsupported }
         let rows = try await service.sourceExclusions()
@@ -30,28 +81,24 @@ final class MusicSourceExclusionsState: ObservableObject {
 final class MusicSourceExclusionsViewController: SettingsListViewController {
     private let state: MusicSourceExclusionsState
 
-    init(model: MusicViewModel, appearance: MusicAppearancePreferencesStore) {
+    init(model: MusicViewModel, appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding) {
         state = MusicSourceExclusionsState(model: model)
-        super.init(themeProvider: appearance)
+        super.init(themeProvider: themeProvider)
         pageTitle = "错源管理"
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        let uiChanges = Publishers.MergeMany([
-            state.$rows.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            state.$scripts.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            state.$song.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            state.$provider.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            state.$platform.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            state.$busy.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-        ])
-        observe(uiChanges.eraseToAnyPublisher(), whenVisible: true) { [weak self] in self?.render() }
+        observeDistinct(state.$contentState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(state.$selectionState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(state.$activityState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+
         render()
     }
 
     override func pageDidBecomeVisible() {
         super.pageDidBecomeVisible()
+        state.noticeHost = noticeHost; state.visible = true
         let state = self.state
         perform { try await state.reload() }
     }
@@ -59,14 +106,20 @@ final class MusicSourceExclusionsViewController: SettingsListViewController {
     private func perform(_ work: @escaping @MainActor () async throws -> Void) {
         guard !state.busy, !state.model.isClosed else { return }
         state.busy = true
-        runPageTask(
-            key: "work",
-            mapError: { MusicServiceError.sanitized($0).localizedDescription },
-            onFinally: { [weak self] in self?.state.busy = false }
-        ) {
-            try await work()
+        Task { [self, state] in
+            defer { state.busy = false }
+            do {
+                try await work()
+                state.noticeHost?.clearNotice(key: "music.settings.exclusions")
+            } catch {
+                let message = MusicServiceError.sanitized(error).localizedDescription
+                if state.visible { enqueueError(message) }
+                else { state.noticeHost?.enqueueNotice(.init(key: "music.settings.exclusions", text: message, persistent: true)) }
+            }
         }
     }
+
+    override func pageDidBecomeHidden() { super.pageDidBecomeHidden(); state.visible = false }
 
     private func add() {
         let state = self.state

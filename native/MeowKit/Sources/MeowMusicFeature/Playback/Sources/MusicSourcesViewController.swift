@@ -1,4 +1,7 @@
 #if os(iOS)
+import MeowContracts
+import MeowMusicNativeService
+import MeowMusicPlatform
 import UIKit
 import MeowUI
 
@@ -15,9 +18,9 @@ final class MusicSourcesViewController: MusicPageViewController,
     private let table = UITableView(frame: .zero, style: .plain)
     private let more = UIButton(type: .system)
     private let emptyLabel = UILabel()
-    private nonisolated(unsafe) var session: MusicNativeSourceInspection?
+    private var session: MusicNativeSourceInspection?
     private var snapshot: MusicResolvedSourcesSnapshot?
-    private var request = UUID()
+    private var request: MusicReferencePlayerFence { fence }
     private var loading = false
     private var selecting = false
     /// "Not this song" in flight: keeps rows visible, holds selection/paging.
@@ -27,15 +30,15 @@ final class MusicSourcesViewController: MusicPageViewController,
     private var rowProjection = IndexedDiffableProjection<Int, String, MusicResolvedSource>()
     private var readError: String?
 
-    init(model: MusicViewModel, tracks: [MusicRemoteTrack], appearance: MusicAppearancePreferencesStore,
+    init(model: MusicViewModel, tracks: [MusicRemoteTrack], appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding,
          originIsCurrent: @escaping @MainActor () -> Bool = { true }) {
         self.model = model
         self.tracks = tracks
         self.originIsCurrent = originIsCurrent
         fence = .init(occurrence: model.current?.id, attempt: model.activeNativeAttemptID,
-                      access: model.searchAccessGeneration, queueRevision: model.state.revision,
+                      access: model.accountSnapshots, queueRevision: model.state.revision,
                       settingsRevision: model.state.settingsRevision)
-        super.init(appearance: appearance)
+        super.init(appearance: appearance, themeProvider: themeProvider)
         pageTitle = "选择音源"
     }
 
@@ -74,8 +77,11 @@ final class MusicSourcesViewController: MusicPageViewController,
             image: UIImage(systemName: "arrow.clockwise") ?? PageIcon.image(.playing),
             accessibilityLabel: "刷新"
         ) { [weak self] in self?.refresh() }])
-        observe(model.playbackChanges) { [weak self] in self?.reconcileInspection() }
-        observe(model.searchAccessChanges) { [weak self] in self?.reconcileInspection() }
+        observeDistinct(model.playbackState.$state.map(MusicQueueProjection.init).eraseToAnyPublisher()) { [weak self] _ in self?.reconcileInspection() }
+        observeDistinct(model.playbackState.$transport.eraseToAnyPublisher()) { [weak self] _ in self?.reconcileInspection() }
+        observeDistinct(model.playbackState.$sources.eraseToAnyPublisher()) { [weak self] _ in self?.reconcileInspection() }
+        observeDistinct(model.playbackState.$discovery.eraseToAnyPublisher()) { [weak self] _ in self?.reconcileInspection() }
+        observe(model.accountChanges.map { _ in }.eraseToAnyPublisher()) { [weak self] in self?.reconcileInspection() }
         render()
     }
 
@@ -87,8 +93,8 @@ final class MusicSourcesViewController: MusicPageViewController,
 
     private func startInspection() {
         guard admitted, session == nil, !inspecting else { return }
-        let own = UUID()
-        request = own; readError = nil; inspecting = true
+        let own = request
+        readError = nil; inspecting = true
         clearErrorSource("read")
         renderState()
         let model = model, tracks = tracks
@@ -117,7 +123,7 @@ final class MusicSourcesViewController: MusicPageViewController,
                     for try await snapshot in updates {
                         guard !Task.isCancelled, let self, self.request == own else { break }
                         if (self.rejecting || self.selecting), !self.model.isClosed, self.model.current?.id == self.fence.occurrence,
-                           self.model.searchAccessGeneration == self.fence.access, self.originIsCurrent() {
+                           self.model.accountSnapshots == self.fence.access, self.originIsCurrent() {
                             self.snapshot = snapshot; self.render()
                             continue
                         }
@@ -138,7 +144,7 @@ final class MusicSourcesViewController: MusicPageViewController,
                 }
                 if self?.request == own {
                     await value.closeInspection()
-                    if self?.request == own { self?.session = nil }
+                    if self?.session === value { self?.session = nil }
                 }
             } catch {
                 if !Task.isCancelled, let self, self.request == own, self.admitted {
@@ -156,7 +162,6 @@ final class MusicSourcesViewController: MusicPageViewController,
     }
 
     private func closeInspection() {
-        request = UUID()
         cancelPageTask(key: "inspect")
         if let session { Task { await session.closeInspection() } }
         session = nil; inspecting = false
@@ -194,7 +199,7 @@ final class MusicSourcesViewController: MusicPageViewController,
             let occurrence = self.fence.occurrence, access = self.fence.access
             await self.model.chooseInspectedSource(source, session: session)
             guard !Task.isCancelled, self.request == own else { return }
-            guard !self.model.isClosed, self.model.current?.id == occurrence, self.model.searchAccessGeneration == access,
+            guard !self.model.isClosed, self.model.current?.id == occurrence, self.model.accountSnapshots == access,
                   self.originIsCurrent() else { self.dismissSelf(animated: true); return }
             // Only our explicit adoption may advance this inspection's fence.
             self.fence = self.currentFence
@@ -235,7 +240,7 @@ final class MusicSourcesViewController: MusicPageViewController,
             let occurrence = self.fence.occurrence, access = self.fence.access
             await self.model.rejectInspectedSource(source, session: session)
             guard !Task.isCancelled, self.request == own else { return }
-            guard !self.model.isClosed, self.model.current?.id == occurrence, self.model.searchAccessGeneration == access,
+            guard !self.model.isClosed, self.model.current?.id == occurrence, self.model.accountSnapshots == access,
                   self.originIsCurrent() else { self.dismissSelf(animated: true); return }
             // Only our explicit rejection (and its replacement) may advance the fence.
             self.fence = self.currentFence
@@ -255,7 +260,7 @@ final class MusicSourcesViewController: MusicPageViewController,
     private var currentFence: MusicReferencePlayerFence {
         MusicReferencePlayerFence(
                 occurrence: model.current?.id, attempt: model.activeNativeAttemptID,
-                access: model.searchAccessGeneration, queueRevision: model.state.revision,
+                access: model.accountSnapshots, queueRevision: model.state.revision,
                 settingsRevision: model.state.settingsRevision)
     }
 
@@ -321,7 +326,7 @@ final class MusicSourcesViewController: MusicPageViewController,
         else { loadMore(refresh: true) }
     }
 
-    nonisolated deinit {
+    isolated deinit {
         if let session { Task { await session.closeInspection() } }
     }
 }

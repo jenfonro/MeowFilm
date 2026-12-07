@@ -1,375 +1,241 @@
 #if os(iOS) || os(macOS)
 import Foundation
 import Combine
-import MeowDebug
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
+import MeowUI
 
-/// Owns only this page's tasks and login attempt. Product access and the native
-/// service remain authoritative; leaving this page never logs out an account.
 @MainActor public final class MusicAccountsViewModel: ObservableObject {
-    @Published public private(set) var rows: [MusicAccountStatus] = []
-    @Published public private(set) var challenge: MusicLoginChallenge?
-    @Published public private(set) var progress = MusicLoginProgress.waiting
-    @Published public private(set) var isBusy = false
-    @Published public private(set) var refreshingPlatform: MusicAccountPlatform?
-    @Published public var error: String?
-    @Published public private(set) var loginPlatform: MusicAccountPlatform?
-    @Published public private(set) var loginMethod = MusicAccountLoginMethod.qr
-    @Published public var countryCode = "86"
-    @Published public var phone = ""
-    @Published public var code = ""
-    @Published public private(set) var sendingSMS = false
-    @Published public private(set) var submittingSMS = false
-    @Published public private(set) var resendSeconds = 0
-    @Published private(set) var statusesRevision = UUID()
-    private let service: NativeMusicAccountService
+    public struct AccountState: Equatable {
+        public var rows: [MusicAccountStatus] = []
+        public var isBusy = false
+        public var refreshingPlatform: MusicAccountPlatform?
+        public var error: String?
+        public var statusesRevision = 0
+    }
+    public struct LoginState: Equatable {
+        public var platform: MusicAccountPlatform?
+        public var method = MusicAccountLoginMethod.qr
+        public var progress = MusicLoginProgress.waiting
+        public var challenge: MusicLoginChallenge?
+        public static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.platform == rhs.platform && lhs.method == rhs.method && lhs.progress == rhs.progress &&
+            lhs.challenge?.id == rhs.challenge?.id && lhs.challenge?.image == rhs.challenge?.image &&
+            lhs.challenge?.expiresAt == rhs.challenge?.expiresAt
+        }
+    }
+    public struct SMSState: Equatable {
+        public var countryCode = "86", phone = "", code = ""
+        public var sending = false, submitting = false
+        public var retryAt: Date?
+    }
+    @Published public private(set) var accountState = AccountState()
+    @Published public private(set) var loginState = LoginState()
+    @Published public private(set) var smsState = SMSState()
+    public var rows: [MusicAccountStatus] { accountState.rows }
+    public var isBusy: Bool { accountState.isBusy }
+    public var refreshingPlatform: MusicAccountPlatform? { accountState.refreshingPlatform }
+    public var statusesRevision: Int { accountState.statusesRevision }
+    public var error: String? { get { accountState.error } set { accountState.error = newValue } }
+    public var challenge: MusicLoginChallenge? { loginState.challenge }
+    public var progress: MusicLoginProgress { loginState.progress }
+    public var loginPlatform: MusicAccountPlatform? { loginState.platform }
+    public var loginMethod: MusicAccountLoginMethod { loginState.method }
+    public var countryCode: String { get { smsState.countryCode } set { smsState.countryCode = newValue } }
+    public var phone: String { get { smsState.phone } set { smsState.phone = newValue } }
+    public var code: String { get { smsState.code } set { smsState.code = newValue } }
+    public var sendingSMS: Bool { smsState.sending }
+    public var submittingSMS: Bool { smsState.submitting }
+    public var resendSeconds: Int { max(0, Int(ceil(smsState.retryAt?.timeIntervalSinceNow ?? 0))) }
+    private let service: MusicAccountSessionService
     private let onSessionChanged: @MainActor (MusicAccountPlatform) -> Void
     private var active = false
-    private var foreground = true
     private var smsAttempt: UUID?
-    private var retryDates: [MusicAccountPlatform: Date] = [:]
-    private var countdown: Task<Void, Never>?, cleanup: Task<Void, Never>?
-    private var epoch = UUID(), refreshID = UUID()
-    private var operation: Task<Void, Never>?, polling: Task<Void, Never>?
-    private var statusReloadRequested = false
+    private final class Operation {
+        var task: Task<Void, Never>?
+    }
+    private var operation: Operation?
+    private var polling: Task<Void, Never>?
+    private var retiring: Task<Void, Never>?
 
-    public init(service: NativeMusicAccountService,
+    public init(service: MusicAccountSessionService,
                 onSessionChanged: @escaping @MainActor (MusicAccountPlatform) -> Void = { _ in }) {
-        self.service = service
-        self.onSessionChanged = onSessionChanged
+        self.service = service; self.onSessionChanged = onSessionChanged
     }
     public func supportsSMS(_ platform: MusicAccountPlatform) -> Bool { platform != .qq }
     public var supportsProfileRefresh: Bool { true }
     public func showsSessionRefresh(_ platform: MusicAccountPlatform) -> Bool {
-        guard active, let row = rows.first(where: { $0.platform == platform }) else { return false }
-        return row.phase == .signedIn || row.phase == .requiresValidation
+        rows.contains { $0.platform == platform && ($0.phase == .signedIn || $0.phase == .requiresValidation) }
     }
     public func canRefreshSession(_ platform: MusicAccountPlatform) -> Bool {
-        showsSessionRefresh(platform) && !isBusy && loginPlatform == nil && challenge == nil
+        active && !isBusy && loginPlatform == nil && showsSessionRefresh(platform)
     }
-    public func activate() {
+    public func activate(loginPlatform: MusicAccountPlatform? = nil) {
         guard !active else { return }
         active = true
-        reload()
+        if let loginPlatform { selectLogin(loginPlatform) } else { reload() }
     }
-    public func deactivate() { active = false; invalidate() }
-    private func invalidate(keepingRows: Bool = false, keepingPhone: Bool = false) {
-        let old = challenge?.id, sms = smsAttempt, service = service, previous = cleanup
-        epoch = UUID(); refreshID = UUID()
-        operation?.cancel(); polling?.cancel(); countdown?.cancel(); operation = nil; polling = nil; countdown = nil
-        challenge = nil; if !keepingRows { rows = [] }
-        loginPlatform = nil; smsAttempt = nil; code = ""; sendingSMS = false; submittingSMS = false
-        resendSeconds = 0
-        if !keepingPhone { phone = ""; countryCode = "86" }
-        refreshingPlatform = nil; isBusy = false; progress = .waiting; error = nil
-        statusReloadRequested = false
-        cleanup = Task {
-            await previous?.value
-            if let old { await service.cancelLogin(challengeID: old) }
-            if let sms { await service.cancelSMSLogin(attemptID: sms) }
+    public func deactivate() {
+        guard active else { return }
+        active = false
+        operation?.task?.cancel()
+        polling?.cancel()
+        let operation = operation, polling = polling, qr = challenge?.id, sms = smsAttempt, service = service, prior = retiring
+        self.operation = nil; self.polling = nil; smsAttempt = nil
+        loginState = LoginState(); smsState = SMSState(); accountState.isBusy = false
+        retiring = Task {
+            await prior?.value
+            await operation?.task?.value
+            await polling?.value
+            if let qr { await service.cancelQR(challengeID: qr) }
+            if let sms { await service.cancelSMS(attemptID: sms) }
         }
     }
-    private func current(_ own: UUID) -> Bool { active && own == epoch && !Task.isCancelled }
-    private func refresh(_ own: UUID, enrich: Bool = true) async throws {
-        let request = UUID(); refreshID = request
-        let values = try await service.statuses()
-        guard current(own), refreshID == request else { return }
-        rows = values.map {
-            $0.phase == .unavailable ? .init(platform: $0.platform, phase: .unavailable) : $0
-        }
-        if let old = challenge, progress != .expired,
-           rows.first(where: { $0.platform == old.platform })?.phase != .signingIn {
-            challenge = nil; polling?.cancel(); polling = nil
-            let service = service
-            Task { await service.cancelLogin(challengeID: old.id) }
-        }
-        if let platform = loginPlatform, let row = rows.first(where: { $0.platform == platform }),
-           [.signedIn, .unavailable, .removalPending].contains(row.phase) {
-            let id = smsAttempt; smsAttempt = nil; code = ""; phone = ""; loginPlatform = nil
-            countdown?.cancel(); resendSeconds = 0
-            if let id { Task { await service.cancelSMSLogin(attemptID: id) } }
-        }
-        // Local statuses remain read-only in the service. The visible account
-        // page explicitly enriches signed-in rows once, never sends an SMS.
-        if enrich, foreground {
-            for row in rows where row.phase == .signedIn && row.profile == nil {
-                let trace = MusicRequestTrace(.accountAPI, platform: .init(accountPlatform: row.platform))
-                do {
-                    let value = try await MusicRequestTrace.$current.withValue(trace) {
-                        try await service.refreshProfile(platform: row.platform)
-                    }
-                    guard current(own), refreshID == request else { return }
-                    guard value.platform == row.platform else { throw MusicServiceError.invalidResponse }
-                    if let i = rows.firstIndex(where: { $0.platform == row.platform }) { rows[i] = value }
-                } catch {
-                    guard current(own), refreshID == request else { return }
-                    trace.failed(error)
-                    let failure = MusicServiceError.sanitized(error)
-                    if failure != .cancelled {
-                        self.error = failure.message(operation: "资料读取", platform: row.platform.title,
-                                                     diagnosticID: trace.logicalID)
-                    }
-                    // Authentication rejection can revoke the coordinator
-                    // while loading a profile. Never retain the old signed-in
-                    // row; do not retry the failing profile while reconciling.
-                    try await refresh(own, enrich: false)
-                    return
+    private func drainLogin() async {
+        polling?.cancel()
+        let old = polling, qr = challenge?.id, sms = smsAttempt
+        polling = nil; loginState.challenge = nil; smsAttempt = nil
+        await old?.value
+        if let qr { await service.cancelQR(challengeID: qr) }
+        if let sms { await service.cancelSMS(attemptID: sms) }
+    }
+    private func perform(transition: Bool = false, _ body: @escaping @MainActor () async throws -> Void) {
+        guard active, transition || !isBusy else { return }
+        if transition { operation?.task?.cancel(); polling?.cancel() }
+        let previous = operation, drain = retiring
+        accountState.isBusy = true; accountState.error = nil
+        let request = Operation()
+        operation = request
+        request.task = Task { [self] in
+            defer {
+                if operation === request {
+                    operation = nil
+                    accountState.isBusy = false; smsState.sending = false; smsState.submitting = false
                 }
             }
-        }
-    }
-    private func refreshBestEffort(_ own: UUID, enrich: Bool = true, context: String) async {
-        do { try await refresh(own, enrich: enrich) }
-        catch {
-            if !Task.isCancelled, MusicServiceError.sanitized(error) != .cancelled {
-                DebugRuntime.logError(.musicAccount, sub: "viewModel", event: context, error: error)
-            }
-        }
-    }
-    private func perform(
-        name: String = "读取账号", platform target: MusicAccountPlatform? = nil,
-        refreshing platform: MusicAccountPlatform? = nil,
-        reconcileOnFailure: Bool = false,
-        enrich: Bool = true, clearError: Bool = true,
-        sessionChangedPlatform: MusicAccountPlatform? = nil,
-        _ body: @escaping @MainActor (UUID) async throws -> Void
-    ) {
-        guard active, !isBusy, !Task.isCancelled else { return }
-        let own = epoch
-        let selected = target ?? platform ?? loginPlatform
-        let trace = MusicRequestTrace(.accountAPI, platform: selected.map { .init(accountPlatform: $0) })
-        trace.record(.started)
-        isBusy = true
-        if clearError { error = nil }
-        refreshingPlatform = platform
-        operation = Task { [weak self] in
-            guard let self, current(own) else { return }
-            await MusicRequestTrace.$current.withValue(trace) { [self] in
-            await self.cleanup?.value
-            guard self.current(own) else { return }
-            var startedStatusRead = false
-            var dispatched = false, readStatuses = false
-            do {
-                dispatched = true
-                try await body(own)
-                if self.current(own) {
-                    startedStatusRead = true
-                    try await self.refresh(own, enrich: enrich)
-                    readStatuses = true
-                }
-                trace.record(.completed)
-            }
+            await drain?.value
+            await previous?.task?.value
+            guard active, !Task.isCancelled else { return }
+            accountState.isBusy = true
+            do { try await body() }
             catch {
-                if self.current(own) {
-                    trace.failed(error)
-                    if let failure = error as? MusicSMSFailure {
-                        if let target = self.loginPlatform, let date = failure.retryAt { self.retryDates[target] = date; self.updateCountdown() }
-                        self.error = [selected?.title, name].compactMap { $0 }.joined(separator: " · ") +
-                            "：" + failure.localizedDescription + "（诊断 \(trace.logicalID)）"
-                    } else {
-                        let failure = MusicServiceError.sanitized(error)
-                        if failure != .cancelled {
-                            self.error = failure.message(operation: name, platform: selected?.title, diagnosticID: trace.logicalID)
-                        }
-                    }
-                    // Renewal can revoke a rejected/uncertain session. Read
-                    // only its status; never retry renewal or auto-validate.
-                    if platform != nil || reconcileOnFailure, !startedStatusRead, self.current(own) {
-                        await self.refreshBestEffort(own, enrich: false, context: "reconcileAfterFailure.error")
-                    }
-                }
-            }
-            let queuedStatuses = self.statusReloadRequested
-            if self.current(own) {
-                self.operation = nil
-                self.sendingSMS = false; self.submittingSMS = false
-                self.refreshingPlatform = nil
-                self.statusReloadRequested = false
-                if self.current(own) {
-                    self.isBusy = false
-                    if !enrich, readStatuses, !queuedStatuses { self.statusesRevision = UUID() }
-                }
-            }
-            if dispatched, let sessionChangedPlatform { self.onSessionChanged(sessionChangedPlatform) }
-            if queuedStatuses, self.current(own), !self.isBusy {
-                self.reloadStatuses()
-            }
+                if let failure = error as? MusicSMSFailure { smsState.retryAt = failure.retryAt }
+                if active, !Task.isCancelled { accountState.error = MusicServiceError.sanitized(error).localizedDescription }
             }
         }
     }
-    public func reload() { perform { _ in } }
-    public func reloadStatuses() {
+    private func readStatuses() async throws {
+        let values = try await service.statuses()
         guard active, !Task.isCancelled else { return }
-        if isBusy { statusReloadRequested = true; return }
-        perform(enrich: false, clearError: false) { _ in }
+        accountState.rows = values; accountState.statusesRevision += 1
     }
+    public func reload() { perform { [self] in try await readStatuses() } }
+    public func reloadStatuses() { reload() }
     public func refreshProfile(_ platform: MusicAccountPlatform) {
-        guard loginPlatform == nil else { return }
-        perform(name: "资料刷新", platform: platform, reconcileOnFailure: true) { [service] _ in
-            _ = try await service.refreshProfile(platform: platform)
-        }
+        perform { [self] in _ = try await service.refreshProfile(platform: platform); try await readStatuses() }
     }
     public func validate(_ platform: MusicAccountPlatform) {
-        perform(name: "验证登录会话", platform: platform, reconcileOnFailure: true,
-                sessionChangedPlatform: platform) { [service] _ in
-            _ = try await service.validate(platform: platform)
-        }
+        perform { [self] in _ = try await service.validate(platform: platform); onSessionChanged(platform); try await readStatuses() }
     }
     public func refreshSession(_ platform: MusicAccountPlatform) {
         guard canRefreshSession(platform) else { return }
-        perform(name: "刷新登录会话", refreshing: platform, sessionChangedPlatform: platform) { [weak self, service] own in
-            guard let self, current(own), showsSessionRefresh(platform), challenge == nil else { return }
-            let result = try await service.refresh(platform: platform)
-            guard current(own) else { return }
-            guard result.platform == platform else { throw MusicServiceError.invalidResponse }
-            // The normal perform -> statuses path owns UI state. Never apply
-            // a returned account row directly or revive a cancelled epoch.
+        perform { [self] in
+            accountState.refreshingPlatform = platform
+            defer { accountState.refreshingPlatform = nil }
+            _ = try await service.refreshCredential(platform: platform)
+            onSessionChanged(platform); try await readStatuses()
         }
     }
-    public func beginLogin(_ platform: MusicAccountPlatform) {
-        guard active, foreground, !isBusy else { return }
-        if challenge != nil || smsAttempt != nil { invalidate(keepingRows: true, keepingPhone: true) }
-        loginPlatform = platform; loginMethod = .qr; code = ""
-        perform(name: "获取登录二维码", platform: platform) { [weak self, service] own in
-            let value = try await service.beginLogin(platform: platform)
-            guard let self, current(own) else { await service.cancelLogin(challengeID: value.id); return }
-            guard value.platform == platform else { await service.cancelLogin(challengeID: value.id); throw MusicServiceError.invalidResponse }
-            challenge = value; progress = .waiting
-            if foreground { poll(value, own: own) }
-        }
-    }
+    public func beginLogin(_ platform: MusicAccountPlatform) { selectLogin(platform) }
     public func selectLogin(_ platform: MusicAccountPlatform) {
-        guard active, foreground else { return }
-        invalidate(keepingRows: true)
-        loginPlatform = platform; loginMethod = .qr
-        beginLogin(platform)
+        guard active else { return }
+        perform(transition: true) { [self] in
+            await drainLogin()
+            guard active, !Task.isCancelled else { return }
+            loginState.platform = platform; loginState.method = .qr; smsState.code = ""
+            try await readStatuses()
+            guard active, !Task.isCancelled else { return }
+            let value = try await service.createQR(platform: platform)
+            guard active, !Task.isCancelled else { await service.cancelQR(challengeID: value.id); return }
+            loginState.challenge = value; loginState.progress = .waiting
+            poll(value)
+        }
     }
     public func selectMethod(_ method: MusicAccountLoginMethod) {
-        guard active, foreground, let platform = loginPlatform, method != loginMethod,
+        guard active, let platform = loginPlatform, method != loginMethod,
               method != .sms || supportsSMS(platform) else { return }
-        invalidate(keepingRows: true, keepingPhone: true)
-        loginPlatform = platform; loginMethod = method
-        if method == .qr { beginLogin(platform) } else { updateCountdown() }
+        perform(transition: true) { [self] in
+            await drainLogin()
+            guard active, !Task.isCancelled else { return }
+            loginState.method = method; loginState.platform = platform; smsState.code = ""
+            if method == .qr {
+                let value = try await service.createQR(platform: platform)
+                guard active, !Task.isCancelled else { await service.cancelQR(challengeID: value.id); return }
+                loginState.challenge = value; loginState.progress = .waiting; poll(value)
+            }
+        }
+    }
+    private func poll(_ value: MusicLoginChallenge) {
+        polling = Task { [self] in
+            do {
+                while active, !Task.isCancelled, challenge?.id == value.id {
+                    let wait = min(3.0, max(0, value.expiresAt.timeIntervalSinceNow))
+                    if wait == 0 { loginState.progress = .expired; await service.cancelQR(challengeID: value.id); return }
+                    try await Task.sleep(for: .seconds(wait))
+                    try Task.checkCancellation()
+                    let result = try await service.pollQR(challengeID: value.id)
+                    guard active, !Task.isCancelled, challenge?.id == value.id else { return }
+                    loginState.progress = result
+                    if result == .confirmed || result == .expired {
+                        if result == .confirmed { onSessionChanged(value.platform); loginState.challenge = nil; loginState.platform = nil }
+                        await service.cancelQR(challengeID: value.id)
+                        try await readStatuses(); return
+                    }
+                }
+            } catch {
+                if active, !Task.isCancelled {
+                    accountState.error = MusicServiceError.sanitized(error).localizedDescription
+                    loginState.progress = .expired
+                    await service.cancelQR(challengeID: value.id)
+                }
+            }
+        }
     }
     private var validPhone: Bool {
-        guard let platform = loginPlatform,
-              digits(countryCode, count: 1...4), countryCode.first != "0", digits(phone, count: 5...15),
-              countryCode != "86" || phone.utf8.count == 11 && phone.first == "1" else { return false }
-        return platform != .kugou || countryCode == "86"
+        let digits = { (value: String, count: ClosedRange<Int>) in count.contains(value.utf8.count) && value.utf8.allSatisfy { (48...57).contains($0) } }
+        return loginPlatform != nil && digits(countryCode, 1...4) && countryCode.first != "0" && digits(phone, 5...15) &&
+            (countryCode != "86" || phone.utf8.count == 11 && phone.first == "1") && (loginPlatform != .kugou || countryCode == "86")
     }
-    private func digits(_ value: String, count: ClosedRange<Int>) -> Bool {
-        count.contains(value.utf8.count) && value.utf8.allSatisfy { (48...57).contains($0) }
-    }
-    public var canSendSMS: Bool {
-        active && foreground && loginMethod == .sms && validPhone && !isBusy &&
-        (loginPlatform.flatMap { retryDates[$0] } ?? .distantPast) <= Date()
-    }
-    public var canSubmitSMS: Bool {
-        active && foreground && loginMethod == .sms && validPhone && !isBusy &&
-        digits(code, count: 4...8)
-    }
+    public var canSendSMS: Bool { active && loginMethod == .sms && validPhone && !isBusy && resendSeconds == 0 }
+    public var canSubmitSMS: Bool { active && loginMethod == .sms && validPhone && !isBusy && (4...8).contains(code.utf8.count) && code.utf8.allSatisfy { (48...57).contains($0) } }
     public func sendSMS() {
         guard canSendSMS, let platform = loginPlatform else { return }
         let id = smsAttempt ?? UUID(); smsAttempt = id
         let country = countryCode, number = phone
-        // Reserve UI time before dispatch: switching method during a send must
-        // not enable duplicate user sends while its outcome is unknown.
-        retryDates[platform] = Date().addingTimeInterval(60); updateCountdown()
-        sendingSMS = true
-        perform(name: "发送验证码", platform: platform, reconcileOnFailure: true) { [weak self, service] own in
-            let receipt = try await service.sendSMS(platform: platform, countryCode: country, phone: number, attemptID: id)
-            guard let self, current(own), smsAttempt == id else { await service.cancelSMSLogin(attemptID: id); return }
-            retryDates[platform] = receipt.retryAt; updateCountdown()
+        perform { [self] in
+            smsState.sending = true
+            let result = try await service.sendSMS(platform: platform, countryCode: country, phone: number, attemptID: id)
+            if smsAttempt == id { smsState.retryAt = result.retryAt }
         }
     }
     public func submitSMS() {
         guard canSubmitSMS, let platform = loginPlatform else { return }
         let id = smsAttempt ?? UUID(); smsAttempt = id
         let country = countryCode, number = phone, captcha = code
-        submittingSMS = true
-        perform(name: "验证码登录", platform: platform, reconcileOnFailure: true) { [weak self, service] own in
-            let value = try await service.submitSMS(platform: platform, countryCode: country, phone: number, code: captcha, attemptID: id)
-            if value.platform == platform, value.phase == .signedIn { self?.onSessionChanged(platform) }
-            guard let self, current(own), smsAttempt == id else { await service.cancelSMSLogin(attemptID: id); return }
-            guard value.platform == platform, value.phase == .signedIn else { throw MusicServiceError.invalidResponse }
-            code = ""; phone = ""; smsAttempt = nil; loginPlatform = nil; countdown?.cancel()
+        perform { [self] in
+            smsState.submitting = true
+            _ = try await service.verifySMS(platform: platform, countryCode: country, phone: number, code: captcha, attemptID: id)
+            onSessionChanged(platform)
+            if smsAttempt == id { loginState.platform = nil; smsState.code = ""; smsState.phone = ""; smsAttempt = nil }
+            try await readStatuses()
         }
     }
-    func updateCountdown() {
-        countdown?.cancel(); countdown = nil
-        guard active, let platform = loginPlatform else { resendSeconds = 0; return }
-        resendSeconds = max(0, Int(ceil((retryDates[platform] ?? .distantPast).timeIntervalSinceNow)))
-        guard foreground, resendSeconds > 0 else { return }
-        let own = epoch
-        countdown = Task { [weak self] in
-            do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { return }
-            guard let self, current(own) else { return }
-            updateCountdown()
-        }
-    }
-    public func cancelLogin() { invalidate(); if active { reload() } }
+    public func cancelLogin() { deactivate() }
     public func logout(_ platform: MusicAccountPlatform) {
-        // Explicit logout invalidates any prior validation/reload immediately,
-        // rather than letting that callback refill the old account row.
-        invalidate()
-        perform(name: "退出登录", platform: platform, sessionChangedPlatform: platform) { [service] _ in
-            try await service.logout(platform: platform)
-        }
+        perform { [self] in await drainLogin(); try await service.logout(platform: platform); onSessionChanged(platform); try await readStatuses() }
     }
-    private func poll(_ value: MusicLoginChallenge, own: UUID, immediately: Bool = false) {
-        polling?.cancel()
-        polling = Task { [weak self, service] in
-            var delay: TimeInterval = immediately ? 0 : 3
-            while !Task.isCancelled {
-                let trace = MusicRequestTrace(.accountAPI, platform: .init(accountPlatform: value.platform))
-                do {
-                    if delay > 0 {
-                        let wait = min(delay, max(0, value.expiresAt.timeIntervalSinceNow))
-                        if wait > 0 { try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
-                    }
-                    guard let self, current(own), foreground, challenge?.id == value.id else { return }
-                    if value.expiresAt <= Date() {
-                        progress = .expired
-                        await service.cancelLogin(challengeID: value.id)
-                        if current(own) { await refreshBestEffort(own, context: "pollExpiredRefresh.error") }
-                        return
-                    }
-                    if immediately && delay == 0 {
-                        try await refresh(own)
-                        guard current(own), foreground, challenge?.id == value.id else { return }
-                    }
-                    trace.record(.started)
-                    let result = try await MusicRequestTrace.$current.withValue(trace) {
-                        try await service.checkLogin(challengeID: value.id)
-                    }
-                    if result == .confirmed { onSessionChanged(value.platform) }
-                    guard current(own), foreground, challenge?.id == value.id else { return }
-                    progress = result
-                    trace.record(.completed)
-                    if result == .confirmed || result == .expired {
-                        if result == .confirmed { challenge = nil; loginPlatform = nil; code = ""; phone = "" }
-                        if result == .expired { await service.cancelLogin(challengeID: value.id) }
-                        if current(own) { await refreshBestEffort(own, context: "pollSettledRefresh.error") }
-                        return
-                    }
-                    delay = 3
-                } catch {
-                    guard let self, current(own), foreground, challenge?.id == value.id else { return }
-                    trace.failed(error)
-                    let failure = MusicServiceError.sanitized(error)
-                    if failure != .cancelled {
-                        self.error = failure.message(operation: "检查二维码登录", platform: value.platform.title,
-                                                     diagnosticID: trace.logicalID)
-                    }
-                    if error as? MusicServiceError == .staleResult {
-                        await refreshBestEffort(own, context: "pollStaleRefresh.error")
-                        guard current(own), challenge?.id == value.id else { return }
-                    }
-                    delay = 5 // bounded by the challenge deadline; never regenerate/relogin.
-                }
-            }
-        }
-    }
-    func flushCleanup() async { await cleanup?.value }
-    deinit { operation?.cancel(); polling?.cancel(); countdown?.cancel() }
+    func flushCleanup() async { await retiring?.value }
+    deinit { polling?.cancel() }
 }
 #endif

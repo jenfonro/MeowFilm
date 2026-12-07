@@ -1,4 +1,7 @@
 #if os(iOS)
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
 import UIKit
 import Combine
 import MeowUI
@@ -16,8 +19,14 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
         let item: String?
     }
     struct PlaybackOrigin {
-        let id = UUID()
-        let page: UUID
+        struct Identity: Equatable {
+            let page: MusicPublicBrowseRequest
+            let section: String
+            let item: String
+            let preview: MusicReference?
+        }
+        var id: Identity { .init(page: page, section: section, item: item.id, preview: preview) }
+        let page: MusicPublicBrowseRequest
         let section: String
         let item: MusicPublicBrowseItem
         let preview: MusicReference?
@@ -32,9 +41,16 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
         default: return true
         }
     }
+    private struct MusicBrowseProjectionRow: Equatable {
+        let id: ItemID
+        let layout: MusicPublicBrowseSection.Layout
+        let item: MusicPublicBrowseItem
+        let banner: [MusicPublicBrowseItem]
+    }
     var rows: [ItemID: (section: MusicPublicBrowseSection, item: MusicPublicBrowseItem)] = [:]
+    private var projection = MeowUI.IndexedDiffableProjection<String, ItemID, MusicBrowseProjectionRow>()
     var dataSource: UICollectionViewDiffableDataSource<String, ItemID>!
-    lazy var tags = MusicChannelTagsView(themeProvider: appearance)
+    lazy var tags = MusicChannelTagsView(themeProvider: themeProvider)
     let tagsBackdrop = UIButton(type: .custom)
     var tagsHeight: NSLayoutConstraint!
     var tagsLayoutWidth: CGFloat = -1
@@ -43,7 +59,6 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
     var previewTasks: [String: Task<Void, Never>] = [:]
     var previewRequests = Set<String>()
     var observation: Task<Void, Never>?
-    var observationID: UUID?
     var observationNeedsRestart = false
     var renderedFilters: [MusicPublicBrowseFilter] = []
     var renderedFilter = ""
@@ -51,11 +66,11 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
     var moreButton: PageHeaderButton?
     var renderedActionsKey: BrowseActionsKey?
     let statusView = UILabel()
-    let loadingSkeleton = MusicLoadingSkeletonView()
+    let loadingSkeleton = MeowUI.LoadingSkeletonView()
     lazy var collection = MusicBrowseCollectionView(frame: .zero, collectionViewLayout: makeLayout())
 
     struct BrowseActionsKey: Equatable {
-        let pageID: UUID
+        let pageID: MusicPublicBrowseRequest
         let request: MusicPublicBrowseRequest
         let hasError: Bool
         let canSave: Bool
@@ -66,14 +81,16 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
     }
 
     public init(title: String, model: MusicViewModel,
-                request: MusicPublicBrowseRequest, appearance: MusicAppearancePreferencesStore,
+                request: MusicPublicBrowseRequest, appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding,
                 router: any MusicUIRouting, embedded: Bool = false) {
         self.model = model; self.router = router; self.embedded = embedded
-        page = model.service.map { MusicPublicBrowseViewModel(service: $0, request: request, owner: model) }
-        super.init(appearance: appearance)
+        page = model.homeCatalogService.flatMap { catalog in model.queueService.map { MusicPublicBrowseViewModel(service: catalog, queueService: $0, request: request, owner: model) } }
+        super.init(appearance: appearance, themeProvider: themeProvider)
         embedsInParentHeader = embedded
         pageTitle = title
     }
+
+    private var cacheSubscriptions: Set<AnyCancellable> = []
 
     public override func viewDidLoad() {
         super.viewDidLoad()
@@ -130,27 +147,17 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
             collection.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
         if let page {
-            observe(page.$sections.dropFirst().map { _ in }.eraseToAnyPublisher(), whenVisible: true) { [weak self] in self?.render() }
-            let stateChanges = Publishers.MergeMany([
-                page.$isLoading.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                page.$loaded.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                page.$isActing.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                page.$filters.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                page.$selectedFilter.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                page.$error.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                page.$actionError.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                page.$nextCursor.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                page.$requiresExplicitNext.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                page.$usesPageNavigation.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                page.$collection.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            ])
-            observe(stateChanges.eraseToAnyPublisher(), whenVisible: true) { [weak self] in self?.renderState() }
-            observe(page.$previewResetRevision.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher()) {
-                [weak self] in self?.resetFMPreviews()
+            observeDistinct(page.$contentState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+            observeDistinct(page.$activityState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderState() }
+        observeDistinct(page.$selectionState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderState() }
+        observeDistinct(page.$feedbackState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderState() }
+
+            observeDistinct(page.$selectionState.map(\.previewResetRevision).eraseToAnyPublisher()) {
+                [weak self] _ in self?.resetFMPreviews()
             }
         }
-        observe(model.accountChanges) { [weak self] platform in self?.accountChanged(platform) }
-        observe(model.cacheClearChanges) { [weak self] in self?.cachesCleared() }
+        observeDistinct(model.accountChanges) { [weak self] platform in self?.accountChanged(platform.current.platform) }
+        model.cacheClearChanges.sink { [weak self] in self?.cachesCleared() }.store(in: &cacheSubscriptions)
         render()
     }
 
@@ -165,11 +172,9 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
         collection.layer.removeAnimation(forKey: "music.home.refresh")
         loadingSkeleton.setDisplayVisible(false)
         for cell in collection.visibleCells.compactMap({ $0 as? MusicBrowseCell }) { cell.setDisplayVisible(false) }
-        for case let header as MusicBrowseHeader in collection.visibleSupplementaryViews(
-            ofKind: UICollectionView.elementKindSectionHeader) { header.cancelPendingAvatarLoads() }
         observationNeedsRestart = true
         observation?.cancel()
-        for task in previewTasks.values { task.cancel() }
+        previewTasks = [:]
         previewRequests.removeAll()
         for cell in collection.visibleCells.compactMap({ $0 as? MusicBannerCarouselCell }) { cell.setActive(false) }
         page?.disappear()
@@ -181,8 +186,6 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
         updateFMArtwork()
         model.artworkImages.retryFailedVisible()
         updateVisiblePlaybackLoading()
-        for case let header as MusicBrowseHeader in collection.visibleSupplementaryViews(
-            ofKind: UICollectionView.elementKindSectionHeader) { header.resumePendingAvatarLoads() }
         for cell in collection.visibleCells.compactMap({ $0 as? MusicBannerCarouselCell }) {
             cell.setActive(!tags.isExpanded)
         }
@@ -200,8 +203,6 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
             cell.resetPressFeedback()
             cell.setDisplayVisible(false)
         }
-        for case let header as MusicBrowseHeader in collection.visibleSupplementaryViews(
-            ofKind: UICollectionView.elementKindSectionHeader) { header.cancelPendingAvatarLoads() }
         page?.setDisplayVisible(false)
         for cell in collection.visibleCells.compactMap({ $0 as? MusicBannerCarouselCell }) { cell.setActive(false) }
     }
@@ -229,7 +230,7 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
             observationNeedsRestart = false
             observation?.cancel()
             fmPreviews.removeAll(); previewRequests.removeAll()
-            for task in previewTasks.values { task.cancel() }
+            previewTasks = [:]
             render(); return
         }
         page.appear()
@@ -239,14 +240,12 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
             return
         }
         if observation == nil {
-            let id = UUID()
-            observationID = id
             observationNeedsRestart = false
-            observation = Task { [weak self] in
+            var work: Task<Void, Never>?
+            work = Task { [weak self] in
                 defer {
-                    if let self, self.observationID == id {
+                    if let self, self.observation == work {
                         let restart = self.observationNeedsRestart && self.isPageActive
-                        self.observationID = nil
                         self.observationNeedsRestart = false
                         self.observation = nil
                         if restart { self.activatePage() }
@@ -257,6 +256,7 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
                 guard !Task.isCancelled, self?.isPageActive == true else { return }
                 await page.observeHomeChanges()
             }
+            observation = work
         } else if !observationNeedsRestart, !page.isLoading {
             runPageTask { [weak self] in
                 guard self?.isPageVisible == true else { return }
@@ -274,7 +274,7 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
     func resetFMPreviews() {
         guard !fmPreviews.isEmpty || !previewRequests.isEmpty || !previewTasks.isEmpty else { return }
         fmPreviews.removeAll(); previewRequests.removeAll()
-        for task in previewTasks.values { task.cancel() }
+        previewTasks = [:]
         updateFMArtwork()
         if isPageActive, isPageVisible, !model.isClosed { loadVisibleFMPreviews() }
     }
@@ -312,7 +312,7 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
         var uniqueSections: [MusicPublicBrowseSection] = []
         var seenSections: Set<String> = []
         rows = [:]
-        var builder = DiffableSnapshotBuilder<String, ItemID>()
+        var projectedSections: [(id: String, items: [MusicBrowseProjectionRow])] = []
         for section in page?.sections ?? [] {
             guard seenSections.insert(section.id).inserted else { continue }
             uniqueSections.append(section)
@@ -325,9 +325,12 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
                 rows[id] = (section, item)
                 ids.append(id)
             }
-            _ = builder.appendSection(section.id, items: ids)
+            projectedSections.append((id: section.id, items: ids.compactMap { id in
+                rows[id].map { MusicBrowseProjectionRow(id: id, layout: $0.section.layout, item: $0.item, banner: id.item == nil ? $0.section.items : []) }
+            }))
         }
-        let snapshot = builder.build()
+        let update = projection.update(sections: projectedSections, id: \.id)
+        let snapshot = update.snapshot
         sections = uniqueSections
         let previous = dataSource.snapshot()
         let changedItems = Set(rows.keys.filter { id in
@@ -357,22 +360,18 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
         } else if rows.isEmpty || UIAccessibility.isReduceMotionEnabled {
             collection.layer.removeAnimation(forKey: "music.home.refresh")
         }
-        if previous.sectionIdentifiers != snapshot.sectionIdentifiers ||
-            previous.itemIdentifiers != snapshot.itemIdentifiers {
-            dataSource.apply(snapshot, animatingDifferences: false)
-        }
+        dataSource.applyIfNeeded(update, animatingDifferences: false)
         if previousSections.count != sections.count ||
             zip(previousSections, sections).contains(where: { pair in
                 pair.0.id != pair.1.id || pair.0.layout != pair.1.layout ||
                     MusicBrowseHeader.height(for: pair.0, showsSectionPlayback: showsSectionPlayback) !=
                     MusicBrowseHeader.height(for: pair.1, showsSectionPlayback: showsSectionPlayback)
             }) {
-            collection.collectionViewLayout.invalidateLayout()
+
         }
         updateVisibleCells(items: changedItems)
         updateVisibleHeaders(sections: changedHeaders)
         renderState()
-        if animate { collection.layoutIfNeeded() }
     }
 
     func renderState() {
@@ -493,7 +492,7 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
               item.artwork == nil,
               !previewRequests.contains(item.id), previewTasks[item.id] == nil,
               isCurrentDisplayPreview(item),
-              let provider = model.service else { return }
+              let provider = model.queueService else { return }
         previewTasks[item.id] = Task { [weak self] in
             defer {
                 if let self {
@@ -546,7 +545,7 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
     nonisolated deinit {
         MainActor.assumeIsolated {
             observation?.cancel()
-            for task in previewTasks.values { task.cancel() }
+            previewTasks = [:]
         }
     }
 

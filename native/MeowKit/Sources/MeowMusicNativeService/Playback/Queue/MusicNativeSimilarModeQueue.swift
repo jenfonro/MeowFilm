@@ -4,8 +4,8 @@ import MeowMusicPlatform
 
 enum MusicNativeSimilarQueueChange: Equatable { case replace, clear, select, edit, insertNext, append }
 
-extension NativeMusicService {
-    func commitSimilarPreview(id: UUID, candidateIndex: Int? = nil) throws -> MusicSimilarModeResult {
+extension MusicQueueService {
+    func commitSimilarPreview(id: UUID, candidateIndex: Int? = nil) async throws -> MusicSimilarModeResult {
         try check()
         guard let item = similarMode.preview, item.id == id, let lease = item.lease else { throw MusicServiceError.targetChanged }
         try lease.authorization.check()
@@ -104,11 +104,10 @@ extension NativeMusicService {
         clearFMPlayback()
         similarMode.active = session; similarMode.restorationState = .restored
         similarMode.offlineSnapshotID = UUID()
-        similarMode.navigation = UUID()
         let play = item.fromHome || candidateIndex != nil
         if play {
             similarMode.playing = nil
-            invalidatePlayback(reason: .ui)
+            await invalidatePlayback(reason: .ui)
         }
         emitSimilar()
         if !play {
@@ -200,7 +199,7 @@ extension NativeMusicService {
         let playing = similarMode.playing
         clearSimilarRuntime(); similarMode.restorationState = .restored
         if keep { similarMode.playing = playing }
-        else { invalidatePlayback(reason: .ui) }
+        else { await invalidatePlayback(reason: .ui) }
         DebugRuntime.log(.musicPlayback, sub: "recommendations", event: "similarMode.exited", level: .info, data: .object([
             "offline": .bool(authorization == nil),
             "keepCurrent": .bool(keep)
@@ -262,14 +261,13 @@ extension NativeMusicService {
     func loadSimilarTail(sessionID: UUID, requestID: UUID, request: MusicNativeSimilarModeRequest) async {
         guard let session = similarMode.active, session.id == sessionID else { return }
         defer {
-            similarMode.deadlines.removeValue(forKey: requestID)
             if session.pendingID == requestID {
                 session.pending = nil; session.pendingID = nil; session.pendingTail = nil
                 if session.status == .loading { session.status = .ready }
                 if similarMode.active === session { emitSimilar() }
             }
         }
-        let own = epoch
+
         do {
             let lease = session.lease
             let references: MusicNativeSimilarBatchReferences
@@ -281,7 +279,7 @@ extension NativeMusicService {
                     try await self.similarBatch(lease, request: request)
                 }
                 try await checkSimilarLease(lease)
-                try check(own); try lease.authorization.check()
+                try check(); try lease.authorization.check()
                 guard similarMode.active === session, session.pendingID == requestID else { return }
                 if session.provider == .heartbeat {
                     guard response.heartbeatContext != nil else { throw MusicServiceError.invalidResponse }
@@ -296,7 +294,7 @@ extension NativeMusicService {
                     recommendations: try MusicNativeSimilarData.recommendations(response.items),
                     heartbeatContext: response.heartbeatContext, hasMore: response.hasMore, offset: offset)
             }
-            try check(own); try lease.authorization.check()
+            try check(); try lease.authorization.check()
             guard similarMode.active === session, session.pendingID == requestID else { return }
             guard session.continueEnabled else { session.buffered = references; return }
             let current = try read()
@@ -372,7 +370,7 @@ extension NativeMusicService {
             session.status = .ready; session.exhausted = exhausted
         } catch {
             guard similarMode.active === session, session.pendingID == requestID else { return }
-            if epoch != own || !session.lease.authorization.isActive { similarLeaseRevoked(session.lease.id); return }
+            if closed || !session.lease.authorization.isActive { await similarLeaseRevoked(session.lease.id); return }
             let failure = MusicServiceError.sanitized(error)
             session.status = failure == .cancelled ? .ready : .error
             session.error = failure == .cancelled ? nil : failure
@@ -440,7 +438,7 @@ extension NativeMusicService {
            item.continueEnabled, before.playback.mode == MusicPlaybackMode.loop.rawValue {
             let state = try appendQueueRecommendations(item, selectedIndex: 0)
             if reason == .ended { attempt?.endedConsumed = true }
-            invalidatePlayback(reason: reason == .ended ? .playend : .ui); similarDidChangeQueue(.select)
+            await invalidatePlayback(reason: reason == .ended ? .playend : .ui); similarDidChangeQueue(.select)
             return (state.revision, .init(state: state, selectedId: state.currentId))
         }
         return (expectedRevision, nil)

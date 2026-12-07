@@ -1,4 +1,7 @@
 #if os(iOS)
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
 import UIKit
 import MeowUI
 
@@ -109,20 +112,6 @@ extension MusicBrowseViewController {
         (cell as? MusicBrowseCell)?.setDisplayVisible(false)
         (cell as? MusicBannerCarouselCell)?.setActive(false)
         updateVisibleArtworkDemand(excluding: indexPath)
-    }
-
-    public func collectionView(_ collectionView: UICollectionView,
-                               willDisplaySupplementaryView view: UICollectionReusableView,
-                               forElementKind elementKind: String, at indexPath: IndexPath) {
-        if isPageVisible {
-            (view as? MusicBrowseHeader)?.resumePendingAvatarLoads()
-        }
-    }
-
-    public func collectionView(_ collectionView: UICollectionView,
-                               didEndDisplayingSupplementaryView view: UICollectionReusableView,
-                               forElementOfKind elementKind: String, at indexPath: IndexPath) {
-        (view as? MusicBrowseHeader)?.cancelPendingAvatarLoads()
     }
 
     func updateVisibleArtworkDemand(including: IndexPath? = nil, excluding: IndexPath? = nil) {

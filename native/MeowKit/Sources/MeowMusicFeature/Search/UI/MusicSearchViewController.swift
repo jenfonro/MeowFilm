@@ -1,4 +1,7 @@
 #if os(iOS)
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
 import UIKit
 import Combine
 import MeowUI
@@ -18,7 +21,7 @@ public final class MusicSearchViewController: SearchPageViewController,
     private let historyCell = MusicSearchHistoryCell(style: .default, reuseIdentifier: "history")
     private let suggestionsCell = MusicSearchSuggestionsCell(style: .default, reuseIdentifier: "suggestions")
     private let chartsCell = MusicSearchChartRailCell(style: .default, reuseIdentifier: "charts")
-    private let loading = MusicLoadingSkeletonView()
+    private let loading = MeowUI.LoadingSkeletonView()
     let discoveryPage: MusicSearchDiscoveryModel?
     private var historyExpanded = false
     private var rowHeights: [RowID: CGFloat] = [:]
@@ -28,6 +31,7 @@ public final class MusicSearchViewController: SearchPageViewController,
     var renderedHistory: [String] = [], renderedSuggestions: [String] = []
     private var renderedExpanded = false
     var renderedCards: [MusicSearchChartCardViewData] = []
+    private var projection = MeowUI.IndexedDiffableProjection<Int, RowID, RowID>()
     private var dataSource: UITableViewDiffableDataSource<Int, RowID>!
 
     var isMusicTarget: Bool {
@@ -39,15 +43,15 @@ public final class MusicSearchViewController: SearchPageViewController,
         reconcileTarget()
     }
 
-    public init(model: MusicViewModel, appearance: MusicAppearancePreferencesStore, router: any MusicUIRouting,
+    public init(model: MusicViewModel, appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding, router: any MusicUIRouting,
                 history: SearchHistoryStore? = nil,
                 primaryTarget: SearchTargetOption = .init(id: "music", title: "音乐", placeholder: "搜索歌曲、歌手、歌单"),
                 additionalCategories: [SearchResultCategory] = [], initialTargetID: String? = nil) {
         self.model = model; self.appearance = appearance; self.router = router
         self.history = history ?? model.searchHistory
         self.additionalCategories = additionalCategories; self.primaryTarget = primaryTarget
-        discoveryPage = model.service.map { MusicSearchDiscoveryModel(service: $0) }
-        super.init(themeProvider: appearance, query: model.query, initialFocus: true)
+        discoveryPage = model.homeCatalogService.map { MusicSearchDiscoveryModel(service: $0) }
+        super.init(themeProvider: themeProvider, query: model.query, initialFocus: true)
         searchTargets = [primaryTarget] + additionalCategories.map(\.target)
         searchTargetID = initialTargetID ?? primaryTarget.id
     }
@@ -82,26 +86,16 @@ public final class MusicSearchViewController: SearchPageViewController,
             table.topAnchor.constraint(equalTo: contentTopAnchor),
             table.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
-        observe(history, whenVisible: true) { [weak self] in self?.render() }
+        observeDistinct(history.$entries.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
         if let discoveryPage {
-            let discoveryVisuals = Publishers.MergeMany([
-                discoveryPage.$hot.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                discoveryPage.$charts.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                discoveryPage.$chartContent.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                discoveryPage.$loadedComponents.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                discoveryPage.$loadingComponents.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                discoveryPage.$suggestionOffset.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                discoveryPage.$hotCanPlay.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            ]).eraseToAnyPublisher()
-            observe(discoveryVisuals, whenVisible: true) { [weak self] in
-                self?.render()
-                self?.showDiscoveryError()
-            }
-            observe(discoveryPage.$componentFailures.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(), whenVisible: true) { [weak self] in
+            observeDistinct(discoveryPage.$contentState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+            observeDistinct(discoveryPage.$activityState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+            observeDistinct(discoveryPage.$selectionState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+
+            observeDistinct(discoveryPage.$contentState.map(\.componentFailures).eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
                 self?.showDiscoveryError()
             }
         }
-        chartsCell.onViewportChanged = { [weak self] in self?.measureMemberDemand() }
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
             (page: MusicSearchViewController, _: UITraitCollection) in page.render()
         }
@@ -154,11 +148,6 @@ public final class MusicSearchViewController: SearchPageViewController,
         }
     }
 
-    public override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        updateRowHeights()
-        measureMemberDemand()
-    }
 
     public override func pageDidBecomeInactive() {
         loading.setDisplayVisible(false)
@@ -180,8 +169,6 @@ public final class MusicSearchViewController: SearchPageViewController,
         }
     }
 
-    public func scrollViewDidScroll(_ scrollView: UIScrollView) { measureMemberDemand() }
-    public func scrollViewDidChangeAdjustedContentInset(_ scrollView: UIScrollView) { measureMemberDemand() }
 
     func submit(_ keyword: String, animated: Bool = true) {
         let additional = additionalCategories.first { $0.target.id == searchTargetID }
@@ -191,7 +178,7 @@ public final class MusicSearchViewController: SearchPageViewController,
         query = keyword
         searchField.resignFirstResponder()
         navigationController?.pushViewController(MusicSearchResultsViewController(
-            model: model, query: keyword, appearance: appearance, router: router, history: history,
+            model: model, query: keyword, appearance: appearance, themeProvider: themeProvider, router: router, history: history,
             primaryTarget: primaryTarget, additionalCategories: additionalCategories,
             initialTargetID: additional?.target.id ?? primaryTarget.id
         ), animated: animated)
@@ -271,14 +258,14 @@ public final class MusicSearchViewController: SearchPageViewController,
             cards = []
         }
         renderedTheme = theme
-        var builder = DiffableSnapshotBuilder<Int, RowID>()
-        builder.appendSection(0)
-        if !history.entries.isEmpty { builder.appendItems([.history], toSection: 0) }
+        var rowIDs: [RowID] = []
+        if !history.entries.isEmpty { rowIDs.append(.history) }
         if showsMusicDiscovery {
-            if discoveryPage?.loadedComponents.contains(.hot) == true { builder.appendItems([.suggestions], toSection: 0) }
-            if !cards.isEmpty { builder.appendItems([.charts], toSection: 0) }
+            if discoveryPage?.loadedComponents.contains(.hot) == true { rowIDs.append(.suggestions) }
+            if !cards.isEmpty { rowIDs.append(.charts) }
         }
-        let snapshot = builder.build()
+        let update = projection.update(section: 0, items: rowIDs, id: { $0 })
+        let snapshot = update.snapshot
         loading.configure(
             loading: showsMusicDiscovery && snapshot.itemIdentifiers.isEmpty && discoveryPage?.loadingComponents.isEmpty == false,
             visible: isPageVisible && showsMusicDiscovery,
@@ -336,7 +323,6 @@ public final class MusicSearchViewController: SearchPageViewController,
         }
         guard heights != rowHeights else { return }
         rowHeights = heights; updatingHeights = true
-        UIView.performWithoutAnimation { table.beginUpdates(); table.endUpdates() }
         updatingHeights = false
     }
 

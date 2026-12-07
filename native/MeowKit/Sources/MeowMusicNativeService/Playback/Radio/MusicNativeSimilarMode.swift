@@ -5,7 +5,7 @@ import Dispatch
 import MeowDebug
 import MeowMusicPlatform
 
-extension NativeMusicService {
+extension MusicQueueService {
     public func similarModeSnapshot() async throws -> MusicSimilarModeSnapshot? {
         try await restoreSimilarSessionIfNeeded()
         try check()
@@ -115,7 +115,7 @@ extension NativeMusicService {
         if similarMode.active != nil { return try await similarModeSnapshot() }
         guard let item = try await prepareSimilarPreview() else { return nil }
         let pending = item.task
-        await withTaskCancellationHandler { await pending?.value } onCancel: { pending?.cancel() }
+        await pending?.value
         try check()
         return try await similarModeSnapshot()
     }
@@ -131,8 +131,7 @@ extension NativeMusicService {
             similarMode.preview.map({ !similarEntranceIsCurrent($0, d) }) != false {
             discardSimilarPreview()
             let item = MusicNativeSimilarPreview(seed: song, entryID: entry.id, fromHome: false,
-                provider: provider, sourceIDs: [seedID], revision: d.queue.revision,
-                navigation: similarMode.navigation)
+                provider: provider, sourceIDs: [seedID], revision: d.queue.revision)
             similarMode.preview = item
             item.task = Task { await loadSimilarPreview(item.id) }
             emitSimilar()
@@ -140,24 +139,24 @@ extension NativeMusicService {
         return similarMode.preview
     }
     public func enterSimilarMode() async throws -> MusicSimilarModeResult {
-        let selection = similarMode.modeSelection
+        let selection = try read().playback.revision
         try await restoreSimilarSessionIfNeeded()
         // Set enter intent before the network completes, so explicit retry can
         // commit a failed first entry just as the original enterAfter flag does.
         guard let item = try await prepareSimilarPreview() else { throw MusicServiceError.sourceUnavailable }
-        try musicRequire(similarMode.modeSelection == selection, .targetChanged)
+        try musicRequire(read().playback.revision == selection, .targetChanged)
         item.enterAfter = true
-        let own = epoch
+
         let pending = item.task
-        await withTaskCancellationHandler { await pending?.value } onCancel: { pending?.cancel() }
-        try check(own)
-        try musicRequire(similarMode.modeSelection == selection, .targetChanged)
-        return try commitSimilarPreview(id: item.id)
+        await pending?.value
+        try check()
+        try musicRequire(read().playback.revision == selection, .targetChanged)
+        return try await commitSimilarPreview(id: item.id)
     }
     public func startSimilarMode(_ start: MusicSimilarModeStart) async throws -> MusicSimilarModeResult {
-        let selection = similarMode.modeSelection
+        let selection = try read().playback.revision
         try await restoreSimilarSessionIfNeeded()
-        try musicRequire(similarMode.modeSelection == selection, .targetChanged)
+        try musicRequire(read().playback.revision == selection, .targetChanged)
         try check(); try requirePlatform("wy")
         let provider: MusicSimilarModeProvider, ids: [String], name: String
         switch start {
@@ -171,13 +170,13 @@ extension NativeMusicService {
             let allowed = try await canEnterSongRecommendations()
             try musicRequire(allowed, .sourceUnavailable)
             guard let item = try await prepareSimilarPreview(provider: .queueRecommendations) else { throw MusicServiceError.sourceUnavailable }
-            try musicRequire(similarMode.modeSelection == selection, .targetChanged)
+            try musicRequire(read().playback.revision == selection, .targetChanged)
             item.enterAfter = true
             let pending = item.task
-            await withTaskCancellationHandler { await pending?.value } onCancel: { pending?.cancel() }
+            await pending?.value
             try check()
-            try musicRequire(similarMode.modeSelection == selection, .targetChanged)
-            return try commitSimilarPreview(id: item.id)
+            try musicRequire(read().playback.revision == selection, .targetChanged)
+            return try await commitSimilarPreview(id: item.id)
         case .currentHeartbeat(let occurrenceID, let expectedRevision):
             let d = try read()
             try musicRequire(d.queue.revision == expectedRevision, .staleRevision)
@@ -202,18 +201,16 @@ extension NativeMusicService {
            similarEntranceIsCurrent(existing, d) { item = existing }
         else {
             discardSimilarPreview()
-            similarMode.navigation = UUID()
             item = .init(seed: MusicSongRecord(title: name), entryID: nil, fromHome: true,
-                         provider: provider, sourceIDs: ids, revision: d.queue.revision,
-                         navigation: similarMode.navigation)
+                         provider: provider, sourceIDs: ids, revision: d.queue.revision)
             similarMode.preview = item; item.task = Task { await loadSimilarPreview(item.id) }; emitSimilar()
         }
         item.enterAfter = true
         let pending = item.task
-        await withTaskCancellationHandler { await pending?.value } onCancel: { pending?.cancel() }
+        await pending?.value
         try check()
-        try musicRequire(similarMode.modeSelection == selection, .targetChanged)
-        return try commitSimilarPreview(id: item.id)
+        try musicRequire(read().playback.revision == selection, .targetChanged)
+        return try await commitSimilarPreview(id: item.id)
     }
     public func playSimilarCandidate(snapshotID: UUID, candidateID: String) async throws -> MusicSimilarModeResult {
         try check()
@@ -221,7 +218,7 @@ extension NativeMusicService {
               let index = item.songs.indices.first(where: { "\(item.id.uuidString):\($0)" == candidateID }) else {
             throw MusicServiceError.targetChanged
         }
-        return try commitSimilarPreview(id: item.id, candidateIndex: index)
+        return try await commitSimilarPreview(id: item.id, candidateIndex: index)
     }
     public func setSimilarContinue(_ enabled: Bool, snapshotID: UUID) async throws {
         try check()
@@ -250,19 +247,19 @@ extension NativeMusicService {
             active.exhausted = false
             try similarBoundary(retry: true)
             let pending = active.pending
-            await withTaskCancellationHandler { await pending?.value } onCancel: { pending?.cancel() }
+            await pending?.value
             try check()
             return .init(state: stateDTO(try read()), action: .keepCurrent)
         }
         let enterAfter = similarMode.preview?.enterAfter == true
-        let selection = similarMode.modeSelection
+        let selection = try read().playback.revision
         let provider = similarMode.preview?.provider ?? .heartbeat
         discardSimilarPreview()
         let prepared = try await prepareSimilarPreview(provider: provider)
         await prepared?.task?.value
         guard let item = similarMode.preview else { throw MusicServiceError.targetChanged }
-        item.enterAfter = enterAfter && similarMode.modeSelection == selection
-        if item.enterAfter { return try commitSimilarPreview(id: item.id) }
+        item.enterAfter = try enterAfter && read().playback.revision == selection
+        if item.enterAfter { return try await commitSimilarPreview(id: item.id) }
         return .init(state: stateDTO(try read()), action: .keepCurrent)
     }
     public func cancelSimilarMode() async throws { try cancelSimilarModeState() }
@@ -275,7 +272,7 @@ extension NativeMusicService {
         clearSimilarRuntime(); similarMode.restorationState = .restored
     }
     public func pauseSimilarNavigation() async {
-        similarMode.navigation = UUID()
+        discardSimilarPreview()
         similarMode.playing = nil
     }
     public func recordSimilarPlaybackFact(_ fact: MusicPlaybackFact) async throws -> Bool {
@@ -328,36 +325,31 @@ extension NativeMusicService {
     }
 }
 
-extension NativeMusicService {
+extension MusicQueueService {
     func similarEntranceIsCurrent(_ item: MusicNativeSimilarPreview, _ d: MusicDomainState) -> Bool {
         similarMode.preview?.id == item.id && item.revision == d.queue.revision &&
-            item.navigation == similarMode.navigation && (item.fromHome || item.entryID == d.queue.currentID)
+            (item.fromHome || item.entryID == d.queue.currentID)
     }
-    func similarOwner() throws -> NativeMusicAccountService {
+    func similarOwner() throws -> MusicAccountContentPort {
         try check(); try requirePlatform("wy")
         guard let accounts else { throw MusicServiceError.authRequired }
         return accounts
     }
     func openSimilarLease(provider: MusicSimilarModeProvider, workID: UUID) async throws -> MusicNativeSimilarLease {
         if provider == .songRoaming || provider == .artistRoaming {
-            let own = epoch, binding = try await currentHomeBinding()
-            try await checkHomeBinding(binding, epoch: own)
+            let binding = try await currentHomeBinding()
+            try await checkHomeBinding(binding)
             let id = UUID(), authorization = MusicQueueAuthorization(parent: binding.authorization)
             return .platform(id: id, binding: binding, authorization: authorization)
         }
-        let owner = try similarOwner(), opening = MusicAccountQueueOpening()
+        let owner = try similarOwner()
         do {
             let lease = try await similarWork(workID) {
                 let value = try await owner.beginAccountQueue(platform: .netease)
-                guard opening.receive(value) else {
-                    value.revoke(); await owner.endAccountQueue(value); throw MusicServiceError.cancelled
-                }
                 try Task.checkCancellation(); return value
             }
-            _ = opening.finish()
             return .account(lease)
         } catch {
-            if let value = opening.finish() { value.revoke(); await owner.endAccountQueue(value) }
             throw error
         }
     }
@@ -365,7 +357,7 @@ extension NativeMusicService {
         try check(); try lease.authorization.check()
         switch lease {
         case .account(let value): try await similarOwner().checkAccountQueue(value)
-        case .platform(_, let binding, _): try await checkHomeBinding(binding, epoch: epoch)
+        case .platform(_, let binding, _): try await checkHomeBinding(binding)
         }
         try lease.authorization.check()
     }
@@ -394,32 +386,17 @@ extension NativeMusicService {
         return result
     }
     func similarWork<T: Sendable>(_ id: UUID, _ body: @escaping @Sendable () async throws -> T) async throws -> T {
-        let label = "similar:" + id.uuidString
-        let start = DispatchTime.now().uptimeNanoseconds
-        let deadline = similarMode.deadlines[id] ?? start + 12_000_000_000
-        similarMode.deadlines[id] = deadline
-        guard start < deadline else { throw MusicServiceError.timeout }
-        let timeout = Task {
-            do { try await Task.sleep(nanoseconds: deadline - start) } catch { return }
-            similarMode.timedOut.insert(id); cancelWork(label)
-        }
-        defer { timeout.cancel(); similarMode.timedOut.remove(id) }
-        do { return try await work(label: label, draining: true, body) }
-        catch {
-            if similarMode.timedOut.contains(id) { throw MusicServiceError.timeout }
-            throw error
-        }
+        try await requests.perform(label: "similar:" + id.uuidString, body)
     }
     func loadSimilarPreview(_ id: UUID) async {
         guard let item = similarMode.preview, item.id == id else { return }
-        defer { similarMode.deadlines.removeValue(forKey: id) }
-        let own = epoch
+
         do {
             let lease = try await openSimilarLease(provider: item.provider, workID: id)
             guard similarMode.preview?.id == id else { releaseSimilarLease(lease); return }
             item.lease = lease; watchSimilarLease(lease)
             let scope = try await similarWork(id) { try await self.similarScope(lease) }
-            try check(own); try lease.authorization.check()
+            try check(); try lease.authorization.check()
             let request: MusicNativeSimilarModeRequest
             switch item.provider {
             case .songRoaming: request = .songRoaming(sourceIDs: item.sourceIDs)
@@ -429,7 +406,7 @@ extension NativeMusicService {
             }
             let response = try await similarWork(id) { try await self.similarBatch(lease, request: request) }
             try await checkSimilarLease(lease)
-            try check(own); try lease.authorization.check()
+            try check(); try lease.authorization.check()
             guard similarEntranceIsCurrent(item, try read()) else { discardSimilarPreview(); emitSimilar(); return }
             try musicRequire(!scope.isEmpty, .invalidResponse)
             let songs = try adoptSongs(MusicNativeSimilarData.songs(response), authoritative: true)
@@ -446,7 +423,7 @@ extension NativeMusicService {
                 item.context = context
                 if item.fromHome, item.sourceIDs.isEmpty { item.sourceIDs = [context.seedID] }
             }
-            try check(own); try lease.authorization.check()
+            try check(); try lease.authorization.check()
             guard similarEntranceIsCurrent(item, try read()) else { return }
             item.scope = scope
             item.songs = MusicNativeSimilarData.unique(songs, excluding: [])
@@ -454,7 +431,7 @@ extension NativeMusicService {
             item.task = nil; emitSimilar()
         } catch {
             guard similarMode.preview?.id == id else { return }
-            if epoch != own || item.lease?.authorization.isActive == false {
+            if closed || item.lease?.authorization.isActive == false {
                 discardSimilarPreview(); emitSimilar(); return
             }
             let failure = MusicServiceError.sanitized(error)
@@ -530,10 +507,10 @@ extension NativeMusicService {
             similarMode.restorationState = .restored
         }
     }
-    func similarLeaseRevoked(_ id: UUID) {
+    func similarLeaseRevoked(_ id: UUID) async {
         guard similarMode.active?.lease.id == id || similarMode.preview?.lease?.id == id ||
             similarMode.queue?.lease?.id == id else { return }
-        playbackFeedbackAdmission = nil; playbackFeedback.revoke(platform: .netease)
+        playbackFeedbackAdmission = nil; await playbackFeedback.revoke(platform: .netease)
         // Preserve persisted returnQueue so exitSimilarMode() can still recover
         // the original queue offline after account revocation/expiry.
         revokeSimilarRuntimePreservingReturnQueue()
@@ -549,7 +526,6 @@ extension NativeMusicService {
         session.pendingTail = nil
     }
     func clearSimilarRuntime() {
-        if let restoring = similarMode.restoring { cancelWork("similar:" + restoring.uuidString) }
         if let task = similarMode.restorationTask {
             task.cancel()
             retainSimilarDrain(Task { _ = await task.result })
@@ -561,7 +537,7 @@ extension NativeMusicService {
             releaseSimilarLease(active.lease, after: active.pending)
         }
         discardQueueRecommendations()
-        similarMode.navigation = UUID(); similarMode.playing = nil
+        similarMode.playing = nil
         similarMode.offlineSnapshotID = UUID()
         similarMode.restorationState = .pending; similarMode.restoring = nil
         emitSimilar()

@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import MeowUI
+import MeowContracts
+import MeowMusicNativeService
+import MeowMusicPlatform
 import Foundation
 
 /// queue-sheet.css b900c259. Media queries use the full viewport, not the

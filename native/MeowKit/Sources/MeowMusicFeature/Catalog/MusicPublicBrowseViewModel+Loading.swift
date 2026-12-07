@@ -1,3 +1,7 @@
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
+import MeowUI
 import Foundation
 import MeowDebug
 
@@ -48,19 +52,19 @@ extension MusicPublicBrowseViewModel {
 
     public func restoreHomeIfNeeded() async {
         guard !closed, visible, displayVisible, !loaded, !isLoading, case .discovery(.home) = request else { return }
-        let own = pageEpoch
+        let own = request, account = owner?.accountSnapshots
         do {
             let source = try await service.homeSourceSelection()
             let value = try await service.restoredHome()
             guard !Task.isCancelled, !closed, visible, !loaded, !isLoading,
-                  pageEpoch == own, let value else { return }
+                  request == own, owner?.accountSnapshots == account, let value else { return }
             // The snapshot may contain several successful response batches,
             // but never a persisted continuation or account grant.
             guard value.cursor == nil else { return }
             displayedHomeSource = source
             sections = value.sections; notice = value.notice; loaded = true; contentIsCurrent = true
         } catch {
-            guard !Task.isCancelled, !closed, pageEpoch == own else { return }
+            guard !Task.isCancelled, !closed, request == own else { return }
             self.error = MusicServiceError.sanitized(error)
         }
     }
@@ -71,7 +75,7 @@ extension MusicPublicBrowseViewModel {
         ]))
         if isHome {
             // Reentry joins the complete home read, including its continuations.
-            if let homeTask { await homeTask.work.value; return }
+            if let homeTask { await homeTask.value; return }
             invalidateHomeRead()
             homeNeedsRefresh = false
             await load(cursor: nil, direction: 0, refresh: true)
@@ -88,9 +92,9 @@ extension MusicPublicBrowseViewModel {
         pageNumber = 1; requiresExplicitNext = false; usesPageNavigation = false
         if case .detail(let collection) = request {
             playlistNeedsRefresh = false
-            let own = pageEpoch
+            let own = request
             await service.refreshPublicCollection(collection)
-            guard own == pageEpoch, !closed, visible, !Task.isCancelled else { return }
+            guard own == request, !closed, visible, !Task.isCancelled else { return }
         }
         await load(cursor: nil, direction: 0, refresh: true)
     }
@@ -103,17 +107,17 @@ extension MusicPublicBrowseViewModel {
         }
         if isHome, !isLoading, !closed, visible, displayVisible,
            let displayed = displayedHomeSource {
-            let page = pageEpoch
+            let page = request
             do {
                 let current = try await service.homeSourceSelection()
                 guard !Task.isCancelled, !closed, visible, displayVisible,
-                      pageEpoch == page, !isLoading else { return }
+                      request == page, !isLoading else { return }
                 if current != displayed {
                     invalidate(clear: true)
                     displayedHomeSource = current
                 }
             } catch {
-                guard !Task.isCancelled, !closed, pageEpoch == page else { return }
+                guard !Task.isCancelled, !closed, request == page else { return }
                 self.error = MusicServiceError.sanitized(error)
                 return
             }
@@ -168,21 +172,23 @@ extension MusicPublicBrowseViewModel {
             await loadPage(cursor: cursor, direction: direction, refresh: refresh, requestOverride: requestOverride)
             return
         }
-        if let homeTask { await homeTask.work.value; return }
+        if let homeTask { await homeTask.value; return }
         guard !closed, visible, !Task.isCancelled else { return }
-        let id = UUID()
-        let work = Task {
+        let expected = request, account = owner?.accountSnapshots
+        var work: Task<Void, Never>?
+        work = Task {
             var cursor = cursor, direction = direction, refresh = refresh
-            while !Task.isCancelled, !closed, visible, homeTask?.id == id {
+            while !Task.isCancelled, !closed, visible, homeTask == work,
+                  request == expected, owner?.accountSnapshots == account {
                 guard await loadPage(cursor: cursor, direction: direction, refresh: refresh),
                       error == nil, sections.allSatisfy({ $0.error == nil }),
                       let next = nextCursor else { return }
                 cursor = next; direction = 2; refresh = false
             }
         }
-        homeTask = (id, work)
-        defer { if homeTask?.id == id { homeTask = nil } }
-        await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+        homeTask = work
+        defer { if homeTask == work { homeTask = nil } }
+        await work?.value
     }
 
     @discardableResult
@@ -193,16 +199,15 @@ extension MusicPublicBrowseViewModel {
         if direction > 0, let cursor, back.contains(where: { $0 == cursor }) {
             error = .invalidResponse; return false
         }
-        let own = UUID(), request = requestOverride ?? request, service = service
+        let expected = self.request, account = owner?.accountSnapshots
+        let request = requestOverride ?? request, service = service
         let day = Calendar.current.startOfDay(for: Date())
         if isDaily, cursor == nil, remoteSource == nil { contentDay = day }
         let savedSource = remoteSource
         let cached = direction != 0 && requestOverride == nil ? loadedPages[cursor ?? ""] : nil
         let trace = MusicRequestTrace(.browse, platform: requestPlatform)
         trace.record(.started)
-        tabTask?.cancel(); tabTask = nil
-        loadEpoch = own
-        if !isHome { pageEpoch = own }
+        tabTask = nil
         isLoading = true; error = nil; errorDiagnosticID = nil
         let newTask = Task<Loaded, Error> { @MainActor in
             try await MusicRequestTrace.$current.withValue(trace) {
@@ -214,7 +219,7 @@ extension MusicPublicBrowseViewModel {
                 case .accountRecommendation(let platform, let kind, let title):
                     let source: MusicRemoteQueueSource
                     if let savedSource { source = savedSource }
-                    else { source = try await service.openAccountQueue(platform: platform,
+                    else { source = try await queueService.openAccountQueue(platform: platform,
                         kind: .recommendation(kind: kind), title: title) }
                     do {
                         let result = try await self.remotePage(source, cursor: cursor)
@@ -231,7 +236,7 @@ extension MusicPublicBrowseViewModel {
                 case .homeAction(let action, let title):
                     let source: MusicRemoteQueueSource
                     if let savedSource { source = savedSource }
-                    else { source = try await service.openHomeActionQueue(action, title: title) }
+                    else { source = try await queueService.openHomeActionQueue(action, title: title) }
                     do {
                         let result = try await self.remotePage(source, cursor: cursor)
                         try Task.checkCancellation()
@@ -274,7 +279,7 @@ extension MusicPublicBrowseViewModel {
                     if case .daily(let platform) = destination {
                         let source: MusicRemoteQueueSource
                         if let savedSource { source = savedSource }
-                        else { source = try await service.openAccountQueue(platform: platform, kind: .recommendation(kind: "daily"), title: "每日推荐") }
+                        else { source = try await queueService.openAccountQueue(platform: platform, kind: .recommendation(kind: "daily"), title: "每日推荐") }
                         do {
                             let result = try await self.remotePage(source, cursor: cursor)
                             try Task.checkCancellation()
@@ -297,13 +302,13 @@ extension MusicPublicBrowseViewModel {
         var unpublished: MusicRemoteQueueSource?
         defer {
             if let unpublished, unpublished.id != remoteSource?.id { release(unpublished) }
-            if own == loadEpoch { task = nil; isLoading = false; publishArtwork(); loadArtworkDemand() }
+            if task == newTask { task = nil; isLoading = false; publishArtwork(); loadArtworkDemand() }
         }
         do {
-            let result = try await withTaskCancellationHandler { try await newTask.value } onCancel: { newTask.cancel() }
+            let result = try await newTask.value
             unpublished = result.source
             try Task.checkCancellation()
-            guard !closed, visible, loadEpoch == own else {
+            guard !closed, visible, task == newTask, self.request == expected, owner?.accountSnapshots == account else {
                 return false
             }
             if isDaily {
@@ -394,12 +399,12 @@ extension MusicPublicBrowseViewModel {
             if cursor == nil || result.dailyStyle != nil { dailyStyle = result.dailyStyle }
             failedPage = nil; failedRequest = nil
             watchSource()
-            await refreshSongProjections(service)
+            await refreshSongProjections(service.songs)
             trace.record(.completed)
             return true
         } catch {
             trace.failed(error)
-            guard !closed, visible, loadEpoch == own, !Task.isCancelled else { return false }
+            guard !closed, visible, task == newTask, self.request == expected, owner?.accountSnapshots == account, !Task.isCancelled else { return false }
             let safe = MusicServiceError.sanitized(error)
             if safe != .cancelled {
                 self.error = safe; errorDiagnosticID = trace.logicalID

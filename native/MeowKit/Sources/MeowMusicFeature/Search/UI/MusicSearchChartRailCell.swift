@@ -1,4 +1,7 @@
 #if os(iOS)
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
 import UIKit
 import MeowUI
 
@@ -22,20 +25,13 @@ struct MusicSearchChartCardViewData: Equatable {
 final class MusicSearchChartRailCell: UITableViewCell, UIScrollViewDelegate {
     private static let preferredCardWidth: CGFloat = 244
 
-    private struct Geometry: Equatable {
-        let clip: CGRect
-        let offset: CGPoint
-        let musicIDs: [String]
-        let members: [CGRect]
-    }
 
-    var onViewportChanged: (() -> Void)?
+
     private let scroll = UIScrollView()
     private var cards: [String: MusicSearchChartCardView] = [:]
     private var orderedCards: [MusicSearchChartCardView] = []
     private var onRow: ((String, String) -> Void)?
     private var onPlay: ((String) -> Void)?
-    private var lastGeometry: Geometry?
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -129,9 +125,6 @@ final class MusicSearchChartRailCell: UITableViewCell, UIScrollViewDelegate {
         if scroll.contentOffset != offset { scroll.setContentOffset(offset, animated: false) }
     }
 
-    func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        reportViewportChange()
-    }
 
     func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint,
                                   targetContentOffset: UnsafeMutablePointer<CGPoint>) {
@@ -148,22 +141,14 @@ final class MusicSearchChartRailCell: UITableViewCell, UIScrollViewDelegate {
 
     override func prepareForReuse() {
         super.prepareForReuse()
-        onRow = nil; onPlay = nil; lastGeometry = nil
+        onRow = nil; onPlay = nil
     }
 
     private func cardWidth(for width: CGFloat) -> CGFloat {
         min(Self.preferredCardWidth, floor(max(0, width - 32)))
     }
 
-    private func reportViewportChange() {
-        let music = orderedCards.filter(\.rowsAreMusic)
-        let geometry = Geometry(clip: scroll.convert(scroll.bounds, to: self).intersection(bounds),
-                                offset: scroll.contentOffset, musicIDs: music.map(\.id),
-                                members: music.map { $0.members.convert($0.members.bounds, to: self) })
-        guard geometry != lastGeometry else { return }
-        lastGeometry = geometry
-        onViewportChanged?()
-    }
+
 }
 
 @MainActor

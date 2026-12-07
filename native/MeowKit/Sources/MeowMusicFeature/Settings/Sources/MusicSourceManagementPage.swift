@@ -1,4 +1,7 @@
 #if os(iOS)
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
 import UIKit
 import Combine
 import UniformTypeIdentifiers
@@ -13,14 +16,15 @@ final class MusicSourceManagementViewController: ManagementPageViewController, U
     private let importingIndicator = UIActivityIndicatorView(style: .medium)
     private var searchQuery = ""
     private var allRows: [ManagementListView.Row] = []
+    private weak var filePicker: UIDocumentPickerViewController?
     private var updatingID: String?
     private weak var detail: MusicScriptSourceDetailViewController?
 
-    init(model: MusicViewModel, appearance: MusicAppearancePreferencesStore) {
+    init(model: MusicViewModel, appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding) {
         self.model = model
         self.appearance = appearance
         state = MusicSourceManagementState(model: model)
-        super.init(themeProvider: appearance)
+        super.init(themeProvider: themeProvider)
         pageTitle = "音源管理"
     }
 
@@ -50,19 +54,12 @@ final class MusicSourceManagementViewController: ManagementPageViewController, U
             setManagementActions([add])
         }
 
-        observe(model.settingsChanges) { [weak state] in state?.reconcileSettings() }
-        let listChanges = Publishers.MergeMany([
-            state.$official.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            state.$scripts.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            state.$savingOfficial.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            state.$importing.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            state.$pending.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            state.$selected.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            state.$checking.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            state.$officialChecks.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-        ]).eraseToAnyPublisher()
-        observe(listChanges, whenVisible: true) { [weak self] in self?.render() }
-        observe(state.$error.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(), whenVisible: true) { [weak self] in
+        observeDistinct(model.playbackState.$state.map(MusicSettingsProjection.init).eraseToAnyPublisher()) { [weak state] _ in state?.reconcileSettings() }
+        observeDistinct(state.$contentState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(state.$activityState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(state.$selectionState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+
+        observeDistinct(state.$feedbackState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
             self?.showFailure()
         }
         applyTheme()
@@ -77,6 +74,7 @@ final class MusicSourceManagementViewController: ManagementPageViewController, U
     }
     override func pageDidBecomeVisible() {
         super.pageDidBecomeVisible()
+        state.noticeHost = noticeHost
         state.show(self)
         showFailure()
     }
@@ -186,28 +184,31 @@ final class MusicSourceManagementViewController: ManagementPageViewController, U
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.javaScript], asCopy: true)
         picker.allowsMultipleSelection = id == nil
         picker.delegate = self
+        filePicker = picker
         if !presentPageModal(picker) {
+            filePicker = nil
             updatingID = nil
         }
     }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        filePicker = nil
         let updating = updatingID
         updatingID = nil
-        dismissPageModal(controller) { [weak self] in
-            guard let self, self.isPageActive, !self.model.isClosed else { return }
-            if let updating, let file = urls.first { self.state.update(updating, file: file) }
-            else { self.state.importFiles(urls) }
-        }
+        if controller.presentingViewController != nil { dismissPageModal(controller) }
+        guard isPageActive, !model.isClosed else { return }
+        if let updating, let file = urls.first { state.update(updating, file: file) }
+        else { state.importFiles(urls) }
     }
 
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        filePicker = nil
         updatingID = nil
     }
 
     func openURL() {
         guard isPageActive, state.isActive, !state.importing else { return }
-        let dialog = ManagementDialog(title: "网络导入", action: "导入", themeProvider: appearance)
+        let dialog = ManagementDialog(title: "网络导入", action: "导入", themeProvider: themeProvider)
         let input = ManagementDialog.input(placeholder: "音源网络地址")
         input.keyboardType = .URL; input.textContentType = .URL
         input.autocapitalizationType = .none; input.autocorrectionType = .no
@@ -233,7 +234,7 @@ final class MusicSourceManagementViewController: ManagementPageViewController, U
         ) { [weak self] in
             let detail = try await service.scriptSourceDetail(id)
             guard let self, !Task.isCancelled, self.isPageActive else { return }
-            let dialog = ManagementDialog(title: "编辑音源", action: "保存", themeProvider: self.appearance)
+            let dialog = ManagementDialog(title: "编辑音源", action: "保存", themeProvider: self.themeProvider)
             let name = ManagementDialog.input(placeholder: "名称")
             name.text = detail.item.name; name.accessibilityLabel = "名称"
             name.accessibilityIdentifier = "music.sources.edit.name"
@@ -258,7 +259,7 @@ final class MusicSourceManagementViewController: ManagementPageViewController, U
         guard isPageActive, state.isActive else { return }
         let ids = state.scripts.filter { state.selected.contains($0.id) }.map(\.id)
         guard !ids.isEmpty, !ids.contains(where: state.isPending) else { return }
-        let dialog = ManagementDialog(title: "删除所选 \(ids.count) 个音源？", action: "删除", themeProvider: appearance)
+        let dialog = ManagementDialog(title: "删除所选 \(ids.count) 个音源？", action: "删除", themeProvider: themeProvider)
         dialog.accepted = { [weak self] in
             guard let self, self.isPageActive else { return }
             for id in ids { self.state.remove(id) }
@@ -268,7 +269,7 @@ final class MusicSourceManagementViewController: ManagementPageViewController, U
 
     private func openScript(_ id: String) {
         guard isPageActive, presentedViewController == nil, detail == nil, state.item(id) != nil else { return }
-        let controller = MusicScriptSourceDetailViewController(state: state, id: id, appearance: appearance)
+        let controller = MusicScriptSourceDetailViewController(state: state, id: id, appearance: appearance, themeProvider: themeProvider)
         detail = controller
         navigationController?.pushViewController(controller, animated: true)
     }
@@ -288,25 +289,19 @@ final class MusicScriptSourceDetailViewController: SettingsListViewController {
     private let state: MusicSourceManagementState
     let id: String
 
-    init(state: MusicSourceManagementState, id: String, appearance: MusicAppearancePreferencesStore) {
+    init(state: MusicSourceManagementState, id: String, appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding) {
         self.state = state
         self.id = id
-        super.init(themeProvider: appearance)
+        super.init(themeProvider: themeProvider)
         pageTitle = state.item(id)?.name
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        let detailChanges = Publishers.MergeMany([
-            state.$scripts.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            state.$pending.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            state.$details.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-        ]).eraseToAnyPublisher()
-        observe(detailChanges, whenVisible: true) { [weak self] in
-            self?.render()
-            self?.closeIfRemoved()
-        }
-        observe(state.$error.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(), whenVisible: true) { [weak self] in
+        observeDistinct(state.$contentState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render(); self?.closeIfRemoved() }
+        observeDistinct(state.$activityState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render(); self?.closeIfRemoved() }
+
+        observeDistinct(state.$feedbackState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
             self?.showFailure()
         }
         render()
@@ -314,6 +309,7 @@ final class MusicScriptSourceDetailViewController: SettingsListViewController {
 
     override func pageDidBecomeVisible() {
         super.pageDidBecomeVisible()
+        state.noticeHost = noticeHost
         state.show(self)
         state.readDetail(id)
         showFailure()

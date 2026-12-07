@@ -1,4 +1,7 @@
 #if os(iOS)
+import MeowMusicPlatform
+import MeowMusicNativeService
+import MeowContracts
 import UIKit
 import Combine
 import MeowUI
@@ -31,14 +34,14 @@ public final class MusicChannelsViewController: MusicPageViewController, UIPageV
     }
     private let channelTabs = MusicChannelTabsView()
     private let cataloguePlaceholder = UILabel()
-    private let loadingSkeleton = MusicLoadingSkeletonView()
+    private let loadingSkeleton = MeowUI.LoadingSkeletonView()
 
     public init(model: MusicViewModel,
-                appearance: MusicAppearancePreferencesStore, router: any MusicUIRouting) {
+                appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding, router: any MusicUIRouting) {
         self.model = model; self.router = router
         selection = model.channelSelection
-        catalogue = model.service.map { MusicPublicBrowseViewModel(service: $0, request: .discovery(.channels)) }
-        super.init(appearance: appearance)
+        catalogue = model.homeCatalogService.flatMap { catalog in model.queueService.map { MusicPublicBrowseViewModel(service: catalog, queueService: $0, request: .discovery(.channels)) } }
+        super.init(appearance: appearance, themeProvider: themeProvider)
     }
 
     public override func viewDidLoad() {
@@ -75,17 +78,14 @@ public final class MusicChannelsViewController: MusicPageViewController, UIPageV
         ])
         pager.didMove(toParent: self)
         if let catalogue {
-            observe(catalogue.$sections.dropFirst().map { _ in }.eraseToAnyPublisher(), whenVisible: true) {
-                [weak self] in self?.renderCatalogue()
+            observeDistinct(catalogue.$contentState.eraseToAnyPublisher(), whenVisible: true) {
+                [weak self] _ in self?.renderCatalogue()
             }
-            let catalogueState = Publishers.MergeMany([
-                catalogue.$isLoading.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                catalogue.$loaded.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                catalogue.$error.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            ])
-            observe(catalogueState.eraseToAnyPublisher(), whenVisible: true) { [weak self] in self?.renderCatalogueState() }
+            observeDistinct(catalogue.$activityState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderCatalogueState() }
+            observeDistinct(catalogue.$feedbackState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderCatalogueState() }
+
         }
-        observe(selection, whenVisible: true) { [weak self] in self?.renderSelection() }
+        observeDistinct(selection.$channel.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderSelection() }
     }
 
     public func configurePrimaryHeader(
@@ -142,7 +142,7 @@ public final class MusicChannelsViewController: MusicPageViewController, UIPageV
     public func showPicker() {
         guard canPresentPageAlert, !model.isClosed else { return }
         let picker = MusicChannelsPickerViewController(channels: channels, selectedID: selection.channel?.identity,
-                                                       emptyTitle: pickerEmptyTitle, appearance: appearance) {
+                                                       emptyTitle: pickerEmptyTitle, appearance: appearance, themeProvider: themeProvider) {
             [weak self] channel in
             guard let self, self.isPageActive, !self.model.isClosed else { return }
             self.select(channel)
@@ -284,7 +284,7 @@ public final class MusicChannelsViewController: MusicPageViewController, UIPageV
         guard let router else { return nil }
         let page = MusicBrowseViewController(
             title: channel.title, model: model,
-            request: .discovery(.channel(channel, tag: "")), appearance: appearance,
+            request: .discovery(.channel(channel, tag: "")), appearance: appearance, themeProvider: themeProvider,
             router: router, embedded: true
         )
         page.lifetimeOwner = self

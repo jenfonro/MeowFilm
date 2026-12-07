@@ -3,66 +3,7 @@
 import Foundation
 import MeowMusicPlatform
 
-extension NativeMusicService {
-    func nextID(_ d: MusicDomainState, direction: MusicDirection, reason: MusicAdvanceReason = .manual, preview: Bool = false) -> String? {
-        let q = d.queue, rows = q.entries, current = q.currentID ?? "", mode = d.playback.mode
-        let failed = Set(q.failed)
-        let valid = rows.map(\.id).filter { !failed.contains($0) }
-        let validSet = Set(valid)
-        if rows.isEmpty || valid.isEmpty { return nil }
-        if direction == .previous && mode == 2 { return q.history.reversed().first { $0 != current && validSet.contains($0) } }
-        if direction == .next, let priority = q.priority.first(where: validSet.contains) { return priority }
-        if direction == .next && mode == 3 && reason == .ended && valid.contains(current) { return current }
-        if mode == 2 {
-            let options = valid.filter { $0 != current }
-            guard !options.isEmpty else { return valid.first }
-            if preview { return options.first }
-            let n = Double.random(in: 0..<1)
-            return options[Int(min(max(n, 0), 0.9999999999) * Double(options.count))]
-        }
-        let step = direction == .next ? 1 : -1
-        let start = rows.firstIndex { $0.id == current } ?? (step == 1 ? -1 : rows.count)
-        for offset in 1...rows.count {
-            var i = start + offset * step
-            i = (i % rows.count + rows.count) % rows.count
-            let id = rows[i].id
-            if validSet.contains(id) { return id }
-        }
-        return nil
-    }
-
-    func stateDTO(_ d: MusicDomainState) -> MusicPlaybackState {
-        let policy = MusicModel.policy(d.playback)
-        let sourceTitle = MusicModel.firstText(d.queue.source?.title, d.queue.source?.sourceTitle)
-        let next = nextID(d, direction: .next, preview: true)
-        let previous = nextID(d, direction: .previous, preview: true)
-        let priority = Set(d.queue.priority)
-        let hasPriority = next.map { priority.contains($0) } ?? false
-        let randomNext = d.playback.mode == MusicPlaybackMode.shuffle.rawValue && !hasPriority
-        return .init(
-            revision: d.queue.revision,
-            settingsRevision: d.playback.revision,
-            mode: MusicPlaybackMode(rawValue: d.playback.mode) ?? .loop,
-            qualityEnabled: policy.enabled,
-            qualityOrder: policy.order,
-            spatialEnabled: policy.spatial,
-            spatialOrder: policy.spatialOrder,
-            lyricsEnabled: d.playback.lyricsEnabled,
-            showTranslation: d.playback.showTranslation,
-            officialSources: MusicModel.officialSources(d.playback),
-            currentId: d.queue.currentID.flatMap { $0.isEmpty ? nil : $0 },
-            total: d.queue.entries.count,
-            position: d.playback.positionSeconds,
-            canNext: next != nil,
-            canPrevious: previous != nil,
-            nextPreviewID: randomNext ? nil : next,
-            previousPreviewID: previous,
-            sourceCollectionID: d.queue.source?.id.flatMap { $0.isEmpty ? nil : $0 },
-            requestQuality: d.playback.qualityRequest ?? "flac",
-            queueSourceTitle: sourceTitle.isEmpty ? nil : sourceTitle
-        )
-    }
-
+extension MusicQueueService {
     public func state() async throws -> MusicPlaybackState {
         try stateDTO(read())
     }
@@ -232,7 +173,7 @@ extension NativeMusicService {
             d.queue.revision = expectedRevision + 1
             return stateDTO(d)
         }
-        if changesCurrent { invalidatePlayback(reason: .ui) }
+        if changesCurrent { await invalidatePlayback(reason: .ui) }
         similarDidChangeQueue(similarChange)
         return result
     }
@@ -268,7 +209,7 @@ extension NativeMusicService {
             return .init(state: stateDTO(d), selectedId: id)
         }
         if reason == .ended { attempt?.endedConsumed = true }
-        if result.selectedId != nil { invalidatePlayback(reason: reason == .ended ? .playend : .ui) }
+        if result.selectedId != nil { await invalidatePlayback(reason: reason == .ended ? .playend : .ui) }
         if result.selectedId != nil { similarDidChangeQueue(.select) }
         return result
     }
@@ -277,7 +218,7 @@ extension NativeMusicService {
         let update = { (d: inout MusicDomainState) throws -> MusicPlaybackState in
             try musicRequire(d.playback.revision == change.ifRevision, .staleRevision)
             if let quality = change.requestQuality {
-                try musicRequire(MusicSourceQualityPolicy.qualities.contains(quality))
+                try musicRequire(quality == "auto" || MusicSourceQualityPolicy.qualities.contains(quality))
                 d.playback.qualityRequest = quality
             }
             if let mode = change.mode {
@@ -300,9 +241,6 @@ extension NativeMusicService {
                 try musicRequire(Set(values).count == values.count && values.allSatisfy(MusicModel.spatialOrder.contains))
                 d.playback.spatialOrder = values
             }
-            let enabled = d.playback.qualityEnabled
-            let spatial = d.playback.spatialEnabled
-            try musicRequire(enabled.contains { $0 != "spatial" || !spatial.isEmpty }, .qualityDisabled)
             if let value = change.officialSources {
                 try musicRequire(Set(value).count == value.count)
                 d.playback.officialEnabled = MusicAccountPlatform.allCases.filter(value.contains).map(\.rawValue)
@@ -316,14 +254,12 @@ extension NativeMusicService {
         if change.mode == nil { result = try transaction([.playback], update) }
         else { result = try transaction([.playback, .queue], update) }
         if change.mode != nil {
-            similarMode.modeSelection = UUID()
             similarMode.preview?.enterAfter = false
             similarMode.active?.continueEnabled = false
             similarMode.queue?.continueEnabled = false
             fmPlayback?.continueEnabled = false
             emitSimilar()
         }
-        if change.lyricsEnabled == false { lyricEpoch = UUID(); cancelWork("lyrics") }
         return result
     }
 
@@ -378,6 +314,6 @@ extension NativeMusicService {
             d.resetPosition()
             return stateDTO(d)
         }
-        invalidatePlayback(reason: .ui); similarDidChangeQueue(.replace); return result
+        await invalidatePlayback(reason: .ui); similarDidChangeQueue(.replace); return result
     }
 }

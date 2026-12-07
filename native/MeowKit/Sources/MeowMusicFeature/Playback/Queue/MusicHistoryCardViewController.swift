@@ -1,4 +1,7 @@
 #if os(iOS)
+import MeowContracts
+import MeowMusicNativeService
+import MeowMusicPlatform
 import UIKit
 import MeowUI
 
@@ -17,7 +20,8 @@ final class MusicHistoryCardViewController: MusicPageViewController,
     private let fade = CAGradientLayer()
     private var detail: MusicHistoryDetail?
     private var displayed: MusicReferenceHistoryDisplayIdentity?
-    private var command = UUID(), readRequest = UUID()
+    private var command: MusicReferenceHistoryDisplayIdentity { identity }
+    private var readRequest: MusicReferenceHistoryDisplayIdentity { identity }
     private var reading = false
     private var needsRead = true
     private var error: String?
@@ -25,9 +29,9 @@ final class MusicHistoryCardViewController: MusicPageViewController,
     private var rowProjection = IndexedDiffableProjection<Int, String, MusicHistoryDisplayEntry>()
     private var missing = false
 
-    init(model: MusicViewModel, summary: MusicPlayedPlaylist, appearance: MusicAppearancePreferencesStore) {
+    init(model: MusicViewModel, summary: MusicPlayedPlaylist, appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding) {
         self.model = model; self.summary = summary
-        super.init(appearance: appearance)
+        super.init(appearance: appearance, themeProvider: themeProvider)
     }
 
     override func loadView() { view = UIView() }
@@ -64,8 +68,12 @@ final class MusicHistoryCardViewController: MusicPageViewController,
         remove.addAction(UIAction { [weak self] _ in self?.confirmRemoval() }, for: .touchUpInside)
         for item in [table, source, heading, count, resume, remove] { view.addSubview(item) }
         view.layer.addSublayer(fade)
-        observe(model.queueChanges, whenVisible: true) { [weak self] in self?.updateVisiblePlayback() }
-        observe(model.historyChanges, whenVisible: true) { [weak self] in self?.reconcileSummary() }
+        observeDistinct(model.playbackState.$queue.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisiblePlayback() }
+        observeDistinct(model.playbackState.$state.map(MusicQueueProjection.init).eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisiblePlayback() }
+        observeDistinct(model.playbackState.$transport.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisiblePlayback() }
+        observeDistinct(model.playbackState.$discovery.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisiblePlayback() }
+        observeDistinct(model.notices.$queueNotice.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisiblePlayback() }
+        observeDistinct(model.libraryState.$history.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.reconcileSummary() }
         renderRows(); renderState()
     }
 
@@ -147,8 +155,8 @@ final class MusicHistoryCardViewController: MusicPageViewController,
     private func read(force: Bool = false) {
         guard isPageActive, !model.isClosed, !missing, !reading else { return }
         guard force || error == nil && (detail == nil || displayed != identity) else { return }
-        let own = UUID(), expected = identity
-        reading = true; needsRead = false; readRequest = own; command = UUID()
+        let own = identity, expected = identity
+        reading = true; needsRead = false
         error = nil
         clearErrorSource("read")
         renderState()
@@ -175,7 +183,6 @@ final class MusicHistoryCardViewController: MusicPageViewController,
     }
 
     private func invalidateDetail() {
-        command = UUID(); readRequest = UUID()
         cancelPageTask(key: "read"); reading = false
         detail = nil; displayed = nil; error = nil
         clearErrorSource("read")
@@ -265,7 +272,7 @@ final class MusicHistoryCardViewController: MusicPageViewController,
         view.setNeedsLayout()
         guard isSelectedPage?() == true else { return }
         let expected = identity
-        syncErrorSource("read", message: error, token: readRequest, retry: { [weak self] in
+        syncErrorSource("read", message: error, token: identity.id, retry: { [weak self] in
             guard let self, self.identity == expected else { return }
             self.read(force: true)
         })

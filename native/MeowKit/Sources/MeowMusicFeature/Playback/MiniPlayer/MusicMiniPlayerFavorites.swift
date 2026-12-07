@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #if os(iOS) || os(macOS)
+import MeowUI
+import MeowContracts
+import MeowMusicNativeService
+import MeowMusicPlatform
 import Foundation
 import Combine
 
@@ -9,7 +13,8 @@ import Combine
     @Published public private(set) var loading = false
     @Published public private(set) var busy = false
     @Published public private(set) var error: MusicServiceError?
-    @Published private var pending: (ref: MusicReference, liked: Bool)?
+    private struct Pending: Equatable { let ref: MusicReference; let liked: Bool }
+    private var pending: Pending?
     private weak var model: MusicViewModel?
     private struct CollectionIdentity: Equatable {
         let id: String
@@ -18,10 +23,9 @@ import Combine
     }
     private var collectionIdentity: CollectionIdentity?
     private var favoriteCollection: MusicCollection?
-    private var epoch = UUID()
-    private var reads: [UUID: Task<Void, Never>] = [:]
-    private var readID: UUID?
-    private var write: (id: UUID, task: Task<Void, Never>)?
+    private var reads: [Task<Void, Never>] = []
+    private var readTask: Task<Void, Never>?
+    private var write: Task<Void, Never>?
     private var visible = false
     private var needsReload = false
 
@@ -30,7 +34,6 @@ import Combine
     public var favoriteChanges: AnyPublisher<Void, Never> {
         Publishers.MergeMany([
             $references.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            $pending.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
             $loaded.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
             $loading.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
             $busy.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
@@ -57,16 +60,14 @@ import Combine
         if active == visible { return nil }
         suspend()
         guard active else { return nil }
-        visible = true; epoch = UUID()
+        visible = true
         collectionIdentity = model.collections.first { $0.kind == "favorites" }.map(CollectionIdentity.init)
         return reload()
     }
 
     public func suspend() {
-        visible = false; epoch = UUID(); readID = nil
+        visible = false; readTask = nil
         collectionIdentity = nil; favoriteCollection = nil; needsReload = false
-        for task in reads.values { task.cancel() }
-        write?.task.cancel()
         references = []; loaded = false; loading = false; pending = nil; error = nil
         busy = write != nil
     }
@@ -88,69 +89,69 @@ import Combine
     @discardableResult public func reload() -> Task<Void, Never>? {
         guard let model, visible, !model.isClosed, write == nil else { return nil }
         needsReload = false
-        let id = UUID(), own = epoch
-        if let readID { reads[readID]?.cancel() }
-        readID = id; loading = true
-        let task = Task { [weak self, weak model] in
+        if let readTask { return readTask }
+        let own = model.accountSnapshots, expected = collectionIdentity
+        loading = true
+        var work: Task<Void, Never>?
+        work = Task { [weak self, weak model] in
             guard let self else { return }
             defer {
-                self.reads[id] = nil
-                if self.readID == id { self.readID = nil; self.loading = false }
-                if self.visible, self.needsReload || (self.epoch != own && !self.loaded && !self.loading) {
+                self.reads.removeAll { $0 == work }
+                if self.readTask == work { self.readTask = nil; self.loading = false }
+                if self.visible, self.needsReload || (model?.accountSnapshots != own && !self.loaded && !self.loading) {
                     self.reload()
                 }
             }
             guard let model else { return }
             do {
                 let snapshot = try await self.read(own, model: model)
-                guard !Task.isCancelled, self.visible, !model.isClosed, self.epoch == own, self.readID == id else { return }
+                guard !Task.isCancelled, self.visible, !model.isClosed, model.accountSnapshots == own, self.collectionIdentity == expected && self.readTask == work else { return }
                 if !self.accept(snapshot, model: model) { self.needsReload = true }
             } catch {
-                guard !Task.isCancelled, self.visible, !model.isClosed, self.epoch == own, self.readID == id else { return }
+                guard !Task.isCancelled, self.visible, !model.isClosed, model.accountSnapshots == own, self.collectionIdentity == expected && self.readTask == work else { return }
                 self.error = MusicServiceError.sanitized(error)
             }
         }
-        reads[id] = task
-        return task
+        readTask = work; if let work { reads.append(work) }
+        return work
     }
 
     @discardableResult public func toggle(_ track: MusicRemoteTrack) -> Task<Void, Never>? {
         guard let model, visible, !model.isClosed, loaded, !loading, write == nil,
               let collection = favoriteCollection else { return nil }
-        let liked = !isFavorite(track), id = UUID(), own = epoch
+        let liked = !isFavorite(track), own = model.accountSnapshots
         let ref = MusicReference(kind: .library, id: track.songId)
-        pending = (ref, liked); busy = true; error = nil
-        readID = nil; loading = false
-        for task in reads.values { task.cancel() }
+        pending = Pending(ref: ref, liked: liked); busy = true; error = nil
+        readTask = nil; loading = false
         let task = Task { [weak self, weak model] in
             guard let self else { return }
             var needsReconciliation = false
             defer {
-                if self.write?.id == id {
+                if self.write != nil {
                     self.write = nil; self.busy = false
-                    if self.epoch == own { self.pending = nil }
-                    if self.visible, needsReconciliation || self.needsReload || self.epoch != own { self.reload() }
+                    if model?.accountSnapshots == own { self.pending = nil }
+                    if self.visible, needsReconciliation || self.needsReload || model?.accountSnapshots != own { self.reload() }
                 }
             }
             guard let model else { return }
             do {
                 let snapshot = try await self.read(own, model: model, collection: collection)
-                guard !Task.isCancelled, self.epoch == own, self.visible, !model.isClosed else { return }
+                guard !Task.isCancelled, model.accountSnapshots == own, self.visible, !model.isClosed else { return }
                 if snapshot.refs.contains(ref) != liked {
                     needsReconciliation = true
                     try await model.changeCollectionPageMembership(collection,
                         adding: liked ? [track.ref] : [], removing: liked ? [] : [ref])
                 }
-                guard !Task.isCancelled, self.epoch == own, self.visible, !model.isClosed else { return }
+                guard !Task.isCancelled, model.accountSnapshots == own, self.visible, !model.isClosed else { return }
                 let saved = try await self.read(own, model: model)
-                guard !Task.isCancelled, self.epoch == own, self.visible, !model.isClosed else { return }
+                guard !Task.isCancelled, model.accountSnapshots == own, self.visible, !model.isClosed else { return }
                 needsReconciliation = !self.accept(saved, model: model)
             } catch {
-                guard !Task.isCancelled, self.epoch == own, self.visible, !model.isClosed else { return }
+                guard !Task.isCancelled, model.accountSnapshots == own, self.visible, !model.isClosed else { return }
                 self.error = MusicServiceError.sanitized(error)
             }
         }
-        write = (id, task)
+        write = task
         return task
     }
 
@@ -158,7 +159,7 @@ import Combine
 
     func flush() async {
         while !reads.isEmpty || write != nil {
-            let pending = Array(reads.values) + [write?.task].compactMap { $0 }
+            let pending = reads + [write].compactMap { $0 }
             for task in pending { await task.value }
         }
     }
@@ -172,7 +173,7 @@ import Combine
         return true
     }
 
-    private func read(_ own: UUID, model: MusicViewModel,
+    private func read(_ own: [MusicAccountPlatform: MusicAccountSnapshot], model: MusicViewModel,
                       collection requested: MusicCollection? = nil) async throws ->
         (collection: MusicCollection, refs: Set<MusicReference>) {
         if let requested {
@@ -188,21 +189,17 @@ import Combine
                 guard [.notFound, .staleRevision].contains(MusicServiceError.sanitized(error)) else { throw error }
             }
         }
-        let mEpoch = try model.enter(), catalogueID = model.collectionCatalogueID
-        let values = try await model.requireService().collections()
-        try model.check(mEpoch)
+        let account = try model.requireOpen(), catalogueID = model.collections
+        let values = try await model.requireCollections().collections()
+        try model.checkAccess(account)
         guard let collection = values.first(where: { $0.id == id && $0.kind == "favorites" }) else {
-            if model.collectionCatalogueID == catalogueID { model.publishCollections(values, origin: own) }
+            if model.collections == catalogueID { model.publishCollections(values) }
             throw MusicServiceError.notFound
         }
         let refs = try await model.readCollectionReferences(collection)
-        if model.collectionCatalogueID == catalogueID { model.publishCollections(values, origin: own) }
+        if model.collections == catalogueID { model.publishCollections(values) }
         return (collection, Set(refs))
     }
 
-    deinit {
-        for task in reads.values { task.cancel() }
-        write?.task.cancel()
-    }
 }
 #endif

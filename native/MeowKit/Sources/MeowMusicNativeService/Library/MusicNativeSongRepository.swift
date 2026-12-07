@@ -1,20 +1,69 @@
 import Foundation
+import MeowDebug
 import MeowMusicPlatform
 
-extension NativeMusicService {
+/// Owns permanent song identity and process-local uncollected songs. All mutable
+/// fields are confined to the borrowed SQLite write lane, including observers.
+public final class MusicSongRepositoryService: @unchecked Sendable {
+    let database: MusicNativeLibraryDatabase
+    let runID = UUID().uuidString.lowercased()
+    let enabledPlatforms: Set<MusicPublicBrowsePlatform>
+    private var temporary: [String: MusicSongRecord] = [:]
+    private var observers: [UUID: AsyncStream<Set<String>>.Continuation] = [:]
+    private var closed = false
+
+    public init(database: MusicNativeLibraryDatabase,
+                enabledPlatforms: Set<MusicPublicBrowsePlatform> = Set(MusicPublicBrowsePlatform.allCases)) {
+        self.database = database; self.enabledPlatforms = enabledPlatforms
+    }
+    private func access<T>(_ body: () throws -> T) throws -> T {
+        try database.withSongAccess { try musicRequire(!closed, .closed); return try body() }
+    }
+    func song(id: String) throws -> MusicSongRecord? {
+        try access { try database.song(id: id) ?? temporary[id] }
+    }
+    func songs(ids: Set<String>) throws -> [String: MusicSongRecord] {
+        try access {
+            var result = try database.songs(ids: ids)
+            for id in ids where result[id] == nil { result[id] = temporary[id] }
+            return result
+        }
+    }
+    func containsSong(id: String) throws -> Bool { try song(id: id) != nil }
+    func containsSongs(ids: Set<String>) throws -> Set<String> { Set(try songs(ids: ids).keys) }
+    func sourceOwners(keys: Set<String>) throws -> [String: String] {
+        try access {
+            var result = try database.sourceOwners(keys: keys)
+            for song in temporary.values {
+                for source in song.sources where keys.contains(source.sourceKey) && result[source.sourceKey] == nil {
+                    result[source.sourceKey] = song.songID
+                }
+            }
+            return result
+        }
+    }
+    func allSongIDs() throws -> [String] { try access { Array(Set(try database.allSongIDs()).union(temporary.keys)).sorted() } }
+    func querySongIDs(query: String) throws -> [String] {
+        try access {
+            let permanent = try database.querySongIDs(query: query)
+            return Array(Set(permanent).union(temporary.values.filter {
+                MusicRecordingIdentity.normalize($0.title + " " + $0.artist) == query
+            }.map(\.songID))).sorted()
+        }
+    }
+    func platformEnabled(_ id: String) -> Bool {
+        MusicPublicBrowsePlatform(rawValue: id).map(enabledPlatforms.contains) ?? false
+    }
     /// The only persistent song store. Sources keep their first registered
     /// owner; new sources match one candidate against its fixed baseline.
     func registerSongs(_ input: [MusicSongRecord],
-                       library: inout MusicLibraryState,
+                       writer: MusicNativeLibraryDatabase.Writer, playback preferences: MusicPlaybackSettingsState, durable: Bool = false,
                        authoritative: Bool = false,
-                       playback: MusicPlaybackSettingsState? = nil,
                        acceptObservation: ((String) -> Bool)? = nil,
                        project: ((String, MusicSongRecord) -> Void)? = nil) throws -> [String] {
         guard !input.isEmpty else { return [] }
-        let preferences = try playback ?? read().playback
-        guard let writer = activeSongWriter else { throw MusicServiceError.storageConflict }
         let proposedInput = try input.map(MusicModel.cleanSong)
-        var sourceOwners = try writer.sourceOwners(keys: Set(proposedInput.flatMap { $0.sources.map(\.sourceKey) }))
+        var sourceOwners = try sourceOwners(keys: Set(proposedInput.flatMap { $0.sources.map(\.sourceKey) }))
         let indexedMatches = try writer.matchingSongIDs(sources: proposedInput.flatMap(\.sources).filter {
             sourceOwners[$0.sourceKey] == nil
         })
@@ -27,16 +76,22 @@ extension NativeMusicService {
             return evidenceByInput[index]?.lookupKey
         })
         var candidateIDs = try writer.candidateIDs(matchKeys: matchKeys)
+        for song in temporary.values {
+            if let key = MusicModel.descriptor(song).lookupKey, matchKeys.contains(key) { candidateIDs[key, default: []].append(song.songID) }
+        }
         var result: [String] = []
         var previous: (input: MusicSongRecord, id: String)?
         for (inputIndex, raw) in input.enumerated() {
             if acceptObservation == nil, let previous, previous.input == raw {
+                guard let row = try song(id: previous.id) else { throw MusicServiceError.notFound }
+                project?(previous.id, row)
                 result.append(previous.id)
                 continue
             }
             let proposed = proposedInput[inputIndex], incoming = proposed.sources
             let explicit = proposed.songID
-            if !authoritative, !explicit.isEmpty, let stored = try writer.song(id: explicit) {
+            if !authoritative, !explicit.isEmpty, let stored = try song(id: explicit) {
+                if durable { try saveRepositorySong(stored, writer: writer, durable: true) }
                 project?(explicit, stored)
                 result.append(explicit)
                 previous = (raw, explicit)
@@ -47,66 +102,67 @@ extension NativeMusicService {
             let evidence = evidenceByInput[inputIndex] ?? MusicModel.descriptor(proposed)
             let id: String
             if let knownOwner { id = knownOwner }
-            else if try !explicit.isEmpty && writer.containsSong(id: explicit) { id = explicit }
+            else if try !explicit.isEmpty && containsSong(id: explicit) { id = explicit }
             else {
                 let indexedIDs = incoming.reduce(into: Set<String>()) { ids, source in
                     ids.formUnion(indexedMatches[source.sourceKey] ?? [])
                 }
                 let candidates = indexedIDs.union(evidence.lookupKey.map { Set(candidateIDs[$0, default: []]) } ?? [])
                 let matches = try candidates.sorted().filter { candidate in
-                    guard let stored = try writer.song(id: candidate) else { return false }
+                    guard let stored = try self.song(id: candidate) else { return false }
                     return MusicModel.descriptor(stored).matches(evidence)
                 }
                 id = matches.count == 1 ? matches[0] : UUID().uuidString.lowercased()
             }
 
-            let existing = try writer.song(id: id)
+            let existing = try song(id: id)
             if let existing, acceptObservation?(id) == false {
                 project?(id, existing)
                 result.append(id)
                 continue
             }
-            var song = existing ?? proposed
-            song.songID = id
+            var merged = existing ?? proposed
+            merged.songID = id
             let ownedSources = zip(incoming, owners).compactMap { source, owner in owner == nil || owner == id ? source : nil }
             let changedArtwork = ownedSources.filter { inc in
                 existing?.sources.first { $0.sourceKey == inc.sourceKey }?.img != inc.img
             }
-            song = MusicModel.mergeCleanSources(song, adding: ownedSources, preferIncoming: authoritative)
+            merged = MusicModel.mergeCleanSources(merged, adding: ownedSources, preferIncoming: authoritative)
             let currentPrimary = existing?.sources.first?.sourceKey
             let incomingPrimary = incoming.first?.sourceKey
             let updatesPrimary = authoritative && currentPrimary == incomingPrimary
             if existing != nil {
-                if proposed.title != song.title && (updatesPrimary || (!proposed.title.isEmpty && song.title.isEmpty)) {
-                    song.title = proposed.title
+                if proposed.title != merged.title && (updatesPrimary || (!proposed.title.isEmpty && merged.title.isEmpty)) {
+                    merged.title = proposed.title
                 }
-                if proposed.artist != song.artist && (updatesPrimary || (!proposed.artist.isEmpty && song.artist.isEmpty)) {
-                    song.artist = proposed.artist
+                if proposed.artist != merged.artist && (updatesPrimary || (!proposed.artist.isEmpty && merged.artist.isEmpty)) {
+                    merged.artist = proposed.artist
                 }
-                if proposed.album != song.album && (updatesPrimary || (!proposed.album.isEmpty && song.album.isEmpty)) {
-                    song.album = proposed.album
+                if proposed.album != merged.album && (updatesPrimary || (!proposed.album.isEmpty && merged.album.isEmpty)) {
+                    merged.album = proposed.album
                 }
-                if proposed.duration != song.duration && (updatesPrimary || (proposed.duration != nil && song.duration == nil)) {
-                    song.duration = proposed.duration
+                if proposed.duration != merged.duration && (updatesPrimary || (proposed.duration != nil && merged.duration == nil)) {
+                    merged.duration = proposed.duration
                 }
-                if proposed.artistNames != song.artistNames && (updatesPrimary || (!proposed.artistNames.isEmpty && song.artistNames.isEmpty)) {
-                    song.artistNames = proposed.artistNames
+                if proposed.artistNames != merged.artistNames && (updatesPrimary || (!proposed.artistNames.isEmpty && merged.artistNames.isEmpty)) {
+                    merged.artistNames = proposed.artistNames
                 }
-                if proposed.artworkSourceImage != song.artworkSourceImage && (updatesPrimary || (proposed.artworkSourceImage != nil && song.artworkSourceImage == nil)) {
-                    song.artworkSourceImage = proposed.artworkSourceImage
+                if proposed.artworkSourceImage != merged.artworkSourceImage && (updatesPrimary || (proposed.artworkSourceImage != nil && merged.artworkSourceImage == nil)) {
+                    merged.artworkSourceImage = proposed.artworkSourceImage
                 }
             }
-            if song.baselineDuration == nil, let duration = evidence.duration {
-                song.baselineDuration = duration
+            if merged.baselineDuration == nil, let duration = evidence.duration {
+                merged.baselineDuration = duration
             }
-            selectSongArtwork(&song, playback: preferences, freshSources: authoritative ? changedArtwork : [])
-            if existing == nil || song != existing {
-                try saveRepositorySong(song)
+            selectSongArtwork(&merged, playback: preferences, freshSources: authoritative ? changedArtwork : [])
+            if existing == nil || merged != existing {
+                try saveRepositorySong(merged, writer: writer, durable: durable)
                 for source in ownedSources { sourceOwners[source.sourceKey] = id }
             }
-            project?(id, song)
+            if durable { try saveRepositorySong(merged, writer: writer, durable: true) }
+            project?(id, merged)
             result.append(id)
-            if let matchKey = MusicModel.descriptor(song).lookupKey, !matchKey.isEmpty {
+            if let matchKey = MusicModel.descriptor(merged).lookupKey, !matchKey.isEmpty {
                 var list = candidateIDs[matchKey, default: []]
                 if !list.contains(id) {
                     list.append(id)
@@ -118,143 +174,19 @@ extension NativeMusicService {
         return result
     }
 
-    func saveRepositorySong(_ song: MusicSongRecord) throws {
-        guard let writer = activeSongWriter else { throw MusicServiceError.storageConflict }
-        let evidence = MusicModel.descriptor(song)
-        let query = MusicRecordingIdentity.normalize(song.title + " " + song.artist)
-        var normalized = song
-        if normalized.baselineDuration == nil, let duration = evidence.duration, duration.isFinite, duration > 0 {
-            normalized.baselineDuration = duration
-        }
-        try writer.saveSong(normalized, matchKey: evidence.lookupKey, searchQuery: query)
-    }
-
-    func repositorySong(_ id: String, _ state: MusicDomainState) throws -> MusicSongRecord {
-        try state.song(id)
-    }
-
-    func repositorySongMap(_ ids: [String], _ state: MusicDomainState) throws -> [String: MusicSongRecord] {
-        try state.projectSongs(ids)
-    }
-
-    func repositorySongs(_ ids: [String], _ state: MusicDomainState) throws -> [MusicSongRecord] {
-        let batch = try repositorySongMap(ids, state)
-        return try ids.map { id in
-            guard let song = batch[id] else { throw MusicServiceError.notFound }
-            return song
+    func saveRepositorySong(_ song: MusicSongRecord, writer: MusicNativeLibraryDatabase.Writer, durable: Bool = false) throws {
+        let previous = temporary[song.songID]
+        writer.onRollback.append { [self] in temporary[song.songID] = previous }
+        if try durable || database.containsSong(id: song.songID) {
+            let evidence = MusicModel.descriptor(song)
+            let query = MusicRecordingIdentity.normalize(song.title + " " + song.artist)
+            try writer.saveSong(song, matchKey: evidence.lookupKey, searchQuery: query)
+            temporary.removeValue(forKey: song.songID)
+        } else {
+            temporary[song.songID] = song
+            writer.changedSongIDs.insert(song.songID)
         }
     }
-
-    func registeredSongID(_ value: MusicNativeTrackData) throws -> String {
-        let key = try MusicModel.sourceKey(fromTrackData: value)
-        guard let id = try database.sourceOwner(key: key) else { throw MusicServiceError.notFound }
-        return id
-    }
-
-    func entrySong(_ entry: MusicQueueEntryRecord, _ state: MusicDomainState) throws -> MusicSongRecord {
-        try repositorySong(entry.songID, state)
-    }
-
-    func repositoryTrack(_ song: MusicSongRecord, occurrence: String? = nil, sourcePosition: Int? = nil) throws -> MusicRemoteTrack {
-        let current = try repositorySong(song.songID, read())
-        return MusicModel.track(current, .init(kind: .library, id: current.songID, occurrence: occurrence),
-                                sourcePosition: sourcePosition)
-    }
-
-    func adoptSongs(_ input: [MusicSongRecord], authoritative: Bool = false) throws -> [MusicSongRecord] {
-        guard !input.isEmpty else { return [] }
-        try check()
-        if !authoritative, input.allSatisfy({ !$0.songID.isEmpty }) {
-            let stored = try database.songs(ids: Set(input.map(\.songID)))
-            if input.allSatisfy({ stored[$0.songID] != nil }) {
-                return input.map { stored[$0.songID]! }
-            }
-        }
-        return try transaction([.library]) { state in
-            var projected: [String: MusicSongRecord] = [:]
-            let ids = try registerSongs(input, library: &state.library, authoritative: authoritative, playback: state.playback,
-                                        project: { projected[$0] = $1 })
-            return try ids.map { id in
-                guard let song = projected[id] else { throw MusicServiceError.storageConflict }
-                return song
-            }
-        }
-    }
-
-    func bindQueueSource(_ source: MusicRemoteQueueSource) async -> MusicRemoteQueueSource {
-        let own = epoch, authorization = source.authorization
-        await source.bindSongRepository(adopt: { [weak self] tracks, intent in
-            guard let self else { throw MusicServiceError.closed }
-            return try await self.adoptQueueTracks(tracks, epoch: own, authorization: authorization, intent: intent)
-        }, project: { [weak self] references in
-            guard let self else { throw MusicServiceError.closed }
-            return try await self.projectQueueTracks(references, epoch: own, authorization: authorization)
-        })
-        return source
-    }
-
-    func adoptQueueTracks(_ tracks: [MusicNativeTrackData], epoch own: UUID,
-                          authorization: MusicQueueAuthorization, intent: MusicQueueAuthorization) throws -> [MusicQueueTrackReference] {
-        try check(own)
-        var normalized: [MusicSongRecord] = [], recommendations: [Data?] = []
-        var previous: (track: MusicNativeTrackData, song: MusicSongRecord, recommendation: Data?)?
-        for track in tracks {
-            if let previous, previous.track.platform == track.platform, previous.track.data == track.data {
-                normalized.append(previous.song); recommendations.append(previous.recommendation)
-            } else {
-                let song = try MusicModel.normalize(track)
-                let recommendation = try MusicWireCodec.extractRecommendationBytes(from: track.data)
-                normalized.append(song); recommendations.append(recommendation)
-                previous = (track, song, recommendation)
-            }
-        }
-        return try authorization.perform {
-            try intent.perform {
-                let songs = try adoptSongs(normalized, authoritative: true)
-                return tracks.indices.map { i in
-                    .init(songID: songs[i].songID, occurrenceID: UUID().uuidString.lowercased(),
-                          platform: tracks[i].platform, sourceKey: normalized[i].sources[0].sourceKey,
-                          sourcePosition: tracks[i].sourcePosition, recommendation: recommendations[i])
-                }
-            }
-        }
-    }
-
-    func projectQueueTracks(_ references: [MusicQueueTrackReference], epoch own: UUID,
-                            authorization: MusicQueueAuthorization) throws -> [MusicNativeTrackData] {
-        try check(own); try authorization.check()
-        let state = try read()
-        let songs = try state.songRows.songs(ids: Set(references.map(\.songID)))
-        var previous: (reference: MusicQueueTrackReference, data: Data)?
-        return try references.map { reference in
-            if let previous, previous.reference.songID == reference.songID,
-               previous.reference.sourceKey == reference.sourceKey,
-               previous.reference.recommendation == reference.recommendation {
-                return .init(platform: reference.platform, data: previous.data, sourcePosition: reference.sourcePosition)
-            }
-            guard let song = songs[reference.songID] else { throw MusicServiceError.notFound }
-            guard let source = song.sources.first(where: { $0.sourceKey == reference.sourceKey }) else {
-                throw MusicServiceError.notFound
-            }
-            let data = try MusicWireCodec.buildMusicInfoData(source, recommendation: reference.recommendation)
-            previous = (reference, data)
-            return .init(platform: reference.platform, data: data, sourcePosition: reference.sourcePosition)
-        }
-    }
-
-    func metadataReferencePage(_ page: MusicQueueReferencePage) throws -> MusicBrowsePage {
-        let state = try read()
-        let songs = try state.songRows.songs(ids: Set(page.items.map(\.songID)))
-        return .init(items: try page.items.map { reference in
-            guard let song = songs[reference.songID] else { throw MusicServiceError.notFound }
-            return MusicModel.track(
-                song,
-                .init(kind: .library, id: reference.songID, occurrence: reference.occurrenceID),
-                sourcePosition: reference.sourcePosition
-            )
-        }, cursor: page.cursor, dailyStyle: page.dailyStyle)
-    }
-
     /// New sources do not rotate a chosen image. Only a fresh result for the
     /// selected source or an explicit metadata-policy change can replace it.
     func selectSongArtwork(_ song: inout MusicSongRecord,
@@ -288,35 +220,71 @@ extension NativeMusicService {
             song.coverURL = ""
         }
     }
-}
-
-extension NativeMusicService {
     public func repositoryTracks(songIDs: Set<String>) async throws -> [String: MusicRemoteTrack] {
-        let state = try read()
-        let batch = try state.songRows.songs(ids: songIDs)
-        return Dictionary(uniqueKeysWithValues: batch.map { id, song in
+        Dictionary(uniqueKeysWithValues: try songs(ids: songIDs).map { id, song in
             (id, MusicModel.track(song, .init(kind: .library, id: id)))
         })
     }
-
-    public func songChanges() async -> AsyncStream<Set<String>> {
-        guard !closed else { return AsyncStream { $0.finish() } }
-        let id = UUID()
-        return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
-            songObservers[id] = continuation
-            continuation.onTermination = { [weak self] _ in
-                Task { await self?.removeSongObserver(id) }
+    public func sourceSongLookup(sourceKeys: Set<String>) async throws -> [String: MusicRemoteTrack] {
+        let owners = try sourceOwners(keys: sourceKeys)
+        let tracks = try await repositoryTracks(songIDs: Set(owners.values))
+        return Dictionary(uniqueKeysWithValues: owners.compactMap { key, id in tracks[id].map { (key, $0) } })
+    }
+    public func adoptCollectionTracks(_ tracks: [MusicNativeTrackData]) async throws -> [MusicRemoteTrack] {
+        let input = try tracks.map(MusicModel.normalize)
+        var changed = Set<String>()
+        let rows = try database.withTransaction(commit: { try $0() }) { writer in
+            let preferences = try database.readSnapshot().playback ?? .default
+            var projected: [String: MusicSongRecord] = [:]
+            let ids = try registerSongs(input, writer: writer, playback: preferences, durable: true,
+                authoritative: true, project: { projected[$0] = $1 })
+            changed = writer.changedSongIDs
+            return try ids.map { id -> MusicRemoteTrack in
+                guard let row = projected[id] else { throw MusicServiceError.notFound }
+                return MusicModel.track(row, .init(kind: .library, id: id))
             }
         }
+        publishChanges(changed)
+        return rows
     }
-
-    func emitSongChanges(_ ids: Set<String>) {
-        for observer in songObservers.values {
-            if case .dropped(let previous) = observer.yield(ids) {
-                observer.yield(previous.union(ids))
-            }
+    public func songMetadataChanges() async throws -> AsyncStream<Set<String>> {
+        try access {
+            let id = UUID(), stream = AsyncStream<Set<String>>.makeStream(bufferingPolicy: .bufferingNewest(1))
+            observers[id] = stream.continuation
+            stream.continuation.onTermination = { [weak self] _ in self?.removeObserver(id) }
+            return stream.stream
         }
     }
-
-    private func removeSongObserver(_ id: UUID) { songObservers.removeValue(forKey: id) }
+    public func songChanges() async throws -> AsyncStream<Set<String>> { try await songMetadataChanges() }
+    private func removeObserver(_ id: UUID) {
+        if Thread.isMainThread {
+            Task { [weak self] in
+                guard let self else { return }
+                do {
+                    try await self.database.withSongAccessAsync { [self] in _ = self.observers.removeValue(forKey: id) }
+                } catch {
+                    DebugRuntime.logError(.storage, sub: "music.songs", event: "observer.remove.error", error: error)
+                }
+            }
+        } else {
+            do { try database.withSongAccess { _ = observers.removeValue(forKey: id) } }
+            catch { DebugRuntime.logError(.storage, sub: "music.songs", event: "observer.remove.error", error: error) }
+        }
+    }
+    func publishChanges(_ ids: Set<String>) {
+        guard !ids.isEmpty else { return }
+        do {
+            try database.withSongAccess {
+                for observer in observers.values {
+                    if case .dropped(let previous) = observer.yield(ids) { observer.yield(previous.union(ids)) }
+                }
+            }
+        } catch { /* The database has already closed. */ }
+    }
+    public func close() async throws {
+        try await database.withSongAccessAsync { [self] in
+            self.closed = true; self.temporary.removeAll()
+            for observer in self.observers.values { observer.finish() }; self.observers.removeAll()
+        }
+    }
 }

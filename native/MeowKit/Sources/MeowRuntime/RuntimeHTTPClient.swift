@@ -1,8 +1,19 @@
 import Foundation
 import MeowDebug
 
-public enum RuntimeHTTPError: Error, Sendable, Equatable {
+public enum RuntimeHTTPError: LocalizedError, Sendable, Equatable {
     case cancelled, timeout, closed, invalidRequest, invalidResponse, remote(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .cancelled: return "运行器请求已取消"
+        case .timeout: return "运行器请求超时"
+        case .closed: return "运行器连接已关闭"
+        case .invalidRequest: return "运行器请求无效"
+        case .invalidResponse: return "运行器响应无效"
+        case .remote(let code): return "运行器拒绝请求：\(code)"
+        }
+    }
 }
 
 /// One HTTP client with ordinary and extended-deadline transports. Business modules
@@ -347,7 +358,12 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
                                     "response": respText
                                  ]))
             case .failure(let error):
-                DebugRuntime.log(.runtimeBridge, sub: module?.rawValue ?? "http", event: "rpc.error", level: .error,
+                let rejectionCode: String?
+                if let runtimeError = error as? RuntimeHTTPError, case .remote(let code) = runtimeError { rejectionCode = code }
+                else { rejectionCode = nil }
+                DebugRuntime.log(.runtimeBridge, sub: module?.rawValue ?? "http",
+                                 event: rejectionCode == nil ? "rpc.error" : "rpc.rejected",
+                                 level: rejectionCode == nil ? .error : .warn,
                                  opId: debugOp, traceId: debugTrace, durationMs: ms, data: .object([
                                     "method": .string(method),
                                     "path": .string(path),
@@ -355,7 +371,7 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
                                     "request": reqText,
                                     "response": respText
                                  ]),
-                                 error: DebugErrorPayload(error: error, code: String(describing: error)))
+                                 error: DebugErrorPayload(error: error, code: rejectionCode ?? String(describing: error)))
             }
         }
         guard preservingAcceptedReceipt || !Task.isCancelled else { throw RuntimeHTTPError.cancelled }

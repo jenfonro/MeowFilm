@@ -2,29 +2,27 @@ import Combine
 import Foundation
 import MeowDebug
 import MeowMusicFeature
+import MeowMusicPlatform
+import MeowContracts
 import MeowMusicNativeService
 import MeowPlayback
 
 @MainActor
 extension MeowfilmAssembly {
     /// Account preparation is local only; the service retains the pre-read home for the first page.
-    func prepareMusic(_ service: NativeMusicService,
-                      prepareAccounts: () async throws -> Void,
+    func prepareMusic(_ resources: MeowfilmResources,
                       makeModel: () async throws -> MusicViewModel) async -> MusicViewModel? {
-        guard !closed, !Task.isCancelled else { await service.close(); return nil }
-        self.service = service
+        guard !closed, !Task.isCancelled else { return nil }
         do {
-            try await service.preparePlaybackFeedback()
-            try await prepareAccounts()
-            try Task.checkCancellation()
-            guard !closed else { return nil }
-            _ = try await service.homeSourceSelection()
-            _ = try await service.restoredHome()
+            try await resources.accountSessions.bindPlatformSessions()
+            try await resources.queueService.preparePlaybackFeedback()
+            _ = try await resources.homeCatalogService.homeSourceSelection()
+            _ = try await resources.homeCatalogService.restoredHome()
             guard !closed, !Task.isCancelled else { return nil }
             let model = try await makeModel()
             guard !closed, !Task.isCancelled else { await model.close(); return nil }
             systemMetadata = MusicSystemMetadataCoordinator(model: model, playback: musicPlayback, appearance: appearance)
-            automaticSync = MusicAutomaticLibrarySync(service: service, onLibraryChanged: { [weak model] in
+            automaticSync = MusicAutomaticLibrarySync(service: resources.collectionService, onLibraryChanged: { [weak model] in
                 await model?.load()
             })
             bindPlayback(model)
@@ -51,10 +49,14 @@ extension MeowfilmAssembly {
             }
         } catch {
             DebugRuntime.logError(.lifecycle, sub: "assembly.music", event: "bindPlayback.failed", error: error)
-            model.error = MusicServiceError.unavailable.localizedDescription
+            model.notices.error = MusicServiceError.unavailable.localizedDescription
             return
         }
-        commandObservation = model.playbackChanges.sink { [weak self] _ in
+        commandObservation = Publishers.Merge3(
+            model.playbackState.$state.map { _ in () },
+            model.playbackState.$transport.map { _ in () },
+            model.playbackState.$discovery.map { _ in () }
+        ).sink { [weak self] _ in
             self?.commandRefresh?.cancel()
             self?.commandRefresh = Task { @MainActor [weak self] in
                 guard !Task.isCancelled else { return }

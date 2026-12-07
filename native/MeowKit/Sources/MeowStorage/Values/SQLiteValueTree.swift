@@ -70,7 +70,7 @@ public enum SQLiteValueTree {
     public static func rows(_ value: SQLiteTreeValue) throws -> [[SQLiteValue]] {
         var rows: [[SQLiteValue]] = []
         func visit(_ value: SQLiteTreeValue, parent: Int?, name: String?, index: Int?, depth: Int) throws {
-            guard depth <= 64 else { throw SQLiteStorageError.queueFull }
+            guard depth <= 64 else { throw SQLiteStorageError.depthLimitExceeded }
             let id = rows.count
             var kind: String, boolean: SQLiteValue = .null, integer: SQLiteValue = .null
             var real: SQLiteValue = .null, text: SQLiteValue = .null

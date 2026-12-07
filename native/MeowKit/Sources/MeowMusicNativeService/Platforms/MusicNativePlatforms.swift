@@ -12,18 +12,18 @@ struct MusicNativePublicBrowseDetailPage: Sendable {
     var notice: String? = nil
 }
 
-extension NativeMusicService {
+extension MusicHomeCatalogService {
     public func searchDiscovery(components: Set<MusicSearchDiscoveryFailure.Component>) async throws -> MusicSearchDiscoverySnapshot {
         try check(); try requirePlatform("wy")
-        let own = epoch, port = publicPlatforms
-        let result = try await work(label: "musicSearchDiscovery") { try await port.searchDiscovery(components: components) }
-        try check(own); return result
+        let port = publicPlatforms
+        let result = try await requests.perform(label: "musicSearchDiscovery") { try await port.searchDiscovery(components: components) }
+        try check(); return result
     }
     public func searchHotPlayback(keywords: [String]) async throws -> [MusicRemoteTrack] {
         try check(); try requirePlatform("wy")
-        let own = epoch, port = publicPlatforms
-        let result = try await work(label: "musicSearchHotPlayback") { try await port.searchHotPlayback(keywords: keywords) }
-        try check(own)
+        let port = publicPlatforms
+        let result = try await requests.perform(label: "musicSearchHotPlayback") { try await port.searchHotPlayback(keywords: keywords) }
+        try check()
         return try await metadataPage(.init(items: result)).items
     }
 }
@@ -32,7 +32,7 @@ extension NativeMusicService {
 /// it does not construct or interpret upstream requests.
 actor MusicNativePlatforms {
     let client: MusicPlatformClient
-    private var playlistArtwork: [String: (revision: UUID?, collection: MusicPublicBrowseCollection)] = [:]
+    private var playlistArtwork: [String: (revision: String?, collection: MusicPublicBrowseCollection)] = [:]
     init(client: MusicPlatformClient) { self.client = client }
     func invalidateCollection(_ collection: MusicPublicBrowseCollection) async {
         playlistArtwork[collection.id] = nil
@@ -79,7 +79,7 @@ actor MusicNativePlatforms {
         guard try await client.contentRevision(platform: platform.rawValue) == revision else { throw MusicServiceError.staleResult }
         return results
     }
-    private func rememberArtwork(_ collection: MusicPublicBrowseCollection, revision: UUID?) {
+    private func rememberArtwork(_ collection: MusicPublicBrowseCollection, revision: String?) {
         guard collection.kind == .playlist, collection.artwork != nil else { return }
         // Reuse recent detail/preview roots, never member song artwork or a durable collection store.
         if playlistArtwork.count >= 128, let key = playlistArtwork.keys.first { playlistArtwork[key] = nil }
@@ -137,7 +137,7 @@ actor MusicNativePlatforms {
             MusicNativePlatformResult.discovery(result, platform: source)
     }
     func browseAccountHome(_ destination: MusicPublicBrowseDestination, remote: RuntimeValue,
-                           account: NativeMusicAccountService, binding: MusicNativeHomeBinding) async throws
+                           account: MusicAccountContentPort, binding: MusicNativeHomeBinding) async throws
         -> MusicNativePublicBrowseDiscovery {
         let request: MusicNativeHomeRequest
         if case .channel(let channel, _) = destination, channel.kind == .artistActivity {

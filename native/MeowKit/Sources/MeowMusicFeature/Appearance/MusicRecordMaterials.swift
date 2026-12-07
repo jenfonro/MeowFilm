@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import MeowContracts
+import MeowMusicNativeService
+import MeowMusicPlatform
 import MeowUI
 
 /// Record-only materials; not part of the shared page theme.
@@ -23,15 +26,16 @@ public struct MusicRecordMaterials: Equatable, Sendable {
         discRotation = palette.hue - 262
     }
 
-    public init(colors: PagePalette) {
-        if case .preset(let preset) = colors {
+    public init(colors: PagePalette, dark: Bool) {
+        if case .preset(let preset) = colors, !dark {
             self = MusicRecordMaterials(palette: preset)
         } else {
-            let accent = colors.lightAccent
+            let theme = PageTheme(colors: colors, dark: dark)
+            let accent = theme.accent
             ring = PageColor(rgb: accent.rgb, alpha: 140)
-            tone = PageColor(rgb: accent.mixed(with: colors.lightTop, ratio: 0.55).rgb, alpha: 112)
-            mist = PageColor(rgb: colors.lightTop.rgb, alpha: 48)
-            reflect = PageColor(rgb: colors.lightTop.mixed(with: .init(rgb: 0xffffff), ratio: 0.5).rgb, alpha: 56)
+            tone = PageColor(rgb: accent.mixed(with: theme.top, ratio: 0.55).rgb, alpha: 112)
+            mist = PageColor(rgb: theme.top.rgb, alpha: 48)
+            reflect = PageColor(rgb: theme.top.mixed(with: theme.surface, ratio: 0.5).rgb, alpha: 56)
             discRotation = colors.hue - 262
         }
     }

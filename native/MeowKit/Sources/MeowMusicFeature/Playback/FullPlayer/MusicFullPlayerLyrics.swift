@@ -1,4 +1,7 @@
 #if os(iOS)
+import MeowContracts
+import MeowMusicNativeService
+import MeowMusicPlatform
 import UIKit
 import MeowUI
 
@@ -66,11 +69,9 @@ extension MusicFullPlayerView {
         lyricHeights.removeAll()
         lyricsPositioned = false
         applyingLyrics = true
-        let revision = UUID()
-        lyricRevision = revision
         followedLine = nil
         lyricDataSource.applyIfNeeded(update, animatingDifferences: false) { [weak self] in
-            guard let self, self.lyricRevision == revision else { return }
+            guard let self, self.content.model.lyricLines == next else { return }
             self.applyingLyrics = false
             self.updateLyricGeometry()
             self.updateLyricClock()
@@ -167,7 +168,6 @@ extension MusicFullPlayerView {
     func centerLyric(_ id: Int, animated: Bool) {
         guard lyricTable.bounds.width > 0, lyricTable.bounds.height > 0,
               let index = lyricDataSource.indexPath(for: id) else { return }
-        lyricTable.layoutIfNeeded()
         let point = CGPoint(x: lyricTable.contentOffset.x, y: centeredOffset(for: index))
         lyricsPositioned = true
         guard lyricTable.contentOffset != point else { return }
@@ -195,7 +195,6 @@ extension MusicFullPlayerView {
         UIView.performWithoutAnimation {
             lyricTable.beginUpdates()
             lyricTable.endUpdates()
-            lyricTable.layoutIfNeeded()
             updateLyricInsets()
         }
         guard lyricExpanded, !lyricSelection.isDragging,
@@ -265,14 +264,14 @@ extension MusicFullPlayerView {
             let label = lyricPreviewLabels[index]
             guard let lineIndex = indices[index] else {
                 label.text = lines.isEmpty && index == 1 ? lyricStatus.text : nil
-                label.textColor = UIColor(content.controlTheme.muted)
+                label.textColor = UIColor(content.controlTheme(dark: traitCollection.userInterfaceStyle == .dark).muted)
                 label.font = UIFontMetrics(forTextStyle: .body).scaledFont(
                     for: .systemFont(ofSize: baseSize))
                 continue
             }
             let isActive = lineIndex == activeIndex
             label.text = lines[lineIndex].text
-            label.textColor = UIColor(isActive ? content.controlTheme.ink : content.controlTheme.muted)
+            label.textColor = UIColor(isActive ? content.controlTheme(dark: traitCollection.userInterfaceStyle == .dark).ink : content.controlTheme(dark: traitCollection.userInterfaceStyle == .dark).muted)
             label.font = UIFontMetrics(forTextStyle: .body).scaledFont(
                 for: .systemFont(ofSize: baseSize))
         }

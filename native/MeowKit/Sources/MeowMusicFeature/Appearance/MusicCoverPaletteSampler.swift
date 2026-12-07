@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #if canImport(CoreGraphics)
+import MeowUI
+import MeowContracts
+import MeowMusicNativeService
+import MeowMusicPlatform
 import CoreGraphics
 
 /// Native equivalent of the reference's 48x48 Canvas sampling. Images are
@@ -31,9 +35,9 @@ public enum MusicCoverPaletteSampler {
 
 #if os(iOS) || os(macOS)
 extension MusicAppearancePreferencesStore {
-    @discardableResult public func applyCover(_ image: CGImage, ticket: MusicAppearanceCoverTicket) -> Bool {
-        guard accepts(ticket), let pixels = MusicCoverPaletteSampler.rgba(image) else { return false }
-        return applyCover(rgba: pixels, ticket: ticket)
+    @discardableResult public func applyCover(_ image: CGImage, identity: MusicArtworkIdentity) -> Bool {
+        guard accepts(identity), let pixels = MusicCoverPaletteSampler.rgba(image) else { return false }
+        return applyCover(rgba: pixels, identity: identity)
     }
 }
 #endif

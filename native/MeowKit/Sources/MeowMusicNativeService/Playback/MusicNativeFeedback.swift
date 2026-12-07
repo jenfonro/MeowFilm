@@ -2,11 +2,6 @@ import Foundation
 import MeowDebug
 import MeowMusicPlatform
 
-extension NativeMusicService {
-    public nonisolated func stopPlaybackFeedbackDispatchForClose() {
-        accounts?.stopPlaybackFeedbackDispatchForClose()
-    }
-}
 
 struct MusicNativeFeedbackAdmission {
     let attemptID: String, occurrenceID: String
@@ -25,7 +20,7 @@ struct MusicNativeQueueFeedbackOrigin {
     let seedIDs: [String]
 }
 
-extension NativeMusicService {
+extension MusicQueueService {
     func similarFeedbackTargets(entry: MusicQueueEntryRecord, song: MusicSongRecord, context: MusicPlayContextRecord,
                                 automatic: Bool, selectedSourceKey: String? = nil) throws -> [MusicPlaybackFeedbackTarget] {
         let selectedNativeID = song.sources.first { $0.sourceKey == selectedSourceKey }
@@ -73,15 +68,7 @@ extension NativeMusicService {
     }
 
     public func preparePlaybackFeedback() async throws {
-        let settings = try MusicNativeFeedbackSettings.decode(read().playback)
-        if let accounts {
-            do { try await accounts.configurePlaybackFeedback(settings) }
-            catch {
-                if !Task.isCancelled {
-                    DebugRuntime.logError(.musicPlayback, sub: "feedback", event: "prepare.configure.failed", error: error)
-                }
-            }
-        }
+        try await feedbackDispatcher.configurePlaybackFeedback(MusicNativeFeedbackSettings.decode(read().playback))
     }
 
     public func setPlaybackFeedback(platform: MusicAccountPlatform, enabled: Bool,
@@ -100,15 +87,8 @@ extension NativeMusicService {
             draft.playback.revision = old.revision + 1
             return try MusicNativeFeedbackSettings.decode(draft.playback)
         }
-        playbackFeedback.revoke(platform: platform)
-        if let accounts {
-            accounts.cancelPendingPlaybackFeedback(platform: platform)
-            do { try await accounts.configurePlaybackFeedback(result) }
-            catch {
-                DebugRuntime.logError(.musicPlayback, sub: "feedback", event: "settings.configure.failed", error: error)
-                accounts.cancelPendingPlaybackFeedback(platform: platform)
-            }
-        }
+        await playbackFeedback.revoke(platform: platform)
+        try await feedbackDispatcher.configurePlaybackFeedback(result)
         DebugRuntime.log(.musicPlayback, sub: "feedback", event: "settings.updated", level: .info, data: .object([
             "platform": .string(platform.rawValue),
             "enabled": .bool(enabled),
@@ -123,33 +103,34 @@ extension NativeMusicService {
             guard !feedbackClosing else { return }
             guard sample.resourceID == "music:" + sample.attemptID else { return }
             guard MusicNativeFeedbackController.valid(sample) else {
-                playbackFeedback.breakContinuity(sample)
+                await playbackFeedback.breakContinuity(sample)
                 return
             }
             let draft = try read()
+            let ownsAttempt = await playbackFeedback.ownsAttempt(sample.attemptID)
             if let previous = playbackFeedbackAdmission, previous.retiringReason != nil,
                previous.attemptID == sample.attemptID, previous.occurrenceID == sample.occurrenceID,
-               playbackFeedback.ownsAttempt(sample.attemptID),
-               let accounts {
-                let settings = try MusicNativeFeedbackSettings.decode(draft.playback), own = epoch
-                playbackFeedback.consume(sample, settings: settings,
+               ownsAttempt,
+               let accounts = Optional(feedbackDispatcher) {
+                let settings = try MusicNativeFeedbackSettings.decode(draft.playback)
+                await playbackFeedback.consume(sample, settings: settings,
                     targets: previous.targets.filter { platformEnabled($0.platform.rawValue) },
                     accounts: accounts) { [weak self] platform in
                     guard let self else { throw MusicServiceError.closed }
-                    try await self.checkFeedbackAuthorization(epoch: own, platform: platform)
+                    try await self.checkFeedbackAuthorization(platform: platform)
                 }
                 return
             }
             guard draft.queue.currentID == sample.occurrenceID,
                   let entry = draft.queue.entries.first(where: { $0.id == sample.occurrenceID }),
-                  let accounts else { return }
+                  let accounts = Optional(feedbackDispatcher) else { return }
             let prepared = preparedSources[sample.attemptID]
             let cached = preparedCacheSources[sample.attemptID]
             guard attempt?.id == sample.attemptID && attempt?.ready == true ||
-                playbackFeedbackAdmission?.attemptID == sample.attemptID && playbackFeedback.ownsAttempt(sample.attemptID) ||
+                playbackFeedbackAdmission?.attemptID == sample.attemptID && ownsAttempt ||
                 prepared?.armed == true && prepared?.candidate.resourceId == sample.resourceID ||
                 cached?.armed == true && cached?.playback.candidate.resourceId == sample.resourceID else { return }
-            try commitPreparedSource(.init(attemptId: sample.attemptID, occurrenceId: sample.occurrenceID,
+            try await commitPreparedSource(.init(attemptId: sample.attemptID, occurrenceId: sample.occurrenceID,
                 resourceId: sample.resourceID, kind: sample.kind == .playing ? .playing : .progress,
                 position: sample.position, duration: sample.duration))
             let admission: MusicNativeFeedbackAdmission
@@ -157,10 +138,10 @@ extension NativeMusicService {
                 let song = try self.song(.init(kind: .queue, id: sample.occurrenceID), draft)
                 try attempt.authorization?.check()
                 if attempt.ended && ![.ended, .failed, .stopped].contains(sample.kind) { return }
-                if !playbackFeedback.ownsAttempt(attempt.id) {
+                if !(await playbackFeedback.ownsAttempt(attempt.id)) {
                     let isSeamlessHandoff = attempt.recovery != nil && attempt.started &&
                         playbackFeedbackAdmission?.retiringReason == nil
-                    replaceFeedbackAttempt(attemptID: attempt.id, occurrenceID: sample.occurrenceID,
+                    await replaceFeedbackAttempt(attemptID: attempt.id, occurrenceID: sample.occurrenceID,
                         song: song, sourceKey: attempt.sourceKey, authorization: attempt.authorization,
                         preservingListen: isSeamlessHandoff)
                 }
@@ -169,7 +150,7 @@ extension NativeMusicService {
             } else {
                 guard let previous = playbackFeedbackAdmission, previous.attemptID == sample.attemptID,
                       previous.occurrenceID == sample.occurrenceID,
-                      playbackFeedback.ownsAttempt(sample.attemptID),
+                      ownsAttempt,
                       previous.song.songID == entry.songID else { return }
                 try previous.authorization?.check()
                 admission = previous
@@ -184,22 +165,22 @@ extension NativeMusicService {
                 selectedSourceKey: admission.sourceKey
             ).filter { platformEnabled($0.platform.rawValue) }
             let settings = try MusicNativeFeedbackSettings.decode(draft.playback)
-            let own = epoch
-            playbackFeedback.consume(sample, settings: settings, targets: targets, accounts: accounts) { [weak self] platform in
+
+            await playbackFeedback.consume(sample, settings: settings, targets: targets, accounts: accounts) { [weak self] platform in
                 guard let self else { throw MusicServiceError.closed }
-                try await self.checkFeedbackAuthorization(epoch: own, platform: platform)
+                try await self.checkFeedbackAuthorization(platform: platform)
             }
         } catch {
             if !Task.isCancelled, MusicServiceError.sanitized(error) != .cancelled {
                 DebugRuntime.logError(.musicPlayback, sub: "feedback", event: "consume.failed", error: error)
             }
             playbackFeedbackAdmission = nil
-            playbackFeedback.invalidate(attemptID: sample.attemptID)
+            await playbackFeedback.invalidate(attemptID: sample.attemptID)
         }
     }
 
-    func checkFeedbackAuthorization(epoch own: UUID, platform: MusicAccountPlatform) throws {
-        try check(own)
+    func checkFeedbackAuthorization(platform: MusicAccountPlatform) throws {
+        try check()
         try requirePlatform(platform.rawValue)
         let setting = try MusicNativeFeedbackSettings.decode(read().playback).platforms[platform]
         try musicRequire(setting?.enabled == true, .staleAccess)
@@ -207,28 +188,28 @@ extension NativeMusicService {
 
     public func finishPlaybackFeedback(attemptID: String?, reason: MusicPlaybackFeedbackReport.Reason) async {
         guard (try? check()) != nil else {
-            playbackFeedback.invalidate(attemptID: attemptID)
+            await playbackFeedback.invalidate(attemptID: attemptID)
             return
         }
-        playbackFeedback.finishCurrent(attemptID: attemptID, reason: reason)
-        playbackFeedback.invalidate(attemptID: attemptID, preservingEnds: true)
+        await playbackFeedback.finishCurrent(attemptID: attemptID, reason: reason)
+        await playbackFeedback.invalidate(attemptID: attemptID, preservingEnds: true)
         if attemptID == nil || playbackFeedbackAdmission?.attemptID == attemptID { playbackFeedbackAdmission = nil }
     }
 
     public func rejectPlaybackFeedback(attemptID: String) async {
-        playbackFeedback.invalidate(attemptID: attemptID)
+        await playbackFeedback.invalidate(attemptID: attemptID)
         if playbackFeedbackAdmission?.attemptID == attemptID { playbackFeedbackAdmission = nil }
     }
 
     func replaceFeedbackAttempt(attemptID: String, occurrenceID: String, song: MusicSongRecord, sourceKey: String,
-                                authorization: MusicQueueAuthorization?, preservingListen: Bool) {
+                                authorization: MusicQueueAuthorization?, preservingListen: Bool) async {
         let old = playbackFeedbackAdmission
         if let old, let reason = old.retiringReason {
-            playbackFeedback.finishCurrent(attemptID: old.attemptID, reason: reason)
+            await playbackFeedback.finishCurrent(attemptID: old.attemptID, reason: reason)
         }
         let same = preservingListen && old?.retiringReason == nil && old?.ended == false &&
             old?.occurrenceID == occurrenceID && old?.song.songID == song.songID
-        playbackFeedback.replaceAttempt(attemptID: attemptID, occurrenceID: occurrenceID, preserving: same)
+        await playbackFeedback.replaceAttempt(attemptID: attemptID, occurrenceID: occurrenceID, preserving: same)
         playbackFeedbackAdmission = .init(attemptID: attemptID, occurrenceID: occurrenceID,
                                           song: song, sourceKey: sourceKey, authorization: authorization)
     }
