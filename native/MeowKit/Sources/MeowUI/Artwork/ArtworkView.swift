@@ -117,12 +117,5 @@ open class ArtworkView: UIImageView, DebugImageInspectable, PageThemeable {
     }
 
     public var hasRetryableFailure: Bool { failure == .retryable }
-
-    /// Detaches only the local UI task without cancelling upstream image downloads.
-    public func cancelPendingLoad() {
-        guard let pending = task else { return }
-        pending.cancel()
-        task = nil
-    }
 }
 #endif

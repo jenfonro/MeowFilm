@@ -40,7 +40,7 @@ enum NovelLibraryRepository {
     private static let settingsColumns = [
         "mode", "font_size", "font_weight", "font_family", "line_spacing",
         "paragraph_spacing", "margin", "content_width", "conversion", "theme",
-        "foreground", "background", "auto_speed",
+        "foreground", "background", "auto_speed", "background_image_blob",
     ]
     private static let ruleColumns = [
         "rule_id", "position", "name", "rule_group", "pattern", "replacement",
@@ -159,33 +159,18 @@ enum NovelLibraryRepository {
         try db.execute("DELETE FROM novel_books WHERE on_shelf=0")
     }
 
-    static func record(_ incoming: NovelBookStorageRecord, anchor: NovelAnchor, _ db: SQLiteConnection) throws -> String {
-        let existing = try findExisting(incoming, db)
-        var next = incoming
-        if let existing {
-            next.id = existing.id
-            next.onShelf = existing.onShelf
-            next.pinnedAt = existing.pinnedAt
-            next.addedAt = existing.addedAt
-        } else {
-            next.id = UUID(uuidString: incoming.id) != nil ? incoming.id : UUID().uuidString.lowercased()
-            next.onShelf = false
-            next.pinnedAt = nil
-            next.addedAt = Date()
-        }
-        _ = try resolveConflicts(&next, preserveProgress: false, db)
-        try saveBook(next, db)
+    static func record(_ bookID: String, anchor: NovelAnchor, _ db: SQLiteConnection) throws -> String {
         try db.upsert(
             "novel_progress",
             columns: ["book_id", "chapter_url", "chapter_title", "chapter_index", "block_index", "utf16_offset", "ratio", "read_at_ms"],
             values: [
-                .text(next.id), .text(anchor.chapterUrl), .text(anchor.chapterTitle),
+                .text(bookID), .text(anchor.chapterUrl), .text(anchor.chapterTitle),
                 .integer(anchor.chapterIndex), .integer(anchor.blockIndex),
                 .integer(anchor.utf16Offset), .real(anchor.ratio), .epochMillis(Date()),
             ],
             key: ["book_id"]
         )
-        return next.id
+        return bookID
     }
 
     private static func resolveConflicts(_ next: inout NovelBookStorageRecord, preserveProgress: Bool, _ db: SQLiteConnection) throws -> (anchor: NovelAnchor, readAt: Date)? {
@@ -269,6 +254,7 @@ enum NovelLibraryRepository {
             .text(settings.foreground),
             .text(settings.background),
             .real(settings.automaticSpeed),
+            settings.backgroundImage.map(SQLiteValue.blob) ?? .null,
         ]
         try db.upsert(
             "novel_reading_settings",
@@ -276,16 +262,6 @@ enum NovelLibraryRepository {
             values: values,
             key: ["singleton"]
         )
-        if let blob = settings.backgroundImage {
-            try db.upsert(
-                "ios_novel_reading_background",
-                columns: ["singleton", "background_image_blob"],
-                values: [.integer(1), .blob(blob)],
-                key: ["singleton"]
-            )
-        } else {
-            try db.execute("DELETE FROM ios_novel_reading_background WHERE singleton=1")
-        }
     }
 
     static func saveRules(_ rules: [NovelRule], previous: [NovelRule]?, _ db: SQLiteConnection) throws {
@@ -343,12 +319,13 @@ enum NovelLibraryRepository {
     private static func loadSettings(_ db: SQLiteConnection) throws -> NovelReadingSettings? {
         try db.queryOne(
             "SELECT s.mode,s.font_size,s.font_weight,s.font_family,s.line_spacing,s.paragraph_spacing," +
-            "s.margin,s.content_width,s.conversion,s.theme,s.foreground,s.background,s.auto_speed,b.background_image_blob " +
-            "FROM novel_reading_settings s LEFT JOIN ios_novel_reading_background b ON b.singleton=s.singleton " +
+            "s.margin,s.content_width,s.conversion,s.theme,s.foreground,s.background,s.auto_speed,s.background_image_blob " +
+            "FROM novel_reading_settings s " +
             "WHERE s.singleton=1"
         ) { cursor in
             var settings = NovelReadingSettings()
-            settings.mode = NovelReadingMode(rawValue: try cursor.text(0)) ?? .slide
+            guard let mode = NovelReadingMode(rawValue: try cursor.text(0)) else { throw NovelError.corruptStorage }
+            settings.mode = mode
             settings.fontSize = try cursor.double(1)
             settings.fontWeight = try cursor.double(2)
             settings.fontName = try cursor.text(3)
@@ -357,7 +334,9 @@ enum NovelLibraryRepository {
             settings.margin = try cursor.double(6)
             settings.contentWidth = try cursor.double(7)
             settings.conversion = try cursor.text(8)
+            guard ["none", "simplified", "traditional"].contains(settings.conversion) else { throw NovelError.corruptStorage }
             settings.theme = try cursor.integer(9)
+            guard NovelReadingSettings.themes.indices.contains(settings.theme) else { throw NovelError.corruptStorage }
             settings.foreground = try cursor.text(10)
             settings.background = try cursor.text(11)
             settings.automaticSpeed = try cursor.double(12)

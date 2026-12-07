@@ -56,7 +56,7 @@ public sealed class MusicLyricList : ListView
     private bool viewportDirty = true;
     private Size lastArrangeSize;
     private ScrollViewer? scrollViewer;
-    private IDisposable? visibility;
+    private bool hostVisible;
     private bool isVisible;
     private double viewportHeight;
     private double firstRowHeight = 47, lastRowHeight = 47;
@@ -70,22 +70,28 @@ public sealed class MusicLyricList : ListView
         SelectionMode = ListViewSelectionMode.None;
         Header = leadingSpace;
         Footer = trailingSpace;
-        Loaded += (_, _) => { if (lyrics is not null) { lyrics.PropertyChanged -= LyricsChanged; lyrics.PropertyChanged += LyricsChanged; } visibility?.Dispose(); visibility = DesktopVisual.ObserveVisibility(this, SetVisible); };
+        Loaded += (_, _) => { if (lyrics is not null) { lyrics.PropertyChanged -= LyricsChanged; lyrics.PropertyChanged += LyricsChanged; } SetVisible(hostVisible && Visibility == Visibility.Visible); };
         Unloaded += (_, _) =>
         {
             if (IsLoaded) return;
-            visibility?.Dispose(); visibility = null;
             SetVisible(false);
             DetachScrollViewer();
             DisposeTimeline();
             if (lyrics is not null) lyrics.PropertyChanged -= LyricsChanged;
         };
+        RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => SetVisible(IsLoaded && hostVisible && Visibility == Visibility.Visible));
         RegisterPropertyChangedCallback(DesktopTheme.IsHighContrastProperty, (_, _) => Rebase(retireClocks: true));
         SizeChanged += (_, _) => UpdateSpaces();
         ContainerContentChanging += (_, args) =>
         {
             AttachContainer(args);
         };
+    }
+
+    internal void SetHostVisible(bool visible)
+    {
+        hostVisible = visible;
+        SetVisible(IsLoaded && visible && Visibility == Visibility.Visible);
     }
 
     private void AttachContainer(ContainerContentChangingEventArgs args)

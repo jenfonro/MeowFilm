@@ -27,6 +27,9 @@ public struct RuntimeSettingsChange: Sendable, Equatable {
     public static func catSources(sections: [String]? = nil, scripts: [String]? = nil, providers: [String]? = nil) -> Self {
         Self(block: "cat.sources", details: fields(("sections", sections), ("scripts", scripts), ("providers", providers)))
     }
+    public static func novelSources(sections: [String]? = nil, sources: [String]? = nil) -> Self {
+        Self(block: "novel.sources", details: fields(("sections", sections), ("sources", sources)))
+    }
     public static func panAccounts(providers: [String]? = nil, action: String? = nil) -> Self {
         var value = fields(("providers", providers)); if let action, !action.isEmpty { value["action"] = .string(action) }
         return Self(block: "pan.accounts", details: value)

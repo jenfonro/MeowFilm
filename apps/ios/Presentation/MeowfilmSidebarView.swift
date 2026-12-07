@@ -1,14 +1,12 @@
 import UIKit
 import Combine
 import MeowUI
-import MeowFilmFeature
-import MeowNovelFeature
 
 @MainActor
 enum MeowfilmSidebarContent {
     case music(selectedPage: MeowfilmPrimaryPage)
-    case novel(discovery: NovelDiscoverySession)
-    case film(settings: FilmSettingsModel?)
+    case novel
+    case film
 }
 
 /// One layout for all domains. Business choices stay in their existing owners.
@@ -24,18 +22,8 @@ final class MeowfilmSidebarView: UIView, UIGestureRecognizerDelegate {
     private let scroll = UIScrollView()
     private let card = UIView()
     private let upper = UIStackView()
-    private let videos = UIStackView()
-    private let books = UIStackView()
     private let settings = UIButton(type: .system)
-    private struct DisplayRow {
-        let view: UIStackView
-        let icon: UIImageView
-        let label: UILabel
-    }
-
     private var buttons: [UIButton] = []
-    private var videoRows: [FilmSourceKey: DisplayRow] = [:]
-    private var bookRows: [String: UIButton] = [:]
     private var observations: Set<AnyCancellable> = []
     private var observing = false
     private var animator: UIViewPropertyAnimator?
@@ -88,17 +76,11 @@ final class MeowfilmSidebarView: UIView, UIGestureRecognizerDelegate {
         panel.addSubview(scroll)
         scroll.translatesAutoresizingMaskIntoConstraints = false
         configureButton(settings, title: "设置", symbol: "gearshape")
-        settings.configuration?.contentInsets.trailing = 38
+        settings.contentHorizontalAlignment = .center
         settings.accessibilityIdentifier = "app.sidebar.settings"
         settings.addAction(UIAction { [weak self] _ in self?.onSettings?() }, for: .touchUpInside)
         panel.addSubview(settings)
         settings.translatesAutoresizingMaskIntoConstraints = false
-        let chevron = UIImageView(image: UIImage(systemName: "chevron.right"))
-        chevron.preferredSymbolConfiguration = .init(pointSize: 14, weight: .regular)
-        chevron.contentMode = .scaleAspectFit
-        chevron.accessibilityIdentifier = "app.sidebar.settings.chevron"
-        settings.addSubview(chevron)
-        chevron.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             scroll.topAnchor.constraint(equalTo: panel.safeAreaLayoutGuide.topAnchor),
             scroll.bottomAnchor.constraint(equalTo: settings.topAnchor, constant: -16),
@@ -107,10 +89,6 @@ final class MeowfilmSidebarView: UIView, UIGestureRecognizerDelegate {
             settings.leadingAnchor.constraint(equalTo: panel.safeAreaLayoutGuide.leadingAnchor, constant: 16),
             settings.trailingAnchor.constraint(equalTo: panel.safeAreaLayoutGuide.trailingAnchor, constant: -16),
             settings.bottomAnchor.constraint(equalTo: panel.safeAreaLayoutGuide.bottomAnchor, constant: -16),
-            chevron.trailingAnchor.constraint(equalTo: settings.trailingAnchor, constant: -14),
-            chevron.centerYAnchor.constraint(equalTo: settings.centerYAnchor),
-            chevron.widthAnchor.constraint(equalToConstant: 12),
-            chevron.heightAnchor.constraint(equalToConstant: 18),
         ])
         let column = UIView()
         scroll.addSubview(column)
@@ -131,10 +109,12 @@ final class MeowfilmSidebarView: UIView, UIGestureRecognizerDelegate {
         icon.accessibilityLabel = "meowfilm"
         icon.accessibilityIdentifier = "app.sidebar.icon"
         card.accessibilityIdentifier = "app.sidebar.card"
-        for stack in [upper, videos, books] {
-            stack.axis = .vertical
-            stack.spacing = 4
-        }
+        upper.axis = .vertical
+        upper.spacing = 4
+        card.layer.cornerRadius = 22
+        card.layer.borderWidth = 1
+        upper.isLayoutMarginsRelativeArrangement = true
+        upper.directionalLayoutMargins = .init(top: 8, leading: 8, bottom: 8, trailing: 8)
         upper.accessibilityIdentifier = "app.sidebar.upper"
         card.addSubview(upper)
         upper.pinEdges(to: card)
@@ -163,12 +143,8 @@ final class MeowfilmSidebarView: UIView, UIGestureRecognizerDelegate {
                                                        selected: selected == .channels))
         case .novel:
             upper.addArrangedSubview(navigationButton(title: "首页", symbol: "house", page: .novel, selected: true))
-            upper.addArrangedSubview(books)
-            renderBooks()
-        case .film(let model):
+        case .film:
             upper.addArrangedSubview(navigationButton(title: "首页", symbol: "house", page: .film, selected: true))
-            upper.addArrangedSubview(videos)
-            renderVideos(model?.snapshot?.homeVideos ?? [])
         }
     }
 
@@ -186,7 +162,8 @@ final class MeowfilmSidebarView: UIView, UIGestureRecognizerDelegate {
         configuration.contentInsets = .init(top: 14, leading: 14, bottom: 14, trailing: 14)
         configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { [weak button] attributes in
             var value = attributes
-            value.font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: button?.traitCollection)
+            value.font = UIFontMetrics(forTextStyle: .body).scaledFont(
+                for: .systemFont(ofSize: 17, weight: .regular), compatibleWith: button?.traitCollection)
             return value
         }
         button.configuration = configuration
@@ -197,33 +174,6 @@ final class MeowfilmSidebarView: UIView, UIGestureRecognizerDelegate {
         button.setContentHuggingPriority(.defaultHigh, for: .vertical)
         button.setContentCompressionResistancePriority(.required, for: .vertical)
         buttons.append(button)
-    }
-
-    private func displayRow(title: String, symbol: String, identifier: String) -> DisplayRow {
-        let icon = UIImageView(image: UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .regular)))
-        icon.contentMode = .scaleAspectFit
-        NSLayoutConstraint.activate([
-            icon.widthAnchor.constraint(equalToConstant: 24),
-            icon.heightAnchor.constraint(equalToConstant: 24),
-        ])
-        let label = UILabel()
-        label.text = title
-        label.font = .preferredFont(forTextStyle: .body)
-        label.adjustsFontForContentSizeCategory = true
-        label.numberOfLines = 0
-        let row = UIStackView(arrangedSubviews: [icon, label])
-        row.alignment = .center
-        row.spacing = 12
-        row.isLayoutMarginsRelativeArrangement = true
-        row.directionalLayoutMargins = .init(top: 14, leading: 14, bottom: 14, trailing: 14)
-        row.heightAnchor.constraint(greaterThanOrEqualToConstant: 56).isActive = true
-        row.setContentHuggingPriority(.defaultHigh, for: .vertical)
-        row.setContentCompressionResistancePriority(.required, for: .vertical)
-        row.isAccessibilityElement = true
-        row.accessibilityTraits = .staticText
-        row.accessibilityIdentifier = identifier
-        row.accessibilityLabel = title
-        return DisplayRow(view: row, icon: icon, label: label)
     }
 
     private func navigationButton(title: String, symbol: String, page: MeowfilmPrimaryPage, selected: Bool) -> UIButton {
@@ -263,91 +213,11 @@ final class MeowfilmSidebarView: UIView, UIGestureRecognizerDelegate {
         observing = true
         panel.themeProvider.pageThemeChanges.receive(on: RunLoop.main)
             .sink { [weak self] in self?.applyTheme() }.store(in: &observations)
-        switch content {
-        case .music:
-            break
-        case .novel(let discovery):
-            discovery.feature.$sources.dropFirst().receive(on: RunLoop.main)
-                .sink { [weak self] _ in self?.renderBooks() }.store(in: &observations)
-            discovery.$selectedSource.dropFirst().receive(on: RunLoop.main)
-                .sink { [weak self] _ in self?.renderBooks() }.store(in: &observations)
-        case .film(let settings):
-            settings?.$snapshot.dropFirst().receive(on: RunLoop.main).sink { [weak self] snapshot in
-                self?.renderVideos(snapshot?.homeVideos ?? [])
-            }.store(in: &observations)
-        }
     }
 
     private func stopObserving() {
         observing = false
         observations.removeAll()
-    }
-
-    private func renderVideos(_ sources: [FilmVideoSource]) {
-        videos.isHidden = sources.isEmpty
-        let keys = Set(sources.map(\.key))
-        for (key, row) in videoRows where !keys.contains(key) {
-            row.view.removeFromSuperview()
-            videoRows[key] = nil
-        }
-        for (index, source) in sources.enumerated() {
-            let row: DisplayRow
-            if let existing = videoRows[source.key] { row = existing }
-            else {
-                let key = source.key
-                row = displayRow(title: source.name, symbol: "play.rectangle",
-                    identifier: "app.sidebar.video.\(Data(key.installationId.utf8).base64EncodedString()).\(Data(key.siteKey.utf8).base64EncodedString())")
-                videoRows[key] = row
-            }
-            row.label.text = source.name
-            row.view.accessibilityLabel = source.name
-            applyTheme(to: row, theme: panel.theme)
-            if videos.arrangedSubviews.count <= index || videos.arrangedSubviews[index] !== row.view {
-                videos.insertArrangedSubview(row.view, at: index)
-            }
-        }
-    }
-
-    private func renderBooks() {
-        guard case .novel(let discovery) = content else { return }
-        let sources = discovery.feature.sources
-        let available = Set(discovery.availableSources.map(\.id))
-        books.isHidden = sources.isEmpty
-        let keys = Set(sources.map(\.id))
-        for (key, row) in bookRows where !keys.contains(key) {
-            row.removeFromSuperview()
-            buttons.removeAll { $0 === row }
-            bookRows[key] = nil
-        }
-        let currentTheme = panel.theme
-        for (index, source) in sources.enumerated() {
-            let row: UIButton
-            if let existing = bookRows[source.id] { row = existing }
-            else {
-                row = UIButton(type: .system)
-                configureButton(row, title: source.name, symbol: "book.closed")
-                row.accessibilityIdentifier = "app.sidebar.book.\(Data(source.id.utf8).base64EncodedString())"
-                row.addAction(UIAction { [weak self, weak discovery] _ in
-                    guard let discovery, discovery.availableSources.contains(where: { $0.id == source.id }) else { return }
-                    discovery.selectSource(id: source.id)
-                    self?.onDismiss?()
-                }, for: .touchUpInside)
-                bookRows[source.id] = row
-            }
-            row.configuration?.title = source.name
-            row.accessibilityLabel = source.name
-            row.isEnabled = available.contains(source.id)
-            row.isSelected = discovery.selectedSource?.id == source.id
-            row.isAccessibilityElement = true
-            row.accessibilityTraits = [.button]
-            if !row.isEnabled { row.accessibilityTraits.insert(.notEnabled) }
-            if row.isSelected { row.accessibilityTraits.insert(.selected) }
-            row.accessibilityValue = row.isSelected ? "已选择" : nil
-            applyTheme(to: row, theme: currentTheme)
-            if books.arrangedSubviews.count <= index || books.arrangedSubviews[index] !== row {
-                books.insertArrangedSubview(row, at: index)
-            }
-        }
     }
 
     private func applyTheme(to button: UIButton, theme: PageTheme) {
@@ -356,20 +226,15 @@ final class MeowfilmSidebarView: UIView, UIGestureRecognizerDelegate {
         button.configuration?.background.backgroundColor = button.isSelected ? UIColor(theme.buttonSelected) : .clear
     }
 
-    private func applyTheme(to row: DisplayRow, theme: PageTheme) {
-        row.icon.tintColor = UIColor(theme.ink)
-        row.label.textColor = UIColor(theme.ink)
-    }
-
     private func applyTheme() {
         let theme = panel.theme
         for button in buttons { applyTheme(to: button, theme: theme) }
         settings.configuration?.background.backgroundColor = UIColor(theme.surface)
-        for row in videoRows.values { applyTheme(to: row, theme: theme) }
+        card.backgroundColor = UIColor(theme.surface)
+        card.layer.borderColor = UIColor(theme.border).cgColor
     }
 
     func show() {
-        layoutIfNeeded()
         panel.transform = CGAffineTransform(translationX: -panel.bounds.width, y: 0)
         shade.alpha = 0
         let value = UIViewPropertyAnimator(duration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.28,
@@ -377,8 +242,6 @@ final class MeowfilmSidebarView: UIView, UIGestureRecognizerDelegate {
             guard let self else { return }
             self.panel.transform = .identity
             self.shade.alpha = 1
-            self.panel.setNeedsLayout()
-            self.panel.layoutIfNeeded()
         }
         animator = value
         value.addCompletion { [weak self, weak value] _ in
@@ -409,8 +272,6 @@ final class MeowfilmSidebarView: UIView, UIGestureRecognizerDelegate {
             guard let self else { return }
             self.panel.transform = CGAffineTransform(translationX: -self.panel.bounds.width, y: 0)
             self.shade.alpha = 0
-            self.panel.setNeedsLayout()
-            self.panel.layoutIfNeeded()
         }
     }
 

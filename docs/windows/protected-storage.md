@@ -11,7 +11,7 @@ Node 侧桌面驱动使用 `node:sqlite` 双 worker；跨进程文件锁由独�
 
 Windows 平台表定义按数据库角色与域组织在 `packages/storage/schema/{data,cache}/`，由 `scripts/storage/generate-schema.py` 生成两份独立产物并嵌入 `MeowFilm.Platform.csproj`：
 
-- `packages/storage/generated/schema-data-windows.sql`（121 张 `STRICT` 表、55 个索引，嵌入逻辑名 `MeowFilm.Storage.data-schema.sql`）
+- `packages/storage/generated/schema-data-windows.sql`（115 张 `STRICT` 表、53 个索引，嵌入逻辑名 `MeowFilm.Storage.data-schema.sql`）
 - `packages/storage/generated/schema-cache-windows.sql`（28 张 `STRICT` 表、24 个索引，嵌入逻辑名 `MeowFilm.Storage.cache-schema.sql`）
 
 两份产物均不含任何 `ios_*` 表，同时由 Windows 聚合 Node runtime 以 `target: 'windows'` 校验同一对 schema identity。所有表均为手写强类型 `STRICT` 关系表，时间点列统一为 `INTEGER` UTC 毫秒（`*_at_ms`），零 `shape_mask`/`null_mask`/泛化内部扩展槽；仅对第三方来源/规则定义等真正动态结构使用纯强类型 `StorageValue` + `TypedValueNodes` 有界节点表。当前 schema identity／版本／hash 不匹配、损坏或孤立 journal 失败关闭，不执行升级或旧数据转换。
@@ -34,13 +34,15 @@ Windows 平台表定义按数据库角色与域组织在 `packages/storage/schem
 | 全局图片缓存索引（音乐、影视、小说统一归属 `SQLiteArtworkDiskStore`） | `cache` | 全局 `SQLiteArtworkDiskStore` 写缓存库 `cached_images`（原字节在 `resources-v1/artwork/`） |
 | 音乐在线歌词缓存、高潮缓存、音频文件/取址缓存、源匹配缓存、账号详情缓存与首页展示快照 | `cache` | Windows 原生音乐缓存 owner 写缓存库（`cached_music_lyrics*`、`cached_music_chorus`、`windows_music_*`） |
 | 小说书架、阅读位置、变量、阅读设置与净化规则 | `data` | Windows 原生 Novel owner 写永久库共享 `novel_*` 表；Node runtime 管理被授权的来源执行状态，不复制原生书架 |
-| Cat/source/music 脚本安装、来源 Cookie、脚本 KV 与影视播放历史/匹配/屏蔽 | `data` | Node owner 写永久库对应关系表；源码文件仍留在对应 runtime 源码目录 |
+| Cat/music 脚本安装、source 执行私有状态、来源 Cookie、脚本 KV 与影视播放历史/匹配/屏蔽 | `data` | Node owner 写永久库对应关系表；源码文件仍留在对应 runtime 源码目录 |
 | 原始图片、音频和其他二进制资源 | 文件目录 | 各资源 owner 使用 `resources-v1` 下的文件目录；SQLite 仅保存强类型身份、索引、时间和状态 |
 | 用户显式导入／导出 JSON 与第三方脚本 private volume | 外部文件 | 外部交换或脚本自有存储，不属于应用内部 JSON 持久化禁令 |
 
 原生 UI 可以直接写库，不依赖运行器在线。Node 登录／刷新网盘凭据等受信写入使用 provider revision CAS；设置成功通知只传块标识与可选细分目标，不带凭据或完整设置值。SQLite 串行化物理事务，纯整数 `owner_revisions` CAS 与具体行 revision 解决 stale-write；不以共享内存快照回写覆盖另一 writer。读写范围由受信 owner 契约限定，启动管道只传单行配置与就绪结果，不提供 SQLite 表级安全 ACL。
 
 猫源配置 `cat_scripts` 位于 `data/runtime/12_cat_runtime.sql`，与只含运行器安装事实的 `cat_installations` 按安装身份关联；客户端只读运行器状态目录，不持久复制安装或站点镜像。视频源设置与检测保存在 `film_video_*`，删除意图保存在 `film_source_deletions`。原生影视收藏 owner 为 `film.library`，`film_favorites.target_id` 以 `work:` 作品身份为主键，可选 `site_*` 列保留准确站点引用。历史、人工匹配、屏蔽与点映选择的 `target_id` 同样由 `20_film_playback.sql` 的 `work:` `CHECK` 约束，详见[共享存储契约](../common/settings-storage.md#共享设置直读与变更通知)。
+
+`NovelSourceStore` 读写共享 `26_shared_novel.sql` 的 `novel_sources`／`novel_source_definition_nodes`，由原生 `novel.sources` owner 提交，管理列与定义树保持独立。`NovelLibraryStore` 将阅读背景图保存在共享 `novel_reading_settings.background_image_blob`。整机 `meowfilm.settings` 的 Base64、数值排序与规则启用字段遵循[共同交换契约](../common/settings-storage.md#共享设置直读与变更通知)；保存后使用 `RuntimeSettingsChange.NovelSources` 通知运行器直读，不传配置快照。
 
 凭据字段与所属业务行同库同事务、纯明文保存。不使用 DPAPI、Keychain、数据库加密、应用层字段加密、密钥文件或额外解锁口令。保留用户私有目录隔离、owner 授权、撤销、HTTPS、错误封闭与日志脱敏。
 
@@ -50,7 +52,7 @@ Windows 平台表定义按数据库角色与域组织在 `packages/storage/schem
 
 `NativeDatabase` 与 `storage_native.node` 使用同名角色锁文件及 Win32 `LockFileEx`，锁定字节区间 `[0, 1)`，以共享读写／删除及 overlapped 句柄协调跨进程初始化和维护。非等待获取发生冲突立即返回忙碌；有界等待使用事件及 `WaitForSingleObject`，超时取消并结算锁请求后释放句柄，不使用 `Thread.Sleep` 或定时轮询。数据库公开读取入口为 `ReadAsync`／`ReadSnapshotAsync`，写入为 `WriteAsync`；调用方不通过同步读取或阻塞等待跨越数据库通道。
 
-缓存按所属表／记录策略失效，`meowfilm-cache.sqlite3` 故障不破坏或删除永久库 `meowfilm-data.sqlite3`。图片、音频、源码等原始 bytes 不进入数据库（在线展示歌词保存在缓存库 `cached_music_lyrics*`，手工本地歌词保存在永久库 `windows_music_local_lyrics*`）。`resources-v1` 是资源文件目录，不是第二份结构化数据库；`RawResourceDirectory` 读取时按文件存在性与记录字节长度 O(1) 校验（不做每读每写 SHA-256），`windows_music_audio_files` 仅保留长度与时间戳等实际消费列；所有运行期临时文件（含小说 WebView2 临时 profile）统一落在 `<dataRoot>/tmp` 并在启动时自动清扫。正常进程退出立即隐藏窗口并释放窗口附着、并行停止音视频内核、关闭 `NodeRuntime` 所属 Job 终止子进程树，并仅排空已入队受理的 SQLite 写事务后关闭双库句柄（不等待业务模块排空，不补存退出进度，不设秒数盲等）；同进程重置则经 `AppShutdown` 完成全量拓扑排空后再清除 `<dataRoot>`。
+缓存按所属表／记录策略失效，`meowfilm-cache.sqlite3` 故障不破坏或删除永久库 `meowfilm-data.sqlite3`。图片、音频、源码等原始资源 bytes 使用文件目录，用户阅读背景图作为设置写共享 BLOB（在线展示歌词保存在缓存库 `cached_music_lyrics*`，手工本地歌词保存在永久库 `windows_music_local_lyrics*`）。`resources-v1` 是资源文件目录，不是第二份结构化数据库；`RawResourceDirectory` 读取时按文件存在性与记录字节长度 O(1) 校验（不做每读每写 SHA-256），`windows_music_audio_files` 仅保留长度与时间戳等实际消费列；所有运行期临时文件（含小说 WebView2 临时 profile）统一落在 `<dataRoot>/tmp` 并在启动时自动清扫。正常进程退出立即隐藏窗口并释放窗口附着、并行停止音视频内核、关闭 `NodeRuntime` 所属 Job 终止子进程树，并仅排空已入队受理的 SQLite 写事务后关闭双库句柄（不等待业务模块排空，不补存退出进度，不设秒数盲等）；同进程重置则经 `AppShutdown` 完成全量拓扑排空后再清除 `<dataRoot>`。
 
 JSON 仍允许用于 HTTP/IPC、脚本 API、构建元数据、源码与锁文件，以及用户主动导入／导出的交换文件。第三方脚本自建 private volume 由其脚本和现有宿主文件 capability 管理，应用不按 `.json` 扩展名禁止或接管。仅禁止应用自身内部运行期业务／缓存 JSON 文档直接落盘或整文档 JSON 入数据库。
 

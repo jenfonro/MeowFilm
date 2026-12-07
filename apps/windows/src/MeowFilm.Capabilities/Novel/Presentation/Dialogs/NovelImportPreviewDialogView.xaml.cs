@@ -62,7 +62,7 @@ public sealed partial class NovelImportPreviewDialogView : UserControl
         UpdateCount();
     }
 
-    internal void ShowError(string message) => Notices.Show(this, message);
+    internal void ShowError(string message) => MeowFilm.Desktop.NoticeOutlet.Post(this, message);
 
     private void UpdateCount()
     {

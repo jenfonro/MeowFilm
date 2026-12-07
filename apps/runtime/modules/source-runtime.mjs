@@ -14,7 +14,7 @@ import {
 } from '@meowfilm/source-runtime';
 
 import { BridgeError } from '@meowfilm/runtime-bridge';
-import { isRawJSON, stringifyJSONValue } from '@meowfilm/runtime-bridge/json';
+import { stringifyJSONValue } from '@meowfilm/runtime-bridge/json';
 import { canonicalJSON } from './json-canonical.mjs';
 import { SourceCandidates, InstallationOperations } from './source-candidates.mjs';
 import { createSourceLibrary } from './source-library.mjs';
@@ -105,7 +105,6 @@ export function createSourceRuntimeModule({
   platform = 'unknown',
   dataRoot,
   openDatabase,
-  configurationOwner = 'runtime',
   debug,
 } = {}) {
   const activeNetwork = createNodeNetwork({
@@ -114,8 +113,7 @@ export function createSourceRuntimeModule({
     debugSub: 'source.http',
   });
   requireValue(typeof activeNetwork === 'function' &&
-    typeof platform === 'string' && platform.length > 0 &&
-    ['runtime', 'native'].includes(configurationOwner));
+    typeof platform === 'string' && platform.length > 0);
   const web = createSourceWebBroker();
   const stateListeners = new Set();
   const notifyStateChanged = () => { for (const listener of stateListeners) { try { listener(); } catch {} } };
@@ -160,9 +158,9 @@ export function createSourceRuntimeModule({
     requireValue(!closed, 'CLOSED');
     requireValue(!signal?.aborted, 'CANCELLED');
   };
-  const library = createSourceLibrary({ dataRoot, openDatabase, host, owner, web, network: activeNetwork, configurationOwner,
+  const library = createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
     fail: code => new Failure(code), errorCode, guard, lifetime,
-    externalInstallation: id => bindings.has(id) || operations.has(id), operations, debug });
+    externalInstallation: id => bindings.has(id) || operations.has(id), operations });
   const current = id => host.list().find(value => value.installationId === id);
   const instance = (binding, live = current(binding.installationId)) => {
     requireValue(live && live.generation === binding.generation, 'STALE_SOURCE');
@@ -536,15 +534,6 @@ export function createSourceRuntimeModule({
   };
 
   const libraryParameters = {
-    'library.apply': ['revision', 'sources'],
-    'library.list': [],
-    'library.get': ['installationId'],
-    'library.previewImport': ['text', 'url', 'fileName'],
-    'library.import': ['text', 'url', 'fileName'],
-    'library.save': ['installationId', 'expectedRevision', 'definition'],
-    'library.update': ['installationId', 'expectedRevision', 'patch'],
-    'library.remove': ['installationId', 'expectedRevision'],
-    'library.export': ['installationIds'],
     'library.exportCookies': [],
     'library.replaceCookies': ['items'],
     'library.invoke': ['installationId', 'revision', 'action', 'payload'],
@@ -554,31 +543,7 @@ export function createSourceRuntimeModule({
   for (const [name, parametersUsed] of Object.entries(libraryParameters)) {
     methods[`source.runtime.${name}`] = method(parametersUsed, (params, signal) => {
       if (parametersUsed.includes('installationId')) identifier(params.installationId);
-      if (parametersUsed.includes('expectedRevision')) integer(params.expectedRevision, 1);
       if (parametersUsed.includes('revision')) integer(params.revision, 1);
-      if (name === 'library.import' || name === 'library.previewImport') {
-        requireValue((typeof params.text === 'string') !== (typeof params.url === 'string'));
-        requireValue(params.text === undefined || typeof params.text === 'string');
-        requireValue(params.url === undefined || typeof params.url === 'string');
-        requireValue(params.fileName === undefined || typeof params.fileName === 'string');
-      }
-      if (name === 'library.update') {
-        requireValue(object(params.patch));
-        for (const key of ['name', 'group']) if (params.patch[key] !== undefined) {
-          requireValue(typeof params.patch[key] === 'string');
-        }
-        for (const key of ['enabled', 'enabledExplore']) if (params.patch[key] !== undefined) {
-          requireValue(typeof params.patch[key] === 'boolean');
-        }
-        if (params.patch.order !== undefined) {
-          if (isRawJSON(params.patch.order)) params.patch.order = Number(params.patch.order.rawJSON);
-          requireValue(Number.isFinite(params.patch.order));
-        }
-      }
-      if (name === 'library.export') {
-        requireValue(Array.isArray(params.installationIds));
-        params.installationIds.forEach(identifier);
-      }
       if (name === 'library.replaceCookies') {
         requireValue(Array.isArray(params.items));
       }
@@ -591,17 +556,19 @@ export function createSourceRuntimeModule({
         requireValue(typeof params.reference === 'string' &&
           /^\/v1\/source\/images\/[A-Za-z0-9-]+$/.test(params.reference));
       }
-      library.interrupt(name, params);
       return library.methods[name](params, signal);
     });
   }
-  methods['source.runtime.web.pending'] = method([], () => web.pending());
   methods['source.runtime.web.respond'] = method(['id', 'result', 'cancelled'], params => {
     identifier(params.id);
     requireValue(params.cancelled === undefined || typeof params.cancelled === 'boolean');
     requireValue(!(params.cancelled === true && Object.hasOwn(params, 'result')));
     requireValue(params.cancelled === true || Object.hasOwn(params, 'result'));
     return web.respond(params);
+  });
+  methods['source.runtime.web.cancel'] = method(['id'], params => {
+    identifier(params.id);
+    return web.respond({ id: params.id, cancelled: true });
   });
 
   if (debug) {
@@ -664,6 +631,7 @@ export function createSourceRuntimeModule({
       library: library.diagnostics(),
     }),
     clearMemoryCache: () => library.clearMemoryCache(),
+    settingsChanged: change => library.settingsChanged(change),
     methods: immutableMethods,
     port,
     events(url, context) {

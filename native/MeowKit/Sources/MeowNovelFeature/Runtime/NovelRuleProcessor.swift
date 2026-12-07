@@ -20,7 +20,7 @@ public struct NovelSourceCandidatesResult: Equatable, Sendable {
 }
 
 /// Borrows the novel runtime owner. Node executes pure rules; closing this
-/// consumer cancels and drains only its accepted calls.
+/// consumer drains its accepted calls.
 public actor NovelRuleProcessor {
     private let runtime: NovelRuntime
     private var pending: [UUID: Task<RuntimeValue, Error>] = [:]
@@ -37,7 +37,7 @@ public actor NovelRuleProcessor {
         defer { pending[id] = nil }
         let output: RuntimeValue
         do {
-            output = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+            output = try await task.value
         } catch let error as RuntimeHTTPError {
             switch error {
             case .cancelled, .remote("CANCELLED"): throw CancellationError()
@@ -48,7 +48,6 @@ public actor NovelRuleProcessor {
             case .remote(let code): throw NovelError.ruleExecution(code)
             }
         }
-        try Task.checkCancellation()
         guard !closed else { throw NovelError.closed }
         return output
     }
@@ -145,7 +144,6 @@ public actor NovelRuleProcessor {
         if let closing { await closing.value; return }
         closed = true
         let accepted = Array(pending.values)
-        for task in accepted { task.cancel() }
         let task = Task { for task in accepted { _ = await task.result } }
         closing = task
         await task.value

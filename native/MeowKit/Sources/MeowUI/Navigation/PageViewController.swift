@@ -358,14 +358,6 @@ open class PageViewController: UIViewController {
 
     // MARK: - Observation
 
-    public func observe<Object: ObservableObject>(
-        _ object: Object,
-        whenVisible: Bool = false,
-        update: @escaping @MainActor () -> Void
-    ) where Object.ObjectWillChangePublisher == ObservableObjectPublisher {
-        observe(object.objectWillChange.eraseToAnyPublisher(), whenVisible: whenVisible, update: update)
-    }
-
     public func observe(
         _ changes: AnyPublisher<Void, Never>,
         whenVisible: Bool = false,

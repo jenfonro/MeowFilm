@@ -8,7 +8,7 @@ namespace MeowFilm.Desktop;
 
 public sealed record ManagementRow(string Id, string Title, string Detail, bool Enabled,
     Action? Edit = null, Action<bool>? Toggle = null, MenuFlyout? Menu = null, bool Failed = false,
-    Func<IReadOnlyList<FrameworkElement>>? Cells = null, object? CellsIdentity = null, object? Item = null);
+    object? Item = null);
 public sealed record ManagementColumn(string Header, GridLength Width, double MinWidth = 0,
     double MaxWidth = double.PositiveInfinity, HorizontalAlignment Alignment = HorizontalAlignment.Center);
 
@@ -216,14 +216,9 @@ internal sealed class ManagementRowState(ManagementList owner, ManagementRow row
     internal void Update(ManagementRow value, bool selected)
     {
         var before = Row; Row = value;
-        if (value.Cells is not null)
-        {
-            if (before.Cells is null || before.Title != value.Title ||
-                !ReferenceEquals(before.CellsIdentity ?? before, value.CellsIdentity ?? value))
-                RowChanged?.Invoke();
-        }
-        else if (before.Cells is not null || before.Title != value.Title || before.Detail != value.Detail ||
-            before.Enabled != value.Enabled || before.Failed != value.Failed || !ReferenceEquals(before.Menu, value.Menu))
+        if (before.Title != value.Title || before.Detail != value.Detail ||
+            before.Enabled != value.Enabled || before.Failed != value.Failed || !ReferenceEquals(before.Menu, value.Menu) ||
+            !ReferenceEquals(before.Item, value.Item))
             RowChanged?.Invoke();
         SetSelected(selected);
     }

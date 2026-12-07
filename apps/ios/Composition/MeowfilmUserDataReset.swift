@@ -1,16 +1,16 @@
 import Foundation
 import MeowStorage
 
-/// App-only destructive operation. A durable request is separate from execution:
-/// only the next cold launch, before constructing any business owner, may erase.
+/// App-only destructive operation, executed after all business owners have drained.
 actor MeowfilmUserDataReset {
     enum Failure: String, Error, LocalizedError {
-        case request, files, cookies
+        case request, files, cookies, shutdown
 
         var errorDescription: String? {
             switch self {
             case .request: return "无法记录清除请求，尚未开始清除"
             case .files: return "本机文件清理未完成"
+            case .shutdown: return "数据服务关闭未完成"
             case .cookies: return "本机 Cookie 清理未完成"
             }
         }
@@ -88,6 +88,7 @@ actor MeowfilmUserDataReset {
                     // removeItem unlinks symbolic links; it never follows their targets.
                     try FileManager.default.removeItem(at: directory)
                 }
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             }
         } catch { throw Failure.files }
         try clearNetworkState()

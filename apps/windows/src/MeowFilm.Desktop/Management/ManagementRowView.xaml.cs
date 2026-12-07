@@ -6,14 +6,12 @@ namespace MeowFilm.Desktop;
 
 public sealed partial class ManagementRowView : Grid
 {
-    private readonly List<FrameworkElement> customElements = [];
     private ContentPresenter? templatePresenter;
     private ManagementList? owner;
     private ManagementRowState? state;
     private ManagementRow? renderedRow;
-    private object? cellsIdentity;
     private bool? detailFailed;
-    private bool customCells, observing;
+    private bool observing;
 
     public ManagementRowView()
     {
@@ -23,7 +21,12 @@ public sealed partial class ManagementRowView : Grid
         Unloaded += (_, _) => { if (IsLoaded) return; StopObserving(); if (owner is not null) owner.ColumnsChanged -= SyncColumns; owner = null; };
     }
 
-    private void SyncColumns() => owner?.ApplyColumns(this);
+    private void SyncColumns()
+    {
+        owner?.ApplyColumns(this);
+        if (templatePresenter is not null)
+            SetColumnSpan(templatePresenter, ColumnDefinitions.Count - 1);
+    }
 
     private void StopObserving()
     {
@@ -42,9 +45,9 @@ public sealed partial class ManagementRowView : Grid
             renderedRow = null;
             if (next is null)
             {
-                ClearCustomCells();
+                ClearTemplate();
                 SetDefaultVisible(false);
-                cellsIdentity = null; detailFailed = null; customCells = false;
+                detailFailed = null;
                 return;
             }
         }
@@ -55,10 +58,8 @@ public sealed partial class ManagementRowView : Grid
         UpdateRow(); UpdateSelection();
     }
 
-    private void ClearCustomCells()
+    private void ClearTemplate()
     {
-        for (int i = 0; i < customElements.Count; i++) Children.Remove(customElements[i]);
-        customElements.Clear();
         if (templatePresenter is not null)
         {
             Children.Remove(templatePresenter);
@@ -85,14 +86,6 @@ public sealed partial class ManagementRowView : Grid
         var before = renderedRow; renderedRow = row;
         if (before is null || before.Title != row.Title) AutomationProperties.SetName(RowCheck, "选择 " + row.Title);
         bool useTemplate = owner?.RowTemplate is not null && row.Item is not null;
-        bool custom = row.Cells is not null || useTemplate;
-        object identity = row.CellsIdentity ?? row.Item ?? row;
-        if (custom != customCells || custom && !ReferenceEquals(cellsIdentity, identity))
-        {
-            ClearCustomCells();
-            detailFailed = null;
-            customCells = custom; cellsIdentity = identity;
-        }
         if (useTemplate)
         {
             SetDefaultVisible(false);
@@ -104,27 +97,18 @@ public sealed partial class ManagementRowView : Grid
                     VerticalAlignment = VerticalAlignment.Center
                 };
                 SetColumn(templatePresenter, 1);
-                if (ColumnDefinitions.Count > 2)
-                    SetColumnSpan(templatePresenter, ColumnDefinitions.Count - 1);
                 Children.Add(templatePresenter);
             }
+            SetColumnSpan(templatePresenter, ColumnDefinitions.Count - 1);
             templatePresenter.ContentTemplate = owner!.RowTemplate;
             templatePresenter.Content = row.Item;
             return;
         }
-        if (row.Cells is not null)
+        if (templatePresenter is not null)
         {
-            SetDefaultVisible(false);
-            if (customElements.Count > 0) return;
-            var cells = row.Cells();
-            if (cells.Count != ColumnDefinitions.Count - 1) throw new InvalidOperationException("Management row cells must match its columns.");
-            for (int index = 0; index < cells.Count; index++)
-            {
-                SetColumn(cells[index], index + 1);
-                customElements.Add(cells[index]);
-                Children.Add(cells[index]);
-            }
-            return;
+            ClearTemplate();
+            before = null;
+            detailFailed = null;
         }
         SetDefaultVisible(true);
         if (before is null || before.Title != row.Title)

@@ -1,9 +1,8 @@
 import { randomUUID, createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
-import { isUtf8 } from 'node:buffer';
 import { ScriptHostError } from '@meowfilm/script-host';
 import { normalizeSourceDefinition } from '@meowfilm/source-runtime';
-import { parseJSONText, stringifyJSONValue, cloneJSONValue, isRawJSON } from '@meowfilm/runtime-bridge/json';
+import { stringifyJSONValue, cloneJSONValue } from '@meowfilm/runtime-bridge/json';
 import { parseCookieHeader } from '@meowfilm/runtime-bridge/cookies';
 import { InstallationOperations } from './source-candidates.mjs';
 import { SourceStorage } from './storage/source-storage.mjs';
@@ -11,29 +10,19 @@ import { SourceStorage } from './storage/source-storage.mjs';
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const emptyPrivate = () => ({ cookies: [], storage: [] });
 const profile = (id, generation) => `source:${id}:${generation}:`;
-const bool = (value, fallback) => value === undefined ? fallback
-  : typeof value === 'string' ? !['false', '0', ''].includes(value.trim().toLowerCase()) : Boolean(value);
 const hash = value => createHash('sha256').update(value).digest('hex');
-const configurationKeys = ['installationId', 'revision', 'name', 'sourceUrl', 'group', 'order',
-  'enabled', 'enabledExplore', 'protocol', 'definition'];
-const installationId = value => typeof value === 'string' &&
-  /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$(?![\s\S])/.test(value);
-const sameConfiguration = (left, right, revision = true) => left && right &&
-  configurationKeys.every(key => !revision && key === 'revision' || left[key] === right[key]);
-
 const PNG_MAGIC = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const isCorruptStorage = error => ['STORAGE_CORRUPT', 'STORAGE_SCHEMA', 'CORRUPT_STORAGE'].includes(error?.code);
 
-/** Source sessions and private state; the default mode also owns permanent definitions. */
-export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web, network,
-  fail, errorCode, guard, lifetime, configurationOwner, externalInstallation = () => false, operations, debug }) {
-  const native = configurationOwner === 'native';
+/** Lazy shared native source definitions, sessions, and runtime-owned private state. */
+export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
+  fail, errorCode, guard, lifetime, externalInstallation = () => false, operations }) {
   if (dataRoot !== undefined && typeof openDatabase !== 'function') throw new TypeError('openDatabase must be a function');
-  const disk = dataRoot === undefined ? null : new SourceStorage(dataRoot, native, openDatabase);
+  const disk = dataRoot === undefined ? null : new SourceStorage(dataRoot, openDatabase);
   const records = new Map(), states = new Map(), images = new Map(), streams = new Set();
   operations ??= new InstallationOperations();
   const memoryReaderValues = disk ? null : new Map();
-  let privateRecords = new Map(), nativeConfiguration = new Map(), nativeRevision = 0;
+  let privateRecords = new Map();
   let readFailure, imageBytes = 0;
 
   const require = (value, code = 'INVALID_REQUEST') => { if (!value) throw fail(code); };
@@ -44,37 +33,10 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web, 
     if (revision !== undefined) require(item.revision === revision, 'STALE_SOURCE');
     return item;
   }
-  function publicRecord(item) {
-    const { installationId, revision, sourceUrl } = item;
-    const enabled = item.enabled === true, enabledExplore = item.enabledExplore === true;
-    const protocol = typeof item.protocol === 'string' ? item.protocol : '';
-    const name = typeof item.name === 'string' ? item.name : '';
-    const group = typeof item.group === 'string' ? item.group : '';
-    const ordering = isRawJSON(item.order) ? Number(item.order.rawJSON) : item.order;
-    const order = Number.isFinite(ordering) ? ordering : 0;
-    const actions = Array.isArray(item.actions) ? item.actions.filter(action => typeof action === 'string') : [];
-    const state = states.get(installationId);
-    let raw = null, corruptError = null;
-    try {
-      raw = item.definition === undefined ? disk.definition(item.installationId,
-        ['weight', 'lastUpdateTime', 'respondTime', 'exploreUrl']) : definitionObject(item.definition);
-    } catch (error) {
-      if (isCorruptStorage(error)) corruptError = 'CORRUPT_STORAGE';
-      else throw error;
-    }
-    const number = (key, fallback) => {
-      if (!raw) return fallback;
-      const value = isRawJSON(raw[key]) ? Number(raw[key].rawJSON) : Number(raw[key]);
-      return Number.isFinite(value) ? value : fallback;
-    };
-    const errorCodeValue = state?.errorCode ?? corruptError;
-    return { installationId, revision, name, sourceUrl, group, order, enabled, enabledExplore,
-      protocol, weight: number('weight', 0), lastUpdateTime: number('lastUpdateTime', 0),
-      respondTime: number('respondTime', 180000),
-      hasExplore: Boolean(raw?.exploreUrl || actions.includes('explore')),
-      actions: [...actions], ...(errorCodeValue ? { errorCode: errorCodeValue } : {}) };
+  function persist(next = records, removed = [], basePrivate = undefined) {
+    return operations.run('library:storage', () => persistPrivate(next, removed, basePrivate ?? privateRecords));
   }
-  async function persist(next = records, removed = [], basePrivate = privateRecords) {
+  async function persistPrivate(next, removed, basePrivate) {
     if (readFailure) throw readFailure;
     if (!disk) return;
     const nextPrivate = new Map(basePrivate);
@@ -82,19 +44,8 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web, 
       for (const id of removed) nextPrivate.delete(id);
       for (const item of next.values()) nextPrivate.set(item.installationId, item.private);
     }
-    const proposed = native ? new Map([...nextPrivate].map(([installationId, privateState]) =>
-      [installationId, { installationId, private: privateState }])) : next;
     try {
-      if (native) {
-        for (const id of removed) await disk.removeInstallationState(id);
-      } else {
-        const upserts = [...next.values()].filter(item => {
-          const prior = records.get(item.installationId);
-          return !prior || !sameConfiguration(prior, item) || prior.actions?.join('\0') !== item.actions?.join('\0') ||
-            prior.definition !== item.definition;
-        });
-        await disk.saveCatalog({ upserts, removedIds: removed, orderedIds: [...next.keys()] });
-      }
+      for (const id of removed) await disk.removeInstallationState(id);
       for (const id of nextPrivate.keys()) {
         const before = privateRecords.get(id), after = nextPrivate.get(id);
         if (same(before, after)) continue;
@@ -120,57 +71,19 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web, 
     privateRecords = nextPrivate;
   }
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-  function parseDefinition(definition) {
-    require(typeof definition === 'string' && definition.trim().length > 0);
-    const normalized = normalizeSourceDefinition(definition.replace(/^\uFEFF/, ''));
-    require(['legado', 'qysg'].includes(normalized.protocol), 'UNSUPPORTED_PROTOCOL');
-    return normalized;
-  }
-  function definitionObject(definition, required = false) {
-    let value;
-    try { value = parseJSONText(definition); } catch (error) {
-      if (required && !definition.trimStart().startsWith('<')) throw error;
-      value = definition;
+  async function runtimeDefinition(item) {
+    let definition;
+    try { definition = await disk.definition(item.installationId, item.revision); }
+    catch (error) {
+      if (error.code === 'STALE_SOURCE') throw fail('STALE_SOURCE');
+      throw fail(isCorruptStorage(error) ? 'CORRUPT_STORAGE' : 'STORAGE_ERROR');
     }
-    if (Array.isArray(value)) [value] = value;
-    return object(value) ? value : { html: value };
-  }
-  function definitionText(item) {
-    try { return item.definition === undefined ? disk.definition(item.installationId) : item.definition; }
-    catch (error) { throw fail(isCorruptStorage(error) ? 'CORRUPT_STORAGE' : 'STORAGE_ERROR'); }
-  }
-  function managedDefinition(item) {
-    return { ...definitionObject(definitionText(item), true), bookSourceName: item.name,
-      bookSourceUrl: item.sourceUrl, bookSourceGroup: item.group, customOrder: item.order,
-      enabled: item.enabled, enabledExplore: item.enabledExplore };
-  }
-  function runtimeDefinition(item) {
-    const normalized = parseDefinition(definitionText(item));
-    normalized.source = managedDefinition(item);
-    return normalized;
-  }
-  function build(definition, old, fallbackName = '', origin = '') {
-    const normalized = parseDefinition(definition);
-    definition = definition.replace(/^\uFEFF/, '');
-    const source = normalized.source, raw = definitionObject(definition);
-    const sourceUrl = String(source.bookSourceUrl ?? old?.sourceUrl ??
-      (normalized.protocol === 'qysg' ? origin || `qysg:${fallbackName || hash(definition)}` : '')).trim();
-    require(sourceUrl.length > 0);
-    const inputOrder = raw.customOrder ?? old?.order ?? source.customOrder ?? records.size;
-    const order = Number(isRawJSON(inputOrder) ? inputOrder.rawJSON : inputOrder);
-    require(Number.isFinite(order));
-    return {
-      ...old,
-      installationId: old?.installationId ?? randomUUID(), revision: (old?.revision ?? 0) + 1,
-      name: String(source.bookSourceName ?? old?.name ?? (fallbackName || sourceUrl)),
-      sourceUrl, group: String(source.bookSourceGroup ?? old?.group ?? ''),
-      order, enabled: bool(raw.enabled,
-        old?.enabled ?? bool(source.enabled, true)),
-      enabledExplore: bool(raw.enabledExplore, old?.enabledExplore ??
-        Boolean(source.enabledExplore ?? source.exploreUrl)),
-      protocol: normalized.importedProtocol, actions: old?.actions ?? [],
-      definition, ...(old ? {} : { private: emptyPrivate() }),
-    };
+    try {
+      const normalized = normalizeSourceDefinition(stringifyJSONValue(definition), item.protocol);
+      require(normalized.importedProtocol === item.protocol, 'CORRUPT_STORAGE');
+      if (object(definition)) normalized.source = definition;
+      return normalized;
+    } catch { throw fail('CORRUPT_STORAGE'); }
   }
   function assertOpen(signal) {
     guard(signal);
@@ -213,8 +126,7 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web, 
     state.generation = generation;
   }
   async function execute(item, state, signal) {
-    const normalized = runtimeDefinition(item);
-    require(normalized.importedProtocol === item.protocol, 'SOURCE_INTEGRITY');
+    const normalized = await runtimeDefinition(item);
     const source = stringifyJSONValue(normalized.source);
     const spec = { installationId: item.installationId, protocol: normalized.protocol,
       source, contentHash: hash(source), version: '1.0.0',
@@ -233,11 +145,6 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web, 
     cleanup(item.installationId);
     item.actions = [...(current.capabilities?.source?.actions ?? [])];
     item.private = { ...item.private, ...owner.snapshotProfiles(profile(item.installationId, current.generation)) };
-    if (!item.enabled) {
-      state.controller.abort();
-      await host.uninstall(item.installationId);
-      state.generation = undefined;
-    }
   }
   async function release(id, generation) {
     try {
@@ -251,88 +158,13 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web, 
     require(!host.stats().cleanupIssues.some(issue => issue.installationId === id) &&
       host.cleanupPending(id) === 0, 'SOURCE_CLEANUP');
   }
-  async function restore(old) {
-    const id = old.installationId;
-    const state = stage(old);
-    try {
-      if (!old.enabled) {
-        if (live(id)) await host.uninstall(id);
-      } else {
-        // A failed trial keeps the old host session; a committed trial can be
-        // rolled back by the host, without importing a second repository.
-        const current = live(id);
-        const normalized = runtimeDefinition(old);
-        if (current?.state === 'ready' && current.contentHash === hash(stringifyJSONValue(normalized.source))) {
-          seed(id, current.generation, state);
-        } else {
-          if (current) await host.uninstall(id);
-          await execute(cloneJSONValue(old), state, lifetime.signal);
-        }
-      }
-      state.trial = false;
-      state.accepting = old.enabled;
-      await release(id, state.generation);
-    } catch {
-      state.trial = false; state.accepting = false; state.errorCode = 'SOURCE_CLEANUP';
-      throw fail('SOURCE_CLEANUP');
-    }
-  }
-  async function replace(item, old, signal) {
-    const id = item.installationId, state = stage(item);
-    const active = AbortSignal.any([signal, state.controller.signal]);
-    try {
-      await execute(item, state, active);
-      guard(signal);
-      await release(id, state.generation);
-      const next = new Map(records).set(id, item);
-      await persist(next);
-      records.set(id, item);
-      state.trial = false;
-      state.accepting = item.enabled;
-      return { source: publicRecord(item) };
-    } catch (error) {
-      if (lifetime.signal.aborted) throw error;
-      if (old) await restore(old);
-      else {
-        retire(id);
-        if (live(id)) await host.uninstall(id);
-        states.delete(id);
-        await release(id);
-      }
-      throw error;
-    }
-  }
   const ready = Promise.resolve().then(async () => {
     try {
       const saved = await disk?.load();
-      for (const [id, item] of saved ?? []) {
-        if (native) privateRecords.set(id, item.private);
-        else records.set(id, item);
-      }
+      for (const [id, item] of saved ?? []) privateRecords.set(id, item.private);
     } catch (error) {
       readFailure = fail(isCorruptStorage(error) ? 'CORRUPT_STORAGE' : 'STORAGE_ERROR');
       throw readFailure;
-    }
-    if (readFailure || native) return;
-    for (const saved of records.values()) {
-      guard(lifetime.signal);
-      const item = cloneJSONValue(saved);
-      const state = stage(item);
-      if (item.enabled === false) { state.trial = false; continue; }
-      try {
-        require(item.enabled === true, 'CORRUPT_STORAGE');
-        await execute(item, state, lifetime.signal);
-        await persist(new Map(records).set(item.installationId, item));
-        records.set(item.installationId, item);
-        state.trial = false; state.accepting = true;
-      } catch (error) {
-        state.errorCode = errorCode(error);
-        state.trial = false; state.accepting = false;
-        try { if (live(item.installationId)) await host.uninstall(item.installationId); }
-        catch { state.errorCode = 'SOURCE_CLEANUP'; }
-        try { await release(item.installationId); }
-        catch { state.errorCode = 'SOURCE_CLEANUP'; }
-      }
     }
   });
   ready.catch(() => {});
@@ -340,144 +172,84 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web, 
   function manage(signal, body) {
     return operations.run('library', async () => { await access(signal); return body(); });
   }
-  function validateNativeSnapshot(params) {
-    require(native, 'PERMISSION_DENIED');
-    require(Number.isSafeInteger(params.revision) && params.revision > 0 && Array.isArray(params.sources));
-    const next = new Map(), urls = new Set(), liveIds = new Set(host.list().map(item => item.installationId));
-    for (const item of params.sources) {
-      const order = isRawJSON(item?.order) ? Number(item.order.rawJSON) : item?.order;
-      require(object(item) && installationId(item.installationId) &&
-        Number.isSafeInteger(item.revision) && item.revision > 0 &&
-        ['name', 'sourceUrl', 'group', 'protocol', 'definition'].every(key => typeof item[key] === 'string') &&
-        item.sourceUrl.trim().length > 0 &&
-        item.sourceUrl === item.sourceUrl.trim() && Number.isFinite(order) &&
-        typeof item.enabled === 'boolean' && typeof item.enabledExplore === 'boolean');
-      require(!next.has(item.installationId) && !urls.has(item.sourceUrl), 'SOURCE_INTEGRITY');
-      require(['legado', 'qysg'].includes(item.protocol), 'UNSUPPORTED_PROTOCOL');
-      require(!externalInstallation(item.installationId), 'STALE_SOURCE');
-      require(!liveIds.has(item.installationId) || records.has(item.installationId) ||
-        states.has(item.installationId), 'STALE_SOURCE');
-      next.set(item.installationId, { ...Object.fromEntries(configurationKeys.map(key => [key, item[key]])), order });
-      urls.add(item.sourceUrl);
-    }
-    return next;
-  }
-  function nativeGuard(params, signal) {
-    assertOpen(signal);
-    require(params.revision === nativeRevision, 'STALE_SOURCE');
-  }
-  function nativeSourceGuard(item, signal) {
-    assertOpen(signal);
-    require(sameConfiguration(item, nativeConfiguration.get(item.installationId)), 'STALE_SOURCE');
-  }
-  async function applyNativeSource(item, old, signal) {
-    const id = item.installationId, previous = states.get(id), current = live(id);
-    if (sameConfiguration(item, old) && previous && !previous.trial && !previous.errorCode &&
-        (item.enabled ? previous.accepting && current?.state === 'ready' &&
-          current.generation === previous.generation : !current)) return;
-    const reuse = item.enabled && sameConfiguration(item, old, false) && !previous?.errorCode &&
-      current?.state === 'ready' && current.generation === previous?.generation;
-    const savedPrivate = item.private === undefined ? undefined : cloneJSONValue(item.private), state = stage(item);
-    try {
-      if (reuse) {
-        seed(id, current.generation, state);
-        item.actions = [...(current.capabilities?.source?.actions ?? [])];
-      } else if (item.enabled) {
-        await execute(item, state, AbortSignal.any([signal, state.controller.signal]));
-      } else if (current) {
-        await host.uninstall(id);
-        require(!live(id), 'SOURCE_CLEANUP');
-      }
-      await release(id, state.generation);
-      cleanup(id);
-      nativeSourceGuard(item, signal);
-      await persist();
-      state.trial = false; state.accepting = item.enabled;
-    } catch (error) {
+  async function refreshCatalog() {
+    if (!disk) return;
+    let next;
+    try { next = await disk.catalog(); }
+    catch (error) { throw fail(isCorruptStorage(error) ? 'CORRUPT_STORAGE' : 'STORAGE_ERROR'); }
+    for (const [id, item] of records) {
+      const current = next.get(id);
+      if (current && current.enabled === item.enabled && current.revision === item.revision) continue;
+      host.captureInitialization(id)?.();
       retire(id);
-      state.trial = false; state.errorCode = errorCode(error);
-      item.actions = []; item.private = savedPrivate;
-      try {
+      await operations.run(`library:${id}`, async () => {
         if (live(id)) await host.uninstall(id);
-        require(!live(id), 'SOURCE_CLEANUP');
-      } catch { state.errorCode = 'SOURCE_CLEANUP'; }
-      try { await release(id); cleanup(id); }
-      catch { state.errorCode = 'SOURCE_CLEANUP'; }
-      state.generation = undefined;
-      nativeSourceGuard(item, signal);
+        await release(id);
+        cleanup(id);
+        states.delete(id);
+      });
     }
-  }
-  async function applyNative(params, signal) {
-    await access(signal);
-    const next = validateNativeSnapshot(params);
-    require(params.revision >= nativeRevision, 'STALE_SOURCE');
-    nativeRevision = params.revision; nativeConfiguration = next;
-    // Interrupt the captured initialization before waiting for library management.
-    for (const id of states.keys()) {
-      if (sameConfiguration(records.get(id), next.get(id))) continue;
-      const stop = host.captureInitialization(id);
-      retire(id);
-      stop?.();
+    const removed = [...privateRecords.keys()].filter(id => !next.has(id));
+    for (const id of removed) {
+      await operations.run('library:storage', () => disk.removeInstallationState(id));
+      privateRecords.delete(id);
+      memoryReaderValues?.delete(id);
     }
-    return manage(signal, async () => {
-      nativeGuard(params, signal);
-      const old = new Map(records);
-      records.clear();
-      for (const [id, input] of next) {
-        const prior = old.get(id);
-        const privateState = prior ? prior.private : privateRecords.has(id) ? privateRecords.get(id) : emptyPrivate();
-        records.set(id, sameConfiguration(input, prior) ? prior : { ...input,
-          actions: sameConfiguration(input, prior, false) ? [...prior.actions] : [],
-          private: privateState === undefined ? undefined : cloneJSONValue(privateState) });
-      }
-      const removed = [];
-      for (const [id, state] of states) {
-        if (next.has(id)) continue;
-        retire(id);
-        try {
-          if (live(id)) await host.uninstall(id);
-          require(!live(id), 'SOURCE_CLEANUP');
-          await release(id);
-          cleanup(id);
-          removed.push(id);
-        } catch {
-          state.errorCode = 'SOURCE_CLEANUP';
-          try { await release(id); }
-          catch (releaseError) {
-            debug?.emit({
-              level: 'warn', cat: 'novel', sub: 'source.library', event: 'source.cleanup.release_error',
-              data: { installationId: id }, error: releaseError,
-            });
-          }
-        }
-        nativeGuard(params, signal);
-      }
-      for (const item of records.values()) {
-        nativeGuard(params, signal);
-        await applyNativeSource(item, old.get(item.installationId), signal);
-      }
-      nativeGuard(params, signal);
-      await persist(records, removed);
-      for (const id of removed) { states.delete(id); memoryReaderValues?.delete(id); }
-      require(![...states.values()].some(state => state.errorCode === 'SOURCE_CLEANUP'), 'SOURCE_CLEANUP');
-      return { revision: params.revision, sources: [...records.values()].map(publicRecord) };
-    });
+    for (const id of records.keys()) if (!next.has(id)) records.delete(id);
+    for (const [id, input] of next) {
+      const prior = records.get(id);
+      if (prior?.revision === input.revision && prior.enabled === input.enabled) {
+        Object.assign(prior, input);
+      } else records.set(id, { ...input, actions: [], private: privateRecords.get(id) ?? emptyPrivate() });
+    }
   }
   async function admitted(id, revision, signal) {
-    return manage(signal, () => {
-      const item = record(id, revision), state = states.get(id), current = live(id);
+    await manage(signal, refreshCatalog);
+    return operations.run(`library:${id}`, async () => {
+      await access(signal);
+      const item = record(id, revision);
       require(item.enabled, 'SOURCE_DISABLED');
+      require(!externalInstallation(id), 'STALE_SOURCE');
+      let state = states.get(id);
+      if (!state) {
+        state = stage(item);
+        try {
+          await operations.run('library:storage', () => disk?.ensureReader(id));
+          await execute(item, state, AbortSignal.any([state.controller.signal, lifetime.signal]));
+          require(records.get(id) === item && states.get(id) === state, 'STALE_SOURCE');
+          await release(id, state.generation);
+          await persist();
+          require(records.get(id) === item && states.get(id) === state && !state.controller.signal.aborted, 'STALE_SOURCE');
+          state.trial = false;
+          state.accepting = true;
+        } catch (error) {
+          retire(id);
+          state.trial = false;
+          const code = errorCode(error);
+          state.errorCode = ['INVALID_REQUEST', 'INVALID_RESPONSE', 'UNSUPPORTED_PROTOCOL', 'UNSUPPORTED_RULE', 'SOURCE_FAILURE'].includes(code)
+            ? 'CORRUPT_STORAGE' : code;
+          if (live(id)) await host.uninstall(id);
+          await release(id);
+          throw fail(state.errorCode);
+        }
+      }
+      const current = live(id);
       require(state?.accepting && current?.state === 'ready' &&
         state.generation === current.generation, state?.errorCode ?? 'STALE_SOURCE');
       return { item, state, generation: current.generation,
         signal: AbortSignal.any([state.controller.signal, lifetime.signal]) };
     });
   }
-  async function invoke(params, signal) {
-    const admittedCall = await admitted(params.installationId, params.revision, signal);
+  async function invoke(params, signal, admittedCall = undefined) {
+    admittedCall ??= await admitted(params.installationId, params.revision, signal);
     const { item, state, generation, signal: active } = admittedCall;
     const invocation = host.invoke({ installationId: item.installationId, generation,
-      siteId: 'source', operation: params.action, payload: params.payload }, { signal: active });
+      siteId: 'source', operation: params.action, payload: params.payload }, { signal: active }).catch(error => {
+      const code = errorCode(error);
+      if (['INVALID_REQUEST', 'UNSUPPORTED_RULE'].includes(code) || error?.code === 'SCRIPT_PROTOCOL_ERROR')
+        throw fail('CORRUPT_STORAGE');
+      throw error;
+    });
     invocation.catch(() => {});
     let onAbort;
     let value;
@@ -492,173 +264,9 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web, 
       state.accepting && live(item.installationId)?.generation === generation, 'STALE_SOURCE');
     return value ?? null;
   }
-  async function importEntries(params, signal) {
-    let input = params.text;
-    if (params.url !== undefined) {
-      const validateURL = value => {
-        let target;
-        try { target = new URL(value); } catch { throw new ScriptHostError('INVALID_ARGUMENT'); }
-        if (!['http:', 'https:'].includes(target.protocol))
-          throw new ScriptHostError('INVALID_ARGUMENT');
-        return target.href;
-      };
-      const url = validateURL(params.url);
-      const deadline = new AbortController();
-      const timer = setTimeout(() => deadline.abort(), 60_000);
-      timer.unref?.();
-      let response;
-      try {
-        response = await network({ url, validateURL,
-          options: { method: 'GET', encoding: null },
-          signal: AbortSignal.any([signal, deadline.signal]) });
-        guard(signal);
-        require(!deadline.signal.aborted, 'TIMEOUT');
-      } catch (error) {
-        guard(signal);
-        if (deadline.signal.aborted) throw fail('TIMEOUT');
-        throw error;
-      } finally { clearTimeout(timer); }
-      require(response.statusCode >= 200 && response.statusCode < 300, 'HTTP_ERROR');
-      const body = Buffer.from(response.body);
-      require(isUtf8(body), 'SOURCE_ENCODING');
-      input = body.toString('utf8');
-    }
-    require(typeof input === 'string' && input.trim().length > 0);
-    input = input.replace(/^\uFEFF/, '');
-    const entriesOf = parsed => {
-      if (Array.isArray(parsed)) return parsed;
-      if (object(parsed)) {
-        for (const key of ['sources', 'bookSources', 'data']) {
-          if (Array.isArray(parsed[key])) return parsed[key];
-        }
-      }
-      return [parsed];
-    };
-    try { return entriesOf(parseJSONText(input)); }
-    catch {
-      // HTML is a complete QYSG definition, not a line-delimited document.
-      if (input.trimStart().startsWith('<')) return [input];
-      const lines = input.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-      try { return lines.flatMap(line => entriesOf(parseJSONText(line))); }
-      catch { return [input]; }
-    }
-  }
-  function importCandidate(entry, params) {
-    const definition = typeof entry === 'string' ? entry : stringifyJSONValue(entry);
-    return build(definition, undefined, params.fileName, params.url);
-  }
   const methods = {
-    'library.apply': applyNative,
-    async 'library.list'(_params, signal) {
-      await access(signal);
-      return { sources: [...records.values()].map(publicRecord).sort((a, b) => a.order - b.order ||
-        a.name.localeCompare(b.name) || a.installationId.localeCompare(b.installationId)) };
-    },
-    async 'library.get'(params, signal) {
-      await access(signal);
-      const item = record(params.installationId);
-      return { source: publicRecord(item), definition: stringifyJSONValue(managedDefinition(item)) };
-    },
-    'library.previewImport': (params, signal) => operations.run(Symbol('preview'), async () => {
-      await access(signal);
-      const entries = await importEntries(params, signal), items = [], failures = [];
-      const existing = new Set([...records.values()].map(item => item.sourceUrl));
-      for (const [index, entry] of entries.entries()) {
-        guard(signal);
-        try {
-          const item = importCandidate(entry, params);
-          items.push({ index, name: item.name, sourceUrl: item.sourceUrl, group: item.group,
-            protocol: item.protocol, exists: existing.has(item.sourceUrl),
-            // Canonical metadata makes a later text import retain HTML's URL/file identity.
-            definition: stringifyJSONValue(managedDefinition(item)) });
-        } catch (error) {
-          failures.push({ index, name: String(object(entry) ? entry.bookSourceName ?? '' : params.fileName ?? ''),
-            code: errorCode(error) });
-        }
-      }
-      guard(signal);
-      return { items, failures };
-    }),
-    'library.import': (params, signal) => manage(signal, async () => {
-      const entries = await importEntries(params, signal);
-      const imported = [], failures = [];
-      for (const [index, entry] of entries.entries()) {
-        guard(signal);
-        const definition = typeof entry === 'string' ? entry : stringifyJSONValue(entry);
-        try {
-          const candidate = importCandidate(entry, params);
-          const old = [...records.values()].find(value => value.sourceUrl === candidate.sourceUrl);
-          const next = old ? build(definition, old, params.fileName) : candidate;
-          imported.push((await replace(next, old, signal)).source);
-        } catch (error) {
-          guard(signal);
-          failures.push({ index, name: String(object(entry) ? entry.bookSourceName ?? '' : params.fileName ?? ''),
-            code: errorCode(error) });
-        }
-      }
-      return { sources: imported, failures };
-    }),
-    'library.save': (params, signal) => manage(signal, () => {
-      const old = record(params.installationId, params.expectedRevision);
-      const item = build(params.definition, old);
-      require(![...records.values()].some(other => other.installationId !== item.installationId &&
-        other.sourceUrl === item.sourceUrl), 'SOURCE_INTEGRITY');
-      return replace(item, old, signal);
-    }),
-    'library.update': (params, signal) => manage(signal, async () => {
-      const old = record(params.installationId, params.expectedRevision);
-      const patch = Object.fromEntries(['name', 'group', 'enabled', 'enabledExplore', 'order']
-        .filter(key => Object.hasOwn(params.patch, key)).map(key => [key, params.patch[key]]));
-      const item = { ...cloneJSONValue(old), ...patch, revision: old.revision + 1 };
-      if (patch.enabled === true && (!old.enabled || !states.get(old.installationId)?.accepting)) {
-        return replace(item, old, signal);
-      }
-      const previous = states.get(old.installationId);
-      if (patch.enabled === false && old.enabled) retire(old.installationId);
-      try {
-        if (patch.enabled === false && old.enabled && live(old.installationId)) {
-          await host.uninstall(old.installationId);
-        }
-        guard(signal);
-        if (!item.enabled) await release(item.installationId);
-        const next = new Map(records).set(item.installationId, item);
-        await persist(next);
-        records.set(item.installationId, item);
-        if (!item.enabled) {
-          states.set(item.installationId, { controller: new AbortController(), accepting: false,
-            trial: false, generation: undefined });
-        } else if (previous) {
-          // Metadata changes keep the real runtime and its generation.
-          states.set(item.installationId, previous);
-        }
-        return { source: publicRecord(item) };
-      } catch (error) {
-        if (patch.enabled === false && old.enabled && !lifetime.signal.aborted) await restore(old);
-        throw error;
-      }
-    }),
-    'library.remove': (params, signal) => manage(signal, async () => {
-      const old = record(params.installationId, params.expectedRevision);
-      retire(old.installationId);
-      try {
-        if (live(old.installationId)) await host.uninstall(old.installationId);
-        guard(signal);
-        await release(old.installationId);
-        const next = new Map(records); next.delete(old.installationId);
-        await persist(next, [old.installationId]);
-        records.delete(old.installationId); states.delete(old.installationId);
-        memoryReaderValues?.delete(old.installationId);
-        return { removed: true };
-      } catch (error) {
-        if (!lifetime.signal.aborted) await restore(old);
-        throw error;
-      }
-    }),
-    async 'library.export'(params, signal) {
-      await access(signal);
-      return { text: stringifyJSONValue(params.installationIds.map(id => managedDefinition(record(id)))) };
-    },
     'library.exportCookies': (_params, signal) => manage(signal, async () => {
+      await refreshCatalog();
       const items = [];
       const emit = (id, sourceUrl, privateState) => {
         for (const [profileSuffix, entries] of privateState?.cookies ?? []) {
@@ -687,14 +295,10 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web, 
       for (const [id, item] of records) {
         emit(id, typeof item.sourceUrl === 'string' ? item.sourceUrl : '', item.private);
       }
-      if (native) {
-        for (const [id, privateState] of privateRecords) {
-          if (!records.has(id)) emit(id, '', privateState);
-        }
-      }
       return { items };
     }),
     'library.replaceCookies': (params, signal) => manage(signal, async () => {
+      await refreshCatalog();
       const byUrl = new Map();
       for (const item of records.values()) {
         if (typeof item.sourceUrl === 'string' && item.sourceUrl.length > 0) byUrl.set(item.sourceUrl, item);
@@ -763,11 +367,6 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web, 
         nextRecords.set(id, { ...item, private: mergePrivate(id, item.private) });
       }
       const basePrivate = new Map();
-      if (native) {
-        for (const [id, priv] of privateRecords) {
-          if (!nextRecords.has(id)) basePrivate.set(id, mergePrivate(id, priv));
-        }
-      }
       await persist(nextRecords, [], basePrivate);
       for (const [id, item] of records) {
         item.private = nextRecords.get(id).private;
@@ -784,7 +383,7 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web, 
     async 'library.image'(params, signal) {
       const call = await admitted(params.installationId, params.revision, signal);
       const value = await invoke({ ...params, action: 'image',
-        payload: { url: params.url, bookUrl: params.bookUrl, kind: params.kind } }, call.signal);
+        payload: { url: params.url, bookUrl: params.bookUrl, kind: params.kind } }, call.signal, call);
       let body = value?.body;
       if (typeof body === 'string') {
         const data = /^data:(image\/[A-Za-z0-9.+-]+);base64,([\s\S]*)$/.exec(body);
@@ -814,20 +413,9 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web, 
   };
   return {
     ready,
+    settingsChanged: (_change, signal = lifetime.signal) => manage(signal, refreshCatalog),
     methods,
-    interrupt(name, params) {
-      if (native) {
-        require(!['library.import', 'library.save', 'library.update', 'library.remove'].includes(name),
-          'PERMISSION_DENIED');
-        return;
-      }
-      if (!['library.remove', 'library.save'].includes(name) &&
-          !(name === 'library.update' && params.patch.enabled === false)) return;
-      const item = records.get(params.installationId);
-      if (!item || item.revision !== params.expectedRevision) return;
-      host.captureInitialization(item.installationId)?.();
-    },
-    owns: id => records.has(id) || states.has(id) || nativeConfiguration.has(id),
+    owns: id => records.has(id) || states.has(id),
     async readerValues(name, input, context) {
       const { installationId: id, generation, protocol, requestId } = context.scope;
       const state = states.get(id);
@@ -838,7 +426,10 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web, 
       const reading = name === 'reader.values.read';
       if (!reading) require(state.accepting && !state.trial && requestId > 0, 'PERMISSION_DENIED');
       if (disk) {
-        try { return reading ? await disk.readReader(id) : await disk.applyReader(id, input, signal); }
+        try {
+          return reading ? await disk.readReader(id)
+            : await operations.run('library:storage', () => disk.applyReader(id, input, signal));
+        }
         catch (error) {
           throw new ScriptHostError(error?.code === 'CANCELLED' ? 'CANCELLED'
             : isCorruptStorage(error) ? 'CORRUPT_STORAGE' : 'STORAGE_ERROR');
@@ -883,12 +474,12 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web, 
       require(state.generation === Number(match[2]) && (state.trial || state.accepting) &&
         !lifetime.signal.aborted, 'STALE_SOURCE');
       if (state.trial) return;
-      await operations.run('library', async () => {
+      await operations.run('library:storage', async () => {
         require(states.get(match[1]) === state && state.accepting && !lifetime.signal.aborted, 'STALE_SOURCE');
         const item = record(match[1]);
         const nextItem = { ...item, private: { ...item.private, ...owner.snapshotProfiles(prefix) } };
         const next = new Map(records).set(item.installationId, nextItem);
-        await persist(next);
+        await persistPrivate(next, [], privateRecords);
         // Keep admitted calls' record identity stable during private writes.
         item.private = nextItem.private;
       });
@@ -949,7 +540,7 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web, 
       await disk?.close();
       memoryReaderValues?.clear();
       states.clear(); images.clear(); imageBytes = 0;
-      if (native) { records.clear(); nativeConfiguration.clear(); privateRecords.clear(); }
+      records.clear(); privateRecords.clear();
       require(results.every(result => result.status === 'fulfilled'), 'SOURCE_CLEANUP');
     },
   };

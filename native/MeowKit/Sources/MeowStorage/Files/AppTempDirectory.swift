@@ -6,7 +6,7 @@ public struct AppTempDirectory: Sendable {
     public let rootURL: URL
 
     public init(dataRoot: URL) throws {
-        self.rootURL = try Self.configure(dataRoot: dataRoot)
+        self.rootURL = try Self.prepare(dataRoot: dataRoot)
     }
 
     private static func prepare(dataRoot: URL) throws -> URL {
@@ -22,22 +22,6 @@ public struct AppTempDirectory: Sendable {
         try mutable.setResourceValues(values)
         return root
     }
-    private static let lock = NSLock()
-    private static var configuredRoot: URL?
-
-    public static func configure(dataRoot: URL) throws -> URL {
-        let root = try prepare(dataRoot: dataRoot)
-        lock.withLock { configuredRoot = root }
-        return root
-    }
-
-    public static func rootURL() -> URL {
-        if let root = lock.withLock({ configuredRoot }) {
-            return root
-        }
-        return FileManager.default.temporaryDirectory.appendingPathComponent("meowfilm", isDirectory: true)
-    }
-
     public static func sanitizedFilename(_ raw: String, fallback: String = "export.txt") -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         var cleaned = trimmed

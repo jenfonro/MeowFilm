@@ -395,16 +395,16 @@ public sealed partial class RuntimeHttpClient : IRuntimeClient, IRuntimeImageCli
         string? debugOpId = null, string? debugTraceId = null, long debugStarted = 0)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        var effective = timeout ?? TimeSpan.FromSeconds(30);
+        if (effective != Timeout.InfiniteTimeSpan && effective <= TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(timeout));
         if (!TryBeginPending(cancellationToken, out var owner, out var deadline))
             throw new BridgeException("CLOSED");
         using (deadline)
         try
         {
-            // One rules batch may contain many independently budgeted calls.
-            // Its owner and connection tokens retire the exchange; Node applies
-            // each rule's execution budget without a shorter HTTP batch timer.
-            if (path != "/v1/source/rules.process")
-                deadline.CancelAfter(timeout ?? TimeSpan.FromSeconds(30));
+            if (effective != Timeout.InfiniteTimeSpan)
+                deadline.CancelAfter(effective);
             var requestId = Guid.NewGuid().ToString("D");
             var op = DebugLog.IsEnabled ? (debugOpId ?? DebugLog.Correlation?.OpId) : null;
             var trace = DebugLog.IsEnabled ? (debugTraceId ?? DebugLog.Correlation?.TraceId) : null;

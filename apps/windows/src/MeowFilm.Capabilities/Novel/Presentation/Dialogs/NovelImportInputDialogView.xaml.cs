@@ -28,6 +28,6 @@ public sealed partial class NovelImportInputDialogView : UserControl
             AutomationProperties.SetAutomationId(InputBox, automationId);
     }
 
-    internal void ShowError(string message) => Notices.Show(this, message);
+    internal void ShowError(string message) => MeowFilm.Desktop.NoticeOutlet.Post(this, message);
     internal void FocusInput() => InputBox.Focus(FocusState.Programmatic);
 }

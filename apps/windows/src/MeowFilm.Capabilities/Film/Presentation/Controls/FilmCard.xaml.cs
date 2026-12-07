@@ -25,11 +25,7 @@ public partial class FilmCard : UserControl
     public ICatalogCardDisplay? Item => DataContext as ICatalogCardDisplay;
     public string CardId => Item?.Id ?? "";
     public string CardTitle => Item?.Title ?? "";
-    public string PosterAddress => Item?.NovelBook is null ? Item?.Poster ?? "" : "";
-    public NovelBook? NovelBook => Item?.NovelBook;
-    public NovelSourceService? NovelSources => Item?.NovelSources;
-    public Visibility FilmPosterVisibility => Item?.NovelBook is null ? Visibility.Visible : Visibility.Collapsed;
-    public Visibility NovelPosterVisibility => Item?.NovelBook is not null ? Visibility.Visible : Visibility.Collapsed;
+    public string PosterAddress => Item?.Poster ?? "";
     public Visibility PlayMarkVisibility => Item?.ShowPlayMark == true ? Visibility.Visible : Visibility.Collapsed;
     public string CardScore => Item?.Score ?? "";
     public Visibility ScoreBadgeVisibility => Item?.HasScore == true ? Visibility.Visible : Visibility.Collapsed;
@@ -85,13 +81,7 @@ public partial class FilmCard : UserControl
                 AutomationProperties.SetName(HitButton, item.Title);
                 break;
             case nameof(ICatalogCardDisplay.Poster):
-                if (item.NovelBook is null) Poster.Address = item.Poster;
-                break;
-            case nameof(ICatalogCardDisplay.NovelBook) or nameof(ICatalogCardDisplay.NovelSources):
-                BookPoster.Sources = item.NovelSources;
-                BookPoster.Book = item.NovelBook;
-                Poster.Visibility = FilmPosterVisibility;
-                BookPoster.Visibility = NovelPosterVisibility;
+                Poster.Address = item.Poster;
                 break;
             case nameof(ICatalogCardDisplay.Score):
                 ScoreText.Text = item.Score;

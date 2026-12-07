@@ -18,7 +18,7 @@ public final class NovelWebViewController: PageViewController, WKNavigationDeleg
     private var resourceURL: String?
     private var loading: Task<Void, Never>?
     private var finished = false
-    private var submission: UUID?
+    private var submitting = false
     private var baseline: [NovelWebCookie] = []
     private var cancelDialog: (() -> Void)?
     private var url: URL?
@@ -60,23 +60,8 @@ public final class NovelWebViewController: PageViewController, WKNavigationDeleg
         }
     }
     private func resolvePresenter(from presenter: UIViewController) async throws -> UIViewController {
-        for _ in 0..<40 {
-            try Task.checkCancellation()
-            guard !finished else { throw CancellationError() }
-            var current = presenter
-            while let child = current.presentedViewController {
-                if child.isBeingDismissed { break }
-                current = child
-            }
-            let transitioning = current.isBeingPresented || current.isBeingDismissed ||
-                (current.presentedViewController?.isBeingDismissed == true)
-            let blockedByAlert = current is UIAlertController
-            if !transitioning, !blockedByAlert, current.presentedViewController == nil,
-               current.viewIfLoaded?.window != nil {
-                return current
-            }
-            try await Task.sleep(nanoseconds: 50_000_000)
-        }
+        try Task.checkCancellation()
+        guard !finished else { throw CancellationError() }
         var host = presenter
         while let child = host.presentedViewController, !child.isBeingDismissed {
             host = child
@@ -236,11 +221,7 @@ public final class NovelWebViewController: PageViewController, WKNavigationDeleg
             do {
                 try Task.checkCancellation()
                 if !explicit, delay > 0 { try await Task.sleep(for: .seconds(delay)) }
-                while !finished {
-                    if try await collect(explicit: explicit) { return }
-                    if explicit { return }
-                    try await Task.sleep(nanoseconds: 300_000_000)
-                }
+                _ = try await collect(explicit: explicit)
             } catch { if !Task.isCancelled { finish(.failure(error)) } }
         }
     }
@@ -336,9 +317,9 @@ public final class NovelWebViewController: PageViewController, WKNavigationDeleg
         }
     }
     private func returnValue(_ value: RuntimeValue, at url: URL) async throws -> Bool {
-        guard !finished, submission == nil else { return false }
-        let token = UUID(); submission = token
-        defer { if submission == token { submission = nil } }
+        guard !finished, !submitting else { return false }
+        submitting = true
+        defer { submitting = false }
         guard let webView else { throw CancellationError() }
         let cookies: [HTTPCookie] = await withCheckedContinuation { continuation in
             webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { continuation.resume(returning: $0) }

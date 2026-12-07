@@ -3,7 +3,6 @@
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
  xmlns:desktop="using:MeowFilm.Desktop">
  <StackPanel Spacing="10">
-  <desktop:NoticeStack x:Name="Notices"/>
   <desktop:WrapPanel>
    <Button Content="复制规则" Style="{StaticResource MeowFilm.QuietButton}" Margin="0,0,10,4" Padding="12,7"
            AutomationProperties.Name="复制规则" Click="Copy_Click"/>

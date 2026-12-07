@@ -221,7 +221,7 @@ internal sealed class HistoryDomainController : ICatalogBrowseController
                 string sub = sourceNames.GetValueOrDefault(entry.Book.InstallationId) is { Length: > 0 } sn
                     ? sn
                     : entry.Book.Author;
-                return (ICatalogCardDisplay)new HistoryNovelCardItem(novel.Sources, entry, badge, sub);
+                return (ICatalogCardDisplay)new HistoryNovelCardItem(entry, badge, sub);
             })
             .ToArray();
 
@@ -232,7 +232,7 @@ internal sealed class HistoryDomainController : ICatalogBrowseController
                 string sub = sourceNames.GetValueOrDefault(entry.Book.InstallationId) is { Length: > 0 } sn
                     ? sn
                     : entry.Book.Author;
-                return (ICatalogCardDisplay)new HistoryNovelCardItem(novel.Sources, entry, badge, sub);
+                return (ICatalogCardDisplay)new HistoryNovelCardItem(entry, badge, sub);
             })
             .ToArray();
 

@@ -8,6 +8,7 @@ using MeowFilm.Core.Debug;
 using MeowFilm.Core.Media;
 using MeowFilm.Core.Runtime;
 using MeowFilm.Desktop;
+using MeowFilm.Desktop.Artwork;
 using MeowFilm.Media;
 using MeowFilm.SystemMedia;
 using System.IO;
@@ -82,7 +83,27 @@ internal static class Program
                 pendingSources = null;
                 pendingMetadata = null;
                 var novelCapability = new NovelCapability(runtime, dataStorage, effectivePaths.Temp);
-                novelCapability.Sources.AttachArtworkDiskStore(artworkDiskStore);
+                artwork.RegisterTrustedPrefix("/novel-cover/", async (address, token) =>
+                {
+                    try
+                    {
+                        return await novelCapability.Sources.LoadCoverBytesAsync(address, token).ConfigureAwait(false)
+                            ?? throw new ArtworkException("ARTWORK_EMPTY");
+                    }
+                    catch (BridgeException error)
+                    {
+                        throw new ArtworkException(error.Code switch
+                        {
+                            "INVALID_REQUEST" => "ARTWORK_ADDRESS",
+                            "RESOURCE_LIMIT" => "ARTWORK_LIMIT",
+                            "INVALID_RESPONSE" or "UPSTREAM_FORMAT" => "ARTWORK_FORMAT",
+                            "CLOSED" => "ARTWORK_CLOSED",
+                            "TIMEOUT" => "ARTWORK_TIMEOUT",
+                            "PERMISSION_DENIED" => "ARTWORK_DENIED",
+                            _ => "ARTWORK_NETWORK"
+                        });
+                    }
+                });
                 capabilities.Add(novelCapability);
             },
             launch => new NativeApplication(launch),
@@ -201,10 +222,6 @@ internal static class Program
                 var music = capabilities.OfType<MusicCapability>().Single();
                 var film = capabilities.OfType<FilmCapability>().Single();
                 var novel = capabilities.OfType<NovelCapability>().Single();
-                cachePreferences.RegisterDomainMemoryCacheClear(() =>
-                {
-                    novel.Sources.ClearCoverCache();
-                });
                 return new AppSettingsTransfer(
                     database,
                     appearance,

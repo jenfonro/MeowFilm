@@ -13,42 +13,48 @@ public struct NovelWebRequest: Equatable, Sendable {
     }
 }
 
-/// The runtime owns validity and Cookie writeback. This owner polls only while
-/// a real source call is active, and withdraws UI when its pending ID disappears.
+/// The runtime owns validity and Cookie writeback. Observation lives only while
+/// a source operation can require a native Web interaction.
 @MainActor
 public final class NovelWebBroker {
     public var present: ((NovelWebRequest) async throws -> RuntimeValue)?
     public var onError: ((String) -> Void)?
     private let runtime: NovelRuntime
-    private var polling: Task<Void, Never>?
+    private var observation: Task<Void, Never>?
+    private var events: RuntimeHTTPEvents?
+    private let sessionID = UUID()
     private var interaction: Task<Void, Never>?
     private var current: String?
     private var valid: Set<String> = []
     private var running: [UUID: Task<Void, Never>] = [:]
     private var closed = false
     private var started = false
+    private var suspended = false
     public init(runtime: NovelRuntime) { self.runtime = runtime }
     public func start() async {
         guard !started, !closed else { return }; started = true
         await runtime.setActivityHandler { [weak self] active in
             Task { @MainActor [weak self] in
-                if active { self?.activate() }
+                if active { self?.activate() } else { self?.stopObservation() }
             }
         }
         if await runtime.hasActiveCalls() { activate() }
     }
     private func activate() {
-        guard polling == nil, !closed else { return }
-        polling = Task { [weak self] in
+        guard observation == nil, !closed, !suspended else { return }
+        observation = Task { [weak self] in
             guard let self else { return }
-            var failed = false
             defer {
-                polling = nil
-                if !failed { Task { [weak self, runtime] in if await runtime.hasActiveCalls() { self?.activate() } } }
+                observation = nil
+                if Task.isCancelled, !suspended, !closed { Task { [weak self, runtime] in
+                    if await runtime.hasActiveCalls() { self?.activate() }
+                } }
             }
             do {
-                while !closed, !Task.isCancelled, await runtime.hasActiveCalls() {
-                    let result = try await runtime.call("web.pending", .object([:]))
+                let stream = try await runtime.events(sessionID: sessionID)
+                if Task.isCancelled { await stream.cancel(); return }
+                events = stream
+                for try await result in stream {
                     try Task.checkCancellation()
                     guard let values = result["requests"].array else { throw NovelError.invalidResponse }
                     let requests = try values.map(NovelWebRequest.parse)
@@ -58,19 +64,24 @@ public final class NovelWebBroker {
                         if let present { begin(next, using: present) }
                         else { cancelPending(next) }
                     }
-                    try await Task.sleep(nanoseconds: 200_000_000)
                 }
                 valid.removeAll(); interaction?.cancel()
             } catch is CancellationError { }
-            catch { failed = true; if !closed { valid.removeAll(); interaction?.cancel(); onError?(error.localizedDescription) } }
+            catch {
+                if !closed, !Task.isCancelled {
+                    suspended = true
+                    valid.removeAll(); interaction?.cancel(); onError?(error.localizedDescription)
+                }
+            }
+            if let events { await events.cancel(); self.events = nil }
         }
     }
     private func cancelPending(_ request: NovelWebRequest) {
-        let token = UUID(); current = request.id
+        let taskID = UUID(); current = request.id
         let task = Task { [weak self] in
             guard let self else { return }
             defer {
-                running[token] = nil
+                running[taskID] = nil
                 if current == request.id { current = nil }
             }
             let fields: RuntimeObject = ["id": .string(request.id), "cancelled": .bool(true)]
@@ -79,14 +90,14 @@ public final class NovelWebBroker {
                !closed, valid.contains(request.id),
                (error as? RuntimeHTTPError) != .remote("STALE_SOURCE") { onError?(error.localizedDescription) }
         }
-        running[token] = task
+        running[taskID] = task
     }
     private func begin(_ request: NovelWebRequest, using present: @escaping (NovelWebRequest) async throws -> RuntimeValue) {
-        let token = UUID(); current = request.id
+        let taskID = UUID(); current = request.id
         interaction = Task { [weak self] in
             guard let self else { return }
             defer {
-                running[token] = nil
+                running[taskID] = nil
                 if current == request.id { current = nil; interaction = nil }
             }
             let fields: RuntimeObject
@@ -109,15 +120,29 @@ public final class NovelWebBroker {
                !closed, valid.contains(request.id),
                (error as? RuntimeHTTPError) != .remote("STALE_SOURCE") { onError?(error.localizedDescription) }
         }
-        running[token] = interaction
+        running[taskID] = interaction
     }
-    public func suspend() { interaction?.cancel() }
+    public func suspend() {
+        suspended = true
+        stopObservation()
+    }
+    private func stopObservation() {
+        observation?.cancel(); interaction?.cancel(); valid.removeAll()
+    }
+    public func resume() {
+        guard !closed else { return }
+        suspended = false
+        Task { [weak self, runtime] in
+            if await runtime.hasActiveCalls() { self?.activate() }
+        }
+    }
     public func close() async {
         guard !closed else { return }; closed = true
         await runtime.setActivityHandler(nil)
-        polling?.cancel(); interaction?.cancel(); valid.removeAll()
-        await polling?.value
+        suspend()
+        if let events { await events.cancel() }
+        await observation?.value
         for task in Array(running.values) { await task.value }
-        polling = nil; interaction = nil; running.removeAll(); present = nil
+        observation = nil; events = nil; interaction = nil; running.removeAll(); present = nil
     }
 }

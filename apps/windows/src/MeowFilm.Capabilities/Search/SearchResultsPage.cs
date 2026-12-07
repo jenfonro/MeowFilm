@@ -228,14 +228,15 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
     }
     private CancellationToken BeginNovel(CancellationToken token)
     {
-        novelPresentation = CancellationTokenSource.CreateLinkedTokenSource(token);
+        token.ThrowIfCancellationRequested();
+        novelPresentation = new CancellationTokenSource();
         return novelPresentation.Token;
     }
     private void RetireNovel()
     {
         var previous = novelPresentation; novelPresentation = null;
         previous?.Cancel(); previous?.Dispose();
-        // Retire admission and in-flight pages, not the retained results or cursors.
+        // Stop further admission and the UI waiter; dispatched runtime calls finish normally.
         novel?.Search.Cancel();
     }
     private bool IsCurrentNovel(SearchPresentation? operation, string word, CancellationToken token) =>
@@ -350,7 +351,7 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
     }
     private void RememberScroll()
     {
-        if (tab == "novel") { novelScroll = view.NovelScroll.VerticalOffset; return; }
+        if (tab == "novel") { novelScroll = (view.NovelScroll?.VerticalOffset ?? 0); return; }
         if (tab != "film") return;
         if (raw) rawScroll = view.FilmScroll?.VerticalOffset ?? 0; else aggregateScroll = view.FilmScroll?.VerticalOffset ?? 0;
     }
@@ -358,9 +359,9 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
     {
         if (!active || tab is not ("film" or "novel")) return;
         if (tab == "film") view.RestoreFilmScroll(raw ? rawScroll : aggregateScroll);
-        else if (Math.Abs(view.NovelScroll.VerticalOffset - novelScroll) >= .5)
+        else if (Math.Abs((view.NovelScroll?.VerticalOffset ?? 0) - novelScroll) >= .5)
         {
-            view.NovelScroll.ChangeView(null, novelScroll, null, true);
+            view.NovelScroll?.ChangeView(null, novelScroll, null, true);
         }
     }
     private void Changed([CallerMemberName] string? name = null) => PropertyChanged?.Invoke(this, new(name));

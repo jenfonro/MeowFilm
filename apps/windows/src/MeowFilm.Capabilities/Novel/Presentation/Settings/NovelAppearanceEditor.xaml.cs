@@ -13,6 +13,7 @@ public sealed partial class NovelAppearanceEditor : UserControl
     private readonly Dictionary<string, TextBox> fields = [];
     private readonly Dictionary<string, string> initialText = [];
     private readonly string initialFont;
+    private byte[]? backgroundImage;
     private bool initializing = true;
     private bool modeChanged, conversionChanged, themeChanged;
 
@@ -40,7 +41,8 @@ public sealed partial class NovelAppearanceEditor : UserControl
         Register("自动阅读速度（1–10）", AutoSpeedBox, display.AutoSpeed.ToString(CultureInfo.CurrentCulture));
         Register("背景颜色", BackgroundBox, display.Background);
         Register("文字颜色", ForegroundBox, display.Foreground);
-        Register("背景图片", BackgroundImageBox, display.BackgroundImage);
+        backgroundImage = display.BackgroundImage;
+        Loaded += async (_, _) => await PresentBackgroundAsync();
         initializing = false;
     }
 
@@ -77,14 +79,28 @@ public sealed partial class NovelAppearanceEditor : UserControl
         try
         {
             string? path = await NovelPresentation.OpenFileAsync(this, ".png", ".jpg", ".jpeg", ".bmp", ".webp", "*");
-            if (path is not null && IsLoaded) BackgroundImageBox.Text = path;
+            if (path is not null) { backgroundImage = await File.ReadAllBytesAsync(path); await PresentBackgroundAsync(); }
         }
-        catch { if (IsLoaded) Notices.Show(this, "背景图片选择失败，请重试"); }
+        catch { if (IsLoaded) MeowFilm.Desktop.NoticeOutlet.Post(this, "背景图片选择失败，请重试"); }
     }
 
-    private void RemoveBackground_Click(object sender, RoutedEventArgs e) => BackgroundImageBox.Text = "";
+    private void RemoveBackground_Click(object sender, RoutedEventArgs e)
+    { backgroundImage = null; BackgroundPreview.Source = null; }
 
-    internal void ShowError(string message) => Notices.Show(this, message);
+    private async Task PresentBackgroundAsync()
+    {
+        if (backgroundImage is not { } bytes) { BackgroundPreview.Source = null; return; }
+        using var stream = new Windows.Storage.Streams.InMemoryRandomAccessStream();
+        using (var writer = new Windows.Storage.Streams.DataWriter(stream.GetOutputStreamAt(0)))
+        { writer.WriteBytes(bytes); await writer.StoreAsync(); }
+        stream.Seek(0);
+        var bitmap = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage();
+        await bitmap.SetSourceAsync(stream);
+        if (ReferenceEquals(bytes, backgroundImage)) BackgroundPreview.Source = bitmap;
+    }
+
+
+    internal void ShowError(string message) => MeowFilm.Desktop.NoticeOutlet.Post(this, message);
 
     internal NovelAppearance Read()
     {
@@ -126,7 +142,7 @@ public sealed partial class NovelAppearanceEditor : UserControl
             Theme = themeChanged ? ThemeBox.SelectedIndex : initial.Theme,
             Background = ReadColor("背景颜色", initial.Background),
             Foreground = ReadColor("文字颜色", initial.Foreground),
-            BackgroundImage = BackgroundImageBox.Text
+            BackgroundImage = backgroundImage
         };
     }
 }

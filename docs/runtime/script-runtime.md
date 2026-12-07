@@ -45,7 +45,7 @@ packages/netease-token/、apps/runtime/modules/netease-token.mjs
 
 iOS 与 Windows 的正式 App entry 在同一 HTTP 会话中按 `music,cat,source,pan,tmdb,douban,film,netease,music-platform` 顺序装配九模块。film 在构造时接收 cat／source／pan／tmdb／douban 窄端口；随后追加[网易实时 token 模块](netease-token.md)与借用其能力的[音乐平台模块](music-platform.md)。film 持有智能播放会话、业务缓存及新增本地播放资料；原生收藏、客户端规则与图片缓存仍由原 owner 管理。Windows launcher、HTTP 消费者和原生引擎包装见[平台接入](../windows/app-runtime.md)与[打包](../windows/runtime-packaging.md)。通用运行器不保留旧 wire 或旧引擎。模块装配不等于原生导航／搜索交接、实际媒体输出或设备验证已完成；搜索交接规则只见[共同契约](../common/film/search.md)，不据此声明 Android 已接入。
 
-普通设置由 `configurationOwner: 'native' | 'runtime'` 明确写入所有权，模块经显式注入的 `openDatabase` 直接读取 SQLite，设置保存与执行分别结算；共同边界见[共享 SQLite](../common/settings-storage.md)，变更通知见 [Runtime HTTP](runtime-bridge.md#设置变更通知)。独立入口使用 runtime 所有权和 standalone schema；iOS 书源单独保留 `sourceConfigurationOwner: 'runtime'`。
+普通设置由 `configurationOwner: 'native' | 'runtime'` 明确写入所有权，模块经显式注入的 `openDatabase` 直接读取 SQLite，设置保存与执行分别结算；共同边界见[共享 SQLite](../common/settings-storage.md)，变更通知见 [Runtime HTTP](runtime-bridge.md#设置变更通知)。独立入口使用 runtime 所有权和 standalone schema。双端书源配置统一由原生 owner 写入共享 SQLite `novel_sources`／`novel_source_definition_nodes`，运行器直读并按源懒解码。
 
 ## 三类执行所有者与轻隔离拓扑
 

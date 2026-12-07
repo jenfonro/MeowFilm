@@ -114,6 +114,10 @@ final class MeowfilmRootContainerViewController: PageViewController, PageNoticeH
         view.setNeedsLayout()
     }
 
+    func removeNoticeBanner() {
+        noticeBanner.removeFromSuperview()
+    }
+
     func installNoticeBanner(in window: UIWindow) {
         guard noticeBanner.window !== window else { return }
         noticeBanner.translatesAutoresizingMaskIntoConstraints = false
@@ -254,6 +258,7 @@ final class MeowfilmRootContainerViewController: PageViewController, PageNoticeH
         view.addSubview(sidebar)
         sidebar.pinEdges(to: view)
         self.sidebar = sidebar
+        view.layoutIfNeeded()
         sidebar.show()
     }
 

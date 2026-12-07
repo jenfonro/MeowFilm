@@ -26,13 +26,15 @@ public sealed partial class ShellWindow : DesktopWindow
     private readonly UserDataResetDialog _resetDialog = new();
     private ShellDebugAdapter? _debugAdapter;
     private NativeCaption? _nativeCaption;
+    internal Artwork.ArtworkService? ArtworkLoader { get; }
     private bool _loaded, _isClosing, _isClosed;
 
     public ShellWindow(IReadOnlyList<IDesktopModule> modules, IReadOnlyList<IDesktopPage> pages,
         Func<Task> shutdown,
         IDesktopAppearance? appearance = null, IDesktopClosePreferences? closePreferences = null,
         IDesktopMediaControlSettings? mediaControls = null, Func<Task>? resetUserData = null,
-        IDesktopDataManagement? dataManagement = null, IDesktopCachePreferences? cachePreferences = null)
+        IDesktopDataManagement? dataManagement = null, IDesktopCachePreferences? cachePreferences = null,
+        Artwork.ArtworkService? artwork = null)
     {
         ArgumentNullException.ThrowIfNull(modules);
         ArgumentNullException.ThrowIfNull(pages);
@@ -50,6 +52,7 @@ public sealed partial class ShellWindow : DesktopWindow
             throw new ArgumentException("Pages must have distinct, non-empty identities.", nameof(pages));
         _pages = pages.Select(page => new ShellPageSession(page)).ToArray();
         _resetUserData = resetUserData;
+        ArtworkLoader = artwork;
         MediaControls = mediaControls;
         CachePreferences = cachePreferences;
         InitializeComponent();
@@ -61,7 +64,11 @@ public sealed partial class ShellWindow : DesktopWindow
         _search = new ShellSearchCoordinator(SearchBox, SearchTargetPicker, SearchInput, SearchDivider, () => _currentPage, () => _modules.ActiveRequest);
         _closeCoordinator = new ShellCloseCoordinator(this, shutdown, closePreferences);
         SessionEnding += (_, _) => PrepareForSessionEnding();
+        Root.Loading += (_, _) => RegisterArtwork();
         Root.Loaded += OnLoaded;
+        VisibilityChanged += (_, _) => ApplyPresentationVisibility();
+        WindowStateChanged += (_, _) => ApplyPresentationVisibility();
+        Root.Unloaded += (_, _) => ApplyPresentationVisibility();
         PresentationSurface.Clip = _presentationClip;
         Root.AddHandler(UIElement.PreviewKeyDownEvent, new KeyEventHandler((_, e) => _input.OnPreviewKeyDown(e)), true);
         Root.AddHandler(UIElement.PreviewKeyUpEvent, new KeyEventHandler((_, e) => _input.OnPreviewKeyUp(e)), true);
@@ -76,7 +83,7 @@ public sealed partial class ShellWindow : DesktopWindow
             [WindowCaptionButtons, PlayerDetailBackButton, ModalHost, NotificationOverlay]);
         _closeCoordinator.InitializeTrayIcon();
         ModalHost.Attach(this);
-        ModalHost.OpenStateChanged += (_, _) => _nativeCaption?.RefreshImmediate();
+        ModalHost.OpenStateChanged += (_, _) => { _nativeCaption?.RefreshImmediate(); ApplyPresentationVisibility(); };
         Activated += (_, _) => UpdateCaption();
         Root.ActualThemeChanged += (_, _) => UpdateCaption();
         InitializeGeneralSettings(appearance, closePreferences, dataManagement, cachePreferences);
@@ -191,7 +198,7 @@ public sealed partial class ShellWindow : DesktopWindow
 
     internal void MarkClosingForRelease()
     {
-        _isClosing = true; _state.IsInteractive = false;
+        _isClosing = true; ApplyPresentationVisibility(); _state.IsInteractive = false;
         RetireHeaderPresentation(); CancelActive(); CancelPageActivation();
     }
 
@@ -204,9 +211,12 @@ public sealed partial class ShellWindow : DesktopWindow
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
+        RegisterArtwork();
         Bindings.Update();
         if (_loaded || _isClosing) return;
         _loaded = true;
+        if (Root.XamlRoot is { } root) root.Changed += (_, _) => ApplyPresentationVisibility();
+        ApplyPresentationVisibility();
         RunUiAction(() => _modules.ActivateAsync(CurrentSession ?? Sessions[0]));
     }
 
@@ -246,7 +256,35 @@ public sealed partial class ShellWindow : DesktopWindow
         _sidebar.RestoreSelection();
         _modules.UpdateNavigationRetention();
         _nativeCaption?.Refresh();
+        ApplyPresentationVisibility();
         PresentationChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void RegisterArtwork()
+    {
+        if (Root.XamlRoot is { } root && ArtworkLoader is { } loader)
+            Artwork.WindowArtworkRegistry.Register(root, loader);
+    }
+
+    private void ApplyPresentationVisibility()
+    {
+        bool visible = _loaded && !_isClosing && Root.IsLoaded && IsVisible &&
+            WindowState != DesktopWindowState.Minimized && Root.XamlRoot?.IsHostVisible == true;
+        bool contentVisible = visible && !IsAnyModalOpen && !_playerDetailOpen && !_queueOpen;
+        foreach (var session in Sessions.Where(session => session.Mounted))
+        {
+            bool selected = ReferenceEquals(session, CurrentSession) && _currentPage is null;
+            if (session.MainHost.Content is FrameworkElement main)
+                DesktopPresentation.SetIsVisible(main, contentVisible && selected && !session.IsSettingsOpen);
+            if (session.SettingsHost.Content is FrameworkElement settings)
+                DesktopPresentation.SetIsVisible(settings, contentVisible && selected && session.IsSettingsOpen && !_generalSettingsOpen);
+        }
+        foreach (var page in _pages)
+            DesktopPresentation.SetIsVisible(page.Page.View, contentVisible && ReferenceEquals(page, _currentPage));
+        if (PlayerDetailHost.Content is FrameworkElement detail)
+            DesktopPresentation.SetIsVisible(detail, visible && !IsAnyModalOpen && _playerDetailOpen && !_queueOpen);
+        if (QueueHost.Content is FrameworkElement queue)
+            DesktopPresentation.SetIsVisible(queue, visible && !IsAnyModalOpen && _queueOpen);
     }
 
     internal void SetStatus(string message = "", bool busy = false, bool error = false, bool retry = false)
@@ -319,7 +357,7 @@ public sealed partial class ShellWindow : DesktopWindow
             (_resetDialog.IsOpen && !_closeCoordinator.IsSessionEnding)) return;
         if (_closeCoordinator.IsSessionEnding) DismissSystemModal(_resetDialog, restoreFocus: false);
         _closeCoordinator.DismissCloseChoice(restoreFocus: false);
-        _isClosing = true; _state.IsInteractive = false; _modules.RetryPlan = null;
+        _isClosing = true; ApplyPresentationVisibility(); _state.IsInteractive = false; _modules.RetryPlan = null;
         RetireHeaderPresentation(); CancelActive(); CancelPageActivation();
         _modules.CancelAllRequests();
         if (_closeCoordinator.IsSessionEnding)

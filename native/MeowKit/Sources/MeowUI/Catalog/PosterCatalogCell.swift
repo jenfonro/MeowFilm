@@ -287,7 +287,7 @@ public final class PosterCatalogCell: UICollectionViewCell, PageThemeable, Debug
     }
 
     /// Detaches only the local UI task without cancelling upstream image downloads.
-    public func cancelPendingLoad() {
+    private func cancelPendingLoad() {
         lastLoadFailed = false
         pendingLoad?.cancel()
         pendingLoad = nil

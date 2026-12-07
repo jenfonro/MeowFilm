@@ -77,7 +77,7 @@
         <ToggleButton Tag="{x:Bind}" IsChecked="{x:Bind IsSelected}" Style="{StaticResource Player.FmChoiceBase}"
          MinHeight="64" Margin="0,0,0,10" Padding="12" FontSize="16"
          AutomationProperties.Name="{x:Bind Name}" AutomationProperties.ItemStatus="{x:Bind ItemStatus}"
-         Click="Choice_Click">
+         Loaded="Choice_Loaded" Unloaded="Choice_Unloaded" Click="Choice_Click">
          <TextBlock Text="{x:Bind Name}" FontSize="16" Foreground="{ThemeResource Fm.Brush.FgNormal}" TextAlignment="Center" TextWrapping="Wrap"/>
         </ToggleButton>
        </DataTemplate>
@@ -96,7 +96,7 @@
          <ToggleButton Tag="{x:Bind}" IsChecked="{x:Bind IsSelected}" Style="{StaticResource Player.FmSceneChoice}"
           MinHeight="84" Margin="2" Padding="2,10,2,10" FontSize="12"
           AutomationProperties.Name="{x:Bind Name}" AutomationProperties.ItemStatus="{x:Bind ItemStatus}"
-          Click="Choice_Click">
+          Loaded="Choice_Loaded" Unloaded="Choice_Unloaded" Click="Choice_Click">
           <StackPanel Spacing="10">
            <local:MusicPlaybackIcon Key="{x:Bind IconKey}" Width="25" Height="25" HorizontalAlignment="Center" Foreground="{ThemeResource Fm.Brush.FgNormal}"/>
            <TextBlock Text="{x:Bind Name}" FontSize="12" Foreground="{ThemeResource Fm.Brush.FgNormal}" TextAlignment="Center" TextWrapping="Wrap"/>

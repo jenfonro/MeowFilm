@@ -2,33 +2,6 @@
 import UIKit
 import MeowDebug
 
-/// Reader's management glyphs, drawn natively rather than substituted with unrelated symbols.
-@MainActor
-public enum ManagementIcon {
-    public static let save: UIImage = image { context in
-        context.move(to: .init(x: 5, y: 4)); for point in [CGPoint(x: 17, y: 4), .init(x: 19, y: 6), .init(x: 19, y: 20), .init(x: 5, y: 20), .init(x: 5, y: 4)] { context.addLine(to: point) }
-        context.move(to: .init(x: 8, y: 4)); for point in [CGPoint(x: 8, y: 10), .init(x: 16, y: 10), .init(x: 16, y: 4)] { context.addLine(to: point) }
-        context.move(to: .init(x: 8, y: 20)); for point in [CGPoint(x: 8, y: 14), .init(x: 16, y: 14), .init(x: 16, y: 20)] { context.addLine(to: point) }; context.strokePath()
-    }
-    public static let more: UIImage = image { context in
-        for y in [5, 12, 19] { context.fillEllipse(in: .init(x: 10.6, y: CGFloat(y) - 1.4, width: 2.8, height: 2.8)) }
-    }
-    public static let group: UIImage = image { context in
-        context.move(to: .init(x: 4, y: 5.5)); for point in [CGPoint(x: 10, y: 5.5), .init(x: 11.8, y: 7.5), .init(x: 20, y: 7.5), .init(x: 20, y: 20), .init(x: 4, y: 20), .init(x: 4, y: 5.5)] { context.addLine(to: point) }
-        for (y, end) in [(12, 16), (16, 13)] { context.move(to: .init(x: 8, y: CGFloat(y))); context.addLine(to: .init(x: CGFloat(end), y: CGFloat(y))) }; context.strokePath()
-    }
-    public static let sort: UIImage = image { _ in
-        ("AŽ" as NSString).draw(at: .init(x: 1, y: 2), withAttributes: [.font: UIFont.systemFont(ofSize: 17, weight: .regular), .foregroundColor: UIColor.black])
-    }
-    private static func image(_ draw: (CGContext) -> Void) -> UIImage {
-        UIGraphicsImageRenderer(size: .init(width: 20, height: 20)).image { renderer in
-            let context = renderer.cgContext; context.scaleBy(x: 20 / 24, y: 20 / 24)
-            context.setStrokeColor(UIColor.black.cgColor); context.setFillColor(UIColor.black.cgColor)
-            context.setLineWidth(1.8); context.setLineCap(.round); context.setLineJoin(.round); draw(context)
-        }.withRenderingMode(.alwaysTemplate)
-    }
-}
-
 /// Shared base controller owning `ManagementListView` layout, theme propagation, and `--debug` row projection.
 @MainActor
 open class ManagementPageViewController: PageViewController {
@@ -276,7 +249,7 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
         deleteButton.setTitle("删除", for: .normal); deleteButton.titleLabel?.font = .systemFont(ofSize: 13)
         deleteButton.addAction(UIAction { [weak self] _ in self?.onDelete?() }, for: .touchUpInside)
         deleteButton.accessibilityIdentifier = "management.delete"
-        footerMore.setImage(ManagementIcon.more, for: .normal); footerMore.accessibilityLabel = "批量更多操作"
+        footerMore.setImage(UIImage(systemName: "ellipsis"), for: .normal); footerMore.accessibilityLabel = "批量更多操作"
         footerMore.showsMenuAsPrimaryAction = true
         batchActions.axis = .horizontal; batchActions.alignment = .center; batchActions.spacing = 10
         for button in [inverse, deleteButton, footerMore] { batchActions.addArrangedSubview(button) }
@@ -504,9 +477,9 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
     public static func icon(_ name: String, label: String, action: (() -> Void)? = nil) -> UIButton {
         let button = UIButton(type: .system)
         let image: UIImage? = switch name {
-        case "management.sort": ManagementIcon.sort
-        case "management.group": ManagementIcon.group
-        case "management.more": ManagementIcon.more
+        case "management.sort": UIImage(systemName: "arrow.up.arrow.down")
+        case "management.group": UIImage(systemName: "folder")
+        case "management.more": UIImage(systemName: "ellipsis")
         default: UIImage(systemName: name)
         }
         button.setImage(image, for: .normal); button.accessibilityLabel = label

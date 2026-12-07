@@ -1,112 +1,19 @@
 import { encodeValueNodes, decodeValueNodes } from '@meowfilm/storage/values';
 import { upsert, nodeInserts, readOwnerRevision, commitOwnerRevision } from '@meowfilm/storage/statements';
-import { parseJSONText, stringifyJSONValue, cloneJSONValue, isRawJSON, rawJSON } from '@meowfilm/runtime-bridge/json';
+import { isRawJSON, rawJSON } from '@meowfilm/runtime-bridge/json';
 import { readReaderValues, applyReaderValues } from './source-reader-values.mjs';
 
 const numbers = { isRawJSON, rawJSON };
 
-const textFields = [
-  ['bookSourceName', 'book_source_name'], ['bookSourceUrl', 'book_source_url'],
-  ['bookSourceGroup', 'book_source_group'], ['bookSourceComment', 'book_source_comment'],
-  ['bookUrlPattern', 'book_url_pattern'], ['searchUrl', 'search_url'], ['exploreUrl', 'explore_url'],
-  ['loginUrl', 'login_url'], ['loginCheckJs', 'login_check_js'], ['jsLib', 'js_lib'],
-  ['coverDecodeJs', 'cover_decode_js'], ['concurrentRate', 'concurrent_rate'],
-  ['header', 'header'], ['html', 'html'],
-];
-const numberFields = [
-  ['bookSourceType', 'book_source_type', true],
-  ['weight', 'weight', false],
-  ['respondTime', 'respond_time_ms', false],
-  ['lastUpdateTime', 'last_update_at_ms', true],
-];
-const rules = ['ruleSearch', 'ruleExplore', 'ruleBookInfo', 'ruleToc', 'ruleContent'];
-const ruleFieldMap = [
-  ['bookList', 'book_list'], ['name', 'name'], ['author', 'author'], ['kind', 'kind'],
-  ['wordCount', 'word_count'], ['lastChapter', 'last_chapter'], ['intro', 'intro'],
-  ['coverUrl', 'cover_url'], ['bookUrl', 'book_url'], ['tocUrl', 'toc_url'], ['init', 'init'],
-  ['chapterList', 'chapter_list'], ['chapterName', 'chapter_name'], ['chapterUrl', 'chapter_url'],
-  ['nextTocUrl', 'next_toc_url'], ['isReverse', 'is_reverse'], ['reverseToc', 'reverse_toc'],
-  ['updateTime', 'update_time_rule'], ['preUpdateJs', 'pre_update_js'], ['content', 'content'],
-  ['nextContentUrl', 'next_content_url'], ['title', 'title'], ['replaceRegex', 'replace_regex'],
-  ['sourceRegex', 'source_regex'], ['webJs', 'web_js'], ['payAction', 'pay_action'],
-  ['imageStyle', 'image_style'], ['imageDecode', 'image_decode'], ['imageDecrypt', 'image_decrypt'],
-];
 const nodeCols = ['node_id', 'parent_id', 'prop_key', 'item_index', 'kind',
   'bool_value', 'int_value', 'real_value', 'text_value'];
-const installColumns = ['installation_id', 'position', 'revision', 'name', 'source_url',
-  'source_group', 'sort_order', 'enabled', 'enabled_explore', 'protocol', 'definition_kind', 'raw_html'];
-const defColumns = ['installation_id', ...textFields.map(f => f[1]), ...numberFields.map(f => f[1]), 'enabled_cookie_jar'];
-const ruleColumns = ['installation_id', 'rule_group', 'encoded', ...ruleFieldMap.map(f => f[1])];
 const cookieColumns = ['installation_id', 'profile_suffix', 'domain', 'path', 'name', 'value',
   'host_only', 'secure', 'http_only', 'same_site', 'expires_at_ms', 'sequence'];
-const object = value => value && typeof value === 'object' && !Array.isArray(value) && !isRawJSON(value);
-
-function parseDefinition(id, text) {
-  let definition;
-  try { definition = parseJSONText(text); } catch { return { kind: 'html', html: text, def: null, rules: [], nodes: [] }; }
-  if (Array.isArray(definition)) [definition] = definition;
-  if (!object(definition)) return { kind: 'html', html: String(definition), def: null, rules: [], nodes: [] };
-  const remaining = { ...definition };
-  const defObj = { installation_id: id };
-  for (const [field, col] of textFields) {
-    const value = remaining[field];
-    defObj[col] = typeof value === 'string' ? value : null;
-    if (typeof value === 'string') delete remaining[field];
-  }
-  for (const [field, col, requireInt] of numberFields) {
-    const value = remaining[field];
-    const accepted = typeof value === 'number' && Number.isFinite(value) &&
-      (!requireInt || Number.isSafeInteger(value));
-    defObj[col] = accepted ? value : null;
-    if (accepted) delete remaining[field];
-  }
-  defObj.enabled_cookie_jar = typeof remaining.enabledCookieJar === 'boolean' ? Number(remaining.enabledCookieJar) : null;
-  if (typeof remaining.enabledCookieJar === 'boolean') delete remaining.enabledCookieJar;
-
-  const ruleRows = [];
-  for (const group of rules) {
-    let rule = remaining[group], encoded = false;
-    if (typeof rule === 'string') {
-      try { rule = parseJSONText(rule); encoded = true; } catch { continue; }
-    }
-    if (!object(rule)) continue;
-    const extras = { ...rule };
-    const row = { installation_id: id, rule_group: group, encoded: Number(encoded) };
-    for (const [field, col] of ruleFieldMap) {
-      row[col] = typeof extras[field] === 'string' ? extras[field] : null;
-      if (typeof extras[field] === 'string') delete extras[field];
-    }
-    ruleRows.push(row);
-    delete remaining[group];
-    if (Object.keys(extras).length) remaining[group] = extras;
-  }
-  const nodeRows = [];
-  for (const [field, value] of Object.entries(remaining)) {
-    for (const node of encodeValueNodes(value, { numbers })) {
-      nodeRows.push({
-        installation_id: id, field,
-        node_id: node.nodeId, parent_id: node.parentId, prop_key: node.propKey, item_index: node.itemIndex,
-        kind: node.kind, bool_value: node.boolValue, int_value: node.intValue, real_value: node.realValue, text_value: node.textValue,
-      });
-    }
-  }
-  return { kind: 'object', html: null, def: defObj, rules: ruleRows, nodes: nodeRows };
-}
-
-function toNodeObjects(rows) {
-  return rows.map(r => ({
-    nodeId: r.node_id, parentId: r.parent_id, propKey: r.prop_key, itemIndex: r.item_index,
-    kind: r.kind, boolValue: r.bool_value, intValue: r.int_value, realValue: r.real_value, textValue: r.text_value,
-  }));
-}
-
-const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
 
 export class SourceStorage {
-  constructor(root, native, openDatabase) {
+  constructor(root, openDatabase) {
     this.db = openDatabase(root);
-    this.native = native;
-    this.owner = native ? 'source.private' : 'source.library';
+    this.owner = 'source.private';
     this.revision = 0;
     this.items = new Map();
   }
@@ -120,15 +27,6 @@ export class SourceStorage {
       { sql: `SELECT installation_id,profile_suffix,entry_key,${nodeCols.join(',')} FROM source_private_kv_nodes ORDER BY installation_id,profile_suffix,entry_key,node_id`, rows: true, maxRows: Number.MAX_SAFE_INTEGER },
       { sql: 'SELECT installation_id FROM source_reader_state', rows: true, maxRows: Number.MAX_SAFE_INTEGER },
     ];
-    if (!this.native) {
-      queries.push(
-        { sql: `SELECT ${installColumns.join(',')} FROM source_installations ORDER BY position`, rows: true, maxRows: Number.MAX_SAFE_INTEGER },
-        { sql: 'SELECT installation_id,position,action FROM source_installation_actions ORDER BY installation_id,position', rows: true, maxRows: Number.MAX_SAFE_INTEGER },
-        { sql: `SELECT ${defColumns.join(',')} FROM source_definitions`, rows: true, maxRows: Number.MAX_SAFE_INTEGER },
-        { sql: `SELECT ${ruleColumns.join(',')} FROM source_definition_rules`, rows: true, maxRows: Number.MAX_SAFE_INTEGER },
-        { sql: `SELECT installation_id,field,${nodeCols.join(',')} FROM source_definition_nodes ORDER BY installation_id,field,node_id`, rows: true, maxRows: Number.MAX_SAFE_INTEGER },
-      );
-    }
     const snapshot = await this.db.snapshot(queries);
     this.revision = snapshot[0][0]?.revision ?? 0;
     const [, profiles, cookies, kvEntries, kvNodes, readerStates] = snapshot;
@@ -137,41 +35,6 @@ export class SourceStorage {
       if (!records.has(id)) records.set(id, { installationId: id, private: { cookies: [], storage: [] } });
       return records.get(id);
     };
-    const defCache = new Map();
-    if (!this.native) {
-      const [installations, actions, defs, ruleRows, defNodes] = snapshot.slice(6);
-      const defsById = new Map(defs.map(r => [r.installation_id, r]));
-      const rulesById = new Map();
-      for (const r of ruleRows) {
-        let list = rulesById.get(r.installation_id);
-        if (!list) rulesById.set(r.installation_id, list = []);
-        list.push(r);
-      }
-      const nodesById = new Map();
-      for (const r of defNodes) {
-        let list = nodesById.get(r.installation_id);
-        if (!list) nodesById.set(r.installation_id, list = []);
-        list.push(r);
-      }
-      for (const row of installations) {
-        const item = get(row.installation_id);
-        Object.assign(item, {
-          revision: row.revision, name: row.name, sourceUrl: row.source_url,
-          group: row.source_group, order: row.sort_order, enabled: Boolean(row.enabled),
-          enabledExplore: Boolean(row.enabled_explore), protocol: row.protocol, actions: [],
-        });
-        if (row.definition_kind === 'html') item.definition = row.raw_html;
-        defCache.set(row.installation_id, {
-          position: row.position,
-          kind: row.definition_kind,
-          html: row.raw_html,
-          def: defsById.get(row.installation_id) ?? null,
-          rules: rulesById.get(row.installation_id) ?? [],
-          nodes: nodesById.get(row.installation_id) ?? [],
-        });
-      }
-      for (const row of actions) get(row.installation_id).actions[row.position] = row.action;
-    }
     for (const row of profiles) {
       const item = get(row.installation_id);
       item.private.cookies.push([row.profile_suffix, []]);
@@ -204,51 +67,44 @@ export class SourceStorage {
     }
 
     this.items.clear();
-    for (const [id, input] of records) {
+    for (const id of records.keys()) {
       this.items.set(id, {
-        input: { ...input, actions: input.actions && [...input.actions], private: cloneJSONValue(input.private) },
-        definitionText: input.definition,
-        defData: defCache.get(id) ?? null,
         kvNodes: kvByKey.get(id) ?? new Map(),
       });
     }
     return records;
   }
 
-  definition(id, selected) {
-    const defData = this.items.get(id)?.defData;
-    if (!defData) throw Object.assign(new Error('STORAGE_CORRUPT'), { code: 'STORAGE_CORRUPT' });
-    if (defData.kind === 'html') return selected ? {} : defData.html;
-    const definition = defData.def;
-    if (!definition) throw Object.assign(new Error('STORAGE_CORRUPT'), { code: 'STORAGE_CORRUPT' });
-    const requested = field => !selected || selected.includes(field);
-    const value = {};
-    for (const [field, column] of [...textFields, ...numberFields])
-      if (requested(field) && definition[column] !== null) value[field] = definition[column];
-    if (requested('enabledCookieJar') && definition.enabled_cookie_jar !== null)
-      value.enabledCookieJar = Boolean(definition.enabled_cookie_jar);
-    const groups = defData.rules.filter(group => requested(group.rule_group));
-    for (const group of groups) {
-      value[group.rule_group] = Object.fromEntries(
-        ruleFieldMap.filter(([, column]) => group[column] !== null).map(([field, column]) => [field, group[column]]),
-      );
-    }
-    const extensions = new Map();
-    for (const node of defData.nodes) {
-      if (!requested(node.field)) continue;
-      if (!extensions.has(node.field)) extensions.set(node.field, []);
-      extensions.get(node.field).push(node);
-    }
-    for (const [field, nodes] of extensions) {
-      const extension = decodeValueNodes(nodes, { numbers });
-      if (extension === undefined) throw Object.assign(new Error('STORAGE_CORRUPT'), { code: 'STORAGE_CORRUPT' });
-      Object.defineProperty(value, field, {
-        enumerable: true, configurable: true, writable: true,
-        value: groups.some(group => group.rule_group === field) ? { ...value[field], ...extension } : extension,
-      });
-    }
-    for (const group of groups) if (group.encoded) value[group.rule_group] = stringifyJSONValue(value[group.rule_group]);
-    return selected ? value : stringifyJSONValue(value);
+  async catalog() {
+    const [rows] = await this.db.snapshot([{
+      sql: `SELECT installation_id,position,revision,name,source_url,source_group,sort_order,enabled,enabled_explore,protocol
+        FROM novel_sources ORDER BY position,installation_id`,
+      rows: true, maxRows: Number.MAX_SAFE_INTEGER,
+    }]);
+    return new Map(rows.map(row => [row.installation_id, {
+      installationId: row.installation_id, position: row.position, revision: row.revision,
+      name: row.name, sourceUrl: row.source_url, group: row.source_group, order: row.sort_order,
+      enabled: Boolean(row.enabled), enabledExplore: Boolean(row.enabled_explore), protocol: row.protocol,
+    }]));
+  }
+
+  async definition(id, revision) {
+    const [metadata, rows] = await this.db.snapshot([
+      { sql: 'SELECT revision FROM novel_sources WHERE installation_id=?', params: [id], rows: true },
+      { sql: `SELECT ${nodeCols.join(',')} FROM novel_source_definition_nodes WHERE installation_id=? ORDER BY node_id`,
+        params: [id], rows: true, maxRows: Number.MAX_SAFE_INTEGER },
+    ]);
+    if (metadata[0]?.revision !== revision)
+      throw Object.assign(new Error('STALE_SOURCE'), { code: 'STALE_SOURCE' });
+    try {
+      const value = decodeValueNodes(rows, { numbers });
+      if (value === undefined) throw new Error('STORAGE_CORRUPT');
+      return value;
+    } catch { throw Object.assign(new Error('STORAGE_CORRUPT'), { code: 'STORAGE_CORRUPT' }); }
+  }
+
+  async ensureReader(id) {
+    await this.commit([{ sql: 'INSERT INTO source_reader_state(installation_id) VALUES(?) ON CONFLICT DO NOTHING', params: [id] }]);
   }
 
   privateValue(id, suffix, key) {
@@ -256,51 +112,6 @@ export class SourceStorage {
     const value = decodeValueNodes(rows, { numbers });
     if (value === undefined) throw Object.assign(new Error('STORAGE_CORRUPT'), { code: 'STORAGE_CORRUPT' });
     return value;
-  }
-
-  async saveCatalog({ upserts, removedIds, orderedIds }) {
-    const statements = [], next = new Map(this.items);
-    for (const id of removedIds) {
-      statements.push({ sql: 'DELETE FROM source_installations WHERE installation_id=?', params: [id] },
-        { sql: 'DELETE FROM source_private_profiles WHERE installation_id=?', params: [id] },
-        { sql: 'DELETE FROM source_reader_state WHERE installation_id=?', params: [id] });
-      next.delete(id);
-    }
-    for (const input of upserts) {
-      const id = input.installationId, pos = orderedIds.indexOf(id), previous = this.items.get(id);
-      const defData = input.definition === undefined && previous
-        ? { ...previous.defData, position: pos }
-        : { ...parseDefinition(id, input.definition), position: pos };
-      const definitionText = input.definition === undefined && previous ? previous.definitionText : input.definition;
-      statements.push(upsert('source_installations', installColumns, [id, pos, input.revision, input.name,
-        input.sourceUrl, input.group, input.order, Number(input.enabled), Number(input.enabledExplore),
-        input.protocol, defData.kind, defData.html], ['installation_id']));
-      if (!previous || input.definition !== undefined) {
-        if (previous) statements.push({ sql: 'DELETE FROM source_definitions WHERE installation_id=?', params: [id] },
-          { sql: 'DELETE FROM source_definition_rules WHERE installation_id=?', params: [id] },
-          { sql: 'DELETE FROM source_definition_nodes WHERE installation_id=?', params: [id] });
-        if (defData.def) statements.push({ sql: `INSERT INTO source_definitions(${defColumns.join(',')}) VALUES(${defColumns.map(() => '?').join(',')})`, params: defColumns.map(c => defData.def[c]) });
-        for (const rule of defData.rules) statements.push({ sql: `INSERT INTO source_definition_rules(${ruleColumns.join(',')}) VALUES(${ruleColumns.map(() => '?').join(',')})`, params: ruleColumns.map(c => rule[c]) });
-        const fields = new Map();
-        for (const node of defData.nodes) { if (!fields.has(node.field)) fields.set(node.field, []); fields.get(node.field).push(node); }
-        for (const [field, rows] of fields) statements.push(...nodeInserts('source_definition_nodes', ['installation_id', 'field'], [id, field], toNodeObjects(rows)));
-      }
-      if (!previous || input.actions !== undefined) {
-        if (previous) statements.push({ sql: 'DELETE FROM source_installation_actions WHERE installation_id=?', params: [id] });
-        for (const [index, action] of (input.actions ?? []).entries()) statements.push({ sql: 'INSERT INTO source_installation_actions(installation_id,position,action) VALUES(?,?,?)', params: [id, index, action] });
-      }
-      if (!previous) statements.push({ sql: 'INSERT INTO source_reader_state(installation_id) VALUES(?)', params: [id] });
-      next.set(id, { input: { ...input, actions: [...(input.actions ?? previous?.input?.actions ?? [])] }, definitionText, defData, kvNodes: previous?.kvNodes ?? new Map() });
-    }
-    for (const [position, id] of orderedIds.entries()) {
-      const item = next.get(id);
-      if (!item) continue;
-      if (!upserts.some(value => value.installationId === id) && item.defData?.position !== position)
-        statements.push({ sql: 'UPDATE source_installations SET position=? WHERE installation_id=?', params: [position, id] });
-      item.defData = { ...item.defData, position };
-    }
-    await this.commit(statements);
-    this.items = next;
   }
 
   async savePrivateProfile({ installationId, suffix, cookieUpserts = [], cookieRemovals = [], kvUpserts = [], kvRemovals = [] }) {
@@ -325,6 +136,7 @@ export class SourceStorage {
     }
     await this.commit(statements);
     if (previous) previous.kvNodes = kvNodes;
+    else this.items.set(installationId, { kvNodes });
   }
 
   async removeInstallationState(installationId) {
@@ -332,6 +144,7 @@ export class SourceStorage {
       { sql: 'DELETE FROM source_private_profiles WHERE installation_id=?', params: [installationId] },
       { sql: 'DELETE FROM source_reader_state WHERE installation_id=?', params: [installationId] },
     ]);
+    this.items.delete(installationId);
   }
 
   async commit(statements) {

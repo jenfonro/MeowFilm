@@ -27,7 +27,6 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
     {
         internal CancellationTokenSource Cancellation { get; } = new();
         internal CanvasBitmap? Bitmap;
-        internal int DecodeWidth;
         internal Task Task = System.Threading.Tasks.Task.CompletedTask;
     }
     private readonly NovelSourceService sources;
@@ -40,7 +39,7 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
     private readonly HashSet<Task> releasing = [];
     private double[] contentPositions = [0];
     private CancellationTokenSource? backgroundRequest;
-    private string backgroundPath = "";
+    private byte[]? backgroundBytes;
     private readonly HashSet<Task> backgrounds = [];
     private NovelBookSession? session;
     private NovelAppearance? rawAppearance;
@@ -55,7 +54,6 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
     private readonly Microsoft.UI.Xaml.Controls.Image previous = new() { Stretch = XamlMedia.Stretch.Fill, IsHitTestVisible = false };
     private readonly XamlMedia.TranslateTransform frameTransform = new(), previousTransform = new();
     private readonly XamlMedia.RectangleGeometry surfaceClip = new();
-    private readonly NovelPresentation.VisibilityWatch visibility;
     private readonly IDisposable contrastObservation;
     private readonly NovelPageRaster raster = new();
     private XamlAnimation.Storyboard? turnAnimation;
@@ -67,7 +65,6 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
     private Point? pressed;
     private bool dragged;
     private NovelAnchor? pendingAnchor;
-    private long contentGeneration;
     private bool restoreRatio;
     private string? displayedChapterUrl;
     private IReadOnlyList<NovelBlock>? displayedBlocks;
@@ -88,28 +85,18 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
         Children.Add(previous); Children.Add(frame);
         sources.Changed += SourcesChanged;
         AutomationProperties.SetName(this, "小说正文");
-        visibility = new(this, visible =>
-        {
-            if (disposed) return;
-            if (!visible)
-            {
-                ClearFrame();
-                foreach (int index in images.Where(pair => pair.Value.Bitmap is null).Select(pair => pair.Key).ToArray()) ReleaseImage(index);
-                backgroundRequest?.Cancel(); backgroundRequest = null;
-            }
-            else ResumeImages();
-        });
         Loaded += (_, _) =>
         {
             DetachRoot();
             xamlRoot = XamlRoot;
             if (xamlRoot is not null) xamlRoot.Changed += RootChanged;
+            ResumeImages();
             Reflow();
         };
         Unloaded += (_, _) =>
         {
             if (IsLoaded) return;
-            DetachRoot(); contentGeneration++; ReleaseAllImages();
+            DetachRoot(); ReleaseAllImages();
             backgroundRequest?.Cancel(); backgroundRequest = null; backgroundImage?.Dispose(); backgroundImage = null;
         };
         contrastObservation = DesktopTheme.Observe(this, Reflow);
@@ -141,7 +128,7 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
     {
         if (session is null || sources.Sources.Any(s => s.Enabled &&
             s.InstallationId == session.Book.InstallationId && s.Revision == session.Book.Revision)) return;
-        contentGeneration++; ReleaseAllImages(); InvalidateVisual();
+        ReleaseAllImages(); InvalidateVisual();
     }
     public void Present(NovelBookSession value, NovelAppearance settings)
     {
@@ -160,7 +147,7 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
         if (contentChanged)
         {
             displayedChapterUrl = chapterUrl;
-            contentGeneration++; ReleaseAllImages(); dimensions.Clear();
+            ReleaseAllImages(); dimensions.Clear();
             pendingAnchor = value.Entry.Anchor ?? new(); displayedBlocks = value.Blocks; dirty = true;
             bool nextRestore = value.ConsumeRatioRestore();
             restoreRatio = chapterChanged ? nextRestore : restoreRatio || nextRestore;
@@ -258,7 +245,6 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
             double.IsInfinity(availableSize.Height) ? 600 : availableSize.Height);
         base.MeasureOverride(size); return size;
     }
-    internal void UpdateReadingLayout() { UpdateLayout(); EnsureLayout(); }
     private void EnsureLayout()
     {
         if (!dirty || ActualWidth < 1 || ActualHeight < 1) return;
@@ -352,7 +338,7 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
     private void InvalidateVisual()
     {
         if (renderQueued || disposed) return;
-        renderQueued = DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        renderQueued = DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Normal, () =>
         {
             renderQueued = false;
             if (disposed || resourcesPaused || !IsLoaded || !DesktopVisual.IsVisible(this)) return;
@@ -441,14 +427,14 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
     }
     private void LoadBackground()
     {
-        if (backgroundPath != appearance.BackgroundImage)
+        if (!ReferenceEquals(backgroundBytes, appearance.BackgroundImage))
         {
-            backgroundPath = appearance.BackgroundImage;
+            backgroundBytes = appearance.BackgroundImage;
             backgroundRequest?.Cancel(); backgroundRequest = null; backgroundImage?.Dispose(); backgroundImage = null;
         }
         if (backgroundImage is not null || backgroundRequest is not null) return;
-        if (appearance.BackgroundImage.Length == 0 || !DesktopVisual.IsVisible(this) || resourcesPaused || disposed) return;
-        string path = appearance.BackgroundImage; var owner = backgroundRequest = new();
+        if (appearance.BackgroundImage is null || !DesktopVisual.IsVisible(this) || resourcesPaused || disposed) return;
+        byte[] bytes = appearance.BackgroundImage; var owner = backgroundRequest = new();
         var operation = Load(); backgrounds.Add(operation); _ = Observe();
         async Task Observe() { try { await operation; } finally { backgrounds.Remove(operation); } }
         async Task Load()
@@ -457,15 +443,14 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
             {
                 await sources.VisualAsync(async ct =>
                 {
-                    var bytes = await File.ReadAllBytesAsync(path, ct);
-                    var bitmap = await Task.Run(() => NovelImagePixels.Decode(bytes, 0), ct); ct.ThrowIfCancellationRequested();
+                    var bitmap = await Task.Run(() => ReaderImagePixels.Decode(bytes, 0), ct); ct.ThrowIfCancellationRequested();
                     if (ReferenceEquals(owner, backgroundRequest)) { backgroundImage?.Dispose(); backgroundImage = bitmap.CreateBitmap(device); InvalidateVisual(); }
                 }, owner.Token);
             }
             catch (OperationCanceledException) { }
             catch (Exception error)
             {
-                DebugLog.Warn(DebugCategories.Novel, "reader.background", "load.failed", new { path }, error: error);
+                DebugLog.Warn(DebugCategories.Novel, "reader.background", "load.failed", new { byteCount = bytes.Length }, error: error);
                 if (!owner.IsCancellationRequested) ReportError?.Invoke("阅读背景图片无法打开");
             }
             finally { if (ReferenceEquals(owner, backgroundRequest)) backgroundRequest = null; owner.Dispose(); }
@@ -477,16 +462,14 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
         if (!sources.Sources.Any(s => s.Enabled && s.InstallationId == session.Book.InstallationId &&
             s.Revision == session.Book.Revision)) return;
         var visible = rows.Where(r => r.Image.Length > 0 && r.Y + r.Height >= offset && r.Y < offset + ActualHeight).Select(r => r.Block).ToHashSet();
-        int decodeWidth = (int)Math.Ceiling(textWidth * PixelsPerDip);
-        foreach (int index in visible.Where(i => images.TryGetValue(i, out var image) && image.DecodeWidth < decodeWidth).ToArray()) ReleaseImage(index);
         foreach (int index in visible.Where(i => !images.ContainsKey(i)))
         {
-            var lease = new ImageLease { DecodeWidth = decodeWidth }; images.Add(index, lease); long generation = contentGeneration;
+            var lease = new ImageLease(); images.Add(index, lease);
             var book = session.Book; string url = session.Blocks[index].Src;
             lease.Task = LoadTracked();
             async Task LoadTracked()
             {
-                try { await sources.VisualAsync(book, Load, lease.Cancellation.Token); }
+                try { await sources.VisualAsync(book, Load, CancellationToken.None); }
                 catch (OperationCanceledException) { }
                 catch (Exception error)
                 {
@@ -525,9 +508,9 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
                 }
                 try
                 {
-                    var bitmap = await Task.Run(() => NovelImagePixels.Decode(bytes, decodeWidth), ct);
+                    var bitmap = await Task.Run(() => ReaderImagePixels.Decode(bytes, 0), ct);
                     ct.ThrowIfCancellationRequested();
-                    if (generation != contentGeneration || !images.TryGetValue(index, out var current) || !ReferenceEquals(current, lease)) return;
+                    if (!images.TryGetValue(index, out var current) || !ReferenceEquals(current, lease)) return;
                     lease.Bitmap = bitmap.CreateBitmap(device); dimensions[index] = (bitmap.PixelWidth, bitmap.PixelHeight); Reflow();
                 }
                 catch (OperationCanceledException) { }
@@ -542,7 +525,7 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
     private void ReleaseImage(int index)
     {
         if (!images.Remove(index, out var lease)) return;
-        lease.Cancellation.Cancel(); lease.Bitmap?.Dispose(); lease.Bitmap = null;
+        lease.Bitmap?.Dispose(); lease.Bitmap = null;
         var task = Release(); releasing.Add(task); _ = Observe();
         async Task Observe() { try { await task; } finally { releasing.Remove(task); } }
         async Task Release()
@@ -562,7 +545,7 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
         resourcesPaused = true; ClearFrame(); backgroundRequest?.Cancel(); backgroundRequest = null; backgroundImage?.Dispose(); backgroundImage = null; ReleaseAllImages();
         await Task.WhenAll(releasing.Concat(backgrounds).ToArray());
     }
-    private void ResumeImages() { resourcesPaused = false; LoadBackground(); LoadVisibleImages(); InvalidateVisual(); }
+    internal void ResumeImages() { resourcesPaused = false; LoadBackground(); LoadVisibleImages(); InvalidateVisual(); }
     private void Pressed(object sender, PointerRoutedEventArgs e)
     {
         var point = e.GetCurrentPoint(this);
@@ -640,10 +623,10 @@ public sealed class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisp
     public void Dispose()
     {
         if (disposed) return; disposed = true; sources.Changed -= SourcesChanged;
-        visibility.Dispose(); DetachRoot(); ClearFrame();
+        DetachRoot(); ClearFrame();
         SystemAppearance.Changed -= HighContrastChanged;
         contrastObservation.Dispose();
-        contentGeneration++; backgroundRequest?.Cancel(); ReleaseAllImages();
+        backgroundRequest?.Cancel(); ReleaseAllImages();
         foreach (var layout in layouts) layout.Dispose(); layouts.Clear(); rows.Clear(); backgroundImage?.Dispose(); backgroundImage = null;
     }
 }

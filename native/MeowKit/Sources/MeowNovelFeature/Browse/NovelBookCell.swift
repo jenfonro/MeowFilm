@@ -13,7 +13,6 @@ final class NovelBookCell: UITableViewCell, PageThemeable, DebugImageInspectable
     private let chapterBackground = UIView(), metadata = UIStackView(), metadataSpace = UIView()
     private var wordWidth: NSLayoutConstraint!
     private nonisolated(unsafe) var pending: Task<Void, Never>?
-    private var key = UUID()
     private var representedCoverKey: NovelImageStore.Key?
     private var lastLoadFailed = false
     func debugDescribeImage() -> DebugImageSnapshot {
@@ -92,17 +91,15 @@ final class NovelBookCell: UITableViewCell, PageThemeable, DebugImageInspectable
 
     override func prepareForReuse() {
         super.prepareForReuse()
-        cancelPendingLoad()
+        retireCoverBinding()
         lastLoadFailed = false
         representedCoverKey = nil
         cover.image = nil
         placeholder.isHidden = false
     }
 
-    /// Cancels only an in-flight load without clearing an already-admitted cached image.
-    func cancelPendingLoad() {
-        key = UUID()
-        pending?.cancel()
+    /// Retires the view binding without clearing an already-admitted cached image.
+    func retireCoverBinding() {
         pending = nil
         lastLoadFailed = false
     }
@@ -125,7 +122,7 @@ final class NovelBookCell: UITableViewCell, PageThemeable, DebugImageInspectable
         applyTypography()
 
         guard !book.coverUrl.isEmpty, let source = try? feature.source(for: book) else {
-            cancelPendingLoad()
+            retireCoverBinding()
             representedCoverKey = nil
             cover.image = nil
             placeholder.isHidden = false
@@ -135,27 +132,24 @@ final class NovelBookCell: UITableViewCell, PageThemeable, DebugImageInspectable
         if representedCoverKey == coverKey, cover.image != nil || (pending != nil && loadCover) {
             return
         }
-        cancelPendingLoad()
-        let token = key
+        retireCoverBinding()
         representedCoverKey = coverKey
         if let cached = feature.images.cached(source: source, bookUrl: book.bookUrl, url: book.coverUrl, kind: "cover") {
             cover.image = cached
             placeholder.isHidden = true
             return
         }
-        cover.image = nil
-        placeholder.isHidden = false
         guard loadCover else { return }
         pending = Task { [weak self] in
             do {
                 let image = try await feature.images.read(source: source, book: book, url: book.coverUrl, kind: "cover")
-                guard !Task.isCancelled, self?.key == token, self?.representedCoverKey == coverKey else { return }
+                guard !Task.isCancelled, self?.representedCoverKey == coverKey else { return }
                 self?.pending = nil
                 guard feature.accepts(source) else { return }
                 self?.cover.image = image
                 self?.placeholder.isHidden = true
             } catch {
-                if !(error is CancellationError) && !Task.isCancelled && self?.key == token && self?.representedCoverKey == coverKey {
+                if !(error is CancellationError) && !Task.isCancelled && self?.representedCoverKey == coverKey {
                     self?.pending = nil
                     self?.lastLoadFailed = true
                 }

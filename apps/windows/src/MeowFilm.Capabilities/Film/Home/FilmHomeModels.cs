@@ -128,8 +128,6 @@ public sealed record FilmCardItem(string Id, string Title, string Poster, string
     public bool HasTextBadge => TextBadge.Length > 0;
     public bool HasSubtitle => Subtitle.Length > 0;
     public bool ShowPlayMark => true;
-    public NovelBook? NovelBook => null;
-    public NovelSourceService? NovelSources => null;
     public FilmSearchContext? SearchContext { get; init; }
     public FilmEntry? Entry { get; init; }
     public FilmCardItem ToCard() => this;

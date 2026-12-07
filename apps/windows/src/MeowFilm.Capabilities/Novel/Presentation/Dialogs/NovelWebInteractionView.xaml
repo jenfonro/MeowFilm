@@ -20,12 +20,11 @@
             AutomationProperties.Name="关闭"
             Click="Cancel_Click"/>
    </Grid>
-   <desktop:NoticeStack x:Name="Notices" Grid.Row="1"/>
    <WebView2 x:Name="Web" Grid.Row="2" MinHeight="320" Visibility="Collapsed"/>
-   <Border x:Name="CodeSection" Grid.Row="3" Style="{StaticResource Novel.Row}" Visibility="Collapsed" Margin="0">
+   <Border x:Name="CodeSection" Grid.Row="3" BorderBrush="{ThemeResource MeowFilm.Brush.Border}" BorderThickness="0,0,0,1" Padding="0,0,0,12" Visibility="Collapsed" Margin="0">
     <StackPanel Spacing="8">
      <TextBlock Text="验证码" Style="{StaticResource Capability.Text}" FontSize="14" Margin="0"/>
-     <TextBox x:Name="CodeBox" Style="{StaticResource Novel.Input}" HorizontalAlignment="Stretch"
+     <TextBox x:Name="CodeBox" Style="{StaticResource MeowFilm.TextBox}" HorizontalAlignment="Stretch"
               AutomationProperties.Name="验证码"/>
     </StackPanel>
    </Border>

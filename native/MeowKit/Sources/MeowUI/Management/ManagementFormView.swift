@@ -11,15 +11,6 @@ public final class ManagementFormView: UIScrollView, PageThemeable {
     private var themeables = ThemeableRegistry()
     private var checkRows: [(row: UIStackView, spacer: UIView)] = []
 
-    public var boxedInputs = false {
-        didSet {
-            fields.spacing = boxedInputs ? 14 : 0
-            fields.isLayoutMarginsRelativeArrangement = boxedInputs
-            fields.layoutMargins = boxedInputs ? .init(top: 16, left: 16, bottom: 16, right: 16) : .zero
-            fields.layer.cornerRadius = boxedInputs ? 22 : 18
-        }
-    }
-
     public override init(frame: CGRect) {
         super.init(frame: frame)
         keyboardDismissMode = .interactive
@@ -109,20 +100,20 @@ public final class ManagementFormView: UIScrollView, PageThemeable {
             let text = SettingsTextView()
             text.configureMinimumRows(
                 rows,
-                minimumHeight: boxedInputs ? max(92, CGFloat(rows) * 19.5 + 18) : max(72, CGFloat(rows) * 23 + 24)
+                minimumHeight: max(72, CGFloat(rows) * 23 + 24)
             )
             text.text = value; text.onTextChanged = changed
             text.inputAppearance = appearance
             text.autocorrectionType = .no; text.autocapitalizationType = .none
             text.smartQuotesType = .no; text.smartDashesType = .no
-            text.font = UIFontMetrics.default.scaledFont(for: .systemFont(ofSize: boxedInputs ? 13 : 17), compatibleWith: traitCollection)
+            text.font = UIFontMetrics.default.scaledFont(for: .systemFont(ofSize: 17), compatibleWith: traitCollection)
             text.adjustsFontForContentSizeCategory = true; text.backgroundColor = .clear
             text.textContainer.lineFragmentPadding = 0
             input = text
         } else {
             let text = SettingsTextField()
             text.text = value
-            text.font = UIFontMetrics.default.scaledFont(for: .systemFont(ofSize: boxedInputs ? 13 : 17), compatibleWith: traitCollection)
+            text.font = UIFontMetrics.default.scaledFont(for: .systemFont(ofSize: 17), compatibleWith: traitCollection)
             text.adjustsFontForContentSizeCategory = true
             text.inputAppearance = appearance
             text.autocorrectionType = .no; text.autocapitalizationType = .none
@@ -135,12 +126,12 @@ public final class ManagementFormView: UIScrollView, PageThemeable {
         }
         interactiveBackOwner?.registerInteractiveBackExclusion(input)
         let section = SettingsInputSection(title: label, input: input)
-        section.spacing = boxedInputs ? 8 : 5
+        section.spacing = 5
         section.isLayoutMarginsRelativeArrangement = true
-        section.layoutMargins = boxedInputs ? .zero : .init(top: 11, left: 14, bottom: 10, right: 14)
+        section.layoutMargins = .init(top: 11, left: 14, bottom: 10, right: 14)
         let resolvedSettings = (theme ?? PageTheme(dark: traitCollection.userInterfaceStyle == .dark)).settings
         section.titleLabel.textColor = UIColor(resolvedSettings.muted)
-        section.titleLabel.font = UIFontMetrics.default.scaledFont(for: .systemFont(ofSize: boxedInputs ? 13 : 12), compatibleWith: traitCollection)
+        section.titleLabel.font = UIFontMetrics.default.scaledFont(for: .systemFont(ofSize: 12), compatibleWith: traitCollection)
         if let text = input as? UITextField { resolvedSettings.apply(to: text) }
         if let text = input as? UITextView { resolvedSettings.apply(to: text) }
         input.accessibilityIdentifier = id; input.accessibilityLabel = label
@@ -155,15 +146,11 @@ public final class ManagementFormView: UIScrollView, PageThemeable {
         let separator = SettingsDividerView()
         registerThemeable(separator)
         fields.addArrangedSubview(separator)
-        if boxedInputs {
-            fields.setCustomSpacing(fields.spacing / 2, after: section)
-            fields.setCustomSpacing(fields.spacing / 2, after: separator)
-        }
         updateCheckRows()
     }
 
     private func addSection(_ section: UIView, to container: UIStackView, theme: PageTheme?) {
-        if !container.arrangedSubviews.isEmpty, !boxedInputs {
+        if !container.arrangedSubviews.isEmpty {
             let separator = SettingsDividerView(theme: theme)
             registerThemeable(separator)
             container.addArrangedSubview(separator)

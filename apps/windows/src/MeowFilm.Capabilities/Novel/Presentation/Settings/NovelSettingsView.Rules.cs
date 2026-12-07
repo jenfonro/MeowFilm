@@ -150,7 +150,7 @@ public sealed partial class NovelSettingsView
     private static Task<string> ReadRuleQrAsync(string path, CancellationToken token) => Task.Run(() =>
     {
         token.ThrowIfCancellationRequested();
-        var image = NovelImagePixels.Decode(File.ReadAllBytes(path), 0);
+        var image = ReaderImagePixels.Decode(File.ReadAllBytes(path), 0);
         token.ThrowIfCancellationRequested();
         var reader = new ZXing.BarcodeReaderGeneric { Options = new ZXing.Common.DecodingOptions { PossibleFormats = [ZXing.BarcodeFormat.QR_CODE], TryHarder = true } };
         return reader.Decode(image.Pixels, image.PixelWidth, image.PixelHeight, ZXing.RGBLuminanceSource.BitmapFormat.BGRA32)?.Text

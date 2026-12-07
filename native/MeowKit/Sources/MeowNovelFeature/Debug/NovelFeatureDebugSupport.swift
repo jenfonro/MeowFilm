@@ -79,6 +79,16 @@ extension NovelHomeViewController: DebugPageInspectable, DebugPageActionable, De
 
     public func debugPerformAction(_ request: DebugActionRequest) async throws -> DebugJSONValue {
         switch request.action {
+        case "tab.select", "setting.action":
+            let sources = discovery.availableSources
+            let selected = (request.params["sourceId"] ?? request.params["installationId"] ?? request.params["id"])?.stringValue
+            let index = request.params["index"]?.intValue
+            let id = selected ?? index.flatMap { sources.indices.contains($0) ? sources[$0].id : nil }
+            guard let id, sources.contains(where: { $0.id == id }) else {
+                throw DebugAPIError.invalidArgument("Expected an available sourceId")
+            }
+            discovery.selectSource(id: id)
+            return .object(["selectedSource": .string(id)])
         case "section.item.invoke":
             let sec = try resolveSection(request.params)
             let book: NovelBook
@@ -301,7 +311,26 @@ extension NovelDetailViewController: DebugPageInspectable, DebugPageActionable {
 
 // MARK: - NovelReaderViewController
 
-extension NovelReaderViewController: DebugPageInspectable {
+extension NovelReaderViewController: DebugPageInspectable, DebugPageActionable {
+    public func debugPerformAction(_ request: DebugActionRequest) async throws -> DebugJSONValue {
+        guard request.action == "setting.action", let command = request.params["command"]?.stringValue else {
+            throw DebugAPIError.invalidArgument("Expected a reader command")
+        }
+        switch command {
+        case "next_page": return .object(["changed": .bool(debugNextPage())])
+        case "previous_page": return .object(["changed": .bool(debugPrevPage())])
+        case "chapter.select":
+            guard let index = request.params["index"]?.intValue, session.chapters.indices.contains(index) else {
+                throw DebugAPIError.invalidArgument("Expected a valid chapter index")
+            }
+            session.jump(index)
+            return .object(["chapterIndex": .int(index)])
+        case "refresh_catalog":
+            session.refreshCatalog()
+            return .object(["started": .bool(true)])
+        default: throw DebugAPIError.invalidArgument("Unknown reader command")
+        }
+    }
     public var debugPageStatus: DebugPageStatus {
         DebugPageStatus(
             target: "novel.reader",
@@ -449,9 +478,9 @@ extension NovelSettingsViewController: DebugPageInspectable, DebugPageActionable
         let page: UIViewController
         switch section {
         case "sources":
-            page = NovelSourcesViewController(feature: feature, themeProvider: themeProvider)
+            page = NovelSourcesViewController(feature: feature, tempRoot: tempRoot, themeProvider: themeProvider)
         case "rules":
-            page = NovelRulesViewController(feature: feature, themeProvider: themeProvider)
+            page = NovelRulesViewController(feature: feature, tempRoot: tempRoot, themeProvider: themeProvider)
         case "appearance":
             page = NovelAppearanceViewController(feature: feature, themeProvider: themeProvider)
         default:
@@ -509,6 +538,23 @@ extension NovelSourcesViewController: DebugPageInspectable, DebugPageActionable 
         DebugContentSnapshot(target: "settings.novel", kind: "settings", rows: debugManagementRows(maxItems: maxItems), settings: .object(["domain": .string("novel"), "section": .string("sources")]))
     }
     public func debugPerformAction(_ request: DebugActionRequest) async throws -> DebugJSONValue {
+        if request.action == "setting.action" {
+            let action = request.params["command"]?.stringValue
+            switch action {
+            case "import":
+                let receipt = try await feature.sourcesConfig.importSources(text: request.params["text"]?.stringValue,
+                    url: request.params["url"]?.stringValue, fileName: request.params["fileName"]?.stringValue)
+                try await feature.refreshSources()
+                return .object(["imported": .int(receipt.sources.count), "failed": .int(receipt.failures.count)])
+            case "toggle":
+                guard let id = request.params["sourceId"]?.stringValue,
+                      let source = feature.sources.first(where: { $0.id == id }) else { throw DebugAPIError.notFound("Source not found") }
+                try await feature.sourcesConfig.update(source, patch: ["enabled": .bool(!source.enabled)])
+                try await feature.refreshSources()
+                return .object(["enabled": .bool(!source.enabled)])
+            default: throw DebugAPIError.invalidArgument("Unknown source action")
+            }
+        }
         if request.action == "list.item.invoke" { return try debugInvokeManagementRow(params: request.params) }
         throw DebugAPIError.invalidArgument("Unsupported action '\(request.action)' on NovelSourcesViewController")
     }

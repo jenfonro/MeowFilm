@@ -36,7 +36,7 @@
 
 ## 启动控制通道
 
-App 与 Node 的受信通道只交换单行 UTF-8 JSON 配置 `{sessionId,dataRoot,debug?}` 与单行就绪结果 `{protocol:"runtime.http.v1",baseUrl}`，两行均以 `\n` 结束。任一方向在该行结束后收到任何额外字节均视为协议违规并关闭会话；通道不承载设置读取或凭据写回。Windows 使用经过 PID 核对的 Named Pipe，iOS 使用 socketpair；iOS 启动描述符自 `node_start` 起由 Node 独占关闭。
+App 与 Node 的受信通道交换单行 UTF-8 JSON 配置 `{sessionId,dataRoot,debug?}` 与单行就绪结果 `{protocol:"runtime.http.v1",baseUrl}`，各行均以 `\n` 结束；通道不承载设置读取或凭据写回。Windows 每轮宿主生命周期启动独立 `node.exe` 与经过 PID 核对的 Named Pipe，单行配置入、单行就绪出，之后额外字节视为协议违规，EOF 排空退出。iOS 因进程内 `node_start` 仅单次初始化，在唯一持久 socketpair 上按序承载单活跃会话，单行配置入、单行就绪出，同进程重置或退出时经显式 `{op:"close",sessionId}` 帧等待该会话与 `storageHost` 物理排空确认 `{protocol:"runtime.http.v1",closed:true,sessionId}` 后再擦除或重建；iOS 启动描述符自 `node_start` 起由 Node 独占关闭，会话关闭期间监督通道保持存活。
 
 收到就绪行后还须完成 `GET /v1/describe` 的 `runtime.http.v1` 与九个内置模块 id／version／contract 核对，才发布可用连接。双端冷启动等待首次尝试结算；数据库正常而运行器失败时仍进入主界面，以非阻塞通知报告，保留离线资源与显式恢复入口。
 
@@ -55,6 +55,7 @@ App 与 Node 的受信通道只交换单行 UTF-8 JSON 配置 `{sessionId,dataRo
 | `film.rules` | `groups?: ('episodeCleanRegexRules' \| 'episodeRules' \| 'movieRules' \| 'aggregateRegexRules' \| 'seasonRules')[]` | 重读并编译目标规则组，更新会话 |
 | `film.preferences` | `fields?: ('ruleOrder' \| 'panOrder' \| 'keywords' \| 'siteCleanKeywords')[]` | 重读偏好策略后更新选源逻辑；仅 `iosAutoPrepare`／`metadataViewProvider` 改变不发通知 |
 | `film.video-sources` | `action?: 'upsert' \| 'remove' \| 'reorder' \| 'sync'`；`keys?: {installationId:string,siteKey:string}[]`（两者均非空） | 重读视频源配置与 owner revision，更新可用源快照；纯 `detection` 测速落盘不发通知 |
+| `novel.sources` | `sections?: string[]`；`sources?: string[]`（各项为非空标识符，sources 表示 installationId） | 直读共享 `novel_sources`，按实际 revision／启用状态差异更新来源目录并退役变化实例；定义在实际执行所选来源时从 `novel_source_definition_nodes` 懒解码，单源坏定义不阻断健康来源 |
 
 通知执行目标绑定更新，不让运行器全局重载，不取消已在途普通短请求。猫源通知等待配置与路由发布，不等待后续慢下载或实例装载完成，`notified:true` 不能作为脚本 ready 的证明。客户端需要读取新状态时等待同一次通知完成，再请求状态。
 
@@ -88,7 +89,7 @@ App 与 Node 的受信通道只交换单行 UTF-8 JSON 配置 `{sessionId,dataRo
 
 ## SSE 快照流
 
-`@meowfilm/runtime-bridge/sse` 的 `createSnapshotStream({ listeners, isClosed, getSequence, getSnapshot, after, signal })` 返回 `text/event-stream`、`cache-control: no-store` 的原始流结果。每帧是 `id: <sequence>\nevent: snapshot\ndata: <JSON>\n\n`，只发送 `after` 之后的最新状态，随背压合并，不发送周期心跳帧；客户端仅对响应头建立阶段设连接准入时限，流建立后不设帧间空闲超时。关闭时先摘监听再写 EOF；`dispose()` 销毁流。`GET /v1/{module}/events/{sessionId}` 路由由 `film` 会话快照与 `source` 的 `web.pending` 快照提供。`source` 快照包含 `sessionId`、`sequence` 与当前 `requests`。
+`@meowfilm/runtime-bridge/sse` 的 `createSnapshotStream({ listeners, isClosed, getSequence, getSnapshot, after, signal })` 返回 `text/event-stream`、`cache-control: no-store` 的原始流结果。每帧是 `id: <sequence>\nevent: snapshot\ndata: <JSON>\n\n`，只发送 `after` 之后的最新状态，随背压合并，不发送周期心跳帧；客户端仅对响应头建立阶段设连接准入时限，流建立后不设帧间空闲超时。关闭时先摘监听再写 EOF；`dispose()` 销毁流。`GET /v1/{module}/events/{sessionId}` 路由由 `film` 会话快照与 `source` Web 交互快照提供。`GET /v1/source/events/{sessionId}` 的快照包含 `sessionId`、`sequence` 与当前 `requests`，请求字段和响应方法见[Web 交互契约](source-library.md#web-待办与购章)。原生以事件驱动呈现，离页、切源或客户端断开立即关闭流，不保留后台轮询。
 
 ## 完整源码候选
 

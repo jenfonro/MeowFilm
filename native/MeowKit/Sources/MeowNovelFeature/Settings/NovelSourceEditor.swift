@@ -3,11 +3,12 @@ import UIKit
 import MeowUI
 
 @MainActor
-final class NovelSourceEditor: PageViewController {
+final class NovelSourceEditor: SettingsFormViewController {
     private let feature: NovelFeature
     private var source: NovelSource?
     private var draft: NovelSourceDraft
-    private let form = ManagementFormView(), tabs = UIStackView(), controls = UIStackView()
+    private let tempRoot: URL
+    private let tabs = UIStackView(), controls = UIStackView()
     private let options = UIScrollView(), tabScroll = UIScrollView()
     private lazy var optionsHeight = options.heightAnchor.constraint(equalToConstant: 64)
     private lazy var tabsHeight = tabScroll.heightAnchor.constraint(equalToConstant: 46)
@@ -15,16 +16,17 @@ final class NovelSourceEditor: PageViewController {
     private let typeLabel = UILabel(), typeButton = UIButton(type: .system)
     private var optionChecks: [UIButton] = []
     private var tabButtons: [UIButton] = [], indicators: [UIView] = [], separators: [SettingsDividerView] = []
-    private let saveButton = PageHeaderButton(image: ManagementIcon.save, accessibilityLabel: "保存") {}
+    private let saveButton = PageHeaderButton(image: UIImage(systemName: "square.and.arrow.down")!, accessibilityLabel: "保存") {}
     private var activeTab = 0
-    init(source: NovelSource?, protocol: NovelSourceProtocol, definition: String?, feature: NovelFeature, themeProvider: any PageThemeProviding) throws {
-        self.source = source; self.feature = feature; draft = try NovelSourceDraft(protocol: `protocol`, definition: definition)
+    init(source: NovelSource?, protocol: NovelSourceProtocol, definition: String?, feature: NovelFeature, tempRoot: URL, themeProvider: any PageThemeProviding) throws {
+        self.source = source; self.feature = feature; self.tempRoot = tempRoot; draft = try NovelSourceDraft(protocol: `protocol`, definition: definition)
         super.init(themeProvider: themeProvider); pageTitle = "编辑\(`protocol`.title)"
     }
+    override var formHeader: UIView? { panel }
     override func viewDidLoad() {
         super.viewDidLoad(); view.accessibilityIdentifier = "novel.source.editor"
         saveButton.addAction(UIAction { [weak self] _ in self?.save() }, for: .touchUpInside); saveButton.accessibilityIdentifier = "novel.source.save"
-        let more = PageHeaderButton(image: ManagementIcon.more, accessibilityLabel: "更多", menu: UIMenu(children: [
+        let more = PageHeaderButton(image: UIImage(systemName: "ellipsis")!, accessibilityLabel: "更多", menu: UIMenu(children: [
             UIAction(title: "复制书源") { [weak self] _ in self?.copy() }, UIAction(title: "导出书源") { [weak self] _ in self?.export() }]))
         pageHeader.setTrailing([saveButton, more])
         controls.alignment = .center; controls.spacing = 10
@@ -66,16 +68,8 @@ final class NovelSourceEditor: PageViewController {
             button.addAction(UIAction { [weak self] _ in self?.view.endEditing(true); self?.activeTab = index; self?.render() }, for: .touchUpInside)
             tabButtons.append(button); tabs.addArrangedSubview(button)
         }
-        view.addSubview(panel); panel.translatesAutoresizingMaskIntoConstraints = false; panel.accessibilityIdentifier = "novel.source.panel"; panel.layer.cornerRadius = 22; panel.clipsToBounds = true
-        for child in [options, tabScroll, form] { panel.addSubview(child); child.translatesAutoresizingMaskIntoConstraints = false }
-        for anchor in [options.bottomAnchor, tabScroll.bottomAnchor] {
-            let line = SettingsDividerView(); panel.addSubview(line); line.translatesAutoresizingMaskIntoConstraints = false; separators.append(line)
-            NSLayoutConstraint.activate([line.leadingAnchor.constraint(equalTo: panel.leadingAnchor), line.trailingAnchor.constraint(equalTo: panel.trailingAnchor), line.bottomAnchor.constraint(equalTo: anchor)])
-        }
-        NSLayoutConstraint.activate([panel.topAnchor.constraint(equalTo: contentTopAnchor, constant: SettingsVisualMetrics.contentTopSpacing), panel.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 24), panel.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -24), panel.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -8),
-            options.topAnchor.constraint(equalTo: panel.topAnchor), options.leadingAnchor.constraint(equalTo: panel.leadingAnchor), options.trailingAnchor.constraint(equalTo: panel.trailingAnchor), optionsHeight,
-            tabScroll.topAnchor.constraint(equalTo: options.bottomAnchor), tabScroll.leadingAnchor.constraint(equalTo: options.leadingAnchor), tabScroll.trailingAnchor.constraint(equalTo: options.trailingAnchor), tabsHeight,
-            form.topAnchor.constraint(equalTo: tabScroll.bottomAnchor), form.leadingAnchor.constraint(equalTo: panel.leadingAnchor), form.trailingAnchor.constraint(equalTo: panel.trailingAnchor), form.bottomAnchor.constraint(equalTo: panel.bottomAnchor)])
+        for child in [options, tabScroll] { panel.addSubview(child); child.translatesAutoresizingMaskIntoConstraints = false }
+        NSLayoutConstraint.activate([options.topAnchor.constraint(equalTo: panel.topAnchor), options.leadingAnchor.constraint(equalTo: panel.leadingAnchor), options.trailingAnchor.constraint(equalTo: panel.trailingAnchor), optionsHeight, tabScroll.topAnchor.constraint(equalTo: options.bottomAnchor), tabScroll.leadingAnchor.constraint(equalTo: panel.leadingAnchor), tabScroll.trailingAnchor.constraint(equalTo: panel.trailingAnchor), tabsHeight, tabScroll.bottomAnchor.constraint(equalTo: panel.bottomAnchor)])
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (editor: NovelSourceEditor, _: UITraitCollection) in editor.updateFonts() }
         updateFonts(); render(); applyTheme()
     }
@@ -138,9 +132,9 @@ final class NovelSourceEditor: PageViewController {
                 self?.saveButton.isEnabled = true
             }) { [weak self] in
                 guard let self else { return }
-                if let source { self.source = try await feature.sourcesClient.save(source, definition: definition) }
+                if let source { self.source = try await feature.sourcesConfig.save(source, definition: definition) }
                 else {
-                    let receipt = try await feature.sourcesClient.importSources(text: definition)
+                    let receipt = try await feature.sourcesConfig.importSources(text: definition)
                     guard receipt.failures.isEmpty, let item = receipt.sources.first else { throw NovelError.importFailures(receipt.failures.map { $0.code }) }
                     source = item
                 }
@@ -152,7 +146,7 @@ final class NovelSourceEditor: PageViewController {
     private func copy() { do { UIPasteboard.general.string = try draft.definition() } catch { enqueueError(error.localizedDescription) } }
     private func export() {
         do {
-            try presentNovelExport(draft.definition(), name: "book-source.json")
+            try presentNovelExport(draft.definition(), name: "book-source.json", tempRoot: tempRoot)
         } catch { enqueueError(error.localizedDescription) }
     }
 }

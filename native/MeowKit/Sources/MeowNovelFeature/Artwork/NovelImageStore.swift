@@ -31,10 +31,12 @@ public final class NovelImageStore {
     }
 
     private let sourcesClient: NovelSourceClient
-    private let store = SingleFlightImageStore<Key>(
-        countLimit: 128,
+    private let cover = SingleFlightImageStore<Key>(
+        countLimit: 0,
         totalCostLimit: 24 * 1_024 * 1_024
     )
+    private let content = SingleFlightImageStore<Key>(countLimit: 0, totalCostLimit: 64 * 1_024 * 1_024)
+    private func pool(_ kind: String) -> SingleFlightImageStore<Key> { kind == "cover" ? cover : content }
     private var byteCache: SQLiteArtworkByteCache?
 
     public init(sourcesClient: NovelSourceClient, byteCache: SQLiteArtworkByteCache? = nil) {
@@ -43,22 +45,22 @@ public final class NovelImageStore {
     }
 
     public func setByteCache(_ cache: SQLiteArtworkByteCache?) {
-        store.reopen()
+        cover.reopen(); content.reopen()
         byteCache = cache
     }
 
     public func cached(source: NovelSource, bookUrl: String, url: String, kind: String) -> UIImage? {
-        store.cached(Key(source: source, bookUrl: bookUrl, url: url, kind: kind))
+        pool(kind).cached(Key(source: source, bookUrl: bookUrl, url: url, kind: kind))
     }
 
     public func read(source: NovelSource, book: NovelBook, url: String, kind: String) async throws -> UIImage {
         let key = Key(source: source, bookUrl: book.bookUrl, url: url, kind: kind)
         let resourceKey = key.resourceKey
-        let maxPixelSize = kind == "cover" ? 360 : 1_440
+        let maxPixelSize: Int? = kind == "cover" ? 360 : nil
         let client = sourcesClient
         let byteCache = self.byteCache
         let revision = byteCache?.revision
-        let output = try await store.read(key) {
+        let output = try await pool(kind).read(key) {
             if let byteCache {
                 if let saved = await byteCache.read(resourceKey: resourceKey) {
                     try Task.checkCancellation()
@@ -103,21 +105,21 @@ public final class NovelImageStore {
 
     public func invalidate(activeSources: [NovelSource]) {
         let activePairs = Set(activeSources.filter(\.enabled).map { "\($0.installationId)\u{1F}\($0.revision)" })
-        store.invalidate { key in
+        for store in [cover, content] { store.invalidate { key in
             !activePairs.contains("\(key.installationId)\u{1F}\(key.revision)")
-        }
+        } }
     }
 
     public func close() async {
-        await store.close()
+        await cover.close(); await content.close()
     }
 
     public func debugCacheStats() -> DebugJSONValue {
-        store.debugCacheStats()
+        .object(["cover": cover.debugCacheStats(), "content": content.debugCacheStats()])
     }
 
     public func debugClearMemoryCache() {
-        store.debugClearMemoryCache()
+        cover.debugClearMemoryCache(); content.debugClearMemoryCache()
     }
 }
 #endif

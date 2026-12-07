@@ -1,5 +1,6 @@
 import { closeSync } from 'node:fs';
 import { Socket } from 'node:net';
+import { Duplex } from 'node:stream';
 import { BridgeError } from '@meowfilm/runtime-bridge';
 import { createNativeStorageDriver } from '@meowfilm/storage/native';
 import {
@@ -24,7 +25,6 @@ export function parseIOSLaunchArguments(argv) {
 
 /** An escaped script failure drains this runtime without terminating the iOS host App. */
 function installIOSFailureBoundary({ close, getDebug }) {
-  let failed = false;
   const handle = kind => error => {
     try {
       getDebug()?.emit({
@@ -35,8 +35,6 @@ function installIOSFailureBoundary({ close, getDebug }) {
         error,
       });
     } catch { /* Debug logging must not mask shutdown. */ }
-    if (failed) return;
-    failed = true;
     try { process.stderr.write('IOS_RUNTIME_FAILED\n'); } catch { /* Ignore stderr failure. */ }
     void Promise.resolve().then(() => close()).catch(() => {});
   };
@@ -50,7 +48,7 @@ function installIOSFailureBoundary({ close, getDebug }) {
   };
 }
 
-/** Launch the embedded iOS Node runtime over its private socketpair descriptor. */
+/** One embedded executor supervises serial runtime sessions over its private descriptor. */
 export async function startIOSAppRuntime({
   product = 'aggregate', argv = process.argv.slice(2), onStage = () => {},
 } = {}) {
@@ -69,16 +67,89 @@ export async function startIOSAppRuntime({
     closeSync(descriptor);
     throw error;
   }
-  return startRuntimeOnChannel(channel, {
-    platform: 'ios',
-    product,
-    storageDriver: createNativeStorageDriver,
-    storageInitialize: false,
-    configurationOwner: 'native',
-    sourceConfigurationOwner: 'runtime',
-    onStage,
-    bufferedStages,
-    installProcessHooks: installIOSFailureBoundary,
+  channel.ref();
+  let activeRuntime, activeDebug;
+  let commands = Promise.resolve();
+  let stopping;
+  const closeActiveSession = async () => {
+    const current = activeRuntime;
+    if (!current) return;
+    try { await current.close(); }
+    finally { if (activeRuntime === current) { activeRuntime = undefined; activeDebug = undefined; } }
+  };
+  const removeProcessHooks = installIOSFailureBoundary({
+    close: closeActiveSession,
+    getDebug: () => activeDebug?.(),
+  });
+  const write = bytes => new Promise((resolve, reject) => {
+    channel.write(bytes, error => error ? reject(error) : resolve());
+  });
+  const command = async rawLine => {
+    let parsedSessionId;
+    try {
+      const value = JSON.parse(rawLine.toString('utf8'));
+      parsedSessionId = value?.sessionId;
+      if (value?.op === 'close') {
+        await closeActiveSession();
+        await write(`${JSON.stringify({ protocol: 'runtime.http.v1', closed: true, sessionId: parsedSessionId })}\n`);
+        return;
+      }
+      await closeActiveSession();
+      const sessionStream = new Duplex({
+        read() {},
+        write(bytes, encoding, callback) { channel.write(bytes, encoding, callback); },
+      });
+      const starting = startRuntimeOnChannel(sessionStream, {
+        platform: 'ios',
+        product,
+        storageDriver: createNativeStorageDriver,
+        storageInitialize: false,
+        configurationOwner: 'native',
+        onStage,
+        bufferedStages: [...bufferedStages],
+        installProcessHooks: ({ close, getDebug }) => {
+          activeRuntime = { close };
+          activeDebug = getDebug;
+          return () => { activeDebug = undefined; };
+        },
+      });
+      sessionStream.push(Buffer.concat([rawLine, Buffer.from('\n')]));
+      activeRuntime = await starting;
+    } catch (error) {
+      await write(`${JSON.stringify({
+        protocol: 'runtime.http.v1',
+        error: typeof error?.code === 'string' ? error.code : 'INVALID_RESPONSE',
+        ...(typeof parsedSessionId === 'string' ? { sessionId: parsedSessionId } : {}),
+      })}\n`);
+    }
+  };
+  return new Promise((resolve, reject) => {
+    const finish = error => {
+      if (stopping) return stopping;
+      channel.off('data', data);
+      const draining = closeActiveSession();
+      stopping = Promise.allSettled([commands, draining]).then(closeActiveSession).finally(() => {
+        removeProcessHooks();
+        channel.destroy();
+      });
+      stopping.then(() => error ? reject(error) : resolve(), reject);
+      return stopping;
+    };
+    let pending = Buffer.alloc(0);
+    const data = bytes => {
+      pending = Buffer.concat([pending, bytes]);
+      let newline;
+      while ((newline = pending.indexOf(10)) !== -1) {
+        const line = pending.subarray(0, newline);
+        pending = pending.subarray(newline + 1);
+        commands = commands.then(() => stopping ? undefined : command(line));
+        commands.catch(error => { void finish(error); });
+      }
+    };
+    channel.on('data', data);
+    channel.once('end', () => { void finish(); });
+    channel.once('close', () => { void finish(); });
+    channel.once('error', error => { void finish(error); });
   });
 }
 

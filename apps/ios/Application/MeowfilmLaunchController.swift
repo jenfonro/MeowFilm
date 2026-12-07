@@ -1,12 +1,11 @@
 import Foundation
 import Combine
 
-/// The cold-launch fence is outside the business assembly. A foreground resume
-/// cannot run an erase in a process that may still contain old writers/Node.
+/// Owns the durable reset fence and rebuild boundary outside the business assembly.
 @MainActor
 final class MeowfilmLaunchController: ObservableObject {
     enum Phase: Equatable {
-        case loading, ready, restartRequired
+        case loading, ready
         case failed(MeowfilmUserDataReset.Failure)
     }
     @Published private(set) var phase: Phase = .loading
@@ -14,17 +13,20 @@ final class MeowfilmLaunchController: ObservableObject {
     private var reset: MeowfilmUserDataReset?
     private var startup: Task<Void, Never>?
     private var request: Task<Void, Error>?
+    private var drainBeforeReset: (@MainActor () async throws -> Void)?
 
     init(factory: @escaping @Sendable () throws -> MeowfilmUserDataReset = { try MeowfilmUserDataReset.live() }) {
         self.factory = factory
     }
 
     func start() {
-        guard startup == nil, phase != .ready, phase != .restartRequired else { return }
+        guard startup == nil, phase != .ready else { return }
         phase = .loading
         let factory = factory
         startup = Task {
             do {
+                try await drainBeforeReset?()
+                drainBeforeReset = nil
                 let reset = try await Task.detached(priority: .userInitiated) {
                     let reset = try factory()
                     try await reset.completePendingReset()
@@ -39,16 +41,26 @@ final class MeowfilmLaunchController: ObservableObject {
         }
     }
 
-    func requestReset(stop: @escaping @MainActor () async -> Void) async throws {
+    func requestReset(stop: @escaping @MainActor () async throws -> Void) async throws {
         if let request { return try await request.value }
         guard phase == .ready, let reset else { throw MeowfilmUserDataReset.Failure.request }
         let task = Task {
             try await reset.request()
-            await stop()
-            phase = .restartRequired
+            drainBeforeReset = stop
+            phase = .loading
+            try await stop()
+            drainBeforeReset = nil
+            try await reset.completePendingReset()
+            phase = .ready
         }
         request = task
+        defer { request = nil }
         do { try await task.value }
-        catch { request = nil; throw error }
+        catch {
+            if phase == .loading {
+                phase = .failed(error as? MeowfilmUserDataReset.Failure ?? .files)
+            }
+            throw error
+        }
     }
 }

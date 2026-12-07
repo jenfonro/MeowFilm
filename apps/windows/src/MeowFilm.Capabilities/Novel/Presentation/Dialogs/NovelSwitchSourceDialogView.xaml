@@ -22,7 +22,6 @@
             AutomationProperties.Name="关闭"
             Click="Cancel_Click"/>
    </Grid>
-   <desktop:NoticeStack x:Name="Notices" Grid.Row="1"/>
    <desktop:WrapPanel Grid.Row="2">
     <ComboBox x:Name="GroupBox" Width="180" Margin="0,0,10,4"
               Style="{StaticResource MeowFilm.ComboBox}"

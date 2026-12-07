@@ -26,14 +26,15 @@ public sealed class HistoryTab : INotifyPropertyChanged
 }
 
 internal sealed record HistoryNovelCardItem(
-    NovelSourceService Sources,
     NovelEntry Entry,
     string BadgeText,
     string SubtitleText) : ICatalogCardDisplay
 {
     public string Id => Entry.BookId;
     public string Title => Entry.Book.Name;
-    public string Poster => "";
+    public string Poster => NovelSourceService.BuildCoverAddress(Entry.Book.InstallationId, Entry.Book.CoverUrl, Entry.Book.BookUrl);
+    public IEnumerable<MeowFilm.Desktop.Artwork.ArtworkItemResource> ArtworkResources =>
+        FilmPlaybackPoster.ArtworkResources(Poster, Id);
     public string Score => "";
     public bool HasScore => false;
     public string TextBadge => BadgeText;
@@ -41,12 +42,9 @@ internal sealed record HistoryNovelCardItem(
     public string Subtitle => SubtitleText;
     public bool HasSubtitle => SubtitleText.Length > 0;
     public bool ShowPlayMark => false;
-    public NovelBook? NovelBook => Entry.Book;
-    public NovelSourceService? NovelSources => Sources;
 
     public bool HasSameDisplay(ICatalogCardDisplay other) =>
         other is HistoryNovelCardItem card &&
-        ReferenceEquals(Sources, card.Sources) &&
         Entry.BookId == card.Entry.BookId &&
         BadgeText == card.BadgeText &&
         SubtitleText == card.SubtitleText &&

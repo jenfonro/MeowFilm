@@ -23,7 +23,7 @@ public sealed record NovelSourceCandidatesResult(
 public sealed class NovelRuleProgram(IRuntimeClient runtime) : IAsyncDisposable
 {
     private readonly object lifecycle = new();
-    private readonly NovelWork work = new();
+    private readonly NovelOperationLifetime work = new();
     private Task? preparation, disposal;
     private bool closed;
     public Task<JsonElement> InvokeAsync(object request, CancellationToken token = default)
@@ -34,12 +34,12 @@ public sealed class NovelRuleProgram(IRuntimeClient runtime) : IAsyncDisposable
             var snapshot = NovelJson.Value(request);
             return work.Run(async ct =>
             {
-                var envelope = await runtime.CallAsync("source.runtime.rules.process", new { request = snapshot }, ct);
+                var envelope = await runtime.CallAsync("source.runtime.rules.process", new { request = snapshot }, Timeout.InfiniteTimeSpan, CancellationToken.None);
                 ct.ThrowIfCancellationRequested();
                 if (!envelope.GetProperty("ok").GetBoolean())
                     throw new BridgeException(envelope.GetProperty("code").GetString()!);
                 return envelope.GetProperty("value").Clone();
-            }, token);
+            }, token).WaitAsync(token);
         }
     }
     public async Task<string> IdentityAsync(NovelBook book, CancellationToken token = default) =>

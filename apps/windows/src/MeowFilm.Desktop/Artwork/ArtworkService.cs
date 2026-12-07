@@ -32,6 +32,7 @@ public sealed class ArtworkService : IAsyncDisposable
     private readonly ArtworkHttp http;
     private readonly SQLiteArtworkDiskStore? diskStore;
     private readonly Func<string, CancellationToken, Task<byte[]>>? readTrusted;
+    private readonly Dictionary<string, Func<string, CancellationToken, Task<byte[]>>> trustedPrefixes = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource lifetime = new();
     private CancellationTokenSource activeScope;
     private readonly Dictionary<string, Flight> flights = new(StringComparer.Ordinal);
@@ -90,11 +91,33 @@ public sealed class ArtworkService : IAsyncDisposable
         activeScope = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
     }
 
+    public void RegisterTrustedPrefix(string prefix, Func<string, CancellationToken, Task<byte[]>> handler)
+    {
+        lock (gate)
+        {
+            CheckOpen();
+            trustedPrefixes.Add(prefix, handler);
+        }
+    }
+
+    private static string NormalizeAddress(string address) =>
+        address.StartsWith("meowfilm-novel-cover://", StringComparison.OrdinalIgnoreCase)
+            ? new Uri(address).PathAndQuery : address;
+
+    private Task<byte[]> ReadTrustedAsync(string address, CancellationToken token)
+    {
+        Func<string, CancellationToken, Task<byte[]>> handler;
+        lock (gate)
+            handler = trustedPrefixes.FirstOrDefault(pair => address.StartsWith(pair.Key, StringComparison.Ordinal)).Value
+                ?? readTrusted ?? throw new ArtworkException("ARTWORK_ADDRESS");
+        return handler(address, token);
+    }
+
     public IArtworkLease? TryAcquireCached(string address)
     {
         if (string.IsNullOrWhiteSpace(address)) return null;
+        address = NormalizeAddress(address);
         bool trusted = address.StartsWith("/", StringComparison.Ordinal);
-        if (trusted && readTrusted is null) return null;
         Uri? uri;
         try { uri = trusted ? null : ArtworkHttp.Parse(address); }
         catch (ArtworkException) { return null; }
@@ -111,8 +134,8 @@ public sealed class ArtworkService : IAsyncDisposable
     public async Task<IArtworkLease> AcquireAsync(string address, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        address = NormalizeAddress(address);
         bool trusted = address.StartsWith("/", StringComparison.Ordinal);
-        if (trusted && readTrusted is null) throw new ArtworkException("ARTWORK_ADDRESS");
         var uri = trusted ? null : ArtworkHttp.Parse(address);
         string key = uri?.AbsoluteUri ?? address;
         for (;;)
@@ -206,7 +229,7 @@ public sealed class ArtworkService : IAsyncDisposable
             if (image is null)
             {
                 byte[] encoded = uri is null
-                    ? await readTrusted!(key, request.Token).ConfigureAwait(false)
+                    ? await ReadTrustedAsync(key, request.Token).ConfigureAwait(false)
                     : await http.ReadAsync(uri, request.Token).ConfigureAwait(false);
                 image = Decode(encoded, request.Token);
                 request.Token.ThrowIfCancellationRequested();

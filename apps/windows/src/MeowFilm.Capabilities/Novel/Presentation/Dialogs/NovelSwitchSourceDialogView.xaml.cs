@@ -219,7 +219,7 @@ public sealed partial class NovelSwitchSourceDialogView : UserControl
         catch (OperationCanceledException) { }
         catch (Exception error)
         {
-            Notices.Show(this, error is InvalidDataException ? error.Message : "切换书源失败，请重试");
+            MeowFilm.Desktop.NoticeOutlet.Post(this, error is InvalidDataException ? error.Message : "切换书源失败，请重试");
         }
         finally
         {

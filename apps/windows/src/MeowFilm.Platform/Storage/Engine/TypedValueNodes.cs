@@ -20,7 +20,7 @@ public readonly record struct StorageValueField(string Name, StorageValue Value)
 
 /// <summary>
 /// Pure strongly-typed bounded value tree strictly for declared third-party extension node tables
-/// (music_song_source_extras, novel_book_variables, windows_novel_source_definition_nodes,
+/// (music_song_source_extras, novel_book_variables, novel_source_definition_nodes,
 /// windows_music_playback_source_rec_extras). Zero JSON-AST dependency.
 /// </summary>
 public sealed class StorageValue : IEquatable<StorageValue>

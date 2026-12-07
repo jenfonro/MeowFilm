@@ -11,7 +11,7 @@ iOS App 的内部业务数据和结构化缓存物理分离为 Application Suppo
 
 iOS 专属双库关系模式按数据库角色与职责分层位于 `packages/storage/schema/{data,cache}/`，由 `python3 -I -B scripts/storage/generate-schema.py` 合并生成并镜像至 `native/MeowKit/Sources/MeowStorage/Resources/`：
 
-- `packages/storage/generated/schema-data-ios.sql` → `storage-data-schema.sql`（118 张 `STRICT` 表、53 个索引）
+- `packages/storage/generated/schema-data-ios.sql` → `storage-data-schema.sql`（114 张 `STRICT` 表、53 个索引）
 - `packages/storage/generated/schema-cache-ios.sql` → `storage-cache-schema.sql`（26 张 `STRICT` 表、13 个索引）
 
 两份产物均不包含任何 `windows_*` 表，无 `shape_mask` / `null_mask`，所有时间点列统一为 `INTEGER` UTC 毫秒（`*_at_ms`），所有外键子表均配有非部分覆盖索引，且无跨库外键。所有内部业务持久化均由各仓库手写强类型 SQL ↔ 强类型 Swift 模型直接映射，通过位置式 `SQLiteCursor` 零字典分配解码，全链路零 `MJ` / 零 `JSONEncoder`/`JSONDecoder` / 零 `RuntimeValue` 数据库往返、禁止 `SELECT *` 与 `SQLiteRow`、禁止写入前整表回读再 Diff 或非清空路径整表重插；仅外部第三方脚本／上游动态扩展字段使用有界 typed value tree（`SQLiteValueTree`）。
@@ -27,9 +27,10 @@ iOS 专属双库关系模式按数据库角色与职责分层位于 `packages/st
 | UI 外观、音量、搜索、播放器与影视偏好 | `data` | 对应原生设置 owner 写永久库共享表（`music_appearance` / `ios_music_appearance_extras`、`playback_volume`、`music_search_*`、`ios_film_player_preferences`）；不使用 UserDefaults JSON 持久化 |
 | 影视规则、猫源设置、TMDB／豆瓣设置、网盘账号 | `data` | `MeowfilmResources` 直接持有 `FilmSettingsRepository`，提交 typed rows 与 revision；Node 直接读取相同 SQLite 关系，在线网盘登录／刷新以 provider revision CAS 回写同一账号行 |
 | 小说书架、进度、变量、阅读设置、净化规则与影视收藏／影视源 | `data` | iOS 原生业务 owner 写永久库共享关系表（`novel_*`、`film_favorites`、`film_source_deletions`、`film_video_*`） |
+| 小说来源配置与开放定义 | `data` | `NovelSourceConfiguration`／`NovelSourceRepository` 写共享 `novel_sources`／`novel_source_definition_nodes`，配置与 `owner_revisions('novel.sources')` CAS 同事务提交；Node 只直读与按源懒解码 |
 | 音乐账号、歌曲、来源、上下文、队列、历史、播放反馈设置与出站箱 | `data` | 音乐原生 owner 写永久库音乐关系表（`music_accounts`、`music_songs`、`music_play_contexts`、`music_feedback_platforms`、`music_source_exclusions`、`ios_music_*`）；未收藏临时歌曲仅归 `MusicSongRepositoryService` 进程内存，不写永久 `music_songs`；Node 执行外部配方，不持久化第二份账号或歌曲事实 |
 | 歌曲调色板、图片索引、在线歌词、高潮缓存、音频文件/URL 缓存、来源发现与首页快照 | `cache` | 对应缓存 owner 写缓存库（`cached_images`、`cached_music_lyrics*`（共享 `cached_music_lyric_lines` 含 `romanization` 列）、`cached_music_chorus`、`ios_music_song_palettes`、`ios_music_audio_*`、`ios_music_source_discovery*`、`ios_music_home_*`） |
-| Cat/source/music 脚本安装事实、私有 KV、来源 Cookie 与影视播放历史/匹配/屏蔽 | `data` | 对应 Node owner 写永久库专属关系表；App 注入原生设置时，Node 不另存该配置 |
+| Cat/music 脚本安装事实、source 执行私有状态、私有 KV、来源 Cookie 与影视播放历史/匹配/屏蔽 | `data` | 对应 Node owner 写永久库专属关系表；App 注入原生设置时，Node 不另存该配置 |
 | TMDB／豆瓣元数据缓存 | `cache` | Node metadata cache owner 写缓存库 `metadata_cache_*` |
 | 真实脚本源码、原始图片／音频等大文件 | 文件目录 | 保留各自 owner 的原始文件或流式资源目录；SQLite 只保存索引、身份和状态 |
 | 用户主动导入／导出的交换文件 | 外部文件 | 由用户选择的文件流程处理；JSON 是允许的外部交换格式，不是内部数据库 payload |
@@ -39,11 +40,15 @@ iOS 专属双库关系模式按数据库角色与职责分层位于 `packages/st
 
 猫源配置 `cat_scripts` 位于 `data/runtime/12_cat_runtime.sql`，与只保存运行器安装事实的 `cat_installations` 分工；客户端展示目录取运行器状态，不保留安装／站点镜像。`film_video_*` 保存选项、排序与检测，`film_source_deletions` 保存删除意图。影视收藏 owner `film.library` 以 `film_favorites.target_id` 为主键保存 `work:` 身份，附可选 `tmdb_*`、`douban_*`、`site_*` 上游引用；历史、人工匹配、屏蔽与点映选择的 `target_id` 同样由 `20_film_playback.sql` 的 `work:` `CHECK` 约束。共同层次和字段语义见[共享存储契约](../common/settings-storage.md#共享设置直读与变更通知)。
 
+共享 `26_shared_novel.sql` 将来源管理列与开放定义树分开，`Double order` 直接保存为 `sort_order REAL`；管理更名、分组、启停和排序不回写定义树。定义只在当前来源的实际消费者需要时解码，单源坏值以 `CORRUPT_STORAGE` 隔离。阅读背景图与排版设置同事务写入 `novel_reading_settings.background_image_blob BLOB`。整机设置文件的 `backgroundImage` Base64、数值 `order` 及 `novel.rules[]` 的 `"isEnabled"` 遵循共同交换契约，外部 JSON 不成为内部存储文档。
+
 凭据与所属业务同库、同事务，以明文 typed fields 保存于 `meowfilm-data.sqlite3`。当前设计不使用 Keychain 凭据副本、应用层加密、密钥文件或解锁口令。系统沙盒权限、账号 owner 授权、撤销、HTTPS 与日志脱敏仍生效。
 
 音乐反馈开关使用共享表 `music_feedback_platforms(scope, platform, enabled, position)`，设备作用域为 `device`。音源与单录音排除共用 `music_source_exclusions`；`source_key` 为空表示音源级排除，非空时保存被排除录音的真实 sourceKey。`MusicAccountSessionService` 读写共享 `music_accounts`，账号替换以 `owner_revisions('music.accounts.v1')` CAS 与账号快照核对提交身份；整机设置离线导入将 `validated_at_ms` 置空，待后续显式验证，不把导入凭据视为已认证。反馈出站箱 `ios_music_feedback_outbox` 绑定原账号 scope，音频文件缓存 `ios_music_audio_files` 按真实缓存身份与媒体事实保存。
 
 `FilmSettingsRepository` 以具体 `RuntimeSettingsChange` 通知 `RuntimeSession`，后者对当前已连接或正在启动的会话发送 `POST /v1/settings/changed`；不为离线通知新建运行器。共享的七块 owner key 与关系映射见[共享存储契约](../common/settings-storage.md#共享设置直读与变更通知)，iOS 同样使用 `film.video-sources`。猫源管理等待一次通知发布后再同步状态；纯客户端偏好和测速结果不产生运行器通知。
+
+`NovelSourceConfiguration` 保存后使用 `RuntimeSettingsChange.novelSources` 发送 `{block:"novel.sources",sections?,sources?}`，只携带变化范围。Node 更新目录及退休变化实例，实际执行时读取所选定义；运行器暂不可用或通知失败不撤销 SQLite 提交。
 
 ## 事务、性能与生命周期
 
@@ -54,15 +59,15 @@ iOS 专属双库关系模式按数据库角色与职责分层位于 `packages/st
 - **单进程沙箱简化边界**：iOS 原生 `SQLiteDatabase` 与 `RawResourceDirectory` 依托 iOS App 沙箱单进程隔离与 SQLite WAL / `busy_timeout=5000`，不再执行宿主级的 `O_NOFOLLOW` / `chmod 0o600` / inode / `st_nlink` / `flock` 锁文件与手工写队列字节配额（`ownedBytes`）；每 64 次提交执行一次 `wal_checkpoint(PASSIVE)` 与增量 vacuum。Node 侧 iOS binding（`sqlite-storage.cc`）同样不做请求数/字节准入，由 `@meowfilm/storage` 的读写车道只排队、不设上限。
 - **生命周期**：短事务只读取和更改对应实体及关系；无变化更新不增加 WAL。关闭先拒绝新任务、排空已受理事务、释放全部缓存语句并关闭双库连接，不在关闭时执行 checkpoint／vacuum。
 
-图片、音频和脚本源码字节不塞入 SQLite（在线歌词行/词保存在缓存库 `cached_music_lyrics*`）。原始资源目录（`resources-v1/`，含统一图片目录 `artwork` 与音乐音频目录 `music-audio`）与应用统一临时目录（`<dataRoot>/tmp`，承载导入导出临时文件并在每次冷启动自动清扫）均标记 `isExcludedFromBackup = true`（不进入 iCloud 备份）。缓存库故障不能触发删除或重建永久数据库。WAL 是单机本地事务机制，不表示跨设备多主或服务器集群高可用。
+图片、音频和脚本源码资源字节使用文件目录，用户阅读背景图作为设置保存在共享 BLOB，在线歌词行／词保存在缓存库 `cached_music_lyrics*`。原始资源目录（`resources-v1/`，含统一图片目录 `artwork` 与音乐音频目录 `music-audio`）与应用统一临时目录（`<dataRoot>/tmp`，承载导入导出临时文件并在每次冷启动自动清扫）均标记 `isExcludedFromBackup = true`（不进入 iCloud 备份）。缓存库故障不能触发删除或重建永久数据库。WAL 是单机本地事务机制，不表示跨设备多主或服务器集群高可用。
 
-音乐账号交换状态经构造器接收装配根提供的 `tempRoot: URL`，只在该根下管理本次导出的临时目录，完成、取消或离页后清理；Feature 不通过静态存储入口推导路径。用户选定的外部目的文件不属于临时目录清理范围。
+临时目录由装配根实例按当前数据根创建，再以 `tempRoot: URL` 显式注入音乐账号交换、小说导出及整机数据交换等实际消费者。仅在该根下管理本次操作的临时目录，完成、取消或离页后清理；Feature 不读取静态可变数据根或调用静态配置入口推导路径。用户选定的外部目的文件不属于临时目录清理范围。
 
 JSON 仍用于 HTTP、运行器私密 IPC、脚本 API、源码／构建元数据及用户主动交换文件。只有应用自身运行期内部持久化禁止 JSON 文档落盘或完整 JSON 文档入库；不按 `.json` 扩展名封禁三方脚本自管文件、测试／构建材料或用户导出。
 
 ## 本机数据清除
 
-显式清除先持久记录重置请求，再完整等待音乐、小说、影视、存储与 `RuntimeSession.close()` 物理排空，最后切换 `.restartRequired`；`reset_user_data` 调试动作也在该顺序完成后才返回回执；实际删除仅在下一次冷启动、任何数据库或 Node owner 创建前执行，不在前台恢复时删除。删除覆盖应用自有数据根（含其内脚本私有卷），不会调用云端删除或触碰外部文件及其他应用数据。清除不是数据库格式不匹配时的恢复方式；损坏或旧格式不会被自动当作空库删除。
+显式清除先持久记录重置请求并停止新任务准入，再完整等待音乐、小说、影视、图片／Web、存储与 `RuntimeSession.close()` 物理排空，随后清除应用自有数据根并在同一进程内重新装配当前格式双库、资源、业务 owner、运行器与主界面。`reset_user_data` 调试动作在完整流程结算后返回回执，不把取消信号当作资源释放。任一关闭、删除或新装配失败阻断继续启动，未完成请求由显式重试或下次冷启动的开库前屏障继续完成；不能让旧 owner 写入替代数据根。删除覆盖应用自有数据根（含脚本私有卷），不调用云端删除、不触碰外部文件及其他应用数据。清除不是数据库格式不匹配时的恢复方式，损坏或旧格式不会被自动当作空库删除。
 
 系统强制终止不保证发送或等待 `willTerminateNotification`。已确认的保存依赖运行期间的 COMMIT；终止通知仅停止音乐，不承担全量异步保存和资源排空。
 

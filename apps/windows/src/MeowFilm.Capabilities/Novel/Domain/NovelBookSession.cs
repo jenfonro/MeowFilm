@@ -18,12 +18,10 @@ public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary li
     private sealed record ContentResult(string Title, NovelBlock[] Blocks, string ImageStyle, NovelBook Book, NovelChapter Chapter,
         string RawTitle, NovelBlock[] RawBlocks, long? RulesRevision, string? Conversion, bool Processed);
 
-    private readonly NovelWork work = new();
+    private readonly NovelOperationLifetime work = new();
     private readonly SemaphoreSlim progressSerial = new(1, 1);
     private readonly object progressGate = new();
     private CancellationTokenSource? request;
-    private long generation;
-    private long sourceEpoch;
     private long progressSequence;
     private long lastSavedProgressSequence;
     private int activeProgressCalls;
@@ -119,7 +117,7 @@ public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary li
     }
 
     public Task LoadMetadataAsync(CancellationToken token = default) => Start(LoadMetadataCoreAsync, token);
-    private async Task LoadMetadataCoreAsync(long id, CancellationToken ct)
+    private async Task LoadMetadataCoreAsync(CancellationTokenSource owner, CancellationToken ct)
     {
         var source = await sources.RequireAsync(Book, ct);
         NovelBook nextBook;
@@ -139,7 +137,7 @@ public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary li
             nextChapters = result.Chapters;
             nextKey = result.IdentityKey;
         }
-        ct.ThrowIfCancellationRequested(); if (id != generation) return;
+        ct.ThrowIfCancellationRequested(); if (!ReferenceEquals(owner, request)) return;
         var next = Entry with { Book = nextBook, IdentityKey = nextKey, ChapterCount = nextChapters.Length };
         ContentResult? content = null; var anchor = Entry.Anchor;
         if (HasContent)
@@ -147,18 +145,18 @@ public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary li
             int? index = await MatchAsync(nextChapters, anchor, "refresh_catalog", ct);
             if (index is null) throw new OperationCanceledException(ct);
             content = await ContentAsync(nextBook, nextChapters, nextChapters[index.Value], ct, requiresProcessedContent: true);
-            ct.ThrowIfCancellationRequested(); if (id != generation) return;
+            ct.ThrowIfCancellationRequested(); if (!ReferenceEquals(owner, request)) return;
             next = ContentEntry(content.Book, nextKey, nextChapters, content, anchor);
         }
         if (library.Entries.Any(e => e.BookId == Entry.BookId)) await library.SaveMetadataAsync(next, ct);
-        ct.ThrowIfCancellationRequested(); if (id != generation) return;
+        ct.ThrowIfCancellationRequested(); if (!ReferenceEquals(owner, request)) return;
         if (content is not null) CommitContent(next, nextChapters, content, restoring: anchor is not null);
         else { Chapters = nextChapters; Entry = next; }
     }
 
     public Task ReadAsync(int index, NovelAnchor? anchor = null, CancellationToken token = default) =>
-        Start((id, ct) => ReadCoreAsync(index, anchor, id, ct), token);
-    private async Task ReadCoreAsync(int index, NovelAnchor? anchor, long id, CancellationToken ct)
+        Start((owner, ct) => ReadCoreAsync(index, anchor, owner, ct), token);
+    private async Task ReadCoreAsync(int index, NovelAnchor? anchor, CancellationTokenSource owner, CancellationToken ct)
     {
         await sources.EnsureReadyAsync(ct);
         var book = Book; var chapters = Chapters; string key = Entry.IdentityKey;
@@ -167,7 +165,7 @@ public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary li
         {
             if (chapters.Count > 0 && paid.MatchesChapterUrl(chapters[Math.Clamp(index, 0, chapters.Count - 1)].ChapterUrl))
             {
-                await RefreshPurchasedChapterCoreAsync(paid, source, anchor, id, ct);
+                await RefreshPurchasedChapterCoreAsync(paid, source, anchor, owner, ct);
                 return;
             }
             if (HasVariable(paid.Book.Variable)) book = book.WithVariable(paid.Book.Variable);
@@ -190,33 +188,33 @@ public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary li
                 index = matched.Value;
             }
         }
-        ct.ThrowIfCancellationRequested(); if (id != generation) return;
+        ct.ThrowIfCancellationRequested(); if (!ReferenceEquals(owner, request)) return;
         if (chapters.Count == 0) throw new InvalidDataException("EMPTY_TOC");
         index = Math.Clamp(index, 0, chapters.Count - 1);
         var result = await ContentAsync(book, chapters, chapters[index], ct, requiresProcessedContent: false);
-        ct.ThrowIfCancellationRequested(); if (id != generation) return;
+        ct.ThrowIfCancellationRequested(); if (!ReferenceEquals(owner, request)) return;
         var entry = ContentEntry(result.Book, key, chapters, result, anchor);
         if (refresh && library.Entries.Any(e => e.BookId == Entry.BookId)) await library.SaveMetadataAsync(entry, ct);
-        ct.ThrowIfCancellationRequested(); if (id != generation) return;
+        ct.ThrowIfCancellationRequested(); if (!ReferenceEquals(owner, request)) return;
         CommitContent(entry, chapters, result, restoring: anchor is not null);
     }
 
-    public Task ContinueAsync(CancellationToken token = default) => Start(async (id, ct) =>
+    public Task ContinueAsync(CancellationToken token = default) => Start(async (owner, ct) =>
     {
         await sources.EnsureReadyAsync(ct);
         if (Chapters.Count == 0 || sources.Require(Book).Revision != Book.Revision)
         {
-            await LoadMetadataCoreAsync(id, ct);
-            ct.ThrowIfCancellationRequested(); if (id != generation || HasContent) return;
+            await LoadMetadataCoreAsync(owner, ct);
+            ct.ThrowIfCancellationRequested(); if (!ReferenceEquals(owner, request) || HasContent) return;
         }
-        ct.ThrowIfCancellationRequested(); if (id != generation) return;
+        ct.ThrowIfCancellationRequested(); if (!ReferenceEquals(owner, request)) return;
         if (HasContent && Chapter is not null && Chapters.Any(chapter => ReferenceEquals(chapter, Chapter)))
         {
-            await ReprocessCoreAsync(id, ct); return;
+            await ReprocessCoreAsync(owner, ct); return;
         }
         int? index = await MatchAsync(Chapters, Entry.Anchor, "continue", ct);
         if (index is null) throw new OperationCanceledException(ct);
-        await ReadCoreAsync(index.Value, Entry.Anchor, id, ct);
+        await ReadCoreAsync(index.Value, Entry.Anchor, owner, ct);
     }, token);
 
     private async Task<int?> MatchAsync(IReadOnlyList<NovelChapter> chapters, NovelAnchor? anchor, string context, CancellationToken token)
@@ -419,13 +417,13 @@ public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary li
     public Task ReprocessAsync(CancellationToken token = default) =>
         NeedsReprocessing ? Start(ReprocessCoreAsync, token) : Task.CompletedTask;
 
-    private async Task ReprocessCoreAsync(long id, CancellationToken ct)
+    private async Task ReprocessCoreAsync(CancellationTokenSource owner, CancellationToken ct)
     {
         if (rawContent is not { } raw || Chapter is null ||
             (raw.RulesRevision is { } rev && raw.Conversion is { } conv && SettingsCurrent(rev, conv)))
             return;
         var clean = await ProcessAsync(raw.Title, raw.Blocks, Book, sources.Require(Book), ct);
-        ct.ThrowIfCancellationRequested(); if (id != generation) return;
+        ct.ThrowIfCancellationRequested(); if (!ReferenceEquals(owner, request)) return;
         string signature = Signature(clean.Blocks);
         var (resolvedAnchor, strategy) = NovelAnchorResolver.Resolve(Entry.Anchor, Blocks, clean.Blocks, Chapter);
         RestoreByRatio = strategy == NovelAnchorStrategy.Ratio;
@@ -443,14 +441,14 @@ public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary li
         rawContent = new RawContentState(raw.Title, raw.Blocks, raw.ImageStyle, clean.RulesRevision, clean.Conversion);
     }
 
-    public Task SwitchSourceAsync(NovelBook candidate, CancellationToken token = default, bool confirmedUnknown = false) => Start(async (id, ct) =>
+    public Task SwitchSourceAsync(NovelBook candidate, CancellationToken token = default, bool confirmedUnknown = false) => Start(async (owner, ct) =>
     {
         var next = await MetadataAsync(candidate, ct);
         if (next.Chapters.Length == 0) throw new InvalidDataException("EMPTY_TOC");
-        ct.ThrowIfCancellationRequested(); if (id != generation) return;
+        ct.ThrowIfCancellationRequested(); if (!ReferenceEquals(owner, request)) return;
 
         var identityCheck = await rules.SourceCandidatesAsync([next.Book], Book, ct);
-        ct.ThrowIfCancellationRequested(); if (id != generation) return;
+        ct.ThrowIfCancellationRequested(); if (!ReferenceEquals(owner, request)) return;
         var match = identityCheck.Candidates.FirstOrDefault(c => c.SameBook);
         DebugLog.Info(DebugCategories.Novel, "reader", "switch_source.identity", new
         {
@@ -466,7 +464,7 @@ public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary li
         {
             if (ConfirmUnknownSourceAsync is null) throw new InvalidDataException("所选书源作者未知，请确认后切换");
             if (!await ConfirmUnknownSourceAsync(Book, next.Book, ct)) throw new OperationCanceledException(ct);
-            ct.ThrowIfCancellationRequested(); if (id != generation) return;
+            ct.ThrowIfCancellationRequested(); if (!ReferenceEquals(owner, request)) return;
         }
 
         var anchor = Entry.Anchor ?? new();
@@ -474,7 +472,7 @@ public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary li
         if (index is null) throw new OperationCanceledException(ct);
         var chapter = next.Chapters[index.Value];
         var result = await ContentAsync(next.Book, next.Chapters, chapter, ct, requiresProcessedContent: true);
-        ct.ThrowIfCancellationRequested(); if (id != generation) return;
+        ct.ThrowIfCancellationRequested(); if (!ReferenceEquals(owner, request)) return;
 
         var nextEntry = ContentEntry(result.Book, next.IdentityKey, next.Chapters, result, anchor);
         var resetAnchor = (nextEntry.Anchor ?? new()) with { BlockIndex = -1, Utf16Offset = 0 };
@@ -489,10 +487,9 @@ public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary li
         {
             await progressSerial.WaitAsync(ct);
             acquiredProgress = true;
-            ct.ThrowIfCancellationRequested(); if (id != generation) return;
+            ct.ThrowIfCancellationRequested(); if (!ReferenceEquals(owner, request)) return;
             lock (progressGate)
             {
-                sourceEpoch++;
                 lastSavedProgressSequence = progressSequence;
             }
             var saved = library.Entries.FirstOrDefault(e => e.BookId == Entry.BookId);
@@ -515,7 +512,7 @@ public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary li
                     await library.SaveMetadataAsync(nextEntry with { Anchor = null, ReadAt = null }, ct);
                 }
             }
-            ct.ThrowIfCancellationRequested(); if (id != generation) return;
+            ct.ThrowIfCancellationRequested(); if (!ReferenceEquals(owner, request)) return;
             CommitContent(nextEntry, next.Chapters, result, restoring: true, crossSource: true, preResolved: preResolved);
         }
         finally
@@ -537,16 +534,13 @@ public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary li
         if (!Blocks.Any(b => b.Type == "image" || !string.IsNullOrEmpty(b.Text))) return;
         if (string.IsNullOrEmpty(anchor.ChapterUrl) || anchor.ChapterIndex < 0 || anchor.BlockIndex < 0 ||
             anchor.Utf16Offset < 0 || !double.IsFinite(anchor.Ratio) || anchor.Ratio is < 0 or > 1) return;
-        long id = generation;
         var chapter = Chapter;
         string sourceIdentity = Book.SourceIdentity;
-        long epoch;
         long seq;
         lock (progressGate)
         {
             if (progressClosed) return;
             activeProgressCalls++;
-            epoch = sourceEpoch;
             seq = ++progressSequence;
         }
         bool acquired = false;
@@ -557,7 +551,7 @@ public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary li
             token.ThrowIfCancellationRequested();
             lock (progressGate)
             {
-                if (id != generation || epoch != sourceEpoch || !ReferenceEquals(chapter, Chapter) ||
+                if (!ReferenceEquals(chapter, Chapter) ||
                     Book.SourceIdentity != sourceIdentity || seq <= lastSavedProgressSequence)
                     return;
             }
@@ -566,9 +560,9 @@ public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary li
             bool commitInMemory;
             lock (progressGate)
             {
-                if (epoch != sourceEpoch) return;
+                if (Book.SourceIdentity != sourceIdentity) return;
                 if (seq > lastSavedProgressSequence) lastSavedProgressSequence = seq;
-                commitInMemory = id == generation && ReferenceEquals(chapter, Chapter) && Book.SourceIdentity == sourceIdentity;
+                commitInMemory = ReferenceEquals(chapter, Chapter) && Book.SourceIdentity == sourceIdentity;
             }
             if (commitInMemory)
                 Entry = Entry with { Anchor = anchor, ReadAt = next.ReadAt };
@@ -607,7 +601,7 @@ public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary li
         Changed?.Invoke(this, EventArgs.Empty);
     }
 
-    public Task PurchaseAsync(CancellationToken token = default) => Start(async (id, ct) =>
+    public Task PurchaseAsync(CancellationToken token = default) => Start(async (owner, ct) =>
     {
         if (Chapter is null || !Chapter.IsVip || Chapter.IsPay) return;
         var chapter = Chapter; var source = await sources.RequireAsync(Book, ct); var anchor = Entry.Anchor;
@@ -620,7 +614,7 @@ public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary li
                 sourceId = source.InstallationId,
                 chapterUrl = chapter.ChapterUrl
             });
-            await RefreshPurchasedChapterCoreAsync(existing, source, anchor, id, ct);
+            await RefreshPurchasedChapterCoreAsync(existing, source, anchor, owner, ct);
             return;
         }
         DebugLog.Info(DebugCategories.Novel, "reader", "purchase.state", new
@@ -630,7 +624,7 @@ public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary li
             chapterUrl = chapter.ChapterUrl
         });
         var paid = await sources.InvokeAsync(source, "payAction", Book.Payload(chapter, Chapters), ct);
-        // Persist the accepted payment context immediately BEFORE cancellation/generation
+        // Persist the accepted payment context immediately BEFORE presentation retirement
         // checks so retrying after any downstream failure NEVER replays payAction.
         var paidChapter = chapter;
         var paidBook = Book;
@@ -649,41 +643,49 @@ public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary li
             sourceId = source.InstallationId,
             chapterUrl = paidChapter.ChapterUrl
         });
-        ct.ThrowIfCancellationRequested(); if (id != generation) return;
-        await RefreshPurchasedChapterCoreAsync(accepted, source, anchor, id, ct);
+        ct.ThrowIfCancellationRequested(); if (!ReferenceEquals(owner, request)) return;
+        await RefreshPurchasedChapterCoreAsync(accepted, source, anchor, owner, ct);
     }, token);
 
-    private async Task RefreshPurchasedChapterCoreAsync(PaidContext paid, NovelSource source, NovelAnchor? anchor, long id, CancellationToken ct)
+    private async Task RefreshPurchasedChapterCoreAsync(PaidContext paid, NovelSource source, NovelAnchor? anchor, CancellationTokenSource owner, CancellationToken ct)
     {
         var refreshed = await RefreshPurchaseCatalogAsync(paid, source, ct);
-        ct.ThrowIfCancellationRequested(); if (id != generation) return;
+        ct.ThrowIfCancellationRequested(); if (!ReferenceEquals(owner, request)) return;
         var content = await ContentAsync(refreshed.Book, refreshed.Chapters, refreshed.Chapters[refreshed.ChapterIndex], ct, requiresProcessedContent: true);
-        ct.ThrowIfCancellationRequested(); if (id != generation) return;
+        ct.ThrowIfCancellationRequested(); if (!ReferenceEquals(owner, request)) return;
         CommitContent(ContentEntry(content.Book, refreshed.IdentityKey, refreshed.Chapters, content, anchor),
             refreshed.Chapters, content, restoring: anchor is not null);
     }
 
-    private Task Start(Func<long, CancellationToken, Task> action, CancellationToken token)
+    private Task Start(Func<CancellationTokenSource, CancellationToken, Task> action, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         Cancel(); request?.Dispose(); request = CancellationTokenSource.CreateLinkedTokenSource(token);
-        long id = generation;
+        var owner = request!;
         try
         {
             Loading = true; Changed?.Invoke(this, EventArgs.Empty);
             return work.Run(async ct =>
             {
-                try { await action(id, ct); return true; }
-                finally { if (id == generation) { Loading = false; Changed?.Invoke(this, EventArgs.Empty); } }
+                try
+                {
+                    var loaded = await library.ReadEntryAsync(Entry, ct);
+                    ct.ThrowIfCancellationRequested();
+                    if (!ReferenceEquals(owner, request)) return false;
+                    Entry = loaded;
+                    await action(owner, ct);
+                    return true;
+                }
+                finally { if (ReferenceEquals(owner, request)) { Loading = false; Changed?.Invoke(this, EventArgs.Empty); } }
             }, request.Token);
         }
         catch
         {
-            if (id == generation) { Loading = false; Changed?.Invoke(this, EventArgs.Empty); }
+            if (ReferenceEquals(owner, request)) { Loading = false; Changed?.Invoke(this, EventArgs.Empty); }
             throw;
         }
     }
-    public void Cancel() { ++generation; request?.Cancel(); Loading = false; }
+    public void Cancel() { request?.Cancel(); Loading = false; }
     internal Task RetireAsync() { SelectChapterAsync = null; ConfirmUnknownSourceAsync = null; return PrepareShutdownAsync(); }
     public async Task PrepareShutdownAsync()
     {

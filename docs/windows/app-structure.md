@@ -6,11 +6,13 @@
 
 Windows 全应用的显示投影由业务数据 owner 更新：内容回执、刷新、筛选、账号变化等决定栏目、卡片和列表成员。布局和滚动不重新筛选成员、不扫描整页 XAML 树以决定业务显示，也不触发刷新。到底分页仍按真实滚动意图请求尚未取得的下一页。几何、裁剪、命中区域、动画及绘制更新只处理呈现，不取得业务数据。
 
-回执按稳定身份增量协调：音乐目录显示槽持有最新业务快照并保留栏目和卡片；影视栏目保留内容相同的条目；小说发现、详情和统一搜索局部更新文字、状态及受影响封面。共享 `ManagementList` 保留同 ID 的行状态和控件，选择只更新选择框，列变更只更新列定义；自定义 cells 以显式绑定 owner 身份复用。加载状态、选择及无关属性通知不清空集合或重建整页。真实运行与 `--debug` 模式核对集合通知、控件／像素身份、读取和释放次数，CPU／帧耗时仅作辅助诊断。
+回执按稳定身份增量协调：音乐目录显示槽持有最新业务快照并保留栏目和卡片；影视栏目保留内容相同的条目；小说发现、详情和统一搜索局部更新文字、状态及受影响封面。共享 `ManagementList` 保留同 ID 的行状态和控件，选择只更新选择框，列变更只更新列定义；自定义行由 XAML 数据模板绑定强类型数据。加载状态、选择及无关属性通知不清空集合或重建整页。
 
 歌曲分页与同目标刷新保留存活 `SongRow`，重复歌曲按各自 occurrence 匹配，不去重或清空重填；仓库元数据沿现有 publication fence 更新。播放队列按 `EntryId` 增删移动并保留行对象，当前播放标记只通知前后受影响行。三行歌曲栏让每首歌曲成为原生虚拟列表的数据项，换列不更换资源 owner。
 
 共享 `DesktopViewport` 以 WinUI `EffectiveViewportChanged` 提供首次资源准入，并观察实际祖先可见性、显式裁剪和 Canvas 位置变化；不订阅全局布局轮询。音乐与影视图片、音乐目录可选读取及小说封面复用该机制。当前挂载页面内已准入的资源在滚出后继续完成并复用，不因回滚重取租约、重解码或重建取色。小说正文按当前章节保留已看到的图片，仅更大解码宽度等真实输入变化替换像素。隐藏页面停止新准入、保留成功资源，并按 owner 契约处理未完成工作；虚拟列表以数据项稳定身份持有已准入资源，容器回收只借还视图引用；数据项删除、页面真正卸载、资源身份、owner 变化及关闭按对应生命周期释放并隔离迟到回执。这些边界没有用户开关，行为门禁覆盖首次准入、回滚复用、隐藏、退休和实际排空；具体资源预算见[公共图像](artwork.md)和[小说](novel.md)。
+
+Shell 统一计算窗口、宿主、路由、设置、播放器及模态遮挡的有效可见性，通过 `DesktopPresentation.IsVisible` 显式下发给页面与呈现 owner；业务不遍历后代控件推断活跃状态。全局 `ArtworkService` 由 AppHost 注入，`ArtworkImage.Loader` 可显式提供读取能力，公共图像基础设施负责窗口内解析与资源生命周期；小说、影视、历史和统一搜索仅提供各自资源描述，不持有跨域图片控件或隐式可视树服务查找入口。
 
 唯一入口是 `apps/windows/app/MeowFilm.Windows.App.csproj`，可执行文件为 `meowfilm.exe`。
 
@@ -38,7 +40,7 @@ Core 不认识业务；基础设施不反向引用 App 或能力。一个窗口�
 | --- | --- |
 | `Music/` | 唯一音乐能力垂直域：`Composition/` 装配与导航；`Accounts/{Owners,Protocol,Storage,Presentation}/` 账号及 `MusicAccountTransfer`；`Catalog/` 的 `MusicHomeController`、`MusicExploreController`、`MusicPlaylistDetailController`、`MusicDiscoveryController` 及卡片呈现；`Library/{Songs,Collections,Queue,History,Preferences,Exclusions}/` 聚焦领域服务；`Lyrics/` 的 `MusicLyricCoordinator`、`MusicLyricApplication`、`DesktopLyricsController` 与 `Services/MusicLocalLyricsService`；`Platforms/` 平台适配；`Playback/` 的 `MusicPlaybackCoordinator`、`MusicSourceResolver`、`MusicSourceSession`、`MusicQueueProjection` 及播放器视图；`PlaybackCache/` 的音频与 `MusicLyricsCache`；`Recommendations/` 推荐会话；`Scripting/` 音源脚本管理；`Search/Presentation/MusicSearchResultsView`；`Settings/` 的 `MusicSettingsPageController`、`MusicSourcesSettingsController` 与单页设置；`Sync/` 同步；`Presentation/` 页面装配 |
 | `Film/` | 影视垂直域：`Composition/`（`FilmCapability`、`FilmDebugAdapter`）、`Home/`、`Playback/`、`Library/`、`Rules/`、`Search/`、`Sources/` 与 `Presentation/{Controls,Dialogs,Settings,Views}/`（含声明式 `FilmEpisodeDirectoryView`、`FilmManualMatchDialogView`、`FilmDirectoryDialogView` 及全声明式 `FilmSettingsView` 表格单元模板） |
-| `Novel/` | 小说垂直域：`Composition/`（`NovelCapability`、`NovelDebugAdapter`、`NovelWork`）、`Domain/`（书源配置、本地书架/历史/净化库、规则与会话）与 `Presentation/{Controls,Dialogs,Reader,Settings,Views}/`（含 `NovelTheme.xaml`、声明式 XAML 页面、`ManagementList` 规则设置及 Win2D／DirectWrite 原生阅读器） |
+| `Novel/` | 小说垂直域：`Composition/`（`NovelCapability`、`NovelDebugAdapter`、`NovelDiscoveryController`、`NovelSettingsController`、`NovelOperationLifetime`）、`Domain/`（共享书源配置、本地书架／历史／净化库、规则与会话）与 `Presentation/{Dialogs,Reader,Settings,Views}/`（公共主题资源、声明式 XAML 页面、`ManagementList` 规则设置及 Win2D／DirectWrite 原生阅读器） |
 | `History/` | 跨影视与小说的公共收藏与历史记录页：`HistoryPage`（`IDesktopPage`）、`HistoryPage.xaml(.cs)`（顶部 `影视`／`小说` 双标签，复用 `CatalogBrowseView` 固定展示 `我的收藏` 与 `历史记录` 两栏及二级全部网格／清空历史）、`HistoryDomainController`、`HistoryModels` 与 `HistoryDebugAdapter` |
 | `Pan/` | App 独立装配的 `PanAccounts`，拥有账号、导入导出与异步登录会话；`Presentation/` 的账号行与经 `DesktopModalHost` 呈现的 `PanAccountLoginDialogView` |
 | `Search/` | 跨能力统一搜索页：`SearchResultsPage`、`SearchResultsPage.xaml(.cs)`（全声明式小说/影视/音乐结果投影）与 `SearchResultsDebugAdapter` |
@@ -55,7 +57,7 @@ Windows 呈现依赖精确锁定的 Windows App SDK，Shell、页面、播放器
 `AppIdentity` 集中定义产品名称、当前数据/运行时身份和当前原生命名空间：
 
 - 名称：`meowfilm`。
-- 数据根为 `%LOCALAPPDATA%/meowfilm/aggregate`；应用内部结构化持久数据与可重建缓存索引物理分离于共享 SQLite 双库 `storage-v1/meowfilm-data.sqlite3` 与 `storage-v1/meowfilm-cache.sqlite3`（均固定 `user_version = 1`），原生客户端与 Node runtime 按 owner 职责连接对应数据库。凭据以永久库所属业务表中的明文 typed fields 保存；图片、音频、脚本源码等原始资源仍由各自 owner 管理文件目录。Windows 永久库为 121 表／55 索引，缓存库为 28 表／24 索引；`cat_scripts` 与运行器安装事实在 runtime 层分工，客户端不保留安装／站点镜像。`film_favorites.target_id` 以 `work:` 身份为主键，附可选 `site_*` 引用；具体 schema 与 owner 见[本地存储](protected-storage.md)。
+- 数据根为 `%LOCALAPPDATA%/meowfilm/aggregate`；应用内部结构化持久数据与可重建缓存索引物理分离于共享 SQLite 双库 `storage-v1/meowfilm-data.sqlite3` 与 `storage-v1/meowfilm-cache.sqlite3`（均固定 `user_version = 1`），原生客户端与 Node runtime 按 owner 职责连接对应数据库。凭据以永久库所属业务表中的明文 typed fields 保存；图片、音频、脚本源码等原始资源仍由各自 owner 管理文件目录。Windows 永久库为 115 表／53 索引，缓存库为 28 表／24 索引；`cat_scripts` 与运行器安装事实在 runtime 层分工，客户端不保留安装／站点镜像。`film_favorites.target_id` 以 `work:` 身份为主键，附可选 `site_*` 引用；具体 schema 与 owner 见[本地存储](protected-storage.md)。
 - 脚本协议/清单字段 `product` 等于 `aggregate`，是当前 wire 身份。
 - 活动产品只读取和写入共享 SQLite schema 与各自原生 owner 定义的唯一当前格式。
 - 当前提供可淘汰的播放缓存，未提供用户下载管理。
