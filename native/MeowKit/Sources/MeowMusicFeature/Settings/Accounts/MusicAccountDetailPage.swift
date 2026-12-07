@@ -306,7 +306,7 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
             state.$rows.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
             state.$syncActionBusy.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
             state.$pendingAccounts.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            state.errorChanges,
+            state.errorChanges.map { _ -> Void in }.eraseToAnyPublisher(),
         ]
         if let sync = state.sync {
             publishers.append(contentsOf: [

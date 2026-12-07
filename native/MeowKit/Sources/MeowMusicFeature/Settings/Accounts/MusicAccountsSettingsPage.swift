@@ -270,12 +270,12 @@ final class MusicAccountsViewController: SettingsListViewController, UIDocumentP
                     self?.transfer.selectionCancelled()
                 },
                 PageAlertAction(title: "跳过", style: .default) { [weak self] in
-                    guard let self, transfer.plan === plan else { return }
-                    transfer.commit(.skip)
+                    guard let self, self.transfer.plan == plan else { return }
+                    self.transfer.commit(.skip)
                 },
                 PageAlertAction(title: "覆盖", style: .default) { [weak self] in
-                    guard let self, transfer.plan === plan else { return }
-                    transfer.commit(.overwrite)
+                    guard let self, self.transfer.plan == plan else { return }
+                    self.transfer.commit(.overwrite)
                 },
             ]
         )

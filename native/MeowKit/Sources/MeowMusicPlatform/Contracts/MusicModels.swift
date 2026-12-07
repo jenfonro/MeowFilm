@@ -288,7 +288,7 @@ public enum MusicAccountTransferError: Error, LocalizedError, Sendable, Equatabl
 
 public enum MusicAccountConflictResolution: Sendable, Equatable { case skip, overwrite, cancel }
 
-public struct MusicAccountImportPlan: Sendable, CustomStringConvertible, CustomReflectable {
+public struct MusicAccountImportPlan: Equatable, Sendable, CustomStringConvertible, CustomReflectable {
     public let conflicts: [MusicAccountPlatform]
     let entries: [MusicAccountTransferEntry]
     let baselines: [MusicAccountPlatform: MusicAccountSnapshot]
