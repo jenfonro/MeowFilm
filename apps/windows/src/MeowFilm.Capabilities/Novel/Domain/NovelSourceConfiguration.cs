@@ -13,16 +13,16 @@ using MeowFilm.Platform.Storage;
 namespace MeowFilm.Capabilities;
 
 internal sealed record NovelSourceDefinition(string InstallationId, long Revision, string Name, string SourceUrl,
-    string Group, long Order, bool Enabled, bool EnabledExplore, string Protocol, string Definition)
+    string Group, double Order, bool Enabled, bool EnabledExplore, string Protocol, string? Definition)
 {
     internal NovelSource Source() => new(InstallationId, Revision, Name, SourceUrl, Group, Order,
-        Enabled, EnabledExplore, Protocol, []);
+        Enabled, EnabledExplore, Protocol, [], HasExplore: EnabledExplore);
 
     internal NovelSource SourceFromDefinition()
     {
         // Only an explicit import/edit or an applied execution consumes definition
         // hints. Opening the configuration list never parses source rules.
-        var raw = JsonSerializer.Deserialize<JsonElement>(Definition);
+        var raw = JsonSerializer.Deserialize<JsonElement>(Definition!);
         if (raw.ValueKind != JsonValueKind.Object)
             throw new StorageException(StorageError.Corrupt);
         JsonElement Member(string key) => raw.TryGetProperty(key, out var value) ? value : default;
@@ -49,18 +49,6 @@ internal sealed record NovelSourceDefinition(string InstallationId, long Revisio
             {
                 actions.Add("content");
                 var content = Member("ruleContent");
-                if (content.ValueKind == JsonValueKind.String && content.GetString() is { } contentText &&
-                    contentText.AsSpan().TrimStart().StartsWith('{'))
-                {
-                    try { content = JsonSerializer.Deserialize<JsonElement>(contentText); }
-                    catch (JsonException error)
-                    {
-                        DebugLog.Warn(DebugCategories.Novel, "source.config", "rule_content.invalid_json", new
-                        {
-                            installationId = InstallationId
-                        }, error: error);
-                    }
-                }
                 if (content.ValueKind == JsonValueKind.Object && content.TryGetProperty("payAction", out var pay) &&
                     pay.ToString().Length > 0) actions.Add("payAction");
             }
@@ -80,7 +68,7 @@ internal sealed record NovelSourceConfigurationSnapshot(int Version, long Revisi
 /// <summary>The native configuration owner. Execution and private source state never enter this store.</summary>
 internal sealed class NovelSourceConfiguration(IStorageDatabase database)
 {
-    internal const string StorageOwner = "novel.sources.v1";
+    internal const string StorageOwner = "novel.sources";
     private const long MaximumRevision = 9007199254740991;
     private readonly SemaphoreSlim serial = new(1, 1);
     private StorageRevision storageRevision = StorageRevision.Empty;
@@ -174,12 +162,9 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
         var old = Require(source);
         if (patch.ValueKind != JsonValueKind.Object) throw new BridgeException("INVALID_REQUEST");
         string name = old.Name, group = old.Group;
-        long order = old.Order;
-        double? exactOrder = null;
-        bool orderChanged = false;
+        double order = old.Order;
         bool enabled = old.Enabled, enabledExplore = old.EnabledExplore;
         bool changed = false;
-        JsonObject? rawObj = null;
 
         if (patch.TryGetProperty("name", out var nameVal))
         {
@@ -196,15 +181,8 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
         }
         if (patch.TryGetProperty("order", out var orderVal))
         {
-            var (nextOrder, nextExact) = ParseCustomOrder(orderVal);
-            rawObj = JsonNode.Parse(old.Definition) as JsonObject ?? throw new StorageException(StorageError.Corrupt);
-            if (!SameCustomOrder(rawObj["customOrder"], old.Order, nextOrder, nextExact))
-            {
-                order = nextOrder;
-                exactOrder = nextExact;
-                orderChanged = true;
-                changed = true;
-            }
+            double nextOrder = ParseCustomOrder(orderVal);
+            if (nextOrder != order) { order = nextOrder; changed = true; }
         }
         if (patch.TryGetProperty("enabled", out var enabledVal))
         {
@@ -221,15 +199,6 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
         if (!changed) return current.Sources;
         if (old.Revision == MaximumRevision) throw new BridgeException("LIMIT");
 
-        rawObj ??= JsonNode.Parse(old.Definition) as JsonObject ?? throw new StorageException(StorageError.Corrupt);
-        rawObj["bookSourceName"] = name;
-        rawObj["bookSourceGroup"] = group;
-        if (orderChanged)
-        {
-            rawObj["customOrder"] = exactOrder is { } exact && Math.Truncate(exact) != exact ? JsonValue.Create(exact) : JsonValue.Create(order);
-        }
-        rawObj["enabled"] = enabled;
-        rawObj["enabledExplore"] = enabledExplore;
         var item = old with
         {
             Revision = old.Revision + 1,
@@ -237,8 +206,7 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
             Group = group,
             Order = order,
             Enabled = enabled,
-            EnabledExplore = enabledExplore,
-            Definition = rawObj.ToJsonString()
+            EnabledExplore = enabledExplore
         };
         return current.Sources.Select(s => s.InstallationId == item.InstallationId ? item : s).ToArray();
     }, token);
@@ -273,19 +241,36 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
     private static NovelSourceDefinition FromRow(StoredNovelSourceRow row) => new(
         row.InstallationId, row.Revision, row.Name, row.SourceUrl, row.Group, row.Order,
         row.Enabled, row.EnabledExplore, row.Protocol,
-        row.Definition is { Kind: StorageValueKind.Object } def
-            ? StorageValueJson.ToJsonString(def)
-            : throw new StorageException(StorageError.Corrupt));
+        null);
+
+    internal async Task<NovelSourceDefinition> ReadDefinitionAsync(NovelSource source, CancellationToken token)
+    {
+        var metadata = Require(source);
+        if (metadata.Definition is not null) return metadata;
+        try
+        {
+            var definition = await database.ReadSnapshotAsync(db =>
+            {
+                if (db.Revision(StorageOwner) != storageRevision) throw new StorageException(StorageError.Conflict);
+                return NovelSourceStore.LoadDefinition(db, source.InstallationId);
+            }, token);
+            return metadata with { Definition = StorageValueJson.ToJsonString(definition) };
+        }
+        catch (StorageException error) when (error.Error == StorageError.Corrupt)
+        { throw new BridgeException("CORRUPT_STORAGE"); }
+    }
 
     private static StoredNovelSourceRow ToRow(NovelSourceDefinition source)
     {
-        using var doc = JsonDocument.Parse(source.Definition);
-        if (doc.RootElement.ValueKind != JsonValueKind.Object)
-            throw new StorageException(StorageError.InvalidRequest);
-        return new StoredNovelSourceRow(
-            source.InstallationId, source.Revision, source.Name, source.SourceUrl, source.Group, source.Order,
-            source.Enabled, source.EnabledExplore, source.Protocol,
-            StorageValueJson.FromJsonElement(doc.RootElement));
+        StorageValue? definition = null;
+        if (source.Definition is { } text)
+        {
+            using var doc = JsonDocument.Parse(text);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) throw new StorageException(StorageError.InvalidRequest);
+            definition = StorageValueJson.FromJsonElement(doc.RootElement);
+        }
+        return new(source.InstallationId, source.Revision, source.Name, source.SourceUrl, source.Group, source.Order,
+            source.Enabled, source.EnabledExplore, source.Protocol, definition);
     }
     private static IEnumerable<string> Entries(string input)
     {
@@ -338,56 +323,24 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
         string name = Text("bookSourceName", old?.Name ?? fileName ?? "").Trim();
         if (name.Length == 0) name = sourceUrl;
         var orderMember = Member("customOrder");
-        long customOrder;
-        double? exactCustomOrder = null;
-        if (orderMember.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null)
-        {
-            customOrder = old?.Order ?? order;
-        }
-        else
-        {
-            (customOrder, exactCustomOrder) = ParseCustomOrder(orderMember);
-        }
+        double customOrder = orderMember.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null
+            ? old?.Order ?? order : ParseCustomOrder(orderMember);
         if (old?.Revision == MaximumRevision) throw new BridgeException("LIMIT");
         var source = new NovelSourceDefinition(old?.InstallationId ?? Guid.NewGuid().ToString("N"), (old?.Revision ?? 0) + 1,
             name, sourceUrl, Text("bookSourceGroup", old?.Group ?? ""), customOrder, Bool("enabled", old?.Enabled ?? true),
             Bool("enabledExplore", old?.EnabledExplore ?? (Member("exploreUrl").ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null) || protocol == "qysg")), protocol, "");
-        var patched = JsonNode.Parse(raw.GetRawText()) as JsonObject ?? new JsonObject();
-        patched["bookSourceName"] = source.Name;
-        patched["bookSourceUrl"] = source.SourceUrl;
-        patched["bookSourceGroup"] = source.Group;
-        patched["customOrder"] = exactCustomOrder is { } exact && Math.Truncate(exact) != exact
-            ? JsonValue.Create(exact) : JsonValue.Create(source.Order);
-        patched["enabled"] = source.Enabled;
-        patched["enabledExplore"] = source.EnabledExplore;
-        return source with { Definition = patched.ToJsonString() };
+        return source with { Definition = raw.GetRawText() };
     }
-    private static (long Order, double Exact) ParseCustomOrder(JsonElement value)
+    private static double ParseCustomOrder(JsonElement value)
     {
         double number;
-        if (value.ValueKind == JsonValueKind.Number)
-        {
-            if (!value.TryGetDouble(out number) || !double.IsFinite(number))
-                throw new InvalidDataException("排序格式无效");
-        }
-        else if (value.ValueKind == JsonValueKind.String)
-        {
-            if (!double.TryParse(value.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out number) || !double.IsFinite(number))
-                throw new InvalidDataException("排序格式无效");
-        }
-        else
-        {
-            throw new InvalidDataException("排序格式无效");
-        }
-        if (number < -MaximumRevision || number > MaximumRevision)
-            throw new InvalidDataException("排序格式无效");
-        return ((long)Math.Round(number, MidpointRounding.AwayFromZero), number);
+        if (value.ValueKind == JsonValueKind.Number) number = value.GetDouble();
+        else if (value.ValueKind == JsonValueKind.String && double.TryParse(value.GetString(), NumberStyles.Float,
+            CultureInfo.InvariantCulture, out number)) { }
+        else throw new InvalidDataException("排序格式无效");
+        if (!double.IsFinite(number) || number <= -1e308 || number >= 1e308) throw new InvalidDataException("排序格式无效");
+        return number;
     }
-    private static bool SameCustomOrder(JsonNode? existingNode, long existingOrder, long nextOrder, double nextExact) =>
-        existingOrder == nextOrder &&
-        (existingNode is JsonValue existingVal &&
-         double.TryParse(existingVal.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed) &&
-         double.IsFinite(parsed) ? parsed == nextExact : existingOrder == nextExact);
     private static bool IsRemoteHtmlList(string value)
     {
         var entries = value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
@@ -415,66 +368,34 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
     internal async Task<IReadOnlyList<ExportedNovelSource>> ExportAllAsync(CancellationToken token)
     {
         await LoadAsync(token);
-        return Snapshot.Sources.Select(s => new ExportedNovelSource(
-            s.InstallationId, s.Revision, s.Name, s.SourceUrl, s.Group, s.Order,
-            s.Enabled, s.EnabledExplore, s.Protocol, s.Definition)).ToArray();
+        var result = new List<ExportedNovelSource>();
+        foreach (var metadata in Snapshot.Sources)
+        {
+            var s = await ReadDefinitionAsync(metadata.Source(), token);
+            result.Add(new(s.InstallationId, s.Revision, s.Name, s.SourceUrl, s.Group, s.Order,
+                s.Enabled, s.EnabledExplore, s.Protocol, s.Definition!));
+        }
+        return result;
     }
 
     internal Task ReplaceAllAsync(IReadOnlyList<ExportedNovelSource> items, CancellationToken token) =>
         MutateAsync(current =>
         {
-            var existingByUrl = current.Sources.ToDictionary(s => s.SourceUrl, StringComparer.Ordinal);
-            var seenIds = new HashSet<string>(StringComparer.Ordinal);
-            var seenUrls = new HashSet<string>(StringComparer.Ordinal);
-            var next = new List<NovelSourceDefinition>(items.Count);
-
-            for (int i = 0; i < items.Count; i++)
+            var identities = new HashSet<string>(StringComparer.Ordinal);
+            return items.Select(raw =>
             {
-                token.ThrowIfCancellationRequested();
-                var raw = items[i];
-                if (string.IsNullOrWhiteSpace(raw.Definition)) continue;
-                try
-                {
-                    var candidate = Parse(raw.Definition, null, next.Count, raw.Name, raw.SourceUrl);
-                    string sourceUrl = !string.IsNullOrWhiteSpace(raw.SourceUrl) ? raw.SourceUrl.Trim() : candidate.SourceUrl;
-                    if (sourceUrl.Length == 0 || !seenUrls.Add(sourceUrl)) continue;
-
-                    existingByUrl.TryGetValue(sourceUrl, out var existing);
-                    string id = !string.IsNullOrWhiteSpace(raw.InstallationId) &&
-                                Regex.IsMatch(raw.InstallationId, @"\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z") &&
-                                !seenIds.Contains(raw.InstallationId)
-                        ? raw.InstallationId
-                        : existing is not null && !seenIds.Contains(existing.InstallationId)
-                            ? existing.InstallationId
-                            : Guid.NewGuid().ToString("N");
-                    seenIds.Add(id);
-
-                    string name = !string.IsNullOrWhiteSpace(raw.Name) ? raw.Name.Trim() : candidate.Name;
-                    if (name.Length == 0) name = sourceUrl;
-                    string group = raw.Group ?? candidate.Group;
-                    long order = raw.Order;
-                    bool enabled = raw.Enabled;
-                    bool enabledExplore = raw.EnabledExplore;
-                    long revision = existing is not null ? Math.Min(MaximumRevision, existing.Revision + 1) : 1;
-
-                    string definition = candidate.Definition;
-                    if (JsonNode.Parse(definition) is JsonObject patched)
-                    {
-                        patched["bookSourceName"] = name;
-                        patched["bookSourceUrl"] = sourceUrl;
-                        patched["bookSourceGroup"] = group;
-                        patched["customOrder"] = order;
-                        patched["enabled"] = enabled;
-                        patched["enabledExplore"] = enabledExplore;
-                        definition = patched.ToJsonString();
-                    }
-                    next.Add(new NovelSourceDefinition(
-                        id, revision, name, sourceUrl, group, order, enabled, enabledExplore, candidate.Protocol, definition));
-                }
-                catch (Exception ex) when (ex is JsonException or InvalidDataException or BridgeException)
-                {
-                }
-            }
-            return next.ToArray();
+                var parsed = Parse(raw.Definition, old: null, order: 0);
+                if (!double.IsFinite(raw.Order) || raw.Order <= -1e308 || raw.Order >= 1e308 || raw.Revision < 1)
+                    throw new StorageException(StorageError.InvalidRequest);
+                if (!string.IsNullOrWhiteSpace(raw.Protocol) && raw.Protocol.Trim() != parsed.Protocol)
+                    throw new StorageException(StorageError.InvalidRequest);
+                var id = string.IsNullOrWhiteSpace(raw.InstallationId) ? parsed.InstallationId : raw.InstallationId.Trim();
+                if (!identities.Add(id)) throw new StorageException(StorageError.InvalidRequest);
+                var url = string.IsNullOrWhiteSpace(raw.SourceUrl) ? parsed.SourceUrl : raw.SourceUrl.Trim();
+                if (string.IsNullOrWhiteSpace(url)) throw new StorageException(StorageError.InvalidRequest);
+                var name = string.IsNullOrWhiteSpace(raw.Name) ? parsed.Name : raw.Name.Trim();
+                return new NovelSourceDefinition(id, raw.Revision, name, url, raw.Group,
+                    raw.Order, raw.Enabled, raw.EnabledExplore, parsed.Protocol, parsed.Definition);
+            }).ToArray();
         }, token);
 }

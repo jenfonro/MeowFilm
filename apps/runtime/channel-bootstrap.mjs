@@ -42,7 +42,6 @@ export async function startRuntimeOnChannel(stream, {
   storageDriver,
   storageInitialize,
   configurationOwner = 'runtime',
-  sourceConfigurationOwner = configurationOwner,
   timeout = 0,
   signal,
   onStage = () => {},
@@ -198,7 +197,6 @@ export async function startRuntimeOnChannel(stream, {
       configurationOwner,
       debug,
       platform,
-      sourceConfigurationOwner,
       onStage: recordStage,
     });
     const { modules, settingsChanged: onSettingsChanged } = await Promise.race([assembling, interrupted]);

@@ -43,6 +43,7 @@ struct MeowfilmResources: Sendable {
     let filmSourceSettings: FilmSourceService
     let filmMetadata: FilmTMDBService
     let filmDoubanSettings: FilmDoubanSettingsService
+    let novelSources: NovelSourceConfiguration
     let novelLibrary: NovelLibrary
     let novelRules: NovelRuleProcessor
     let novelRuntime: NovelRuntime
@@ -102,6 +103,9 @@ struct MeowfilmResources: Sendable {
         let connection: @Sendable () async throws -> RuntimeHTTPClient = {
             try await scriptSession.connection()
         }
+        novelSources = NovelSourceConfiguration(database: database, notifySettingsChanged: { [scriptSession] change in
+            await scriptSession.notifySettingsChanged(change)
+        })
         novelLibrary = NovelLibrary(database: database)
         let novelRuntime = NovelRuntime(connection: connection)
         self.novelRuntime = novelRuntime

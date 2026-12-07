@@ -36,50 +36,235 @@ public struct RuntimePayload: Sendable, Equatable {
     }
 }
 
-/// A private socketpair transfers trusted startup configuration.
-/// EOF requests shutdown; business calls use ordinary HTTP.
+/// Serializes sessions on the sole embedded Node executor for this process.
+public final class RuntimeEmbeddedSupervisor: @unchecked Sendable {
+    private let payload: @Sendable () throws -> RuntimePayload
+    private let start: RuntimeEmbeddedLauncher.Start
+    private let stackSize: Int
+    private let commands = DispatchQueue(label: "meowfilm.runtime.supervisor")
+    private let lock = NSLock()
+    private var channel: RuntimeSupervisorChannel?
+    private var exited = false
+    private var activeSessionID: String?
+    private var onUnexpectedExit: (@Sendable () -> Void)?
+
+    public init(payload: @escaping @Sendable () throws -> RuntimePayload,
+                stackSize: Int = 8 * 1_024 * 1_024, start: @escaping RuntimeEmbeddedLauncher.Start) {
+        self.payload = payload; self.stackSize = stackSize; self.start = start
+    }
+
+    public func startSession(sessionID: String, configurationLine: Data,
+                             onUnexpectedExit: @escaping @Sendable () -> Void) async throws -> URL {
+        try await withCheckedThrowingContinuation { continuation in
+            commands.async { [self] in
+                do {
+                    let channel = try executorChannel()
+                    let previous = lock.withLock { activeSessionID }
+                    if let previous { try closeSession(previous, channel: channel) }
+                    try lock.withLock {
+                        guard !exited else { throw RuntimeHTTPError.closed }
+                        activeSessionID = sessionID
+                        self.onUnexpectedExit = onUnexpectedExit
+                    }
+                    let reply = try channel.exchange(configurationLine)
+                    guard reply["protocol"] == .string("runtime.http.v1"), reply["error"] == nil,
+                          case .string(let address)? = reply["baseUrl"], let url = URL(string: address),
+                          let scheme = url.scheme, ["http", "https"].contains(scheme),
+                          let host = url.host, !host.isEmpty else { throw RuntimeHTTPError.invalidResponse }
+                    continuation.resume(returning: url)
+                } catch { continuation.resume(throwing: error) }
+            }
+        }
+    }
+
+    public func stopSession(sessionID: String) async {
+        await withCheckedContinuation { continuation in
+            commands.async { [self] in
+                let current = lock.withLock { (activeSessionID, channel) }
+                if current.0 == sessionID, let channel = current.1 {
+                    do { try closeSession(sessionID, channel: channel) }
+                    catch { channel.requestClose(); channel.waitForClose() }
+                }
+                continuation.resume()
+            }
+        }
+    }
+
+    private func closeSession(_ sessionID: String, channel: RuntimeSupervisorChannel) throws {
+        let reply = try channel.exchange(RuntimeJSON.encode(.object([
+            "op": .string("close"), "sessionId": .string(sessionID)
+        ])))
+        guard reply["protocol"] == .string("runtime.http.v1"), reply["closed"] == .bool(true),
+              reply["sessionId"] == .string(sessionID) else { throw RuntimeHTTPError.invalidResponse }
+        let callback = lock.withLock {
+            let callback = onUnexpectedExit
+            activeSessionID = nil; onUnexpectedExit = nil
+            return callback
+        }
+        callback?()
+    }
+
+    private func executorChannel() throws -> RuntimeSupervisorChannel {
+        try lock.withLock {
+            guard !exited else { throw RuntimeHTTPError.closed }
+            if let channel { return channel }
+            let payload = try payload()
+            var descriptors: [Int32] = [-1, -1]
+            guard socketpair(AF_UNIX, SOCK_STREAM, 0, &descriptors) == 0 else {
+                throw RuntimeLaunchError.descriptorUnavailable
+            }
+            var enabled: Int32 = 1
+            for descriptor in descriptors {
+                _ = setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &enabled, socklen_t(MemoryLayout<Int32>.size))
+            }
+            let channel = RuntimeSupervisorChannel(descriptor: descriptors[0]) { [weak self] in self?.executorEnded() }
+            self.channel = channel
+            let arguments = ["node", payload.entry.path, "--meow-bootstrap-fd", String(descriptors[1])]
+            let start = start
+            let thread = Thread { [self] in
+                let exitCode = start(arguments)
+                DebugRuntime.log(.runtimeNode, sub: "node_mobile", event: "executor.exit",
+                                 level: exitCode == 0 ? .info : .error,
+                                 data: .object(["exitCode": .int(Int(exitCode))]))
+                executorEnded()
+                channel.shutdown()
+            }
+            thread.name = "meowfilm.runtime"
+            thread.stackSize = stackSize
+            channel.startReading()
+            thread.start()
+            return channel
+        }
+    }
+
+    private func executorEnded() {
+        let callback = lock.withLock {
+            exited = true
+            let callback = onUnexpectedExit
+            onUnexpectedExit = nil; activeSessionID = nil
+            return callback
+        }
+        callback?()
+    }
+}
+
+/// A permanent sole reader owns descriptor closure and wakes the serial command writer.
+private final class RuntimeSupervisorChannel: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var descriptor: Int32
+    private var finished = false
+    private var response: Data?
+    private var failure: RuntimeHTTPError?
+    private let onClose: @Sendable () -> Void
+
+    init(descriptor: Int32, onClose: @escaping @Sendable () -> Void) {
+        self.descriptor = descriptor; self.onClose = onClose
+    }
+
+    func startReading() {
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
+            var pending = Data(), bytes = [UInt8](repeating: 0, count: 4096)
+            let descriptor = condition.withLock { self.descriptor }
+            defer {
+                condition.lock()
+                _ = Darwin.close(descriptor)
+                self.descriptor = -1; finished = true
+                if failure == nil { failure = .closed }
+                condition.broadcast()
+                condition.unlock()
+                onClose()
+            }
+            while true {
+                let count = Darwin.read(descriptor, &bytes, bytes.count)
+                if count < 0, errno == EINTR { continue }
+                guard count > 0 else { return }
+                pending.append(contentsOf: bytes.prefix(count))
+                while let newline = pending.firstIndex(of: 10) {
+                    let line = Data(pending.prefix(upTo: newline))
+                    pending.removeSubrange(...newline)
+                    condition.lock()
+                    if response != nil {
+                        failure = .invalidResponse
+                        _ = Darwin.shutdown(descriptor, SHUT_RDWR)
+                        condition.broadcast(); condition.unlock(); return
+                    }
+                    response = line
+                    condition.broadcast(); condition.unlock()
+                }
+            }
+        }
+    }
+
+    func exchange(_ configuration: Data) throws -> RuntimeObject {
+        condition.lock(); defer { condition.unlock() }
+        if let failure { throw failure }
+        var line = configuration; line.append(10)
+        try line.withUnsafeBytes { bytes in
+            var offset = 0
+            while offset < bytes.count {
+                let count = Darwin.write(descriptor, bytes.baseAddress! + offset, bytes.count - offset)
+                if count < 0, errno == EINTR { continue }
+                guard count > 0 else { throw RuntimeHTTPError.closed }
+                offset += count
+            }
+        }
+        while response == nil, failure == nil { condition.wait() }
+        if let failure { throw failure }
+        guard let data = response else { throw RuntimeHTTPError.closed }
+        response = nil
+        guard case .object(let reply) = try RuntimeJSON.decode(data) else { throw RuntimeHTTPError.invalidResponse }
+        return reply
+    }
+
+    func shutdown() {
+        condition.lock(); defer { condition.unlock() }
+        if descriptor >= 0 { _ = Darwin.shutdown(descriptor, SHUT_RDWR) }
+    }
+
+    func requestClose() {
+        condition.lock(); defer { condition.unlock() }
+        if descriptor >= 0 { _ = Darwin.shutdown(descriptor, SHUT_WR) }
+    }
+
+    func waitForClose() {
+        condition.lock(); defer { condition.unlock() }
+        while !finished { condition.wait() }
+    }
+}
+
+/// A launcher owns one session; the supervisor owns the process-wide executor.
 public final class RuntimeEmbeddedLauncher: @unchecked Sendable {
     public typealias Start = @Sendable (_ arguments: [String]) -> Int32
-    private let payload: @Sendable () throws -> RuntimePayload
+    private let supervisor: RuntimeEmbeddedSupervisor
     private let dataDirectory: URL
-    private let stackSize: Int
-    private let start: Start
     private let debugHandshake: DebugNodeHandshake?
+    private let sessionID = UUID().uuidString.lowercased()
     private let lock = NSLock()
     private var started = false
     private var closed = false
     private var running = false
-    private var channel: RuntimeBootstrapChannel?
     private var client: RuntimeHTTPClient?
     private var endpoint: URL?
+    private var pendingStart: Task<URL, Error>?
     private var exitWaiters: [CheckedContinuation<Void, Never>] = []
 
-    public init(payload: @escaping @Sendable () throws -> RuntimePayload, dataDirectory: URL,
+    public init(supervisor: RuntimeEmbeddedSupervisor, dataDirectory: URL,
+                debugHandshake: DebugNodeHandshake? = nil) {
+        self.supervisor = supervisor; self.dataDirectory = dataDirectory
+        self.debugHandshake = debugHandshake
+    }
+
+    public convenience init(payload: @escaping @Sendable () throws -> RuntimePayload, dataDirectory: URL,
                 debugHandshake: DebugNodeHandshake? = nil, stackSize: Int = 8 * 1_024 * 1_024,
                 start: @escaping Start) {
-        self.payload = payload; self.dataDirectory = dataDirectory
-        self.stackSize = stackSize
-        self.debugHandshake = debugHandshake; self.start = start
+        self.init(supervisor: RuntimeEmbeddedSupervisor(payload: payload, stackSize: stackSize, start: start),
+                  dataDirectory: dataDirectory, debugHandshake: debugHandshake)
     }
 
     public func connect() async throws -> RuntimeHTTPClient {
         if let existing = try reserveLaunch() { return try await connect(to: existing) }
-        var threadStarted = false
-        defer { if !threadStarted { resetUnstarted() } }
-        let payload: RuntimePayload
-        do { payload = try self.payload() } catch { throw RuntimeLaunchError.payloadUnavailable }
-        var descriptors: [Int32] = [-1, -1]
-        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &descriptors) == 0 else { throw RuntimeLaunchError.descriptorUnavailable }
-        defer {
-            if !threadStarted { for descriptor in descriptors { _ = Darwin.close(descriptor) } }
-        }
-        var enabled: Int32 = 1
-        _ = setsockopt(descriptors[0], SOL_SOCKET, SO_NOSIGPIPE, &enabled, socklen_t(MemoryLayout<Int32>.size))
-        _ = setsockopt(descriptors[1], SOL_SOCKET, SO_NOSIGPIPE, &enabled, socklen_t(MemoryLayout<Int32>.size))
-        let sessionID = UUID().uuidString.lowercased()
         var fields: RuntimeObject = [
-            "sessionId": .string(sessionID),
-            "dataRoot": .string(dataDirectory.path)
+            "sessionId": .string(sessionID), "dataRoot": .string(dataDirectory.path)
         ]
         if let debugHandshake, debugHandshake.enabled {
             fields["debug"] = .object([
@@ -91,37 +276,27 @@ public final class RuntimeEmbeddedLauncher: @unchecked Sendable {
                 "modules": .array(debugHandshake.modules.map(RuntimeValue.string))
             ])
         }
-        let configuration = try RuntimeJSON.encode(.object(fields))
-        DebugRuntime.log(.runtimeBridge, sub: "launcher", event: "handshake.start", data: .object([
-            "sessionId": .string(sessionID),
-            "dataRoot": .string(dataDirectory.path),
-            "debugAttached": .bool(debugHandshake?.enabled == true)
-        ]))
-        let channel = RuntimeBootstrapChannel(descriptor: descriptors[0]) { [weak self] in self?.bootstrapEnded() }
-        guard admit(channel) else {
-            throw RuntimeHTTPError.closed
+        do {
+            let configuration = try RuntimeJSON.encode(.object(fields))
+            let baseURL = try await startSession(configuration).value
+            recordEndpoint(baseURL)
+            return try await connect(to: baseURL)
+        } catch {
+            await close()
+            throw error
         }
-        // descriptors[1] belongs to the Node runtime from node_start on: its Socket closes it. No data paths enter argv.
-        let bootstrapDescriptor = descriptors[1]
-        let arguments = ["node", payload.entry.path, "--meow-bootstrap-fd", String(bootstrapDescriptor)]
-        let start = start
-        let thread = Thread { [self] in
-            let exitCode = start(arguments)
-            DebugRuntime.log(.runtimeNode, sub: "node_mobile", event: "executor.exit",
-                             level: exitCode == 0 ? .info : .error,
-                             data: .object(["exitCode": .int(Int(exitCode))]))
-            channel.executorReturned()
-            runtimeExited()
+    }
+
+    private func startSession(_ configuration: Data) throws -> Task<URL, Error> {
+        try lock.withLock {
+            guard !closed else { throw RuntimeHTTPError.closed }
+            let task = Task { [self] in
+                try await supervisor.startSession(sessionID: sessionID, configurationLine: configuration,
+                    onUnexpectedExit: { [weak self] in self?.runtimeExited() })
+            }
+            pendingStart = task
+            return task
         }
-        thread.name = "meowfilm.runtime"
-        thread.stackSize = stackSize
-        threadStarted = true
-        thread.start()
-        let baseURL: URL
-        do { baseURL = try await channel.endpoint(configuration: configuration) }
-        catch { await close(); throw error }
-        recordEndpoint(baseURL)
-        return try await connect(to: baseURL)
     }
 
     private func connect(to baseURL: URL) async throws -> RuntimeHTTPClient {
@@ -147,26 +322,21 @@ public final class RuntimeEmbeddedLauncher: @unchecked Sendable {
         return !closed && running && endpoint != nil
     }
 
-    private func resetUnstarted() {
-        lock.lock(); defer { lock.unlock() }
-        started = false
-    }
-
     private func recordEndpoint(_ endpoint: URL) {
         lock.lock(); defer { lock.unlock() }
         self.endpoint = endpoint
     }
 
     public func close() async {
-        let (channel, client) = stop()
-        client?.invalidate()
-        channel?.requestClose()
-        await client?.close()
-        await waitForExit()
-        await channel?.waitForClose()
+        let state = beginClose()
+        guard state.first else { await waitForExit(); return }
+        state.client?.invalidate()
+        await state.client?.close()
+        _ = await state.pendingStart?.result
+        if state.started { await supervisor.stopSession(sessionID: sessionID) }
+        runtimeExited()
     }
 
-    /// Only the return from the App's node_start confirms physical exit.
     public func waitForExit() async {
         await withCheckedContinuation { continuation in
             lock.lock()
@@ -199,15 +369,8 @@ public final class RuntimeEmbeddedLauncher: @unchecked Sendable {
             return endpoint
         }
         started = true
-        return nil
-    }
-
-    private func admit(_ channel: RuntimeBootstrapChannel) -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        guard !closed else { return false }
-        self.channel = channel
         running = true
-        return true
+        return nil
     }
 
     private func publish(_ client: RuntimeHTTPClient, endpoint: URL? = nil) -> Bool {
@@ -218,15 +381,11 @@ public final class RuntimeEmbeddedLauncher: @unchecked Sendable {
         return true
     }
 
-    private func stop() -> (RuntimeBootstrapChannel?, RuntimeHTTPClient?) {
+    private func beginClose() -> (first: Bool, started: Bool, client: RuntimeHTTPClient?, pendingStart: Task<URL, Error>?) {
         lock.lock(); defer { lock.unlock() }
+        guard !closed else { return (false, started, client, pendingStart) }
         closed = true
-        return (channel, client)
-    }
-
-    private func bootstrapEnded() {
-        let (_, client) = stop()
-        client?.invalidate()
+        return (true, started, client, pendingStart)
     }
 
     private func runtimeExited() {
@@ -255,114 +414,5 @@ public final class RuntimeEmbeddedLauncher: @unchecked Sendable {
         }
         argv[arguments.count] = nil
         return body(Int32(arguments.count), argv)
-    }
-}
-
-/// The sole reader retains its descriptor until EOF. Shutdown never closes a
-/// descriptor under a blocked read. Only one readiness line is admitted.
-private final class RuntimeBootstrapChannel: @unchecked Sendable {
-    private let lock = NSLock()
-    private var descriptor: Int32
-    private var finished = false
-    private var closeWaiters: [CheckedContinuation<Void, Never>] = []
-    private let onClose: @Sendable () -> Void
-
-    init(descriptor: Int32, onClose: @escaping @Sendable () -> Void) {
-        self.descriptor = descriptor; self.onClose = onClose
-    }
-
-    func endpoint(configuration: Data) async throws -> URL {
-        try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async { [self] in
-                defer { disposeUnstarted(); onClose(); didClose() }
-                let descriptor = currentDescriptor()
-                var ready = false
-                do {
-                    var line = configuration
-                    line.append(10)
-                    try write(line, descriptor: descriptor)
-                    var received = Data(), bytes = [UInt8](repeating: 0, count: 4096)
-                    var searched = 0
-                    while true {
-                        let count = Darwin.read(descriptor, &bytes, bytes.count)
-                        if count < 0, errno == EINTR { continue }
-                        guard count > 0 else {
-                            if !ready {
-                                continuation.resume(throwing: received.isEmpty ? RuntimeHTTPError.closed : .invalidResponse)
-                            }
-                            return
-                        }
-                        guard !ready else { throw RuntimeHTTPError.invalidResponse }
-                        received.append(contentsOf: bytes.prefix(count))
-                        if let newline = received.dropFirst(searched).firstIndex(of: 10) {
-                            guard newline == received.index(before: received.endIndex),
-                                  case .object(let reply) = try RuntimeJSON.decode(received.prefix(upTo: newline)),
-                                  reply["protocol"] == .string("runtime.http.v1"),
-                                  case .string(let address)? = reply["baseUrl"],
-                                  let url = URL(string: address),
-                                  let scheme = url.scheme, ["http", "https"].contains(scheme),
-                                  let host = url.host, !host.isEmpty else { throw RuntimeHTTPError.invalidResponse }
-                            ready = true
-                            received.removeAll()
-                            continuation.resume(returning: url)
-                        }
-                        searched = received.count
-                    }
-                } catch {
-                    requestClose()
-                    if !ready { continuation.resume(throwing: error as? RuntimeHTTPError ?? RuntimeHTTPError.invalidResponse) }
-                }
-            }
-        }
-    }
-
-    func requestClose() {
-        lock.lock(); defer { lock.unlock() }
-        if descriptor >= 0 { _ = Darwin.shutdown(descriptor, SHUT_WR) }
-    }
-
-    func executorReturned() {
-        lock.lock(); defer { lock.unlock() }
-        if descriptor >= 0 { _ = Darwin.shutdown(descriptor, SHUT_RDWR) }
-    }
-
-    func waitForClose() async {
-        await withCheckedContinuation { continuation in
-            lock.lock()
-            if finished { lock.unlock(); continuation.resume(); return }
-            closeWaiters.append(continuation)
-            lock.unlock()
-        }
-    }
-
-    private func didClose() {
-        lock.lock()
-        finished = true
-        let waiters = closeWaiters
-        closeWaiters.removeAll()
-        lock.unlock()
-        for waiter in waiters { waiter.resume() }
-    }
-
-    func disposeUnstarted() {
-        lock.lock(); defer { lock.unlock() }
-        if descriptor >= 0 { _ = Darwin.close(descriptor); descriptor = -1 }
-    }
-
-    private func currentDescriptor() -> Int32 {
-        lock.lock(); defer { lock.unlock() }
-        return descriptor
-    }
-
-    private func write(_ data: Data, descriptor: Int32) throws {
-        try data.withUnsafeBytes { bytes in
-            var offset = 0
-            while offset < bytes.count {
-                let count = Darwin.write(descriptor, bytes.baseAddress! + offset, bytes.count - offset)
-                if count < 0, errno == EINTR { continue }
-                guard count > 0 else { throw RuntimeHTTPError.closed }
-                offset += count
-            }
-        }
     }
 }

@@ -27,7 +27,7 @@ public sealed class NovelLibrary(IStorageDatabase database)
     private long rulesRevision;
     private bool initialized;
     private readonly SemaphoreSlim serial = new(1, 1);
-    private readonly NovelWork work = new();
+    private readonly NovelOperationLifetime work = new();
     public IReadOnlyList<NovelEntry> Entries => entries ?? [];
     public NovelAppearance Appearance => appearance ?? new();
     internal NovelAppearance ReadingAppearance => readingAppearance ??= Appearance.ForReading();
@@ -60,6 +60,12 @@ public sealed class NovelLibrary(IStorageDatabase database)
         initialized = true;
     }
 
+    internal async Task<NovelEntry> ReadEntryAsync(NovelEntry entry, CancellationToken token)
+    {
+        var record = await database.ReadSnapshotAsync(db => NovelLibraryStore.FindEntry(db, entry.BookId), token);
+        return record is null ? entry : FromRecord(record);
+    }
+
     private static void Validate(NovelEntry entry)
     {
         bool validAnchor = (entry.Anchor is null) == (entry.ReadAt is null) &&
@@ -89,7 +95,6 @@ public sealed class NovelLibrary(IStorageDatabase database)
             value.Theme >= 0 && value.Theme < NovelAppearance.Themes.Length &&
             NovelAppearance.TryParseColor(value.Foreground, out _, out _, out _, out _) &&
             NovelAppearance.TryParseColor(value.Background, out _, out _, out _, out _) &&
-            value.BackgroundImage is not null &&
             double.IsFinite(value.AutoSpeed) && value.AutoSpeed is >= 1 and <= 10;
         if (!valid) throw new StorageException(StorageError.InvalidRequest);
     }
@@ -281,7 +286,7 @@ public sealed class NovelLibrary(IStorageDatabase database)
                 var updated = new List<NovelEntry>(previousRecords.Length);
                 foreach (var previousRecord in previousRecords)
                 {
-                    var current = FromRecord(previousRecord);
+                    var current = FromRecord(NovelLibraryStore.FindEntry(db, previousRecord.BookId)!);
                     if (current.ReadAt is null)
                     {
                         updated.Add(current);

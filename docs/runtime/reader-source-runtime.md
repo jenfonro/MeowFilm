@@ -60,7 +60,7 @@ guest 提供实际样本使用的 `fetch`、`Headers`、`Response`、`AbortContr
 
 Legado `java.webView(html,url,script="",delayTime=1000)` 与两个五参数变体 `webViewGetSource`／`webViewGetOverrideUrl` 保持 Reader 参数顺序；变体第四参数分别为匹配正则，第五参数为延时。sourceRegex 返回匹配资源 URL，overrideUrlRegex 返回导航 URL，不将资源 URL 当正文下载。`startBrowser`／`startBrowserAwait`／`showBrowser` 将原生页面结果包装为 StrResponse，脚本可调用 `.body()`／`.url()`／`.raw()`／`.code()`。Web 原参数中的 null 槽位不压缩；QYSG 未知签名不套用 Legado，参考实现证据及 Cookie 载体见[书源仓库 Web ABI](source-library.md#已核实的-web-helper-abi)。
 
-jQuery、内置 CryptoJS／js-sha1 及已知 AdGuard、Cloudflare、`bt-stats.js` 遥测或浏览器注入脚本不会从网络重复加载；脚本要求未内置的 CryptoJS 顶层算法时，仍按外部脚本预算经受信 HTTP 获取，不伪装成已支持。浏览器、验证码、动态页面和应用交互转为 `web.interact`；source 模块默认装配可取消的 Web broker，由原生客户端处理 `web.pending/respond`。
+jQuery、内置 CryptoJS／js-sha1 及已知 AdGuard、Cloudflare、`bt-stats.js` 遥测或浏览器注入脚本不会从网络重复加载；脚本要求未内置的 CryptoJS 顶层算法时，仍按外部脚本预算经受信 HTTP 获取，不伪装成已支持。浏览器、验证码、动态页面和应用交互转为 `web.interact`；source 模块默认装配可取消的 Web broker，原生通过 `/v1/source/events/{sessionId}` SSE 接收当前请求，并以 `web.respond`／`web.cancel` 完成交互。
 
 `AbortController` 可立即终止 guest 对 `fetch` 的等待；底层 capability 由主线程跟踪至宿主 I/O 真正完成，不因动作结束提前记为已回收，也不设置网络任务数量门槛。`cache.all*`、登录信息和书籍变量仍按 source/generation 隔离，不采用上游“所有书源共享缓存”的语义。仓库恢复仅向当前 generation 注入持久私有数据副本；失败候选与退休请求不写回。
 
@@ -74,13 +74,19 @@ source.runtime.invoke
 source.runtime.status
 source.runtime.unload
 source.runtime.close
-source.runtime.library.*
-source.runtime.web.pending
+source.runtime.library.exportCookies
+source.runtime.library.replaceCookies
+source.runtime.library.invoke
+source.runtime.library.image
+source.runtime.library.releaseImage
 source.runtime.web.respond
+source.runtime.web.cancel
 source.runtime.rules.process
 ```
 
 `PUT /v1/source/sources/{installationId}/{sourceRevision}?basename=...` 一次上传原始源码，接受无路径 `.json/.js/.html/.htm`，非空且无字节配额，严格 UTF-8 并保留既有 BOM 行为。POST body 是普通 JSON，响应统一 `{ok:true,contract:"source.runtime.v2",value}` 或 `{ok:false,contract,code}`；invoke 的 value 即业务值，控制正文没有普通字节配额。
+
+App 书源配置由双端原生 owner 直接写入共享 `novel_sources`／`novel_source_definition_nodes`，提交后只通知 `novel.sources` 变化；Node 直读目录，实际执行时按单源 revision 懒解码定义，坏源以 `CORRUPT_STORAGE` 独立失败，不预检禁用源或把管理元数据回灌到定义树。管理与执行所有权见[书源配置关系](source-library.md#原生配置与共享关系)。低层源码上传／load 面向显式执行输入，不成为 App 配置的另一份持久事实源。
 
 完整候选按 installation/sourceRevision 拥有，同键同内容幂等，不同内容报 SOURCE_INTEGRITY。新完整上传替换未采用候选，部分 body 不发布；指定版本不存在报 SOURCE_NOT_FOUND。必需材料、身份或 CAS 不满足时不消费候选，取入试运行后失败释放；未采用候选在下一次完整上传、卸载或关闭释放，无分片、token、TTL、Base64 或传输摘要。原始 uploadHash 与规范化 contentHash 分别计算并复用，不能混淆。普通 RPC 附加参数不触发白名单拒绝，也不进入执行 spec、能力配置或其他操作的参数。
 

@@ -43,10 +43,8 @@ public final class NovelReadingSession: ObservableObject {
     private var activeLoadingSource: NovelSource?
     private enum SourceInvalidationError: Error { case invalidated }
     private var appliedInput: ProcessingInput?
-    private var contentGeneration: UUID?
     private var suspended = false
     private var processingInput: ProcessingInput { .init(rules: feature.local.rules, conversion: feature.local.settings.conversion) }
-    private var generation = UUID()
     private var pending: Task<Void, Never>?
     private var running: [UUID: Task<Void, Never>] = [:]
     private var imageTasks: [UUID: Task<Void, Never>] = [:]
@@ -62,24 +60,26 @@ public final class NovelReadingSession: ObservableObject {
     public func start() {
         guard !closed else { return }
         initialLoad = .start
-        run { session, token in
+        run { session in
             let source = try session.feature.source(for: session.book)
             session.activeLoadingSource = source
             let enriched = try await session.feature.sourcesClient.detail(session.book, source: source)
             let catalog = try await session.feature.sourcesClient.chapters(enriched, source: source)
             let chapters = catalog.chapters
-            try session.check(token, source: source)
+            try session.check(source: source)
             let identity = try await session.feature.rules.identity(catalog.book)
-            try session.check(token, source: source)
+            try session.check(source: source)
             guard !chapters.isEmpty else { throw NovelError.noChapter }
             let existing = NovelLibrary.find(in: session.feature.local.entries, book: catalog.book, identity: identity)
             var resolvedBook = catalog.book
             resolvedBook.id = existing?.id ?? (UUID(uuidString: session.book.id) != nil ? session.book.id : UUID().uuidString.lowercased())
+            resolvedBook = try await session.feature.library.retain(resolvedBook, identity: identity)
+            try session.check(source: source)
             let restored = existing?.anchor
             let index: Int
             if let restored {
                 let matched = try await session.feature.rules.match(chapters, anchor: restored)
-                try session.check(token, source: source)
+                try session.check(source: source)
                 DebugRuntime.log(.novel, sub: "reader", event: "chapter.match", level: .debug, data: .object([
                     "context": .string("start"),
                     "book": .string(resolvedBook.name),
@@ -96,7 +96,7 @@ public final class NovelReadingSession: ObservableObject {
                 index = 0
             }
             try await session.load(index, book: resolvedBook, identity: identity, source: source,
-                                   chapters: chapters, restore: restored, token: token)
+                                   chapters: chapters, restore: restored)
         }
     }
     public func jump(_ index: Int, ratio: Double = 0, continuingAutomatic: Bool = false) {
@@ -107,7 +107,7 @@ public final class NovelReadingSession: ObservableObject {
         ]))
         guard chapters.indices.contains(index), let identity = bookIdentity else { return }
         initialLoad = nil
-        run(resumeAutomatic: continuingAutomatic) { session, token in
+        run(resumeAutomatic: continuingAutomatic) { session in
             let chapter = session.chapters[index]
             let anchor = NovelAnchor(chapterUrl: chapter.chapterUrl, chapterTitle: chapter.name, chapterIndex: index, blockIndex: -1, ratio: ratio)
             let source = try session.feature.source(for: session.book)
@@ -115,26 +115,25 @@ public final class NovelReadingSession: ObservableObject {
             var target = session.book, targetIdentity = identity
             if let paid = session.acceptedPurchase(for: target, source: source) {
                 if paid.matches(chapterUrl: chapter.chapterUrl) {
-                    try await session.refreshPurchasedChapter(paid, restore: anchor, token: token)
+                    try await session.refreshPurchasedChapter(paid, restore: anchor)
                     return
                 }
                 target = paid.book
                 targetIdentity = try await session.feature.rules.identity(target)
-                try session.check(token, source: source)
+                try session.check(source: source)
             }
             try await session.load(index, book: target, identity: targetIdentity, source: source,
-                                   chapters: session.chapters, restore: anchor, token: token)
+                                   chapters: session.chapters, restore: anchor)
         }
     }
     private func load(_ index: Int, book readingBook: NovelBook, identity: String, source: NovelSource,
-                      chapters: [NovelChapter], restore: NovelAnchor?, token: UUID,
-                      requiresProcessedContent: Bool = false) async throws {
+                      chapters: [NovelChapter], restore: NovelAnchor?) async throws {
         guard chapters.indices.contains(index) else { throw NovelError.noChapter }
         let chapter = chapters[index]
         let response = try await feature.sourcesClient.content(readingBook, source: source, chapter: chapter,
             nextChapterURL: chapters.indices.contains(index + 1) ? chapters[index + 1].chapterUrl : nil)
         let raw = response.content
-        try check(token, source: source)
+        try check(source: source)
         var updated = chapters, target = readingBook
         updated[index] = response.chapter
         if response.chapter.variable != .null { target.variable = response.chapter.variable }
@@ -145,23 +144,11 @@ public final class NovelReadingSession: ObservableObject {
             paidContext = paid
         }
         await flush()
-        try check(token, source: source)
-        let processed: NovelContent
-        let input: ProcessingInput?
-        do {
-            let result = try await transformLatest(raw, book: target, source: source, token: token)
-            processed = result.content; input = result.input
-        }
-        catch {
-            try check(token, source: source)
-            if requiresProcessedContent { throw error }
-            DebugRuntime.logError(.novel, sub: "reader", event: "transform.fallback_raw", error: error, data: .object([
-                "book": .string(target.name),
-                "chapterUrl": .string(response.chapter.chapterUrl)
-            ]), level: .warn)
-            self.error = error.localizedDescription; processed = raw; input = nil
-        }
-        try check(token, source: source)
+        try check(source: source)
+        let result = try await transformLatest(raw, book: target, source: source)
+        let processed = result.content
+        let input: ProcessingInput? = result.input
+        try check(source: source)
         let previous = activeSource?.id == source.id && anchor?.chapterUrl == chapter.chapterUrl ? content : nil
         if let paid = acceptedPurchase(for: target, source: source),
            paid.matches(chapterUrl: response.chapter.chapterUrl) || paid.matches(chapterUrl: chapter.chapterUrl),
@@ -176,7 +163,7 @@ public final class NovelReadingSession: ObservableObject {
         bookIdentity = identity; book = target
         self.chapters = updated; chapterIndex = index
         activeSource = source; original = raw; content = processed
-        appliedInput = input; contentGeneration = token
+        appliedInput = input
         var resolved = restore ?? .init(chapterUrl: chapter.chapterUrl, chapterTitle: chapter.name, chapterIndex: index)
         // A shortened catalog must finish restoring against the actual chapter.
         if resolved.chapterUrl != chapter.chapterUrl {
@@ -203,7 +190,6 @@ public final class NovelReadingSession: ObservableObject {
         anchor = value; lastDisplayedAnchor = value; positionDirty = true
         if saveDebounce == nil {
             saveDebounce = Task { [weak self] in
-                do { try await Task.sleep(nanoseconds: 700_000_000) } catch { return }
                 guard let self else { return }; saveDebounce = nil; savePosition()
             }
         }
@@ -232,32 +218,32 @@ public final class NovelReadingSession: ObservableObject {
     }
     public func refreshCatalog() {
         initialLoad = nil
-        run { session, token in
+        run { session in
             let source = try session.feature.source(for: session.book)
             session.activeLoadingSource = source
             let catalog: NovelCatalog
             if let paid = session.acceptedPurchase(for: session.book, source: source) {
-                let refreshed = try await session.refreshPurchaseCatalog(paid, token: token)
+                let refreshed = try await session.refreshPurchaseCatalog(paid)
                 catalog = refreshed.catalog
             } else {
                 catalog = try await session.feature.sourcesClient.chapters(session.book, source: source)
             }
             let chapters = catalog.chapters
-            try session.check(token, source: source)
+            try session.check(source: source)
             guard !chapters.isEmpty else { throw NovelError.noChapter }
             let target: Int
             if let anchor = session.anchor {
                 let matched = try await session.feature.rules.match(chapters, anchor: anchor)
-                try session.check(token, source: source)
+                try session.check(source: source)
                 guard let matched else { session.sourceSelection = (catalog.book, chapters, source); return }
                 target = matched
             } else {
                 target = 0
             }
             let identity = try await session.feature.rules.identity(catalog.book)
-            try session.check(token, source: source)
+            try session.check(source: source)
             try await session.load(target, book: catalog.book, identity: identity, source: source,
-                                   chapters: chapters, restore: session.anchor, token: token, requiresProcessedContent: true)
+                                   chapters: chapters, restore: session.anchor)
         }
     }
     public func switchSource(_ candidate: NovelBook) {
@@ -271,12 +257,12 @@ public final class NovelReadingSession: ObservableObject {
     private func switchSource(_ candidate: NovelBook, confirmedUnknown: Bool) {
         initialLoad = nil
         sourceConfirmation = nil
-        run { session, token in
+        run { session in
             let source = try session.feature.source(for: candidate)
             session.activeLoadingSource = source
             var target = try await session.feature.sourcesClient.detail(candidate, source: source)
             let batch = try await session.feature.rules.sourceCandidatesBatch([target], for: session.book)
-            try session.check(token, source: source)
+            try session.check(source: source)
             let match = batch.candidates.first(where: { $0.sameBook })
             DebugRuntime.log(.novel, sub: "reader", event: "switch_source.identity", level: .info, data: .object([
                 "book": .string(session.book.name),
@@ -294,7 +280,7 @@ public final class NovelReadingSession: ObservableObject {
             let catalog = try await session.feature.sourcesClient.chapters(target, source: source)
             target = catalog.book
             let chapters = catalog.chapters
-            try session.check(token, source: source)
+            try session.check(source: source)
             guard !chapters.isEmpty else { throw NovelError.noChapter }
             let current = session.anchor ?? .init(chapterUrl: "", chapterTitle: "", chapterIndex: session.chapterIndex)
             let matchedIndex = try await session.feature.rules.match(chapters, anchor: current)
@@ -306,9 +292,9 @@ public final class NovelReadingSession: ObservableObject {
                 "requiresSelection": .bool(matchedIndex == nil)
             ]))
             if let index = matchedIndex {
-                try await session.commitSource(target, source: source, chapters: chapters, index: index, token: token)
+                try await session.commitSource(target, source: source, chapters: chapters, index: index)
             } else {
-                try session.check(token, source: source)
+                try session.check(source: source)
                 session.sourceSelection = (target, chapters, source)
             }
         }
@@ -323,8 +309,8 @@ public final class NovelReadingSession: ObservableObject {
     }
     private func loadSelectedChapter(_ book: NovelBook, source: NovelSource, chapters: [NovelChapter], index: Int) {
         if original == nil { initialLoad = .chapter(book: book, source: source, chapters: chapters, index: index) }
-        run { session, token in
-            try await session.commitSource(book, source: source, chapters: chapters, index: index, token: token)
+        run { session in
+            try await session.commitSource(book, source: source, chapters: chapters, index: index)
         }
     }
     public func cancelSourceSelection() { sourceSelection = nil }
@@ -333,16 +319,18 @@ public final class NovelReadingSession: ObservableObject {
         imageTasks[id] = task
     }
     func imageTaskFinished(_ id: UUID) { imageTasks[id] = nil }
-    private func commitSource(_ target: NovelBook, source: NovelSource, chapters: [NovelChapter], index: Int, token: UUID) async throws {
+    private func commitSource(_ target: NovelBook, source: NovelSource, chapters: [NovelChapter], index: Int) async throws {
         activeLoadingSource = source
-        try check(token, source: source)
+        try check(source: source)
         if original == nil { initialLoad = .chapter(book: target, source: source, chapters: chapters, index: index) }
         let identity = try await feature.rules.identity(target)
-        try check(token, source: source)
+        try check(source: source)
+        let retained = try await feature.library.retain(target, identity: identity)
+        try check(source: source)
         let restore = NovelAnchor(chapterUrl: chapters[index].chapterUrl, chapterTitle: chapters[index].name,
             chapterIndex: index, blockIndex: -1, ratio: anchor?.ratio ?? 0)
-        try await load(index, book: target, identity: identity, source: source, chapters: chapters,
-                       restore: restore, token: token, requiresProcessedContent: true)
+        try await load(index, book: retained, identity: identity, source: source, chapters: chapters,
+                       restore: restore)
     }
     public var purchasableChapter: NovelChapter? {
         guard chapters.indices.contains(chapterIndex), let source = activeSource, source.actions.contains("payAction") else { return nil }
@@ -351,7 +339,7 @@ public final class NovelReadingSession: ObservableObject {
     /// Called only by the concrete book/chapter confirmation action in UIKit.
     public func confirmPurchase(chapter: NovelChapter, bookID: String) {
         guard book.id == bookID, purchasableChapter == chapter else { return }
-        run { session, token in
+        run { session in
             let source = try session.feature.source(for: session.book)
             session.activeLoadingSource = source
             if let paid = session.acceptedPurchase(for: session.book, source: source), paid.matches(chapterUrl: chapter.chapterUrl) {
@@ -360,7 +348,7 @@ public final class NovelReadingSession: ObservableObject {
                     "sourceId": .string(source.id),
                     "chapterUrl": .string(chapter.chapterUrl)
                 ]))
-                try await session.refreshPurchasedChapter(paid, restore: session.anchor, token: token)
+                try await session.refreshPurchasedChapter(paid, restore: session.anchor)
                 return
             }
             DebugRuntime.log(.novel, sub: "reader", event: "purchase.state", level: .info, data: .object([
@@ -368,11 +356,12 @@ public final class NovelReadingSession: ObservableObject {
                 "sourceId": .string(source.id),
                 "chapterUrl": .string(chapter.chapterUrl)
             ]))
-            let payment = try await session.feature.sourcesClient.invoke(source, action: "payAction", payload: session.feature.sourcesClient.payload(session.book, chapter: chapter))
+            let purchasingBook = session.book
+            let payment = try await session.feature.sourcesClient.invoke(source, action: "payAction", payload: session.feature.sourcesClient.payload(purchasingBook, chapter: chapter))
             // An accepted payment cannot be rolled back with a late cancellation
-            // or failed body. Persist its context BEFORE check(token, source:)
+            // or failed body. Persist its context BEFORE check(source:)
             // so backgrounding right as payment completes never drops the receipt.
-            var paidChapter = chapter, paidBook = session.book
+            var paidChapter = chapter, paidBook = purchasingBook
             if !session.closed, session.feature.accepts(source) {
                 session.paidContext = PaidContext(book: paidBook, chapter: paidChapter, originalChapterUrl: chapter.chapterUrl, source: source)
             }
@@ -389,8 +378,8 @@ public final class NovelReadingSession: ObservableObject {
                 "sourceId": .string(source.id),
                 "chapterUrl": .string(paidChapter.chapterUrl)
             ]))
-            try session.check(token, source: source)
-            try await session.refreshPurchasedChapter(paid, restore: session.anchor, token: token)
+            try session.check(source: source)
+            try await session.refreshPurchasedChapter(paid, restore: session.anchor)
         }
     }
     private func acceptedPurchase(for book: NovelBook, source: NovelSource) -> PaidContext? {
@@ -398,17 +387,17 @@ public final class NovelReadingSession: ObservableObject {
               paidContext.book.id == book.id, paidContext.book.bookUrl == book.bookUrl else { return nil }
         return paidContext
     }
-    private func refreshPurchasedChapter(_ paid: PaidContext, restore: NovelAnchor?, token: UUID) async throws {
-        let (catalog, index) = try await refreshPurchaseCatalog(paid, token: token)
+    private func refreshPurchasedChapter(_ paid: PaidContext, restore: NovelAnchor?) async throws {
+        let (catalog, index) = try await refreshPurchaseCatalog(paid)
         let identity = try await feature.rules.identity(catalog.book)
-        try check(token, source: paid.source)
+        try check(source: paid.source)
         try await load(index, book: catalog.book, identity: identity, source: paid.source,
-                       chapters: catalog.chapters, restore: restore, token: token, requiresProcessedContent: true)
+                       chapters: catalog.chapters, restore: restore)
     }
-    private func refreshPurchaseCatalog(_ paid: PaidContext, token: UUID) async throws -> (catalog: NovelCatalog, index: Int) {
+    private func refreshPurchaseCatalog(_ paid: PaidContext) async throws -> (catalog: NovelCatalog, index: Int) {
         let catalog = try await feature.sourcesClient.chapters(paid.book, source: paid.source)
         var updated = catalog.chapters
-        try check(token, source: paid.source)
+        try check(source: paid.source)
         let index: Int
         if let exact = updated.firstIndex(where: { $0.chapterUrl == paid.chapter.chapterUrl })
             ?? updated.firstIndex(where: { $0.chapterUrl == paid.originalChapterUrl }) {
@@ -416,7 +405,7 @@ public final class NovelReadingSession: ObservableObject {
         } else {
             let fallbackAnchor = NovelAnchor(chapterUrl: paid.chapter.chapterUrl, chapterTitle: paid.chapter.name, chapterIndex: paid.chapter.index)
             guard let matched = try await feature.rules.match(updated, anchor: fallbackAnchor) else { throw NovelError.noChapter }
-            try check(token, source: paid.source)
+            try check(source: paid.source)
             index = matched
         }
         var refreshed = updated[index]
@@ -432,17 +421,16 @@ public final class NovelReadingSession: ObservableObject {
         paidContext = PaidContext(book: target, chapter: refreshed, originalChapterUrl: paid.originalChapterUrl, source: paid.source)
         return (.init(book: target, chapters: updated), index)
     }
-    private func transformLatest(_ raw: NovelContent, book: NovelBook, source: NovelSource,
-                                 token: UUID) async throws -> (content: NovelContent, input: ProcessingInput) {
+    private func transformLatest(_ raw: NovelContent, book: NovelBook, source: NovelSource) async throws -> (content: NovelContent, input: ProcessingInput) {
         while true {
-            try check(token, source: source)
+            try check(source: source)
             let input = processingInput
             do {
                 let content = try await feature.rules.transform(raw, book: book, source: source, rules: input.rules, conversion: input.conversion)
-                try check(token, source: source)
+                try check(source: source)
                 if input == processingInput { return (content, input) }
             } catch {
-                try check(token, source: source)
+                try check(source: source)
                 if input == processingInput { throw error }
             }
             // Only a newer input triggers another pass, always from raw.
@@ -452,9 +440,9 @@ public final class NovelReadingSession: ObservableObject {
         guard !suspended, !loading, appliedInput != processingInput,
               let raw = original, let source = activeSource, feature.accepts(source) else { return }
         let restore = anchor
-        run(reprocessOnCompletion: false) { session, token in
+        run(reprocessOnCompletion: false) { session in
             session.activeLoadingSource = source
-            let result = try await session.transformLatest(raw, book: session.book, source: source, token: token)
+            let result = try await session.transformLatest(raw, book: session.book, source: source)
             let resolution = NovelAnchorResolver.resolveWithStrategy(restore, previous: session.content, next: result.content)
             session.anchor = resolution?.anchor
             if let resolution {
@@ -502,42 +490,43 @@ public final class NovelReadingSession: ObservableObject {
         } else { reprocess() }
     }
     private func run(resumeAutomatic: Bool = false, reprocessOnCompletion: Bool = true,
-                     _ operation: @escaping @MainActor (NovelReadingSession, UUID) async throws -> Void) {
+                     _ operation: @escaping @MainActor (NovelReadingSession) async throws -> Void) {
         guard !closed else { return }
         pauseAutomatic(); cancel(); suspended = false
-        let token = UUID(); generation = token; loading = true
+        feature.web.resume()
+        let taskID = UUID(); loading = true
         pending = Task { [weak self] in
             guard let self else { return }
             var succeeded = false
             defer {
-                running[token] = nil
-                if generation == token {
+                running[taskID] = nil
+                if !Task.isCancelled {
                     pending = nil; loading = false; activeLoadingSource = nil; automatic = resumeAutomatic && succeeded
                     // Confirmation, ambiguity or a failed source operation may
                     // leave the old body retained while settings have changed.
-                    if reprocessOnCompletion, contentGeneration != token { reprocess() }
+                    if reprocessOnCompletion, appliedInput != processingInput { reprocess() }
                 }
             }
-            do { try await operation(self, token); succeeded = true }
+            do { try await operation(self); succeeded = true }
             catch is CancellationError { }
             catch is SourceInvalidationError {
-                if generation == token, !closed, !Task.isCancelled {
+                if !closed, !Task.isCancelled {
                     initialLoad = nil
                     self.error = "当前书源已更新或停用，请重新载入"
                 }
             }
-            catch { if generation == token, !closed, !Task.isCancelled { self.error = error.localizedDescription } }
+            catch { if !closed, !Task.isCancelled { self.error = error.localizedDescription } }
         }
-        running[token] = pending
+        running[taskID] = pending
     }
-    private func check(_ token: UUID, source: NovelSource? = nil) throws {
+    private func check(source: NovelSource? = nil) throws {
         try Task.checkCancellation()
-        guard !closed, generation == token else { throw CancellationError() }
+        guard !closed, !Task.isCancelled else { throw CancellationError() }
         if let source, !feature.accepts(source) { throw SourceInvalidationError.invalidated }
     }
     private func cancel() {
-        generation = UUID()
         pending?.cancel()
+        feature.web.suspend()
         pending = nil; loading = false; activeLoadingSource = nil
     }
     public func close() async {

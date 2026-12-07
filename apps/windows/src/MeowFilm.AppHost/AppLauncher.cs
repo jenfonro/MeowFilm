@@ -321,7 +321,7 @@ public static class AppLauncher
                     () => replacing ? lifecycle.CloseAsync() : exiting ??= CloseProcessAsync(),
                     appearance, closePreferences, mediaControls: mediaControls,
                     resetUserData: reset.ResetAsync, dataManagement: dataManagement,
-                    cachePreferences: cachePreferences) { Title = AppIdentity.Name };
+                    cachePreferences: cachePreferences, artwork: artwork) { Title = AppIdentity.Name };
                 Volatile.Write(ref activeShell, shell);
                 if (DebugLog.IsEnabled)
                 {
@@ -331,7 +331,6 @@ public static class AppLauncher
                         _ => Task.FromResult<object?>(globalArtwork.GetStats()),
                         clearMemory: () => globalArtwork.ClearMemory());
                 }
-                ArtworkScope.SetLoader(shell.Root, artwork);
                 windowAttachment = attachWindow?.Invoke(shell, modules);
                 cancellationToken.ThrowIfCancellationRequested();
                 shell.Closed += (_, _) =>

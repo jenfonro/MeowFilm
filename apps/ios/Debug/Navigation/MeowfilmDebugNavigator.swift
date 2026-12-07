@@ -451,7 +451,7 @@ final class MeowfilmDebugNavigator {
 
         case "novel.reader":
             let coordinator = try requireCoordinator()
-            guard let novel = coordinator.assembly.novel else {
+            guard let novel = coordinator.assembly.novel, coordinator.assembly.resources != nil else {
                 throw DebugAPIError.invalidState("Novel feature is not initialized")
             }
             if params["bookId"] == nil, activeBusinessController() is NovelReaderViewController {
@@ -588,6 +588,7 @@ final class MeowfilmDebugNavigator {
 
         switch domain {
         case "general":
+            baseStack.append(coordinator.makeGeneralSettingsViewController())
             switch section {
             case nil, "", "root", "sources":
                 coordinator.navigation.setViewControllers(baseStack, animated: false)
@@ -639,10 +640,10 @@ final class MeowfilmDebugNavigator {
             }
 
         case "novel":
-            guard let novel = coordinator.assembly.novel else {
+            guard let novel = coordinator.assembly.novel, let resources = coordinator.assembly.resources else {
                 throw DebugAPIError.invalidState("Novel settings unavailable")
             }
-            let vc = NovelSettingsViewController(feature: novel, themeProvider: coordinator.assembly.pageAppearance)
+            let vc = NovelSettingsViewController(feature: novel, tempRoot: resources.tempRoot, themeProvider: coordinator.assembly.pageAppearance)
             coordinator.navigation.setViewControllers(baseStack + [vc], animated: false)
             if let section, !section.isEmpty, section != "root" {
                 try vc.debugOpenSection(section)

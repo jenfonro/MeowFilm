@@ -1,7 +1,6 @@
 using MeowFilm.Capabilities.Recommendations;
 using System.Collections.ObjectModel;
 using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Windows.UI.ViewManagement;
@@ -25,6 +24,7 @@ public partial class MusicFmPanelView : UserControl
     private readonly Action onCloseRequested;
     private readonly Func<MusicFmChoiceItem, Task> onChoiceSelected;
     private IDisposable? paletteObserver;
+    private readonly Dictionary<MusicFmChoiceItem, ButtonBase> choiceButtons = [];
 
     public MusicQueueProjection Queue { get; }
     public ObservableCollection<MusicFmChoiceItem> ModeChoices { get; } = [];
@@ -57,6 +57,7 @@ public partial class MusicFmPanelView : UserControl
 
     internal void Populate(IReadOnlyList<MusicPlaybackChoice> modes, IReadOnlyList<MusicPlaybackChoice> scenes)
     {
+        choiceButtons.Clear();
         ModeChoices.Clear();
         SceneChoices.Clear();
         bool plain = Queue.PlaybackFmRuleId.Length == 0 && Queue.PlaybackFmTabTagId.Length == 0;
@@ -69,6 +70,7 @@ public partial class MusicFmPanelView : UserControl
 
     internal void Clear()
     {
+        choiceButtons.Clear();
         ModeChoices.Clear();
         SceneChoices.Clear();
     }
@@ -83,9 +85,9 @@ public partial class MusicFmPanelView : UserControl
     internal void RevealSelection()
     {
         if (!IsLoaded) return;
-        var buttons = EnumerateButtons(FmModeChoices).Concat(EnumerateButtons(FmSceneChoices)).ToArray();
-        var selected = buttons.FirstOrDefault(button => AutomationProperties.GetItemStatus(button) == "已选中")
-            ?? buttons.FirstOrDefault();
+        var choices = ModeChoices.Concat(SceneChoices).ToArray();
+        var choice = choices.FirstOrDefault(item => item.IsSelected) ?? choices.FirstOrDefault();
+        var selected = choice is not null ? choiceButtons.GetValueOrDefault(choice) : null;
         if (selected is null) return;
         selected.Focus(FocusState.Programmatic);
         var point = selected.TransformToVisual(FmScroll).TransformPoint(new global::Windows.Foundation.Point());
@@ -93,14 +95,20 @@ public partial class MusicFmPanelView : UserControl
             (FmScroll.ViewportHeight - selected.ActualHeight) / 2), null, true);
     }
 
-    private static IEnumerable<ButtonBase> EnumerateButtons(ItemsControl items)
+    private void Choice_Loaded(object sender, RoutedEventArgs e)
     {
-        for (int index = 0; index < items.Items.Count; index++)
-        {
-            if (items.ContainerFromIndex(index) is DependencyObject container &&
-                DesktopVisual.Descendant<ButtonBase>(container) is { } button)
-                yield return button;
-        }
+        if (sender is not ButtonBase { Tag: MusicFmChoiceItem item } button) return;
+        choiceButtons[item] = button;
+        var choice = ModeChoices.Concat(SceneChoices).FirstOrDefault(value => value.IsSelected)
+            ?? ModeChoices.Concat(SceneChoices).FirstOrDefault();
+        if (ReferenceEquals(item, choice)) RevealSelection();
+    }
+
+    private void Choice_Unloaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is ButtonBase { IsLoaded: false, Tag: MusicFmChoiceItem item } button &&
+            choiceButtons.TryGetValue(item, out var current) && ReferenceEquals(current, button))
+            choiceButtons.Remove(item);
     }
 
     private void CloseFm_Click(object sender, RoutedEventArgs e) => onCloseRequested();

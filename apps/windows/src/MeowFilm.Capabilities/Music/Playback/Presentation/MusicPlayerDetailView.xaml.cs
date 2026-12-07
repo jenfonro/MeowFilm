@@ -21,8 +21,7 @@ public partial class MusicPlayerDetailView : UserControl
     private CancellationTokenSource? lyricResume;
     private bool alignQueued;
     private Storyboard? needleMotion;
-    private bool IsVisible => DesktopVisual.IsVisible(this);
-    private IDisposable? visibility;
+    private bool IsVisible => IsLoaded && Visibility == Visibility.Visible && DesktopPresentation.GetIsVisible(this);
     private IDisposable? themeObserver;
     private bool observingVisible;
     private bool? needlePlaying;
@@ -42,7 +41,6 @@ public partial class MusicPlayerDetailView : UserControl
         this.onDetailVisibilityChanged = onDetailVisibilityChanged;
         lyricPresentationKey = playback.PlaybackPresentationKey;
         InitializeComponent();
-        ArtworkScope.SetLoader(DetailRecord, playback.ArtworkLoader);
         footer = player;
         LyricList.AttachLyrics(lyrics);
         LyricList.BrowseInterrupted += ScheduleLyricResume;
@@ -56,22 +54,22 @@ public partial class MusicPlayerDetailView : UserControl
         LostFocus += (_, _) => playbackSpacePressed = false;
         Loaded += (_, _) =>
         {
-            visibility?.Dispose();
-            visibility = DesktopVisual.ObserveVisibility(this, SetVisible);
-            SyncBackgroundVisuals(IsVisible);
+            SetVisible(IsVisible);
         };
         Unloaded += (_, _) =>
         {
             if (IsLoaded) return;
-            visibility?.Dispose(); visibility = null;
             SetVisible(false);
             needleMotion = null;
         };
+        RegisterPropertyChangedCallback(DesktopPresentation.IsVisibleProperty, (_, _) => SetVisible(IsVisible));
+        RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => SetVisible(IsVisible));
         RefreshTranslation();
     }
 
     private void SetVisible(bool visible)
     {
+        LyricList.SetHostVisible(visible);
         SyncBackgroundVisuals(visible);
         if (visible)
         {

@@ -55,7 +55,6 @@
      </StackPanel>
     </Grid>
    </Border>
-   <desktop:NoticeStack x:Name="Notices" desktop:DockPanel.Dock="Top" Margin="16,0,16,0"/>
    <Border desktop:DockPanel.Dock="Bottom" Style="{StaticResource MeowFilm.DialogFooter}"
            BorderThickness="0,1,0,0" Padding="16,12,16,12"
            AutomationProperties.AutomationId="novel.dialog.footer">

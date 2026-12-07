@@ -11,9 +11,7 @@ public struct NovelSearchSourceState: Equatable, Sendable {
 
 @MainActor
 public final class NovelSearchSession: ObservableObject {
-    private static let maxConcurrency = 6
     private static let mergeBatchThreshold = 4
-    private static let mergeDebounceNanoseconds: UInt64 = 100_000_000
 
     public let feature: NovelFeature
     @Published public private(set) var books: [NovelSearchBook] = []
@@ -24,12 +22,10 @@ public final class NovelSearchSession: ObservableObject {
     private var raw: [NovelBook] = []
     private var task: Task<Void, Never>?
     private var mergeTask: Task<Void, Never>?
-    private var mergeTaskID: UUID?
     private var mergingInFlight = false
     private var mergeDirty = false
     private var mergePendingSources = 0
     private var running: [UUID: Task<Void, Never>] = [:]
-    private var generation = UUID()
     private var closed = false
     private var active = false
     let matchingBook: NovelBook?
@@ -70,30 +66,30 @@ public final class NovelSearchSession: ObservableObject {
     }
     public func loadMore() {
         guard !closed, !loading, !query.isEmpty else { return }
+        feature.web.resume()
         active = true
         error = nil
         let requested = states.filter { if case .exhausted = $0.status { return false }; return true }
         guard !requested.isEmpty else { return }
-        let token = generation, taskID = UUID(), client = feature.sourcesClient, keyword = query
+        let taskID = UUID(), client = feature.sourcesClient, keyword = query
         loading = true
         DebugRuntime.log(.search, sub: "novel", event: "wave.start", level: .info, data: .object([
             "query": .string(keyword),
             "sourceCount": .int(requested.count),
-            "maxConcurrency": .int(Self.maxConcurrency),
             "matchingBook": .bool(matchingBook != nil)
         ]))
         task = Task { [weak self] in
             guard let self else { return }
             defer {
                 running[taskID] = nil
-                if generation == token { loading = false }
+                if !Task.isCancelled { loading = false }
             }
             var nextIndex = 0
             var inFlight = 0
             await withTaskGroup(of: (String, Int, Result<[NovelBook], Error>).self) { group in
                 while true {
-                    while inFlight < Self.maxConcurrency, nextIndex < requested.count,
-                          !closed, !Task.isCancelled, generation == token {
+                    while nextIndex < requested.count,
+                          !closed, !Task.isCancelled {
                         let candidate = requested[nextIndex]
                         nextIndex += 1
                         guard let stateIndex = states.firstIndex(where: { $0.source.id == candidate.source.id }) else { continue }
@@ -113,7 +109,7 @@ public final class NovelSearchSession: ObservableObject {
                     guard inFlight > 0 else { break }
                     guard let (id, page, result) = await group.next() else { break }
                     inFlight -= 1
-                    guard !closed, !Task.isCancelled, generation == token,
+                    guard !closed, !Task.isCancelled,
                           let index = states.firstIndex(where: { $0.source.id == id }) else { continue }
                     if !feature.accepts(states[index].source) {
                         states[index].status = .cancelled
@@ -135,7 +131,7 @@ public final class NovelSearchSession: ObservableObject {
                             if !added.isEmpty {
                                 mergeDirty = true
                                 mergePendingSources += 1
-                                scheduleMerge(token: token, immediate: mergePendingSources >= Self.mergeBatchThreshold)
+                                scheduleMerge(immediate: mergePendingSources >= Self.mergeBatchThreshold)
                             }
                         case .failure(let failure):
                             states[index].status = .failed(failure.localizedDescription)
@@ -147,12 +143,12 @@ public final class NovelSearchSession: ObservableObject {
                     }
                 }
             }
-            if !closed, !Task.isCancelled, generation == token {
+            if !closed, !Task.isCancelled {
                 if let pendingMerge = mergeTask {
                     await pendingMerge.value
                 }
-                if mergeDirty, !closed, !Task.isCancelled, generation == token {
-                    await flushMerge(token: token)
+                if mergeDirty, !closed, !Task.isCancelled {
+                    await flushMerge()
                 }
                 let failedCount = states.reduce(0) { count, item in
                     if case .failed = item.status { return count + 1 }
@@ -173,46 +169,39 @@ public final class NovelSearchSession: ObservableObject {
         }
         running[taskID] = task
     }
-    private func scheduleMerge(token: UUID, immediate: Bool) {
+    private func scheduleMerge(immediate: Bool) {
         if let current = mergeTask {
             if immediate, !mergingInFlight {
                 current.cancel()
                 mergeTask = nil
-                mergeTaskID = nil
             } else {
                 return
             }
         }
         let mergeID = UUID()
-        mergeTaskID = mergeID
         let next = Task { [weak self] in
             guard let self else { return }
             defer {
                 running[mergeID] = nil
-                if mergeTaskID == mergeID {
+                if !Task.isCancelled {
                     mergeTask = nil
-                    mergeTaskID = nil
                 }
             }
-            if !immediate {
-                do { try await Task.sleep(nanoseconds: Self.mergeDebounceNanoseconds) }
-                catch { return }
-            }
-            await flushMerge(token: token)
+            await flushMerge()
         }
         mergeTask = next
         running[mergeID] = next
     }
-    private func flushMerge(token: UUID) async {
+    private func flushMerge() async {
         guard !mergingInFlight else { return }
         mergingInFlight = true
         defer {
             mergingInFlight = false
             if !closed && mergeDirty && mergeTask == nil {
-                scheduleMerge(token: generation, immediate: false)
+                scheduleMerge(immediate: false)
             }
         }
-        while mergeDirty, !closed, !Task.isCancelled, generation == token {
+        while mergeDirty, !closed, !Task.isCancelled {
             mergeDirty = false
             mergePendingSources = 0
             let snapshot = raw
@@ -222,7 +211,7 @@ public final class NovelSearchSession: ObservableObject {
                 if let matchingBook {
                     merged = try await feature.rules.sourceCandidates(merged, for: matchingBook)
                 }
-                guard !closed, !Task.isCancelled, generation == token else { return }
+                guard !closed, !Task.isCancelled else { return }
                 books = merged
                 DebugRuntime.log(.search, sub: "novel", event: "merge.flush", level: .debug, data: .object([
                     "rawCount": .int(snapshot.count),
@@ -230,7 +219,7 @@ public final class NovelSearchSession: ObservableObject {
                     "matchingBook": .bool(matchingBook != nil)
                 ]))
             } catch {
-                if generation == token, !Task.isCancelled, !closed {
+                if !Task.isCancelled, !Task.isCancelled, !closed {
                     self.error = error.localizedDescription
                 }
                 return
@@ -238,9 +227,10 @@ public final class NovelSearchSession: ObservableObject {
         }
     }
     public func cancel() {
-        generation = UUID(); loading = false; active = false
+        feature.web.suspend()
+        loading = false; active = false
         mergeDirty = false; mergePendingSources = 0
-        mergeTask?.cancel(); mergeTask = nil; mergeTaskID = nil
+        mergeTask?.cancel(); mergeTask = nil
         task?.cancel(); task = nil
         for index in states.indices { if states[index].status == .loading { states[index].status = .cancelled } }
     }

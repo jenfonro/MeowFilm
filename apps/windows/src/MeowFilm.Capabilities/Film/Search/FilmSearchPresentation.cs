@@ -24,8 +24,6 @@ public sealed class FilmSearchCardItem : IFilmCardDisplay, INotifyPropertyChange
     public bool HasTextBadge => TextBadge.Length > 0;
     public bool HasSubtitle => Subtitle.Length > 0;
     public bool ShowPlayMark => true;
-    public NovelBook? NovelBook => null;
-    public NovelSourceService? NovelSources => null;
     public FilmSearchContext SearchContext { get; }
     public event PropertyChangedEventHandler? PropertyChanged;
 

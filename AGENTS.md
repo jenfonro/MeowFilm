@@ -1,6 +1,6 @@
 # AGENTS.md
 
-meowfilm 的 iPhone 与 Windows 原生客户端：iOS 为 UIKit App + Swift Package（`native/MeowKit`），Windows 为 WinUI 3／.NET 桌面应用；两端共用 Node 运行器（`apps/runtime`），承担影视规则与会话、猫源和音乐平台请求。
+meowfilm 的 iPhone 与 Windows 原生客户端：iOS 为 UIKit App + Swift Package（`native/MeowKit`），Windows 为 WinUI 3／.NET 桌面应用；两端共用 Node 运行器（`apps/runtime`），承担影视规则与会话、猫源、书源和音乐平台请求。
 
 本文件定义 meowfilm 的项目规范、限制与索引（目录、构建命令、文档入口）；系统行为与模块契约见 [`docs/README.md`](docs/README.md)，实跑验证与故障排查见 [`AGENTS_DEBUG.md`](AGENTS_DEBUG.md)。
 
@@ -24,7 +24,7 @@ apps/
       MeowFilm.Threading/      DispatcherQueue 调度、取消与计时器
       MeowFilm.Platform/       SQLite 存储、资源文件、运行器子进程会话、Debug 服务
       MeowFilm.Desktop/        窗口外壳 Shell、主题 Theme、通用控件 Controls／Management／Dialogs、图片 Artwork、视口 Viewport、通知
-      MeowFilm.Audio/          音乐解码、PCM／DSP 与 WASAPI 输出
+      MeowFilm.Audio/          音乐解码与 WASAPI 输出
       MeowFilm.Media/          视频播放与自适应流
       MeowFilm.SystemMedia/    系统媒体传输控件
       MeowFilm.AppHost/        启动、注入与关闭

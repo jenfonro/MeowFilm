@@ -8,9 +8,9 @@ using Windows.Graphics.DirectX;
 namespace MeowFilm.Capabilities;
 
 /// <summary>Decoded novel image pixels, independent of the UI thread and cover-thumbnail limits.</summary>
-internal sealed record NovelImagePixels(int PixelWidth, int PixelHeight, byte[] Pixels)
+internal sealed record ReaderImagePixels(int PixelWidth, int PixelHeight, byte[] Pixels)
 {
-    internal static NovelImagePixels Decode(byte[] bytes, int width)
+    internal static ReaderImagePixels Decode(byte[] bytes, int width)
     {
         using var data = SKData.CreateCopy(bytes);
         using var codec = SKCodec.Create(data);

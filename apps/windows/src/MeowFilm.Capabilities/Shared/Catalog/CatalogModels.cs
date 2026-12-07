@@ -100,8 +100,8 @@ public interface ICatalogCardDisplay
     string Subtitle { get; }
     bool HasSubtitle { get; }
     bool ShowPlayMark { get; }
-    NovelBook? NovelBook { get; }
-    NovelSourceService? NovelSources { get; }
+    IEnumerable<MeowFilm.Desktop.Artwork.ArtworkItemResource> ArtworkResources =>
+        FilmPlaybackPoster.ArtworkResources(Poster, Id);
     bool HasSameDisplay(ICatalogCardDisplay other);
 }
 

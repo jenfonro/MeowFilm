@@ -13,9 +13,7 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
     private readonly NovelSidebarView sidebar;
     private readonly NovelReadingSurface surface;
     private readonly DispatcherTimer auto;
-    private readonly DispatcherTimer save;
-    private readonly NovelWork saves = new();
-    private readonly NovelPresentation.VisibilityWatch visibility;
+    private readonly NovelOperationLifetime saves = new();
     private CatalogBrowseView? browseView;
     private NovelBookView? bookView;
     private bool automatic, disposed;
@@ -38,35 +36,14 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
 
         auto = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
         auto.Tick += AutoTick;
-        save = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(700) };
-        save.Tick += (_, _) => { save.Stop(); module.RunUi(_ => SavePositionAsync()); };
-        surface.PositionChanged += (_, _) => { PageStatusText.Text = surface.PageStatus; ProgressSlider.Value = surface.CaptureAnchor().Ratio * 100; save.Stop(); save.Start(); };
-        surface.LayoutCompleted += (_, _) => { PageStatusText.Text = surface.PageStatus; ProgressSlider.Value = surface.CaptureAnchor().Ratio * 100; };
+        surface.PositionChanged += (_, _) => { PageStatusText.Text = surface.PageStatus; ProgressSlider.Value = surface.CaptureAnchor().Ratio * 100; module.RunUi(_ => SavePositionAsync()); };
+        surface.LayoutCompleted += (_, _) => { PageStatusText.Text = surface.PageStatus; ProgressSlider.Value = surface.CaptureAnchor().Ratio * 100; module.RunUi(_ => SavePositionAsync()); };
         surface.ControlsRequested += (_, _) => { PauseReading(); ReaderControls.Visibility = ReaderControls.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible; };
         surface.UserInteracted += (_, _) => PauseReading();
         surface.CrossChapterAsync = index => ChangeChapterAsync(index, automatic);
         surface.RunInteraction = module.RunUi;
-        visibility = new(this, visible =>
-        {
-            if (disposed) return;
-            if (!visible)
-            {
-                module.CancelDiscovery();
-                module.CancelPresentation();
-                module.Session?.Cancel();
-                module.RunUi(_ => SavePositionAsync());
-            }
-            else if (module.Route == NovelCapability.ReaderRoute)
-            {
-                module.RefreshReaderSettings();
-            }
-            else if (module.Route is NovelCapability.HomeRoute or NovelCapability.DataRoute)
-            {
-                module.ResumeDiscoveryIfVisible();
-            }
-        });
-        Loaded += (_, _) => { AttachWindow(); Present(); };
-        Unloaded += (_, _) => { if (IsLoaded) return; PauseReading(); save.Stop(); DetachWindow(); };
+        Loaded += (_, _) => { AttachWindow(); Present(); module.ResumeDiscoveryIfVisible(); module.RefreshReaderSettings(); };
+        Unloaded += (_, _) => { if (IsLoaded) return; PauseReading(); module.CancelPresentation(); module.CancelDiscovery(); module.Session?.Cancel(); DetachWindow(); };
     }
 
     internal FrameworkElement SidebarView => sidebar;
@@ -150,12 +127,12 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
         {
             SaveCurrentScrollPosition();
             BrowseHost.Visibility = Visibility.Collapsed;
-            BodyHost.Content = null;
             BodyHost.Visibility = Visibility.Collapsed;
             ReaderSurface.Visibility = Visibility.Visible;
             PurchaseButton.Visibility = module.Session is { Chapter: { IsVip: true, IsPay: false } } session &&
                 module.Sources.Sources.Any(s => s.InstallationId == session.Book.InstallationId && s.Enabled && s.Actions.Contains("payAction")) ? Visibility.Visible : Visibility.Collapsed;
             surface.Present(module.Session!, module.Library.ReadingAppearance);
+            surface.ResumeImages();
             PageStatusText.Text = surface.PageStatus;
             if (renderedRoute != module.Route || !ReferenceEquals(renderedSession, module.Session))
             { ReaderControls.Visibility = Visibility.Visible; module.RunUi(SavePositionAfterLayoutAsync); }
@@ -174,7 +151,6 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
                 SaveCurrentScrollPosition();
                 if (isBrowse)
                 {
-                    BodyHost.Content = null;
                     BodyHost.Visibility = Visibility.Collapsed;
                     browseView ??= new CatalogBrowseView(module);
                     if (!ReferenceEquals(BrowseHost.Content, browseView))
@@ -278,19 +254,12 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
     private async Task SavePositionAfterLayoutAsync(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (!DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => ready.TrySetResult())) return;
-        await ready.Task.WaitAsync(token);
-        if (DesktopVisual.IsVisible(this) && module.Route == NovelCapability.ReaderRoute)
-        {
-            if (surface.IsLayoutDirty) surface.UpdateReadingLayout();
+        if (DesktopVisual.IsVisible(this) && module.Route == NovelCapability.ReaderRoute && !surface.IsLayoutDirty)
             await SavePositionAsync();
-        }
     }
 
     private Task SavePositionAsync()
     {
-        save.Stop();
         if (renderedSession is not { HasContent: true } session || renderedRoute != NovelCapability.ReaderRoute) return Task.CompletedTask;
         var anchor = surface.CaptureAnchor();
         return saves.Run(async token => { await session.SaveProgressAsync(anchor, token); return true; });
@@ -410,9 +379,7 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
     {
         if (disposed) return;
         disposed = true;
-        visibility.Dispose();
         PauseReading();
-        save.Stop();
         DetachWindow();
         surface.Dispose();
     }

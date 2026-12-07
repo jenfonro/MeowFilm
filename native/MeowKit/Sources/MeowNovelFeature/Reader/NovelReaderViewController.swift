@@ -22,7 +22,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
     private var runningImages: [UUID: Task<Void, Never>] = [:]
     private var imageTaskIDs: [Int: UUID] = [:], imageFailures: Set<Int> = []
     private var renderedBackdropData: Data?
-    private var imageGeneration = UUID(), layoutScheduled = false, positioning = false, menuShown = true, animating = false
+    private var layoutScheduled = false, positioning = false, menuShown = true, animating = false
     private var pendingRenderAnchor: NovelAnchor?
     private nonisolated(unsafe) var displayLink: CADisplayLink?
     private var clock = NovelReaderClock(), lastTick: CFTimeInterval = 0, elapsed: CFTimeInterval = 0
@@ -131,7 +131,8 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
     private var settings: NovelReadingSettings { session.feature.local.settings }
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        if renderedSize != scroll.bounds.size { render(preserving: session.anchor) }
+        if renderedSize != scroll.bounds.size { layoutContent(preserving: session.anchor) }
+        updateViewport(requestImages: false)
     }
     public override func pageDidBecomeVisible() { session.resume(); reconcileClock(); scheduleRender() }
     public override func pageDidFinishAppearing() { scheduleRender() }
@@ -193,21 +194,8 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         let relayout = changed || renderedSettings != settings || renderedSize != scroll.bounds.size || override != nil
         let anchor = override ?? session.anchor ?? currentAnchor()
         if changed { cancelImages(); images.removeAll(); imageSizes.removeAll(); imageFailures.removeAll() }
-        renderedContent = content; renderedChapter = chapterKey
-        if relayout {
-            positioning = true
-            renderedSettings = settings; renderedSize = scroll.bounds.size
-            pages = NovelReaderLayout.pages(content: content, settings: settings, size: scroll.bounds.size, imageSizes: imageSizes)
-            scroll.isScrollEnabled = settings.mode == .scroll
-            currentPage = anchor.map { NovelReaderLayout.page(for: $0, pages: pages) } ?? 0
-            currentPage = min(max(0, currentPage), max(0, pages.count - 1))
-            if settings.mode == .scroll {
-                canvas.page = pages[0]; scroll.contentSize = CGSize(width: scroll.bounds.width, height: max(scroll.bounds.height, pages[0].height))
-                let y = anchor.map { NovelReaderLayout.y(for: $0, page: pages[0]) } ?? 0
-                scroll.contentOffset = CGPoint(x: 0, y: min(max(0, y), max(0, scroll.contentSize.height - scroll.bounds.height)))
-            } else { canvas.page = pages[currentPage]; scroll.contentSize = scroll.bounds.size; scroll.contentOffset = .zero }
-            positioning = false
-        }
+        renderedContent = content; renderedChapter = chapterKey; renderedSettings = settings
+        if relayout { layoutContent(preserving: anchor) }
         let palette = NovelReadingSettings.themes[min(max(0, settings.theme), 7)]
         view.backgroundColor = UIColor(novelHex: settings.background.isEmpty ? palette.background : settings.background)
         position.textColor = UIColor(novelHex: settings.foreground.isEmpty ? palette.foreground : settings.foreground)
@@ -218,6 +206,22 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         // A reflow places the durable character/image within the viewport.
         // It is not user movement to the newly wrapped line's earlier start.
         if isPageVisible, let value = anchor ?? currentAnchor() { session.display(value) }
+    }
+    private func layoutContent(preserving anchor: NovelAnchor?) {
+        guard let content = renderedContent, let settings = renderedSettings, scroll.bounds.width > 0, scroll.bounds.height > 0 else { return }
+        positioning = true
+        defer { positioning = false }
+        renderedSize = scroll.bounds.size
+        pages = NovelReaderLayout.pages(content: content, settings: settings, size: scroll.bounds.size, imageSizes: imageSizes)
+        scroll.isScrollEnabled = settings.mode == .scroll
+        currentPage = anchor.map { NovelReaderLayout.page(for: $0, pages: pages) } ?? 0
+        currentPage = min(max(0, currentPage), max(0, pages.count - 1))
+        if settings.mode == .scroll {
+            canvas.page = pages[0]
+            scroll.contentSize = CGSize(width: scroll.bounds.width, height: max(scroll.bounds.height, pages[0].height))
+            let y = anchor.map { NovelReaderLayout.y(for: $0, page: pages[0]) } ?? 0
+            scroll.contentOffset = CGPoint(x: 0, y: min(max(0, y), max(0, scroll.contentSize.height - scroll.bounds.height)))
+        } else { canvas.page = pages[currentPage]; scroll.contentSize = scroll.bounds.size; scroll.contentOffset = .zero }
     }
     private func updateBackdropImage(_ data: Data?) {
         guard renderedBackdropData != data else { return }
@@ -237,7 +241,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
             self.backdrop.image = decoded
         }
     }
-    private func updateViewport() {
+    private func updateViewport(requestImages: Bool = true) {
         let size = scroll.bounds.size
         canvas.bounds = CGRect(origin: .zero, size: size)
         canvas.center = CGPoint(x: size.width / 2, y: scroll.contentOffset.y + size.height / 2)
@@ -245,7 +249,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         let ratio = settings.mode == .scroll ? Double(scroll.contentOffset.y / max(1, scroll.contentSize.height - scroll.bounds.height)) : Double(currentPage) / Double(max(1, pages.count - 1))
         progress.value = Float(min(1, max(0, ratio)))
         position.text = "\(session.content?.title ?? "")  \(settings.mode == .scroll ? "\(Int(ratio * 100))%" : "\(currentPage + 1)/\(max(1, pages.count))")"
-        loadVisibleImages()
+        if requestImages { loadVisibleImages() }
     }
     private func currentAnchor() -> NovelAnchor? {
         guard session.chapters.indices.contains(session.chapterIndex), !pages.isEmpty else { return session.anchor }
@@ -313,7 +317,6 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         let page = pages[settings.mode == .scroll ? 0 : currentPage]
         let viewport = CGRect(x: 0, y: scroll.contentOffset.y - scroll.bounds.height, width: scroll.bounds.width, height: scroll.bounds.height * 3)
         let wanted = Set(page.elements.filter { $0.range == nil && $0.frame.intersects(viewport) }.map(\.blockIndex))
-        for (index, task) in imageTasks where !wanted.contains(index) { task.cancel(); imageTasks[index] = nil; imageTaskIDs[index] = nil }
         var needsRelayout = false
         for index in wanted where imageTasks[index] == nil && images[index] == nil && !imageFailures.contains(index) {
             guard content.blocks.indices.contains(index), let url = content.blocks[index].src else { continue }
@@ -325,7 +328,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
                 }
                 continue
             }
-            let token = imageGeneration, taskID = UUID(), book = session.book, imageStore = session.feature.images
+            let taskID = UUID(), book = session.book, imageStore = session.feature.images
             imageTaskIDs[index] = taskID
             imageTasks[index] = Task { [weak self, session] in
                 defer {
@@ -335,7 +338,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
                 }
                 do {
                     let decoded = try await imageStore.read(source: source, book: book, url: url, kind: "content")
-                    guard let self, !Task.isCancelled, imageGeneration == token, session.feature.accepts(source) else { return }
+                    guard let self, !Task.isCancelled, session.content == content && session.book == book, session.feature.accepts(source) else { return }
                     let anchor = session.anchor ?? currentAnchor(); images[index] = decoded; imageTasks[index] = nil
                     if imageSizes[index] != decoded.size {
                         imageSizes[index] = decoded.size; renderedSize = .zero; render(preserving: anchor)
@@ -343,7 +346,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
                 } catch {
                     guard let self else { return }
                     if (error as? NovelError) == .imageReleaseFailed { session.feature.error = error.localizedDescription }
-                    guard imageGeneration == token, !Task.isCancelled else { return }
+                    guard session.content == content && session.book == book, !Task.isCancelled else { return }
                     imageFailures.insert(index); retryImages.isHidden = false
                     enqueueError("正文图片加载失败：" + error.localizedDescription)
                 }
@@ -359,8 +362,6 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         }
     }
     private func cancelImages(clearLoaded: Bool = true) {
-        imageGeneration = UUID()
-        for task in imageTasks.values { task.cancel() }
         imageTasks.removeAll(); imageTaskIDs.removeAll()
         if clearLoaded {
             images.removeAll(); canvas.images = [:]
@@ -427,73 +428,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
     }
     nonisolated deinit {
         displayLink?.invalidate()
-        for task in imageTasks.values { task.cancel() }
     }
 }
 
-@MainActor
-final class NovelPurchaseConfirmationViewController: ManagementDialog {
-    private let book: String, source: String, chapter: String
-
-    init(book: String, source: String, chapter: String, themeProvider: any PageThemeProviding, confirm: @escaping () -> Void) {
-        self.book = book; self.source = source; self.chapter = chapter
-        super.init(title: "购买本章", action: "确认购买", themeProvider: themeProvider)
-        accepted = confirm
-    }
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        view.accessibilityIdentifier = "novel.purchase"
-        cardView.accessibilityIdentifier = "novel.purchase.panel"
-        cancelButton.accessibilityIdentifier = "novel.purchase.cancel"
-        acceptButton.accessibilityIdentifier = "novel.purchase.confirm"
-        for text in [book, source, chapter] {
-            let label = UILabel()
-            label.text = text
-            label.numberOfLines = 0
-            label.font = .preferredFont(forTextStyle: .body)
-            label.adjustsFontForContentSizeCategory = true
-            addBodyView(label)
-            registerPrimaryLabel(label)
-        }
-    }
-
-    override var debugDialogMessage: String? { "\(book) · \(source) · \(chapter)" }
-}
-@MainActor
-private final class NovelReaderClock: NSObject {
-    var onTick: ((CADisplayLink) -> Void)?
-    @objc func tick(_ link: CADisplayLink) { onTick?(link) }
-}
-
-@MainActor
-final class NovelSourceSwitchViewController: PageViewController {
-    private let session: NovelReadingSession
-    private let content: NovelSearchResultsContent
-    init(session: NovelReadingSession, themeProvider: any PageThemeProviding) {
-        self.session = session
-        content = NovelSearchResultsContent(feature: session.feature, theme: PageTheme(colors: themeProvider.pagePalette), matchingBook: session.book)
-        super.init(themeProvider: themeProvider); pageTitle = "换源"
-    }
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        addChild(content); view.addSubview(content.view); content.view.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([content.view.topAnchor.constraint(equalTo: contentTopAnchor), content.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            content.view.leadingAnchor.constraint(equalTo: view.leadingAnchor), content.view.trailingAnchor.constraint(equalTo: view.trailingAnchor)])
-        content.didMove(toParent: self)
-        content.onSelect = { [weak self] book in
-            guard let self else { return }; session.switchSource(book); navigationController?.popViewController(animated: true)
-        }
-        content.applyTheme(theme)
-    }
-    override func applyTheme() {
-        super.applyTheme()
-        content.applyTheme(theme)
-    }
-    override func pageDidBecomeActive() {
-        content.submit(session.book.name)
-    }
-    override func pageDidBecomeHidden() { content.cancel() }
-    override func pageDidBecomeInactive() { content.close() }
-}
 #endif

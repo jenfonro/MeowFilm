@@ -116,7 +116,7 @@ public sealed partial class NovelWebInteractionView : UserControl
             }
             else
             {
-                Notices.Show(this, error is InvalidDataException ? error.Message : "操作失败，请检查输入或重试");
+                MeowFilm.Desktop.NoticeOutlet.Post(this, error is InvalidDataException ? error.Message : "操作失败，请检查输入或重试");
             }
         }
         finally

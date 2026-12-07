@@ -102,7 +102,7 @@ internal sealed partial class ShellDebugAdapter
                 {
                     var cachePrefs = shell.CachePreferences
                         ?? throw DebugApiException.InvalidState("Cache preferences are not attached.");
-                    var loader = Artwork.ArtworkScope.GetLoader(shell.Root)
+                    var loader = shell.ArtworkLoader
                         ?? throw DebugApiException.InvalidState("Global artwork loader is not attached.");
                     await cachePrefs.ClearImageCacheAsync(cancellationToken);
                     NoticeOutlet.Post(shell.Root, "已清空图片缓存");

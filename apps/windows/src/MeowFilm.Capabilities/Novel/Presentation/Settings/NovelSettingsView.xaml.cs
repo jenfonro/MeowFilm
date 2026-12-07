@@ -12,7 +12,7 @@ namespace MeowFilm.Capabilities;
 public sealed partial class NovelSettingsView : UserControl, IDisposable
 {
     private readonly NovelCapability module;
-    private readonly NovelWork work = new();
+    private readonly NovelOperationLifetime work = new();
     private readonly Button sourceSort, sourceGroups, sourceMore, ruleGroups, ruleMore;
     private readonly Dictionary<string, MenuFlyout> sourceRowMenus = new(StringComparer.Ordinal);
     private readonly Dictionary<string, MenuFlyout> ruleRowMenus = new(StringComparer.Ordinal);
@@ -20,7 +20,6 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
     private string? sourceGroup, sourceProtocol, ruleGroup;
     private int sourceStatus, sort;
     private bool reverse, ungroupedRules, disposed, shuttingDown, switchingTab;
-    private readonly NovelPresentation.VisibilityWatch visibility;
     private CancellationTokenSource pending = new();
     private Task? activeRun;
 
@@ -78,23 +77,14 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
         RuleList.Delete += () => Run(ct => RemoveRulesAsync(module.Library.Rules.Where(r => RuleList.Selected.Contains(r.Id)).ToArray(), ct));
         InitSourceMenus();
         InitRuleMenus();
-        visibility = new(this, visible =>
-        {
-            if (disposed || shuttingDown) return;
-            if (visible)
-            {
-                Resume();
-                RefreshActiveTab();
-                Run(async ct => { await module.Library.InitializeAsync(ct); await module.Sources.RefreshAsync(ct); }, waitPrevious: true);
-            }
-            else Cancel();
-        });
         Loaded += (_, _) =>
         {
             if (disposed || shuttingDown) return;
             if (pending.IsCancellationRequested) Resume();
             RefreshActiveTab();
+            Run(async ct => { await module.Library.InitializeAsync(ct); await module.Sources.RefreshAsync(ct); }, waitPrevious: true);
         };
+        Unloaded += (_, _) => { if (!IsLoaded) Cancel(); };
         ApplyTabVisuals();
     }
 
@@ -233,7 +223,7 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
             menu.Items.Add(Item("置顶", () => Run(ct => MoveSourceAsync(source, true, ct))));
             menu.Items.Add(Item("置底", () => Run(ct => MoveSourceAsync(source, false, ct))));
             if (source.HasExplore) menu.Items.Add(Item(source.EnabledExplore ? "禁用发现" : "启用发现", () => Run(ct => module.Sources.UpdateAsync(source, new { enabledExplore = !source.EnabledExplore }, ct))));
-            if (source.Enabled && source.Actions.Contains("login")) menu.Items.Add(Item("登录", () => Run(async ct => { await module.Sources.InvokeAsync(source, "login", new { }, ct); module.Notify("书源登录已完成"); })));
+            if (source.Enabled) menu.Items.Add(Item("登录", () => Run(async ct => { await module.Sources.InvokeAsync(source, "login", new { }, ct); module.Notify("书源登录已完成"); })));
             menu.Items.Add(Item("导出", () => Run(ct => ExportSourcesAsync([source.InstallationId], ct))));
             menu.Items.Add(Item("删除", () => Run(ct => RemoveSourcesAsync([source], ct))));
         };
@@ -243,8 +233,8 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
 
     private async Task MoveSourceAsync(NovelSource source, bool top, CancellationToken token)
     {
-        long edge = top ? module.Sources.Sources.Min(s => s.Order) : module.Sources.Sources.Max(s => s.Order);
-        if (edge is > -9007199254740991 and < 9007199254740991) { await module.Sources.UpdateAsync(source, new { order = edge + (top ? -1 : 1) }, token); return; }
+        double edge = top ? module.Sources.Sources.Min(s => s.Order) : module.Sources.Sources.Max(s => s.Order);
+        if (double.IsFinite(edge + (top ? -1 : 1)) && edge + (top ? -1 : 1) != edge && edge + (top ? -1 : 1) is > -1e308 and < 1e308) { await module.Sources.UpdateAsync(source, new { order = edge + (top ? -1 : 1) }, token); return; }
         var others = module.Sources.Sources.Where(s => s.InstallationId != source.InstallationId).OrderBy(s => s.Order).ToList();
         if (top) others.Insert(0, source); else others.Add(source);
         for (int index = 0; index < others.Count; index++) await module.Sources.UpdateAsync(others[index], new { order = index }, token);
@@ -507,7 +497,6 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
         if (disposed) return;
         disposed = true;
         shuttingDown = true;
-        visibility.Dispose();
         if (!pending.IsCancellationRequested) pending.Cancel();
         pending.Dispose();
     }

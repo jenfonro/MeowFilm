@@ -2,54 +2,35 @@
 
 `source@0.3.0` 使用 `source.runtime.v2`，与既有 `load/unload/invoke/status/close` 同时装配。书架、历史、阅读锚点和排版由原生业务拥有；书源定义与管理配置只有一个持久化 owner，执行实例、Cookie 和私有变量仍由运行器拥有。
 
-`createSourceRuntimeModule` 的当前 App 装配按平台显式选择配置 owner；source definitions、管理字段、Cookie、Reader 状态和 per-key KV 使用 `source_installations`、定义关系、`source_private_*` 与 typed value-tree 表。iOS 由运行器持有书源配置，Windows 的原生配置 owner 由原生服务提交，Node 只应用该快照并保存运行器私有状态。不会创建 `library.json` 或 `private.json`。没有 `dataRoot` 的独立模块只保留会话内状态。
+双端原生书源配置 owner 直接读写共享 SQLite 的 `novel_sources` 与 `novel_source_definition_nodes`；配置关系与 `owner_revisions('novel.sources')` 同事务提交。Node 直读共享关系，独占执行实例、`source_private_*`、Reader 状态和 per-key KV，不持久复制配置。没有 `dataRoot` 的独立模块只保留会话内状态；standalone schema 只承载运行器数据，低层来源加载仍使用源码上传与执行接口。
 
 所有方法使用 `source.runtime.` 前缀，HTTP 为 `POST /v1/source/<operation>`。响应成功为 `{ok:true,contract:"source.runtime.v2",value}`，失败为 `{ok:false,contract:"source.runtime.v2",code}`，错误不携带源代码、Cookie 或底层异常。
 
-## 管理方法
+## 执行与私有数据方法
 
 | operation | 输入 | value |
 | --- | --- | --- |
-| `library.list` | `{}` | `{sources:[SourceRecord]}` |
-| `library.get` | `{installationId}` | `{source:SourceRecord,definition:string}` |
-| `library.apply` | `{revision,sources:[SourceConfiguration]}`，仅 native owner | `{revision,sources:[SourceRecord]}` |
-| `library.previewImport` | `{text?,url?,fileName?}`，text/url 二选一 | `{items:[{index,name,sourceUrl,group,protocol,exists,definition}],failures:[{index,name,code}]}` |
-| `library.import` | `{text?,url?,fileName?}`，text/url 二选一 | `{sources:[SourceRecord],failures:[{index,name,code}]}` |
-| `library.save` | `{installationId,expectedRevision,definition:string}` | `{source:SourceRecord}` |
-| `library.update` | `{installationId,expectedRevision,patch:{name?,group?,enabled?,enabledExplore?,order?}}` | `{source:SourceRecord}` |
-| `library.remove` | `{installationId,expectedRevision}` | `{removed:true}` |
-| `library.export` | `{installationIds:[string]}` | `{text:string}` |
 | `library.exportCookies` | `{}` | `{items:[{installationId,sourceUrl,profileSuffix,cookies}]}`（仅用于应用级设置明文导出） |
 | `library.replaceCookies` | `{items:[...]}` | `{applied:number}`（仅用于应用级设置导入离线覆盖对应书源 Cookie，保留既有 KV 存储） |
 | `library.invoke` | `{installationId,revision,action,payload}` | 动作原值 |
 
-普通 RPC 只消费各操作列出的参数，额外键不参与动作或触发未知参数拒绝；`library.update` 只修改表中的五个管理字段，不将其他 patch 成员写入来源身份、定义、私有数据或执行配置。身份、revision/CAS、取消和资源释放条件不变。
+普通 RPC 只消费各操作列出的参数，额外键不参与动作或触发未知参数拒绝。`library.invoke` 按安装身份、revision 和 action 执行所选书源，value 直接返回动作结果。执行能力来自实际规则和宿主，不由原生管理指标授予。
 
-native owner 拒绝 `library.import/save/update/remove`，返回 `PERMISSION_DENIED`；配置写入不走这些运行器方法。`library.list/get/export` 只投影本次已接收的内存配置；启动不会仅凭私有状态恢复书源。
+## 原生配置与共享关系
 
-`SourceConfiguration` 只消费 `installationId,revision,name,sourceUrl,group,order,enabled,enabledExplore,protocol,definition`，附加成员不参与配置，也不授予 actions、Cookie、变量或 generation 的写入权限。`sources` 是含启用和禁用源的完整集合，可以为空；相对上次快照缺失的源视为移除，不按增量 patch 合并。快照 revision 与每源 revision 均为正安全整数；重复身份／URL、必需配置成员缺失或错误类型、未知协议与源码字段错误在撤销任何旧实例前拒绝。定义解析、协议与定义匹配及初始化仅在该源实际执行时检查，失败不阻断健康兄弟；禁用源不预检未执行定义。全局旧 revision 返回 `STALE_SOURCE`，同 revision 不同内容返回 `SOURCE_INTEGRITY`；每源租约也不得倒退或在同 revision 改写内容。
+`novel_sources` 保存 `installationId,revision,name,sourceUrl,group,order,enabled,enabledExplore,protocol` 的强类型关系；`sort_order REAL` 对应 Windows `double`／iOS `Double` 的 `order`，独立 `position` 保存关系顺序。revision 为正整数，管理或定义修改推进单源 revision，并与 `owner_revisions('novel.sources')` CAS 一并提交。`novel_source_definition_nodes` 保存原协议开放定义及精确数值；普通名称、分组、启停和排序修改只写管理列，不向定义树回灌。管理列表可按当前消费投影 `weight,lastUpdateTime,respondTime,hasExplore`，投影不能改变原始扩展值或执行许可。
 
-`library.apply` 只处理真实变化、失败重试和移除项；相同快照幂等，成功源不重复初始化，禁用源不执行。替换或移除会撤销旧调用、Web 与图片并等待实际清理。初始化失败在当前已保存 revision 上返回该源 `errorCode`，关闭执行准入，不回写配置或恢复旧定义；清理失败仍为 `SOURCE_CLEANUP`。精确快照可重试失败项，后继快照使旧应用结果失效。运行器恢复后须重新接收最新原生快照才能执行。
+双端原生配置服务负责预览、导入、编辑、删除和导出，不依赖运行器就绪。导入接受当前 Legado JSON 对象或数组、`sources/bookSources/data` 数组容器、逐行 JSON，以及轻悦时光 HTML／HTML 对象。预览只下载、解析并识别候选，不执行、不写库、不创建私有数据；确认后只提交所选定义，不重复下载。同来源更新保留安装身份，取消不保存。保存与实际 JavaScript 初始化分别结算，运行失败不能回滚已完成的本地提交。独立书源导出只包含定义与管理字段，不混入 Cookie、缓存和私有变量。
 
-native owner 模式下，来源配置由原生 typed tables 持有，Node 仅将 Cookie、Reader 状态、变量和 per-key KV 写入运行器私有关系；不会复制来源配置，也不会将 private 数据编码成 JSON 文档。事务失败不写入默认空数据。本会话已登记的源移除时，在真实资源清理成功后删除相应私有项；尚未在本会话登记的磁盘私有项不会因快照缺项自动移除。
+原生提交后发送 `POST /v1/settings/changed { block: "novel.sources", sections?, sources? }`，其中可选字段只描述变化范围，不传配置正文。Node 重读共享目录并按实际差异更新：未变来源复用实例，修改、停用或删除的来源撤销旧执行、Web 和图片并等待实际资源清理；删除源同时清除其运行器私有关系。未启动时不为通知启动运行器，后续调用直接读取最终关系。字段契约以[设置变更通知](runtime-bridge.md#设置变更通知)为准。
 
-`SourceRecord` 为 `installationId,revision,name,sourceUrl,group,order,enabled,enabledExplore,protocol,actions:[string]`，另投影用于管理排序／操作的 `weight,lastUpdateTime,respondTime,hasExplore`；恢复或应用失败时带 `errorCode`。generation 不属于公开记录。revision 为正整数，每次接受的定义或管理修改递增，旧 revision 返回 `STALE_SOURCE`。名称可为空，order 是用于排序的有限数值，不要求整数；`library.list` 按 order、名称、installationId 排序。无源返回空列表。
+目录读取不解码全部定义。首次执行所选来源时，运行器在同一读取快照核对单源 revision、读取定义节点、归一协议并初始化；禁用源不执行，未消费的坏定义不封锁健康兄弟。单源坏定义／无法执行的定义以 `CORRUPT_STORAGE` 关闭该源准入，旧 revision 返回 `STALE_SOURCE`，实际存储 I/O 失败返回 `STORAGE_ERROR`；不写空树、不恢复旧定义，不凭私有 Cookie 或 KV 恢复已删除配置。
 
-以下导入、试运行与保存流程属于 runtime owner。导入接受当前 Legado JSON 对象或数组、`sources/bookSources/data` 数组容器、逐行 JSON，以及轻悦时光 HTML／HTML 对象。每个文件或 URL 由客户端各调用一次，定义数组由运行器逐项解析与试运行；结果的 index 从 0 起，失败不抹掉已成功项。同 `bookSourceUrl` 更新原 installationId；无此字段的独立 HTML 使用导入 URL 或文件名建立稳定来源身份。URL 导入使用运行器 HTTP，按最终响应文本解析，不把文件来源视为脚本权限。源码不设人为字节上限，仍验证编码和实际消费的格式。管理字段使用 `enabled`、`customOrder` 和 `enabledExplore/exploreUrl`；其他普通键不回填这些字段。
-
-`library.previewImport` 仅下载、解析和识别定义，不安装、不执行候选、不修改永久库或创建私有源数据。URL 只下载一次；返回的定义包含来源身份和当前管理元数据，客户端确认所选条目后将这些定义一次性传给 `library.import`，不再下载。预览也受取消／关闭排空约束，失败条目不隐藏有效项。
-
-runtime owner 的 URL 导入和预览使用同一 HTTP(S) 下载，初始地址及每次重定向均要求 HTTP(S)，userinfo 交给实际传输处理；不按来源域名设白名单。既定 60 秒下载截止直接取消网络，等待真实交换收口后返回 `TIMEOUT`；取消或关闭不发布候选或写入永久库。iOS 继续使用这个公共 source owner；Windows native owner 的配置导入由原生服务提供，采用相同的地址、取消和保存边界，不调用运行器库导入，见[Windows 小说](../windows/novel.md#书源配置与设置保存)。
-
-`library.get` 返回原协议定义加上当前管理的名称、分组、启停和排序，未改规则与定义内扩展值保留原类型和精确数值，包括 weight/respondTime 等已知数值字段；无法精确表示的数值沿既有节点保存，管理列表仅按消费需要投影为 Number；编辑保存不能把列表操作恢复为旧元数据。
-
-runtime owner 的 save 先试运行完整候选，随后原子替换仓库；语法、初始化、取消或写盘失败保留原定义及 revision，并恢复可用的旧运行实例。禁用不删除定义或私有状态，重新启用恢复；remove 删除该源及其私有值，撤销 Web、图片和运行任务。该模式下客户端不保存原始定义用来恢复安装；get 仅供编辑，export 仅包含定义和管理字段，不导出 Cookie、缓存和私有变量。
-
-来源定义、属性和有序子行按需增量写入 SQLite 事务；guest private volume 仍由现有脚本文件 capability 管理，使用何种文件格式由第三方脚本自行决定。根解码失败、非空全不可用列表和歧义身份返回 `CORRUPT_STORAGE`，不可读／不可写返回 `STORAGE_ERROR`，均不以空库覆写。逐项投影可用身份，管理展示或未接纳 private 记录不封锁健康来源；实际执行的来源／profile 失败只关闭该源准入。开库只建立来源和私有键索引；定义字段在管理展示、get/export 或所选来源执行时解码，私有 KV 仅在读取所选键时解码。禁用来源的未消费坏定义或兄弟坏 KV 不阻断健康来源；实际读取坏材料明确失败，覆盖某个 KV 不先解码其旧值。无关保存复用这些未消费材料的原节点，不用空值替代；typed 根和记录仅持久保存现行声明字段，不提供任意扩展槽。仅 RPC、导入/导出和外部定义输入输出使用 JSON 边界；内部持久化字段使用 typed values。运行器关闭前排空已接受的数据库写入和真实宿主资源；仅取消信号不算清理完成。
+Node 仅把 Cookie、Reader 状态、变量和 per-key KV 写入运行器私有关系，私有 KV 在读取所选键时解码。未消费的兄弟坏值不阻断健康键，覆盖某键不先解码旧值；未编辑材料保持精确原值。guest private volume 仍由现有脚本文件 capability 管理。内部字段使用 typed values，JSON 只用于 RPC、脚本 API 与外部交换。运行器关闭前排空已接受的数据库写入和真实宿主资源，仅取消信号不算清理完成。
 
 ## 小说纯规则
 
-唯一新增计算方法为 `rules.process {request}`，即 `POST /v1/source/rules.process`；版本仍为 `source@0.3.0/source.runtime.v2`。成功 value 直接是原纯规则结果，不再套一层结果对象：
+小说纯计算方法为 `rules.process {request}`，即 `POST /v1/source/rules.process`；版本仍为 `source@0.3.0/source.runtime.v2`。成功 value 直接是原纯规则结果，不再套一层结果对象：
 
 | request.operation | request 其余字段 | value |
 | --- | --- | --- |
@@ -88,13 +69,13 @@ content 返回 `{title,chapter,chapterUrl,content,blocks,imageStyle,nextUrls,typ
 
 `library.image {installationId,revision,url,bookUrl,kind:"cover"|"content"}` 返回 `{reference:"/v1/source/images/<opaque>"}`。运行器使用源请求头、源 Cookie、URL 选项下载二进制，执行封面／正文图片解码规则，检查图片类型后保留原始大小。普通图片不经 JSON Buffer／数字数组。
 
-客户端通过同一运行器端点 `GET reference`，得到 `image/png|jpeg|gif|webp|avif|bmp` 原始字节；HTTP 沿用[公共运行器](runtime-bridge.md)的无鉴权与跨域契约，不向公共图片客户端转交源站 Cookie。没有卡片缩略图大小或像素降采样。`library.releaseImage {reference}` → `{released:true}` 用于离开视口／页面时释放，重复释放幂等；源退休和关闭同时撤销引用及活跃流。reference 是会话内不透明路径，不是持久图片身份；过期引用返回 `SOURCE_NOT_FOUND` 或 `STALE_SOURCE`。图像像素解码由平台图片呈现层完成。
+客户端通过同一运行器端点 `GET reference`，得到 `image/png|jpeg|gif|webp|avif|bmp` 原始字节；HTTP 沿用[公共运行器](runtime-bridge.md)的无鉴权与跨域契约，不向公共图片客户端转交源站 Cookie。运行器不做卡片降采样，平台按封面／正文需要解码。`library.releaseImage {reference}` → `{released:true}` 在该引用的实际字节消费结束后释放，重复释放幂等；平台页面继续保留自己的缓存／像素，滚动不取消已准入读取。源退休和关闭撤销引用及活跃流。reference 是会话内不透明路径，不是持久图片身份；过期引用返回 `SOURCE_NOT_FOUND` 或 `STALE_SOURCE`。
 
 既有低层 `invoke image` 仍保留 ABI 的 body 语义，供兼容诊断和直接规则调用；产品图片消费统一走 library.image 的二进制通道。
 
 ## Web 待办与购章
 
-`web.pending {}` → `{requests:[{id,installationId,mode,request}]}`；`web.respond {id,result?,cancelled?}` → `{accepted:true}`。取消用 `{id,cancelled:true}`，完成用 `{id,result}`，两者互斥。`GET /v1/source/events/{sessionId}` 以 SSE 推送 `web.pending` 快照；pending 不公开 generation、profile 或 host scope。
+`GET /v1/source/events/{sessionId}` 以 SSE 推送当前 Web 交互快照 `{sessionId,sequence,requests:[{id,installationId,mode,request}]}`，帧事件名为 `snapshot`，`id` 为 sequence；可用 `after` 续接最新快照，不做定时轮询或心跳。快照不公开 generation、profile 或 host scope。原生仅呈现当前仍有效待办，离页、切源或断开立即关闭事件流并释放交互。`web.respond {id,result?,cancelled?}` → `{accepted:true}`，取消用 `{id,cancelled:true}`，完成用 `{id,result}`，两者互斥；`web.cancel {id}` 是取消同一待办的显式操作。
 
 mode/request 严格沿用 [capability ABI](source-capability-abi.md)，没有第二个 Web 格式：
 
@@ -114,7 +95,7 @@ iOS 公开 WebKit／Foundation API 对 SameSite=None 与未声明的投影有损
 
 ### 已核实的 Web helper ABI
 
-以下 Legado 参数依据 Reader `src/search/legadoScriptBridge.js:1055–1151`，返回处理依据 `src/search/legadoRuntime.js:180–235`；不以本仓库平台当前行为反推契约。
+Legado Web helper 保持脚本参数顺序及以下返回语义。
 
 | 脚本方法 | 原参数顺序 | 原生结果及 guest 返回 |
 | --- | --- | --- |
@@ -123,7 +104,7 @@ iOS 公开 WebKit／Foundation API 对 SameSite=None 与未声明的投影有损
 | `java.webViewGetSource` | `(html,url,script="",sourceRegex="",delayTime=1000)` | sourceRegex 命中时返回资源 **URL**，不是下载该资源的 body。 |
 | `java.webViewGetOverrideUrl` | `(html,url,script="",overrideUrlRegex="",delayTime=1000)` | overrideUrlRegex 命中时返回导航 URL。 |
 
-Reader 的 browser 经过 `ensureStrResponse`（bridge:741–747、1130–1151）；runtime:180–199 完成验证后重新请求目标页面。sourceRegex 的实据是 Reader `cloud_js/edgeone.js:785–790` 的 `reportResource → finishWebView("",targetUrl)`，以及 750–759 的 `body: matchedResourceUrl || stringifyWebViewResult(body)`；override 分支 792–798 调用 `finishWebView(targetUrl)`。因此 runtime:234 的 `return result.body` 不代表获取匹配资源正文。Reader 普通 Web 结果会转文本，本 v2 则按既定标量约定保留 `null`／boolean／number，不强制字符串化。
+browser 的返回由共同 helper 包装为 StrResponse；sourceRegex 与 overrideUrlRegex 的命中值均为 URL，不下载匹配资源正文。v2 Web 结果按既定标量约定保留 `null`／boolean／number，不强制字符串化。
 
 QYSG 已知调用保留方法名与原 arguments；登录 fallback 的 `[loginUrl,sourceName,"{}"]` 仅是现有调用形状，不能据此定义第三参数格式。限定参考中没有 `startBrowser`／`webviewajax`／`Dp` 完整签名或统一返回类型证据，不套用 Legado 的 StrResponse，也不新增推测格式。
 

@@ -44,17 +44,6 @@ public static class DesktopVisual
     public static SolidColorBrush Brush(string value) => new(SystemAppearance.ParseColor(value));
     public static Geometry Geometry(string value) => (Geometry)XamlBindingHelper.ConvertValue(typeof(Geometry), value);
 
-    public static T? Descendant<T>(DependencyObject parent) where T : DependencyObject
-    {
-        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
-        {
-            var child = VisualTreeHelper.GetChild(parent, i);
-            if (child is T match) return match;
-            if (Descendant<T>(child) is { } nested) return nested;
-        }
-        return null;
-    }
-
     public static Storyboard AnimateDouble(DependencyObject target, string property, double from, double to,
         TimeSpan duration, Action? completed = null, bool forever = false)
     {
@@ -90,7 +79,7 @@ public static class DesktopVisual
             if (node is UIElement { Visibility: Visibility.Collapsed }) return false;
         return element.XamlRoot?.IsHostVisible == true;
     }
-    public static IDisposable ObserveVisibility(FrameworkElement element, Action<bool> changed) =>
+    internal static IDisposable ObserveVisibility(FrameworkElement element, Action<bool> changed) =>
         new VisibilityObservation(element, changed);
 
     private sealed class VisNode(UIElement element)

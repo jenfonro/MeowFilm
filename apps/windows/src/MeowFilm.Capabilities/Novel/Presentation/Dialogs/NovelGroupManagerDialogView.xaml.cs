@@ -57,14 +57,14 @@ public sealed partial class NovelGroupManagerDialogView : UserControl
     private async void AddGroup_Click(object sender, RoutedEventArgs e)
     {
         try { await EditGroupAsync(null); }
-        catch { if (IsLoaded) Notices.Show(this, "保存分组失败，请重试"); }
+        catch { if (IsLoaded) MeowFilm.Desktop.NoticeOutlet.Post(this, "保存分组失败，请重试"); }
     }
 
     private async void EditGroup_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not FrameworkElement { DataContext: string group }) return;
         try { await EditGroupAsync(group); }
-        catch { if (IsLoaded) Notices.Show(this, "保存分组失败，请重试"); }
+        catch { if (IsLoaded) MeowFilm.Desktop.NoticeOutlet.Post(this, "保存分组失败，请重试"); }
     }
 
     private async void DeleteGroup_Click(object sender, RoutedEventArgs e)
@@ -91,7 +91,7 @@ public sealed partial class NovelGroupManagerDialogView : UserControl
                     catch (OperationCanceledException) { return false; }
                     catch (Exception error)
                     {
-                        Notices.Show(this, error is InvalidDataException ? error.Message : "删除分组失败，请重试");
+                        MeowFilm.Desktop.NoticeOutlet.Post(this, error is InvalidDataException ? error.Message : "删除分组失败，请重试");
                         return true;
                     }
                 }
@@ -99,7 +99,7 @@ public sealed partial class NovelGroupManagerDialogView : UserControl
             await DesktopModalHost.ShowDialogAsync(this, request, token, stack: true);
         }
         catch (OperationCanceledException) { }
-        catch { if (IsLoaded) Notices.Show(this, "删除分组失败，请重试"); }
+        catch { if (IsLoaded) MeowFilm.Desktop.NoticeOutlet.Post(this, "删除分组失败，请重试"); }
         finally { busy = false; }
     }
 
@@ -139,7 +139,7 @@ public sealed partial class NovelGroupManagerDialogView : UserControl
             await DesktopModalHost.ShowDialogAsync(this, request, token, stack: true);
         }
         catch (OperationCanceledException) { }
-        catch { if (IsLoaded) Notices.Show(this, "保存分组失败，请重试"); }
+        catch { if (IsLoaded) MeowFilm.Desktop.NoticeOutlet.Post(this, "保存分组失败，请重试"); }
         finally { busy = false; }
     }
 

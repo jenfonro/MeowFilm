@@ -38,7 +38,6 @@ public partial class MusicPlayerView : UserControl
     {
         Playback = playback; Queue = queue; Lyrics = lyrics; this.collections = collections;
         InitializeComponent();
-        ArtworkScope.SetLoader(RecordView, playback.ArtworkLoader);
         FmPanel = new(queue, playback, () => fmHost?.RequestClose(), ChooseFmAsync);
         Progress.ScrubStarted += (_, _) => scrubKey = Playback.PlaybackPresentationKey;
         Progress.ScrubCancelled += (_, _) => RestoreProgress();

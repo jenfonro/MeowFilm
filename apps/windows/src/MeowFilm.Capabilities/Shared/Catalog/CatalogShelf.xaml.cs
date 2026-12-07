@@ -23,10 +23,7 @@ public partial class CatalogShelf : UserControl
         Loaded += (_, _) => { SyncBindings(); viewport.Sync(Section is not null); NotifyIfAdmitted(); };
         Unloaded += (_, _) => { if (IsLoaded) return; viewport.Reset(active: false); };
         Cards.SetArtworkItemKeySelector(item => ((ICatalogCardDisplay)item).Id);
-        Cards.SetArtworkItemResourcesSelector(item =>
-            item is ICatalogCardDisplay { NovelBook: null, Poster.Length: > 0 } card
-                ? FilmPlaybackPoster.ArtworkResources(card.Poster, card.Id)
-                : []);
+        Cards.SetArtworkItemResourcesSelector(item => ((ICatalogCardDisplay)item).ArtworkResources);
     }
 
     protected override Size MeasureOverride(Size availableSize)

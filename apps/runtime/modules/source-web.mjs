@@ -32,9 +32,6 @@ export function createSourceWebBroker() {
         else notify();
       });
     },
-    pending() {
-      return { requests: [...pending.values()].map(item => cloneJSONValue(item.value)) };
-    },
     pendingCount() {
       return pending.size;
     },

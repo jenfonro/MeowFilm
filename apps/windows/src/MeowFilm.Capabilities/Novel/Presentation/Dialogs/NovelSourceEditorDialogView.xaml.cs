@@ -131,7 +131,7 @@ public sealed partial class NovelSourceEditorDialogView : UserControl
         }
         catch (Exception error)
         {
-            Notices.Show(this, error is InvalidDataException ? error.Message : "操作失败，请检查输入或重试");
+            MeowFilm.Desktop.NoticeOutlet.Post(this, error is InvalidDataException ? error.Message : "操作失败，请检查输入或重试");
             return false;
         }
         finally
@@ -165,7 +165,7 @@ public sealed partial class NovelSourceEditorDialogView : UserControl
             if (!token.IsCancellationRequested) continuation();
         }
         catch (OperationCanceledException) { DesktopModalHost.CloseFor(this, this); }
-        catch (Exception error) { Notices.Show(this, error is InvalidDataException ? error.Message : "操作失败，请重试"); }
+        catch (Exception error) { MeowFilm.Desktop.NoticeOutlet.Post(this, error is InvalidDataException ? error.Message : "操作失败，请重试"); }
         finally
         {
             continuing = false;

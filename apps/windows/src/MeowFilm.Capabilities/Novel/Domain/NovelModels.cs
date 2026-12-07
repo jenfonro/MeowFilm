@@ -5,7 +5,7 @@ using System.Text.Json.Serialization;
 namespace MeowFilm.Capabilities;
 
 public sealed record NovelSource(string InstallationId, long Revision, string Name, string SourceUrl,
-    string Group, long Order, bool Enabled, bool EnabledExplore, string Protocol, string[] Actions,
+    string Group, double Order, bool Enabled, bool EnabledExplore, string Protocol, string[] Actions,
     string? ErrorCode = null, double Weight = 0, double LastUpdateTime = 0,
     double RespondTime = 180000, bool HasExplore = false)
 {
@@ -176,7 +176,7 @@ public sealed record NovelAppearance
     public int Theme { get; init; }
     public string Background { get; init; } = "#F4F1E9";
     public string Foreground { get; init; } = "#292720";
-    public string BackgroundImage { get; init; } = "";
+    public byte[]? BackgroundImage { get; init; }
     public double AutoSpeed { get; init; } = 4;
     public static readonly (string Name, string Background, string Foreground)[] Themes =
     [ ("纸白", "#F4F1E9", "#292720"), ("明亮", "#FFFFFF", "#242424"), ("护绿", "#DCE8D1", "#26352A"),

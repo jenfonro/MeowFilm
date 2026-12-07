@@ -94,7 +94,7 @@ final class MeowfilmDataManagementViewController: SettingsListViewController, UI
             sections.append(SettingsListSection(id: "danger", rows: [
                 SettingsListRow(
                     id: "settings.clearUserData",
-                    title: requestingReset ? "正在记录清除请求…" : "清空所有数据",
+                    title: requestingReset ? "正在清除本机数据…" : "清除本机数据",
                     destructive: true,
                     enabled: !requestingReset && !isTransferBusy,
                     action: { [weak self] in _ = self?.confirmUserDataReset() }
@@ -223,9 +223,9 @@ final class MeowfilmDataManagementViewController: SettingsListViewController, UI
     func confirmUserDataReset() -> Bool {
         guard resetUserData != nil, !requestingReset, !isTransferBusy, canPresentPageAlert else { return false }
         return presentPageConfirmation(
-            title: "清空所有数据？",
-            message: "重置后将清空本地书架、歌单、观看记录、缓存与设置，并在下次打开应用时生效。",
-            confirmTitle: "清除并等待重启",
+            title: "清除本机数据？",
+            message: "将清除本地书架、歌单、观看记录、缓存与设置，并返回首页。",
+            confirmTitle: "清除",
             cancelTitle: "取消",
             destructive: true,
             onConfirm: { [weak self] in self?.requestUserDataReset() }
@@ -274,7 +274,7 @@ extension MeowfilmDataManagementViewController: DebugPageInspectable, DebugPageA
             rows.append(.init(
                 index: 2,
                 id: "clear_user_data",
-                title: requestingReset ? "正在记录清除请求…" : "清空所有数据",
+                title: requestingReset ? "正在清除本机数据…" : "清除本机数据",
                 actions: ["open"]
             ))
         }

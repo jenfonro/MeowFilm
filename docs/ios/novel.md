@@ -2,7 +2,7 @@
 
 小说使用现有 UIKit 页面、导航、搜索组件和配色，不嵌 Reader 网页外壳。
 共同业务语义与排除项见[阅读契约](../common/novel/reading.md)，RPC、Cookie 与 Web
-helper ABI 见[书源仓库](../runtime/source-library.md)；本页只说明端侧装配与验证入口。
+helper ABI 见[书源仓库](../runtime/source-library.md)；本页只说明端侧装配与生命周期。
 
 ## 使用与 owner
 
@@ -14,15 +14,14 @@ helper ABI 见[书源仓库](../runtime/source-library.md)；本页只说明端�
   `NovelCategoryViewController`（`novel.data`），多子分类栏目在顶部展示 `FilterTagsView`
   “分类”筛选行，单入口栏目隐藏筛选区；默认首项直接复用首页已加载的第 1 页书籍，切换筛选项
   或上拉／点击“加载更多”按页码请求并去重。不推测题材／字数等组合请求参数。
-- 小说侧边栏显示“首页”及全部已添加书源，观察 `NovelFeature.sources` 的既有顺序和名称，
-  可发现的源直接选择同一个 `NovelDiscoverySession`，停用或没有发现能力的源禁用。
-  不另建来源仓库。旧首页的书架／历史切换和独立分类入口已移除，不迁移或增加兼容入口；
+- 小说侧边栏只提供“首页”，不持有或显示任何源列表。书源选择由 `NovelHomeViewController`
+  页内顶栏承载，消费 `NovelFeature.sources` 并切换域级同一个发现会话；停用或没有发现能力的源不准入发现。
   本地书架与阅读历史收口在底栏“我的”页的「小说」标签（`NovelPersonalLibraryViewController`／`NovelPersonalCategoryViewController`，复用 `PosterHomeViewController` 固定呈现「我的收藏」与「历史记录」两栏，点击书卡统一进入 `NovelDetailViewController`）。
-- `NovelDiscoverySession` 拥有当前来源、栏目列表与各栏首页状态，`NovelCategoryModel`
-  拥有栏目详情页的子分类选择、页码与书籍列表。隐藏取消在途请求，返回恢复未完成工作；
-  revision 变化失效旧代，关闭等待已接受请求排空。来源失效不自动跳到另一个源，错误通过统一
-  重试浮层呈现；`NovelFeature` 只发布最新一次来源清单刷新，防止启动与页面并发读取时迟到
-  清单回退已接受的 revision。
+- `NovelFeature` 持有 `NovelDiscoverySession`，后者拥有当前来源、栏目列表与各栏首页状态，
+  不依赖首页视图重建。`NovelCategoryModel` 拥有栏目详情页的子分类选择、页码与书籍列表。
+  隐藏停止后续准入，已在途短请求自然完成，返回恢复当前未完成需求；实际请求／会话身份与来源
+  revision 防止旧结果覆盖当前状态，关闭等待已接受请求排空。来源失效不自动跳到另一个源，
+  错误通过统一通知或重试浮层呈现，健康来源不受单源坏定义影响。
 - 首页与栏目详情使用 `PosterCatalogCell` 海报卡片（封面走 `NovelImageStore` 受信图片通道，
   无封面显示系统书籍占位图标），搜索结果使用 `NovelBookCell`（74×104 封面、书名、作者、
   单行简介、原始字数、来源名／实际候选来源数量，章节可覆盖在封面底部）。字段缺失不编造、
@@ -30,18 +29,22 @@ helper ABI 见[书源仓库](../runtime/source-library.md)；本页只说明端�
   合并并发请求；滚出视口只归还视图借用，滚回直接命中缓存零重复 IPC，页面卸载或源版本变化时
   沿受信释放路径排空。
   搜索支持音乐／影视／小说三个目标，各结果分类保留独立消费者，返回详情后保留原查询。
-  搜索逐源记录失败与页码，来源 revision 变化取消旧代；隐藏查询返回后才恢复。
+  搜索逐源记录失败与页码，来源 revision 变化撤销旧结果发布资格；隐藏查询返回后才恢复准入。
   `NovelSourceClient` 在搜索／发现页内隔离不可消费的书籍，保留健康兄弟；空页正常结束追加，
   非空页全部不可用或缺少列表则失败，不提前推进页码。
-- `NovelSource` 在 list／get／import／save 回执中共用来源投影；
+- `NovelSource` 在原生配置读取、定义编辑与导入／保存回执中共用来源投影；
   weight／lastUpdateTime／respondTime 只接受可选数字，hasExplore 只接受可选布尔值，
   不可消费时视为未提供，排序和管理菜单沿用缺省展示。安装身份、revision、启用状态
-  和 actions 继续强类型解码，管理指标不授予执行能力。当前 Node producer 已归一这些指标；
-  原生可选投影不改变运行器保存的定义或来源退休／租约边界。
-- `NovelLibrary` 使用 `novel.library.v1` 原子文档，保存本地 UUID、书架／历史、
-  锚点、排版和净化规则。decode 后先校验语义；写入使用 CAS，失败不发布内存快照、
-  不覆盖旧字节。文档层不设业务字节配额，不限制书籍、来源或搜索结果数量。
-  原始源定义仅在运行器，原生编辑器临时取回定义，不维护第二安装仓库。
+  和 actions 使用各自声明类型，管理指标不授予执行能力；原生按需投影不改变共享定义，
+  也不改变来源退休／租约边界。
+- `NovelLibrary` 通过 `NovelLibraryRepository` 直接读写共享 `novel_*` 强类型关系，保存本地 UUID、
+  书架／历史、锚点、排版和净化规则。提交使用 SQLite 事务与 revision CAS，失败不发布内存快照，
+  不覆盖损坏数据；不限制书籍、来源或搜索结果数量。`NovelSourceConfiguration` 与
+  `NovelSourceRepository` 是原生书源配置入口，直写共享 `novel_sources`／`novel_source_definition_nodes`，
+  由 `owner_revisions('novel.sources')` CAS 保护；`Double order` 对应 `sort_order REAL`。
+  管理字段只写关系列，不回灌定义树；实际编辑／导出／执行才按源消费开放定义，单源解码错误
+  为 `CORRUPT_STORAGE`。本地保存后以 `RuntimeSettingsChange.novelSources` 通知 Node 直读，
+  不发送配置快照，不为离线通知启动运行器；执行失败不回滚保存。
   已有书籍按本地 ID 优先、来源 locator 次之确认成员，加入／移出书架直接本地持久化，
   不改书籍元数据、identity 或锚点；只有新书的身份归并调用 Node。
 - `NovelBook`／`NovelChapter` 保留运行器业务字段及 variable 的 JSON 类型，
@@ -50,7 +53,7 @@ helper ABI 见[书源仓库](../runtime/source-library.md)；本页只说明端�
   真实缺失材料或未知块类型仍拒绝整章，不发布部分正文或重排目录序号。
 - `NovelRuleProcessor` 借用现有 `NovelRuntime`，通过 source 的 `rules.process`
   一次发送完整规则及转换快照。Node 负责启用筛选、order 稳定排序、逐条预算
-  （缺省 3000ms）和末尾简繁；规则执行依赖运行器可用。原生文档仍独立保存
+  （缺省 3000ms）和末尾简繁；规则执行依赖运行器可用。原生 SQLite 仍独立保存
   书架、历史、排版与净化配置，Node 不另建配置仓库。
   导入预览和普通保存不调用规则检查 RPC，关闭规则处理器不阻止本地配置编辑；
   正则编译等错误只在实际 transform 使用时报告，已保存配置不因阅读刷新失败回滚。
@@ -59,8 +62,8 @@ helper ABI 见[书源仓库](../runtime/source-library.md)；本页只说明端�
   目录刷新、换源和支付刷新须处理完整成功，不提交中间结果。
   每个保留阅读会话记录成功应用的 rules／conversion；
   设置变更不打断首载／换源，处理完成及旧进度保存排空后均核对最新输入再提交。
-  隐藏／后台取消不清除未完成需求，返回可见／前台时复用原文补算；
-  首载尚无正文时保留首载或已明确选章的意图，返回后以新代次重新准备，隔离旧代迟到结果。
+  隐藏／后台停止后续准入，不清除未完成需求，返回可见／前台时复用原文补算；
+  首载尚无正文时保留首载或已明确选章的意图，返回后按当前会话重新准备，隔离迟到结果。
   待选歧义目录及已明确选章的恢复均绑定产生目录的书源快照／revision；
   当前源或候选换源更新／停用后，待选失效并提示重新载入，不把旧目录交给新版来源，
   不替换当前可读状态；旧章节选择页的回调不再发起请求。
@@ -79,7 +82,7 @@ helper ABI 见[书源仓库](../runtime/source-library.md)；本页只说明端�
   不代表用户移动。正文变化重新解析锚点，必要时按章内比例回退。
   目录刷新、冷恢复与换源共用唯一 URL／规范化章名匹配，歧义显式选章，不夹取旧序号。
   同名未知作者候选可选，但需详情核验与用户确认；双已知不同作者拒绝切换。
-  刷新候选的 book／variable、目录、正文、章节序号及锚点在完整准备且代次有效后同步提交；
+  刷新候选的 book／variable、目录、正文、章节序号及锚点在完整准备且实际会话仍有效后同步提交；
   下载／处理失败或取消保留原显示及可保存进度，目录缩短或重排不提前替换当前章节。
 - 只有实际展示正文／锚点变化才接受进度写入，静止重绘不重复落盘。隐藏／后台暂停
   自动阅读并保存；后台保存借用系统 background task。关闭排空接受的保存与图片任务。
@@ -90,14 +93,17 @@ helper ABI 见[书源仓库](../runtime/source-library.md)；本页只说明端�
   书架、置顶与历史关系；未知作者补全后，第三源同已知作者仍匹配同一本地书。
   菜单打开时只在自动阅读状态实际变化时暂停，不在静止 render 中反复发布 false。
   阅读时隐藏 dock 和音乐控件，不停止音乐；退出恢复。
-- App 正常 shutdown 仍等待同一 `NovelFeature.close()`；deinit 只取安装时捕获该实例的
-  `@MainActor @Sendable` 关闭动作并异步等待，不跨 actor 读取 `@Published novel`。
-  保留 `$novel` 消费者与错误／排空路径，不依赖 isolated deinit 或假定析构线程。
-- `NovelRuntime` 借用 App 唯一 HTTP client。正文图片只走受信 opaque reference，
-  图片传输不设总字节配额；区别于公共卡片的缩略图，ImageIO 解码原尺寸，离开视口取消并释放。
+- 同进程数据重置与装配关闭等待同一 `NovelFeature.close()`，排空发现、搜索、阅读、存储和 Web owner。
+  普通系统终止不依赖析构或终止回调补存进度，已确认保存以运行中的 COMMIT 为准。
+- `NovelRuntime` 借用 App 唯一 HTTP client。`NovelImageStore` 持有独立 `cover`／`content` 单飞池，
+  共用 `SQLiteArtworkByteCache` 的 `cached_images` 与资源目录；封面按缩略需求解码，正文保留原尺寸。
+  图片只走受信 opaque reference，传输不设总字节配额；滚出或隐藏不取消已在途读取，
+  当前页面／章节内保留已准入资源，卸载、身份变化、来源退休或关闭按 owner 边界释放。
   HTTP 成功获取收据不因晚取消被丢弃；消费者与 owner close 共用实际释放收据，
   释放失败可观测，关闭等待真实完成。
-- 每次受控 Web 使用全新 nonpersistent `WKWebsiteDataStore`，以 owner 的 cookies
+- `NovelWebBroker` 通过 `/v1/source/events/{sessionId}` SSE 接收当前 Web 交互快照，
+  以 `web.respond` 完成或取消当前待办，不轮询；隐藏、切源或断开立即关闭流并释放交互。
+  每次受控 Web 使用全新 nonpersistent `WKWebsiteDataStore`，以 owner 的 cookies
   精确播种，不拆 Cookie header 或扩大 Path／Domain。基线与最终 WK store 比较，
   按 Cookie origin 回传新增／修改／删除；取消、源退休不回传完成结果。
   URL 正则通过同一处理器的固定 matchUrl RPC 执行；页面关闭只取消并排空自己的请求，
@@ -119,55 +125,16 @@ helper ABI 见[书源仓库](../runtime/source-library.md)；本页只说明端�
   显式刷新、同章跳转或再次确认仅重试目录／正文，不重发已成功的 payAction。
   已转到另一章时，目录刷新仍匹配当前锚点；成功提交支付章正文后清除待刷新上下文，
   源 revision 失效或会话关闭同样清除，resume 不自动重发购买。
-  不使用真实账号或真实支付验证。
 
 日志只记录脱敏状态和错误，不输出令牌、Cookie 值、正文或私密查询。
 
-## 文件与验收映射
+## 模块职责
 
-以下列出 iOS 功能文件及对应验收，路径均相对仓库根目录。
-共享运行器、纯规则程序和 Node 原生引擎由对应运行器模块拥有。
-
-| 文件 | 验收与职责 |
-| --- | --- |
-| `native/MeowKit/Sources/MeowNovelFeature/NovelModels.swift` | A2/A3/A7/A8：本地身份、完整业务字段、锚点、排版、规则 |
-| `native/MeowKit/Sources/MeowNovelFeature/Library/NovelLibrary.swift` | A3/A5/A7/A10：原子文档、书架／历史独立、语义校验 |
-| `native/MeowKit/Sources/MeowNovelFeature/NovelFeature.swift` | A1–A10：装配、管理操作、错误及关闭 |
-| `native/MeowKit/Sources/MeowNovelFeature/Browse/NovelSearchSession.swift` | A2/A6/A10：多源分页、归并、换源候选、代次 |
-| `native/MeowKit/Sources/MeowNovelFeature/Runtime/NovelRuntime.swift` | A4/A8/A10：library RPC、原字段 payload、图片收据／释放排空 |
-| `native/MeowKit/Sources/MeowNovelFeature/Runtime/NovelRuleProcessor.swift` | A2/A5/A6/D7：公开纯规则 RPC 消费、取消与排空 |
-| `native/MeowKit/Sources/MeowNovelFeature/Runtime/NovelWebBroker.swift` | A9/A10：活动轮询、取消／退休 fence |
-| `native/MeowKit/Sources/MeowNovelFeature/Reading/NovelReadingSession.swift` | A3/A5/A6/A9/A10：正文、目录、换源、购章、保存 |
-| `native/MeowKit/Sources/MeowNovelFeature/Reading/NovelAnchorResolver.swift` | A5/A6：内容改变后锚点核验与比例回退 |
-| `native/MeowKit/Sources/MeowNovelFeature/Reading/NovelReaderLayout.swift` | A6/A7：CoreText 四模式布局、字重、文字／图片锚点 |
-| `native/MeowKit/Sources/MeowUI/Catalog/PosterCatalogCell.swift`、`PosterHomeViewController.swift`、`PosterCategoryViewController.swift` | A1/A10：影视与小说共享的海报卡片、横向栏目首页与网格筛选详情页 |
-| `native/MeowKit/Sources/MeowNovelFeature/Browse/NovelDiscoverySession.swift` | A1/A2/A10：首页分类栏目映射、按需准入与并发限制、`NovelCategoryModel` 筛选分页、代次与取消 |
-| `native/MeowKit/Sources/MeowNovelFeature/Artwork/NovelImageStore.swift` | A1/A2/A10：受信封面与正文图片缓存、并发合并、后台解码与释放排空 |
-| `native/MeowKit/Sources/MeowNovelFeature/Browse/NovelBrowsePages.swift` | A1/A2/A10：`NovelHomeViewController`、`NovelCategoryViewController`、统一搜索与错误浮层 |
-| `native/MeowKit/Sources/MeowNovelFeature/Library/UI/NovelPersonalLibraryViewController.swift` | A1/A3/A10：「我的 → 小说」两栏收藏与历史记录页、二级网格与清空历史确认 |
-| `native/MeowKit/Sources/MeowNovelFeature/Browse/NovelBookCell.swift` | A1/A2/A10：搜索书籍列表单元、动态字体与受信封面消费者 |
-| `native/MeowKit/Sources/MeowNovelFeature/Detail/NovelDetailViewController.swift` | A1/A3/A6：详情与真实目录选择／刷新／顺倒序 |
-| `native/MeowKit/Sources/MeowNovelFeature/Reader/NovelReaderViewController.swift` | A1/A6/A7/A9/A10：原生阅读、高清图、换源与购章确认组件 |
-| `native/MeowKit/Sources/MeowNovelFeature/Settings/NovelSettingsPages.swift` | A1/A7：小说设置、完整排版与背景 |
-| `native/MeowKit/Sources/MeowNovelFeature/Settings/NovelSourcesViewController.swift` | A4/A9：导入导出／编辑／管理与登录 |
-| `native/MeowKit/Sources/MeowNovelFeature/Settings/NovelRulesViewController.swift` | A5：净化 CRUD、分组、顺序与导入导出 |
-| `native/MeowKit/Sources/MeowNovelFeature/Web/NovelWebViewController.swift` | A9/A10：受控 WK、Web ABI、脚本类型与取消 |
-| `native/MeowKit/Sources/MeowNovelFeature/Web/NovelWebCookies.swift` | A9：精确种子、baseline diff、跨域与删除 |
-| `native/MeowKit/Sources/MeowMusicFeature/Search/UI/MusicSearchViewController.swift`、`MusicSearchResultsViewController.swift` | A1/A10：多个附加类别的独立消费者与取消 |
-| `native/MeowKit/Sources/MeowRuntime/RuntimeHTTPClient.swift` | A4/A7/A8/A10：版本、受信图片通道、成功获取收据 |
-| `native/MeowKit/Sources/MeowRuntime/RuntimeModule.swift` | A4/A10：允许 source 的 CORRUPT_STORAGE |
-| `native/MeowKit/Package.swift` | A1/A5/D7：小说 product 与原生依赖 |
-| `apps/ios/Composition/MeowfilmResources.swift`、`MeowfilmAssembly.swift` | A1/A3/A4/A10：唯一宿主、原子库、后台保存、关闭 |
-| `apps/ios/Composition/MeowfilmSearchComposition.swift` | A1：三目标／五分类装配 |
-| `apps/ios/Navigation/MeowfilmCoordinator.swift`、`MeowfilmPrimaryPage.swift`、`MeowfilmRootContainerViewController.swift`、`MeowfilmSettingsViewController.swift` | A1/A9/A10：入口、路由、Web 呈现、阅读 dock 生命周期 |
-| `apps/ios/Presentation/MeowfilmDockView.swift`、`MeowfilmPrimaryShellViewController.swift`、`MeowfilmSidebarView.swift` | A1：现有原生容器、小说底栏／发现书源选择 |
-| `apps/ios/runtime/entries/aggregate.mjs` | A4：正式 source 装配传入 dataRoot |
-| `scripts/ios/generate-ios-project.py`、`scripts/ios/check-source-scope.py` | A1/A5/A9：product 装配、明确源码边界、App 全局 ATS HTTP 配置 |
-| `docs/ios/music.md`、`novel.md` | A1/A4–A10：版本、端侧行为与验证边界 |
-
-生成的 `apps/ios/Meowfilm.xcodeproj/project.pbxproj`、共享 schemes、
-`Info-Meowfilm.plist` 和 `Meowfilm-Simulator.entitlements` 沿用生成器和既有位置，
-由生成器维护，不手改生成文件。
+`MeowNovelFeature` 按职责划分为 `Sources/`（原生配置与共享关系仓储）、`Library/`（书架／历史和阅读设置）、
+`Browse/`（首页、栏目详情、多源搜索与各自会话）、`Detail/`（书籍详情）、`Reading/`（正文与进度会话）、
+`Reader/`（原生阅读呈现、目录／换源／购章组件）、`Artwork/`（双图片池）、`Runtime/`（执行、规则及 Web 事件适配）、
+`Settings/`（管理、导入／导出与排版表单）、`Web/`（受控 WK 呈现与 Cookie 差异）和 `Debug/`（领域语义调试适配）。
+每个页面控制器与独立组件各自组织文件；页面不兼任配置、发现或图片资源的长期 owner。
 
 ## HTTP 路由与验证边界
 
@@ -175,10 +142,10 @@ HTTP 路由要求 `library.releaseImage` 以原大小写进入受信 source HTTP
 
 SameSite=None 采用公开 API 投影边界，保持精确延续、未变零写回、删除、逐 origin 隔离与取消／退休语义，不扩展其它 Cookie 属性的例外。
 
-小说发现、搜索、书架、规则 RPC、阅读器锚点／排版、Web 呈现及导航生命周期统一通过真实 App `--debug` 模式验证（详见[Debug 模式](debug-mode.md)）；原生边界、构建与签名校验使用 `bash scripts/verify-native.sh`。构建与本地运行验证不代表全部第三方真实书源、账号、支付或真机验收。
+领域语义调试接口见[Debug 模式](debug-mode.md)，来源协议可用性与平台 Web API 边界分别判定。
 
 ## 原生书源与替换管理
 
 管理与导入行为、当前书源协议字段和净化表单遵循[共同管理契约](../common/novel/reading.md#书源与替换管理)。
 
-`NovelSourcesViewController`、`NovelRulesViewController` 使用 MeowUI 的 `ManagementListView`、`ManagementFormView`、`ManagementDialog` 与 `ManagementImportView`。管理／编辑页使用公共 App 页头，页面背景和表面遵循[设置语义配色](architecture.md#设置语义配色)。来源管理保留原有搜索／圆形工具栏、24 点外距、22 点整表圆角、紧凑行和底部批量栏，仅做主题与必要的动态字体／窄屏适配；同一列表供视频源、音源复用。源字段横向标签与垂直表单分离，整体表单字段无独立外框并使用分隔线；替换规则编辑保留原字号／间距并补齐同一分隔，不靠切换 boxed 模式改变字体。键盘不覆盖输入。地址输入使用标题在上、下划线输入在下的公共字段结构；地址与导入确认以居中浮窗覆盖当前页面，保留后方内容而不另建空白页面；取消等待当前操作实际排空。排版数字／颜色输入也复用该浮窗，无效值留在窗内提示；二维码图片使用系统 CoreImage 解码。
+`NovelSourcesViewController`、`NovelRulesViewController` 使用 MeowUI 的 `ManagementListView`、`ManagementFormView`、`ManagementDialog` 与 `ManagementImportView`。管理／编辑页使用公共 App 页头，页面背景和表面遵循[设置语义配色](architecture.md#设置语义配色)。来源管理使用搜索／圆形工具栏、24 点外距、22 点整表圆角、紧凑行和底部批量栏，适配动态字体与窄屏；同一列表供视频源、音源复用。源字段横向标签与垂直表单分离，输入通过显式 `SettingsInputAppearance` 表达外观，整体表单无独立外框并使用分隔线；图标直接消费系统符号身份。键盘不覆盖输入。地址输入使用标题在上、下划线输入在下的公共字段结构；地址与导入确认以居中浮窗覆盖当前页面，保留后方内容；已受理操作按实际 owner 结算。排版数字／颜色输入也复用该浮窗，无效值留在窗内提示；二维码图片使用系统 CoreImage 解码。

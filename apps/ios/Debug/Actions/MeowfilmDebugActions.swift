@@ -27,6 +27,24 @@ extension MeowfilmDebugNavigator {
 
         let result: DebugJSONValue
         switch action {
+        case "sidebar.open":
+            let coordinator = try requireCoordinator()
+            guard let main = coordinator.main, coordinator.navigation.topViewController === main,
+                  coordinator.root.presentedViewController == nil else {
+                throw DebugAPIError.invalidState("Sidebar is only available on primary shell pages")
+            }
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                coordinator.openCurrentSidebar { continuation.resume() }
+            }
+            result = .object(["sidebarVisible": .bool(coordinator.root.isSidebarVisible)])
+
+        case "sidebar.close":
+            let coordinator = try requireCoordinator()
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                coordinator.closeSidebar { continuation.resume() }
+            }
+            result = .object(["sidebarVisible": .bool(coordinator.root.isSidebarVisible)])
+
         case "dialog.action":
             result = try await performDialogAction(params)
 

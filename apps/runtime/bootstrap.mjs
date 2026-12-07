@@ -20,7 +20,8 @@ function failureReply(error, contract, moduleId) {
 }
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const plain = value => object(value) && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
-const enums = {
+const SETTINGS_CHANGE_SHAPES = {
+  'novel.sources': { sections: 'strings', sources: 'strings' },
   'cat.sources': { sections: ['port', 'providers', 'mappings', 'scripts'], scripts: 'strings', providers: ['baidu', 'quark', 'uc', 'tianyi', 'yidong'] },
   'pan.accounts': { providers: ['baidu', 'quark', 'uc', 'tianyi', 'yidong'], action: ['replace', 'clear'] },
   tmdb: { fields: ['apiBase', 'imageBase', 'apiKey', 'accessToken', 'language', 'region', 'includeAdult'] },
@@ -30,8 +31,8 @@ const enums = {
   'film.video-sources': { action: ['upsert', 'remove', 'reorder', 'sync'], keys: 'keys' },
 };
 function validateSettingsChangedPayload(input) {
-  if (!plain(input) || Object.keys(input).some(key => !['block', 'sections', 'scripts', 'providers', 'action', 'fields', 'groups', 'keys'].includes(key)) || !Object.hasOwn(enums, input.block)) invalid();
-  const allowed = enums[input.block];
+  if (!plain(input) || Object.keys(input).some(key => !['block', 'sections', 'scripts', 'providers', 'action', 'fields', 'groups', 'keys', 'sources'].includes(key)) || !Object.hasOwn(SETTINGS_CHANGE_SHAPES, input.block)) invalid();
+  const allowed = SETTINGS_CHANGE_SHAPES[input.block];
   for (const [key, value] of Object.entries(input)) {
     if (key === 'block') continue;
     const rule = allowed[key];

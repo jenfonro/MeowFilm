@@ -4,65 +4,6 @@
    <DataTemplate x:Key="FilmSettings.RuleResultLine" x:DataType="local:FilmRuleResultLine">
     <TextBlock Text="{x:Bind Display}" Style="{StaticResource Settings.Text}" TextWrapping="Wrap" Margin="0,3,0,0" AutomationProperties.Name="{x:Bind Name}" />
    </DataTemplate>
-   <DataTemplate x:Key="FilmSettings.Cat.Name" x:DataType="local:FilmSettingsCatRow">
-    <TextBlock Text="{x:Bind Name, Mode=OneWay}" Style="{StaticResource FilmSettings.CellText}" VerticalAlignment="Center" Margin="6,0" />
-   </DataTemplate>
-   <DataTemplate x:Key="FilmSettings.Cat.Type" x:DataType="local:FilmSettingsCatRow">
-    <TextBlock Text="{x:Bind TypeText, Mode=OneWay}" Style="{StaticResource FilmSettings.CellText}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="6,0" />
-   </DataTemplate>
-   <DataTemplate x:Key="FilmSettings.Cat.State" x:DataType="local:FilmSettingsCatRow">
-    <desktop:ManagementStatus Content="{x:Bind StateText, Mode=OneWay}" Tone="{x:Bind StateTone, Mode=OneWay}" HorizontalAlignment="Center" Margin="6,0" AutomationProperties.Name="{x:Bind StateAccessibleName, Mode=OneWay}" AutomationProperties.HelpText="{x:Bind ErrorHelpText, Mode=OneWay}" />
-   </DataTemplate>
-   <DataTemplate x:Key="FilmSettings.Cat.Enabled" x:DataType="local:FilmSettingsCatRow">
-    <CheckBox IsChecked="{x:Bind Enabled, Mode=OneWay}" Click="CatEnabled_Click" Style="{StaticResource MeowFilm.Switch}" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.Name="{x:Bind EnabledAccessibleName, Mode=OneWay}" />
-   </DataTemplate>
-   <DataTemplate x:Key="FilmSettings.Cat.Modified" x:DataType="local:FilmSettingsCatRow">
-    <TextBlock Text="{x:Bind ModifiedText, Mode=OneWay}" Style="{StaticResource FilmSettings.CellText}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="6,0" />
-   </DataTemplate>
-   <DataTemplate x:Key="FilmSettings.Cat.Update" x:DataType="local:FilmSettingsCatRow">
-    <desktop:ManagementStatus Content="{x:Bind UpdateText, Mode=OneWay}" Tone="{x:Bind UpdateTone, Mode=OneWay}" HorizontalAlignment="Center" Margin="6,0" AutomationProperties.Name="{x:Bind UpdateAccessibleName, Mode=OneWay}" AutomationProperties.HelpText="{x:Bind UpdateErrorHelpText, Mode=OneWay}" />
-   </DataTemplate>
-   <DataTemplate x:Key="FilmSettings.Cat.Actions" x:DataType="local:FilmSettingsCatRow">
-    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="6,0">
-     <Button Content="编辑" Style="{StaticResource MeowFilm.ManagementRowButton}" Padding="8,0" Click="EditCat_Click" AutomationProperties.Name="{x:Bind EditAccessibleName, Mode=OneWay}" />
-     <Button Content="更新" Style="{StaticResource MeowFilm.ManagementRowButton.Primary}" Padding="8,0" Click="UpdateCat_Click" AutomationProperties.Name="{x:Bind UpdateActionAccessibleName, Mode=OneWay}" />
-     <Button Content="重启" Style="{StaticResource MeowFilm.ManagementRowButton}" Padding="8,0" IsEnabled="{x:Bind CanRestart, Mode=OneWay}" Click="RestartCat_Click" AutomationProperties.Name="{x:Bind RestartAccessibleName, Mode=OneWay}" />
-     <Button Content="删除" Style="{StaticResource MeowFilm.ManagementRowButton.Danger}" Padding="8,0" Click="DeleteCat_Click" AutomationProperties.Name="{x:Bind DeleteAccessibleName, Mode=OneWay}" />
-    </StackPanel>
-   </DataTemplate>
-   <DataTemplate x:Key="FilmSettings.Video.Name" x:DataType="local:FilmSettingsVideoRow">
-    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0">
-     <Border Style="{StaticResource FilmSettings.AggregateBadge}" CornerRadius="4" BorderThickness="1" Margin="0,0,6,0" Padding="0,2" Visibility="{x:Bind AggregateImages, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}">
-      <TextBlock Text="聚合" Style="{StaticResource FilmSettings.AggregateText}" Margin="6,0" />
-     </Border>
-     <TextBlock Text="{x:Bind Name, Mode=OneWay}" Style="{StaticResource FilmSettings.CellText}" VerticalAlignment="Center" Margin="0" />
-    </StackPanel>
-   </DataTemplate>
-   <DataTemplate x:Key="FilmSettings.Video.State" x:DataType="local:FilmSettingsVideoRow">
-    <desktop:ManagementStatus Content="{x:Bind StateText, Mode=OneWay}" Tone="{x:Bind StateTone, Mode=OneWay}" IsTabStop="{x:Bind HasDiagnostics, Mode=OneWay}" Click="VideoStatus_Click" HorizontalAlignment="Center" Margin="6,0" AutomationProperties.Name="{x:Bind StateAccessibleName, Mode=OneWay}" />
-   </DataTemplate>
-   <DataTemplate x:Key="FilmSettings.Video.Enabled" x:DataType="local:FilmSettingsVideoRow">
-    <CheckBox Tag="enabled" IsChecked="{x:Bind Enabled, Mode=OneWay}" Click="VideoOption_Click" Style="{StaticResource MeowFilm.Switch}" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.Name="{x:Bind EnabledAccessibleName, Mode=OneWay}" />
-   </DataTemplate>
-   <DataTemplate x:Key="FilmSettings.Video.Home" x:DataType="local:FilmSettingsVideoRow">
-    <CheckBox Tag="home" IsChecked="{x:Bind HomeVisible, Mode=OneWay}" Click="VideoOption_Click" Style="{StaticResource MeowFilm.ManagementCheck}" Padding="0" MinHeight="0" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.Name="{x:Bind HomeAccessibleName, Mode=OneWay}" />
-   </DataTemplate>
-   <DataTemplate x:Key="FilmSettings.Video.Search" x:DataType="local:FilmSettingsVideoRow">
-    <CheckBox Tag="search" IsChecked="{x:Bind SearchEnabled, Mode=OneWay}" Click="VideoOption_Click" Style="{StaticResource MeowFilm.ManagementCheck}" Padding="0" MinHeight="0" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.Name="{x:Bind SearchAccessibleName, Mode=OneWay}" />
-   </DataTemplate>
-   <DataTemplate x:Key="FilmSettings.Video.Actions" x:DataType="local:FilmSettingsVideoRow">
-    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="6,0">
-     <Button Content="检测" Style="{StaticResource MeowFilm.ManagementRowButton}" Padding="8,0" IsEnabled="{x:Bind CanDetect, Mode=OneWay}" Click="DetectVideo_Click" AutomationProperties.Name="{x:Bind DetectAccessibleName, Mode=OneWay}" />
-     <Button Content="删除" Style="{StaticResource MeowFilm.ManagementRowButton.Danger}" Padding="8,0" Click="DeleteVideo_Click" AutomationProperties.Name="{x:Bind DeleteAccessibleName, Mode=OneWay}" />
-     <Button Content="···" Style="{StaticResource MeowFilm.ManagementRowButton}" Padding="8,0" AutomationProperties.Name="{x:Bind MoreAccessibleName, Mode=OneWay}">
-      <Button.Flyout>
-       <MenuFlyout Placement="BottomEdgeAlignedLeft">
-        <ToggleMenuFlyoutItem Text="设置聚合图片" Tag="{x:Bind Source.Key}" IsChecked="{x:Bind AggregateImages, Mode=OneWay}" Click="VideoAggregate_Click" />
-       </MenuFlyout>
-      </Button.Flyout>
-     </Button>
-    </StackPanel>
-   </DataTemplate>
   </ResourceDictionary>
  </UserControl.Resources>
  <UserControl.Background><ThemeResource ResourceKey="Film.SettingsGround" /></UserControl.Background>
@@ -331,7 +272,35 @@
     <Button Content="删除所选" Style="{StaticResource MeowFilm.ManagementDeleteSelected}" IsEnabled="{x:Bind CanDeleteCats, Mode=OneWay}" Click="DeleteSelectedCats_Click" AutomationProperties.Name="删除选中猫源" />
     <Button Content="重试" Click="SourcesRetry_Click" Style="{StaticResource Settings.Button}" Margin="8,0,0,0" Visibility="{x:Bind SourcesFailed, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" IsEnabled="{x:Bind SourcesIdle, Mode=OneWay}" AutomationProperties.Name="重试猫源读取" />
    </StackPanel>
-   <desktop:ManagementList x:Name="CatsList" Grid.Row="1" AutomationProperties.Name="猫源列表" />
+   <desktop:ManagementList x:Name="CatsList" Grid.Row="1" AutomationProperties.Name="猫源列表">
+    <desktop:ManagementList.RowTemplate>
+     <DataTemplate x:DataType="local:FilmSettingsCatRow">
+      <Grid>
+       <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*" MinWidth="88" />
+        <ColumnDefinition Width="*" MinWidth="64" />
+        <ColumnDefinition Width="*" MinWidth="52" />
+        <ColumnDefinition Width="*" MinWidth="76" />
+        <ColumnDefinition Width="*" MinWidth="128" />
+        <ColumnDefinition Width="*" MinWidth="76" />
+        <ColumnDefinition Width="*" MinWidth="196" />
+       </Grid.ColumnDefinitions>
+       <TextBlock Grid.Column="0" Text="{x:Bind Name, Mode=OneWay}" Style="{StaticResource FilmSettings.CellText}" VerticalAlignment="Center" Margin="6,0" />
+       <TextBlock Grid.Column="1" Text="{x:Bind TypeText, Mode=OneWay}" Style="{StaticResource FilmSettings.CellText}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="6,0" />
+       <CheckBox Grid.Column="2" IsChecked="{x:Bind Enabled, Mode=OneWay}" Click="CatEnabled_Click" Style="{StaticResource MeowFilm.Switch}" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.Name="{x:Bind EnabledAccessibleName, Mode=OneWay}" />
+       <desktop:ManagementStatus Grid.Column="3" Content="{x:Bind StateText, Mode=OneWay}" Tone="{x:Bind StateTone, Mode=OneWay}" HorizontalAlignment="Center" Margin="6,0" AutomationProperties.Name="{x:Bind StateAccessibleName, Mode=OneWay}" AutomationProperties.HelpText="{x:Bind ErrorHelpText, Mode=OneWay}" />
+       <TextBlock Grid.Column="4" Text="{x:Bind ModifiedText, Mode=OneWay}" Style="{StaticResource FilmSettings.CellText}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="6,0" />
+       <desktop:ManagementStatus Grid.Column="5" Content="{x:Bind UpdateText, Mode=OneWay}" Tone="{x:Bind UpdateTone, Mode=OneWay}" HorizontalAlignment="Center" Margin="6,0" AutomationProperties.Name="{x:Bind UpdateAccessibleName, Mode=OneWay}" AutomationProperties.HelpText="{x:Bind UpdateErrorHelpText, Mode=OneWay}" />
+       <StackPanel Grid.Column="6" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="6,0">
+        <Button Content="编辑" Style="{StaticResource MeowFilm.ManagementRowButton}" Padding="8,0" Click="EditCat_Click" AutomationProperties.Name="{x:Bind EditAccessibleName, Mode=OneWay}" />
+        <Button Content="更新" Style="{StaticResource MeowFilm.ManagementRowButton.Primary}" Padding="8,0" Click="UpdateCat_Click" AutomationProperties.Name="{x:Bind UpdateActionAccessibleName, Mode=OneWay}" />
+        <Button Content="重启" Style="{StaticResource MeowFilm.ManagementRowButton}" Padding="8,0" IsEnabled="{x:Bind CanRestart, Mode=OneWay}" Click="RestartCat_Click" AutomationProperties.Name="{x:Bind RestartAccessibleName, Mode=OneWay}" />
+        <Button Content="删除" Style="{StaticResource MeowFilm.ManagementRowButton.Danger}" Padding="8,0" Click="DeleteCat_Click" AutomationProperties.Name="{x:Bind DeleteAccessibleName, Mode=OneWay}" />
+       </StackPanel>
+      </Grid>
+     </DataTemplate>
+    </desktop:ManagementList.RowTemplate>
+   </desktop:ManagementList>
   </Grid>
   <Grid x:Name="VideosPage" Grid.Row="1" Style="{StaticResource MeowFilm.SettingsBody}" Visibility="Collapsed">
    <Grid.RowDefinitions>
@@ -344,7 +313,43 @@
     <Button Content="删除所选" Style="{StaticResource MeowFilm.ManagementDeleteSelected}" IsEnabled="{x:Bind CanDeleteVideos, Mode=OneWay}" Click="DeleteSelectedVideos_Click" AutomationProperties.Name="删除选中视频源" />
     <Button Content="重试" Click="SourcesRetry_Click" Style="{StaticResource Settings.Button}" Margin="8,0,0,0" Visibility="{x:Bind SourcesFailed, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" IsEnabled="{x:Bind SourcesIdle, Mode=OneWay}" AutomationProperties.Name="重试视频源读取" />
    </StackPanel>
-   <desktop:ManagementList x:Name="VideosList" Grid.Row="1" AutomationProperties.Name="视频源列表" />
+   <desktop:ManagementList x:Name="VideosList" Grid.Row="1" AutomationProperties.Name="视频源列表">
+    <desktop:ManagementList.RowTemplate>
+     <DataTemplate x:DataType="local:FilmSettingsVideoRow">
+      <Grid>
+       <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*" MinWidth="80" />
+        <ColumnDefinition Width="*" MinWidth="76" />
+        <ColumnDefinition Width="*" MinWidth="52" />
+        <ColumnDefinition Width="*" MinWidth="68" />
+        <ColumnDefinition Width="*" MinWidth="68" />
+        <ColumnDefinition Width="*" MinWidth="148" />
+       </Grid.ColumnDefinitions>
+       <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0">
+        <Border Style="{StaticResource FilmSettings.AggregateBadge}" CornerRadius="4" BorderThickness="1" Margin="0,0,6,0" Padding="0,2" Visibility="{x:Bind AggregateImages, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}">
+         <TextBlock Text="聚合" Style="{StaticResource FilmSettings.AggregateText}" Margin="6,0" />
+        </Border>
+        <TextBlock Text="{x:Bind Name, Mode=OneWay}" Style="{StaticResource FilmSettings.CellText}" VerticalAlignment="Center" Margin="0" />
+       </StackPanel>
+       <desktop:ManagementStatus Grid.Column="1" Content="{x:Bind StateText, Mode=OneWay}" Tone="{x:Bind StateTone, Mode=OneWay}" IsTabStop="{x:Bind HasDiagnostics, Mode=OneWay}" Click="VideoStatus_Click" HorizontalAlignment="Center" Margin="6,0" AutomationProperties.Name="{x:Bind StateAccessibleName, Mode=OneWay}" />
+       <CheckBox Grid.Column="2" Tag="enabled" IsChecked="{x:Bind Enabled, Mode=OneWay}" Click="VideoOption_Click" Style="{StaticResource MeowFilm.Switch}" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.Name="{x:Bind EnabledAccessibleName, Mode=OneWay}" />
+       <CheckBox Grid.Column="3" Tag="home" IsChecked="{x:Bind HomeVisible, Mode=OneWay}" Click="VideoOption_Click" Style="{StaticResource MeowFilm.ManagementCheck}" Padding="0" MinHeight="0" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.Name="{x:Bind HomeAccessibleName, Mode=OneWay}" />
+       <CheckBox Grid.Column="4" Tag="search" IsChecked="{x:Bind SearchEnabled, Mode=OneWay}" Click="VideoOption_Click" Style="{StaticResource MeowFilm.ManagementCheck}" Padding="0" MinHeight="0" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.Name="{x:Bind SearchAccessibleName, Mode=OneWay}" />
+       <StackPanel Grid.Column="5" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="6,0">
+        <Button Content="检测" Style="{StaticResource MeowFilm.ManagementRowButton}" Padding="8,0" IsEnabled="{x:Bind CanDetect, Mode=OneWay}" Click="DetectVideo_Click" AutomationProperties.Name="{x:Bind DetectAccessibleName, Mode=OneWay}" />
+        <Button Content="删除" Style="{StaticResource MeowFilm.ManagementRowButton.Danger}" Padding="8,0" Click="DeleteVideo_Click" AutomationProperties.Name="{x:Bind DeleteAccessibleName, Mode=OneWay}" />
+        <Button Content="···" Style="{StaticResource MeowFilm.ManagementRowButton}" Padding="8,0" AutomationProperties.Name="{x:Bind MoreAccessibleName, Mode=OneWay}">
+         <Button.Flyout>
+          <MenuFlyout Placement="BottomEdgeAlignedLeft">
+           <ToggleMenuFlyoutItem Text="设置聚合图片" Tag="{x:Bind Source.Key, Mode=OneWay}" IsChecked="{x:Bind AggregateImages, Mode=OneWay}" Click="VideoAggregate_Click" />
+          </MenuFlyout>
+         </Button.Flyout>
+        </Button>
+       </StackPanel>
+      </Grid>
+     </DataTemplate>
+    </desktop:ManagementList.RowTemplate>
+   </desktop:ManagementList>
   </Grid>
  </Grid>
 </UserControl>

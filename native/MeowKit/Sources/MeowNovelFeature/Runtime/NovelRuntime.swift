@@ -15,6 +15,9 @@ public actor NovelRuntime {
     private var closed = false
     public init(connection: @escaping @Sendable () async throws -> RuntimeHTTPClient) { self.connection = connection }
     public func hasActiveCalls() -> Bool { !activeCalls.isEmpty }
+    public func events(sessionID: UUID) async throws -> RuntimeHTTPEvents {
+        try await connection().events(moduleID: "source", sessionID: sessionID)
+    }
     public func setActivityHandler(_ handler: (@Sendable (Bool) -> Void)?) {
         activityHandler = handler; handler?(!activeCalls.isEmpty)
     }
@@ -27,7 +30,7 @@ public actor NovelRuntime {
             if closed, !references.contains(reference) { throw NovelError.closed }
         }
         guard !closed || releasing else { throw NovelError.closed }
-        try Task.checkCancellation()
+        if !releasing { try Task.checkCancellation() }
         let id = UUID(), connection = connection
         let task = Task {
             let value = try await connection().call(module: .source, operation: operation, parameters: parameters,
@@ -50,10 +53,7 @@ public actor NovelRuntime {
             if releasing, !closed, let reference { releases[reference] = nil }
             if activeCalls.remove(id) != nil, activeCalls.isEmpty { activityHandler?(false) }
         }
-        let value = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
-        if operation == "library.image" || releasing { return value }
-        try Task.checkCancellation()
-        guard !closed else { throw NovelError.closed }
+        let value = try await task.value
         return value
     }
     public func image(_ reference: String) async throws -> Data {
@@ -61,9 +61,7 @@ public actor NovelRuntime {
         let id = UUID(), connection = connection
         let task = Task { try await connection().readSourceImage(reference) }
         images[id] = task; defer { images[id] = nil }
-        let value = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
-        try Task.checkCancellation()
-        guard !closed else { throw NovelError.closed }
+        let value = try await task.value
         return value
     }
     public func close() async throws {
@@ -71,8 +69,6 @@ public actor NovelRuntime {
         closed = true
         let accepted = Array(pending.values), acceptedImages = Array(images.values)
         let task = Task {
-            for item in accepted where item.operation != "library.releaseImage" { item.task.cancel() }
-            for task in acceptedImages { task.cancel() }
             for item in accepted { _ = await item.task.result }
             for task in acceptedImages { _ = await task.result }
             var failed = false
@@ -128,9 +124,6 @@ public struct NovelChapterResponse: Sendable {
 public struct NovelSourceClient: Sendable {
     public let runtime: NovelRuntime
     public init(runtime: NovelRuntime) { self.runtime = runtime }
-    public func list() async throws -> [NovelSource] {
-        try await runtime.call("library.list", .object([:]))["sources"].decoding([NovelSource].self)
-    }
     public func invoke(_ source: NovelSource, action: String, payload: RuntimeValue = .object([:])) async throws -> RuntimeValue {
         guard source.enabled else { throw NovelError.noSource }
         return try await runtime.call("library.invoke", .object(["installationId": .string(source.id),
@@ -195,105 +188,22 @@ public struct NovelSourceClient: Sendable {
         if let chapter { fields["chapter"] = chapter.wire; fields["chapterUrl"] = .string(chapter.chapterUrl) }
         return .object(fields)
     }
-    public func definition(_ source: NovelSource) async throws -> (source: NovelSource, definition: String) {
-        let result = try await runtime.call("library.get", .object(["installationId": .string(source.id)]))
-        guard let definition = result["definition"].string else { throw NovelError.invalidResponse }
-        return (try result["source"].decoding(NovelSource.self), definition)
-    }
-    public func importSources(text: String? = nil, url: String? = nil, fileName: String? = nil) async throws -> NovelImportReceipt {
-        var fields = RuntimeObject()
-        if let text { fields["text"] = .string(text) }; if let url { fields["url"] = .string(url) }
-        if let fileName { fields["fileName"] = .string(fileName) }
-        return try await runtime.call("library.import", .object(fields), timeout: .unlimited).decoding(NovelImportReceipt.self)
-    }
-    public func previewImport(text: String? = nil, url: String? = nil, fileName: String? = nil) async throws -> NovelSourceImportPreview {
-        var fields = RuntimeObject()
-        if let text { fields["text"] = .string(text) }; if let url { fields["url"] = .string(url) }
-        if let fileName { fields["fileName"] = .string(fileName) }
-        return try await runtime.call("library.previewImport", .object(fields), timeout: .unlimited).decoding(NovelSourceImportPreview.self)
-    }
-    public func save(_ source: NovelSource, definition: String) async throws -> NovelSource {
-        let receipt = try await runtime.call("library.save", .object(["installationId": .string(source.id),
-            "expectedRevision": .number(Double(source.revision)), "definition": .string(definition)]))
-        return try receipt["source"].decoding(NovelSource.self)
-    }
-    public func update(_ source: NovelSource, patch: RuntimeObject) async throws {
-        _ = try await runtime.call("library.update", .object(["installationId": .string(source.id),
-            "expectedRevision": .number(Double(source.revision)), "patch": .object(patch)]))
-    }
-    public func remove(_ source: NovelSource) async throws {
-        _ = try await runtime.call("library.remove", .object(["installationId": .string(source.id),
-            "expectedRevision": .number(Double(source.revision))]))
-    }
-    public func export(_ sources: [NovelSource]) async throws -> String {
-        let value = try await runtime.call("library.export", .object(["installationIds": .array(sources.map { .string($0.id) })]))
-        guard let text = value["text"].string else { throw NovelError.invalidResponse }; return text
-    }
     public func readImage(source: NovelSource, book: NovelBook, url: String, kind: String) async throws -> Data {
         let receipt = try await runtime.call("library.image", .object(["installationId": .string(source.id),
             "revision": .number(Double(source.revision)), "url": .string(url), "bookUrl": .string(book.bookUrl), "kind": .string(kind)]), preservingAcceptedReceipt: true)
         guard let reference = receipt["reference"].string else { throw NovelError.invalidResponse }
+        var release: Task<RuntimeValue, Error>?
         let result: Result<Data, Error>
-        do { try Task.checkCancellation(); result = .success(try await runtime.image(reference)) }
-        catch { result = .failure(error) }
-        // Release is accepted work, not a child of the cancelled page. Its
-        // receipt is checked and drained; a failure cannot be reported as success.
         do {
-            let releaseReceipt = try await Task { try await runtime.call("library.releaseImage", .object(["reference": .string(reference)])) }.value
-            guard releaseReceipt["released"] == .bool(true) else { throw NovelError.invalidResponse }
+            defer { release = Task { try await runtime.call("library.releaseImage", .object(["reference": .string(reference)])) } }
+            do { result = .success(try await runtime.image(reference)) }
+            catch { result = .failure(error) }
+        }
+        do {
+            let receipt = try await release!.value
+            guard receipt["released"] == .bool(true) else { throw NovelError.invalidResponse }
         } catch { throw NovelError.imageReleaseFailed }
-        try Task.checkCancellation()
         return try result.get()
-    }
-    public func exportAllDefinitions() async throws -> [ExportedNovelSourceItem] {
-        let current = try await list()
-        var exported: [ExportedNovelSourceItem] = []
-        for s in current {
-            try Task.checkCancellation()
-            guard let (detail, defText) = try? await definition(s) else { continue }
-            exported.append(ExportedNovelSourceItem(
-                installationId: detail.installationId,
-                name: detail.name,
-                sourceUrl: detail.sourceUrl,
-                group: detail.group,
-                order: detail.order,
-                enabled: detail.enabled,
-                enabledExplore: detail.enabledExplore,
-                protocol: detail.protocol,
-                definition: defText
-            ))
-        }
-        return exported
-    }
-    public func replaceAllDefinitions(_ items: [ExportedNovelSourceItem]) async throws {
-        let existing = try await list()
-        for src in existing {
-            try Task.checkCancellation()
-            try? await remove(src)
-        }
-        var seenUrls = Set<String>()
-        for (idx, item) in items.enumerated() {
-            try Task.checkCancellation()
-            let defTrimmed = item.definition.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !defTrimmed.isEmpty else { continue }
-            if !item.sourceUrl.isEmpty, !seenUrls.insert(item.sourceUrl).inserted {
-                continue
-            }
-            guard let receipt = try? await importSources(text: defTrimmed, fileName: "meowfilm-settings.json"),
-                  let imported = receipt.sources.first else {
-                continue
-            }
-            var patch: RuntimeObject = [:]
-            if !item.name.isEmpty, item.name != imported.name { patch["name"] = .string(item.name) }
-            if item.group != imported.group { patch["group"] = .string(item.group) }
-            let targetOrder = item.order.isFinite ? item.order : Double(idx)
-            if targetOrder != imported.order { patch["order"] = .number(targetOrder) }
-            if item.enabled != imported.enabled { patch["enabled"] = .bool(item.enabled) }
-            if item.enabledExplore != imported.enabledExplore { patch["enabledExplore"] = .bool(item.enabledExplore) }
-            if !patch.isEmpty {
-                try? await update(imported, patch: patch)
-            }
-        }
     }
     public func exportCookies() async -> RuntimeValue {
         do {
@@ -305,30 +215,5 @@ public struct NovelSourceClient: Sendable {
     public func replaceCookies(_ items: RuntimeValue) async {
         guard case .array = items else { return }
         _ = try? await runtime.call("library.replaceCookies", .object(["items": items]))
-    }
-}
-
-public struct ExportedNovelSourceItem: Sendable {
-    public let installationId: String
-    public let name: String
-    public let sourceUrl: String
-    public let group: String
-    public let order: Double
-    public let enabled: Bool
-    public let enabledExplore: Bool
-    public let `protocol`: String
-    public let definition: String
-
-    public init(installationId: String, name: String, sourceUrl: String, group: String,
-                order: Double, enabled: Bool, enabledExplore: Bool, protocol proto: String, definition: String) {
-        self.installationId = installationId
-        self.name = name
-        self.sourceUrl = sourceUrl
-        self.group = group
-        self.order = order
-        self.enabled = enabled
-        self.enabledExplore = enabledExplore
-        self.protocol = proto
-        self.definition = definition
     }
 }

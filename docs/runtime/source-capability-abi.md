@@ -58,7 +58,7 @@ guest 只得到能力调用结果，不得到 Node socket、`fetch` 实现、Coo
 
 ## 平台实现
 
-通用 Node 主控的 `createNodeSourceCapabilities` 负责异步 HTTP、Cookie、作用域存储和虚拟路由等 I/O/profile 所有权；不承担编码或加解密同步计算。`encoding.*`、`crypto.*` 由 source core 在实例所属 native 线程执行，不为这些计算往返 Node 主线程。独立 owner 未注入 `web` 时返回 `CAPABILITY_UNAVAILABLE`；source 模块默认注入可取消的 `web.pending/respond` broker，由平台实际呈现。自定义 storage 必须同时实现 get/set/delete 和 `releaseProfiles`，不能把未清理状态当作成功。持久仓库另使用 profile snapshot/restore 与接受写入回调恢复私有状态，不向源开放 CatNode 私有卷；RPC、Cookie 回传格式和受信二进制图片见[书源仓库](source-library.md)。
+通用 Node 主控的 `createNodeSourceCapabilities` 负责异步 HTTP、Cookie、作用域存储和虚拟路由等 I/O/profile 所有权；不承担编码或加解密同步计算。`encoding.*`、`crypto.*` 由 source core 在实例所属 native 线程执行，不为这些计算往返 Node 主线程。独立 owner 未注入 `web` 时返回 `CAPABILITY_UNAVAILABLE`；source 模块默认注入通过 `/v1/source/events/{sessionId}` SSE 发布请求并经 `web.respond`／`web.cancel` 回传的可取消 Web broker，由平台实际呈现。自定义 storage 必须同时实现 get/set/delete 和 `releaseProfiles`，不能把未清理状态当作成功。持久仓库另使用 profile snapshot/restore 与接受写入回调恢复私有状态，不向源开放 CatNode 私有卷；RPC、Cookie 回传格式和受信二进制图片见[书源仓库](source-library.md)。
 
 `web.interact` 的 request 由 owner 注入权威 `cookies:[{name,value,domain,hostOnly,path,secure,httpOnly,sameSite,expires}]`，仅含当前源 HTTP profile 未过期 Cookie；显式 Cookie header 只合并到临时种子，不提前持久化。平台使用 cookies 初始化隔离 Web store，不从 header 扩大作用域。结果封套为 `{value,url,headers,cookieChanges?:[{url,setCookie}]}`；普通附加成员不改变解封或 Cookie 处理，只消费 value/url/headers 和各项 url/setCookie；每条变化按自身 HTTP(S) origin 处理，与响应 headers 的 Set-Cookie 合为一次可回滚持久化事务，受取消及 generation fence 约束，再仅返回 value。sameSite 为 null／Lax／Strict／None，expires 为 null／Unix 毫秒；不再回填旧持久 Cookie 缺失的 httpOnly／sameSite。参数顺序、标量类型、前缀与删除规则见[Web ABI 有据表](source-library.md#已核实的-web-helper-abi)。
 

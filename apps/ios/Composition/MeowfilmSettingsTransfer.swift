@@ -29,7 +29,7 @@ enum MeowfilmSettingsTransferError: LocalizedError {
 }
 
 /// Cross-domain plaintext settings export and tolerant partial-consumption import (`meowfilm.settings` v1).
-/// Only external JSON files use `JSONSerialization`; all persistence goes through typed native/runtime owners.
+/// External documents retain exact JSON values; persistence uses typed native/runtime owners.
 @MainActor
 final class MeowfilmSettingsTransfer: ObservableObject {
     private static let musicThreePlatforms: [String] = ["wy", "tx", "kg"]
@@ -51,10 +51,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         defer { isBusy = false }
 
         let root = try await buildExportDocument(assembly: assembly, resources: resources)
-        return try JSONSerialization.data(
-            withJSONObject: root,
-            options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        )
+        return try JSONObject.encode(root)
     }
 
     func importData(_ rawData: Data) async throws {
@@ -62,7 +59,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         guard let assembly, !assembly.closed, let resources = assembly.resources else {
             throw MeowfilmSettingsTransferError.unavailable
         }
-        guard let root = try? MeowJSON.JSONObject.decode(rawData) else {
+        guard let root = try JSONObject.decodeValue(rawData) as? JSONObject.Fields else {
             throw MeowfilmSettingsTransferError.invalidFile
         }
 
@@ -96,36 +93,30 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         let volumes = assembly.volumeStore.exportedVolumes()
         let playerPrefs = assembly.playerPreferences.preferences
 
-        let homeSelection = try? await resources.homeCatalogService.homeSourceSelection()
-        let catalogPlatform = homeSelection?.selected.rawValue ?? "wy"
+        let homeSelection = try await resources.homeCatalogService.homeSourceSelection()
+        let catalogPlatform = homeSelection.selected.rawValue
 
         let tmdb = try await resources.filmMetadata.settings()
         let douban = try await resources.filmDoubanSettings.settings()
         let filmPrefs = try await resources.filmSettings.exportPreferencesRecord()
-        try? await resources.filmRules.initialize()
-        let filmRules = (try? await resources.filmRules.savedSnapshot()) ?? FilmRuleSet()
+        try await resources.filmRules.initialize()
+        let filmRules = try await resources.filmRules.savedSnapshot()
         let (catSettings, videoSources) = try await resources.filmSourceSettings.exportSettings()
         let panAccounts = try await resources.filmSettings.exportPanAccountRecords()
 
         let musicAccounts = try await resources.accountTransfers.exportTransferEntries()
-        let playbackState = (try? await resources.queueService.state()) ?? MusicPlaybackState()
-        let metadataPrefs = try? await resources.sourceResolutionService.metadataPreferences()
-        let feedbackSettings = try? await resources.queueService.playbackFeedbackSettings()
-        let autoSyncPrefs = try? await resources.collectionService.automaticLibrarySyncPreferences()
+        let playbackState = try await resources.queueService.state()
+        let metadataPrefs = try await resources.sourceResolutionService.metadataPreferences()
+        let feedbackSettings = try await resources.queueService.playbackFeedbackSettings()
+        let autoSyncPrefs = try await resources.collectionService.automaticLibrarySyncPreferences()
         let searchPrefs = assembly.music?.searchPreferences.preferences ?? MusicSearchPreferences()
-        let musicScripts = await exportMusicNetworkScripts(resources: resources)
+        let musicScripts = try await exportMusicNetworkScripts(resources: resources)
 
-        let novelSnapshot = (try? await resources.novelLibrary.snapshot()) ?? NovelLibrarySnapshot()
+        let novelSnapshot = try await resources.novelLibrary.snapshot()
         let novelClient = NovelSourceClient(runtime: resources.novelRuntime)
-        let novelSources = (try? await novelClient.exportAllDefinitions()) ?? []
+        let novelSources = try await resources.novelSources.exportAllDefinitions()
         let novelCookiesValue = await novelClient.exportCookies()
-        let novelCookiesJSON: [Any]
-        if let encoded = try? RuntimeJSON.encode(novelCookiesValue),
-           let arr = (try? JSONSerialization.jsonObject(with: encoded)) as? [Any] {
-            novelCookiesJSON = arr
-        } else {
-            novelCookiesJSON = []
-        }
+        let novelCookiesJSON = try JSONObject.decodeValue(RuntimeJSON.encode(novelCookiesValue))
 
         let catMappings: [[String: Any]] = catSettings.mappings.map { m in
             ["provider": m.provider, "aliases": m.aliases]
@@ -188,25 +179,25 @@ final class MeowfilmSettingsTransfer: ObservableObject {
             if !creds.isEmpty { panAccountsObj[acc.provider] = creds }
         }
 
-        let musicAccountsJSON = try JSONSerialization.jsonObject(with: MusicAccountTransfer.encode(musicAccounts))
+        let musicAccountsJSON = try JSONObject.decodeValue(MusicAccountTransfer.encode(musicAccounts))
 
         let feedbackEnabled = MusicAccountPlatform.allCases.compactMap { plat -> String? in
-            feedbackSettings?.platforms[plat]?.enabled == true ? plat.rawValue : nil
+            feedbackSettings.platforms[plat]?.enabled == true ? plat.rawValue : nil
         }
 
         var musicSyncObj: [String: Any] = [:]
         for plat in MusicAccountPlatform.allCases {
-            let sel = autoSyncPrefs?.selections.first { $0.platform == plat }
+            let sel = autoSyncPrefs.selections.first { $0.platform == plat }
             musicSyncObj[plat.rawValue] = [
                 "favorites": sel?.favorites ?? false,
                 "playlists": sel?.playlists ?? false,
             ]
         }
 
-        let metaOrder = metadataPrefs?.platforms.map(\.rawValue) ?? Self.musicFivePlatforms
+        let metaOrder = metadataPrefs.platforms.map(\.rawValue)
         let metaEnabled = metaOrder.filter { raw in
             guard let p = MusicPublicBrowsePlatform(rawValue: raw) else { return false }
-            return metadataPrefs?.enabledPlatforms.contains(p) ?? true
+            return metadataPrefs.enabledPlatforms.contains(p)
         }
 
         func searchKindJSON(_ kind: MusicSearchPreferences.Kind) -> [String: Any] {
@@ -223,7 +214,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
 
         let novelReading = novelSnapshot.settings
         let readingMode = novelReading.mode == .instant ? "none" : novelReading.mode.rawValue
-        let bgImageBase64 = novelReading.backgroundImage?.base64EncodedString() ?? ""
+        let bgImageBase64: Any = novelReading.backgroundImage?.base64EncodedString() as Any? ?? NSNull()
         let novelRulesJSON: [[String: Any]] = novelSnapshot.rules.map { r in
             [
                 "id": r.id,
@@ -232,7 +223,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
                 "pattern": r.pattern,
                 "replacement": r.replacement,
                 "isRegex": r.isRegex,
-                "enabled": r.isEnabled,
+                "isEnabled": r.isEnabled,
                 "scopeTitle": r.scopeTitle,
                 "scopeContent": r.scopeContent,
                 "scope": r.scope,
@@ -241,24 +232,17 @@ final class MeowfilmSettingsTransfer: ObservableObject {
                 "timeoutMillisecond": r.timeoutMillisecond,
             ]
         }
-        let novelSourcesJSON: [[String: Any]] = novelSources.map { s in
-            let defObj: Any
-            if let defData = s.definition.data(using: .utf8),
-               let parsed = try? JSONSerialization.jsonObject(with: defData) {
-                defObj = parsed
-            } else {
-                defObj = s.definition
-            }
-            return [
-                "installationId": s.installationId,
-                "name": s.name,
-                "sourceUrl": s.sourceUrl,
-                "group": s.group,
-                "order": Int64(s.order.rounded()),
-                "enabled": s.enabled,
-                "enabledExplore": s.enabledExplore,
-                "protocol": s.protocol,
-                "definition": defObj,
+        let novelSourcesJSON: [[String: Any]] = try novelSources.map { source in
+            [
+                "installationId": source.installationId,
+                "name": source.name,
+                "sourceUrl": source.sourceUrl,
+                "group": source.group,
+                "order": source.order,
+                "enabled": source.enabled,
+                "enabledExplore": source.enabledExplore,
+                "protocol": source.protocolName,
+                "definition": try JSONObject.decodeValue(Data(source.definition.utf8)),
             ]
         }
 
@@ -401,13 +385,13 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         ]
     }
 
-    private func exportMusicNetworkScripts(resources: MeowfilmResources) async -> [[String: Any]] {
+    private func exportMusicNetworkScripts(resources: MeowfilmResources) async throws -> [[String: Any]] {
         var result: [[String: Any]] = []
-        guard let list = try? await resources.musicScripts.scriptSources() else { return result }
+        let list = try await resources.musicScripts.scriptSources()
         for item in list {
             guard case .network = item.origin else { continue }
-            guard let detail = try? await resources.musicScripts.scriptSourceDetail(item.id),
-                  let url = detail.networkURL, !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            let detail = try await resources.musicScripts.scriptSourceDetail(item.id)
+            guard let url = detail.networkURL, !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 continue
             }
             result.append([
@@ -421,14 +405,14 @@ final class MeowfilmSettingsTransfer: ObservableObject {
 
     // MARK: - Import (Tolerant Partial Consumption)
 
-    private func applyImportRoot(_ root: [String: Any], assembly: MeowfilmAssembly, resources: MeowfilmResources) async throws {
+    private func applyImportRoot(_ root: JSONObject.Fields, assembly: MeowfilmAssembly, resources: MeowfilmResources) async throws {
         var filmTouched = false
 
         let generalBlock = Self.dict(root["general"])
         let iosBlock = Self.dict(root["ios"])
 
         if generalBlock != nil || iosBlock != nil {
-            await applyGeneralAndIOSBlocks(general: generalBlock, ios: iosBlock, assembly: assembly)
+            try await applyGeneralAndIOSBlocks(general: generalBlock, ios: iosBlock, assembly: assembly)
         }
 
         if let panBlock = Self.dict(root["pan"]), let accountsObj = Self.dict(panBlock["accounts"]) {
@@ -437,7 +421,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         }
 
         if let filmBlock = Self.dict(root["film"]) {
-            await applyFilmBlock(filmBlock, assembly: assembly, resources: resources)
+            try await applyFilmBlock(filmBlock, assembly: assembly, resources: resources)
             filmTouched = true
         }
 
@@ -450,15 +434,15 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         }
 
         if let novelBlock = Self.dict(root["novel"]) {
-            await applyNovelBlock(novelBlock, assembly: assembly, resources: resources)
+            try await applyNovelBlock(novelBlock, assembly: assembly, resources: resources)
         }
     }
 
     private func applyGeneralAndIOSBlocks(
-        general: [String: Any]?,
-        ios: [String: Any]?,
+        general: JSONObject.Fields?,
+        ios: JSONObject.Fields?,
         assembly: MeowfilmAssembly
-    ) async {
+    ) async throws {
         let appObj = general.flatMap { Self.dict($0["musicAppearance"]) }
         let extrasObj = ios.flatMap { Self.dict($0["musicAppearanceExtras"]) }
         if appObj != nil || extrasObj != nil {
@@ -481,23 +465,18 @@ final class MeowfilmSettingsTransfer: ObservableObject {
             }
         }
 
-        if let rawLimit = general?["imageCacheLimitMb"] as? NSNumber,
-           CFGetTypeID(rawLimit) != CFBooleanGetTypeID() {
-            let d = rawLimit.doubleValue
-            if d.isFinite,
-               d.rounded(.towardZero) == d,
-               d >= 0,
-               d <= Double(AppCachePreferencesStore.maximumLimitMegabytes) {
-                try? await assembly.cachePreferences.saveImageCacheLimitMb(Int(d))
-            }
+        if let limit = Self.int(general?["imageCacheLimitMb"]),
+           (0...AppCachePreferencesStore.maximumLimitMegabytes).contains(limit) {
+            try await assembly.cachePreferences.saveImageCacheLimitMb(limit)
         }
 
         if let catStr = general.flatMap({ Self.str($0["musicCatalogSource"]) }),
            ["wy", "kg"].contains(catStr),
            let plat = MusicPublicBrowsePlatform(rawValue: catStr),
            let service = assembly.resources?.homeCatalogService {
-            if let cur = try? await service.homeSourceSelection(), cur.selected != plat {
-                _ = try? await service.selectHomeSource(plat, ifRevision: cur.revision)
+            let cur = try await service.homeSourceSelection()
+            if cur.selected != plat {
+                _ = try await service.selectHomeSource(plat, ifRevision: cur.revision)
             }
         }
 
@@ -562,7 +541,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         }
     }
 
-    private func applyPanAccounts(_ accountsObj: [String: Any], resources: MeowfilmResources) async {
+    private func applyPanAccounts(_ accountsObj: JSONObject.Fields, resources: MeowfilmResources) async {
         var map: [String: ExportedPanAccountRecord?] = [:]
         for provider in ["baidu", "quark", "uc", "tianyi", "yidong"] {
             guard let creds = Self.dict(accountsObj[provider]) else {
@@ -588,7 +567,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         await resources.filmSettings.replaceImportedPanAccounts(map)
     }
 
-    private func applyFilmBlock(_ block: [String: Any], assembly: MeowfilmAssembly, resources: MeowfilmResources) async {
+    private func applyFilmBlock(_ block: JSONObject.Fields, assembly: MeowfilmAssembly, resources: MeowfilmResources) async throws {
         if let tmdbObj = Self.dict(block["tmdb"]) {
             var patch: RuntimeObject = [:]
             for key in ["apiBase", "imageBase", "apiKey", "accessToken", "language", "region", "includeAdult"] {
@@ -599,7 +578,8 @@ final class MeowfilmSettingsTransfer: ObservableObject {
                 guard let rv else { continue }
                 patch[key] = rv
             }
-            if !patch.isEmpty, (try? await resources.filmMetadata.updateSettings(patch)) != nil {
+            if !patch.isEmpty {
+                _ = try await resources.filmMetadata.updateSettings(patch)
                 assembly.filmSearch?.metadataSettingsChanged()
             }
         }
@@ -611,12 +591,12 @@ final class MeowfilmSettingsTransfer: ObservableObject {
                 patch[key] = .string(s)
             }
             if !patch.isEmpty {
-                _ = try? await resources.filmDoubanSettings.updateSettings(patch)
+                _ = try await resources.filmDoubanSettings.updateSettings(patch)
             }
         }
 
         if let prefsObj = Self.dict(block["preferences"]) {
-            try? await resources.filmSettings.saveImportedPreferences(
+            try await resources.filmSettings.saveImportedPreferences(
                 ruleOrder: Self.strArray(prefsObj["ruleOrder"]),
                 panOrder: Self.strArray(prefsObj["panOrder"]),
                 keywords: Self.strArray(prefsObj["keywords"]),
@@ -627,8 +607,8 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         }
 
         if let rulesObj = Self.dict(block["rules"]) {
-            try? await resources.filmRules.initialize()
-            let current = (try? await resources.filmRules.savedSnapshot()) ?? FilmRuleSet()
+            try await resources.filmRules.initialize()
+            let current = try await resources.filmRules.savedSnapshot()
             let next = FilmRuleSet(
                 episodeCleanRegexRules: Self.strArray(rulesObj["episodeCleanRegexRules"]) ?? current.episodeCleanRegexRules,
                 episodeRules: Self.parseMatchRules(rulesObj["episodeRules"]) ?? current.episodeRules,
@@ -636,7 +616,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
                 aggregateRegexRules: Self.strArray(rulesObj["aggregateRegexRules"]) ?? current.aggregateRegexRules,
                 seasonRules: Self.parseMatchRules(rulesObj["seasonRules"]) ?? current.seasonRules
             )
-            _ = try? await resources.filmRules.save(next)
+            _ = try await resources.filmRules.save(next)
         }
 
         if let catObj = Self.dict(block["cat"]) {
@@ -669,7 +649,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
                     return ExportedFilmCatScript(installationId: id, name: name, sourceUrl: url, enabled: enabled, inputRevision: rev)
                 }
             }
-            try? await resources.filmSourceSettings.replaceImportedCatSettings(
+            try await resources.filmSourceSettings.replaceImportedCatSettings(
                 port: port,
                 providers: providers,
                 mappings: mappings,
@@ -729,7 +709,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
                 }
             }
 
-            try? await resources.filmSourceSettings.replaceImportedVideoSources(
+            try await resources.filmSourceSettings.replaceImportedVideoSources(
                 videos: videos,
                 deleted: deleted
             )
@@ -737,20 +717,21 @@ final class MeowfilmSettingsTransfer: ObservableObject {
     }
 
     private func applyMusicBlock(
-        _ block: [String: Any],
-        iosBlock: [String: Any]?,
+        _ block: JSONObject.Fields,
+        iosBlock: JSONObject.Fields?,
         assembly: MeowfilmAssembly,
         resources: MeowfilmResources
     ) async throws {
         if let accounts = block["accounts"] {
-            let data = try JSONSerialization.data(withJSONObject: accounts)
+            let data = try JSONObject.encode(accounts)
             let entries = try MusicAccountTransfer.decode(data)
             try await resources.accountTransfers.importOfflineTransferEntries(entries)
         }
 
         if let pbObj = Self.dict(block["playback"]) {
             let service = resources.queueService
-            if let current = try? await service.state() {
+            do {
+                let current = try await service.state()
                 let mode = Self.int(pbObj["mode"]).flatMap(MusicPlaybackMode.init(rawValue:))
                 let lyricsEnabled = Self.bool(pbObj["lyricsEnabled"])
                 let showTranslation = Self.bool(pbObj["showTranslation"])
@@ -794,12 +775,12 @@ final class MeowfilmSettingsTransfer: ObservableObject {
                 if let music = assembly.music {
                     await music.updateSettings(change)
                 } else {
-                    _ = try? await service.updateSettings(change)
+                    _ = try await service.updateSettings(change)
                 }
             }
 
-            if pbObj["metadataPlatforms"] != nil || pbObj["metadataEnabled"] != nil,
-               let curMeta = try? await resources.sourceResolutionService.metadataPreferences() {
+            if pbObj["metadataPlatforms"] != nil || pbObj["metadataEnabled"] != nil {
+                let curMeta = try await resources.sourceResolutionService.metadataPreferences()
                 let mOrder: [MusicPublicBrowsePlatform]? = Self.strArray(pbObj["metadataPlatforms"]).map { arr in
                     Self.normalizeSubset(arr, allowed: Self.musicFivePlatforms, appendMissing: true)
                         .compactMap(MusicPublicBrowsePlatform.init(rawValue:))
@@ -807,7 +788,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
                 let mEnabled: Set<MusicPublicBrowsePlatform>? = Self.strArray(pbObj["metadataEnabled"]).map { arr in
                     Set(arr.compactMap(MusicPublicBrowsePlatform.init(rawValue:)))
                 }
-                _ = try? await resources.sourceResolutionService.updateMetadataPreferences(MusicMetadataPreferencesChange(
+                _ = try await resources.sourceResolutionService.updateMetadataPreferences(MusicMetadataPreferencesChange(
                     ifRevision: curMeta.revision,
                     platforms: mOrder,
                     enabledPlatforms: mEnabled
@@ -839,10 +820,10 @@ final class MeowfilmSettingsTransfer: ObservableObject {
            let service = assembly.resources?.queueService {
             let targetSet = Set(fbEnabled.compactMap(MusicAccountPlatform.init(rawValue:)))
             for plat in MusicAccountPlatform.allCases {
-                guard let current = try? await service.playbackFeedbackSettings() else { break }
+                let current = try await service.playbackFeedbackSettings()
                 let desired = targetSet.contains(plat)
                 if current.platforms[plat]?.enabled == desired { continue }
-                _ = try? await service.setPlaybackFeedback(platform: plat, enabled: desired, expectedRevision: current.revision)
+                _ = try await service.setPlaybackFeedback(platform: plat, enabled: desired, expectedRevision: current.revision)
             }
         }
 
@@ -857,19 +838,19 @@ final class MeowfilmSettingsTransfer: ObservableObject {
                     selections.append(MusicLibrarySyncSelection(platform: plat, favorites: fav, playlists: pl))
                 }
             }
-            try? await service.replaceOfflineSyncPreferences(selections)
+            try await service.replaceOfflineSyncPreferences(selections)
         }
 
         if let scriptsArr = block["scripts"] as? [Any] {
-            await replaceMusicNetworkScripts(scriptsArr, resources: resources)
+            try await replaceMusicNetworkScripts(scriptsArr, resources: resources)
         }
     }
 
-    private func replaceMusicNetworkScripts(_ scriptsArr: [Any], resources: MeowfilmResources) async {
-        guard let existing = try? await resources.musicScripts.scriptSources() else { return }
+    private func replaceMusicNetworkScripts(_ scriptsArr: [Any], resources: MeowfilmResources) async throws {
+        let existing = try await resources.musicScripts.scriptSources()
         for item in existing {
             if Task.isCancelled { return }
-            try? await resources.musicScripts.removeScriptSource(item.id)
+            try await resources.musicScripts.removeScriptSource(item.id)
         }
         var seenUrls = Set<String>()
         for raw in scriptsArr {
@@ -886,18 +867,18 @@ final class MeowfilmSettingsTransfer: ObservableObject {
                 return t.isEmpty ? nil : t
             }
             let enabled = Self.bool(obj["enabled"]) ?? true
-            guard let downloaded = try? await resources.musicScripts.downloadScriptSource(from: url) else { continue }
+            let downloaded = try await resources.musicScripts.downloadScriptSource(from: url)
             if let desiredName, desiredName != downloaded.name {
-                _ = try? await resources.musicScripts.editScriptSource(downloaded.id, name: desiredName, networkURL: nil)
+                _ = try await resources.musicScripts.editScriptSource(downloaded.id, name: desiredName, networkURL: nil)
             }
             if enabled != downloaded.enabled {
-                _ = try? await resources.musicScripts.setScriptSourceEnabled(downloaded.id, enabled: enabled)
+                _ = try await resources.musicScripts.setScriptSourceEnabled(downloaded.id, enabled: enabled)
             }
         }
     }
 
-    private func applyNovelBlock(_ block: [String: Any], assembly: MeowfilmAssembly, resources: MeowfilmResources) async {
-        let currentSnap = (try? await resources.novelLibrary.snapshot()) ?? NovelLibrarySnapshot()
+    private func applyNovelBlock(_ block: JSONObject.Fields, assembly: MeowfilmAssembly, resources: MeowfilmResources) async throws {
+        let currentSnap = try await resources.novelLibrary.snapshot()
 
         if let readObj = Self.dict(block["reading"]) {
             let cur = currentSnap.settings
@@ -944,20 +925,22 @@ final class MeowfilmSettingsTransfer: ObservableObject {
             if let bg = Self.str(readObj["background"]), Self.isValidOptionalHexColor(bg) {
                 next.background = bg
             }
-            if let bgImg = Self.str(readObj["backgroundImage"]) {
-                if bgImg.isEmpty {
+            if let image = readObj["backgroundImage"] {
+                if image is NSNull {
                     next.backgroundImage = nil
-                } else if let decoded = Data(base64Encoded: bgImg) {
-                    next.backgroundImage = decoded
+                } else if let text = Self.str(image), let data = Data(base64Encoded: text) {
+                    next.backgroundImage = data.isEmpty ? nil : data
+                } else {
+                    throw MeowfilmSettingsTransferError.invalidFile
                 }
             }
             if let spd = Self.double(readObj["autoSpeed"]), (1.0...10.0).contains(spd) {
                 next.automaticSpeed = spd
             }
             if let novel = assembly.novel {
-                try? await novel.saveSettings(next)
+                try await novel.saveSettings(next)
             } else {
-                try? await resources.novelLibrary.saveSettings(next)
+                try await resources.novelLibrary.saveSettings(next)
             }
         }
 
@@ -981,7 +964,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
                 rule.pattern = pattern
                 rule.replacement = Self.str(obj["replacement"]) ?? ""
                 rule.isRegex = Self.bool(obj["isRegex"]) ?? true
-                rule.isEnabled = Self.bool(obj["enabled"]) ?? true
+                rule.isEnabled = Self.bool(obj["isEnabled"]) ?? true
                 rule.scopeTitle = Self.bool(obj["scopeTitle"]) ?? false
                 rule.scopeContent = Self.bool(obj["scopeContent"]) ?? true
                 rule.scope = Self.str(obj["scope"]) ?? ""
@@ -991,9 +974,9 @@ final class MeowfilmSettingsTransfer: ObservableObject {
                 parsedRules.append(rule)
             }
             if let novel = assembly.novel {
-                try? await novel.saveRules(parsedRules)
+                try await novel.saveRules(parsedRules)
             } else {
-                try? await resources.novelLibrary.saveRules(parsedRules)
+                try await resources.novelLibrary.saveRules(parsedRules)
             }
         }
 
@@ -1004,55 +987,59 @@ final class MeowfilmSettingsTransfer: ObservableObject {
             for (idx, raw) in sourcesArr.enumerated() {
                 guard let obj = Self.dict(raw), let defVal = obj["definition"] else { continue }
                 let defText: String
-                if let s = defVal as? String {
-                    defText = s
-                } else if JSONSerialization.isValidJSONObject(defVal),
-                          let bytes = try? JSONSerialization.data(withJSONObject: defVal),
-                          let s = String(data: bytes, encoding: .utf8) {
-                    defText = s
+                if let text = defVal as? String {
+                    defText = text
                 } else {
-                    defText = ""
+                    defText = String(decoding: try JSONObject.encode(defVal), as: UTF8.self)
                 }
                 guard !defText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
                 let id = Self.str(obj["installationId"]) ?? ""
                 let name = Self.str(obj["name"]) ?? ""
                 let url = Self.str(obj["sourceUrl"]) ?? ""
                 let grp = Self.str(obj["group"]) ?? ""
-                let ord = Self.double(obj["order"]) ?? Double(idx)
+                let ord: Double
+                if let rawOrder = obj["order"] {
+                    guard let number = rawOrder as? JSONNumber,
+                          let order = Double(number.literal), order.isFinite else {
+                        throw MeowfilmSettingsTransferError.invalidFile
+                    }
+                    ord = order
+                } else {
+                    ord = Double(idx)
+                }
                 let en = Self.bool(obj["enabled"]) ?? true
                 let exp = Self.bool(obj["enabledExplore"]) ?? true
                 let proto = Self.str(obj["protocol"]) ?? ""
                 items.append(ExportedNovelSourceItem(
                     installationId: id,
+                    revision: 1,
                     name: name,
                     sourceUrl: url,
                     group: grp,
                     order: ord,
                     enabled: en,
                     enabledExplore: exp,
-                    protocol: proto,
+                    protocolName: proto,
                     definition: defText
                 ))
             }
-            try? await novelClient.replaceAllDefinitions(items)
+            try await resources.novelSources.replaceAllDefinitions(items)
         }
 
-        if let cookiesArr = block["cookies"] as? [Any],
-           JSONSerialization.isValidJSONObject(cookiesArr),
-           let encoded = try? JSONSerialization.data(withJSONObject: cookiesArr),
-           let runtimeItems = try? RuntimeJSON.decode(encoded) {
+        if let cookiesArr = block["cookies"] as? [Any] {
+            let runtimeItems = try RuntimeJSON.decode(JSONObject.encode(cookiesArr))
             await novelClient.replaceCookies(runtimeItems)
         }
 
         if let novel = assembly.novel {
-            try? await novel.reloadLocal()
-            try? await novel.refreshSources()
+            try await novel.reloadLocal()
+            try await novel.refreshSources()
         }
     }
 
     // MARK: - Tolerant JSON Helpers
 
-    private static func parseSearchKind(_ obj: [String: Any], fallback: MusicSearchPreferences.Kind) -> MusicSearchPreferences.Kind {
+    private static func parseSearchKind(_ obj: JSONObject.Fields, fallback: MusicSearchPreferences.Kind) -> MusicSearchPreferences.Kind {
         let platforms: [MusicPublicBrowsePlatform]
         if let enArr = strArray(obj["enabled"]) {
             platforms = normalizeSubset(enArr, allowed: musicFivePlatforms, appendMissing: false)
@@ -1097,35 +1084,29 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         text.isEmpty || (text.count == 7 && text.first == "#" && UInt64(text.dropFirst(), radix: 16) != nil)
     }
 
-    private static func dict(_ raw: Any?) -> [String: Any]? { raw as? [String: Any] }
+    private static func dict(_ raw: Any?) -> JSONObject.Fields? { raw as? JSONObject.Fields }
     private static func str(_ raw: Any?) -> String? { raw as? String }
     private static func bool(_ raw: Any?) -> Bool? {
         guard let num = raw as? NSNumber, CFGetTypeID(num) == CFBooleanGetTypeID() else { return nil }
         return num.boolValue
     }
     private static func int(_ raw: Any?) -> Int? {
-        guard let num = raw as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() else { return nil }
-        let d = num.doubleValue
-        guard d.isFinite, d.rounded(.towardZero) == d, d >= Double(Int.min), d <= Double(Int.max) else { return nil }
-        return Int(d)
+        guard let value = double(raw), value.rounded(.towardZero) == value else { return nil }
+        return Int(exactly: value)
     }
     private static func int64(_ raw: Any?) -> Int64? {
-        guard let num = raw as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() else { return nil }
-        let d = num.doubleValue
-        guard d.isFinite, d.rounded(.towardZero) == d, d >= -9_007_199_254_740_991, d <= 9_007_199_254_740_991 else { return nil }
-        return Int64(d)
+        guard let value = double(raw), abs(value) <= 9_007_199_254_740_991 else { return nil }
+        return Int64(exactly: value)
     }
     private static func double(_ raw: Any?) -> Double? {
-        guard let num = raw as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() else { return nil }
-        let d = num.doubleValue
-        return d.isFinite ? d : nil
+        (raw as? JSONNumber)?.exactDouble
     }
     private static func strArray(_ raw: Any?) -> [String]? {
         guard let arr = raw as? [Any] else { return nil }
         return arr.compactMap { $0 as? String }
     }
     private static func strDict(_ raw: Any?) -> [String: String] {
-        guard let obj = raw as? [String: Any] else { return [:] }
+        guard let obj = raw as? JSONObject.Fields else { return [:] }
         var out: [String: String] = [:]
         for (k, v) in obj {
             if let s = v as? String { out[k] = s }

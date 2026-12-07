@@ -20,7 +20,7 @@ public sealed partial class NovelRuleEditor : UserControl
         Apply(rule);
     }
 
-    internal void ShowError(string message) => Notices.Show(this, message);
+    internal void ShowError(string message) => MeowFilm.Desktop.NoticeOutlet.Post(this, message);
 
     private void Copy_Click(object sender, RoutedEventArgs e)
     {

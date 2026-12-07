@@ -1,0 +1,134 @@
+#if os(iOS)
+import UIKit
+import Combine
+import MeowDebug
+import MeowUI
+
+@MainActor
+public final class NovelCategoryViewController: PosterCategoryViewController {
+    public var onSelectItem: ((NovelBook) -> Void)?
+    public let model: NovelCategoryModel
+    private let feature: NovelFeature
+    var renderedBooks: [NovelBook] = []
+
+    public init(model: NovelCategoryModel, feature: NovelFeature, themeProvider: any PageThemeProviding) {
+        self.model = model
+        self.feature = feature
+        super.init(
+            configuration: PosterCategoryConfiguration(
+                pageAccessibilityID: "novel.category.\(model.sectionID)",
+                collectionAccessibilityID: "novel.category.grid",
+                filterIdentifierPrefix: "novel.category",
+                moreButtonAccessibilityID: "novel.category.more",
+                loadingAccessibilityID: "novel.category.loading",
+                emptyText: "暂无书籍"
+            ),
+            themeProvider: themeProvider
+        )
+        pageTitle = model.title
+    }
+
+    public override func viewDidLoad() {
+        super.viewDidLoad()
+        observeDistinct(model.$books.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(model.$isLoading.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(model.$selectedOptionID.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(model.$error.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observe(feature.$error.dropFirst().map { _ in }.eraseToAnyPublisher(), whenVisible: true) { [weak self] in
+            self?.presentErrors()
+        }
+        render()
+    }
+
+    public override func pageDidBecomeVisible() {
+        model.loadIfNeeded()
+        render()
+        super.pageDidBecomeVisible()
+    }
+
+    public override func pageDidBecomeHidden() {
+        model.cancel()
+        super.pageDidBecomeHidden()
+    }
+
+    public override func pageDidBecomeInactive() {
+        model.cancel()
+        super.pageDidBecomeInactive()
+        let model = model
+        Task { await model.close() }
+    }
+
+    public override func didSelectCard(cardID: String, index: Int) {
+        let book: NovelBook?
+        if renderedBooks.indices.contains(index),
+           NovelHomeViewController.cardID(for: renderedBooks[index]) == cardID {
+            book = renderedBooks[index]
+        } else {
+            book = renderedBooks.first { NovelHomeViewController.cardID(for: $0) == cardID }
+        }
+        guard let book else { return }
+        onSelectItem?(book)
+    }
+
+    public override func didSelectFilter(rowID: String, value: String) {
+        clearErrorSource("novel.category")
+        model.selectOption(value)
+    }
+
+    public override func didRequestRefresh() {
+        clearErrorSource("novel.category")
+        model.refresh()
+    }
+
+    public override func didRequestLoadMore() {
+        clearErrorSource("novel.category")
+        model.loadMore()
+    }
+
+    private func render() {
+        guard isViewLoaded else { return }
+        renderedBooks = model.books
+        let filterRows: [PosterCategoryFilterRowModel] = if model.options.count > 1 {
+            [
+                PosterCategoryFilterRowModel(
+                    id: "category",
+                    title: "分类",
+                    selectedID: model.selectedOptionID,
+                    options: model.options.map { FilterTag(id: $0.id, title: $0.title) }
+                )
+            ]
+        } else {
+            []
+        }
+        let cards = renderedBooks.map { NovelHomeViewController.makePosterCard($0, feature: feature) }
+        applyCategoryState(
+            filterRows: filterRows,
+            cards: cards,
+            isLoading: model.isLoading,
+            hasMore: model.hasMore,
+            hasError: model.error != nil
+        )
+        presentErrors()
+    }
+
+    private func presentErrors() {
+        guard isPageVisible else { return }
+        let retry: (() -> Void)? = model.hasMore ? { [weak self] in self?.model.loadMore() } : nil
+        syncErrorSource(
+            "novel.category",
+            message: model.error,
+            token: model.error.map { AnyHashable($0) },
+            retry: retry
+        )
+        if let error = feature.error {
+            feature.error = nil
+            enqueueError(error)
+        }
+    }
+
+    deinit {
+        let model = model
+        Task { await model.close() }
+    }
+}
+#endif

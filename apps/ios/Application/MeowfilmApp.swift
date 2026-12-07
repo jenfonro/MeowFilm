@@ -70,7 +70,10 @@ final class MeowfilmAppDelegate: UIResponder, UIApplicationDelegate {
     }
 
     func requestUserDataReset() async throws {
-        try await launch.requestReset { [weak self] in _ = await self?.assembly?.shutdown() }
+        try await launch.requestReset { [self] in
+            if await assembly?.shutdown() != nil { throw MeowfilmUserDataReset.Failure.shutdown }
+            assembly = nil
+        }
     }
 
     func drainForDebugQuit() async -> String? {
@@ -109,7 +112,8 @@ final class MeowfilmSceneDelegate: UIResponder, UIWindowSceneDelegate {
         launchObservation = app.launch.$phase.receive(on: RunLoop.main).sink { [weak self, weak app] phase in
             guard let self, let app else { return }
             if phase == .ready, let assembly = app.readyAssembly() {
-                guard self.coordinator == nil else { return }
+                guard self.coordinator?.assembly !== assembly else { return }
+                self.coordinator?.detach()
                 let coordinator = MeowfilmCoordinator(window: window, assembly: assembly,
                     resetUserData: { [weak app] in
                         guard let app else { throw MeowfilmUserDataReset.Failure.request }
@@ -119,6 +123,7 @@ final class MeowfilmSceneDelegate: UIResponder, UIWindowSceneDelegate {
                 coordinator.start()
                 app.debugHost?.attach(window: window, coordinator: coordinator)
             } else {
+                self.coordinator?.detach()
                 self.coordinator = nil
                 window.rootViewController?.dismiss(animated: false)
                 window.rootViewController = MeowfilmLaunchViewController(phase: phase, retry: { [weak app] in

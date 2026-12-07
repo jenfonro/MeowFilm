@@ -21,7 +21,7 @@ public struct NovelLibrarySnapshot: Codable, Equatable, Sendable {
 }
 
 /// Books, memberships and reading positions share one native transaction owner.
-/// A position update touches one book and one progress row, never the whole shelf.
+/// A position update touches only its progress row.
 public actor NovelLibrary {
     private let database: SQLiteDatabase
     private var cachedRules: [NovelRule]?
@@ -77,9 +77,8 @@ public actor NovelLibrary {
         guard !book.installationId.isEmpty, !book.bookUrl.isEmpty else {
             throw NovelError.invalidInput("书籍数据无效")
         }
-        let record = Self.makeStorageRecord(book, identity: identity, onShelf: false)
         return try await database.transaction { db in
-            try NovelLibraryRepository.record(record, anchor: anchor, db)
+            try NovelLibraryRepository.record(book.id, anchor: anchor, db)
         }
     }
     public func saveSettings(_ settings: NovelReadingSettings) async throws {

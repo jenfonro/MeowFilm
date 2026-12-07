@@ -1,0 +1,180 @@
+import Foundation
+import Combine
+import MeowRuntime
+
+@MainActor
+public final class NovelCategoryModel: ObservableObject {
+    public let feature: NovelFeature
+    public let source: NovelSource
+    public let sectionID: String
+    public let title: String
+    public let options: [NovelDiscoveryItem]
+
+    @Published public private(set) var selectedOptionID: String
+    @Published public private(set) var books: [NovelBook] = []
+    @Published public private(set) var isLoading = false
+    @Published public private(set) var hasMore = true
+    @Published public private(set) var error: String?
+
+    private var page = 0
+    private var hasLoadedInitial = false
+    private var closed = false
+    private var task: Task<Void, Never>?
+    private var running: [UUID: Task<Void, Never>] = [:]
+    private var sourceObservation: AnyCancellable?
+
+    public init(
+        feature: NovelFeature,
+        source: NovelSource,
+        section: NovelHomeSection,
+        initialBooks: [NovelBook]? = nil
+    ) {
+        self.feature = feature
+        self.source = source
+        self.sectionID = section.id
+        self.title = section.title
+        self.options = section.options
+        self.selectedOptionID = section.options.first?.id ?? ""
+        if let initialBooks {
+            self.books = initialBooks
+            self.page = 1
+            self.hasLoadedInitial = true
+            self.hasMore = !initialBooks.isEmpty
+        }
+        sourceObservation = feature.$sources.dropFirst().sink { [weak self] sources in
+            self?.sourcesChanged(sources)
+        }
+    }
+
+    public var selectedOption: NovelDiscoveryItem? {
+        options.first(where: { $0.id == selectedOptionID }) ?? options.first
+    }
+
+    @discardableResult
+    public func loadIfNeeded() -> Task<Void, Never>? {
+        guard !closed else { return nil }
+        if let task { return task }
+        guard !hasLoadedInitial, error == nil else { return nil }
+        return loadPage(targetPage: 1, replacing: true)
+    }
+
+    @discardableResult
+    public func selectOption(_ id: String) -> Task<Void, Never>? {
+        guard !closed, selectedOptionID != id,
+              options.contains(where: { $0.id == id }) else { return nil }
+        retireRequest()
+        selectedOptionID = id
+        books = []
+        page = 0
+        hasLoadedInitial = false
+        hasMore = true
+        error = nil
+        return loadPage(targetPage: 1, replacing: true)
+    }
+
+    @discardableResult
+    public func refresh() -> Task<Void, Never>? {
+        guard !closed else { return nil }
+        retireRequest()
+        return loadPage(targetPage: 1, replacing: true)
+    }
+
+    @discardableResult
+    public func loadMore() -> Task<Void, Never>? {
+        guard !closed, hasMore else { return nil }
+        if let task { return task }
+        let nextPage = page == 0 ? 1 : page + 1
+        return loadPage(targetPage: nextPage, replacing: page == 0)
+    }
+
+    public func cancel() {
+        feature.web.suspend()
+        retireRequest()
+    }
+
+    public func close() async {
+        closed = true
+        sourceObservation = nil
+        retireRequest()
+        for task in Array(running.values) { await task.value }
+    }
+
+    private func acceptsSource() -> Bool {
+        !feature.closed && feature.sources.contains {
+            $0.id == source.id && $0.revision == source.revision && NovelDiscoverySession.canExplore($0)
+        }
+    }
+
+    private func sourcesChanged(_ sources: [NovelSource]) {
+        guard !closed else { return }
+        let stillValid = sources.contains {
+            $0.id == source.id && $0.revision == source.revision && NovelDiscoverySession.canExplore($0)
+        }
+        if !stillValid {
+            retireRequest()
+            hasMore = false
+            error = NovelError.noSource.localizedDescription
+        }
+    }
+
+    private func loadPage(targetPage: Int, replacing: Bool) -> Task<Void, Never>? {
+        feature.web.resume()
+        guard acceptsSource(), let option = selectedOption else {
+            hasMore = false
+            error = NovelError.noSource.localizedDescription
+            return nil
+        }
+        error = nil
+        isLoading = true
+        let taskID = UUID()
+        let source = source
+        let url = option.url
+        let loadTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.running[taskID] = nil
+                if !Task.isCancelled {
+                    self.task = nil
+                    self.isLoading = false
+                }
+            }
+            do {
+                try Task.checkCancellation()
+                let incoming = try await self.feature.sourcesClient.explore(source, url: url, page: targetPage)
+                try Task.checkCancellation()
+                guard !self.closed, !Task.isCancelled, self.acceptsSource() else { return }
+                var seen = Set<String>()
+                let uniqueIncoming = incoming.filter { seen.insert($0.installationId + "\n" + $0.bookUrl).inserted }
+                if replacing {
+                    self.books = uniqueIncoming
+                    self.hasMore = !uniqueIncoming.isEmpty
+                } else {
+                    let existing = Set(self.books.map { $0.installationId + "\n" + $0.bookUrl })
+                    let added = uniqueIncoming.filter { !existing.contains($0.installationId + "\n" + $0.bookUrl) }
+                    self.books.append(contentsOf: added)
+                    self.hasMore = !added.isEmpty
+                }
+                self.page = targetPage
+                self.hasLoadedInitial = true
+            } catch {
+                guard !self.closed, !Task.isCancelled else { return }
+                if !(error is CancellationError) && !Task.isCancelled {
+                    self.error = NovelDiscoverySession.errorText(error)
+                }
+            }
+        }
+        task = loadTask
+        running[taskID] = loadTask
+        return loadTask
+    }
+
+    private func retireRequest() {
+        task?.cancel()
+        task = nil
+        isLoading = false
+    }
+
+    deinit {
+        task?.cancel()
+    }
+}

@@ -132,7 +132,7 @@ internal sealed class HistoryDebugAdapter(HistoryPage page) : IDebugModuleAdapte
         subtitle = card.Subtitle,
         badge = card.TextBadge,
         score = card.Score,
-        poster = card.NovelBook is not null ? card.NovelBook.CoverUrl : card.Poster,
+        poster = card.Poster,
         actions = new[] { "open" }
     };
 

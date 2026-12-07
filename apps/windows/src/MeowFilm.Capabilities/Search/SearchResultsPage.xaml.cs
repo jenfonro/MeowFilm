@@ -4,6 +4,7 @@ using System.ComponentModel;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using MeowFilm.Desktop;
+using MeowFilm.Desktop.Artwork;
 
 namespace MeowFilm.Capabilities;
 
@@ -24,27 +25,30 @@ public sealed class NovelSearchStatusItem(string id, string text) : INotifyPrope
     public event PropertyChangedEventHandler? PropertyChanged;
 }
 
-public sealed class NovelSearchCardItem(NovelSourceService sources, NovelBook book) : INotifyPropertyChanged
+public sealed class NovelSearchCardItem(NovelBook book) : INotifyPropertyChanged
 {
-    private NovelSourceService sources = sources;
     private NovelBook book = book;
     public string Identity { get; } = book.SourceIdentity;
-    public NovelSourceService Sources => sources;
     public NovelBook Book => book;
+    public string CoverAddress => NovelSourceService.BuildCoverAddress(book.InstallationId, book.CoverUrl, book.BookUrl);
+    public IEnumerable<ArtworkItemResource> ArtworkResources => FilmPlaybackPoster.ArtworkResources(CoverAddress, Identity);
     public string Name => book.Name;
     public string Author => book.Author;
     public event PropertyChangedEventHandler? PropertyChanged;
 
-    internal void Update(NovelSourceService nextSources, NovelBook nextBook)
+    internal void Update(NovelBook nextBook)
     {
-        bool sourcesChanged = !ReferenceEquals(sources, nextSources);
         bool bookChanged = !ReferenceEquals(book, nextBook);
+        string previousAddress = CoverAddress;
         string previousName = book.Name;
         string previousAuthor = book.Author;
-        sources = nextSources;
         book = nextBook;
-        if (sourcesChanged) PropertyChanged?.Invoke(this, new(nameof(Sources)));
         if (bookChanged) PropertyChanged?.Invoke(this, new(nameof(Book)));
+        if (previousAddress != CoverAddress)
+        {
+            PropertyChanged?.Invoke(this, new(nameof(CoverAddress)));
+            PropertyChanged?.Invoke(this, new(nameof(ArtworkResources)));
+        }
         if (previousName != nextBook.Name) PropertyChanged?.Invoke(this, new(nameof(Name)));
         if (previousAuthor != nextBook.Author) PropertyChanged?.Invoke(this, new(nameof(Author)));
     }
@@ -59,14 +63,16 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
     private int filmColumns = 1;
     private bool novelBooksDirty = true, novelStatesDirty = true;
     internal ScrollViewer? FilmScroll => FilmItems.ScrollHost;
+    internal ScrollViewer? NovelScroll => NovelBooks.ScrollHost;
 
     internal SearchResultsView(SearchResultsPage page)
     {
         this.page = page;
         InitializeComponent();
         var musicResults = new MusicSearchResultsView(page.Music.Search, page.Music.Library);
-        MeowFilm.Desktop.Artwork.ArtworkScope.SetLoader(musicResults, page.Music.ArtworkLoader);
         MusicHost.Content = musicResults;
+        ArtworkItemsScope.SetItemKeySelector(NovelBooks, item => ((NovelSearchCardItem)item).Identity);
+        ArtworkItemsScope.SetItemResourcesSelector(NovelBooks, item => ((NovelSearchCardItem)item).ArtworkResources);
         MeowFilm.Desktop.Artwork.ArtworkItemsScope.SetItemKeySelector(FilmItems, item => ((FilmSearchCardItem)item).Id);
         MeowFilm.Desktop.Artwork.ArtworkItemsScope.SetItemResourcesSelector(FilmItems,
             item => FilmPlaybackPoster.ArtworkResources(((FilmSearchCardItem)item).Poster, ((FilmSearchCardItem)item).Id));
@@ -153,7 +159,7 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
         MusicHost.Visibility = film || novel ? Visibility.Collapsed : Visibility.Visible;
         FilmBody.Visibility = film ? Visibility.Visible : Visibility.Collapsed;
         FilmTools.Visibility = FilmBody.Visibility;
-        NovelScroll.Visibility = novel ? Visibility.Visible : Visibility.Collapsed;
+        NovelBody.Visibility = novel ? Visibility.Visible : Visibility.Collapsed;
         if (page.Novel is { } module)
         {
             if (novel) { module.SearchWebOwner = this; PublishNovel(); }
@@ -203,11 +209,11 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
                 var book = incoming[index];
                 int existing = index;
                 while (existing < NovelCardItems.Count && NovelCardItems[existing].Identity != book.SourceIdentity) existing++;
-                if (existing == NovelCardItems.Count) NovelCardItems.Insert(index, new(module.Sources, book));
+                if (existing == NovelCardItems.Count) NovelCardItems.Insert(index, new(book));
                 else
                 {
                     if (existing != index) NovelCardItems.Move(existing, index);
-                    NovelCardItems[index].Update(module.Sources, book);
+                    NovelCardItems[index].Update(book);
                 }
             }
             while (NovelCardItems.Count > incoming.Count) NovelCardItems.RemoveAt(NovelCardItems.Count - 1);

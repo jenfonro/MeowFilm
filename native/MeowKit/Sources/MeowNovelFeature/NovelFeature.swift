@@ -4,6 +4,8 @@ import Combine
 @MainActor
 public final class NovelFeature: ObservableObject {
     public let library: NovelLibrary
+    public let sourcesConfig: NovelSourceConfiguration
+    public let discovery: NovelDiscoverySession
     public let rules: NovelRuleProcessor
     public let sourcesClient: NovelSourceClient
     public let web: NovelWebBroker
@@ -15,12 +17,14 @@ public final class NovelFeature: ObservableObject {
     @Published public var error: String?
     public private(set) var closed = false
     private var startup: Task<Void, Never>?
-    private var sourceRefresh = UUID()
     private var sessions: [UUID: NovelReadingSession] = [:]
     private var closing: Task<Void, Never>?
-    public init(library: NovelLibrary, rules: NovelRuleProcessor, runtime: NovelRuntime) {
-        self.library = library; self.rules = rules; sourcesClient = NovelSourceClient(runtime: runtime)
+    public init(library: NovelLibrary, sources: NovelSourceConfiguration, rules: NovelRuleProcessor, runtime: NovelRuntime) {
+        self.library = library; self.sourcesConfig = sources; self.rules = rules
+        discovery = NovelDiscoverySession()
+        sourcesClient = NovelSourceClient(runtime: runtime)
         web = NovelWebBroker(runtime: runtime)
+        discovery.attach(feature: self)
         web.onError = { [weak self] in self?.error = $0 }
     }
     public func start() {
@@ -37,11 +41,11 @@ public final class NovelFeature: ObservableObject {
         guard !closed, !Task.isCancelled else { return }; local = value
     }
     public func refreshSources() async throws {
-        let token = UUID(); sourceRefresh = token
-        let value = try await sourcesClient.list()
+        let value = try await sourcesConfig.resolvedSources()
         try Task.checkCancellation(); guard !closed else { throw NovelError.closed }
-        guard sourceRefresh == token else { return }
-        sources = value.sorted { $0.order == $1.order ? $0.id < $1.id : $0.order < $1.order }
+        let next = value.sorted { $0.order == $1.order ? $0.id < $1.id : $0.order < $1.order }
+        guard next != sources else { return }
+        sources = next
         #if os(iOS)
         images.invalidate(activeSources: sources)
         #endif
@@ -103,6 +107,7 @@ public final class NovelFeature: ObservableObject {
         #endif
         let task = Task {
             await web.close()
+            await self.discovery.close()
             for session in readers { await session.close() }
             await startup?.value
             #if os(iOS)

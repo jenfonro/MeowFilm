@@ -14,13 +14,12 @@ export { createAppRuntime } from './bootstrap.mjs';
 export async function assembleAppModules({
   dataRoot,
   configurationOwner = 'runtime',
-  sourceConfigurationOwner = configurationOwner,
   debug = null,
   platform,
   openDatabase,
   onStage,
 }) {
-  if (!['runtime', 'native'].includes(configurationOwner) || !['runtime', 'native'].includes(sourceConfigurationOwner)) throw new TypeError('Invalid configuration owner');
+  if (!['runtime', 'native'].includes(configurationOwner)) throw new TypeError('Invalid configuration owner');
   if (typeof openDatabase !== 'function') throw new TypeError('openDatabase must be a function');
   const created = [];
   const own = module => (created.push(module), module);
@@ -34,7 +33,7 @@ export async function assembleAppModules({
     mark('cat');
     const cat = own(createCatScriptModule({ dataRoot, configurationOwner, accounts: pan.accounts, openDatabase, debug }));
     mark('source');
-    const source = own(createSourceRuntimeModule({ dataRoot, openDatabase, platform, configurationOwner: sourceConfigurationOwner, debug }));
+    const source = own(createSourceRuntimeModule({ dataRoot, openDatabase, platform, debug }));
     mark('tmdb');
     const tmdb = own(createTMDBDataModule({ dataRoot, openDatabase, configurationOwner, debug }));
     mark('douban');
@@ -62,6 +61,7 @@ function createAppSettingsChanged(owners, debug, platform) {
     const { block } = change;
     debug?.emit({ level: 'info', cat: 'runtime-bridge', sub: `${platform}.settings`, event: 'settings.changed', data: change });
     if (block === 'cat.sources') { await owners.get('cat').settingsChanged(change); await owners.get('film').settingsChanged(change); }
+    else if (block === 'novel.sources') await owners.get('source').settingsChanged(change);
     else if (block === 'pan.accounts') await owners.get('pan').settingsChanged(change);
     else if (block === 'tmdb' || block === 'douban') await owners.get(block).settingsChanged(change);
     else await owners.get('film').settingsChanged(change);

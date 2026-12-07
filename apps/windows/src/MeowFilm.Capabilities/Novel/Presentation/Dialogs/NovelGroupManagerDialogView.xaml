@@ -19,7 +19,6 @@
             Style="{StaticResource MeowFilm.Button}" MinHeight="32" Padding="12,5"
             AutomationProperties.Name="新增分组" Click="AddGroup_Click"/>
    </Grid>
-   <desktop:NoticeStack x:Name="Notices" Grid.Row="1"/>
    <Grid Grid.Row="2" MinHeight="120" MaxHeight="380">
     <ListView x:Name="GroupList" SelectionMode="None" HorizontalContentAlignment="Stretch"
               ScrollViewer.HorizontalScrollBarVisibility="Disabled"

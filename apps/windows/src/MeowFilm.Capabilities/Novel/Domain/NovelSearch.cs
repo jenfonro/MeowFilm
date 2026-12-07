@@ -1,7 +1,5 @@
 using System.Collections.ObjectModel;
-using System.IO;
 using System.Text.Json;
-using MeowFilm.Core.Debug;
 using MeowFilm.Core.Runtime;
 using Microsoft.UI.Dispatching;
 
@@ -11,23 +9,12 @@ public sealed record NovelSearchSourceState(NovelSource Source, string Status, i
 
 public sealed class NovelSearch(NovelSourceService sources, NovelRuleProgram rules, NovelBook? matchingBook = null)
 {
-    private const int MaxConcurrency = 6;
-    private const int MergeBatchThreshold = 4;
-    private const int MergeDebounceMs = 100;
-
-    private readonly DispatcherQueue? uiDispatcher = DispatcherQueue.GetForCurrentThread();
-    private readonly NovelWork work = new();
-    private readonly object stateGate = new();
-    private readonly List<NovelSearchSourceState> stateItems = [];
-    private CancellationTokenSource? request;
-    private CancellationToken activeToken;
-    private long generation;
+    private readonly DispatcherQueue? dispatcher = DispatcherQueue.GetForCurrentThread();
+    private readonly NovelOperationLifetime operations = new();
+    private readonly SemaphoreSlim merging = new(1, 1);
     private readonly Dictionary<string, NovelBook> raw = new(StringComparer.Ordinal);
-    private Task? mergeTask;
-    private TaskCompletionSource? mergeWakeup;
-    private bool mergeDirty, mergingInFlight, active, initializing, shuttingDown;
-    private int pendingMergeSources;
-
+    private CancellationTokenSource? request;
+    private bool closed;
     public string Query { get; private set; } = "";
     public ObservableCollection<NovelBook> Books { get; } = [];
     public ObservableCollection<NovelSearchSourceState> States { get; } = [];
@@ -35,644 +22,117 @@ public sealed class NovelSearch(NovelSourceService sources, NovelRuleProgram rul
     public string? Error { get; private set; }
     public bool Loading { get; private set; }
     public bool CanLoadMore => !Loading && States.Any(s => !s.Ended);
-    private bool AllSourcesCancelled =>
-        States.Count > 0 &&
-        States.Any(s => s.Status == "已取消") &&
-        States.All(s => s.Status is "已取消" or "失败" or "等待");
-    public string Status => Loading ? "搜索中…" :
-        Query.Length == 0 ? "" :
-        Error is { Length: > 0 } ? Error :
-        States.Count == 0 ? (sources.Sources.Any(s => s.Enabled && s.Actions.Contains("search")) ? "" : "无可用书源") :
-        Books.Count == 0 ? States.All(s => s.Status == "失败") ? "搜索失败" :
-        AllSourcesCancelled ? "搜索已取消" : "无搜索结果" : "";
+    public string Status => Loading ? "搜索中…" : Error ?? (Query.Length == 0 ? "" :
+        States.Count == 0 ? "无可用书源" : Books.Count == 0 ? "无搜索结果" : "");
     public event EventHandler? Changed;
     public Task CurrentTask { get; private set; } = Task.CompletedTask;
-
-    private bool IsGeneration(long id)
-    {
-        lock (stateGate) return id == generation;
-    }
-
-    private void PostUi(Action action)
-    {
-        if (uiDispatcher is null || uiDispatcher.HasThreadAccess)
-        {
-            action();
-            return;
-        }
-        _ = uiDispatcher.TryEnqueue(() => action());
-    }
-
-    private Task RunOnUiAsync(Action action)
-    {
-        if (uiDispatcher is null || uiDispatcher.HasThreadAccess)
-        {
-            action();
-            return Task.CompletedTask;
-        }
-        var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (!uiDispatcher.TryEnqueue(() =>
-        {
-            try { action(); tcs.TrySetResult(); }
-            catch (Exception error) { tcs.TrySetException(error); }
-        }))
-        {
-            tcs.TrySetResult();
-        }
-        return tcs.Task;
-    }
-
-    private void NotifyChanged(long? expectedGeneration = null) => PostUi(() =>
-    {
-        if (expectedGeneration is { } expected && !IsGeneration(expected)) return;
-        Changed?.Invoke(this, EventArgs.Empty);
-    });
 
     public Task StartAsync(string query, CancellationToken token = default, bool restart = false)
     {
         query = query.Trim();
-        if (query.Length > 0) token.ThrowIfCancellationRequested();
-        bool hasStates, hasResumable;
-        lock (stateGate)
-        {
-            active = query.Length > 0;
-            activeToken = active ? token : default;
-            hasStates = stateItems.Count > 0;
-            hasResumable = stateItems.Any(s => s.Status is "已取消" or "等待");
-        }
-        if (!restart && Query == query && hasStates)
-            return Loading ? CurrentTask : hasResumable ? LoadMoreAsync(token) : Task.CompletedTask;
-        long resetGen = Reset(keepActive: query.Length > 0, nextToken: token);
-        Query = query;
-        if (query.Length == 0)
-        {
-            NotifyChanged(resetGen);
-            return Task.CompletedTask;
-        }
-        return LoadMoreAsync(true, token, out _);
+        if (!restart && Query == query && States.Count > 0) return Loading ? CurrentTask : LoadMoreAsync(token);
+        Cancel();
+        request?.Dispose();
+        request = CancellationTokenSource.CreateLinkedTokenSource(token);
+        Query = query; raw.Clear(); Books.Clear(); States.Clear(); Groups = []; Error = null;
+        if (query.Length == 0) { Changed?.Invoke(this, EventArgs.Empty); return Task.CompletedTask; }
+        return CurrentTask = RunBatchAsync(request, initialize: true);
     }
-
     public void SourcesChanged()
     {
-        var available = sources.Sources.Where(s => s.Enabled && s.Actions.Contains("search")).ToArray();
-        bool shouldRestart, wasActive;
-        CancellationToken restartToken;
-        lock (stateGate)
-        {
-            if (shuttingDown || initializing || Query.Length == 0) return;
-            if (stateItems.Count == 0)
-            {
-                if (available.Length == 0) return;
-            }
-            else if (available.Length == stateItems.Count && available.All(s => stateItems.Any(state =>
-                state.Source.InstallationId == s.InstallationId && state.Source.Revision == s.Revision)))
-            {
-                return;
-            }
-            wasActive = active;
-            restartToken = activeToken;
-            shouldRestart = wasActive && !restartToken.IsCancellationRequested && available.Length > 0;
-        }
-        long resetGen = Reset(keepActive: wasActive && !restartToken.IsCancellationRequested, nextToken: restartToken);
-        if (shouldRestart)
-        {
-            _ = RestartAfterSourcesChangedAsync(resetGen, restartToken);
-        }
-        else
-        {
-            NotifyChanged(resetGen);
-        }
+        if (!closed && !(Loading && States.Count == 0) && request is { IsCancellationRequested: false } && Query.Length > 0 &&
+            (States.Count != sources.Sources.Count(s => s.Enabled) ||
+             States.Any(s => !sources.IsCurrent(s.Source))))
+            _ = StartAsync(Query, restart: true);
     }
-
-    private async Task RestartAfterSourcesChangedAsync(long baseGeneration, CancellationToken token)
+    public Task LoadMoreAsync(CancellationToken token = default)
     {
-        long observedGeneration = baseGeneration;
+        token.ThrowIfCancellationRequested();
+        if (Loading || closed || Query.Length == 0 || States.All(s => s.Ended)) return CurrentTask;
+        if (request is null || request.IsCancellationRequested)
+        { request?.Dispose(); request = CancellationTokenSource.CreateLinkedTokenSource(token); }
+        return CurrentTask = RunBatchAsync(request, initialize: false);
+    }
+    private Task RunBatchAsync(CancellationTokenSource owner, bool initialize) => operations.Run(async ct =>
+    {
+        string query = Query;
+        Loading = true; Error = null; Changed?.Invoke(this, EventArgs.Empty);
         try
         {
-            if (!IsGeneration(baseGeneration)) return;
-            var task = LoadMoreAsync(true, token, out observedGeneration);
-            await task;
+            await sources.EnsureExecutionReadyAsync(ct);
+            ct.ThrowIfCancellationRequested();
+            if (initialize)
+                foreach (var source in sources.Sources.Where(s => s.Enabled))
+                    States.Add(new(source, "等待", 0, false));
+            await Task.WhenAll(States.Where(s => !s.Ended).ToArray().Select(SearchSourceAsync));
         }
-        catch (OperationCanceledException) { }
-        catch (InvalidOperationException error) when (error.Message == "SHUTTING_DOWN") { }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception error)
         {
-            DebugLog.Warn(DebugCategories.Search, "novel", "sources_changed.restart_error", new { query = Query }, error: error);
-            bool notify;
-            lock (stateGate)
+            if (ReferenceEquals(owner, request)) Error = error is BridgeException bridge ? bridge.Code : error.Message;
+        }
+        finally
+        {
+            if (ReferenceEquals(owner, request)) { Loading = false; Changed?.Invoke(this, EventArgs.Empty); }
+        }
+        return true;
+
+        async Task SearchSourceAsync(NovelSearchSourceState state)
+        {
+            if (ct.IsCancellationRequested) return;
+            Update(state with { Status = "搜索中" });
+            try
             {
-                notify = generation == observedGeneration && Error is null;
-                if (notify) Error = "搜索失败";
-            }
-            if (notify) NotifyChanged(observedGeneration);
-        }
-    }
-
-    private long Reset(bool keepActive = false, CancellationToken nextToken = default)
-    {
-        Cancel(notify: false, keepActive: keepActive, nextToken: nextToken);
-        CurrentTask = Task.CompletedTask;
-        long resetGen;
-        lock (stateGate)
-        {
-            raw.Clear();
-            Groups = [];
-            Error = null;
-            stateItems.Clear();
-            resetGen = generation;
-        }
-        PostUi(() =>
-        {
-            if (!IsGeneration(resetGen)) return;
-            Books.Clear();
-            States.Clear();
-        });
-        return resetGen;
-    }
-
-    public Task LoadMoreAsync(CancellationToken token = default) => LoadMoreAsync(false, token, out _);
-
-    private Task LoadMoreAsync(bool initialize, CancellationToken token, out long startedGeneration)
-    {
-        CancellationTokenSource? oldRequest;
-        CancellationTokenSource nextRequest;
-        long id;
-        string query;
-        lock (stateGate)
-        {
-            startedGeneration = generation;
-            if (Loading) return CurrentTask;
-            if (shuttingDown || Query.Length == 0 || (!initialize && stateItems.All(s => s.Ended)))
-                return Task.CompletedTask;
-            token.ThrowIfCancellationRequested();
-            nextRequest = CancellationTokenSource.CreateLinkedTokenSource(token);
-            oldRequest = request;
-            request = nextRequest;
-            id = ++generation;
-            startedGeneration = id;
-            query = Query;
-            active = true;
-            activeToken = token;
-            Error = null;
-            Loading = true;
-            if (initialize) initializing = true;
-        }
-        oldRequest?.Dispose();
-        try
-        {
-            NotifyChanged(id);
-            return CurrentTask = work.Run(async ct =>
-            {
+                var result = await sources.InvokeAsync(state.Source, "search", new { keyword = query, page = state.Page + 1 }, ct);
+                var books = NovelBook.ReadList(result.GetProperty("books"), state.Source, "INVALID_SEARCH_BOOKS");
+                if (ct.IsCancellationRequested || !ReferenceEquals(owner, request)) return;
+                bool added = false;
+                foreach (var book in books) added |= raw.TryAdd(book.SourceIdentity, book);
+                Update(state with { Status = "完成", Page = state.Page + 1, Ended = !added });
+                await merging.WaitAsync(ct);
                 try
                 {
-                    if (initialize)
-                    {
-                        try
-                        {
-                            await sources.EnsureExecutionReadyAsync(ct);
-                            ct.ThrowIfCancellationRequested();
-                            NovelSearchSourceState[] initialStates;
-                            lock (stateGate)
-                            {
-                                if (id != generation) return false;
-                                stateItems.Clear();
-                                foreach (var source in sources.Sources.Where(s => s.Enabled && s.Actions.Contains("search")))
-                                    stateItems.Add(new(source, "等待", 0, false));
-                                initialStates = stateItems.ToArray();
-                                initializing = false;
-                            }
-                            await RunOnUiAsync(() =>
-                            {
-                                if (!IsGeneration(id)) return;
-                                Books.Clear();
-                                States.Clear();
-                                foreach (var item in initialStates) States.Add(item);
-                            });
-                        }
-                        finally
-                        {
-                            lock (stateGate)
-                            {
-                                if (id == generation) initializing = false;
-                            }
-                        }
-                    }
-                    NovelSearchSourceState[] pendingStates;
-                    lock (stateGate) pendingStates = stateItems.Where(s => !s.Ended).ToArray();
-                    DebugLog.Info(DebugCategories.Search, "novel", "wave.start", new
-                    {
-                        query,
-                        sourceCount = pendingStates.Length,
-                        maxConcurrency = MaxConcurrency,
-                        matchingBook = matchingBook is not null
-                    });
-                    using var concurrency = new SemaphoreSlim(MaxConcurrency, MaxConcurrency);
-                    await Task.WhenAll(pendingStates.Select(state => SearchOne(state, concurrency)));
-                    if (IsGeneration(id) && !ct.IsCancellationRequested)
-                    {
-                        Task? runningMerge;
-                        TaskCompletionSource? wakeupToSignal;
-                        lock (stateGate)
-                        {
-                            wakeupToSignal = mergeWakeup;
-                            mergeWakeup = null;
-                            runningMerge = mergeTask;
-                        }
-                        wakeupToSignal?.TrySetResult();
-                        if (runningMerge is not null) await runningMerge;
-                        bool stillDirty;
-                        lock (stateGate) stillDirty = mergeDirty;
-                        if (stillDirty && IsGeneration(id) && !ct.IsCancellationRequested)
-                        {
-                            try
-                            {
-                                await FlushMergeAsync(id, ct);
-                            }
-                            catch (OperationCanceledException) { throw; }
-                            catch (Exception error)
-                            {
-                                DebugLog.Warn(DebugCategories.Search, "novel", "merge.error", new { query = Query }, error: error);
-                                RecordMergeError(id, error);
-                            }
-                        }
-                        int rawCount, failedCount, exhaustedCount;
-                        lock (stateGate)
-                        {
-                            rawCount = raw.Count;
-                            failedCount = stateItems.Count(s => s.Status == "失败");
-                            exhaustedCount = stateItems.Count(s => s.Ended);
-                        }
-                        int booksCount = 0;
-                        await RunOnUiAsync(() => booksCount = Books.Count);
-                        DebugLog.Info(DebugCategories.Search, "novel", "wave.end", new
-                        {
-                            query,
-                            rawCount,
-                            booksCount,
-                            failedCount,
-                            exhaustedCount
-                        });
-                    }
-                    return true;
-
-                    async Task SearchOne(NovelSearchSourceState state, SemaphoreSlim pool)
-                    {
-                        bool acquired = false;
-                        try
-                        {
-                            await pool.WaitAsync(ct);
-                            acquired = true;
-                            if (!sources.IsCurrent(state.Source))
-                            {
-                                MarkCancelled(state.Source.InstallationId);
-                                return;
-                            }
-                            int startedIndex = -1;
-                            NovelSearchSourceState? startedState = null;
-                            lock (stateGate)
-                            {
-                                if (id == generation && TryUpdateStateLocked(state.Source.InstallationId,
-                                    s => s with { Status = "搜索中", ErrorCode = null }, out startedIndex, out var updated))
-                                    startedState = updated;
-                            }
-                            if (startedState is null) return;
-                            ApplyStateUpdate(id, startedIndex, startedState, notifyChanged: true);
-                            var value = await sources.InvokeAsync(state.Source, "search", new { keyword = query, page = state.Page + 1 }, ct);
-                            var books = NovelBook.ReadList(value.GetProperty("books"), state.Source, "INVALID_SEARCH_BOOKS");
-                            ct.ThrowIfCancellationRequested();
-                            if (!sources.IsCurrent(state.Source))
-                            {
-                                MarkCancelled(state.Source.InstallationId);
-                                return;
-                            }
-                            bool added = false;
-                            bool shouldSchedule = false;
-                            bool immediate = false;
-                            int doneIndex = -1;
-                            NovelSearchSourceState? doneState = null;
-                            lock (stateGate)
-                            {
-                                if (id != generation) return;
-                                foreach (var book in books)
-                                {
-                                    if (raw.TryAdd(book.SourceIdentity, book)) added = true;
-                                }
-                                if (TryUpdateStateLocked(state.Source.InstallationId, s => s with
-                                {
-                                    Status = books.Length == 0 ? "无结果" : "完成",
-                                    Page = state.Page + 1,
-                                    Ended = !added,
-                                    ErrorCode = null
-                                }, out doneIndex, out var updated))
-                                    doneState = updated;
-                                if (added)
-                                {
-                                    mergeDirty = true;
-                                    pendingMergeSources++;
-                                    shouldSchedule = true;
-                                    immediate = pendingMergeSources >= MergeBatchThreshold;
-                                }
-                            }
-                            if (doneState is not null) ApplyStateUpdate(id, doneIndex, doneState);
-                            DebugLog.Debug(DebugCategories.Search, "novel", "source.done", new
-                            {
-                                sourceId = state.Source.InstallationId,
-                                page = state.Page + 1,
-                                incomingCount = books.Length,
-                                added,
-                                exhausted = !added
-                            });
-                            if (shouldSchedule) ScheduleMerge(id, immediate, ct);
-                        }
-                        catch (OperationCanceledException)
-                        {
-                            MarkCancelled(state.Source.InstallationId);
-                        }
-                        catch (BridgeException error) when (error.Code is "STALE_SOURCE" or "SOURCE_DISABLED" || !sources.IsCurrent(state.Source))
-                        {
-                            MarkCancelled(state.Source.InstallationId);
-                        }
-                        catch (Exception error)
-                        {
-                            if (!sources.IsCurrent(state.Source))
-                            {
-                                MarkCancelled(state.Source.InstallationId);
-                                return;
-                            }
-                            string code = error is BridgeException bridge ? bridge.Code
-                                : error is JsonException or InvalidDataException ? "INVALID_RESPONSE"
-                                : error.GetType().Name;
-                            DebugLog.Warn(DebugCategories.Search, "novel", "source.error", new
-                            {
-                                sourceId = state.Source.InstallationId,
-                                page = state.Page + 1,
-                                code
-                            }, error: error);
-                            int failedIndex = -1;
-                            NovelSearchSourceState? failedState = null;
-                            lock (stateGate)
-                            {
-                                if (id == generation && TryUpdateStateLocked(state.Source.InstallationId,
-                                    s => s with { Status = "失败", ErrorCode = code }, out failedIndex, out var updated))
-                                    failedState = updated;
-                            }
-                            if (failedState is not null) ApplyStateUpdate(id, failedIndex, failedState);
-                        }
-                        finally
-                        {
-                            if (acquired) pool.Release();
-                            if (IsGeneration(id)) NotifyChanged(id);
-                        }
-
-                        void MarkCancelled(string installationId)
-                        {
-                            int cancelledIndex = -1;
-                            NovelSearchSourceState? cancelledState = null;
-                            lock (stateGate)
-                            {
-                                if (id == generation && TryUpdateStateLocked(installationId,
-                                    s => s with { Status = "已取消", ErrorCode = null }, out cancelledIndex, out var updated))
-                                    cancelledState = updated;
-                            }
-                            if (cancelledState is not null) ApplyStateUpdate(id, cancelledIndex, cancelledState);
-                        }
-                    }
-                }
-                finally
-                {
-                    bool notify;
-                    lock (stateGate)
-                    {
-                        notify = id == generation;
-                        if (notify) { Loading = false; initializing = false; }
-                    }
-                    if (notify) NotifyChanged(id);
-                }
-            }, nextRequest.Token);
-        }
-        catch
-        {
-            bool notify;
-            lock (stateGate)
-            {
-                notify = id == generation;
-                if (notify) { Loading = false; initializing = false; }
-            }
-            if (notify) NotifyChanged(id);
-            throw;
-        }
-    }
-
-    private bool TryUpdateStateLocked(
-        string installationId,
-        Func<NovelSearchSourceState, NovelSearchSourceState> transform,
-        out int index,
-        out NovelSearchSourceState updated)
-    {
-        for (int i = 0; i < stateItems.Count; i++)
-        {
-            if (stateItems[i].Source.InstallationId == installationId)
-            {
-                updated = transform(stateItems[i]);
-                stateItems[i] = updated;
-                index = i;
-                return true;
-            }
-        }
-        index = -1;
-        updated = default!;
-        return false;
-    }
-
-    private void ApplyStateUpdate(long id, int index, NovelSearchSourceState next, bool notifyChanged = false) => PostUi(() =>
-    {
-        if (!IsGeneration(id)) return;
-        if (index >= 0 && index < States.Count && States[index].Source.InstallationId == next.Source.InstallationId)
-        {
-            if (States[index] != next) States[index] = next;
-        }
-        else
-        {
-            for (int i = 0; i < States.Count; i++)
-            {
-                if (States[i].Source.InstallationId == next.Source.InstallationId)
-                {
-                    if (States[i] != next) States[i] = next;
-                    break;
-                }
-            }
-        }
-        if (notifyChanged) Changed?.Invoke(this, EventArgs.Empty);
-    });
-
-    private void ScheduleMerge(long id, bool immediate, CancellationToken ct)
-    {
-        TaskCompletionSource? wakeupToSignal = null;
-        lock (stateGate)
-        {
-            if (id != generation || ct.IsCancellationRequested) return;
-            if (mergeTask is { IsCompleted: false })
-            {
-                if (immediate && !mergingInFlight)
-                {
-                    wakeupToSignal = mergeWakeup;
-                    mergeWakeup = null;
-                }
-                else
-                {
-                    return;
-                }
-            }
-            else
-            {
-                var wakeup = immediate ? null : new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                mergeWakeup = wakeup;
-                mergeTask = RunCoalescedMergeAsync(id, wakeup, ct);
-            }
-        }
-        wakeupToSignal?.TrySetResult();
-    }
-
-    private async Task RunCoalescedMergeAsync(long id, TaskCompletionSource? wakeup, CancellationToken ct)
-    {
-        try
-        {
-            await Task.Yield();
-            if (wakeup is not null)
-            {
-                using var timerCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                var delay = Task.Delay(MergeDebounceMs, timerCts.Token);
-                var winner = await Task.WhenAny(delay, wakeup.Task);
-                if (!ReferenceEquals(winner, delay))
-                {
-                    timerCts.Cancel();
-                    try { await delay; } catch (OperationCanceledException) { }
-                }
-                lock (stateGate)
-                {
-                    if (ReferenceEquals(mergeWakeup, wakeup)) mergeWakeup = null;
-                }
-            }
-            if (!IsGeneration(id) || ct.IsCancellationRequested) return;
-            await FlushMergeAsync(id, ct);
-        }
-        catch (OperationCanceledException) { }
-        catch (Exception error)
-        {
-            DebugLog.Warn(DebugCategories.Search, "novel", "merge.error", new { query = Query }, error: error);
-            RecordMergeError(id, error);
-        }
-        finally
-        {
-            bool reschedule = false;
-            long rescheduleGen = 0;
-            CancellationToken rescheduleCt = default;
-            lock (stateGate)
-            {
-                mergeTask = null;
-                if (mergeDirty && !shuttingDown && Error is null &&
-                    request is { IsCancellationRequested: false } activeReq)
-                {
-                    reschedule = true;
-                    rescheduleGen = generation;
-                    rescheduleCt = activeReq.Token;
-                }
-            }
-            if (reschedule) ScheduleMerge(rescheduleGen, immediate: false, rescheduleCt);
-        }
-    }
-
-    private void RecordMergeError(long id, Exception error)
-    {
-        string message = error switch
-        {
-            BridgeException { Code: "TIMEOUT" } => "搜索结果合并超时",
-            BridgeException bridge => $"搜索结果合并失败（{bridge.Code}）",
-            _ => "搜索结果合并失败"
-        };
-        bool updated;
-        lock (stateGate)
-        {
-            updated = id == generation;
-            if (updated) Error = message;
-        }
-        if (updated) NotifyChanged(id);
-    }
-
-    private async Task FlushMergeAsync(long id, CancellationToken ct)
-    {
-        lock (stateGate)
-        {
-            if (mergingInFlight) return;
-            mergingInFlight = true;
-        }
-        try
-        {
-            while (true)
-            {
-                NovelBook[] snapshot;
-                lock (stateGate)
-                {
-                    if (!mergeDirty || id != generation || ct.IsCancellationRequested)
-                    {
-                        mergingInFlight = false;
-                        return;
-                    }
-                    mergeDirty = false;
-                    pendingMergeSources = 0;
-                    snapshot = raw.Values.ToArray();
-                }
-                var merged = await rules.InvokeAsync(new { operation = "merge", books = snapshot.Select(b => b.Json()).ToArray() }, ct);
-                ct.ThrowIfCancellationRequested();
-                if (!IsGeneration(id)) return;
-                var rawGroups = merged.GetProperty("books").EnumerateArray().Select(b => b.Clone()).ToArray();
-                JsonElement[] effectiveGroups = rawGroups;
-                if (matchingBook is not null && rawGroups.Length > 0)
-                {
-                    var filtered = await rules.SourceCandidatesAsync(snapshot, matchingBook, ct);
+                    var snapshot = raw.Values.ToArray();
+                    var merged = await rules.InvokeAsync(new { operation = "merge", books = snapshot.Select(b => b.Json()).ToArray() }, ct);
                     ct.ThrowIfCancellationRequested();
-                    if (!IsGeneration(id)) return;
-                    var matchedKeys = filtered.Candidates
-                        .Where(c => c.SameBook)
-                        .Select(c => c.InstallationId + "\n" + c.BookUrl)
-                        .ToHashSet(StringComparer.Ordinal);
-                    effectiveGroups = FilterGroups(rawGroups, matchedKeys);
-                }
-                var sourceById = sources.Sources.ToDictionary(s => s.InstallationId, StringComparer.Ordinal);
-                var desired = new List<NovelBook>(effectiveGroups.Length);
-                foreach (var group in effectiveGroups)
-                {
-                    if (sourceById.TryGetValue(NovelJson.Text(group, "installationId"), out var source))
-                        desired.Add(NovelBook.From(group, source));
-                }
-                bool applied = false;
-                await RunOnUiAsync(() =>
-                {
-                    lock (stateGate)
+                    var groups = merged.GetProperty("books").EnumerateArray().Select(b => b.Clone()).ToArray();
+                    if (matchingBook is not null && groups.Length > 0)
                     {
-                        if (id != generation || ct.IsCancellationRequested) return;
-                        Groups = effectiveGroups;
-                        Error = null;
+                        var matched = await rules.SourceCandidatesAsync(snapshot, matchingBook, ct);
+                        ct.ThrowIfCancellationRequested();
+                        groups = FilterGroups(groups, matched.Candidates.Where(c => c.SameBook)
+                            .Select(c => c.InstallationId + "\n" + c.BookUrl).ToHashSet(StringComparer.Ordinal));
                     }
-                    ReconcileBooks(desired);
-                    applied = true;
-                    DebugLog.Debug(DebugCategories.Search, "novel", "merge.flush", new
+                    var sourceMap = sources.Sources.ToDictionary(s => s.InstallationId, StringComparer.Ordinal);
+                    var desired = groups.Select(g => NovelBook.From(g, sourceMap[NovelJson.Text(g, "installationId")])).ToList();
+                    await OnUiAsync(() =>
                     {
-                        rawCount = snapshot.Length,
-                        mergedCount = desired.Count,
-                        matchingBook = matchingBook is not null
+                        if (!ReferenceEquals(owner, request) || ct.IsCancellationRequested) return;
+                        Groups = groups; ReconcileBooks(desired); Changed?.Invoke(this, EventArgs.Empty);
                     });
-                    Changed?.Invoke(this, EventArgs.Empty);
-                });
-                if (!applied) return;
+                }
+                finally { merging.Release(); }
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+            catch (Exception error) { Update(state with { Status = "失败", Ended = true, ErrorCode = error is BridgeException bridge ? bridge.Code : error.Message }); }
         }
-        finally
+        void Update(NovelSearchSourceState next)
         {
-            lock (stateGate) mergingInFlight = false;
+            if (!ReferenceEquals(owner, request) || ct.IsCancellationRequested) return;
+            int index = States.ToList().FindIndex(s => s.Source.InstallationId == next.Source.InstallationId);
+            if (index >= 0) States[index] = next;
+            Changed?.Invoke(this, EventArgs.Empty);
         }
-    }
+    }, owner.Token);
 
+    private Task OnUiAsync(Action action)
+    {
+        if (dispatcher is null || dispatcher.HasThreadAccess) { action(); return Task.CompletedTask; }
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!dispatcher.TryEnqueue(() => { try { action(); completion.SetResult(); } catch (Exception error) { completion.SetException(error); } }))
+            completion.SetException(new InvalidOperationException("OWNER_QUEUE_CLOSED"));
+        return completion.Task;
+    }
     private static JsonElement[] FilterGroups(JsonElement[] groups, HashSet<string> matchedKeys)
     {
         var result = new List<JsonElement>(groups.Length);
@@ -720,93 +180,12 @@ public sealed class NovelSearch(NovelSourceService sources, NovelRuleProgram rul
         }
     }
 
-    public void Cancel() => Cancel(notify: true, keepActive: false, nextToken: default);
-
-    private void Cancel(bool notify, bool keepActive, CancellationToken nextToken)
+    public void Cancel()
     {
-        TaskCompletionSource? wakeupToSignal;
-        CancellationTokenSource? requestToCancel;
-        List<(int Index, NovelSearchSourceState State)>? cancelledStates = null;
-        long cancelGen;
-        lock (stateGate)
-        {
-            cancelGen = ++generation;
-            Loading = false;
-            initializing = false;
-            active = keepActive;
-            activeToken = keepActive ? nextToken : default;
-            mergeDirty = false;
-            pendingMergeSources = 0;
-            wakeupToSignal = mergeWakeup;
-            mergeWakeup = null;
-            requestToCancel = request;
-            if (notify)
-            {
-                for (int i = 0; i < stateItems.Count; i++)
-                {
-                    if (stateItems[i].Status is "搜索中" or "等待")
-                    {
-                        stateItems[i] = stateItems[i] with { Status = "已取消", ErrorCode = null };
-                        (cancelledStates ??= []).Add((i, stateItems[i]));
-                    }
-                }
-            }
-        }
-        if (requestToCancel is not null)
-        {
-            try { requestToCancel.Cancel(); }
-            catch (ObjectDisposedException) { }
-        }
-        wakeupToSignal?.TrySetResult();
-        if (cancelledStates is not null || notify)
-        {
-            PostUi(() =>
-            {
-                if (!IsGeneration(cancelGen)) return;
-                if (cancelledStates is not null)
-                {
-                    foreach (var (index, state) in cancelledStates)
-                    {
-                        if (index >= 0 && index < States.Count && States[index].Source.InstallationId == state.Source.InstallationId)
-                        {
-                            if (States[index] != state) States[index] = state;
-                        }
-                        else
-                        {
-                            for (int i = 0; i < States.Count; i++)
-                            {
-                                if (States[i].Source.InstallationId == state.Source.InstallationId)
-                                {
-                                    if (States[i] != state) States[i] = state;
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-                if (notify) Changed?.Invoke(this, EventArgs.Empty);
-            });
-        }
+        request?.Cancel(); Loading = false;
+        for (int i = 0; i < States.Count; i++)
+            if (States[i].Status is "等待" or "搜索中") States[i] = States[i] with { Status = "已取消" };
+        Changed?.Invoke(this, EventArgs.Empty);
     }
-
-    public async Task PrepareShutdownAsync()
-    {
-        lock (stateGate) shuttingDown = true;
-        Cancel();
-        await work.PauseAsync();
-        Task? runningMerge;
-        CancellationTokenSource? requestToDispose;
-        lock (stateGate)
-        {
-            runningMerge = mergeTask;
-            mergeTask = null;
-            requestToDispose = request;
-            request = null;
-        }
-        if (runningMerge is not null)
-        {
-            try { await runningMerge; } catch (OperationCanceledException) { }
-        }
-        requestToDispose?.Dispose();
-    }
+    public async Task PrepareShutdownAsync() { closed = true; Cancel(); await operations.PauseAsync(); }
 }

@@ -184,37 +184,14 @@ public partial class FilmSettingsView
     private void RenderSourceLists()
     {
         var cats = CatRows.Select(row => new ManagementRow(row.Source.InstallationId, row.Name, "", row.Enabled,
-            () => { }, _ => { }, Cells: () => CatCells(row), CellsIdentity: row)).ToArray();
+            () => { }, _ => { }, Item: row)).ToArray();
         var videos = VideoRows.Select(row => new ManagementRow(VideoId(row), row.Name, "", row.Enabled,
-            () => { }, _ => { }, Cells: () => VideoCells(row), CellsIdentity: row)).ToArray();
+            () => { }, _ => { }, Item: row)).ToArray();
         CatsList.SetRows(cats, cats.Length, cats.Select(row => row.Id), "暂无猫源");
         VideosList.SetRows(videos, videos.Length, videos.Select(row => row.Id), "暂无视频源");
         foreach (var row in CatRows) row.Selected = CatsList.Selected.Contains(row.Source.InstallationId);
         foreach (var row in VideoRows) row.Selected = VideosList.Selected.Contains(VideoId(row));
     }
-
-    private static readonly string[] CatCellKeys =
-    [
-        "FilmSettings.Cat.Name", "FilmSettings.Cat.Type", "FilmSettings.Cat.Enabled",
-        "FilmSettings.Cat.State", "FilmSettings.Cat.Modified", "FilmSettings.Cat.Update",
-        "FilmSettings.Cat.Actions"
-    ];
-    private static readonly string[] VideoCellKeys =
-    [
-        "FilmSettings.Video.Name", "FilmSettings.Video.State", "FilmSettings.Video.Enabled",
-        "FilmSettings.Video.Home", "FilmSettings.Video.Search", "FilmSettings.Video.Actions"
-    ];
-
-    private IReadOnlyList<FrameworkElement> LoadCellTemplates(string[] keys, FilmSettingsSourceRow row) =>
-        keys.Select(key =>
-        {
-            var cell = (FrameworkElement)((DataTemplate)DesktopVisual.Resource(this, key)).LoadContent();
-            cell.DataContext = row;
-            return cell;
-        }).ToArray();
-
-    private IReadOnlyList<FrameworkElement> CatCells(FilmSettingsCatRow row) => LoadCellTemplates(CatCellKeys, row);
-    private IReadOnlyList<FrameworkElement> VideoCells(FilmSettingsVideoRow row) => LoadCellTemplates(VideoCellKeys, row);
 
     private async void VideoAggregate_Click(object sender, RoutedEventArgs e)
     {

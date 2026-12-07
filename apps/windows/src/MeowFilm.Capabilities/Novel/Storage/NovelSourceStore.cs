@@ -8,11 +8,11 @@ internal sealed record StoredNovelSourceRow(
     string Name,
     string SourceUrl,
     string Group,
-    long Order,
+    double Order,
     bool Enabled,
     bool EnabledExplore,
     string Protocol,
-    StorageValue Definition);
+    StorageValue? Definition);
 
 internal static class NovelSourceStore
 {
@@ -21,10 +21,9 @@ internal static class NovelSourceStore
     internal static (StoredNovelSourceRow[] Sources, long Revision, StorageRevision StorageRevision) Load(DatabaseSession db, string owner)
     {
         var storageRevision = db.Revision(owner);
-        var definitionsById = LoadAllDefinitions(db);
         var sources = db.Query("""
             SELECT installation_id,revision,name,source_url,source_group,sort_order,enabled,enabled_explore,protocol
-            FROM windows_novel_sources
+            FROM novel_sources
             ORDER BY position, installation_id
             """, row =>
             {
@@ -33,15 +32,15 @@ internal static class NovelSourceStore
                 string name = row.GetString(2);
                 string url = row.GetString(3);
                 string group = row.GetString(4);
-                long order = row.GetInt64(5);
+                double order = row.GetDouble(5);
                 bool enabled = row.GetBool(6);
                 bool enabledExplore = row.GetBool(7);
                 string protocol = row.GetString(8);
                 if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(url) ||
                     sourceRev is < 1 or > MaximumRevision || protocol is not ("legado" or "qysg") ||
-                    !definitionsById.TryGetValue(id, out var definitionNode))
+                    !double.IsFinite(order) || order <= -1e308 || order >= 1e308)
                     throw new StorageException(StorageError.Corrupt);
-                return new StoredNovelSourceRow(id, sourceRev, name, url, group, order, enabled, enabledExplore, protocol, definitionNode);
+                return new StoredNovelSourceRow(id, sourceRev, name, url, group, order, enabled, enabledExplore, protocol, null);
             }).ToArray();
 
         if (storageRevision == StorageRevision.Empty)
@@ -73,19 +72,19 @@ internal static class NovelSourceStore
         var desiredIds = sources.Select(s => s.InstallationId).ToHashSet(StringComparer.Ordinal);
         foreach (var id in prevMap.Keys)
             if (!desiredIds.Contains(id))
-                db.Execute("DELETE FROM windows_novel_sources WHERE installation_id=$id", ("$id", id));
+                db.Execute("DELETE FROM novel_sources WHERE installation_id=$id", ("$id", id));
 
         for (int i = 0; i < sources.Count; i++)
         {
             var source = sources[i];
-            if (source.Definition.Kind != StorageValueKind.Object)
+            if (source.Definition is { Kind: not StorageValueKind.Object })
                 throw new StorageException(StorageError.InvalidRequest);
             bool hadOld = prevMap.TryGetValue(source.InstallationId, out var old);
             if (hadOld && old.Pos == i && RowEquals(old.Source, source))
                 continue;
 
             db.Execute("""
-                INSERT INTO windows_novel_sources(
+                INSERT INTO novel_sources(
                     installation_id,position,revision,name,source_url,source_group,sort_order,enabled,enabled_explore,protocol)
                 VALUES($id,$pos,$rev,$name,$url,$grp,$ord,$enabled,$explore,$proto)
                 ON CONFLICT(installation_id) DO UPDATE SET
@@ -110,8 +109,8 @@ internal static class NovelSourceStore
                 ("$explore", source.EnabledExplore),
                 ("$proto", source.Protocol));
 
-            if (!hadOld || !StorageValue.StructuralEquals(old.Source.Definition, source.Definition))
-                TypedValueNodes.Replace(db, "windows_novel_source_definition_nodes",
+            if (source.Definition is not null && (!hadOld || !StorageValue.StructuralEquals(old.Source.Definition, source.Definition)))
+                TypedValueNodes.Replace(db, "novel_source_definition_nodes",
                     [("installation_id", source.InstallationId)], source.Definition, omitEmptyObject: false);
         }
 
@@ -124,30 +123,9 @@ internal static class NovelSourceStore
         a.Enabled == b.Enabled && a.EnabledExplore == b.EnabledExplore && a.Protocol == b.Protocol &&
         StorageValue.StructuralEquals(a.Definition, b.Definition);
 
-    private static Dictionary<string, StorageValue> LoadAllDefinitions(DatabaseSession db)
+    internal static StorageValue LoadDefinition(DatabaseSession db, string installationId)
     {
-        var grouped = new Dictionary<string, List<TypedValueNodes.NodeRow>>(StringComparer.Ordinal);
-        foreach (var item in db.Query("""
-            SELECT installation_id,node_id,parent_id,prop_key,item_index,kind,bool_value,int_value,real_value,text_value
-            FROM windows_novel_source_definition_nodes
-            ORDER BY installation_id, node_id
-            """, row => (Id: row.GetString(0), Node: TypedValueNodes.ReadRow(row, 1))))
-        {
-            if (!grouped.TryGetValue(item.Id, out var list))
-            {
-                list = [];
-                grouped[item.Id] = list;
-            }
-            list.Add(item.Node);
-        }
-        var result = new Dictionary<string, StorageValue>(grouped.Count, StringComparer.Ordinal);
-        foreach (var (id, rows) in grouped)
-        {
-            var decoded = TypedValueNodes.Decode(rows);
-            if (decoded is null || decoded.Kind != StorageValueKind.Object)
-                throw new StorageException(StorageError.Corrupt);
-            result[id] = decoded;
-        }
-        return result;
+        var definition = TypedValueNodes.ReadObject(db, "novel_source_definition_nodes", [("installation_id", installationId)]);
+        return definition is { Kind: StorageValueKind.Object } ? definition : throw new StorageException(StorageError.Corrupt);
     }
 }

@@ -27,7 +27,6 @@ public sealed partial class NovelBookView : UserControl
         this.switchSourceAsync = switchSourceAsync;
         this.catalogAsync = catalogAsync;
         InitializeComponent();
-        BookCover.Sources = module.Sources;
         ChaptersList.ItemsSource = chapters;
     }
 
@@ -44,7 +43,7 @@ public sealed partial class NovelBookView : UserControl
             displayedEntries = null;
             displayedChapters = null;
             chapters.Clear();
-            BookCover.Book = null;
+            BookCover.Address = "";
         }
         if (session is null) return;
 
@@ -54,7 +53,8 @@ public sealed partial class NovelBookView : UserControl
         if (bookChanged)
         {
             var book = session.Book;
-            BookCover.Book = book;
+            BookCover.DisplayIdentity = book.SourceIdentity;
+            BookCover.Address = NovelSourceService.BuildCoverAddress(book.InstallationId, book.CoverUrl, book.BookUrl);
             NameText.Text = book.Name;
             AuthorText.Text = book.Author;
             LatestText.Text = book.LatestChapterTitle;

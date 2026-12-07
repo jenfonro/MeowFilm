@@ -18,8 +18,7 @@ enum MeowfilmSearchComposition {
     static func novelCategory(feature: NovelFeature, themeProvider: any PageThemeProviding,
                               select: @escaping (NovelBook) -> Void) -> SearchResultCategory {
         SearchResultCategory(target: novel) {
-            let isDark = UITraitCollection.current.userInterfaceStyle == .dark
-            let content = NovelSearchResultsContent(feature: feature, theme: PageTheme(colors: themeProvider.pagePalette, dark: isDark))
+            let content = NovelSearchResultsContent(feature: feature, themeProvider: themeProvider)
             content.onSelect = select; return content
         }
     }

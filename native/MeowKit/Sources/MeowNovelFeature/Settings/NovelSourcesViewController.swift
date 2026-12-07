@@ -33,7 +33,7 @@ final class NovelSourcesViewController: NovelManagementPage, UIDocumentPickerDel
         }
         return reverse ? result.reversed() : result
     }
-    override init(feature: NovelFeature, themeProvider: any PageThemeProviding) { super.init(feature: feature, themeProvider: themeProvider); pageTitle = "书源管理" }
+    override init(feature: NovelFeature, tempRoot: URL, themeProvider: any PageThemeProviding) { super.init(feature: feature, tempRoot: tempRoot, themeProvider: themeProvider); pageTitle = "书源管理" }
     override func viewDidLoad() {
         super.viewDidLoad(); view.accessibilityIdentifier = "novel.sources"
         manager.search.placeholder = "搜索书源"; manager.onSearch = { [weak self] in self?.query = $0; self?.render() }
@@ -44,7 +44,7 @@ final class NovelSourcesViewController: NovelManagementPage, UIDocumentPickerDel
         manager.onDelete = { [weak self] in guard let self else { return }; remove(feature.sources.filter { self.manager.selected.contains($0.id) }) }
         render()
     }
-    override func pageDidBecomeVisible() { perform { [feature] in try await feature.refreshSources() } }
+    override func pageDidBecomeVisible() { super.pageDidBecomeVisible(); perform { [feature] in try await feature.refreshSources() } }
     override func render() {
         manager.setRows(visible.map { source in .init(id: source.id, title: source.name,
             detail: ([NovelSourceProtocol(rawValue: source.protocol)?.title ?? source.protocol, source.group, source.errorCode ?? ""].filter { !$0.isEmpty }).joined(separator: " · "), enabled: source.enabled, failed: source.errorCode != nil,
@@ -58,7 +58,7 @@ final class NovelSourcesViewController: NovelManagementPage, UIDocumentPickerDel
         let protocols = UIMenu(title: "书源协议", children: [action("全部协议", selected: family == nil) { [weak self] in self?.family = nil; self?.render() }] + NovelSourceProtocol.allCases.map { value in action(value.title, selected: family == value.rawValue) { [weak self] in self?.family = value.rawValue; self?.render() } })
         groupButton.menu = UIMenu(children: [action("分组管理") { [weak self] in self?.manageGroups() }, protocols,
             action("全部分组", selected: group == nil && status == 0) { [weak self] in self?.group = nil; self?.status = 0; self?.render() }] + ["已启用", "已禁用", "已启用发现", "已禁用发现"].enumerated().map { index, title in action(title, selected: status == index + 1) { [weak self] in self?.status = index + 1; self?.group = nil; self?.render() } } + groups.map { name in action(name, selected: group == name) { [weak self] in self?.group = name; self?.status = 0; self?.render() } })
-        moreButton.menu = UIMenu(children: [UIMenu(title: "新建书源", children: NovelSourceProtocol.allCases.map { value in action(value.title) { [weak self] in self?.newSource(value) } }), action("本地导入") { [weak self] in self?.fileImport() }, action("网络导入") { [weak self] in self?.networkImport() }, action("粘贴导入") { [weak self] in guard let self else { return }; perform { [weak self] in guard let self else { return }; showPreview(try await feature.sourcesClient.previewImport(text: UIPasteboard.general.string ?? "")) } }, action("导出书源") { [weak self] in self?.export(self?.feature.sources ?? []) }])
+        moreButton.menu = UIMenu(children: [UIMenu(title: "新建书源", children: NovelSourceProtocol.allCases.map { value in action(value.title) { [weak self] in self?.newSource(value) } }), action("本地导入") { [weak self] in self?.fileImport() }, action("网络导入") { [weak self] in self?.networkImport() }, action("粘贴导入") { [weak self] in guard let self else { return }; perform { [weak self] in guard let self else { return }; showPreview(try await feature.sourcesConfig.previewImport(text: UIPasteboard.general.string ?? "")) } }, action("导出书源") { [weak self] in self?.export(self?.feature.sources ?? []) }])
         manager.footerMore.menu = UIMenu(children: [action("导出选中书源") { [weak self] in guard let self else { return }; export(feature.sources.filter { self.manager.selected.contains($0.id) }) }, action("启用所选") { [weak self] in self?.batchEnabled(true) }, action("禁用所选") { [weak self] in self?.batchEnabled(false) }])
     }
     private func rowMenu(_ source: NovelSource) -> UIMenu {
@@ -73,48 +73,48 @@ final class NovelSourcesViewController: NovelManagementPage, UIDocumentPickerDel
         catch { try? await feature.refreshSources(); throw error }
         try await feature.refreshSources()
     }
-    private func update(_ source: NovelSource, _ patch: RuntimeObject) { perform { [feature] in try await Self.mutate(feature) { try await feature.sourcesClient.update(source, patch: patch) } } }
+    private func update(_ source: NovelSource, _ patch: RuntimeObject) { perform { [feature] in try await Self.mutate(feature) { try await feature.sourcesConfig.update(source, patch: patch) } } }
     private func move(_ source: NovelSource, top: Bool) {
         let ordered = feature.sources.sorted { $0.order < $1.order }.filter { $0.id != source.id }
         let next = top ? [source] + ordered : ordered + [source]
         guard let edge = top ? feature.sources.map(\.order).min() : feature.sources.map(\.order).max() else { return }
         perform { [feature] in
             try await Self.mutate(feature) {
-                // JSON safe integers are the runtime's ordering contract.
-                if edge > -9007199254740991 && edge < 9007199254740991 {
-                    try await feature.sourcesClient.update(source, patch: ["order": .number(Double(edge + (top ? -1 : 1)))])
+                let order = edge + (top ? -1 : 1)
+                if order.isFinite, order > -1e308, order < 1e308, order != edge {
+                    try await feature.sourcesConfig.update(source, patch: ["order": .number(order)])
                 } else {
-                    for (index, item) in next.enumerated() { try await feature.sourcesClient.update(item, patch: ["order": .number(Double(index))]) }
+                    for (index, item) in next.enumerated() { try await feature.sourcesConfig.update(item, patch: ["order": .number(Double(index))]) }
                 }
             }
         }
     }
     private func batchEnabled(_ enabled: Bool) {
         let selected = feature.sources.filter { self.manager.selected.contains($0.id) }
-        perform { [feature] in try await Self.mutate(feature) { for item in selected { try await feature.sourcesClient.update(item, patch: ["enabled": .bool(enabled)]) } } }
+        perform { [feature] in try await Self.mutate(feature) { for item in selected { try await feature.sourcesConfig.update(item, patch: ["enabled": .bool(enabled)]) } } }
     }
     private func remove(_ sources: [NovelSource]) {
         confirmDelete(sources.count) { [feature, weak self] in
             defer { self?.render() }
-            do { for source in sources { try await feature.sourcesClient.remove(source) } }
+            do { for source in sources { try await feature.sourcesConfig.remove(source) } }
             catch { try? await feature.refreshSources(); throw error }
             try await feature.refreshSources()
         }
     }
-    private func export(_ sources: [NovelSource]) { perform { [weak self] in guard let self else { return }; try presentNovelExport(try await feature.sourcesClient.export(sources), name: "book-sources.json") } }
-    private func newSource(_ protocol: NovelSourceProtocol) { do { let page = try NovelSourceEditor(source: nil, protocol: `protocol`, definition: nil, feature: feature, themeProvider: themeProvider); navigationController?.pushViewController(page, animated: true) } catch { enqueueError(error.localizedDescription) } }
+    private func export(_ sources: [NovelSource]) { perform { [weak self] in guard let self else { return }; try presentNovelExport(try await feature.sourcesConfig.export(sources), name: "book-sources.json", tempRoot: tempRoot) } }
+    private func newSource(_ protocol: NovelSourceProtocol) { do { let page = try NovelSourceEditor(source: nil, protocol: `protocol`, definition: nil, feature: feature, tempRoot: tempRoot, themeProvider: themeProvider); navigationController?.pushViewController(page, animated: true) } catch { enqueueError(error.localizedDescription) } }
     private func edit(_ source: NovelSource) {
         perform { [weak self] in
             guard let self, let family = NovelSourceProtocol(rawValue: source.protocol) else { return }
-            let current = try await feature.sourcesClient.definition(source); try Task.checkCancellation()
-            let page = try NovelSourceEditor(source: current.source, protocol: family, definition: current.definition, feature: feature, themeProvider: themeProvider)
+            let current = try await feature.sourcesConfig.definition(source); try Task.checkCancellation()
+            let page = try NovelSourceEditor(source: current.source, protocol: family, definition: current.definition, feature: feature, tempRoot: tempRoot, themeProvider: themeProvider)
             navigationController?.pushViewController(page, animated: true)
         }
     }
     private func fileImport() { let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.json, .plainText, .html], asCopy: true); picker.delegate = self; presentPageModal(picker) }
     private func networkImport() {
         var preview: NovelSourceImportPreview?
-        addressDialog(label: "书源地址", placeholder: "网络书源地址", load: { [feature] url in preview = try await feature.sourcesClient.previewImport(url: url) }, completed: { [weak self] in if let preview { self?.showPreview(preview) } })
+        addressDialog(label: "书源地址", placeholder: "网络书源地址", load: { [feature] url in preview = try await feature.sourcesConfig.previewImport(url: url) }, completed: { [weak self] in if let preview { self?.showPreview(preview) } })
     }
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
         guard let url = urls.first else { return }
@@ -126,7 +126,7 @@ final class NovelSourcesViewController: NovelManagementPage, UIDocumentPickerDel
                 return try String(contentsOf: url, encoding: .utf8)
             }.value
             try Task.checkCancellation()
-            let preview = try await feature.sourcesClient.previewImport(text: text, fileName: url.lastPathComponent)
+            let preview = try await feature.sourcesConfig.previewImport(text: text, fileName: url.lastPathComponent)
             showPreview(preview)
         } }
     }
@@ -139,7 +139,7 @@ final class NovelSourcesViewController: NovelManagementPage, UIDocumentPickerDel
         dialog.submit = { [feature] in
             guard !selection.selected.isEmpty else { throw NovelError.invalidRule(["请选择要导入的书源"]) }
             let definitions = try preview.items.enumerated().filter { selection.selected.contains($0.offset) }.map { try RuntimeJSON.decode(Data($0.element.definition.utf8)) }
-            let receipt = try await feature.sourcesClient.importSources(text: String(decoding: RuntimeJSON.encode(.array(definitions)), as: UTF8.self))
+            let receipt = try await feature.sourcesConfig.importSources(text: String(decoding: RuntimeJSON.encode(.array(definitions)), as: UTF8.self))
             try await feature.refreshSources(); failures = receipt.failures.map { "\($0.name) · \($0.code)" }; return true
         }
         dialog.accepted = { [weak self] in if !failures.isEmpty { self?.enqueueError(failures.joined(separator: "\n")) } }
@@ -150,9 +150,9 @@ final class NovelSourcesViewController: NovelManagementPage, UIDocumentPickerDel
         groupsPage(groups: { [feature] in
             Array(Set(feature.sources.flatMap { NovelGroups.split($0.group) })).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
         }, create: { [feature] name in
-            try await Self.mutate(feature) { for source in feature.sources.filter({ selected.contains($0.id) }) { try await feature.sourcesClient.update(source, patch: ["group": .string(NovelGroups.replacing(source.group, old: "", new: name))]) } }
+            try await Self.mutate(feature) { for source in feature.sources.filter({ selected.contains($0.id) }) { try await feature.sourcesConfig.update(source, patch: ["group": .string(NovelGroups.replacing(source.group, old: "", new: name))]) } }
         }, change: { [feature] old, next in
-            try await Self.mutate(feature) { for source in feature.sources.filter({ NovelGroups.split($0.group).contains(old) }) { try await feature.sourcesClient.update(source, patch: ["group": .string(NovelGroups.replacing(source.group, old: old, new: next))]) } }
+            try await Self.mutate(feature) { for source in feature.sources.filter({ NovelGroups.split($0.group).contains(old) }) { try await feature.sourcesConfig.update(source, patch: ["group": .string(NovelGroups.replacing(source.group, old: old, new: next))]) } }
         })
     }
 }

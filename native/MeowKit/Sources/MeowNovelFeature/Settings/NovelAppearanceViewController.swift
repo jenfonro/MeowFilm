@@ -4,28 +4,6 @@ import PhotosUI
 import MeowUI
 
 @MainActor
-public final class NovelSettingsViewController: SettingsListViewController {
-    public let feature: NovelFeature
-    public init(feature: NovelFeature, themeProvider: any PageThemeProviding) { self.feature = feature; super.init(themeProvider: themeProvider); pageTitle = "小说设置" }
-    public override func viewDidLoad() {
-        super.viewDidLoad(); view.accessibilityIdentifier = "novel.settings"
-        let rows = ["书源管理", "替换净化", "阅读排版"].enumerated().map { index, title in
-            SettingsListRow(id: "novel.settings.\(index)", title: title, accessory: .disclosure) { [weak self] in
-                guard let self else { return }
-                let page: UIViewController
-                switch index {
-                case 0: page = NovelSourcesViewController(feature: feature, themeProvider: themeProvider)
-                case 1: page = NovelRulesViewController(feature: feature, themeProvider: themeProvider)
-                default: page = NovelAppearanceViewController(feature: feature, themeProvider: themeProvider)
-                }
-                navigationController?.pushViewController(page, animated: true)
-            }
-        }
-        applySections([SettingsListSection(id: "main", rows: rows)])
-    }
-}
-
-@MainActor
 public final class NovelAppearanceViewController: SettingsListViewController, PHPickerViewControllerDelegate {
     private let feature: NovelFeature
     private var draft: NovelReadingSettings
@@ -137,18 +115,4 @@ public final class NovelAppearanceViewController: SettingsListViewController, PH
         }
     }
 }
-
-@MainActor
-final class NovelChoiceList: SettingsListViewController {
-    init(title: String, choices: [String], themeProvider: any PageThemeProviding, choose: @escaping (Int) -> Void) {
-        super.init(themeProvider: themeProvider); pageTitle = title
-        let rows = choices.enumerated().map { index, value in
-            SettingsListRow(id: "novel.choice.\(index)", title: value, accessory: .disclosure) { [weak self] in
-                choose(index); self?.navigationController?.popViewController(animated: true)
-            }
-        }
-        applySections([SettingsListSection(id: "main", rows: rows)])
-    }
-}
-
 #endif

@@ -67,21 +67,4 @@ internal static class NovelPresentation
     internal static Task<string?> SaveJsonAsync(FrameworkElement owner, string name) =>
         CapabilityFilePicker.SaveAsync(owner, "保存", name, ".json");
 
-    internal sealed class VisibilityWatch : IDisposable
-    {
-        private readonly IDisposable observation;
-        internal VisibilityWatch(FrameworkElement element, Action<bool> changed)
-        {
-            bool suppressInitial = !element.IsLoaded;
-            observation = DesktopVisual.ObserveVisibility(element, visible =>
-            {
-                // Novel views start their work on first load; constructing an
-                // unmounted view must not invoke its unload cleanup prematurely.
-                bool publish = !suppressInitial || visible;
-                suppressInitial = false;
-                if (publish) changed(visible);
-            });
-        }
-        public void Dispose() => observation.Dispose();
-    }
 }

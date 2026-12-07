@@ -42,6 +42,16 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
         super.init()
     }
 
+    func detach() {
+        observations.removeAll()
+        filmNavigation?.cancel()
+        filmNavigation = nil
+        primaryPlaybackPresentation.invalidate()
+        root.dismissSidebarImmediately()
+        root.removeNoticeBanner()
+        PageViewController.invalidatePages(in: root)
+    }
+
     func start() {
         navigation.setViewControllers([
             startupPage()
@@ -176,6 +186,33 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
         _ = showSettings(animated: true)
     }
 
+    @discardableResult
+    func openCurrentSidebar(completion: (() -> Void)? = nil) -> Bool {
+        guard let main, navigation.topViewController === main, root.presentedViewController == nil else {
+            completion?()
+            return false
+        }
+        let content: MeowfilmSidebarContent
+        switch main.selectedPage {
+        case .film: content = .film
+        case .novel: content = .novel
+        case .library:
+            let activeTab = (main.contentViewController(for: .library) as? MeowfilmLibraryViewController)?.selectedTab ?? .music
+            switch activeTab {
+            case .music: content = .music(selectedPage: .library)
+            case .film: content = .film
+            case .novel: content = .novel
+            }
+        default: content = .music(selectedPage: main.selectedPage)
+        }
+        root.showSidebar(content: content, completion: completion)
+        return true
+    }
+
+    func closeSidebar(completion: (() -> Void)? = nil) {
+        root.closeSidebar(completion: completion)
+    }
+
     func makeDataManagementViewController() -> MeowfilmDataManagementViewController {
         MeowfilmDataManagementViewController(
             themeProvider: assembly.pageAppearance,
@@ -212,6 +249,21 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
                 model: settings, themeProvider: assembly.pageAppearance
             ), animated: true)
         }
+        page.openGeneral = { [weak self] in
+            guard let self else { return }
+            navigation.pushViewController(makeGeneralSettingsViewController(), animated: true)
+        }
+        page.openNovel = { [weak self, weak page] in
+            guard let self else { return }
+            guard let novel = assembly.novel, let resources = assembly.resources else { page?.enqueueError("小说设置暂不可用"); return }
+            navigation.pushViewController(NovelSettingsViewController(feature: novel, tempRoot: resources.tempRoot, themeProvider: assembly.pageAppearance), animated: true)
+        }
+        return page
+    }
+
+    func makeGeneralSettingsViewController() -> MeowfilmGeneralSettingsViewController {
+        let page = MeowfilmGeneralSettingsViewController(themeProvider: assembly.pageAppearance)
+        page.noticeHost = root
         page.openPreferences = { [weak self] in
             guard let self else { return }
             navigation.pushViewController(MusicAppearanceSettingsViewController(store: assembly.appearance, themeProvider: assembly.pageAppearance), animated: true)
@@ -226,11 +278,6 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
         page.openDataManagement = { [weak self] in
             guard let self else { return }
             navigation.pushViewController(makeDataManagementViewController(), animated: true)
-        }
-        page.openNovel = { [weak self, weak page] in
-            guard let self else { return }
-            guard let novel = assembly.novel else { page?.enqueueError("小说设置暂不可用"); return }
-            navigation.pushViewController(NovelSettingsViewController(feature: novel, themeProvider: assembly.pageAppearance), animated: true)
         }
         return page
     }
@@ -616,33 +663,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
             },
             themeProvider: assembly.pageAppearance,
             openMenu: { [weak self] in
-                guard let self, let main = self.main else { return }
-                let content: MeowfilmSidebarContent
-                switch main.selectedPage {
-                case .film: content = .film(settings: self.assembly.filmSettings)
-                case .novel:
-                    guard let home = self.novelHome else { return }
-                    content = .novel(discovery: home.discovery)
-                case .library:
-                    let activeTab = (main.contentViewController(for: .library) as? MeowfilmLibraryViewController)?.selectedTab ?? .music
-                    switch activeTab {
-                    case .music:
-                        content = .music(selectedPage: .library)
-                    case .film:
-                        content = .film(settings: self.assembly.filmSettings)
-                    case .novel:
-                        if let home = self.novelHome {
-                            content = .novel(discovery: home.discovery)
-                        } else if let novelPage = main.contentViewController(for: .novel) as? NovelHomeViewController {
-                            self.novelHome = novelPage
-                            content = .novel(discovery: novelPage.discovery)
-                        } else {
-                            content = .music(selectedPage: .library)
-                        }
-                    }
-                default: content = .music(selectedPage: main.selectedPage)
-                }
-                self.root.showSidebar(content: content)
+                _ = self?.openCurrentSidebar()
             },
             openSearch: { [weak self] in self?.showSearch() }
         )

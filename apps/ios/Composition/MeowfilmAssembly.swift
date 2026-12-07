@@ -304,7 +304,7 @@ final class MeowfilmAssembly: ObservableObject {
         }
         filmSearch = FilmSearchService(sources: resources.filmSourceSettings,
             connection: { try await resources.scriptSession.connection() })
-        let novel = NovelFeature(library: resources.novelLibrary, rules: resources.novelRules, runtime: resources.novelRuntime)
+        let novel = NovelFeature(library: resources.novelLibrary, sources: resources.novelSources, rules: resources.novelRules, runtime: resources.novelRuntime)
         novel.images.setByteCache(resources.artworkByteCache)
         filmImages.setByteCache(resources.artworkByteCache)
         closeNovel = { await novel.close() }

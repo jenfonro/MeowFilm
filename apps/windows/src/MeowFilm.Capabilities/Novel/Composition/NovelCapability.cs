@@ -11,7 +11,10 @@ namespace MeowFilm.Capabilities;
 public sealed partial class NovelCapability : IDesktopModule, IDesktopNavigationSource, IDesktopNavigationRetention, IDesktopImmersiveSource, IDesktopSidebarSource, IDebugModuleAdapterSource, ICatalogBrowseController
 {
     public const string HomeRoute = "novel-home", DataRoute = "novel-data", BookRoute = "novel-book", ReaderRoute = "novel-reader";
-    private readonly NovelWork work = new();
+    private readonly NovelDiscoveryController discovery;
+    private readonly NovelSettingsController settingsController;
+    internal bool IsStopping => stopping || disposed;
+    private readonly NovelOperationLifetime work = new();
     private CancellationTokenSource presentation = new();
     private readonly Dictionary<string, NovelBookSession> sessions = [];
     private readonly HashSet<Task> retiringSessions = [];
@@ -23,7 +26,7 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopNavigation
     public IDebugModuleAdapter DebugAdapter => debugAdapter;
     internal FrameworkElement? SearchWebOwner { get; set; }
     internal CancellationToken PresentationToken => presentation.Token;
-    private bool stopping, disposed, applyingReaderSettings, publishedImmersive;
+    private bool stopping, disposed, publishedImmersive;
     private Task? preparation, disposal;
     private string route = HomeRoute, publishedRoute = HomeRoute;
     public NovelCapability(IRuntimeClient runtime, IStorageDatabase store, string? tempRoot = null)
@@ -36,6 +39,7 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopNavigation
             { IconData = "M12,5 C9,3 6,3 3,4 L3,19 C6,18 9,18 12,20 C15,18 18,18 21,19 L21,4 C18,3 15,3 12,5 L12,20" },
             new(DataRoute, "栏目详情", "\uE8F1", ShowInSidebar: false),
             new(BookRoute, "书籍详情", "\uE8F1", ShowInSidebar: false), new(ReaderRoute, "阅读", "\uE8F1", ShowInSidebar: false)];
+        discovery = new(this); settingsController = new(this);
         view = new(this); settings = new(this); debugAdapter = new(this);
         Library.Changed += LibraryChanged; Sources.Changed += SourcesChanged; Sources.ApplyFailed += SourceApplyFailed;
         Sources.InteractAsync = (request, token) =>
@@ -46,6 +50,57 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopNavigation
             return NovelWebInteraction.ShowAsync(owner, Rules, request, token, tempRoot);
         };
     }
+    public NovelSource? ExploreSource => discovery.ExploreSource;
+    public ObservableCollection<NovelHomeSection> Sections => discovery.Sections;
+    public IReadOnlyList<NovelDataSection> DataSections => discovery.DataSections;
+    public NovelDataSection ActiveNovelData => discovery.ActiveNovelData;
+    public NovelDiscoveryState HomeState => discovery.HomeState;
+    public string DiscoveryError => discovery.DiscoveryError;
+    public bool IsHome => discovery.IsHome;
+    public bool IsData => discovery.IsData;
+    public bool HasSections => discovery.HasSections;
+    public bool ShowHomeLoading => discovery.ShowHomeLoading;
+    public bool ShowHomeStatus => discovery.ShowHomeStatus;
+    public string HomeStatusText => discovery.HomeStatusText;
+    public bool CanRetryHome => discovery.CanRetryHome;
+    public bool CanImportHome => discovery.CanImportHome;
+    internal bool IsDiscoveryBusy => discovery.IsDiscoveryBusy;
+    internal static bool CanExplore(NovelSource source) => NovelDiscoveryController.CanExplore(source);
+    internal static IReadOnlyList<NovelSectionDefinition> BuildSectionDefinitions(IReadOnlyList<NovelKind> kinds) => NovelDiscoveryController.BuildSectionDefinitions(kinds);
+    internal void SelectExploreSource(NovelSource source, bool resetScroll = true) => discovery.SelectExploreSource(source, resetScroll);
+    internal Task SwitchExploreSourceAsync(NovelSource source, CancellationToken token) => discovery.SwitchExploreSourceAsync(source, token);
+    internal Task EnsureHomeLoadedAsync(CancellationToken token, bool forceReloadKinds = false) => discovery.EnsureHomeLoadedAsync(token, forceReloadKinds);
+    internal Task EnsureDataLoadedAsync(CancellationToken token) => discovery.EnsureDataLoadedAsync(token);
+    internal Task SwitchToDataSectionAsync(NovelDataSection selected, CancellationToken token) => discovery.SwitchToDataSectionAsync(selected, token);
+    internal Task OpenNovelDataAsync(NovelHomeSection? section = null) => discovery.OpenNovelDataAsync(section);
+    internal Task RefreshNovelSectionAsync(NovelHomeSection section) => discovery.RefreshNovelSectionAsync(section);
+    internal Task RetryNovelSectionAsync(NovelHomeSection section) => discovery.RetryNovelSectionAsync(section);
+    internal Task RefreshNovelHomeAsync(CancellationToken token) => discovery.RefreshNovelHomeAsync(token);
+    internal Task RefreshNovelDataAsync() => discovery.RefreshNovelDataAsync();
+    internal Task RetryNovelDataAsync() => discovery.RetryNovelDataAsync();
+    internal Task LoadMoreNovelDataAsync() => discovery.LoadMoreNovelDataAsync();
+    internal Task SelectNovelDataFilterAsync(CatalogFilterOption option) => discovery.SelectNovelDataFilterAsync(option);
+    public void CancelDiscovery() => discovery.CancelDiscovery();
+    internal void ResumeDiscoveryIfVisible() => discovery.ResumeDiscoveryIfVisible();
+    private ICatalogBrowseController Browse => discovery;
+    System.Collections.IEnumerable ICatalogBrowseController.BrowseSections => Browse.BrowseSections;
+    CatalogDataSection ICatalogBrowseController.BrowseActiveData => Browse.BrowseActiveData;
+    string ICatalogBrowseController.DataRefreshAutomationName => Browse.DataRefreshAutomationName;
+    string ICatalogBrowseController.DataListAutomationName => Browse.DataListAutomationName;
+    string ICatalogBrowseController.DataRetryAutomationName => Browse.DataRetryAutomationName;
+    string ICatalogBrowseController.DataMoreAutomationName => Browse.DataMoreAutomationName;
+    void ICatalogBrowseController.OnSectionAdmitted(CatalogHomeSection section) => Browse.OnSectionAdmitted(section);
+    Task ICatalogBrowseController.OpenSectionAsync(CatalogHomeSection section) => Browse.OpenSectionAsync(section);
+    Task ICatalogBrowseController.RefreshSectionAsync(CatalogHomeSection section) => Browse.RefreshSectionAsync(section);
+    Task ICatalogBrowseController.RetrySectionAsync(CatalogHomeSection section) => Browse.RetrySectionAsync(section);
+    Task ICatalogBrowseController.RetryHomeAsync() => Browse.RetryHomeAsync();
+    Task ICatalogBrowseController.ImportHomeAsync(FrameworkElement owner) => Browse.ImportHomeAsync(owner);
+    Task ICatalogBrowseController.ActivateCardAsync(ICatalogCardDisplay card) => Browse.ActivateCardAsync(card);
+    Task ICatalogBrowseController.RefreshDataAsync() => Browse.RefreshDataAsync();
+    Task ICatalogBrowseController.RetryDataAsync() => Browse.RetryDataAsync();
+    Task ICatalogBrowseController.LoadMoreDataAsync() => Browse.LoadMoreDataAsync();
+    Task ICatalogBrowseController.SelectDataFilterAsync(CatalogFilterOption option) => Browse.SelectDataFilterAsync(option);
+    void ICatalogBrowseController.ReportBrowseError(string message) => Browse.ReportBrowseError(message);
     public string Id => "novel";
     public string Title => "小说";
     public string Version => "0.1.0";
@@ -66,41 +121,16 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopNavigation
     public event EventHandler<DesktopNavigationRequestEventArgs>? NavigationRequested;
     public event EventHandler? SettingsRequested;
     internal void RequestSettings() => SettingsRequested?.Invoke(this, EventArgs.Empty);
-    private void RaisePropertyChanged(string propertyName) =>
+    internal void RaisePropertyChanged(string propertyName) =>
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
     private void LibraryChanged(object? sender, EventArgs e)
     {
         if (e is not NovelLibraryChangeEventArgs change || change.Rules)
-            settings.RefreshRulesIfVisible();
+            settingsController.RefreshRules();
         Publish();
         RefreshReaderSettings();
     }
-    internal void RefreshReaderSettings()
-    {
-        if (!stopping && !disposed && !applyingReaderSettings && DesktopVisual.IsVisible(view) && route == ReaderRoute &&
-            Session is { NeedsReprocessing: true, Loading: false })
-            _ = ApplyReaderSettingsAsync();
-    }
-    private async Task ApplyReaderSettingsAsync()
-    {
-        applyingReaderSettings = true;
-        try
-        {
-            await work.Run(async ct =>
-            {
-                while (DesktopVisual.IsVisible(view) && route == ReaderRoute && Session is { NeedsReprocessing: true, Loading: false })
-                    await ReprocessCurrentAsync(ct);
-                return true;
-            });
-        }
-        catch (OperationCanceledException) { }
-        catch (Exception error)
-        {
-            DebugLog.Warn(DebugCategories.Novel, "reader", "settings.reprocess_error", error: error);
-            if (!stopping && !disposed) Notify("小说设置已保存，当前正文暂未生效");
-        }
-        finally { applyingReaderSettings = false; }
-    }
+    internal void RefreshReaderSettings() => settingsController.RefreshReaderSettings();
     private void SourceApplyFailed(object? sender, string text)
     {
         if (stopping || disposed) return;
@@ -122,8 +152,8 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopNavigation
             if (Session is { } book && change.Retired.Contains(book.Book.InstallationId))
             { book.Cancel(); view.PauseReading(); }
         }
-        InvalidateDiscoverySource();
-        settings.RefreshSourcesIfVisible(); Publish();
+        discovery.InvalidateDiscoverySource();
+        settingsController.RefreshSources(); Publish();
     }
     public async Task InitializeAsync(CancellationToken token)
     {
@@ -158,11 +188,11 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopNavigation
         token.ThrowIfCancellationRequested();
         if (changed) CancelPresentation();
         if (!ReferenceEquals(Session, session)) { Session?.Cancel(); Session = session; }
-        if (next != HomeRoute) RetireSectionRequests();
-        if (next != DataRoute) RetireDataRequest();
+        if (next != HomeRoute) discovery.RetireSectionRequests();
+        if (next != DataRoute) discovery.RetireDataRequest();
         if (next is not (HomeRoute or DataRoute)) CancelDiscovery();
         route = next;
-        PublishBrowseProperties();
+        discovery.PublishBrowseProperties();
         Publish();
         if (route == HomeRoute)
             await EnsureHomeLoadedAsync(token);
@@ -279,14 +309,14 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopNavigation
                     ?? throw new ArgumentException("Retired novel source location.");
                 SelectExploreSource(restoredSource, resetScroll: false);
             }
-            if (!HasLoadedKindsFor(ExploreSource))
-                await LoadHomeKindsAsync(token);
+            if (!discovery.HasLoadedKindsFor(ExploreSource))
+                await discovery.LoadHomeKindsAsync(token);
             var target = DataSections.FirstOrDefault(d => string.Equals(d.Key, key, StringComparison.Ordinal));
             if (target is not null && !ReferenceEquals(ActiveNovelData, target))
             {
-                RetireDataRequest();
-                ActiveNovelData = target;
-                PublishBrowseProperties();
+                discovery.RetireDataRequest();
+                discovery.ActiveNovelData = target;
+                discovery.PublishBrowseProperties();
             }
             await NavigateAsync(DataRoute, token);
             return;
@@ -324,7 +354,7 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopNavigation
         var old = presentation; presentation = new(); old.Cancel(); old.Dispose();
         view.PauseReading();
     }
-    internal Task ImportSourcesAsync(FrameworkElement owner, CancellationToken token) => settings.ImportFromAsync(owner, token);
+    internal Task ImportSourcesAsync(FrameworkElement owner, CancellationToken token) => settingsController.ImportAsync(owner, token);
     public void RunUi(Func<Task> action) => RunUi(_ => action());
     public void RunUi(Func<CancellationToken, Task> action) => _ = RunVisibleAsync(action);
     private async Task RunVisibleAsync(Func<CancellationToken, Task> action)
@@ -351,6 +381,11 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopNavigation
         view.Present();
     }
     public string OperationErrorText(Exception error) => "小说内容暂时无法加载";
+    public async Task LeaveNavigationAsync()
+    {
+        CancelPresentation(); CancelDiscovery(); Search.Cancel(); Session?.Cancel();
+        await view.SaveAndPauseAsync();
+    }
     public Task PrepareShutdownAsync() => preparation ??= PrepareCoreAsync();
     private async Task PrepareCoreAsync()
     {
@@ -361,7 +396,7 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopNavigation
         foreach (var session in sessions.Values) session.Cancel();
         try
         {
-            await Task.WhenAll(work.PauseAsync(), DrainDiscoveryAsync(), Search.PrepareShutdownAsync(), Rules.PrepareShutdownAsync(),
+            await Task.WhenAll(work.PauseAsync(), discovery.DrainDiscoveryAsync(), Search.PrepareShutdownAsync(), Rules.PrepareShutdownAsync(),
                 Task.WhenAll(sessions.Values.Select(s => s.PrepareShutdownAsync()).Concat(retiringSessions.ToArray())),
                 settings.DrainAsync(), view.DrainSavesAsync(), view.DrainImagesAsync(), Sources.PrepareShutdownAsync());
         }
@@ -383,7 +418,7 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopNavigation
         // A save error is not a release error. Conversely, a failed image lease
         // release must not authorize deleting a still-owned data root.
         await Task.WhenAll(view.DrainImagesAsync(), Rules.DisposeAsync().AsTask());
-        disposed = true; presentation.Cancel(); presentation.Dispose(); sectionConcurrency.Dispose(); view.Dispose(); settings.Dispose();
+        disposed = true; presentation.Cancel(); presentation.Dispose(); discovery.Dispose(); view.Dispose(); settings.Dispose();
         foreach (var session in sessions.Values) session.Changed -= SessionChanged;
         sessions.Clear();
         Sources.Changed -= SourcesChanged; Sources.ApplyFailed -= SourceApplyFailed; Library.Changed -= LibraryChanged;

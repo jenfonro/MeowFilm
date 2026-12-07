@@ -114,6 +114,10 @@ final class MeowfilmRootContainerViewController: PageViewController, PageNoticeH
         view.setNeedsLayout()
     }
 
+    func removeNoticeBanner() {
+        noticeBanner.removeFromSuperview()
+    }
+
     func installNoticeBanner(in window: UIWindow) {
         guard noticeBanner.window !== window else { return }
         noticeBanner.translatesAutoresizingMaskIntoConstraints = false
@@ -236,8 +240,8 @@ final class MeowfilmRootContainerViewController: PageViewController, PageNoticeH
         opaqueBackdrop.alpha = rootVisible && selectedPage == .recommend ? 0 : 1
     }
 
-    func showSidebar(content: MeowfilmSidebarContent) {
-        guard sidebar == nil else { return }
+    func showSidebar(content: MeowfilmSidebarContent, completion: (() -> Void)? = nil) {
+        guard sidebar == nil else { completion?(); return }
         let sidebar = MeowfilmSidebarView(content: content, themeProvider: themeProvider)
         sidebar.onDismiss = { [weak self] in self?.dismissSidebar() }
         sidebar.onSettings = { [weak self] in
@@ -254,7 +258,13 @@ final class MeowfilmRootContainerViewController: PageViewController, PageNoticeH
         view.addSubview(sidebar)
         sidebar.pinEdges(to: view)
         self.sidebar = sidebar
-        sidebar.show()
+        view.layoutIfNeeded()
+        sidebar.show(completion: completion)
+    }
+
+    func closeSidebar(completion: (() -> Void)? = nil) {
+        guard sidebar != nil else { completion?(); return }
+        dismissSidebar(completion: completion)
     }
 
     override func pageDidBecomeHidden() {

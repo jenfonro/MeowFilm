@@ -12,24 +12,6 @@ using Windows.UI;
 
 namespace MeowFilm.Desktop.Artwork;
 
-/// <summary>The owning App explicitly supplies its loader; no default singleton or URL fetcher.</summary>
-public static class ArtworkScope
-{
-    public static readonly DependencyProperty LoaderProperty = DependencyProperty.RegisterAttached("Loader",
-        typeof(ArtworkService), typeof(ArtworkScope), new PropertyMetadata(null));
-
-    public static ArtworkService? GetLoader(DependencyObject view)
-    {
-        for (DependencyObject? current = view; current is not null; current = VisualTreeHelper.GetParent(current))
-            if (current.ReadLocalValue(LoaderProperty) != DependencyProperty.UnsetValue)
-                return current.GetValue(LoaderProperty) as ArtworkService;
-        return null;
-    }
-
-    public static void SetLoader(DependencyObject view, ArtworkService? value) =>
-        view.SetValue(LoaderProperty, value);
-}
-
 public sealed class ArtworkImage : Grid, IDebugImageVisual
 {
     public static readonly DependencyProperty LoaderProperty = DependencyProperty.Register(nameof(Loader), typeof(ArtworkService),
@@ -143,7 +125,7 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
 
     private bool WantsViewport => !nativeRecycled && loaded && !string.IsNullOrWhiteSpace(Address);
 
-    internal ArtworkService? ResolveLoader() => Loader ?? ArtworkScope.GetLoader(this);
+    internal ArtworkService? ResolveLoader() => Loader ?? WindowArtworkRegistry.TryResolve(XamlRoot);
 
     private void RegisterDeviceLost()
     {

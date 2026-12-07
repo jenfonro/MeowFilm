@@ -64,12 +64,6 @@ final class MeowfilmLaunchViewController: PageViewController {
     func showStatus() {
         guard viewIfLoaded?.window != nil, presentedViewController == nil else { return }
         switch phase {
-        case .restartRequired:
-            presentPageAlert(
-                title: "清除尚未完成",
-                message: "请从多任务列表关闭 App 后重新打开。下次启动会先清除本机用户数据，再进入应用。",
-                actions: [PageAlertAction(title: "知道了", style: .cancel)]
-            )
         case .failed(let error):
             presentPageAlert(
                 title: "清除未完成",

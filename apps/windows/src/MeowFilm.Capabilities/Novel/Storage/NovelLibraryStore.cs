@@ -30,7 +30,6 @@ internal static class NovelLibraryStore
 {
     internal static (NovelEntryRecord[] Entries, NovelAppearance Appearance, NovelRule[] Rules) LoadAll(DatabaseSession db)
     {
-        var extrasByBook = LoadAllBookVariables(db);
         var entries = db.Query("""
             SELECT b.book_id,b.identity_key,b.on_shelf,b.added_at_ms,b.pinned_at_ms,e.chapter_count,e.content_signature,
                    b.installation_id,e.book_revision,b.book_url,b.name,b.author,b.cover_url,b.intro,b.toc_url,b.latest_chapter_title,
@@ -39,7 +38,7 @@ internal static class NovelLibraryStore
             LEFT JOIN windows_novel_book_extras e ON e.book_id=b.book_id
             LEFT JOIN novel_progress p ON p.book_id=b.book_id
             ORDER BY e.position, b.book_id
-            """, row => ReadEntry(row, extrasByBook.GetValueOrDefault(row.GetString(0)))).ToArray();
+            """, row => ReadEntry(row, null)).ToArray();
 
         var appearance = ReadAppearance(db) ?? new NovelAppearance();
         var rules = ReadRules(db);
@@ -232,9 +231,8 @@ internal static class NovelLibraryStore
     internal static NovelAppearance? ReadAppearance(DatabaseSession db) =>
         db.TryQuerySingle("""
             SELECT s.mode,s.font_size,s.font_weight,s.font_family,s.line_spacing,s.paragraph_spacing,s.margin,s.content_width,
-                   s.conversion,s.theme,s.foreground,s.background,COALESCE(bg.background_image_path,''),s.auto_speed
+                   s.conversion,s.theme,s.foreground,s.background,s.background_image_blob,s.auto_speed
             FROM novel_reading_settings s
-            LEFT JOIN windows_novel_reading_background bg ON bg.singleton=s.singleton
             WHERE s.singleton=1
             """, row => new NovelAppearance
             {
@@ -250,7 +248,7 @@ internal static class NovelLibraryStore
                 Theme = row.GetInt32(9),
                 Foreground = row.GetString(10),
                 Background = row.GetString(11),
-                BackgroundImage = row.GetString(12),
+                BackgroundImage = row.IsDBNull(12) ? null : row.GetFieldValue<byte[]>(12),
                 AutoSpeed = row.GetDouble(13)
             }, out var value)
             ? value
@@ -261,10 +259,10 @@ internal static class NovelLibraryStore
         db.Execute("""
             INSERT INTO novel_reading_settings(
                 singleton,mode,font_size,font_weight,font_family,line_spacing,paragraph_spacing,margin,content_width,
-                conversion,theme,foreground,background,auto_speed)
+                conversion,theme,foreground,background,auto_speed,background_image_blob)
             VALUES(
                 1,$mode,$fontSize,$fontWeight,$fontFamily,$lineSpacing,$paragraphSpacing,$margin,$contentWidth,
-                $conversion,$theme,$foreground,$background,$autoSpeed)
+                $conversion,$theme,$foreground,$background,$autoSpeed,$backgroundImage)
             ON CONFLICT(singleton) DO UPDATE SET
                 mode=excluded.mode,
                 font_size=excluded.font_size,
@@ -278,7 +276,8 @@ internal static class NovelLibraryStore
                 theme=excluded.theme,
                 foreground=excluded.foreground,
                 background=excluded.background,
-                auto_speed=excluded.auto_speed
+                auto_speed=excluded.auto_speed,
+                background_image_blob=excluded.background_image_blob
             """,
             ("$mode", value.Mode),
             ("$fontSize", value.FontSize),
@@ -292,20 +291,8 @@ internal static class NovelLibraryStore
             ("$theme", value.Theme),
             ("$foreground", value.Foreground),
             ("$background", value.Background),
-            ("$autoSpeed", value.AutoSpeed));
-        if (string.IsNullOrEmpty(value.BackgroundImage))
-        {
-            db.Execute("DELETE FROM windows_novel_reading_background WHERE singleton=1");
-        }
-        else
-        {
-            db.Execute("""
-                INSERT INTO windows_novel_reading_background(singleton,background_image_path)
-                VALUES(1,$backgroundImage)
-                ON CONFLICT(singleton) DO UPDATE SET background_image_path=excluded.background_image_path
-                """,
-                ("$backgroundImage", value.BackgroundImage));
-        }
+            ("$autoSpeed", value.AutoSpeed),
+            ("$backgroundImage", value.BackgroundImage));
     }
 
     internal static NovelRule[] ReadRules(DatabaseSession db) =>
@@ -420,29 +407,6 @@ internal static class NovelLibraryStore
         for (int i = 0; i < first.Count; i++)
             if (!RuleEquals(first[i], second[i])) return false;
         return true;
-    }
-
-    private static Dictionary<string, StorageValue> LoadAllBookVariables(DatabaseSession db)
-    {
-        var grouped = new Dictionary<string, List<TypedValueNodes.NodeRow>>(StringComparer.Ordinal);
-        foreach (var item in db.Query("""
-            SELECT book_id,node_id,parent_id,prop_key,item_index,kind,bool_value,int_value,real_value,text_value
-            FROM novel_book_variables
-            ORDER BY book_id, node_id
-            """, row => (BookId: row.GetString(0), Node: TypedValueNodes.ReadRow(row, 1))))
-        {
-            if (!grouped.TryGetValue(item.BookId, out var list))
-            {
-                list = [];
-                grouped[item.BookId] = list;
-            }
-            list.Add(item.Node);
-        }
-        var result = new Dictionary<string, StorageValue>(grouped.Count, StringComparer.Ordinal);
-        foreach (var (bookId, rows) in grouped)
-            if (TypedValueNodes.Decode(rows) is { Kind: StorageValueKind.Object } decoded)
-                result[bookId] = decoded;
-        return result;
     }
 
     private static NovelEntryRecord ReadEntry(Microsoft.Data.Sqlite.SqliteDataReader row, StorageValue? extras)

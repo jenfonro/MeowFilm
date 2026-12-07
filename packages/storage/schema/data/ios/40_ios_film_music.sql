@@ -21,11 +21,6 @@ CREATE TABLE ios_film_player_preferences (
     haptic_seek INTEGER NOT NULL CHECK (haptic_seek IN (0, 1))
 ) STRICT;
 
-CREATE TABLE ios_novel_reading_background (
-    singleton INTEGER PRIMARY KEY CHECK (singleton = 1) REFERENCES novel_reading_settings(singleton) ON DELETE CASCADE,
-    background_image_blob BLOB NOT NULL
-) STRICT;
-
 CREATE TABLE ios_music_channel_selection (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     channel_key TEXT NOT NULL
