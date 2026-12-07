@@ -234,7 +234,7 @@ final class MusicSourceManagementViewController: ManagementPageViewController, U
         ) { [weak self] in
             let detail = try await service.scriptSourceDetail(id)
             guard let self, !Task.isCancelled, self.isPageActive else { return }
-            let dialog = ManagementDialog(title: "编辑音源", action: "保存", themeProvider: self.appearance)
+            let dialog = ManagementDialog(title: "编辑音源", action: "保存", themeProvider: self.themeProvider)
             let name = ManagementDialog.input(placeholder: "名称")
             name.text = detail.item.name; name.accessibilityLabel = "名称"
             name.accessibilityIdentifier = "music.sources.edit.name"

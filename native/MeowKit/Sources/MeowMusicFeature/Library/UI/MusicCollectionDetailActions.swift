@@ -384,7 +384,8 @@ extension MusicCollectionViewController {
                 draft: draft,
                 owner: model,
                 origin: self,
-                appearance: appearance
+                appearance: appearance,
+                themeProvider: themeProvider
             )
         case .remote(let requested, let page):
             guard canActRemotely(page), !page.tracks.isEmpty else { return }
@@ -393,7 +394,8 @@ extension MusicCollectionViewController {
                 title: page.collection?.title ?? requested?.title ?? recommendationTitle,
                 owner: model,
                 origin: self,
-                appearance: appearance
+                appearance: appearance,
+                themeProvider: themeProvider
             )
         }
         activeEditor = editor

@@ -47,7 +47,7 @@ extension MusicSettingsViewController: DebugPageInspectable, DebugPageActionable
     }
 
     public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
-        var values = model.debugSettingsJSON(appearance: appearance, themeProvider: themeProvider).objectValue ?? [:]
+        var values = model.debugSettingsJSON(appearance: appearance).objectValue ?? [:]
         if let sel = sourceSettings.selection {
             values["homeSourceSelected"] = .string(sel.selected.rawValue)
             values["homeSourceAvailable"] = .array(sel.available.map { .string($0.rawValue) })

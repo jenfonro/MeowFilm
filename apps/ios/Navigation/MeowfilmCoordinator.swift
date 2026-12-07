@@ -660,7 +660,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
         root.install(surface: surface)
         let retainedSettings = navigation.viewControllers.dropFirst()
         navigation.setViewControllers([page] + retainedSettings, animated: false)
-        model.noticeChanges.receive(on: RunLoop.main).sink { [weak self] in
+        model.notices.$error.removeDuplicates().dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in
             self?.showPendingError()
         }.store(in: &observations)
         showPendingError()

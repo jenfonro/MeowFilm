@@ -2,6 +2,7 @@
 import MeowMusicPlatform
 import MeowMusicNativeService
 import MeowContracts
+import MeowStorage
 import MeowUI
 import Foundation
 import Combine
