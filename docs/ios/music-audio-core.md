@@ -19,7 +19,6 @@
 
 `native/AudioKernel` 按[构建与发布](release.md)锁定 FFmpeg 9.0.1 音频闭包。四个静态库在独立动态 framework 内隐藏上游符号，仅导出项目 C ABI；与现行视频 FFmpeg 8.1.2 共存，不升级视频来规避符号问题。没有 NAudio／WASAPI、AVPlayer 音乐回退或第二套音乐 decoder。
 
-本次不增加 EQ、混响、空间效果或可视化界面，也不新增交叉淡入、无缝切歌或独占／直通输出。原生 PCM 与 AudioUnit 图已属于音乐自身。
 
 ## 输入和准备
 
@@ -42,8 +41,6 @@ decoder 操作与输入撤权由同一锁核对：取消尚未执行的请求不
 
 Stop 先同步撤销输入及输出；`AudioDecoder.close()` 严格串行化为 `cancelReads → 串行队列执行 meow_audio_decoder_destroy → input.close()`，消除并发销毁与句柄关闭竞态。播放链路所有对象统一使用 `nonisolated deinit` 与显式主线程生命周期容器，不依赖 `isolated deinit`。协调器在音乐／视频交接前等待退休 owner 排空，已排空的单次释放失败可自动清理而不永久锁死会话。
 
-## 缓存和验证
+## 完整文件校验
 
 缓存检查保持已有源结构、源位深、编码包和预期时长政策，用同一 FFmpeg decoder 解码至实际 EOF；源帧数在重采样前实际计数，不从 48 kHz 输出反向舍入。不创建输出，不将 float PCM 冒充原文件音质。
-
-脚本检查核对精确来源、目标 ABI、隐藏导出、平台、framework 哈希和许可资源；解码、静音准备、取消／seek／EOF、HTTP 表示一致性、业务交接及系统会话统一在正常构建产物的 `--debug` 模式中实跑验证。Mac 主机、模拟器、设备 SDK 编译与真实设备输出结果分别记录；编译和模拟器不证明真机听感或真实蓝牙／AirPlay。

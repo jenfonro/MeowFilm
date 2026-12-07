@@ -1,5 +1,7 @@
 # 本地存储
 
+双库角色、固定格式、owner 与事务共同规则见[共享 SQLite 存储契约](../common/settings-storage.md)，资源退役模型见[架构与工程设计理念](../common/design-philosophy.md)。本页记录 iOS 驱动、装配和文件归属。
+
 iOS App 的内部业务数据和结构化缓存物理分离为 Application Support 下 `meowfilm/storage-v1/` 内的两个 SQLite 数据库（格式版本均固定为 `user_version = 1`）：
 
 - **永久数据与运行态库 `meowfilm/storage-v1/meowfilm-data.sqlite3`**（`application_id = 0x4D464442`、`synchronous = FULL`）
@@ -9,12 +11,12 @@ iOS App 的内部业务数据和结构化缓存物理分离为 Application Suppo
 
 ## 数据模型与 owner
 
-iOS 专属双库关系模式按数据库角色与职责分层位于 `packages/storage/schema/{data,cache}/`，由 `python3 -I -B scripts/storage/generate-schema.py` 合并生成并镜像至 `native/MeowKit/Sources/MeowStorage/Resources/`：
+iOS 专属双库关系模式按数据库角色与职责分层位于 `packages/storage/schema/{data,cache}/`，由共享 schema 生成器合并并镜像至 `native/MeowKit/Sources/MeowStorage/Resources/`：
 
 - `packages/storage/generated/schema-data-ios.sql` → `storage-data-schema.sql`（114 张 `STRICT` 表、53 个索引）
 - `packages/storage/generated/schema-cache-ios.sql` → `storage-cache-schema.sql`（26 张 `STRICT` 表、13 个索引）
 
-两份产物均不包含任何 `windows_*` 表，无 `shape_mask` / `null_mask`，所有时间点列统一为 `INTEGER` UTC 毫秒（`*_at_ms`），所有外键子表均配有非部分覆盖索引，且无跨库外键。所有内部业务持久化均由各仓库手写强类型 SQL ↔ 强类型 Swift 模型直接映射，通过位置式 `SQLiteCursor` 零字典分配解码，全链路零 `MJ` / 零 `JSONEncoder`/`JSONDecoder` / 零 `RuntimeValue` 数据库往返、禁止 `SELECT *` 与 `SQLiteRow`、禁止写入前整表回读再 Diff 或非清空路径整表重插；仅外部第三方脚本／上游动态扩展字段使用有界 typed value tree（`SQLiteValueTree`）。
+两份产物均不包含 `windows_*` 表。原生仓储以手写强类型 SQL 映射 Swift 模型，通过位置式 `SQLiteCursor` 解码；仅第三方开放定义和扩展使用 `SQLiteValueTree`，共同的数据模型边界见共享存储契约。
 
 目录职责划分：
 - `native/MeowKit/Sources/MeowStorage/`：`Engine/`（`SQLiteDatabase.swift`，支持 `.data` / `.cache` 双角色、零分配 `SQLiteCursor`、纯整数 `owner_revisions` CAS 与 `epochMillis` / `dateFromMillis` 辅助）、`Schema/`（`SQLiteSchema.swift`）、`Files/`（原始资源、文件读取与 `SQLiteArtworkByteCache`）、`Values/`（`SQLiteValueTree.swift`）、`Debug/`（`SQLiteDebugQuery.swift`）。图片字节契约 `ArtworkBytes`／`ArtworkByteCaching` 归 `MeowContracts`，`MeowUI` 仅消费契约，不依赖存储实现。
@@ -56,14 +58,14 @@ iOS 专属双库关系模式按数据库角色与职责分层位于 `packages/st
 
 - **WAL 读写分离**：`SQLiteDatabase` 与 `packages/storage/native/sqlite-storage.cc` 均采用真正双连接 WAL 读写分离：串行写线程持有读写连接处理写事务与维护；独立只读线程持有只读连接（`SQLITE_OPEN_READONLY` + `PRAGMA query_only=ON`）处理并发 `query`/`snapshot`，不与写事务互斥；写事务内重入只读调用自动复用当前写连接以保持读己所写。
 - **Prepared Statement LRU 缓存**：`SQLiteDatabase` 的读写连接及 `sqlite-storage.cc` 均维护有界 Prepared Statement LRU 缓存（上限 256 条、SQL ≤ 4096 字节、跳过 `PRAGMA`），复用句柄并在连接关闭前统一 `sqlite3_finalize`。
-- **单进程沙箱简化边界**：iOS 原生 `SQLiteDatabase` 与 `RawResourceDirectory` 依托 iOS App 沙箱单进程隔离与 SQLite WAL / `busy_timeout=5000`，不再执行宿主级的 `O_NOFOLLOW` / `chmod 0o600` / inode / `st_nlink` / `flock` 锁文件与手工写队列字节配额（`ownedBytes`）；每 64 次提交执行一次 `wal_checkpoint(PASSIVE)` 与增量 vacuum。Node 侧 iOS binding（`sqlite-storage.cc`）同样不做请求数/字节准入，由 `@meowfilm/storage` 的读写车道只排队、不设上限。
+- **单进程沙箱简化边界**：iOS 原生 `SQLiteDatabase` 与 `RawResourceDirectory` 依托 iOS App 沙箱单进程隔离与 SQLite WAL / `busy_timeout=5000`，不执行宿主级的 `O_NOFOLLOW` / `chmod 0o600` / inode / `st_nlink` / `flock` 锁文件与手工写队列字节配额（`ownedBytes`）；每 64 次提交执行一次 `wal_checkpoint(PASSIVE)` 与增量 vacuum。Node 侧 iOS binding（`sqlite-storage.cc`）同样不做请求数/字节准入，由 `@meowfilm/storage` 的读写车道只排队、不设上限。
 - **生命周期**：短事务只读取和更改对应实体及关系；无变化更新不增加 WAL。关闭先拒绝新任务、排空已受理事务、释放全部缓存语句并关闭双库连接，不在关闭时执行 checkpoint／vacuum。
 
 图片、音频和脚本源码资源字节使用文件目录，用户阅读背景图作为设置保存在共享 BLOB，在线歌词行／词保存在缓存库 `cached_music_lyrics*`。原始资源目录（`resources-v1/`，含统一图片目录 `artwork` 与音乐音频目录 `music-audio`）与应用统一临时目录（`<dataRoot>/tmp`，承载导入导出临时文件并在每次冷启动自动清扫）均标记 `isExcludedFromBackup = true`（不进入 iCloud 备份）。缓存库故障不能触发删除或重建永久数据库。WAL 是单机本地事务机制，不表示跨设备多主或服务器集群高可用。
 
 临时目录由装配根实例按当前数据根创建，再以 `tempRoot: URL` 显式注入音乐账号交换、小说导出及整机数据交换等实际消费者。仅在该根下管理本次操作的临时目录，完成、取消或离页后清理；Feature 不读取静态可变数据根或调用静态配置入口推导路径。用户选定的外部目的文件不属于临时目录清理范围。
 
-JSON 仍用于 HTTP、运行器私密 IPC、脚本 API、源码／构建元数据及用户主动交换文件。只有应用自身运行期内部持久化禁止 JSON 文档落盘或完整 JSON 文档入库；不按 `.json` 扩展名封禁三方脚本自管文件、测试／构建材料或用户导出。
+JSON 的交换用途与内部关系持久化边界遵循[共享 SQLite 契约](../common/settings-storage.md)。
 
 ## 本机数据清除
 

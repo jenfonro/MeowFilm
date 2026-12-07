@@ -32,7 +32,7 @@ simulator arm64/x86_64 和 macOS arm64/x86_64 三组原生切片。
 macOS 目标只用于原生包编译校验，不提供 Mac 客户端。上游正式支持 Xcode27、
 26.3 为 best effort；仓库参考 Xcode26.1.1，工具链兼容须以实际编译结果确认。
 
-`VideoKernel` 的 FFmpeg 8.1.2 为另一条静态依赖，Aether 的 FFmpegBuild 3.15.0
+`KSPlayer` 的 FFmpeg 8.1.2 为另一条静态依赖，Aether 的 FFmpegBuild 3.15.0
 提供 FFmpeg 8.1.3 动态库。不能让 Aether 的 `av_*` undefined 符号绑定到
 App／主核静态符号；包 graph 分开并不等于运行链接隔离，须由实际 App
 two-level library ordinal 与完整闭包检查确认。

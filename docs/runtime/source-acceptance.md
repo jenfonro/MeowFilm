@@ -3,7 +3,7 @@
 ## 选择性与发现验收边界
 
 - LX、Cat 与 Reader 验收始终执行真实联网动作；可选 `--live` 仅为兼容既有命令，不改变验收模式。`--site`、`--actions` 与 `--discover-only` 可选择真实验收范围。
-- 仅执行发现时 `report.mode` 为 `live-discover-only`，不代表完整动作验收；跳过项分别通过 `skippedSites` 与 `skippedActions` 统计。
+- 仅执行发现时 `report.mode` 为 `live-discover-only`；跳过项分别通过 `skippedSites` 与 `skippedActions` 统计。
 - `--url` 输入在报告与 stdout 中以 `remote-<sha256前12位>.js` 哈希脱敏表示，严禁写出原始 URL。
 - `summary.discoveryModes` 汇总各来源的发现模式；`summary.panPlaceholders` 汇总动作结果中的网盘占位符数量。
 
@@ -18,12 +18,6 @@
 `--kind cat` 与 `--kind source --protocol cat` 是不同输入契约。前者使用真实 Cat Node 路径；后者使用 portable Spider 的 `homeContent/searchContent/detailContent/playerContent` 等接口，不接收 Node `require`／服务脚本，也不自动回退到 LX。
 
 ## 输入
-
-```powershell
-node scripts/accept-sources.mjs --kind lx --scripts <JS 文件或目录的绝对路径>
-node scripts/accept-sources.mjs --kind cat --scripts <绝对路径> --records <JSON 绝对路径> --live --probe-media
-node scripts/accept-sources.mjs --kind source --scripts <文件或目录绝对路径> --protocol auto --live --records <JSON 绝对路径>
-```
 
 - `--kind` 为 `lx`、`cat` 或 `source`，默认 `lx`；`--protocol` 仅用于 `--kind source`。
 - LX 使用产品相同的受控网络路径；不提供离线阻断或合成 `NETWORK_ERROR` 模式。
@@ -40,11 +34,7 @@ node scripts/accept-sources.mjs --kind source --scripts <文件或目录绝对�
 
 ## Reader 与 portable CatVod
 
-Reader 也可直接运行，参数和 `--kind source` 路由一致：
-
-```powershell
-node scripts/accept-reader-sources.mjs --scripts <文件或目录绝对路径> --protocol legado --live --records <JSON 绝对路径>
-```
+`scripts/accept-reader-sources.mjs` 是 Reader 的直接入口，参数和 `--kind source` 路由一致。
 
 - `--protocol auto|legado|qysg|cat` 保留协议检测／显式覆盖。该入口没有 `music`／`lx` 协议，LX 使用主入口。
 - 目录递归读取 `.js`、`.json`、`.html`／`.htm`，拒绝目录内的符号链接；单文件也可直接输入。`.js` 的 Spider 标记或 `export default` 识别为 portable CatVod，无法识别的 JS 必须明确协议，不猜成 LX 或 Cat Node。
@@ -78,12 +68,6 @@ Reader 的 `--probe-media` 只对 portable CatVod `play` 返回的 HTTP(S) URL �
 
 ## 发布闭包
 
-```sh
-node scripts/accept-sources.mjs \
-  --kind <lx|cat|source> --scripts <绝对路径> --records <JSON绝对路径> \
-  --payload <common-native payload绝对路径> --live --probe-media
-```
-
 `--payload` 要求 `runtime-manifest.json` 标记 complete，并逐项验证 manifest 声明文件的路径与 SHA-256；模块解析 hook 拒绝依赖解析到 payload 外。验收工具仍由仓库提供，不随应用发布。每次验收会话在内存生成独立身份，调用与源码路径和产品同为 HTTP；不新增密钥 CLI、反向存储 listener 或持久化凭据。音乐安装和 KV 使用验收会话自己的临时数据根，不读取用户安装目录。
 
 Reader 所需公共入口为：
@@ -98,7 +82,7 @@ node_modules/@meowfilm/script-host/src/index.js
 node_modules/@meowfilm/source-runtime/src/index.js
 ```
 
-Reader 不需要同时实例化 music/CatNode。LX/CatNode 对应替换业务模块入口，使用相同 HTTP 装配。整个公共 payload 仅支持 `common-native`，独立入口 `app/entry.mjs`；native 固定来源与构建见 `scripts/script-host-native.json`、`scripts/quickjs/build-native.mjs`。此公共验收工具不启动 Windows/iOS App，也不能把公共 Node HTTP 验收称作平台应用验证。通用构建与边界校验的适用范围见[通用验证范围](script-runtime.md#构建发布与验证边界)；真实外部来源验收未覆盖，不能据此宣称真实来源通过。
+Reader 只实例化 source，LX/CatNode 使用各自模块入口与相同 HTTP 装配。公共 payload 的 profile 为 `common-native`，独立入口为 `app/entry.mjs`；闭包及平台包装职责见[公共载荷边界](script-runtime.md#构建发布与验证边界)。
 
 普通数据采用 ABI2 typed bytes 跨 native 边界；显式 Base64 算法仍可用，但工具不对正文自动编码/压缩/摘要。maximumParseBytes 仅限制 DOM/规则解析，不限制普通 HTTP、存储状态或会话内存；不存在单实例内存配额或 OOM 自动重启。
 

@@ -18,6 +18,8 @@
 
 ## 原生配置与共享关系
 
+共享 SQLite 的格式、owner、事务与通知规则见[共享存储契约](../common/settings-storage.md)，跨端请求与撤权作用域见[三层异步生命周期](../common/design-philosophy.md)。本节定义书源专属关系与执行边界。
+
 `novel_sources` 保存 `installationId,revision,name,sourceUrl,group,order,enabled,enabledExplore,protocol` 的强类型关系；`sort_order REAL` 对应 Windows `double`／iOS `Double` 的 `order`，独立 `position` 保存关系顺序。revision 为正整数，管理或定义修改推进单源 revision，并与 `owner_revisions('novel.sources')` CAS 一并提交。`novel_source_definition_nodes` 保存原协议开放定义及精确数值；普通名称、分组、启停和排序修改只写管理列，不向定义树回灌。管理列表可按当前消费投影 `weight,lastUpdateTime,respondTime,hasExplore`，投影不能改变原始扩展值或执行许可。
 
 双端原生配置服务负责预览、导入、编辑、删除和导出，不依赖运行器就绪。导入接受当前 Legado JSON 对象或数组、`sources/bookSources/data` 数组容器、逐行 JSON，以及轻悦时光 HTML／HTML 对象。预览只下载、解析并识别候选，不执行、不写库、不创建私有数据；确认后只提交所选定义，不重复下载。同来源更新保留安装身份，取消不保存。保存与实际 JavaScript 初始化分别结算，运行失败不能回滚已完成的本地提交。独立书源导出只包含定义与管理字段，不混入 Cookie、缓存和私有变量。
@@ -26,7 +28,7 @@
 
 目录读取不解码全部定义。首次执行所选来源时，运行器在同一读取快照核对单源 revision、读取定义节点、归一协议并初始化；禁用源不执行，未消费的坏定义不封锁健康兄弟。单源坏定义／无法执行的定义以 `CORRUPT_STORAGE` 关闭该源准入，旧 revision 返回 `STALE_SOURCE`，实际存储 I/O 失败返回 `STORAGE_ERROR`；不写空树、不恢复旧定义，不凭私有 Cookie 或 KV 恢复已删除配置。
 
-Node 仅把 Cookie、Reader 状态、变量和 per-key KV 写入运行器私有关系，私有 KV 在读取所选键时解码。未消费的兄弟坏值不阻断健康键，覆盖某键不先解码旧值；未编辑材料保持精确原值。guest private volume 仍由现有脚本文件 capability 管理。内部字段使用 typed values，JSON 只用于 RPC、脚本 API 与外部交换。运行器关闭前排空已接受的数据库写入和真实宿主资源，仅取消信号不算清理完成。
+Node 仅把 Cookie、Reader 状态、变量和 per-key KV 写入运行器私有关系，私有 KV 在读取所选键时解码。未消费的兄弟坏值不阻断健康键，覆盖某键不先解码旧值；未编辑材料保持精确原值。guest private volume 仍由现有脚本文件 capability 管理。私有字段的持久表示遵循共享存储契约。运行器关闭前排空已接受的数据库写入和真实宿主资源，仅取消信号不算清理完成。
 
 ## 小说纯规则
 
@@ -71,7 +73,7 @@ content 返回 `{title,chapter,chapterUrl,content,blocks,imageStyle,nextUrls,typ
 
 客户端通过同一运行器端点 `GET reference`，得到 `image/png|jpeg|gif|webp|avif|bmp` 原始字节；HTTP 沿用[公共运行器](runtime-bridge.md)的无鉴权与跨域契约，不向公共图片客户端转交源站 Cookie。运行器不做卡片降采样，平台按封面／正文需要解码。`library.releaseImage {reference}` → `{released:true}` 在该引用的实际字节消费结束后释放，重复释放幂等；平台页面继续保留自己的缓存／像素，滚动不取消已准入读取。源退休和关闭撤销引用及活跃流。reference 是会话内不透明路径，不是持久图片身份；过期引用返回 `SOURCE_NOT_FOUND` 或 `STALE_SOURCE`。
 
-既有低层 `invoke image` 仍保留 ABI 的 body 语义，供兼容诊断和直接规则调用；产品图片消费统一走 library.image 的二进制通道。
+既有低层 `invoke image` 仍保留 ABI 的 body 语义，供直接规则调用；产品图片消费统一走 library.image 的二进制通道。
 
 ## Web 待办与购章
 
@@ -110,4 +112,4 @@ QYSG 已知调用保留方法名与原 arguments；登录 fallback 的 `[loginUr
 
 pending 的真实调用取消／超时、源退休、禁用／删除和关闭会立即撤销待办；迟到 respond 返回 `STALE_SOURCE`，不能重建 Cookie。用户关闭交互应 respond cancelled，取消不会执行购章。
 
-只有来源声明 `ruleContent.payAction` 或 QYSG `pay` 时 actions 才含 `payAction`。平台先展示并确认书籍／章节对象，用户明确确认后才调用 `library.invoke action:"payAction"`；普通 content 或 Web 呈现不会调用它。payload 必须提供 bookUrl 和 chapterUrl／chapter.chapterUrl。Legado URL 动作在该显式调用中进入受控 browser；脚本动作返回来源结果。成功后平台重新调用 content；取消保持当前阅读状态。此契约不绕过登录、验证码或支付确认，也不使用真实付费账号验证。
+只有来源声明 `ruleContent.payAction` 或 QYSG `pay` 时 actions 才含 `payAction`。平台先展示并确认书籍／章节对象，用户明确确认后才调用 `library.invoke action:"payAction"`；普通 content 或 Web 呈现不会调用它。payload 必须提供 bookUrl 和 chapterUrl／chapter.chapterUrl。Legado URL 动作在该显式调用中进入受控 browser；脚本动作返回来源结果。成功后平台重新调用 content；取消保持当前阅读状态。此契约不绕过登录、验证码或支付确认。

@@ -1,6 +1,6 @@
 # Runtime HTTP v1
 
-`@meowfilm/runtime-bridge@0.2.0` 提供标准 Node HTTP server、JSON 保真编解码、HTTP 请求生命周期、共享上游 HTTP 传输、SSE 快照流、纯 JS NFKC、网盘分享解析与媒体清单纯函数；业务路由由 `apps/runtime` 装配。iOS 与 Windows 均使用相同公开契约及原生 HTTP 客户端；Windows 的私密启动和 HTTP 消费者见[Windows 接入](../windows/app-runtime.md)。公共契约通过不代表全平台应用验证。
+`@meowfilm/runtime-bridge@0.2.0` 提供标准 Node HTTP server、JSON 保真编解码、HTTP 请求生命周期、共享上游 HTTP 传输、SSE 快照流、纯 JS NFKC、网盘分享解析与媒体清单纯函数；业务路由由 `apps/runtime` 装配。iOS 与 Windows 均使用相同公开契约及原生 HTTP 客户端；Windows 的私密启动和 HTTP 消费者见[Windows 接入](../windows/app-runtime.md)。
 
 ## 会话与公共入口
 
@@ -32,7 +32,7 @@
 
 解析不含潜在失真数字（≥16 位有效数字、负零、指数）的文本时，先按同一 66 层解析边界计深，再调用 `JSON.parse`；其余文本逐 token 解析并保留会失真的数字原文。
 
-旧长度帧、stage/control/blob、Base64 传输、随机 token、offset、TTL 和 checksum 协议均已删除，没有兼容回退、续传或旧分块传输的 release 方法。影视 `session.release` 只释放业务会话；`play.resolve` 返回标准 `play` 数据，非标 HLS／ClearKey CENC 清洗资源由 Node owner 内部管理并随失效／关闭排空，见[影视播放契约](film-playback.md)。底层 HTTP 分段读写属于标准流传输。媒体代理沿独立入口流式转发，不经控制 JSON 聚合。
+影视 `session.release` 只释放业务会话；`play.resolve` 返回标准 `play` 数据，非标 HLS／ClearKey CENC 清洗资源由 Node owner 内部管理并随失效／关闭排空，见[影视播放契约](film-playback.md)。底层 HTTP 分段读写属于标准流传输。媒体代理沿独立入口流式转发，不经控制 JSON 聚合。
 
 ## 启动控制通道
 
@@ -111,11 +111,13 @@ App 与 Node 的受信通道交换单行 UTF-8 JSON 配置 `{sessionId,dataRoot,
 
 ## 纯函数导出
 
-根导出的 `normalizeNFKC` 使用 Unicode Character Database 17.0.0 生成的数据实现 UAX #15，不依赖 Node ICU，孤立代理项原样保留，ASCII 直接返回。`scripts/shared/nfkc-data.json` 锁定 UCD 文件版本与 SHA-256，并单独锁定用于机械比对的 Node Unicode 版本。运行 `node scripts/shared/generate-nfkc-data.mjs` 重新生成，`--check` 在内存生成并逐字节核对现有文件；二者均下载或读取经锁定哈希验证的 UCD 文件，再用构建 Node 的 ICU 核对单码点、组合对、Hangul 与序列结果。该联网数据校验不在 `npm run verify` 内。
+根导出的 `normalizeNFKC` 使用 Unicode Character Database 17.0.0 的 UAX #15 数据，不依赖 Node ICU；孤立代理项原样保留，ASCII 直接返回。数据与生成输入身份由 `scripts/shared/nfkc-data.json` 锁定。
 
 `@meowfilm/runtime-bridge/pan-resource` 提供 `parseShare`、`formatShareUrl`、`providerForHost` 与 `shareIdentity`，不再封装 `meow.pan.v1.` 私有播放资源 ID。`@meowfilm/runtime-bridge/media-manifest` 提供 HLS／DASH／XML 的解析与改写纯函数；调用方拥有资源注册、凭据与生命周期。
 
 ## 取消与清理
+
+资源归属遵循[三层异步生命周期](../common/design-philosophy.md)，本节定义传输层收到取消或关闭后的实际行为。页面是否取消某次交换由业务 owner 决定。
 
 客户端复用连接并允许并行连接，没有固定并发配额或全局请求队列。未发请求取消仅在本地结束；已发请求通过 HTTP abort 关闭未完成交换的连接。服务端在读取 body 前登记请求所有者，监听 body `aborted` 和未完成 response 的 `close`；正常 `finish` 后的 close 不取消成功调用。body 已发完但结果尚未返回、响应背压阶段均继续受取消控制。不提供 DELETE 取消、取消墓碑或 ACK 协议。
 
@@ -133,4 +135,4 @@ App 与 Node 的受信通道交换单行 UTF-8 JSON 配置 `{sessionId,dataRoot,
 
 通用 handler 抛出的未知值（包括 `null`／`undefined`）返回 `INVALID_RESPONSE`；错误响应本身写入失败则关闭该交换，不等待未发送的响应。正常响应背压仍由原请求持有至完成或连接关闭。
 
-客户端严格检查响应 contract、请求 ID、信封和允许的 code；截断/断连为 CLOSED，坏响应为 INVALID_RESPONSE，无重试或降级。最终集成构建与定向行为验证范围见[运行器验证边界](script-runtime.md#构建发布与验证边界)，契约描述本身不替代验证结果。
+客户端严格检查响应 contract、请求 ID、信封和允许的 code；截断/断连为 CLOSED，坏响应为 INVALID_RESPONSE，无重试或降级。公共载荷边界见[运行器装配](script-runtime.md#构建发布与验证边界)。

@@ -180,7 +180,7 @@ Cookie 和 API TOKEN 在设置表单中按原值读写，数据库以明文 type
 {"query":"示例"}
 ```
 
-前两个发往 `/v1/douban/request`，第三个发往 `/v1/douban/search`。Rexxar 使用 `meowfilm-server` 的来源协议，返回豆瓣自身 JSON；完整网页搜索解析 `window.__DATA__`，输出其既有 `subjects.items[].target` 结构，不用搜索建议替代，不执行页面脚本。
+前两个发往 `/v1/douban/request`，第三个发往 `/v1/douban/search`。Rexxar 以 GET 请求配置基址下的 `/rexxar/api/v2/...`，发送 `User-Agent: Mozilla/5.0`、JSON Accept、`Referer: https://m.douban.com/` 与对应 Origin，并按逻辑豆瓣地址附加 Cookie；返回豆瓣自身 JSON。网页搜索请求 `/movie/subject_search`，解析 `window.__DATA__` 并输出 `subjects.items[].target`，不执行页面脚本、不用搜索建议替代完整结果。
 
 Rexxar 常用 GET 路径示例（以下均加 `/rexxar/api/v2/` 前缀，不是准入表）：
 
@@ -232,7 +232,7 @@ JSON 请求和图片流都可取消；模块关闭会取消上游，并等待已
 
 Windows 运行器图片 GET 使用独立的可复用 handler；两个 `ReadImageAsync` 重载均沿用同一请求相关性、取消、超时和在途 owner，关闭时取消请求、释放两类 handler 并等待已受理工作排空。未读完的图片响应直接关闭连接，不在后台继续排空；业务 POST／上传继续使用禁止连接复用的 handler，保持防隐式重放边界。
 
-## 错误与验证边界
+## 错误边界
 
 模块错误码：
 

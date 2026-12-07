@@ -1,9 +1,48 @@
 # 文档
 
+## 系统架构全景
+
+meowfilm 由两端原生应用和同机内嵌的共享 Node 运行器组成。原生端拥有界面、用户资产、播放输出和系统媒体会话；运行器拥有外部协议、脚本执行、纯规则计算与媒体流规整。两者按 owner 职责访问同一对 SQLite 数据库，原生播放协调器将解析后的媒体交给独立音视频内核。
+
+```mermaid
+flowchart TD
+    IOS["iOS 原生 UI 与外壳 (UIKit + MeowKit)"]
+    WIN["Windows 原生 UI 与外壳 (WinUI 3 + MeowFilm.*)"]
+    DATA["永久数据 SQLite (meowfilm-data.sqlite3)"]
+    CACHE["可重建缓存 SQLite (meowfilm-cache.sqlite3)"]
+    RUNTIME["内嵌共享 Node 运行器 (9 模块)"]
+    SCRIPTS["脚本执行 (QuickJS-NG 0.18.0 / Cat Worker 沙箱)"]
+    IKERNEL["iOS 输出内核 (AudioKernel / KSPlayer / AetherKernel)"]
+    WKERNEL["Windows 输出内核 (AudioKernel / MpvKernel)"]
+    IOS <--> DATA
+    IOS <--> CACHE
+    WIN <--> DATA
+    WIN <--> CACHE
+    RUNTIME <--> DATA
+    RUNTIME <--> CACHE
+    IOS <--> RUNTIME
+    WIN <--> RUNTIME
+    RUNTIME --> SCRIPTS
+    IOS --> IKERNEL
+    WIN --> WKERNEL
+```
+
+图中的双库分别存在于各端自己的应用数据根，不是跨设备共享文件。运行器返回媒体地址或受控本地流，由原生端管理输出生命周期；运行器不直接拥有音视频设备。
+
+## 文档分层导读
+
+| 文档层 | 定位 | 阅读入口 |
+| --- | --- | --- |
+| `common/` | 跨端唯一共同契约：业务身份、所有权、异步生命周期与播放规则 | 首先阅读[架构与工程设计理念](common/design-philosophy.md)，再按[共同契约索引](common/README.md)进入业务契约 |
+| `runtime/` | 共享运行器、脚本宿主与共享包的协议和资源边界 | [公共核心与平台边界](runtime/script-runtime.md)、[Runtime HTTP](runtime/runtime-bridge.md) |
+| `ios/` | iOS 架构装配、UIKit 呈现、存储实现事实与平台差异 | [架构与模块职责](ios/architecture.md)、[本地存储](ios/storage.md) |
+| `windows/` | Windows 架构装配、WinUI 呈现、存储实现事实与平台差异 | [App 结构与能力划分](windows/app-structure.md)、[本地存储](windows/protected-storage.md) |
+
 - [第三方许可](licenses.md)
 
 ## 共同契约
 
+- [架构与工程设计理念](common/design-philosophy.md)
 - [共同契约索引](common/README.md) — 按页面、设置存储、音乐平台和验证职责维护，端侧 API、存储与实现差异仍在各端文档。
 - [跨端 Debug 模式与调试接口](common/debug-mode.md) — Windows、iOS 与共用 Node 运行时的运行期 `--debug` 开关、分类日志、本地 Control API、底层诊断与跨端 CLI 共同契约。
 
@@ -60,30 +99,21 @@
 ### 媒体
 
 - [原生媒体播放](windows/media-playback.md)
-- [独立音乐核心](windows/music-audio-core.md)
 - [原生媒体输入归属](windows/scoped-media-resources.md)
 - [本地媒体文件授权](windows/granted-media-files.md)
 - [选择文件快照](windows/selected-files.md)
-- [播放续接](windows/playback-recovery.md)
 
 ### 音乐
 
-- [音乐能力实现](windows/music-implementation.md)
-- [原生音乐应用边界](windows/music-native-application.md)
-- [账号](windows/music-native-accounts.md)、[账号存储](windows/music-account-storage.md)
-- [平台客户端上下文](windows/music-platform-client-context.md)
-- [设置页呈现与音源演示边界](windows/music-settings-presentation.md)
-- [平台目录](windows/music-native-platforms.md)、[目录与频道](windows/music-catalog.md)、[个人目录页面](windows/music-catalog-personal-ui.md)
-- [多平台搜索](windows/music-search.md)、[搜索发现](windows/music-search-discovery.md)、[搜索设置与历史](windows/music-search-preferences.md)、[搜索观察者](windows/music-search-observers.md)、[发现账号读取](windows/music-discovery-account-drain.md)
-- [曲库状态](windows/music-native-library.md)、[曲库同步](windows/music-library-sync.md)
-- [推荐](windows/music-recommendations.md)、[推荐消费](windows/music-native-recommendations.md)
-- [歌词](windows/music-native-lyrics.md)、[歌词应用链](windows/music-lyric-application.md)、[元数据偏好](windows/music-metadata-policy.md)
-- [官方录音选择](windows/music-official-selection.md)、[音质策略](windows/music-quality-policy.md)、[播放反馈](windows/music-playback-feedback.md)
+- [音乐模块、目录、搜索、曲库与呈现](windows/music.md)
+- [账号、平台上下文、同步与播放反馈](windows/music-accounts-sync.md)
+- [音源、选源、缓存与播放恢复](windows/music-sources-playback.md)
+- [首页推荐与持续推荐会话](windows/music-recommendations.md)
+- [独立音乐核心](windows/music-audio-core.md)
 
 ### 脚本运行时
 
 - [启动与命名管道](windows/app-runtime.md)
-- [原始 JS 音源接入](windows/music-script-runtime.md)
 - [脚本连接恢复](windows/runtime-recovery.md)
 
 ### 打包

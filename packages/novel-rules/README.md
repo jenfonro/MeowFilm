@@ -13,6 +13,7 @@ sessions, rule configuration, persistence and layout.
 | --- | --- | --- |
 | `identity` | `book` | `{name,author,key}` |
 | `merge` | `books` | `{books:[representative + groupKey + candidates]}` |
+| `sourceCandidates` | `books,target` | `{targetIdentity,candidates:[{book,identity,sameBook,needsConfirmation,sameSource}]}` |
 | `matchChapter` | `chapters,anchor` | `{index,requiresSelection}` |
 | `transform` | `title,blocks,book,source,rules,conversion` | `{title,blocks}` |
 | `matchUrl` | `pattern,url` | boolean, true only when the original JavaScript match covers the complete URL |
@@ -26,6 +27,14 @@ Merge isolates non-object entries and candidates, retaining healthy candidates
 in source order. A non-array root or a list containing only unusable candidates
 fails; empty arrays and empty candidate groups remain empty. Incomplete objects
 remain separate when they have no usable matching identity.
+
+`sourceCandidates` flattens and deduplicates `books` in source order, then
+selects candidates whose normalized name equals the target name. Two known
+authors must also match; a missing author on either side sets
+`needsConfirmation: true`. Every returned candidate has `sameBook: true`;
+`sameSource` compares the installation and book URL locator with the target.
+An unnamed target returns no candidates. This result proposes a source switch;
+the native owner retains the saved book ID and confirms ambiguous authors.
 
 Chapter matching first uses a unique URL, then a unique normalized title, excluding
 volume headers. Chinese chapter numbers and fullwidth/punctuation differences
@@ -54,7 +63,7 @@ their URLs, metadata and relative order unchanged and separate text runs. A rule
 change can therefore change block indices; the native reader resolves or
 invalidates its saved layout anchor against the changed content.
 
-The Node owner receives the complete rule list and invokes `transform` in a single native call; each enabled rule tightens the execution thread's QuickJS interrupt deadline via `__meowRunWithDeadline` to its own declared budget (default 3000 ms), and compiled regular expressions are cached inside the program. It returns no transformed chapter until every step succeeds. JavaScript elapsed checks additionally reject late results, but are not a replacement for native interruption. After rule application, `conversion` (`none`, `simplified`, or `traditional`) runs under a 3000 ms budget in the same invocation. Other novel operations default to 3000 ms; `matchUrl` uses 2000 ms. Requests contain one of the five fixed operations. Only the operation's inputs are consumed; extra members cannot become program source or an execution entry point.
+The Node owner receives the complete rule list and invokes `transform` in a single native call; each enabled rule tightens the execution thread's QuickJS interrupt deadline via `__meowRunWithDeadline` to its own declared budget (default 3000 ms), and compiled regular expressions are cached inside the program. It returns no transformed chapter until every step succeeds. JavaScript elapsed checks additionally reject late results, but are not a replacement for native interruption. After rule application, `conversion` (`none`, `simplified`, or `traditional`) runs under a 3000 ms budget in the same invocation. Other novel operations default to 3000 ms; `matchUrl` uses 2000 ms. Requests contain one of the six fixed operations. Only the operation's inputs are consumed; extra members cannot become program source or an execution entry point.
 
 There is no independent rule-check operation or automatic management preflight.
 Unusable actual input, replacement patterns or budgets return `INVALID_REQUEST`
@@ -65,9 +74,7 @@ work and waits for active native resources and all admitted transforms. Native
 readers publish results only while their page/session is current. These failures
 do not silently discard a rule or overwrite raw content.
 
-Identity normalization and the fixed simplified/traditional character pairs are
-adapted from the same-owner `meowfilm-server` Reader at
-`934a03e5aeda7edbcef0cfb037734fed93bfe881`, `src/utils/bookIdentity.js` and
-`src/utils/chinese.js`. This is not the deferred user dictionary feature.
-See [the common novel contract](../../docs/common/novel/reading.md) and
-[third-party notices](../../LICENSES/NOTICE.md). Verify runtime execution through the built client in `--debug` mode.
+The fixed simplified/traditional character pairs transform display text; they do
+not provide a user dictionary. Source attribution is maintained in
+[third-party notices](../../LICENSES/NOTICE.md). The business contract is defined in
+[the common novel contract](../../docs/common/novel/reading.md).

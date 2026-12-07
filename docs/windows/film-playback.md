@@ -1,101 +1,43 @@
 # Windows 影视播放页
 
-`FilmCapability` 的隐藏路由 `film-playback` 在页头显示“播放页”。正式播放实现由 `FilmPlaybackRequest`／`FilmPlaybackPage` 投影真实 Node film 会话，`FilmPlaybackSession` 负责连接、事件、命令以及当前 occurrence 与候选地址的客户端播放状态；智能选路、准确站点取址、业务数据缓存与新增播放资料不在原生呈现层重写，见[影视播放契约](../runtime/film-playback.md)。首页、栏目和搜索交接均传递准确目标／真实上下文，不只用影片 ID 构造示例。搜索交接只按[共同契约](../common/film/search.md)，本端实现见[影视搜索](film-search.md)；导航／搜索已接入正式会话，平台执行证据仍见下方验证边界。
+`FilmCapability` 的隐藏路由 `film-playback` 承载 `FilmPlaybackPage`。`FilmPlaybackSession` 借用 App 运行器，维护连接、事件、命令与当前原生播放；页面消费 `work/sourceMenu/lineMenu/directory/player` 投影。智能选源和地址解析见[共同播放契约](../common/film/playback.md)，搜索交接见[共同搜索契约](../common/film/search.md)，字段见[运行器协议](../runtime/film-playback.md)。
 
-页面初始卡片标题／封面来自显式传入的轻量 `FilmEntry`，右侧信息区从首帧起即显示保底标题并对类型、事实行、评分与操作栏保留固定高度透明占位（`MinHeight` + `Opacity`），避免元数据回包前后产生布局跳动；后续完整作品资料来自会话规范化 `work` 投影，季集、站点源、线路、选集／候选与播放器状态分别消费 `sourceMenu`、`lineMenu`、`directory`、`player`。缺失简介、导演、演员、推荐或剧集时保持空状态，不补样例或猜测播放 URL；豆瓣游客态生成的剧集不复制主剧简介，空时长自动隐藏时长徽标。当启用视频源与人工匹配源均为 0 时（`noSources: true`），播放器中央与站点下拉框统一显示 `暂无可用视频源`，不伪造元数据占位源、不展示重试或搜索剧集按钮、不弹报错通知。浏览选择与正在播放的目标分别呈现，页面隐藏不等于媒体退出；命令和迟到事件须符合当前会话及媒体 occurrence 身份。
+## 原生媒体与合成
+
+`FilmPlayback` 在 `MeowFilm.Media` 内通过 MpvKernel 的 libmpv／D3D11 输出。`FilmPlaybackSession` 持有正式 `FilmVideoSurface` 并经 `AttachTarget` 注入媒体 owner。surface 是含 `SwapChainPanel` 的 WinUI Grid，唯一 `PlayerOverlay` 直接挂为 Content；画面、覆盖控制层与 Shell 在同一 XAML 合成树内布局。
+
+页面加载即挂载稳定 surface，`AspectRatioDecorator` 在测量中确定 16:9 尺寸；Loaded／XamlRoot 可见性、合成缩放、swapchain 绑定与资源退休归媒体 owner。全屏和显式 PiP 将同一 `PlayerFrame`、surface 与控件树移到 `FilmPlayerWindow`，不创建新播放器或重复提交媒体；浮窗关闭归还原树，页面保留同尺寸占位。
+
+进入播放页自动调用 resolve。原生按一次返回包的地址顺序准备，首帧可见后取得 App 输出准入。首帧前地址耗尽及首帧后非 seek 智能故障通过当前 candidateId 请求 switch；用户 seek 故障保留 `LastConfirmedPosition`，direct 故障保留目标供显式重试。原生错误使用 `FilmPlayback.LastErrorCode`，目录浏览不清除媒体执行／关闭错误。
+
+替换与停止等待旧原生工作及事件处理排空。准备期间的新暂停意图按当前 donor 状态交接；旧 occurrence 事件不能改变新媒体。Node 不持有 D3D11 renderer、句柄或原生解码器身份，详见[Windows 媒体实现](media-playback.md)。
 
 ## 页面保留与读取恢复
 
-共同展示、导航及恢复语义见[页面契约](../common/pages/data-requests.md#展示与执行生命周期)。
-`FilmCapability.playbackPages` 以独立 `NavigationIdentity` 持有各入口的 `FilmPlaybackPage`，
-Shell 位置为 `film-playback:<NavigationIdentity>`；历史恢复直接选择该实例。
-`ReleaseUnreachablePages` 仅最终不可达页调用 `Release`，会话离页不再调用 `ReleaseDirectories`。
-页面按来源结果、typed 线路、元数据来源及季度持有成功浏览展示切片、目录控件和滚动位置；
-切片只含资料、目录读取结果与展示条目，不保存播放 stage、current 或整份实时快照。
-已加载选择切回只恢复对应切片和控件，不发送浏览 RPC；每个来源／资料入口保留最后所选季度和线路。
-未加载选择先同步进入 loading 并隐藏另一选择的内容，旧请求只更新所属切片，不能覆盖当前选择。
-同内容只读重开及同身份、同文件内容的刷新失败保留成功展示；刷新错误只通过通知报告，原始目录与文件选择仍可用。明确新选择、冷读取失败、实际文件变化和成功为空按当前目录状态互斥呈现；失败保留的内部成功切片不授予旧文件操作权限。
-相同目录内容由 `FilmEpisodeDirectory.Apply` 复用条目；`HasExecution`／`SnapshotFor`
-独立决定实时忙碌状态、命令准入与媒体反馈。
+`FilmCapability.playbackPages` 按独立 `NavigationIdentity` 保留页面，Shell 位置为 `film-playback:<NavigationIdentity>`。`ReleaseUnreachablePages` 仅释放最终不可达实例，返回／前进直接选择原页。
 
-`FilmView` 的 `SuspendPresentation` 只停止可见页面读取，不把临时设置或应用覆盖当作导航离开，也不因此停止已有播放。
-真正导航离开由外壳调用 `LeaveNavigationAsync`，普通输出退休，显式 PiP 仍按媒体 owner 保留。
-重新可见调用 `ResumePresentation`，有同页会话时恢复观察，否则 `OpenPageSessionAsync`
-以 `restoreOnly:true` 与原入口 entry 重开。该请求不携带旧浏览快照，运行器按当前来源和作品资料重新发布 `sourceMenu`、`lineMenu` 和 `directory`；当前 UI 展示仍可保留自己的切片。
-执行和来源权限仍核对实际 owner，协议见[读取恢复](../runtime/film-playback.md#读取恢复)。
+页面按来源结果、typed 线路、资料入口与季度持有成功浏览切片、目录控件和滚动位置；切片不保存媒体 stage/current。已加载选择切回恢复原切片，未加载选择同步进入 loading。相同目录由 `FilmEpisodeDirectory.Apply` 复用条目，`HasExecution/SnapshotFor` 单独计算执行资格；迟到回执只归属自己的切片。
 
-Shell 的公共搜索页用 `Destination.PageId` 进入与播放相同的历史／前进分支；
-已移除 `_returnPage`／origin 捷径。当前源码采用正常提交／恢复顺序，不表示
-“搜索→播放A→推荐B”的真实窗口返回、前进及设置往返已验收。
-公共晚到更新同样遵守[读取恢复限制](../runtime/film-playback.md#读取恢复)，
-不因关联资料到达而自动播放／准备；定向契约检查不能替代真实窗口验收。
+`SuspendPresentation` 停止可见页面读取，临时设置或应用覆盖不停止已有输出。真正导航离开经 `LeaveNavigationAsync` 退休普通输出，显式 PiP 由媒体 owner 保留。重新可见调用 `ResumePresentation`；存活会话恢复观察，否则 `OpenPageSessionAsync` 以 `restoreOnly:true` 和原 entry 重开。恢复边界见[读取恢复](../runtime/film-playback.md#读取恢复)及[页面生命周期](../common/pages/data-requests.md#展示与执行生命周期)。
 
-运行器 `work` 投影提供稳定作品资料；`sourceMenu` 中的 `meta:<provider/id>` 条目可以像其他来源一样通过 `browse.source` 选择，并由 `directory` 发布真实季度及选集。站点 `sourceMenu`、`lineMenu`、`directory` 与 `player` 分别提供站点浏览项、线路、当前目录和播放状态。相同作品换文件／重新取址以已确认的类型和季集坐标决定是否承接实际进度，不能从标题或内容 ID 猜电影。
+关闭询问或取消不退休系统媒体会话。准确入托盘隐藏保留已有实际输出、occurrence 与暂停进度，恢复不重开；准备中无实际输出则取消排空。进程内重置等待排空，托盘退出及真正进程退出调用 `StopForProcessExitAsync` 立即停输出后结束进程，见[App 生命周期](app-runtime.md)。
 
-运行器在 `work` 中提供独立作品资料，在 `sourceMenu` 提供可选择的 TMDB／豆瓣资料入口。资料入口通过 `browse.source` 切换，不额外发送 `browse.metadata`，从 `directory` 读取其真实季度与选集。菜单仍只在投影变化时更新；目录缓存按页面、来源、typed 线路和季度管理，不随播放 occurrence 变化销毁。
+## 页面布局与目录
 
-关闭询问或取消不退休 App typed 系统媒体会话。仅 Shell 的准确入托盘隐藏保留已有实际 Film 输出、当前 occurrence 与暂停进度；恢复不重开或双播，准备中没有实际输出则照旧取消并排空。普通影视离页或切换模块仍停止普通 native 输出，只有显式 PiP 可继续保留。托盘退出和其他真正退出直接调用 `FilmPlayback.StopForProcessExitAsync()` 立即停止输出并结束进程，不等待业务会话排空；页面离开、进程内重置和重新装配仍等待实际原生输出及其事件处理排空，见[App生命周期](app-runtime.md)。
+`FilmPlaybackView` 左侧为 16:9 画面，右侧只有一套顶对齐 `MetadataContent`。内容区域至少 840 DIP 时左右排列并等高，较窄时上下排列；信息区超出由自身 ScrollViewer 滚动。页面和信息区透明透出 Shell 共享画布，像素区与浮窗保留黑底。入口 FilmEntry 先提供标题，类型、事实、评分和操作区以固定最小高度透明占位减少跳动；完整资料来自 work。
 
-原生准备或输出失败以本地 `FilmPlayback.LastErrorCode` 和页面状态呈现；`play.resolve` 返回 `mode:'smart'` 时仅在首帧提交前的完整播放包多地址都失败、或非 Seek 播放失败后，才以运行器 `candidateId` 发送 `failedCandidateId` 并自动续选；一旦首帧已提交，用户流式 Seek 被取消或失败时锁定保持在 `LastConfirmedPosition` 并单次报错，即使 `smart` 模式也不自动触发 `switch` 跨源换源。`mode:'direct'` 失败保留真实错误和重试入口，不自动跨源。终止观察者在真实关闭后读取当前 occurrence 的身份与时钟；旧输出事件不能改变新 occurrence。最终原生错误优先于无关资料加载提示，候选过程失败不反复作为最终错误通知。目录状态与原生 handle／renderer 分别管理，播放替换等待旧原生工作排空；停止路径的原生控制与关闭共用现有命令锁。
+来源、线路、季度、点映、原始目录入口与卡片／列表切换使用原生控件。来源菜单用 `EqualWidthComboBox`，长值省略、同名详情保留真实身份；原始目录弹窗经 `FilmDirectoryDialogView` 和 `DesktopModalHost` 呈现。选集翻页沿用首页白色圆形按钮，边界隐藏不可用方向。来源、资料与目录命令仅转发运行器语义，菜单打开只读取快照。
 
-业务命令阻挡提交时保留同一有效候选，待命令回执后重新准入；原生已停止／替换的候选由客户端作用域检查拒绝，不能当作暂缓重试或失败片源。同内容交接采用当前 donor 的最新暂停／恢复状态，准备期间到达的用户控制不能被旧取址回执覆盖；不同内容不继承该状态。
+简介默认折叠，点击“简介／收起简介”控制同一正文；演员、推荐和剧照使用各自内容列表。标题、主简介、总量、演职员及推荐来自稳定 work.metadata，不从当前文件数推导。资料视图偏好经原生 `FilmPreferences.MetadataViewProvider` 保存，切回已加载切片仍保留控件与滚动位置。
 
-浏览快照不能清除原生执行或关闭错误；恢复仍核验当前 occurrence 与真实输出状态。Node snapshot 不报告 `started` 生命周期回执；媒体通知按页面实际消费字段比较，普通来源浏览不会重挂 surface 或重发未变化的系统媒体状态，真实身份切换、首帧、撤权和结束仍正常处理。
+## 播放器交互
 
-## 页面与交互
+画内控制层采用双胶囊底栏；内嵌画面圆角 12 DIP，全屏／浮窗为零。播放空闲 2200ms 后隐藏，暂停、缓冲、菜单或键盘焦点期间保持；鼠标离开收起。画面单击播放／暂停、双击全屏；空格控制播放，左右键跳转 5 秒，控件自己的键盘输入优先。
 
-`FilmPlaybackView` 使用 WinUI 原生控件与现有主题。上方左侧是 16:9 媒体输出区，海报或剧照不作为真实视频帧证据；右侧只有一套 `MetadataContent`，固定顶对齐，不在长短内容、展开简介或演员换行之间切换第二套树。标题、事实和操作组仍可在各自行内水平居中，但整个信息组不再垂直居中。页面及信息区透明透出 Shell 的共享应用画布，不再铺海报、叠加海报遮罩或派生环境色，也没有独立实色卡片或描边。剧照与推荐海报仍按原图比例 `UniformToFill` 显示在各自卡片内，不拉伸或猜测比例；视频像素区及视频浮窗保留黑底。
+进度拖动或键盘调整只预览，释放提交，失焦或捕获丢失取消；旧 occurrence 不跳转新媒体。右侧显示真实网盘、画质、换源、片源错误、PiP、设置与全屏，空间不足依次隐藏前五项。设置提供六档倍速、比例及内核实际报告的视频／音频／字幕轨和章节。倍速、比例在换集换源后应用到新 occurrence。
 
-播放器控件按服务器版桌面前端布置在视频画面内部：内嵌态视频框 `12px` 圆角，全屏／独立窗口为 `0`；底栏为渐变背景，播放中空闲 `2200ms` 后隐藏，悬停、键盘焦点、暂停、缓冲或菜单打开时保持显示。进度条下方为 `#73141414` 左右双胶囊；左侧依次为播放／暂停、上一集、下一集、静音（悬停展开 `86px` 音量条）和等宽数字时间。进度交互区高 `14px`，`8px` 轨道使用 `#40FFFFFF`，缓冲层绑定 `Page.BufferedFraction` 并使用 `#99FFFFFF`，已播轨道和 `14×14` 实心滑块为 `#FFFF0033`。内部圆形按钮常态描边 `#14FFFFFF`、文字按钮 `#1FFFFFFF`、菜单／设置选项 `#1AFFFFFF`；悬停／按下不替换其所属按钮样式，选中／展开态使用服务版绿色高亮。右侧按智能播放或实际媒体信息显示当前网盘、画质、换源、片源错误、画中画、设置及全屏；宽度不足保持单行，严格依次收起网盘、画质、换源、片源错误、画中画，始终保留设置与全屏。设置内是三列六档倍速（0.5／0.75／1／1.25／1.5／2）与三列默认／16:9／4:3 比例，并在内核上报多轨或章节时按需提供视频轨、音轨、字幕（含“关闭”）与章节选择。网盘／画质菜单及设置面板均为向上浮出的深色圆角卡片；片头／片尾章节命中时在右胶囊上方显示跳过项。菜单打开只读取当前快照，不搜索／请求详情，媒体替换时收起旧菜单；网盘标准名由运行器归一，未识别线路不由客户端猜别名。浏览某站点列表不改变正在播放目标的智能模式。
+信息区“播放”提交正式 play 动作；画内暂停／恢复只控制实际媒体。`media.retry` 转换为 `play.resolve {action:'retry'}`，资料初始化错误的“重新加载”调用 `browse.refresh`。片源错误确认绑定 occurrence，屏蔽成功后停止当前输出再请求换源，耗尽保持停止。状态、缓冲与进度来自内核，离散业务阶段条不作为下载百分比。
 
-`FilmPlaybackSession.MediaView` 与 `FilmPlaybackPage.MediaView` 均使用 `Microsoft.UI.Xaml.FrameworkElement`；目录控件由页面实例持有，`FilmEpisodeDirectory` 领域模型不持有 XAML 控件。正式 `FilmVideoSurface` 归属 `MeowFilm.Capabilities`，由 `FilmPlaybackSession` 持有并通过 `AttachTarget` 注入 `FilmPlayback`；它是包含 `SwapChainPanel` 的 WinUI Grid，页面把唯一 `PlayerOverlay` 直接赋给它的 `Content`，画面、控制条与外壳覆盖使用同一 XAML 呈现树。没有 picture child HWND、外置控制窗口、`LayoutUpdated` 追位、屏幕坐标换算或复制裁剪；滚动、尺寸和层叠由共同树处理。原始目录浏览由声明式 `Film/Presentation/Dialogs/FilmDirectoryDialogView.xaml(.cs)` 经 `DesktopModalHost.ShowDialogAsync` 居中呈现。
+## 收藏与数据
 
-页面加载后即挂载稳定 surface，不等待 `HasOutput` 才挂载；未挂载时不使用 parking 窗口。页面使用共享 `AspectRatioDecorator` 在布局测量中确定 16:9 画面尺寸，浮窗期间保留同尺寸的页面占位，避免内容高度坍塌改变浏览位置。实际 Loaded／XamlRoot 可见性与提交等待、尺寸／合成缩放、swapchain 绑定和资源退休由 Media owner 负责。全屏／画中画移动同一 `PlayerFrame`、surface 和控件树，不新建播放实例、不重发媒体 commit；PiP 继续保留显式媒体 owner，关闭浮窗把同一树归还页面。真实缩放连续帧、应用覆盖及 HDR 输出分别记录验证结果。Windows 外部播放器与 mpv 进程／IPC 调用链不在本实现内。
-
-鼠标进入／移动显示底栏；播放且非加载／缓冲、无打开菜单或键盘控件焦点时，静止 2200ms 后收起，离开画面立即收起。暂停、准备中或菜单展开时保持可操作。画面单击切换播放，双击切换全屏；空格播放／暂停、左右键跳转 5 秒，控件自身键盘输入不被截走。进度拖动或进度条键盘调整只预览，释放才提交；失焦／捕获丢失取消，旧 occurrence 不能跳转新片源。网盘／画质选择、换源和片源错误沿用准确业务命令；片源错误按 occurrence 调用 `play.block`，先停止当前原生媒体输出，再携带已屏蔽候选的 `candidateId` 请求换源；若后续 `switch` 返回 `NO_MATCH`，原片源保持停止状态。倍速／比例在跨集与换源后重应用于新的 `FilmPlayback` occurrence。
-
-初始加载、搜索、取址与原生准备在画面中央以径向暗角层显示常规字重状态文字、加载环和 `6px` 阶段进度条，使用 `#0EA5E9 → #22C55E → #6366F1` 渐变；错误时切换 `#F87171 → #FB923C`，并将“重连／重新加载／重新取址”操作行放在进度条下方同一垂直布局流内。细条是离散业务阶段，不表示下载百分比。暂停由 `FilmPlayback.IsPaused` 消费内核确认的 state，不能用请求值推断。原生缓冲由同一内核快照确认，等待环不以“请求过暂停”遮蔽，也不将内核队列或设备 padding 当作下载范围。短视频开关位于信息区播放按钮旁，不在播放器底栏或设置内；滑动切集仍作用于视频画面，预取状态由该开关提示。点映开关保留在页外选集工具行。
-
-站点来源、网盘来源、点映、必要的原始目录入口和横向／列表切换位于同一工具行，季度仍独立展示。选集翻页按钮位于卡片轨道左右两侧，复用影视首页的白色圆形按钮样式；到达边界时隐藏不可用方向，卡片全部放得下时两侧均隐藏。站点与视频／网盘弹层的可见主体固定为实际控件宽度，选项单行省略，不由长文字撑宽。初始或未取得站点 detail 时，视频／网盘入口保留但禁用并显示加载态；失败保留控件的失败状态并通过统一通知报告，不把错误文字插入选集布局，旧文件不可操作。成功为空显示“无可用视频源”，不插入占位来源或未解析的假文件。已取得线路菜单时即可选择，只读取实际选中线路。菜单保留运行器返回的非空线路标签：接管后显示标准分享名，关闭接管时保留脚本原名；不同分享不被平台名称覆盖。播放器内的网盘选项继续按 provider 展示平台名。收到实际来源与选中身份后准确选中，不按同名去重。同名站点附真实条目标题区分，缺站点名时使用真实条目标题。站点来源使用标准 `EqualWidthComboBox`，旁侧独立“加载更多”按钮继续搜索尚未完成的来源；打开菜单不请求数据，操作不改变当前来源、网盘或季度，请求中与搜索加载时禁用重复操作。季度投影优先使用运行器给出的可信 `doubanSeasons`，否则使用标准 `seasons`，不把豆瓣原始关联 subject 列表当成季度坐标；本端不匹配或归并分季。
-
-信息区“播放”提交既有 `play` 动作，作用于 Node 当前正式播放目标，不从本地浏览目录推断目标；不因已有输出变成暂停旧媒体，也不按本地 pending 提前吞掉请求。相同目标的重复动作仍交 Node 幂等；等待命令回执时阻止原生准备提交，仅权威快照中的替换决定退休旧 pending。播放器按钮、画面单击、空格和系统暂停／继续只控制当前实际媒体，无输出时不代替页面起播。来源（含满足条件时的 `智能列表` 与 TMDB／豆瓣资料入口）、线路与季度切换分别提交 `browse.source`、`browse.line`、`browse.season`，只更新 `directory`，不切换当前 occurrence 或撤销待提交的原生准备。选集、电影候选与原始文件统一提交语义化 `select.item {itemId}`；智能列表需要展开更多站点集数时提交 `episodes.more`（「加载更多」），客户端不再拼装或回传底层 `playbackTarget`。
-
-收藏按统一稳定作品身份 `target_id`（`work:<sessionKey>`）保存在共享表 `film_favorites`（含 `keyword`、展示标题／海报／副标题／评分及可选 `tmdb_*`／`douban_*`／`site_*` 引用列，不再设 `windows_film_favorite_display` 或 `film_favorite_members` 子表），由原生 `FilmFavoritesStore` 与 `film.library` revision 事务提交。
-
-普通页面恢复继续由运行器检查当前资料或目录是否过期／缺失。“重新取址”位于画内设置菜单，只重新获取准确当前／失败文件的地址，不变成换源；没有输出且存在可重试项时，画面中央另提供同一恢复操作，正常视频不被该按钮覆盖。操作失败仍通过原通知组件报告。
-
-媒体重试资格消费 Node snapshot 的 `player.canRetry`。页面的 `media.retry` 操作由客户端转换为 `play.resolve {action:'retry'}`，由运行器当前失败记录或播放目标解析并刷新短效地址；客户端不发送 `retryMediaAttemptId`。资料初始化失败时显示“重新加载”，调用 `browse.refresh`；资料刷新不冒充媒体取址重试。
-
-顶部作品标题、海报、简介、演职员、评分、类型及推荐读取 Node 的 `work.metadata`。主简介与总季集仅读取稳定作品投影，不随站点或资料入口切换，也不从当前文件数或站点简介填缺；未知总量不显示编造数字。收藏的 `EntryTarget` 和主字段同样来自稳定作品身份，不拿当前浏览条目替换收藏对象。
-
-`FilmPreferences.MetadataViewProvider` 独立持久保存资料视图偏好，仅明确手选 TMDB／豆瓣视图时写入，默认 TMDB。本片只有其中一种时临时显示可用资料，不改保存偏好。站点菜单里的聚合入口与资料视图独立，选择 TMDB／豆瓣聚合站点不等于切换资料视图。成功目录按站点、typed 线路、资料来源及季度复用；可靠的资料关联撤销使对应缓存及在途读取失效，不借旧正式播放的 unavailable 状态拒绝健康目录选择。
-
-简介默认只显示居中的“简介”按钮，正文完全收起、不占空间；点击后展示完整简介并变为“收起简介”，再次点击收回空间。简介、导演与演员左对齐。正文在共享应用画布上滚动；窄窗口的信息区随内容增长，展开或滚动简介均不创建局部背景。
-
-信息区内容超出时由自己的 ScrollViewer 滚动；单树内容始终从顶部开始。内容宽度达到 840px 时左右排列并保持等高，信息较长时在信息区内滚动；更窄的窗口上下排列。该宽度指 Shell 侧栏之外的内容区域，默认 1110px 窗口使用左右布局，860px 最小窗口使用上下布局。
-
-播放、选集、换源、画质与目录操作提交真实会话命令，准入和错误以当前状态为准；无有效会话不发播放，不显示虚构进度。心形收藏是可键盘操作的 ToggleButton，空心／实心及“收藏／已收藏”反映同一个 `IsFavorite` 状态；名称随之切换为“收藏 片名／取消收藏 片名”。收藏图标与文字使用正文色，在共享应用画布上保持可读性。收藏通过原生 `FilmLibrary` 的 `film.library` revision 与共享 SQLite 独立关系行持久提交，失败不伪装成功；它不属于 Node 新增的历史／人工匹配／屏蔽／偏好库。
-
-收藏按稳定 `target.Id` 作为独立行身份，主字段和来源／聚合成员身份保存为 typed columns 与子关系，没有原收藏 JSON 或任意嵌套扩展槽。读取和打开时解析实际消费的目标，核对行主键与 target 身份一致；合法完整替换或明确删除按请求的准确目标操作，不先解码将被弃用的旧业务值。无关行的增量写入保留坏兄弟，完整列表读取仍报告不可消费的目标。根当前身份、关系类型、事务与 revision 以及已受理写入的真实回执继续约束提交，不补造目标或猜测身份。新收藏只保存稳定目标及来源／聚合成员身份，不落盘搜索上下文、媒体地址或临时凭据。
-
-会话的 cache/components/supplement 是可选展示投影，不是解析有效主资料的前置全对象门禁；不可消费的补充资料不参与展示，未知缓存状态不伪装 fresh，真实 cache 错误仍报告。补充资料只补显示缺口，不替换主目标、季集身份或实际媒体回执。
-
-存在真实剧集时，选集默认横向图文卡片，仅显示来源实际提供的剧照、序号／集名、时长及简介。列表模式一行一集，保留相同信息并显示更长简介。电影候选海报保留144–176 DIP宽、2:3比例和原生文字布局。选集卡、列表行和相关推荐静止时没有底色与边框；悬停或键盘焦点时复用首页影视卡片的 `CardMotion`、`FilmHoverShade` 与 `FilmPlayMark`：整块轻微放大（卡片与推荐约 1.03，列表行约 1.01 并淡入柔和底色），图片额外放大，图片底部加深，播放标记位于图片区域中央。悬停反馈不改变当前集，也不触发播放。当前集在剧照左上角显示“▶ 当前”徽标，并提供“当前”无障碍状态。按钮可切换布局，当前集以会话快照为事实来源，切换布局不改变当前集；横向与纵向分别恢复该目录先前的浏览位置。横向选集复用音乐首页的共享 `Shelf`：按可用宽度调整完整卡片数量，卡片宽在240–336 DIP之间变化，剧照保持16:9比例；336×189为最大剧照尺寸，参照Windows浏览器中Emby电视剧选集的约242×136至331×186像素剧照，文字保留公共字号并原生重排，不随视口整体缩放，翻页及缩放后按整卡对齐，末页不露半张卡片，并只生成视口附近的卡片。横向选集及底部相关推荐支持翻页按钮、Shift＋滚轮、PageUp／PageDown 和 Home／End，普通滚轮保留页面纵向滚动。
-
-播放页按来源、typed 线路、资料入口与季度保留已加载目录的展示项、控件和浏览位置；首次成功读取才建立，切走不销毁，切回不发送浏览 RPC。运行器仍是资料有效性的唯一 owner，原生不建立第二套 TTL 缓存；来源撤权约束后续执行，真实成功内容更新或页面最终释放才更新／释放对应展示，详见[页面保留](#页面保留与读取恢复)。播放进度、取址、候选失败等快照不替换未变化的选集、来源和推荐集合；条目按稳定业务身份复用，图片、文字与选中态只通知变化字段。纵向选集使用不超过页面视口高度的独立滚动宿主和WinUI ListView／ItemsStackPanel，横向继续使用 Shelf；保留资料不等于无限保留离屏容器或图片资源。
-
-底部相关推荐仅来自真实元数据，具备准确目标的条目才能提交下一次播放页请求，不打开固定本地推荐样例。布局、简介展开与滚动属于原生页面状态；当前目标、播放位置和 occurrence 属于会话／媒体 owner，收藏以原生资料库为准，不由导航缓存授予权限。首页和栏目页仍复用各自原视图和滚动宿主。
-
-页面背景由 Shell 的 `MeowFilm.Brush.AppBackground` 唯一持有，沿用默认浅蓝到近白渐变及全局用户自定义色；影片、海报、空海报及滚动不会改变该画布。影视专属海报取色、颜色缓存、氛围转换和信息区背景图片路径已删除，正文与次要文字对共享浅色画布保持不低于 4.5:1 的对比度。系统字体及共享焦点样式保留；普通文字统一为系统 Normal 字体，由 WinUI 按实际表面呈现。高对比使用系统背景和文字资源，选集与推荐改为 2px 系统文字色描边，当前集仍保留非颜色的“当前”徽标与无障碍状态。没有伪造播放进度的定时器；悬停动画由 `CardMotion` 驱动，减少动画或高对比时直接切换。普通远程剧照与海报卡继续通过 `ArtworkImage` 的可见性与缓存生命周期；通用图片采样仍由 `ArtworkImage` 提供，不再用于影视页面背景。全屏音乐播放器与小说阅读器的独立画布及用户配色保持不变。鼠标点击后按钮保留键盘焦点，按 `CardMotion` 的“悬停或焦点”规则保持高亮，直至焦点离开。
-
-会话与页面使用 App 注入的 `OwnerDispatcher` 发布状态，以 `sessionId`、`occurrenceId` 和单一 `sequence` 接纳回执。仅有豆瓣资料、无 TMDB 时默认选择首个视频源，不提供智能列表。画质菜单消费共享 `@meowfilm/film-rules/quality` 结果，`2k` 显示 `2K`，排序位于 `4k` 与 `1080p` 之间。推荐使用虚拟化横向列表，布局与滚动不触发业务读取；图片首次可见时请求并在同页复用，滚出／离页／换图不取消在途短请求，SSE 与媒体长流在所属会话离页／切源时立即释放。
-
-## 正式数据边界
-
-正式播放模型以真实元数据与会话结果为准，不生成“第一季 12 集”、固定演员／时长或推荐关系。历史预览模型、旧入口及离线预览素材已移除，正式导航使用准确 metadata、聚合或原始单源请求；不存在用预览内容填补缺失数据的回退。
-
-## 验证边界
-
-影视播放页的界面、交互、下拉定位、原始目录弹层、全屏／PiP 往返、真实 Node 会话与原生媒体播放统一通过完整构建产物的 `--debug` 模式实跑与窗口截图核对（协议见[跨端 Debug 模式与调试接口](../common/debug-mode.md)，Windows 实现见[Debug 模式实现说明](debug-mode.md)）；不再保留或使用单元测试、替身夹具或历史自动化测试宿主。XML 解析、引用扫描、静态结构检查与编译成功不能冒充真实运行与视觉验收。
-
-界面截图不替代真实物理显示器的 HDR/DV 信号验证；核心构建、物理 HDR 与 FEL／profile 的验证边界见[原生媒体实现](media-playback.md)。本文件记录现行实现与契约，不构成整体或跨格式兼容验收证明。
+原生 `FilmLibrary/FilmFavoritesStore` 在 `film.library` revision 事务内写共享 `film_favorites` typed 行，稳定主键为 `target_id = work:<sessionKey>`，保存 keyword、展示字段和可选上游引用。心形 `FavoriteButton` 的状态与无障碍名称同步，失败经统一通知呈现。收藏身份不随浏览资料或播放文件变化，持久边界见[共享 SQLite 契约](../common/settings-storage.md)。
