@@ -216,6 +216,33 @@ final class FilmRulePageViewController: SettingsFormViewController {
         }
     }
 
+    func debugSave() async throws {
+        guard isPageActive, !owner.busy, !writing else { return }
+        cancelTest()
+        view.endEditing(true); writing = true; render()
+        defer { writing = false; render() }
+        try await owner.save(group)
+    }
+
+    func debugAddRule(pattern: String, replace: String, flags: String) async throws {
+        guard isPageActive, !owner.busy, !writing else { return }
+        if owner.draft == nil { try await owner.load() }
+        cancelTest(); owner.add(group)
+        let idx = max(0, owner.rules(group).count - 1)
+        owner.edit(group, index: idx, rule: FilmMatchRule(pattern: pattern, replace: replace, flags: flags))
+        render()
+        try await debugSave()
+    }
+
+    func debugRestoreDefaults() async throws {
+        guard isPageActive, !owner.busy, !writing else { return }
+        if owner.draft == nil { try await owner.load() }
+        cancelTest()
+        view.endEditing(true); writing = true; render()
+        defer { writing = false; render() }
+        try await owner.restore(group)
+    }
+
     private var testRequest: FilmRuleRequest {
         .init(section: group.section, text: testFields.input.text ?? "",
               query: group == .search ? testFields.query.text : nil)

@@ -95,9 +95,11 @@ public static class AppLauncher
                 {
                     app.UnhandledException += (_, e) =>
                     {
-                        lastFatalError = e.Exception?.ToString() ?? e.Message;
-                        if (e.Exception is not null)
-                            debugDiagnostics.RecordException("unhandled", e.Exception, "WinUI.Application.UnhandledException");
+                        lastFatalError = !string.IsNullOrWhiteSpace(e.Message) ? $"{e.Message}\n{e.Exception}" : (e.Exception?.ToString() ?? e.Message);
+                        var recordedException = e.Exception is not null && string.IsNullOrWhiteSpace(e.Exception.Message) && !string.IsNullOrWhiteSpace(e.Message)
+                            ? new InvalidOperationException(e.Message, e.Exception)
+                            : e.Exception ?? new InvalidOperationException(e.Message ?? "WinUI.Application.UnhandledException");
+                        debugDiagnostics.RecordException("unhandled", recordedException, "WinUI.Application.UnhandledException");
                     };
                 }
             });

@@ -187,8 +187,21 @@ extension FilmRulePageViewController: DebugPageInspectable, DebugPageActionable 
                 return .object(["opened": .string("test")])
             }
             if command == "save" {
-                save()
-                return .object(["triggered": .string("save")])
+                try await debugSave()
+                return .object(["saved": .bool(true), "count": .int(owner.rules(group).count)])
+            }
+            if command == "add_rule" || command == "rules.add" {
+                guard let pattern = request.params["pattern"]?.stringValue, !pattern.isEmpty else {
+                    throw DebugAPIError.invalidArgument("Missing non-empty 'pattern' for rule addition")
+                }
+                let replace = request.params["replace"]?.stringValue ?? ""
+                let flags = request.params["flags"]?.stringValue ?? ""
+                try await debugAddRule(pattern: pattern, replace: replace, flags: flags)
+                return .object(["added": .bool(true), "count": .int(owner.rules(group).count)])
+            }
+            if command == "restore_defaults" || command == "rules.restore_defaults" {
+                try await debugRestoreDefaults()
+                return .object(["restored": .bool(true), "count": .int(owner.rules(group).count)])
             }
         }
         throw DebugAPIError.invalidArgument("Unsupported action '\(request.action)' on FilmRulePageViewController")
@@ -297,9 +310,50 @@ extension FilmVideoSourcesViewController: DebugPageInspectable, DebugPageActiona
         DebugPageStatus(target: "settings.film", moduleId: "film", route: "settings/film/videos", title: pageTitle ?? "视频源管理", isBusy: busy || detecting, settingsDomain: "film", settingsSection: "videos")
     }
     public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
-        DebugContentSnapshot(target: "settings.film", kind: "settings", loading: busy || detecting, rows: debugManagementRows(maxItems: maxItems), settings: .object(["domain": .string("film"), "section": .string("videos")]))
+        let rows = debugManagementRows(maxItems: maxItems).map { row in
+            DebugContentRow(index: row.index, id: row.id, title: row.title, subtitle: row.subtitle,
+                selected: row.selected, state: row.state,
+                actions: !busy && !detecting ? row.actions + ["delete"] : row.actions, meta: row.meta)
+        }
+        return DebugContentSnapshot(target: "settings.film", kind: "settings", loading: busy || detecting, rows: rows, settings: .object(["domain": .string("film"), "section": .string("videos")]))
     }
     public func debugPerformAction(_ request: DebugActionRequest) async throws -> DebugJSONValue {
+        if (request.action == "list.item.invoke" && (request.params["action"]?.stringValue == "delete" || request.params["verb"]?.stringValue == "delete")) ||
+            (request.action == "setting.action" && request.params["command"]?.stringValue == "video.delete") {
+            guard !busy && !detecting else {
+                throw DebugAPIError.invalidState("Video sources page is busy")
+            }
+            let videos = snapshot?.videos ?? []
+            let video: FilmVideoSource
+            if let installationId = request.params["installationId"]?.stringValue,
+               let siteKey = request.params["siteKey"]?.stringValue {
+                guard let found = videos.first(where: { $0.key.installationId == installationId && $0.key.siteKey == siteKey }) else {
+                    throw DebugAPIError.notFound("Video source not found: \(installationId):\(siteKey)")
+                }
+                video = found
+            } else if let id = request.params["id"]?.stringValue {
+                guard let found = videos.first(where: {
+                    id == "film.video.\($0.key.installationId).\($0.key.siteKey)" ||
+                        id == "\($0.key.installationId):\($0.key.siteKey)" || id == $0.key.siteKey
+                }) else {
+                    throw DebugAPIError.notFound("Video source not found: \(id)")
+                }
+                video = found
+            } else if let index = request.params["index"]?.intValue {
+                guard videos.indices.contains(index) else {
+                    throw DebugAPIError.invalidArgument("Video source index \(index) out of range (0..<\(videos.count))")
+                }
+                video = videos[index]
+            } else {
+                throw DebugAPIError.invalidArgument("Specify 'installationId' and 'siteKey', 'id', or 'index' for video deletion")
+            }
+            try await service.deleteVideo(video.key)
+            return .object([
+                "id": .string("film.video.\(video.key.installationId).\(video.key.siteKey)"),
+                "installationId": .string(video.key.installationId), "siteKey": .string(video.key.siteKey),
+                "deleted": .bool(true)
+            ])
+        }
         if request.action == "list.item.invoke" { return try debugInvokeManagementRow(params: request.params) }
         throw DebugAPIError.invalidArgument("Unsupported action '\(request.action)' on FilmVideoSourcesViewController")
     }

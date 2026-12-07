@@ -90,6 +90,43 @@ internal sealed partial class FilmDebugAdapter
             var result = videos.Select(v => new { installationId = v.Key.InstallationId, siteKey = v.Key.SiteKey, name = v.Name, enabled = v.Options.Enabled, searchEnabled = v.Options.SearchEnabled, homeVisible = v.Options.HomeVisible, aggregateImages = v.Options.AggregateImages }).ToArray();
             return new { videosCount = videos.Count, videos = result };
         }
+        if (cmd == "video.delete")
+        {
+            var installationId = DebugParams.GetString(parameters, "installationId")
+                ?? throw DebugApiException.InvalidArgument("video.delete requires 'installationId'.");
+            var siteKey = DebugParams.GetString(parameters, "siteKey")
+                ?? throw DebugApiException.InvalidArgument("video.delete requires 'siteKey'.");
+            await sources.InitializeAsync(cancellationToken);
+            await sources.DeleteVideoAsync(new FilmSourceKey(installationId, siteKey), cancellationToken);
+            fsv.SyncDebugSources();
+            return new { executed = true, domain = "film", command = cmd, installationId, siteKey,
+                deleted = true, videosCount = sources.Videos.Count };
+        }
+        if (cmd == "rules.add")
+        {
+            var group = DebugParams.GetString(parameters, "group")
+                ?? throw DebugApiException.InvalidArgument("rules.add requires 'group'.");
+            var pattern = DebugParams.GetString(parameters, "pattern")
+                ?? throw DebugApiException.InvalidArgument("rules.add requires 'pattern'.");
+            var replace = DebugParams.GetString(parameters, "replace") ?? "";
+            var flags = DebugParams.GetString(parameters, "flags") ?? "";
+            var saved = await fsv.DebugAddRuleAsync(group, pattern, replace, flags, cancellationToken);
+            return new { executed = true, domain = "film", command = cmd, group,
+                episodeCount = saved.EpisodeRules.Count, episodeCleanCount = saved.EpisodeCleanRegexRules.Count,
+                movieCount = saved.MovieRules.Count, searchCount = saved.AggregateRegexRules.Count,
+                seasonCount = saved.SeasonRules.Count };
+        }
+        if (cmd == "rules.restore_defaults")
+        {
+            var section = DebugParams.GetString(parameters, "section") ?? "Episode";
+            if (!Enum.TryParse<MeowFilm.Capabilities.Film.Rules.FilmRuleSection>(section, ignoreCase: true, out var target))
+                throw DebugApiException.InvalidArgument($"Unknown rule section '{section}'.");
+            var saved = await fsv.DebugRestoreRulesAsync(target, cancellationToken);
+            return new { executed = true, domain = "film", command = cmd, section = target.ToString(),
+                episodeCount = saved.EpisodeRules.Count, episodeCleanCount = saved.EpisodeCleanRegexRules.Count,
+                movieCount = saved.MovieRules.Count, searchCount = saved.AggregateRegexRules.Count,
+                seasonCount = saved.SeasonRules.Count };
+        }
         if (cmd == "video.aggregate_images")
         {
             var installationId = DebugParams.GetString(parameters, "installationId")

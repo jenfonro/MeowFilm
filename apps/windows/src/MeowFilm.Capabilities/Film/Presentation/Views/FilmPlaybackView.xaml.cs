@@ -785,8 +785,32 @@ public partial class FilmPlaybackView : UserControl
         relatedScrollHost = scroll;
         if (scroll is not null)
         {
-            scroll.ChangeView(boundPage?.RecommendationOffset ?? 0, null, null, true);
             scroll.ViewChanged += Rail_ScrollChanged;
+            if (scroll.IsLoaded)
+            {
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (ReferenceEquals(relatedScrollHost, scroll))
+                    {
+                        scroll.ChangeView(boundPage?.RecommendationOffset ?? 0, null, null, true);
+                        UpdateRailButtons();
+                    }
+                });
+            }
+            else
+            {
+                RoutedEventHandler? onLoaded = null;
+                onLoaded = (_, _) =>
+                {
+                    scroll.Loaded -= onLoaded;
+                    if (ReferenceEquals(relatedScrollHost, scroll))
+                    {
+                        scroll.ChangeView(boundPage?.RecommendationOffset ?? 0, null, null, true);
+                        UpdateRailButtons();
+                    }
+                };
+                scroll.Loaded += onLoaded;
+            }
         }
         UpdateRailButtons();
     }

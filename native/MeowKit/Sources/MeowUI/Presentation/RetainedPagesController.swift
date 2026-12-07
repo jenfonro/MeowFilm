@@ -186,6 +186,9 @@ public final class RetainedPagesController: UIViewController, UIScrollViewDelega
             !UIAccessibility.isReduceMotionEnabled ? 0.22 : 0
         transitioning = true
         selectedIndex = index
+        if !allowsHorizontalPaging && duration == 0 {
+            next.view.isHidden = false
+        }
         if appearance == .visible {
             switchingPages = (previous, next)
             previous.beginAppearanceTransition(false, animated: duration > 0)
@@ -227,7 +230,6 @@ public final class RetainedPagesController: UIViewController, UIScrollViewDelega
             self.selectPendingPage()
         }
         if duration == 0 {
-            next.view.isHidden = false
             complete()
         } else {
             let offset = view.bounds.width * (index > previousIndex ? 1 : -1)

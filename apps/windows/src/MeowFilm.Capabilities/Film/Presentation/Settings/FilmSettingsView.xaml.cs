@@ -255,6 +255,7 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
         rulesLoaded = RulesLoaded,
         rulesBusy = RulesBusy,
         rulesFailed = RulesFailed,
+        rules = DebugDescribeRules(),
         sourcesBusy = SourcesBusy,
         sourcesFailed = SourcesFailed,
         catsCount = sources.Cats.Count,
@@ -280,6 +281,8 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
             status = r.Status,
             statusText = r.StatusText,
             canLogin = r.CanLogin,
+            loginTitle = r.LoginText,
+            canRefresh = r.CanRefresh,
             canLogout = r.CanLogout
         }).ToArray(),
         panInterception = new

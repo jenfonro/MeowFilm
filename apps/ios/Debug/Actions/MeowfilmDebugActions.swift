@@ -64,6 +64,10 @@ extension MeowfilmDebugNavigator {
             result = try await active.debugPerformAction(DebugActionRequest(action: action, params: params))
         }
 
+        if let dialogVC = activeDialogController(), dialogVC.isBeingPresented {
+            await waitForTransitionIfNeeded(of: dialogVC)
+        }
+
         if waitIdle {
             _ = try await uiWait(["condition": .string("idle"), "timeoutMs": .int(timeoutMs)])
         }
