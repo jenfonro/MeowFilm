@@ -1,0 +1,158 @@
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using MeowFilm.Capabilities.Library;
+using MeowFilm.Capabilities.Recommendations;
+using MeowFilm.Threading;
+
+namespace MeowFilm.Capabilities;
+
+public sealed record MusicQueueSurfaceRow(SongRow Song, bool IsCurrent) : INotifyPropertyChanged
+{
+    public SongRow Song { get; } = Song;
+
+    public bool IsCurrent { get; private set; } = IsCurrent;
+    public event PropertyChangedEventHandler? PropertyChanged;
+    internal void SetCurrent(bool value) { if (value == IsCurrent) return; IsCurrent = value; PropertyChanged?.Invoke(this, new(nameof(IsCurrent))); }
+    public string EntryId => Song.EntryId ?? "";
+    public string Title => Song.Title;
+    public string Artist => Song.Artist;
+    public string Cover => Song.Cover;
+    public string Duration => Song.Duration;
+}
+public sealed record MusicRecommendationCandidate(string SessionId, string Id, SongRow Song)
+{
+    public string SessionId { get; } = SessionId;
+    public string Id { get; } = Id;
+    public SongRow Song { get; } = Song;
+
+    public string Title => Song.Title;
+    public string Artist => Song.Artist;
+    public string Cover => Song.Cover;
+    public string Duration => Song.Duration;
+}
+
+/// <summary>Incremental queue presentation over stable occurrence IDs; owns no playback resources.</summary>
+public sealed class MusicQueueProjection : MusicStateObject, IDisposable
+{
+    private readonly MusicQueueService queue;
+    private readonly MusicSongService songs;
+    private readonly MusicCollectionService collections;
+    private readonly IMusicPlayIntent play;
+    private readonly MusicPlaybackCoordinator playback;
+    private readonly MusicRecommendationCoordinator recommendations;
+    private readonly OwnerDispatcher dispatcher;
+    private MusicQueueStateRecord? state;
+    private MusicRecommendationSnapshot? recommendation;
+    private bool open;
+    public MusicQueueProjection(MusicQueueService queue, MusicSongService songs, MusicCollectionService collections,
+        IMusicPlayIntent play, MusicPlaybackCoordinator playback, MusicRecommendationCoordinator recommendations, OwnerDispatcher dispatcher)
+    {
+        this.queue = queue; this.songs = songs; this.collections = collections; this.play = play;
+        this.playback = playback; this.recommendations = recommendations; this.dispatcher = dispatcher;
+        queue.QueueChanged += QueueChanged; recommendations.Changed += RecommendationChanged;
+        playback.PropertyChanged += PlaybackChanged;
+    }
+    public event Action<Exception>? Failed;
+    public ObservableCollection<MusicQueueSurfaceRow> QueueSurfaceRows { get; } = [];
+    public ObservableCollection<MusicRecommendationCandidate> RecommendationCandidates { get; } = [];
+    public string QueueSurfaceCountText => state is null ? "" : "(" + state.Entries.Length + ")";
+    public bool CanClearQueueSurface => QueueSurfaceRows.Count > 0;
+    public bool CanLoadMoreQueueSurface => state is not null && QueueSurfaceRows.Count < state.Entries.Length;
+    public bool HasActiveRecommendation => recommendation?.Active == true;
+    public bool HasRecommendationSession => recommendation is { Id.Length: > 0 };
+    public bool HasQueueRecommendations => HasActiveRecommendation && recommendation?.Kind == "queue";
+    public bool HasRecommendationPanel => HasQueueRecommendations;
+    public bool CanChooseRecommendation => HasQueueRecommendations && !RecommendationLoading;
+    public bool RecommendationLoading => recommendation?.Loading == true;
+    public bool RecommendationContinue => recommendation?.Continue == true;
+    public bool CanChangeRecommendationContinue => HasActiveRecommendation && !RecommendationLoading;
+    public bool CanReturnRecommendation => recommendation?.CanReturn == true;
+    public string RecommendationTitle => recommendation?.Kind switch { "fm" => "私人 FM", "heartbeat" => "心动模式", "similar" => "相似推荐", _ => "为你推荐" };
+    public bool HasPlaybackFm => HasActiveRecommendation && recommendation?.Kind == "fm";
+    public bool HasPlaybackHeartbeat => HasActiveRecommendation && recommendation?.Kind == "heartbeat";
+    public string PlaybackFmMode => recommendation?.Mode ?? "default";
+    public string PlaybackFmTitle => PlaybackFmMode == "scene"
+        ? PlaybackFmScenes.First(item => item.Key == PlaybackFmScene).Name
+        : PlaybackFmModes.First(item => item.Key == PlaybackFmMode).Name;
+    public string PlaybackFmScene => recommendation?.Submode ?? "";
+    public string PlaybackFmRuleId => recommendation?.RuleId ?? "";
+    public string PlaybackFmTabTagId => recommendation?.TabTagId ?? "";
+    public IReadOnlyList<MusicPlaybackChoice> PlaybackFmModes => MusicRecommendationSession.PlaybackFmModes;
+    public IReadOnlyList<MusicPlaybackChoice> PlaybackFmScenes => MusicRecommendationSession.PlaybackFmScenes;
+    public string PlaybackSourceActionKey => playback.PlaybackPresentationKey;
+    public string PlaybackModeActionKey => PlaybackSourceActionKey + "\0" + recommendation?.Id + "\0" + PlaybackFmMode + "\0" + PlaybackFmScene;
+    public string PlaybackFmActionKey => PlaybackModeActionKey;
+    public string PlaybackSpecialModeText => RecommendationTitle;
+    public string PlaybackSpecialModeIcon => HasPlaybackFm ? "fm" : HasPlaybackHeartbeat ? "heartbeat" : "sparkles";
+    public string PlaybackModeText => HasActiveRecommendation ? PlaybackSpecialModeText : playback.ModeText;
+    public string PlaybackModeIcon => HasActiveRecommendation ? PlaybackSpecialModeIcon : playback.Mode switch { 2 => "shuffle", 3 => "single", _ => "repeat" };
+    public bool CanChangePlaybackMode => playback.CanPlay;
+    public bool HasCurrentRecommendationIdentity => playback.CurrentSong?.Record.Sources.Any(item => item.Platform == "wy") == true;
+    public bool CanRecommendCurrent => HasCurrentRecommendationIdentity && !RecommendationLoading;
+    public bool CanHeartbeatCurrent => CanRecommendCurrent && state is { } current && current.Entries.FirstOrDefault(item => item.EntryId == current.CurrentId)?.Context is { } context &&
+        (context.PlaylistId == "favorites" || context.HeartbeatPlaylistId is { Length: > 0 });
+    public async Task OpenQueueSurfaceAsync() { open = true; await RefreshAsync(); }
+    public void CloseQueueSurface() => open = false;
+    public async Task RefreshAsync()
+    {
+        var next = await queue.ReadQueueAsync();
+        state = next; await PublishRowsAsync(next, Math.Max(50, QueueSurfaceRows.Count));
+    }
+    private async Task PublishRowsAsync(MusicQueueStateRecord next, int count)
+    {
+        var entries = next.Entries.Take(count).ToArray();
+        var records = await songs.ReadSongsAsync(entries.Select(item => item.SongId).Distinct().ToArray());
+        if (!ReferenceEquals(state, next)) return;
+        var retained = QueueSurfaceRows.ToDictionary(item => item.EntryId);
+        var rows = entries.Select(entry => retained.TryGetValue(entry.EntryId, out var row) &&
+            records.TryGetValue(entry.SongId, out var existing) && row.Song.Record.ContentEquals(existing)
+            ? row : new MusicQueueSurfaceRow(SongRow.FromRecord(records[entry.SongId], entry.EntryId), entry.EntryId == next.CurrentId)).ToArray();
+        for (int index = QueueSurfaceRows.Count - 1; index >= 0; index--) if (!rows.Contains(QueueSurfaceRows[index])) QueueSurfaceRows.RemoveAt(index);
+        for (int index = 0; index < rows.Length; index++)
+        {
+            rows[index].SetCurrent(rows[index].EntryId == next.CurrentId);
+            int previous = QueueSurfaceRows.IndexOf(rows[index]);
+            if (previous < 0) QueueSurfaceRows.Insert(index, rows[index]); else if (previous != index) QueueSurfaceRows.Move(previous, index);
+        }
+        RaisePropertyChanged("");
+    }
+    public Task LoadMoreQueueSurfaceAsync() => state is { } value ? PublishRowsAsync(value, QueueSurfaceRows.Count + 50) : RefreshAsync();
+    public Task PlayQueueSurfaceItemAsync(MusicQueueSurfaceRow row) => play.SelectAsync(row.EntryId);
+    public async Task RemoveQueueSurfaceItemAsync(MusicQueueSurfaceRow row) { var saved = await queue.RemoveQueueEntryAsync(row.EntryId); await playback.RefreshQueueAsync(saved); await RefreshAsync(); }
+    public async Task ClearQueueSurfaceAsync() { var saved = await queue.ClearQueueAsync(); await playback.RefreshQueueAsync(saved); await RefreshAsync(); }
+    public async Task FavoriteQueueSurfaceAsync()
+    {
+        var snapshot = await queue.ReadQueueAsync();
+        var records = await songs.ReadSongsAsync(snapshot.Entries.Select(item => item.SongId).Distinct().ToArray());
+        var detail = await collections.GetCollectionDetailAsync("favorites", 0, 1);
+        await collections.AddSongsToCollectionAsync("favorites", detail.Collection.Revision, records.Values.ToArray());
+    }
+    public Task ChooseRecommendationAsync(MusicRecommendationCandidate candidate) => recommendations.ChooseAsync(candidate.SessionId, candidate.Id);
+    public Task ReturnRecommendationAsync() => recommendation is { } active ? recommendations.ReturnAsync(active.Id) : Task.CompletedTask;
+    public Task ChangeRecommendationContinueAsync(bool enabled) => recommendation is { } active ? recommendations.SetContinueAsync(active.Id, enabled) : Task.CompletedTask;
+    public Task RecommendCurrentAsync(string key) => StartCurrentAsync("queue", key);
+    public Task HeartbeatCurrentAsync(string key) => StartCurrentAsync("heartbeat", key);
+    private Task StartCurrentAsync(string kind, string key)
+    {
+        if (key != playback.PlaybackPresentationKey || playback.CurrentSong is not { } selected) return Task.CompletedTask;
+        string id = NativeMusicSong.InfoId(selected.Record.Sources.First(item => item.Platform == "wy"));
+        var context = state?.Entries.FirstOrDefault(item => item.EntryId == selected.EntryId)?.Context;
+        return recommendations.StartAsync(new(kind, "wy", Entry: kind == "heartbeat" ? "current" : null,
+            SongId: id, PlaylistId: context?.HeartbeatPlaylistId, SeedEntryId: selected.EntryId, Restore: true));
+    }
+    public Task ChangePlaybackFmAsync(string mode, string scene, string key) => key == PlaybackFmActionKey
+        ? recommendations.StartAsync(new("fm", "wy", mode, scene, Restore: true)) : Task.CompletedTask;
+    private void QueueChanged(MusicQueueStateRecord value) => Observe(dispatcher.EnqueueAsync(async () => { state = value; if (open) await PublishRowsAsync(value, Math.Max(50, QueueSurfaceRows.Count)); RaisePropertyChanged(""); }));
+    private void RecommendationChanged(MusicRecommendationSnapshot value) => Observe(dispatcher.EnqueueAsync(() =>
+    {
+        recommendation = value;
+        var retained = RecommendationCandidates.ToDictionary(item => item.Id);
+        var next = value.Candidates.Select(item => retained.GetValueOrDefault(item.Id) ?? new MusicRecommendationCandidate(value.Id, item.Id, SongRow.FromRecord(item.Song))).ToArray();
+        for (int i = RecommendationCandidates.Count - 1; i >= 0; i--) if (!next.Contains(RecommendationCandidates[i])) RecommendationCandidates.RemoveAt(i);
+        for (int i = 0; i < next.Length; i++) if (!RecommendationCandidates.Contains(next[i])) RecommendationCandidates.Insert(i, next[i]);
+        RaisePropertyChanged("");
+    }));
+    private void PlaybackChanged(object? sender, PropertyChangedEventArgs args) => RaisePropertyChanged("");
+    private async void Observe(Task task) { try { await task; } catch (Exception error) { Failed?.Invoke(error); } }
+    public void Dispose() { queue.QueueChanged -= QueueChanged; recommendations.Changed -= RecommendationChanged; playback.PropertyChanged -= PlaybackChanged; }
+}

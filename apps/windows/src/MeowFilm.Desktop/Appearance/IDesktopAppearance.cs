@@ -17,7 +17,6 @@ public interface IDesktopAppearance : INotifyPropertyChanged
 public interface IDesktopGeneralSettingsSource
 {
     FrameworkElement? AppearanceSettingsView => null;
-    FrameworkElement? HomeSourceSettingsView => null;
     FrameworkElement? CacheSettingsView => null;
 }
 

@@ -15,8 +15,6 @@ public sealed class RawResourceDirectory
         Directory.CreateDirectory(directory);
     }
 
-    public string DirectoryPath => directory;
-
     private static bool IsValidId(string id) =>
         id.Length == 32 && id.AsSpan().IndexOfAnyExcept("0123456789abcdef") < 0;
 
@@ -50,33 +48,8 @@ public sealed class RawResourceDirectory
         }
     }
 
-    /// <summary>Atomically stages and commits bytes under a fresh UUID hex ID.</summary>
-    public (string Id, bool Created) Write(byte[] bytes)
-    {
-        if (bytes.Length == 0) throw new StorageException(StorageError.InvalidRequest);
-        Directory.CreateDirectory(directory);
-        var id = Guid.NewGuid().ToString("N");
-        var target = PathFor(id);
-        var stage = Path.Combine(directory, $".{id}.stage");
-        try
-        {
-            using (var stream = new FileStream(stage, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, useAsync: false))
-            {
-                stream.Write(bytes);
-                stream.Flush(flushToDisk: true);
-            }
-            File.Move(stage, target, overwrite: true);
-            stage = null!;
-            return (id, true);
-        }
-        finally
-        {
-            if (stage is not null) TryDeletePath(stage);
-        }
-    }
-
     /// <summary>Atomically stages and commits rebuildable cache bytes without flushing to disk.</summary>
-    public string Write(ReadOnlySpan<byte> bytes)
+    public async ValueTask<string> WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken = default)
     {
         if (bytes.IsEmpty) throw new StorageException(StorageError.InvalidRequest);
         Directory.CreateDirectory(directory);
@@ -85,9 +58,9 @@ public sealed class RawResourceDirectory
         var stage = Path.Combine(directory, $".{id}.stage");
         try
         {
-            using (var stream = new FileStream(stage, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, useAsync: false))
+            await using (var stream = new FileStream(stage, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.Asynchronous))
             {
-                stream.Write(bytes);
+                await stream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
             }
             File.Move(stage, target, overwrite: true);
             stage = null!;
@@ -101,7 +74,7 @@ public sealed class RawResourceDirectory
 
     public void Delete(string id)
     {
-        if (id.Length is 32 or 64 && id.AsSpan().IndexOfAnyExcept("0123456789abcdef") < 0)
+        if (IsValidId(id))
             TryDeletePath(PathFor(id));
     }
 
@@ -125,33 +98,6 @@ public sealed class RawResourceDirectory
             if (throwOnError) DeleteEntryStrict(entry);
             else TryDeleteEntry(entry);
         }
-    }
-
-    public (int FileCount, long TotalBytes) GetDiskStats() => GetDiskStats(directory);
-
-    public static (int Entries, long Bytes) GetDiskStats(string directory)
-    {
-        if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory)) return (0, 0);
-        int count = 0;
-        long total = 0;
-        try
-        {
-            foreach (var entry in Directory.EnumerateFiles(directory))
-            {
-                var name = Path.GetFileName(entry);
-                if (!IsValidResourceName(name)) continue;
-                try
-                {
-                    total += new FileInfo(entry).Length;
-                    count++;
-                }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
-            }
-        }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
-        return (count, total);
     }
 
     private static bool IsValidResourceName(string name) =>

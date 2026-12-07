@@ -7,10 +7,10 @@ using MeowFilm.Core.Debug;
 
 namespace MeowFilm.Capabilities.Sync;
 
-internal sealed partial class MusicLibrarySyncEngine(MusicLibraryOwner owner, IMusicPlatformSessionSource sessions,
-    MusicPlatformClient client, Action generationGuard, CancellationToken token)
+internal sealed partial class MusicLibrarySyncEngine(MusicCollectionService owner, MusicSongService songService, MusicExclusionService exclusions, IMusicPlatformSessionSource sessions,
+    MusicPlatformClient client, Action roundGuard, CancellationToken token)
 {
-    private MusicLibrarySyncSnapshot snapshot = null!;
+    private MusicCollectionSyncSnapshot snapshot = null!;
     private MusicLibraryAreaRecord library = null!;
     private MusicLibrarySyncStateRecord state = null!;
     private readonly Dictionary<string, MusicSyncAdapter> adapters = [];
@@ -22,13 +22,13 @@ internal sealed partial class MusicLibrarySyncEngine(MusicLibraryOwner owner, IM
         HashSet<(string SongId, string SourceKey, string Platform)> RecordingKeys) exclusionSnapshot = ([], []);
 
     private bool IsSourceExcluded(string songId, string platform, string? sourceKey) =>
-        exclusionSnapshot.ProviderPlatforms.Contains((songId, MusicLibraryOwner.OfficialProvider, platform)) ||
+        exclusionSnapshot.ProviderPlatforms.Contains((songId, "official", platform)) ||
         !string.IsNullOrEmpty(sourceKey) && exclusionSnapshot.RecordingKeys.Contains((songId, sourceKey, platform));
 
     private static string BindingKey(MusicCollectionBindingRecord b) =>
-        MusicLibraryOwner.BindingKey(b.Platform, b.AccountId, b.RemoteId);
+        MusicCollectionService.BindingKey(b.Platform, b.AccountId, b.RemoteId);
     private static string BindingKey(string platform, string account, string id) =>
-        MusicLibraryOwner.BindingKey(platform, account, id);
+        MusicCollectionService.BindingKey(platform, account, id);
 
     private bool Enabled(string platform, string kind) =>
         state.Platforms.TryGetValue(platform, out var p) && (kind == "favorites" ? p.Favorites : p.Playlists);
@@ -38,7 +38,7 @@ internal sealed partial class MusicLibrarySyncEngine(MusicLibraryOwner owner, IM
 
     private void GuardLeases()
     {
-        token.ThrowIfCancellationRequested(); generationGuard();
+        token.ThrowIfCancellationRequested(); roundGuard();
         foreach (var lease in leases.Values) MusicRules.Require(sessions.IsCurrent(lease), "STALE_SESSION");
     }
 
@@ -114,7 +114,7 @@ internal sealed partial class MusicLibrarySyncEngine(MusicLibraryOwner owner, IM
         MusicPlatformException e => e.Code,
         MusicSyncWriteException e => e.Code,
         OperationCanceledException => "CANCELLED",
-        _ => "SYNC_FAILED"
+        _ => MusicErrors.ErrorCode(error) ?? "SYNC_FAILED"
     };
 
     private static bool Fatal(Exception e) => Error(e) is "CANCELLED" or "STALE_SESSION" or "CLOSED" or "SYNC_SUPERSEDED" or
@@ -129,10 +129,10 @@ internal sealed partial class MusicLibrarySyncEngine(MusicLibraryOwner owner, IM
         {
             if (networkPlatform is not null)
                 MusicRules.Require(state.Confirmation is null, "CONFIRMATION_REQUIRED");
-            foreach (string platform in MusicLibraryOwner.SyncPlatforms.Where(p => networkPlatform is null
+            foreach (string platform in MusicCollectionService.SyncPlatforms.Where(p => networkPlatform is null
                 ? Kinds(p).Length > 0 : p == networkPlatform && Enabled(p, "playlist")))
             {
-                generationGuard();
+                roundGuard();
                 var lease = await sessions.AcquireAsync(platform, token).ConfigureAwait(false);
                 MusicRules.Require(lease is not null && sessions.IsCurrent(lease) && lease.Platform == platform, "AUTH_REQUIRED");
                 string expectedAcc = state.Platforms.TryGetValue(platform, out var ps) ? ps.AccountId : "";
@@ -167,10 +167,10 @@ internal sealed partial class MusicLibrarySyncEngine(MusicLibraryOwner owner, IM
             await Guard();
             if (networkPlatform is null)
             {
-                exclusionSnapshot = await owner.ReadSyncExclusionSnapshotAsync(token).ConfigureAwait(false);
+                exclusionSnapshot = await exclusions.ReadSyncExclusionSnapshotAsync(token).ConfigureAwait(false);
                 await ProtectPull(pulls);
                 await AdoptMembers(pulls.Values.SelectMany(pull => pull.Collections).SelectMany(remote => remote.Members));
-                Merge(pulls);
+                await Merge(pulls);
                 await ResolveMappings();
                 DebugLog.Info(DebugCategories.MusicLibrary, "sync", "sync_merge_done",
                     new { collections = library.Collections.Length, issues = issues.Count });
@@ -218,12 +218,12 @@ internal sealed partial class MusicLibrarySyncEngine(MusicLibraryOwner owner, IM
         }
     }
 
-    internal static bool CanRunScheduled(MusicLibrarySyncSnapshot snapshot)
+    internal static bool CanRunScheduled(MusicCollectionSyncSnapshot snapshot)
     {
         var s = snapshot.State;
         if (s.Pending is not null || s.Confirmation is not null) return false;
         if (s.StatusPhase is not ("idle" or "synced" or "partial")) return false;
-        return MusicLibraryOwner.SyncPlatforms.Any(platform =>
+        return MusicCollectionService.SyncPlatforms.Any(platform =>
             s.Platforms.TryGetValue(platform, out var p) && (p.Favorites || p.Playlists));
     }
 
@@ -250,7 +250,7 @@ internal sealed partial class MusicLibrarySyncEngine(MusicLibraryOwner owner, IM
             writeEvidence(w);
             w.WritePropertyName("platforms");
             w.WriteStartObject();
-            foreach (string plat in MusicLibraryOwner.SyncPlatforms)
+            foreach (string plat in MusicCollectionService.SyncPlatforms)
             {
                 var p = state.Platforms.TryGetValue(plat, out var found) ? found : new MusicSyncPlatformRecord(false, false, "");
                 w.WritePropertyName(plat);
@@ -316,7 +316,7 @@ internal sealed partial class MusicLibrarySyncEngine(MusicLibraryOwner owner, IM
                 {
                     actualOccurrences.Add(member.Key);
                     string sourceKey = NativeMusicSong.SourceKey(member.Song);
-                    if (sourceKey.Length > 0 && owner.TryFindLibrarySyncSource(sourceKey) is { Length: > 0 } songId)
+                    if (sourceKey.Length > 0 && await songService.FindSourceSongIdAsync(sourceKey, token) is { Length: > 0 } songId)
                         actualSongs.Add(songId);
                     else if (b.Map.TryGetValue(member.Key, out var mapped) && mapped.Length > 0)
                         actualSongs.Add(mapped);
@@ -385,14 +385,15 @@ internal sealed partial class MusicLibrarySyncEngine(MusicLibraryOwner owner, IM
         return created;
     }
 
-    private string MergeMember(SyncMember member)
+    private async Task<string> MergeMember(SyncMember member)
     {
         // Pull and readback register every real member source before mapping it.
         // File occurrence keys cannot substitute for this source ownership.
-        return owner.FindLibrarySyncSource(NativeMusicSong.SourceKey(member.Song));
+        return await songService.FindSourceSongIdAsync(NativeMusicSong.SourceKey(member.Song), token).ConfigureAwait(false)
+            ?? throw new MusicLibraryException("SONG_NOT_FOUND");
     }
 
-    private void Merge(Dictionary<string, SyncDirectory> pulls)
+    private async Task Merge(Dictionary<string, SyncDirectory> pulls)
     {
         var firstBindings = new HashSet<string>(StringComparer.Ordinal);
         foreach (var (platform, pull) in pulls)
@@ -458,7 +459,7 @@ internal sealed partial class MusicLibrarySyncEngine(MusicLibraryOwner owner, IM
                 var fresh = new Dictionary<string, string>(StringComparer.Ordinal);
                 foreach (var member in r.Members)
                 {
-                    string id = MergeMember(member);
+                    string id = await MergeMember(member);
                     fresh[member.Key] = id;
                     if (sequenceSeen.Add(id)) sequence.Add(id);
                 }
@@ -536,7 +537,7 @@ internal sealed partial class MusicLibrarySyncEngine(MusicLibraryOwner owner, IM
                 if (!Enabled(platform, c.Kind)) continue;
                 foreach (string id in c.Order)
                 {
-                    var song = owner.ReadLibrarySyncSong(id);
+                    var song = await songService.ReadSongAsync(id, token).ConfigureAwait(false) ?? throw new MusicLibraryException("SONG_NOT_FOUND");
                     string key = platform + ":" + id;
                     bool hasAllowedSource = false;
                     foreach (var src in song.Sources)

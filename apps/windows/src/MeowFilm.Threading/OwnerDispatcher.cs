@@ -8,10 +8,12 @@ public sealed class OwnerDispatcher
 {
     private static readonly ConditionalWeakTable<DispatcherQueue, OwnerDispatcher> Owners = new();
     private readonly DispatcherQueue queue;
+    private readonly DispatcherQueueSynchronizationContext syncContext;
     private readonly CancellationTokenSource shutdown = new();
     private OwnerDispatcher(DispatcherQueue queue)
     {
         this.queue = queue;
+        syncContext = new DispatcherQueueSynchronizationContext(queue);
         queue.ShutdownStarting += ShutdownStarting;
     }
     public static OwnerDispatcher Current => FromQueue(
@@ -48,6 +50,7 @@ public sealed class OwnerDispatcher
             if (Volatile.Read(ref state) == 0 && !queue.TryEnqueue(priority, () =>
             {
                 if (Interlocked.CompareExchange(ref state, 1, 0) != 0) return;
+                SynchronizationContext.SetSynchronizationContext(syncContext);
                 try { completion.TrySetResult(action()); }
                 catch (OperationCanceledException error) { completion.TrySetCanceled(error.CancellationToken); }
                 catch (Exception error) { completion.TrySetException(error); }

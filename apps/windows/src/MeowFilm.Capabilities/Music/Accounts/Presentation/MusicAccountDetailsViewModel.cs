@@ -13,7 +13,6 @@ public sealed class MusicAccountDetailsViewModel(MusicAccountOwner source) : INo
     private CancellationTokenSource? visible, request, expiration;
     private Task requests = Task.CompletedTask, expirationTask = Task.CompletedTask;
     private Task? disposal;
-    private long epoch;
     private bool busy, disposed;
     private string status = "";
 
@@ -69,7 +68,7 @@ public sealed class MusicAccountDetailsViewModel(MusicAccountOwner source) : INo
             // a new credential selection or a second metadata request.
             account = value; Notify(); return;
         }
-        epoch++; Cancel(request); Cancel(expiration);
+        Cancel(expiration);
         account = value; snapshot = null; busy = false; status = "";
         if (visible is not null && value is not null) _ = ReadAsync();
         else Notify();
@@ -77,7 +76,7 @@ public sealed class MusicAccountDetailsViewModel(MusicAccountOwner source) : INo
     public void Invalidate(string platform)
     {
         if (disposed || account?.Platform != platform) return;
-        epoch++; Cancel(request); Cancel(expiration);
+        Cancel(expiration);
         snapshot = null; busy = false; status = "";
         if (visible is not null) _ = ReadAsync();
         else Notify();
@@ -97,7 +96,7 @@ public sealed class MusicAccountDetailsViewModel(MusicAccountOwner source) : INo
     private Task Start(bool refresh)
     {
         if (disposed || visible is null || account is null || busy) return Task.CompletedTask;
-        var selected = account; var ticket = ++epoch; var previous = requests;
+        var selected = account;
         var cancellation = CancellationTokenSource.CreateLinkedTokenSource(visible.Token);
         Cancel(expiration); Cancel(request); request = cancellation;
         busy = true; status = ""; Notify();
@@ -109,11 +108,10 @@ public sealed class MusicAccountDetailsViewModel(MusicAccountOwner source) : INo
             try
             {
                 // A replaced page or selection never frees an old physical request early.
-                await previous;
                 cancellation.Token.ThrowIfCancellationRequested();
                 var result = refresh
-                    ? await source.RefreshDetailsAsync(selected.Platform, selected.Generation, cancellation.Token)
-                    : await source.ReadDetailsAsync(selected.Platform, cancellation.Token);
+                    ? await source.RefreshDetailsAsync(selected.Platform, selected.Generation, CancellationToken.None)
+                    : await source.ReadDetailsAsync(selected.Platform, CancellationToken.None);
                 cancellation.Token.ThrowIfCancellationRequested();
                 if (!Current()) return;
                 if (result.Platform != selected.Platform || result.Generation < selected.Generation ||
@@ -135,7 +133,7 @@ public sealed class MusicAccountDetailsViewModel(MusicAccountOwner source) : INo
             catch (Exception error)
             {
                 if (!Current()) return;
-                string code = MusicRuntimeContext.ErrorCode(error) ?? "INVALID_RESPONSE";
+                string code = MusicErrors.ErrorCode(error) ?? "INVALID_RESPONSE";
                 if (code is "STALE_SESSION" or "SESSION_CHANGED" or "IDENTITY_MISMATCH" or
                     "AUTH_REQUIRED" or "AUTH_EXPIRED" or "INVALID_CREDENTIALS" or
                     "HANDOFF_UNCONFIRMED" or "CLOSED")
@@ -144,18 +142,21 @@ public sealed class MusicAccountDetailsViewModel(MusicAccountOwner source) : INo
             }
             finally
             {
+                bool current = Current();
                 if (ReferenceEquals(request, cancellation)) request = null;
                 cancellation.Dispose();
-                if (Current())
+                if (current)
                 {
                     busy = false; Notify();
-                    ScheduleExpiration(ticket);
+                    ScheduleExpiration(account!);
                 }
             }
-            bool Current() => !disposed && visible is not null && ticket == epoch;
+            bool Current() => !disposed && visible is not null && !cancellation.IsCancellationRequested &&
+                ReferenceEquals(request, cancellation) && account is { } current && current.Platform == selected.Platform &&
+                current.Generation == selected.Generation && current.UserId == selected.UserId;
         }
     }
-    private void ScheduleExpiration(long ticket)
+    private void ScheduleExpiration(MusicPlatformAccount selected)
     {
         Cancel(expiration);
         if (visible is null || snapshot is null) return;
@@ -171,7 +172,7 @@ public sealed class MusicAccountDetailsViewModel(MusicAccountOwner source) : INo
             try
             {
                 await Task.Delay(TimeSpan.FromMilliseconds(Math.Max(1, next - now)), cancellation.Token);
-                if (ticket != epoch || visible is null || disposed) return;
+                if (!ReferenceEquals(account, selected) || visible is null || disposed) return;
                 // One deadline-driven local read, not a polling or HTTP refresh loop.
                 if (account is not null && !busy) await ReadAsync();
                 else Notify();
@@ -186,10 +187,10 @@ public sealed class MusicAccountDetailsViewModel(MusicAccountOwner source) : INo
     }
     public async Task DeactivateAsync()
     {
-        epoch++; var old = visible; visible = null;
+        var old = visible; visible = null;
         Cancel(request); Cancel(expiration); Cancel(old);
         snapshot = null; busy = false; status = ""; Notify();
-        try { await Task.WhenAll(requests, expirationTask); }
+        try { await expirationTask; }
         finally { old?.Dispose(); }
     }
     public ValueTask DisposeAsync()

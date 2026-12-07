@@ -13,7 +13,8 @@ internal sealed class MusicVipPageOwner : IAsyncDisposable
     private Operation? active;
     private Task<MusicVipPageSnapshot>? read;
     private Task? preparation, disposal;
-    private long epoch, currentGeneration, signedGeneration;
+    private object identity = new();
+    private long currentGeneration, signedGeneration;
     private MusicVipSignCardData? currentSign;
     private bool stopping, closed;
 
@@ -36,8 +37,8 @@ internal sealed class MusicVipPageOwner : IAsyncDisposable
             lock (gate)
             {
                 if (closed || stopping) throw new MusicOperationException("CLOSED");
-                if (read is { IsCompleted: false } && active?.Epoch == epoch) work = read;
-                else if (active is { } prior && prior.Epoch != epoch) waitPrevious = prior.Completion;
+                if (read is { IsCompleted: false } && active?.Identity == identity) work = read;
+                else if (active is { } prior && prior.Identity != identity) waitPrevious = prior.Completion;
                 else
                 {
                     var operation = Start(CancellationToken.None);
@@ -71,7 +72,7 @@ internal sealed class MusicVipPageOwner : IAsyncDisposable
             if (signedGeneration == expectedGeneration || currentSign?.SignedToday == true)
                 return Task.FromException<MusicVipSignReceipt>(
                     new MusicOperationException("ALREADY_SIGNED"));
-            operation = active = new(++epoch, token);
+            operation = active = new(identity = new(), token);
         }
         return SignCoreAsync(operation, expectedGeneration);
     }
@@ -83,7 +84,7 @@ internal sealed class MusicVipPageOwner : IAsyncDisposable
         {
             if (closed || stopping) throw new MusicOperationException("CLOSED");
             if (active is not null) throw new MusicOperationException("BUSY");
-            return active = new(++epoch, token);
+            return active = new(identity = new(), token);
         }
     }
 
@@ -180,7 +181,7 @@ internal sealed class MusicVipPageOwner : IAsyncDisposable
                 currentGeneration != expectedGeneration || !accounts.IsCurrent(session))
                 return false;
             signedGeneration = expectedGeneration;
-            return operation.Epoch == epoch;
+            return operation.Identity == identity;
         }
     }
 
@@ -190,7 +191,7 @@ internal sealed class MusicVipPageOwner : IAsyncDisposable
         if (sign is null) return;
         lock (gate)
         {
-            if (ReferenceEquals(active, operation) && operation.Epoch == epoch &&
+            if (ReferenceEquals(active, operation) && operation.Identity == identity &&
                 currentGeneration == session.Generation && accounts.IsCurrent(session))
                 currentSign = sign;
         }
@@ -314,7 +315,7 @@ internal sealed class MusicVipPageOwner : IAsyncDisposable
     private void GuardLocked(Operation operation)
     {
         if (closed || stopping) throw new MusicOperationException("CLOSED");
-        if (!ReferenceEquals(active, operation) || operation.Epoch != epoch)
+        if (!ReferenceEquals(active, operation) || operation.Identity != identity)
             throw new MusicOperationException("STALE_SESSION");
         operation.Token.ThrowIfCancellationRequested();
     }
@@ -335,7 +336,7 @@ internal sealed class MusicVipPageOwner : IAsyncDisposable
         Operation? operation;
         lock (gate)
         {
-            epoch++;
+            identity = new();
             currentGeneration = signedGeneration = 0;
             currentSign = null;
             operation = active;
@@ -352,7 +353,7 @@ internal sealed class MusicVipPageOwner : IAsyncDisposable
         {
             if (preparation is not null) return preparation;
             stopping = true;
-            epoch++;
+            identity = new();
             active?.Cancel();
             return preparation = active?.Completion ?? Task.CompletedTask;
         }
@@ -366,7 +367,7 @@ internal sealed class MusicVipPageOwner : IAsyncDisposable
             if (disposal is not null) return new(disposal);
             closed = true;
             stopping = true;
-            epoch++;
+            identity = new();
             currentGeneration = signedGeneration = 0;
             currentSign = null;
             active?.Cancel();
@@ -388,13 +389,13 @@ internal sealed class MusicVipPageOwner : IAsyncDisposable
         _ => "INVALID_RESPONSE"
     };
 
-    private sealed class Operation(long epoch, CancellationToken token) : IDisposable
+    private sealed class Operation(object identity, CancellationToken token) : IDisposable
     {
         private readonly CancellationTokenSource cancellation =
             CancellationTokenSource.CreateLinkedTokenSource(token);
         private readonly TaskCompletionSource settlement =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
-        internal long Epoch { get; } = epoch;
+        internal object Identity { get; } = identity;
         internal CancellationToken Token => cancellation.Token;
         internal Task Completion => settlement.Task;
         internal void Cancel()

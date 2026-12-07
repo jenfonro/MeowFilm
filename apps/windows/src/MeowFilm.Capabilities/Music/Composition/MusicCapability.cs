@@ -1,486 +1,213 @@
 using System.Collections.ObjectModel;
 using Microsoft.UI.Xaml;
+using MeowFilm.Audio;
 using MeowFilm.Capabilities.Library;
+using MeowFilm.Capabilities.Feedback;
+using MeowFilm.Capabilities.Recommendations;
 using MeowFilm.Core.Debug;
 using MeowFilm.Core.Runtime;
 using MeowFilm.Desktop;
 using MeowFilm.Desktop.Artwork;
-using MeowFilm.Audio;
-using MeowFilm.Core.Media;
+using MeowFilm.Platform.Files;
 using MeowFilm.Platform.Storage;
+using MeowFilm.Threading;
 
 namespace MeowFilm.Capabilities;
 
-/// <summary>
-/// Slim composition root for the music capability.
-/// Constructs <see cref="MusicRuntimeContext"/> and the 9 domain controllers in strict
-/// topological DAG order and wires all cross-domain events and callbacks in one place.
-/// Views bind only to controllers and never reference <see cref="MusicCapability"/>.
-/// </summary>
-public sealed partial class MusicCapability :
-    MusicStateObject,
-    IDesktopModule,
-    IDesktopStartupParticipant,
-    IDesktopNavigationSource,
-    IDesktopGeneralSettingsSource,
-    IDesktopGlobalSurfaceSource,
-    IDebugModuleAdapterSource
+/// <summary>Explicit composition of domain services, playback owners and retained page controllers.</summary>
+public sealed partial class MusicCapability : MusicStateObject, IDesktopModule, IDesktopStartupParticipant,
+    IDesktopNavigationSource, IDesktopGeneralSettingsSource, IDesktopGlobalSurfaceSource, IDebugModuleAdapterSource,
+    IMusicContentActions, IMusicVipActions
 {
-    private readonly MusicRuntimeContext ctx;
+    private readonly OwnerDispatcher dispatcher = OwnerDispatcher.Current;
+    private readonly GrantedMediaFiles localFiles;
+    private readonly PlaybackCache.MusicAudioFileCache audioFiles;
+    private readonly PlaybackCache.MusicChorusCache chorus;
+    private readonly MusicHomeSnapshotStore homeSnapshots;
+    private readonly MusicRecommendationCoordinator recommendations;
+    private readonly MusicPlayIntent play;
+    private readonly DesktopLyricsController desktopLyrics;
+    private readonly MusicCatalogOptionalReadService optionalReads;
     private readonly MusicDebugAdapter debugAdapter;
-    private readonly IDisposable? debugCacheRegistration;
-    private readonly object accountCacheCleanupGate = new();
-    private readonly List<Task> accountCacheCleanups = [];
-    private Task? preparation, abortion;
-
+    private readonly IDisposable? cacheRegistration;
+    private readonly HashSet<Task> changes = [];
+    private Task? preparation, disposal;
+    private bool stopping;
     public MusicCapability(IRuntimeClient runtime, IStorageDatabase dataStore, IStorageDatabase cacheStore,
-        MusicLibraryDatabase libraryStore, NativeAudioPlayback playback, string? playbackCacheRoot = null,
-        SQLiteArtworkDiskStore? artworkDiskStore = null)
+        NativeAudioPlayback audio, ArtworkService artwork, string playbackCacheRoot)
     {
-        ArgumentNullException.ThrowIfNull(runtime);
-        ArgumentNullException.ThrowIfNull(dataStore);
-        ArgumentNullException.ThrowIfNull(cacheStore);
-        ArgumentNullException.ThrowIfNull(libraryStore);
-        ArgumentNullException.ThrowIfNull(playback);
-
-        var application = new MusicNativeApplication(dataStore, cacheStore, libraryStore, runtime);
+        Application = new(dataStore, cacheStore, runtime);
+        ArtworkLoader = artwork; PlaybackDevice = audio;
+        localFiles = new(dataStore, [".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".wma"]);
+        audioFiles = new(playbackCacheRoot, cacheStore); chorus = new(cacheStore); homeSnapshots = new(cacheStore);
+        var official = new MusicOfficialAudioClient(Application.Accounts, Application.Platform, Application.SourceCache);
+        var resolver = new MusicSourceResolver(Preferences, Exclusions, Application.Scripts, official,
+            Application.SongMatcher, Application.Songs, Application.SourceCache, audioFiles);
+        Playback = new(audio, Application.Songs, Application.Queue, Application.History, Application.Collections,
+            Preferences, Exclusions, resolver, audioFiles, localFiles, artwork, dispatcher, new(Application.PlatformCatalog, chorus));
+        play = new(Application.Queue, Playback);
+        recommendations = new(Application.PlatformCatalog, Application.Queue, Application.Songs, play, Application.Accounts, dataStore);
+        Queue = new(Application.Queue, Application.Songs, Application.Collections, play, Playback, recommendations, dispatcher);
+        Lyrics = new(Playback, Application.Lyrics, Application.LocalLyrics, Preferences, dispatcher);
+        desktopLyrics = new(Preferences, Playback, Lyrics, dispatcher);
         Presentation = new(this);
-        ctx = new MusicRuntimeContext(application, dataStore, cacheStore, playback, playbackCacheRoot, Presentation, this, artworkDiskStore);
-
-        // Strict acyclic topological DAG construction (Layer 1 -> Layer 4).
-        Settings = new(ctx);
-        Accounts = new(ctx, Settings);
-        Playback = new(ctx, Settings);
-        Lyrics = new(ctx, Settings, Playback);
-        Queue = new(ctx, Playback, Accounts);
-        Library = new(ctx, Playback, Queue);
-        Discovery = new(ctx, Settings, Playback);
-        Search = new(ctx, Settings, Accounts);
-        Catalog = new(ctx, Settings, Accounts, Playback, Queue, Library, Search);
-        debugAdapter = new(this);
-
-        ctx.StatusChanged += () =>
+        Settings = new(Preferences, Exclusions, Application.Queue, Application.Songs, Application.Scripts,
+            Playback.RevokeSourceAsync, () => ClearAllMusicCachesAsync(), official.CheckAsync);
+        Accounts = new(Application.Accounts, Preferences, Application.LibrarySync,
+            Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread(), () => Presentation.Settings);
+        Library = new(Application.Collections, Application.Songs, Application.History, Preferences, this, dispatcher);
+        Home = new(Preferences, Application.Songs, homeSnapshots, Application.Catalog, Application.Accounts, this, dispatcher);
+        Explore = new(Preferences, Application.Catalog, Application.Accounts, this, this, dispatcher);
+        Detail = new(Application.Catalog, Application.Collections, Application.Accounts, this, dispatcher,
+            platform => Application.LibrarySync.RunNetworkPlaylistsAsync(platform, default));
+        Discovery = new(Application.Discovery, Preferences, Application.Accounts, this, dispatcher);
+        Search = new(Application.Search, Preferences, Application.Accounts, this, dispatcher);
+        optionalReads = new(Application.Catalog, Application.Accounts, this);
+        Playback.OpenDetail = OpenPlayerDetailAsync; Playback.OpenQueue = OpenPlayQueueAsync;
+        Playback.MediaShortcut = ExecuteMediaShortcutAsync; Playback.AdvanceRecommendation = recommendations.AdvanceAsync;
+        Playback.Selected += (entry, song) => Application.Feedback.Select(new(entry.EntryId, song, entry.Context)
+        { Recommendation = recommendations.GetFeedback(entry.EntryId) is { } feedback ? new(feedback, () => recommendations.GetFeedback(entry.EntryId) == feedback) : null });
+        Playback.Sampled += (entry, pos, duration, playing, rate, mode) =>
         {
-            Settings.NotifyStatusChanged();
-            Catalog.NotifyStatusChanged();
-            Library.NotifyStatusChanged();
+            Application.Feedback.Observe(entry, pos, duration, playing, rate, mode);
+            recommendations.ObservePlayback(new(entry, playing, pos > 0, duration > 0));
         };
-        ctx.AvailabilityRefreshRequested += () =>
-        {
-            Settings.RefreshAvailability();
-            Accounts.RefreshAvailability();
-            Discovery.RefreshAvailability();
-            Lyrics.RefreshAvailability();
-            Queue.RefreshAvailability();
-            Search.RefreshAvailability();
-            Catalog.RefreshAvailability();
-            Playback.RefreshAvailability();
-            Library.RefreshAvailability();
-        };
-
-        ctx.Application.Library.SongMetadataChanged += OnSongMetadataChanged;
-        ctx.Application.AccountSessionChanged += OnAccountSessionChanged;
-        Playback.SubscribePlayback();
-        Library.RebuildNavigation();
-        if (DebugLog.IsEnabled)
-        {
-            debugCacheRegistration = DebugCacheRegistry.Register(
-                "music",
-                GetCacheStatsAsync,
-                clearMemory: () =>
-                {
-                    ctx.ArtworkLoader.ClearMemory();
-                    ctx.Application.ClearMemoryCaches();
-                });
-        }
+        Playback.Started += Application.Feedback.Started; Playback.Finished += Application.Feedback.Finish;
+        Playback.Failed += Report; recommendations.Failed += Report; Queue.Failed += Report; Lyrics.Failed += Report;
+        desktopLyrics.Failed += Report;
+        Lyrics.Notice += Notify; Accounts.Notice += Notify;
+        Lyrics.ImportOwner = () => Presentation.Player;
+        Application.AccountSessionChanged += AccountChanged;
+        Application.Scripts.SourcesChanged += ScriptChanged;
+        Application.Collections.LocalCollectionsChanged += PersistMatches;
+        Library.NavigationChanged += RebuildNavigation;
+        RebuildNavigation(); debugAdapter = new(this);
+        if (DebugLog.IsEnabled) cacheRegistration = DebugCacheRegistry.Register("music", GetCacheStatsAsync, Application.ClearMemoryCaches);
     }
-
-    private void OnAccountSessionChanged(string platform)
-    {
-        if (ctx.Stopping || ctx.Disposed) return;
-        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        lock (accountCacheCleanupGate)
-        {
-            if (ctx.Stopping || ctx.Disposed) return;
-            accountCacheCleanups.Add(done.Task);
-        }
-        _ = RunAsync();
-        async Task RunAsync()
-        {
-            try { await ClearAccountBoundCachesAsync(platform).ConfigureAwait(false); }
-            finally
-            {
-                lock (accountCacheCleanupGate) accountCacheCleanups.Remove(done.Task);
-                done.TrySetResult();
-            }
-        }
-    }
-
-    private async Task ClearAccountBoundCachesAsync(string platform)
-    {
-        try
-        {
-            if (ctx.AudioFileCache is not null)
-                await ctx.AudioFileCache.ClearOfficialAsync(ctx.Lifetime.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) { }
-        catch (Exception error)
-        {
-            DebugLog.Warn(DebugCategories.Storage, "music.accountCaches", "audioOfficial.clearFailed",
-                new { platform }, error: error);
-        }
-        try
-        {
-            await ctx.PersistentChorus.ClearAsync(platform, ctx.Lifetime.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) { }
-        catch (Exception error)
-        {
-            DebugLog.Warn(DebugCategories.Storage, "music.accountCaches", "chorus.clearFailed",
-                new { platform }, error: error);
-        }
-        try
-        {
-            await Catalog.ClearHomeSnapshotAsync(ctx.Lifetime.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) { }
-        catch (Exception error)
-        {
-            DebugLog.Warn(DebugCategories.Storage, "music.accountCaches", "homeSnapshot.clearFailed",
-                new { platform }, error: error);
-        }
-    }
-
-    public void ClearArtworkMemoryCache() => ctx.ArtworkLoader.ClearMemory();
-
-    internal async Task ClearAllMusicCachesAsync(CancellationToken cancellationToken = default)
-    {
-        Playback.CancelMusicPreload();
-        await ctx.PresentationCache.ClearAllAsync(cancellationToken).ConfigureAwait(false);
-        if (ctx.AudioFileCache is not null)
-            await ctx.AudioFileCache.ClearAsync(cancellationToken).ConfigureAwait(false);
-        await ctx.PersistentChorus.ClearAsync(null, cancellationToken).ConfigureAwait(false);
-        await Catalog.ClearHomeSnapshotAsync(cancellationToken).ConfigureAwait(false);
-        await ctx.Application.ClearCachesAsync(cancellationToken).ConfigureAwait(false);
-        await Catalog.InvalidateBrowseCachesAsync().ConfigureAwait(false);
-    }
-
-    internal async Task<object?> GetCacheStatsAsync(CancellationToken cancellationToken = default)
-    {
-        var presentation = await ctx.PresentationCache.GetStatsAsync(cancellationToken).ConfigureAwait(false);
-        var audioFiles = ctx.AudioFileCache is null
-            ? null
-            : await ctx.AudioFileCache.GetStatsAsync(cancellationToken).ConfigureAwait(false);
-        var chorus = await ctx.PersistentChorus.GetStatsAsync(cancellationToken).ConfigureAwait(false);
-        var homeSnapshot = await Catalog.GetHomeSnapshotStatsAsync(cancellationToken).ConfigureAwait(false);
-        var application = await ctx.Application.GetCacheStatsAsync(cancellationToken).ConfigureAwait(false);
-        return new
-        {
-            artwork = ctx.ArtworkLoader.GetStats(),
-            presentation,
-            audioFiles,
-            chorus = new { entryCount = chorus.EntryCount, storedBytes = chorus.StoredBytes, maximumBytes = chorus.MaximumBytes },
-            homeSnapshot = new
-            {
-                hasSnapshot = homeSnapshot.HasSnapshot,
-                pageCount = homeSnapshot.PageCount,
-                sectionCount = homeSnapshot.SectionCount,
-                cardCount = homeSnapshot.CardCount
-            },
-            application
-        };
-    }
-
-    private void OnSongMetadataChanged(IReadOnlySet<string> ids)
-    {
-        if (ctx.Dispatcher.IsClosing) return;
-        _ = ctx.Dispatcher.EnqueueAsync(() =>
-        {
-            if (ctx.Stopping || ctx.Disposed) return;
-            var drained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            ctx.LoadDrains.Add(drained.Task);
-            _ = Refresh();
-            async Task Refresh()
-            {
-                try
-                {
-                    var snapshot = await ctx.Application.Library.SongSnapshotsAsync(ids.ToArray(), ctx.Lifetime.Token);
-                    if (ctx.Stopping || ctx.Disposed) return;
-                    MusicSongRecord? Read(string id) => snapshot.Songs.GetValueOrDefault(id);
-                    Playback.RefreshSongsFromRepository(ids, Read, snapshot.Publication);
-                    Library.RefreshSongsFromRepository(ids, Read, snapshot.Publication);
-                    Search.RefreshSongsFromRepository(ids, Read, snapshot.Publication);
-                    Catalog.RefreshSongsFromRepository(ids, Read, snapshot.Publication);
-                    Queue.RefreshSongsFromRepository(ids, Read, snapshot.Publication);
-                    Discovery.RefreshSongsFromRepository(ids, Read, snapshot.Publication);
-                }
-                catch (OperationCanceledException) { }
-                catch (Exception error) when (ctx.Stopping && MusicRuntimeContext.ErrorCode(error) == "CLOSED") { }
-                catch (Exception error) { if (!ctx.Stopping) await ctx.Notify(MusicRuntimeContext.ErrorText(error)); }
-                finally { ctx.LoadDrains.Remove(drained.Task); drained.TrySetResult(); }
-            }
-        });
-    }
-
-    public MusicSettingsController Settings { get; }
+    public MusicNativeApplication Application { get; }
+    public MusicPreferencesService Preferences => Application.Preferences;
+    public MusicExclusionService Exclusions => Application.Exclusions;
+    public MusicSettingsPageController Settings { get; }
     public MusicAccountsController Accounts { get; }
-    public MusicDiscoveryController Discovery { get; }
-    public MusicLyricsController Lyrics { get; }
-    public MusicQueueController Queue { get; }
-    public MusicSearchController Search { get; }
-    public MusicCatalogController Catalog { get; }
-    public MusicPlaybackController Playback { get; }
+    public MusicPlaybackCoordinator Playback { get; }
+    public MusicQueueProjection Queue { get; }
+    public MusicLyricCoordinator Lyrics { get; }
     public MusicLibraryController Library { get; }
-
+    public MusicHomeController Home { get; }
+    public MusicExploreController Explore { get; }
+    public MusicPlaylistDetailController Detail { get; }
+    public MusicDiscoveryController Discovery { get; }
+    public MusicSearchController Search { get; }
     internal MusicPresentation Presentation { get; }
-    internal ArtworkService ArtworkLoader => ctx.ArtworkLoader;
-    internal string RawStatus => ctx.RawStatus;
-    internal CancellationTokenSource? LoadCancellation => ctx.LoadCancellation;
-    internal NativeAudioPlayback PlaybackDevice => ctx.PlaybackDevice;
+    internal ArtworkService ArtworkLoader { get; }
+    internal NativeAudioPlayback PlaybackDevice { get; }
+    internal DesktopLyricsController DesktopLyrics => desktopLyrics;
+    internal string? LastPlaybackError { get; private set; }
+    internal MusicCatalogOptionalReadService OptionalReads => optionalReads;
     internal MusicDebugAdapter DebugAdapterInstance => debugAdapter;
     public IDebugModuleAdapter DebugAdapter => debugAdapter;
-
-    internal bool CanEdit => ctx.CanEdit;
-    internal string CurrentRoute => ctx.CurrentRoute;
-    internal string Status => ctx.Status;
-    internal ObservableCollection<SongRow> ActiveSongs => Search.IsSearchPage ? Search.SearchSongsSource :
-        Catalog.IsCatalogPage ? Catalog.CatalogSongsSource : Library.LibrarySongsSource;
-
-    public string Id => ctx.Id;
+    internal bool CanEdit => !stopping;
+    internal ObservableCollection<SongRow> ActiveSongs => CurrentRoute.StartsWith("catalog-", StringComparison.Ordinal) ? Detail.CatalogSongsSource : Library.LibrarySongsSource;
+    public string Id => "music";
     public string Title => "音乐";
     public string Version => "0.4.0";
-    public ObservableCollection<NavigationItem> Navigation => ctx.Navigation;
+    public ObservableCollection<NavigationItem> Navigation { get; } = [];
     public FrameworkElement View => Presentation.Page;
     public FrameworkElement SettingsView => Presentation.Settings;
     public FrameworkElement AppearanceSettingsView => Presentation.Appearance;
-    public FrameworkElement HomeSourceSettingsView => Presentation.HomeSourceSettings;
     public FrameworkElement CacheSettingsView => Presentation.CacheSettings;
     public FrameworkElement PlayerView => Presentation.Player;
-
     public event EventHandler<DesktopNavigationRequestEventArgs>? NavigationRequested;
     public event EventHandler<DesktopGlobalSurfaceRequestEventArgs>? GlobalSurfaceRequested;
-
-    internal string CatalogAccountNotice => Catalog?.CatalogAccountNotice ?? "";
-    internal void ClearCatalogAccountNotice() => Catalog?.ClearCatalogAccountNotice();
-    internal void InvalidateCatalogAction() => Catalog?.InvalidateCatalogAction();
-    internal void CancelOnlinePlayback() => Playback?.CancelOnline();
-    internal void RefreshPlaybackPresentationAvailability() => Playback?.RefreshPresentationAvailability();
-
-    public Task PrepareStartupAsync(CancellationToken cancellationToken = default) =>
-        Catalog.PrepareStartupAsync(cancellationToken);
-
-    public FrameworkElement GetGlobalSurface(DesktopGlobalSurface surface) => surface switch
+    private void Notify(string message) => NoticeOutlet.Post(Presentation.ResolveModalAnchor(MusicModalAnchor.Active), message, this);
+    private void Report(Exception error) => _ = dispatcher.EnqueueAsync(() => { LastPlaybackError = MusicErrors.ErrorCode(error); Notify(MusicErrors.ErrorText(error)); });
+    private void TrackChange(Func<Task> action)
     {
-        DesktopGlobalSurface.PlayerDetail => Presentation.Detail,
-        DesktopGlobalSurface.PlayQueue => Presentation.Queue,
-        _ => throw new ArgumentOutOfRangeException(nameof(surface))
+        if (stopping) return;
+        var task = action(); changes.Add(task);
+        _ = Observe();
+        async Task Observe() { try { await task; } catch (Exception error) { Report(error); } finally { changes.Remove(task); } }
+    }
+    private void AccountChanged(string platform) => _ = dispatcher.EnqueueAsync(() => TrackChange(async () =>
+    {
+        recommendations.Invalidate(platform);
+        await Playback.InvalidatePlatformAsync(platform);
+        await Application.SongMatcher.InvalidateAsync(platform);
+        await Application.Lyrics.InvalidateAsync(platform);
+        await Application.SourceCache.ClearAsync(platform, default);
+        await audioFiles.ClearOfficialAsync(default); await chorus.ClearAsync(platform, default);
+        await homeSnapshots.ClearAsync(default); await Lyrics.RefreshLyricsAsync();
+    }));
+    private void ScriptChanged() => _ = dispatcher.EnqueueAsync(() => TrackChange(async () =>
+    { await Application.Lyrics.InvalidateAsync(); await Lyrics.RefreshLyricsAsync(); }));
+    private void PersistMatches() => _ = dispatcher.EnqueueAsync(() => TrackChange(() => Application.SongMatcher.PersistAsync(default)));
+    internal async Task ClearAllMusicCachesAsync(CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        await Application.Lyrics.InvalidateAsync(); await audioFiles.ClearAsync(token);
+        await chorus.ClearAsync(null, token); await homeSnapshots.ClearAsync(token);
+        await Application.ClearCachesAsync(token);
+    }
+    internal async Task<object?> GetCacheStatsAsync(CancellationToken token = default) => new
+    {
+        lyrics = await Application.LyricsCache.GetStatsAsync(token), audioFiles = await audioFiles.GetStatsAsync(token),
+        chorus = await chorus.GetStatsAsync(token), homeSnapshot = await homeSnapshots.GetStatsAsync(token),
+        application = await Application.GetCacheStatsAsync(token)
     };
-
-    public async Task ActivateGlobalSurfaceAsync(DesktopGlobalSurface surface, CancellationToken cancellationToken)
+    public async Task RunAsync(Func<Task> action) { try { await action(); } catch (Exception error) { Report(error); } }
+    public string OperationErrorText(Exception error) => MusicErrors.ErrorText(error);
+    public Task PrepareStartupAsync(CancellationToken token = default) => Task.CompletedTask;
+    public FrameworkElement GetGlobalSurface(DesktopGlobalSurface surface)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        switch (surface)
-        {
-            case DesktopGlobalSurface.PlayerDetail:
-                Presentation.DeactivatePlayer();
-                Lyrics.SetPlayerDetailOpen(true);
-                await Presentation.Detail.ActivateAsync(cancellationToken);
-                break;
-            case DesktopGlobalSurface.PlayQueue:
-                await Queue.ActivatePlayQueueAsync(cancellationToken);
-                break;
-            default:
-                throw new ArgumentOutOfRangeException(nameof(surface));
-        }
+        if (surface == DesktopGlobalSurface.PlayerDetail) { Presentation.PrepareDetail(); return Presentation.Detail; }
+        if (surface == DesktopGlobalSurface.PlayQueue) return Presentation.Queue;
+        throw new ArgumentOutOfRangeException(nameof(surface));
     }
-
+    public async Task ActivateGlobalSurfaceAsync(DesktopGlobalSurface surface, CancellationToken token)
+    {
+        if (surface == DesktopGlobalSurface.PlayerDetail) { Lyrics.SetPlayerDetailOpen(true); await Presentation.Detail.ActivateAsync(token); }
+        else await Queue.OpenQueueSurfaceAsync();
+    }
     public void DeactivateGlobalSurface(DesktopGlobalSurface surface)
-    {
-        switch (surface)
-        {
-            case DesktopGlobalSurface.PlayerDetail:
-                Lyrics.SetPlayerDetailOpen(false);
-                Presentation.DeactivateDetail();
-                if (!Lyrics.NeedsLyrics) Lyrics.CancelLyrics();
-                break;
-            case DesktopGlobalSurface.PlayQueue:
-                Queue.DeactivatePlayQueue();
-                break;
-        }
-    }
-
-    public Task OpenPlayerDetailAsync()
-    {
-        if (!ctx.Stopping) GlobalSurfaceRequested?.Invoke(this, new(DesktopGlobalSurface.PlayerDetail));
-        return Task.CompletedTask;
-    }
-
-    public Task OpenPlayQueueAsync()
-    {
-        if (!ctx.Stopping) GlobalSurfaceRequested?.Invoke(this, new(DesktopGlobalSurface.PlayQueue));
-        return Task.CompletedTask;
-    }
-
-    internal Task RequestNavigationAsync(string destination)
-    {
-        if (ctx.Stopping) return Task.CompletedTask;
-        if (NavigationRequested is not { } requested) return NavigateAsync(destination, ctx.Lifetime.Token);
-        requested(this, new(destination));
-        return Task.CompletedTask;
-    }
-
-    public Task RunAsync(Func<Task> action) => ctx.RunAsync(action, publishStatus: true);
-
+    { if (surface == DesktopGlobalSurface.PlayerDetail) { Lyrics.SetPlayerDetailOpen(false); Presentation.DeactivateDetail(); } else Queue.CloseQueueSurface(); }
+    public Task OpenPlayerDetailAsync() { if (!stopping) GlobalSurfaceRequested?.Invoke(this, new(DesktopGlobalSurface.PlayerDetail)); return Task.CompletedTask; }
+    public Task OpenPlayQueueAsync() { if (!stopping) GlobalSurfaceRequested?.Invoke(this, new(DesktopGlobalSurface.PlayQueue)); return Task.CompletedTask; }
     public async Task ExecuteMediaShortcutAsync(MediaShortcutAction action)
     {
-        if (ctx.Stopping || ctx.Disposed) return;
-        try
+        switch (action)
         {
-            switch (action)
-            {
-                case MediaShortcutAction.TogglePlayback:
-                    if (Playback.CanTogglePlayback) await Playback.TogglePlaybackAsync();
-                    else await ctx.Notify("当前无法播放或暂停");
-                    break;
-                case MediaShortcutAction.Previous:
-                case MediaShortcutAction.Next:
-                    if (Playback.CanStep) await Playback.StepAsync(action == MediaShortcutAction.Next);
-                    else await ctx.Notify("当前无法切换歌曲");
-                    break;
-                case MediaShortcutAction.VolumeUp:
-                case MediaShortcutAction.VolumeDown:
-                    Playback.Volume += action == MediaShortcutAction.VolumeUp ? 5 : -5;
-                    await Settings.SaveVolumeAsync();
-                    break;
-                case MediaShortcutAction.ToggleFavorite:
-                    if (Playback.CanFavoriteCurrent) await Playback.ToggleCurrentFavoriteAsync();
-                    else await ctx.Notify("当前无法收藏歌曲");
-                    break;
-                case MediaShortcutAction.ToggleDesktopLyrics:
-                    await Lyrics.ToggleDesktopLyricsAsync();
-                    break;
-                case MediaShortcutAction.ToggleTranslation:
-                    Lyrics.ToggleLyricTranslation();
-                    break;
-                default:
-                    throw new ArgumentOutOfRangeException(nameof(action));
-            }
+            case MediaShortcutAction.TogglePlayback: await Playback.TogglePlaybackAsync(); break;
+            case MediaShortcutAction.Previous: await Playback.StepAsync(false); break;
+            case MediaShortcutAction.Next: await Playback.StepAsync(true); break;
+            case MediaShortcutAction.VolumeUp: await Playback.StepVolumeAsync(5); break;
+            case MediaShortcutAction.VolumeDown: await Playback.StepVolumeAsync(-5); break;
+            case MediaShortcutAction.ToggleFavorite: await Playback.ToggleCurrentFavoriteAsync(); break;
+            case MediaShortcutAction.ToggleDesktopLyrics: await Lyrics.ToggleDesktopLyricsAsync(); break;
+            case MediaShortcutAction.ToggleTranslation: Lyrics.ToggleLyricTranslation(); break;
+            default: throw new ArgumentOutOfRangeException(nameof(action));
         }
-        catch (OperationCanceledException) { if (!ctx.Stopping) await ctx.Notify("操作已取消"); }
-        catch (Exception error) { if (!ctx.Stopping) await ctx.Notify(MusicRuntimeContext.ErrorText(error)); }
     }
-
-    public string OperationErrorText(Exception error) => MusicRuntimeContext.ErrorText(error);
-
-    public Task PrepareShutdownAsync()
+    public async Task RefreshSettingsAfterImportAsync(CancellationToken token = default)
+    { token.ThrowIfCancellationRequested(); await Settings.ReadPreferencesAsync(); await Playback.InitializeAsync(); }
+    public Task PrepareShutdownAsync() => preparation ??= PrepareCoreAsync();
+    private async Task PrepareCoreAsync()
     {
-        if (preparation is not null) return preparation;
-        Playback.FinishFeedback("interrupt");
-        Lyrics.PrepareDesktopLyricsShutdown();
-        ctx.Stopping = true;
-        Playback.RefreshCurrentArtwork();
-        Queue.RetireQueueSurfaceRequest();
-        Presentation.DeactivateDetail();
-        Queue.SealRecommendations();
-        Playback.TrackMusicRecovery(Playback.RetireMusicRecovery());
-        Search.CancelForShutdown();
-        Discovery.CancelForShutdown();
-        Settings.CancelSearchHistoryForShutdown();
-        Catalog.InvalidateCatalogAction();
-        Accounts.ClearAccountQr();
-        _ = Settings.DeactivateSettingsAsync();
-        Catalog.PrepareVipShutdown();
-        return preparation = PrepareCore();
+        stopping = true; DeactivateContent();
+        Application.AccountSessionChanged -= AccountChanged; Application.Scripts.SourcesChanged -= ScriptChanged;
+        Application.Collections.LocalCollectionsChanged -= PersistMatches;
+        await MusicErrors.ReleaseAllAsync(Presentation.DeactivateSettingsAsync,
+            () => Task.WhenAll(changes.ToArray()),
+            () => desktopLyrics.DisposeAsync().AsTask(), () => Lyrics.DisposeAsync().AsTask(),
+            () => recommendations.PrepareShutdownAsync(), () => Playback.DisposeAsync().AsTask(),
+            () => MusicErrors.ReleaseAllAsync(ContentControllers.Append(Search).Select<MusicContentController, Func<Task>>(
+                controller => () => controller.DisposeAsync().AsTask()).ToArray()),
+            () => optionalReads.DisposeAsync().AsTask(), () => Accounts.DisposeAsync().AsTask(),
+            () => Application.PrepareShutdownAsync());
     }
-
-    private async Task PrepareCore()
-    {
-        await Task.Yield();
-        AdvanceLoadGeneration();
-        Playback.AdvancePlaybackEpochForShutdown();
-        Playback.UnsubscribePlayback();
-        Playback.RefreshPresentation();
-        ctx.LoadCancellation?.Cancel();
-        Settings.CancelCatalogSourceReadForShutdown();
-        Catalog.CancelStartupForShutdown();
-        Accounts.CancelReadForShutdown();
-        Library.CancelCollectionPage();
-        Playback.CancelOnline(); Lyrics.RetireLyrics(); Playback.CancelMusicPreload();
-        ctx.RefreshBindings();
-        Exception? settingsFailure = null;
-        try { await Accounts.RetireAccountTransferAsync(); await Settings.DeactivateSettingsAsync(); }
-        catch (Exception error) { settingsFailure = error; }
-        try { await Settings.DeactivateCatalogSourceSettingsAsync(); }
-        catch (Exception error) { settingsFailure ??= error; }
-        try { await Catalog.DrainVipAsync(); }
-        catch (Exception error) { settingsFailure ??= error; }
-        await Task.WhenAll(ctx.CommandTail, ctx.PlaybackCommandTail, Accounts.AccountReadTask, Accounts.AccountSettlementTask,
-            Task.WhenAll(ctx.SnapshotEventWrites()), Task.WhenAll(ctx.LoadDrains.ToArray()), Settings.RetireSearchHistoryAsync());
-        Exception? failure = settingsFailure;
-        try { await Settings.SaveVolumeCore(ctx.Lifetime.Token); }
-        catch (Exception error) { failure ??= error; }
-        try { await Queue.DrainRecommendations(); }
-        catch (Exception error) { failure ??= error; }
-        try { await Discovery.RetireDiscoveryAsync(); }
-        catch (Exception error) { failure ??= error; }
-        Task[] accountCleanups;
-        lock (accountCacheCleanupGate) accountCleanups = accountCacheCleanups.ToArray();
-        await Task.WhenAll(accountCleanups);
-        try { await ctx.Application.PrepareShutdownAsync(); }
-        catch (Exception error) { failure ??= error; }
-        await Task.WhenAll(ctx.CacheDatabase.DrainAsync(), ctx.DataDatabase.DrainAsync());
-        if (failure is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
-    }
-
+    public Task AbortAsync() => disposal ??= DisposeCoreAsync();
     public ValueTask DisposeAsync() => new(AbortAsync());
-
-    public Task AbortAsync()
-    {
-        if (abortion is not null) return abortion;
-        var prepare = preparation ?? PrepareShutdownAsync();
-        return abortion = AbortCore(prepare);
-    }
-
-    private async Task AbortCore(Task prepare)
-    {
-        await Task.Yield();
-        Exception? failure = null;
-        ctx.Stopping = true;
-        Lyrics.ReleaseDesktopLyrics();
-        try { ctx.Lifetime.Cancel(); } catch (Exception error) { failure = error; }
-        try { await prepare; } catch { }
-        ctx.Application.Library.SongMetadataChanged -= OnSongMetadataChanged;
-        ctx.Application.AccountSessionChanged -= OnAccountSessionChanged;
-        debugCacheRegistration?.Dispose();
-        try { await Task.WhenAll(ctx.SnapshotEventWrites()); } catch { }
-        try { await Accounts.DisposeLibrarySyncAsync(); } catch (Exception error) { failure ??= error; }
-        try { await Accounts.DisposeAccountDetailsAsync(); } catch (Exception error) { failure ??= error; }
-        try { await ctx.ArtworkLoader.DisposeAsync(); } catch (Exception error) { failure ??= error; }
-        if (ctx.AudioFileCache is not null)
-            try { await ctx.AudioFileCache.DisposeAsync(); } catch (Exception error) { failure ??= error; }
-        try { await Catalog.DisposeResourcesAsync(); } catch (Exception error) { failure ??= error; }
-        try { await ctx.Application.DisposeAsync(); } catch (Exception error) { failure ??= error; }
-        Lyrics.Unsubscribe();
-        Library.Unsubscribe();
-        Search.Unsubscribe();
-        Discovery.Unsubscribe();
-        Queue.ReleaseRecommendations();
-        ctx.Disposed = true;
-        Playback.UnsubscribePlayback();
-        ctx.Lifetime.Dispose();
-        if (failure is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
-    }
-
-    public MusicNativeApplication Application => ctx.Application;
-
-    public Task<IReadOnlyList<Accounts.MusicOfflineAccountRecord>> ExportOfflineAccountsAsync(CancellationToken token = default) =>
-        ctx.Application.Accounts.ExportOfflineAccountsAsync(token);
-
-    public Task ReplaceOfflineAccountsAsync(
-        IReadOnlyDictionary<string, Accounts.MusicOfflineAccountRecord?> targets,
-        CancellationToken token = default) =>
-        ctx.Application.Accounts.ReplaceOfflineAccountsAsync(targets, token);
-
-    public Task RefreshSettingsAfterImportAsync(CancellationToken token = default) =>
-        Settings.RefreshAfterExternalImportAsync(token);
+    private Task DisposeCoreAsync() => MusicErrors.ReleaseAllAsync(PrepareShutdownAsync,
+        () => { cacheRegistration?.Dispose(); Queue.Dispose(); return Task.CompletedTask; },
+        () => recommendations.DisposeAsync().AsTask(), () => audioFiles.DisposeAsync().AsTask(),
+        () => homeSnapshots.DisposeAsync().AsTask(), () => Application.DisposeAsync().AsTask());
 }

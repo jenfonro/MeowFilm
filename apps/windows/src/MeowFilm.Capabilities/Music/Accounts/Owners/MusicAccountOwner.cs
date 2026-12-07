@@ -39,7 +39,7 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
 
     private sealed class State
     {
-        internal long Epoch;
+        internal object Identity = new();
         internal Operation? Active;
         internal bool Revoked;
         internal StoredAccount? Verified;
@@ -47,29 +47,29 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
         internal ChallengeState? Challenge;
     }
 
-    private sealed class Lease(long epoch) { internal long Epoch { get; } = epoch; }
+    private sealed class Lease(object identity) { internal object Identity { get; } = identity; }
 
     private sealed class Operation : IDisposable
     {
-        internal Operation(string platform, long epoch, CancellationToken external)
+        internal Operation(string platform, object identity, CancellationToken external)
         {
-            Platform = platform; Epoch = epoch;
+            Platform = platform; Identity = identity;
             Cancellation = CancellationTokenSource.CreateLinkedTokenSource(external);
             Token = Cancellation.Token;
         }
         internal string Platform { get; }
-        internal long Epoch { get; }
+        internal object Identity { get; }
         internal CancellationTokenSource Cancellation { get; }
         internal CancellationToken Token { get; }
         public void Dispose() => Cancellation.Dispose();
         public override string ToString() => "MusicAccountOperation (redacted)";
     }
 
-    private sealed class ChallengeState(MusicAccountChallenge value, StoredAccount before, long epoch)
+    private sealed class ChallengeState(MusicAccountChallenge value, StoredAccount before, object identity)
     {
         internal MusicAccountChallenge Value { get; } = value;
         internal StoredAccount Before { get; } = before;
-        internal long Epoch { get; } = epoch;
+        internal object Identity { get; } = identity;
         internal bool Consumed;
         internal StoredAccount? Committed;
         public override string ToString() => "MusicAccountChallengeState (redacted)";
@@ -112,7 +112,7 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
     private Task FenceLocked(string platform)
     {
         var state = states[platform];
-        state.Epoch++;
+        state.Identity = new();
         state.Active?.Cancellation.Cancel();
         state.Active = null; state.Current = null; state.Verified = null; state.Challenge = null;
         FenceDetailsLocked(platform);
@@ -137,7 +137,7 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
                     if (logout) state.Revoked = true;
                 }
                 else AccountRules.Require(state.Active is null, "BUSY");
-                op = new(platform, state.Epoch, cancellation);
+                op = new(platform, state.Identity, cancellation);
                 state.Active = op;
             }
         }
@@ -157,7 +157,7 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
         {
             AccountRules.Require(!closed, "CLOSED");
             AccountRules.Require(!op.Token.IsCancellationRequested, "CANCELLED");
-            AccountRules.Require(states[op.Platform].Epoch == op.Epoch, "STALE_SESSION");
+            AccountRules.Require(states[op.Platform].Identity == op.Identity, "STALE_SESSION");
         }
     }
 
@@ -252,8 +252,8 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
 
     private async Task<MusicAccountListResult> List(CancellationToken token, bool awaitPhysical = false)
     {
-        Dictionary<string, long> epochs;
-        lock (gate) epochs = states.ToDictionary(p => p.Key, p => p.Value.Epoch);
+        Dictionary<string, object> identities;
+        lock (gate) identities = states.ToDictionary(p => p.Key, p => p.Value.Identity);
         var physicalRead = DiskAsync(async () =>
         {
             var snapshot = await ReadSnapshot(token).ConfigureAwait(false);
@@ -267,12 +267,12 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
                 {
                     token.ThrowIfCancellationRequested();
                     var state = states[platform];
-                    if (state.Epoch == epochs[platform] && state.Active is null)
+                    if (state.Identity == identities[platform] && state.Active is null)
                     {
                         if (value.Cookie is null) state.Revoked = false;
                         if (state.Current is not null && !Same(state.Current, value) ||
                             state.Verified is not null && !Same(state.Verified, value))
-                        { state.Epoch++; state.Verified = null; state.Current = null; changed.Add(platform); }
+                        { state.Identity = new(); state.Verified = null; state.Current = null; changed.Add(platform); }
                     }
                 }
                 items.Add(Status(platform, value));
@@ -331,7 +331,7 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
             state.Verified = cookie is null ? null : committed;
         }
         if (observation is not null)
-            await SaveDetailsCacheAsync(op.Platform, new(committed.Generation, committed.Scope!,
+            await SaveDetailsCacheAsync(op.Platform, new(committed.Scope!,
                 observation.Profile.UserId, observation.Profile, observation.ProfileFetchedAt,
                 observation.ProfileFetchedAt + StoredAccountDetails.ProfileTtl, observation.Entitlements), () => Guard(op)).ConfigureAwait(false);
         else
@@ -380,7 +380,7 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
             var before = await Load(platform, op.Token).WaitAsync(op.Token).ConfigureAwait(false);
             var value = await protocol.BeginAsync(platform, op.Token).ConfigureAwait(false);
             Guard(op);
-            lock (gate) { Guard(op); states[platform].Challenge = new(value, before, op.Epoch); }
+            lock (gate) { Guard(op); states[platform].Challenge = new(value, before, op.Identity); }
             return new MusicAccountQrChallenge(
                 value.Platform,
                 value.ChallengeId,
@@ -402,7 +402,7 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
         using var op = Start(platform, token, poll: true);
         try
         {
-            AccountRules.Require(challenge.Epoch == op.Epoch, "STALE_SESSION");
+            AccountRules.Require(challenge.Identity == op.Identity, "STALE_SESSION");
             var result = await protocol.PollAsync(platform, challengeId, async (handoff, handoffToken) =>
             {
                 handoffToken.ThrowIfCancellationRequested();
@@ -448,11 +448,11 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
         bool awaitPhysical)
     {
         AccountRules.Platform(platform); cancellationToken.ThrowIfCancellationRequested();
-        long epoch;
+        object identity;
         lock (gate)
         {
             if (closed || states[platform].Revoked || states[platform].Active is not null) return null;
-            epoch = states[platform].Epoch;
+            identity = states[platform].Identity;
         }
         Enter();
         try
@@ -465,16 +465,16 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
             lock (gate)
             {
                 var state = states[platform];
-                AccountRules.Require(!closed && state.Epoch == epoch, "STALE_SESSION");
+                AccountRules.Require(!closed && state.Identity == identity, "STALE_SESSION");
                 if (state.Revoked || state.Active is not null) return null;
                 if (state.Current is not null && !Same(state.Current, value) ||
                     state.Verified is not null && !Same(state.Verified, value))
-                { state.Epoch++; state.Verified = null; changed = true; }
+                { state.Identity = new(); state.Verified = null; changed = true; }
                 state.Current = value;
                 if (value.Cookie is not null)
                 {
                     session = new(platform, value.Scope!, value.Generation, value.Profile!.UserId, value.Cookie);
-                    leases.Add(session, new(state.Epoch));
+                    leases.Add(session, new(state.Identity));
                 }
             }
             if (changed) Notify(platform);
@@ -489,7 +489,7 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
         if (session is null) return false;
         lock (gate)
             return !closed && states.TryGetValue(session.Platform, out var state) &&
-                leases.TryGetValue(session, out var lease) && lease.Epoch == state.Epoch &&
+                leases.TryGetValue(session, out var lease) && lease.Identity == state.Identity &&
                 !state.Revoked && state.Active is null && state.Current is { } value &&
                 value.Generation == session.Generation && value.Scope == session.Scope &&
                 value.Profile?.UserId == session.UserId && value.Cookie == session.Cookie;

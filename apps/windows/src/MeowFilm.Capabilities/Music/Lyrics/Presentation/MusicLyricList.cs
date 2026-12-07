@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using Microsoft.UI.Composition;
 using Microsoft.UI.Dispatching;
@@ -34,6 +35,9 @@ public sealed class MusicLyricList : ListView
     internal event Action<MusicLyricRow?, bool>? BrowsePreviewChanged;
     internal event Action? BrowseInterrupted;
 
+    private readonly Dictionary<Microsoft.UI.Xaml.Controls.Primitives.SelectorItem, MusicLyricRowView> realized = [];
+    private MusicLyricCoordinator? lyrics;
+    private Action? scrollSettled;
     private readonly Border leadingSpace = new() { Height = 0 };
     private readonly Border trailingSpace = new() { Height = 0 };
     private readonly Dictionary<FrameworkElement, HashSet<MusicLyricWordView>> rowWords = [];
@@ -66,7 +70,7 @@ public sealed class MusicLyricList : ListView
         SelectionMode = ListViewSelectionMode.None;
         Header = leadingSpace;
         Footer = trailingSpace;
-        Loaded += (_, _) => { visibility?.Dispose(); visibility = DesktopVisual.ObserveVisibility(this, SetVisible); };
+        Loaded += (_, _) => { if (lyrics is not null) { lyrics.PropertyChanged -= LyricsChanged; lyrics.PropertyChanged += LyricsChanged; } visibility?.Dispose(); visibility = DesktopVisual.ObserveVisibility(this, SetVisible); };
         Unloaded += (_, _) =>
         {
             if (IsLoaded) return;
@@ -74,14 +78,41 @@ public sealed class MusicLyricList : ListView
             SetVisible(false);
             DetachScrollViewer();
             DisposeTimeline();
+            if (lyrics is not null) lyrics.PropertyChanged -= LyricsChanged;
         };
         RegisterPropertyChangedCallback(DesktopTheme.IsHighContrastProperty, (_, _) => Rebase(retireClocks: true));
-        ContainerContentChanging += (_, _) =>
+        SizeChanged += (_, _) => UpdateSpaces();
+        ContainerContentChanging += (_, args) =>
         {
-            InvalidateViewport();
-            UpdateSpaces();
-            FlushPendingCenter();
+            AttachContainer(args);
         };
+    }
+
+    private void AttachContainer(ContainerContentChangingEventArgs args)
+    {
+            var container = args.ItemContainer;
+            if (container.ContentTemplateRoot is not MusicLyricRowView row)
+            { if (!args.InRecycleQueue) args.RegisterUpdateCallback((_, receipt) => AttachContainer(receipt)); return; }
+            if (args.InRecycleQueue) { realized.Remove(container); row.Attach(null, null, null); }
+            else { realized[container] = row; row.Attach(this, container, lyrics); }
+            InvalidateViewport(); FlushPendingCenter();
+    }
+
+    internal void AttachLyrics(MusicLyricCoordinator owner)
+    {
+        if (lyrics is not null) lyrics.PropertyChanged -= LyricsChanged;
+        lyrics = owner; if (IsLoaded) lyrics.PropertyChanged += LyricsChanged;
+        foreach (var pair in realized) pair.Value.Attach(this, pair.Key, owner);
+    }
+    private void LyricsChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        foreach (var row in realized.Values) row.RefreshPresentation();
+    }
+    private void MoveScroll(ScrollViewer viewer, double target, Action? settled = null)
+    {
+        scrollSettled = settled;
+        if (!viewer.ChangeView(null, Math.Clamp(target, 0, viewer.ScrollableHeight), null, !DesktopVisual.CanAnimate(viewer)))
+        { scrollSettled = null; settled?.Invoke(); }
     }
 
     protected override void OnApplyTemplate()
@@ -172,7 +203,7 @@ public sealed class MusicLyricList : ListView
         pendingCenter = null;
         snapping = false;
         centeredIndex = -1;
-        if (scrollViewer is { } scroll) MusicLyricScroll.Stop(scroll);
+        scrollSettled = null;
     }
 
     internal void StopMotion()
@@ -232,9 +263,9 @@ public sealed class MusicLyricList : ListView
 
     private void BrowseDistance(ScrollViewer scroll, double distance)
     {
-        double target = MusicLyricScroll.ManualTarget(scroll) + distance;
+        double target = scroll.VerticalOffset + distance;
         BeginBrowse();
-        MusicLyricScroll.Move(scroll, target, () =>
+        MoveScroll(scroll, target, () =>
         {
             if (isVisible && browsing) SnapNearest(scroll);
         });
@@ -273,11 +304,11 @@ public sealed class MusicLyricList : ListView
 
     private int NearestIndex(ScrollViewer scroll)
     {
-        if (ItemsPanelRoot is not { } panel) return -1;
+        if (ItemsPanelRoot is null) return -1;
         int nearest = -1;
         double best = double.PositiveInfinity;
         double middle = scroll.ViewportHeight * 0.5;
-        foreach (FrameworkElement item in panel.Children)
+        foreach (var item in realized.Keys)
         {
             int index = IndexFromContainer(item);
             if (index < 0) continue;
@@ -309,12 +340,12 @@ public sealed class MusicLyricList : ListView
             scroll.ViewportHeight * 0.5;
         if (!animate)
         {
-            MusicLyricScroll.Settle(scroll, offset);
+            scroll.ChangeView(null, Math.Clamp(offset, 0, scroll.ScrollableHeight), null, true);
             FinishAlign(index, scroll, preview);
         }
         else
         {
-            MusicLyricScroll.Move(scroll, offset, () =>
+            MoveScroll(scroll, offset, () =>
             {
                 if (isVisible && (preview == browsing))
                     FinishAlign(index, scroll, preview);
@@ -337,7 +368,7 @@ public sealed class MusicLyricList : ListView
             double gap = settled.TransformToVisual(scroll).TransformPoint(new Point(0, settled.ActualHeight * 0.5)).Y -
                 scroll.ViewportHeight * 0.5;
             if (Math.Abs(gap) >= 0.5)
-                MusicLyricScroll.Settle(scroll, scroll.VerticalOffset + gap);
+                scroll.ChangeView(null, Math.Clamp(scroll.VerticalOffset + gap, 0, scroll.ScrollableHeight), null, true);
             WatchRow(settled);
         }
         snapping = false;
@@ -387,7 +418,11 @@ public sealed class MusicLyricList : ListView
     private void OnViewChanged(object? sender, ScrollViewerViewChangedEventArgs e)
     {
         if (browsing && sender is ScrollViewer scroll) PublishNearest(scroll);
-        if (!e.IsIntermediate) InvalidateViewport();
+        if (!e.IsIntermediate)
+        {
+            InvalidateViewport();
+            var settled = scrollSettled; scrollSettled = null; settled?.Invoke();
+        }
     }
 
     private static void OnPlaybackChanged(DependencyObject owner, DependencyPropertyChangedEventArgs args)
@@ -479,7 +514,6 @@ public sealed class MusicLyricList : ListView
             bool widthChanged = Math.Abs(arrangeBounds.Width - lastArrangeSize.Width) > 0.5;
             lastArrangeSize = arrangeBounds;
             if (widthChanged) InvalidateAlignment();
-            UpdateSpaces();
             InvalidateViewport();
             FlushPendingCenter();
         }
@@ -530,19 +564,9 @@ public sealed class MusicLyricList : ListView
     private void RebuildVisibleRows(double position)
     {
         visibleWords.Clear();
-        double bufferY = Math.Max(120.0, ActualHeight * 0.5);
-        var viewport = new Rect(0, -bufferY, Math.Max(0, ActualWidth), Math.Max(0, ActualHeight) + bufferY * 2.0);
         foreach (var (rowHost, group) in rowWords)
         {
-            bool rowVisible = rowHost.Visibility == Visibility.Visible &&
-                rowHost.ActualWidth > 0 && rowHost.ActualHeight > 0 &&
-                DesktopVisual.Contains(this, rowHost);
-            if (rowVisible)
-            {
-                var bounds = rowHost.TransformToVisual(this).TransformBounds(new Rect(0, 0, rowHost.ActualWidth, rowHost.ActualHeight));
-                bounds.Intersect(viewport);
-                rowVisible = !bounds.IsEmpty;
-            }
+            bool rowVisible = rowHost is ListViewItem container && realized.ContainsKey(container);
             if (rowVisible)
             {
                 foreach (var word in group)

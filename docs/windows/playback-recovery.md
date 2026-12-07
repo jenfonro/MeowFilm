@@ -22,7 +22,7 @@ Task ReopenReadAsync(continuation, lease, token)
 
 `NativePlaybackContinuation` 是不可持久化的单次内存能力，绑定：
 
-- 当前 `ownerId`、媒体 `identity` 和原生 generation；
+- 当前播放授权对象与媒体 `identity`；
 - 捕获时的播放位置；
 - 原输入授权的撤销令牌；
 - 当前逻辑播放的暂停／恢复意图。
@@ -32,7 +32,7 @@ Task ReopenReadAsync(continuation, lease, token)
 ## 3. 原子重开
 
 - 音乐恢复通过 `ReopenAsync` 提交已核验的 HTTP(S) URI 和显式请求头集合，或通过 `ReopenReadAsync` 转移授权 read lease；HTTP(S) 新输入继续经过实际 URI、重定向、Range 和表示一致性解析，不作 Origin／回环／URL 图准入。
-- 重开不得改变 owner 或媒体 identity。generation 必须与被捕获的当前输入一致，迟到 capability 以 `Superseded` 失败。
+- 重开不得改变 owner 或媒体 identity。捕获的授权对象与当前输入必须仍是同一个有效对象，已使用或撤销的 capability 明确失败。
 - 旧输入释放后才发布新实例。音乐先打开解码器并确认真实 PCM，再恢复倍率及位置，随后准备该位置的有界 PCM，最后读取最新的暂停意图决定是否允许 WASAPI 输出。
 - 准备、seek、调用方取消和授权撤销共用同一取消边界。重开失败不把错误输入标记为当前成功来源。
 - read lease、resource lease 和不透明本地输入没有普通 URL 重取权限；它们不能通过 continuation 绕过原授权或改成未经核验的网络输入。
@@ -41,8 +41,8 @@ Task ReopenReadAsync(continuation, lease, token)
 
 ### 已接受来源与精确刷新
 
-- 每次接受的来源保留 installation、platform、generation、sourceKey 和质量签名；内置来源没有脚本 installation，官方授权还绑定当前账号作用域与代次。录音来自官方目录并不意味着实际取链来源是内置源。
-- 可刷新网络错误先精确刷新当前来源一次；刷新保持接受时的来源身份、代次、录音和质量类型。来源类型只决定使用官方还是脚本适配器。
+- 每次接受的来源保留 installation、platform、sourceKey 和质量签名；内置来源没有脚本 installation，官方授权还绑定当前账号作用域与真实租约。录音来自官方目录并不意味着实际取链来源是内置源。
+- 可刷新网络错误先精确刷新当前来源一次；刷新保持接受时的来源身份、录音和质量类型。来源类型只决定使用官方还是脚本适配器。
 
 ### 统一候选恢复
 
@@ -52,24 +52,24 @@ Task ReopenReadAsync(continuation, lease, token)
 - 手动选择保留当前歌曲身份且不改全局偏好；后续恢复保留 20 秒预算，精确刷新失败后只在当前音质档内寻找替代，不自动降级。手动切换的准备失败不触碰旧流，不需要破坏旧流后再回滚。
 - 恢复保持同一队列 occurrence、位置、暂停意图和倍速；只有原生重开成功后才发布新来源的实际身份。
 
-只有已分类的 URL 到期、鉴权响应、404、网络、超时、截断、服务错误、限流、Range／表示变化、候选不可用及明确媒体打开／播放失败可以进入对应恢复。账号或脚本代次变化、质量或音源策略变化、撤销、调用方取消、安全拒绝、存储损坏和不支持续接的输入均终止旧操作，不能当作候选失效吞掉。
+只有已分类的 URL 到期、鉴权响应、404、网络、超时、截断、服务错误、限流、Range／表示变化、候选不可用及明确媒体打开／播放失败可以进入对应恢复。账号租约或脚本实例变化、质量或音源策略变化、撤销、调用方取消、安全拒绝、存储损坏和不支持续接的输入均终止旧操作，不能当作候选失效吞掉。
 
-脚本在线请求仅因内部 25 秒期限届满而取消时返回 `TIMEOUT`，可作为该候选不可用继续选择，不能使其他已成功的内置候选失效。普通调用方取消、源撤销或质量取消仍为 `CANCELLED`，即使同时到达内部期限也不转换为 `TIMEOUT`。
+脚本取链不设原生 25 秒硬超时。切歌、换源或取到其他候选只停发后续探测，已在途短请求自然完成并保留其正常缓存结果；旧回执不能提交给新播放意图。
 
 ## 5. 手动换源交接
 
 - `NativeAudioPlayback` 将准备与提交分开（`PrepareHandoffAsync`/`PrepareReadHandoffAsync`/`CommitHandoffAsync`/`DiscardHandoffAsync`）：HTTP(S) 输入或完整文件 read lease 在不输出的候选解码／PCM 实例中打开，旧流继续播放；准备失败或取消只释放新实例。
 - 能力层在提交前重新检查排除、来源授权与实际媒体时长。原生层保留 ready 之后的输入失败，最终提交仍须复核；音乐 seek 经 FFmpeg 时间戳定位、解码 flush 和前置样本裁剪，不以字节偏移或 setter 返回冒充输出位置；提交前按 donor 最新时钟重建候选 PCM。提交继承暂停意图、倍速及音量，旧输出实际退出后才允许新流输出；不承诺相邻曲目无缝或交叉淡入淡出。
-- `StopOutputForHandoffAsync` 停止已拒绝输出但保留逻辑 occurrence 和控制意图，供错源排除后的静音准备使用。内容故障可保留同代待交接实例；撤权、换歌或明确停止仍撤销它。
-- 换曲、停止、关闭或第二次选择取消旧准备；准备实例不跨播放代次保留。真实听感及双路输出需设备验证，不能用接口单测或编译替代。
+- `StopOutputForHandoffAsync` 停止已拒绝输出但保留逻辑 occurrence 和控制意图，供错源排除后的静音准备使用。内容故障可保留同一播放意图的待交接实例；撤权、换歌或明确停止仍撤销它。
+- 换曲、停止、关闭或第二次选择取消旧准备；准备实例不跨播放意图保留。真实听感及双路输出需设备验证，不能用接口单测或编译替代。
 
 ## 6. 计时与生命周期
 
 - 独立远程输入的 URL 或资源明确期限使用一个可取消计时器；已交给同一增长文件的音乐输入不再按 URL 到期重取，当前官方音源没有独立文件许可字段，试听／加密媒体仍在真实取源准入拒绝，不保留会员许可计时器。
-- 计时器、解析任务、重开任务和播放器事件都绑定当前播放代次。换曲、停止和关闭会取消并等待该代次退出。
+- `MusicPlaybackRecovery` 以单次到期计时器管理准备与提交预算，并绑定当前播放意图和授权对象。换曲或换源立即释放未完成媒体流及候选准备；取链等短请求正常完成，既不强行打断也不阻塞新意图。
 - 旧解析、旧计时器、旧媒体错误和旧缓存回执不得覆盖新播放状态。
 - 恢复预算耗尽或授权到期且无法续接时停止当前输入并报告失败，不延长授权、不递归重试。
-- 暂停、恢复和停止意图可以中断仍在等待 I/O 的较早播放命令；较早命令完成后必须重新核对当前 owner、identity 和意图代次。
+- 暂停、恢复和停止意图可以中断仍在等待 I/O 的较早播放命令；较早命令完成后必须重新核对当前授权对象、identity 和播放意图。
 
 ## 7. 数据格式边界
 
@@ -77,6 +77,6 @@ Continuation 不进入持久化数据，也不改变 App 数据身份。来源�
 
 ## 音乐顺序文件输入
 
-[共同播放缓存契约](../common/music/playback-sessions.md#顺序播放缓存)由 `MusicAudioFileCache.PreparedFile` 实现：单个 HTTP producer 顺序写，原生 read lease 从该文件读取，未取得字节异步等待；seek 和单次 read 取消不改变 producer。未知长度先接收到 EOF 再提供真实长度，不虚造长度。`PlaybackCacheFraction` 从连续写入及最终提交事实发布。暂停保留 producer，换曲／关闭撤销并排空，清缓存保留当前已打开读取但禁止旧发布。影视和 HLS 继续使用原有媒体协议，不接音乐下载。
+[共同播放缓存契约](../common/music/playback-sessions.md#顺序播放缓存)由 `MusicAudioFileCache.PreparedFile` 实现：单个 HTTP producer 顺序写，原生 read lease 从该文件读取，未取得字节异步等待；seek 和单次 read 取消不改变 producer。未知长度先接收到 EOF 再提供真实长度，不虚造长度。`PlaybackCacheFraction` 从连续写入及最终提交事实发布。暂停保留 producer，换曲／换源立即关闭未完结 `.part` producer，关闭执行排空，清缓存保留当前已打开读取但禁止旧发布。影视和 HLS 继续使用原有媒体协议，不接音乐下载。
 
-在线展示歌词由 `MusicPresentationCache`／`LyricsCacheStore` 按永久 songId 保存在缓存库强类型 SQLite 表 `cached_music_lyrics` / `cached_music_lyric_lines` / `cached_music_lyric_words`（30 天 TTL、单条 1 MiB 上限，与实际播放续期），不再管理 `cached_images` 或 128 MiB 图文混合配额；全局展示图片统一由 `SQLiteArtworkDiskStore` 管理 `cached_images` 与 `resources-v1/artwork/`（受 `app_cache_settings.image_cache_limit_mb` 约束）。全部音乐缓存清理入口同时清理全局图片缓存、歌词与音频。资源归属与清理规则见[共同展示资源契约](../common/music/presentation-resources.md)。
+在线展示歌词由 `MusicLyricsCache`／`LyricsCacheStore` 按永久 songId 保存在缓存库强类型 SQLite 表 `cached_music_lyrics` / `cached_music_lyric_lines` / `cached_music_lyric_words`（30 天 TTL、单条 1 MiB 上限，与实际播放续期），仅保存歌词，不拥有图片索引或音频配额；全局展示图片统一由 `SQLiteArtworkDiskStore` 管理 `cached_images` 与 `resources-v1/artwork/`（受 `app_cache_settings.image_cache_limit_mb` 约束）。音乐清空播放缓存只清歌词、音频等音乐缓存，保留全局图片索引、字节与解码内存；图片由通用设置的清空图片缓存动作独立管理。资源归属与清理规则见[共同展示资源契约](../common/music/presentation-resources.md)。

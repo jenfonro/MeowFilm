@@ -9,8 +9,6 @@ public sealed record MusicFeedbackRecording(string Platform, string Id, string? 
 /// <summary>One platform attempt belonging to one playback, never a reusable string identity.</summary>
 public sealed class MusicFeedbackAttempt
 {
-    internal readonly object Gate = new();
-    internal object? State;
     public override string ToString() => "MusicFeedbackAttempt (transient)";
 }
 
@@ -39,16 +37,11 @@ public sealed record MusicFeedbackEnd(double Listened, double MediaListened, dou
     public double PlaybackMediaListened { get; init; }
 }
 
-internal abstract class MusicFeedbackSession : IAsyncDisposable
-{
-    public abstract MusicFeedbackRecording Recording { get; }
-    public abstract Task FinishAsync(MusicFeedbackEnd end, CancellationToken cancellationToken = default);
-    public abstract ValueTask DisposeAsync();
-}
-
 public sealed class MusicFeedbackException(string code, string? writeStatus = null) : Exception(code)
 {
     public string Code { get; } = code;
     internal string? WriteStatus { get; } = writeStatus;
     public override string ToString() => $"{nameof(MusicFeedbackException)}: {Code}";
 }
+
+public sealed record MusicFeedbackSettings(long Revision, IReadOnlyList<string> Enabled);

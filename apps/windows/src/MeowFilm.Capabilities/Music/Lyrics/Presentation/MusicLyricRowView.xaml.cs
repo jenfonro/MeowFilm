@@ -21,7 +21,7 @@ public sealed partial class MusicLyricRowView : UserControl
     private static SolidColorBrush UnselectedWordHighlightBrush => unselectedWordHighlightBrush ??= DesktopVisual.Brush("#928F90");
 
     private readonly List<MusicLyricWordView> wordPool = [];
-    private MusicLyricsController? lyrics;
+    private MusicLyricCoordinator? lyrics;
     private MusicLyricList? presenter;
     private FrameworkElement? rowHost;
     private IDisposable? themeObserver;
@@ -36,35 +36,25 @@ public sealed partial class MusicLyricRowView : UserControl
         DataContextChanged += (_, _) => Reload();
         Loaded += (_, _) =>
         {
-            if (lyrics is not null) lyrics.PropertyChanged -= Changed;
-            lyrics = null;
-            presenter = null;
-            rowHost = null;
-            for (DependencyObject? parent = VisualTreeHelper.GetParent(this); parent is not null; parent = VisualTreeHelper.GetParent(parent))
-            {
-                if (rowHost is null && parent is ListViewItem item) rowHost = item;
-                if (presenter is null && parent is MusicLyricList list) presenter = list;
-                if (parent is MusicPlayerDetailView detail) { lyrics = detail.Lyrics; break; }
-            }
-            if (lyrics is not null) lyrics.PropertyChanged += Changed;
-            themeObserver?.Dispose();
-            themeObserver = DesktopTheme.Observe(this, () => Refresh(force: true));
-            AttachWordsToPresenter();
-            Reload();
+            themeObserver?.Dispose(); themeObserver = DesktopTheme.Observe(this, () => Refresh(force: true));
+            AttachWordsToPresenter(); Reload();
         };
         Unloaded += (_, _) =>
         {
             if (IsLoaded) return;
-            if (lyrics is not null) lyrics.PropertyChanged -= Changed;
-            lyrics = null;
-            themeObserver?.Dispose();
-            themeObserver = null;
-            for (int i = 0; i < WordsPanel.Children.Count; i++)
-                if (WordsPanel.Children[i] is MusicLyricWordView word) word.DetachPresenter();
-            presenter = null;
-            rowHost = null;
+            themeObserver?.Dispose(); themeObserver = null;
+            foreach (var word in WordsPanel.Children.OfType<MusicLyricWordView>()) word.DetachPresenter();
         };
     }
+
+    internal void Attach(MusicLyricList? list, FrameworkElement? host, MusicLyricCoordinator? owner)
+    {
+        foreach (var word in WordsPanel.Children.OfType<MusicLyricWordView>()) word.DetachPresenter();
+        presenter = list; rowHost = host; lyrics = owner;
+        AttachWordsToPresenter(); Refresh(force: true);
+    }
+
+    internal void RefreshPresentation() => Refresh();
 
     private void AttachWordsToPresenter()
     {
@@ -112,12 +102,6 @@ public sealed partial class MusicLyricRowView : UserControl
             view.StopHighlight(0);
             if (wordPool.Count < WordPoolLimit) wordPool.Add(view);
         }
-    }
-
-    private void Changed(object? sender, PropertyChangedEventArgs e)
-    {
-        if (e.PropertyName is nameof(MusicLyricsController.LyricDisplayIndex) or nameof(MusicLyricsController.ShowLyricTranslation))
-            Refresh();
     }
 
     private void Refresh(bool force = false)

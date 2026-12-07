@@ -8,7 +8,7 @@
   </Grid>
  <ListView x:Name="QueueList" Grid.Row="1" ItemsSource="{x:Bind Queue.QueueSurfaceRows}" SelectionMode="None" Background="Transparent" BorderThickness="0" Padding="0"
    ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
-   PointerWheelChanged="QueueList_PointerWheelChanged" KeyDown="QueueList_KeyDown" AutomationProperties.Name="播放列表">
+   ContainerContentChanging="QueueList_ContainerContentChanging" AutomationProperties.Name="播放列表">
    <ListView.ItemContainerStyle><Style TargetType="ListViewItem" BasedOn="{StaticResource MeowFilm.ContentListItem}"><Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="Padding" Value="0"/><Setter Property="Margin" Value="0,0,8,2"/></Style></ListView.ItemContainerStyle>
    <ListView.ItemTemplate><DataTemplate x:DataType="local:MusicQueueSurfaceRow">
     <local:MusicQueueRowView x:Name="QueueRow" Height="58"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="30"/></Grid.ColumnDefinitions>
@@ -26,16 +26,15 @@
  <Grid Grid.Row="2" Margin="0,2,12,0" RowSpacing="8" Visibility="{x:Bind Queue.HasRecommendationPanel,Mode=OneWay,Converter={StaticResource MeowFilm.Visible}}"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
    <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
    <TextBlock Text="{x:Bind Queue.RecommendationTitle,Mode=OneWay}" FontSize="18" VerticalAlignment="Center"/>
-   <Button x:Name="RetryRecommendationButton" Grid.Column="1" Content="重试推荐" Click="RetryRecommendation_Click" Visibility="{x:Bind Queue.CanRetryRecommendation,Mode=OneWay,Converter={StaticResource MeowFilm.Visible}}" IsEnabled="{x:Bind Queue.CanRetryRecommendation,Mode=OneWay}" Margin="8,0,0,0"/>
    </Grid>
   <ListView x:Name="RecommendationList" Grid.Row="1" ItemsSource="{x:Bind Queue.RecommendationCandidates,Mode=OneWay}" MaxHeight="232" SelectionMode="None" IsEnabled="{x:Bind Queue.CanChooseRecommendation,Mode=OneWay}" AutomationProperties.Name="为你推荐候选">
     <ListView.ItemContainerStyle><Style TargetType="ListViewItem" BasedOn="{StaticResource MeowFilm.ContentListItem}"><Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="Padding" Value="0"/></Style></ListView.ItemContainerStyle>
     <ListView.ItemTemplate><DataTemplate x:DataType="local:MusicRecommendationCandidate">
-     <Button Style="{StaticResource MeowFilm.GhostButton}" Tag="{x:Bind}" Click="Recommendation_Click" HorizontalContentAlignment="Stretch" HorizontalAlignment="Stretch" Padding="6,8" Margin="0" CornerRadius="6" Background="Transparent" BorderThickness="0" AutomationProperties.Name="{x:Bind Title,Mode=OneWay}">
+     <Button Style="{StaticResource MeowFilm.GhostButton}" Tag="{x:Bind}" Click="Recommendation_Click" HorizontalContentAlignment="Stretch" HorizontalAlignment="Stretch" Padding="6,8" Margin="0" CornerRadius="6" Background="Transparent" BorderThickness="0" AutomationProperties.Name="{x:Bind Song.Title,Mode=OneWay}">
       <Grid ColumnSpacing="8"><Grid.ColumnDefinitions><ColumnDefinition Width="40"/><ColumnDefinition Width="*"/><ColumnDefinition Width="44"/></Grid.ColumnDefinitions>
-       <Grid Width="40" Height="40" CornerRadius="4" local:CardClip.Radius="4"><art:ArtworkImage Address="{x:Bind Cover,Mode=OneWay}" DisplayIdentity="{x:Bind Song.Id}"/></Grid>
-       <StackPanel Grid.Column="1" VerticalAlignment="Center"><TextBlock Text="{x:Bind Title,Mode=OneWay}" TextTrimming="CharacterEllipsis" FontSize="14"/><TextBlock Text="{x:Bind Artist,Mode=OneWay}" TextTrimming="CharacterEllipsis" FontSize="12" Margin="0,3,0,0"/></StackPanel>
-       <TextBlock Grid.Column="2" Text="{x:Bind Duration,Mode=OneWay}" FontSize="12" VerticalAlignment="Center" HorizontalAlignment="Right"/>
+       <Grid Width="40" Height="40" CornerRadius="4" local:CardClip.Radius="4"><art:ArtworkImage Address="{x:Bind Song.Cover,Mode=OneWay}" DisplayIdentity="{x:Bind Song.Id}"/></Grid>
+       <StackPanel Grid.Column="1" VerticalAlignment="Center"><TextBlock Text="{x:Bind Song.Title,Mode=OneWay}" TextTrimming="CharacterEllipsis" FontSize="14"/><TextBlock Text="{x:Bind Song.Artist,Mode=OneWay}" TextTrimming="CharacterEllipsis" FontSize="12" Margin="0,3,0,0"/></StackPanel>
+       <TextBlock Grid.Column="2" Text="{x:Bind Song.Duration,Mode=OneWay}" FontSize="12" VerticalAlignment="Center" HorizontalAlignment="Right"/>
       </Grid>
      </Button>
     </DataTemplate></ListView.ItemTemplate>

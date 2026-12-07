@@ -1,0 +1,144 @@
+using System.Collections.ObjectModel;
+using System.Text.Json;
+using MeowFilm.Capabilities.Accounts;
+using MeowFilm.Capabilities.Library;
+using MeowFilm.Threading;
+
+namespace MeowFilm.Capabilities;
+
+/// <summary>Home snapshots and personalized shelves, independent of navigation and playback state.</summary>
+public sealed class MusicHomeController : MusicContentController
+{
+    private sealed record HomeScope(string Platform, string Account);
+    private sealed record HomeKey(HomeScope Scope, string Cursor);
+    private sealed record HomePage(MusicCatalogSection[] Sections, JsonElement? Continuation, bool More);
+    private readonly MusicPreferencesService preferences;
+    private readonly MusicSongService songs;
+    private readonly MusicHomeSnapshotStore store;
+    private readonly MusicNativeCatalogOwner catalog;
+    private readonly MusicAccountOwner accounts;
+    private readonly IMusicContentActions actions;
+    private readonly Dictionary<HomeKey, Task<HomePage>> flights = [];
+    private readonly Dictionary<HomeKey, HomePage> cache = [];
+    private HomeScope? active;
+    private JsonElement? continuation;
+    private bool more;
+    private Task? hydration;
+    public string Platform { get; private set; } = "";
+    public bool IsLoading => active is { } scope && flights.Keys.Any(key => key.Scope == scope);
+    public bool CanLoadMore => IsActive && !IsLoading && more;
+    public ObservableCollection<MusicCatalogSection> HomeSections { get; } = [];
+
+    internal MusicHomeController(MusicPreferencesService preferences, MusicSongService songs,
+        MusicHomeSnapshotStore store, MusicNativeCatalogOwner catalog, MusicAccountOwner accounts,
+        IMusicContentActions actions, OwnerDispatcher dispatcher) : base(dispatcher)
+    {
+        (this.preferences, this.songs, this.store, this.catalog, this.accounts, this.actions) =
+            (preferences, songs, store, catalog, accounts, actions);
+        preferences.CatalogSourceChanged += SourceChanged;
+        accounts.SessionChanged += SessionChanged;
+    }
+
+    public async Task ActivateAsync()
+    {
+        Activate();
+        await (hydration ??= HydrateAsync());
+        await SelectSourceAsync(false);
+    }
+
+    private async Task HydrateAsync()
+    {
+        var record = await store.ReadRecordAsync();
+        if (record is null) return;
+        var ids = record.Pages.SelectMany(page => page.Sections).SelectMany(section =>
+            (section.Items ?? []).Concat(section.Tabs.SelectMany(tab => tab.Items ?? [])))
+            .SelectMany(card => new[] { card.RefSongId }.Concat(card.Previews?.Select(preview => preview.SongId) ?? []))
+            .OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
+        var records = await songs.ReadSongsAsync(ids);
+        var snapshot = await MusicHomeSnapshotCodec.ReadAsync(store, id => records.GetValueOrDefault(id));
+        if (snapshot is null) return;
+        Platform = snapshot.Platform;
+        ReconcileSections(HomeSections, MusicCatalogDispatcher.MergeSections([], snapshot.Pages.SelectMany(page => page).ToArray())
+            .Select(section => section.DisplayableCards(false)).ToArray());
+    }
+
+    private Task SelectSourceAsync(bool refresh) => TrackAsync(async () =>
+    {
+        var source = await preferences.GetCatalogSourceAsync();
+        var session = source.Platform is "wy" or "kg" ? await accounts.AcquireAsync(source.Platform) : null;
+        if (!IsActive || (await preferences.GetCatalogSourceAsync()).Platform != source.Platform ||
+            session is not null && !accounts.IsCurrent(session)) return;
+        active = new(source.Platform, session is null ? "" : session.Scope + "/" + session.UserId);
+        Platform = source.Platform;
+        var key = new HomeKey(active, "");
+        if (!refresh && cache.ContainsKey(key)) Publish(active);
+        else await LoadAsync(key, null, refresh);
+    });
+    public Task RefreshAsync() => SelectSourceAsync(true);
+    public Task LoadMoreAsync() => CanLoadMore && active is { } scope
+        ? LoadAsync(new(scope, continuation?.GetRawText() ?? ""), continuation, false) : Task.CompletedTask;
+    private Task LoadAsync(HomeKey key, JsonElement? cursor, bool refresh) => TrackAsync(async () =>
+    {
+        if (!IsActive || active != key.Scope) return;
+        if (!flights.TryGetValue(key, out var flight)) flights[key] = flight = ReadAsync(key, cursor, refresh);
+        NotifyAll();
+        await flight;
+        if (IsActive && active == key.Scope) Publish(key.Scope);
+    }, () => IsActive && active == key.Scope);
+    private IReadOnlyList<HomePage> Pages(HomeScope scope)
+    {
+        var result = new List<HomePage>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        string cursor = "";
+        while (seen.Add(cursor) && cache.TryGetValue(new(scope, cursor), out var page))
+        {
+            result.Add(page);
+            if (!page.More || page.Continuation is null) break;
+            cursor = page.Continuation.Value.GetRawText();
+        }
+        return result;
+    }
+    private void Publish(HomeScope scope)
+    {
+        var pages = Pages(scope);
+        continuation = pages.LastOrDefault()?.Continuation; more = pages.LastOrDefault()?.More == true;
+        ReconcileSections(HomeSections, MusicCatalogDispatcher.MergeSections([], pages.SelectMany(page => page.Sections).ToArray())
+            .Select(section => section.DisplayableCards(scope.Account.Length > 0)).ToArray());
+        NotifyAll();
+    }
+    private async Task<HomePage> ReadAsync(HomeKey key, JsonElement? cursor, bool refresh)
+    {
+        await Task.Yield();
+        try
+        {
+            var reply = await catalog.QueryAsync(key.Scope.Platform, MusicPlatformSongShape.Catalog,
+                (port, token) => port.HomeAsync(new(key.Scope.Platform, cursor, refresh), token));
+            var page = new HomePage(MusicCatalogDto.Read(reply, key.Scope.Platform, "home", "推荐").ToArray(),
+                MusicCatalogDto.Field(reply, "continuation") is { ValueKind: not (JsonValueKind.Null or JsonValueKind.Undefined) } next ? next.Clone() : null,
+                MusicCatalogDto.Boolean(reply, "more", false));
+            if (key.Cursor.Length == 0)
+                foreach (var cached in cache.Keys.Where(cached => cached.Scope == key.Scope).ToArray()) cache.Remove(cached);
+            cache[key] = page;
+            if ((await preferences.GetCatalogSourceAsync()).Platform == key.Scope.Platform)
+                await MusicHomeSnapshotCodec.SaveAsync(store, new(key.Scope.Platform, Pages(key.Scope).Select(item => item.Sections).ToArray()));
+            return page;
+        }
+        finally { flights.Remove(key); NotifyAll(); }
+    }
+    private void SourceChanged(MusicCatalogSourceRecord source) => _ = Dispatcher.EnqueueAsync(async () =>
+    { active = null; Platform = source.Platform; more = false; ReconcileSections(HomeSections, []); NotifyAll(); if (IsActive) await SelectSourceAsync(false); });
+    private void SessionChanged(string platform) => _ = Dispatcher.EnqueueAsync(async () =>
+    {
+        if (platform != Platform) return;
+        active = null; more = false;
+        foreach (var key in cache.Keys.Where(key => key.Scope.Platform == platform).ToArray()) cache.Remove(key);
+        ReconcileSections(HomeSections, HomeSections.Select(section => section.DisplayableCards(false)).ToArray());
+        NotifyAll(); if (IsActive) await SelectSourceAsync(true);
+    });
+    public void SelectSectionTab(MusicCatalogTab tab)
+    { foreach (var section in HomeSections.Where(section => section.Tabs?.Contains(tab) == true)) section.SelectTab(tab); }
+    public Task OpenCardAsync(MusicCatalogCard card) => MusicCatalogActions.OpenAsync(actions, card);
+    public Task PlayCardAsync(MusicCatalogCard card) => MusicCatalogActions.PlayAsync(catalog, actions, card);
+    public override async ValueTask DisposeAsync()
+    { preferences.CatalogSourceChanged -= SourceChanged; accounts.SessionChanged -= SessionChanged; await base.DisposeAsync(); }
+}

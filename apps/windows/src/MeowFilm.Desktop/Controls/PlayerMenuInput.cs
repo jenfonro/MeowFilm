@@ -11,7 +11,6 @@ public sealed class PlayerMenuInput
     private readonly List<Entry> entries = [];
     private Entry? current;
     private Action? queueClose;
-    public long Generation { get; private set; }
     private sealed record Entry(Button Button, Func<bool> IsOpen, Action Open, Action Close, bool Queue);
     private PlayerMenuInput(FrameworkElement root)
     {
@@ -50,15 +49,14 @@ public sealed class PlayerMenuInput
         CloseCurrent(); Open(entry);
     }
     public bool IsCurrent(Button button) => ReferenceEquals(current?.Button, button);
-    public bool IsCurrent(Button button, long generation) => Generation == generation && IsCurrent(button);
     public bool HasCurrent => current is not null;
-    private void Open(Entry entry) { current = entry; Generation++; entry.Open(); }
-    public void Closed(Button button) { if (ReferenceEquals(current?.Button, button)) { current = null; Generation++; } }
+    private void Open(Entry entry) { current = entry; entry.Open(); }
+    public void Closed(Button button) { if (ReferenceEquals(current?.Button, button)) { current = null; } }
     public void CloseCurrent()
     {
-        var previous = current; current = null; Generation++; var queue = queueClose; queueClose = null;
+        var previous = current; current = null; var queue = queueClose; queueClose = null;
         previous?.Close(); queue?.Invoke();
     }
     public void QueueOpened(Action close) { if (current?.Queue != true) CloseCurrent(); queueClose = close; }
-    public void QueueClosed() { queueClose = null; if (current?.Queue == true) { current = null; Generation++; } }
+    public void QueueClosed() { queueClose = null; if (current?.Queue == true) { current = null; } }
 }

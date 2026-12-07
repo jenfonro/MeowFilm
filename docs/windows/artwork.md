@@ -1,12 +1,12 @@
 # 原生公共图像
 
-AppHost 创建唯一共享 `SQLiteArtworkDiskStore`（管理 `meowfilm-cache.sqlite3` `cached_images` 表与单层 `<dataRoot>/resources-v1/artwork/` 目录，受共享配置 `app_cache_settings.image_cache_limit_mb` 约束，默认 `0` 不限制、无 30 天 TTL，设为具体容量时按 `updated_at_ms` 执行字节级 LRU 淘汰）并注入默认 `ArtworkService` 与音乐/小说域。`ArtworkScope.SetLoader` / `ArtworkImage.Loader` 显式供应 `ArtworkService`；未注入时不发网。
+AppHost 创建唯一共享 `SQLiteArtworkDiskStore`（管理 `meowfilm-cache.sqlite3` `cached_images` 表与单层 `<dataRoot>/resources-v1/artwork/` 目录，受共享配置 `app_cache_settings.image_cache_limit_mb` 约束，默认 `0` 不限制、无 30 天 TTL，设为具体容量时按 `updated_at_ms` 执行字节级 LRU 淘汰）并创建全局唯一 `ArtworkService`，显式注入音乐、影视与小说域。`ArtworkScope.SetLoader` / `ArtworkImage.Loader` 显式供应 `ArtworkService`；未注入时不发网。
 
 `ArtworkImage` 是普通 WinUI `Grid`，内部由 `SpriteVisual` + `CompositionSurfaceBrush` 承载按目标尺寸选取的 Mipmap 级表面（`ArtworkPixels` 经 `ID3D11Device` 上传完整线性 Mipmap 链至设备级共享 `CompositionGraphicsDevice` 的 `CompositionMipmapSurface` 并保留按级 `CompositionDrawingSurface`（`GetDrawingSurfaceForLevel`）；`ArtworkImage` 通过 `GetMipLevelSurface` 结合 `CompositionBitmapInterpolationMode.Linear` 绑定到 `CompositionSurfaceBrush`，并在 `SizeChanged` 时重新评估），暴露 `HasImage`、`Address`、`DisplayIdentity`、`ResourceSlot`、`Stretch`、`ShowRetry`、`AspectRatio`、`RawPaletteBrush`、`PaletteBrush`、`TopPaletteBrush` 与 `HasTopPalette`。`IArtworkLease.Image` 返回不可变的 `ArtworkPixels`：后台 Skia 解码／缩放使用 `SKMipmapMode.Linear` 预滤波落入单一原生非托管缓冲（最长边不超过 512px，`NativeMemory` + `SKPixmap`，零托管 LOH `byte[]` 分配），一次计算三色取色结果；首次呈现时在应用 UI 线程上传完整 Mipmap 链至设备级共享 `CompositionGraphicsDevice`（`CompositionMipmapSurface`）后立即释放 `NativeMemory` 暂存缓冲；后续租约直接复用同一 GPU 表面。`CompositionGraphicsDevice.RenderingDeviceReplaced` 触发确定性 TDR 恢复：重建图形设备、调用 `ArtworkService.ClearMemory()` 失效损坏表面并通知已挂载 `ArtworkImage` 重新解码上传。
 
 当前消费者是音乐目录/歌单卡片、歌曲封面及播放器背景、影视海报和卡片，以及小说封面（统一接入 `SQLiteArtworkDiskStore`）。当前歌曲只按已保存元数据平台策略选择精确录音已有的公开封面；不按标题猜另一个版本，不读取未保存草稿，不改变实际播放或歌词来源。
 
-音乐播放器由 `MusicCapability` 按队列 occurrence 与歌曲身份持有一份封面选择，迷你与全屏共用。起播优先复用歌曲已有且属于启用平台候选的封面；同曲候选增加、音源与音质变化时，只要当前 URL 仍在允许候选中便保留。已接受的跨平台录音快照可补充缺图；图片确实加载失败时才按保存的平台顺序尝试其他不同 URL，同一次选择不循环重试失败地址。候选耗尽保留错误与显式重试，成功重试后继续保留该图。切歌重建选择，明确修改元数据偏好重新应用策略，禁用平台不能从已接受快照重新进入。Windows SMTC 当前仅发布标题、播放状态与传输操作，不消费封面。
+音乐播放器由 `MusicPlayerAppearance` 按队列 occurrence 与歌曲身份持有一份封面选择，迷你与全屏共用。起播优先复用歌曲已有且属于启用平台候选的封面；同曲候选增加、音源与音质变化时，只要当前 URL 仍在允许候选中便保留。已接受的跨平台录音快照可补充缺图；图片确实加载失败时才按保存的平台顺序尝试其他不同 URL，同一次选择不循环重试失败地址。候选耗尽保留错误与显式重试，成功重试后继续保留该图。切歌重建选择，明确修改元数据偏好重新应用策略，禁用平台不能从已接受快照重新进入。Windows SMTC 当前仅发布标题、播放状态与传输操作，不消费封面。
 
 图片传输、完整字节读取及编码输入解码不设 4 MiB 总量拒绝；缩略图最长边 512、原图维度 16384 且总像素 32M 的解码预算保持。共享解码内存缓存按 64 MiB 像素字节管理并以双向链表维护 O(1) LRU，不设图片条数上限；编码磁盘缓存写入前检查单项不超过 `MaximumCacheEntryBytes`（4 MiB），更大的合法图片可显示并复用解码内存但不写磁盘缓存。
 
@@ -19,3 +19,5 @@ AppHost 创建唯一共享 `SQLiteArtworkDiskStore`（管理 `meowfilm-cache.sql
 当前格式为 PNG/JPEG/GIF/WebP 静态缩略图；损坏、超限、其他格式明确失败。全部格式通过已锁定的 SkiaSharp 及 Windows 原生库在后台解码，从实际字节识别格式；解码前按 PNG chunk 长度遍历到完整零长 `IEND`，JPEG／GIF 核对格式结束标记，WebP 核对完整 RIFF 长度，不接纳 partial image。网易云 `p1`～`p4.music.126.net`／`music.163.net` 的无查询数字 ID 静态图片在 HTTP 传输边界使用 `param=512y512` 请求缩略图，共享缓存仍使用原图片身份；相对路径 `/v1/{tmdb,douban,source}/images/...` 原样保留作为缓存键。
 
 视口由 `DesktopViewport` 消费 WinUI 原生 `EffectiveViewportChanged`（结合显式 `SetHostVisible` 或可见性桥接），首次进入可视区域完成准入后即退订视口事件，不遍历祖先 `ScrollViewer`。页面暂时隐藏时保留已加载租约与图像；同卡 `DisplayIdentity` 不变而切换 `Address` 且未同步命中缓存时保留旧图直至新图完成。加载失败保留简短错误状态，临时失败可显式重试。
+
+在线歌词归 `MusicLyricsCache`（30 天 TTL、单条 1 MiB 上限），音频归音乐音频缓存，两者均不拥有图片索引或全局图片容量。音乐清空播放缓存保留全局图片字节、索引和解码内存；全局图片清理仅由通用设置的清空图片缓存动作管理。

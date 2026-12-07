@@ -11,7 +11,6 @@
    <ScrollViewer HorizontalScrollBarVisibility="Hidden" HorizontalScrollMode="Enabled" VerticalScrollBarVisibility="Disabled" VerticalScrollMode="Disabled">
     <StackPanel x:Name="Areas" Orientation="Horizontal">
      <RadioButton Content="外观" Tag="appearance" IsChecked="True" Style="{StaticResource MeowFilm.SettingsArea}" Checked="Area_Checked" KeyDown="Area_KeyDown"/>
-     <RadioButton Content="首页数据源" Tag="sources" Style="{StaticResource MeowFilm.SettingsArea}" Checked="Area_Checked" KeyDown="Area_KeyDown"/>
      <RadioButton Content="缓存控制" Tag="cache" Style="{StaticResource MeowFilm.SettingsArea}" Checked="Area_Checked" KeyDown="Area_KeyDown"/>
      <RadioButton x:Name="DataArea" Content="数据管理" Tag="data" Visibility="Collapsed"
                   Style="{StaticResource MeowFilm.SettingsArea}" Checked="Area_Checked" KeyDown="Area_KeyDown"
@@ -38,7 +37,6 @@
     </Border>
     <StackPanel x:Name="AppearanceContributions"/>
     </StackPanel>
-    <StackPanel x:Name="HomeSourceContributions" Visibility="Collapsed"/>
     <StackPanel x:Name="CachePage" Visibility="Collapsed">
      <Border x:Name="ImageCacheSection" Style="{StaticResource MeowFilm.SettingsSection}">
       <StackPanel>

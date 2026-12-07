@@ -70,13 +70,12 @@
      </Grid>
     </StackPanel>
    </Border>
-   <ScrollViewer x:Name="SourceChoicesScroll" Grid.Row="2" MinHeight="80" MaxHeight="300" HorizontalScrollBarVisibility="Disabled">
-    <StackPanel>
+   <Grid Grid.Row="2" MinHeight="80" MaxHeight="300">
      <TextBlock x:Name="SourceEmptyState" Text="暂无已确认可切换音源" HorizontalAlignment="Center" Margin="0,18"
       Visibility="{x:Bind Playback.HasEmptySources,Mode=OneWay,Converter={StaticResource MeowFilm.Visible}}"
       AutomationProperties.LiveSetting="Polite"/>
-     <ItemsControl ItemsSource="{x:Bind Playback.SourceChoices}" IsEnabled="{x:Bind Playback.CanSwitchSource,Mode=OneWay}">
-      <ItemsControl.ItemTemplate>
+     <ListView SelectionMode="None" MaxHeight="300" ItemsSource="{x:Bind Playback.SourceChoices}" IsEnabled="{x:Bind Playback.CanSwitchSource,Mode=OneWay}">
+      <ListView.ItemTemplate>
        <DataTemplate x:DataType="local:MusicSourceChoice">
         <ToggleButton x:Name="SourceChoice" Tag="{x:Bind}" IsChecked="{x:Bind Current}" Style="{StaticResource Source.Choice}" Click="SourceChoice_Click" Loaded="SourceChoice_Loaded"
          IsEnabled="{x:Bind Selectable}" AutomationProperties.Name="{x:Bind Provider}">
@@ -96,10 +95,9 @@
          </Grid>
         </ToggleButton>
        </DataTemplate>
-      </ItemsControl.ItemTemplate>
-     </ItemsControl>
-    </StackPanel>
-   </ScrollViewer>
+      </ListView.ItemTemplate>
+     </ListView>
+   </Grid>
    <Grid Grid.Row="3">
     <Grid.ColumnDefinitions>
      <ColumnDefinition Width="Auto"/>

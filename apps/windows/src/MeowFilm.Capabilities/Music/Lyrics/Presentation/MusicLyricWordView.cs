@@ -124,25 +124,6 @@ public sealed class MusicLyricWordView : Grid
         else ApplyClip(progress);
     }
 
-    protected override Size MeasureOverride(Size availableSize)
-    {
-        string text = normal.Text;
-        int end = text.Length;
-        while (end > 0 && char.IsWhiteSpace(text[end - 1])) end--;
-        Run? run = null;
-        if (end < text.Length)
-        {
-            _ = normal.ContentStart;
-            run = (Run)normal.Inlines[0];
-        }
-        var size = base.MeasureOverride(availableSize);
-        if (run is null) return size;
-        var suffix = run.ContentEnd.GetPositionAtOffset(end - text.Length, LogicalDirection.Forward)
-            .GetCharacterRect(LogicalDirection.Forward);
-        var last = run.ContentEnd.GetCharacterRect(LogicalDirection.Backward);
-        return new(size.Width + Math.Abs(last.X - suffix.X), size.Height);
-    }
-
     private void RefreshWord()
     {
         StopHighlight();

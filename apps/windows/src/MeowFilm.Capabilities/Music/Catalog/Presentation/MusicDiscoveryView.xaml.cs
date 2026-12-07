@@ -9,7 +9,6 @@ namespace MeowFilm.Capabilities;
 public partial class MusicDiscoveryView : UserControl
 {
     public MusicDiscoveryController? Discovery { get; private set; }
-    public MusicSettingsController? Settings { get; private set; }
     private MusicDiscoveryController? observed;
 
     public MusicDiscoveryView()
@@ -19,10 +18,9 @@ public partial class MusicDiscoveryView : UserControl
         Unloaded += (_, _) => { if (!IsLoaded) Observe(null); };
     }
 
-    internal void Bind(MusicDiscoveryController discovery, MusicSettingsController settings)
+    internal void Bind(MusicDiscoveryController discovery)
     {
         Discovery = discovery;
-        Settings = settings;
         if (IsLoaded) Observe(discovery);
         Bindings.Update();
     }
@@ -68,8 +66,6 @@ public partial class MusicDiscoveryView : UserControl
 
     private void Rotate_Click(object sender, RoutedEventArgs e)
     { if (Discovery is { } d) RunUiAction(d.RotateDiscoveryAsync); }
-    private void Cancel_Click(object sender, RoutedEventArgs e)
-    { if (Discovery is { } d) RunUiAction(d.CancelDiscoveryAsync); }
     private void Keyword_Click(object sender, RoutedEventArgs e)
     { if (Discovery is { } d && sender is Button { Tag: MusicDiscoveryKeyword word }) RunUiAction(() => d.SearchDiscoveryKeywordAsync(word)); }
     private void Chart_Click(object sender, RoutedEventArgs e)
@@ -78,6 +74,6 @@ public partial class MusicDiscoveryView : UserControl
     { if (Discovery is { } d && sender is Button { Tag: MusicDiscoverySong song }) RunUiAction(() => d.UseDiscoverySongAsync(song, true)); }
     private void Queue_Click(object sender, RoutedEventArgs e)
     { if (Discovery is { } d && sender is Button { Tag: MusicDiscoverySong song }) RunUiAction(() => d.UseDiscoverySongAsync(song, false)); }
-    private void ClearHistory_Click(object sender, RoutedEventArgs e)
-    { if (Settings is { } s) RunUiAction(s.ClearSearchHistoryAsync); }
+    private void History_Click(object sender, RoutedEventArgs e)
+    { if (Discovery is { } d && sender is Button { Tag: string word }) RunUiAction(() => d.SearchKeywordAsync(word)); }
 }

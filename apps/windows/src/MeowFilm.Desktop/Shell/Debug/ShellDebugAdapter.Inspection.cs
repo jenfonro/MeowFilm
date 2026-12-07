@@ -136,7 +136,7 @@ internal sealed partial class ShellDebugAdapter
             settingsDomain = resolved.SettingsDomain,
             settingsSection = resolved.SettingsSection,
             sidebarVisible = shell.SidebarBackgroundElement.Visibility == Visibility.Visible,
-            playerBarVisible = shell.PlayerHostElement.Visibility == Visibility.Visible,
+            playerBarVisible = shell.PlayerFrameElement.Visibility == Visibility.Visible && shell.PlayerHostElement.Content is not null && !shell.IsPlayerDetailOpen,
             playerDetailOpen = shell.IsPlayerDetailOpen,
             queueOpen = shell.IsQueueOpen,
             navigationStack = stack,
@@ -449,6 +449,9 @@ internal sealed partial class ShellDebugAdapter
         shell.Root.LayoutUpdated += OnLayout;
         foreach (var session in shell.Sessions)
             session.Module.PropertyChanged += OnPropertyChanged;
+        foreach (var page in shell.Pages)
+            if (page.Page is System.ComponentModel.INotifyPropertyChanged observable)
+                observable.PropertyChanged += OnPropertyChanged;
 
         string? logCategory = normalized switch
         {
@@ -474,7 +477,8 @@ internal sealed partial class ShellDebugAdapter
                 {
                     case "idle":
                     {
-                        if (!shell.IsRequestBusy) { matched = true; snapshot = BuildUiStateOnUi(); }
+                        if (!shell.IsRequestBusy && shell.CurrentPage?.Page is not IDesktopSearchPage { IsLoading: true })
+                        { matched = true; snapshot = BuildUiStateOnUi(); }
                         break;
                     }
                     case "images_settled":
@@ -591,6 +595,9 @@ internal sealed partial class ShellDebugAdapter
             shell.Root.LayoutUpdated -= OnLayout;
             foreach (var session in shell.Sessions)
                 session.Module.PropertyChanged -= OnPropertyChanged;
+            foreach (var page in shell.Pages)
+                if (page.Page is System.ComponentModel.INotifyPropertyChanged observable)
+                    observable.PropertyChanged -= OnPropertyChanged;
         }
     }
 

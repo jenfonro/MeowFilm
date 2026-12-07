@@ -47,94 +47,23 @@ internal static class MusicContentMenus
         return item;
     }
 
-    internal static void PopulatePlaylistMenu(MenuFlyout menu, MusicLibraryController library,
-        MusicCatalogController catalog, MusicCatalogCard card, Func<bool> targetCurrent)
+    internal static void PopulatePlaylistMenu(MenuFlyout menu, MusicLibraryController library, MusicCatalogCard card,
+        Func<Task> open, Func<Task> play, Func<Task> append, Func<bool> current)
     {
-        menu.Items.Clear();
-        var generation = library.LoadGeneration;
-        bool Current() => generation == library.LoadGeneration && targetCurrent() &&
-            catalog.CanCatalogBrowse && card.Kind == "playlist" && catalog.ContainsCatalogCard(card);
-        Task Run(Func<Task> action) => Current() ? action() : Task.CompletedTask;
-        AddItem(menu.Items, "查看歌单", Current() && card.CanOpen, () => Run(() => catalog.OpenCatalogCardAsync(card)), library.ReportUiError);
-        AddItem(menu.Items, "播放", Current() && card.CanPlay, () => Run(() => catalog.PlayCatalogCardAsync(card)), library.ReportUiError);
-        AddItem(menu.Items, "下一首播放", Current() && library.CanEdit && card.CanPlay, () => Run(() => catalog.QueueCatalogCardAsync(card)), library.ReportUiError);
-        if (card.CanSavePlaylist)
-        {
-            var reference = catalog.NetworkPlaylistForCard(card);
-            AddItem(menu.Items, reference is null ? "收藏" : "取消收藏", Current() && library.CanEdit,
-                () => Run(() =>
-                {
-                    var current = catalog.NetworkPlaylistForCard(card);
-                    if (!library.CanEdit || current?.Id != reference?.Id || current?.Revision != reference?.Revision)
-                        return Task.CompletedTask;
-                    return reference is null ? catalog.SaveNetworkPlaylistAsync(card) : catalog.RemoveNetworkPlaylistAsync(reference);
-                }), library.ReportUiError);
-        }
+        AddItem(menu.Items, "查看歌单", current() && card.CanOpen, () => current() ? open() : Task.CompletedTask, library.ReportUiError);
+        AddItem(menu.Items, "播放", current() && card.CanPlay, () => current() ? play() : Task.CompletedTask, library.ReportUiError);
+        AddItem(menu.Items, "下一首播放", current() && card.CanPlay, () => current() ? append() : Task.CompletedTask, library.ReportUiError);
     }
-
-    internal static void PopulateSongMenu(MenuFlyout menu, MusicLibraryController library,
-        MusicCatalogController catalog, MusicSearchController search, SongRow? song, MusicCatalogCard? card, Func<bool> targetCurrent)
+    internal static void PopulateSongMenu(MenuFlyout menu, MusicLibraryController library, SongRow song,
+        Func<Task> play, Func<Task> append, Func<bool> current, Func<Task>? remove = null)
     {
-        menu.Items.Clear();
-        var generation = library.LoadGeneration;
-        bool Current() => generation == library.LoadGeneration && targetCurrent() && library.CanEdit && song is not null &&
-            (card is null ? library.ActiveSongs.Any(row => ReferenceEquals(row, song)) : card.CanFavorite && catalog.ContainsCatalogCard(card));
-        Task Run(Func<Task> action)
-        {
-            if (!Current()) return Task.CompletedTask;
-            if (card is not null)
-            {
-                try { catalog.RequireCatalogContent(); }
-                catch (MusicOperationException error) { return catalog.CatalogBusinessError(error.Code); }
-            }
-            return action();
-        }
-        AddItem(menu.Items, "播放", Current(), () => Run(() =>
-        {
-            if (card is not null) return catalog.OpenCatalogCardAsync(card);
-            if (search.IsSearchPage)
-            {
-                search.SearchSelectedSong = song;
-                var playCtx = search.SearchKeyword.Length > 0
-                    ? Library.MusicPlayContextRecord.Empty with { SourceType = "search", SearchKeyword = search.SearchKeyword }
-                    : null;
-                var src = search.SearchKeyword.Length > 0
-                    ? new Library.MusicQueueSourceRecord("catalog-search", search.SearchKeyword, "search", "")
-                    : null;
-                return library.PlaySingleSongAsync(song!, searchDirect: true, playCtx, src);
-            }
-            if (catalog.IsCatalogDetailPage)
-            {
-                catalog.CatalogSelectedSong = song;
-                return catalog.PlaySelectedCatalogSongAsync();
-            }
-            library.SelectedSong = song;
-            return library.PlaySelectionAsync();
-        }), library.ReportUiError);
-        AddItem(menu.Items, "下一首播放", Current(), () => Run(() =>
-        {
-            var queueContext = search.IsSearchPage && search.SearchKeyword.Length > 0
-                ? Library.MusicPlayContextRecord.Empty with { SourceType = "search", SearchKeyword = search.SearchKeyword }
-                : catalog.CaptureCatalogFeedbackContext();
-            return library.AppendSongNextAsync(song, queueContext);
-        }), library.ReportUiError);
-        AddItem(menu.Items, "收藏", Current(), () => Run(() => library.FavoriteSongAsync(song)), library.ReportUiError);
-        var playlists = AddItem(menu.Items, "添加到歌单", Current());
+        Task Run(Func<Task> action) => current() ? action() : Task.CompletedTask;
+        AddItem(menu.Items, "播放", current(), () => Run(play), library.ReportUiError);
+        AddItem(menu.Items, "下一首播放", current(), () => Run(append), library.ReportUiError);
+        AddItem(menu.Items, "收藏", current(), () => Run(() => library.ToggleSongFavoriteAsync(song)), library.ReportUiError);
+        var playlists = (MenuFlyoutSubItem)AddItem(menu.Items, "添加到歌单", current());
         foreach (var playlist in library.Playlists)
-            AddItem(((MenuFlyoutSubItem)playlists).Items, playlist.Name, Current(), () => Run(() => library.AddSongToPlaylistAsync(song, playlist.Id)), library.ReportUiError);
-        if (card is null && library.IsCollectionPage)
-        {
-            menu.Items.Add(new MenuFlyoutSeparator());
-            AddItem(menu.Items, "移除", Current(), () => Run(() =>
-            {
-                if (!library.IsCollectionPage) return Task.CompletedTask;
-                library.SelectedSong = song;
-                return library.RemoveSongAsync();
-            }), library.ReportUiError);
-        }
-        if (card is null) return;
-        menu.Items.Add(new MenuFlyoutSeparator());
-        AddItem(menu.Items, "相似歌曲", Current() && card.CanSimilar, () => Run(() => catalog.SimilarCatalogCardAsync(card)), library.ReportUiError);
-        AddItem(menu.Items, "专辑", Current() && card.CanAlbum, () => Run(() => catalog.AlbumCatalogCardAsync(card)), library.ReportUiError);
+            AddItem(playlists.Items, playlist.Name, current(), () => Run(() => library.AddSongToPlaylistAsync(song, playlist.Id)), library.ReportUiError);
+        if (remove is not null) AddItem(menu.Items, "移除", current(), () => Run(remove), library.ReportUiError);
     }
 }

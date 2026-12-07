@@ -64,11 +64,11 @@ public sealed record MusicResolvedScriptAudio(
 /// <summary>
 /// Native adapter of the shared music source module. Installation facts, source
 /// files, checks and guest storage are owned and persisted by the module; native
-/// code selects recordings, applies the quality policy and parses LX lyrics.
+/// code forwards exact recording requests and returns raw lyric responses.
 /// </summary>
 public sealed class MusicScriptOwner : IAsyncDisposable
 {
-    private readonly MusicLibraryOwner library;
+    private long sourceRevision = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
     private readonly IRuntimeClient runtime;
     private readonly CancellationTokenSource lifetime = new();
     private readonly object activityGate = new();
@@ -77,22 +77,11 @@ public sealed class MusicScriptOwner : IAsyncDisposable
     private TaskCompletionSource drained = Complete();
     private Task? preparation, disposal;
 
-    public MusicScriptOwner(MusicLibraryOwner library, IRuntimeClient runtime)
-    {
-        this.library = library ?? throw new ArgumentNullException(nameof(library));
-        this.runtime = runtime ?? throw new ArgumentNullException(nameof(runtime));
-    }
+    public MusicScriptOwner(IRuntimeClient runtime) => this.runtime = runtime;
 
     internal event Action? SourcesChanged;
 
-    private void NotifySourcesChanged()
-    {
-        if (SourcesChanged is not { } handlers) return;
-        foreach (Action listener in handlers.GetInvocationList())
-        {
-            try { listener(); } catch { }
-        }
-    }
+    private void NotifySourcesChanged() => SourcesChanged?.Invoke();
 
     private static TaskCompletionSource Complete() { var result = new TaskCompletionSource(); result.SetResult(); return result; }
 
@@ -155,16 +144,16 @@ public sealed class MusicScriptOwner : IAsyncDisposable
             return ReadDetail(await ScriptAsync("sources.detail", new { installationId }, token).ConfigureAwait(false));
         }, cancellationToken);
 
-    public Task<MusicScriptSourceDetail> DownloadSourceAsync(string url, CancellationToken cancellationToken = default) =>
+    public Task<MusicScriptSourceDetail> DownloadAsync(string url, CancellationToken cancellationToken = default) =>
         RunAdmittedAsync(async token =>
         {
             MusicRules.Require(MusicRules.IsValidId(url, null));
+            var detail = ReadDetail(await ScriptAsync("sources.download", new { url }, token).ConfigureAwait(false));
             NotifySourcesChanged();
-            try { return ReadDetail(await ScriptAsync("sources.download", new { url }, token).ConfigureAwait(false)); }
-            finally { NotifySourcesChanged(); }
+            return detail;
         }, cancellationToken);
 
-    public Task<MusicScriptSourceDetail> EditSourceAsync(string installationId, string? name = null, string? url = null,
+    public Task<MusicScriptSourceDetail> EditAsync(string installationId, string? name = null, string? url = null,
         bool includeUrl = false, CancellationToken cancellationToken = default) =>
         RunAdmittedAsync(async token =>
         {
@@ -172,47 +161,46 @@ public sealed class MusicScriptOwner : IAsyncDisposable
             var payload = new Dictionary<string, object?> { ["installationId"] = installationId };
             if (name is not null) payload["name"] = name;
             if (includeUrl) payload["url"] = url;
-            return ReadDetail(await ScriptAsync("sources.edit", payload, token).ConfigureAwait(false));
+            var detail = ReadDetail(await ScriptAsync("sources.edit", payload, token).ConfigureAwait(false));
+            NotifySourcesChanged();
+            return detail;
         }, cancellationToken);
 
-    public Task<MusicScriptSourceDetail> UpdateSourceAsync(string installationId, CancellationToken cancellationToken = default) =>
+    public Task<MusicScriptSourceDetail> UpdateAsync(string installationId, CancellationToken cancellationToken = default) =>
         RunAdmittedAsync(async token =>
         {
             MusicRules.Require(MusicRules.IsValidId(installationId, 128));
+            var detail = ReadDetail(await ScriptAsync("sources.update", new { installationId }, token).ConfigureAwait(false));
             NotifySourcesChanged();
-            try { return ReadDetail(await ScriptAsync("sources.update", new { installationId }, token).ConfigureAwait(false)); }
-            finally { NotifySourcesChanged(); }
+            return detail;
         }, cancellationToken);
 
-    public Task<MusicScriptSourceDetail> RollbackSourceAsync(string installationId, CancellationToken cancellationToken = default) =>
+    public Task<MusicScriptSourceDetail> RollbackAsync(string installationId, CancellationToken cancellationToken = default) =>
         RunAdmittedAsync(async token =>
         {
             MusicRules.Require(MusicRules.IsValidId(installationId, 128));
+            var detail = ReadDetail(await ScriptAsync("sources.rollback", new { installationId }, token).ConfigureAwait(false));
             NotifySourcesChanged();
-            try { return ReadDetail(await ScriptAsync("sources.rollback", new { installationId }, token).ConfigureAwait(false)); }
-            finally { NotifySourcesChanged(); }
+            return detail;
         }, cancellationToken);
 
-    public Task<MusicScriptSourceDetail> SetSourceEnabledAsync(string installationId, bool enabled, CancellationToken cancellationToken = default) =>
+    public Task<MusicScriptSourceDetail> SetEnabledAsync(string installationId, bool enabled, CancellationToken cancellationToken = default) =>
         RunAdmittedAsync(async token =>
         {
             MusicRules.Require(MusicRules.IsValidId(installationId, 128));
+            var detail = ReadDetail(await ScriptAsync(enabled ? "sources.enable" : "sources.disable", new { installationId }, token).ConfigureAwait(false));
             NotifySourcesChanged();
-            try { return ReadDetail(await ScriptAsync(enabled ? "sources.enable" : "sources.disable", new { installationId }, token).ConfigureAwait(false)); }
-            finally { NotifySourcesChanged(); }
+            return detail;
         }, cancellationToken);
 
-    public Task<bool> RemoveSourceAsync(string installationId, CancellationToken cancellationToken = default) =>
+    public Task<bool> RemoveAsync(string installationId, CancellationToken cancellationToken = default) =>
         RunAdmittedAsync(async token =>
         {
             MusicRules.Require(MusicRules.IsValidId(installationId, 128));
-            NotifySourcesChanged();
-            try
-            {
-                var result = await ScriptAsync("sources.remove", new { installationId }, token).ConfigureAwait(false);
-                return result.TryGetProperty("removed", out var removed) && removed.ValueKind == JsonValueKind.True;
-            }
-            finally { NotifySourcesChanged(); }
+            var result = await ScriptAsync("sources.remove", new { installationId }, token).ConfigureAwait(false);
+            bool removed = result.GetProperty("removed").GetBoolean();
+            if (removed) NotifySourcesChanged();
+            return removed;
         }, cancellationToken);
 
     public Task<MusicScriptCheckResult> CheckSourceAsync(string installationId, CancellationToken cancellationToken = default) =>
@@ -227,22 +215,17 @@ public sealed class MusicScriptOwner : IAsyncDisposable
     /// <summary>Imports one caller-owned selected-file snapshot, or updates the specified
     /// installation. Borrows source until the task settles, including cancellation.
     /// The runtime owns the complete candidate and installation facts.</summary>
-    public Task<MusicScriptSourceDetail> ImportSourceAsync(ReadOnlyMemory<byte> source, string basename,
+    public Task<MusicScriptSourceDetail> AddAsync(ReadOnlyMemory<byte> source, string basename,
         string? installationId = null, CancellationToken cancellationToken = default) =>
         RunAdmittedAsync(async token =>
         {
             string id = installationId ?? Guid.NewGuid().ToString("D");
-            long sourceRevision = RuntimeSourceRevision.Next();
+            long sourceRevision = Interlocked.Increment(ref this.sourceRevision);
+            ScriptValue(await runtime.UploadSourceAsync("music", id, sourceRevision, source, basename, token).ConfigureAwait(false));
+            var detail = ReadDetail(await ScriptAsync(installationId is null ? "sources.add" : "sources.update",
+                new { installationId = id, sourceRevision }, token).ConfigureAwait(false));
             NotifySourcesChanged();
-            try
-            {
-                ScriptValue(await runtime.UploadSourceAsync("music", id, sourceRevision, source, basename, token)
-                    .ConfigureAwait(false));
-                token.ThrowIfCancellationRequested();
-                return ReadDetail(await ScriptAsync(installationId is null ? "sources.add" : "sources.update",
-                    new { installationId = id, sourceRevision }, token).ConfigureAwait(false));
-            }
-            finally { NotifySourcesChanged(); }
+            return detail;
         }, cancellationToken);
 
     /// <summary>One musicUrl request for one exact quality. Ordering, fallback and
@@ -253,7 +236,6 @@ public sealed class MusicScriptOwner : IAsyncDisposable
         MusicSongRecord songRecord,
         string quality,
         string? sourceKey = null,
-        bool manualSource = false,
         string? qualityPolicySignature = null,
         string? qualityCacheSignature = null,
         CancellationToken cancellationToken = default) =>
@@ -263,147 +245,97 @@ public sealed class MusicScriptOwner : IAsyncDisposable
             MusicRules.Require(NativeMusicSong.Platforms.Contains(platform));
             MusicRules.Require(MusicQualityPolicy.LxTypes.Contains(quality), "QUALITY_UNAVAILABLE");
             var song = songRecord;
-            using var policy = await library.AcquireQualityAsync(external).ConfigureAwait(false);
-            if (qualityPolicySignature is not null)
-                MusicRules.Require(MusicRules.RequireId(qualityPolicySignature, 64) == policy.Signature, "QUALITY_POLICY_CHANGED");
-            MusicRules.Require(manualSource || MusicQualityPolicy.Enabled(quality, policy.Policy), "QUALITY_DISABLED");
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(25));
-            using var timed = CancellationTokenSource.CreateLinkedTokenSource(external, policy.Token, deadline.Token);
-            var token = timed.Token;
-            try
+            var token = external;
+            var selected = SelectRecording(song, platform, sourceKey);
+            MusicRules.Require(NativeMusicSong.HasRecordingQuality(selected.Source!, quality), "RECORDING_QUALITY_UNAVAILABLE");
+            var result = await ScriptAsync("resolve", new
             {
-                if (library.ReadSongRecord(song.SongId) is { } current)
-                    song = current;
-                var selected = SelectRecording(song, platform, sourceKey);
-                MusicRules.Require(NativeMusicSong.HasRecordingQuality(selected.Source!, quality), "RECORDING_QUALITY_UNAVAILABLE");
-                var result = await ScriptAsync("resolve", new
+                installationId = id, platform, quality,
+                musicInfo = MusicNodeSongCodec.MusicInfoToElement(selected.Source!, clampNonNegativeDuration: true)
+            }, token).ConfigureAwait(false);
+            MusicRules.Require(ReadString(result, "installationId") == id &&
+                ReadString(result, "platform") == platform &&
+                ReadString(result, "quality") == quality, "TARGET_CHANGED");
+            long generation = ReadInt64(result, "generation", 1);
+            string signature = MusicNodeSongCodec.HashJsonObject(w =>
+            {
+                w.WriteString("contract", "music.quality.cache.v1");
+                w.WriteString("policy", qualityPolicySignature ?? "");
+                w.WriteString("installation", id);
+                w.WriteString("platform", platform);
+                w.WritePropertyName("content");
+                if (result.TryGetProperty("contentHash", out var ch)) ch.WriteTo(w); else w.WriteNullValue();
+                w.WriteString("sourceKey", selected.Key);
+                w.WritePropertyName("recording");
+                MusicNodeSongCodec.WriteMusicInfo(w, selected.Source!);
+                w.WriteString("songId", song.SongId);
+                if (song.Duration is { } dur) w.WriteNumber("duration", dur); else w.WriteNull("duration");
+                w.WriteString("quality", quality);
+            });
+            if (qualityCacheSignature is not null)
+                MusicRules.Require(MusicRules.RequireId(qualityCacheSignature, 64) == signature, "QUALITY_CACHE_CHANGED");
+            string rawUrl = ReadString(result, "url");
+            Uri? uri = null;
+            MusicRules.Require(
+                rawUrl.Length > 0 &&
+                Uri.TryCreate(rawUrl, UriKind.Absolute, out uri) &&
+                uri.Scheme is "http" or "https" && uri.UserInfo.Length == 0,
+                "INVALID_MEDIA_CANDIDATE");
+            var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (result.TryGetProperty("headers", out var hdr) && hdr.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var prop in hdr.EnumerateObject())
                 {
-                    installationId = id, platform, quality,
-                    musicInfo = MusicNodeSongCodec.MusicInfoToElement(selected.Source!, clampNonNegativeDuration: true)
-                }, token).ConfigureAwait(false);
-                await library.CheckQualityAsync(policy, token).ConfigureAwait(false);
-                MusicRules.Require(ReadString(result, "installationId") == id &&
-                    ReadString(result, "platform") == platform &&
-                    ReadString(result, "quality") == quality, "TARGET_CHANGED");
-                long generation = ReadInt64(result, "generation", 1);
-                string signature = MusicNodeSongCodec.HashJsonObject(w =>
-                {
-                    w.WriteString("contract", "music.quality.cache.v1");
-                    w.WriteString("policy", policy.Signature);
-                    w.WriteString("installation", id);
-                    w.WriteString("platform", platform);
-                    w.WritePropertyName("content");
-                    if (result.TryGetProperty("contentHash", out var ch)) ch.WriteTo(w); else w.WriteNullValue();
-                    w.WriteString("sourceKey", selected.Key);
-                    w.WritePropertyName("recording");
-                    MusicNodeSongCodec.WriteMusicInfo(w, selected.Source!);
-                    w.WriteString("songId", song.SongId);
-                    if (song.Duration is { } dur) w.WriteNumber("duration", dur); else w.WriteNull("duration");
-                    w.WriteString("quality", quality);
-                });
-                if (qualityCacheSignature is not null)
-                    MusicRules.Require(MusicRules.RequireId(qualityCacheSignature, 64) == signature, "QUALITY_CACHE_CHANGED");
-                string rawUrl = ReadString(result, "url");
-                Uri? uri = null;
-                MusicRules.Require(
-                    rawUrl.Length > 0 &&
-                    Uri.TryCreate(rawUrl, UriKind.Absolute, out uri) &&
-                    uri.Scheme is "http" or "https" && uri.UserInfo.Length == 0,
-                    "INVALID_MEDIA_CANDIDATE");
-                var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                if (result.TryGetProperty("headers", out var hdr) && hdr.ValueKind == JsonValueKind.Object)
-                {
-                    foreach (var prop in hdr.EnumerateObject())
-                    {
-                        MusicRules.Require(prop.Value.ValueKind == JsonValueKind.String, "INVALID_MEDIA_CANDIDATE");
-                        headers[prop.Name] = prop.Value.GetString()!;
-                    }
+                    MusicRules.Require(prop.Value.ValueKind == JsonValueKind.String, "INVALID_MEDIA_CANDIDATE");
+                    headers[prop.Name] = prop.Value.GetString()!;
                 }
-                long? expiresAt = null;
-                if (result.TryGetProperty("expiresAt", out var exp) && exp.ValueKind != JsonValueKind.Null)
-                {
-                    long expVal = 0;
-                    MusicRules.Require(exp.ValueKind == JsonValueKind.Number && exp.TryGetInt64(out expVal), "INVALID_MEDIA_CANDIDATE");
-                    MusicRules.Require(expVal > DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), "EXPIRED_MEDIA_CANDIDATE");
-                    expiresAt = expVal;
-                }
-                double? duration = null;
-                if (result.TryGetProperty("duration", out var d) && d.ValueKind != JsonValueKind.Null)
-                {
-                    double durVal = 0;
-                    MusicRules.Require(d.ValueKind == JsonValueKind.Number && d.TryGetDouble(out durVal) &&
-                        double.IsFinite(durVal) && durVal >= 0, "INVALID_MEDIA_CANDIDATE");
-                    duration = durVal;
-                }
-                string? contentHash = result.TryGetProperty("contentHash", out var hash) && hash.ValueKind == JsonValueKind.String
-                    ? hash.GetString() : null;
-                return new MusicResolvedScriptAudio(
-                    Uri: uri!,
-                    Headers: headers,
-                    SongId: song.SongId,
-                    SourceKey: selected.Key,
-                    InstallationId: id,
-                    Platform: platform,
-                    Generation: generation,
-                    ContentHash: contentHash,
-                    Quality: quality,
-                    RequestedQuality: quality,
-                    ExpiresAt: expiresAt,
-                    Duration: duration,
-                    PlaybackVerified: false,
-                    QualityVerified: false,
-                    QualityPolicySignature: policy.Signature,
-                    QualityCacheSignature: signature);
             }
-            catch (Exception error) when (deadline.IsCancellationRequested && !external.IsCancellationRequested &&
-                Code(error) == "CANCELLED")
-            { throw new MusicLibraryException("TIMEOUT"); }
+            long? expiresAt = null;
+            if (result.TryGetProperty("expiresAt", out var exp) && exp.ValueKind != JsonValueKind.Null)
+            {
+                long expVal = 0;
+                MusicRules.Require(exp.ValueKind == JsonValueKind.Number && exp.TryGetInt64(out expVal), "INVALID_MEDIA_CANDIDATE");
+                MusicRules.Require(expVal > DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), "EXPIRED_MEDIA_CANDIDATE");
+                expiresAt = expVal;
+            }
+            double? duration = null;
+            if (result.TryGetProperty("duration", out var d) && d.ValueKind != JsonValueKind.Null)
+            {
+                double durVal = 0;
+                MusicRules.Require(d.ValueKind == JsonValueKind.Number && d.TryGetDouble(out durVal) &&
+                    double.IsFinite(durVal) && durVal >= 0, "INVALID_MEDIA_CANDIDATE");
+                duration = durVal;
+            }
+            string? contentHash = result.TryGetProperty("contentHash", out var hash) && hash.ValueKind == JsonValueKind.String
+                ? hash.GetString() : null;
+            return new MusicResolvedScriptAudio(
+                Uri: uri!,
+                Headers: headers,
+                SongId: song.SongId,
+                SourceKey: selected.Key,
+                InstallationId: id,
+                Platform: platform,
+                Generation: generation,
+                ContentHash: contentHash,
+                Quality: quality,
+                RequestedQuality: quality,
+                ExpiresAt: expiresAt,
+                Duration: duration,
+                PlaybackVerified: false,
+                QualityVerified: false,
+                QualityPolicySignature: qualityPolicySignature ?? "",
+                QualityCacheSignature: signature);
         }, cancellationToken);
 
-    public Task<MusicLyricLookupResult> FetchOnlineLyricsAsync(
-        string installationId,
-        string platform,
-        MusicSongRecord song,
-        string? sourceKey = null,
-        CancellationToken cancellationToken = default) =>
-        RunAdmittedAsync(async external =>
+    public Task<JsonElement> InvokeLyricsAsync(string installationId, string platform, MusicSongRecord song,
+        string? sourceKey = null, CancellationToken cancellationToken = default) =>
+        RunAdmittedAsync(token =>
         {
-            string id = MusicRules.RequireId(installationId, 128);
-            MusicRules.Require(NativeMusicSong.Platforms.Append("local").Contains(platform));
-            var setting = await library.GetOnlineSettingsAsync(external).ConfigureAwait(false);
-            if (!setting.LyricsEnabled)
-                return new MusicLyricLookupResult("disabled", []);
             var selected = SelectRecording(song, platform, sourceKey);
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(25));
-            using var timed = CancellationTokenSource.CreateLinkedTokenSource(external, deadline.Token);
-            try
-            {
-                var infoEl = selected.Source is null
-                    ? MusicNodeSongCodec.BuildObject(_ => { })
-                    : MusicNodeSongCodec.MusicInfoToElement(selected.Source, clampNonNegativeDuration: true);
-                var raw = await ScriptValueAsync("invoke", new
-                {
-                    installationId = id, siteId = platform, operation = "lyric",
-                    payload = new { musicInfo = infoEl }
-                }, timed.Token).ConfigureAwait(false);
-                string text;
-                string translation = "";
-                string romanization = "";
-                if (raw.ValueKind == JsonValueKind.String)
-                    text = raw.GetString()!;
-                else if (raw.ValueKind == JsonValueKind.Object && raw.TryGetProperty("lyric", out var lyr) && lyr.ValueKind == JsonValueKind.String)
-                {
-                    text = lyr.GetString()!;
-                    translation = ReadString(raw, "tlyric");
-                    romanization = ReadString(raw, "rlyric");
-                }
-                else throw new MusicLibraryException("INVALID_LYRIC_RESPONSE");
-                var lines = MusicLyricTiming.ParseLinesRecord(text, translation, song.Duration ?? 0, romanization);
-                return new MusicLyricLookupResult(lines.Length > 0 ? "ready" : "none", lines);
-            }
-            catch (Exception error) when (deadline.IsCancellationRequested && !external.IsCancellationRequested &&
-                Code(error) == "CANCELLED")
-            { throw new MusicLibraryException("TIMEOUT"); }
+            var info = selected.Source is null ? MusicNodeSongCodec.BuildObject(_ => { })
+                : MusicNodeSongCodec.MusicInfoToElement(selected.Source, clampNonNegativeDuration: true);
+            return ScriptValueAsync("invoke", new { installationId, siteId = platform, operation = "lyric",
+                payload = new { musicInfo = info } }, token);
         }, cancellationToken);
 
     private static MusicScriptSourceSnapshot ReadSnapshot(JsonElement value)

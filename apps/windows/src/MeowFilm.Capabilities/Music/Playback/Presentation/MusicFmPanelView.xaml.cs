@@ -1,3 +1,4 @@
+using MeowFilm.Capabilities.Recommendations;
 using System.Collections.ObjectModel;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -8,9 +9,9 @@ using MeowFilm.Desktop;
 
 namespace MeowFilm.Capabilities;
 
-public sealed class MusicFmChoiceItem(MusicCatalogChoice choice, bool isScene, bool isSelected)
+public sealed class MusicFmChoiceItem(MusicPlaybackChoice choice, bool isScene, bool isSelected)
 {
-    public MusicCatalogChoice Choice { get; } = choice;
+    public MusicPlaybackChoice Choice { get; } = choice;
     public bool IsScene { get; } = isScene;
     public bool IsSelected { get; } = isSelected;
     public string Name => Choice.Name;
@@ -20,18 +21,18 @@ public sealed class MusicFmChoiceItem(MusicCatalogChoice choice, bool isScene, b
 
 public partial class MusicFmPanelView : UserControl
 {
-    private readonly MusicPlaybackController playback;
+    private readonly MusicPlaybackCoordinator playback;
     private readonly Action onCloseRequested;
     private readonly Func<MusicFmChoiceItem, Task> onChoiceSelected;
     private IDisposable? paletteObserver;
 
-    public MusicQueueController Queue { get; }
+    public MusicQueueProjection Queue { get; }
     public ObservableCollection<MusicFmChoiceItem> ModeChoices { get; } = [];
     public ObservableCollection<MusicFmChoiceItem> SceneChoices { get; } = [];
 
     internal MusicFmPanelView(
-        MusicQueueController queue,
-        MusicPlaybackController playback,
+        MusicQueueProjection queue,
+        MusicPlaybackCoordinator playback,
         Action onCloseRequested,
         Func<MusicFmChoiceItem, Task> onChoiceSelected)
     {
@@ -54,7 +55,7 @@ public partial class MusicFmPanelView : UserControl
         };
     }
 
-    internal void Populate(IReadOnlyList<MusicCatalogChoice> modes, IReadOnlyList<MusicCatalogChoice> scenes)
+    internal void Populate(IReadOnlyList<MusicPlaybackChoice> modes, IReadOnlyList<MusicPlaybackChoice> scenes)
     {
         ModeChoices.Clear();
         SceneChoices.Clear();

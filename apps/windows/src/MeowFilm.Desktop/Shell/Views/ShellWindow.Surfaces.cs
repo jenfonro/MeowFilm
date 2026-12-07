@@ -131,7 +131,6 @@ public sealed partial class ShellWindow
         _playerDetailSource?.DeactivateGlobalSurface(DesktopGlobalSurface.PlayerDetail);
         if (applyPresentation) ApplyPresentation();
         else UpdateCaption();
-        _nativeCaption?.RefreshImmediate();
         AnimatePlayerDetail(open: false, motionToken);
         return Task.CompletedTask;
     }

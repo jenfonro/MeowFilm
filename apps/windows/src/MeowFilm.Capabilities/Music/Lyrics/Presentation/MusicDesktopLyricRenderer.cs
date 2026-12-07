@@ -27,6 +27,48 @@ internal static class MusicDesktopLyricRenderer
         EndCap = CanvasCapStyle.Round
     };
 
+    /// <summary>Two retained layouts/geometries per line; color and sweep changes reuse the glyph geometry.</summary>
+    internal sealed class GeometryCache : IDisposable
+    {
+        private readonly LinkedList<(GeometryKey Key, TextGeometry Value)> entries = new();
+        internal TextGeometry Get(CanvasDevice device, string text, double size, double width, FlowDirection direction)
+        {
+            var key = new GeometryKey(device, text, size, width, direction);
+            for (var node = entries.First; node is not null; node = node.Next)
+                if (node.Value.Key == key)
+                {
+                    var found = node.Value;
+                    entries.Remove(node); entries.AddFirst(found);
+                    return found.Value;
+                }
+            var value = new TextGeometry(device, text, size, width, direction);
+            entries.AddFirst((key, value));
+            if (entries.Count > 2) { entries.Last!.Value.Value.Dispose(); entries.RemoveLast(); }
+            return value;
+        }
+        public void Dispose() { foreach (var item in entries) item.Value.Dispose(); entries.Clear(); }
+    }
+    private sealed record GeometryKey(CanvasDevice Device, string Text, double Size, double Width, FlowDirection Direction);
+    internal sealed class TextGeometry : IDisposable
+    {
+        internal CanvasTextLayout Layout { get; }
+        internal CanvasGeometry Geometry { get; }
+        internal float StrokeRadius { get; }
+        internal float OriginX { get; }
+        internal float OriginY { get; }
+        internal float Width { get; }
+        internal float Height { get; }
+        internal TextGeometry(CanvasDevice device, string text, double size, double width, FlowDirection direction)
+        {
+            Layout = CreateFittedLayout(device, text, (float)size, width, direction, out float fitted);
+            StrokeRadius = ComputeStrokeRadius(fitted);
+            ComputeMetrics(Layout, StrokeRadius, out float x, out float y, out float w, out float h);
+            OriginX = x; OriginY = y; Width = w; Height = h;
+            Geometry = CanvasGeometry.CreateText(Layout);
+        }
+        public void Dispose() { Geometry.Dispose(); Layout.Dispose(); }
+    }
+
     internal readonly record struct WordSpan(double Time, double Duration, float StartX, float EndX);
 
     internal sealed record SingleLineRender(
@@ -60,18 +102,19 @@ internal static class MusicDesktopLyricRenderer
         double rasterScale,
         FlowDirection flowDirection,
         Color fillColor,
-        Color strokeColor)
+        Color strokeColor, GeometryCache cache)
     {
         if (string.IsNullOrWhiteSpace(text)) return null;
         return ExecuteWithDeviceRecovery(device =>
         {
             float dpi = ClampDpi(rasterScale);
-            using var layout = CreateFittedLayout(device, text, (float)baseFontSize, maxWidthDip, flowDirection, out float fittedSize);
-            float strokeRadius = ComputeStrokeRadius(fittedSize);
-            ComputeMetrics(layout, strokeRadius, out float originX, out float originY, out float widthDip, out float heightDip);
+            var glyphs = cache.Get(device, text, baseFontSize, maxWidthDip, flowDirection);
+            var layout = glyphs.Layout;
+            float strokeRadius = glyphs.StrokeRadius, originX = glyphs.OriginX, originY = glyphs.OriginY,
+                widthDip = glyphs.Width, heightDip = glyphs.Height;
 
             var image = new CanvasImageSource(device, widthDip, heightDip, dpi);
-            using var geometry = CanvasGeometry.CreateText(layout);
+            var geometry = glyphs.Geometry;
             using (var ds = image.CreateDrawingSession(Microsoft.UI.Colors.Transparent))
             {
                 ds.Antialiasing = CanvasAntialiasing.Antialiased;
@@ -92,7 +135,7 @@ internal static class MusicDesktopLyricRenderer
         FlowDirection flowDirection,
         Color normalColor,
         Color highlightColor,
-        Color strokeColor)
+        Color strokeColor, GeometryCache cache)
     {
         if (words.Count == 0) return null;
         string fullText = string.Concat(words.Select(w => w.Text));
@@ -101,9 +144,10 @@ internal static class MusicDesktopLyricRenderer
         return ExecuteWithDeviceRecovery(device =>
         {
             float dpi = ClampDpi(rasterScale);
-            using var layout = CreateFittedLayout(device, fullText, (float)baseFontSize, maxWidthDip, flowDirection, out float fittedSize);
-            float strokeRadius = ComputeStrokeRadius(fittedSize);
-            ComputeMetrics(layout, strokeRadius, out float originX, out float originY, out float widthDip, out float heightDip);
+            var glyphs = cache.Get(device, fullText, baseFontSize, maxWidthDip, flowDirection);
+            var layout = glyphs.Layout;
+            float strokeRadius = glyphs.StrokeRadius, originX = glyphs.OriginX, originY = glyphs.OriginY,
+                widthDip = glyphs.Width, heightDip = glyphs.Height;
 
             bool rtl = flowDirection == FlowDirection.RightToLeft;
             var spans = new WordSpan[words.Count];
@@ -153,7 +197,7 @@ internal static class MusicDesktopLyricRenderer
                 spans[^1] = spans[^1] with { EndX = widthDip };
 
             var strokeImage = new CanvasImageSource(device, widthDip, heightDip, dpi);
-            using (var geometry = CanvasGeometry.CreateText(layout))
+            var geometry = glyphs.Geometry;
             using (var ds = strokeImage.CreateDrawingSession(Microsoft.UI.Colors.Transparent))
             {
                 ds.Antialiasing = CanvasAntialiasing.Antialiased;
@@ -208,7 +252,6 @@ internal static class MusicDesktopLyricRenderer
     {
         using var format = new CanvasTextFormat
         {
-            FontFamily = "Microsoft YaHei UI",
             FontSize = fontSize,
             FontWeight = FontWeights.Normal,
             WordWrapping = CanvasWordWrapping.NoWrap,

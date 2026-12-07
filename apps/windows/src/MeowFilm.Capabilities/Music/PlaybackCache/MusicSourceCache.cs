@@ -33,9 +33,8 @@ internal sealed class MusicSourceCache(IStorageDatabase database)
     }
 
     internal async Task<PlaybackSourceEntry?> ReadHistoryAsync(string scope, string song, string policy, string request,
-        long generation, CancellationToken token)
+        CancellationToken token)
     {
-        _ = generation; // Retained for native caller compatibility; scope owns account isolation.
         if (string.IsNullOrEmpty(scope) || string.IsNullOrEmpty(song) || string.IsNullOrEmpty(policy) ||
             string.IsNullOrEmpty(request))
             return null;

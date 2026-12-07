@@ -65,7 +65,7 @@ internal sealed partial class MusicLibrarySyncEngine
             foreach (string id in c.Order)
             {
                 if (existingBySong.TryGetValue(id, out var existing)) { desired.AddRange(existing); continue; }
-                var song = owner.ReadLibrarySyncSong(id);
+                var song = await songService.ReadSongAsync(id, token).ConfigureAwait(false) ?? throw new MusicLibraryException("SONG_NOT_FOUND");
                 MusicSongSourceRecord? source = null;
                 foreach (var candidate in song.Sources)
                 {
@@ -254,7 +254,7 @@ internal sealed partial class MusicLibrarySyncEngine
         await AdoptMembers(remote.Members);
         var b = Binding(cid, key);
         var map = new Dictionary<string, string>(b.Map, StringComparer.Ordinal);
-        foreach (var m in remote.Members) map[m.Key] = MergeMember(m);
+        foreach (var m in remote.Members) map[m.Key] = await MergeMember(m);
         ReplaceBinding(cid, key, b with { Map = map, Baseline = remote.Keys, Writable = remote.Writable, Name = remote.Name });
     }
 }

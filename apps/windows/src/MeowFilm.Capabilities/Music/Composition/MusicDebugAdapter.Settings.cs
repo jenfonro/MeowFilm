@@ -26,7 +26,7 @@ internal sealed partial class MusicDebugAdapter
                 userId = a.UserId,
                 hasSession = a.HasSession
             }).ToArray(),
-            sources = settingsController.Sources.Select((s, idx) => new
+            sources = settingsController.Sources.Items.Select((s, idx) => new
             {
                 index = idx,
                 key = s.Key,
@@ -43,7 +43,7 @@ internal sealed partial class MusicDebugAdapter
             target = "settings.music",
             kind = "settings",
             loading = false,
-            error = string.IsNullOrWhiteSpace(capability.RawStatus) ? null : capability.RawStatus,
+            error = (string?)null,
             tabs = capability.Presentation.Settings.DescribeDebugTabs(),
             filters = Array.Empty<object>(),
             sections = Array.Empty<object>(),
@@ -58,8 +58,8 @@ internal sealed partial class MusicDebugAdapter
 
     private object HandleSettingsSectionSelect(string? id, int? index)
     {
-        string targetKey = id ?? (index is { } idx && idx >= 0 && idx < 5
-            ? new[] { "accounts", "search", "quality", "metadata", "sources" }[idx]
+        string targetKey = id ?? (index is { } idx && idx >= 0 && idx < 6
+            ? new[] { "accounts", "sources", "quality", "search", "appearance", "exclusions" }[idx]
             : throw DebugApiException.InvalidArgument("Provide 'id' or valid 'index' for settings-section."));
         if (!capability.Presentation.Settings.SelectDebugSection(targetKey))
             throw DebugApiException.NotFound($"Music settings section not found: '{targetKey}'.");
@@ -76,14 +76,14 @@ internal sealed partial class MusicDebugAdapter
             var requested = val.GetString()!;
             if (!capability.Settings.PlaybackQualityOptions.Contains(requested))
                 throw DebugApiException.InvalidArgument($"Unsupported playbackQuality '{requested}'.");
-            await capability.Settings.ActivateQualitySettingsAsync();
+            await capability.Settings.ReadPreferencesAsync();
             await capability.Settings.SetPlaybackQualityRequestAsync(requested);
             return new { saved = capability.Settings.PlaybackQualityRequest == requested, key, value = capability.Settings.PlaybackQualityRequest };
         }
         if (key == "volume" && val.ValueKind == JsonValueKind.Number && val.TryGetInt32(out var vol))
         {
             capability.Playback.Volume = vol;
-            await capability.Settings.SaveVolumeAsync();
+            await capability.Playback.SaveVolumeAsync();
             return new { saved = true, key, value = capability.Playback.Volume };
         }
         throw DebugApiException.InvalidArgument($"Unsupported music setting key '{key}'.");
@@ -107,15 +107,26 @@ internal sealed partial class MusicDebugAdapter
         {
             var platform = GetStr(parameters, "platform") ?? GetStr(parameters, "provider");
             var close = cmd.EndsWith(".close", StringComparison.Ordinal) || GetBool(parameters, "close") == true;
-            var mode = GetStr(parameters, "mode");
-            return await capability.Presentation.Settings.DebugAccountLoginAsync(platform, close, mode, cancellationToken);
+            if (close) { await capability.Accounts.CancelAccountAsync(); MeowFilm.Desktop.DesktopModalHost.CloseFor(capability.Presentation.Settings); }
+            else
+            {
+                var row = capability.Accounts.PlatformSettings.First(item => item.Platform == platform);
+                await capability.Accounts.OpenPlatformLoginAsync(row);
+                _ = capability.RunAsync(async () =>
+                {
+                    try { await MeowFilm.Desktop.DesktopModalHost.ShowSurfaceAsync(capability.Presentation.Settings, new MusicAccountLoginDialogView(capability.Accounts)); }
+                    finally { await capability.Accounts.CancelAccountAsync(); }
+                });
+            }
+            return new { platform, closed = close };
         }
         if (cmd is "account.logout" or "account.logout.close")
         {
             var platform = GetStr(parameters, "platform") ?? GetStr(parameters, "provider");
             var close = cmd.EndsWith(".close", StringComparison.Ordinal) || GetBool(parameters, "close") == true;
             var confirm = GetBool(parameters, "confirm") == true;
-            return await capability.Presentation.Settings.DebugAccountLogoutAsync(platform, close, confirm, cancellationToken);
+            if (!close) await capability.Accounts.LogoutAccountAsync(capability.Accounts.Accounts.First(item => item.Platform == platform), confirm);
+            return new { platform, closed = close };
         }
         throw DebugApiException.InvalidArgument($"Unsupported music settings command '{cmd}'.");
     }

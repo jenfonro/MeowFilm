@@ -1,0 +1,22 @@
+<UserControl x:Class="MeowFilm.Capabilities.MusicAccountLoginDialogView"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+ <Border Style="{StaticResource Settings.PopupSurface}" Padding="24" Width="360" CornerRadius="12">
+  <StackPanel Spacing="12">
+   <TextBlock Text="平台登录" FontSize="20" FontWeight="Normal"/>
+   <Image x:Name="QrImage" Source="{x:Bind Accounts.AccountQrImage,Mode=OneWay}" Width="220" Height="220"/>
+   <TextBlock Text="{x:Bind Accounts.AccountStatus,Mode=OneWay}" HorizontalAlignment="Center"/>
+   <Button x:Name="RefreshQr" Content="刷新二维码" Click="Refresh_Click"/>
+   <ToggleSwitch x:Name="SmsMode" Header="短信登录" Toggled="Sms_Toggled"
+                 Visibility="{x:Bind Accounts.ShowAccountSms,Converter={StaticResource MeowFilm.Visible}}"/>
+   <StackPanel x:Name="SmsFields" Visibility="Collapsed" Spacing="8">
+    <TextBox x:Name="Phone" Header="手机号"/>
+    <TextBox x:Name="Country" Header="国家区号" Text="86"/>
+    <Button Content="发送验证码" Click="Send_Click"/>
+    <TextBox x:Name="Captcha" Header="验证码"/>
+    <Button Content="登录" Click="Login_Click"/>
+   </StackPanel>
+   <Button Content="关闭" Click="Close_Click" HorizontalAlignment="Right"/>
+  </StackPanel>
+ </Border>
+</UserControl>

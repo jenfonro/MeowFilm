@@ -2,14 +2,6 @@
 
 namespace MeowFilm.Capabilities.Accounts;
 
-public sealed record MusicOfflineAccountRecord(
-    string Platform,
-    string UserId,
-    string DisplayName,
-    string? Avatar,
-    string Cookie,
-    IReadOnlyDictionary<string, string> Credentials);
-
 public sealed partial class MusicAccountOwner
 {
     private readonly CancellationTokenSource transferLifetime = new();
@@ -23,7 +15,7 @@ public sealed partial class MusicAccountOwner
             return await DiskAsync(async () =>
             {
                 var snapshot = await ReadSnapshot(token).ConfigureAwait(false);
-                var baselines = new Dictionary<string, (StoredAccount, long)>();
+                var baselines = new Dictionary<string, (StoredAccount, object)>();
                 var conflicts = new List<MusicAccountTransferConflict>();
                 lock (gate)
                 {
@@ -33,8 +25,8 @@ public sealed partial class MusicAccountOwner
                         var account = snapshot.Get(entry.Platform);
                         var state = states[entry.Platform];
                         AccountRules.Require(state.Active is null, "BUSY");
-                        baselines.Add(entry.Platform, (account, state.Epoch));
-                        if (account.Cookie is not null && !state.Revoked) conflicts.Add(new(entry.Platform));
+                        baselines.Add(entry.Platform, (account, state.Identity));
+                        if (account.Cookie is not null) conflicts.Add(new(entry.Platform));
                     }
                 }
                 return new MusicAccountTransferPlan(this, entries, baselines, conflicts.AsReadOnly());
@@ -51,7 +43,7 @@ public sealed partial class MusicAccountOwner
             return await DiskAsync(async () =>
             {
                 var snapshot = await ReadSnapshot(token).ConfigureAwait(false);
-                var entries = new List<TransferEntry>();
+                var entries = new List<MusicAccountTransferEntry>();
                 foreach (string platform in AccountRules.Platforms)
                 {
                     var account = snapshot.Get(platform);
@@ -73,8 +65,8 @@ public sealed partial class MusicAccountOwner
     public async Task<MusicAccountTransferSummary> ImportAccountTransferAsync(MusicAccountTransferPlan plan,
         MusicAccountTransferPolicy policy, CancellationToken token = default)
     {
-        List<TransferEntry> entries;
-        Dictionary<string, (StoredAccount Account, long Epoch)> baselines;
+        List<MusicAccountTransferEntry> entries;
+        Dictionary<string, (StoredAccount Account, object Identity)> baselines;
         HashSet<string> conflicts;
         lock (plan)
         {
@@ -107,13 +99,13 @@ public sealed partial class MusicAccountOwner
                 {
                     string cookie = MusicAccountTransferCredentials.Cookie(entry);
                     var baseline = baselines[platform];
-                    CheckTransferBaseline(platform, baseline.Epoch);
+                    CheckTransferBaseline(platform, baseline.Identity);
                     var verified = await protocol.ValidateAsync(platform, cookie, cancellation.Token).ConfigureAwait(false);
                     var observation = verified.Details;
                     AccountRules.Require(observation.Profile.UserId == entry.UserId, "IDENTITY_MISMATCH");
                     AccountRules.Require(observation.Profile.Platform == platform &&
                         !string.IsNullOrEmpty(observation.Profile.UserId), "IDENTITY_MISMATCH");
-                    await CommitTransfer(platform, baseline.Account, baseline.Epoch, verified.Cookie, observation, cancellation.Token).ConfigureAwait(false);
+                    await CommitTransfer(platform, baseline.Account, baseline.Identity, verified.Cookie, observation, cancellation.Token).ConfigureAwait(false);
                     results.Add(new(platform, "imported"));
                 }
                 catch (Exception error)
@@ -132,20 +124,20 @@ public sealed partial class MusicAccountOwner
         }
     }
 
-    private void CheckTransferBaseline(string platform, long epoch)
+    private void CheckTransferBaseline(string platform, object identity)
     {
         lock (gate)
         {
             AccountRules.Require(!closed, "CLOSED");
             var state = states[platform];
-            AccountRules.Require(state.Epoch == epoch && state.Active is null, "STORAGE_CONFLICT");
+            AccountRules.Require(state.Identity == identity && state.Active is null, "STORAGE_CONFLICT");
         }
     }
 
-    private Task<StoredAccount> CommitTransfer(string platform, StoredAccount before, long epoch, string cookie,
+    private Task<StoredAccount> CommitTransfer(string platform, StoredAccount before, object identity, string cookie,
         MusicAccountDetailsObservation observation, CancellationToken token) => DiskAsync(async () =>
     {
-        CheckTransferBaseline(platform, epoch); token.ThrowIfCancellationRequested();
+        CheckTransferBaseline(platform, identity); token.ThrowIfCancellationRequested();
         var snapshot = await ReadSnapshot(token, platform).ConfigureAwait(false);
         var current = snapshot.Get(platform);
         AccountRules.Require(current.Generation == before.Generation &&
@@ -158,28 +150,30 @@ public sealed partial class MusicAccountOwner
             Profile = observation.Profile, Scope = Guid.NewGuid().ToString("D"),
             ValidatedAt = clock.GetUtcNow().ToUnixTimeMilliseconds()
         };
-        lock (gate) { CheckTransferBaseline(platform, epoch); token.ThrowIfCancellationRequested(); }
+        lock (gate) { CheckTransferBaseline(platform, identity); token.ThrowIfCancellationRequested(); }
         var (committed, _) = await store.ReplaceAsync(platform, before, next, snapshot.Revision, CancellationToken.None).ConfigureAwait(false);
         StoredAccountDetails? detailsToSave = null;
+        object? committedIdentity = null;
         lock (gate)
         {
             var state = states[platform];
-            if (!closed && state.Epoch == epoch)
+            if (!closed && state.Identity == identity)
             {
                 _ = FenceLocked(platform);
+                committedIdentity = state.Identity;
                 state.Revoked = false; state.Verified = committed;
-                detailsToSave = new(committed.Generation, committed.Scope!,
+                detailsToSave = new(committed.Scope!,
                     observation.Profile.UserId, observation.Profile, observation.ProfileFetchedAt,
                     observation.ProfileFetchedAt + StoredAccountDetails.ProfileTtl, observation.Entitlements);
             }
         }
         if (detailsToSave is not null)
-            await SaveDetailsCacheAsync(platform, detailsToSave, () => CheckTransferBaseline(platform, epoch + 1)).ConfigureAwait(false);
+            await SaveDetailsCacheAsync(platform, detailsToSave, () => CheckTransferBaseline(platform, committedIdentity!)).ConfigureAwait(false);
         Notify(platform);
         return committed;
     }, token);
 
-    public async Task<IReadOnlyList<MusicOfflineAccountRecord>> ExportOfflineAccountsAsync(CancellationToken token = default)
+    public async Task<IReadOnlyList<MusicAccountTransferEntry>> ExportEntriesAsync(CancellationToken token = default)
     {
         Enter();
         try
@@ -187,7 +181,7 @@ public sealed partial class MusicAccountOwner
             return await DiskAsync(async () =>
             {
                 var snapshot = await ReadSnapshot(token).ConfigureAwait(false);
-                var items = new List<MusicOfflineAccountRecord>(AccountRules.Platforms.Length);
+                var entries = new List<MusicAccountTransferEntry>();
                 foreach (string platform in AccountRules.Platforms)
                 {
                     var account = snapshot.Get(platform);
@@ -195,50 +189,34 @@ public sealed partial class MusicAccountOwner
                     {
                         AccountRules.Require(!closed, "CLOSED");
                         token.ThrowIfCancellationRequested();
-                        if (states[platform].Revoked || account.Cookie is null || account.Profile is null) continue;
+                        if (states[platform].Revoked || account.Cookie is null) continue;
+                        AccountRules.Require(states[platform].Active is null, "BUSY");
+                        entries.Add(MusicAccountTransferCredentials.Export(platform, account));
                     }
-                    var parsed = new Dictionary<string, string>(StringComparer.Ordinal);
-                    try
-                    {
-                        var rawParts = AccountRules.Cookies(account.Cookie);
-                        foreach (string allowed in MusicAccountTransferCredentials.Allowed(platform))
-                            if (rawParts.TryGetValue(allowed, out var val))
-                                parsed[allowed] = val;
-                        if (parsed.Count == 0)
-                            foreach (var (k, v) in rawParts)
-                                parsed[k] = v;
-                    }
-                    catch { /* Preserve raw stored cookie string if non-canonical. */ }
-                    items.Add(new MusicOfflineAccountRecord(
-                        platform,
-                        account.Profile.UserId,
-                        account.Profile.DisplayName,
-                        account.Profile.Avatar,
-                        account.Cookie,
-                        parsed));
                 }
-                return (IReadOnlyList<MusicOfflineAccountRecord>)items;
+                return (IReadOnlyList<MusicAccountTransferEntry>)entries;
             }, token).ConfigureAwait(false);
         }
         finally { Leave(); }
     }
 
-    public Task ReplaceOfflineAccountsAsync(
-        IReadOnlyDictionary<string, MusicOfflineAccountRecord?> targets,
-        CancellationToken cancellationToken = default) =>
+    public Task ImportOfflineEntriesAsync(System.Text.Json.JsonElement entries, CancellationToken token = default) =>
+        ImportOfflineEntriesAsync(MusicAccountTransfer.Decode(entries), token);
+
+    public Task ImportOfflineEntriesAsync(IReadOnlyList<MusicAccountTransferEntry> entries, CancellationToken cancellationToken = default) =>
         RunAccountOperationAsync(async token =>
         {
+            foreach (var entry in entries) _ = MusicAccountTransferCredentials.Cookie(entry);
+            var targets = entries.ToDictionary(entry => entry.Platform, StringComparer.Ordinal);
             foreach (string platform in AccountRules.Platforms)
             {
-                if (!targets.TryGetValue(platform, out var target)) continue;
-                if (target is null)
+                if (!targets.TryGetValue(platform, out var entry))
                 {
                     await Logout(platform, token).ConfigureAwait(false);
                     continue;
                 }
-                var normalized = TryNormalizeOfflineImport(platform, target);
-                if (normalized is null) continue;
-                await CommitOfflineAsync(platform, normalized.Value.Cookie, normalized.Value.Profile, token).ConfigureAwait(false);
+                string cookie = MusicAccountTransferCredentials.Cookie(entry);
+                await CommitOfflineAsync(platform, cookie, new(platform, entry.UserId, "", null), token).ConfigureAwait(false);
             }
             return true;
         }, cancellationToken);
@@ -257,7 +235,7 @@ public sealed partial class MusicAccountOwner
                 Cookie = cookie,
                 Profile = profile,
                 Scope = Guid.NewGuid().ToString("D"),
-                ValidatedAt = clock.GetUtcNow().ToUnixTimeMilliseconds()
+                ValidatedAt = null
             };
             await DiskAsync(async () =>
             {
@@ -288,69 +266,4 @@ public sealed partial class MusicAccountOwner
         finally { Finish(op); }
     }
 
-    private static (string Cookie, MusicAccountProfile Profile)? TryNormalizeOfflineImport(
-        string platform, MusicOfflineAccountRecord input)
-    {
-        var pairs = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var (rawKey, rawVal) in input.Credentials)
-        {
-            string key = (rawKey ?? "").Trim();
-            string val = (rawVal ?? "").Trim();
-            if (IsValidCookiePair(key, val))
-                pairs[key] = val;
-        }
-        if (pairs.Count == 0 && !string.IsNullOrWhiteSpace(input.Cookie))
-        {
-            foreach (string part in input.Cookie.Split(';'))
-            {
-                string trimmed = part.Trim();
-                int eq = trimmed.IndexOf('=');
-                if (eq <= 0) continue;
-                string key = trimmed[..eq].Trim();
-                string val = trimmed[(eq + 1)..].Trim();
-                if (IsValidCookiePair(key, val))
-                    pairs.TryAdd(key, val);
-            }
-        }
-        if (pairs.Count == 0) return null;
-
-        string userId = CleanText(input.UserId, 128);
-        if (platform == "tx")
-        {
-            string cookieUid = pairs.GetValueOrDefault("musicid") ?? pairs.GetValueOrDefault("str_musicid") ?? "";
-            if (userId.Length == 0) userId = cookieUid;
-            if (userId.Length > 0 && cookieUid.Length == 0) pairs["musicid"] = userId;
-        }
-        else if (platform == "kg")
-        {
-            string cookieUid = pairs.GetValueOrDefault("userid") ?? "";
-            if (userId.Length == 0) userId = cookieUid;
-            if (userId.Length > 0 && cookieUid.Length == 0) pairs["userid"] = userId;
-        }
-        if (userId.Length == 0) userId = platform + "-imported";
-
-        string cookie = string.Join("; ", pairs.Select(p => p.Key + "=" + p.Value));
-        try { _ = AccountRules.Cookies(cookie); }
-        catch { return null; }
-
-        string displayName = CleanText(input.DisplayName, 128);
-        string? avatar = CleanText(input.Avatar, 1024);
-        if (string.IsNullOrEmpty(avatar)) avatar = null;
-        return (cookie, new MusicAccountProfile(platform, userId, displayName, avatar));
-    }
-
-    private static bool IsValidCookiePair(string key, string value) =>
-        key.Length is >= 1 and <= 80 &&
-        key.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-') &&
-        key is not ("__proto__" or "prototype" or "constructor") &&
-        key.ToLowerInvariant() is not ("domain" or "path" or "expires" or "max-age" or "secure" or "httponly" or "samesite" or "priority") &&
-        value.Length > 0 &&
-        value.All(c => c is >= '!' and <= '~' && c is not (';' or '"' or '\\') && (c != ',' || key == "_ntes_nnid"));
-
-    private static string CleanText(string? raw, int maxLen)
-    {
-        if (string.IsNullOrWhiteSpace(raw)) return "";
-        var chars = raw.Trim().Where(c => c >= ' ' && c != '\u007f').Take(maxLen).ToArray();
-        return new string(chars);
-    }
 }

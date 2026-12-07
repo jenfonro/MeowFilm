@@ -18,13 +18,11 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
     private bool canLoadMore, hasMore;
     private string metadataStatus = "", status = "";
     private bool raw, active;
-    private string? musicLocation;
     private FilmSearchSession? session;
     private double aggregateScroll, rawScroll, novelScroll;
     private long submission;
-    private bool disposed, changingMusic;
+    private bool disposed;
     private CancellationTokenSource? novelPresentation;
-    private readonly SemaphoreSlim musicGate = new(1, 1);
     private readonly ObservableCollection<FilmSearchCardItem> emptyCards = [];
     private ObservableCollection<FilmSearchCardItem> shownCards;
     public IDebugModuleAdapter DebugAdapter => debugAdapter;
@@ -59,7 +57,11 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
         if (novel is not null) novel.Search.Changed -= NovelChanged;
         subscribed = false;
     }
-    private void NovelChanged(object? sender, EventArgs e) { if (!disposed && active && tab == "novel") view.PublishNovel(); }
+    private void NovelChanged(object? sender, EventArgs e)
+    {
+        Changed(nameof(IsLoading));
+        if (!disposed && active && tab == "novel") view.PublishNovel();
+    }
     private void FilmChanged(object? sender, EventArgs e)
     {
         if (disposed || !active || tab != "film") return;
@@ -77,9 +79,11 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
     }
     private void MusicSearchChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName != nameof(MusicSearchController.SearchTab)) return;
-        if (!disposed && active && !changingMusic && tab is not ("film" or "novel"))
-        { tab = Music.Search.SearchTab; musicLocation = Music.CaptureNavigationLocation(); RefreshTabs(); view.Present(); }
+        if (string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(MusicSearchController.IsLoading))
+            Changed(nameof(IsLoading));
+        if (!string.IsNullOrEmpty(e.PropertyName) && e.PropertyName != nameof(MusicSearchController.SearchTab)) return;
+        if (!disposed && active && tab is not ("film" or "novel") && tab != Music.Search.SearchTab)
+        { tab = Music.Search.SearchTab; RefreshTabs(); view.Present(); }
     }
     public void Dispose()
     {
@@ -87,7 +91,6 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
         Deactivate(); disposed = true;
         NavigateToPlaybackAsync = null; NavigationToken = null;
         NavigateToNovelAsync = null; NovelNavigationToken = null;
-        musicGate.Dispose();
     }
     public string Id => "search-results";
     public string Title => "搜索";
@@ -100,6 +103,7 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
     public string SelectedTarget => tab is "film" or "novel" ? tab : "music";
     public string SelectedTab => tab;
     public string Query => query;
+    public bool IsLoading => active && (tab == "film" ? FilmLoading : tab == "novel" ? (novel?.Search.Loading ?? false) : Music.Search.IsLoading);
     public IReadOnlyList<SearchResultTab> Tabs { get; }
     public ObservableCollection<FilmSearchCardItem> Cards => shownCards;
     public string Error => error;
@@ -131,7 +135,7 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
         active = true;
         SubscribeDomains();
         long operation = ++submission;
-        if (tab is not ("film" or "novel") && musicLocation is not null)
+        if (tab is not ("film" or "novel") && query.Length > 0)
             await PresentMusicAsync(operation, query, tab, submit: false, cancellationToken);
         else if (tab == "film" && query.Length > 0) session = film.Search.Start(query, cancellationToken);
         else if (tab == "novel" && novel is not null && query.Length > 0)
@@ -145,9 +149,10 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
     {
         RememberScroll();
         active = false;
+        Changed(nameof(IsLoading));
         UnsubscribeDomains();
         submission++;
-        view.ReleaseMusic();
+        Music.Search.Deactivate();
         _ = film.Search.StopAsync();
         RetireNovel();
         if (novel is not null) novel.SearchWebOwner = null;
@@ -168,7 +173,6 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
         {
             this.query = query;
             aggregateScroll = rawScroll = novelScroll = 0;
-            musicLocation = null;
             film.Search.InvalidateQuery(query);
             session = null;
             if (target != "film") PublishFilm();
@@ -177,6 +181,7 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
         error = ""; Changed(nameof(Error));
         tab = target is "film" or "novel" ? target : "overview";
         RefreshTabs();
+        view.Present();
         if (target == "film") { session = film.Search.Start(query, token); PublishFilm(); }
         else
         {
@@ -284,23 +289,8 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
         !disposed && active && operation == submission && !token.IsCancellationRequested;
     private async Task PresentMusicAsync(long operation, string word, string next, bool submit, CancellationToken token)
     {
-        await musicGate.WaitAsync(token);
-        try
-        {
-            if (!IsCurrent(operation, token)) return;
-            changingMusic = true;
-            if (submit || musicLocation is null) await Music.SearchOnlineAsync(word, token);
-            else await Music.RestoreNavigationAsync(musicLocation, token);
-            if (!IsCurrent(operation, token)) return;
-            await Music.Search.OpenSearchTabAsync(next);
-            if (IsCurrent(operation, token)) musicLocation = Music.CaptureNavigationLocation();
-        }
-        finally
-        {
-            changingMusic = false;
-            try { musicGate.Release(); }
-            catch (ObjectDisposedException) when (disposed) { }
-        }
+        if (!IsCurrent(operation, token)) return;
+        await Music.Search.BeginSearchAsync(word, next);
     }
     public Task LoadMoreAsync() => film.Search.LoadMoreAsync();
     public Task OpenCardAsync(FilmSearchCardItem item) =>
@@ -322,6 +312,7 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
     }
     private void PublishFilm()
     {
+        Changed(nameof(IsLoading));
         string nextError = session?.Error is { Length: > 0 } failure ? FilmPlaybackError.Message(failure, "搜索不可用") : "";
         if (error != nextError) { error = nextError; Changed(nameof(Error)); }
         var cards = (raw ? session?.RawCardItems : session?.CardItems) ?? emptyCards;

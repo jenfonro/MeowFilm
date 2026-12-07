@@ -98,8 +98,8 @@ public sealed class MusicPlaybackIcon : UserControl
     private static IReadOnlyDictionary<string, Icon> CreateIcons()
     {
         // Ordinary modes follow the supplied screenshots, including solid arrowheads and the crossing gap.
-        var repeat = Stroke("M 21 13 C 21 17.97 16.97 22 12 22 C 7.03 22 3 17.97 3 13 C 3 8.03 7.03 4 12 4 L 20 4", 1.8);
-        var repeatArrow = Fill("F1 M 18.8 1 L 22.4 4 L 18.8 7 Q 18.2 7.5 18.2 6.7 L 18.2 1.3 Q 18.2 .5 18.8 1 Z");
+        var repeat = Stroke("M 21.2 12.2 A 9.2 9.2 0 1 1 12 3 L 19.6 3", 1.8);
+        var repeatArrow = Fill("F1 M 18.7 .5 Q 18.2 .1 18.2 .8 L 18.2 5.2 Q 18.2 5.9 18.7 5.5 L 22 3.4 Q 22.5 3 22 2.6 Z");
         var fm = Stroke("M 12 12 C 9 7 7 7 5 8 C 1 10 1 14 5 16 C 7 17 9 17 12 12 C 15 7 17 7 19 8 C 23 10 23 14 19 16 C 17 17 15 17 12 12 Z", 1.8, round: false);
         return new Dictionary<string, Icon>(StringComparer.Ordinal)
         {

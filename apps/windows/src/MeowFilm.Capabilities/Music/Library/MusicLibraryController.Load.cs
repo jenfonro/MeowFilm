@@ -1,157 +1,62 @@
-using Microsoft.UI.Dispatching;
 using MeowFilm.Capabilities.Library;
 
 namespace MeowFilm.Capabilities;
 
 public sealed partial class MusicLibraryController
 {
-    internal async Task LoadUiAsync(MusicLocation target)
+    internal Task LoadUiAsync(MusicLocation target) => LoadAsync(target);
+    internal Task LoadAsync(MusicLocation target, CancellationToken cancellationToken = default)
     {
-        if (stopping) return;
-        try { await LoadAsync(target, lifetime.Token); }
-        catch (OperationCanceledException) { }
-        catch (Exception error)
+        location = target;
+        if (loads.TryGetValue(target, out var pending)) return pending;
+        return loads[target] = TrackAsync(async () =>
         {
-            MeowFilm.Core.Debug.DebugLog.Warn(MeowFilm.Core.Debug.DebugCategories.MusicLibrary,
-                "navigation", "load_ui_failed", new { route = target.Route, error = error.Message });
-        }
-    }
-
-    internal Task LoadAsync(MusicLocation target, CancellationToken cancellationToken, int retry = 0,
-        bool publishStatus = true)
-    {
-        if (stopping) return Task.CompletedTask;
-        var drained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        loadDrains.Add(drained.Task);
-        return Tracked();
-        async Task Tracked()
-        {
-            try { await LoadCoreAsync(target, cancellationToken, retry, publishStatus); }
-            finally { loadDrains.Remove(drained.Task); drained.TrySetResult(); }
-        }
-    }
-
-    private async Task LoadCoreAsync(MusicLocation target, CancellationToken cancellationToken, int retry,
-        bool publishStatus)
-    {
-        var generation = ctx.AdvanceLoadGeneration();
-        var stamp = publishStatus ? ctx.NextStatusEpoch() : ctx.StatusEpoch;
-        CancelCollectionPage();
-        ctx.LoadCancellation?.Cancel();
-        using var request = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lifetime.Token);
-        ctx.LoadCancellation = request;
-        var token = request.Token;
-        try
-        {
-            if (publishStatus) ctx.ClearStatusQuiet();
-            ctx.RefreshBindings();
-            var rows = Array.Empty<SongRow>();
-            var dates = Array.Empty<string>();
-            var archives = Array.Empty<ArchivedPlaylist>();
-            PlaylistRow? detail = null;
-            string title;
-            var count = 0;
-            switch (target.Route)
-            {
-                case "search":
-                {
-                    title = "曲库搜索";
-                    var reply = await application.Library.SearchLibraryAsync(target.Query, target.Offset, 100, token);
-                    rows = reply.Items.Select(item => SongRow.FromRecord(item)).ToArray();
-                    count = reply.Total;
-                    break;
-                }
-                case "history":
-                {
-                    title = "最近播放";
-                    var history = await ReadHistoryDaysAsync(token);
-                    dates = history.Select(item => item.Id).ToArray();
-                    target = target with { Date = dates.Contains(target.Date) ? target.Date : dates.FirstOrDefault() };
-                    if (target.Date is not null)
-                    {
-                        var reply = await application.Library.GetHistoryDayDetailAsync(target.Date, target.Offset, 100, token);
-                        rows = reply.Items.Select(item => SongRow.FromRecord(item.Song)).ToArray();
-                        count = reply.Total;
-                    }
-                    break;
-                }
-                case "archives":
-                {
-                    title = "已播队列";
-                    var history = await ReadHistoryPlaylistsAsync(token);
-                    archives = history.Select(item => new ArchivedPlaylist(item.Id, item.Title, item.Count)).ToArray();
-                    break;
-                }
-                default:
-                {
-                    target = target with { Offset = 0 };
-                    var id = target.Route == "favorites" ? "favorites" : target.Route[9..];
-                    var reply = await application.Library.GetCollectionDetailAsync(id, 0, 100, token);
-                    detail = PlaylistRow.FromSummary(reply.Collection);
-                    title = detail.Name; count = reply.Total;
-                    rows = reply.Songs.Select(item => SongRow.FromRecord(item)).ToArray();
-                    break;
-                }
-            }
-            token.ThrowIfCancellationRequested();
-            if (stopping || generation != ctx.LoadGeneration) return;
-            if (detail is null && target.Offset > 0 && target.Offset >= count)
-            {
-                if (retry >= 2) throw new MusicOperationException("REVISION_CONFLICT");
-                await LoadAsync(target with { Offset = count == 0 ? 0 : (count - 1) / 100 * 100 },
-                    cancellationToken, retry + 1, publishStatus);
-                return;
-            }
-            ctx.Publishing = true;
+            await Task.Yield();
             try
             {
-                var previousSelection = ctx.CaptureContentSelection();
-                ctx.CurrentLocation = target;
-                ApplyLoadedLocation(detail, title, count, rows, dates, archives, target.Selected);
-                ctx.Locations[target.Key] = target;
-                ctx.PublishContentSelection(previousSelection);
-                if (ReferenceEquals(ctx.LoadCancellation, request)) ctx.LoadCancellation = null;
-                ctx.RefreshBindings();
+                PlaylistRow? selected = null;
+                SongRow[] rows = [];
+                string[] dates = [];
+                ArchivedPlaylist[] archives = [];
+                string title;
+                int count = 0;
+                string? date = target.Date;
+                switch (target.Route)
+                {
+                    case "search":
+                        var results = await collections.SearchLibraryAsync(target.Query, target.Offset, 100);
+                        rows = results.Items.Select(song => SongRow.FromRecord(song)).ToArray(); count = results.Total; title = "曲库搜索";
+                        break;
+                    case "history":
+                        var days = await history.ReadDaysAsync(); dates = days.Select(day => day.DayDate).ToArray();
+                        date = dates.Contains(date) ? date : dates.FirstOrDefault();
+                        if (date is not null && await history.ReadDayAsync(date) is { } day)
+                        {
+                            var records = await songs.ReadSongsAsync(day.Songs.Select(song => song.SongId).ToArray());
+                            rows = day.Songs.Skip(target.Offset).Take(100).Select(song => SongRow.FromRecord(records[song.SongId])).ToArray();
+                            count = day.Songs.Length;
+                        }
+                        title = "最近播放";
+                        break;
+                    case "archives":
+                        archives = (await history.ReadPlaylistsAsync()).Select(archive => new ArchivedPlaylist(archive.PlaylistId, archive.Title, archive.EntryCount)).ToArray();
+                        title = "已播队列";
+                        break;
+                    default:
+                        string id = target.Route == "favorites" ? "favorites" : target.Route[9..];
+                        var detail = await collections.GetCollectionDetailAsync(id, 0, 100);
+                        selected = PlaylistRow.FromSummary(detail.Collection); title = selected.Name; count = detail.Total;
+                        rows = detail.Songs.Select(song => SongRow.FromRecord(song)).ToArray();
+                        break;
+                }
+                if (!IsActive || location != target) return;
+                location = target with { Date = date }; collection = selected; total = count; Heading = title;
+                MusicSongRowReconciler.Reconcile(LibrarySongsSource, rows);
+                Reconcile(HistoryDates, dates, value => value); Reconcile(Archives, archives, archive => archive.Id);
+                SelectedSong = LibrarySongsSource.FirstOrDefault(song => song.SelectionKey == target.Selected);
+                NotifyAll();
             }
-            finally { ctx.Publishing = false; }
-            _ = ctx.Dispatcher.EnqueueAsync(() =>
-            {
-                if (!stopping && generation == ctx.LoadGeneration) ctx.RestoreScroll(target.Scroll);
-            }, DispatcherQueuePriority.Low);
-        }
-        catch (OperationCanceledException) { throw; }
-        catch (Exception error)
-        {
-            if (publishStatus && !stopping && generation == ctx.LoadGeneration && stamp == ctx.StatusEpoch)
-                ctx.SetStatus(ErrorText(error));
-            throw;
-        }
-        finally
-        {
-            if (ReferenceEquals(ctx.LoadCancellation, request))
-            { ctx.LoadCancellation = null; if (!disposed) ctx.RefreshBindings(); }
-        }
-    }
-
-    private async Task<MusicHistoryDaySummary[]> ReadHistoryDaysAsync(CancellationToken token)
-    {
-        var rows = new List<MusicHistoryDaySummary>();
-        while (true)
-        {
-            var reply = await application.Library.ListHistoryDaysAsync(rows.Count, 100, token);
-            rows.AddRange(reply.Items);
-            if (rows.Count >= reply.Total || reply.Items.Length == 0) return rows.ToArray();
-        }
-    }
-
-    private async Task<MusicHistoryPlaylistSummary[]> ReadHistoryPlaylistsAsync(CancellationToken token)
-    {
-        var rows = new List<MusicHistoryPlaylistSummary>();
-        while (true)
-        {
-            var reply = await application.Library.ListHistoryPlaylistsAsync(rows.Count, 100, token);
-            rows.AddRange(reply.Items);
-            if (rows.Count >= reply.Total || reply.Items.Length == 0) return rows.ToArray();
-        }
+            finally { loads.Remove(target); }
+        }, () => IsActive && location == target);
     }
 }

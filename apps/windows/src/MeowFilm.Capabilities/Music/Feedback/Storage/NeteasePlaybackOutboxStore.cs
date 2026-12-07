@@ -14,8 +14,8 @@ internal sealed record NeteasePlaybackAccount(string Scope, string UserId)
 internal sealed record NeteasePlaybackEvent(Guid Id, long At, bool Inflight,
     double Time, double Realtime, string Reason, double Rate = 1);
 
-// A confirmed start with no pending event is kept only while its live session
-// can still supply an end. Such an empty pairing marker is never persisted.
+// A confirmed start retains a SQLite pairing row until its live session supplies an end.
+// Startup removes pairing rows whose process-local session no longer exists.
 internal sealed record NeteasePlaybackPending(Guid PlaybackId, NeteasePlaybackAccount Account, long ConsentRevision,
     string RecordingId, string? Source, string? SourceId, string? Algorithm,
     bool StartConfirmed, NeteasePlaybackEvent? Start, NeteasePlaybackEvent? End, string? PlayScene = null)
@@ -36,8 +36,6 @@ internal static class NeteasePlaybackOutboxStore
         database.ReadSnapshotAsync(db =>
         {
             var revision = db.Revision(StorageOwner);
-            if (revision == StorageRevision.Empty)
-                return ([], revision);
             var rows = db.Query("""
                 SELECT playback_id,consent_revision,recording_id,source,source_id,algorithm,
                        start_confirmed,play_scene,
@@ -62,40 +60,10 @@ internal static class NeteasePlaybackOutboxStore
             return (rows, revision);
         }, token);
 
-    internal static Task<StorageRevision> SaveAsync(
-        IStorageDatabase database,
-        IReadOnlyList<NeteasePlaybackPending> previous,
-        IEnumerable<NeteasePlaybackPending> entries,
-        StorageRevision expected,
-        CancellationToken token = default)
-    {
-        var list = entries.Where(e => e.Count > 0).ToArray();
-        var prevMap = previous.Select((e, i) => (e.PlaybackId, Pos: i, Entry: e))
-            .ToDictionary(x => x.PlaybackId, x => (x.Pos, x.Entry));
-        var nextIds = list.Select(e => e.PlaybackId).ToHashSet();
-        return database.WriteAsync(db =>
+    internal static Task UpsertAsync(IStorageDatabase database, NeteasePlaybackPending e, CancellationToken token = default) =>
+        database.WriteAsync(db =>
         {
-            if (db.Revision(StorageOwner) != expected)
-                throw new StorageException(StorageError.Conflict);
-
-            foreach (var removedId in prevMap.Keys)
-                if (!nextIds.Contains(removedId))
-                    db.Execute("DELETE FROM windows_music_feedback_outbox WHERE playback_id=$pid",
-                        ("$pid", removedId.ToString("D")));
-
-            for (int i = 0; i < list.Length; i++)
-            {
-                var e = list[i];
-                if (prevMap.TryGetValue(e.PlaybackId, out var old))
-                {
-                    if (old.Pos == i && old.Entry == e) continue;
-                    if (old.Entry == e)
-                    {
-                        db.Execute("UPDATE windows_music_feedback_outbox SET position=$pos WHERE playback_id=$pid",
-                            ("$pos", i), ("$pid", e.PlaybackId.ToString("D")));
-                        continue;
-                    }
-                }
+            long position = db.Query("SELECT COALESCE(MAX(position),-1)+1 FROM windows_music_feedback_outbox", row => row.GetInt64(0)).Single();
                 db.Execute("""
                     INSERT INTO windows_music_feedback_outbox(
                         playback_id,position,consent_revision,recording_id,source,source_id,algorithm,
@@ -136,7 +104,7 @@ internal static class NeteasePlaybackOutboxStore
                         end_rate=excluded.end_rate
                     """,
                     ("$pid", e.PlaybackId.ToString("D")),
-                    ("$pos", i),
+                    ("$pos", position),
                     ("$crev", e.ConsentRevision),
                     ("$rid", e.RecordingId),
                     ("$src", e.Source),
@@ -160,11 +128,11 @@ internal static class NeteasePlaybackOutboxStore
                     ("$ereal", e.End?.Realtime),
                     ("$eres", e.End?.Reason),
                     ("$erate", e.End?.Rate));
-            }
-
-            return db.CommitRevision(StorageOwner, expected);
+            return true;
         }, token);
-    }
+
+    internal static Task DeleteAsync(IStorageDatabase database, Guid id, CancellationToken token = default) =>
+        database.WriteAsync(db => { db.Execute("DELETE FROM windows_music_feedback_outbox WHERE playback_id=$id", ("$id", id.ToString("D"))); return true; }, token);
 
     private static NeteasePlaybackEvent? ReadEvent(Microsoft.Data.Sqlite.SqliteDataReader row, int offset) =>
         row.GetNullableString(offset) is { } rawId && Guid.TryParse(rawId, out var id) &&

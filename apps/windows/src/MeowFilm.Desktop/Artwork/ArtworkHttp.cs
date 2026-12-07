@@ -40,7 +40,8 @@ internal sealed class ArtworkHttp : IDisposable
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase))
             uri = new UriBuilder(uri) { Query = "param=512y512" }.Uri;
         token.ThrowIfCancellationRequested();
-        using var message = new HttpRequestMessage(HttpMethod.Get, uri);
+        using var message = new HttpRequestMessage(HttpMethod.Get, uri)
+        { Version = HttpVersion.Version20, VersionPolicy = HttpVersionPolicy.RequestVersionOrLower };
         if (uri.UserInfo.Length != 0)
         {
             string userInfo = uri.UserInfo;

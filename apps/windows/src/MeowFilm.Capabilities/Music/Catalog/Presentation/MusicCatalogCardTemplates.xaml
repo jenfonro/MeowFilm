@@ -23,6 +23,7 @@
  <ItemsPanelTemplate x:Key="ArtistCardsPanel"><local:AdaptiveCardPanel MinimumCardWidth="150" MaximumCardWidth="200" MaximumColumns="4" CardGap="20" RowGap="20"/></ItemsPanelTemplate>
  <ItemsPanelTemplate x:Key="TwoColumnCardsPanel"><local:AdaptiveCardPanel MinimumCardWidth="400" MaximumCardWidth="Infinity" MaximumColumns="2" CardGap="20" RowGap="20"/></ItemsPanelTemplate>
 
+ <DataTemplate x:Key="EntryTemplate"><local:EntryCard OpenRequested="Open_Click" PlayRequested="Play_Click"/></DataTemplate>
  <DataTemplate x:Key="SongTemplate" x:DataType="local:MusicCatalogCard">
   <Border x:Name="MotionRoot" Height="84" CornerRadius="12" Background="Transparent" local:CardMotion.Enabled="True"><Grid>
    <Border CornerRadius="12" Background="{ThemeResource MeowFilm.Brush.Surface}" IsHitTestVisible="False" Opacity="0" local:CardMotion.Host="{Binding ElementName=MotionRoot}" local:CardMotion.HoverOpacity="True"/>
@@ -119,7 +120,7 @@
  <DataTemplate x:Key="BannerTemplate" x:DataType="local:MusicCatalogCard">
   <Grid x:Name="MotionRoot" local:CardMotion.Enabled="True"><Button Style="{StaticResource Card.OpenButton}" IsEnabled="{x:Bind CanOpen,Mode=OneWay}" AutomationProperties.Name="{x:Bind Title,Mode=OneWay}" Click="Open_Click"><local:AspectRatioDecorator AspectRatio="2.56,1">
    <Grid CornerRadius="8" Background="#E7EAF0" local:CardClip.Radius="8">
-    <art:ArtworkImage Address="{x:Bind Cover,Mode=OneWay}" DisplayIdentity="{x:Bind SongId,Mode=OneWay}" Stretch="Uniform"/>
+    <art:ArtworkImage Address="{x:Bind Cover,Mode=OneWay}" DisplayIdentity="{x:Bind SongId,Mode=OneWay}" Stretch="UniformToFill"/>
     <TextBlock Text="{x:Bind Title,Mode=OneWay}" FontSize="18" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="10" Visibility="{x:Bind HasCover,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},ConverterParameter=Not}"/>
     <Button Style="{StaticResource Card.PlayButton}" Opacity="0" IsHitTestVisible="False" local:CardMotion.Host="{Binding ElementName=MotionRoot}" local:CardMotion.HoverOpacity="True" local:CardMotion.HoverHitTest="True" AutomationProperties.Name="播放" IsEnabled="{x:Bind CanPlay,Mode=OneWay}" Visibility="{x:Bind CanPlay,Mode=OneWay,Converter={StaticResource MeowFilm.Visible}}" Click="Play_Click"><local:CardPlayGlyph Foreground="White" IsBusy="{x:Bind IsPreparing,Mode=OneWay}"/></Button>
    </Grid>

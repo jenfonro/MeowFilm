@@ -5,16 +5,38 @@ using MeowFilm.Capabilities.Search;
 
 namespace MeowFilm.Capabilities;
 
-public sealed record MusicCatalogPlatform(string Key, string Name);
-public sealed record MusicCatalogTag(string Id, string Name, string Group = "", bool Selected = false);
-public sealed record MusicCatalogTagGroup(string Id, IReadOnlyList<MusicCatalogTag> Items);
-public sealed record MusicCatalogChoice(string Key, string Name);
+public sealed record MusicCatalogPlatform(string Key, string Name)
+{
+    public string Key { get; } = Key;
+    public string Name { get; } = Name;
+}
+public sealed record MusicCatalogTag(string Id, string Name, string Group = "", bool Selected = false)
+{
+    public string Id { get; } = Id;
+    public string Name { get; } = Name;
+    public string Group { get; } = Group;
+    public bool Selected { get; } = Selected;
+}
+public sealed record MusicCatalogTagGroup(string Id, IReadOnlyList<MusicCatalogTag> Items)
+{
+    public string Id { get; } = Id;
+    public IReadOnlyList<MusicCatalogTag> Items { get; } = Items;
+}
+public sealed record MusicCatalogChoice(string Key, string Name)
+{
+    public string Key { get; } = Key;
+    public string Name { get; } = Name;
+}
 public sealed record MusicRankPreview(string Title, string Artist, string Cover, int Rank, int? LastRank, SongRow? Song = null)
 {
+    public int Rank { get; } = Rank;
+    public int? LastRank { get; } = LastRank;
+    public SongRow? Song { get; } = Song;
+
     private string title = Title, artist = Artist, cover = Cover;
-    public string Title { get => Song?.Title ?? title; init => title = value; }
-    public string Artist { get => Song?.Artist ?? artist; init => artist = value; }
-    public string Cover { get => Song?.Cover ?? cover; init => cover = value; }
+    public string Title => Song?.Title ?? title;
+    public string Artist => Song?.Artist ?? artist;
+    public string Cover => Song?.Cover ?? cover;
     // A provider without previous-rank data publishes no movement; it is not a new entry.
     public string Movement => LastRank is not { } last ? "" : last == 0 ? "新" : last > Rank ? "↑" : last < Rank ? "↓" : "−";
     public string DisplayLine => $"{Rank}  {Title} − {Artist}  {Movement}";
@@ -26,25 +48,99 @@ public enum MusicCatalogEntryPresentation
     Animated,
     Static
 }
-public sealed record MusicCatalogCard(string Id, string Title, string Subtitle, string Cover,
-    string Kind, string Platform, SongRow? Song = null, string ActionId = "", string PageCode = "",
-    bool Available = true, string ErrorCode = "", string StableKey = "", JsonElement? Action = null,
-    JsonElement? Locator = null, string MemberId = "", IReadOnlyList<MusicRankPreview>? Preview = null,
-    string UpdateFrequency = "", MusicCatalogEntryPresentation Presentation = MusicCatalogEntryPresentation.Static,
-    int? DayOfMonth = null, string Decoration = "",
-    bool RequiresAccount = false, bool Display = true, string Placement = "",
-    bool DirectPlay = true, JsonElement? PlaybackSource = null, string RankText = "", string SalesText = "",
-    bool IsCloudFavorites = false, bool IsManagedPlaylist = false, int? Count = null,
-    string Label = "", MusicCatalogCoverReference? CoverRef = null, bool UsesSongDisplay = true, string ChannelKind = "",
-    string ContextText = "", long? PlayCount = null, string CoverLabel = "") : INotifyPropertyChanged
+public sealed class MusicCatalogCard : INotifyPropertyChanged, IEquatable<MusicCatalogCard>
 {
+    public MusicCatalogCard(string Id, string Title, string Subtitle, string Cover,
+        string Kind, string Platform, SongRow? Song = null, string ActionId = "", string PageCode = "",
+        bool Available = true, string ErrorCode = "", string StableKey = "", JsonElement? Action = null,
+        JsonElement? Locator = null, string MemberId = "", IReadOnlyList<MusicRankPreview>? Preview = null,
+        string UpdateFrequency = "", MusicCatalogEntryPresentation Presentation = MusicCatalogEntryPresentation.Static,
+        int? DayOfMonth = null, string Decoration = "",
+        bool RequiresAccount = false, bool Display = true, string Placement = "",
+        bool DirectPlay = true, JsonElement? PlaybackSource = null, string RankText = "", string SalesText = "",
+        bool IsCloudFavorites = false, bool IsManagedPlaylist = false, int? Count = null,
+        string Label = "", MusicCatalogCoverReference? CoverRef = null, bool UsesSongDisplay = true, string ChannelKind = "",
+        string ContextText = "", long? PlayCount = null, string CoverLabel = "")
+    {
+        this.Id = Id;
+        this.title = Title;
+        this.subtitle = Subtitle;
+        this.cover = Cover;
+        this.Kind = Kind;
+        this.Platform = Platform;
+        this.Song = Song;
+        this.ActionId = ActionId;
+        this.PageCode = PageCode;
+        this.Available = Available;
+        this.ErrorCode = ErrorCode;
+        this.StableKey = StableKey;
+        this.Action = Action;
+        this.Locator = Locator;
+        this.MemberId = MemberId;
+        this.Preview = Preview;
+        this.UpdateFrequency = UpdateFrequency;
+        this.Presentation = Presentation;
+        this.DayOfMonth = DayOfMonth;
+        this.Decoration = Decoration;
+        this.RequiresAccount = RequiresAccount;
+        this.Display = Display;
+        this.Placement = Placement;
+        this.DirectPlay = DirectPlay;
+        this.PlaybackSource = PlaybackSource;
+        this.RankText = RankText;
+        this.SalesText = SalesText;
+        this.IsCloudFavorites = IsCloudFavorites;
+        this.IsManagedPlaylist = IsManagedPlaylist;
+        this.Count = Count;
+        this.Label = Label;
+        this.CoverRef = CoverRef;
+        this.UsesSongDisplay = UsesSongDisplay;
+        this.ChannelKind = ChannelKind;
+        this.contextText = ContextText;
+        this.playCount = PlayCount;
+        this.CoverLabel = CoverLabel;
+    }
+
+    public string Id { get; }
+    public string Kind { get; }
+    public string Platform { get; }
+    public SongRow? Song { get; }
+    public string ActionId { get; }
+    public string PageCode { get; }
+    public bool Available { get; }
+    public string ErrorCode { get; }
+    public string StableKey { get; }
+    public JsonElement? Action { get; }
+    public JsonElement? Locator { get; }
+    public string MemberId { get; }
+    public IReadOnlyList<MusicRankPreview>? Preview { get; }
+    public string UpdateFrequency { get; }
+    public MusicCatalogEntryPresentation Presentation { get; }
+    public int? DayOfMonth { get; }
+    public string Decoration { get; }
+    public bool RequiresAccount { get; }
+    public bool Display { get; }
+    public string Placement { get; }
+    public bool DirectPlay { get; }
+    public JsonElement? PlaybackSource { get; }
+    public string RankText { get; }
+    public string SalesText { get; }
+    public bool IsCloudFavorites { get; }
+    public bool IsManagedPlaylist { get; }
+    public int? Count { get; }
+    public string Label { get; }
+    public MusicCatalogCoverReference? CoverRef { get; }
+    public bool UsesSongDisplay { get; }
+    public string ChannelKind { get; }
+    public string CoverLabel { get; }
+
     public event PropertyChangedEventHandler? PropertyChanged;
-    private string title = Title, subtitle = Subtitle, cover = Cover;
-    private string contextText = ContextText;
-    private long? playCount = PlayCount;
-    public string Title { get => UsesSongDisplay ? Song?.Title ?? title : title; init => title = value; }
-    public string Subtitle { get => UsesSongDisplay ? Song?.Artist ?? subtitle : subtitle; init => subtitle = value; }
-    public string Cover { get => UsesSongDisplay ? Song?.Cover ?? cover : cover; init => cover = value; }
+    private string title, subtitle, cover;
+    private string contextText;
+    private long? playCount;
+    public string Title => UsesSongDisplay ? Song?.Title ?? title : title;
+    public string Subtitle => UsesSongDisplay ? Song?.Artist ?? subtitle : subtitle;
+    public string Cover => UsesSongDisplay ? Song?.Cover ?? cover : cover;
     public string SongId => Song?.Id ?? "";
     public bool HasCover => !string.IsNullOrWhiteSpace(Cover);
     internal bool NeedsOptionalRead =>
@@ -60,8 +156,8 @@ public sealed record MusicCatalogCard(string Id, string Title, string Subtitle, 
         internal set { if (isSelected == value) return; isSelected = value; PropertyChanged?.Invoke(this, new(nameof(IsSelected))); }
     }
     public bool HasLabel => Label.Length > 0;
-    public long? PlayCount { get => playCount; init => playCount = value; }
-    public string ContextText { get => contextText; init => contextText = value; }
+    public long? PlayCount => playCount;
+    public string ContextText => contextText;
     public bool HasPlayCount => PlayCount.HasValue;
     public bool HasCoverLabel => CoverLabel.Length > 0;
     public string PlayCountText => PlayCount is not { } count ? "" : count >= 100_000_000 ?
@@ -167,10 +263,57 @@ public sealed record MusicCatalogCard(string Id, string Title, string Subtitle, 
     public string Key => Platform + "/" + (StableKey.Length > 0 ? StableKey : Kind + "/" + Identity);
     public string ContentKey => Platform + "/" + Kind + "/" + Identity;
     private string Identity => MemberId.Length > 0 ? MemberId : ActionId.Length > 0 ? ActionId : Song?.Id ?? Id;
+    public bool Equals(MusicCatalogCard? other) => ReferenceEquals(this, other) || other is not null && (
+        Id, title, subtitle, cover, Kind, Platform,
+        Song, ActionId, PageCode, Available, ErrorCode, StableKey,
+        Action, Locator, MemberId, Preview, UpdateFrequency, Presentation,
+        DayOfMonth, Decoration, RequiresAccount, Display, Placement, DirectPlay,
+        PlaybackSource, RankText, SalesText, IsCloudFavorites, IsManagedPlaylist, Count,
+        Label, CoverRef, UsesSongDisplay, ChannelKind, contextText, playCount,
+        CoverLabel, initializedPreview, isSelected, isPreparing, PropertyChanged).Equals((
+        other.Id, other.title, other.subtitle, other.cover, other.Kind, other.Platform,
+        other.Song, other.ActionId, other.PageCode, other.Available, other.ErrorCode, other.StableKey,
+        other.Action, other.Locator, other.MemberId, other.Preview, other.UpdateFrequency, other.Presentation,
+        other.DayOfMonth, other.Decoration, other.RequiresAccount, other.Display, other.Placement, other.DirectPlay,
+        other.PlaybackSource, other.RankText, other.SalesText, other.IsCloudFavorites, other.IsManagedPlaylist, other.Count,
+        other.Label, other.CoverRef, other.UsesSongDisplay, other.ChannelKind, other.contextText, other.playCount,
+        other.CoverLabel, other.initializedPreview, other.isSelected, other.isPreparing, other.PropertyChanged));
+    public override bool Equals(object? obj) => obj is MusicCatalogCard other && Equals(other);
+    public override int GetHashCode() => (
+        Id, title, subtitle, cover, Kind, Platform,
+        Song, ActionId, PageCode, Available, ErrorCode, StableKey,
+        Action, Locator, MemberId, Preview, UpdateFrequency, Presentation,
+        DayOfMonth, Decoration, RequiresAccount, Display, Placement, DirectPlay,
+        PlaybackSource, RankText, SalesText, IsCloudFavorites, IsManagedPlaylist, Count,
+        Label, CoverRef, UsesSongDisplay, ChannelKind, contextText, playCount,
+        CoverLabel, initializedPreview, isSelected, isPreparing, PropertyChanged).GetHashCode();
+    public static bool operator ==(MusicCatalogCard? left, MusicCatalogCard? right) => Equals(left, right);
+    public static bool operator !=(MusicCatalogCard? left, MusicCatalogCard? right) => !Equals(left, right);
+    internal MusicCatalogCard WithKind(string kind)
+    {
+        var copy = new MusicCatalogCard(Id, title, subtitle, cover, kind, Platform, Song, ActionId, PageCode,
+            Available, ErrorCode, StableKey, Action, Locator, MemberId, Preview, UpdateFrequency, Presentation,
+            DayOfMonth, Decoration, RequiresAccount, Display, Placement, DirectPlay, PlaybackSource, RankText,
+            SalesText, IsCloudFavorites, IsManagedPlaylist, Count, Label, CoverRef, UsesSongDisplay, ChannelKind,
+            contextText, playCount, CoverLabel);
+        copy.initializedPreview = initializedPreview;
+        copy.isSelected = isSelected;
+        copy.isPreparing = isPreparing;
+        copy.PropertyChanged = PropertyChanged;
+        return copy;
+    }
 }
-public sealed record MusicCatalogCoverReference(string Kind, string Id);
+public sealed record MusicCatalogCoverReference(string Kind, string Id)
+{
+    public string Kind { get; } = Kind;
+    public string Id { get; } = Id;
+}
 public sealed record MusicCatalogTab(string Id, string Title, IReadOnlyList<MusicCatalogCard> Items) : INotifyPropertyChanged
 {
+    public string Id { get; } = Id;
+    public string Title { get; } = Title;
+    public IReadOnlyList<MusicCatalogCard> Items { get; } = Items;
+
     private bool selected;
     public bool Selected => selected;
     public string ItemStatus => selected ? "已选中" : "";
@@ -198,11 +341,20 @@ public sealed record MusicCatalogSection(string Title, IReadOnlyList<MusicCatalo
     string Id = "", string Type = "", MusicCatalogCard? Action = null, string Layout = "",
     bool IsLoading = false, IReadOnlyList<MusicCatalogTab>? Tabs = null, string SelectedTab = "", string ErrorCode = "") : INotifyPropertyChanged
 {
+    public string Title { get; } = Title;
+    public string Id { get; } = Id;
+    public string Type { get; } = Type;
+    public MusicCatalogCard? Action { get; } = Action;
+    public string Layout { get; } = Layout;
+    public bool IsLoading { get; } = IsLoading;
+    public IReadOnlyList<MusicCatalogTab>? Tabs { get; } = Tabs;
+    public string ErrorCode { get; } = ErrorCode;
+
     public event PropertyChangedEventHandler? PropertyChanged;
     private IReadOnlyList<MusicCatalogCard> items = Items;
     private string selectedTab = SelectedTab;
-    public IReadOnlyList<MusicCatalogCard> Items { get => items; init => items = value; }
-    public string SelectedTab { get => selectedTab; init => selectedTab = value; }
+    public IReadOnlyList<MusicCatalogCard> Items => items;
+    public string SelectedTab => selectedTab;
     public bool HasTabs => Tabs is { Count: > 0 };
     internal void SyncTabSelection()
     {
@@ -242,11 +394,15 @@ public sealed record MusicCatalogSection(string Title, IReadOnlyList<MusicCatalo
     public bool IsPlaylistSection => Layout is "playlist-rail" or "playlist-grid";
     public bool IsGridSection => Layout is "playlist-grid" or "channel-grid";
     public bool IsArtistUpdatesSection => Layout == "artist-updates";
-    public MusicCatalogSection DisplayableCards(bool includeAccountEntries = true) => this with
-    {
-        Items = Items.Where(item => item.Display && (includeAccountEntries || !item.RequiresAccount)).ToArray(),
-        Action = Action is { } action && (!action.Display || !includeAccountEntries && action.RequiresAccount) ? null : Action
-    };
+    internal MusicCatalogSection WithItems(IReadOnlyList<MusicCatalogCard> items,
+        IReadOnlyList<MusicCatalogTab>? tabs, string selectedTab, MusicCatalogCard? action, double horizontalOffset) =>
+        new(Title, items, Id, Type, action, Layout, IsLoading, tabs, selectedTab, ErrorCode) { HorizontalOffset = horizontalOffset };
+    public MusicCatalogSection DisplayableCards(bool includeAccountEntries = true) => WithItems(
+        Items.Where(item => item.Display && (includeAccountEntries || !item.RequiresAccount)).ToArray(),
+        Tabs?.Select(tab => new MusicCatalogTab(tab.Id, tab.Title,
+            tab.Items.Where(item => item.Display && (includeAccountEntries || !item.RequiresAccount)).ToArray())).ToArray(),
+        SelectedTab, Action is { } action && (!action.Display || !includeAccountEntries && action.RequiresAccount) ? null : Action,
+        HorizontalOffset);
 }
 
 // Provider DTOs are not generic resources. Domain songId and upstream action ID

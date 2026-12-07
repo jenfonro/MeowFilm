@@ -21,11 +21,14 @@ namespace MeowFilm.Desktop;
 public sealed class SeekBar : Slider
 {
     private const double UpperEnvelope = 43;
+    private const double HoverShadeHeight = 40;
     private const double DriftRecalibrateThresholdSeconds = 0.25;
 
     [ThreadStatic] private static SolidColorBrush? defaultPlayedBrush, defaultRailBrush, headStrokeBrush, previewForegroundBrush;
+    [ThreadStatic] private static SolidColorBrush? defaultDarkRailBrush;
     private static SolidColorBrush DefaultPlayedBrush => defaultPlayedBrush ??= DesktopVisual.Brush("#808080");
-    private static SolidColorBrush DefaultRailBrush => defaultRailBrush ??= DesktopVisual.Brush("#0D000000");
+    private static SolidColorBrush DefaultRailBrush => defaultRailBrush ??= DesktopVisual.Brush("#12000000");
+    private static SolidColorBrush DefaultDarkRailBrush => defaultDarkRailBrush ??= DesktopVisual.Brush("#24FFFFFF");
     private static SolidColorBrush DefaultHeadBrush => DesktopVisual.WhiteBrush;
     private static SolidColorBrush TransparentBrush => DesktopVisual.TransparentBrush;
     private static SolidColorBrush HeadStrokeBrush => headStrokeBrush ??= new(Color.FromArgb(51, 0, 0, 0));
@@ -63,7 +66,7 @@ public sealed class SeekBar : Slider
 
     private Canvas? surface;
     private readonly Rectangle rail = new() { Height = 2 }, cache = new() { Width = 0, Height = 2, Opacity = .28 },
-        played = new() { Height = 2 }, shade = new() { Height = 40 },
+        played = new() { Height = 2 }, shade = new() { Height = HoverShadeHeight },
         lowerHit = new() { Height = 16, Fill = TransparentBrush };
     private readonly Ellipse marker = new() { Width = 4, Height = 4 },
         head = new() { Width = 14, Height = 14, Stroke = HeadStrokeBrush, StrokeThickness = 1 };
@@ -294,6 +297,7 @@ public sealed class SeekBar : Slider
 
         if (Math.Abs(lastLayoutWidth - width) > 0.1 || Math.Abs(lastLayoutHeight - height) > 0.1 || lastRailAtTop != RailAtTop)
         {
+            if (lastRailAtTop != RailAtTop) cachedShadeBrush = null;
             lastLayoutWidth = width;
             lastLayoutHeight = height;
             lastRailAtTop = RailAtTop;
@@ -304,7 +308,7 @@ public sealed class SeekBar : Slider
             rail.Width = width;
             played.Width = width;
             Canvas.SetTop(lowerHit, origin);
-            Canvas.SetTop(shade, origin);
+            Canvas.SetTop(shade, RailAtTop ? origin - HoverShadeHeight : origin);
             Canvas.SetTop(rail, origin + 1);
             Canvas.SetTop(cache, origin + 1);
             Canvas.SetTop(played, origin + 1);
@@ -319,7 +323,7 @@ public sealed class SeekBar : Slider
             : PlayedBrush ?? DefaultPlayedBrush;
         var trackBrush = highContrast
             ? DesktopVisual.Resource(this, "SystemControlForegroundBaseLowBrush") as Brush ?? DefaultRailBrush
-            : RailBrush ?? DefaultRailBrush;
+            : RailBrush ?? (ActualTheme == ElementTheme.Dark ? DefaultDarkRailBrush : DefaultRailBrush);
         var thumbBrush = highContrast ? activeBrush : DefaultHeadBrush;
 
         if (!ReferenceEquals(rail.Fill, trackBrush)) rail.Fill = trackBrush;
@@ -338,8 +342,8 @@ public sealed class SeekBar : Slider
                 EndPoint = new Point(0, 1),
                 GradientStops =
                 {
-                    new GradientStop { Color = Color.FromArgb(36, shadeTone.R, shadeTone.G, shadeTone.B), Offset = 0 },
-                    new GradientStop { Color = Color.FromArgb(0, shadeTone.R, shadeTone.G, shadeTone.B), Offset = 1 }
+                    new GradientStop { Color = Color.FromArgb(RailAtTop ? (byte)0 : (byte)36, shadeTone.R, shadeTone.G, shadeTone.B), Offset = 0 },
+                    new GradientStop { Color = Color.FromArgb(RailAtTop ? (byte)36 : (byte)0, shadeTone.R, shadeTone.G, shadeTone.B), Offset = 1 }
                 }
             };
         }
@@ -448,7 +452,7 @@ public sealed class SeekBar : Slider
 
     private void RefreshHover(bool expanded, bool showHead, bool showShade)
     {
-        float targetScaleY = expanded ? 2f : 1f;
+        float targetScaleY = expanded ? 4f : 1f;
         float targetHead = showHead ? 1f : 0f;
         float targetShade = showShade ? 1f : 0f;
         if (hoverExpanded == expanded && hoverShade == showShade &&

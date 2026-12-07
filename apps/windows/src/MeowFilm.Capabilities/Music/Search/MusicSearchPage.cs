@@ -36,7 +36,6 @@ public sealed record MusicSearchObservation(
     int Limit,
     long CheckedAt,
     long Order,
-    long Generation,
     bool Cached,
     string Error,
     MusicSongRecord[] Songs);

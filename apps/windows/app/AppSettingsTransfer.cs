@@ -150,10 +150,12 @@ internal sealed class AppSettingsTransfer(
         await closePreferences.LoadAsync();
         await mediaControls.LoadAsync();
 
-        var musicAppearance = await music.Application.Library.GetAppearanceAsync(ct);
-        var catalogSource = await music.Application.Library.GetCatalogSourceAsync(ct);
-        var deviceSettings = await music.Application.Library.GetDeviceSettingsAsync(ct);
-        var desktopLyrics = await music.Application.Library.GetDesktopLyricsAsync(ct);
+        var musicAppearance = await music.Preferences.GetAppearanceAsync(ct);
+        var catalogSource = await music.Preferences.GetCatalogSourceAsync(ct);
+        var deviceSettings = await music.Preferences.GetDeviceSettingsAsync(ct);
+        var desktopLyrics = await music.Preferences.GetDesktopLyricsAsync(ct);
+        var onlineSettings = await music.Preferences.GetOnlineSettingsAsync(ct);
+        var exclusions = await music.Exclusions.ExportAsync(ct);
         var playbackVolumes = await ReadPlaybackVolumesAsync(deviceSettings.Volume, ct);
 
         var tmdb = await film.Metadata.GetSettingsAsync(ct);
@@ -164,13 +166,13 @@ internal sealed class AppSettingsTransfer(
         var (catSettings, videoSources) = await film.Sources.ExportSettingsAsync(ct);
         var panAccounts = await film.ExportPanAccountsAsync(ct);
 
-        var musicAccounts = await music.ExportOfflineAccountsAsync(ct);
+        var musicAccounts = await music.Application.Accounts.ExportEntriesAsync(ct);
         int playbackMode = music.Playback.Mode;
-        var qualityPolicy = (await music.Application.Library.GetQualityPolicyAsync(ct)).Settings;
-        var officialSources = await music.Application.Library.GetOfficialSourcesAsync(ct);
-        var metadataPolicy = await music.Application.Library.GetMetadataPolicyAsync(ct);
-        var searchPolicy = await music.Application.Library.GetSearchPolicyAsync(null, ct);
-        var feedbackSettings = await music.Application.Feedback.ReadSettingsAsync(refresh: true, ct);
+        var qualityPolicy = (await music.Preferences.GetQualityPolicyAsync(ct)).Settings;
+        var officialSources = await music.Preferences.GetOfficialSourcesAsync(ct);
+        var metadataPolicy = await music.Preferences.GetMetadataPolicyAsync(ct);
+        var searchPolicy = await music.Preferences.GetSearchPolicyAsync(null, ct);
+        var feedbackSettings = await music.Preferences.GetFeedbackSettingsAsync(ct);
         var syncState = await music.Application.LibrarySync.GetStateAsync(ct);
         var musicScripts = await ExportMusicNetworkScriptsAsync(ct);
 
@@ -298,20 +300,7 @@ internal sealed class AppSettingsTransfer(
             if (creds.Count > 0) panAccountsObj[acc.Provider] = creds;
         }
 
-        var musicAccountsObj = new JsonObject();
-        foreach (var acc in musicAccounts)
-        {
-            var credsObj = new JsonObject();
-            foreach (var (k, v) in acc.Credentials) credsObj[k] = v;
-            musicAccountsObj[acc.Platform] = new JsonObject
-            {
-                ["userId"] = acc.UserId,
-                ["displayName"] = acc.DisplayName,
-                ["avatar"] = acc.Avatar,
-                ["cookie"] = acc.Cookie,
-                ["credentials"] = credsObj
-            };
-        }
+        var musicAccountsObj = MusicAccountTransfer.Encode(musicAccounts);
 
         var musicSyncObj = new JsonObject();
         if (syncState.Platforms is not null)
@@ -499,6 +488,13 @@ internal sealed class AppSettingsTransfer(
                 {
                     ["enabled"] = ToJsonArray(feedbackSettings.Enabled)
                 },
+                ["online"] = new JsonObject { ["lyricsEnabled"] = onlineSettings.LyricsEnabled },
+                ["sourceExclusions"] = new JsonArray(exclusions.Select(item => (JsonNode)new JsonObject
+                {
+                    ["songId"] = item.SongId, ["provider"] = item.Provider, ["platform"] = item.Platform,
+                    ["providerName"] = item.ProviderName, ["title"] = item.Title, ["artist"] = item.Artist,
+                    ["sourceKey"] = item.SourceKey, ["excludedAtMs"] = item.ExcludedAtMs
+                }).ToArray()),
                 ["sync"] = musicSyncObj,
                 ["scripts"] = musicScripts
             },
@@ -658,7 +654,7 @@ internal sealed class AppSettingsTransfer(
     {
         try
         {
-            var current = await music.Application.Library.GetDesktopLyricsAsync(ct);
+            var current = await music.Preferences.GetDesktopLyricsAsync(ct);
             string layout = TryGetString(block, "layout", out var l) && l is "single" or "double" ? l : current.Layout;
             string normal = TryGetString(block, "normalColor", out var nc) && AppearanceColors.TryParse(nc, out var pnc)
                 ? AppearanceColors.Hex(pnc) : current.NormalColor;
@@ -684,7 +680,7 @@ internal sealed class AppSettingsTransfer(
                     includeGeometry = true;
                 }
             }
-            await music.Application.Library.SaveDesktopLyricsAsync(current.Revision, layout, normal, highlight, geom, includeGeometry, ct);
+            await music.Preferences.SaveDesktopLyricsAsync(current.Revision, layout, normal, highlight, geom, includeGeometry, ct);
         }
         catch { }
     }
@@ -697,14 +693,14 @@ internal sealed class AppSettingsTransfer(
         {
             try
             {
-                var current = await music.Application.Library.GetAppearanceAsync(ct);
+                var current = await music.Preferences.GetAppearanceAsync(ct);
                 string pv = TryGetString(appEl, "playlistView", out var pvStr) && pvStr is "grid" or "list" ? pvStr : current.PlaylistView;
                 string pt = TryGetString(appEl, "playerTheme", out var ptStr) && ptStr == "starlight" ? ptStr : current.PlayerTheme;
                 string cm = TryGetString(appEl, "colorMode", out var cmStr) && cmStr is "song" or "fixed" ? cmStr : current.ColorMode;
                 string cp = current.ColorPalette;
                 if (TryGetString(appEl, "colorPalette", out var cpStr) && MusicAppearancePalette.IsValid(cpStr))
                     cp = AppearanceColors.TryParse(cpStr, out var c) ? AppearanceColors.Hex(c) : cpStr;
-                await music.Application.Library.SaveAppearanceAsync(current.Revision, pv, pt, cm, cp, ct);
+                await music.Preferences.SaveAppearanceAsync(current.Revision, pv, pt, cm, cp, ct);
                 musicTouched = true;
             }
             catch { }
@@ -714,9 +710,9 @@ internal sealed class AppSettingsTransfer(
         {
             try
             {
-                var current = await music.Application.Library.GetCatalogSourceAsync(ct);
+                var current = await music.Preferences.GetCatalogSourceAsync(ct);
                 if (current.Platform != catPlat)
-                    await music.Application.Library.SaveCatalogSourceAsync(current.Revision, catPlat, ct);
+                    await music.Preferences.SaveCatalogSourceAsync(current.Revision, catPlat, ct);
                 musicTouched = true;
             }
             catch { }
@@ -728,9 +724,9 @@ internal sealed class AppSettingsTransfer(
             {
                 try
                 {
-                    var current = await music.Application.Library.GetDeviceSettingsAsync(ct);
+                    var current = await music.Preferences.GetDeviceSettingsAsync(ct);
                     int pct = Math.Clamp((int)Math.Round(mv * 100.0, MidpointRounding.AwayFromZero), 0, 100);
-                    await music.Application.Library.SaveDeviceSettingsAsync(current.Revision, pct, ct);
+                    await music.Preferences.SaveDeviceSettingsAsync(current.Revision, pct, ct);
                     musicTouched = true;
                 }
                 catch { }
@@ -984,27 +980,22 @@ internal sealed class AppSettingsTransfer(
 
     private async Task ApplyMusicBlockAsync(JsonElement block, CancellationToken ct)
     {
-        if (TryGetObject(block, "accounts", out var accountsEl))
+        if (TryGetArray(block, "accounts", out var accountsEl))
+            await music.Application.Accounts.ImportOfflineEntriesAsync(accountsEl, ct);
+
+        if (TryGetObject(block, "online", out var onlineEl) && TryGetBool(onlineEl, "lyricsEnabled", out bool lyricsEnabled))
         {
-            var targets = new Dictionary<string, MusicOfflineAccountRecord?>(StringComparer.Ordinal);
-            foreach (string plat in MusicThreePlatforms)
-            {
-                if (!TryGetObject(accountsEl, plat, out var item))
-                {
-                    targets[plat] = null;
-                    continue;
-                }
-                TryGetString(item, "userId", out var uid);
-                TryGetString(item, "displayName", out var dname);
-                TryGetString(item, "avatar", out var avatar);
-                TryGetString(item, "cookie", out var cookie);
-                var creds = ReadStringDict(item, "credentials");
-                if (creds.Count == 0 && string.IsNullOrWhiteSpace(cookie))
-                    targets[plat] = null;
-                else
-                    targets[plat] = new MusicOfflineAccountRecord(plat, uid ?? "", dname ?? "", avatar, cookie ?? "", creds);
-            }
-            try { await music.ReplaceOfflineAccountsAsync(targets, ct); } catch { }
+            var current = await music.Preferences.GetOnlineSettingsAsync(ct);
+            await music.Preferences.SaveOnlineSettingsAsync(current.Revision, lyricsEnabled, ct);
+        }
+        if (TryGetArray(block, "sourceExclusions", out var exclusionsEl))
+        {
+            var exclusions = exclusionsEl.EnumerateArray().Select((item, index) => new MusicSourceExclusionRecord(
+                Guid.NewGuid().ToString("D"), index, item.GetProperty("songId").GetString()!, item.GetProperty("provider").GetString()!,
+                item.GetProperty("platform").GetString()!, item.GetProperty("providerName").GetString()!,
+                item.GetProperty("title").GetString()!, item.GetProperty("artist").GetString()!, item.GetProperty("excludedAtMs").GetInt64(),
+                item.TryGetProperty("sourceKey", out var key) && key.ValueKind == JsonValueKind.String ? key.GetString() : null)).ToArray();
+            await music.Exclusions.ImportAsync(exclusions, ct);
         }
 
         if (TryGetObject(block, "playback", out var pbEl))
@@ -1027,7 +1018,7 @@ internal sealed class AppSettingsTransfer(
             {
                 try
                 {
-                    var current = (await music.Application.Library.GetQualityPolicyAsync(ct)).Settings;
+                    var current = (await music.Preferences.GetQualityPolicyAsync(ct)).Settings;
                     string req = TryGetString(pbEl, "qualityRequest", out var qr) && MusicQualityRequests.Contains(qr, StringComparer.Ordinal)
                         ? qr : current.Request;
                     string[] qOrder = NormalizeOrderedSubset(
@@ -1042,7 +1033,7 @@ internal sealed class AppSettingsTransfer(
                     string[] sEnabled = NormalizeOrderedSubset(
                         TryGetStringArray(pbEl, "spatialEnabled", out var se) ? se : current.SpatialEnabled,
                         sOrder, appendMissing: false);
-                    await music.Application.Library.SaveQualityPolicyAsync(current.Revision, req, qOrder, qEnabled, sOrder, sEnabled, ct);
+                    await music.Preferences.SaveQualityPolicyAsync(current.Revision, req, qOrder, qEnabled, sOrder, sEnabled, ct);
                 }
                 catch { }
             }
@@ -1051,9 +1042,9 @@ internal sealed class AppSettingsTransfer(
             {
                 try
                 {
-                    var current = await music.Application.Library.GetOfficialSourcesAsync(ct);
+                    var current = await music.Preferences.GetOfficialSourcesAsync(ct);
                     string[] enabled = NormalizeOrderedSubset(offEn, MusicThreePlatforms, appendMissing: false);
-                    await music.Application.Library.SaveOfficialSourcesAsync(current.Revision, enabled, ct);
+                    await music.Preferences.SaveOfficialSourcesAsync(current.Revision, enabled, ct);
                 }
                 catch { }
             }
@@ -1062,14 +1053,14 @@ internal sealed class AppSettingsTransfer(
             {
                 try
                 {
-                    var current = await music.Application.Library.GetMetadataPolicyAsync(ct);
+                    var current = await music.Preferences.GetMetadataPolicyAsync(ct);
                     string[] mOrder = NormalizeOrderedSubset(
                         TryGetStringArray(pbEl, "metadataPlatforms", out var mp) ? mp : current.Platforms,
                         MusicFivePlatforms, appendMissing: true);
                     string[] mEnabled = NormalizeOrderedSubset(
                         TryGetStringArray(pbEl, "metadataEnabled", out var me) ? me : current.Enabled,
                         mOrder, appendMissing: false);
-                    await music.Application.Library.SaveMetadataPolicyAsync(current.Revision, mOrder, mEnabled, ct);
+                    await music.Preferences.SaveMetadataPolicyAsync(current.Revision, mOrder, mEnabled, ct);
                 }
                 catch { }
             }
@@ -1079,10 +1070,10 @@ internal sealed class AppSettingsTransfer(
         {
             try
             {
-                var current = await music.Application.Library.GetSearchPolicyAsync(null, ct);
+                var current = await music.Preferences.GetSearchPolicyAsync(null, ct);
                 var songs = TryGetObject(searchEl, "songs", out var sEl) ? ParseSearchKind(sEl, current.Songs) : current.Songs;
                 var playlists = TryGetObject(searchEl, "playlists", out var pEl) ? ParseSearchKind(pEl, current.Playlists) : current.Playlists;
-                await music.Application.Library.SaveSearchPolicyAsync(current.Revision, songs, playlists, ct);
+                await music.Preferences.SaveSearchPolicyAsync(current.Revision, songs, playlists, ct);
             }
             catch { }
         }
@@ -1091,9 +1082,9 @@ internal sealed class AppSettingsTransfer(
         {
             try
             {
-                var current = await music.Application.Feedback.ReadSettingsAsync(refresh: true, ct);
+                var current = await music.Preferences.GetFeedbackSettingsAsync(ct);
                 string[] enabled = NormalizeOrderedSubset(fbEnabled, MusicThreePlatforms, appendMissing: false);
-                await music.Application.Feedback.SaveSettingsAsync(current.Revision, enabled, ct);
+                await music.Preferences.SaveFeedbackSettingsAsync(current.Revision, enabled, ct);
             }
             catch { }
         }
@@ -1285,7 +1276,7 @@ internal sealed class AppSettingsTransfer(
             foreach (var existing in current.Items)
             {
                 ct.ThrowIfCancellationRequested();
-                try { await music.Application.Scripts.RemoveSourceAsync(existing.InstallationId, ct); } catch { }
+                try { await music.Application.Scripts.RemoveAsync(existing.InstallationId, ct); } catch { }
             }
         }
         catch { return; }
@@ -1303,15 +1294,15 @@ internal sealed class AppSettingsTransfer(
             bool enabled = !TryGetBool(item, "enabled", out bool en) || en;
             try
             {
-                var downloaded = await music.Application.Scripts.DownloadSourceAsync(url, ct);
+                var downloaded = await music.Application.Scripts.DownloadAsync(url, ct);
                 string id = downloaded.Item.InstallationId;
                 if (desiredName is not null && desiredName != downloaded.Item.Name)
                 {
-                    try { await music.Application.Scripts.EditSourceAsync(id, name: desiredName, includeUrl: false, cancellationToken: ct); } catch { }
+                    try { await music.Application.Scripts.EditAsync(id, name: desiredName, includeUrl: false, cancellationToken: ct); } catch { }
                 }
                 if (enabled != downloaded.Item.Enabled)
                 {
-                    try { await music.Application.Scripts.SetSourceEnabledAsync(id, enabled: enabled, cancellationToken: ct); } catch { }
+                    try { await music.Application.Scripts.SetEnabledAsync(id, enabled: enabled, cancellationToken: ct); } catch { }
                 }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }

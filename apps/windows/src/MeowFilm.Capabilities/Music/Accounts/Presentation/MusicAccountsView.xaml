@@ -45,19 +45,19 @@
  </UserControl.Resources>
  <Grid x:Name="Root">
   <StackPanel>
-   <ScrollViewer x:Name="AccountTableScroll" Style="{StaticResource MeowFilm.OverlayScrollViewer}" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
-                 IsTabStop="False" SizeChanged="AccountTableScroll_SizeChanged"
+   <ScrollViewer x:Name="AccountTableScroll" Style="{StaticResource MeowFilm.OverlayScrollViewer}" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Disabled"
+                 IsTabStop="False"
                  AutomationProperties.Name="平台账号表">
-    <Grid x:Name="AccountTable" MinWidth="640">
+    <Grid x:Name="AccountTable">
      <Grid.RowDefinitions><RowDefinition Height="30"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
      <Grid x:Name="AccountTableHeader" Margin="7,0">
       <Grid.ColumnDefinitions>
-       <ColumnDefinition Width="196"/><ColumnDefinition Width="8"/>
+       <ColumnDefinition Width="1.2*"/><ColumnDefinition Width="8"/>
        <ColumnDefinition Width="*"/><ColumnDefinition Width="8"/>
-       <ColumnDefinition Width="112"/><ColumnDefinition Width="8"/>
-       <ColumnDefinition Width="112"/><ColumnDefinition Width="8"/>
-       <ColumnDefinition Width="112"/><ColumnDefinition Width="8"/>
-       <ColumnDefinition Width="146"/>
+       <ColumnDefinition Width="72"/><ColumnDefinition Width="8"/>
+       <ColumnDefinition Width="72"/><ColumnDefinition Width="8"/>
+       <ColumnDefinition Width="72"/><ColumnDefinition Width="8"/>
+       <ColumnDefinition Width="Auto"/>
       </Grid.ColumnDefinitions>
       <TextBlock Text="平台" Style="{StaticResource Account.Header}"/>
       <TextBlock Grid.Column="2" Text="账号" Style="{StaticResource Account.Header}"/>
@@ -71,14 +71,14 @@
                     ItemsSource="{x:Bind AccountTableRows}">
        <ItemsControl.ItemTemplate><DataTemplate x:DataType="local:MusicAccountTableRow">
         <Border x:Name="AccountTableRow" Style="{StaticResource Account.Row}">
-         <Grid x:Name="AccountCells" Loaded="AccountCells_Loaded">
+         <Grid x:Name="AccountCells">
           <Grid.ColumnDefinitions>
-           <ColumnDefinition Width="196"/><ColumnDefinition Width="8"/>
+           <ColumnDefinition Width="1.2*"/><ColumnDefinition Width="8"/>
            <ColumnDefinition Width="*"/><ColumnDefinition Width="8"/>
-           <ColumnDefinition Width="112"/><ColumnDefinition Width="8"/>
-           <ColumnDefinition Width="112"/><ColumnDefinition Width="8"/>
-           <ColumnDefinition Width="112"/><ColumnDefinition Width="8"/>
-           <ColumnDefinition Width="146"/>
+           <ColumnDefinition Width="72"/><ColumnDefinition Width="8"/>
+           <ColumnDefinition Width="72"/><ColumnDefinition Width="8"/>
+           <ColumnDefinition Width="72"/><ColumnDefinition Width="8"/>
+           <ColumnDefinition Width="Auto"/>
           </Grid.ColumnDefinitions>
           <Grid VerticalAlignment="Center">
            <Grid.ColumnDefinitions><ColumnDefinition Width="26"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
@@ -143,64 +143,5 @@
            AutomationProperties.Name="重置同步账号"/>
   </StackPanel>
 
-  <Grid x:Name="ModalStash" Visibility="Collapsed">
-   <local:AccountLoginSurface x:Name="LoginSurface"
-           Style="{StaticResource Account.LoginSurface}" CloseRequested="CloseLogin_Click">
-    <Grid>
-     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-     <Border Background="{ThemeResource Settings.Brush.Active}" CornerRadius="6" Margin="0,0,0,16" Padding="2">
-      <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
-       <RadioButton x:Name="QrModeButton" GroupName="MusicLoginMode" Content="二维码登录" Click="QrMode_Click"
-               Style="{StaticResource Login.Segment}"/>
-       <RadioButton Grid.Column="1" x:Name="SmsModeButton" GroupName="MusicLoginMode" Content="验证码登录" Click="SmsMode_Click"
-               Style="{StaticResource Login.Segment}" IsEnabled="{x:Bind Accounts.ShowAccountSms,Mode=OneWay,FallbackValue=False}"/>
-      </Grid>
-     </Border>
-     <Grid Grid.Row="1">
-      <StackPanel x:Name="QrPanel" HorizontalAlignment="Center">
-       <Border Style="{StaticResource Account.QrFrame}">
-        <Image x:Name="AccountQrImage" Source="{x:Bind Accounts.AccountQrImage,Mode=OneWay}" Stretch="Uniform"
-               AutomationProperties.Name="{x:Bind Accounts.AccountQrAccessibleName,Mode=OneWay,TargetNullValue=''}"/>
-       </Border>
-       <Button Content="刷新二维码" Click="RefreshQr_Click" HorizontalAlignment="Center" Margin="0,14,0,0"
-               Style="{StaticResource Settings.QuietButton}" IsEnabled="{x:Bind Accounts.CanBeginAccountQr,Mode=OneWay,FallbackValue=False}"/>
-       <TextBlock Text="{x:Bind Accounts.AccountStatus,Mode=OneWay,TargetNullValue=''}" Style="{StaticResource Settings.Subtitle}"
-                  HorizontalAlignment="Center" Margin="0,8,0,0" FontSize="{StaticResource MeowFilm.Font.Size.Compact}"/>
-       <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,14,0,0">
-        <Button x:Name="SaveQrButton" Content="保存二维码" Click="SaveQr_Click" Style="{StaticResource Settings.Button}" IsEnabled="{x:Bind Accounts.CanSaveAccountQr,Mode=OneWay,FallbackValue=False}"/>
-       </StackPanel>
-      </StackPanel>
-      <StackPanel x:Name="SmsPanel" Visibility="Collapsed" VerticalAlignment="Center">
-       <Border CornerRadius="6" BorderBrush="{ThemeResource MeowFilm.Brush.Border}"
-               BorderThickness="1" Height="40" Margin="0,0,0,12">
-        <Grid>
-         <Grid.ColumnDefinitions><ColumnDefinition Width="64"/><ColumnDefinition Width="1"/><ColumnDefinition/></Grid.ColumnDefinitions>
-         <TextBlock Text="+86" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-         <Border Grid.Column="1" Background="{ThemeResource MeowFilm.Brush.Border}" Margin="0,8"/>
-         <TextBox x:Name="SmsPhoneInput" Grid.Column="2" BorderThickness="0" Background="Transparent"
-                  MinHeight="0" Padding="12,6" MaxLength="15" AutomationProperties.Name="手机号"/>
-        </Grid>
-       </Border>
-       <Border CornerRadius="6" BorderBrush="{ThemeResource MeowFilm.Brush.Border}"
-               BorderThickness="1" Height="40" Margin="0,0,0,16">
-        <Grid>
-         <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="1"/><ColumnDefinition Width="104"/></Grid.ColumnDefinitions>
-         <PasswordBox x:Name="SmsCodeInput" BorderThickness="0" Background="Transparent"
-                      Padding="12,6" MaxLength="8" VerticalContentAlignment="Center"
-                      AutomationProperties.Name="验证码"/>
-         <Border Grid.Column="1" Background="{ThemeResource MeowFilm.Brush.Border}" Margin="0,8"/>
-         <Button x:Name="SmsSendButton" Grid.Column="2" Content="{x:Bind Accounts.AccountSmsSendText,Mode=OneWay,TargetNullValue=''}" Click="SmsSend_Click"
-                 Style="{StaticResource Settings.QuietButton}" IsEnabled="{x:Bind Accounts.CanSendAccountSms,Mode=OneWay,FallbackValue=False}"/>
-        </Grid>
-       </Border>
-       <Button x:Name="SmsLoginButton" Content="登录" Click="SmsLogin_Click"
-               Style="{StaticResource Settings.PrimaryButton}" IsEnabled="{x:Bind Accounts.CanLoginAccountSms,Mode=OneWay,FallbackValue=False}"/>
-       <TextBlock Text="{x:Bind Accounts.AccountStatus,Mode=OneWay,TargetNullValue=''}" Style="{StaticResource Settings.Subtitle}"
-                  HorizontalAlignment="Center" Margin="0,12,0,0" FontSize="{StaticResource MeowFilm.Font.Size.Compact}"/>
-      </StackPanel>
-     </Grid>
-    </Grid>
-   </local:AccountLoginSurface>
-  </Grid>
  </Grid>
 </UserControl>

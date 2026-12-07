@@ -64,6 +64,9 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
     {
         this.page = page;
         InitializeComponent();
+        var musicResults = new MusicSearchResultsView(page.Music.Search, page.Music.Library);
+        MeowFilm.Desktop.Artwork.ArtworkScope.SetLoader(musicResults, page.Music.ArtworkLoader);
+        MusicHost.Content = musicResults;
         MeowFilm.Desktop.Artwork.ArtworkItemsScope.SetItemKeySelector(FilmItems, item => ((FilmSearchCardItem)item).Id);
         MeowFilm.Desktop.Artwork.ArtworkItemsScope.SetItemResourcesSelector(FilmItems,
             item => FilmPlaybackPoster.ArtworkResources(((FilmSearchCardItem)item).Poster, ((FilmSearchCardItem)item).Id));
@@ -147,12 +150,8 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
     {
         bool film = page.SelectedTab == "film";
         bool novel = page.SelectedTab == "novel";
-        if (film || novel) MusicHost.Content = null;
-        else if (!ReferenceEquals(MusicHost.Content, page.Music.View))
-        {
-            page.Music.Presentation.Page.ProjectSearchResults(true);
-            MusicHost.Content = page.Music.View;
-        }
+        if (film || novel) page.Music.Search.Deactivate();
+        else page.Music.Search.Activate();
         MusicHost.Visibility = film || novel ? Visibility.Collapsed : Visibility.Visible;
         FilmBody.Visibility = film ? Visibility.Visible : Visibility.Collapsed;
         FilmTools.Visibility = FilmBody.Visibility;
@@ -228,12 +227,6 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
 
     private void NovelMore_Click(object sender, RoutedEventArgs e) => _ = page.LoadMoreNovelAsync();
     private void NovelCancel_Click(object sender, RoutedEventArgs e) => page.Novel?.Search.Cancel();
-
-    internal void ReleaseMusic()
-    {
-        MusicHost.Content = null;
-        page.Music.Presentation.Page.ProjectSearchResults(false);
-    }
 
     private async void Tab_Click(object sender, RoutedEventArgs e)
     {

@@ -1,11 +1,11 @@
 #include "storage-lock.h"
-#include <chrono>
 #include <memory>
 #include <string>
-#include <thread>
 #ifdef _WIN32
 #include <windows.h>
 #else
+#include <chrono>
+#include <thread>
 #include <cerrno>
 #include <fcntl.h>
 #include <sys/file.h>
@@ -66,17 +66,45 @@ napi_value Acquire(napi_env env, napi_callback_info info) {
   }
 #endif
   auto lock = std::make_unique<StorageLock>();
+#ifdef _WIN32
+  lock->handle = CreateFileW(reinterpret_cast<const wchar_t*>(path.c_str()),
+    GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+    nullptr, OPEN_ALWAYS, FILE_FLAG_OVERLAPPED, nullptr);
+  if (lock->handle == INVALID_HANDLE_VALUE) {
+    napi_throw_error(env, "STORAGE_IO", "STORAGE_IO"); return nullptr;
+  }
+  OVERLAPPED overlapped = {};
+  if (timeout > 0) {
+    overlapped.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!overlapped.hEvent) {
+      napi_throw_error(env, "STORAGE_IO", "STORAGE_IO"); return nullptr;
+    }
+  }
+  const DWORD flags = (exclusive ? LOCKFILE_EXCLUSIVE_LOCK : 0) |
+    (timeout == 0 ? LOCKFILE_FAIL_IMMEDIATELY : 0);
+  const char* failure = nullptr;
+  if (!LockFileEx(lock->handle, flags, 0, 1, 0, &overlapped)) {
+    const DWORD error = GetLastError();
+    if (error == ERROR_IO_PENDING) {
+      const DWORD result = timeout > 0 ? WaitForSingleObject(overlapped.hEvent, static_cast<DWORD>(timeout)) : WAIT_TIMEOUT;
+      DWORD transferred = 0;
+      if (result == WAIT_OBJECT_0) {
+        if (!GetOverlappedResult(lock->handle, &overlapped, &transferred, FALSE)) failure = "STORAGE_IO";
+      } else {
+        CancelIoEx(lock->handle, &overlapped);
+        GetOverlappedResult(lock->handle, &overlapped, &transferred, TRUE);
+        failure = result == WAIT_TIMEOUT ? "STORAGE_BUSY" : "STORAGE_IO";
+      }
+    } else failure = error == ERROR_LOCK_VIOLATION ? "STORAGE_BUSY" : "STORAGE_IO";
+  }
+  if (overlapped.hEvent) CloseHandle(overlapped.hEvent);
+  if (failure) {
+    napi_throw_error(env, failure, failure); return nullptr;
+  }
+#else
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout);
   const char* failure = "STORAGE_BUSY";
   for (;;) {
-#ifdef _WIN32
-    lock->handle = CreateFileW(reinterpret_cast<const wchar_t*>(path.c_str()),
-      exclusive ? GENERIC_READ | GENERIC_WRITE : GENERIC_READ, exclusive ? 0 : FILE_SHARE_READ,
-      nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (lock->handle != INVALID_HANDLE_VALUE) break;
-    if (GetLastError() != ERROR_SHARING_VIOLATION && GetLastError() != ERROR_LOCK_VIOLATION)
-      failure = "STORAGE_IO";
-#else
     lock->handle = open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
     if (lock->handle < 0) failure = "STORAGE_IO";
     else {
@@ -84,12 +112,12 @@ napi_value Acquire(napi_env env, napi_callback_info info) {
       if (errno != EWOULDBLOCK && errno != EAGAIN) failure = "STORAGE_IO";
       lock->Close();
     }
-#endif
     if (std::string(failure) != "STORAGE_BUSY" || std::chrono::steady_clock::now() >= deadline) {
       napi_throw_error(env, failure, failure); return nullptr;
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
   }
+#endif
   napi_value object, release;
   if (napi_create_object(env, &object) != napi_ok ||
       napi_create_function(env, "release", NAPI_AUTO_LENGTH, Release, nullptr, &release) != napi_ok ||

@@ -33,6 +33,7 @@ internal sealed class NativeBorderlessChildHost : IDisposable
 
     private readonly nint parentHwnd;
     private readonly Func<int, int, bool>? isClientTransparent;
+    private readonly Action<nint, uint>? mouseMessage;
     private readonly HashSet<nint> bridgeChildren = [];
     private readonly HashSet<nint> overlayChildren = [];
     private readonly char[] classNameBuffer = new char[256];
@@ -41,10 +42,11 @@ internal sealed class NativeBorderlessChildHost : IDisposable
     private readonly EnumWindowsProc enumCallback;
     private bool disposed;
 
-    public NativeBorderlessChildHost(nint parentHwnd, Func<int, int, bool>? isClientTransparent = null)
+    public NativeBorderlessChildHost(nint parentHwnd, Func<int, int, bool>? isClientTransparent = null, Action<nint, uint>? mouseMessage = null)
     {
         this.parentHwnd = parentHwnd;
         this.isClientTransparent = isClientTransparent;
+        this.mouseMessage = mouseMessage;
         bridgeCallback = ProcessBridgeMessage;
         overlayCallback = ProcessOverlayMessage;
         enumCallback = InspectChildWindow;
@@ -133,6 +135,7 @@ internal sealed class NativeBorderlessChildHost : IDisposable
             bridgeChildren.Remove(hwnd);
             return NativeWin32.DefSubclassProc(hwnd, message, wParam, lParam);
         }
+        if (!disposed && message is 0x0200 or 0x02A3) mouseMessage?.Invoke(hwnd, message);
         if (message == WmNcHitTest && !disposed && isClientTransparent is not null)
         {
             var pt = DecodeClientPoint(lParam);

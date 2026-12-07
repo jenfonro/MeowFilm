@@ -6,8 +6,22 @@ namespace MeowFilm.Capabilities;
 
 internal sealed partial class MusicDebugAdapter
 {
+    private object DescribeDesktopLyrics() => new
+    {
+        open = capability.DesktopLyrics.IsOpen, locked = capability.DesktopLyrics.Window?.IsLyricsLocked == true,
+        layout = capability.DesktopLyrics.DesktopLyricLayout, translation = capability.Lyrics.ShowLyricTranslation,
+        bounds = capability.DesktopLyrics.Window?.DescribeDebugBounds()
+    };
+    private async Task<object> ControlDesktopLyricsAsync(bool? open, bool? locked, string? layout, bool? translation)
+    {
+        if (open is { } requested && requested != capability.DesktopLyrics.IsOpen) await capability.DesktopLyrics.ToggleAsync();
+        if (locked is { } lockValue) capability.DesktopLyrics.Window?.SetLocked(lockValue);
+        if (layout is not null) await capability.DesktopLyrics.SetDesktopLyricLayoutAsync(layout);
+        if (translation is { } show && show != capability.Lyrics.ShowLyricTranslation) capability.Lyrics.ToggleLyricTranslation();
+        return DescribeDesktopLyrics();
+    }
     public object? GetDebugAuxiliaryWindowRoot(string window) => window.Trim().ToLowerInvariant() is "desktop-lyrics" or "desktop_lyrics" or "desktoplyrics"
-        ? capability.Lyrics.DebugDesktopLyricsWindowRoot : null;
+        ? capability.DesktopLyrics.Window?.LyricsSurface : null;
     public Task<object?> BuildDebugOverlayContentAsync(string target, int maxItems, bool includeRaw, CancellationToken cancellationToken)
     {
         var lyrics = capability.Lyrics;
@@ -30,8 +44,8 @@ internal sealed partial class MusicDebugAdapter
             {
                 target,
                 kind = "player",
-                loading = lyrics.CanCancelLyrics,
-                error = string.IsNullOrWhiteSpace(capability.RawStatus) ? null : capability.RawStatus,
+                loading = lyrics.IsLoadingLyrics,
+                error = (string?)null,
                 tabs = Array.Empty<object>(),
                 filters = Array.Empty<object>(),
                 sections = Array.Empty<object>(),
@@ -76,9 +90,7 @@ internal sealed partial class MusicDebugAdapter
                 target = "music.queue",
                 kind = "list",
                 loading = false,
-                error = string.IsNullOrWhiteSpace(queue.QueueSurfaceStatus)
-                    ? (string.IsNullOrWhiteSpace(capability.RawStatus) ? null : capability.RawStatus)
-                    : queue.QueueSurfaceStatus,
+                error = (string?)null,
                 tabs = Array.Empty<object>(),
                 filters = Array.Empty<object>(),
                 sections = Array.Empty<object>(),
@@ -191,7 +203,7 @@ internal sealed partial class MusicDebugAdapter
     {
         var normalized = window.Trim().ToLowerInvariant();
         if (normalized is "desktop-lyrics" or "desktop_lyrics" or "desktoplyrics")
-            return await capability.Lyrics.CaptureDesktopLyricsWindowPngAsync(cancellationToken);
+            return await DesktopWindowCapture.CaptureWindowHandlePngAsync(capability.DesktopLyrics.Window?.Handle ?? throw DebugApiException.InvalidState("Desktop lyrics is closed."), cancellationToken);
         return null;
     }
 
@@ -214,7 +226,7 @@ internal sealed partial class MusicDebugAdapter
                 int vol = GetInt(parameters, "volume") ?? GetInt(parameters, "value")
                     ?? throw DebugApiException.InvalidArgument("playback.volume requires integer 'volume'.");
                 capability.Playback.Volume = vol;
-                await capability.Settings.SaveVolumeAsync();
+                await capability.Playback.SaveVolumeAsync();
                 return BuildMusicPlayerSnapshot();
             }
             default:
@@ -328,9 +340,6 @@ internal sealed partial class MusicDebugAdapter
                 await queue.ChooseRecommendationAsync(picked);
                 return new { command, id = picked.Id, title = picked.Title, player = BuildMusicPlayerSnapshot() };
             }
-            case "recommendation.retry":
-                await queue.RetryRecommendationAsync();
-                return new { command, executed = true };
             default:
                 throw DebugApiException.InvalidArgument($"Unsupported queue action '{command}'.");
         }
@@ -377,7 +386,7 @@ internal sealed partial class MusicDebugAdapter
             case "打开桌面歌词":
             case "关闭桌面歌词":
                 await capability.ExecuteMediaShortcutAsync(MediaShortcutAction.ToggleDesktopLyrics);
-                return new { invoked = true, button = key, desktopLyrics = capability.Lyrics.DescribeDebugDesktopLyrics() };
+                return new { invoked = true, button = key, desktopLyrics = DescribeDesktopLyrics() };
             case "translation":
             case "lyrictranslationbutton":
             case "译文":
@@ -421,11 +430,6 @@ internal sealed partial class MusicDebugAdapter
             case "clear":
             case "清空":
                 await capability.Queue.ClearQueueSurfaceAsync();
-                return new { invoked = true, button = key };
-            case "retry_recommendation":
-            case "retryrecommendationbutton":
-            case "重试推荐":
-                await capability.Queue.RetryRecommendationAsync();
                 return new { invoked = true, button = key };
             case "close":
             case "播放队列":
@@ -473,7 +477,7 @@ internal sealed partial class MusicDebugAdapter
         string state = !playback.HasCurrent ? "stopped"
             : playback.IsBuffering ? "buffering"
             : playback.IsPlaying ? "playing"
-            : playback.LastPlaybackError is not null && !device.HasMedia ? "error"
+            : capability.LastPlaybackError is not null && !device.HasMedia ? "error"
             : "paused";
         return new
         {
@@ -494,7 +498,7 @@ internal sealed partial class MusicDebugAdapter
             positionSec = Math.Round(playback.Clock.PositionSeconds, 3),
             durationSec = Math.Round(playback.Clock.DurationSeconds, 3),
             cacheFraction = Math.Round(playback.Clock.PlaybackCacheFraction, 4),
-            bufferedSec = playback.OwnsCurrent ? Math.Round(playback.BufferedSeconds, 3) : (double?)null,
+            bufferedSec = playback.OwnsCurrent ? Math.Round(device.BufferedSeconds, 3) : (double?)null,
             underrunCount = playback.OwnsCurrent ? device.UnderrunCount : 0,
             deviceId = playback.OwnsCurrent ? device.ActiveDeviceId : null,
             volume = playback.Volume,
@@ -512,9 +516,9 @@ internal sealed partial class MusicDebugAdapter
             queueTotalText = queue.QueueSurfaceCountText,
             lyricLine = activeLyric,
             lyricCount = lyrics.Lyrics.Count,
-            desktopLyrics = lyrics.DescribeDebugDesktopLyrics(),
-            lastErrorCode = playback.LastPlaybackError,
-            lastError = string.IsNullOrWhiteSpace(capability.RawStatus) ? playback.LastPlaybackError : capability.RawStatus
+            desktopLyrics = DescribeDesktopLyrics(),
+            lastErrorCode = capability.LastPlaybackError,
+            lastError = capability.LastPlaybackError
         };
     }
 
@@ -540,7 +544,7 @@ internal sealed partial class MusicDebugAdapter
                 await capability.Playback.TogglePlaybackAsync();
                 return BuildMusicPlayerSnapshot();
             case "stop":
-                await capability.Playback.StopOwnedPlayback();
+                await capability.Playback.StopAsync();
                 return BuildMusicPlayerSnapshot();
             case "next":
                 await capability.Playback.StepAsync(true, "manual");
@@ -610,7 +614,7 @@ internal sealed partial class MusicDebugAdapter
                 var locked = GetBool(parameters, "locked");
                 var layout = GetStr(parameters, "layout");
                 var translation = GetBool(parameters, "translation");
-                return await capability.Lyrics.DebugControlDesktopLyricsAsync(open, locked, layout, translation);
+                return await ControlDesktopLyricsAsync(open, locked, layout, translation);
             }
             default:
                 return null;

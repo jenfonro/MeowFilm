@@ -1,11 +1,9 @@
 using System.Text.Json;
 using MeowFilm.Capabilities.Library;
-using MeowFilm.Capabilities.Platforms;
 
 namespace MeowFilm.Capabilities.Recommendations;
 
 public enum MusicRecommendationQueueChange { Selection, PlayNext, Append, Remove, Reorder, Replace, Clear, Restore, Mode, Reset }
-public enum MusicRecommendationPlaybackAction { Select, Stop }
 
 /// <summary>Only actual local media observations. A queue selection is not a Started event.</summary>
 public sealed record MusicRecommendationPlaybackState(string EntryId, bool IsPlaying,
@@ -19,52 +17,6 @@ public sealed record MusicRecommendationFeedback(string SessionId, string BatchI
 {
     public JsonElement? Context { get; init; }
     public JsonElement? Metadata { get; init; }
-}
-
-public sealed class MusicRecommendationSelection
-{
-    private readonly Func<bool> current;
-    internal MusicRecommendationSelection(MusicRecommendationPlaybackAction action, string sessionId,
-        string entryId, long queueVersion, bool play, bool automatic, bool restoreOnly,
-        MusicRecommendationFeedback? feedback, Func<bool> current)
-    {
-        Action = action; SessionId = sessionId; EntryId = entryId; QueueVersion = queueVersion;
-        Play = play; Automatic = automatic; RestoreOnly = restoreOnly; Feedback = feedback; this.current = current;
-    }
-    public MusicRecommendationPlaybackAction Action { get; }
-    public string SessionId { get; }
-    public string EntryId { get; }
-    public long QueueVersion { get; }
-    public bool Play { get; }
-    public bool Automatic { get; }
-    public bool RestoreOnly { get; }
-    public MusicRecommendationFeedback? Feedback { get; }
-    /// <summary>Recheck before playback admission and after asynchronous resolution. Never serialize.</summary>
-    public bool IsCurrent() => current();
-}
-
-/// <summary>Typed read request; a host can wrap ReadAsync with its existing account lease frame.</summary>
-public sealed class MusicRecommendationRequest
-{
-    internal MusicRecommendationRequest(MusicFmRequest value) { Fm = value; Platform = value.Platform; Method = "fm"; }
-    internal MusicRecommendationRequest(MusicSimilarRequest value) { Similar = value; Platform = value.Platform; Method = "similar"; }
-    internal MusicRecommendationRequest(MusicHeartbeatRequest value) { Heartbeat = value; Platform = value.Platform; Method = "heartbeat"; }
-    internal MusicRecommendationRequest(MusicQueueRecommendationsRequest value)
-    { QueueRecommendations = value; Platform = value.Platform; Method = "queue-recommendations"; }
-    public string Platform { get; }
-    public string Method { get; }
-    public MusicFmRequest? Fm { get; }
-    public MusicSimilarRequest? Similar { get; }
-    public MusicHeartbeatRequest? Heartbeat { get; }
-    public MusicQueueRecommendationsRequest? QueueRecommendations { get; }
-    public Task<JsonElement> ReadAsync(MusicPlatformCatalog catalog, CancellationToken cancellationToken = default) =>
-        Method switch
-        {
-            "fm" => catalog.FmAsync(Fm!, cancellationToken),
-            "similar" => catalog.SimilarAsync(Similar!, cancellationToken),
-            "heartbeat" => catalog.HeartbeatAsync(Heartbeat!, cancellationToken),
-            _ => catalog.QueueRecommendationsAsync(QueueRecommendations!, cancellationToken)
-        };
 }
 
 public sealed record MusicRecommendationCandidateSnapshot(string Id, MusicSongRecord Song);
@@ -81,7 +33,6 @@ public sealed record MusicRecommendationSnapshot(
     bool Play,
     string Error,
     int Batch,
-    bool CanRetry,
     bool CanReturn,
     long QueueVersion,
     string CurrentId,
@@ -107,27 +58,8 @@ internal static class RecommendationJson
 {
     internal static void Require(bool condition, string code = "INVALID_REQUEST")
     { if (!condition) throw new RecommendationException(code); }
-    internal static string Text(JsonElement p, string key, string fallback = "")
-    {
-        if (!p.TryGetProperty(key, out var v)) return fallback;
-        Require(v.ValueKind == JsonValueKind.String);
-        return v.GetString()!;
-    }
-    internal static bool Bool(JsonElement p, string key, bool fallback = false)
-    {
-        if (!p.TryGetProperty(key, out var v)) return fallback;
-        Require(v.ValueKind is JsonValueKind.True or JsonValueKind.False);
-        return v.GetBoolean();
-    }
-    internal static long Number(JsonElement p, string key)
-    {
-        Require(p.TryGetProperty(key, out var v) && v.TryGetInt64(out _) && v.GetInt64() >= 0, "INVALID_RESPONSE");
-        return v.GetInt64();
-    }
     internal static string NativeId(MusicSongRecord song)
     {
-        foreach (var source in song.Sources)
-            if (source.Platform == "wy") return source.SongMid ?? "";
-        return "";
+        return song.Sources.FirstOrDefault() is { } source ? NativeMusicSong.InfoId(source) : song.SongId;
     }
 }

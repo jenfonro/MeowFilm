@@ -19,9 +19,8 @@ public sealed partial class MusicAccountOwner
             var state = states[platform];
             if (closed || state.Revoked || state.Active is not null ||
                 state.Current is not { Cookie: null }) return null;
-            AccountRules.Require(state.Epoch < AccountRules.MaxInteger, "LIMIT");
-            session = new("wy", "public:wy", state.Epoch + 1, "0", "__remember_me=true");
-            officialGuests.Add(session, new(state.Epoch));
+            session = new("wy", "public:wy", state.Current.Generation, "0", "__remember_me=true");
+            officialGuests.Add(session, new(state.Identity));
             return session;
         }
     }
@@ -33,7 +32,7 @@ public sealed partial class MusicAccountOwner
         if (!officialGuests.TryGetValue(session, out var lease)) return IsCurrent(session);
         lock (gate)
             return !closed && states["wy"] is { Revoked: false, Active: null } state &&
-                state.Epoch == lease.Epoch && state.Current is { Cookie: null } &&
-                session.Generation == lease.Epoch + 1;
+                state.Identity == lease.Identity && state.Current is { Cookie: null } &&
+                session.Generation == state.Current.Generation;
     }
 }

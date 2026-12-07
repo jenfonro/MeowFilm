@@ -40,7 +40,7 @@ public sealed class MusicAccountTransferFile : IDisposable
         catch (OperationCanceledException) { throw; }
         catch { throw new MusicAccountException("TRANSFER_FILE"); }
     }
-    internal List<TransferEntry> Decode()
+    internal List<MusicAccountTransferEntry> Decode()
     {
         ObjectDisposedException.ThrowIf(bytes is null, this);
         try
@@ -54,48 +54,19 @@ public sealed class MusicAccountTransferFile : IDisposable
                 root.GetProperty("format").GetString() == "meowfilm.music-accounts" &&
                 root.GetProperty("version").ValueKind == JsonValueKind.Number &&
                 root.GetProperty("version").TryGetDouble(out var version) && version == 1, "TRANSFER_FORMAT");
-            var rows = root.GetProperty("accounts");
-            AccountRules.Require(rows.ValueKind == JsonValueKind.Array, "TRANSFER_FORMAT");
-            var platforms = new HashSet<string>(StringComparer.Ordinal);
-            var result = new List<TransferEntry>();
-            foreach (var row in rows.EnumerateArray())
-            {
-                AccountRules.Required(row, ["platform", "userId", "credentials"], "TRANSFER_FORMAT");
-                AccountRules.Require(row.GetProperty("platform").ValueKind == JsonValueKind.String &&
-                    row.GetProperty("userId").ValueKind == JsonValueKind.String, "TRANSFER_FORMAT");
-                string platform = row.GetProperty("platform").GetString()!;
-                AccountRules.Require(AccountRules.Platforms.Contains(platform) && platforms.Add(platform), "TRANSFER_FORMAT");
-                var credentials = row.GetProperty("credentials");
-                AccountRules.Require(credentials.ValueKind == JsonValueKind.Object, "TRANSFER_FORMAT");
-                var parts = new Dictionary<string, string>(StringComparer.Ordinal);
-                foreach (var field in credentials.EnumerateObject())
-                    if (MusicAccountTransferCredentials.Consumed(platform, field.Name))
-                        AccountRules.Require(field.Value.ValueKind == JsonValueKind.String &&
-                            parts.TryAdd(field.Name, field.Value.GetString()!), "TRANSFER_FORMAT");
-                result.Add(new(platform, row.GetProperty("userId").GetString()!, parts));
-            }
-            return result.OrderBy(row => Array.IndexOf(AccountRules.Platforms, row.Platform)).ToList();
+            return MusicAccountTransfer.Decode(root.GetProperty("accounts")).ToList();
         }
         catch (MusicAccountException) { throw; }
         catch { throw new MusicAccountException("TRANSFER_FORMAT"); }
     }
-    internal static MusicAccountTransferFile Encode(IReadOnlyList<TransferEntry> entries)
+    internal static MusicAccountTransferFile Encode(IReadOnlyList<MusicAccountTransferEntry> entries)
     {
-        using var buffer = new MemoryStream();
-        using (var writer = new Utf8JsonWriter(buffer))
+        var root = new System.Text.Json.Nodes.JsonObject
         {
-            writer.WriteStartObject(); writer.WriteString("format", "meowfilm.music-accounts"); writer.WriteNumber("version", 1);
-            writer.WriteStartArray("accounts");
-            foreach (var entry in entries)
-            {
-                writer.WriteStartObject(); writer.WriteString("platform", entry.Platform); writer.WriteString("userId", entry.UserId);
-                writer.WriteStartObject("credentials");
-                foreach (var part in entry.Fields) writer.WriteString(part.Key, part.Value);
-                writer.WriteEndObject(); writer.WriteEndObject();
-            }
-            writer.WriteEndArray(); writer.WriteEndObject();
-        }
-        return new MusicAccountTransferFile(buffer.ToArray());
+            ["format"] = "meowfilm.music-accounts", ["version"] = 1,
+            ["accounts"] = MusicAccountTransfer.Encode(entries)
+        };
+        return new(System.Text.Encoding.UTF8.GetBytes(root.ToJsonString()));
     }
     public void Dispose()
     {
@@ -104,13 +75,14 @@ public sealed class MusicAccountTransferFile : IDisposable
     public override string ToString() => "MusicAccountTransferFile (redacted)";
 }
 
-[DebuggerDisplay("TransferEntry (redacted)")]
-internal sealed class TransferEntry(string platform, string userId, Dictionary<string, string> fields)
+[DebuggerDisplay("MusicAccountTransferEntry (redacted)")]
+public sealed class MusicAccountTransferEntry(string platform, string userId, Dictionary<string, string> fields)
 {
-    internal string Platform { get; } = platform;
-    internal string UserId { get; } = userId;
+    public string Platform { get; } = platform;
+    public string UserId { get; } = userId;
+    [JsonIgnore, DebuggerBrowsable(DebuggerBrowsableState.Never)] public IReadOnlyDictionary<string, string> Credentials => Fields;
     [DebuggerBrowsable(DebuggerBrowsableState.Never)] internal Dictionary<string, string> Fields { get; } = fields;
-    public override string ToString() => "TransferEntry (redacted)";
+    public override string ToString() => "MusicAccountTransferEntry (redacted)";
 }
 
 public enum MusicAccountTransferPolicy { Skip, Overwrite, Cancel }
@@ -122,13 +94,13 @@ public sealed record MusicAccountTransferSummary(IReadOnlyList<MusicAccountTrans
 [DebuggerDisplay("MusicAccountTransferPlan (redacted)")]
 public sealed class MusicAccountTransferPlan : IDisposable
 {
-    [DebuggerBrowsable(DebuggerBrowsableState.Never)] internal List<TransferEntry> Entries { get; }
-    [DebuggerBrowsable(DebuggerBrowsableState.Never)] internal Dictionary<string, (StoredAccount Account, long Epoch)> Baselines { get; }
+    [DebuggerBrowsable(DebuggerBrowsableState.Never)] internal List<MusicAccountTransferEntry> Entries { get; }
+    [DebuggerBrowsable(DebuggerBrowsableState.Never)] internal Dictionary<string, (StoredAccount Account, object Identity)> Baselines { get; }
     internal MusicAccountOwner Owner { get; }
     internal bool Consumed;
     [JsonIgnore] public IReadOnlyList<MusicAccountTransferConflict> Conflicts { get; }
-    internal MusicAccountTransferPlan(MusicAccountOwner owner, List<TransferEntry> entries,
-        Dictionary<string, (StoredAccount, long)> baselines, IReadOnlyList<MusicAccountTransferConflict> conflicts)
+    internal MusicAccountTransferPlan(MusicAccountOwner owner, List<MusicAccountTransferEntry> entries,
+        Dictionary<string, (StoredAccount, object)> baselines, IReadOnlyList<MusicAccountTransferConflict> conflicts)
     { Owner = owner; Entries = entries; Baselines = baselines; Conflicts = conflicts; }
     public void Dispose()
     {

@@ -63,7 +63,7 @@ internal sealed partial class MusicLibrarySyncEngine
             foreach (var remote in actual.Values)
             {
                 var created = ApplySubscriptionBaseline(
-                    MusicLibraryOwner.NewNetworkPlaylist(library, platform, remote.Id, remote.Name, remote.Cover, remote.Count),
+                    MusicCollectionService.NewNetworkPlaylist(library, platform, remote.Id, remote.Name, remote.Cover, remote.Count),
                     adapter, remote);
                 library = library with { NetworkPlaylists = [.. library.NetworkPlaylists, created] };
             }

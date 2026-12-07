@@ -1,0 +1,22 @@
+<UserControl x:Class="MeowFilm.Capabilities.MusicRecordView"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="using:MeowFilm.Capabilities"
+ xmlns:art="using:MeowFilm.Desktop.Artwork">
+ <Grid x:Name="RecordRoot" Background="Transparent">
+  <Grid x:Name="RecordSurface" RenderTransformOrigin=".5,.5" HorizontalAlignment="Center" VerticalAlignment="Center">
+   <Grid.RenderTransform><TranslateTransform x:Name="SwipeTranslation"/></Grid.RenderTransform>
+   <Grid x:Name="DiscVisual">
+    <Ellipse Fill="#161719"/>
+    <Ellipse x:Name="DiscSheen" IsHitTestVisible="False">
+     <Ellipse.Fill><LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+      <GradientStop Color="#00FFFFFF" Offset="0"/><GradientStop Color="#06FFFFFF" Offset=".20"/>
+      <GradientStop Color="#19FFFFFF" Offset=".34"/><GradientStop Color="#00FFFFFF" Offset=".49"/>
+      <GradientStop Color="#00FFFFFF" Offset=".62"/><GradientStop Color="#14FFFFFF" Offset=".77"/>
+      <GradientStop Color="#00FFFFFF" Offset="1"/>
+     </LinearGradientBrush></Ellipse.Fill>
+    </Ellipse>
+    <Grid x:Name="CoverFrame" HorizontalAlignment="Center" VerticalAlignment="Center"><art:ArtworkImage x:Name="Cover"/></Grid>
+   </Grid>
+  </Grid>
+ </Grid>
+</UserControl>

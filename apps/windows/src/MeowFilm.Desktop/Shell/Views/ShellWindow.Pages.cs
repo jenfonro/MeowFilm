@@ -50,6 +50,14 @@ public sealed partial class ShellWindow
             RunUiAction(() => ActivatePageAsync(_pages.Single(item => ReferenceEquals(item.Page, page))));
     }
 
+    public Task OpenSearchAsync(string query, string target)
+    {
+        var session = _pages.Single(item => item.Page is IDesktopSearchPage);
+        var page = (IDesktopSearchPage)session.Page;
+        session.SearchDraft = query;
+        return ActivatePageAsync(session, token => page.SubmitAsync(query, target, token));
+    }
+
     internal async Task ActivatePageAsync(ShellPageSession session, Func<CancellationToken, Task>? operation = null,
         RequestPlan? navigation = null, bool recordNavigation = true)
     {
@@ -68,8 +76,6 @@ public sealed partial class ShellWindow
         if (session.Page is IDesktopSearchPage searchPage)
         {
             _search.SetBoxText(session.SearchDraft ?? searchPage.Query);
-            var owner = Sessions.Single(item => ReferenceEquals(item.Module, searchPage.ContentOwner));
-            owner.MainHost.Content = null;
         }
         if (!ContentDeck.Children.Contains(session.Host))
         {

@@ -9,6 +9,9 @@ public enum MusicSourceKind { BuiltIn, Local, Network }
 /// <summary>One platform cell of a source row: ok, failed, idle (not checked) or unsupported.</summary>
 public sealed record MusicSourcePlatformState(string Platform, string State)
 {
+    public string Platform { get; } = Platform;
+    public string State { get; } = State;
+
     public string Name => MusicSourceRow.PlatformName(Platform);
     public string StateText => State switch
     {
@@ -150,8 +153,3 @@ public sealed class MusicSourceRow : INotifyPropertyChanged
             cells, summary, platform: platform);
     }
 }
-
-public sealed record MusicLyricRow(double Time, string Text, string Translation, string Romanization = "",
-    IReadOnlyList<MusicLyricWord>? Words = null);
-public sealed record MusicLyricWord(string Text, double Time, double Duration);
-public sealed record MusicLyricSourceRow(string SourceKey, string Label);

@@ -18,7 +18,7 @@ internal static class AccountRules
         "CORRUPT_STORAGE", "STALE_SESSION", "IDENTITY_MISMATCH", "ORIGIN_DENIED",
         "SESSION_CHANGED", "SUPERSEDED", "BUSY", "QR_EXPIRED", "HANDOFF_REJECTED",
         "ACCOUNT_FAILED", "DEVICE_LIMIT", "INVALID_CODE", "INVALID_PHONE", "ACCOUNT_SELECTION_REQUIRED",
-        "SMS_SEND_UNCONFIRMED", "TRANSFER_FILE", "TRANSFER_FORMAT"
+        "SMS_SEND_UNCONFIRMED", "TRANSFER_FILE", "TRANSFER_FORMAT", "COMMIT_UNKNOWN"
     };
     internal static string SafeCode(string? code) => code is not null && Codes.Contains(code) ? code : "ACCOUNT_FAILED";
     internal static string Error(Exception error) => error switch

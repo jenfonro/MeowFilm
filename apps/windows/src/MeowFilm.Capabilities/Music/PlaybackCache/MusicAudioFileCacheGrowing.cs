@@ -18,6 +18,7 @@ internal sealed partial class MusicAudioFileCache
         private long length, received, visiblePrefix;
         private int readers;
         private bool bodyComplete, published, workFinished;
+        private bool transferStarted;
         internal bool KeepsFile { get { lock (bytesGate) return bodyComplete && (disposed == 0 || readers > 0); } }
         private Exception? failure;
         internal double BufferedFraction
@@ -26,6 +27,8 @@ internal sealed partial class MusicAudioFileCache
         }
         internal event Action? ProgressChanged;
         private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal void BeginTransfer() { lock (bytesGate) transferStarted = true; }
 
         internal void BeginFile(string file, long? total)
         {
@@ -84,7 +87,7 @@ internal sealed partial class MusicAudioFileCache
             lock (bytesGate)
             {
                 workFinished = true;
-                if (!bodyComplete && !SourceToken.IsCancellationRequested)
+                if (transferStarted && !bodyComplete && !SourceToken.IsCancellationRequested)
                     failure ??= new IOException(PlaybackError.HttpTruncated);
                 Available.TrySetResult(null); Ready.TrySetResult(null);
                 if (disposed != 0) Cancellation.Dispose();
