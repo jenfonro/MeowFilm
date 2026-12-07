@@ -234,7 +234,7 @@ final class MeowfilmSidebarView: UIView, UIGestureRecognizerDelegate {
         card.layer.borderColor = UIColor(theme.border).cgColor
     }
 
-    func show() {
+    func show(completion: (() -> Void)? = nil) {
         panel.transform = CGAffineTransform(translationX: -panel.bounds.width, y: 0)
         shade.alpha = 0
         let value = UIViewPropertyAnimator(duration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.28,
@@ -246,6 +246,7 @@ final class MeowfilmSidebarView: UIView, UIGestureRecognizerDelegate {
         animator = value
         value.addCompletion { [weak self, weak value] _ in
             if self?.animator === value { self?.animator = nil }
+            completion?()
         }
         value.startAnimation()
     }

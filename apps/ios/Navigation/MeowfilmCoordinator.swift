@@ -186,6 +186,33 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
         _ = showSettings(animated: true)
     }
 
+    @discardableResult
+    func openCurrentSidebar(completion: (() -> Void)? = nil) -> Bool {
+        guard let main, navigation.topViewController === main, root.presentedViewController == nil else {
+            completion?()
+            return false
+        }
+        let content: MeowfilmSidebarContent
+        switch main.selectedPage {
+        case .film: content = .film
+        case .novel: content = .novel
+        case .library:
+            let activeTab = (main.contentViewController(for: .library) as? MeowfilmLibraryViewController)?.selectedTab ?? .music
+            switch activeTab {
+            case .music: content = .music(selectedPage: .library)
+            case .film: content = .film
+            case .novel: content = .novel
+            }
+        default: content = .music(selectedPage: main.selectedPage)
+        }
+        root.showSidebar(content: content, completion: completion)
+        return true
+    }
+
+    func closeSidebar(completion: (() -> Void)? = nil) {
+        root.closeSidebar(completion: completion)
+    }
+
     func makeDataManagementViewController() -> MeowfilmDataManagementViewController {
         MeowfilmDataManagementViewController(
             themeProvider: assembly.pageAppearance,
@@ -636,24 +663,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
             },
             themeProvider: assembly.pageAppearance,
             openMenu: { [weak self] in
-                guard let self, let main = self.main else { return }
-                let content: MeowfilmSidebarContent
-                switch main.selectedPage {
-                case .film: content = .film
-                case .novel: content = .novel
-                case .library:
-                    let activeTab = (main.contentViewController(for: .library) as? MeowfilmLibraryViewController)?.selectedTab ?? .music
-                    switch activeTab {
-                    case .music:
-                        content = .music(selectedPage: .library)
-                    case .film:
-                        content = .film
-                    case .novel:
-                        content = .novel
-                    }
-                default: content = .music(selectedPage: main.selectedPage)
-                }
-                self.root.showSidebar(content: content)
+                _ = self?.openCurrentSidebar()
             },
             openSearch: { [weak self] in self?.showSearch() }
         )
