@@ -58,7 +58,7 @@ final class FilmRulePageViewController: SettingsFormViewController {
     private var pendingTest: (request: FilmRuleRequest, rules: [FilmMatchRule])?
     private lazy var saveButton = PageHeaderTextButton(title: "保存") { [weak self] in self?.save() }
     private lazy var addButton = PageHeaderTextButton(title: "＋ 添加规则") { [weak self] in
-        guard let self, !owner.busy, !writing, self.editors.indices.contains(index), self.editors[index] === editor else { return }
+        guard let self, !owner.busy, !writing else { return }
         cancelTest(); owner.add(group); render()
     }
     private lazy var restoreButton = PageHeaderTextButton(title: "恢复默认") { [weak self] in

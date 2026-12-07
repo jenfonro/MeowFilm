@@ -681,7 +681,9 @@ extension FilmDetailViewController: DebugPageInspectable, DebugPageActionable, D
         case "episode.layout":
             let listMode = request.params["list"]?.boolValue ?? !episodeListVisible
             episodeListVisible = listMode
-            renderSeason()
+            renderRuntimeEpisodes()
+            updateEpisodeAvailability()
+            renderEpisodeMenu()
             return .object(["episodeListVisible": .bool(episodeListVisible)])
         case "setting.action":
             if request.params["command"]?.stringValue == "toggle_favorite" {

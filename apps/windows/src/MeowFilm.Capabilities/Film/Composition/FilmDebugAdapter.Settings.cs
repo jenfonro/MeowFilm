@@ -77,11 +77,13 @@ internal sealed partial class FilmDebugAdapter
         var metadata = capability.DebugMetadata;
         var cmd = (DebugParams.GetString(parameters, "command") ?? "").Trim().ToLowerInvariant();
         if (cmd == "video.list") {
+            var installationId = DebugParams.GetString(parameters, "installationId");
             await sources.InitializeAsync(cancellationToken);
             var videos = sources.Videos.Where(v => installationId is null || v.Key.InstallationId == installationId).Select(v => new { installationId = v.Key.InstallationId, siteKey = v.Key.SiteKey, name = v.Name, enabled = v.Options.Enabled, searchEnabled = v.Options.SearchEnabled, homeVisible = v.Options.HomeVisible, aggregateImages = v.Options.AggregateImages }).ToArray();
             return new { videosCount = videos.Length, videos };
         }
         if (cmd == "video.set_enabled") {
+            var installationId = DebugParams.GetString(parameters, "installationId");
             static IReadOnlySet<string>? Keys(JsonElement? e, string name) { if (e is not { ValueKind: JsonValueKind.Object } o || !o.TryGetProperty(name, out var v)) return null; if (v.ValueKind != JsonValueKind.Array) throw DebugApiException.InvalidArgument($"{name} must be an array."); return v.EnumerateArray().Select(x => x.GetString() ?? throw DebugApiException.InvalidArgument($"{name} values must be strings.")).ToHashSet(StringComparer.Ordinal); }
             var videos = await sources.SetVideosEnabledAsync(installationId, Keys(parameters,"onlySiteKeys"), Keys(parameters,"enableSiteKeys"), Keys(parameters,"disableSiteKeys"), cancellationToken);
             fsv.SyncDebugSources();
