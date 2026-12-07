@@ -261,7 +261,7 @@ public final class MusicSongRepositoryService: @unchecked Sendable {
             Task { [weak self] in
                 guard let self else { return }
                 do {
-                    try await self.database.withSongAccessAsync { [self] in _ = observers.removeValue(forKey: id) }
+                    try await self.database.withSongAccessAsync { [self] in _ = self.observers.removeValue(forKey: id) }
                 } catch {
                     DebugRuntime.logError(.storage, sub: "music.songs", event: "observer.remove.error", error: error)
                 }
@@ -283,8 +283,8 @@ public final class MusicSongRepositoryService: @unchecked Sendable {
     }
     public func close() async throws {
         try await database.withSongAccessAsync { [self] in
-            closed = true; temporary.removeAll()
-            for observer in observers.values { observer.finish() }; observers.removeAll()
+            self.closed = true; self.temporary.removeAll()
+            for observer in self.observers.values { observer.finish() }; self.observers.removeAll()
         }
     }
 }
