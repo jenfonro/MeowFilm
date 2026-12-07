@@ -43,11 +43,13 @@ packages/netease-token/、apps/runtime/modules/netease-token.mjs
 
 受信调用方可显式启用 `pan@0.1.0/pan.runtime.v1` 的[网盘账号、分享与取址能力](pan-runtime.md)、`tmdb@0.1.0/tmdb.data.v1` 与 `douban@0.1.0/douban.data.v1` 的[元数据能力](metadata-data.md)，以及 `film@0.1.0/film.playback.v1` 的[影视播放业务](film-playback.md)。这些是 Node 内置业务，不是新的脚本执行所有者；模块由正式 entry 显式装配。
 
-iOS 与 Windows 的正式 App entry 在同一 HTTP 会话中按 `music,cat,source,pan,tmdb,douban,film,netease,music-platform` 顺序装配九模块。film 在构造时接收 cat／source／pan／tmdb／douban 窄端口；随后追加[网易实时 token 模块](netease-token.md)与借用其能力的[音乐平台模块](music-platform.md)。film 持有智能播放会话、业务缓存及新增本地播放资料；原生收藏、客户端规则与图片缓存仍由原 owner 管理。Windows launcher、HTTP 消费者和原生引擎包装见[平台接入](../windows/app-runtime.md)与[打包](../windows/runtime-packaging.md)。通用运行器不保留旧 wire 或旧引擎。模块装配不等于原生导航／搜索交接、实际媒体输出或设备验证已完成；搜索交接规则只见[共同契约](../common/film/search.md)，不据此声明 Android 已接入。
+iOS 与 Windows 的正式 App entry 在同一 HTTP 会话中按 `music,cat,source,pan,tmdb,douban,film,netease,music-platform` 顺序装配九模块。film 在构造时接收 cat／source／pan／tmdb／douban 窄端口；随后追加[网易实时 token 模块](netease-token.md)与借用其能力的[音乐平台模块](music-platform.md)。film 持有智能播放会话、业务缓存及新增本地播放资料；原生收藏、客户端规则与图片缓存仍由原 owner 管理。Windows launcher、HTTP 消费者和原生引擎包装见[平台接入](../windows/app-runtime.md)与[打包](../windows/runtime-packaging.md)。搜索交接规则见[共同契约](../common/film/search.md)。
 
 普通设置由 `configurationOwner: 'native' | 'runtime'` 明确写入所有权，模块经显式注入的 `openDatabase` 直接读取 SQLite，设置保存与执行分别结算；共同边界见[共享 SQLite](../common/settings-storage.md)，变更通知见 [Runtime HTTP](runtime-bridge.md#设置变更通知)。独立入口使用 runtime 所有权和 standalone schema。双端书源配置统一由原生 owner 写入共享 SQLite `novel_sources`／`novel_source_definition_nodes`，运行器直读并按源懒解码。
 
 ## 三类执行所有者与轻隔离拓扑
+
+跨端职责与三层异步模型见[架构与工程设计理念](../common/design-philosophy.md)；以下定义脚本执行 owner 的具体隔离和退出语义。
 
 客户端在同一应用内承载音乐、影视、小说以及多平台原生主账号与本地存储。脚本运行器采用**端侧轻隔离拓扑**：隔离边界限定于宿主文件系统、子进程／任意原生扩展加载以及客户端原生主账号与跨模块存储，不拆分独立外部脚本进程，也不构建多租户安全沙箱或网络域名白名单。边界内完整提供各协议所需的引擎执行与网络能力；已启用实例随客户端生命周期常驻并自然持有内存状态，不设闲置卸载、后台巡检、单实例总内存配额或固定活跃实例数上限，各协议的调用截止、解析预算与异常／清理回收边界按各自契约执行。
 
@@ -125,4 +127,4 @@ Cat 真实 Buffer/流/密钥对象按 Node 语义工作，资源按请求或实�
 
 平台包装从实际入口收集静态可解析的 helper 依赖，按源路径映射到产物路径；公开 workspace 导入按 exports 和根锁解析，Node 内建模块由 Node 自身识别，不维护逐文件导入批准表或固定文件数量。未引用的普通说明／数据文件不阻断构建，也不会自动成为载荷；实际引用缺失、私有／跨端越界、符号链接和非受信 native 输入仍拒绝。交付清单继续记录全部文件 bytes/hash，并标出实际法律／说明材料的 `documentation` 角色；完整字节/哈希与许可交付核验留在构建与打包阶段，运行期启动仅校验实际入口与 ABI／构建身份，不在每次启动时重复全量扫描或逐文件哈希校验。
 
-静态边界、根锁、原生策略和项目结构通过 `npm run verify`、`node scripts/windows/verify-projects.mjs` 及正常平台构建核对；真实运行行为（HTTP、LX/source 原生执行、Cat Worker、规则程序、取消与资源关闭）统一使用正常产物的 `--debug` 模式验证（详见[Debug 模式](../common/debug-mode.md)）。外部来源动态验收和脱敏报告规则见[来源动态验收](source-acceptance.md)。
+运行期诊断协议见[Debug 模式](../common/debug-mode.md)，外部来源的声明动作、报告分类与退出条件见[来源动态验收](source-acceptance.md)。

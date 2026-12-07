@@ -1,6 +1,6 @@
 # 歌单所有权与订阅关系
 
-本契约区分自己维护的歌曲集合与网络歌单引用；端侧存储、接口和同步实现见 [Windows 曲库](../../windows/music-native-library.md)、[Windows 同步](../../windows/music-library-sync.md)和 [iOS 音乐](../../ios/music.md)。
+本契约区分自己维护的歌曲集合与网络歌单引用；端侧存储、接口和同步实现见 [Windows 曲库](../../windows/music.md)、[Windows 同步](../../windows/music-accounts-sync.md)和 [iOS 音乐](../../ios/music.md)。
 
 ## 内容所有者
 

@@ -160,7 +160,7 @@ Adapted portions:
   `static/utils.js` (`iwebplus-default-cover`) and `static/app-colors.css`.
   Capsule title dragging and settlement follow `static/mini-swipe.js` and
   `static/ui-motion.js`, with native UIKit gesture and animation lifetimes.
-  `native/MeowKit/Sources/MeowMusicFeature/Playback/UIKit/MusicPlaybackModeIcon.swift`
+  `native/MeowKit/Sources/MeowMusicFeature/Playback/FullPlayer/MusicPlaybackModeIcon.swift`
   adapts the heart/FM SVGs in `static/index.html` through the confirmed 24-unit
   `MusicPlaybackIcon.cs` paths into native Core Graphics, retaining their
   Apache-2.0 attribution.
@@ -344,7 +344,7 @@ contract, after consulting `jenfonro/meowfilm-server` snapshot
   and XML token refresh are protocol adaptations, not newly invented cryptography.
   The implementation uses Node crypto, not copied AES/MD5/RSA library bodies.
 - Traversal, exact structured file references, service ownership, account revisions,
-  cancellation, shared in-flight work, plaintext atomic storage and offline regression
+  cancellation, shared in-flight work, shared SQLite pan_accounts storage (plaintext typed columns) and offline regression
   fixtures are implemented for the new contract. No reference server, database,
   browser automation, daemon, script engine, daily directory deletion or media relay
   is bundled.
@@ -366,7 +366,7 @@ This records the actual protocol references, not a completed redistribution audi
 The pan runtime adds no npm or native dependency and does not alter the licensing
 of existing components.
 
-Local account files are intentionally plaintext. See `docs/runtime/pan-runtime.md`
+Stored account credentials in the shared SQLite pan_accounts table are intentionally plaintext. See `docs/runtime/pan-runtime.md`
 for the complete operational and verification boundaries.
 
 ## Node.js
@@ -503,8 +503,8 @@ The runtime payload preserves each package's original `package.json` and license
 file. These packages are used as unmodified libraries; no source code from them is
 copied into the application's protocol adapters.
 
-- `acorn` 8.19.0 — MIT, used by `@meowfilm/source-runtime`; the Cat bridge keeps
-  its separate 8.15.0 dependency listed above.
+- `acorn` 8.19.0 — MIT, shared by `@meowfilm/source-runtime` and the Cat bridge,
+  using the same dependency listed above.
 - `fontoxpath` 3.34.0 — MIT.
 - `linkedom` 0.18.14 — ISC.
 - `iconv-lite` 0.6.3 — MIT.
@@ -615,7 +615,7 @@ licenses above. Their presence does not imply endorsement or a verified grant
 of redistribution or commercial-use rights.
 
 Assets are embedded under
-`apps/windows/src/MeowFilm.Capabilities/Accounts/Presentation/Assets/` and loaded
+`apps/windows/src/MeowFilm.Capabilities/Music/Accounts/Presentation/Assets/` and loaded
 locally, without contacting the platform when the account cards are rendered.
 No brand shape was redrawn.
 

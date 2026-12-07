@@ -41,7 +41,7 @@ Cat 运行器提供完整的 Node 猫源执行环境与协议面，涵盖标准 
 | `restart` | 停止并重新启动一个已启用 installation |
 | `enable/uninstall` | 持久保存启用意图，或卸载一个 installation |
 | `invoke` | 定向调用 installation/generation/site/action |
-| `probe` | 规范探测站点 `home/category/detail/play/search` 可用性（`apps/runtime/modules/cat-probe.mjs`）；解析出播放 URL 仅作探测证据，不代表实际媒体播放通过 |
+| `probe` | 规范探测站点 `home/category/detail/play/search` 可用性（`apps/runtime/modules/cat-probe.mjs`）；返回站点动作的探测状态及解析出的播放 URL |
 | `management.describe/sync` | 探测脚本原生管理协议并同步一个明确 provider |
 
 源码一次 `PUT /v1/cat/sources/{installationId}/{sourceRevision}`，body 为 `application/octet-stream`，不需要 basename；仅完整、有效的上传成为候选。`install` 指定 installationId/sourceRevision，config 直接为 object，version 缺省为 0.0.0，新安装 enabled 缺省 true，不增加 Cat revision CAS。`invoke.payload` 直接为 object，不接受 JSON 字符串替代；invoke 的 generation 可选，payload 缺省空 object。独立运行器的 `management.sync.credentials` 同样直接消费 object；连接 pan owner 的 App 不消费该字段，由当前账号 owner 提供同步内容。
@@ -189,17 +189,25 @@ TLS 证书链可保留循环引用，缓存的真实 KeyObject 可跨请求使�
 
 ## 网络与监听
 
+### 地址与连接归属
+
 网络访问不区分公网、私网、链路本地、回环或 `.local`／`.lan`／`.internal` 等名称，也不维护域名授权或 origin 白名单。DNS 答案不过滤；有平台网络适配器时 DNS 不可用，以适配器归属为准。
 
 - `socketPath`、fd 仍拒绝；guest 自定义 `lookup`／`createConnection` 仍拒绝。这些是文件／IPC 与连接控制边界，不是地址限制。
 - 实例已登记的 listener 端口和别名仍映射到该实例的实际端点；HTTP 自调用仅附加内部 request scope，用于取消与资源归属，进入脚本前移除。普通外部请求不需要 scope，过期内部请求不能升级为实例 root。HTTP、HTTPS、net、TLS 自调用必须与 listener 协议一致，协议错配报错。
 - 未登记的回环端口按真实目标直接连接，不附加内部 scope 或访问凭据。该规则同时用于 `http.request`、`outboundURL` 与 net/tls `connection`。调用输入的 Host／Origin／Authorization／Cookie 保留，URL userinfo 按 HTTP Basic 语义处理，不从其它实例取得凭据。
 
+### Listener 与实际端点
+
 脚本的 HTTP(S) 服务全接口监听；对外调用不按 Host、Origin、回环来源或启动密钥检查准入。首个真正调用 `listen` 的 HTTP 或 HTTPS listener 成为主服务；运行器预留 HTTP listener，并为未使用预留 listener 的主服务及其他 listener 分配实际端口。脚本请求的固定端口仅登记为该实例内别名，因此多个 installation 可同时请求同一端口。主服务配置省略端口时，按协议将默认 80 或 443 映射到该服务。脚本自调用、`server.address()` 和 Cat 输出中的已登记本地 URL 使用实际端点。HTTP、HTTPS、net 和 TLS 自调用必须与 listener 类型一致，未启动或协议错配的本地端点不做降级映射。
+
+### 服务配置与认证
 
 运行器读取 Cat 配置时会在该 installation 已登记的 HTTP(S) listener 上依次尝试 `/full-config` 与 `/config`，并以实际返回有效站点配置的 origin 解析相对 site API、选择主要管理端点，不把一个辅助 listener 的 401 当成其他 listener 不可用。
 
 对于明确提供 `internalAuthSecret` 的 Fastify 本机服务，通过脚本自己的 `x-internal-auth` 约定调用；该值留在当前 guest，不作为运行器凭据发布，也不发送到其他实例或上游。它不是运行器网络准入机制；未提供该内部调用约定的脚本、交互式页面账号及上游账号仍遵循各自鉴权。
+
+### 端口探测与 TLS
 
 `net.createServer` 只兼容脚本启动时的端口可用性探测：它在 installation 私有的虚拟端口空间中提供 `listen`、事件、`address`、`close` 和 ref/unref 语义，不创建可接收入站数据的宿主 TCP listener。探测关闭后，同一虚拟端口可由受控 HTTP(S) listener 接管；运行器不因此开放任意 raw TCP 服务能力。
 
@@ -214,9 +222,13 @@ TLS 证书链可保留循环引用，缓存的真实 KeyObject 可跨请求使�
 - sites 保留 `key/name/api/actions/methods` 及已有 discovery；未就绪或停用时返回最后成功保存的描述，首次尚无成功发现时为空。候选未提交时不发布其 sourceHash/sites；运行中的端口、generation 不作为持久安装或站点主键。
 - 仅 ready instance 另有当前实际 endpoints 和可用的 managementUrl。
 
+### 媒体代理
+
 聚合入口只处理 `/cat/<installation>/<site>/<operation>` 和 `/proxy/...`，不要求 access header 或 URL 授权图许可。代理路由标识只还原真实 listener、installation 和 generation；普通 path／query、管理样式路径与正常 HTTP(S) 子资源不设访问名单。媒体方法为 GET／HEAD，OPTIONS 返回开放的 preflight，其他方法为 405。aggregate 收到 `Access-Control-Request-Private-Network: true` 时返回 `Access-Control-Allow-Private-Network: true`；该请求头缺失或为 `false` 时不发送此同意头，preflight 仍开放。代理保留状态、Range、必要响应头、取消和流式背压；Location、HLS URI 与 DASH 引用按真实上游基址解析，本地 listener 继续准确映射，外部清单子资源沿原媒体请求转发。
 
 聚合 Cat 调用的连接作用域只传递客户端断连取消，不设置覆盖全部阶段的总定时器。请求体读取有独立的 `requestTimeoutMs` 预算，读完即释放；宿主启动、账号同步等待、自动初始化与主业务按各自所有者处理，读体和准备耗时不扣除业务预算。
+
+### 管理页面
 
 脚本管理页面的 `managementUrl` 直接指向实际 listener 的 `/website`，没有 cookie bootstrap、管理 Cookie 或 Origin／Sec-Fetch-Site 检查；listener 与 aggregate 均提供开放 CORS。只有携带 `Access-Control-Request-Method` 的 OPTIONS 是预检，普通 OPTIONS 动作仍交给脚本已声明的路由。页面按原路径加载 HTML、JS、CSS 和 AJAX，运行器不解析或重写页面正文，也不剥离源自己的 Cookie／Set-Cookie。来源自行实现的账号认证不因此变成运行器访问门禁。
 
@@ -224,21 +236,31 @@ TLS 证书链可保留循环引用，缓存的真实 KeyObject 可跨请求使�
 
 脚本 Cat 根对象及未知字段默认原样保留。有效 ClearKey `drm.key`（JWK Set JSON 或 `kid:key` 键值对）会转换为播放端使用的 `drm.clearKeys`；不合法或无法识别的值保留原字段，由播放端按 DRM 输入错误返回。宿主不在 Cat 根对象植入私有 `_meow` 包装，不会返回 `{cat:{...}, own:{...}}` 两份数据，也不在 Cat 脚本宿主层做额外 M3U8 清单预读；清单清洗与解密由下游影视播放服务按需处理。Cat 代理转发媒体清单时在解码前校验原始 UTF-8 字节，移除首 BOM 并保留内部 BOM、合法 U+FFFD 与非 ASCII 文本；非法输入不会被替换字符掩盖，Cat 清单错误继续为 `INVALID_RESPONSE`。
 
+### 回执与会话身份
+
 调用开始时即绑定原 session/generation。主调用的成功与失败回执在返回前均核对原 session 仍为当前有效实例；停用、更新、重启、卸载、实例失败或关闭使其失效后，调用以生命周期错误结束，不发布退役代次的结果，不把退役失败当作仍有效实例的普通阶段错误，不探测或重放调用。原调用信号取消仍为 `CANCELLED`；未关闭运行器中已退役的 session 返回 `STALE_SESSION`。仍存活实例的普通 HTTP 失败等保留原错误语义，不按错误码一概判为失效。
 
 成功但没有正文的响应（例如 void `init` 或未提供搜索结果）返回 JSON `null`，不伪造列表；非 JSON 的文本响应保留为字符串，声明 JSON 却返回非空无效 JSON 仍报错。已声明路由返回的 404 属于脚本 HTTP 响应，不冒充宿主缺少 API。常规 Cat 输出保留 `vod_play_from`／`vod_play_url` 和脚本自己的未知扩展字段。Fastify、direct spider 的错误及 HTTP JSON 的明确错误字段按所属请求输出脱敏诊断，只保留固定分类与受限错误码，不输出原异常文本；HTTP 状态、脚本错误与真实网络证据分别保留。
+
+### 调用内网盘接管
 
 百度、夸克、UC、天翼和移动的开关控制当前调用内的网盘请求接管。只在携带 `panShares` 的 invoke scope 内生效，不拦截管理同步或全局登录流程；非网盘域继续原网络。开关开启时，分享页、token 和目录接口本地返回协议占位，捕获分享码和提取码供输出规整；接口未知、身份不足、解密失败或多分享归属冲突时返回固定 `PAN_INTERCEPTION_UNSUPPORTED` 结构化失败，绝不静默转发真实请求。CatSession 在脚本成功和失败回执处都检查本次拦截失败；空详情、opaque 播放 ID 或同次调用的另一个成功分享不能掩盖失败，客户端收到同一错误码并提示关闭对应接管后重试。开关关闭时才执行原脚本网络。不在捕获层实现 provider SDK、真实目录读取、登录、转存或取址。
 
 `fetch` 复用受控 HTTP(S) 入口；HTTP2、`net`／`tls` 和 HTTP(S) Agent 的直接连接没有占位协议，在相同 invoke／已启用 provider／网盘域条件下，于创建原生连接之前返回 `PAN_INTERCEPTION_UNSUPPORTED`。先前全局建立的 HTTP2 session 发起 request／ping／settings、其 stream 写入，以及 `net`／`tls`／Agent socket 的 `write/end` 也按资源原目标重新检查本次 scope；关闭开关、全局管理和非盘域保留既有行为。`dgram` 未作为脚本能力导出。
 
+### 分享身份与输出规整
+
 开启接管的分享按 `provider + shareId` 归并为 Cat 标准分享 URL episode；`vod_play_from` 使用“平台名-分享码”，不在名称中显示提取码；同一分享的原画／极速线路不重复呈现。内置与配置别名按不区分大小写的包含匹配识别线路（配置别名优先），分享身份以直接分享 URL 或本次调用已捕获的绑定为准。输出规整与拦截器共用同一绑定，可识别文件名标记、token、数值文件／分享 ID，以及播放值中 URL 查询参数、JSON、URI 和 Base64 载体的准确引用；天翼数值 ID 拼成 URL 也替换为标准分享入口，不同时保留旧脚本播放路径。相互冲突或未知的占位标记返回 `PAN_INTERCEPTION_UNSUPPORTED`，不能按别名给任意 opaque ID 猜一个分享。
 
 本次捕获但尚未归属的分享可为无播放条目的单条详情提供按需入口；存在无法归属的 opaque 播放条目时明确失败。已准确交接的分享可与真正的非网盘条目并存；同一已接管 provider 的别名线路仍残留 opaque ID，或其网盘域 HTTP 播放值无法交接时，返回专码而不保留第二条脚本路径。批量详情只绑定各条目能证明归属的分享，不广播历史捕获。身份解析不消费 URL／JSON 的无关 metadata 字段，不因其中的数值或标记拒绝准确引用。显式空提取码以本次捕获为准，同分享多个直接 URL 优先保留非空提取码；资源坐标对应规整后的线路。未接管线路保持原 Cat 协议。拦截和规整都不列盘、转存或取址；真实目录、文件和取址仅由客户端展开／选播或智能播放需求触发 pan owner，线路标签不作为站点或网盘身份。
 
+### Provider 占位协议
+
 占位协议覆盖夸克／UC `share/sharepage/token` 与 `detail` 及 `clouddrive/file/sort`、`clouddrive/member` 登录探针，UC 分享页 Cookie，百度分享页的 `yunData`、`share/verify` 的 `BDCLND`、`share/list`、脚本调用内 `api/loginStatus`、`/s/<id>` 与 `/s/?surl=<id>` 路径，天翼 `getShareInfoByCode.action`／`getShareInfoByCodeV2.action` 与 `listShareDir.action`，以及移动 `IOutLink/getOutLinkInfoV6` 及旧版 outlink 接口。天翼 API 按 `Accept-Encoding: br` 返回 Brotli 压缩占位。移动支持嵌套 `getOutLinkInfoReq`，明文 JSON（`plain-json`）、JSON 字符串包装的 AES-128-CBC（`aes-json-string`）及原始 AES-128-CBC（`aes-raw`，IV 前缀）请求；响应保持对应明文／密文格式，并支持 `139.com` 与 `/p/i/` 路径。
 
 夸克／UC 列表同时提供顶层 `metadata._total` 和 `data.metadata._total`，均为占位文件数 `1`。占位文件名携带仅供脚本调用闭包内解析的 share 标记；百度和天翼另返回稳定且安全整数范围内的数值 share/file ID。准确绑定由 CatSession 在本次 invoke 内持有；单次 invoke 的 `panShares` 只记录本次实际使用的分享，不把其他调用的全部捕获混入详情；不能跨站点借用绑定，也不用“最后一个”或唯一历史分享推测无身份列表。显式分享码可直接捕获；其他列表须带该站点已发出的绑定身份，冲突则失败。公开 Cat 项目输出为可往返解析的标准分享 URL；下游 film 对五盘模式仅在宿主接管已启用时按 `provider`／分享身份走 `pan.list` 与 `pan.play`，否则仍调用该脚本的 Cat `play`。
+
+### 绑定生命周期
 
 绑定不持久化，不读取或清理脚本私有卷中的缓存。新 generation 不恢复旧执行快照；无法归属的显式占位 share 标记报错，脚本仅将纯数值占位 ID 单独落盘后跨代复用不在绑定契约内，不凭数字范围猜测真实文件身份。占位名称、大小和时间只用于让脚本完成详情流程，不代表真实媒体质量或目录内容；真实目录和播放直到 film 会话按需展开或智能选择触发时才由 pan owner 请求。
 
@@ -251,9 +273,13 @@ TLS 证书链可保留循环引用，缓存的真实 KeyObject 可跨请求使�
 
 website-v1 探测只读取成功响应的列表根，不预检未消费 provider 条目；所选 provider 的 GET 字段和管理 HTTP 成功回执仍按实际协议检查。
 
+### 管理写入与凭据借用
+
 显式 `management.sync` 面向指定 installation、generation 和 provider，与主动同步共用该实例的管理写队列。连接 pan owner 的 App 在任务实际执行时读取其当前凭据，调用者附带的凭据不作为账号事实；未连接 pan 的独立运行器才消费显式凭据。主线程向该实例 Worker 发送管理 RPC，探测、凭据发送与管理 HTTP 回执判定全部在该 Worker 内完成；凭据不写入日志或事件。写入完成以脚本管理端点的 HTTP 成功回执为准，不耦合私有卷文件落盘事件。`unsupported` 表示未识别管理协议、字段或实际端点，不按作者、文件名或源码 hash 猜协议。脚本返回失败、跳过或等待登录确认不报告 `saved`。`website-api-v1` 下清除账号优先调用 `DELETE`，仅 HTTP 404／405 时回退空值 `PUT`；其余协议写入空字段并等待管理成功回执。缺少某个非空账号所需的字段不会被解释为清除。例如天翼只持 Cookie 而脚本仅支持用户名／密码时返回 `unsupported`，不清掉脚本已有账号。
 
 iOS、Windows 与显式装配 pan 的 aggregate entry 通过 `connectPanAccounts` 连接唯一 pan 账号 owner。账号保存、扫码确认、凭据轮换、刷新成功、清除及原生 `pan.accounts` 重读主动安排同步；各已就绪实例接收当前五盘账号，启用、更新、重启及冷启动的新 generation 也主动安排当前账号同步，与五盘接管开关独立。未配置过的本端账号（revision 为 0）不触碰脚本原有账号；显式退出保留的 revision 使空配置成为清除事实。该连接只在内存中借用即时读取和变更订阅能力，不建立第二份 App 账号存储，也不新增读取凭据的 HTTP 接口。
+
+### 串行提交与失败状态
 
 每个实例按顺序执行管理写入；App 排队时只记录 provider、执行时读取当前 owner，迟到回执不能覆盖新排队状态。`invoke` 等待已经安排的显式及主动同步，不以调用时懒同步代替启动与账号变更通知。排队或 GET 探测阶段取消不再发出写入；写请求已受理后，调用者可结束等待，但写入队列仍等管理 HTTP 成功回执，后继写不能越过它。此时取消不承诺回滚，状态和保存事件仍反映实际完成；多路保存的下一写请求受理前再次检查取消。超时或传输错误导致写入完成情况无法确认时，结束并排空旧 Worker，实例明确失败，由显式重启或刷新恢复，不让继任保存与旧执行并发写卷。
 
@@ -261,14 +287,20 @@ iOS、Windows 与显式装配 pan 的 aggregate entry 通过 `connectPanAccounts
 
 Cat status 还提供非敏感 `routing:{providers,mappings}`。五盘有效开关变化会替换脚本 generation；别名映射变化保持 generation，但仍按实际配置变化撤销 film 的 Cat 源缓存与在途结果。相同设置或对象键排列变化不触发失效。
 
+### 实例替换与私有卷清理
+
 更新先停止该 installation 的旧 generation，再装载并启动新 generation，避免两个 generation 并发写同一私有卷。若脚本 stop 返回 Promise，运行器在有界清理时限内等待其完成，以便关闭服务并落盘；超时或失败后仍强制回收实例自有资源。停用、卸载和关闭回收 listener、socket、timer、流、fd、代理身份和 Worker 内存。
 
 卸载或刷新时脚本从配置移除，实例停止、资源回收后在同一次调用内递归删除 `volumes/<installationId>`，并删除不再被任何 installation 引用的 `sources/<importhash>.js`；更新成功后也清理不再引用的旧源码文件，返回时删除已完成。删除依据设置中的原始文件引用，不使用 host 的实际执行内容摘要；冷启动后未执行过的 disabled 记录同样保留该引用，外部删除设置项后的 refresh 也会完成上述清理。状态中的 `sourceHash` 在已有 host revision 时报告该实际摘要，手工编辑后可与设置引用不同。共享引用仍保留，未知文件不扫描删除。App 提供的 `dataRoot` 以及运行器自有 `sources` 接受系统／App 管理的目录或文件链接，保留格式、资源大小、I/O 及原子提交语义，不做祖先目录或文件身份审查。脚本私有卷仍保留目录身份、卷内路径、符号链接和硬链接隔离检查。卸载后同一 installationId 再次安装从空卷开始；尚未卸载的同 ID 明确重新导入保留私有卷。若上次删除失败留有残卷，新的安装先删除，仍失败则安装失败、不启动。停止、停用、更新、端口变化、进程重启均保留私有卷。删除失败如实进入 `failures`，实例仍算已卸载，不影响其他实例；删除只作用于已校验的卷目录，不跟随符号链接。运行器启动和冷启动不扫描或清理 `volumes`。
 
+### 管理回执与关闭
+
 `refresh`／`uninstall` 在各自变更全部处理完后返回 `applied`／`failures`，其他安装管理方法在目标实例处理完后返回其状态，错误包装见上文。设置快照发布不等于实例变更已应用；refresh 在逐安装队列中取消后，下次 refresh 仍会补应用未完成的变更，元数据编辑或更新结果的持久化不会冒充该执行变更已经完成。取消管理请求会终止下载与该操作拥有的候选初始化，不终止已开始的独立旧源恢复；停用／卸载同时取消该安装尚未完成的管理操作，但未提交的命令不改变旧安装的持久启用意图。失败更新先恢复原先启用的旧版本，后续成功停用／卸载再在同一安装队列中落地；后续命令取消或保存失败时，旧源仍可调用，迟到结果不能覆盖已提交的停用／卸载。关闭不为恢复重新启动脚本，并终止已开始的恢复。关闭时取消尚未开始的启动事务，先向已有及正在初始化的实例发停止，再等待在途事务、真实线程退出和 server 回收，不先等完整初始化截止时间；后台启动失败记入 `failures`，不产生未处理 rejection。
+
+### Worker 设置投影
 
 主线程每次 `settings.publish` 后按发布顺序向各 worker 推送只读设置快照和实际聚合端口；worker 不持久化或读取第二份设置文件，之后发出的调用使用新快照，调用开始时读取设置快照的语义不变。脚本结果的 mapUrl 与本地代理 id 生成在所属 worker 内完成；主线程转发媒体时的 Location／HLS／MPD 改写只查已登记代理与真实 endpoints 快照，不生成新的代理 id，也不为改写发起同步 RPC。
 
 ## 构建与验证边界
 
-通用 payload 唯一 profile 为 `common-native`，独立入口 `app/entry.mjs`，使用同一 HTTP v1。原生引擎固定输入见 `scripts/script-host-native.json` 与 `scripts/quickjs/build-native.mjs`（LX/source 使用；Cat 不进入 QuickJS）。iOS 在同一闭包上增加平台受信启动与内置 framework；Windows 在公共产物上增加私密启动包装。通用构建、平台装配及真实第三方脚本须分别验证；适用环境及边界见[通用验证范围](script-runtime.md#构建发布与验证边界)、[iOS 架构](../ios/architecture.md)及[Windows 打包说明](../windows/runtime-packaging.md)。
+Cat 使用 `common-native` 公共载荷与 `app/entry.mjs` 入口，经 Node Worker 执行，不进入 QuickJS。公共载荷边界见[运行器装配](script-runtime.md#构建发布与验证边界)，平台包装分别见[iOS 架构](../ios/architecture.md)和[Windows 打包说明](../windows/runtime-packaging.md)。

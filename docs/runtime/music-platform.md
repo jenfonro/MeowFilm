@@ -1,6 +1,6 @@
 # 共同音乐平台运行器 music.platform.v1
 
-共同业务规则唯一来源为[平台请求与上下文](../common/music/platform-client-context.md)。本文件说明当前 Node 装配和公共 API；源码接线不代表测试、构建或真实上游已通过。
+共同业务规则唯一来源为[平台请求与上下文](../common/music/platform-client-context.md)。本文件说明当前 Node 装配和公共 API。
 
 ## 装配与方法
 

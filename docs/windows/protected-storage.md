@@ -1,27 +1,29 @@
 # Windows 本地存储
 
+双库角色、固定格式、owner 与事务共同规则见[共享 SQLite 存储契约](../common/settings-storage.md)，资源撤权与排空模型见[架构与工程设计理念](../common/design-philosophy.md)。本页记录 Windows 驱动、锁与文件归属。
+
 Windows App 在 `%LOCALAPPDATA%/meowfilm/aggregate/storage-v1/` 下物理分离为两个内部 SQLite 数据库（格式版本均固定为 `user_version = 1`）：
 
 - **永久数据与运行态库 `storage-v1/meowfilm-data.sqlite3`**（`application_id = 0x4D464442`、`synchronous = FULL`、`data-initialize.lock` / `data-maintenance.lock`）
 - **可重建缓存库 `storage-v1/meowfilm-cache.sqlite3`**（`application_id = 0x4D464348`、`synchronous = NORMAL`、`cache-initialize.lock` / `cache-maintenance.lock`）
 
-原生 App owner 按数据生命周期分别借用对应的 `NativeDatabase`（`DatabaseRole.Data` 或 `DatabaseRole.Cache`）；随 App 启动的 Node Worker 通过受限私密启动管道，以相同数据根和平台 SQLite driver 打开同一对路径（`createStorageHost` + `@meowfilm/storage/native` 桌面驱动；其 `sqlite-worker.js` 与 `NativeDatabase` 各自计算同名 `<role>-initialize.lock` / `<role>-maintenance.lock`）。两端共享 schema identity、事务和持久事实，不再有业务 JSON 文档库或单独凭据文件库。
+原生 App owner 按数据生命周期分别借用对应的 `NativeDatabase`（`DatabaseRole.Data` 或 `DatabaseRole.Cache`）；随 App 启动的 Node Worker 通过受限私密启动管道，以相同数据根和平台 SQLite driver 打开同一对路径（`createStorageHost` + `@meowfilm/storage/native` 桌面驱动；其 `sqlite-worker.js` 与 `NativeDatabase` 各自计算同名 `<role>-initialize.lock` / `<role>-maintenance.lock`）。两端共享 schema identity、事务和持久事实，账号凭据与业务记录均归所属关系表。
 
-Node 侧桌面驱动使用 `node:sqlite` 双 worker；跨进程文件锁由独立原生模块 `storage_native.node` 提供，不再依赖 `script_host_native.node`，锁文件名与 `NativeDatabase` 保持一致。
+Node 侧桌面驱动使用 `node:sqlite` 双 worker；跨进程文件锁由独立原生模块 `storage_native.node` 提供，锁文件名与 `NativeDatabase` 保持一致。
 
 Windows 平台表定义按数据库角色与域组织在 `packages/storage/schema/{data,cache}/`，由 `scripts/storage/generate-schema.py` 生成两份独立产物并嵌入 `MeowFilm.Platform.csproj`：
 
 - `packages/storage/generated/schema-data-windows.sql`（115 张 `STRICT` 表、53 个索引，嵌入逻辑名 `MeowFilm.Storage.data-schema.sql`）
 - `packages/storage/generated/schema-cache-windows.sql`（28 张 `STRICT` 表、24 个索引，嵌入逻辑名 `MeowFilm.Storage.cache-schema.sql`）
 
-两份产物均不含任何 `ios_*` 表，同时由 Windows 聚合 Node runtime 以 `target: 'windows'` 校验同一对 schema identity。所有表均为手写强类型 `STRICT` 关系表，时间点列统一为 `INTEGER` UTC 毫秒（`*_at_ms`），零 `shape_mask`/`null_mask`/泛化内部扩展槽；仅对第三方来源/规则定义等真正动态结构使用纯强类型 `StorageValue` + `TypedValueNodes` 有界节点表。当前 schema identity／版本／hash 不匹配、损坏或孤立 journal 失败关闭，不执行升级或旧数据转换。
+两份产物均不含 `ios_*` 表，Windows 聚合运行器以 `target: 'windows'` 核对同一对 schema identity。第三方开放定义通过 `StorageValue` 与 `TypedValueNodes` 保存；内部类型、时间表示和格式拒绝条件遵循共享存储契约。
 
 ## 目录归属
 
 - `MeowFilm.Platform/Storage/Engine/`：`DatabaseRole`、`IStorageDatabase`、`NativeDatabase`、`DatabaseSession`、`PreparedStatementCache`、`TypedValueNodes`、`StorageError.cs`（`StorageError`／`StorageException`；`SQLITE_CONSTRAINT` 统一映射 `Constraint`，写通道有界容量 `128`）
 - `MeowFilm.Platform/Storage/Schema/`：`StorageSchema`（双角色嵌入资源加载与 schema identity/hash 校验）
 - `MeowFilm.Platform/Storage/Files/`：`DatabaseDirectory`、`RawResourceDirectory`、`UserDataDirectory`、`WindowsStorageFiles`
-- `MeowFilm.Capabilities/<Domain>/Storage/`：各业务域持久化仓库直接执行强类型 SQL ↔ 强类型领域/存储记录（`Film/Storage/`、`Pan/Storage/`、`Novel/Storage/`、`Accounts/Storage/`、`Feedback/Storage/`、`Recommendations/Storage/`、`Catalog/Storage/`、`PlaybackCache/Storage/`、`Library/Storage/`），音乐由 `MusicSongService`、`MusicCollectionService`、`MusicQueueService`、`MusicHistoryService`、`MusicPreferencesService`、`MusicExclusionService`、`MusicLocalLyricsService` 七个聚焦异步服务分别持有领域写入；进程内采用强类型 C# 领域模型，仅在外部 Node 边界与调试原始投影使用 `MusicNodeSongCodec`，存储层内零 `System.Text.Json` / `JsonObject` / `JsonNode` / `LJ` / 写入前整表回读 Diff 或非清空路径整表重插。
+- `MeowFilm.Capabilities/<Domain>/Storage/`：各业务域持久化仓库直接执行强类型 SQL ↔ 强类型领域/存储记录（`Film/Storage/`、`Pan/Storage/`、`Novel/Storage/`、`Music/Accounts/Storage/`、`Music/Feedback/Storage/`、`Music/Recommendations/Storage/`、`Music/Catalog/Storage/`、`Music/PlaybackCache/Storage/`、`Music/Library/Storage/`），音乐由 `MusicSongService`、`MusicCollectionService`、`MusicQueueService`、`MusicHistoryService`、`MusicPreferencesService`、`MusicExclusionService`、`MusicLocalLyricsService` 七个聚焦异步服务分别持有领域写入；进程内采用强类型 C# 领域模型，仅在外部 Node 边界与调试原始投影使用 `MusicNodeSongCodec`，存储层内零 `System.Text.Json` / `JsonObject` / `JsonNode` / `LJ` / 写入前整表回读 Diff 或非清空路径整表重插。
 
 ## 数据 owner
 
@@ -54,7 +56,7 @@ Windows 平台表定义按数据库角色与域组织在 `packages/storage/schem
 
 缓存按所属表／记录策略失效，`meowfilm-cache.sqlite3` 故障不破坏或删除永久库 `meowfilm-data.sqlite3`。图片、音频、源码等原始资源 bytes 使用文件目录，用户阅读背景图作为设置写共享 BLOB（在线展示歌词保存在缓存库 `cached_music_lyrics*`，手工本地歌词保存在永久库 `windows_music_local_lyrics*`）。`resources-v1` 是资源文件目录，不是第二份结构化数据库；`RawResourceDirectory` 读取时按文件存在性与记录字节长度 O(1) 校验（不做每读每写 SHA-256），`windows_music_audio_files` 仅保留长度与时间戳等实际消费列；所有运行期临时文件（含小说 WebView2 临时 profile）统一落在 `<dataRoot>/tmp` 并在启动时自动清扫。正常进程退出立即隐藏窗口并释放窗口附着、并行停止音视频内核、关闭 `NodeRuntime` 所属 Job 终止子进程树，并仅排空已入队受理的 SQLite 写事务后关闭双库句柄（不等待业务模块排空，不补存退出进度，不设秒数盲等）；同进程重置则经 `AppShutdown` 完成全量拓扑排空后再清除 `<dataRoot>`。
 
-JSON 仍允许用于 HTTP/IPC、脚本 API、构建元数据、源码与锁文件，以及用户主动导入／导出的交换文件。第三方脚本自建 private volume 由其脚本和现有宿主文件 capability 管理，应用不按 `.json` 扩展名禁止或接管。仅禁止应用自身内部运行期业务／缓存 JSON 文档直接落盘或整文档 JSON 入数据库。
+JSON 的外部交换及脚本私有卷边界遵循[共享 SQLite 契约](../common/settings-storage.md)。
 
 ## 清除本机数据
 

@@ -2,7 +2,7 @@
 
 小说使用现有 UIKit 页面、导航、搜索组件和配色，不嵌 Reader 网页外壳。
 共同业务语义与排除项见[阅读契约](../common/novel/reading.md)，RPC、Cookie 与 Web
-helper ABI 见[书源仓库](../runtime/source-library.md)；本页只说明端侧装配与生命周期。
+helper ABI 见[书源仓库](../runtime/source-library.md)。本页记录端侧装配与生命周期；通用短请求、长连接和撤权排空遵循[三层异步模型](../common/design-philosophy.md)。
 
 ## 使用与 owner
 
@@ -49,8 +49,7 @@ helper ABI 见[书源仓库](../runtime/source-library.md)；本页只说明端�
   不改书籍元数据、identity 或锚点；只有新书的身份归并调用 Node。
 - `NovelBook`／`NovelChapter` 保留运行器业务字段及 variable 的 JSON 类型，
   从 info／toc 往返 content／payAction；这些字段不是安装定义。
-  `NovelBlock` 仅按 type 读取实际文字或图片材料；未用 src／text 等成员不阻断正文，
-  真实缺失材料或未知块类型仍拒绝整章，不发布部分正文或重排目录序号。
+  正文块消费边界遵循[正文与全局净化](../common/novel/reading.md#正文与全局净化)。
 - `NovelRuleProcessor` 借用现有 `NovelRuntime`，通过 source 的 `rules.process`
   一次发送完整规则及转换快照。Node 负责启用筛选、order 稳定排序、逐条预算
   （缺省 3000ms）和末尾简繁；规则执行依赖运行器可用。原生 SQLite 仍独立保存
@@ -139,8 +138,6 @@ helper ABI 见[书源仓库](../runtime/source-library.md)；本页只说明端�
 ## HTTP 路由与验证边界
 
 HTTP 路由要求 `library.releaseImage` 以原大小写进入受信 source HTTP 路由。首段为小写字母，后续点分段允许 lowerCamelCase，并支持影视多段方法及全串匹配；路径、编码分隔符、query／fragment、空白／控制字符等非法 operation 在发请求前返回 `invalidRequest`，语法合法但未发布的方法由服务端返回 `METHOD_NOT_FOUND`，source 响应契约精确校验。App 沿用全局 `NSAllowsArbitraryLoads`；运行器 HTTP 无需认证头，源站 Cookie 仍由对应书源 owner 管理。
-
-SameSite=None 采用公开 API 投影边界，保持精确延续、未变零写回、删除、逐 origin 隔离与取消／退休语义，不扩展其它 Cookie 属性的例外。
 
 领域语义调试接口见[Debug 模式](debug-mode.md)，来源协议可用性与平台 Web API 边界分别判定。
 

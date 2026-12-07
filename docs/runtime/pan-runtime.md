@@ -2,7 +2,7 @@
 
 `@meowfilm/pan-runtime@0.1.0` 是通用运行器的内置 Node 能力，不运行外部脚本，不创建 Worker 或额外进程。它负责网盘凭据使用、分享枚举、必要单文件转存、登录及取播放地址；不拥有影视搜索、播放选路、媒体代理、账号页面或客户端缓存。凭据持久化默认归 Node，受信装配可注入唯一原生 store。
 
-本模块仅提供 provider 能力。iOS／Windows 正式 App entry 已在九模块中装配 pan，film 与设置页复用同一份账号事实，不建立两份可写凭据。这不等于账号 UI、真实登录／转存或平台播放已验证，具体业务与边界见[影视播放契约](film-playback.md)。
+本模块仅提供 provider 能力。iOS／Windows 正式 App entry 已在九模块中装配 pan，film 与设置页复用同一份账号事实，不建立两份可写凭据。影视业务与选源边界见[影视播放契约](film-playback.md)。
 
 ## 受信装配
 
@@ -46,15 +46,15 @@ await runtime.close();
 
 普通操作忽略未消费参数，不按字段白名单拒绝请求。`settings.set` 只提取所选 provider 定义的凭据字段，其他字段不会进入持久配置、认证或网络；已定义的字段仍按实际凭据类型及 HTTP 头要求处理。只含未知凭据字段的请求投影为空配置，仍遵循整份替换语义。顶层附加的 `method/url/headers` 等不能改变实际操作或目标，clear 也不会消费附带的 credentials。
 
-加载配置只检查文档根、version 与 accounts 容器，不对全部账号或凭据做预检。provider 只能取得自己声明的字段，并在实际读取该字段时检查类型及头值约束；例如天翼使用健康 Cookie 列分享时，不预检未用的密码。持久凭据中的未知字段不参与 configured/fields，也不会成为 HTTP 头或取得认证权限。选定账号的 revision 必须有效，不能给坏记录补造身份。
+账号按 SQLite provider 关系读取，不预检其他账号或当前动作未使用的凭据。provider 只能取得自己声明的字段，并在实际读取该字段时检查类型及头值约束；例如天翼使用健康 Cookie 列分享时，不预检未用的密码。持久凭据中的未知字段不参与 configured/fields，也不会成为 HTTP 头或取得认证权限。选定账号的 revision 必须有效，不能给坏记录补造身份。
 
-健康账号状态仍为 `{provider,revision,configured,fields,status}`。`settings.get` 为每个已知 provider 返回一项；无法投影的账号返回 `{provider,errorCode:"CORRUPT_STORAGE"}`，不附造 revision、fields 或 signedOut，不回填此前成功状态。一个坏账号不会阻断其他账号的读取、请求或变更；它的原始记录继续保留。未知 provider 记录保留在文档中，但不注册能力或授予权限。坏根／存储读取失败仍使配置读取与依赖配置的操作整体失败，不将其报告为空配置。独立数据库中新账号行依当前 schema 初始化；schema 损坏或 revision/凭据关系不符合约束时明确失败，不将错误伪装成空配置。
+健康账号状态仍为 `{provider,revision,configured,fields,status}`。`settings.get` 为每个已知 provider 返回一项；无法投影的账号返回 `{provider,errorCode:"CORRUPT_STORAGE"}`，不附造 revision、fields 或 signedOut，不回填此前成功状态。一个坏账号不会阻断其他账号的读取、请求或变更；它的原始记录继续保留。未知 provider 不注册能力或授予权限。存储读取失败使配置读取与依赖配置的操作失败，不将其报告为空配置。独立数据库中新账号行依当前 schema 初始化；schema 损坏或 revision/凭据关系不符合约束时明确失败，不将错误伪装成空配置。
 
 可投影账号状态中的 `status` 为 `signedIn/expired/signedOut`。无凭据为 `signedOut`；已有凭据且本进程未收到明确账号认证失败时为 `signedIn`，不是永久有效性保证。`refresh` 成功后为 `signedIn`，明确账号认证失败后为 `expired`；网络、超时、上游格式等错误不改变此前状态，也不删除凭据。刷新只证明实际使用的凭据路径；未用字段仍损坏时，刷新可以成功，但 account 仍返回上述显式单项错误，不把坏材料投影成健康配置。此观察状态不另建持久库，配置读取本身不执行在线验证；原生离线配置投影与显式验证见[设置页](#设置页)。分享密码错误不作为账号失效依据。
 
 五个 provider 均支持 `refresh`。Cookie-only 账号使用只读账号接口检测，不列分享、不转存；支持密码或 token 的账号按其协议刷新。天翼只有 Cookie 时也可检测；用户名与密码仍用于普通登录，不绕过验证码。本地保存凭据不等于验证成功；需要验证时显式刷新，只有真实在线回执才报告已验证。
 
-运行器 standalone owner 和 App 模式均使用同一 SQLite schema 的 `pan_accounts` 行（配合 `owner_revisions` 的 `pan.accounts` owner CAS）；App 模式原生 UI 直接写 `pan_accounts` 对应 provider 行，Node 扫码／刷新只能经受信 provider revision CAS 回写当前账号。凭据为所属关系字段内的纯明文值，不使用 DPAPI、Keychain、应用层加密或第二凭据库。每个 provider 的 account revision、row revision 和凭据在同一事务提交。RPC、上游响应和显式用户账号导入／导出仍可使用 JSON，但内部不生成 `accounts.json`，不把整份账号 JSON 存入数据库。
+运行器 standalone owner 和 App 模式均通过共享 SQLite `pan_accounts` 保存账号，provider 行与 owner revision 的事务、明文凭据和 CAS 边界遵循[共享存储契约](../common/settings-storage.md#owner-与并发写入)。App 原生 UI 提交账号配置，Node 仅按受信能力执行扫码、刷新及当前账号的凭据回写。
 
 手动换号／clear 撤销旧代次的进行中网络、登录和文件引用，旧结果不得覆盖新配置。自动刷新只 patch 当前代次，轮换凭据持久化成功后才报告成功。
 
@@ -116,7 +116,7 @@ Windows 的 `PanAccounts(IRuntimeClient runtime, IStorageDatabase store, OwnerDi
 
 iOS 的 `PanAccountService(settingsRepository:connection:)` 直接读取原生配置；`providers/accounts/replace/clear` 不请求运行器，页面进入不自动 refresh。`PanLoginViewController` 复用 `MeowUI/Settings` 的 `SettingsBadgeView`、`SettingsActionButton` 与公共输入组件。手动保存及退出在原生事务完成后结算，不等待验证或旧在线工作排空；扫码、显式刷新仍请求运行器，离线真实失败。关闭浮层不清除已保存账号，手动保存完成不冒充扫码 confirmed。文件保护与状态接线见[iOS 设置](../ios/film-settings.md#网盘账号)。
 
-未采用原生存储的消费者继续使用 `providers/settings.get` 与 `settings.set/clear`，不能把 Node HTTP 写入当作本地同步事务。页面及单行操作都须隔离迟到结果，已经接纳的持久化按真实回执结算；在线登录关闭、离页及后台取消轮询，但已 confirmed 的账号不因关闭浮层退出。端侧实际接线分别以平台文档为准，不将一端验证结果视为另一端通过。
+未采用原生存储的消费者继续使用 `providers/settings.get` 与 `settings.set/clear`，不能把 Node HTTP 写入当作本地同步事务。页面及单行操作都须隔离迟到结果，已经接纳的持久化按真实回执结算；在线登录关闭、离页及后台取消轮询，但已 confirmed 的账号不因关闭浮层退出。端侧接线分别见平台文档。
 
 百度未扫码时 `/channel/unicast` 可能等待超过 30 秒才返回 pending；该请求的上游预算为 40 秒，并取二维码 session 剩余有效期的较小值，仍受调用方取消控制。其他二维码请求保持 30 秒。调用百度 `pan.login.poll` 时使用现有单次调用 deadline 选项留出 45 秒：
 
@@ -132,7 +132,7 @@ await client.call('pan.login.poll', { sessionId }, { timeout: 45000 });
 
 百度／天翼解析播放重定向时仅需要响应头：保持上游要求的 GET／Range，收到头后停止并排空响应，不下载媒体正文。它不是按响应大小分类，也不改变其他完整响应接口。
 
-各请求可同时等待网络，无全局业务队列、并发额度或每账号线程。解析计算仍在 Node 主线程，不能把 async 等同于 CPU 并行。同 provider/账号代次的刷新、相同文件的在途取址（含转存）及相同登录交换会合并；页面离开或切换只停止后续新调度，已发出的普通短请求自然完成，不因等待者离开取消上游。真实换号、账号失效、登录会话取消及 owner 关闭按权限和资源边界撤销、排空；SSE 与媒体长连接在离页／切源时立即释放。普通网络请求默认截止 30 秒；协议任务轮询受自身截止时间和登录会话取消控制。`close()` 等待实际工作排空，不以等待者提前取消冒充物理释放。
+各请求可同时等待网络，无全局业务队列、并发额度或每账号线程。解析计算在 Node 主线程执行。同 provider/账号代次的刷新、相同文件的在途取址（含转存）及相同登录交换合并；页面准入、流关闭与撤权排空遵循[三层异步生命周期](../common/design-philosophy.md)。普通网络请求默认截止 30 秒；协议任务轮询受自身截止时间和登录会话取消控制。`close()` 等待实际工作排空，不以等待者提前取消冒充物理释放。
 
 ## 错误边界
 

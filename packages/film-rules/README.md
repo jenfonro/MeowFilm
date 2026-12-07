@@ -1,35 +1,27 @@
 # Film rules
 
-`film-rules.js` defines the pure JSON entry `globalThis.meowfilmProcess(request)`. `playback-rules.js` extends that entry with playback matching, metadata hints, season/episode parsing and quality recognition. Both run on the shared QuickJS-NG 0.18.0 native core through `@meowfilm/script-host/native-json`; the Node owner reuses one dedicated program, Runtime and thread. Third-party script instances have separate lifetimes.
+`film-rules.js` provides `globalThis.meowfilmProcess(request)` for rule normalization and execution. `playback-rules.js` adds content matching, canonical titles, metadata hints, file coordinates and quality recognition. The runtime executes both on QuickJS-NG 0.18.0 through `@meowfilm/script-host/native-json`, with a dedicated reusable program, Runtime and thread independent from user scripts.
 
-The rule behavior comes from the magic-settings page and save normalization in `meowfilm-server` commit `934a03e5aeda7edbcef0cfb037734fed93bfe881`. Its page processing and save normalization remain the reference. The Node document stores the current decoded rules directly; it does not read native rule documents or encoded rule arrays.
-
-The iOS page keeps one draft per group and submits that page only. The Node document owner exposes `rules.group.set`, `rules.group.defaults` and `rules.group.preview`; the pure program API below stays unchanged. A group save normalizes only the selected rows with the same QuickJS save operation, then merges them into the latest committed document inside the owner's existing serial write queue. Other groups are neither submitted nor normalized. Defaults and previews never persist; a preview combines the selected draft with saved associated groups. Existing whole-document `rules.set` and `rules.restore` semantics remain available to Windows.
+Windows and iOS own rule editing and persistence in shared SQLite `film_rule_groups/film_rules`, with `owner_revisions` CAS and value-free `POST /v1/settings/changed` notifications. The runtime reads the same relations, normalizes rules and captures immutable execution snapshots. Factory defaults come only from `defaults.json`; clients do not own separate defaults or execution engines. The standalone runtime ownership mode is described in [film-playback](../../docs/runtime/film-playback.md#规则与搜索).
 
 | operation | input | output |
 | --- | --- | --- |
 | `defaults` | none | `{rules}` |
-| `save` | full `rules` | `{rules}` after save normalization |
-| `restore` | `section`, full draft `rules` | `{rules}`; selected section restored, other draft edits retained |
-| `newMatch` | `pattern`, `replace` | parsed matching row or null |
-| `newClean` | `pattern` | normalized cleaning input |
-| `process` | `request: {section,text,query?}`, `rules` | rule result for internal computation |
-| `preview` | same as `process` | rule result with exact `FilmRuleText` wire values |
-| `recognition.batch` | `rules`, `requests` | `{value: [...]}` |
-| `recognition.content` | `rules`, `rows`, stable content `target` | `{value: boolean[]}` for source-menu membership, independent of the selected season/file |
-| `recognition.matches` | `rules`, `rows`, `target`, optional owner-confirmed `contentIdentity` | `{value: boolean[]}` |
-| `recognition.candidates` | `rules`, normalized `detail`, `target`, `source` | `{value: [...]}` with per-file parsed text/coordinates/quality |
+| `save` | full `rules` | Normalized `{rules}` |
+| `restore` | `section,rules` | Selected defaults merged with the supplied draft |
+| `newMatch` | `pattern,replace` | Parsed matching row or null |
+| `newClean` | `pattern` | Normalized cleaning input |
+| `process`／`preview` | `rules,request:{section,text,query?}` | Rule result |
+| `recognition.canonical` | `rules,title,contentKind,query?` | `{value}` with keyword, session key and season |
+| `recognition.content` | `rules,rows,target` | `{value:boolean[]}` for content membership |
+| `recognition.matches` | `rules,rows,target,contentIdentity?` | `{value:boolean[]}` for smart selection |
+| `recognition.candidates` | `rules,detail,target,source,panMappings?` | `{value:[...]}` with per-file text, coordinates and quality |
+| `recognition.batch` | `rules,requests` | Ordered `{value:[...]}` for canonical／metadata／match／season requests |
 
-Sections are `episode`, `season`, `movie`, `search`. Rules contain `episodeCleanRegexRules: string[]`, `episodeRules: {pattern,replace?,flags?}[]`, `seasonRules: {pattern,replace?,flags?}[]`, `movieRules: {pattern,replace?,flags?}[]`, and `aggregateRegexRules: string[]`. Initial defaults and section restores install the full reference rule sets (including `S$1$2E$3$4` in `episodeRules` and `第X季/部/篇`, `Season X / S01`, `年番1/2`, trailing title digits in `seasonRules`). Saved empty groups remain empty across restart. Saving applies the page's JS trim, the reference handler's Unicode whitespace trim and response decoding; draft preview keeps draft semantics. Invalid regexes may be saved and produce the existing preview errors.
+The five groups are `episodeCleanRegexRules`, `episodeRules`, `movieRules`, `aggregateRegexRules` and `seasonRules`; sections are `episode/season/movie/search`. Empty groups remain empty. Matching is first-hit; cleaning is cumulative; stateful `g/y` expressions reset before use. Invalid regex syntax remains a row-level execution diagnostic rather than preventing persistence.
 
-The result retains `type/text`, `inputText`, `processedText`, `matched`, one-based `matchedRuleIndex`, `rewriteApplied`, nullable `rewrittenText`, `groupKey`, `trailingDigits`, `errors` and cumulative `previews`. Output selects `rewrittenText ?? processedText`. First-hit matching, search query-tail protection and deterministic resetting of `g`/`y` expressions are shared by preview and playback. Valid text is a string. A preview string with isolated UTF16 code units is represented by its complete UInt16 array, including nested errors/previews. Rule configuration itself uses Unicode scalar strings, as required by the HTTP bridge.
+Results retain input, processed and rewritten text, matched rule index, previews, errors, group key and query-tail protection. Output uses `rewrittenText ?? processedText`. Preview text with isolated UTF16 code units is transported as its complete UInt16 array, including nested diagnostics; persisted rule text remains Unicode scalar strings.
 
-Playback matching runs its full title chain in QuickJS: NFKC, Unicode case conversion, format controls, aliases, metadata identity, year and season checks, aggregate cleaning and canonical comparison. File-name/path season/episode extraction, netdisk directory unique-season `folderStats` (with pure quality subfolder pass-through to parent directory), raw title `seasonRules` fallback, `manualSeasonHint`, implicit Season 1 fallback (`seasonRank`), and regex-based quality inference run there in one detail batch. Node retains provider protocol decoding, accurate resource IDs, hashing, metadata coordinate mapping, scheduling and media ownership.
+Node retains protocol decoding, stable IDs, hashing, metadata coordinate mapping and scheduling. The pure program owns text normalization, type/year/season conflict checks, folder season inference and quality recognition. Owner-confirmed `contentIdentity` proves content membership only; it does not override season, type, year or explicit upstream ID conflicts.
 
-Source-menu membership uses the same content identity and canonical title chain. Movies retain their stable year check; TV source membership is independent of the requested season's year/coordinates. Proven typed search members and exact source entries retain their owner-supplied identities. A content's other seasons may remain visible while smart selection separately checks the requested coordinates; unrelated search hits remain only in the data owner's raw-page cache.
-
-`contentIdentity: {kind,metadataProvider,metadataId}` confirms an admitted row's content, not a playable season or episode. Smart matching retains year, season, type and explicit provider-ID checks even with that identity. It is an internal owner fact, not a client playback-mode switch; unverified old hints cannot supply it.
-
-`recognition.batch` request kinds are `episode`, `season`, `movie`, `search`, `quality`, `metadata` and `match`. Most accept `{kind,text,query?}`. Metadata accepts `{kind:"metadata",record,contentKind:"movie"|"tv"}` and returns `{title,query,year,season}` with null for absent year/season. Matching accepts `{kind:"match",record,target}`. Batches preserve input order and the complete input list. No rule-count, string-length or result-count limit is introduced; native execution budgets remain resource boundaries.
-
-Node integration, persistent ownership and lifecycle are documented in [film-playback](../film-playback/README.md). Verify runtime execution through the built client in `--debug` mode.
+Complete behavior is specified in [Film playback](../../docs/common/film/playback.md) and [Film search](../../docs/common/film/search.md). Third-party provenance is recorded in [NOTICE](../../LICENSES/NOTICE.md).

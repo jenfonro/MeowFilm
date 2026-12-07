@@ -45,7 +45,7 @@ Desktop 只拥有原生 WinUI 3 壳、导航/历史、设置展示、窗口及�
 - 播放器页整体挂在 `PlayerDetailHost`（`PlayerDetailSurface` 显式声明 `RequestedTheme="Dark"`），覆盖窗口全部布局行。首次入场直接挂载播放器基座并开始整个表面的滑入；封面、取色和歌词分别由原 owner 异步加载，不是展开或关闭的前置条件。歌词区原位显示加载转圈、歌词或一行“暂无歌词”，真实失败保留错误语义，不将这些内容状态发成全局通知。关闭取消当前读取，迟到回执不能重新展开或改写新身份。详情、自有底部播放条及收起入口属于同一个表面，图像持有至实际卸载；最小化、最大化／还原和关闭按钮由 `ShellWindow` 顶层自绘 `WindowCaptionButtons`（`Canvas.ZIndex="45"`，全屏态切换为 `RequestedTheme="Dark"`）统一持有，不复制到播放器业务控件。详情页底栏不显示重复的小唱片及其占位，普通页封面入口保留。普通页面侧栏、右侧内容和底栏在下方保持挂载、尺寸及样式，退出恢复原页面，不挪用其底部控件。页面退出退休自身拖动和弹层。
 - 频道横向分页和播放器详情可在各自视图内部保留滚动、歌词、筛选、焦点和转场状态，不建立第二套普通页面菜单或页头。
 - Navigation 在 UI dispatcher 修改，route 在能力内唯一；内部事件绑定实际订阅实例，隐藏/关闭/旧展示代次的意图拒绝，不依赖全局总线。
-- 显式导航／搜索成功且未取消后，壳通过 `IDesktopModule.CaptureNavigationLocation()` 捕获 owner 不透明字符串，与原请求的 Value/IsSearch 一起保存；同 query 的本地／在线搜索由 owner 位置区分。模块历史的返回和前进通过 `RestoreNavigationAsync(location, cancellationToken)` 原样交回位置，不重放显式搜索／导航；公共页历史按 `PageId` 激活原 PageSession。返回成功才保存离开的目标，前进成功才消耗目标；新显式导航成功清除前进分支。设置、队列和全屏播放器暂时禁用但不消耗前进，公共页不再禁止历史前进。历史只保存能力、原请求、位置和可选公共页 ID，不复制控件树，不解析 owner 字符串；领域 owner 检验保留状态、账号及数据有效性。恢复与其他请求共享串行、取消、超时、重试和迟到回执所有权。影视实例保留和读取恢复见[播放页](film-playback.md#页面保留与读取恢复)，Q19 真实导航行为尚需单独验收。
+- 显式导航／搜索成功且未取消后，壳通过 `IDesktopModule.CaptureNavigationLocation()` 捕获 owner 不透明字符串，与原请求的 Value/IsSearch 一起保存；同 query 的本地／在线搜索由 owner 位置区分。模块历史的返回和前进通过 `RestoreNavigationAsync(location, cancellationToken)` 原样交回位置，不重放显式搜索／导航；公共页历史按 `PageId` 激活原 PageSession。返回成功才保存离开的目标，前进成功才消耗目标；新显式导航成功清除前进分支。设置、队列和全屏播放器暂时禁用但不消耗前进，公共页不再禁止历史前进。历史只保存能力、原请求、位置和可选公共页 ID，不复制控件树，不解析 owner 字符串；领域 owner 检验保留状态、账号及数据有效性。恢复与其他请求共享串行、取消、超时、重试和迟到回执所有权。影视实例保留和读取恢复见[播放页](film-playback.md#页面保留与读取恢复)。
 - 可选 `IDesktopNavigationRetention` 接收 UI dispatcher 上的不透明位置集合：实际返回／前进历史、当前模块／设置返回位置，以及在途或可重试的恢复目标；公共页不再另设 origin 保留项。隐藏模块的陈旧 `Current` 不算导航入口。owner 另外保留自己当前选择的资源，并自行释放既非当前选择也无导航入口的状态；壳不解析位置、不决定领域缓存。
 - 请求按真实能力串行，30 秒是有界观察而非终止底层任务的证明；取消、超时、替换不能让旧回调覆盖新展示。失败保留重试和必要原生通知，不把异常内容/凭据塞进页面。
 - Shell 发起的初始化、导航和搜索若抛出错误，由 Shell 唯一上报；能力通过 `IDesktopModule.OperationErrorText` 只提供固定、脱敏业务错误文本，不同时发布自身通知。能力控件自行处理并结算的操作仍由其原生通知出口拥有；新的 Shell 请求撤销上一模块操作状态及迟到通知准入。存储格式错误明确失败并保留原始数据。
@@ -87,14 +87,12 @@ Desktop 只拥有原生 WinUI 3 壳、导航/历史、设置展示、窗口及�
 
 ## 验证边界
 
-Desktop 窗口、非客户区、导航、模态弹层、下拉定位、图像加载与界面呈现统一通过正常构建产物的 `--debug` 模式完成实跑验收（共同协议见[跨端 Debug 模式与调试接口](../common/debug-mode.md)，Windows 端实现见[Debug 模式实现说明](debug-mode.md)），依据 `/debug/v1/ui/state`（含 `header`、`activeDropdown`、`activeDialog`、`nonClient`）、`/debug/v1/ui/content`、`/debug/v1/ui/images`、`/debug/v1/ui/action`、`/debug/v1/ui/wait`、`/debug/v1/ui/screenshot` 与分类结构化日志核对真实运行行为；不再保留或使用单元测试、业务替身或旧自动化采集夹具。
-
-本文记录实现和契约，不构成验收通过证明。物理桌面上的窗口缩放与拖动、多 DPI 渲染、队列圆角／阴影、全局层遮挡、系统高对比和托盘原生菜单等行为均以实际 Windows 构建后的 `--debug` 实跑与截图结果为准，不能由静态检查或编译成功代替。
+Desktop 运行期调试接口见[Windows Debug 模式](debug-mode.md)，共同协议见[跨端 Debug 模式与调试接口](../common/debug-mode.md)。
 
 ## 通用外观与主题
 
 - AppHost 注入 `IDesktopAppearance`、`IDesktopCachePreferences`（`AppCachePreferences`，读写 `app_cache_settings`、`owner_revisions` 键 `'app.cache'`）与可选 `IDesktopDataManagement`，壳在模块设置类别之前提供“通用”（含外观、缓存控制、数据管理、窗口行为与快捷键）。通用页不伪装成业务模块；“缓存控制”顶部提供统一的「图片缓存」上限选择（预设 `不限制`、`128 MB`、`256 MB`、`512 MB`、`1 GB`、`2 GB` 及导入自定义正整数 MB）与「清空图片缓存」动作，统一约束与清理音乐、影视、小说三域图片缓存，业务通过 `IDesktopGeneralSettingsSource` 贡献外观与其余缓存控制内容，壳仅负责区域切换，设置返回仍恢复最初页面且不重放导航。
-- `AppAppearance` 独占原生文档 `app.appearance.v1`，严格字段为 `{schema:1, themeColor:"#RRGGBB"}`。缺失只采用默认、不写盘；损坏或未知版本不覆盖，以 `HasLoadError` 驱动设置页重新读取；保存失败抛出异常并由 `NoticeOutlet.PostPersistent` 送达窗口顶部通知，使用读取指纹 CAS，已受理数据库写入在关闭前完成；同进程重置先封闭 owner 再释放存储。该 namespace 不开放给脚本桥。
+- `AppAppearance` 通过 `NativeDatabase` 读写 `packages/storage/schema/data/windows/40_windows_app.sql` 的 `STRICT` 表 `windows_app_appearance(singleton, theme_color)`，使用 `owner_revisions` 的 `app.appearance.v1` 整数 revision 做 CAS。无记录时采用默认外观；读取失败由 `HasLoadError` 封闭编辑准入并允许重读，保存失败经统一通知上报。保存成功后发布新外观，已受理事务在关闭前结算；同进程重置先封闭 owner 再释放存储。
 - `MeowFilm.Brush.AppBackground` 只属于壳的普通页面背景。默认纵向渐变为 `#E4F2FC/#EBF5FC/#F5F8FB/#F7F9FC`，位置 `0/.24/.58/1`，从浅蓝过渡到近白，底部不再变深；自定义色按各层固定权重着色，保留浅底与中性过渡，不铺纯色。存储的 `themeColor` 与默认选择标识 `#E6F3FB` 不变，不重置用户已保存的主题。普通页主操作为绿色，错误、删除、收藏心形及平台标识可保留语义红。
 - `SidebarBackdrop` 是轻量静态背景镜像控件，监听并同步 `ApplicationBackground` 的 `Background` 属性，叠加 40% 白色轻层（`SidebarTint`）、右侧分隔线与主内容侧 30 DIP 透明交界渐隐（`SidebarEdge`）；无全窗实时离屏模糊开销，缩放与拖动窗口时不产生额外离屏重绘或前景采样污染。装饰不接收输入，随侧栏退出沉浸画布；卸载退订源属性监听。高对比初始呈现和后续切换均隐藏 `SidebarMaterial`、`SidebarTint` 与 `SidebarEdge`，回退系统窗口背景和系统边界色。
 - 影片播放页与其他普通页面透明透出同一 AppBackground，不再由海报生成环境色或铺满信息区。全屏音乐播放器与小说阅读器保留独立专用画布及各自的用户配色、夜间和背景设置；音乐底栏背景/进度仍跟随歌曲或固定播放器配色，主播放按钮使用绿色。视频像素区及视频浮窗保留黑底，高对比仍优先系统资源。
@@ -105,9 +103,9 @@ Desktop 窗口、非客户区、导航、模态弹层、下拉定位、图像加
 ## 媒体快捷键设置
 
 - AppHost 先加载 `AppMediaControlSettings`，再通过 `ShellWindow` 唯一生产构造器注入 `appearance`、`closePreferences` 与 `mediaControls`。壳只读 `MediaControls` 暴露同一 `IDesktopMediaControlSettings`，将其交给通用设置的“快捷键”区域和窗口附件；“窗口行为”继续使用同一关闭偏好 owner。Desktop 设置不依赖音乐能力，不创建播放器或全局键注册。
-- 原生文档独立为 `app.media-controls.v1`，严格字段为 `{schema:1, globalEnabled:true, systemMediaEnabled:true, bindings:[{action:"TogglePlayback",local:{key:"P",modifiers:1},global:{key:"P",modifiers:3}},…]}`。`action` 使用媒体动作枚举名称，`key` 使用 `Windows.System.VirtualKey` 名称，`modifiers` 使用 `Windows.System.VirtualKeyModifiers` 位值（Control=1、Menu/Alt=2、Shift=4、Windows=8）；`null` 表示清除。八个动作各有一项，翻译的 `global` 必须为 `null`。不迁移或改写外观、音乐文档，不向脚本开放此命名空间。
+- `AppMediaControlSettings` 读写 `40_windows_app.sql` 的 `STRICT` 表 `windows_app_media_controls(singleton, global_enabled, system_media_enabled)` 与 `windows_app_media_bindings(action, position, local_key, local_modifiers, global_key, global_modifiers)`，同一事务更新 `owner_revisions` 的 `app.media-controls.v1` 整数 CAS。`action` 使用媒体动作枚举名称，键名使用 `Windows.System.VirtualKey`，修饰键使用 `Windows.System.VirtualKeyModifiers` 位值；键与修饰键成对为 NULL 表示清除绑定。八个动作各有一项，翻译动作的全局绑定为空。
 - 默认两开关开启，彼此独立。应用内键依次为 `Ctrl+P`、`Ctrl+Left`、`Ctrl+Right`、`Ctrl+Up`、`Ctrl+Down`、`Ctrl+L`、`Ctrl+D`、`Ctrl+T`，对应播放／暂停、上一首、下一首、音量加、音量减、喜欢歌曲、打开／关闭桌面歌词、源译文显隐；前七项的全局键在应用内键上增加 `Alt`，翻译全局列不提供编辑。
-- 缺失文档只采用默认值，不写盘。读取失败、损坏或未知版本撤销输入及编辑准入，保留原文档并通过 `NoticeOutlet` 通知，允许显式重新读取。保存按上次读取指纹 CAS；失败后权威重读，已接受写入的丢失回执可以恢复为成功，未接受的草稿不发布、不重放。偏好快照不可变；保存成功后才通知输入及系统媒体消费者。
+- 无设置行时使用默认值；读取失败撤销输入及编辑准入，通过 `NoticeOutlet` 通知并允许显式重读。保存核对上次读取的 owner revision，冲突或存储失败如实报告；草稿在提交成功前不发布、不自动重放。偏好快照不可变，保存成功后才通知输入及系统媒体消费者。
 - 通用页沿用原有 32px 左右边距和设置滚动条。“功能说明／应用内快捷键／全局快捷键”展示八行；按钮可通过键盘及自动化访问，录制在当前 WinUI 根的 `PreviewKeyDown`／`PreviewKeyUp` 消费候选按下、长按与释放，并隔断 Shell 固定导航。纯修饰键不提交；Esc 取消、Tab 离开、Delete／Backspace 清除。候选可即时保存并结束视觉编辑，但同一 `IsRecording` 保持至所消费的候选／控制键全部释放，期间不恢复全局注册；候选保存中保留输入按钮的焦点资格，避免控件禁用导致提前失焦。失焦、隐藏、卸载、窗口停用或显式取消输入会话均可立即释放该状态，保存中同样可清理。内部不同动作跨局部／全局重复、`Ctrl+F`、`Alt+Left`、裸 Esc／Space 均拒绝保存，同一动作共享局部／全局组合允许。冲突就地显示并通过通知反馈，键位始终恢复权威值。
 - `IsRecording` 和 `GlobalErrors` 仅为运行时状态，不持久化。设置 UI 不探测、不推测占用；运行时附件以 `SetGlobalErrors` 发布真实注册结果，行内保留“热键被占用”或其他具体错误。重新检测只通过 `RequestRegistrationRefresh` 事件请求附件，设置未恢复、全局关闭或正在录制时不发出请求。
 - 媒体设置位于 `AppShutdown.sharedParticipants` 首位，其后依次为外观和关闭偏好。同进程重置先同步令 `IsAvailable=false`，撤销编辑、输入及录制准入，封住全部系统媒体请求（包括 Pause／Stop）和自定义快捷键，再等待已接受保存实际结算；外观或关闭偏好保存未结算不能延后封口。退役是单向过程，失败不重新开放旧代输入；只有新装配的 owner 才重新接收工作。关闭询问及隐藏到托盘不进入真正退出准备，继续遵守各自开关。启动失败同样由生命周期所有者排空设置后才释放存储。
@@ -118,7 +116,7 @@ Desktop 窗口、非客户区、导航、模态弹层、下拉定位、图像加
 
 - Windows App 注入唯一 `IDesktopClosePreferences`。主窗口的标题栏关闭、播放器页关闭和 Alt+F4 使用同一关闭入口；默认询问「最小化到托盘」或「退出」，可勾选「记住我的选择」。取消或 Esc 不保存、不退出；未勾选只执行本次操作。普通最小化按钮仍最小化到任务栏。
 - 通用设置的「窗口行为」提供「每次询问」「最小化到托盘」「退出应用」。设置和关闭提示都提交到同一 owner；设置立即保存，关闭提示记住选择时必须收到保存成功后才执行动作。保存失败保留可操作界面及统一错误通知，不把草稿当成已保存偏好。
-- `AppClosePreferences` 独占 Windows 原生文档 `app.window.v1`，字段为 `{schema:1, closeBehavior:"ask"|"minimizeToTray"|"exit"}`。缺失采用 `ask` 且不写盘；损坏或未知格式不覆盖。保存使用读取指纹 CAS，失败后权威重读；设置页可重新读取。该 namespace 不开放给脚本桥，已受理数据库事务在 App 退出前实际完成；设置更改在运行期间即提交。
+- `AppClosePreferences` 读写 `40_windows_app.sql` 的 `STRICT` 表 `windows_app_window(singleton, close_behavior)`，值为 `ask`、`minimizeToTray` 或 `exit`。无记录采用 `ask`；保存使用 `owner_revisions` 的 `app.window.v1` 整数 CAS，存储失败保留原记录并允许重读。设置在运行期间提交，已受理数据库事务在 App 退出前实际完成。
 - Shell 拥有托盘实例，在 HWND 可用后注册。Windows App 编译期嵌入 `apps/windows/app/Assets/AppIcon.ico`（与 EXE 及安装器共用正式产品图标），托盘复制窗口的原生图标并独立释放，不依赖 `dotnet.exe` 宿主图标。最小化到托盘仅隐藏主窗口，保留播放、系统媒体会话、自定义全局快捷键、运行器和窗口状态；媒体开关仍独立生效，恢复时还原此前正常／最大化状态。隐藏前必须确认图标可用，注册失败保持窗口可见并提示。
 - `ShellWindow.IsHiddenToTray` 只读发布这一次托盘隐藏事实，先于子视图可见性变化置位，恢复显示前复位。Film 仅据此保留已有实际输出、当前 occurrence 和媒体通道；准备中无输出不保活，恢复不重新开播。普通页面离开停止原生输出，显式 PiP 可继续保留；整进程退出请求停止输出，同进程重置仍确认原生资源排空。
 - 托盘主激活恢复主窗口；「显示主窗口」「退出」使用原生 `HMENU`／`TrackPopupMenuEx`，键盘、外观、高对比、位置和取消由 Windows 系统菜单负责。菜单打开期间创建零尺寸、无 XAML 内容的 Win32 `STATIC` tool-window 作为前台 owner，结束立即销毁；主窗口可保持隐藏，这个系统菜单辅助 HWND 不是第二个应用内容壳。Explorer 重建任务栏后重新注册，恢复失败让主窗口重新可达；真正关闭时移除通知图标并释放句柄、订阅及菜单。

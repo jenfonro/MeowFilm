@@ -1,6 +1,6 @@
 # Windows 小说
 
-共同业务、共享纯规则与排版位置语义见[小说业务与阅读契约](../common/novel/reading.md)。本端原生书源 owner 直写共享 SQLite，执行使用 `source@0.3.0` / `source.runtime.v2`，RPC 与受信图片见[运行器书源仓库](../runtime/source-library.md)。
+共同业务、共享纯规则与排版位置语义见[小说业务与阅读契约](../common/novel/reading.md)。本端原生书源 owner 直写共享 SQLite，执行使用 `source@0.3.0` / `source.runtime.v2`，RPC 与受信图片见[运行器书源仓库](../runtime/source-library.md)，通用请求与撤权作用域遵循[三层异步模型](../common/design-philosophy.md)。
 
 `NovelCapability` 装配在影视之后，拥有 `novel-home`（首页）、`novel-data`（隐藏栏目详情）、`novel-book`（书籍详情）与 `novel-reader`（原生阅读器）四个路由，不保留独立分类页、书架页或阅读历史子路由；小说的在架收藏与阅读历史与影视统一收口在侧栏顶部分割线上方的公共「历史」页（`HistoryPage`，`小说` 标签下固定 `我的收藏` 与 `历史记录` 两栏，点击书卡统一进入 `novel-book`）；统一搜索显式区分音乐、影视和小说会话。顶部媒体“小说”进入 `novel-home`，该首项不在下方侧栏重复展示；下方侧栏直接承载 `NovelSidebarView`（已启用书源列表与导入入口）。阅读请求 Shell 隐藏侧栏与播放器控件，保留音乐播放 owner；非沉浸页面继续提供原有 Header 契约。设置沿用壳的小说类别，编辑草稿只在当前窗口内存在，配置经独立 owner 保存。
 
@@ -57,7 +57,7 @@
 
 配置列表先读取当前关系字段，管理指标或能力提示在实际需要时按单源解码定义；冷读不执行来源规则，不以提示替代宿主执行许可。缺失或损坏的单源定义报告该源存储损坏，健康兄弟仍可管理与执行。导入和保存回执采用新 revision；搜索／发现按当前配置和实际规则执行，管理操作不等待运行器。
 
-正文按 `type` 读取必需材料：text 必须有字符串 `text`（允许空串），image 必须有非空字符串 `src`；未使用的另一成员不参与消费。原始正文及净化输出均遵守此边界，缺失或类型错误不转为空串；合法空 blocks 保留空章，任一坏块使整章失败，已有正文、章节、锚点和签名保持原值。
+正文块按[共同阅读契约](../common/novel/reading.md#正文与全局净化)消费；失败时保留已有正文、章节、锚点和签名。
 
 保留书籍会话的加／移书架在本地串行写入内读取当前持久成员事实；删除历史后，不从旧会话回填 ReadAt 或 Anchor。即使无书架的历史成员已被删除，再加书架仍保留原 bookId 和当前正文，只有之后实际阅读保存才重新记历史。
 
@@ -71,13 +71,13 @@
 
 已有正文时，显式目录刷新及来源 revision 变化触发的自动重载先准备候选 Book、identity 和目录，完成章节匹配与正文处理后才整体提交章、正文及锚点；失败或取消保留原活动组合。重排目录按旧目标章节匹配，继续跨章使用新索引；首次仅加载 metadata 不记历史。元数据保存保留持久历史的锚点和对应正文签名，进度保存再同步新签名。
 
-`NovelReadingSurface` 是 WinUI `Grid`，由 Win2D／DirectWrite `CanvasTextLayout` 完成段落与 UTF-16 排版；`NovelPageRaster` 将当前页绘制到复用的 `CanvasRenderTarget`，再写入普通树内 `Image` 的 `CanvasImageSource`，翻页快照持有独立表面。排版只在正文或布局输入变化时重算，绘制请求在 UI DispatcherQueue 合并，当前尺寸的 GPU 目标复用；DPI 取 `XamlRoot.RasterizationScale`，尺寸、主题和系统高对比变化触发重排。覆盖与平移动画使用同树图像的 WinUI transform／storyboard，不移动其他窗口。提供无动画分页与上下滚动，保留指针、滚轮、键盘和自动阅读交互。页号不持久化；字号、窗口尺寸和图片尺寸变化重新从正文锚点定位。`ratio` 采用正文 UTF-16 长度、图片固定权重组成的逻辑进度，与 `blockIndex` 配合恢复图片内相对位置，不使用全章布局像素推算长图切片。只保留当前章节显示内容，正文图片首次进入视口才读取；已准入图片在本章内保留请求和像素，滚出再滚回不重载。仅当前可见图片在所需解码宽度增大时重解码，换章节／卸载／来源退休与关闭释放；暂时隐藏停止新准入，保留成功像素，已在途读取自然完成。正文按显示宽度解码，不套用封面 512 像素缩略规则。小说与元数据受信二进制图片统一使用 `IRuntimeImageClient.ReadImageAsync(reference, cancellationToken)` 完整读取，已删除带 `maximumBytes` 的重载；公共HTTP和受信图片读取均不套用编码缓存的单项4MiB配额。原生 byte[] / MemoryStream 表示边界由类型本身处理，不用最大值模拟无限额。自动阅读在手动交互、离页、窗口失焦及末尾暂停。
+`NovelReadingSurface` 是 WinUI `Grid`，由 Win2D／DirectWrite `CanvasTextLayout` 完成段落与 UTF-16 排版；`NovelPageRaster` 将当前页绘制到复用的 `CanvasRenderTarget`，再写入普通树内 `Image` 的 `CanvasImageSource`，翻页快照持有独立表面。排版只在正文或布局输入变化时重算，绘制请求在 UI DispatcherQueue 合并，当前尺寸的 GPU 目标复用；DPI 取 `XamlRoot.RasterizationScale`，尺寸、主题和系统高对比变化触发重排。覆盖与平移动画使用同树图像的 WinUI transform／storyboard，不移动其他窗口。提供无动画分页与上下滚动，保留指针、滚轮、键盘和自动阅读交互。页号不持久化；字号、窗口尺寸和图片尺寸变化重新从正文锚点定位。`ratio` 采用正文 UTF-16 长度、图片固定权重组成的逻辑进度，与 `blockIndex` 配合恢复图片内相对位置，不使用全章布局像素推算长图切片。只保留当前章节显示内容，正文图片首次进入视口才读取；已准入图片在本章内保留请求和像素，滚出再滚回不重载。仅当前可见图片在所需解码宽度增大时重解码，换章节／卸载／来源退休与关闭释放；暂时隐藏停止新准入，保留成功像素，已在途读取自然完成。正文按显示宽度解码，不套用封面 512 像素缩略规则。小说与元数据受信二进制图片统一使用 `IRuntimeImageClient.ReadImageAsync(reference, cancellationToken)` 完整读取；公共HTTP和受信图片读取均不套用编码缓存的单项4MiB配额。原生 byte[] / MemoryStream 表示边界由类型本身处理，不用最大值模拟无限额。自动阅读在手动交互、离页、窗口失焦及末尾暂停。
 
 布局完成通过 `LayoutCompleted` 刷新页码与章内比例标签，不发送 `PositionChanged` 或启动进度保存计时器。首页、栏目详情及搜索封面同样按实际裁剪祖先和滚动视口取得需求；首屏外不获取，首次进入后由当前挂载页面保留请求、像素和来源引用，滚出再滚回不重取。真正卸载后已在途封面自然完成并写入缓存，迟到请求不覆盖新封面；来源退休或关闭等待实际资源排空。已退役来源不恢复封面准入；替代资源使用新的实际 owner，隐藏／卸载不新取图。真实获取失败不因普通布局通知自动重试。
 
 受控 Web 使用锁定版本的 WebView2 SDK 和系统已安装的兼容 Browser Runtime，不静默安装或分发 Browser Runtime。仅承载当前来源的登录／验证码／动态页面，每次交互使用独立临时 profile，禁止弹出其他应用、下载及额外设备权限。动态 request／rule／webview 在加载和异步脚本完成后自动回传；登录／验证码／browser 保留用户确认。Legado browser 的 value 为带最终 URL、状态和正文的响应对象，由共同 helper 适配成 StrResponse；QYSG 不推测额外返回格式。以运行器 `request.cookies` 为权威种子，普通请求头剔除 Cookie；注入后取得 SDK 实际全量 baseline，完成时以全量 Cookie diff 生成逐 origin 的 `cookieChanges`（含删除），保留 hostOnly、Domain、Path、Secure、HttpOnly、SameSite 与到期信息。结果使用共同 `value/url/headers` 封套；不混入原始响应 Set-Cookie 以免使已删除 Cookie 复活。取消／退休不提交 Cookie；返回前等待 Browser 实际退出并删除临时 profile。购章须先确认具体书籍与章节，随后才调用源声明的 payAction，取消不发购章 RPC。
 
-host-only 与同域 Domain Cookie 互换时，先回传旧 scope 删除、再回传新 scope 写入；避免运行器按归一域／路径／名称写入时误删替代值。双向回归经真实运行器 owner 和 WebView2，检查主域的新值及子域可见性，不仅检查 diff 顺序。
+host-only 与同域 Domain Cookie 互换时，先回传旧 scope 删除、再回传新 scope 写入；避免运行器按归一域／路径／名称写入时误删替代值。Cookie 变更在运行器 owner 与 WebView2 之间保留主域和子域的可见性语义。
 
 章节选择（`NovelCatalogDialogView`）、换源（`NovelSwitchSourceDialogView`）、分组管理（`NovelGroupManagerDialogView`）、购章确认、设置编辑（`NovelSourceEditorDialogView`／`NovelRuleEditor`／`NovelAppearanceEditor`）、导入（`NovelImportInputDialogView`／`NovelImportPreviewDialogView`）及 Web 交互（`NovelWebInteractionView`）统一通过 Shell 内的 `DesktopModalHost` 呈现；未保存确认通过 `DesktopModalHost` 的 `stack: true` 叠层或编辑器内确认完成，不替换正在编辑的父层。浮层实际移除与在途提交／继续动作全部结束后才完成操作回执，一次性解除可见性订阅、取消登记并释放取消源；关闭请求不代替真实排空。设置普通浮层宽度不超过 520 DIP，书源编辑器不超过 760 DIP，阅读交互的普通浮层不超过 640 DIP，并由 `DesktopModalHost` 按实际宿主视口约束。仅书源编辑器接受外点取消，并先完成未保存输入确认；其他浮层保持外点不关闭。仍打开的手工浮层通过统一通知显示错误并允许重试；已关闭浮层的非取消真实写失败交回页面或设置 owner 的现有通知，普通取消不报保存失败。Web 使用 WinUI `WebView2`，先排空初始化及资源请求，`Close` 后等待环境级 `BrowserProcessExited` 确认整个进程组和用户目录资源释放，再删除临时 profile 并返回；不以主 browser PID 退出、固定延时或文件删除重试代替。
 

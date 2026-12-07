@@ -4,7 +4,7 @@
 
 `apps/runtime/modules/music-script.mjs` 导出 `createMusicScriptModule({dataRoot, hostFactory, network, download, clock, setTimer, clearTimer})`，身份为 `music@0.8.0` / `music.script.v3`。通用 `apps/runtime` 入口提供本地 HTTP；构造时取得共享数据库租约并恢复安装关系，不执行脚本或检测；源码按需从 `<dataRoot>/music/sources` 读取。
 
-成功响应为 `{ok:true,contract:"music.script.v3",value}`，失败为 `{ok:false,contract:"music.script.v3",code}`。错误只含固定分类，不泄漏源码、凭据或异常正文。音乐无需反向 callback 端点。iOS 薄适配与生命周期见[音源管理](../ios/music.md#音源管理)，Windows 的完整源码与原生消费者见[平台接入](../windows/music-script-runtime.md)；公共测试不代替平台 App 验证。
+成功响应为 `{ok:true,contract:"music.script.v3",value}`，失败为 `{ok:false,contract:"music.script.v3",code}`。错误只含固定分类，不泄漏源码、凭据或异常正文。音乐无需反向 callback 端点。iOS 薄适配与生命周期见[音源管理](../ios/music.md#音源管理)，Windows 的完整源码与原生消费者见[平台接入](../windows/music-sources-playback.md)。
 
 ## 完整 HTTP 输入与业务方法
 
@@ -38,7 +38,7 @@ Content-Type: application/octet-stream
 
 `resolve` 的 `value` 包含 installationId、generation、contentHash、platform、quality、url、headers、expiresAt、duration。URL 必须为 HTTP(S)，拒绝凭据 URL、试听/加密标志、禁止请求头、过期时间及相反目标身份。脚本提供的正有限时长以秒返回；候选与已知录音时长均为正数时，绝对差不超过10秒通过时长校验，超过10秒返回 `RECORDING_MISMATCH`。未提供、null 或 0 返回 `duration:null`，任一时长未知时不判录音不匹配；非数字或负时长返回 `INVALID_MEDIA_CANDIDATE`。非有限数值先由原生 `RuntimeValue` 边界拒绝，不转换为未知时长。
 
-时长独立于音质，无法确认实测音质时仍保留已知时长供原生媒体准入检查。`quality` 只回显请求档位，不代表已实测音质。不补搜、不换源、不降级；元数据融合的百分比容差不适用于媒体回执。
+时长独立于音质，无法确认实测音质时仍保留已知时长供原生媒体准入检查。`quality` 只回显请求档位，不代表已实测音质。不补搜、不换源、不降级；媒体回执的 10 秒边界与[元数据归并的固定五秒基线](../common/music/smart-playback.md#歌曲身份与唯一仓库)分别消费。
 
 公开请求与业务结果遵守64层 JSON 契约，65层拒绝；控制信封和 KV 关系不占用业务值深度。完整 JSON 不设独立总字节上限，不使用应用层 stage/control/blob、Base64 分片或 TTL 暂存。
 

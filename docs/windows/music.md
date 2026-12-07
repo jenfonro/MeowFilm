@@ -1,0 +1,96 @@
+# Windows 音乐
+
+Windows 音乐由 WinUI 3 页面、原生领域服务和独立音频核心组成。共同规则分别见[智能播放](../common/music/smart-playback.md)、[歌单所有权](../common/music/playlist-ownership.md)、[播放来源与续播](../common/music/playback-sessions.md)和[展示资源](../common/music/presentation-resources.md)；本页说明当前 Windows 装配、数据与呈现。账号、同步及反馈见[账号与同步](music-accounts-sync.md)，选源与恢复见[音源与播放](music-sources-playback.md)，推荐见[持续推荐](music-recommendations.md)，解码与输出见[音乐核心](music-audio-core.md)。
+
+## 装配与状态所有权
+
+`MusicCapability` 持有 `MusicNativeApplication` 并装配页面、播放、歌词和推荐协调器。后者借用 App 永久库、缓存库及 `IRuntimeClient`，创建唯一 `MusicPlatformClient`；平台目录、官方音频、歌词、账号、同步与反馈共用此客户端。固定上游协议由共同 Node `music-platform` 执行，脚本由独立 `music.script.v3` 执行；原生拥有业务状态和输出生命周期。
+
+| 服务或协调器 | Windows 职责 |
+| --- | --- |
+| `MusicSongService` | 歌曲身份、录音来源与资料采用 |
+| `MusicCollectionService` | 收藏、自建歌单、网络引用与同步控制关系 |
+| `MusicQueueService` | occurrence 队列、推荐状态与 checkpoint 的原子提交 |
+| `MusicHistoryService` | 真实播放历史与归档歌单 |
+| `MusicPreferencesService` | 音质、搜索、元数据、外观、设备及反馈等偏好 |
+| `MusicExclusionService` | 持久音源／录音排除 |
+| `MusicLocalLyricsService` | 永久本地歌词 |
+| `MusicPlaybackCoordinator` | 强类型 `MusicPlayIntent`、当前媒体与播放状态 |
+| `MusicLyricCoordinator` | 歌词需求、时间轴及多消费者呈现 |
+| `MusicRecommendationCoordinator` | 当前推荐会话、批次、候选与反馈证明 |
+
+服务直接使用数据库异步快照和串行写事务，不建立全局曲库门锁。`MusicPresentation` 懒建页面、设置、底栏、详情和队列，借用 App 唯一 `ArtworkService`。`MusicContentPage` 是当前内容呈现身份，`MusicPagePresenter` 挂载所选页面；搜索结果常驻独立 `MusicSearchResultsView`。`MusicPlayerView` 在底栏与完整播放器表面之间复用，高频位置由 `MusicPlaybackClock` 发布，低频元信息独立通知。
+
+## 平台目录、频道与个人内容
+
+`MusicNativeCatalogOwner` 与 `MusicPlatformCatalog` 拥有首页、频道、集合／艺人详情及内容动作；`MusicHomeController`、`MusicExploreController`、`MusicPlaylistDetailController` 管理各自页面。当前首页／频道源可选网易 `wy` 与酷狗 `kg`，默认网易；该偏好不改变搜索、账号、音源启停或在播媒体，详情仍按路由所属平台读取。
+
+| 平台 | 当前消费范围 |
+| --- | --- |
+| 网易 | 首页／频道、搜索发现、歌曲／歌单／专辑／艺人、个人目录、每日推荐、FM／相似／心动／单曲推荐、官方音频、歌词、高潮、账号、同步及反馈 |
+| QQ | 搜索、歌曲／集合、个人目录、官方音频、歌词、账号、同步及反馈 |
+| 酷狗 | 首页、频道／榜单、搜索、歌曲／集合、个人目录、官方音频、歌词、高潮、账号、同步及反馈 |
+| 酷我、咪咕 | 公共搜索、歌曲／歌单与歌词，不提供本端账号或官方音频入口 |
+
+目录直接消费共同 `sections/layout`、卡片角色及真实 continuation，不在 WinUI 解析上游私有结构。网易频道含精选、歌单广场、排行榜、歌手、VIP 等分区；歌单广场、歌手筛选及分页保留各自真实游标。酷狗榜单使用独立榜单动作，分类标签来自平台目录。个人页读取当前账号的喜欢、本人歌单及订阅目录；本地曲库与远端个人目录保持各自身份和写权限。
+
+`MusicCatalogSectionDisplayCollection` 保留栏目槽，卡片按 `Card.Key` 增量更新；未变控件和图片租约复用。`Shelf` 使用原生虚拟化容器，歌曲栏按原顺序每列三首。标题、预览、卡片封面与歌曲封面各消费自己的材料；未知或缺少可选字段只影响该材料。`MusicCatalogOptionalReadService` 按实际可见需求合并缺图、集合摘要与预览读取，页面隐藏后停止新派发。频道内存位置缓存保留筛选、分页和滚动，账号／来源失效时退休旧发布资格。
+
+## 首页展示快照
+
+`MusicHomeSnapshotStore` 在缓存库维护唯一 `music.home.v1` 展示快照，覆盖最近成功的 `wy` 或 `kg` 首页，不按账号另建仓库。持久关系为 `windows_music_home_state`、`windows_music_home_pages`、`windows_music_home_locators`、`windows_music_home_actions`、`windows_music_home_action_items`、`windows_music_home_sections`、`windows_music_home_tabs`、`windows_music_home_cards` 和 `windows_music_home_card_previews`。
+
+启动准备在窗口显示前读取本地账号、首页来源及最近快照，不等待远端验证、资料或首页 HTTP。快照恢复在后台投影；首次可见先显示来源相符的内容，再以当前账号从第一页更新并沿 continuation 续读。首批成功替换旧轮内容，后续批按当前栏目身份合并；失败保留最近成功展示。
+
+快照只保存展示及动作定位、前三项预览与歌曲引用，不保存图片字节、凭据、当前运行游标或执行授权。`MusicHomeSnapshotStore` 写入内存成功快照后安排受管理落盘，缓存失败不逆转网络成功；恢复动作重新取得当前账号资格。图片归全局 `ArtworkService`，展示缓存归属见[共同资源契约](../common/music/presentation-resources.md)。
+
+## 搜索、融合与观察者
+
+`MusicSearchCoordinator` 管理歌曲／歌单独立查询、平台页、轮次、内存页缓存及通知。`MusicSearchController` 以关键词、类型、查询 ID、偏好签名与账号 scope／userId 接收结果；`Changed` 推进内容 `Revision`，不建立额外过期票据。`NativeMusicSearchDiscovery` 经 `wy/searchDiscovery` 读取热词、建议、歌曲及榜单；同账号共享在途读取，`Rotate()` 仅本地轮换至多六个已有建议。
+
+歌曲和歌单分别保存 `Order/Enabled/Pages/Concurrency/CacheMinutes`。实际派发按 `Enabled` 自身顺序，`Order` 只控制设置行顺序。每轮按 `Pages`、平台页长和 `Concurrency` 读取，提交连续页前缀；`More` 为真而游标不前进报 `PAGINATION_STALLED`，不按短页猜结束。平台错误独立保留，不清空其他结果。
+
+歌曲以 `songId` 融合，歌单以平台与远端 ID 融合。`MusicRankFusion` 使用 `score = Σ 1 / (5 + 平台最佳 rank)`，同平台只贡献最佳名次；同分以平台优先次序和稳定身份决胜。首轮回执可以重排，第二轮起保留已有分组位置、追加新项。`MusicSearchObservation` 保留平台、页范围、原检查时间、查询内顺序、缓存标记、错误及歌曲；`MatchingObserved` 发布已完成歌曲轮次的观察，不额外请求，也不把宽泛页缺席当精确查空。
+
+当前 `MusicSearchCoordinator` 的已完成页缓存固定为五分钟，保存的 `CacheMinutes` 尚未用于该 TTL；这是本端现行执行与偏好含义的差异。缓存键包含查询、类型、平台、页范围、页长、派发签名和账号身份。刷新绕过已完成缓存，仍共享在途任务；退休查询停止新分页，已派发短请求自然结算，账号仍当前时可缓存，旧查询不覆盖新集合。最终关闭等待已登记轮次。
+
+历史由 `MusicPreferencesService` 保存，关键词去重置顶、不按数量截断；唯一清空入口在音乐设置。布局、控件重绑及歌单卡重排不启动搜索，滚动只在明确分页需求时调用 `NextAsync`。
+
+## 曲库、歌单与当前持久化差异
+
+`MusicSongStore` 读写 `music_songs`、`music_song_artists`、`music_song_sources` 及来源资料子关系，本地授权定位位于 `windows_music_song_local_files`。`MusicSongService` 按来源键、永久 ID 和固定基线索引采用歌曲，资料变化发布受影响 ID。集合使用 `music_collections` 及成员／绑定关系；队列、历史通过 `songId` 和独立 occurrence 引用歌曲，播放上下文由 `music_play_contexts` 与 `windows_music_play_context_extras` 去重保存。
+
+当前 `MusicCatalogSongs` 将目录、浏览、搜索中可采用的平台录音转交 `MusicSongService.AdoptSongsAsync`，后者经 `MusicSongStore` 写入永久库 `music_songs`；`MusicRecommendationCoordinator` 也采用推荐歌曲。因此未收藏的浏览／搜索／推荐歌曲当前仍可能持久化，本端尚没有共同契约规定的进程内临时歌曲层。该现状与[共同持久化边界](../common/music/smart-playback.md#歌曲持久化边界)分开描述。
+
+自管列表拥有本地成员编辑权；网络歌单保存 `network:<platform>:<remoteId>` 引用、元信息与独立订阅意图，不读取全部成员、不允许本地改写远端内容。收藏网络歌单不替换队列，播放另走目录内容操作。公开详情每次重新进入显式刷新，普通库编辑入口对网络集合返回 `READ_ONLY`。同步的账号绑定、journal 与效果读回见[账号与同步](music-accounts-sync.md#收藏与歌单同步)。
+
+队列批量插入由唯一写通道核对版本，一次事务创建独立 occurrence；资料补全不改队列版本。历史只由真实 `Started` 形成，归档与日分组不按数量截断。业务内部数据按[共享 SQLite 契约](../common/settings-storage.md)保存在强类型关系，owner revision 与实际变更同事务提交。
+
+## 歌词、元数据与桌面窗口
+
+`MusicLyricApplication` 优先读取当前歌的本地歌词，再按已启用元数据平台顺序使用已有录音映射，保留脚本 lyric 回退。Node 负责平台正文、专有格式解密与附属轨错误；原生负责通用时间轴与 WinUI 呈现。元数据平台偏好同时控制歌词与封面选择，不改变音频来源优先级。`MusicLocalLyricsService` 保存永久歌曲关联的本地歌词；显式导入 `.lrc/.qrc/.yrc/.txt` 读取严格 UTF-8 或带 BOM UTF-16，确认后才关联当前歌曲，不保存路径。
+
+`MusicLyricsCache`／`LyricsCacheStore` 使用缓存库 `cached_music_lyrics`、`cached_music_lyric_lines`、`cached_music_lyric_words` 与 `windows_cached_music_lyric_word_extras`，保留 30 天 TTL、单条 1 MiB。全局图片仍由 `SQLiteArtworkDiskStore` 管理 `cached_images` 与 `resources-v1/artwork/`；音乐清缓存保留全局图片。
+
+完整播放器的 `MusicLyricList` 绑定校正后 `Position`、`IsPlaying`、已接受的 `PlaybackRate` 和 occurrence `PresentationKey`。单一 Composition 时间轴驱动 `MusicLyricWordView` 普通／高亮层互补 `InsetClip`，保留 WinUI 原生文本整形与 RTL；只有实际逐字时间才启用逐字高亮，不从普通 LRC 估算词。列表虚拟化、当前行跟随与手动预览由同一呈现 owner 管理，手动滚动四秒后恢复跟随；校正每次 0.5 秒，不永久保存每首偏移。隐藏／卸载停动画，恢复用最新真实样本；媒体欠载未提供独立歌词缓冲信号时，呈现外推到后续真实样本再校准。
+
+`DesktopLyricsController` 持有至多一个置顶、无任务栏、不激活的无边框窗口。`NativeBorderlessChildHost` 与 Win32 命中处理实现系统拖动和八边缩放；锁定以 `WS_EX_TRANSPARENT` 穿透，独立解锁 HWND 保持可操作。主窗口最小化不隐藏歌词，唤醒通过 Shell 原有恢复入口。歌词与完整播放器共用同一集合、实际媒体位置及译文开关，桌面不跟随完整播放器手动预览。
+
+桌面行由 Win2D `CanvasTextLayout`／`CanvasGeometry.CreateText` 绘制描边与填充，几何双槽缓存随文字、字体、尺寸与设备变化，颜色和高亮复用；Composition 裁剪推进逐字高亮。单双行、两种配色和窗口几何由偏好 owner CAS 保存，几何在 `WM_EXITSIZEMOVE` 与关窗提交，不逐帧写库。译文显隐、打开及锁定不跨重启保存。最后一个歌词消费者关闭只停发后续读取，已在途短请求结算到所属缓存。
+
+## 设置呈现与保存
+
+`MusicSettingsView` 在同一个滚动页直展六组，顶部分类定位锚点：
+
+| 分组 | 内容 |
+| --- | --- |
+| 平台账号 | 账号文件、三平台登录／详情、独立播放反馈、收藏／歌单同步 |
+| 音源管理 | 三内置平台及本地／网络脚本，启停、检测、编辑、更新、回退与删除 |
+| 音质与播放 | 首页目录源、起播音质、音质与空间类别排序 |
+| 搜索与元数据 | 歌曲／歌单平台及高级设置、清空搜索历史、歌词／封面平台顺序 |
+| 歌词与外观 | 在线及桌面歌词、单双行与颜色、播放器配色、歌单样式 |
+| 错源管理 | 当前队列歌曲、来源及平台行内添加，持久排除逐项恢复 |
+
+`MusicSettingsPageController` 消费领域服务，账号和音源分别由专门控制器处理；视图不保存第二份偏好。`SettingsPriorityList` 以独立开关和行内上移／下移提交顺序，补全可选行只影响显示。颜色、登录、源编辑和来源选择使用共享模态宿主；普通文字为系统常规字重。
+
+设置修改直接提交 SQLite CAS，成功后安装权威值；冲突读取权威状态，不重放写入。已发出保存不因关页取消，未知或离页后失败经捕获窗口根的 `NoticeOutlet.PostPersistent` 发布，同项后续成功清除；迟到回执不更新退休控件。共同语义见[设置回执](../common/music/settings-receipts.md)。通用主题与图片缓存仍归 Desktop，音乐缓存入口管理歌词和音频等音乐资源。

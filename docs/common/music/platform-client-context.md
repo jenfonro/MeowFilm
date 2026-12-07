@@ -1,6 +1,6 @@
 # 音乐平台请求与上下文
 
-本文件是两端共同的平台请求、字段消费、匿名协议状态及账号交接契约。端侧 API 和装配事实见 [iOS 音乐](../../ios/music.md)、[Windows 平台接入](../../windows/music-platform-client-context.md)；运行器方法见 [music.platform.v1](../../runtime/music-platform.md)。共同契约描述应满足的行为，不代表已完成运行验证。
+本文件是两端共同的平台请求、字段消费、匿名协议状态及账号交接契约。端侧 API 和装配事实见 [iOS 音乐](../../ios/music.md)、[Windows 平台接入](../../windows/music-accounts-sync.md)；运行器方法见 [music.platform.v1](../../runtime/music-platform.md)。
 
 ## 唯一职责
 
