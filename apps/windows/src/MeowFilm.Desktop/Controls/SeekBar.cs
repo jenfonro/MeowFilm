@@ -25,8 +25,10 @@ public sealed class SeekBar : Slider
     private const double DriftRecalibrateThresholdSeconds = 0.25;
 
     [ThreadStatic] private static SolidColorBrush? defaultPlayedBrush, defaultRailBrush, headStrokeBrush, previewForegroundBrush;
+    [ThreadStatic] private static SolidColorBrush? defaultDarkRailBrush;
     private static SolidColorBrush DefaultPlayedBrush => defaultPlayedBrush ??= DesktopVisual.Brush("#808080");
-    private static SolidColorBrush DefaultRailBrush => defaultRailBrush ??= DesktopVisual.Brush("#0D000000");
+    private static SolidColorBrush DefaultRailBrush => defaultRailBrush ??= DesktopVisual.Brush("#12000000");
+    private static SolidColorBrush DefaultDarkRailBrush => defaultDarkRailBrush ??= DesktopVisual.Brush("#24FFFFFF");
     private static SolidColorBrush DefaultHeadBrush => DesktopVisual.WhiteBrush;
     private static SolidColorBrush TransparentBrush => DesktopVisual.TransparentBrush;
     private static SolidColorBrush HeadStrokeBrush => headStrokeBrush ??= new(Color.FromArgb(51, 0, 0, 0));
@@ -321,7 +323,7 @@ public sealed class SeekBar : Slider
             : PlayedBrush ?? DefaultPlayedBrush;
         var trackBrush = highContrast
             ? DesktopVisual.Resource(this, "SystemControlForegroundBaseLowBrush") as Brush ?? DefaultRailBrush
-            : RailBrush ?? DefaultRailBrush;
+            : RailBrush ?? (ActualTheme == ElementTheme.Dark ? DefaultDarkRailBrush : DefaultRailBrush);
         var thumbBrush = highContrast ? activeBrush : DefaultHeadBrush;
 
         if (!ReferenceEquals(rail.Fill, trackBrush)) rail.Fill = trackBrush;

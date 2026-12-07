@@ -52,7 +52,7 @@
    </StackPanel>
   </Grid>
   <Canvas Grid.RowSpan="2" Canvas.ZIndex="2" Height="0" VerticalAlignment="Top">
-  <desktop:SeekBar x:Name="Progress" Canvas.Top="-43" Width="{x:Bind Root.ActualWidth,Mode=OneWay}" RailAtTop="True" Minimum="0" Maximum="{x:Bind Clock.DurationSeconds,Mode=OneWay}" PlayedBrush="{x:Bind Playback.PlayerProgressBrush,Mode=OneWay}" MarkerRatio="{x:Bind ChorusRatio(Playback.ChorusPositionSeconds,Clock.DurationSeconds),Mode=OneWay}" CacheFraction="{x:Bind Clock.PlaybackCacheFraction,Mode=OneWay}" PlaybackRate="{x:Bind Playback.AcceptedPlaybackRate,Mode=OneWay}" PresentationKey="{x:Bind Playback.PlaybackPresentationKey,Mode=OneWay}" IsEnabled="{x:Bind Playback.CanSeek,Mode=OneWay}" AutomationProperties.Name="播放进度"/>
+  <desktop:SeekBar x:Name="Progress" Canvas.Top="-43" RailAtTop="True" Minimum="0" Maximum="{x:Bind Clock.DurationSeconds,Mode=OneWay}" PlayedBrush="{x:Bind Playback.PlayerProgressBrush,Mode=OneWay}" MarkerRatio="{x:Bind ChorusRatio(Playback.ChorusPositionSeconds,Clock.DurationSeconds),Mode=OneWay}" CacheFraction="{x:Bind Clock.PlaybackCacheFraction,Mode=OneWay}" PlaybackRate="{x:Bind Playback.AcceptedPlaybackRate,Mode=OneWay}" PresentationKey="{x:Bind Playback.PlaybackPresentationKey,Mode=OneWay}" IsEnabled="{x:Bind Playback.CanSeek,Mode=OneWay}" AutomationProperties.Name="播放进度"/>
   </Canvas>
  </Grid>
 </UserControl>

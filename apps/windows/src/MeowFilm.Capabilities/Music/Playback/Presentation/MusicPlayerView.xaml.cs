@@ -56,7 +56,11 @@ public partial class MusicPlayerView : UserControl
             };
         Loaded += (_, _) => Activate();
         Unloaded += (_, _) => { if (!IsLoaded) Deactivate(); };
-        SizeChanged += (_, _) => MetadataText.MaxWidth = Math.Min(200, Math.Max(30, ActualWidth / 2 - 262));
+        SizeChanged += (_, _) =>
+        {
+            Progress.Width = ActualWidth;
+            MetadataText.MaxWidth = Math.Min(200, Math.Max(30, ActualWidth / 2 - 262));
+        };
     }
     public void SetDetailMode(bool inFullscreen)
     {
@@ -81,6 +85,7 @@ public partial class MusicPlayerView : UserControl
         Register(QueueButton, () => PlayerSurfaceInput.GetQueueOpen(this), () => _ = RunAsync(Playback.OpenPlayQueueAsync), true);
         if (DesktopWindow.GetWindow(this) is { } window)
             surfaceInput = new(window, this, () => activeFlyout?.IsOpen == true || sourceHost?.IsOpen == true || fmHost?.IsOpen == true);
+        if (ActualWidth > 0) Progress.Width = ActualWidth;
         Refresh();
     }
     internal void Deactivate()
