@@ -19,6 +19,7 @@ public partial class FilmPlaybackView : UserControl
     private FilmPlaybackPage? boundPage, seekingPage;
     private FilmEpisodeDirectory? shownDirectory;
     private FilmListView? episodeList;
+    private ScrollViewer? relatedScrollHost;
     private bool restoringPage, shownList;
     private FilmDirectoryDialogView? directory;
     private CancellationTokenSource? blockConfirmLifetime;
@@ -124,10 +125,7 @@ public partial class FilmPlaybackView : UserControl
         PageScroll.SizeChanged += (_, _) => UpdateDirectoryHeight();
         HeroActions.SizeChanged += (_, _) => UpdateMetadataHeight();
         RelatedItems.SizeChanged += (_, _) => UpdateRailButtons();
-        RelatedItems.ScrollHostChanged += (_, _) =>
-        {
-            if (RelatedScroll is { } scroll) scroll.ViewChanged += Rail_ScrollChanged;
-        };
+        RelatedItems.ScrollHostChanged += RelatedScrollHostChanged;
         PageScroll.ViewChanged += (_, _) =>
         {
             if (!restoringPage && DesktopVisual.IsVisible(this) && boundPage is { } page)
@@ -137,16 +135,6 @@ public partial class FilmPlaybackView : UserControl
         {
             if (!restoringPage && DesktopVisual.IsVisible(this) && boundPage is { } page)
                 page.MetadataOffset = MetadataScroll.VerticalOffset;
-        };
-        RelatedItems.ScrollHostChanged += (_, _) =>
-        {
-            if (RelatedScroll is not { } scroll) return;
-            scroll.ChangeView(boundPage?.RecommendationOffset ?? 0, null, null, true);
-            scroll.ViewChanged += (_, _) =>
-            {
-                if (!restoringPage && DesktopVisual.IsVisible(this) && boundPage is { } page)
-                    page.RecommendationOffset = scroll.HorizontalOffset;
-            };
         };
         foreach (var slider in new Slider[] { SeekSlider, ShortVideoSeek })
         {
@@ -789,7 +777,26 @@ public partial class FilmPlaybackView : UserControl
         rail.ChangeView(rail.HorizontalOffset + direction * rail.ViewportWidth * .85, null, null);
     }
 
-    private void Rail_ScrollChanged(object sender, ScrollViewerViewChangedEventArgs e) => UpdateRailButtons();
+    private void RelatedScrollHostChanged(object? sender, EventArgs e)
+    {
+        var scroll = RelatedScroll;
+        if (ReferenceEquals(relatedScrollHost, scroll)) return;
+        if (relatedScrollHost is not null) relatedScrollHost.ViewChanged -= Rail_ScrollChanged;
+        relatedScrollHost = scroll;
+        if (scroll is not null)
+        {
+            scroll.ChangeView(boundPage?.RecommendationOffset ?? 0, null, null, true);
+            scroll.ViewChanged += Rail_ScrollChanged;
+        }
+        UpdateRailButtons();
+    }
+
+    private void Rail_ScrollChanged(object? sender, ScrollViewerViewChangedEventArgs e)
+    {
+        if (!restoringPage && DesktopVisual.IsVisible(this) && boundPage is { } page && sender is ScrollViewer scroll)
+            page.RecommendationOffset = scroll.HorizontalOffset;
+        UpdateRailButtons();
+    }
 
     private void UpdateRailButtons()
     {
