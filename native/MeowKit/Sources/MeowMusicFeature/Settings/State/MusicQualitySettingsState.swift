@@ -2,7 +2,9 @@
 import MeowMusicPlatform
 import MeowMusicNativeService
 import MeowContracts
+#if os(iOS)
 import MeowUI
+#endif
 import Foundation
 import Combine
 
@@ -27,7 +29,9 @@ final class MusicQualitySettingsState: ObservableObject {
     @Published private(set) var busy = false
     @Published private var movingOrder: (spatial: Bool, values: [String])?
     private let model: MusicViewModel
+    #if os(iOS)
     weak var noticeHost: (any PageNoticeHost)?
+    #endif
     private var active = false
     var visible = false
     private var work: Task<Void, Never>?
@@ -95,12 +99,17 @@ final class MusicQualitySettingsState: ObservableObject {
             do {
                 let receipt = try await service.updateSettings(change)
                 value = MusicQualitySettingsSnapshot(receipt)
+                #if os(iOS)
                 noticeHost?.clearNotice(key: "music.settings.quality")
+                #endif
                 await model.load()
             } catch {
                 let message = MusicServiceError.sanitized(error).localizedDescription
-                if !visible { noticeHost?.enqueueNotice(.init(key: "music.settings.quality", text: message, persistent: true)) }
-                else { model.error = message }
+                if !visible {
+                    #if os(iOS)
+                    noticeHost?.enqueueNotice(PageNoticeItem(key: "music.settings.quality", text: message, persistent: true))
+                    #endif
+                } else { model.error = message }
             }
         }
     }

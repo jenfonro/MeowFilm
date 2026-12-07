@@ -2,7 +2,9 @@
 import MeowMusicPlatform
 import MeowMusicNativeService
 import MeowContracts
+#if os(iOS)
 import MeowUI
+#endif
 import Foundation
 import Combine
 
@@ -10,7 +12,9 @@ import Combine
 public final class MusicHomeSourceSettingsModel: ObservableObject {
     @Published public private(set) var selection: MusicHomeSourceSelection?
     @Published public private(set) var isSaving = false
+    #if os(iOS)
     public weak var noticeHost: (any PageNoticeHost)?
+    #endif
     public var onError: ((String) -> Void)?
     private let model: MusicViewModel
     private var active = false
@@ -34,13 +38,17 @@ public final class MusicHomeSourceSettingsModel: ObservableObject {
         work = Task { [self] in
             do {
                 let value = try await service.selectHomeSource(platform, ifRevision: current.revision)
+                #if os(iOS)
                 noticeHost?.clearNotice(key: "music.settings.homeSource")
+                #endif
                 if !active { work = nil; isSaving = false; return }
                 guard isCurrent else { return }
                 work = nil; selection = value; isSaving = false
             } catch {
                 if !active {
-                    noticeHost?.enqueueNotice(.init(key: "music.settings.homeSource", text: MusicServiceError.sanitized(error).localizedDescription, persistent: true))
+                    #if os(iOS)
+                    noticeHost?.enqueueNotice(PageNoticeItem(key: "music.settings.homeSource", text: MusicServiceError.sanitized(error).localizedDescription, persistent: true))
+                    #endif
                     work = nil; isSaving = false; return
                 }
                 let value = try? await service.homeSourceSelection()

@@ -135,7 +135,7 @@ final class MusicCollectionTrackCell: UITableViewCell {
     private var currentTheme = PageTheme()
     private var favoriteSelected = false
     private var configuredTrack: MusicRemoteTrack?
-    private var configuredActionRevision: MusicCollectionDetailViewController.RowActionsIdentity?
+    private var configuredActionRevision: MusicCollectionViewController.RowActionsIdentity?
     private var configuredFilteredIndex: Int?
     private var configuredOriginalIndex: Int?
 
@@ -202,7 +202,7 @@ final class MusicCollectionTrackCell: UITableViewCell {
         actionsEnabled: Bool,
         theme: PageTheme,
         images: MusicArtworkImages,
-        actionRevision: MusicCollectionDetailViewController.RowActionsIdentity,
+        actionRevision: MusicCollectionViewController.RowActionsIdentity,
         menu: @autoclosure () -> UIMenu?,
         filteredIndex: Int?,
         originalIndex: Int?,

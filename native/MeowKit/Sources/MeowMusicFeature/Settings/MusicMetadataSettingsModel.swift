@@ -1,7 +1,9 @@
 import MeowMusicPlatform
 import MeowMusicNativeService
 import MeowContracts
+#if os(iOS)
 import MeowUI
+#endif
 import Foundation
 import Combine
 
@@ -14,7 +16,9 @@ final class MusicMetadataSettingsModel: ObservableObject {
     private let onChanged: @MainActor (MusicMetadataPreferences) -> Void
     private var active = false
     var visible = false
+    #if os(iOS)
     weak var noticeHost: (any PageNoticeHost)?
+    #endif
     private var work: Task<Void, Never>?
     private var reloadRequested = false
 
@@ -83,11 +87,13 @@ final class MusicMetadataSettingsModel: ObservableObject {
 
     private func finish(_ fresh: MusicMetadataPreferences?, failure: MusicServiceError?, isWrite: Bool) {
         work = nil
+        #if os(iOS)
         if isWrite {
             let key = "music.settings.metadata"
-            if let failure, !visible { noticeHost?.enqueueNotice(.init(key: key, text: failure.localizedDescription, persistent: true)) }
+            if let failure, !visible { noticeHost?.enqueueNotice(PageNoticeItem(key: key, text: failure.localizedDescription, persistent: true)) }
             else if failure == nil { noticeHost?.clearNotice(key: key) }
         }
+        #endif
         if active {
             busy = false
             let changed = fresh != nil && value != fresh

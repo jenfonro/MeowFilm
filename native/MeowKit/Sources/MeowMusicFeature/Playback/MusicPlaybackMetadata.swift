@@ -141,21 +141,20 @@ import MeowDebug
                     return
                 }
             }
-            let cacheRevision = display?.lyricRevision
             let saved = await display?.lyrics(songID: metadata.track.songId, authorization: fence)
             try checkRequest()
             if let scope { try await accounts?.checkNativeCacheScope(scope); try checkRequest() }
             publish()
             guard enabled else { state = "disabled"; publish(); return }
             if restoreOnly {
-                if let saved, display?.lyricRevision == cacheRevision,
+                if let saved,
                    candidates.contains(where: { $0.source.sourceKey == saved.sourceKey }) { lines = saved.lines }
                 state = lines.isEmpty ? "none" : "ready"; publish(); return
             }
             for candidate in candidates {
                 try checkRequest()
                 if let saved, saved.sourceKey == candidate.source.sourceKey,
-                   display?.lyricRevision == cacheRevision, !saved.lines.isEmpty {
+                   !saved.lines.isEmpty {
                     lines = saved.lines; state = "ready"; publish(); return
                 }
                 let key = LyricCacheKey(songID: metadata.track.songId, sourceKey: candidate.source.sourceKey)
@@ -168,9 +167,9 @@ import MeowDebug
                     try checkRequest()
                     if let scope { try await accounts?.checkNativeCacheScope(scope); try checkRequest() }
                     try fence.perform { lines = value.lines; state = "ready"; publish() }
-                    if let display, let cacheRevision {
+                    if let display {
                         await display.storeLyrics(value.lines, sourceKey: candidate.source.sourceKey,
-                            songID: metadata.track.songId, revision: cacheRevision, authorization: fence)
+                            songID: metadata.track.songId, authorization: fence)
                     }
                     return
                 } catch {

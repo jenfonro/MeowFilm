@@ -192,9 +192,9 @@ import Combine
         operation: @escaping @MainActor (MusicRemoteTrack) async -> Void) -> Task<Void, Never>? {
         let request = session.query, accounts = model.accountSnapshots
         return perform {
-            guard session.query == request && model.accountSnapshots == accounts else { throw MusicServiceError.staleResult }
+            guard session.query == request && self.model.accountSnapshots == accounts else { throw MusicServiceError.staleResult }
             let fresh = try await session.refreshTrack(song)
-            guard session.query == request && model.accountSnapshots == accounts else { throw MusicServiceError.staleResult }
+            guard session.query == request && self.model.accountSnapshots == accounts else { throw MusicServiceError.staleResult }
             await operation(fresh)
         }
     }

@@ -126,11 +126,11 @@ extension MusicPublicBrowseViewModel {
         let source: MusicRemoteQueueSource
         if let remoteSource { source = remoteSource }
         else {
-            guard let request = queueRequest else {
+            guard let queueReq = queueRequest else {
                 throw MusicServiceError.unsupported
             }
-            let opened = try await queueService.openPublicQueue(request)
-            guard !closed, visible, request == own, !Task.isCancelled else {
+            let opened = try await queueService.openPublicQueue(queueReq)
+            guard !closed, visible, self.request == own, !Task.isCancelled else {
                 release(opened); throw MusicServiceError.cancelled
             }
             remoteSource = opened; source = opened; watchSource()

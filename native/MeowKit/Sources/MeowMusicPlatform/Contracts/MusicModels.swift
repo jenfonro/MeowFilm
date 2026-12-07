@@ -646,7 +646,7 @@ public enum MusicLyricTimeline {
     }
 }
 
-public struct MusicPlayedSong: Sendable, Identifiable {
+public struct MusicPlayedSong: Sendable, Equatable, Identifiable {
     public let date: String
     public let at: Double
     public let track: MusicRemoteTrack
@@ -659,7 +659,7 @@ public struct MusicPlayedSong: Sendable, Identifiable {
     }
 }
 
-public struct MusicPlayedPlaylist: Codable, Sendable, Identifiable {
+public struct MusicPlayedPlaylist: Codable, Sendable, Equatable, Identifiable {
     public let id: String
     public let title: String
     public let count: Int

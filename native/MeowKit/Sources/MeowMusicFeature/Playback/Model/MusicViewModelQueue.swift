@@ -143,7 +143,7 @@ extension MusicViewModel {
         let intent = MusicQueueAuthorization()
         defer { intent.revoke() }
         let filtered = try await withTaskCancellationHandler {
-            try await requireCollections().filteredRemoteQueue(source: source, query: query, intent: intent)
+            try await queueService.filteredRemoteQueue(source: source, query: query, intent: intent)
         } onCancel: { intent.revoke() }
         do { try checkAccess(account); try intent.check(); return filtered }
         catch { filtered.revoke(); await filtered.close(); throw error }

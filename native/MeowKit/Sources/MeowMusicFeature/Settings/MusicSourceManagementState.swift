@@ -2,7 +2,9 @@
 import MeowMusicPlatform
 import MeowMusicNativeService
 import MeowContracts
+#if os(iOS)
 import MeowUI
+#endif
 import Foundation
 import Combine
 import MeowStorage
@@ -90,7 +92,9 @@ final class MusicSourceManagementState: ObservableObject {
         get { contentState.details }
         set { contentState.details = newValue }
     }
+    #if os(iOS)
     weak var noticeHost: (any PageNoticeHost)?
+    #endif
     let model: MusicViewModel
     var managesScripts: Bool { model.scriptSources != nil }
     var isActive: Bool { active && !model.isClosed }
@@ -178,7 +182,9 @@ final class MusicSourceManagementState: ObservableObject {
             guard let service = model.queueService else { return }
             do {
                 _ = try await service.updateSettings(change)
+                #if os(iOS)
                 noticeHost?.clearNotice(key: "music.settings.sources")
+                #endif
                 await model.load()
             } catch { fail(error) }
         }
@@ -197,7 +203,9 @@ final class MusicSourceManagementState: ObservableObject {
             do {
                 let value = try await service.setScriptSourceEnabled(id, enabled: enabled)
                 guard let self else { return }
+                #if os(iOS)
                 self.noticeHost?.clearNotice(key: "music.settings.sources")
+                #endif
                 self.pending[id] = nil
                 guard self.canSubmit(access, page: page) else { return }
                 self.replace(value)
@@ -217,7 +225,9 @@ final class MusicSourceManagementState: ObservableObject {
             do {
                 try await service.removeScriptSource(id)
                 guard let self else { return }
+                #if os(iOS)
                 self.noticeHost?.clearNotice(key: "music.settings.sources")
+                #endif
                 guard self.canSubmit(access, page: page) else { return }
                 self.pending[id] = nil
                 self.scripts.removeAll { $0.id == id }
@@ -243,7 +253,9 @@ final class MusicSourceManagementState: ObservableObject {
                     guard self?.isActive == true, self?.model.accountSnapshots == access else { break }
                     let value = try await service.importScriptSource(data, fileName: url.lastPathComponent)
                     guard let self else { return }
+                    #if os(iOS)
                     self.noticeHost?.clearNotice(key: "music.settings.sources")
+                    #endif
                     if self.canSubmit(access, page: page) { self.replace(value) }
                 } catch {
                     failure = failure ?? error
@@ -267,7 +279,9 @@ final class MusicSourceManagementState: ObservableObject {
             do {
                 let value = try await service.downloadScriptSource(from: url)
                 guard let self else { return }
+                #if os(iOS)
                 self.noticeHost?.clearNotice(key: "music.settings.sources")
+                #endif
                 self.importing = false
                 if self.canSubmit(access, page: page) { self.replace(value) }
             } catch {
@@ -380,7 +394,9 @@ final class MusicSourceManagementState: ObservableObject {
             do {
                 let value = try await operation(service)
                 guard let self else { return }
+                #if os(iOS)
                 if !check { self.noticeHost?.clearNotice(key: "music.settings.sources") }
+                #endif
                 guard self.canSubmit(access, page: page) else { return }
                 self.pending[id] = nil; self.checking.remove(id); self.replace(value); self.readDetail(id)
             } catch {
@@ -402,7 +418,9 @@ final class MusicSourceManagementState: ObservableObject {
 
     private func fail(_ error: Error) {
         if !admitted {
-            noticeHost?.enqueueNotice(.init(key: "music.settings.sources", text: MusicServiceError.sanitized(error).localizedDescription, persistent: true))
+            #if os(iOS)
+            noticeHost?.enqueueNotice(PageNoticeItem(key: "music.settings.sources", text: MusicServiceError.sanitized(error).localizedDescription, persistent: true))
+            #endif
         }
         if let error = error as? ImportedFileError {
             if error != .cancelled { self.error = error.localizedDescription }

@@ -1,4 +1,6 @@
 #if os(iOS)
+import MeowContracts
+import MeowMusicPlatform
 
 /// Typed UI actions supplied by product composition. There is no navigation
 /// singleton, second product stack, event bus or reverse access to App internals.
