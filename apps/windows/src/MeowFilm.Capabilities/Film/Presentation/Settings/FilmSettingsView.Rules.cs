@@ -86,6 +86,14 @@ public partial class FilmSettingsView
         season = SeasonEditor.Rows.Select(r => new { pattern = r.Pattern, replace = r.Replace, flags = r.Flags }).ToArray()
     };
 
+    internal void DebugFocusRuleGroup(string groupTag)
+    {
+        var editor = RuleEditors.FirstOrDefault(e => string.Equals(e.Tag as string, groupTag, StringComparison.OrdinalIgnoreCase))
+            ?? throw new ArgumentException($"Unknown rule group '{groupTag}'.", nameof(groupTag));
+        editor.StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = 0.15, AnimationDesired = false });
+        UpdateLayout();
+    }
+
     internal async Task<FilmRuleSet> DebugAddRuleAsync(string groupTag, string pattern, string replace, string flags,
         CancellationToken cancellationToken)
     {
@@ -101,6 +109,8 @@ public partial class FilmSettingsView
             FilmSettingsRuleAction.Add, -1, editor.HasReplacement, pattern, replace, flags);
         var saved = await rules.SaveAsync(next, cancellationToken);
         ReplaceRules(saved);
+        editor.StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = 0.15, AnimationDesired = false });
+        UpdateLayout();
         return saved;
     }
 

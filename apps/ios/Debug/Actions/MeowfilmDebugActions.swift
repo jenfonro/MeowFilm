@@ -391,6 +391,7 @@ extension MeowfilmDebugNavigator {
                         }
                     }
                     let saved = try await panService.replace(provider, credentials: .object(credObj))
+                    assembly.filmSettings?.pan.start()
                     return .object([
                         "executed": .bool(true),
                         "command": .string(cmd),

@@ -646,6 +646,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
         selected.release?.();
         session.playback.current = null;
         session.playback.activeResolution = null;
+        if (session.playback.stage === 'playing' || session.playback.stage === 'resolving') session.playback.stage = 'idle';
       }
       runtime.publish(session);
     }

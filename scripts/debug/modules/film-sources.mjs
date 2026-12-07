@@ -13,23 +13,19 @@ export async function catImport({ endpoint, sourceUrl, file, name, id, replace =
   const platform = health?.platform;
   const current = await invoke(endpoint, 'cat.script.status', {}); const rows = statusRows(current);
   const existing = rows.find(x => (id && x.installationId === id) || (!id && sourceUrl && x.sourceType === 'network' && x.sourceUrl === sourceUrl));
-  if (existing && !replace && !file && existing.enabled === true && existing.state === 'ready') {
-    id = existing.installationId; await action(endpoint, 'refresh_sources');
-  } else {
-    if (existing && (replace || file || existing.state === 'failed' || (id && existing.installationId !== id))) await action(endpoint, 'cat.delete', { installationId: existing.installationId });
-    let result;
-    if (file) {
-      const abs = resolve(file);
-      result = await action(endpoint, 'cat.import', { ...(id ? { installationId: id } : {}), ...(name ? { name } : {}), ...(platform === 'windows' ? { sourceType: 'local', filePath: abs } : { sourceType: 'local', source: readFileSync(abs, 'utf8'), fileName: basename(abs) }) });
-    } else result = await action(endpoint, 'cat.import', { ...(id ? { installationId: id } : {}), ...(name ? { name } : {}), sourceType: 'network', sourceUrl });
-    id = result?.result?.installationId ?? result?.data?.result?.installationId ?? result?.installationId ?? id;
-    if (!id) {
-      const updated = await invoke(endpoint, 'cat.script.status', {});
-      id = statusRows(updated).find(x => (sourceUrl && x.sourceUrl === sourceUrl) || (name && x.name === name))?.installationId;
-    }
-    if (!noWait) await catWait({ endpoint, id, timeout });
-    await action(endpoint, 'refresh_sources');
+  if (replace && existing) await action(endpoint, 'cat.delete', { installationId: existing.installationId });
+  let result;
+  if (file) {
+    const abs = resolve(file);
+    result = await action(endpoint, 'cat.import', { ...(name ? { name } : {}), ...(platform === 'windows' ? { sourceType: 'local', filePath: abs } : { sourceType: 'local', source: readFileSync(abs, 'utf8'), fileName: basename(abs) }) });
+  } else result = await action(endpoint, 'cat.import', { ...(name ? { name } : {}), sourceType: 'network', sourceUrl });
+  id = result?.result?.installationId ?? result?.data?.result?.installationId ?? result?.installationId ?? id;
+  if (!id) {
+    const updated = await invoke(endpoint, 'cat.script.status', {});
+    id = statusRows(updated).find(x => (sourceUrl && x.sourceUrl === sourceUrl) || (name && x.name === name))?.installationId;
   }
+  if (!noWait) await catWait({ endpoint, id, timeout });
+  await action(endpoint, 'refresh_sources');
   if (onlySites?.length) await filmSites({ endpoint, mode: 'only', keys: onlySites, installationId: id });
   return { installationId: id, status: existing ?? null };
 }

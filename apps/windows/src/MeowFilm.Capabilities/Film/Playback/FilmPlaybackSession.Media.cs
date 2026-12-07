@@ -353,7 +353,8 @@ internal sealed partial class FilmPlaybackSession
 
     private void QueueProgress(bool immediate = false)
     {
-        if (!HasOutput || current is not { Started: true } || rpc is null || snapshot is null || connection is null) return;
+        if (!HasOutput || current is not { Started: true } input || rpc is null || snapshot is not { } state ||
+            state.Current?.OccurrenceId != input.OccurrenceId || connection is null) return;
         long now = Environment.TickCount64;
         if (!immediate && MediaPaused == lastProgressPaused && now - lastProgressSentTick < ProgressIntervalMs)
             return;
@@ -365,6 +366,7 @@ internal sealed partial class FilmPlaybackSession
     {
         progressDirty = false;
         if (current is not { Started: true } input || snapshot is not { } state || rpc is not { } client ||
+            state.Current?.OccurrenceId != input.OccurrenceId ||
             connection is not { Revoked.IsCancellationRequested: false } activeConnection || !HasOutput) return;
         lastProgressSentTick = Environment.TickCount64;
         lastProgressPaused = MediaPaused;
@@ -386,6 +388,7 @@ internal sealed partial class FilmPlaybackSession
             try
             {
                 if (!progressDirty || current is not { Started: true } input || snapshot is not { } state ||
+                    state.Current?.OccurrenceId != input.OccurrenceId ||
                     rpc is not { } client || !ReferenceEquals(connection, activeConnection) || !HasOutput)
                 {
                     progressDirty = false;

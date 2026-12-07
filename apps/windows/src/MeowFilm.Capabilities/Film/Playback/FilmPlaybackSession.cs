@@ -425,6 +425,11 @@ internal sealed partial class FilmPlaybackSession : IAsyncDisposable
         string error = DisplayError(next);
         string previousError = snapshot is { } old ? DisplayError(old) : "";
         snapshot = next;
+        if (current is { } active && pending is null && next.Current?.OccurrenceId != active.OccurrenceId)
+        {
+            progressDirty = false;
+            StopNativeOutput();
+        }
         page?.Apply(next);
         page?.SetConnectionError("");
         WakeBrowsing();

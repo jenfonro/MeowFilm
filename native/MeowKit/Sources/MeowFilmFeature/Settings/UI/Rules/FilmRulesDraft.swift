@@ -63,10 +63,16 @@ public final class FilmRulesDraft: ObservableObject {
     }
     func restore(_ group: FilmRuleGroup) async throws {
         guard draft != nil, !busy else { return }
-        busy = true; defer { busy = false }
-        let rows = try await service.defaults(group)
         try Task.checkCancellation()
-        draft?.replace(group, with: rows)
+        busy = true
+        let work = Task { [self] in
+            defer { busy = false; saveWork = nil }
+            let rows = try await service.defaults(group)
+            let saved = try await service.save(group, rules: rows)
+            draft?.replace(group, with: saved.rules(in: group))
+        }
+        saveWork = work
+        try await work.value
     }
     func rules(_ group: FilmRuleGroup) -> [FilmMatchRule] { draft?.rules(in: group) ?? [] }
 }

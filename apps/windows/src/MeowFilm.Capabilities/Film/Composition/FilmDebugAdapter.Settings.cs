@@ -102,6 +102,12 @@ internal sealed partial class FilmDebugAdapter
             return new { executed = true, domain = "film", command = cmd, installationId, siteKey,
                 deleted = true, videosCount = sources.Videos.Count };
         }
+        if (cmd == "rules.focus_group")
+        {
+            var group = DebugParams.GetString(parameters, "group") ?? "Episode";
+            fsv.DebugFocusRuleGroup(group);
+            return new { executed = true, domain = "film", command = cmd, group };
+        }
         if (cmd == "rules.add")
         {
             var group = DebugParams.GetString(parameters, "group")
