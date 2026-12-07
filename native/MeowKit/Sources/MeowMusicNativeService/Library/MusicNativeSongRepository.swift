@@ -108,7 +108,7 @@ public final class MusicSongRepositoryService: @unchecked Sendable {
                 }
                 let candidates = indexedIDs.union(evidence.lookupKey.map { Set(candidateIDs[$0, default: []]) } ?? [])
                 let matches = try candidates.sorted().filter { candidate in
-                    guard let stored = try song(id: candidate) else { return false }
+                    guard let stored = try self.song(id: candidate) else { return false }
                     return MusicModel.descriptor(stored).matches(evidence)
                 }
                 id = matches.count == 1 ? matches[0] : UUID().uuidString.lowercased()
@@ -120,48 +120,48 @@ public final class MusicSongRepositoryService: @unchecked Sendable {
                 result.append(id)
                 continue
             }
-            var song = existing ?? proposed
-            song.songID = id
+            var merged = existing ?? proposed
+            merged.songID = id
             let ownedSources = zip(incoming, owners).compactMap { source, owner in owner == nil || owner == id ? source : nil }
             let changedArtwork = ownedSources.filter { inc in
                 existing?.sources.first { $0.sourceKey == inc.sourceKey }?.img != inc.img
             }
-            song = MusicModel.mergeCleanSources(song, adding: ownedSources, preferIncoming: authoritative)
+            merged = MusicModel.mergeCleanSources(merged, adding: ownedSources, preferIncoming: authoritative)
             let currentPrimary = existing?.sources.first?.sourceKey
             let incomingPrimary = incoming.first?.sourceKey
             let updatesPrimary = authoritative && currentPrimary == incomingPrimary
             if existing != nil {
-                if proposed.title != song.title && (updatesPrimary || (!proposed.title.isEmpty && song.title.isEmpty)) {
-                    song.title = proposed.title
+                if proposed.title != merged.title && (updatesPrimary || (!proposed.title.isEmpty && merged.title.isEmpty)) {
+                    merged.title = proposed.title
                 }
-                if proposed.artist != song.artist && (updatesPrimary || (!proposed.artist.isEmpty && song.artist.isEmpty)) {
-                    song.artist = proposed.artist
+                if proposed.artist != merged.artist && (updatesPrimary || (!proposed.artist.isEmpty && merged.artist.isEmpty)) {
+                    merged.artist = proposed.artist
                 }
-                if proposed.album != song.album && (updatesPrimary || (!proposed.album.isEmpty && song.album.isEmpty)) {
-                    song.album = proposed.album
+                if proposed.album != merged.album && (updatesPrimary || (!proposed.album.isEmpty && merged.album.isEmpty)) {
+                    merged.album = proposed.album
                 }
-                if proposed.duration != song.duration && (updatesPrimary || (proposed.duration != nil && song.duration == nil)) {
-                    song.duration = proposed.duration
+                if proposed.duration != merged.duration && (updatesPrimary || (proposed.duration != nil && merged.duration == nil)) {
+                    merged.duration = proposed.duration
                 }
-                if proposed.artistNames != song.artistNames && (updatesPrimary || (!proposed.artistNames.isEmpty && song.artistNames.isEmpty)) {
-                    song.artistNames = proposed.artistNames
+                if proposed.artistNames != merged.artistNames && (updatesPrimary || (!proposed.artistNames.isEmpty && merged.artistNames.isEmpty)) {
+                    merged.artistNames = proposed.artistNames
                 }
-                if proposed.artworkSourceImage != song.artworkSourceImage && (updatesPrimary || (proposed.artworkSourceImage != nil && song.artworkSourceImage == nil)) {
-                    song.artworkSourceImage = proposed.artworkSourceImage
+                if proposed.artworkSourceImage != merged.artworkSourceImage && (updatesPrimary || (proposed.artworkSourceImage != nil && merged.artworkSourceImage == nil)) {
+                    merged.artworkSourceImage = proposed.artworkSourceImage
                 }
             }
-            if song.baselineDuration == nil, let duration = evidence.duration {
-                song.baselineDuration = duration
+            if merged.baselineDuration == nil, let duration = evidence.duration {
+                merged.baselineDuration = duration
             }
-            selectSongArtwork(&song, playback: preferences, freshSources: authoritative ? changedArtwork : [])
-            if existing == nil || song != existing {
-                try saveRepositorySong(song, writer: writer, durable: durable)
+            selectSongArtwork(&merged, playback: preferences, freshSources: authoritative ? changedArtwork : [])
+            if existing == nil || merged != existing {
+                try saveRepositorySong(merged, writer: writer, durable: durable)
                 for source in ownedSources { sourceOwners[source.sourceKey] = id }
             }
-            if durable { try saveRepositorySong(song, writer: writer, durable: true) }
-            project?(id, song)
+            if durable { try saveRepositorySong(merged, writer: writer, durable: true) }
+            project?(id, merged)
             result.append(id)
-            if let matchKey = MusicModel.descriptor(song).lookupKey, !matchKey.isEmpty {
+            if let matchKey = MusicModel.descriptor(merged).lookupKey, !matchKey.isEmpty {
                 var list = candidateIDs[matchKey, default: []]
                 if !list.contains(id) {
                     list.append(id)

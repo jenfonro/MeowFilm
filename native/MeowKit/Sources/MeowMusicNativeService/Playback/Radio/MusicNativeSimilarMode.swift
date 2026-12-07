@@ -507,7 +507,7 @@ extension MusicQueueService {
             similarMode.restorationState = .restored
         }
     }
-    func similarLeaseRevoked(_ id: UUID) {
+    func similarLeaseRevoked(_ id: UUID) async {
         guard similarMode.active?.lease.id == id || similarMode.preview?.lease?.id == id ||
             similarMode.queue?.lease?.id == id else { return }
         playbackFeedbackAdmission = nil; await playbackFeedback.revoke(platform: .netease)

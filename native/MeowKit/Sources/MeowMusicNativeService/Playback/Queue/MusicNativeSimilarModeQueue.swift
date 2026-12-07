@@ -370,7 +370,7 @@ extension MusicQueueService {
             session.status = .ready; session.exhausted = exhausted
         } catch {
             guard similarMode.active === session, session.pendingID == requestID else { return }
-            if closed || !session.lease.authorization.isActive { similarLeaseRevoked(session.lease.id); return }
+            if closed || !session.lease.authorization.isActive { await similarLeaseRevoked(session.lease.id); return }
             let failure = MusicServiceError.sanitized(error)
             session.status = failure == .cancelled ? .ready : .error
             session.error = failure == .cancelled ? nil : failure
