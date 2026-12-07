@@ -1,4 +1,5 @@
 import Foundation
+import MeowDebug
 import MeowMusicPlatform
 
 /// Owns permanent song identity and process-local uncollected songs. All mutable
@@ -256,8 +257,19 @@ public final class MusicSongRepositoryService: @unchecked Sendable {
     }
     public func songChanges() async throws -> AsyncStream<Set<String>> { try await songMetadataChanges() }
     private func removeObserver(_ id: UUID) {
-        do { try database.withSongAccess { observers.removeValue(forKey: id) } }
-        catch { /* Closing the borrowed database also retires its observers. */ }
+        if Thread.isMainThread {
+            Task { [weak self] in
+                guard let self else { return }
+                do {
+                    try await self.database.withSongAccessAsync { [self] in _ = observers.removeValue(forKey: id) }
+                } catch {
+                    DebugRuntime.logError(.storage, sub: "music.songs", event: "observer.remove.error", error: error)
+                }
+            }
+        } else {
+            do { try database.withSongAccess { _ = observers.removeValue(forKey: id) } }
+            catch { DebugRuntime.logError(.storage, sub: "music.songs", event: "observer.remove.error", error: error) }
+        }
     }
     func publishChanges(_ ids: Set<String>) {
         guard !ids.isEmpty else { return }
@@ -269,8 +281,8 @@ public final class MusicSongRepositoryService: @unchecked Sendable {
             }
         } catch { /* The database has already closed. */ }
     }
-    public func close() throws {
-        try database.withSongAccess {
+    public func close() async throws {
+        try await database.withSongAccessAsync { [self] in
             closed = true; temporary.removeAll()
             for observer in observers.values { observer.finish() }; observers.removeAll()
         }

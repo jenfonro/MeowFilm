@@ -146,9 +146,10 @@ extension MusicViewModel {
                 try checkRequest()
                 if latest.revision == before.revision, latest.currentId == before.currentId {
                     if before.currentId != state.currentId {
-                        invalidateSelection(stopMedia: true); token = selectionIdentity
+                        invalidateSelection(stopMedia: true)
                     }
                     playbackState.state = before; playbackState.queue = latest.entries
+                    token = selectionIdentity
                 }
                 throw MusicServiceError.revisionConflict
             }
@@ -163,8 +164,9 @@ extension MusicViewModel {
             default: if next.total == 0 { stopFM() }
             }
             if startPlayback || next.currentId != before.currentId { invalidateSelection(stopMedia: true, reason: .ui) }
+            playbackState.state = next
             token = selectionIdentity
-            playbackState.state = next; try await refreshQueue(queueService, account: account, selection: token)
+            try await refreshQueue(queueService, account: account, selection: token)
             try checkRequest()
             if startPlayback { await prepareCurrent() }
         } catch {

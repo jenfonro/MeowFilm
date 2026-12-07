@@ -134,8 +134,9 @@ extension MusicViewModel {
                                                             expectedRevision: before.revision)
             try checkRequest()
             try await queueService.cancelSimilarMode()
-            try checkRequest(); stopFM(); invalidateSelection(stopMedia: true, reason: .ui); token = selectionIdentity
+            try checkRequest(); stopFM(); invalidateSelection(stopMedia: true, reason: .ui)
             playbackState.state = restored; notices.queueNotice = nil
+            token = selectionIdentity
             try await refreshQueue(queueService, account: account, selection: token)
             try checkRequest()
             await prepareCurrent()

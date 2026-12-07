@@ -46,6 +46,7 @@ extension MusicBrowseViewController: DebugPageInspectable, DebugPageActionable, 
                 case .collection: actions.append("play")
                 default: break
                 }
+                if case .track = item.content { actions.append("favorite") }
                 var meta: [String: DebugJSONValue] = [
                     "requiresAccount": .bool(item.requiresAccount)
                 ]
@@ -103,7 +104,12 @@ extension MusicBrowseViewController: DebugPageInspectable, DebugPageActionable, 
             let section = try resolveSection(request.params)
             let item = try resolveItem(request.params, in: section)
             let verb = request.params["verb"]?.stringValue ?? "open"
-            if verb == "play" {
+            if verb == "favorite" {
+                guard case .track(let song) = item.content else { throw DebugAPIError.invalidState("Item does not carry a track") }
+                let add = try await model.debugToggleFavorite(song)
+                return .object(["invoked": .bool(true), "favorited": .bool(add), "songId": .string(song.songId),
+                                "sectionId": .string(section.id), "itemId": .string(item.id), "verb": .string(verb)])
+            } else if verb == "play" {
                 play(item, section: section)
             } else {
                 open(item, section: section)

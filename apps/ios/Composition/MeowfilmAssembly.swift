@@ -506,12 +506,12 @@ final class MeowfilmAssembly: ObservableObject {
         do { try await resources.sourceResolutionService.close() } catch { record(error.localizedDescription) }
         do { try await resources.queueService.close() } catch { record(error.localizedDescription) }
         do { try await resources.homeCatalogService.close() } catch { record(error.localizedDescription) }
-        do { try resources.songRepository.close() } catch { record(error.localizedDescription) }
+        do { try await resources.songRepository.close() } catch { record(error.localizedDescription) }
         do { try await resources.feedbackDispatcher.flushPendingPlaybackFeedback() } catch { record(error.localizedDescription) }
         do { try await resources.feedbackDispatcher.close() } catch { record(error.localizedDescription) }
         do { try await resources.accountContent.close() } catch { record(error.localizedDescription) }
         do { try await resources.accountSessions.close() } catch { record(error.localizedDescription) }
-        do { try resources.musicLibrary.close() } catch { record(error.localizedDescription) }
+        do { try await resources.musicLibrary.close() } catch { record(error.localizedDescription) }
     }
 
     private static func drainResources(

@@ -275,9 +275,10 @@ extension MusicViewModel {
             recommendations.remoteQueueTask = nil
             if source.context.kind == .fm { activateFM(source) } else { stopFM() }
             invalidateSelection(stopMedia: true, reason: .ui, preservingQueueIntent: intent)
-            let committedSelection = selectionIdentity
             let admission = QueuePlaybackAdmission(source: source, intent: intent)
-            playbackState.state = next; try await refreshQueue(queueService, account: account, selection: committedSelection)
+            playbackState.state = next
+            let committedSelection = selectionIdentity
+            try await refreshQueue(queueService, account: account, selection: committedSelection)
             notices.queueNotice = source.context.availabilityNotice
             try admission.check()
             if source.context.kind != .fm || recommendations.fmShouldPlay {
@@ -400,9 +401,10 @@ extension MusicViewModel {
                 invalidateSelection(stopMedia: true, reason: reason == .ended ? .playend : .ui,
                                     preservingQueueIntent: intent)
             }
-            let committedSelection = selectionIdentity
             let admission = QueuePlaybackAdmission(source: fm, intent: intent)
-            playbackState.state = result.state; try await refreshQueue(queueService, account: account, selection: committedSelection)
+            playbackState.state = result.state
+            let committedSelection = selectionIdentity
+            try await refreshQueue(queueService, account: account, selection: committedSelection)
             guard navigationTask == navigation, accountSnapshots == account else { return }
             try fm?.authorization.check()
             if let selected = result.selectedId, let entry = current, entry.id == selected {

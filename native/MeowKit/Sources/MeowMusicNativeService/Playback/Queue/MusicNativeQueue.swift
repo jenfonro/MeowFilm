@@ -218,7 +218,7 @@ extension MusicQueueService {
         let update = { (d: inout MusicDomainState) throws -> MusicPlaybackState in
             try musicRequire(d.playback.revision == change.ifRevision, .staleRevision)
             if let quality = change.requestQuality {
-                try musicRequire(MusicSourceQualityPolicy.qualities.contains(quality))
+                try musicRequire(quality == "auto" || MusicSourceQualityPolicy.qualities.contains(quality))
                 d.playback.qualityRequest = quality
             }
             if let mode = change.mode {

@@ -247,11 +247,25 @@ public actor NativeMusicAudioFileCache {
                     _ = sink.retireIfIncomplete(); break
                 }
             }
-            let version: MusicAudioFileCacheVersion?
+            let file: NativeMusicAudioCacheFile
             do {
                 try sink.checkReceivingAuthorization()
                 try await transport.transfer(http, into: sink)
-                let file = try await Task.detached(priority: .utility) { try sink.seal() }.value
+                file = try await Task.detached(priority: .utility) { try sink.seal() }.value
+            } catch {
+                sink.cancel()
+                if error is CancellationError || (error as? NativeMusicAudioCacheFailure) == .miss {
+                    DebugRuntime.log(.storage, sub: "music.audioCache", event: "capture.cancelled", level: .debug)
+                } else {
+                    DebugRuntime.logError(.storage, sub: "music.audioCache", event: "capture.error", error: error)
+                }
+                revocation.cancel(); playbackRevocation.cancel()
+                await revocation.value; await playbackRevocation.value
+                self.finished(id: id)
+                return nil
+            }
+            let version: MusicAudioFileCacheVersion?
+            do {
                 if persist {
                     let measured = try await inspector.inspect(file)
                     try fence.check()
@@ -267,11 +281,10 @@ public actor NativeMusicAudioFileCache {
                 }
                 sink.complete(published: version != nil)
             } catch {
-                if !(error is CancellationError) {
-                    DebugRuntime.logError(.storage, sub: "music.audioCache", event: "capture.error", error: error)
-                }
-                sink.cancel()
+                DebugRuntime.log(.storage, sub: "music.audioCache", event: "capture.publishSkipped", level: .warn,
+                                 error: DebugErrorPayload(error: error))
                 version = nil
+                sink.complete(published: false)
             }
             revocation.cancel(); playbackRevocation.cancel()
             await revocation.value; await playbackRevocation.value

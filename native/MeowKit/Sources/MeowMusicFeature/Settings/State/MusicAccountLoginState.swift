@@ -119,6 +119,7 @@ final class MusicAccountLoginState: ObservableObject {
         }
     }
     @Published private(set) var activityState = ActivityState()
+    @Published private(set) var canRefreshQR = false
 
     private(set) var method: MusicAccountLoginMethod {
         get { selectionState.method }
@@ -232,6 +233,11 @@ final class MusicAccountLoginState: ObservableObject {
         model.selectLogin(platform)
     }
 
+    func refreshQR() {
+        guard canRefreshQR, isActive else { return }
+        model.selectLogin(platform)
+    }
+
     func accountSessionChanged(_ changed: MusicAccountPlatform) {
         guard changed == platform, isActive else { return }
         checkingAccount = true
@@ -244,6 +250,7 @@ final class MusicAccountLoginState: ObservableObject {
         model.deactivate()
         imageData = nil; cachedImage = nil; image = nil
         actions.refresh()
+        refreshPresentation()
     }
 
     private func finishAccountCheck() {
@@ -273,6 +280,8 @@ final class MusicAccountLoginState: ObservableObject {
         let retry = isActive && !model.isBusy && !signedIn &&
             (model.loginPlatform == nil || method == .qr && (model.challenge == nil || model.progress == .expired))
         if canRetry != retry { canRetry = retry }
+        let refresh = isActive && !model.isBusy && !signedIn && method == .qr && model.challenge != nil && !canRetry
+        if canRefreshQR != refresh { canRefreshQR = refresh }
     }
 }
 #endif

@@ -112,7 +112,7 @@ public final class DebugLogger: @unchecked Sendable {
         let ts = DebugTimestamp.iso8601UTC(now)
         let monoMs = session.uptimeMs
 
-        if recordException, let error, (level == .error || level == .fatal || options.firstChanceExceptions) {
+        if recordException, let error, (level == .fatal || options.firstChanceExceptions) {
             exceptionBuffer.record(
                 kind: level == .fatal ? "unhandled" : "first_chance",
                 type: error.type,

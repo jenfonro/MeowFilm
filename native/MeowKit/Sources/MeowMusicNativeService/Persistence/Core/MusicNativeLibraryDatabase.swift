@@ -29,6 +29,10 @@ public final class MusicNativeLibraryDatabase: @unchecked Sendable {
         try database.writeSync { _ in try action() }
     }
 
+    func withSongAccessAsync<T: Sendable>(_ action: @Sendable @escaping () throws -> T) async throws -> T {
+        try await database.write { _ in try action() }
+    }
+
     private func revision(_ db: SQLiteConnection) throws -> Int {
         let rev = try db.ownerRevision(ownerKey)
         guard let revisionInt = Int(exactly: rev) else { throw MusicServiceError.corruptStorage }
@@ -159,8 +163,8 @@ public final class MusicNativeLibraryDatabase: @unchecked Sendable {
         }
     }
 
-    public func close() throws {
-        try database.writeSync { _ in closed = true }
+    public func close() async throws {
+        try await database.write { [self] _ in closed = true }
     }
 
     final class Writer: @unchecked Sendable {

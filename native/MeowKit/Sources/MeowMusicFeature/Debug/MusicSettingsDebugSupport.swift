@@ -154,7 +154,7 @@ extension MusicAppearanceSettingsViewController: DebugPageInspectable, DebugPage
 
 extension MusicAccountsViewController: DebugPageInspectable, DebugPageActionable {
     public var debugPageStatus: DebugPageStatus {
-        DebugPageStatus(target: "settings.music", moduleId: "music", route: "settings/music/accounts", title: "平台账号", isBusy: state.busy, isError: state.error != nil, errorText: state.error, settingsDomain: "music", settingsSection: "accounts")
+        DebugPageStatus(target: "settings.music", moduleId: "music", route: "settings/music/accounts", title: "平台账号", isBusy: state.busy || transfer.busy, isError: state.error != nil, errorText: state.error, settingsDomain: "music", settingsSection: "accounts")
     }
     public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
         let accounts = state.rows.map { row -> DebugJSONValue in
@@ -171,7 +171,7 @@ extension MusicAccountsViewController: DebugPageInspectable, DebugPageActionable
         return DebugContentSnapshot(
             target: "settings.music",
             kind: "settings",
-            loading: state.busy,
+            loading: state.busy || transfer.busy,
             error: state.error,
             rows: debugContentRows(maxItems: maxItems),
             settings: .object([
@@ -185,11 +185,49 @@ extension MusicAccountsViewController: DebugPageInspectable, DebugPageActionable
     }
     public func debugPerformAction(_ request: DebugActionRequest) async throws -> DebugJSONValue {
         if request.action == "list.item.invoke" { return try debugInvokeRow(params: request.params) }
+        if request.action == "setting.action" {
+            let command = request.params["command"]?.stringValue ?? ""
+            switch command {
+            case "import_accounts", "account.import_file":
+                guard let path = request.params["path"]?.stringValue else { throw DebugAPIError.invalidArgument("Missing 'path'") }
+                guard transfer.beginSelection() else { throw DebugAPIError.invalidState("Account transfer unavailable or busy") }
+                transfer.importFile(URL(fileURLWithPath: path))
+                return .object(["command": .string(command), "started": .bool(true)])
+            case "export_accounts", "account.export_file":
+                guard let path = request.params["path"]?.stringValue else { throw DebugAPIError.invalidArgument("Missing 'path'") }
+                guard let service = transfer.service else { throw DebugAPIError.invalidState("Account transfer unavailable") }
+                let payload = try await service.exportAccountDocument()
+                try payload.write(to: URL(fileURLWithPath: path), options: [.atomic])
+                return .object(["command": .string(command), "exported": .bool(true), "bytes": .int(payload.count)])
+            default:
+                throw DebugAPIError.invalidArgument("Unsupported account transfer command: \(command)")
+            }
+        }
         throw DebugAPIError.invalidArgument("Unsupported action '\(request.action)' on MusicAccountsViewController")
     }
 }
 
-extension MusicSourceManagementViewController: DebugPageInspectable {
+extension MusicSourceManagementViewController: DebugPageInspectable, DebugPageActionable {
+    public func debugPerformAction(_ request: DebugActionRequest) async throws -> DebugJSONValue {
+        if request.action == "list.item.invoke" { return try debugInvokeManagementRow(params: request.params) }
+        guard request.action == "setting.action" else {
+            throw DebugAPIError.invalidArgument("Unsupported action '\(request.action)' on MusicSourceManagementViewController")
+        }
+        let command = request.params["command"]?.stringValue ?? ""
+        switch command {
+        case "import_file", "source.import_file":
+            guard let path = request.params["path"]?.stringValue else { throw DebugAPIError.invalidArgument("Missing 'path'") }
+            if let id = request.params["id"]?.stringValue { state.update(id, file: URL(fileURLWithPath: path)) }
+            else { state.importFiles([URL(fileURLWithPath: path)]) }
+        case "import_url", "source.import_url":
+            guard let url = request.params["url"]?.stringValue else { throw DebugAPIError.invalidArgument("Missing 'url'") }
+            state.download(url)
+        default:
+            throw DebugAPIError.invalidArgument("Unsupported source import command: \(command)")
+        }
+        return .object(["command": .string(command), "started": .bool(true)])
+    }
+
     public var debugPageStatus: DebugPageStatus {
         DebugPageStatus(target: "settings.music", moduleId: "music", route: "settings/music/sources", title: "音源管理", isBusy: state.savingOfficial || state.importing, isError: state.error != nil, errorText: state.error, settingsDomain: "music", settingsSection: "sources")
     }

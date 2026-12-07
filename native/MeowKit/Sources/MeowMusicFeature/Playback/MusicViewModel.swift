@@ -175,7 +175,7 @@ import MeowUI
     let playback: MusicPlaybackCoordinator
     var primaryPlayback: (intent: UUID, presentation: MusicMiniPlayerPresentation,
                                   receipt: MusicMiniPlayerPlaybackIdentity?)?
-    var selectionIdentity: MusicPlaybackSelectionIdentity { .init(occurrenceID: current?.id) }
+    var selectionIdentity: MusicPlaybackSelectionIdentity { .init(occurrenceID: state.currentId) }
     var loadTask: Task<Void, Never>?
     var collectionConsumers: [UUID: WeakMusicCollectionConsumer] = [:]
     public private(set) var accountSnapshots: [MusicAccountPlatform: MusicAccountSnapshot] = [:]

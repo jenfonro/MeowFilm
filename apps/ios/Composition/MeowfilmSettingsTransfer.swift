@@ -34,11 +34,6 @@ enum MeowfilmSettingsTransferError: LocalizedError {
 final class MeowfilmSettingsTransfer: ObservableObject {
     private static let musicThreePlatforms: [String] = ["wy", "tx", "kg"]
     private static let musicFivePlatforms: [String] = ["wy", "tx", "kg", "kw", "mg"]
-    private static let musicQualityCategories: [String] = ["master", "hires", "flac", "320k", "128k"]
-    private static let musicSpatialCategories: [String] = ["dolby", "sky", "galaxy"]
-    private static let musicQualityRequests: Set<String> = [
-        "master", "hires", "flac", "320k", "128k", "standard", "dolby", "sky", "galaxy"
-    ]
 
     weak var assembly: MeowfilmAssembly?
     @Published private(set) var isBusy = false
@@ -814,11 +809,11 @@ final class MeowfilmSettingsTransfer: ObservableObject {
                 let lyricsEnabled = Self.bool(pbObj["lyricsEnabled"])
                 let showTranslation = Self.bool(pbObj["showTranslation"])
                 let requestQuality = Self.str(pbObj["qualityRequest"]).flatMap {
-                    Self.musicQualityRequests.contains($0) ? $0 : nil
+                    Set(MusicSourceQualityPolicy.qualities).union(["auto"]).contains($0) ? $0 : nil
                 }
 
                 let qOrder: [String]? = Self.strArray(pbObj["qualityOrder"]).map {
-                    Self.normalizeSubset($0, allowed: Self.musicQualityCategories, appendMissing: true)
+                    Self.normalizeSubset($0, allowed: MusicSourceQualityPolicy.groups, appendMissing: true)
                 }
                 let effectiveQOrder = qOrder ?? current.qualityOrder
                 let qEnabled: [String]? = Self.strArray(pbObj["qualityEnabled"]).map {
@@ -826,7 +821,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
                 }
 
                 let sOrder: [String]? = Self.strArray(pbObj["spatialOrder"]).map {
-                    Self.normalizeSubset($0, allowed: Self.musicSpatialCategories, appendMissing: true)
+                    Self.normalizeSubset($0, allowed: MusicSourceQualityPolicy.spatialTypes, appendMissing: true)
                 }
                 let effectiveSOrder = sOrder ?? current.spatialOrder
                 let sEnabled: [String]? = Self.strArray(pbObj["spatialEnabled"]).map {

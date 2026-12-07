@@ -67,6 +67,7 @@ import Combine
     private var actionTask: Task<Void, Never>?
     private var accountObservation: AnyCancellable?
     private var active = false
+    var isActive: Bool { active && !model.isClosed }
     private var needsRead = false
 
     public init(model: MusicViewModel) {

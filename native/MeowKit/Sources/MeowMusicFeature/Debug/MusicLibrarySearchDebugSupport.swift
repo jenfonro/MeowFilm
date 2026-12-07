@@ -127,7 +127,7 @@ extension MusicCollectionViewController: DebugPageInspectable, DebugPageActionab
                 title: track.title,
                 subtitle: [track.artist, track.album].filter { !$0.isEmpty }.joined(separator: " - "),
                 selected: model.current?.track.songId == track.songId,
-                actions: ["play", "open"],
+                actions: ["play", "favorite", "open"],
                 meta: ["duration": .number(track.duration)]
             )
         }
@@ -222,6 +222,11 @@ extension MusicCollectionViewController: DebugPageInspectable, DebugPageActionab
                 targetIndex = idx
             } else {
                 throw DebugAPIError.invalidArgument("Provide 'index' or 'id'")
+            }
+            if request.params["verb"]?.stringValue == "favorite" {
+                let track = orderedRows[targetIndex].row.track
+                let add = try await model.debugToggleFavorite(track)
+                return .object(["favorited": .bool(add), "songId": .string(track.songId)])
             }
             tableView(table, didSelectRowAt: IndexPath(row: targetIndex, section: 0))
             return .object(["playedIndex": .int(targetIndex), "songId": .string(orderedRows[targetIndex].row.track.songId)])
@@ -353,12 +358,13 @@ extension MusicSearchResultsViewController: DebugPageInspectable, DebugPageActio
     }
 
     public var debugPageStatus: DebugPageStatus {
+        let pendingActivation = !submittedKeyword.isEmpty && !model.isClosed && !results.query.utf8.elementsEqual(submittedKeyword.utf8)
         let busy: Bool
         switch selected {
         case .additional(let id):
             busy = (additionalContents[id] as? DebugPageInspectable)?.debugPageStatus.isBusy ?? false
         default:
-            busy = results.songsLoading || results.playlistsLoading
+            busy = pendingActivation || results.songsLoading || results.playlistsLoading
         }
         return DebugPageStatus(
             target: "search",
@@ -370,6 +376,7 @@ extension MusicSearchResultsViewController: DebugPageInspectable, DebugPageActio
     }
 
     public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
+        let pendingActivation = !submittedKeyword.isEmpty && !model.isClosed && !results.query.utf8.elementsEqual(submittedKeyword.utf8)
         let tabs = kinds.enumerated().map { idx, kind -> DebugTabItem in
             let (id, title): (String, String)
             switch kind {
@@ -404,7 +411,7 @@ extension MusicSearchResultsViewController: DebugPageInspectable, DebugPageActio
                     id: song.track.songId,
                     title: song.track.title,
                     subtitle: [song.track.artist, song.track.album].filter { !$0.isEmpty }.joined(separator: " - "),
-                    actions: ["play", "open"],
+                    actions: ["play", "favorite", "open"],
                     meta: ["platforms": .array(song.matchedPlatforms.map(DebugJSONValue.string))]
                 )
             }
@@ -412,7 +419,7 @@ extension MusicSearchResultsViewController: DebugPageInspectable, DebugPageActio
         return DebugContentSnapshot(
             target: "search",
             kind: "search",
-            loading: results.songsLoading || results.playlistsLoading,
+            loading: pendingActivation || results.songsLoading || results.playlistsLoading,
             tabs: tabs,
             rows: projectedRows,
             extra: ["query": .string(submittedKeyword), "searchTarget": .string(searchTargetID)]
@@ -460,12 +467,37 @@ extension MusicSearchResultsViewController: DebugPageInspectable, DebugPageActio
                 return .object(["openedPlaylist": .string(renderedPlaylists[idx].nativeID)])
             } else {
                 guard renderedSongs.indices.contains(idx) else { throw DebugAPIError.invalidArgument("Song index out of range") }
-                await model.play(renderedSongs[idx].track)
+                let verb = request.params["verb"]?.stringValue ?? "play"
+                if verb == "favorite" {
+                    let song = renderedSongs[idx]
+                    let add = try await model.debugToggleFavorite(song.track)
+                    actions.refreshFavorites()
+                    return .object(["favorited": .bool(add), "songId": .string(song.track.songId)])
+                }
+                if let task = actions.playSingle(renderedSongs[idx], session: results) { await task.value }
+                else if !actions.isActive { await model.play(renderedSongs[idx].track) }
                 return .object(["playedSongId": .string(renderedSongs[idx].track.songId)])
             }
         default:
             throw DebugAPIError.invalidArgument("Unsupported action '\(request.action)' on MusicSearchResultsViewController")
         }
+    }
+}
+
+extension MusicViewModel {
+    func debugToggleFavorite(_ track: MusicRemoteTrack) async throws -> Bool {
+        let account = try requireOpen()
+        let service = try requireCollections()
+        let membership = try await service.collectionMembership(for: [track.ref])
+        try checkAccess(account)
+        let add = membership[track.songId]?.contains("favorites") != true
+        let values = try await service.collections()
+        try checkAccess(account)
+        guard let collection = values.first(where: { $0.id == "favorites" }) else {
+            throw DebugAPIError.invalidState("Favorites collection unavailable")
+        }
+        try await changeCollectionPageMembership(collection, adding: add ? [track.ref] : [], removing: add ? [] : [track.ref])
+        return add
     }
 }
 

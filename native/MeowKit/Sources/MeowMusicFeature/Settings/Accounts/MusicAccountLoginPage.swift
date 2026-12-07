@@ -38,6 +38,7 @@ final class MusicAccountLoginViewController: FloatingCardDialogController {
     private let qrSpinner = UIActivityIndicatorView(style: .medium)
     private let qrStatusLabel = UILabel()
     private var qrActionButton: SettingsActionButton!
+    private var qrRefreshButton: SettingsActionButton!
 
     private let smsContainer = UIStackView()
     private let phoneTitleLabel = UILabel()
@@ -178,10 +179,20 @@ final class MusicAccountLoginViewController: FloatingCardDialogController {
         qrActionButton.accessibilityIdentifier = "music.accounts.login.qrAction"
         registerThemeable(qrActionButton)
 
+        qrRefreshButton = SettingsActionButton(title: "刷新二维码", style: .secondary, theme: theme) { [weak self] in
+            self?.state.refreshQR()
+        }
+        qrRefreshButton.accessibilityIdentifier = "music.accounts.login.qrRefresh"
+        registerThemeable(qrRefreshButton)
+        let qrActions = UIStackView(arrangedSubviews: [qrRefreshButton, qrActionButton])
+        qrActions.axis = .horizontal
+        qrActions.distribution = .fillEqually
+        qrActions.spacing = 12
+
         qrContainer.addArrangedSubview(qrBox)
         qrContainer.addArrangedSubview(qrStatusLabel)
-        qrContainer.addArrangedSubview(qrActionButton)
-        qrActionButton.widthAnchor.constraint(equalTo: qrContainer.widthAnchor).isActive = true
+        qrContainer.addArrangedSubview(qrActions)
+        qrActions.widthAnchor.constraint(equalTo: qrContainer.widthAnchor).isActive = true
         addBodyView(qrContainer)
     }
 
@@ -332,6 +343,7 @@ final class MusicAccountLoginViewController: FloatingCardDialogController {
             state.$activityState.map(\.checkingAccount).removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
             state.$feedbackState.map(\.status).dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
             state.$feedbackState.map(\.canRetry).removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
+            state.$canRefreshQR.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
             state.$contentState.map(\.image).dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
             state.fields.$value.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
             state.actions.$value.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
@@ -391,6 +403,7 @@ final class MusicAccountLoginViewController: FloatingCardDialogController {
         smsContainer.isHidden = isQR
 
         if isQR {
+            qrRefreshButton.isHidden = !state.canRefreshQR
             if let image = state.image {
                 qrImageView.image = image
                 qrImageView.isHidden = false
@@ -489,6 +502,9 @@ final class MusicAccountLoginViewController: FloatingCardDialogController {
         ]
         if !state.signedIn {
             if state.method == .qr {
+                if state.canRefreshQR {
+                    actions.append(DebugDialogActionDescriptor(index: actions.count, label: "刷新二维码", kind: "default", enabled: true))
+                }
                 if state.canRetry {
                     actions.append(DebugDialogActionDescriptor(index: actions.count, label: "重试", kind: "default", enabled: true))
                 } else if state.image != nil {
@@ -510,7 +526,7 @@ final class MusicAccountLoginViewController: FloatingCardDialogController {
         if let index {
             chosen = actions.first { $0.index == index }
         } else if let label {
-            chosen = actions.first { $0.label == label }
+            chosen = actions.first { $0.label == (label == "刷新" ? "刷新二维码" : label) }
         } else if let kind {
             chosen = actions.first { $0.kind == kind }
         } else {
@@ -527,6 +543,8 @@ final class MusicAccountLoginViewController: FloatingCardDialogController {
             closeCard()
         case "重试":
             state.retry()
+        case "刷新二维码", "刷新":
+            state.refreshQR()
         case "登录":
             state.actions.submit()
         case "保存二维码":
