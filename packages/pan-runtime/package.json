@@ -15,6 +15,7 @@
     "src"
   ],
   "dependencies": {
+    "@meowfilm/film-rules": "0.1.0",
     "@meowfilm/storage": "0.1.0",
     "@meowfilm/runtime-bridge": "0.2.0"
   }

@@ -126,6 +126,7 @@ public sealed partial class FilmPlaybackPage
         "4k_hdr" => "4K·HDR",
         "4k_fps" => "4K·60帧",
         "4k" => "4K",
+        "2k" => "2K",
         "1080p" => "1080P",
         "720p" => "720P",
         "" => "未知",

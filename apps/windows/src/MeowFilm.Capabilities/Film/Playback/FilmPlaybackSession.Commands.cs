@@ -47,26 +47,27 @@ internal sealed partial class FilmPlaybackSession
             default: break;
         }
 
-        long generation = ownerGeneration;
-        long ticket = intentGeneration;
+        SessionRequest? owner = sessionOwner;
+        IReadOnlyDictionary<string, object?>? requestIdentity = playbackRequest;
         var client = rpc;
         var activeConnection = connection;
-        return Track(BrowseCommandAsync(client, activeConnection, state.SessionId, generation, ticket,
+        return Track(BrowseCommandAsync(client, activeConnection, state.SessionId, owner, requestIdentity,
             action, parameters));
     }
 
     private async Task BrowseCommandAsync(FilmPlaybackClient client, RuntimeConnection activeConnection,
-        Guid sessionId, long generation, long ticket, string action, object? parameters)
+        Guid sessionId, SessionRequest? owner, IReadOnlyDictionary<string, object?>? requestIdentity, string action, object? parameters)
     {
         var value = await client.CommandAsync(sessionId, action, parameters, activeConnection.Revoked);
-        if (generation != ownerGeneration || ticket != intentGeneration) return;
-        Apply(new FilmPlaybackSnapshot(value), scheduleMedia: false);
+        if (!ReferenceEquals(owner, sessionOwner) || !ReferenceEquals(requestIdentity, playbackRequest)) return;
+        Apply(new FilmPlaybackSnapshot(value));
     }
 
     private async Task StopAsync(Guid sessionId)
     {
         if (snapshot is null || rpc is null || connection is null) return;
-        intentGeneration++;
+        var owner = sessionOwner;
+        playbackRequest = null;
         pendingPublication?.Cancel();
         var client = rpc;
         var activeConnection = connection;
@@ -74,11 +75,11 @@ internal sealed partial class FilmPlaybackSession
         try
         {
             await FlushProgressLockedAsync();
-            await StopNativeAsync();
             var value = await client.CommandAsync(sessionId, "stop", token: activeConnection.Revoked);
-            Apply(new FilmPlaybackSnapshot(value), scheduleMedia: false);
+            Apply(new FilmPlaybackSnapshot(value));
         }
         finally { control.Release(); }
+        await StopNativeAsync(owner);
     }
 
     internal Task PauseAsync() => SetPausedAsync(!MediaPaused);
@@ -170,11 +171,11 @@ internal sealed partial class FilmPlaybackSession
     private async Task<T> ControlMediaResultAsync<T>(Func<Input, Task<T>> operation)
     {
         var input = current ?? throw new FilmPlaybackException("STALE_SESSION");
-        long generation = ownerGeneration;
+        SessionRequest? owner = sessionOwner;
         await control.WaitAsync();
         try
         {
-            if (generation != ownerGeneration || closing is not null || !ReferenceEquals(current, input) || !HasOutput)
+            if (!ReferenceEquals(owner, sessionOwner) || closing is not null || !ReferenceEquals(current, input) || !HasOutput)
                 throw new FilmPlaybackException("STALE_SESSION");
             return await operation(input);
         }
@@ -184,11 +185,11 @@ internal sealed partial class FilmPlaybackSession
     private async Task ControlMediaAsync(Func<Input, Task> operation)
     {
         var input = current ?? throw new FilmPlaybackException("STALE_SESSION");
-        long generation = ownerGeneration;
+        SessionRequest? owner = sessionOwner;
         await control.WaitAsync();
         try
         {
-            if (generation != ownerGeneration || closing is not null || !ReferenceEquals(current, input) || !HasOutput)
+            if (!ReferenceEquals(owner, sessionOwner) || closing is not null || !ReferenceEquals(current, input) || !HasOutput)
                 throw new FilmPlaybackException("STALE_SESSION");
             await operation(input);
         }

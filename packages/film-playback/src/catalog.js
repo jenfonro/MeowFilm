@@ -107,7 +107,7 @@ export function createFilmCatalog() {
     return (Array.isArray(cards) ? cards : []).map(card => {
       const title = text(card.title);
       const isTmdb = card.sourceKind === 'tmdb' && Number.isSafeInteger(card.tmdbId) && card.tmdbId > 0;
-      const kind = isTmdb ? card.tmdbType : (card.raw?.type_name === '电影' ? 'movie' : undefined);
+      const kind = isTmdb ? card.tmdbType : undefined;
       const keyword = text(card.keyword) || cleanKeywordFallback(title, kind) || title;
       const targetId = workTargetId(keyword);
       const isRawSite = card.sourceKind === 'site' && typeof card.displayKey === 'string' && card.displayKey.startsWith('site:');
@@ -120,12 +120,12 @@ export function createFilmCatalog() {
           detailId: card.detailId,
           rawTitle: text(card.rawTitle) || title,
           remark: text(card.textBadge),
-          poster: text(card.poster),
+          poster: normalizeCatalogPoster(card.poster),
         }
         : null;
       return {
         id: card.displayKey,
-        displayKey: card.displayKey,
+        selectionId: card.displayKey,
         targetId,
         keyword,
         sourceKind: card.sourceKind,
@@ -195,10 +195,10 @@ export function createFilmCatalog() {
         const detailId = resultDetailId(row);
         const title = text(row?.vod_name ?? row?.title ?? row?.name);
         if (!object(row) || !isIdentifier(detailId) || !title) return row;
-        const kind = row?.type_name === '电影' ? 'movie' : undefined;
+        const kind = ['movie', 'tv'].includes(row.kind ?? row.contentKind) ? row.kind ?? row.contentKind : undefined;
         const keyword = cleanKeywordFallback(title, kind) || title;
         const targetId = workTargetId(keyword);
-        const poster = text(row?.vod_pic ?? row?.pic);
+        const poster = normalizeCatalogPoster(row?.vod_pic ?? row?.pic);
         const remark = text(row?.vod_remarks ?? row?.remark);
         const card = {
           id: `site:${source.key}:${String(detailId)}`,

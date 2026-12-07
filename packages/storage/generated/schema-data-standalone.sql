@@ -375,17 +375,23 @@ CREATE TABLE cat_mapping_aliases (
     PRIMARY KEY (mapping_position, position)
 ) STRICT;
 
-CREATE TABLE cat_installations (
-    mode TEXT NOT NULL CHECK (mode IN ('standalone', 'native')),
-    installation_id TEXT NOT NULL,
+CREATE TABLE cat_scripts (
+    installation_id TEXT PRIMARY KEY NOT NULL,
     position INTEGER NOT NULL CHECK (position >= 0),
-    name TEXT,
-    source_type TEXT CHECK (source_type IS NULL OR source_type IN ('network', 'local')),
+    name TEXT NOT NULL,
+    source_type TEXT NOT NULL CHECK (source_type IN ('local', 'network')),
     source_url TEXT,
     local_path TEXT,
     local_hash TEXT,
-    enabled INTEGER CHECK (enabled IS NULL OR enabled IN (0, 1)),
-    input_revision INTEGER,
+    enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+    input_revision INTEGER NOT NULL CHECK (input_revision BETWEEN 1 AND 9007199254740991)
+) STRICT;
+
+CREATE INDEX idx_cat_scripts_order ON cat_scripts(position, installation_id);
+
+CREATE TABLE cat_installations (
+    installation_id TEXT NOT NULL,
+    position INTEGER NOT NULL CHECK (position >= 0),
     source_hash TEXT,
     version TEXT NOT NULL,
     loaded_identity TEXT,
@@ -393,13 +399,12 @@ CREATE TABLE cat_installations (
     updated_at_ms INTEGER,
     update_state TEXT NOT NULL,
     update_error TEXT,
-    PRIMARY KEY (mode, installation_id)
+    PRIMARY KEY (installation_id)
 ) STRICT;
 
-CREATE INDEX idx_cat_installations_position ON cat_installations(mode, position);
+CREATE INDEX idx_cat_installations_position ON cat_installations(position);
 
 CREATE TABLE cat_installation_config_nodes (
-    mode TEXT NOT NULL,
     installation_id TEXT NOT NULL,
     node_id INTEGER NOT NULL CHECK (node_id >= 0),
     parent_id INTEGER,
@@ -416,49 +421,46 @@ CREATE TABLE cat_installation_config_nodes (
         AND (kind IN ('text', 'number_text')) = (text_value IS NOT NULL)),
     CHECK (CASE WHEN node_id = 0 THEN parent_id IS NULL AND prop_key IS NULL AND item_index IS NULL
         ELSE parent_id IS NOT NULL AND parent_id >= 0 AND parent_id < node_id AND (prop_key IS NULL) <> (item_index IS NULL) END),
-    PRIMARY KEY (mode, installation_id, node_id),
-    FOREIGN KEY (mode, installation_id)
-        REFERENCES cat_installations(mode, installation_id) ON DELETE CASCADE,
-    FOREIGN KEY (mode, installation_id, parent_id)
-        REFERENCES cat_installation_config_nodes(mode, installation_id, node_id)
+    PRIMARY KEY (installation_id, node_id),
+    FOREIGN KEY (installation_id)
+        REFERENCES cat_installations(installation_id) ON DELETE CASCADE,
+    FOREIGN KEY (installation_id, parent_id)
+        REFERENCES cat_installation_config_nodes(installation_id, node_id)
 ) STRICT;
 
-CREATE INDEX idx_cat_installation_config_nodes_parent ON cat_installation_config_nodes(mode, installation_id, parent_id);
+CREATE INDEX idx_cat_installation_config_nodes_parent ON cat_installation_config_nodes(installation_id, parent_id);
 
 CREATE TABLE cat_installation_sites (
-    mode TEXT NOT NULL,
     installation_id TEXT NOT NULL,
     position INTEGER NOT NULL CHECK (position >= 0),
     site_key TEXT NOT NULL,
     site_name TEXT NOT NULL,
     site_api TEXT NOT NULL,
     discovery TEXT NOT NULL,
-    PRIMARY KEY (mode, installation_id, site_key),
-    UNIQUE (mode, installation_id, position),
-    FOREIGN KEY (mode, installation_id)
-        REFERENCES cat_installations(mode, installation_id) ON DELETE CASCADE
+    PRIMARY KEY (installation_id, site_key),
+    UNIQUE (installation_id, position),
+    FOREIGN KEY (installation_id)
+        REFERENCES cat_installations(installation_id) ON DELETE CASCADE
 ) STRICT;
 
 CREATE TABLE cat_site_actions (
-    mode TEXT NOT NULL,
     installation_id TEXT NOT NULL,
     site_key TEXT NOT NULL,
     position INTEGER NOT NULL CHECK (position >= 0),
     action TEXT NOT NULL,
-    PRIMARY KEY (mode, installation_id, site_key, position),
-    FOREIGN KEY (mode, installation_id, site_key)
-        REFERENCES cat_installation_sites(mode, installation_id, site_key) ON DELETE CASCADE
+    PRIMARY KEY (installation_id, site_key, position),
+    FOREIGN KEY (installation_id, site_key)
+        REFERENCES cat_installation_sites(installation_id, site_key) ON DELETE CASCADE
 ) STRICT;
 
 CREATE TABLE cat_site_methods (
-    mode TEXT NOT NULL,
     installation_id TEXT NOT NULL,
     site_key TEXT NOT NULL,
     method_key TEXT NOT NULL,
     method_name TEXT NOT NULL,
-    PRIMARY KEY (mode, installation_id, site_key, method_key),
-    FOREIGN KEY (mode, installation_id, site_key)
-        REFERENCES cat_installation_sites(mode, installation_id, site_key) ON DELETE CASCADE
+    PRIMARY KEY (installation_id, site_key, method_key),
+    FOREIGN KEY (installation_id, site_key)
+        REFERENCES cat_installation_sites(installation_id, site_key) ON DELETE CASCADE
 ) STRICT;
 
 -- module: data/runtime/13_pan.sql
@@ -538,7 +540,7 @@ CREATE TABLE music_anonymous_tx (
 ) STRICT;
 
 -- module: data/runtime/20_film_playback.sql
--- Unified film playback preferences, rules, history, manual matches, blocked sources, preview targets, and groups.
+-- Shared film playback preferences, rules, and keyword-anchored business records.
 CREATE TABLE film_preferences (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     ios_auto_prepare INTEGER NOT NULL CHECK (ios_auto_prepare IN (0, 1)),
@@ -573,7 +575,7 @@ CREATE TABLE film_rules (
 
 -- Unified keyword-anchored playback history. Upstream CatVod/Source detailId/lineId preserve exact JS string vs integer identity.
 CREATE TABLE film_history (
-    target_id TEXT PRIMARY KEY NOT NULL,
+    target_id TEXT PRIMARY KEY NOT NULL CHECK (target_id LIKE 'work:%'),
     keyword TEXT NOT NULL,
     title TEXT NOT NULL,
     poster TEXT NOT NULL DEFAULT '',
@@ -615,7 +617,7 @@ CREATE INDEX idx_film_history_order ON film_history(updated_at_ms DESC, target_i
 CREATE TABLE film_manual_matches (
     match_id TEXT PRIMARY KEY NOT NULL,
     position_order INTEGER NOT NULL CHECK (position_order >= 0),
-    target_id TEXT NOT NULL,
+    target_id TEXT NOT NULL CHECK (target_id LIKE 'work:%'),
     match_kind TEXT,
     title TEXT,
     name TEXT,
@@ -637,7 +639,7 @@ CREATE INDEX idx_film_manual_order ON film_manual_matches(position_order);
 CREATE TABLE film_blocked_sources (
     block_id TEXT PRIMARY KEY NOT NULL,
     position_order INTEGER NOT NULL CHECK (position_order >= 0),
-    target_id TEXT NOT NULL,
+    target_id TEXT NOT NULL CHECK (target_id LIKE 'work:%'),
     source_key TEXT NOT NULL,
     detail_id_kind TEXT NOT NULL CHECK (detail_id_kind IN ('text', 'integer')),
     detail_id_text TEXT NOT NULL,
@@ -650,7 +652,7 @@ CREATE INDEX idx_film_blocked_order ON film_blocked_sources(position_order);
 
 CREATE TABLE film_preview_targets (
     position_order INTEGER NOT NULL CHECK (position_order >= 0),
-    target_id TEXT PRIMARY KEY NOT NULL
+    target_id TEXT PRIMARY KEY NOT NULL CHECK (target_id LIKE 'work:%')
 ) STRICT;
 
 CREATE INDEX idx_film_preview_targets_order ON film_preview_targets(position_order);

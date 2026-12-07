@@ -74,7 +74,6 @@ enum FilmPlaybackPresentation {
             releaseDate: metaLine.isEmpty ? original.releaseDate : metaLine,
             seasonCount: work.seasonCount,
             episodeCount: work.episodeCount,
-            seasons: [],
             cast: work.cast,
             similarItems: work.relatedItems
         )

@@ -159,10 +159,8 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
 
     public func cancel() {
         session?.cancel()
-        if isViewLoaded { cancelVisibleArtworks() }
     }
     public func close() {
-        if isViewLoaded { cancelVisibleArtworks() }
         if let session {
             self.session = nil
             service.release(session)
@@ -194,7 +192,6 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
 
     public override func viewWillDisappear(_ animated: Bool) {
         session?.setPresentationVisible(false)
-        cancelVisibleArtworks()
         super.viewWillDisappear(animated)
     }
 
@@ -227,7 +224,6 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
 
     private func restoreOffset(_ offset: CGPoint?) {
         guard let offset else { return }
-        collection.layoutIfNeeded()
         collection.setContentOffset(offset, animated: false)
     }
 
@@ -315,17 +311,8 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
                                forItemAt indexPath: IndexPath) {
         (cell as? PosterCatalogCell)?.resumePendingLoad()
     }
-    public func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell,
-                               forItemAt indexPath: IndexPath) {
-        guard let poster = cell as? PosterCatalogCell else { return }
-        poster.resetPressFeedback()
-        poster.cancelPendingLoad()
-    }
     public func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         for cell in collection.visibleCells.compactMap({ $0 as? PosterCatalogCell }) { cell.resetPressFeedback() }
-    }
-    private func cancelVisibleArtworks() {
-        for cell in collection.visibleCells.compactMap({ $0 as? PosterCatalogCell }) { cell.cancelPendingLoad() }
     }
     private func resumeVisibleArtworks() {
         for cell in collection.visibleCells.compactMap({ $0 as? PosterCatalogCell }) { cell.resumePendingLoad() }

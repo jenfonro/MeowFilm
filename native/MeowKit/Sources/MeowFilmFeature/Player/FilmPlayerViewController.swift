@@ -27,7 +27,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         case "settings":
             let wantOpen = open ?? settingsPanel.isHidden
             settingsPanel.isHidden = !wantOpen; settings.isSelected = wantOpen
-            showControls(); view.layoutIfNeeded(); return true
+            showControls(); return true
         case "pan", "quality":
             let button = panel == "pan" ? pan : quality
             let options = panel == "pan" ? debugPanOptionTitles : debugQualityOptionTitles
@@ -193,17 +193,9 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         configureBottom()
         configureSettings()
         configureVideoGestures()
-        let playerPresentation = Publishers.MergeMany([
-            model.presentationStore.$snapshot.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            model.presentationStore.$presentation.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            model.presentationStore.$opening.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            model.presentationStore.$observationError.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            model.presentationStore.$actionError.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            model.presentationStore.$mediaStopError.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            model.presentationStore.$sessionReleaseError.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            model.presentationStore.$nativeStatus.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-        ]).eraseToAnyPublisher()
-        observe(playerPresentation, whenVisible: true) { [weak self] in self?.render() }
+        observeDistinct(model.presentationStore.$content.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(model.presentationStore.$lifecycle.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(model.presentationStore.$errors.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
         observe(model.mediaStore.didChange.eraseToAnyPublisher(), immediateOnMain: true, whenVisible: true) { [weak self] _ in
             self?.render()
         }
@@ -241,7 +233,6 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         configure(sound, title: "音量", id: "volume-menu", symbol: "speaker.wave.2.fill") { [weak self] in
             guard let self else { return }
             settingsPanel.isHidden = false; settings.isSelected = true
-            view.layoutIfNeeded()
             settingsPanel.scrollRectToVisible(volume.convert(volume.bounds, to: settingsPanel), animated: false)
         }
         let separator = UILabel()
@@ -773,7 +764,6 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         default: 0
         }
     }
-
 
     public override func present(_ viewControllerToPresent: UIViewController, animated flag: Bool, completion: (() -> Void)? = nil) {
         cancelVideoGestures()

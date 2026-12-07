@@ -6,11 +6,10 @@ import { fault, requireValue } from './errors.js';
 const nodeCols = ['node_id', 'parent_id', 'prop_key', 'item_index', 'kind',
   'bool_value', 'int_value', 'real_value', 'text_value'];
 const numbers = { isRawJSON, rawJSON };
-const installColumns = ['mode', 'installation_id', 'position',
-  'name', 'source_type', 'source_url', 'local_path', 'local_hash', 'enabled', 'input_revision',
+const installColumns = ['installation_id', 'position',
   'source_hash', 'version', 'loaded_identity', 'imported_at_ms', 'updated_at_ms', 'update_state', 'update_error'];
-const scriptFields = ['name', 'sourceType', 'sourceUrl', 'localPath', 'localHash', 'enabled',
-  'inputRevision', 'sourceHash', 'version', 'loadedIdentity', 'importedAt', 'updatedAt',
+const scriptColumns = ['installation_id', 'position', 'name', 'source_type', 'source_url', 'local_path', 'local_hash', 'enabled', 'input_revision'];
+const scriptFields = ['sourceHash', 'version', 'loadedIdentity', 'importedAt', 'updatedAt',
   'updateState', 'updateError'];
 const empty = () => ({ version: 1, port: 0, providers: {}, mappings: [], scripts: [] });
 const DEFAULT_PAN_PROVIDERS = Object.freeze({ baidu: true, quark: true, uc: true, tianyi: true, yidong: true });
@@ -22,25 +21,23 @@ const sameInput = (a, b) => inputKeys.filter(key => a.sourceType === 'network'
   ? !['localPath', 'localHash'].includes(key) : key !== 'sourceUrl')
   .every(key => stringifyJSONValue(a[key]) === stringifyJSONValue(b[key]));
 const nativeScriptQueries = ids => {
-  const installationTarget = ids?.length ? ` AND installation_id IN (${ids.map(() => '?').join(',')})` : '';
+  const installationTarget = ids?.length ? ` WHERE installation_id IN (${ids.map(() => '?').join(',')})` : '';
   const params = ids ?? [];
   return [
-    { sql: `SELECT installation_id,position,name,source_type,source_url,local_path,local_hash,enabled,input_revision FROM cat_scripts${ids?.length ? ' WHERE installation_id IN (' + ids.map(() => '?').join(',') + ')' : ''} ORDER BY position,installation_id`, params, rows: true },
-    { sql: `SELECT ${installColumns.join(',')} FROM cat_installations WHERE mode='native'${installationTarget}`, params, rows: true },
-    { sql: `SELECT installation_id,${nodeCols.join(',')} FROM cat_installation_config_nodes WHERE mode='native'${installationTarget} ORDER BY installation_id,node_id`, params, rows: true },
-    { sql: `SELECT installation_id,position,site_key,site_name,site_api,discovery FROM cat_installation_sites WHERE mode='native'${installationTarget} ORDER BY installation_id,position`, params, rows: true },
-    { sql: `SELECT installation_id,site_key,position,action FROM cat_site_actions WHERE mode='native'${installationTarget} ORDER BY installation_id,site_key,position`, params, rows: true },
-    { sql: `SELECT installation_id,site_key,method_key,method_name FROM cat_site_methods WHERE mode='native'${installationTarget}`, params, rows: true },
+    { sql: `SELECT ${scriptColumns.join(',')} FROM cat_scripts${installationTarget} ORDER BY position,installation_id`, params, rows: true },
+    { sql: `SELECT ${installColumns.join(',')} FROM cat_installations${installationTarget}`, params, rows: true },
+    { sql: `SELECT installation_id,${nodeCols.join(',')} FROM cat_installation_config_nodes${installationTarget} ORDER BY installation_id,node_id`, params, rows: true },
+    { sql: `SELECT installation_id,position,site_key,site_name,site_api,discovery FROM cat_installation_sites${installationTarget} ORDER BY installation_id,position`, params, rows: true },
+    { sql: `SELECT installation_id,site_key,position,action FROM cat_site_actions${installationTarget} ORDER BY installation_id,site_key,position`, params, rows: true },
+    { sql: `SELECT installation_id,site_key,method_key,method_name FROM cat_site_methods${installationTarget}`, params, rows: true },
   ];
 };
-function installationFacts(mode, installations, configNodes, sites, actions, methods) {
+function installationFacts(installations, configNodes, sites, actions, methods) {
   return new Map(installations.map(row => {
     const id = row.installation_id, script = { installationId: id, sites: [] };
-    const fields = installColumns.slice(3);
+    const fields = installColumns.slice(2);
     for (const [index, field] of fields.entries())
-      if ((mode !== 'native' || index >= 7) &&
-        (mode !== 'standalone' || !['localPath', 'localHash', 'inputRevision', 'loadedIdentity'].includes(scriptFields[index])))
-        script[scriptFields[index]] = field === 'enabled' ? Boolean(row[field]) : row[field];
+      script[scriptFields[index]] = row[field];
     script.configNodes = configNodes.filter(node => node.installation_id === id)
       .map(node => Object.fromEntries(nodeCols.map(field => [field, node[field]])));
     for (const site of sites.filter(site => site.installation_id === id)) {
@@ -54,8 +51,8 @@ function installationFacts(mode, installations, configNodes, sites, actions, met
     return [id, script];
   }));
 }
-function mergeNativeScripts([intents, installations, configNodes, sites, actions, methods]) {
-  const facts = installationFacts('native', installations, configNodes, sites, actions, methods);
+function mergeScripts([intents, installations, configNodes, sites, actions, methods]) {
+  const facts = installationFacts(installations, configNodes, sites, actions, methods);
   return intents.map(row => {
     const script = { sourceHash: null, version: '0.0.0', loadedIdentity: null, importedAt: null,
       updatedAt: null, updateState: 'idle', updateError: null, sites: [], ...facts.get(row.installation_id),
@@ -86,49 +83,48 @@ export function catConfigNodes(script) {
   }));
 }
 
-function installationRow(mode, script, position) {
-  return [mode, script.installationId, position, ...scriptFields.map((field, index) => {
-    if (mode === 'native' && index < 7) return null;
+function installationRow(script, position) {
+  return [script.installationId, position, ...scriptFields.map(field => {
     const value = script[field] ?? (field === 'version' ? '0.0.0' : field === 'updateState' ? 'idle' : null);
-    return field === 'enabled' && value !== null ? Number(value) : value;
+    return value;
   })];
 }
 
-function installationStatements(mode, upserts, removedIds, orderedIds) {
+function installationStatements(upserts, removedIds, orderedIds) {
   const statements = [];
   for (const id of removedIds) {
-    statements.push({ sql: 'DELETE FROM cat_installations WHERE mode=? AND installation_id=?', params: [mode, id] });
+    statements.push({ sql: 'DELETE FROM cat_installations WHERE installation_id=?', params: [id] });
   }
   for (const [i, id] of orderedIds.entries()) {
     const script = upserts.find(item => item.installationId === id);
     if (!script) {
-      statements.push({ sql: 'UPDATE cat_installations SET position=? WHERE mode=? AND installation_id=?', params: [i, mode, id] });
+      statements.push({ sql: 'UPDATE cat_installations SET position=? WHERE installation_id=?', params: [i, id] });
       continue;
     }
-    statements.push(upsert('cat_installations', installColumns, installationRow(mode, script, i), ['mode', 'installation_id']));
+    statements.push(upsert('cat_installations', installColumns, installationRow(script, i), ['installation_id']));
     const nextNodes = catConfigNodes(script);
-    statements.push({ sql: 'DELETE FROM cat_installation_config_nodes WHERE mode=? AND installation_id=?', params: [mode, id] });
+    statements.push({ sql: 'DELETE FROM cat_installation_config_nodes WHERE installation_id=?', params: [id] });
     const encoded = nextNodes.map(n => ({
         nodeId: n.node_id, parentId: n.parent_id, propKey: n.prop_key, itemIndex: n.item_index,
         kind: n.kind, boolValue: n.bool_value, intValue: n.int_value, realValue: n.real_value, textValue: n.text_value,
       }));
-    statements.push(...nodeInserts('cat_installation_config_nodes', ['mode', 'installation_id'], [mode, id], encoded));
-    statements.push({ sql: 'DELETE FROM cat_installation_sites WHERE mode=? AND installation_id=?', params: [mode, id] });
+    statements.push(...nodeInserts('cat_installation_config_nodes', ['installation_id'], [id], encoded));
+    statements.push({ sql: 'DELETE FROM cat_installation_sites WHERE installation_id=?', params: [id] });
       for (const [sIdx, site] of (script.sites ?? []).entries()) {
         statements.push({
-          sql: 'INSERT INTO cat_installation_sites(mode,installation_id,position,site_key,site_name,site_api,discovery) VALUES(?,?,?,?,?,?,?)',
-          params: [mode, id, sIdx, site.key, site.name, site.api, site.discovery ?? 'opaque-http'],
+          sql: 'INSERT INTO cat_installation_sites(installation_id,position,site_key,site_name,site_api,discovery) VALUES(?,?,?,?,?,?)',
+          params: [id, sIdx, site.key, site.name, site.api, site.discovery ?? 'opaque-http'],
         });
         for (const [aIdx, action] of (site.actions ?? []).entries()) {
           statements.push({
-            sql: 'INSERT INTO cat_site_actions(mode,installation_id,site_key,position,action) VALUES(?,?,?,?,?)',
-            params: [mode, id, site.key, aIdx, action],
+            sql: 'INSERT INTO cat_site_actions(installation_id,site_key,position,action) VALUES(?,?,?,?)',
+            params: [id, site.key, aIdx, action],
           });
         }
         for (const [mKey, mName] of Object.entries(site.methods ?? {})) {
           statements.push({
-            sql: 'INSERT INTO cat_site_methods(mode,installation_id,site_key,method_key,method_name) VALUES(?,?,?,?,?)',
-            params: [mode, id, site.key, mKey, mName],
+            sql: 'INSERT INTO cat_site_methods(installation_id,site_key,method_key,method_name) VALUES(?,?,?,?)',
+            params: [id, site.key, mKey, mName],
           });
         }
       }
@@ -154,11 +150,11 @@ export class CatStorage {
     await this.db.ready;
     const queries = [
       readOwnerRevision(this.owner),
-      { sql: `SELECT ${installColumns.join(',')} FROM cat_installations WHERE mode=? ORDER BY position`, params: [this.mode], rows: true },
-      { sql: `SELECT installation_id,${nodeCols.join(',')} FROM cat_installation_config_nodes WHERE mode=? ORDER BY installation_id,node_id`, params: [this.mode], rows: true },
-      { sql: 'SELECT installation_id,position,site_key,site_name,site_api,discovery FROM cat_installation_sites WHERE mode=? ORDER BY installation_id,position', params: [this.mode], rows: true },
-      { sql: 'SELECT installation_id,site_key,position,action FROM cat_site_actions WHERE mode=? ORDER BY installation_id,site_key,position', params: [this.mode], rows: true },
-      { sql: 'SELECT installation_id,site_key,method_key,method_name FROM cat_site_methods WHERE mode=?', params: [this.mode], rows: true },
+      { sql: `SELECT ${installColumns.join(',')} FROM cat_installations ORDER BY position`, rows: true },
+      { sql: `SELECT installation_id,${nodeCols.join(',')} FROM cat_installation_config_nodes ORDER BY installation_id,node_id`, rows: true },
+      { sql: 'SELECT installation_id,position,site_key,site_name,site_api,discovery FROM cat_installation_sites ORDER BY installation_id,position', rows: true },
+      { sql: 'SELECT installation_id,site_key,position,action FROM cat_site_actions ORDER BY installation_id,site_key,position', rows: true },
+      { sql: 'SELECT installation_id,site_key,method_key,method_name FROM cat_site_methods', rows: true },
     ];
     if (this.mode === 'standalone') {
       queries.push(
@@ -166,6 +162,7 @@ export class CatStorage {
         { sql: 'SELECT provider,enabled FROM cat_providers ORDER BY position', rows: true },
         { sql: 'SELECT position,provider FROM cat_mappings ORDER BY position', rows: true },
         { sql: 'SELECT mapping_position,alias FROM cat_mapping_aliases ORDER BY mapping_position,position', rows: true },
+        { sql: `SELECT ${scriptColumns.join(',')} FROM cat_scripts ORDER BY position,installation_id`, rows: true },
       );
     }
     else queries.push(readOwnerRevision('cat.sources'),
@@ -182,7 +179,6 @@ export class CatStorage {
       this.initialized = true;
       return this.read();
     }
-    const [, installations, configNodes, sites, actions, methods] = results;
     const value = empty();
     if (this.mode === 'standalone' || this.mode === 'native') {
       const offset = this.mode === 'native' ? 7 : 6;
@@ -194,9 +190,7 @@ export class CatStorage {
         aliases: aliases.filter(alias => alias.mapping_position === row.position).map(alias => alias.alias),
       }));
     }
-    value.scripts = this.mode === 'native'
-      ? mergeNativeScripts([results[11], ...results.slice(1, 6)])
-      : [...installationFacts(this.mode, installations, configNodes, sites, actions, methods).values()];
+    value.scripts = mergeScripts([results[this.mode === 'native' ? 11 : 10], ...results.slice(1, 6)]);
     this.disk = value;
     if (!this.initialized) this.value = clone(value);
     this.initialized = true;
@@ -248,12 +242,12 @@ export class CatStorage {
         this.revision = results[i][0]?.revision ?? 0;
         if (Array.isArray(change.scripts) && change.scripts.length > 0) {
           const ids = results[i + 1].map(row => row.installation_id);
-          const updated = mergeNativeScripts(results.slice(i + 2, i + 8));
+          const updated = mergeScripts(results.slice(i + 2, i + 8));
           const byId = new Map(this.disk.scripts.map(script => [script.installationId, script]));
           for (const id of change.scripts) byId.delete(id);
           for (const script of updated) byId.set(script.installationId, script);
           this.disk.scripts = ids.map(id => byId.get(id)).filter(Boolean);
-        } else this.disk.scripts = mergeNativeScripts(results.slice(i + 1, i + 7));
+        } else this.disk.scripts = mergeScripts(results.slice(i + 1, i + 7));
       }
       return this.read();
     });
@@ -303,7 +297,18 @@ export class CatStorage {
   }
   saveInstallations({ upserts = [], removedIds = [], orderedIds }) {
     if (this.mode === 'native') return this.saveNativeInstallations({ upserts, removedIds, orderedIds });
-    return this.write(current => ({ statements: installationStatements(this.mode, upserts, removedIds, orderedIds), upserts, removedIds, orderedIds }),
+    return this.write(() => {
+      const statements = installationStatements(upserts, removedIds, orderedIds);
+      for (const id of removedIds) statements.push({ sql: 'DELETE FROM cat_scripts WHERE installation_id=?', params: [id] });
+      for (const [position, id] of orderedIds.entries()) {
+        const script = upserts.find(item => item.installationId === id);
+        if (script) statements.push(upsert('cat_scripts', scriptColumns,
+          [id, position, script.name, script.sourceType, script.sourceUrl ?? null, script.localPath ?? null,
+            script.localHash ?? null, Number(script.enabled), script.inputRevision ?? 1], ['installation_id']));
+        else statements.push({ sql: 'UPDATE cat_scripts SET position=? WHERE installation_id=?', params: [position, id] });
+      }
+      return { statements, upserts, removedIds, orderedIds };
+    },
       (current, operation) => {
         const byId = new Map(current.scripts.map(script => [script.installationId, script]));
         for (const id of operation.removedIds) byId.delete(id);
@@ -318,7 +323,7 @@ export class CatStorage {
       const factsKeys = ['installationId', 'sourceHash', 'version', 'config', 'configNodes', 'loadedIdentity', 'importedAt', 'updatedAt', 'updateState', 'updateError', 'sites'];
       const facts = upserts.map(script => ({ ...Object.fromEntries(factsKeys.filter(key => script[key] !== undefined).map(key => [key, script[key]])), configNodes: catConfigNodes(script) }));
       const factIds = [...new Set([...this.disk.scripts.map(script => script.installationId).filter(id => !removedIds.includes(id)), ...facts.map(script => script.installationId)])];
-      const statements = installationStatements('native', facts, removedIds, factIds);
+      const statements = installationStatements(facts, removedIds, factIds);
       statements.unshift(commitOwnerRevision(this.owner, this.revision));
       for (;;) {
         try { await this.db.transaction(statements); break; }
@@ -347,7 +352,7 @@ export class CatStorage {
       if (this.mode === 'native') {
         for (;;) {
           try {
-            await this.db.transaction([commitOwnerRevision(this.owner, this.revision), { sql: 'DELETE FROM cat_installations WHERE mode=? AND installation_id=?', params: ['native', installationId] }]);
+            await this.db.transaction([commitOwnerRevision(this.owner, this.revision), { sql: 'DELETE FROM cat_installations WHERE installation_id=?', params: [installationId] }]);
             ++this.revision;
             break;
           } catch (error) {

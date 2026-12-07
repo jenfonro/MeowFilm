@@ -10,13 +10,13 @@
 
 `FilmSourceDescriptor.id` 标识来源；`FilmItem`／`FilmItemIdentity` 携带 Node 投影的轻量 `FilmEntry`（`targetID = "work:<sessionKey>"`），相等／散列优先使用非空 `targetID` 的精确 UTF-8，缺少业务身份时仅按来源／影片／类型区分显示项。共同身份语义见[稳定作品身份](../common/film/search.md#稳定作品身份与轻量卡片引用)。来源自行返回栏目与影片，页面不按豆瓣分类解释其他来源。豆瓣读取与 Windows 一致的四个栏目：热门电影、热门剧集、新番放送、热门综艺，每栏请求 12 个摘要，不预取详情或播放地址。`DoubanFilmSource` 按实际影片 id／title 及有效 `entry` 隔离不可消费行，保留健康兄弟，从返回条目读取类型，不按栏目造业务目标；真实空数组成功，非空但全部不可消费的栏目失败，刷新失败保留已完成内容。图片地址沿用豆瓣图片代理归一化。
 
-`FilmHomeModel` 持有所选来源、请求及本页面内按来源区分的快照。重复进入不重复读取；切源立即撤销旧请求发布权、取消读取，恢复对应快照或发起首次读取。旧成功或错误不能覆盖新来源。失败在统一错误浮层中提供“重试”，浮层退出后显式重新读取；“确定”仅关闭通知，不发起请求，之后仍可下拉刷新。页面正文只保留加载、失败或空集合状态，不放重试控件。页面从导航生命周期释放时关闭请求。覆盖详情或切换主页面保留首页及滚动位置。
+`FilmHomeModel` 持有所选来源、请求及本页面内按来源区分的快照。重复进入不重复读取；切源立即撤销旧 UI 发布权并停止旧来源的新请求，已在途读取自然完成并按原身份缓存，恢复对应快照或发起首次读取。旧成功或错误不能覆盖新来源。失败在统一错误浮层中提供“重试”，浮层退出后显式重新读取；“确定”仅关闭通知，不发起请求，之后仍可下拉刷新。页面正文只保留加载、失败或空集合状态，不放重试控件。页面从导航生命周期释放时停止新调度并关闭 SSE／媒体长连接。覆盖详情或切换主页面保留首页及滚动位置。
 
 豆瓣 API 与影视图片使用独立匿名 `URLSession`，不使用音乐账号、Cookie 或系统凭据。API 等待后续数据的空闲超时为 15 秒，图片为 30 秒；两类请求的完整资源加载时限均为 30 秒。响应分块读取至完成，不设总字节配额；图片缓存准入与 ImageIO 缩略预算由各自消费者保留。HTTP(S) 重定向继续使用对应的匿名请求，不按域名、Origin、回环或端口阻断；图片地址保留原协议与端口，既有豆瓣图片 CDN 映射除外。真实空结果、网络错误与加载状态分别处理。
 
 ## 详情和收藏
 
-详情以显式传入的 `FilmDetail`（携带轻量 `FilmEntry`，统一持久身份 `targetId = "work:<sessionKey>"`）为初始展示，无 TMDB／豆瓣元数据时保底展示入口标题、操作栏与选集区，演职员与相似推荐为空时连同区块标题干净收起；带 `FilmPlaybackModel` 的播放实现投影 Node 会话的规范化 `work`、`sourceMenu`、`lineMenu`、`directory`、`player`、`noSources` 快照。当可用视频源与人工匹配源均为 0 时（`noSources: true`），来源控件与播放提示统一显示 `暂无可用视频源`，不弹报错浮层；无 TMDB／豆瓣且有效剧集站点 `>= 2` 时支持选择首位的 `智能列表` 并在选集区触发 `episodes.more`（「加载更多」）。选集、候选与原始目录文件统一提交 `select.item {itemId}`；来源菜单可选择站点、智能列表或 `meta:<provider/id>` 资料入口，线路与季度切换分别提交 `browse.line` 和 `browse.season`，不另发送 `browse.metadata`。影片收藏由 `FilmLibrary` 经 `FilmFavoriteRepository` 读写永久库共享表 `film_favorites`（`film.library.v1` revision，以 `favorite_id` 保存 `work:<sessionKey>`，记录 `keyword`、展示字段及可选 `tmdb_*`／`douban_*` 列）。
+详情以显式传入的 `FilmDetail`（携带轻量 `FilmEntry`，统一持久身份 `targetId = "work:<sessionKey>"`）为初始展示，无 TMDB／豆瓣元数据时保底展示入口标题、操作栏与选集区，演职员与相似推荐为空时连同区块标题干净收起；带 `FilmPlaybackModel` 的播放实现投影 Node 会话的规范化 `work`、`sourceMenu`、`lineMenu`、`directory`、`player`、`noSources` 快照。当可用视频源与人工匹配源均为 0 时（`noSources: true`），来源控件与播放提示统一显示 `暂无可用视频源`，不弹报错浮层；无 TMDB／豆瓣且有效剧集站点 `>= 2` 时支持选择首位的 `智能列表` 并在选集区触发 `episodes.more`（「加载更多」）。选集、候选与原始目录文件统一提交 `select.item {itemId}`；仅豆瓣资料且无 TMDB 时默认选中首个视频源，不提供智能列表；来源菜单可选择站点、满足条件时的智能列表或 `meta:<provider/id>` 资料入口，线路与季度切换分别提交 `browse.line` 和 `browse.season`，不另发送 `browse.metadata`。影片收藏由 `FilmLibrary` 经 `FilmFavoriteRepository` 读写永久库共享表 `film_favorites`（`film.library` revision，以 `target_id` 保存 `work:<sessionKey>`，记录 `keyword`、展示字段及可选 `tmdb_*`／`douban_*`／`site_*` 列）。
 
 `FilmPlaybackModel` 将高频播放态（`FilmMediaStateStore`）与低频目录／元数据／选集浏览态（`FilmPresentationStateStore`）物理隔离：全屏播放器消费媒体态，详情页与目录页只订阅浏览态，视频播放进度不再唤醒后台详情页重绘或调用 `applyTheme()`。详情页选集列表、演职员表与相似推荐均由虚拟化 `UICollectionView`（`FilmEpisodeCollectionView`、`FilmCastRailView`、`FilmRelatedRailView`，位于 `FilmDetailVirtualLists.swift`）+ Diffable 数据源承载，支持复用与按目录保留滚动位置。
 
@@ -32,7 +32,7 @@
 
 `MeowfilmAssembly.makeFilmPlayback` 直接消费条目携带的非空 `FilmEntry`（`targetId = "work:<sessionKey>"`）或搜索上下文的 `FilmPlaybackRequest`（`entry` 与可选活跃 `searchReference`）；缺少有效 `targetId` 明确失败，不按旧条目 provider／ID 补造目标。运行器内部按 `entry` 建立或复用关键字固定会话，活跃 `searchReference` 仅用于同步同词搜索游标、已匹配成员及跨词附加展示项。
 
-`FilmPlaybackModel`／`FilmPlaybackMedia` 将 Node `play.resolve` 返回的 `occurrenceId`、`candidateId` 和标准 `play` 包交给共享 `MeowPlayback`（`VideoPlaybackCoordinator`）的两阶段 prepare／commit；客户端按地址顺序消费字符串、`[label,url,...]`、`name`／`url` 或 `name`／`playUrl` 地址描述及标签到 URL 映射，并将 `header` 与 `headers` 经 `PlaybackHTTPHeaderPolicy` 归一化合并后直接交给原生内核请求。播放状态来自实际内核输出，不用本地计时模拟。`MeowPlayback` 内部仍用 `PlayAttempt` 与 `PlaybackVideoMediaLease` 管理原生引擎、轨道和关闭；这些是播放器内部身份，不是 Node `film.play.*` 请求或媒体资源回执。默认主核 `KSPlayer`（`KSPlayerVideoSession`）基于锁定 Core-only `KSPlayer` + 静态 FFmpeg 8.1.2（含 `libavfilter`）与内置原生 `AssParse`+`PGS` 字幕容器，可选 `MeowAetherKernel` 保留相同的 prepare、实际首帧、命令及关闭协议，具体选择与回退见下文。核心关闭等待真实输入、解码、轨道、音频与渲染工作退出。直连输入的 HTTP headers／Cookie 通过每实例内核选项注入；首帧提交后流式 Seek 失败或取消锁定 `confirmedPosition` 并单次报错，不触发 `smart` 换源。Node 拥有作品会话、取址与当前 occurrence，不持有平台媒体字节资源授权，见[共同原生播放契约](../common/film/playback.md)。影片收藏由稳定 `FilmLibrary` 经 `FilmFavoriteRepository`（`film.library.v1` revision）持久化于共享表 `film_favorites`；重复主键或非法列值按存储损坏拒绝并保留原库行，它与 Node 持有的历史／人工匹配／屏蔽／偏好库及音乐曲库各自独立。
+`FilmPlaybackModel`／`FilmPlaybackMedia` 将 Node `play.resolve` 返回的 `occurrenceId`、`candidateId` 和标准 `play` 包交给共享 `MeowPlayback`（`VideoPlaybackCoordinator`）的两阶段 prepare／commit；客户端按地址顺序消费字符串、`[label,url,...]`、`name`／`url` 或 `name`／`playUrl` 地址描述及标签到 URL 映射，并将 `header` 与 `headers` 经 `PlaybackHTTPHeaderPolicy` 归一化合并后直接交给原生内核请求。播放状态来自实际内核输出，不用本地计时模拟。`MeowPlayback` 内部仍用 `PlayAttempt` 与 `PlaybackVideoMediaLease` 管理原生引擎、轨道和关闭；这些是播放器内部身份，不是 Node `film.play.*` 请求或媒体资源回执。默认主核 `KSPlayer`（`KSPlayerVideoSession`）基于锁定 Core-only `KSPlayer` + 静态 FFmpeg 8.1.2（含 `libavfilter`）与内置原生 `AssParse`+`PGS` 字幕容器，可选 `MeowAetherKernel` 保留相同的 prepare、实际首帧、命令及关闭协议，具体选择与回退见下文。核心关闭等待真实输入、解码、轨道、音频与渲染工作退出。直连输入的 HTTP headers／Cookie 通过每实例内核选项注入；首帧提交后流式 Seek 失败或取消锁定 `confirmedPosition` 并单次报错，不触发 `smart` 换源。Node 拥有作品会话、取址与当前 occurrence，不持有平台媒体字节资源授权，见[共同原生播放契约](../common/film/playback.md)。影片收藏由稳定 `FilmLibrary` 经 `FilmFavoriteRepository`（`film.library` revision）持久化于共享表 `film_favorites`；重复主键或非法列值按存储损坏拒绝并保留原库行，它与 Node 持有的历史／人工匹配／屏蔽／偏好库及音乐曲库各自独立。
 
 视频定位能力由对应 session 经 `PlaybackVideoDecoding → VideoPlaybackCoordinator` 透传：`KSPlayer` 准备后的有限 HLS／DASH 时间线使用实际探测到的 demuxer 时间定位能力，不要求主清单支持 HTTP Range；普通 progressive 输入使用核心的字节定位能力。Aether 使用真实引擎的 `canSeek`，候选回退后改为透传实际 `KSPlayer` 主核能力。未准备、失败或已撤销的 session 不接受 seek，已知时长不等于可定位。不按 URL 后缀或调用方 format hint 推断能力，也不新增 live／DVR 时间线支持。
 
@@ -66,6 +66,8 @@ iOS 影视只使用共享原生媒体 owner，不提供外部播放器入口、U
 
 搜索交接规则只见[共同契约](../common/film/search.md)；本端装配与验证边界见[影视搜索](film-search.md)。本节描述当前 iOS 消费者实现，恢复晚到更新的公共限制见[读取恢复](../runtime/film-playback.md#读取恢复)；静态边界校验、原生编译与 `--debug` 实跑验证需分别取得证据，不能把接线完成视为整端验收。
 
+搜索与播放快照仅以 `sequence` 排序，搜索交接携带准确 `selectionId`。播放模型按活跃 `sessionId`／`occurrenceId` 与独立展示切片发布状态，高频媒体进度不刷新无关目录。影视与网盘共用 `@meowfilm/film-rules/quality` 的画质归一化，`2k` 显示 `2K`，位于 `4k` 与 `1080p` 之间。
+
 ## 内核选择与候选回退
 
 先由 Node 返回 occurrence、候选身份和标准播放包，再由原生播放器选择地址内的媒体输入并按设置使用内核；不让用户退出播放页或重新匹配取址。首选 `KSPlayer`（`ksplayer`）／AetherEngine（`aether`）的选择、生效时机与倍率校正见[播放器设置](film-settings.md#播放器设置)。`PlaybackVideoEvent` 携带实际 `engine`、`chapters`、`tracks`、缓冲、分辨率与诊断遥测，`FilmPlaybackMedia` 投影为 `FilmMediaState`，播放页与 `--debug` 据此反映真实运行态。
@@ -90,7 +92,7 @@ Aether 候选配置 autoplay=false、静音、关闭上游系统 owner 并设 15
 
 首页竖海报为 2:3，一屏三张完整卡片及第四张边缘；宽度按当前安全区视口计算。卡片只显示海报与标题，不显示评分（评分在详情元信息中）。卡片使用 `pic.normal`；同一条目规范化后的 `pic.large` 作为 `FilmItem.largePosterURL`，供详情顶部大图使用。详情按详情背景图、`largePosterURL`、卡片海报的顺序读取，大图失败时回退到下一项。顶部大海报放在固定裁剪的图片框中，透明度渐变遮罩挂在图片框上，在其下缘衔接页面背景；标题、元信息与播放、收藏位于图片框下方，不叠在海报或渐变上。海报静止时略微放大，上滑时图片框与正文同速上移，框内图片随标题接近页头缩回原尺寸，始终铺满图片框，两侧不露空白，渐变固定在图片框下缘。页头背景在海报位于其下方时保持透明，标题接近页头下缘时淡入，到达时不透明并显示片名，因此滑动时页头下缘不出现色带；下拉回弹时图片框保持在顶部。海报可见且页头未过半显现时，状态栏和返回键为浅色，并配随页头显现淡出的顶部暗色渐变；之后或没有海报时恢复页面默认样式。减少动态效果时取消缩放。
 
-音乐与影视共用 `MeowUI.PressFeedback`：触摸时立即缩小和降低透明度，释放、滚动取消、离屏及复用恢复。单元格通过 `layoutAtRest` 在静止几何下完成系统布局，按压缩放不改变内容尺寸，标题不会重新折行。共享 `ArtworkImages` 与 `ArtworkView` 负责缓存、后台解码、取消与复用，同一缓存内相同 URL 的并发读取和解码合并，最后一个消费者取消需等实际读取停止；音乐、影视分别注入自己的数据读取规则和独立缓存。音乐保留显式重试和可见新挂载时的可恢复错误重试，非法地址、坏图及资源超限不重发同URL；影视不增加自动挂载重试。
+音乐与影视共用 `MeowUI.PressFeedback`：触摸时立即缩小和降低透明度，释放、滚动取消、离屏及复用恢复。单元格通过 `layoutAtRest` 在静止几何下完成系统布局，按压缩放不改变内容尺寸，标题不会重新折行。共享 `ArtworkImages` 与 `ArtworkView` 负责缓存、后台解码与复用，同一缓存内相同 URL 的并发读取和解码合并；图片首次可见时请求一次，同页滚回直接复用，滚出、离页或换图不取消已在途短请求，页面隐藏停止新请求，owner 关闭等待实际资源排空；音乐、影视分别注入自己的数据读取规则和独立缓存。音乐保留显式重试和可见新挂载时的可恢复错误重试，非法地址、坏图及资源超限不重发同URL；影视不增加自动挂载重试。
 
 ## 分类浏览
 
@@ -100,7 +102,7 @@ Aether 候选配置 autoplay=false、静音、关闭上游系统 owner 并设 15
 
 电影组合“分类＋地区”；剧集在“剧集”分类下支持地区，选择动漫或纪录片时隐藏地区（上游的 `type` 无法同时表达这两种类型与地区）。切回剧集保留先前地区选择。综艺支持国内／国外；动漫固定为现有豆瓣动漫来源，不展示无效筛选。
 
-分类每次请求 24 条，成功页按响应原始条数推进偏移，短页结束；混合页的坏行及重复项仍占用原始偏移。非空全坏页失败，不推进或结束分页；真实空页成功结束，首屏刷新成功为空时清空旧内容。显示条目按来源与影片 ID 去重，不受首页 12 条预览裁剪影响。下滑接近底部或点击“加载更多”读取下一页；筛选变化清空旧列表并从首屏重载，取消和请求身份共同阻止过期结果写入。分页失败保留已加载影片，通过统一错误浮层中的“重试”显式重读同一偏移，失败期间底部分页禁用且滚动不自动重试；“确定”关闭浮层不发请求，仍可下拉刷新首屏。离开页面生命周期时取消请求，详情返回保留当前筛选与滚动位置。
+分类每次请求 24 条，成功页按响应原始条数推进偏移，短页结束；混合页的坏行及重复项仍占用原始偏移。非空全坏页失败，不推进或结束分页；真实空页成功结束，首屏刷新成功为空时清空旧内容。显示条目按来源与影片 ID 去重，不受首页 12 条预览裁剪影响。下滑接近底部或点击“加载更多”读取下一页；筛选变化清空旧列表并从首屏重载，当前筛选与请求所属身份阻止旧结果覆盖新 UI，已在途短请求自然完成并按原身份进入缓存。分页失败保留已加载影片，通过统一错误浮层中的“重试”显式重读同一偏移，失败期间底部分页禁用且滚动不自动重试；“确定”关闭浮层不发请求，仍可下拉刷新首屏。离开页面生命周期时停止新请求与旧 UI 发布，详情返回保留当前筛选与滚动位置。
 
 ## 影视播放器
 

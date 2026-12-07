@@ -18,7 +18,7 @@ public struct FilmSearchCard: Equatable, Sendable {
 
     public init(value: RuntimeValue) throws {
         let fields = try value.filmRequiredObject()
-        let rawID = fields["id"]?.filmRuleDisplayText ?? fields["displayKey"]?.filmRuleDisplayText ?? ""
+        let rawID = fields["selectionId"]?.filmRuleDisplayText ?? ""
         guard !rawID.isEmpty else { throw FilmSearchError.invalidResponse }
         id = rawID
         entry = try FilmEntry(value: value)
@@ -45,7 +45,6 @@ public struct FilmSearchCard: Equatable, Sendable {
 public struct FilmSearchSnapshot: Equatable, Sendable {
     public let sessionID: UUID
     public let query: String
-    public var revision = 0
     public var sequence: Int64 = -1
     public var siteState: FilmSearchChannelState = .idle
     public var metadataState: FilmSearchChannelState = .idle
@@ -81,12 +80,10 @@ extension FilmSearchSnapshot {
     public init(value: RuntimeValue) throws {
         let fields = try value.filmRequiredObject()
         guard let id = UUID(uuidString: try fields.filmString("sessionId")),
-              let sequence = fields["sequence"]?.filmInteger,
-              let revision = fields["revision"]?.filmInteger else { throw FilmSearchError.invalidResponse }
+              let sequence = fields["sequence"]?.filmInteger else { throw FilmSearchError.invalidResponse }
         sessionID = id
         query = try fields.filmString("query")
         self.sequence = Int64(sequence)
-        self.revision = revision
         siteState = FilmSearchChannelState(rawValue: (try? fields.filmString("siteState")) ?? "") ?? .idle
         metadataState = FilmSearchChannelState(rawValue: (try? fields.filmString("metadataState")) ?? "") ?? .idle
         loading = try fields.filmBool("loading")

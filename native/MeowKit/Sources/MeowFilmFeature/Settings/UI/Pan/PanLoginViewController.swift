@@ -12,20 +12,20 @@ final class PanLoginViewController: FloatingCardDialogController {
     private var qrImage: UIImage?
     private var observation: AnyCancellable?
 
-    private let platformMark = AccountPlatformMarkView(symbol: "externaldrive")
+    private let platformMark = SettingsBadgeView(symbol: "externaldrive")
     private let methodControl = SettingsSegmentedControl(items: ["扫码登录", "Cookie 登录"])
     private let qrContainer = UIStackView()
     private let qrBox = UIView()
     private let qrImageView = UIImageView()
     private let qrSpinner = UIActivityIndicatorView(style: .medium)
     private let qrProgressLabel = UILabel()
-    private lazy var retryButton = AccountCardButton(title: "重试", style: .primary) { [weak self] in
+    private lazy var retryButton = SettingsActionButton(title: "重试", style: .primary, theme: theme) { [weak self] in
         self?.model.retry()
     }
 
     private let manualContainer = UIStackView()
     private var manualFields: [(field: PanCredentialField, section: SettingsInputSection, input: SettingsTextField)] = []
-    private lazy var saveButton = AccountCardButton(title: "保存", style: .primary) { [weak self] in
+    private lazy var saveButton = SettingsActionButton(title: "保存", style: .primary, theme: theme) { [weak self] in
         self?.view.endEditing(true)
         self?.model.save()
     }
@@ -43,6 +43,7 @@ final class PanLoginViewController: FloatingCardDialogController {
         super.viewDidLoad()
         view.accessibilityIdentifier = "pan.login"
         setHeaderLeading(platformMark)
+        registerThemeable(platformMark)
 
         if model.provider.login {
             methodControl.accessibilityIdentifier = "pan.login.method"
@@ -123,15 +124,9 @@ final class PanLoginViewController: FloatingCardDialogController {
         manualContainer.addArrangedSubview(saveButton)
         addBodyView(manualContainer)
 
-        observation = Publishers.MergeMany([
-            model.$method.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            model.$challenge.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            model.$progress.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            model.$busy.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            model.$confirmed.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            model.$saved.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            model.$notice.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-        ])
+        observation = Publishers.Merge(
+            model.$state.removeDuplicates().dropFirst().map { _ in () },
+            model.$notice.removeDuplicates().dropFirst().map { _ in () })
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.render() }
         applyTheme()

@@ -8,7 +8,7 @@ public sealed partial class FilmEpisodeDirectoryView : UserControl
 {
     public FilmPlaybackPage Page { get; private set; }
     public FilmEpisodeDirectory Directory { get; }
-    internal ListView EpisodeListControl => EpisodeList;
+    internal FilmListView EpisodeListControl => EpisodeList;
 
     internal event Action<FilmEpisodeItem>? EpisodeActivated;
     internal event Action<FilmCandidateItem>? CandidateActivated;
@@ -19,6 +19,12 @@ public sealed partial class FilmEpisodeDirectoryView : UserControl
         Page = page;
         Directory = directory;
         InitializeComponent();
+        EpisodeList.ScrollHostChanged += (_, _) =>
+        {
+            var scroll = EpisodeList.ScrollHost!;
+            scroll.ChangeView(null, Directory.VerticalOffset, null, true);
+            scroll.ViewChanged += (_, _) => Directory.VerticalOffset = scroll.VerticalOffset;
+        };
         object EpisodeKey(object item) => (directory, ((FilmEpisodeItem)item).Identity);
         EpisodeShelf.SetArtworkItemKeySelector(EpisodeKey);
         EpisodeShelf.SetArtworkItemResourcesSelector(item => FilmPlaybackPoster.ArtworkResources(((FilmEpisodeItem)item).Image));

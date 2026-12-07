@@ -6,8 +6,6 @@ import MeowStorage
 /// App-scoped owner. Local state works before Node is available; all durable
 /// mutations commit before publishing a snapshot. The runtime is borrowed.
 public actor FilmSourceService {
-    private static let convergenceTimeoutNanoseconds: UInt64 = 30_000_000_000
-    private static let convergenceIntervalNanoseconds: UInt64 = 250_000_000
     let transport: CatScriptTransport
     private let settingsRepository: FilmSettingsRepository
     private let settings: CatSourceSettings
@@ -18,7 +16,6 @@ public actor FilmSourceService {
     private let observeConnection: @Sendable () async -> RuntimeHTTPClient?
     private let notifySettingsChanged: @Sendable (RuntimeSettingsChange) async -> Void
     private var runtimeObservation: (UUID, Task<Void, Never>)?
-    private var configurationEpoch = UUID()
     private var initialized = false
     private var closed = false
     private var preparing = false
@@ -80,7 +77,6 @@ public actor FilmSourceService {
     }
 
     private func panInterceptionChanged() {
-        configurationEpoch = UUID()
         cancelDetections()
         observeStartedRuntime()
     }
@@ -92,7 +88,7 @@ public actor FilmSourceService {
         cancelDetections()
         document = loaded; self.revision = revision; initialized = true
         let cats = configured.map { input in
-            (loaded.cats.first { $0.installationId == input.installationId } ?? StoredFilmCat(emptyCat(input))).snapshot(input)
+            emptyCat(input)
         }
         let ids = Set(configured.map(\.installationId))
         publish(.init(cats: cats, videos: sorted(loaded.videos.filter { ids.contains($0.key.installationId) }),
@@ -106,18 +102,19 @@ public actor FilmSourceService {
     }
 
     private func commit(cats: [FilmCatSource], videos: [FilmVideoSource], deleted: Set<FilmSourceKey>,
-                        videoAction: String? = nil, videoKeys: [RuntimeVideoSourceKey]? = nil) async throws {
+                        videoAction: String? = nil, videoKeys: [RuntimeVideoSourceKey]? = nil, notify: Bool = true) async throws {
         try Task.checkCancellation()
-        let candidate = FilmSourceState(cats: cats.map(StoredFilmCat.init), videos: videos,
+        let candidate = FilmSourceState(videos: videos,
             deleted: deleted.sorted(by: FilmSourceKey.ordered))
         let videosChanged = !videoSettingsEqual(document.videos, candidate.videos)
+        let deletionsChanged = document.deleted != candidate.deleted
         if candidate != document {
             do { revision = try await repository.save(candidate, previous: document, expected: revision) }
             catch {
                 initialized = false
                 throw error
             }
-            if videosChanged {
+            if notify && (videosChanged || deletionsChanged) {
                 let changedKeys = videoKeys ?? Set(document.videos.map(\.key) + candidate.videos.map(\.key))
                     .filter { key in
                         let before = document.videos.filter { $0.key == key }
@@ -141,15 +138,6 @@ public actor FilmSourceService {
                     _ = try await self.transport.call("start")
                     try await self.synchronize()
                 }
-                let deadline = DispatchTime.now().uptimeNanoseconds + Self.convergenceTimeoutNanoseconds
-                while await self.snapshot.cats.contains(where: { ["starting", "stopping"].contains($0.state) }) {
-                    if DispatchTime.now().uptimeNanoseconds >= deadline {
-                        DebugRuntime.log(.filmCatalog, sub: "sources", event: "start.converge.timeout", level: .warn)
-                        break
-                    }
-                    try await Task.sleep(nanoseconds: Self.convergenceIntervalNanoseconds)
-                    try await self.managed { try await self.synchronize() }
-                }
             } catch {
                 if !(error is CancellationError), !Task.isCancelled { await self.reportRuntime(error) }
                 throw error
@@ -162,42 +150,68 @@ public actor FilmSourceService {
         observeStartedRuntime()
     }
 
-    public func importLocal(name: String, fileURL: URL, installationId: String? = nil) async throws -> FilmCatSource {
-        try CatSourceSettings.validateSource(name: name, type: "local", url: nil)
-        let id = installationId ?? UUID().uuidString.lowercased()
-        return try await run {
+    public func importLocal(name: String, fileURL: URL) async throws -> FilmCatSource {
+        try await run {
             let source = try await Self.readSource(fileURL)
-            return try await self.importLocalCore(name: name, source: source, id: id)
+            return try await self.importLocalCore(name: name, source: source)
         }
     }
 
-    public func importLocal(name: String, source: String, installationId: String? = nil) async throws -> FilmCatSource {
-        let id = installationId ?? UUID().uuidString.lowercased()
-        return try await run {
-            try await self.importLocalCore(name: name, source: source, id: id)
-        }
+    public func importLocal(name: String, source: String) async throws -> FilmCatSource {
+        try await run { try await self.importLocalCore(name: name, source: source) }
     }
 
-    private func importLocalCore(name: String, source: String, id: String) async throws -> FilmCatSource {
+    private func importLocalCore(name: String, source: String) async throws -> FilmCatSource {
         try CatSourceSettings.validateSource(name: name, type: "local", url: nil)
         let hash = try localInput.prepare(source)
-        return try await saveConfiguration(id) { inputs in
-            guard !inputs.contains(where: { $0.installationId == id }) else { throw FilmSourceError(code: "STORAGE_CONFLICT") }
-            return inputs + [.init(installationId: id, name: CatSourceSettings.trim(name), sourceType: "local",
-                sourceUrl: nil, localPath: nil, localHash: hash, enabled: true, inputRevision: 1)]
+        return try await importConfiguration(name: name, type: "local", url: nil, hash: hash)
+    }
+
+    public func importNetwork(name: String, sourceURL: String) async throws -> FilmCatSource {
+        try CatSourceSettings.validateSource(name: name, type: "network", url: sourceURL)
+        let url = Self.normalizedSourceURL(sourceURL)
+        return try await run {
+            try await self.importConfiguration(name: name, type: "network", url: url, hash: nil)
         }
     }
 
-    public func importNetwork(name: String, sourceURL: String, installationId: String? = nil) async throws -> FilmCatSource {
-        try CatSourceSettings.validateSource(name: name, type: "network", url: sourceURL)
-        let id = installationId ?? UUID().uuidString.lowercased()
-        return try await run {
-            try await self.saveConfiguration(id) { inputs in
-                guard !inputs.contains(where: { $0.installationId == id }) else { throw FilmSourceError(code: "STORAGE_CONFLICT") }
-                return inputs + [.init(installationId: id, name: CatSourceSettings.trim(name), sourceType: "network",
-                    sourceUrl: sourceURL, localPath: nil, localHash: nil, enabled: true, inputRevision: 1)]
-            }
+    private static func normalizedSourceURL(_ value: String) -> String {
+        var components = URLComponents(string: CatSourceSettings.trim(value))!
+        components.scheme = components.scheme?.lowercased()
+        components.host = components.host?.lowercased()
+        if components.scheme == "https" && components.port == 443 || components.scheme == "http" && components.port == 80 {
+            components.port = nil
         }
+        if components.path.isEmpty { components.path = "/" }
+        return components.url!.standardized.absoluteString
+    }
+
+    private func importConfiguration(name: String, type: String, url: String?, hash: String?) async throws -> FilmCatSource {
+        try await managed { try await self.importConfigurationCore(name: name, type: type, url: url, hash: hash) }
+    }
+
+    private func importConfigurationCore(name: String, type: String, url: String?, hash: String?) async throws -> FilmCatSource {
+        let inputs = try await self.settings.read()
+        let existing = inputs.first { input in
+            guard input.sourceType == type else { return false }
+            if type == "local" { return input.localHash == hash }
+            return input.sourceUrl.map(Self.normalizedSourceURL) == url
+        }
+        let id = existing?.installationId ?? UUID().uuidString.lowercased()
+        let result = try await self.saveConfiguration(id) { current in
+            guard current == inputs else { throw FilmSourceError(code: "STORAGE_CONFLICT") }
+            var next = CatSourceConfiguration(installationId: id, name: CatSourceSettings.trim(name), sourceType: type,
+                sourceUrl: url, localPath: nil, localHash: hash, enabled: existing?.enabled ?? true,
+                inputRevision: existing.map { CatSourceSettings.nextRevision($0.inputRevision) } ?? 1)
+            if let existing { next.localPath = existing.localPath }
+            return existing == nil ? current + [next] : current.map { $0.installationId == id ? next : $0 }
+        }
+        let previousDeleted = document.deleted
+        let deleted = Set(previousDeleted.filter { $0.installationId != id })
+        try await self.commit(cats: self.snapshot.cats, videos: self.snapshot.videos, deleted: deleted, videoAction: "sync", notify: false)
+        if deleted.count != previousDeleted.count { await self.notifySettingsChanged(.filmVideoSources(action: "sync")) }
+        observeStartedRuntime()
+        return result
     }
 
     public func editCat(_ installationId: String, name: String, sourceURL: String? = nil) async throws -> FilmCatSource {
@@ -343,7 +357,6 @@ public actor FilmSourceService {
                                    edit: @escaping @Sendable ([CatSourceConfiguration]) throws -> [CatSourceConfiguration]) async throws -> FilmCatSource {
         try available(); try Task.checkCancellation()
         let saved = try await settings.change(edit)
-        configurationEpoch = UUID()
         // A failed cache write or runtime request cannot revoke this native commit.
         applyConfiguration(saved.value, received: snapshot.cats)
         let cat = try findCat(id)
@@ -358,7 +371,6 @@ public actor FilmSourceService {
             guard inputs.contains(where: { $0.installationId == id }) else { throw FilmSourceError(code: "NOT_FOUND") }
             return inputs.filter { $0.installationId != id }
         }
-        configurationEpoch = UUID()
         applyConfiguration(saved.value, received: snapshot.cats)
         if let change = saved.change { await notifySettingsChanged(change) }
         observeStartedRuntime()
@@ -467,7 +479,6 @@ public actor FilmSourceService {
     }
 
     private func synchronize(using observedTransport: CatScriptTransport? = nil) async throws {
-        let epoch = configurationEpoch
         let incoming: [FilmCatSource]
         do {
             let root = try await (observedTransport ?? transport).call("status")
@@ -475,12 +486,10 @@ public actor FilmSourceService {
             incoming = try values.map(parseFilmCat)
             guard Set(incoming.map(\.installationId)).count == incoming.count else { throw FilmSourceError(code: "INVALID_RESPONSE") }
         } catch {
-            if !Task.isCancelled, epoch != configurationEpoch { return }
             if !(error is CancellationError), !Task.isCancelled { reportRuntime(error) }
             throw error
         }
         try Task.checkCancellation()
-        guard epoch == configurationEpoch else { return }
         // Native intent may have changed while status was in flight. Neither a
         // missing runtime instance nor an old revision may delete that intent.
         try await load()
@@ -521,11 +530,10 @@ public actor FilmSourceService {
         publish(.init(cats: snapshot.cats, videos: snapshot.videos, runtimeError: nil))
     }
 
-    /// Syncs once with an already-running runtime and converges transitional
-    /// `starting`/`stopping` states within a bounded deadline (zero idle polling).
+    /// Refreshes facts once from an already-running runtime.
     private func observeStartedRuntime() {
         guard !closed, !preparing else { return }
-        if let existing = runtimeObservation { existing.1.cancel() }
+        guard runtimeObservation == nil else { return }
         let id = UUID()
         runtimeObservation = (id, Task { [weak self] in
             guard let self else { return }
@@ -539,20 +547,9 @@ public actor FilmSourceService {
         // Never use the ordinary transport here: its provider may start Node or
         // return a different runtime epoch after a suspension.
         let captured = CatScriptTransport(connectionProvider: { client })
-        let deadline = DispatchTime.now().uptimeNanoseconds + Self.convergenceTimeoutNanoseconds
         do {
-            while !client.isClosed {
-                try Task.checkCancellation()
-                try available()
-                try await managed { try await self.synchronize(using: captured) }
-                let transitioning = snapshot.cats.contains { ["starting", "stopping"].contains($0.state) }
-                guard transitioning else { return }
-                if DispatchTime.now().uptimeNanoseconds >= deadline {
-                    DebugRuntime.log(.filmCatalog, sub: "sources", event: "runtime.converge.timeout", level: .warn)
-                    return
-                }
-                try await Task.sleep(nanoseconds: Self.convergenceIntervalNanoseconds)
-            }
+            try available()
+            try await managed { try await self.synchronize(using: captured) }
         } catch {
             if !(error is CancellationError), !Task.isCancelled {
                 DebugRuntime.logError(.filmCatalog, sub: "sources", event: "runtime.converge.error", error: error)
@@ -701,14 +698,12 @@ public actor FilmSourceService {
     }
 
     public func replaceImportedVideoSources(
-        probes importedProbes: [ExportedFilmProbe]?,
         videos importedVideos: [FilmVideoSource]?,
         deleted importedDeleted: [FilmSourceKey]?
     ) async throws {
         try await run {
             try await self.managed {
                 try await self.replaceImportedVideoSourcesCore(
-                    probes: importedProbes,
                     videos: importedVideos,
                     deleted: importedDeleted
                 )
@@ -744,23 +739,11 @@ public actor FilmSourceService {
         )
 
         let (loaded, _) = try await repository.load()
-        let probes = loaded.cats.filter { networkIDs.contains($0.installationId) }.map { c in
-            ExportedFilmProbe(
-                installationId: c.installationId,
-                importedAt: c.importedAt,
-                updatedAt: c.updatedAt,
-                updateState: c.updateState,
-                updateError: c.updateError,
-                sourceHash: c.sourceHash,
-                inputRevision: max(1, c.inputRevision),
-                sites: c.sites
-            )
-        }
         let videos = loaded.videos
             .filter { networkIDs.contains($0.key.installationId) }
             .sorted { $0.order < $1.order }
         let deleted = loaded.deleted.filter { networkIDs.contains($0.installationId) }
-        return (cat, ExportedFilmVideoSources(probes: probes, videos: videos, deleted: deleted))
+        return (cat, ExportedFilmVideoSources(videos: videos, deleted: deleted))
     }
 
     private func replaceImportedCatSettingsCore(
@@ -824,14 +807,12 @@ public actor FilmSourceService {
             return next
         }, notify: false)
         let configured = saved.value.scripts.map(CatSourceConfiguration.init)
-        configurationEpoch = UUID()
         cancelDetections()
         applyConfiguration(configured, received: snapshot.cats)
         return saved.change
     }
 
     private func replaceImportedVideoSourcesCore(
-        probes importedProbes: [ExportedFilmProbe]?,
         videos importedVideos: [FilmVideoSource]?,
         deleted importedDeleted: [FilmSourceKey]?
     ) async throws {
@@ -849,54 +830,7 @@ public actor FilmSourceService {
             deletedSet = Set(loaded.deleted.filter { validIDs.contains($0.installationId) })
         }
 
-        let nextCats: [FilmCatSource]
-        if let importedProbes {
-            let configuredByID = Dictionary(uniqueKeysWithValues: configured.map { ($0.installationId, $0) })
-            var probeByID: [String: StoredFilmCat] = [:]
-            for p in importedProbes where validIDs.contains(p.installationId) && probeByID[p.installationId] == nil {
-                guard let input = configuredByID[p.installationId] else { continue }
-                var seenKeys = Set<Data>()
-                let sites = p.sites.filter { s in
-                    !s.key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-                        !Self.hasControl(s.key) &&
-                        !s.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-                        !s.api.isEmpty &&
-                        seenKeys.insert(Data(s.key.utf8)).inserted
-                }
-                let updateState = ["idle", "updating", "updated", "failed"].contains(p.updateState) ? p.updateState : "idle"
-                let inputRev = (1...9_007_199_254_740_991).contains(p.inputRevision) ? p.inputRevision : 1
-                probeByID[p.installationId] = StoredFilmCat(FilmCatSource(
-                    installationId: p.installationId,
-                    name: input.name,
-                    sourceType: input.sourceType,
-                    sourceUrl: input.sourceUrl,
-                    enabled: input.enabled,
-                    importedAt: p.importedAt,
-                    updatedAt: p.updatedAt,
-                    updateState: updateState,
-                    updateError: p.updateError,
-                    sourceHash: p.sourceHash,
-                    sites: sites,
-                    inputRevision: inputRev
-                ))
-            }
-            nextCats = configured.map { input in
-                if let stored = probeByID[input.installationId] {
-                    return stored.snapshot(input)
-                }
-                return FilmCatSource(
-                    installationId: input.installationId,
-                    name: input.name,
-                    sourceType: input.sourceType,
-                    sourceUrl: input.sourceUrl,
-                    enabled: input.enabled,
-                    state: input.enabled ? "stopped" : "disabled",
-                    inputRevision: input.inputRevision
-                )
-            }
-        } else {
-            nextCats = snapshot.cats
-        }
+        let nextCats = snapshot.cats
 
         let nextVideos: [FilmVideoSource]
         if let importedVideos {
@@ -996,37 +930,29 @@ public struct ExportedFilmCatSettings: Equatable, Sendable {
     }
 }
 
-public struct ExportedFilmProbe: Equatable, Sendable {
-    public let installationId: String
-    public let importedAt: Int64?
-    public let updatedAt: Int64?
-    public let updateState: String
-    public let updateError: String?
-    public let sourceHash: String?
-    public let inputRevision: Int64
-    public let sites: [FilmSourceSite]
-
-    public init(installationId: String, importedAt: Int64?, updatedAt: Int64?, updateState: String,
-                updateError: String?, sourceHash: String?, inputRevision: Int64, sites: [FilmSourceSite]) {
-        self.installationId = installationId
-        self.importedAt = importedAt
-        self.updatedAt = updatedAt
-        self.updateState = updateState
-        self.updateError = updateError
-        self.sourceHash = sourceHash
-        self.inputRevision = inputRevision
-        self.sites = sites
-    }
-}
-
 public struct ExportedFilmVideoSources: Equatable, Sendable {
-    public let probes: [ExportedFilmProbe]
     public let videos: [FilmVideoSource]
     public let deleted: [FilmSourceKey]
 
-    public init(probes: [ExportedFilmProbe], videos: [FilmVideoSource], deleted: [FilmSourceKey]) {
-        self.probes = probes
+    public init(videos: [FilmVideoSource], deleted: [FilmSourceKey]) {
         self.videos = videos
         self.deleted = deleted
     }
+}
+
+func parseFilmCat(_ value: RuntimeValue) throws -> FilmCatSource {
+    do {
+        var fields = try value.filmRequiredObject()
+        for name in ["importedAt", "updatedAt"] where fields[name] != nil && fields[name] != .null && fields[name]?.catInteger == nil {
+            fields[name] = nil
+        }
+        let cat = try JSONDecoder().decode(FilmCatSource.self, from: RuntimeJSON.encode(.object(fields)))
+        guard !cat.installationId.isEmpty, !cat.name.isEmpty, ["local", "network"].contains(cat.sourceType),
+              cat.generation >= 0, cat.generation <= 9_007_199_254_740_991,
+              cat.inputRevision > 0, cat.inputRevision <= 9_007_199_254_740_991,
+              cat.sites.allSatisfy({ !$0.key.isEmpty }), Set(cat.sites.map { $0.identity(installationId: cat.installationId) }).count == cat.sites.count else {
+            throw FilmSourceError(code: "INVALID_RESPONSE")
+        }
+        return cat
+    } catch { throw FilmSourceError(code: "INVALID_RESPONSE") }
 }

@@ -2,7 +2,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:
 import { parseShare as parseBridgeShare } from '@meowfilm/runtime-bridge/pan-resource';
 import { PanError, requireValue } from '../errors.js';
 import { decodeUTF8, object, parseJSON, text } from '../values.js';
-import { VIDEO_FILE_PATTERN as videoName, active, httpAddress, fileSize } from './shared.js';
+import { VIDEO_FILE_PATTERN as videoName, active, httpAddress, fileSize, videoMetadata } from './shared.js';
 
 const outlinkBase = 'https://share-kd-njs.yun.139.com/yun-share/richlifeApp/devapp/IOutLink/';
 const refreshURL = 'https://aas.caiyun.feixin.10086.cn:443/tellin/authTokenRefresh.do';
@@ -192,6 +192,7 @@ async function list({ share: input }, ctx) {
         if (text(item.coType) !== '3' || !videoName.test(item.coName.trim())) continue;
         const path = `${directory.path}/${item.coName}`, size = fileSize(item.coSize);
         files.push({
+          ...videoMetadata(item),
           name: item.coName, rawName: item.coName, path,
           playId: `${item.coID}*${share.id}*${item.contentId ?? ''}*${share.password}***${item.coName}`,
           ...(size === undefined ? {} : { size }),

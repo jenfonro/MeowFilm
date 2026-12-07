@@ -3,7 +3,7 @@ using MeowFilm.Platform.Storage;
 namespace MeowFilm.Capabilities;
 
 internal sealed record FilmFavoriteRecord(
-    string FavoriteId,
+    string TargetId,
     string Keyword,
     string Title,
     string Poster,
@@ -16,44 +16,39 @@ internal sealed record FilmFavoriteRecord(
     int? TmdbId,
     string? DoubanKind,
     string? DoubanId,
-    long AddedAtMs);
+    long AddedAtMs,
+    FilmSiteEntryRef? SiteEntry);
 
 internal static class FilmFavoritesStore
 {
-    internal const string Owner = "film.library.v1";
+    internal const string Owner = "film.library";
 
     internal static IReadOnlyList<FilmFavoriteRecord> ReadAll(DatabaseSession db) =>
         db.Query("""
-            SELECT favorite_id,keyword,title,poster,score,text_badge,subtitle,
-                   content_kind,year,tmdb_kind,tmdb_id,douban_kind,douban_id,added_at_ms
+            SELECT target_id,keyword,title,poster,score,text_badge,subtitle,
+                   content_kind,year,tmdb_kind,tmdb_id,douban_kind,douban_id,added_at_ms,
+                   site_source_key,site_installation_id,site_key,site_detail_id_kind,site_detail_id_text,site_raw_title,site_remark,site_poster
             FROM film_favorites
-            ORDER BY added_at_ms DESC, position DESC, favorite_id ASC
+            ORDER BY added_at_ms DESC, position DESC, target_id ASC
             """,
             ReadRow).ToArray();
 
     internal static bool SetFavorite(DatabaseSession db, FilmFavoriteRecord record, bool favorite)
     {
-        string favoriteId = record.FavoriteId;
+        string favoriteId = record.TargetId;
         if (!favorite)
         {
-            if (db.Execute("DELETE FROM film_favorites WHERE favorite_id=$id", ("$id", favoriteId)) == 0)
+            if (db.Execute("DELETE FROM film_favorites WHERE target_id=$id", ("$id", favoriteId)) == 0)
                 return false;
             db.CommitRevision(Owner, db.Revision(Owner));
             return true;
         }
 
         bool exists = db.TryQuerySingle(
-            "SELECT position FROM film_favorites WHERE favorite_id=$id",
+            "SELECT position FROM film_favorites WHERE target_id=$id",
             row => row.GetInt32(0),
             out int existingPosition,
             ("$id", favoriteId));
-
-        if (exists)
-        {
-            var current = ReadSingle(db, favoriteId);
-            if (current is not null && current == record)
-                return false;
-        }
 
         int position = exists
             ? existingPosition
@@ -61,12 +56,14 @@ internal static class FilmFavoritesStore
 
         db.Execute("""
             INSERT INTO film_favorites(
-                favorite_id,position,keyword,title,poster,score,text_badge,subtitle,
-                content_kind,year,tmdb_kind,tmdb_id,douban_kind,douban_id,added_at_ms)
+                target_id,position,keyword,title,poster,score,text_badge,subtitle,
+                content_kind,year,tmdb_kind,tmdb_id,douban_kind,douban_id,added_at_ms,
+                   site_source_key,site_installation_id,site_key,site_detail_id_kind,site_detail_id_text,site_raw_title,site_remark,site_poster)
             VALUES(
                 $fid,$pos,$kw,$title,$poster,$score,$badge,$sub,
-                $kind,$year,$tkind,$tid,$dkind,$did,$addedAt)
-            ON CONFLICT(favorite_id) DO UPDATE SET
+                $kind,$year,$tkind,$tid,$dkind,$did,$addedAt,
+                $source,$installation,$site,$detailKind,$detail,$raw,$remark,$sitePoster)
+            ON CONFLICT(target_id) DO UPDATE SET
                 position=excluded.position,
                 keyword=excluded.keyword,
                 title=excluded.title,
@@ -80,7 +77,10 @@ internal static class FilmFavoritesStore
                 tmdb_id=excluded.tmdb_id,
                 douban_kind=excluded.douban_kind,
                 douban_id=excluded.douban_id,
-                added_at_ms=excluded.added_at_ms
+                added_at_ms=excluded.added_at_ms,
+                site_source_key=excluded.site_source_key,site_installation_id=excluded.site_installation_id,
+                site_key=excluded.site_key,site_detail_id_kind=excluded.site_detail_id_kind,site_detail_id_text=excluded.site_detail_id_text,
+                site_raw_title=excluded.site_raw_title,site_remark=excluded.site_remark,site_poster=excluded.site_poster
             """,
             ("$fid", favoriteId),
             ("$pos", position),
@@ -96,24 +96,29 @@ internal static class FilmFavoritesStore
             ("$tid", record.TmdbId),
             ("$dkind", record.DoubanKind),
             ("$did", record.DoubanId),
-            ("$addedAt", record.AddedAtMs));
+            ("$addedAt", record.AddedAtMs),
+            ("$source", record.SiteEntry?.SourceKey), ("$installation", record.SiteEntry?.InstallationId),
+            ("$site", record.SiteEntry?.SiteKey),
+            ("$detailKind", record.SiteEntry is { } site ? site.DetailId.ValueKind == System.Text.Json.JsonValueKind.String ? "text" : "number" : null),
+            ("$detail", record.SiteEntry is { } detail ? detail.DetailId.ValueKind == System.Text.Json.JsonValueKind.String ? detail.DetailId.GetString() : detail.DetailId.GetRawText() : null),
+            ("$raw", record.SiteEntry?.RawTitle), ("$remark", record.SiteEntry?.Remark), ("$sitePoster", record.SiteEntry?.Poster));
 
         db.CommitRevision(Owner, db.Revision(Owner));
         return true;
     }
 
-    private static FilmFavoriteRecord? ReadSingle(DatabaseSession db, string favoriteId) =>
-        db.TryQuerySingle("""
-            SELECT favorite_id,keyword,title,poster,score,text_badge,subtitle,
-                   content_kind,year,tmdb_kind,tmdb_id,douban_kind,douban_id,added_at_ms
-            FROM film_favorites
-            WHERE favorite_id=$fid
-            """,
-            ReadRow,
-            out var item,
-            ("$fid", favoriteId))
-            ? item
-            : null;
+    internal static bool Contains(DatabaseSession db, string targetId) => db.TryQuerySingle(
+        "SELECT 1 FROM film_favorites WHERE target_id=$id", row => row.GetInt32(0), out _, ("$id", targetId));
+
+    private static FilmSiteEntryRef? ReadSite(Microsoft.Data.Sqlite.SqliteDataReader row)
+    {
+        if (row.GetNullableString(14) is not { } source) return null;
+        var detail = row.GetString(17) == "text"
+            ? System.Text.Json.JsonSerializer.SerializeToElement(row.GetString(18))
+            : System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(row.GetString(18));
+        return new(source, row.GetNullableString(15), row.GetNullableString(16), detail,
+            row.GetNullableString(19) ?? "", row.GetNullableString(20) ?? "", row.GetNullableString(21) ?? "");
+    }
 
     private static FilmFavoriteRecord ReadRow(Microsoft.Data.Sqlite.SqliteDataReader row)
     {
@@ -134,6 +139,6 @@ internal static class FilmFavoritesStore
 
         return new FilmFavoriteRecord(
             favoriteId, keyword, title, poster, score, textBadge, subtitle,
-            contentKind, year, tmdbKind, tmdbId, doubanKind, doubanId, addedAtMs);
+            contentKind, year, tmdbKind, tmdbId, doubanKind, doubanId, addedAtMs, ReadSite(row));
     }
 }

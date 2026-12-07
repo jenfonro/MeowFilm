@@ -323,6 +323,7 @@ extension PanAccountsViewController: DebugPageInspectable, DebugPageActionable {
             let actionNames = row.actions.map { action -> String in
                 switch action {
                 case .login: return "login"
+                case .replaceCredentials: return "replaceCredentials"
                 case .refresh: return "refresh"
                 case .logout: return "logout"
                 }
@@ -361,6 +362,7 @@ extension PanAccountsViewController: DebugPageInspectable, DebugPageActionable {
         let op = request.params["action"]?.stringValue ?? "login"
         switch op {
         case "login": perform(.login, provider: row.id)
+        case "replaceCredentials": perform(.replaceCredentials, provider: row.id)
         case "refresh": perform(.refresh, provider: row.id)
         case "logout": perform(.logout, provider: row.id)
         default: throw DebugAPIError.invalidArgument("Unsupported pan account action: \(op)")

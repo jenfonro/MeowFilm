@@ -3,7 +3,7 @@ import { providerFamily, qualityKey } from './rules.js';
 import { clone, text } from './identity.js';
 import { formatQualityBadge, panDisplayLabel } from './session-helpers.js';
 
-const QUALITY_ORDER = ['8k', '4k_hdr', '4k_fps', '4k', '1080p', '720p'];
+const QUALITY_ORDER = ['8k', '4k_hdr', '4k_fps', '4k', '2k', '1080p', '720p'];
 const PAN_ORDER = ['yidong', 'tianyi', 'quark', 'uc', 'baidu'];
 
 function formatEpisodeLabel(intent, candidate) {

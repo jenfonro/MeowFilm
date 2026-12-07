@@ -73,9 +73,10 @@ export function createFilmRulesService({ dataRoot, openDatabase, configurationOw
     try { basis = await storage.save(basis, defaults, edits, signal); }
     catch (error) { if (error.code === 'STORAGE_CHANGED') stale = true; throw error; }
     stale = false;
-    return committed = snapshotOf(basis.rules);
+    return committed = await snapshotOf(basis.rules);
   }
-  function snapshotOf(rules) {
+  async function snapshotOf(rawRules) {
+    const { rules } = await invokeNative({ operation: 'save', rules: rawRules });
     const snapshot = freeze({ rules, revision: digest(stringifyJSONValue([filmRuleKernelRevision(), rules])) });
     return bindRuleSnapshot(snapshot, (request, options) => invokeNative(request, options));
   }
@@ -88,7 +89,7 @@ export function createFilmRulesService({ dataRoot, openDatabase, configurationOw
       defaults ??= (await invokeNative({ operation: 'defaults' })).rules;
       open();
       basis = await storage.read(defaults, { nativeOwner: configurationOwner === 'native' });
-      committed = snapshotOf(basis.rules);
+      committed = await snapshotOf(basis.rules);
       stale = false;
     })().catch(error => {
       initialized = undefined;
@@ -126,7 +127,7 @@ export function createFilmRulesService({ dataRoot, openDatabase, configurationOw
       basis = groups?.length ? await storage.readGroups(groups, basis.rules, defaults)
         : await storage.read(defaults, { nativeOwner: true });
       open();
-      committed = snapshotOf(basis.rules);
+      committed = await snapshotOf(basis.rules);
     },
     set({ rules }, options) {
       const draft = copyRules(rules);

@@ -20,20 +20,17 @@ internal static class FilmRuleEditorLogic
     };
 
     internal static FilmRuleSet ApplyGroupEdit(FilmRuleSet draft, string groupTag, FilmSettingsRuleAction action,
-        int index, bool hasReplacement, string pattern, string replace, FilmRuleService rules)
+        int index, bool hasReplacement, string pattern, string replace, string flags = "")
     {
         FilmMatchRule? addedMatch = null;
         string? addedClean = null;
         if (action == FilmSettingsRuleAction.Add)
         {
-            if (hasReplacement)
-                addedMatch = rules.NormalizeNewMatchRule(pattern, replace)
-                    ?? throw new ArgumentException("请输入正则");
-            else
-            {
-                addedClean = rules.NormalizeNewCleanRule(pattern);
-                if (addedClean.Length == 0) throw new ArgumentException("请输入正则");
-            }
+            if (pattern.Trim(FilmJson.InputWhitespace).Length == 0) throw new ArgumentException("请输入正则");
+            var rule = new FilmMatchRule(pattern, replace, flags);
+            FilmRuleService.Validate(new FilmRuleSet { EpisodeRules = [rule] });
+            if (hasReplacement) addedMatch = rule;
+            else addedClean = pattern;
         }
         return groupTag switch
         {

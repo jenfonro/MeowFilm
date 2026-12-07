@@ -5,7 +5,6 @@ namespace MeowFilm.Capabilities;
 
 public partial class FilmSettingsView
 {
-    private CancellationTokenSource? metadataOperation;
     private FilmDoubanSettings? savedDouban;
     private bool metadataLoaded, metadataBusy, metadataFailed;
     public bool HasMetadataSettings => metadata is not null;
@@ -50,8 +49,6 @@ public partial class FilmSettingsView
     {
         if (!Active || metadata is null || MetadataBusy || provider is not null && !MetadataLoaded) return;
         using var operation = new CancellationTokenSource();
-        metadataOperation = operation;
-        long ticket = activation;
         metadataBusy = true; metadataFailed = false;
         MetadataStateChanged();
         try
@@ -62,7 +59,7 @@ public partial class FilmSettingsView
                     MetadataApiBase.Text, MetadataImageBase.Text, MetadataApiToken.Text,
                     MetadataLanguage.Text, MetadataRegion.Text, MetadataIncludeAdult.IsChecked == true);
                 var saved = await metadata.SaveSettingsAsync(patch, operation.Token);
-                if (Active && ticket == activation) ReplaceMetadata(saved);
+                if (Active) ReplaceMetadata(saved);
                 else metadataLoaded = false;
             }
             else if (provider == "douban")
@@ -73,7 +70,7 @@ public partial class FilmSettingsView
                     DoubanImageProxy.SelectedItem as MetadataRoute, DoubanImageAddress.Text,
                     DoubanCookie.Text);
                 var saved = await metadata.SaveDoubanSettingsAsync(patch, operation.Token);
-                if (Active && ticket == activation) ReplaceDouban(saved);
+                if (Active) ReplaceDouban(saved);
                 else metadataLoaded = false;
             }
             else
@@ -81,18 +78,18 @@ public partial class FilmSettingsView
                 var tmdbRead = metadata.GetSettingsAsync(operation.Token);
                 var doubanRead = metadata.GetDoubanSettingsAsync(operation.Token);
                 await Task.WhenAll(tmdbRead, doubanRead);
-                if (Active && ticket == activation)
+                if (Active)
                 {
                     ReplaceMetadata(await tmdbRead); ReplaceDouban(await doubanRead);
                     metadataLoaded = true;
                 }
             }
-            if (Active && ticket == activation && provider is not null) Notify("设置已保存");
+            if (Active && provider is not null) Notify("设置已保存");
         }
         catch (OperationCanceledException) when (operation.IsCancellationRequested) { }
         catch
         {
-            if (Active && ticket == activation)
+            if (Active)
             {
                 metadataFailed = !metadataLoaded;
                 Notify("数据源设置操作失败");
@@ -100,9 +97,8 @@ public partial class FilmSettingsView
         }
         finally
         {
-            metadataOperation = null; metadataBusy = false; MetadataStateChanged();
+            metadataBusy = false; MetadataStateChanged();
         }
-        if (Active && ticket != activation) await ActivateCurrentGuardedAsync();
     }
     private async void MetadataSave_Click(object sender, RoutedEventArgs e)
     { if (sender is Button { Tag: string provider }) await RunMetadataAsync(provider); }

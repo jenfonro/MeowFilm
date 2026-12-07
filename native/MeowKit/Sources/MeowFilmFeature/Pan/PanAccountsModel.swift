@@ -24,12 +24,11 @@ public final class PanAccountsModel: ObservableObject {
     private let accountOperations = PanAccountOperations()
     private var providers: [PanProvider] = []
     private var accounts: [PanProviderID: PanAccount] = [:]
-    private var tickets: [PanProviderID: UUID] = [:]
-    private var pending = Set<PanProviderID>()
+    private enum Operation { case refresh, logout, login }
+    private var pending: [PanProviderID: Operation] = [:]
     private var operations: [PanProviderID: Task<Void, Never>] = [:]
     private var active = false
     private var loading: Task<Void, Never>?
-    private var loadID = UUID()
 
     public init(service: PanAccountService) { self.service = service }
 
@@ -39,15 +38,15 @@ public final class PanAccountsModel: ObservableObject {
         active = true
         notice = nil
         providers = service.providers()
-        loading?.cancel()
-        let id = UUID(); loadID = id
+        guard loading == nil else { return }
         loading = Task { [weak self, service] in
+            defer { self?.loading = nil }
             do {
                 let current = try await service.accounts()
-                guard let self, active, loadID == id else { return }
+                guard let self else { return }
                 accounts = Dictionary(uniqueKeysWithValues: current.map { ($0.provider, $0) })
             } catch {
-                guard let self, active, loadID == id else { return }
+                guard let self else { return }
                 accounts.removeAll()
                 if !panCancelled(error) { notice = PanAccountNotice(error) }
             }
@@ -58,32 +57,30 @@ public final class PanAccountsModel: ObservableObject {
 
     public func close() {
         active = false
-        loading?.cancel(); loading = nil; loadID = UUID()
-        login?.close(); login = nil
-        for task in operations.values { task.cancel() }
+        closeLogin()
         closing = accountOperations.drainAll()
-        operations.removeAll(); tickets.removeAll(); pending.removeAll(); publish()
+        publish()
     }
 
     @discardableResult
     public func refresh(_ provider: PanProviderID) -> Task<Void, Never>? {
-        guard active, !pending.contains(provider), accounts[provider]?.configured == true else { return nil }
-        let ticket = begin(provider)
+        guard active, pending[provider] == nil, accounts[provider]?.configured == true else { return nil }
+        begin(provider, .refresh)
         let drain = accountOperations.drain(provider)
         let task = Task { [weak self, service] in
             await drain?.value
-            guard self?.current(provider, ticket) == true, !Task.isCancelled else { return }
+            guard self?.pending[provider] == .refresh else { return }
             do {
                 let account = try await service.refresh(provider)
-                guard let self, current(provider, ticket) else { return }
+                guard let self, pending[provider] == .refresh else { return }
                 accept(account)
             } catch {
-                guard let self, current(provider, ticket) else { return }
+                guard let self, pending[provider] == .refresh else { return }
                 // Only a real authentication failure changes validity. Local
                 // projection also observes a newer native edit after a late RPC.
                 do {
                     if let account = try await service.accounts().first(where: { $0.provider == provider }) {
-                        guard current(provider, ticket) else { return }
+                        guard pending[provider] == .refresh else { return }
                         accounts[provider] = account
                     }
                 } catch let reloadError {
@@ -92,41 +89,39 @@ public final class PanAccountsModel: ObservableObject {
                 }
                 if !panCancelled(error) { notice = PanAccountNotice(error) }
             }
-            self?.finish(provider, ticket)
+            self?.finish(provider, .refresh)
         }
         operations[provider] = task
         return task
     }
 
     public func logout(_ provider: PanProviderID) {
-        guard active, accounts[provider] != nil else { return }
-        // A deliberate clear supersedes any in-flight refresh/login, including
-        // non-cooperative receipts. It is not an optimistic signed-out update.
+        guard active, accounts[provider] != nil, pending[provider] != .logout else { return }
         if login?.provider.id == provider { closeLogin() }
-        operations[provider]?.cancel()
-        let ticket = begin(provider)
-        let receipt = accountOperations.performLocal(provider) { [weak self, service] in
-            guard self?.current(provider, ticket) == true else { return }
+        let previous = operations[provider]
+        let drain = accountOperations.drain(provider)
+        begin(provider, .logout)
+        let task = Task { [weak self, service] in
+            await previous?.value
+            await drain?.value
             do {
                 let account = try await service.clear(provider)
-                guard let self, current(provider, ticket) else { return }
-                accept(account)
+                self?.accept(account)
             } catch {
-                guard let self, current(provider, ticket) else { return }
-                if !panCancelled(error) { notice = PanAccountNotice(error) }
+                if !panCancelled(error) { self?.notice = PanAccountNotice(error) }
             }
-            self?.finish(provider, ticket)
+            self?.finish(provider, .logout)
         }
-        operations[provider] = Task { _ = await receipt.result }
+        operations[provider] = task
     }
 
-    public func openLogin(_ provider: PanProviderID) -> PanLoginModel? {
-        guard active, login == nil, !pending.contains(provider),
+    public func openLogin(_ provider: PanProviderID, manual: Bool = false) -> PanLoginModel? {
+        guard active, login == nil, pending[provider] == nil,
               accounts[provider]?.status != nil,
               let definition = providers.first(where: { $0.id == provider }) else { return nil }
-        let ticket = begin(provider)
-        let model = PanLoginModel(provider: definition, service: service, operations: accountOperations) { [weak self] account in
-            guard let self, current(provider, ticket) else { return }
+        begin(provider, .login)
+        let model = PanLoginModel(provider: definition, service: service, operations: accountOperations, manual: manual) { [weak self] account in
+            guard let self else { return }
             accept(account)
             publish()
         }
@@ -139,25 +134,21 @@ public final class PanAccountsModel: ObservableObject {
         let provider = login.provider.id
         login.close(); self.login = nil
         closing = accountOperations.drainAll()
-        tickets[provider] = UUID(); pending.remove(provider); publish()
+        pending[provider] = nil; publish()
     }
 
-    private func begin(_ provider: PanProviderID) -> UUID {
-        notice = nil
-        let ticket = UUID(); tickets[provider] = ticket; pending.insert(provider); publish()
-        return ticket
+    private func begin(_ provider: PanProviderID, _ operation: Operation) {
+        notice = nil; pending[provider] = operation; publish()
     }
-    private func current(_ provider: PanProviderID, _ ticket: UUID) -> Bool { active && tickets[provider] == ticket }
-    private func finish(_ provider: PanProviderID, _ ticket: UUID) {
-        guard current(provider, ticket) else { return }
-        operations[provider] = nil; pending.remove(provider); publish()
+    private func finish(_ provider: PanProviderID, _ operation: Operation) {
+        guard pending[provider] == operation else { return }
+        operations[provider] = nil; pending[provider] = nil; publish()
     }
     private func accept(_ account: PanAccount) {
         if let old = accounts[account.provider]?.revision, let revision = account.revision, old > revision { return }
         accounts[account.provider] = account
     }
     private func publish() {
-        rows = providers.map { .init(provider: $0, account: accounts[$0.id], busy: pending.contains($0.id)) }
+        rows = providers.map { .init(provider: $0, account: accounts[$0.id], busy: pending[$0.id] != nil) }
     }
-    deinit { loading?.cancel(); for task in operations.values { task.cancel() } }
 }

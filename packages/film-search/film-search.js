@@ -310,9 +310,10 @@ const compileSeasonRules = (rows) => {
   return rows
     .map((rule) => {
       if (!rule || typeof rule !== 'object') return null;
-      const pattern = normalizeRegexText(normalizeString(rule.pattern));
-      if (!pattern) return null;
-      const flags = normalizeString(rule.flags) || 'i';
+      const parsed = normalizePatternInput(rule.pattern);
+      if (!parsed) return null;
+      const pattern = parsed.pattern;
+      const flags = normalizeString(rule.flags) || parsed.flags || 'i';
       const replace = typeof rule.replace === 'string' ? rule.replace.replace(/\\(\d+)/g, '$$$1') : '';
       try {
         return { re: new RegExp(pattern, flags), replace };
@@ -826,8 +827,7 @@ const mapSitePage = ({ query, aggregateRules, seasonRules, site, page, payload }
   const siteName = normalizeString(site.siteName) || siteKey;
   const items = normalizeSiteSearchList(payload).map((item, innerIndex) => {
     const rawTitle = normalizeString(item.rawTitle || item.title);
-    const isExplicitMovie = item.raw && item.raw.type_name === '电影';
-    const contentKind = isExplicitMovie ? 'movie' : 'tv';
+    const contentKind = item.raw?.kind === 'movie' || item.raw?.contentKind === 'movie' ? 'movie' : 'tv';
     const aggregateContentKey = buildCanonicalSearchTitle(rawTitle, compiledRules, {
       queryTrailingDigits,
       contentKind,
@@ -836,10 +836,10 @@ const mapSitePage = ({ query, aggregateRules, seasonRules, site, page, payload }
       queryTrailingDigits: /(?:19|20)\d{2}$/.test(rawTitle) ? rawTitle.slice(-4) : '',
       contentKind,
     }) || aggregateContentKey;
-    const titleMeta = isExplicitMovie ? { kind: '', index: 0 } : extractSeriesVariantMetaFromText(rawTitle, compiledSeasonRules);
+    const titleMeta = extractSeriesVariantMetaFromText(rawTitle, compiledSeasonRules);
     const variantMeta = normalizeInt(titleMeta && titleMeta.index) > 0
       ? titleMeta
-      : (isExplicitMovie ? { kind: '', index: 0 } : extractSeriesVariantMetaFromText(item.remark, null));
+      : extractSeriesVariantMetaFromText(item.remark, null);
     const seasonHint = normalizeInt(variantMeta && variantMeta.index);
     const seasonHintLabel = normalizeString(variantMeta && variantMeta.kind) === 'yearbang'
       ? `年番${Math.floor(seasonHint) || 1}`

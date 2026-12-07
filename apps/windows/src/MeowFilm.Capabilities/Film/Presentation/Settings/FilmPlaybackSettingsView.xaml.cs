@@ -4,6 +4,7 @@ using System.Text.Json;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using MeowFilm.Desktop;
+using MeowFilm.Threading;
 
 namespace MeowFilm.Capabilities;
 
@@ -12,19 +13,20 @@ public partial class FilmPlaybackSettingsView : UserControl, INotifyPropertyChan
     private readonly FilmPlaybackSettings service;
     private readonly Func<string?> targetId;
     private FilmPreferences? preferences;
-    private CancellationTokenSource? read;
     private Task? reading;
     private Task<bool>? mutation;
     private CancellationTokenSource? editorLifetime;
     private CancellationTokenSource? confirmLifetime;
     private string section = "preferences";
-    private long generation;
-    private bool readBusy, libraryBusy, mutating, stopping;
+    private readonly OwnerDispatcher dispatcher;
+    private bool active;
+    private bool readBusy, libraryBusy, libraryLoaded, mutating, stopping;
     private readonly ObservableCollection<FilmOrderOption> ruleItems = [], panItems = [];
     private IReadOnlyList<FilmSettingRow> rows = [];
 
-    internal FilmPlaybackSettingsView(FilmPlaybackSettings service, Func<string?> targetId, string section = "preferences")
+    internal FilmPlaybackSettingsView(FilmPlaybackSettings service, Func<string?> targetId, OwnerDispatcher dispatcher, string section = "preferences")
     {
+        this.dispatcher = dispatcher;
         this.service = service; this.targetId = targetId; this.section = section;
         InitializeComponent();
         RuleOrder.ItemsSource = ruleItems; PanOrder.ItemsSource = panItems;
@@ -65,8 +67,9 @@ public partial class FilmPlaybackSettingsView : UserControl, INotifyPropertyChan
     internal async Task ShowAsync(string value)
     {
         SelectSection(value);
+        active = true;
         if (stopping) return;
-        if (preferences is null && IsLoaded && DesktopVisual.IsVisible(this)) await LoadAsync();
+        if ((preferences is null || section == "preferences" && !libraryLoaded) && IsLoaded && DesktopVisual.IsVisible(this)) await LoadAsync();
     }
     private void PresentSection()
     {
@@ -75,11 +78,10 @@ public partial class FilmPlaybackSettingsView : UserControl, INotifyPropertyChan
     }
     internal void Deactivate()
     {
-        generation++;
-        read?.Cancel();
+        active = false;
         editorLifetime?.Cancel();
         confirmLifetime?.Cancel();
-        readBusy = libraryBusy = false; ReadFailed = LibraryFailed = false; preferences = null; rows = []; ManualGroups = []; BlockGroups = []; Changed();
+        Changed();
     }
     internal async Task PrepareShutdownAsync()
     {
@@ -90,6 +92,7 @@ public partial class FilmPlaybackSettingsView : UserControl, INotifyPropertyChan
     }
     private async void View_Loaded(object sender, RoutedEventArgs e)
     {
+        active = true;
         if (preferences is null)
             try { await LoadAsync(); }
             catch (OperationCanceledException) { }
@@ -108,44 +111,42 @@ public partial class FilmPlaybackSettingsView : UserControl, INotifyPropertyChan
     }
     private Task LoadAsync()
     {
-        if (stopping || !IsLoaded || !DesktopVisual.IsVisible(this)) return Task.CompletedTask;
-        if (mutation is { IsCompleted: false } || reading is { IsCompleted: false } && read?.IsCancellationRequested == true)
-            return AfterPendingAsync(generation);
+        if (!active || stopping || !IsLoaded || !DesktopVisual.IsVisible(this)) return Task.CompletedTask;
+        if (mutation is { IsCompleted: false })
+            return AfterPendingAsync();
         if (reading is { IsCompleted: false }) return reading;
         return reading = ReadAsync();
     }
-    private async Task AfterPendingAsync(long ticket)
+    private async Task AfterPendingAsync()
     {
         if (mutation is { } write) await write;
         if (reading is { } load) await load;
-        if (ticket == generation) await LoadAsync();
+        if (active && !stopping) await LoadAsync();
     }
     private async Task ReadAsync()
     {
         using var currentRead = new CancellationTokenSource();
-        read = currentRead;
         var token = currentRead.Token;
-        long ticket = generation;
         string requestedSection = section;
         string? selectedManual = (ManualTargets.SelectedItem as FilmSettingGroup)?.Id;
         string? selectedBlock = (BlockTargets.SelectedItem as FilmSettingGroup)?.Id;
+        dispatcher.VerifyAccess();
         readBusy = preferences is null; ReadFailed = LibraryFailed = false; Changed();
         try
         {
             var loaded = preferences ?? await service.ReadPreferencesAsync(token);
-            if (ticket != generation || token.IsCancellationRequested) return;
             if (preferences is null) { PopulatePreferences(loaded); preferences = loaded; }
             readBusy = false;
-            libraryBusy = requestedSection == "preferences";
+            libraryBusy = active && !stopping && requestedSection == section && requestedSection == "preferences";
             Changed();
             if (libraryBusy)
             {
                 try
                 {
                     var value = await service.ReadLibraryAsync(token);
-                    if (ticket != generation || token.IsCancellationRequested) return;
                     var manual = FilmSettingsLogic.ReadLibraryRows(value, "manual");
                     var blocks = FilmSettingsLogic.ReadLibraryRows(value, "blocks");
+                    libraryLoaded = true;
                     rows = manual.Concat(blocks).ToArray();
                     ManualGroups = FilmSettingsLogic.GroupLibraryRows(manual);
                     BlockGroups = FilmSettingsLogic.GroupLibraryRows(blocks);
@@ -156,16 +157,15 @@ public partial class FilmPlaybackSettingsView : UserControl, INotifyPropertyChan
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { }
                 catch (Exception)
                 {
-                    if (ticket == generation) { LibraryFailed = true; Notify("匹配记录读取失败"); }
+                    if (active && !stopping) { LibraryFailed = true; Notify("匹配记录读取失败"); }
                 }
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        catch (Exception) { if (ticket == generation) { ReadFailed = true; Notify("影视设置读取失败"); } }
+        catch (Exception) { if (active && !stopping) { ReadFailed = true; Notify("影视设置读取失败"); } }
         finally
         {
-            if (ReferenceEquals(read, currentRead)) read = null;
-            if (ticket == generation) { readBusy = libraryBusy = false; Changed(); }
+            readBusy = libraryBusy = false; Changed();
         }
     }
     private void PopulatePreferences(FilmPreferences value)
@@ -199,13 +199,12 @@ public partial class FilmPlaybackSettingsView : UserControl, INotifyPropertyChan
             list.ItemsSource is not ObservableCollection<FilmOrderOption> items) return;
         int source = items.IndexOf((FilmOrderOption)e.Source), destination = items.IndexOf((FilmOrderOption)e.Target);
         if (source < 0 || destination < 0 || source == destination) return;
-        long ticket = generation;
         items.Move(source, destination);
         var order = items.Select(item => item.Id).ToArray();
         var draft = ReferenceEquals(list, RuleOrder) ? preferences with { RuleOrder = order } : preferences with { PanOrder = order };
         bool saved = await MutateAsync(() => service.SavePreferencesAsync(draft, ReferenceEquals(list, RuleOrder) ? "ruleOrder" : "panOrder"),
             value => { preferences = value; PopulateOrders(); }, "设置已保存");
-        if (!saved && ticket == generation) PopulateOrders();
+        if (!saved && active && !stopping) PopulateOrders();
     }
     private FilmPreferences Draft() => section == "clean"
         ? preferences! with { SiteCleanKeywords = FilmSettingsLogic.ParseKeywords(CleanKeywords.Text) }
@@ -236,7 +235,7 @@ public partial class FilmPlaybackSettingsView : UserControl, INotifyPropertyChan
     private Task<bool> MutateAsync<T>(Func<Task<T>> action, Action<T>? publish, string success)
     {
         if (!Idle) return Task.FromResult(false);
-        mutating = true; Changed(); long ticket = generation;
+        mutating = true; Changed();
         return mutation = RunAsync();
 
         async Task<bool> RunAsync()
@@ -245,7 +244,8 @@ public partial class FilmPlaybackSettingsView : UserControl, INotifyPropertyChan
             {
                 // Durable work keeps its original payload and settles after a view retires.
                 var saved = await action();
-                if (ticket == generation && IsLoaded && DesktopVisual.IsVisible(this)) { publish?.Invoke(saved); Notify(success); }
+                publish?.Invoke(saved);
+                if (active && !stopping && IsLoaded && DesktopVisual.IsVisible(this)) Notify(success);
                 return true;
             }
             catch (Exception)
@@ -261,24 +261,22 @@ public partial class FilmPlaybackSettingsView : UserControl, INotifyPropertyChan
     private async void Remove_Click(object sender, RoutedEventArgs e)
     {
         if (!CanEditLibrary || sender is not Button { Tag: FilmSettingRow row } || !Rows.Contains(row)) return;
-        long ticket = generation;
         if (!await ConfirmAsync("删除记录", row.Title)) return;
-        if (ticket != generation) return;
+        if (!active || stopping) return;
         await MutateAsync(async () =>
         {
             if (row.Manual) await service.RemoveManualAsync(FilmJson.RequiredText(row.Value, "id"));
             else await service.RemoveBlockAsync(row.Value);
             return true;
         }, null, "记录已删除");
-        if (ticket == generation) await LoadAsync();
+        if (active && !stopping) await LoadAsync();
     }
     private async void ClearRecords_Click(object sender, RoutedEventArgs e)
     {
         if (!CanEditLibrary || section != "preferences") return;
-        long ticket = generation;
-        if (!await ConfirmAsync("清空匹配禁用记录", "清空全部匹配禁用记录？") || ticket != generation) return;
+        if (!await ConfirmAsync("清空匹配禁用记录", "清空全部匹配禁用记录？") || !active || stopping) return;
         await MutateAsync(() => service.RemoveBlockAsync(null), null, "匹配禁用记录已清空");
-        if (ticket == generation) await LoadAsync();
+        if (active && !stopping) await LoadAsync();
     }
     private async Task<bool> ConfirmAsync(string title, string content)
     {
@@ -307,7 +305,6 @@ public partial class FilmPlaybackSettingsView : UserControl, INotifyPropertyChan
     private async void OpenEditor(JsonElement? stored)
     {
         if (!CanEditLibrary || section != "preferences" || editorLifetime is not null) return;
-        long ticket = generation;
         var editor = new FilmManualMatchDialogView(stored, targetId() ?? "");
         var cts = new CancellationTokenSource();
         editorLifetime = cts;
@@ -323,14 +320,14 @@ public partial class FilmPlaybackSettingsView : UserControl, INotifyPropertyChan
             MaxWidth = 520,
             OnPrimaryAsync = async () =>
             {
-                if (ticket != generation || !ReferenceEquals(editorLifetime, cts) || !Idle) return false;
+                if (!active || stopping || !ReferenceEquals(editorLifetime, cts) || !Idle) return false;
                 if (!editor.TryBuildPayload(out var payload, out var errorMessage))
                 {
                     Notify(errorMessage!);
                     return false;
                 }
                 bool saved = await MutateAsync(() => service.SaveManualAsync(payload), null, "人工匹配已保存");
-                if (ticket != generation || !ReferenceEquals(editorLifetime, cts)) return true;
+                if (!active || stopping || !ReferenceEquals(editorLifetime, cts)) return true;
                 if (saved) { savedOk = true; return true; }
                 return false;
             }
@@ -346,6 +343,6 @@ public partial class FilmPlaybackSettingsView : UserControl, INotifyPropertyChan
             if (ReferenceEquals(editorLifetime, cts)) editorLifetime = null;
             cts.Dispose();
         }
-        if (savedOk && ticket == generation) await LoadAsync();
+        if (savedOk && active && !stopping) await LoadAsync();
     }
 }

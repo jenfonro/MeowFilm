@@ -8,25 +8,25 @@
  <UserControl.Resources>
   <ResourceDictionary>
    <local:MusicSettingsValueConverter x:Key="Music.PlatformLogo" Kind="PlatformLogo"/>
-   <Style x:Key="Account.PlatformName" TargetType="TextBlock" BasedOn="{StaticResource Settings.Text}">
+   <Style x:Key="Music.AccountPlatformName" TargetType="TextBlock" BasedOn="{StaticResource Settings.Text}">
     <Setter Property="Margin" Value="12,0,0,0"/><Setter Property="VerticalAlignment" Value="Center"/>
     <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
    </Style>
-   <Style x:Key="Account.PreferenceSwitch" TargetType="CheckBox" BasedOn="{StaticResource MeowFilm.Switch}">
+   <Style x:Key="Music.AccountPreferenceSwitch" TargetType="CheckBox" BasedOn="{StaticResource MeowFilm.Switch}">
     <Setter Property="HorizontalAlignment" Value="Center"/><Setter Property="VerticalAlignment" Value="Center"/>
    </Style>
-   <Style x:Key="Account.Dash" TargetType="TextBlock" BasedOn="{StaticResource Settings.Text}">
+   <Style x:Key="Music.AccountDash" TargetType="TextBlock" BasedOn="{StaticResource Settings.Text}">
     <Setter Property="Text" Value="—"/><Setter Property="Foreground" Value="{ThemeResource MeowFilm.Brush.Muted}"/>
     <Setter Property="HorizontalAlignment" Value="Center"/><Setter Property="VerticalAlignment" Value="Center"/>
    </Style>
-   <DataTemplate x:Key="Account.Person" x:DataType="local:MusicPlatformSettingsRow">
+   <DataTemplate x:Key="Music.AccountPerson" x:DataType="local:MusicPlatformSettingsRow">
     <Grid>
      <Grid x:Name="Person" Visibility="{x:Bind IsLoggedIn,Mode=OneWay,Converter={StaticResource MeowFilm.Visible}}">
       <Grid.ColumnDefinitions><ColumnDefinition Width="32"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
       <Grid Width="32" Height="32" VerticalAlignment="Center">
        <art:ArtworkImage Address="{x:Bind Avatar,Mode=OneWay}" Width="32" Height="32" Stretch="UniformToFill"
                          Visibility="{x:Bind IsLoggedIn,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},FallbackValue=Collapsed}"
-                         AutomationProperties.Name="{x:Bind Name,Converter={StaticResource Account.AccessibleName},ConverterParameter=头像}">
+                         AutomationProperties.Name="{x:Bind Name,Converter={StaticResource Settings.SuffixName},ConverterParameter=头像}">
         <art:ArtworkImage.Resources>
          <Style TargetType="Button" BasedOn="{StaticResource Settings.QuietButton}"/>
         </art:ArtworkImage.Resources>
@@ -59,18 +59,18 @@
        <ColumnDefinition Width="72"/><ColumnDefinition Width="8"/>
        <ColumnDefinition Width="Auto"/>
       </Grid.ColumnDefinitions>
-      <TextBlock Text="平台" Style="{StaticResource Account.Header}"/>
-      <TextBlock Grid.Column="2" Text="账号" Style="{StaticResource Account.Header}"/>
-      <TextBlock Grid.Column="4" Text="播放上报" Style="{StaticResource Account.Header}" HorizontalAlignment="Center"/>
-      <TextBlock Grid.Column="6" Text="收藏同步" Style="{StaticResource Account.Header}" HorizontalAlignment="Center"/>
-      <TextBlock Grid.Column="8" Text="歌单同步" Style="{StaticResource Account.Header}" HorizontalAlignment="Center"/>
-      <TextBlock Grid.Column="10" Text="操作" Style="{StaticResource Account.Header}" HorizontalAlignment="Center"/>
+      <TextBlock Text="平台" Style="{StaticResource Settings.TableHeader}"/>
+      <TextBlock Grid.Column="2" Text="账号" Style="{StaticResource Settings.TableHeader}"/>
+      <TextBlock Grid.Column="4" Text="播放上报" Style="{StaticResource Settings.TableHeader}" HorizontalAlignment="Center"/>
+      <TextBlock Grid.Column="6" Text="收藏同步" Style="{StaticResource Settings.TableHeader}" HorizontalAlignment="Center"/>
+      <TextBlock Grid.Column="8" Text="歌单同步" Style="{StaticResource Settings.TableHeader}" HorizontalAlignment="Center"/>
+      <TextBlock Grid.Column="10" Text="操作" Style="{StaticResource Settings.TableHeader}" HorizontalAlignment="Center"/>
      </Grid>
      <Border x:Name="AccountBody" Grid.Row="1" Style="{StaticResource Settings.ListSurface}">
       <ItemsControl x:Name="PlatformSettingsList"
                     ItemsSource="{x:Bind AccountTableRows}">
        <ItemsControl.ItemTemplate><DataTemplate x:DataType="local:MusicAccountTableRow">
-        <Border x:Name="AccountTableRow" Style="{StaticResource Account.Row}">
+        <Border x:Name="AccountTableRow" Style="{StaticResource Settings.TableRow}">
          <Grid x:Name="AccountCells">
           <Grid.ColumnDefinitions>
            <ColumnDefinition Width="1.2*"/><ColumnDefinition Width="8"/>
@@ -83,47 +83,47 @@
           <Grid VerticalAlignment="Center">
            <Grid.ColumnDefinitions><ColumnDefinition Width="26"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
            <Image Source="{x:Bind Platform,Converter={StaticResource Music.PlatformLogo}}" Width="26" Height="26"
-                  AutomationProperties.Name="{x:Bind Name,Converter={StaticResource Account.AccessibleName},ConverterParameter=标志}"/>
-           <TextBlock Grid.Column="1" Text="{x:Bind Name}" Style="{StaticResource Account.PlatformName}"/>
+                  AutomationProperties.Name="{x:Bind Name,Converter={StaticResource Settings.SuffixName},ConverterParameter=标志}"/>
+           <TextBlock Grid.Column="1" Text="{x:Bind Name}" Style="{StaticResource Music.AccountPlatformName}"/>
           </Grid>
           <Grid Grid.Column="2">
-           <ContentControl Content="{x:Bind Source}" ContentTemplate="{StaticResource Account.Person}"
+           <ContentControl Content="{x:Bind Source}" ContentTemplate="{StaticResource Music.AccountPerson}"
                            HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center" IsTabStop="False"
                            Visibility="{x:Bind IsPublicCatalog,Converter={StaticResource MeowFilm.Visible},ConverterParameter=Not}"/>
            <TextBlock Text="无需登录" Style="{StaticResource Settings.Subtitle}" VerticalAlignment="Center"
                       Visibility="{x:Bind IsPublicCatalog,Converter={StaticResource MeowFilm.Visible}}"/>
           </Grid>
           <Grid Grid.Column="4">
-           <CheckBox Style="{StaticResource Account.PreferenceSwitch}"
+           <CheckBox Style="{StaticResource Music.AccountPreferenceSwitch}"
                      Visibility="{x:Bind Source.IsLoggedIn,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},FallbackValue=Collapsed}" IsEnabled="{x:Bind Source.CanEditFeedback,Mode=OneWay,FallbackValue=False}" IsChecked="{x:Bind Source.FeedbackEnabled,Mode=OneWay,FallbackValue=False}"
-                     Tag="{x:Bind Source}" Click="Feedback_Click" AutomationProperties.Name="{x:Bind Name,Converter={StaticResource Account.AccessibleName},ConverterParameter=播放上报}"/>
-           <TextBlock Style="{StaticResource Account.Dash}" Visibility="{x:Bind Source.IsLoggedIn,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},ConverterParameter=Not,FallbackValue=Visible}"/>
+                     Tag="{x:Bind Source}" Click="Feedback_Click" AutomationProperties.Name="{x:Bind Name,Converter={StaticResource Settings.SuffixName},ConverterParameter=播放上报}"/>
+           <TextBlock Style="{StaticResource Music.AccountDash}" Visibility="{x:Bind Source.IsLoggedIn,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},ConverterParameter=Not,FallbackValue=Visible}"/>
           </Grid>
           <Grid Grid.Column="6">
-           <CheckBox Style="{StaticResource Account.PreferenceSwitch}"
+           <CheckBox Style="{StaticResource Music.AccountPreferenceSwitch}"
                      Visibility="{x:Bind Source.IsLoggedIn,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},FallbackValue=Collapsed}" IsEnabled="{x:Bind Source.CanEditSync,Mode=OneWay,FallbackValue=False}" IsChecked="{x:Bind Source.FavoritesSyncEnabled,Mode=OneWay,FallbackValue=False}"
-                     Tag="{x:Bind Source}" Click="FavoritesSync_Click" AutomationProperties.Name="{x:Bind Name,Converter={StaticResource Account.AccessibleName},ConverterParameter=收藏歌曲同步}"/>
-           <TextBlock Style="{StaticResource Account.Dash}" Visibility="{x:Bind Source.IsLoggedIn,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},ConverterParameter=Not,FallbackValue=Visible}"/>
+                     Tag="{x:Bind Source}" Click="FavoritesSync_Click" AutomationProperties.Name="{x:Bind Name,Converter={StaticResource Settings.SuffixName},ConverterParameter=收藏歌曲同步}"/>
+           <TextBlock Style="{StaticResource Music.AccountDash}" Visibility="{x:Bind Source.IsLoggedIn,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},ConverterParameter=Not,FallbackValue=Visible}"/>
           </Grid>
           <Grid Grid.Column="8">
-           <CheckBox Style="{StaticResource Account.PreferenceSwitch}"
+           <CheckBox Style="{StaticResource Music.AccountPreferenceSwitch}"
                      Visibility="{x:Bind Source.IsLoggedIn,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},FallbackValue=Collapsed}" IsEnabled="{x:Bind Source.CanEditSync,Mode=OneWay,FallbackValue=False}" IsChecked="{x:Bind Source.PlaylistsSyncEnabled,Mode=OneWay,FallbackValue=False}"
-                     Tag="{x:Bind Source}" Click="PlaylistsSync_Click" AutomationProperties.Name="{x:Bind Name,Converter={StaticResource Account.AccessibleName},ConverterParameter=歌单同步}"/>
-           <TextBlock Style="{StaticResource Account.Dash}" Visibility="{x:Bind Source.IsLoggedIn,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},ConverterParameter=Not,FallbackValue=Visible}"/>
+                     Tag="{x:Bind Source}" Click="PlaylistsSync_Click" AutomationProperties.Name="{x:Bind Name,Converter={StaticResource Settings.SuffixName},ConverterParameter=歌单同步}"/>
+           <TextBlock Style="{StaticResource Music.AccountDash}" Visibility="{x:Bind Source.IsLoggedIn,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},ConverterParameter=Not,FallbackValue=Visible}"/>
           </Grid>
           <Grid Grid.Column="10">
            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center"
                        Visibility="{x:Bind Source.IsLoggedIn,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},FallbackValue=Collapsed}">
             <Button Tag="{x:Bind Source}" Click="RefreshDetails_Click" Style="{StaticResource Settings.QuietButton}" Content="{x:Bind Source.RefreshText,Mode=OneWay,FallbackValue=''}"
-                    IsEnabled="{x:Bind Source.CanRefresh,Mode=OneWay,FallbackValue=False}" AutomationProperties.Name="{x:Bind Name,Converter={StaticResource Account.AccessibleName},ConverterParameter=刷新资料}"/>
+                    IsEnabled="{x:Bind Source.CanRefresh,Mode=OneWay,FallbackValue=False}" AutomationProperties.Name="{x:Bind Name,Converter={StaticResource Settings.SuffixName},ConverterParameter=刷新资料}"/>
             <Button Content="退出登录" Tag="{x:Bind Source}" Click="Logout_Click" Style="{StaticResource Settings.QuietButton}" Margin="8,0,0,0"
-                    IsEnabled="{x:Bind Source.CanLogout,Mode=OneWay,FallbackValue=False}" AutomationProperties.Name="{x:Bind Name,Converter={StaticResource Account.AccessibleName},ConverterParameter=退出账号}"/>
+                    IsEnabled="{x:Bind Source.CanLogout,Mode=OneWay,FallbackValue=False}" AutomationProperties.Name="{x:Bind Name,Converter={StaticResource Settings.SuffixName},ConverterParameter=退出账号}"/>
            </StackPanel>
            <Button Content="登录" Tag="{x:Bind Source}" Click="Login_Click" Style="{StaticResource Settings.PrimaryButton}"
                    Visibility="{x:Bind Source.ShowLogin,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},FallbackValue=Collapsed}" IsEnabled="{x:Bind Source.CanLogin,Mode=OneWay,FallbackValue=False}"
                    MinWidth="70" HorizontalAlignment="Center" VerticalAlignment="Center"
-                   AutomationProperties.Name="{x:Bind Name,Converter={StaticResource Account.AccessibleName},ConverterParameter=登录}"/>
-           <TextBlock Style="{StaticResource Account.Dash}" Visibility="{x:Bind Source.ShowActionDash,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},FallbackValue=Visible}"/>
+                   AutomationProperties.Name="{x:Bind Name,Converter={StaticResource Settings.SuffixName},ConverterParameter=登录}"/>
+           <TextBlock Style="{StaticResource Music.AccountDash}" Visibility="{x:Bind Source.ShowActionDash,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},FallbackValue=Visible}"/>
           </Grid>
          </Grid>
         </Border>

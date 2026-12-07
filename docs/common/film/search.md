@@ -69,13 +69,13 @@ TMDB 的上游身份为 `mediaType:id`，ID 是正安全整数；同名电影／
 
 ## 搜索到播放／详情的交接
 
-客户端通过 `film.search.open({query})` 创建会话（运行器内部直接从 `film.video-sources` 与 `cat.sources` 解析启用且允许搜索的站点顺序与封面选项，无需客户端拼装 `sources`、`installationId` 或 `generation`），订阅 `/v1/film/events/{sessionId}` 的完整 `snapshot` 事件。每个快照同时包含 `cards` 与 `rawCards` 纯展示卡片数组（每卡携带 `id`、`selectionId`、`entry` 及角标／标签），切换聚合／原始视图只切换对应数组；`command` 的 `more/stop/resume` 控制取数，`release` 释放会话，断开事件连接不隐式停止搜索。`sequence/revision` 单调递增，重连先获得最新完整快照。每个会话固定启动时的规则快照，保存新规则只影响新任务。
+客户端通过 `film.search.open({query})` 创建会话（运行器内部直接从 `film.video-sources` 与 `cat.sources` 解析启用且允许搜索的站点顺序与封面选项，无需客户端拼装 `sources`、`installationId` 或 `generation`），订阅 `/v1/film/events/{sessionId}` 的完整 `snapshot` 事件。每个快照同时包含 `cards` 与 `rawCards` 纯展示卡片数组（每卡携带 `id`、`selectionId`、`entry` 及角标／标签），切换聚合／原始视图只切换对应数组；`command` 的 `more/stop/resume` 控制取数，`release` 释放会话，断开事件连接不隐式停止搜索。单一 `sequence` 单调递增，重连先获得最新完整快照。每个会话固定启动时的规则快照，保存新规则只影响新任务。
 
 只改变某一视频源的聚合图片来源选项时，运行器保留活动搜索会话与已得结果，重算卡片封面并通过同一会话发布新快照；来源身份、搜索资格、顺序或其他来源字段改变时，旧会话失效。
 
 运行器每会话至多执行一份展示投影；一次分组与关联同时产出聚合与原始两种列表。聚合列表卡片的稳定 `id` 锚定 `work:<sessionKey>`；单站升级为聚合或挂载唯一 TMDB 元数据时保留同一身份。原生消费者按卡片稳定 `id` 增量更新变化字段、增删与顺序，不整表清空重建。
 
-点击搜索卡片进入播放／详情时，客户端提交 `film.session.open({platform, entrySurface: "search", entry, searchReference: {sessionId, selectionId}})`：
+点击搜索卡片进入播放／详情时，客户端提交 `film.session.open({entrySurface: "search", entry, searchReference: {sessionId, selectionId}})`：
 
 - **关键字固定会话与公用缓存**：播放会话以 `entry.keyword` 锚定并在运行器内存中保持热态（容量上限 24 个脱离活跃态会话，离开页面同步停止后续站点请求并释放清洗流；已在途短请求自然完成并写入缓存）。TMDB 与豆瓣作为会话内的元数据槽位挂载；搜索页与播放会话共享 `data.search(source, query, page)` 缓存与 in-flight 合并，不重复请求上游。
 - **搜索原始拆分卡直选**：从原始列表点击某拆分站点卡（如第 2 个站点或带第 2 季标题的站点卡）进入同一关键字会话，保留同组站点列表，但直接选中该站点（无元数据且满足条件时选中 `智能列表` + 该卡提取的季度）并**仅拉取该站点的详情**，绝不自动请求第 1 个站点。
@@ -83,6 +83,7 @@ TMDB 的上游身份为 `mediaType:id`，ID 是正安全整数；同名电影／
 - **单站点栏目／分类入口**：从单一站点分类页点卡片进入时，直接选中该站点并仅请求该站点详情（及已配置的 TMDB／Cookie 豆瓣元数据），不自动全站搜索；用户可在站点源下拉菜单点击「加载更多」按 `keyword` 扩搜其他启用站点。
 - **未配置免请求与豆瓣游客态边界**：未配置 TMDB 时绝不发起官方 TMDB 请求或弹出 `NOT_CONFIGURED` 报错；未配置豆瓣 Cookie（游客态）时仅允许对自带豆瓣 ID 的入口卡片调用 `/rexxar/api/v2/{movie|tv}/{id}` 获取简介与总集数生成 `1..N` 剧集列表，**绝不调用豆瓣网页搜索**（仅配置豆瓣 Cookie 时启用 `searchDouban`，遇风控静默降级）。当启用视频源与人工匹配源均为 0 时（`noSources: true`、`error: "NO_VIDEO_SOURCES"`），播放器状态与站点下拉框统一显示 `暂无可用视频源`，不伪造元数据占位源、不显示重试／搜索剧集按钮、不弹报错通知。
 - **无元数据「智能列表」与季度优先级**：当会话既无 TMDB 也无豆瓣数据，且有效剧集站点结果 `>= 2` 时，运行器在 `sourceMenu` 首位生成 `智能列表`（`id: "smart"`），按六级季度提取优先级（文件名季集 > 展示名季集 > 网盘目录唯一季号及画质子目录穿透 > 站点原始标题第 5 组 `seasonRules` 提取季号 > 手动匹配季提示 > 无季标默认第 1 季低优兜底）聚合分季与选集；点击集数直接复用已缓存站点文件映射（`Stage 0`）起播，选集区提供「加载更多」（`episodes.more`）增量展开更多站点补齐集数。
+- **仅豆瓣默认选源**：已有豆瓣资料且无 TMDB 时，默认选中首个视频源，不生成智能列表；豆瓣仍作为作品资料和可手动浏览的资料入口保留。
 - **双端起播时机唯一差异**：Windows 与 iOS 共享完全一致的会话快照（`work`、`sourceMenu`、`lineMenu`、`directory`、`player`、`noSources`）与语义命令（`select.item`、`browse.source`、`browse.line`、`browse.season`、`episodes.more`、`search.more`）；唯一差异仅为 Windows 进入播放页自动匹配并起播，iOS 进入详情页自动匹配并预取（`iosAutoPrepare`）、用户点击播放或选集时立即起播。具体状态与命令见[影视会话](../../runtime/film-playback.md)。
 
 ## 生命周期与验证
@@ -91,6 +92,8 @@ TMDB 的上游身份为 `mediaType:id`，ID 是正安全整数；同名电影／
 普通页面取消只撤销消费者等待与旧 UI 发布，有限在途内容请求由 Node 完成并按原身份
 缓存；配置／来源撤权和运行器关闭才取消失效 producer 并排空。
 资源由稳定业务 owner 管理，视图重建不能隐式重启请求。
+
+图片首次可见时读取，同页滚回复用已取得资源；滚出、离页或换图不取消已发出的图片短请求，页面隐藏后不再发起新请求。SSE 与媒体长连接在离页、切源或断开时立即释放，事件连接失败如实报告，不在客户端自动退避重连。规则默认数据来自单一 `packages/film-rules/defaults.json`，双端随 App 打包；原生离线保存只保留非空 `pattern` 行和原始 `flags`／`replace`，正则字面量解析、文本归一化、空白行跳过及执行统一由运行器完成。
 
 已建立卡片和目录的保留、历史导航与运行器恢复统一遵守
 [展示与执行生命周期](../pages/data-requests.md#展示与执行生命周期)；

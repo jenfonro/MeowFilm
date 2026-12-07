@@ -1,5 +1,3 @@
-using MeowFilm.Core.Debug;
-
 namespace MeowFilm.Capabilities;
 
 public sealed partial class FilmCapability
@@ -10,17 +8,17 @@ public sealed partial class FilmCapability
         if (stopping || disposed || !IsHome || !Sections.Contains(section) ||
             requests.ContainsKey(section) || !section.CanRetry)
             return;
-        await StartSectionLoad(section, navigationGeneration, lifetime.Token, refresh: true);
+        await StartSectionLoad(section, lifetime.Token, refresh: true);
     }
 
     internal Task RefreshSectionAsync(FilmHomeSection section) =>
         !stopping && !disposed && IsHome && Sections.Contains(section) && !requests.ContainsKey(section)
-            ? StartSectionLoad(section, navigationGeneration, lifetime.Token, refresh: true)
+            ? StartSectionLoad(section, lifetime.Token, refresh: true)
             : Task.CompletedTask;
 
     internal Task RefreshDataAsync() =>
         !stopping && !disposed && IsData && dataRequest is null
-            ? StartDataLoad(ActiveData, navigationGeneration, DataPageSize, lifetime.Token, replace: true, refresh: true)
+            ? StartDataLoad(ActiveData, DataPageSize, lifetime.Token, replace: true, refresh: true)
             : Task.CompletedTask;
 
     internal async Task RetryDataAsync()
@@ -28,7 +26,7 @@ public sealed partial class FilmCapability
         var section = ActiveData;
         if (stopping || disposed || !IsData || dataRequest is not null || !section.CanRetry)
             return;
-        await StartDataLoad(section, navigationGeneration, NextDataLimit(section), lifetime.Token,
+        await StartDataLoad(section, NextDataLimit(section), lifetime.Token,
             replace: section.ReloadPending, refresh: true);
     }
 
@@ -37,7 +35,7 @@ public sealed partial class FilmCapability
         var section = ActiveData;
         if (stopping || disposed || !IsData || dataRequest is not null || !section.CanPage)
             return;
-        await StartDataLoad(section, navigationGeneration, NextDataLimit(section), lifetime.Token,
+        await StartDataLoad(section, NextDataLimit(section), lifetime.Token,
             replace: section.ReloadPending,
             refresh: section.State is CatalogSectionState.Failed or CatalogSectionState.Cancelled);
     }
@@ -51,10 +49,9 @@ public sealed partial class FilmCapability
             throw new ArgumentException("Unknown film filter option.", nameof(option));
         if (option.IsSelected) return;
 
-        long generation = ++navigationGeneration;
         RetireDataRequest();
         if (!section.SelectFilter(option)) return;
-        await StartDataLoad(section, generation, DataPageSize, lifetime.Token);
+        await StartDataLoad(section, DataPageSize, lifetime.Token);
     }
 
     void ICatalogBrowseController.OnSectionAdmitted(CatalogHomeSection section) { }
@@ -75,7 +72,6 @@ public sealed partial class FilmCapability
 
     private Task StartSectionLoad(
         FilmHomeSection section,
-        long generation,
         CancellationToken cancellationToken,
         bool refresh = false)
     {
@@ -93,10 +89,8 @@ public sealed partial class FilmCapability
             try
             {
                 await Task.Yield();
-                request.Token.ThrowIfCancellationRequested();
                 var items = await source.LoadAsync(section.Definition with { Refresh = refresh }, request.Token);
-                request.Token.ThrowIfCancellationRequested();
-                if (CanPublish(section, request, generation))
+                if (CanPublish(section, request))
                 {
                     section.Complete(items);
                     NotifyCacheError(section.Cache);
@@ -104,11 +98,11 @@ public sealed partial class FilmCapability
             }
             catch (OperationCanceledException)
             {
-                if (CanPublish(section, request, generation)) section.Cancel();
+                if (CanPublish(section, request)) section.Cancel();
             }
             catch (Exception error)
             {
-                if (CanPublish(section, request, generation))
+                if (CanPublish(section, request))
                 {
                     section.Fail();
                     OperationFailed?.Invoke(this, error is FilmHomeException home
@@ -129,14 +123,12 @@ public sealed partial class FilmCapability
 
     private bool CanPublish(
         FilmHomeSection section,
-        CancellationTokenSource request,
-        long generation) =>
-        !stopping && !disposed && IsHome && generation == navigationGeneration &&
+        CancellationTokenSource request) =>
+        !stopping && !disposed &&
         requests.TryGetValue(section, out var current) && ReferenceEquals(current, request);
 
     private Task StartDataLoad(
         FilmDataSection section,
-        long generation,
         int limit,
         CancellationToken cancellationToken,
         bool replace = false,
@@ -144,10 +136,12 @@ public sealed partial class FilmCapability
     {
         if (limit < 1 || limit > DataPageSize) throw new ArgumentOutOfRangeException(nameof(limit));
         int start = replace ? 0 : section.NextStart;
-        var definition = section.Definition with { Refresh = refresh };
+        var identity = section.Definition;
+        var definition = identity with { Refresh = refresh };
         var request = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lifetime.Token);
         dataRequest = request;
         dataRequestSection = section;
+        dataRequestDefinition = identity;
         section.Begin(replace);
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Task operation = completion.Task;
@@ -160,13 +154,11 @@ public sealed partial class FilmCapability
             try
             {
                 await Task.Yield();
-                request.Token.ThrowIfCancellationRequested();
                 if (replace)
                 {
                     var page = await source.LoadAsync(definition, 0, DataPageSize, request.Token);
-                    request.Token.ThrowIfCancellationRequested();
                     var cache = (page as FilmHomePage)?.Cache;
-                    if (CanPublishData(section, request, generation))
+                    if (CanPublishData(section, request))
                     {
                         section.Replace(page, page.Count, page.Count >= DataPageSize, cache);
                         NotifyCacheError(cache);
@@ -175,8 +167,7 @@ public sealed partial class FilmCapability
                 else
                 {
                     var items = await source.LoadAsync(definition, start, limit, request.Token);
-                    request.Token.ThrowIfCancellationRequested();
-                    if (CanPublishData(section, request, generation))
+                    if (CanPublishData(section, request))
                     {
                         section.Complete(items, start, limit);
                         NotifyCacheError(section.Cache);
@@ -185,11 +176,11 @@ public sealed partial class FilmCapability
             }
             catch (OperationCanceledException)
             {
-                if (CanPublishData(section, request, generation)) section.Cancel();
+                if (CanPublishData(section, request)) section.Cancel();
             }
             catch (Exception error)
             {
-                if (CanPublishData(section, request, generation))
+                if (CanPublishData(section, request))
                 {
                     section.Fail();
                     OperationFailed?.Invoke(this, error is FilmHomeException home
@@ -219,10 +210,9 @@ public sealed partial class FilmCapability
 
     private bool CanPublishData(
         FilmDataSection section,
-        CancellationTokenSource request,
-        long generation) =>
-        !stopping && !disposed && IsData && ReferenceEquals(ActiveData, section) &&
-        generation == navigationGeneration && ReferenceEquals(dataRequest, request) &&
+        CancellationTokenSource request) =>
+        !stopping && !disposed && ReferenceEquals(ActiveData, section) &&
+        section.Definition == dataRequestDefinition && ReferenceEquals(dataRequest, request) &&
         ReferenceEquals(dataRequestSection, section);
 
     private static int NextDataLimit(FilmDataSection section) =>
@@ -230,35 +220,16 @@ public sealed partial class FilmCapability
 
     private void RetireRequests()
     {
-        var retired = requests.Values.ToArray();
         foreach (var section in requests.Keys) section.Cancel();
         requests.Clear();
-        foreach (var request in retired)
-        {
-            try { request.Cancel(); }
-            catch (ObjectDisposedException) { }
-            catch (Exception error)
-            {
-                DebugLog.Warn(DebugCategories.FilmCatalog, "requests", "section.cancel.failed", error: error);
-            }
-        }
         RetireDataRequest();
     }
 
     private void RetireDataRequest()
     {
-        var retiredData = dataRequest;
-        if (retiredData is not null) dataRequestSection?.Cancel();
+        dataRequestSection?.Cancel();
         dataRequest = null;
         dataRequestSection = null;
-        if (retiredData is not null)
-        {
-            try { retiredData.Cancel(); }
-            catch (ObjectDisposedException) { }
-            catch (Exception error)
-            {
-                DebugLog.Warn(DebugCategories.FilmCatalog, "requests", "data.cancel.failed", error: error);
-            }
-        }
+        dataRequestDefinition = null;
     }
 }

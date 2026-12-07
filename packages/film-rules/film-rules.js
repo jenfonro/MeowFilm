@@ -23,10 +23,11 @@
   }
 
   function normalizeMagicRuleRow(rule) {
+    const parsed = normalizePatternInput(rule?.pattern);
     return {
-      pattern: normalizeRegexText(rule && typeof rule.pattern === 'string' ? rule.pattern.trim() : ''),
+      pattern: parsed?.pattern ?? '',
       replace: rule && typeof rule.replace === 'string' ? rule.replace : '',
-      flags: rule && typeof rule.flags === 'string' ? rule.flags.trim() : ''
+      flags: (rule && typeof rule.flags === 'string' ? rule.flags.trim() : '') || parsed?.flags || ''
     };
   }
 
@@ -151,7 +152,8 @@
             cache[index] = new RegExp(parsed.pattern, flags);
           }
         } else {
-          cache[index] = new RegExp(String(row.pattern || '').trim(), String(row.flags || '').trim() || 'i');
+          const normalized = normalizeMagicRuleRow(row);
+          cache[index] = normalized.pattern ? new RegExp(normalized.pattern, normalized.flags || 'i') : null;
         }
       } catch (error) {
         if (!(error instanceof SyntaxError)) throw error;
@@ -187,6 +189,7 @@
     let output = normalizeSeasonEpisodeMarkers(input);
     const cache = groupCache('episodeClean', rows);
     rows.forEach((row, index) => {
+      if (!normalizePatternInput(row)) return;
       const regex = regexAt(cache, index, row, true);
       if (!regex) {
         invalid(result, 'episodeClean', index);
@@ -219,6 +222,7 @@
     const cache = groupCache(request.section, rows);
     for (let index = 0; index < rows.length; index += 1) {
       const rule = rows[index];
+      if (!normalizePatternInput(rule.pattern)) continue;
       const regex = regexAt(cache, index, rule, false);
       if (!regex) {
         failures.push(invalid(result, request.section, index));
@@ -346,6 +350,7 @@
     const cache = groupCache('season', rows);
     for (let index = 0; index < rows.length; index += 1) {
       const rule = rows[index];
+      if (!normalizePatternInput(rule.pattern)) continue;
       const regex = regexAt(cache, index, rule, false);
       if (!regex) {
         failures.push(invalid(result, 'season', index));

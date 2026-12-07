@@ -10,7 +10,7 @@ public sealed class FilmSearchSession
     internal FilmSearchSession(FilmSearchService service, string query) { Service = service; Query = query; }
     public string Id { get; private set; } = "";
     public string Query { get; }
-    public long Revision { get; private set; } = -1;
+    public long Sequence { get; private set; } = -1;
     public int Round { get; private set; }
     public FilmSearchChannelState SitesState { get; private set; } = FilmSearchChannelState.Loading;
     public FilmSearchChannelState MetadataState { get; private set; } = FilmSearchChannelState.Loading;
@@ -39,7 +39,6 @@ public sealed class FilmSearchSession
     internal bool Commanding { get; set; }
     internal bool Resuming { get; set; }
     internal bool Rebinding { get; private set; }
-    internal long Publication { get; set; }
     internal bool Retired { get; set; }
     internal Task? Releasing { get; set; }
     internal Task? Stopping { get; set; }
@@ -55,8 +54,8 @@ public sealed class FilmSearchSession
     internal bool Apply(FilmSearchPreparedSnapshot snapshot, bool refresh = false)
     {
         Bind(snapshot);
-        long revision = snapshot.Revision;
-        if (revision < Revision || revision == Revision && !refresh) return false;
+        long sequence = snapshot.Sequence;
+        if (sequence < Sequence || sequence == Sequence && !refresh) return false;
         bool unavailable = snapshot.SitesState is FilmSearchChannelState.Error or FilmSearchChannelState.Unavailable &&
             snapshot.MetadataState is FilmSearchChannelState.Error or FilmSearchChannelState.Unavailable;
         var next = Rebinding && (snapshot.Loading || unavailable) && Display is not null ? Display : snapshot.Display!;
@@ -66,7 +65,7 @@ public sealed class FilmSearchSession
             if (!ReferenceEquals(Display?.RawCards, next.RawCards)) next.RawCards.Apply(this, RawCardItems, rawCardModels);
             Display = next;
         }
-        Revision = revision; Round = snapshot.Round;
+        Sequence = sequence; Round = snapshot.Round;
         if (!snapshot.Loading && !unavailable) Rebinding = false;
         SitesState = snapshot.NoSources && snapshot.SitesState == FilmSearchChannelState.Completed
             ? FilmSearchChannelState.NoSources : snapshot.SitesState;
@@ -79,9 +78,9 @@ public sealed class FilmSearchSession
     internal void ApplyStopped(FilmSearchPreparedSnapshot snapshot)
     {
         Bind(snapshot);
-        long revision = snapshot.Revision;
-        if (revision < Revision) return;
-        Revision = revision;
+        long sequence = snapshot.Sequence;
+        if (sequence < Sequence) return;
+        Sequence = sequence;
         Loading = snapshot.Loading; HasMore = snapshot.HasMore;
         SitesState = snapshot.SitesState; MetadataState = snapshot.MetadataState;
         Notify();
@@ -97,7 +96,7 @@ public sealed class FilmSearchSession
 
     internal void ResetBinding(bool reopen = false)
     {
-        Id = ""; Revision = -1;
+        Id = ""; Sequence = -1;
         Connection = null; Client = null;
         Observation?.Dispose(); Observation = null; Observing = Task.CompletedTask;
         Execution.Dispose(); Execution = new();

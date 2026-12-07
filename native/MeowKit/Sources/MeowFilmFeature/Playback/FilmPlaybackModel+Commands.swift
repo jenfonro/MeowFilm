@@ -14,10 +14,8 @@ extension FilmPlaybackModel {
         ]))
         if Self.resolveActions.contains(action) || action == "block" { cancelTemporaryRate() }
         if action == "stop", closed || closingTask != nil || openingTask != nil || reopeningTask != nil {
-            let admission = UUID(); commandAdmission = admission
-            let generation = generation
             return Task { [weak self] in
-                guard let self, self.generation == generation, self.commandAdmission == admission else { return }
+                guard let self else { return }
                 await self.close()
             }
         }
@@ -36,17 +34,11 @@ extension FilmPlaybackModel {
         let explicitPlayback = Self.resolveActions.contains(action)
         if (explicitPlayback || runtimeClosed || openingTask != nil),
            closed || openingTask != nil || reopeningTask != nil {
-            commandAdmission = UUID(); awaitingIntent = commandAdmission
             let opening = open()
-            let reopeningAdmission = reopeningAdmission, commandAdmission = commandAdmission
             return Task { [weak self] in
                 await opening?.value
                 guard let self else { return }
-                defer {
-                    if self.commandAdmission == commandAdmission { self.awaitingIntent = nil }
-                }
-                guard !Task.isCancelled, !self.closed,
-                      self.reopeningAdmission == reopeningAdmission, self.commandAdmission == commandAdmission else { return }
+                guard !Task.isCancelled, !self.closed else { return }
                 guard self.allocatedSessionID != nil else { return }
                 await self.enqueueAction(action, parameters: parameters, ui: true)?.value
             }
@@ -65,15 +57,10 @@ extension FilmPlaybackModel {
 
     @discardableResult
     func enqueueAction(_ action: String, parameters: RuntimeObject, ui: Bool) -> Task<Void, Never>? {
-        var intent: UUID?
-        if Self.resolveActions.contains(action) || action == "block" || action == "stop" {
-            commandAdmission = UUID(); awaitingIntent = commandAdmission
-            intent = commandAdmission
-            cancelPlaybackAdmission()
-        }
+        let mediaIntent = Self.resolveActions.contains(action) || action == "block" || action == "stop"
         let browsing = action.hasPrefix("browse.")
-        let key = browsing ? "browse.selection" : intent == nil ? action : "media.intent"
-        enqueue(.init(action: action, parameters: parameters, key: key, intent: intent, ui: ui))
+        let key = browsing ? "browse.selection" : !mediaIntent ? action : "media.intent"
+        enqueue(.init(action: action, parameters: parameters, key: key, mediaIntent: mediaIntent, ui: ui))
         return commandWorker
     }
 
@@ -94,8 +81,7 @@ extension FilmPlaybackModel {
     private func runCommands() async {
         while !queuedCommands.isEmpty, let sessionID = allocatedSessionID, !released {
             let command = queuedCommands.removeFirst()
-            if closed && (command.ui || !retained && command.intent != nil) { continue }
-            if let intent = command.intent, command.key == "media.intent", intent != commandAdmission { continue }
+            if closed && (command.ui || !retained && command.mediaIntent) { continue }
             do {
                 if command.action == "play.progress" {
                     try await transport.call("play.progress", parameters: .object(command.parameters))
@@ -117,10 +103,8 @@ extension FilmPlaybackModel {
                 } else {
                     value = try await callCommand(command.action, fields: command.parameters, sessionID: sessionID)
                 }
+                guard allocatedSessionID == sessionID else { continue }
                 if command.ui, closed { continue }
-                if let intent = command.intent, intent == awaitingIntent {
-                    awaitingIntent = nil
-                }
                 if command.action != "block" && !Self.resolveActions.contains(command.action) {
                     accept(value)
                 } else {
@@ -128,8 +112,7 @@ extension FilmPlaybackModel {
                 }
             } catch {
                 if command.ui, closed { continue }
-                if command.intent == awaitingIntent { awaitingIntent = nil }
-                if !Self.cancelled(error), command.intent == nil || command.intent == commandAdmission,
+                if !Self.cancelled(error), allocatedSessionID == sessionID,
                    !queuedCommands.contains(where: { $0.key == command.key }),
                    command.ui || (error as? FilmPlaybackError)?.code != "STALE_SESSION" {
                     actionError = Self.failure(error)

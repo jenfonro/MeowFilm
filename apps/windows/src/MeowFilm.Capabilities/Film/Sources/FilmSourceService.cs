@@ -6,14 +6,6 @@ using MeowFilm.Platform.Storage;
 
 namespace MeowFilm.Capabilities;
 
-public sealed record ExportedPanAccount(
-    string Provider,
-    string? Cookie,
-    string? Username,
-    string? Password,
-    string? Authorization,
-    long? RefreshedAtMs);
-
 public sealed record ExportedCatScript(
     string InstallationId,
     string Name,
@@ -29,18 +21,7 @@ public sealed record ExportedCatSettings(
     IReadOnlyList<ExportedCatMapping> Mappings,
     IReadOnlyList<ExportedCatScript> Scripts);
 
-public sealed record ExportedFilmProbe(
-    string InstallationId,
-    long? ImportedAt,
-    long? UpdatedAt,
-    string UpdateState,
-    string? UpdateError,
-    string? SourceHash,
-    long InputRevision,
-    IReadOnlyList<FilmSourceSite> Sites);
-
 public sealed record ExportedFilmVideoSources(
-    IReadOnlyList<ExportedFilmProbe> Probes,
     IReadOnlyList<FilmVideoSource> Videos,
     IReadOnlyList<FilmSourceKey> Deleted);
 
@@ -55,7 +36,6 @@ public sealed record ExportedFilmPreferences(
 public sealed partial class FilmSourceService : IAsyncDisposable
 {
     public const string StorageOwner = "film.video-sources";
-    private static readonly TimeSpan StartupConvergenceTimeout = TimeSpan.FromSeconds(30);
     private readonly IStorageDatabase database;
     private readonly CatScriptTransport transport;
     private readonly CatSourceSettings settings;
@@ -69,7 +49,7 @@ public sealed partial class FilmSourceService : IAsyncDisposable
     private readonly Dictionary<FilmSourceKey, CancellationTokenSource> probes = [];
     private readonly HashSet<string> changingCats = new(StringComparer.Ordinal);
     private StorageRevision storageRevision = StorageRevision.Empty;
-    private StoredFilmSourceState document = new([], [], []);
+    private StoredFilmSourceState document = new([], []);
     private Snapshot snapshot = new([], []);
     private bool initialized, closed, preparing;
     private string? runtimeError;
@@ -156,23 +136,23 @@ public sealed partial class FilmSourceService : IAsyncDisposable
     public Task RefreshAsync(CancellationToken cancellationToken = default) =>
         RunAsync(async token =>
         {
-            bool recovered = false;
             await InManagementAsync(async () =>
             {
                 await InitializeCoreAsync(token).ConfigureAwait(false);
                 if (recovery?.CanRetry == true)
                 {
                     await ReportRuntimeErrorAsync(new FilmSourceException("RECOVERING")).ConfigureAwait(false);
-                    try { await recovery.RetryAsync(token).ConfigureAwait(false); recovered = true; }
+                    try { await recovery.RetryAsync(token).ConfigureAwait(false); }
                     catch (Exception error) when (error is not OperationCanceledException)
                     {
                         await ReportRuntimeErrorAsync(error).ConfigureAwait(false);
                         throw;
                     }
                 }
+                await transport.CallAsync("refresh", new { }, token).ConfigureAwait(false);
                 await SynchronizeAsync(token).ConfigureAwait(false);
             }, token).ConfigureAwait(false);
-            if (recovered) await AwaitStartupAsync(token).ConfigureAwait(false);
+
         }, cancellationToken);
 
     public Task StartAsync(CancellationToken cancellationToken = default) => RunAsync(async token =>
@@ -183,9 +163,9 @@ public sealed partial class FilmSourceService : IAsyncDisposable
             await InManagementAsync(async () =>
             {
                 await transport.CallAsync("start", new { }, token).ConfigureAwait(false);
+                await transport.CallAsync("refresh", new { }, token).ConfigureAwait(false);
                 await SynchronizeAsync(token).ConfigureAwait(false);
             }, token).ConfigureAwait(false);
-            await AwaitStartupAsync(token).ConfigureAwait(false);
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {
@@ -194,24 +174,30 @@ public sealed partial class FilmSourceService : IAsyncDisposable
         }
     }, cancellationToken);
 
-    public async Task<FilmCatSource> ImportLocalAsync(string name, string filePath, string? installationId = null,
+    public async Task<FilmCatSource> ImportLocalAsync(string name, string filePath,
         CancellationToken cancellationToken = default)
     {
         CatSourceSettings.ValidateSource(name, "local", null);
         var input = await CatSourceSettings.SelectLocalAsync(filePath, cancellationToken).ConfigureAwait(false);
-        string id = installationId ?? Guid.NewGuid().ToString("N");
-        return await SaveCatConfigurationAsync(id, token => settings.AddAsync(
+        var configured = await settings.ReadAsync(cancellationToken).ConfigureAwait(false);
+        string id = configured.FirstOrDefault(row => row.SourceType == "local" && row.LocalHash == input.Hash)?.InstallationId
+            ?? Guid.NewGuid().ToString("N");
+        return await SaveCatConfigurationAsync(id, token => settings.ImportAsync(
             new(id, name.Trim(), "local", null, input.Path, input.Hash, true, 1), token),
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken, restoreDeleted: true).ConfigureAwait(false);
     }
 
-    public Task<FilmCatSource> ImportNetworkAsync(string name, string sourceUrl, string? installationId = null,
+    public async Task<FilmCatSource> ImportNetworkAsync(string name, string sourceUrl,
         CancellationToken cancellationToken = default)
     {
         CatSourceSettings.ValidateSource(name, "network", sourceUrl);
-        string id = installationId ?? Guid.NewGuid().ToString("N");
-        return SaveCatConfigurationAsync(id, token => settings.AddAsync(
-            new(id, name.Trim(), "network", sourceUrl, null, null, true, 1), token), cancellationToken);
+        string url = CatSourceSettings.NormalizeSourceUrl(sourceUrl);
+        var configured = await settings.ReadAsync(cancellationToken).ConfigureAwait(false);
+        string id = configured.FirstOrDefault(row => row.SourceType == "network" &&
+            CatSourceSettings.NormalizeSourceUrl(row.SourceUrl!) == url)?.InstallationId ?? Guid.NewGuid().ToString("N");
+        return await SaveCatConfigurationAsync(id, token => settings.ImportAsync(
+            new(id, name.Trim(), "network", url, null, null, true, 1), token), cancellationToken,
+            restoreDeleted: true).ConfigureAwait(false);
     }
 
     public async Task<FilmCatSource> EditCatAsync(string installationId, string name, string sourceType,
@@ -361,10 +347,7 @@ public sealed partial class FilmSourceService : IAsyncDisposable
         return RunAsync(async token =>
         {
             FilmCatSource? result = null;
-            bool needsConvergence = false;
-            try
-            {
-                await InManagementAsync(async () =>
+            await InManagementAsync(async () =>
                 {
                     await InitializeCoreAsync(token).ConfigureAwait(false);
                     await InStateAsync(_ =>
@@ -381,7 +364,7 @@ public sealed partial class FilmSourceService : IAsyncDisposable
                         catch (FilmSourceException)
                         {
                             // Failed management may have persisted updateState/updateError in Node.
-                            needsConvergence = await ReconcileManagementFailureOnceAsync(id).ConfigureAwait(false);
+                            await ReconcileManagementFailureOnceAsync(id).ConfigureAwait(false);
                             throw;
                         }
                         await SynchronizeAsync(token).ConfigureAwait(false);
@@ -389,17 +372,11 @@ public sealed partial class FilmSourceService : IAsyncDisposable
                     }
                     catch (Exception error) when (error is OperationCanceledException or BridgeException or StorageException)
                     {
-                        needsConvergence = await ReconcileManagementFailureOnceAsync(id).ConfigureAwait(false);
+                        await ReconcileManagementFailureOnceAsync(id).ConfigureAwait(false);
                         throw;
                     }
                     finally { await EndCatChangeAsync(id).ConfigureAwait(false); }
                 }, token).ConfigureAwait(false);
-            }
-            finally
-            {
-                // Never hold managementGate while waiting for bounded starting/stopping convergence.
-                if (needsConvergence) ScheduleReconcileConvergence(id);
-            }
             return result!;
         }, cancellationToken);
     }
@@ -434,16 +411,6 @@ public sealed partial class FilmSourceService : IAsyncDisposable
         await managementGate.WaitAsync(token).ConfigureAwait(false);
         try { await action().ConfigureAwait(false); }
         finally { managementGate.Release(); }
-    }
-
-    private Task? TryRunAsync(Func<CancellationToken, Task> action, CancellationToken token)
-    {
-        lock (lifecycle)
-        {
-            if (closed || preparing) return null;
-            active++;
-            return ExecuteRunAsync(async ct => { await action(ct).ConfigureAwait(false); return true; }, token);
-        }
     }
 
     private Task RunAsync(Func<CancellationToken, Task> action, CancellationToken token) =>
@@ -562,18 +529,6 @@ public sealed partial class FilmSourceService : IAsyncDisposable
                     catState.Mappings.Select(m => new ExportedCatMapping(m.Provider, m.Aliases.ToArray())).ToArray(),
                     networkScripts);
 
-                var probesList = document.Cats
-                    .Where(c => networkIds.Contains(c.InstallationId))
-                    .Select(c => new ExportedFilmProbe(
-                        c.InstallationId,
-                        c.ImportedAt,
-                        c.UpdatedAt,
-                        c.UpdateState,
-                        c.UpdateError,
-                        c.SourceHash,
-                        c.InputRevision,
-                        c.Sites.ToArray()))
-                    .ToArray();
                 var videos = document.Videos
                     .Where(v => networkIds.Contains(v.Key.InstallationId))
                     .OrderBy(v => v.Order)
@@ -581,7 +536,7 @@ public sealed partial class FilmSourceService : IAsyncDisposable
                 var deleted = document.Deleted
                     .Where(k => networkIds.Contains(k.InstallationId))
                     .ToArray();
-                videoSources = new ExportedFilmVideoSources(probesList, videos, deleted);
+                videoSources = new ExportedFilmVideoSources(videos, deleted);
             }, token).ConfigureAwait(false);
             return (cat, videoSources);
         }, cancellationToken);
@@ -669,7 +624,6 @@ public sealed partial class FilmSourceService : IAsyncDisposable
         }, cancellationToken);
 
     public Task ReplaceVideoSourcesAsync(
-        IReadOnlyList<ExportedFilmProbe>? importedProbes,
         IReadOnlyList<FilmVideoSource>? importedVideos,
         IReadOnlyList<FilmSourceKey>? importedDeleted,
         CancellationToken cancellationToken = default) =>
@@ -686,27 +640,6 @@ public sealed partial class FilmSourceService : IAsyncDisposable
                 : document.Deleted.Where(k => validIds.Contains(k.InstallationId)).ToHashSet();
 
             IEnumerable<FilmCatSource> nextCats = Cats;
-            if (importedProbes is not null)
-            {
-                var probeById = new Dictionary<string, StoredFilmCat>(StringComparer.Ordinal);
-                foreach (var p in importedProbes)
-                {
-                    if (!validIds.Contains(p.InstallationId) || probeById.ContainsKey(p.InstallationId)) continue;
-                    var seenSiteKeys = new HashSet<string>(StringComparer.Ordinal);
-                    var sites = p.Sites
-                        .Where(s => !string.IsNullOrWhiteSpace(s.Key) && !s.Key.Any(char.IsControl) &&
-                                    !string.IsNullOrWhiteSpace(s.Name) && s.Api is not null && seenSiteKeys.Add(s.Key))
-                        .Select(FreezeSite)
-                        .ToArray();
-                    string updateState = string.IsNullOrEmpty(p.UpdateState) ? "idle" : p.UpdateState;
-                    long inputRev = p.InputRevision is >= 1 and <= BridgeCodec.MaximumSafeInteger ? p.InputRevision : 1;
-                    probeById[p.InstallationId] = new StoredFilmCat(
-                        p.InstallationId, p.ImportedAt, p.UpdatedAt, updateState, p.UpdateError, p.SourceHash, sites, inputRev);
-                }
-                var configuredById = configured.ToDictionary(c => c.InstallationId, StringComparer.Ordinal);
-                nextCats = ConfiguredCats(configured, probeById.Values.Select(p => p.ToConfigured(configuredById[p.InstallationId])));
-            }
-
             IEnumerable<FilmVideoSource> nextVideos = Videos.Where(v => validIds.Contains(v.Key.InstallationId) && !deletedSet.Contains(v.Key));
             if (importedVideos is not null)
             {

@@ -289,6 +289,9 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
           } else {
             await browsing.selectSource(session, clickedResult.id);
           }
+        } else if (session.metadata.sources.some(row => row.provider === 'douban') &&
+            !session.metadata.sources.some(row => row.provider === 'tmdb') && session.candidates.results.length > 0) {
+          await browsing.selectSource(session, session.candidates.results[0].id, { season: session.browsing.season ?? undefined });
         } else if (session.metadata.sources.length > 0) {
           const prefProvider = runtime.preferences().metadataViewProvider;
           const chosenMeta = session.metadata.sources.find(r => r.provider === prefProvider)
@@ -357,7 +360,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
     requireValue(object(rawEntry) && text(rawEntry.title));
 
     const capturedRules = searchEntry?.ruleSnapshot ?? await rules.snapshot();
-    const liveSources = await sourceRegistry.liveSources({ explicitSources: input.sources });
+    const liveSources = await sourceRegistry.liveSources();
     requireValue(!runtime.isClosed(), 'CLOSED');
 
     const recognition = createRecognitionRules(capturedRules);
@@ -581,8 +584,8 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
     return { released: true, cachedInMemory: true };
   }
 
-  async function refreshSources(explicitSources) {
-    const freshSources = await sourceRegistry.liveSources({ explicitSources });
+  async function refreshSources() {
+    const freshSources = await sourceRegistry.liveSources();
     for (const session of sessions.values()) {
       if (session.playback.released) continue;
       const wasNoSources = session.candidates.noSources;

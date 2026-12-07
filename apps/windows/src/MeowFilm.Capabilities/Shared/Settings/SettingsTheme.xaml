@@ -13,8 +13,18 @@
  <local:SettingsValueConverter x:Key="Settings.ImageUri" Kind="ImageUri"/>
  <local:SettingsValueConverter x:Key="Settings.Not" Kind="Not"/>
  <local:SettingsValueConverter x:Key="Settings.PrefixName" Kind="PrefixName"/>
+ <local:SettingsValueConverter x:Key="Settings.SuffixName" Kind="SuffixName"/>
  <Style x:Key="Settings.Text" TargetType="TextBlock" BasedOn="{StaticResource Capability.Text}"><Setter Property="FontSize" Value="14"/></Style>
  <Style x:Key="Settings.Subtitle" TargetType="TextBlock" BasedOn="{StaticResource Capability.Muted}"><Setter Property="FontSize" Value="12"/></Style>
+ <Style x:Key="Settings.TableHeader" TargetType="TextBlock" BasedOn="{StaticResource Settings.Subtitle}">
+  <Setter Property="VerticalAlignment" Value="Center"/>
+  <Setter Property="Foreground" Value="{ThemeResource MeowFilm.Brush.Muted}"/>
+ </Style>
+ <Style x:Key="Settings.TableRow" TargetType="Border">
+  <Setter Property="Height" Value="76"/>
+  <Setter Property="BorderBrush" Value="{ThemeResource Settings.Brush.Rule}"/>
+  <Setter Property="BorderThickness" Value="0,1,0,0"/>
+ </Style>
  <Style x:Key="Settings.SectionTitle" TargetType="TextBlock" BasedOn="{StaticResource MeowFilm.SettingsSectionTitle}"/>
  <Style x:Key="Settings.Section" TargetType="Border" BasedOn="{StaticResource MeowFilm.SettingsSection}"/>
  <Style x:Key="Settings.Button" TargetType="Button" BasedOn="{StaticResource MeowFilm.Button}">

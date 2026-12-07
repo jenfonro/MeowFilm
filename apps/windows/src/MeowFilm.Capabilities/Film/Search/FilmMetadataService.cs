@@ -17,9 +17,8 @@ public sealed record FilmDoubanSettings(string ApiBase, string SearchBase, strin
     string ApiProxy, string ImageProxy, string Cookie);
 
 /// <summary>Native settings owner; upstream metadata requests remain in the runtime.</summary>
-public sealed class FilmMetadataService(IRuntimeClient runtime, IStorageDatabase database) : IAsyncDisposable
+public sealed class FilmMetadataService(IRuntimeClient runtime, IStorageDatabase database, OwnerDispatcher dispatcher) : IAsyncDisposable
 {
-    private readonly OwnerDispatcher dispatcher = OwnerDispatcher.Current;
     private readonly HashSet<Task> pending = [];
     private readonly IRuntimeSettingsNotifications? notifications = runtime as IRuntimeSettingsNotifications;
     private CancellationTokenSource reads = new();

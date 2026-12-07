@@ -2,18 +2,19 @@ namespace MeowFilm.Capabilities;
 
 public sealed partial class FilmPlaybackPage
 {
-    private long metadataChoiceGeneration;
+    private FilmSelection? selectedMetadataSource;
 
     internal async Task BrowseSourceAsync(FilmSelection value)
     {
+        dispatcher.VerifyAccess();
         if (!Sources.Contains(value)) throw new FilmPlaybackException("INVALID_REQUEST");
+        selectedMetadataSource = value;
         if (value.Kind is "tmdb" or "douban" && preferences is not null)
         {
-            long generation = ++metadataChoiceGeneration;
             await preferences.SavePreferencesAsync(
                 FilmPreferences.Defaults with { MetadataViewProvider = value.Kind },
                 "metadataViewProvider");
-            if (generation != metadataChoiceGeneration || !Sources.Contains(value)) return;
+            if (!ReferenceEquals(selectedMetadataSource, value) || !Sources.Contains(value)) return;
         }
         await CommandAsync("browse.source", new { sourceId = value.Id });
     }

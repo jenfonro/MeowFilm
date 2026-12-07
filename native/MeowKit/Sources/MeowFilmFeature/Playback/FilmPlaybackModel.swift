@@ -92,7 +92,8 @@ public final class FilmPlaybackModel {
     var nativeStatus: FilmPlaybackStatus? {
         get { mediaStore.nativeStatus }
         set {
-            setNativeStatus(newValue, coarsePresentation: newValue)
+            let coarse = newValue == .buffering ? presentationStore.nativeStatus : newValue
+            setNativeStatus(newValue, coarsePresentation: coarse)
         }
     }
     func setNativeStatus(_ status: FilmPlaybackStatus?, coarsePresentation: FilmPlaybackStatus?) {
@@ -186,28 +187,20 @@ public final class FilmPlaybackModel {
     var heldRate: (token: UUID, identity: FilmPlayerControlIdentity)?
     var allocatedSessionID: UUID?
     var openingTask: Task<Void, Never>?
-    nonisolated(unsafe) var observationTask: Task<Void, Never>?
-    var observationAdmission = UUID()
-    nonisolated(unsafe) var runtimeClosureTask: Task<Void, Never>?
-    nonisolated(unsafe) var runtimeAvailabilityTask: Task<Void, Never>?
+    var observationTask: Task<Void, Never>?
+    var runtimeClosureTask: Task<Void, Never>?
+    var runtimeAvailabilityTask: Task<Void, Never>?
     var runtimeClosed = false
-    nonisolated(unsafe) var recoveryTask: Task<Void, Never>?
-    nonisolated(unsafe) var ownerCloseTask: Task<Void, Never>?
+    var recoveryTask: Task<Void, Never>?
     var retainedMediaReleaseTask: Task<Void, Never>?
     var presentationOwners = Set<UUID>()
     var closingTask: Task<Void, Never>?
-    var closingAdmission = UUID()
     var reopeningTask: Task<Void, Never>?
-    var reopeningAdmission = UUID()
-    var generation = UUID()
     var closed = false
     var retained = false
     var released = false
     var hasSessionBeenOpened = false
     var autoPrepareTriggered = false
-    var commandAdmission = UUID()
-    var awaitingIntent: UUID?
-    var playbackAdmission: UUID?
     var playbackTask: Task<FilmPlaybackSnapshot, Error>?
     var stoppingMedia: Task<Void, Never>?
     var commandWorker: Task<Void, Never>?
@@ -221,7 +214,7 @@ public final class FilmPlaybackModel {
         let action: String
         let parameters: RuntimeObject
         let key: String
-        let intent: UUID?
+        let mediaIntent: Bool
         let ui: Bool
     }
 
@@ -240,13 +233,13 @@ public final class FilmPlaybackModel {
         preferencesObservation = preferencesStore.$preferences.removeDuplicates().dropFirst().sink { [weak self] value in
             guard let self else { return }
             if !previousPreferences.hasSameGestureSettings(as: value) {
-                cancelTemporaryRate()
+                self.cancelTemporaryRate()
             }
             if previousPreferences.recognizesChapters != value.recognizesChapters {
-                updateChapters(enabled: value.recognizesChapters)
+                self.updateChapters(enabled: value.recognizesChapters)
             }
             previousPreferences = value
-            mediaStore.notifyChange()
+            self.mediaStore.notifyChange()
         }
         chaptersObservation = chapterModel.$segments.dropFirst().sink { [weak self] _ in
             self?.mediaStore.notifyChange()
@@ -284,25 +277,23 @@ public final class FilmPlaybackModel {
         if let openingTask { return openingTask }
         guard !closed else { return nil }
         if snapshot != nil {
-            let generation = generation
             openingTask = Task { [weak self] in
                 guard let self else { return }
-                defer { openingTask = nil }
-                do { try await playbackPreferences?.reloadPreferences() }
+                defer { self.openingTask = nil }
+                do { try await self.playbackPreferences?.reloadPreferences() }
                 catch {
-                    if !closed, self.generation == generation, !Self.cancelled(error) {
-                        actionError = Self.failure(error)
+                    if !self.closed, !Task.isCancelled, !Self.cancelled(error) {
+                        self.actionError = Self.failure(error)
                         DebugRuntime.logError(.filmPlayback, sub: "session", event: "preferences.reload.error", error: error)
                     }
                 }
-                guard !closed, self.generation == generation else { return }
-                observeRuntimeClosure(); observe()
+                guard !self.closed, !Task.isCancelled else { return }
+                self.observeRuntimeClosure(); self.observe()
             }
             return openingTask
         }
         if allocatedSessionID != nil { return reopenAfterDrain() }
         opening = true; actionError = nil
-        let generation = generation
         openingTask = Task { [weak self] in
             guard let self else { return }
             defer { self.opening = false; self.openingTask = nil }
@@ -312,7 +303,7 @@ public final class FilmPlaybackModel {
                 var request = try await self.makeRequest()
                 request.restoreOnly = restoreOnly || previous != nil
                 self.restorePresentation = request.restoreOnly ? previous : nil
-                guard !self.closed, self.generation == generation else {
+                guard !self.closed, !Task.isCancelled else {
                     self.restorePresentation = nil
                     return
                 }
@@ -329,7 +320,7 @@ public final class FilmPlaybackModel {
                     "restoreOnly": .bool(request.restoreOnly),
                 ]))
                 self.observeRuntimeClosure()
-                guard !self.closed, self.generation == generation else {
+                guard !self.closed, !Task.isCancelled else {
                     self.restorePresentation = nil
                     return
                 }
@@ -349,21 +340,18 @@ public final class FilmPlaybackModel {
 
     private func reopenAfterDrain() -> Task<Void, Never>? {
         if let reopeningTask { return reopeningTask }
-        let admission = UUID(); reopeningAdmission = admission
         reopeningTask = Task { [weak self] in
             guard let self else { return }
             defer {
-                if self.reopeningAdmission == admission { self.reopeningTask = nil }
+                if !Task.isCancelled { self.reopeningTask = nil }
             }
             while let closingTask = self.closingTask {
-                let closingAdmission = self.closingAdmission
                 await closingTask.value
-                guard !Task.isCancelled, self.reopeningAdmission == admission else { return }
-                if self.closingAdmission != closingAdmission { continue }
+                guard !Task.isCancelled else { return }
                 self.closingTask = nil
                 break
             }
-            guard !Task.isCancelled, self.reopeningAdmission == admission else { return }
+            guard !Task.isCancelled else { return }
             if self.retained {
                 self.closed = false; self.retained = false
                 self.restorePresentation = nil
@@ -371,7 +359,7 @@ public final class FilmPlaybackModel {
                 return
             }
             if !self.isReleased { await self.closeSession() }
-            guard !Task.isCancelled, self.reopeningAdmission == admission, self.isReleased else { return }
+            guard !Task.isCancelled, self.isReleased else { return }
             self.closingTask = nil
             self.resetSession()
             await self.open(restoreOnly: true)?.value
@@ -380,13 +368,13 @@ public final class FilmPlaybackModel {
     }
 
     private func resetSession() {
-        generation = UUID(); closed = false; retained = false; released = false
+        closed = false; retained = false; released = false
         closeDrained = false
         allocatedSessionID = nil; hasSessionBeenOpened = false; snapshot = nil
         restorePresentation = nil
         observationError = nil; actionError = nil
         mediaStopError = nil; sessionReleaseError = nil
-        liveResolution = nil; playbackAdmission = nil; autoPrepareTriggered = false; mediaStopped = true
+        liveResolution = nil; autoPrepareTriggered = false; mediaStopped = true
         mediaState = FilmMediaState(); nativeStatus = nil
     }
 
@@ -396,43 +384,38 @@ public final class FilmPlaybackModel {
     public func reconnect() {
         if runtimeClosed { _ = recoverRuntime(); return }
         guard !closed, snapshot != nil else { return }
-        let previous = observationTask
-        previous?.cancel()
-        let admission = UUID(); observationAdmission = admission
-        observationTask = Task { [weak self] in
-            await previous?.value
-            guard let self, self.observationAdmission == admission else { return }
-            self.observationTask = nil
-            if !self.closed { self.observe() }
-        }
+        if let observationTask { observationTask.cancel() }
+        else { observe() }
     }
 
     public func setPresentationVisible(_ visible: Bool, owner: UUID) {
         if visible { presentationOwners.insert(owner) }
         else { presentationOwners.remove(owner) }
-        if presentationOwners.isEmpty { cancelTemporaryRate() }
+        if presentationOwners.isEmpty {
+            cancelTemporaryRate()
+            observationTask?.cancel()
+        }
     }
 
     public func runtimeDidBecomeAvailable() {
         guard !presentationOwners.isEmpty else { return }
-        runtimeAvailabilityTask?.cancel()
-        let generation = generation
+        guard runtimeAvailabilityTask == nil else { return }
         runtimeAvailabilityTask = Task { [weak self] in
             guard let self else { return }
-            defer { if self.generation == generation { self.runtimeAvailabilityTask = nil } }
+            defer { if !Task.isCancelled { self.runtimeAvailabilityTask = nil } }
             let borrowed = await self.transport.borrowedProducer()
-            guard !Task.isCancelled, !self.presentationOwners.isEmpty, self.generation == generation else { return }
+            guard !Task.isCancelled, !self.presentationOwners.isEmpty else { return }
             if borrowed?.isClosed == true || self.runtimeClosed {
                 if !self.runtimeClosed {
                     self.observeRuntimeClosure()
                     await self.runtimeClosureTask?.value
                 }
-                guard !Task.isCancelled, !self.presentationOwners.isEmpty, self.generation == generation else { return }
+                guard !Task.isCancelled, !self.presentationOwners.isEmpty else { return }
                 if self.runtimeClosed {
                     _ = self.recoverRuntime()
                 } else if self.allocatedSessionID == nil, self.openingTask == nil {
                     await self.transport.renew()
-                    guard !Task.isCancelled, !self.presentationOwners.isEmpty, self.generation == generation else { return }
+                    guard !Task.isCancelled, !self.presentationOwners.isEmpty else { return }
                     self.closed = false
                     _ = self.open(restoreOnly: self.presentation != nil)
                 }
@@ -442,7 +425,7 @@ public final class FilmPlaybackModel {
                self.actionError != nil || self.observationError != nil {
                 DebugRuntime.log(.filmPlayback, sub: "session", event: "runtime.recover.initial", level: .info)
                 await self.transport.renew()
-                guard !Task.isCancelled, !self.presentationOwners.isEmpty, self.generation == generation else { return }
+                guard !Task.isCancelled, !self.presentationOwners.isEmpty else { return }
                 self.closed = false
                 self.observationError = nil
                 _ = self.open(restoreOnly: self.presentation != nil)
@@ -452,19 +435,18 @@ public final class FilmPlaybackModel {
 
     private func recoverRuntime() -> Task<Void, Never>? {
         if let recoveryTask { return recoveryTask }
-        let generation = generation
         recoveryTask = Task { [weak self] in
             guard let self else { return }
             defer { self.recoveryTask = nil }
             await self.closingTask?.value
-            guard !Task.isCancelled, self.generation == generation, self.canLeave else { return }
+            guard !Task.isCancelled, self.canLeave else { return }
             do {
                 DebugRuntime.log(.filmPlayback, sub: "session", event: "runtime.recover.start", level: .info)
                 await self.transport.renew()
                 guard let client = try await self.transport.producer(), !client.isClosed else {
                     throw FilmPlaybackError.closed
                 }
-                guard !Task.isCancelled, self.generation == generation else { return }
+                guard !Task.isCancelled else { return }
                 self.closingTask = nil
                 self.runtimeClosed = false
                 self.resetSession()
@@ -482,53 +464,49 @@ public final class FilmPlaybackModel {
     private func observeRuntimeClosure() {
         guard runtimeClosureTask == nil, !runtimeClosed,
               let wait = transport.runtimeClosure else { return }
-        let generation = generation
         runtimeClosureTask = Task { [weak self] in
             do {
                 try await wait()
                 try Task.checkCancellation()
             } catch {
-                if let self, self.generation == generation {
+                if let self, !Task.isCancelled {
                     self.runtimeClosureTask = nil
                     if !Self.cancelled(error) { self.observationError = Self.failure(error) }
                 }
                 return
             }
-            guard let self, self.generation == generation else { return }
+            guard let self, !Task.isCancelled else { return }
             DebugRuntime.log(.filmPlayback, sub: "session", event: "runtime.closed", level: .warn)
             self.runtimeClosureTask = nil
             self.runtimeClosed = true
             self.closed = true; self.retained = false
-            self.commandAdmission = UUID(); self.awaitingIntent = nil
             self.observationError = .closed
             await self.close(allowSystemOwner: false)
         }
     }
 
     private func observe() {
-        guard observationTask == nil, let current = snapshot, !closed || retained else { return }
+        guard observationTask == nil, !presentationOwners.isEmpty, let current = snapshot, !closed || retained else { return }
         observationError = nil
-        let admission = UUID(); observationAdmission = admission
-        let generation = generation
         observationTask = Task { [weak self, transport] in
             do {
                 try await transport.snapshots(sessionID: current.sessionID, after: current.sequence) { [weak self] value in
-                    try await self?.receive(value, generation: generation)
+                    try await self?.receive(value)
                 }
             } catch {
-                if let self, !self.closed || self.retained, self.generation == generation, !Self.cancelled(error) {
+                if let self, !self.closed || self.retained, !Task.isCancelled, !Self.cancelled(error) {
                     self.observationError = Self.failure(error)
                     DebugRuntime.logError(.filmPlayback, sub: "session", event: "observe.error", error: error)
                 }
             }
-            if let self, self.generation == generation, self.observationAdmission == admission {
-                self.observationTask = nil
-            }
+            guard let self else { return }
+            self.observationTask = nil
+            if Task.isCancelled, !self.closed, !self.presentationOwners.isEmpty { self.observe() }
         }
     }
 
-    private func receive(_ value: FilmPlaybackSnapshot, generation: UUID) throws {
-        guard !closed || retained, self.generation == generation else { throw CancellationError() }
+    private func receive(_ value: FilmPlaybackSnapshot) throws {
+        guard !closed || retained, !Task.isCancelled else { throw CancellationError() }
         guard value.sessionID == allocatedSessionID else { throw FilmPlaybackError.invalidResponse }
         accept(value)
     }
@@ -581,26 +559,20 @@ public final class FilmPlaybackModel {
     public func close(allowSystemOwner: Bool = false) async {
         cancelTemporaryRate()
         closed = true
+        observationTask?.cancel()
         await chapterModel.invalidate()
         runtimeAvailabilityTask?.cancel()
         runtimeAvailabilityTask = nil
-        ownerCloseTask?.cancel()
-        ownerCloseTask = nil
         recoveryTask?.cancel()
         reopeningTask?.cancel()
-        reopeningTask = nil; reopeningAdmission = UUID()
-        commandAdmission = UUID(); awaitingIntent = nil
+        reopeningTask = nil
         await closeSession(allowSystemOwner: allowSystemOwner)
     }
 
     private func closeSession(allowSystemOwner: Bool = false) async {
-        let generation = generation
-        let reopeningAdmission = reopeningAdmission
         while let closingTask {
-            let admission = closingAdmission
             await closingTask.value
-            guard self.generation == generation, self.reopeningAdmission == reopeningAdmission else { return }
-            if closingAdmission != admission { continue }
+            guard !Task.isCancelled else { return }
             let keep = allowSystemOwner && !runtimeClosed && hasSystemOwner
             if retained && keep || isReleased { return }
             self.closingTask = nil
@@ -616,11 +588,9 @@ public final class FilmPlaybackModel {
         }
         if !retained {
             activePlayback?.cancel()
-            playbackAdmission = nil
         }
-        commandWorker?.cancel(); observationAdmission = UUID(); observationTask?.cancel()
+        observationTask?.cancel()
         let keepNative = retained
-        closingAdmission = UUID()
         closingTask = Task { [self] in
             await observationTask?.value; observationTask = nil
             _ = await stoppingMedia?.value; stoppingMedia = nil
@@ -630,7 +600,7 @@ public final class FilmPlaybackModel {
                 catch { if !Self.cancelled(error) { actionError = Self.failure(error) } }
                 if playbackTask == activePlayback { playbackTask = nil }
             }
-            queuedCommands.removeAll { $0.ui || !keepNative && $0.intent != nil }
+            queuedCommands.removeAll { $0.ui || !keepNative && $0.mediaIntent }
             _ = await commandWorker?.value; commandWorker = nil
             guard let sessionID else { released = true; closeDrained = true; return }
             var failure: FilmPlaybackError?
@@ -707,11 +677,12 @@ public final class FilmPlaybackModel {
         if error is CancellationError { return .init(code: "CANCELLED") }
         return .init(code: "FAILED")
     }
-        nonisolated deinit {
-        runtimeAvailabilityTask?.cancel()
-        ownerCloseTask?.cancel()
-        recoveryTask?.cancel()
-        runtimeClosureTask?.cancel()
-        observationTask?.cancel(); commandWorker?.cancel()
+    nonisolated deinit {
+        MainActor.assumeIsolated {
+            self.runtimeAvailabilityTask?.cancel()
+            self.recoveryTask?.cancel()
+            self.runtimeClosureTask?.cancel()
+            self.observationTask?.cancel(); self.commandWorker?.cancel()
+        }
     }
 }

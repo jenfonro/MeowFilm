@@ -115,7 +115,6 @@ final class FilmEpisodeCollectionView: UIView, UICollectionViewDelegate, UIColle
             layout.scrollDirection = isList ? .vertical : .horizontal
             layout.minimumLineSpacing = isList ? 14 : 12
             layout.sectionInset = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
-            layout.invalidateLayout()
         }
 
         let update = projection.update(
@@ -135,7 +134,6 @@ final class FilmEpisodeCollectionView: UIView, UICollectionViewDelegate, UIColle
         let next = max(240, width)
         guard abs(viewportWidth - next) > 0.5 else { return }
         viewportWidth = next
-        layout.invalidateLayout()
         updateHeight(itemCount: projection.itemIDs.count)
     }
 
@@ -164,12 +162,6 @@ final class FilmEpisodeCollectionView: UIView, UICollectionViewDelegate, UIColle
         self.theme = theme
         for cell in collectionView.visibleCells {
             (cell as? FilmEpisodeCell)?.applyTheme(theme)
-        }
-    }
-
-    func cancelVisibleArtworks() {
-        for cell in collectionView.visibleCells {
-            (cell as? FilmEpisodeCell)?.cancelPendingLoad()
         }
     }
 
@@ -224,10 +216,6 @@ final class FilmEpisodeCollectionView: UIView, UICollectionViewDelegate, UIColle
         (cell as? FilmEpisodeCell)?.resumePendingLoad()
     }
 
-    func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell,
-                        forItemAt indexPath: IndexPath) {
-        (cell as? FilmEpisodeCell)?.cancelPendingLoad()
-    }
 }
 
 @MainActor
@@ -278,10 +266,6 @@ private final class FilmEpisodeCell: UICollectionViewCell {
         artwork?.load(nil)
         accessibilityIdentifier = nil
         accessibilityLabel = nil
-    }
-
-    func cancelPendingLoad() {
-        artwork?.cancelPendingLoad()
     }
 
     func resumePendingLoad() {

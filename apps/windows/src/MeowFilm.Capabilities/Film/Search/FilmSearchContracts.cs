@@ -6,28 +6,28 @@ public enum FilmSearchChannelState { Idle, Loading, Completed, NoSources, Unavai
 
 public sealed class FilmSearchContext
 {
-    internal FilmSearchContext(FilmSearchSession session, string cardId, FilmEntry entry)
+    internal FilmSearchContext(FilmSearchSession session, string selectionId, FilmEntry entry)
     {
         Session = session;
-        CardId = cardId;
+        SelectionId = selectionId;
         Entry = entry;
     }
 
     public FilmSearchSession Session { get; }
     public string Query => Session.Query;
     public string SessionId => Session.Id;
-    public string CardId { get; private set; }
+    public string SelectionId { get; private set; }
     public FilmEntry Entry { get; private set; }
 
-    internal void Update(string cardId, FilmEntry entry)
+    internal void Update(string selectionId, FilmEntry entry)
     {
-        if (cardId.Length > 0) CardId = cardId;
+        if (selectionId.Length > 0) SelectionId = selectionId;
         Entry = entry;
     }
 
     internal object? Reference => Session.Retired || SessionId.Length == 0
         ? null
-        : new { sessionId = SessionId, cardId = CardId };
+        : new { sessionId = SessionId, selectionId = SelectionId };
 }
 
 internal static class FilmSearchJson

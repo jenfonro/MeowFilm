@@ -268,13 +268,14 @@ public enum FilmPanProvider: String, CaseIterable, Sendable {
 }
 
 public enum FilmResourceQuality: String, CaseIterable, Sendable {
-    case uhd8K = "8k", hdr = "4k_hdr", highFrameRate = "4k_fps", uhd = "4k", fullHD = "1080p", hd = "720p"
+    case uhd8K = "8k", hdr = "4k_hdr", highFrameRate = "4k_fps", uhd = "4k", qhd = "2k", fullHD = "1080p", hd = "720p"
     public var title: String {
         switch self {
         case .uhd8K: "8K"
         case .hdr: "4K HDR"
         case .highFrameRate: "4K 60帧"
         case .uhd: "4K"
+        case .qhd: "2K"
         case .fullHD: "1080P"
         case .hd: "720P"
         }

@@ -7,7 +7,6 @@ namespace MeowFilm.Capabilities;
 
 public partial class FilmSettingsView
 {
-    private CancellationTokenSource? ruleOperation;
     private FilmSettingsRuleEditor[]? ruleEditors;
     private bool rulesLoaded, rulesBusy, rulesFailed, replacingRules, rulesReloadPending;
     public bool RulesLoaded => rulesLoaded;
@@ -35,27 +34,25 @@ public partial class FilmSettingsView
     {
         if (!Active || RulesBusy) return;
         using var operation = new CancellationTokenSource();
-        ruleOperation = operation;
-        long ticket = activation;
         rulesBusy = true; rulesFailed = false;
         RulesStateChanged();
         try
         {
             var publish = await work(operation.Token);
-            if ((!operation.IsCancellationRequested || changesSavedRules) && Active && ticket == activation)
+            if (!operation.IsCancellationRequested || changesSavedRules)
             {
                 publish();
-                if (success is not null) Notify(success);
+                if (Active && success is not null) Notify(success);
             }
             else if (changesSavedRules) rulesReloadPending = true;
         }
         catch (OperationCanceledException) when (operation.IsCancellationRequested)
         {
-            if (Active && ticket == activation) rulesFailed = !rulesLoaded;
+            if (Active) rulesFailed = !rulesLoaded;
         }
         catch (Exception error)
         {
-            if (Active && ticket == activation)
+            if (Active)
             {
                 rulesFailed = !rulesLoaded;
                 Notify("规则操作失败：" + error.Message);
@@ -63,10 +60,9 @@ public partial class FilmSettingsView
         }
         finally
         {
-            ruleOperation = null; rulesBusy = false;
+            rulesBusy = false;
             RulesStateChanged();
         }
-        if (Active && ticket != activation) await ActivateCurrentGuardedAsync();
     }
 
     private FilmRuleSet ReadDraft() => new()
@@ -127,13 +123,13 @@ public partial class FilmSettingsView
     private Task SaveRuleChangeAsync(FilmSettingsRuleEditor editor, FilmSettingsRuleAction action, FilmSettingsRuleRow? row)
     {
         var draft = ReadDraft();
-        string pattern = editor.NewPatternText, replace = editor.NewReplaceText;
+        string pattern = editor.NewPatternText, replace = editor.NewReplaceText, flags = editor.NewFlagsText;
         string groupTag = editor.Tag as string ?? "";
         bool hasReplacement = editor.HasReplacement;
         int index = row is null ? -1 : editor.Rows.IndexOf(row);
         return RunRulesAsync(async token =>
         {
-            var next = FilmRuleEditorLogic.ApplyGroupEdit(draft, groupTag, action, index, hasReplacement, pattern, replace, rules);
+            var next = FilmRuleEditorLogic.ApplyGroupEdit(draft, groupTag, action, index, hasReplacement, pattern, replace, flags);
             var saved = await rules.SaveAsync(next, token);
             return () =>
             {

@@ -98,6 +98,7 @@
     if (typeof text !== 'string' || !text.trim()) return '';
     if (/(?:^|[^a-z0-9])(?:8k|4320p)(?=$|[^a-z0-9])/i.test(text)) return '8k';
     if (/(?:^|[^a-z0-9])(?:4k|2160p|uhd)(?=$|[^a-z0-9])/i.test(text)) return '4k';
+    if (/(?:^|[^a-z0-9])(?:2k|1440p|qhd)(?=$|[^a-z0-9])/i.test(text)) return '2k';
     if (/(?:^|[^a-z0-9])(?:1080[pi]|fhd)(?=$|[^a-z0-9])/i.test(text)) return '1080p';
     if (/(?:^|[^a-z0-9])720p(?=$|[^a-z0-9])/i.test(text)) return '720p';
     return '';
@@ -240,7 +241,7 @@
   function resultKind(record) {
     const value = record.kind ?? record.contentKind ?? record.media_type ?? record.tmdbType ?? record.target_type;
     if (value === 'movie' || value === 'tv') return value;
-    return ({ 电影: 'movie', 电视剧: 'tv', 剧集: 'tv' })[record.type_name];
+    return ({ 电视剧: 'tv', 剧集: 'tv' })[record.type_name];
   }
 
   function resultSeason(record, recognition) {

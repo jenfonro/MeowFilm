@@ -58,7 +58,7 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
     public ObservableCollection<NovelSearchCardItem> NovelCardItems { get; } = [];
     private int filmColumns = 1;
     private bool novelBooksDirty = true, novelStatesDirty = true;
-    internal ScrollViewer? FilmScroll => DesktopVisual.Descendant<ScrollViewer>(FilmItems);
+    internal ScrollViewer? FilmScroll => FilmItems.ScrollHost;
 
     internal SearchResultsView(SearchResultsPage page)
     {
@@ -107,7 +107,6 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
     internal void RestoreFilmScroll(double offset)
     {
         if (FilmScroll is not { } scroll || Math.Abs(scroll.VerticalOffset - offset) < .5) return;
-        FilmItems.UpdateLayout();
         scroll.ChangeView(null, offset, null, true);
     }
 
@@ -137,7 +136,6 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
 
         if (hadMetrics && scroll is { VerticalOffset: > 0 })
         {
-            FilmItems.UpdateLayout();
             double offset = atEnd ? scroll.ScrollableHeight : (anchor / columns + row - Math.Floor(row)) * height;
             scroll.ChangeView(null, offset, null, true);
         }

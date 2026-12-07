@@ -1,4 +1,3 @@
-using System.Collections.ObjectModel;
 using MeowFilm.Core.Debug;
 using MeowFilm.Desktop;
 using System.ComponentModel;
@@ -9,323 +8,110 @@ namespace MeowFilm.Capabilities;
 
 public partial class PanAccountsView : UserControl
 {
-    private readonly List<Control> mountedInputs = [];
     private PanAccounts? observed;
-    private bool attached, loginShowing, active;
-    private CancellationTokenSource? logoutCts;
-    private DesktopWindow? window;
-    private IDisposable? visibility;
-    private DispatcherTimer? polling;
-    private PanAccountRow? formRow;
-    private bool formQr;
-    private Button? loginAnchor;
+    private bool active, loginShowing;
+    private CancellationTokenSource? loginLifetime, logoutCts;
     private (PanAccountRow Row, long? Revision)? logout;
-    public ObservableCollection<PanCredentialField> CredentialFields { get; } = [];
     public PanAccounts? Accounts => DataContext as PanAccounts;
-    private bool Active => IsLoaded && DesktopVisual.IsVisible(this) && window?.WindowState != DesktopWindowState.Minimized;
+    private bool Active => active && IsLoaded && DesktopVisual.IsVisible(this);
 
     public PanAccountsView()
     {
         InitializeComponent();
-        ModalStash.Children.Clear();
-        Loaded += (_, _) => { Bindings.Update(); Attach(); };
+        Loaded += (_, _) => Attach();
         Unloaded += (_, _) => { if (!IsLoaded) Detach(); };
-        SizeChanged += (_, _) => SizePopup();
-        DataContextChanged += (_, _) =>
-        {
-            Bindings.Update();
-            if (ReferenceEquals(observed, Accounts)) return;
-            Detach();
-            if (IsLoaded) Attach();
-        };
+        DataContextChanged += (_, _) => { Bindings.Update(); if (IsLoaded) { Detach(); Attach(); } };
     }
-    private void Attach()
+    private async void Attach()
     {
-        if (attached && ReferenceEquals(observed, Accounts)) return;
-        if (observed is not null) observed.PropertyChanged -= OwnerChanged;
+        if (active && ReferenceEquals(observed, Accounts)) return;
+        active = true;
         observed = Accounts;
-        if (observed is not null) observed.PropertyChanged += OwnerChanged;
-        if (window is not null)
-        {
-            window.WindowStateChanged -= WindowChanged;
-            window.VisibilityChanged -= WindowChanged;
-        }
-        window = DesktopWindow.GetWindow(this);
-        if (window is not null)
-        {
-            window.WindowStateChanged += WindowChanged;
-            window.VisibilityChanged += WindowChanged;
-        }
-        visibility?.Dispose();
-        visibility = DesktopVisual.ObserveVisibility(this, visible => { _ = VisibilityChanged(); });
-        attached = true;
+        if (observed is null) return;
+        observed.PropertyChanged += OwnerChanged;
+        observed.NoticeRaised += Notify;
+        if (Active) await RunOwnerActionAsync(observed.ActivateAsync);
     }
     private void Detach()
     {
-        attached = false;
-        visibility?.Dispose(); visibility = null;
-        var old = observed;
-        observed = null;
         active = false;
-        if (old is not null) old.PropertyChanged -= OwnerChanged;
-        if (window is not null)
-        {
-            window.WindowStateChanged -= WindowChanged;
-            window.VisibilityChanged -= WindowChanged;
-        }
-        window = null;
-        StopPolling();
-        ClearInputs();
-        formRow = null; loginAnchor = null;
-        DesktopModalHost.CloseFor(this, LoginSurface);
-        RetireLogoutDialog();
-        if (old is not null) _ = RunOwnerActionAsync(old.DeactivateAsync);
+        loginLifetime?.Cancel(); RetireLogoutDialog();
+        if (observed is not { } old) return;
+        old.PropertyChanged -= OwnerChanged;
+        old.NoticeRaised -= Notify;
+        observed = null;
+        _ = RunOwnerActionAsync(old.DeactivateAsync);
     }
-    private async void WindowChanged(object? sender, EventArgs e) => await VisibilityChanged();
-    private async Task VisibilityChanged()
-    {
-        bool next = Active;
-        if (active == next) return;
-        active = next;
-        try
-        {
-            if (!active)
-            {
-                StopPolling();
-                ClearInputs(); loginAnchor = null;
-                DesktopModalHost.CloseFor(this, LoginSurface);
-                RetireLogoutDialog();
-                if (observed is { } old) await old.DeactivateAsync();
-            }
-            else if (observed is { } owner) await owner.ActivateAsync();
-        }
-        catch (OperationCanceledException) { }
-        catch (ObjectDisposedException) { }
-    }
+    private void Notify(string message) => NoticeOutlet.Post(this, message);
     private void OwnerChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (!ReferenceEquals(sender, observed)) return;
-        if (e.PropertyName == nameof(PanAccounts.Notice) && observed is { } accounts)
-            NoticeOutlet.Post(this, accounts.Notice, accounts);
-        if (logout is { } confirmation &&
-            (!confirmation.Row.CanLogout || confirmation.Row.Revision != confirmation.Revision))
-            RetireLogoutDialog();
-        if (e.PropertyName is null or "" or nameof(PanAccounts.LoginOpen) or nameof(PanAccounts.LoginRow) or nameof(PanAccounts.QrMode))
-            SyncLogin();
-    }
-    private void SyncLogin()
-    {
-        if (!Active || observed is not { LoginOpen: true } owner)
+        if (logout is { } confirmation && (!confirmation.Row.CanLogout || confirmation.Row.Revision != confirmation.Revision)) RetireLogoutDialog();
+        if (e.PropertyName == nameof(PanAccounts.LoginOpen))
         {
-            StopPolling();
-            if (formRow is not null || loginShowing) ClearInputs();
-            formRow = null;
-            if (loginShowing) DesktopModalHost.CloseFor(this, LoginSurface);
-            return;
+            if (observed?.LoginOpen == true) ShowLogin();
+            else loginLifetime?.Cancel();
         }
-        if (!ReferenceEquals(formRow, owner.LoginRow) || formQr != owner.QrMode)
-        {
-            ClearInputs(); CredentialFields.Clear(); mountedInputs.Clear();
-            formRow = owner.LoginRow; formQr = owner.QrMode;
-            if (!formQr && formRow is not null)
-                foreach (var field in formRow.CredentialFields)
-                    CredentialFields.Add(field);
-        }
-        QrPanel.Visibility = formQr ? Visibility.Visible : Visibility.Collapsed;
-        ManualPanel.Visibility = formQr ? Visibility.Collapsed : Visibility.Visible;
-        QrModeButton.IsChecked = formQr;
-        ManualModeButton.IsChecked = !formQr;
-        SizePopup();
-        ShowLogin();
-        if (formQr)
-        {
-            if (polling is not null) return;
-            polling = new DispatcherTimer() { Interval = TimeSpan.FromSeconds(2) };
-            polling.Tick += Poll;
-            polling.Start();
-        }
-        else StopPolling();
-    }
-    private void CredentialInput_Loaded(object sender, RoutedEventArgs e)
-    {
-        if (sender is not Control { Tag: PanCredentialField field } control) return;
-        bool activeControl = field.IsSecret ? control is PasswordBox : control is TextBox;
-        if (!activeControl) return;
-        if (control is PasswordBox secret) SyncSecretReveal(secret, reveal: false);
-        if (!mountedInputs.Contains(control)) mountedInputs.Add(control);
-        control.Unloaded -= CredentialInput_Unloaded;
-        control.Unloaded += CredentialInput_Unloaded;
-    }
-    private void RevealSecret_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is Button { Parent: Grid grid } && grid.Children.OfType<PasswordBox>().FirstOrDefault() is { } secret)
-            SyncSecretReveal(secret, secret.PasswordRevealMode != PasswordRevealMode.Visible);
-    }
-    private static void SyncSecretReveal(PasswordBox secret, bool reveal)
-    {
-        secret.PasswordRevealMode = reveal ? PasswordRevealMode.Visible : PasswordRevealMode.Hidden;
-        if (secret.Parent is Grid grid && grid.Children.OfType<Button>().FirstOrDefault() is { } toggle)
-        {
-            toggle.Content = reveal ? "\uE7B3" : "\uED1A";
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(toggle, reveal ? "隐藏密码" : "显示密码");
-        }
-    }
-    private void CredentialInput_Unloaded(object sender, RoutedEventArgs e)
-    {
-        if (sender is Control control && !control.IsLoaded)
-            mountedInputs.Remove(control);
     }
     private async Task RunOwnerActionAsync(Func<Task> action)
     {
         try { await action(); }
         catch (OperationCanceledException) { }
-        catch (ObjectDisposedException) { }
-        catch (Exception)
-        {
-            if (Active && (Accounts ?? observed) is { } owner) owner.Notify("网盘操作失败，请重试");
-        }
+        catch (Exception) { Notify("网盘操作失败，请重试"); }
     }
     private async void ShowLogin()
     {
-        if (loginShowing) return;
+        if (loginShowing || !Active || observed is not { LoginOpen: true } owner) return;
         loginShowing = true;
+        using var lifetime = new CancellationTokenSource();
+        loginLifetime = lifetime;
+        var content = new PanAccountLoginDialogView(owner);
         try
         {
-            await DesktopModalHost.ShowSurfaceAsync(this, LoginSurface, onOpened: () =>
+            await DesktopModalHost.ShowDialogAsync(this, new DesktopDialogRequest
             {
-                if (formQr) QrModeButton.Focus(FocusState.Programmatic);
-                else mountedInputs.FirstOrDefault()?.Focus(FocusState.Programmatic);
-            });
+                Title = owner.LoginTitle, Content = content, CloseButtonText = "关闭", MinWidth = 320, MaxWidth = 400
+            }, lifetime.Token);
         }
         catch (OperationCanceledException) { }
-        catch (Exception)
-        {
-            if (Active && (Accounts ?? observed) is { } owner) owner.Notify("网盘操作失败，请重试");
-        }
+        catch (Exception) { Notify("网盘操作失败，请重试"); }
         finally
         {
+            content.Detach();
+            await RunOwnerActionAsync(owner.CloseLoginAsync);
+            if (ReferenceEquals(loginLifetime, lifetime)) loginLifetime = null;
             loginShowing = false;
-            StopPolling(); ClearInputs(); formRow = null;
-            var anchor = loginAnchor; loginAnchor = null;
-            if (observed is { } owner) await RunOwnerActionAsync(owner.CloseLoginAsync);
-            if (!loginShowing && Active && anchor is { IsEnabled: true } && DesktopVisual.IsVisible(anchor)) anchor.Focus(FocusState.Programmatic);
         }
     }
-    private void RetireLogoutDialog()
-    {
-        logout = null;
-        var cts = logoutCts;
-        logoutCts = null;
-        if (cts is not null)
-        {
-            try { cts.Cancel(); }
-            catch (ObjectDisposedException) { }
-        }
-    }
+    private void RetireLogoutDialog() { logout = null; logoutCts?.Cancel(); logoutCts = null; }
     private async void ShowLogoutDialog(PanAccountRow row, long? revision)
     {
         if (logoutCts is not null) return;
-        var cts = new CancellationTokenSource();
-        logoutCts = cts;
-        logout = (row, revision);
-        var request = new DesktopDialogRequest
-        {
-            Title = "退出网盘账号",
-            Message = "退出此账号？",
-            PrimaryButtonText = "确定",
-            CloseButtonText = "取消",
-            DefaultButton = DesktopDialogDefaultButton.Close,
-            MinWidth = 240,
-            MaxWidth = 320
-        };
+        using var lifetime = new CancellationTokenSource();
+        logoutCts = lifetime; logout = (row, revision);
         try
         {
-            var result = await DesktopModalHost.ShowDialogAsync(this, request, cts.Token);
+            var result = await DesktopModalHost.ShowDialogAsync(this, new DesktopDialogRequest
+            {
+                Title = "退出网盘账号", Message = "退出此账号？", PrimaryButtonText = "确定", CloseButtonText = "取消"
+            }, lifetime.Token);
             if (result == DesktopDialogResult.Primary && Active && Accounts is { } owner && row.Revision == revision)
                 await RunOwnerActionAsync(() => owner.LogoutAsync(row));
         }
         catch (OperationCanceledException) { }
-        catch (Exception)
-        {
-            if (Active && (Accounts ?? observed) is { } owner) owner.Notify("网盘操作失败，请重试");
-        }
-        finally
-        {
-            if (ReferenceEquals(logoutCts, cts))
-            {
-                logoutCts = null;
-                logout = null;
-            }
-            cts.Dispose();
-        }
-    }
-    private void SizePopup()
-    {
-        LoginSurface.Width = Math.Min(360, Math.Max(0, ActualWidth - 32));
-        LoginSurface.MaxHeight = Math.Max(0, (window?.Root.ActualHeight ?? ActualHeight) - 64);
-    }
-    private void StopPolling()
-    {
-        if (polling is null) return;
-        polling.Stop(); polling.Tick -= Poll; polling = null;
-    }
-    private async void Poll(object? sender, object e)
-    {
-        if (!Active || !loginShowing || observed is not { QrMode: true } owner) return;
-        await RunOwnerActionAsync(owner.PollLoginAsync);
-    }
-    private void ClearInputs()
-    {
-        foreach (var input in mountedInputs)
-            if (input is PasswordBox secret) secret.Password = "";
-            else if (input is TextBox text) text.Text = "";
+        catch (Exception) { Notify("网盘操作失败，请重试"); }
+        finally { if (ReferenceEquals(logoutCts, lifetime)) { logoutCts = null; logout = null; } }
     }
     private async void Login_Click(object sender, RoutedEventArgs e)
-    {
-        if (loginShowing || logoutCts is not null || !Active || Accounts is not { } owner || sender is not Button { DataContext: PanAccountRow row } button) return;
-        loginAnchor = button;
-        await RunOwnerActionAsync(() => owner.OpenLoginAsync(row));
-    }
+    { if (Active && Accounts is { } owner && sender is Button { DataContext: PanAccountRow row }) await RunOwnerActionAsync(() => owner.OpenLoginAsync(row)); }
     private async void EditCredentials_Click(object sender, RoutedEventArgs e)
-    {
-        if (loginShowing || logoutCts is not null || !Active || Accounts is not { } owner || sender is not Button { DataContext: PanAccountRow row } button) return;
-        loginAnchor = button;
-        await RunOwnerActionAsync(() => owner.OpenCredentialsAsync(row));
-    }
+    { if (Active && Accounts is { } owner && sender is Button { DataContext: PanAccountRow row }) await RunOwnerActionAsync(() => owner.OpenCredentialsAsync(row)); }
+    private async void Refresh_Click(object sender, RoutedEventArgs e)
+    { if (Active && Accounts is { } owner && sender is Button { DataContext: PanAccountRow row }) await RunOwnerActionAsync(() => owner.RefreshAsync(row)); }
     private async void Reload_Click(object sender, RoutedEventArgs e)
-    {
-        if (Active && Accounts is { } owner) await RunOwnerActionAsync(owner.ReloadAsync);
-    }
-    private async void QrMode_Click(object sender, RoutedEventArgs e)
-    {
-        if (Active && Accounts is { } owner) await RunOwnerActionAsync(() => owner.SwitchMethodAsync(qr: true));
-    }
-    private async void ManualMode_Click(object sender, RoutedEventArgs e)
-    {
-        if (Active && Accounts is { } owner) await RunOwnerActionAsync(() => owner.SwitchMethodAsync(qr: false));
-    }
-    private async void RetryQr_Click(object sender, RoutedEventArgs e)
-    {
-        if (Active && Accounts is { } owner) await RunOwnerActionAsync(owner.RetryQrAsync);
-    }
-    private void CloseLogin_Click(object sender, RoutedEventArgs e) => DesktopModalHost.CloseFor(this, LoginSurface);
-    private async void Save_Click(object sender, RoutedEventArgs e)
-    {
-        if (!Active || Accounts is not { CanSave: true } owner) return;
-        var draft = new Dictionary<string, string>();
-        foreach (var input in mountedInputs)
-            if (input.Tag is PanCredentialField field)
-                draft[field.Id] = input is PasswordBox secret ? secret.Password : ((TextBox)input).Text;
-        var save = owner.SaveAsync(draft);
-        draft.Clear(); ClearInputs();
-        await RunOwnerActionAsync(() => save);
-    }
+    { if (Active && Accounts is { } owner) await RunOwnerActionAsync(owner.ReloadAsync); }
     private void Logout_Click(object sender, RoutedEventArgs e)
-    {
-        if (loginShowing || logoutCts is not null || !Active || Accounts is not { } owner || sender is not Button { DataContext: PanAccountRow row } ||
-            !owner.Rows.Contains(row) || !row.CanLogout) return;
-        ShowLogoutDialog(row, row.Revision);
-    }
+    { if (Active && sender is Button { DataContext: PanAccountRow row } && row.CanLogout) ShowLogoutDialog(row, row.Revision); }
 
     private PanAccountRow ResolveDebugRow(PanAccounts owner, string? platform)
     {
@@ -346,7 +132,7 @@ public partial class PanAccountsView : UserControl
             throw DebugApiException.InvalidState("Pan accounts owner is unavailable.");
         if (close)
         {
-            DesktopModalHost.CloseFor(this, LoginSurface);
+            loginLifetime?.Cancel();
             await owner.CloseLoginAsync();
             return new { executed = true, domain = "film", command = "account.login", closed = true, loginOpen = owner.LoginOpen };
         }
@@ -374,7 +160,7 @@ public partial class PanAccountsView : UserControl
         {
             throw DebugApiException.InvalidState($"Pan account '{row.Provider}' cannot start login (status: {row.Status ?? "unknown"}).");
         }
-        SyncLogin();
+        ShowLogin();
         return new
         {
             executed = true,
@@ -402,7 +188,7 @@ public partial class PanAccountsView : UserControl
             throw DebugApiException.InvalidState($"Pan account '{row.Provider}' cannot logout (status: {row.Status ?? "unknown"}).");
         if (loginShowing)
         {
-            DesktopModalHost.CloseFor(this, LoginSurface);
+            loginLifetime?.Cancel();
             await owner.CloseLoginAsync();
         }
         if (confirm)

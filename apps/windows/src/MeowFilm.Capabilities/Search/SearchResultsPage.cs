@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using Microsoft.UI.Xaml;
 using MeowFilm.Core.Debug;
 using MeowFilm.Desktop;
+using MeowFilm.Threading;
 
 namespace MeowFilm.Capabilities;
 
@@ -20,15 +21,18 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
     private bool raw, active;
     private FilmSearchSession? session;
     private double aggregateScroll, rawScroll, novelScroll;
-    private long submission;
+    private readonly OwnerDispatcher dispatcher;
+    private sealed record SearchPresentation(string Query, string Tab);
+    private SearchPresentation? presentation;
     private bool disposed;
     private CancellationTokenSource? novelPresentation;
     private readonly ObservableCollection<FilmSearchCardItem> emptyCards = [];
     private ObservableCollection<FilmSearchCardItem> shownCards;
     public IDebugModuleAdapter DebugAdapter => debugAdapter;
     internal bool FilmLoading => session?.Loading ?? false;
-    public SearchResultsPage(MusicCapability music, FilmCapability film, NovelCapability? novel = null)
+    public SearchResultsPage(OwnerDispatcher dispatcher, MusicCapability music, FilmCapability film, NovelCapability? novel = null)
     {
+        this.dispatcher = dispatcher;
         Music = music;
         shownCards = emptyCards;
         this.film = film;
@@ -129,12 +133,13 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
 
     public async Task ActivateAsync(CancellationToken cancellationToken = default)
     {
+        dispatcher.VerifyAccess();
         cancellationToken.ThrowIfCancellationRequested();
         ObjectDisposedException.ThrowIf(disposed, this);
         RetireNovel();
         active = true;
         SubscribeDomains();
-        long operation = ++submission;
+        var operation = presentation = new SearchPresentation(query, tab);
         if (tab is not ("film" or "novel") && query.Length > 0)
             await PresentMusicAsync(operation, query, tab, submit: false, cancellationToken);
         else if (tab == "film" && query.Length > 0) session = film.Search.Start(query, cancellationToken);
@@ -151,7 +156,7 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
         active = false;
         Changed(nameof(IsLoading));
         UnsubscribeDomains();
-        submission++;
+        presentation = null;
         Music.Search.Deactivate();
         _ = film.Search.StopAsync();
         RetireNovel();
@@ -163,7 +168,6 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
         ObjectDisposedException.ThrowIf(disposed, this);
         active = true;
         SubscribeDomains();
-        long operation = ++submission;
         query = query.Trim();
         ArgumentException.ThrowIfNullOrEmpty(query);
         if (target is not ("music" or "film" or "novel")) throw new ArgumentException("Unknown search target.", nameof(target));
@@ -180,12 +184,13 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
         }
         error = ""; Changed(nameof(Error));
         tab = target is "film" or "novel" ? target : "overview";
+        var operation = presentation = new SearchPresentation(query, tab);
         RefreshTabs();
         view.Present();
         if (target == "film") { session = film.Search.Start(query, token); PublishFilm(); }
         else
         {
-            await film.Search.StopAsync();
+            _ = film.Search.StopAsync();
             if (!IsCurrent(operation, token)) return;
             if (target == "novel") await PresentNovelAsync(operation, query, BeginNovel(token));
             else await PresentMusicAsync(operation, query, "overview", submit: true, token);
@@ -195,16 +200,16 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
     public async Task OpenTabAsync(string next)
     {
         if (!active || next == tab || !Tabs.Any(item => item.Id == next) || query.Length == 0) return;
-        long operation = ++submission;
         string word = query;
         var token = next == "novel" ? NovelNavigationToken?.Invoke() ?? default : NavigationToken?.Invoke() ?? default;
         RememberScroll();
         bool leavingFilm = tab == "film" && next != "film";
         RetireNovel();
         tab = next;
+        var operation = presentation = new SearchPresentation(word, next);
         RefreshTabs();
         error = ""; Changed(nameof(Error));
-        if (leavingFilm) await film.Search.StopAsync();
+        if (leavingFilm) _ = film.Search.StopAsync();
         if (!IsCurrent(operation, token)) return;
         try
         {
@@ -233,16 +238,16 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
         // Retire admission and in-flight pages, not the retained results or cursors.
         novel?.Search.Cancel();
     }
-    private bool IsCurrentNovel(long operation, string word, CancellationToken token) =>
+    private bool IsCurrentNovel(SearchPresentation? operation, string word, CancellationToken token) =>
         IsCurrent(operation, token) && tab == "novel" && query == word;
-    private async Task PresentNovelAsync(long operation, string word, CancellationToken token)
+    private async Task PresentNovelAsync(SearchPresentation? operation, string word, CancellationToken token)
     {
         if (novel is null) throw new InvalidOperationException("Novel search is not composed.");
         await novel.Sources.EnsureReadyAsync(token);
         if (!IsCurrentNovel(operation, word, token)) return;
         StartNovel(operation, word, token);
     }
-    private void StartNovel(long operation, string word, CancellationToken token)
+    private void StartNovel(SearchPresentation? operation, string word, CancellationToken token)
     {
         _ = Observe();
         async Task Observe()
@@ -260,7 +265,7 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
     internal async Task LoadMoreNovelAsync()
     {
         if (!active || tab != "novel" || novel is null || novelPresentation is null) return;
-        long operation = submission; string word = query; var token = novelPresentation.Token;
+        var operation = presentation; string word = query; var token = novelPresentation.Token;
         try { await novel.Search.LoadMoreAsync(token); }
         catch (OperationCanceledException) { }
         catch (Exception ex)
@@ -273,7 +278,7 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
     public async Task OpenNovelAsync(NovelBook book)
     {
         if (!active || tab != "novel" || novel is null || !novel.Search.Books.Contains(book) || NavigateToNovelAsync is null) return;
-        long operation = submission; string word = query;
+        var operation = presentation; string word = query;
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(NovelNavigationToken?.Invoke() ?? default,
             novelPresentation?.Token ?? default);
         try { await NavigateToNovelAsync(book, lifetime.Token); }
@@ -285,9 +290,9 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
             if (IsCurrentNovel(operation, word, lifetime.Token)) { error = "无法打开书籍"; Changed(nameof(Error)); }
         }
     }
-    private bool IsCurrent(long operation, CancellationToken token) =>
-        !disposed && active && operation == submission && !token.IsCancellationRequested;
-    private async Task PresentMusicAsync(long operation, string word, string next, bool submit, CancellationToken token)
+    private bool IsCurrent(SearchPresentation? operation, CancellationToken token) =>
+        !disposed && active && operation is not null && operation == presentation && !token.IsCancellationRequested;
+    private async Task PresentMusicAsync(SearchPresentation? operation, string word, string next, bool submit, CancellationToken token)
     {
         if (!IsCurrent(operation, token)) return;
         await Music.Search.BeginSearchAsync(word, next);
@@ -299,7 +304,7 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
     {
         if (!active || tab != "film" || item.SearchContext is null ||
             !Cards.Any(card => ReferenceEquals(card.SearchContext, item.SearchContext)) || NavigateToPlaybackAsync is null) return;
-        long operation = submission;
+        var operation = presentation;
         var token = NavigationToken?.Invoke() ?? default;
         try { await NavigateToPlaybackAsync(item, token); }
         catch (OperationCanceledException) { }
@@ -355,7 +360,6 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
         if (tab == "film") view.RestoreFilmScroll(raw ? rawScroll : aggregateScroll);
         else if (Math.Abs(view.NovelScroll.VerticalOffset - novelScroll) >= .5)
         {
-            view.NovelScroll.UpdateLayout();
             view.NovelScroll.ChangeView(null, novelScroll, null, true);
         }
     }

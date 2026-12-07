@@ -11,7 +11,7 @@ Node 侧桌面驱动使用 `node:sqlite` 双 worker；跨进程文件锁由独�
 
 Windows 平台表定义按数据库角色与域组织在 `packages/storage/schema/{data,cache}/`，由 `scripts/storage/generate-schema.py` 生成两份独立产物并嵌入 `MeowFilm.Platform.csproj`：
 
-- `packages/storage/generated/schema-data-windows.sql`（125 张 `STRICT` 表、56 个索引，嵌入逻辑名 `MeowFilm.Storage.data-schema.sql`）
+- `packages/storage/generated/schema-data-windows.sql`（121 张 `STRICT` 表、55 个索引，嵌入逻辑名 `MeowFilm.Storage.data-schema.sql`）
 - `packages/storage/generated/schema-cache-windows.sql`（28 张 `STRICT` 表、24 个索引，嵌入逻辑名 `MeowFilm.Storage.cache-schema.sql`）
 
 两份产物均不含任何 `ios_*` 表，同时由 Windows 聚合 Node runtime 以 `target: 'windows'` 校验同一对 schema identity。所有表均为手写强类型 `STRICT` 关系表，时间点列统一为 `INTEGER` UTC 毫秒（`*_at_ms`），零 `shape_mask`/`null_mask`/泛化内部扩展槽；仅对第三方来源/规则定义等真正动态结构使用纯强类型 `StorageValue` + `TypedValueNodes` 有界节点表。当前 schema identity／版本／hash 不匹配、损坏或孤立 journal 失败关闭，不执行升级或旧数据转换。
@@ -39,6 +39,8 @@ Windows 平台表定义按数据库角色与域组织在 `packages/storage/schem
 | 用户显式导入／导出 JSON 与第三方脚本 private volume | 外部文件 | 外部交换或脚本自有存储，不属于应用内部 JSON 持久化禁令 |
 
 原生 UI 可以直接写库，不依赖运行器在线。Node 登录／刷新网盘凭据等受信写入使用 provider revision CAS；设置成功通知只传块标识与可选细分目标，不带凭据或完整设置值。SQLite 串行化物理事务，纯整数 `owner_revisions` CAS 与具体行 revision 解决 stale-write；不以共享内存快照回写覆盖另一 writer。读写范围由受信 owner 契约限定，启动管道只传单行配置与就绪结果，不提供 SQLite 表级安全 ACL。
+
+猫源配置 `cat_scripts` 位于 `data/runtime/12_cat_runtime.sql`，与只含运行器安装事实的 `cat_installations` 按安装身份关联；客户端只读运行器状态目录，不持久复制安装或站点镜像。视频源设置与检测保存在 `film_video_*`，删除意图保存在 `film_source_deletions`。原生影视收藏 owner 为 `film.library`，`film_favorites.target_id` 以 `work:` 作品身份为主键，可选 `site_*` 列保留准确站点引用。历史、人工匹配、屏蔽与点映选择的 `target_id` 同样由 `20_film_playback.sql` 的 `work:` `CHECK` 约束，详见[共享存储契约](../common/settings-storage.md#共享设置直读与变更通知)。
 
 凭据字段与所属业务行同库同事务、纯明文保存。不使用 DPAPI、Keychain、数据库加密、应用层字段加密、密钥文件或额外解锁口令。保留用户私有目录隔离、owner 授权、撤销、HTTPS、错误封闭与日志脱敏。
 

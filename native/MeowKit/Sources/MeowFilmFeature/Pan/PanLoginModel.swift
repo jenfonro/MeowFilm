@@ -7,21 +7,29 @@ public enum PanLoginMethod: Sendable, Hashable { case qr, manual }
 
 @MainActor
 public final class PanLoginModel: ObservableObject {
+    public struct State: Equatable {
+        public var method: PanLoginMethod
+        public var challenge: PanLoginChallenge?
+        public var progress: PanLoginProgress?
+        public var busy = false
+        public var confirmed = false
+        public var saved = false
+    }
     public let provider: PanProvider
-    @Published public private(set) var method: PanLoginMethod
+    @Published public private(set) var state: State
     @Published public var draft: [String: String] = [:]
-    @Published public private(set) var challenge: PanLoginChallenge?
-    @Published public private(set) var progress: PanLoginProgress?
-    @Published public private(set) var busy = false
-    @Published public private(set) var confirmed = false
-    @Published public private(set) var saved = false
-    public var completed: Bool { confirmed || saved }
     @Published private(set) var notice: PanAccountNotice?
+    public var method: PanLoginMethod { state.method }
+    public var challenge: PanLoginChallenge? { state.challenge }
+    public var progress: PanLoginProgress? { state.progress }
+    public var busy: Bool { state.busy }
+    public var confirmed: Bool { state.confirmed }
+    public var saved: Bool { state.saved }
+    public var completed: Bool { confirmed || saved }
     public var validateChallenge: (PanLoginChallenge.Payload) throws -> Void = { _ in }
     private let service: PanAccountService
     private let operations: PanAccountOperations
     private let update: (PanAccount) -> Void
-    private var generation = UUID()
     private var visible = false
     private var closed = false
     private var starting: Task<Void, Never>?
@@ -30,12 +38,12 @@ public final class PanLoginModel: ObservableObject {
     private(set) var closing: Task<Void, Never>?
 
     init(provider: PanProvider, service: PanAccountService, operations: PanAccountOperations,
-         update: @escaping (PanAccount) -> Void) {
-        self.provider = provider; self.service = service; self.operations = operations
-        self.update = update
-        method = provider.login ? .qr : .manual
+         manual: Bool = false, update: @escaping (PanAccount) -> Void) {
+        self.provider = provider; self.service = service; self.operations = operations; self.update = update
+        state = State(method: manual || !provider.login ? .manual : .qr)
     }
     public var canRetry: Bool { method == .qr && !busy && !completed && (progress == .expired || progress == .cancelled || notice != nil) }
+    private var acceptsQR: Bool { !closed && visible && method == .qr && !completed }
 
     public func setVisible(_ value: Bool) {
         guard !closed else { return }
@@ -47,33 +55,30 @@ public final class PanLoginModel: ObservableObject {
     public func selectMethod(_ value: PanLoginMethod) {
         guard !closed, !completed, !busy || method == .qr, value != method,
               value == .manual || provider.login else { return }
-        stopQR(); method = value; notice = nil; progress = nil; draft.removeAll()
+        stopQR(); state.method = value; notice = nil; state.progress = nil; draft.removeAll()
         if visible, method == .qr { start() }
     }
     @discardableResult
     public func retry() -> Task<Void, Never>? {
-        guard visible, !closed, method == .qr, !completed else { return nil }
+        guard acceptsQR else { return nil }
         stopQR(); return start()
     }
     @discardableResult
     public func start() -> Task<Void, Never>? {
-        guard visible, !closed, method == .qr, !completed, starting == nil, polling == nil else { return starting }
-        notice = nil; busy = true; progress = nil
-        let ticket = UUID(); generation = ticket
+        guard acceptsQR, starting == nil, polling == nil else { return starting }
+        notice = nil; state.busy = true; state.progress = nil
         let provider = provider.id
-        // The shared drain includes a retired start's receipt AND exact cancel.
-        // A successor must not reach runtime first and be revoked by this start.
         let receipt = operations.perform(provider) { [weak self, service] in
-            guard self?.isCurrent(ticket) == true else { return }
+            guard let self else { return }
+            defer { self.starting = nil }
+            guard self.acceptsQR else { return }
             do {
                 let challenge = try await service.start(provider)
-                guard let self, isCurrent(ticket) else {
-                    do { try await service.cancel(challenge.sessionID) }
-                    catch { DebugRuntime.logError(.storage, sub: "pan.login", event: "stale-start.cancel.error", error: error) }
+                guard self.acceptsQR else {
+                    try await service.cancel(challenge.sessionID)
                     return
                 }
-                starting = nil
-                do { try validateChallenge(challenge.payload) }
+                do { try self.validateChallenge(challenge.payload) }
                 catch {
                     do { try await service.cancel(challenge.sessionID) }
                     catch let cancelError {
@@ -81,13 +86,13 @@ public final class PanLoginModel: ObservableObject {
                     }
                     throw error
                 }
-                self.challenge = challenge; progress = .pending; busy = false
-                beginPolling(challenge, ticket: ticket)
+                self.state.challenge = challenge; self.state.progress = .pending; self.state.busy = false
+                self.beginPolling(challenge)
             } catch {
-                guard let self, isCurrent(ticket) else { return }
-                starting = nil; busy = false
-                if panCancelled(error) { progress = .cancelled }
-                else { notice = PanAccountNotice(error) }
+                guard self.acceptsQR else { return }
+                self.state.busy = false
+                if panCancelled(error) { self.state.progress = .cancelled }
+                else { self.notice = PanAccountNotice(error) }
             }
         }
         let task = Task { _ = await receipt.result }
@@ -97,21 +102,20 @@ public final class PanLoginModel: ObservableObject {
 
     public func save() {
         guard visible, !closed, method == .manual, !busy, !completed, saving == nil else { return }
-        notice = nil; generation = UUID(); busy = true
-        let ticket = generation
+        notice = nil; state.busy = true
         let credentials: RuntimeValue
         do { credentials = try provider.credentials(from: draft) }
-        catch { busy = false; notice = PanAccountNotice(error); return }
+        catch { state.busy = false; notice = PanAccountNotice(error); return }
         let receipt = operations.performLocal(provider.id) { [weak self, service, provider] in
-            guard self?.isCurrent(ticket) == true else { return }
             do {
                 let account = try await service.replace(provider.id, credentials: credentials)
-                guard let self, isCurrent(ticket) else { return }
-                saving = nil; update(account); saved = true; draft.removeAll(); busy = false
+                guard let self else { return }
+                self.saving = nil; self.update(account); self.state.saved = true
+                self.draft.removeAll(); self.state.busy = false
             } catch {
-                guard let self, isCurrent(ticket) else { return }
-                saving = nil; busy = false
-                if !panCancelled(error) { notice = PanAccountNotice(error) }
+                guard let self else { return }
+                self.saving = nil; self.state.busy = false
+                if !panCancelled(error) { self.notice = PanAccountNotice(error) }
             }
         }
         saving = Task { _ = await receipt.result }
@@ -119,63 +123,55 @@ public final class PanLoginModel: ObservableObject {
 
     public func close() {
         guard !closed else { return }
-        closed = true; visible = false; saving?.cancel(); saving = nil; stopQR()
-        draft.removeAll(); busy = false
+        closed = true; visible = false; stopQR(); draft.removeAll()
     }
 
-    private func beginPolling(_ challenge: PanLoginChallenge, ticket: UUID) {
+    private func beginPolling(_ challenge: PanLoginChallenge) {
         polling = Task { [weak self, service] in
             do {
                 while !Task.isCancelled {
-                    guard self?.isCurrent(ticket) == true else { return }
+                    guard let self, self.acceptsQR, self.challenge?.sessionID == challenge.sessionID else { return }
                     if Date() >= challenge.expiresAt {
-                        self?.expire(challenge, ticket: ticket); return
+                        self.state.challenge = nil; self.polling = nil; self.state.progress = .expired
+                        self.cancel(challenge.sessionID); return
                     }
                     let receipt = try await service.poll(challenge.sessionID, provider: challenge.provider)
-                    guard let self, isCurrent(ticket), !Task.isCancelled else { return }
-                    progress = receipt.progress
+                    guard self.acceptsQR, self.challenge?.sessionID == challenge.sessionID else { return }
+                    self.state.progress = receipt.progress
                     switch receipt.progress {
                     case .confirmed:
                         guard let account = receipt.account else { throw PanAccountError.unconfirmed }
-                        update(account); complete(); polling = nil; return
+                        self.update(account); self.state.confirmed = true; self.state.challenge = nil
+                        self.state.busy = false; self.draft.removeAll(); self.polling = nil; return
                     case .expired, .cancelled:
-                        self.challenge = nil; polling = nil
-                        cancel(challenge.sessionID); return
+                        self.state.challenge = nil; self.polling = nil; self.cancel(challenge.sessionID); return
                     case .pending, .scanned: break
                     }
                     try await Task.sleep(for: .seconds(2))
                 }
             } catch {
-                guard let self, isCurrent(ticket), !Task.isCancelled else { return }
-                polling = nil; self.challenge = nil
-                cancel(challenge.sessionID)
-                if error as? RuntimeHTTPError == .remote("LOGIN_EXPIRED") { progress = .expired }
-                else if panCancelled(error) { progress = .cancelled }
-                else { notice = PanAccountNotice(error) }
+                guard let self, self.acceptsQR, self.challenge?.sessionID == challenge.sessionID else { return }
+                self.polling = nil; self.state.challenge = nil; self.cancel(challenge.sessionID)
+                if error as? RuntimeHTTPError == .remote("LOGIN_EXPIRED") { self.state.progress = .expired }
+                else if panCancelled(error) { self.state.progress = .cancelled }
+                else { self.notice = PanAccountNotice(error) }
             }
         }
     }
-    private func complete() {
-        confirmed = true; progress = .confirmed; challenge = nil; busy = false; draft.removeAll()
-    }
-    private func expire(_ challenge: PanLoginChallenge, ticket: UUID) {
-        guard isCurrent(ticket) else { return }
-        self.challenge = nil; polling = nil; progress = .expired; cancel(challenge.sessionID)
-    }
-    private func isCurrent(_ ticket: UUID) -> Bool { !closed && generation == ticket }
     private func stopQR() {
-        generation = UUID(); starting = nil; polling?.cancel(); polling = nil
-        if let challenge, !confirmed { cancel(challenge.sessionID) }
-        challenge = nil
+        let runningPoll = polling
+        runningPoll?.cancel(); polling = nil
+        if let challenge, !confirmed { cancel(challenge.sessionID, after: runningPoll) }
+        state.challenge = nil
         closing = operations.drain(provider.id)
-        busy = false
+        state.busy = false
     }
-    private func cancel(_ id: String) {
-        let ticket = generation
+    private func cancel(_ id: String, after poll: Task<Void, Never>? = nil) {
         _ = operations.perform(provider.id) { [weak self, service] in
+            await poll?.value
             do { try await service.cancel(id) }
-            catch { if let self, isCurrent(ticket), !panCancelled(error) { notice = PanAccountNotice(error) } }
+            catch { if let self, !self.closed, !panCancelled(error) { self.notice = PanAccountNotice(error) } }
         }
     }
-    deinit { saving?.cancel(); polling?.cancel() }
+    deinit { polling?.cancel() }
 }

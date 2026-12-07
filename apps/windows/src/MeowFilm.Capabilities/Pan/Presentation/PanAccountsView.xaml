@@ -13,35 +13,34 @@
   <ScrollViewer x:Name="TableScroll" Grid.Row="1" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto"
                 Style="{StaticResource MeowFilm.SettingsScrollViewer}"
                 AutomationProperties.Name="网盘账号表">
-   <Grid x:Name="AccountTable" MinWidth="448" HorizontalAlignment="Stretch" VerticalAlignment="Top">
+   <Grid x:Name="AccountTable" MinWidth="544" HorizontalAlignment="Stretch" VerticalAlignment="Top">
     <Grid.RowDefinitions><RowDefinition Height="30"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
     <Grid x:Name="AccountTableHeader" Margin="7,0">
-     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="96"/><ColumnDefinition Width="192"/></Grid.ColumnDefinitions>
-     <TextBlock Text="平台" Style="{StaticResource Account.Header}"/>
-     <TextBlock Grid.Column="1" Text="状态" Style="{StaticResource Account.Header}"/>
-     <TextBlock Grid.Column="2" Text="操作" Style="{StaticResource Account.Header}" HorizontalAlignment="Center"/>
+     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="96"/><ColumnDefinition Width="288"/></Grid.ColumnDefinitions>
+     <TextBlock Text="平台" Style="{StaticResource Settings.TableHeader}"/>
+     <TextBlock Grid.Column="1" Text="状态" Style="{StaticResource Settings.TableHeader}"/>
+     <TextBlock Grid.Column="2" Text="操作" Style="{StaticResource Settings.TableHeader}" HorizontalAlignment="Center"/>
     </Grid>
     <Border Grid.Row="1" Style="{StaticResource Settings.ListSurface}">
      <ItemsControl x:Name="AccountRows" ItemsSource="{x:Bind Accounts.Rows, Mode=OneWay}">
       <ItemsControl.ItemTemplate><DataTemplate x:DataType="local:PanAccountRow">
-       <Border Style="{StaticResource Account.Row}">
+       <Border Style="{StaticResource Settings.TableRow}">
         <Grid x:Name="AccountCells">
-         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="96"/><ColumnDefinition Width="192"/></Grid.ColumnDefinitions>
+         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="96"/><ColumnDefinition Width="288"/></Grid.ColumnDefinitions>
          <TextBlock Text="{x:Bind Name}" Style="{StaticResource Settings.Text}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
          <Grid Grid.Column="1">
           <TextBlock Text="{x:Bind StatusText, Mode=OneWay}" Style="{StaticResource Settings.Subtitle}" VerticalAlignment="Center"
                      Visibility="{x:Bind HasSnapshot, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}"/>
-          <ProgressBar Height="3" Width="48" IsIndeterminate="True" HorizontalAlignment="Left"
-                       Visibility="{x:Bind IsBusy, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}"
-                       VerticalAlignment="Bottom" Margin="0,0,0,14" AutomationProperties.Name="{x:Bind Name, Converter={StaticResource Account.AccessibleName}, ConverterParameter=正在处理}"/>
+          <ProgressRing Style="{StaticResource MeowFilm.LoadingRing}" IsActive="{x:Bind IsBusy, Mode=OneWay}" Width="16" Height="16" HorizontalAlignment="Left" VerticalAlignment="Bottom" />
          </Grid>
          <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
           <Button Content="{x:Bind LoginText, Mode=OneWay}" Click="Login_Click" Style="{StaticResource Settings.PrimaryButton}" Visibility="{x:Bind ShowLogin, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}"
-                  IsEnabled="{x:Bind CanLogin, Mode=OneWay}" AutomationProperties.Name="{x:Bind Name, Converter={StaticResource Account.AccessibleName}, ConverterParameter=登录}"/>
-          <Button Content="编辑" Click="EditCredentials_Click" Style="{StaticResource Settings.QuietButton}" Visibility="{x:Bind ShowEdit, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" IsEnabled="{x:Bind CanEdit, Mode=OneWay}"
-                  AutomationProperties.Name="{x:Bind Name, Converter={StaticResource Account.AccessibleName}, ConverterParameter=编辑凭据}"/>
+                  IsEnabled="{x:Bind CanLogin, Mode=OneWay}" AutomationProperties.Name="{x:Bind Name, Converter={StaticResource Settings.SuffixName}, ConverterParameter=登录}"/>
+          <Button Content="更换凭据" Click="EditCredentials_Click" Style="{StaticResource Settings.QuietButton}" Visibility="{x:Bind ShowEdit, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" IsEnabled="{x:Bind CanEdit, Mode=OneWay}"
+                  AutomationProperties.Name="{x:Bind Name, Converter={StaticResource Settings.SuffixName}, ConverterParameter=编辑凭据}"/>
+          <Button Content="刷新" Click="Refresh_Click" Style="{StaticResource Settings.QuietButton}" Visibility="{x:Bind ShowRefresh, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" IsEnabled="{x:Bind CanRefresh, Mode=OneWay}" />
           <Button Content="退出登录" Click="Logout_Click" Style="{StaticResource Settings.QuietButton}" Visibility="{x:Bind ShowLogout, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" Margin="8,0,0,0" IsEnabled="{x:Bind CanLogout, Mode=OneWay}"
-                  AutomationProperties.Name="{x:Bind Name, Converter={StaticResource Account.AccessibleName}, ConverterParameter=退出登录}"/>
+                  AutomationProperties.Name="{x:Bind Name, Converter={StaticResource Settings.SuffixName}, ConverterParameter=退出登录}"/>
          </StackPanel>
         </Grid>
        </Border>
@@ -50,65 +49,5 @@
     </Border>
    </Grid>
   </ScrollViewer>
-  <Grid x:Name="ModalStash" Visibility="Collapsed">
-   <local:AccountLoginSurface x:Name="LoginSurface" Title="{x:Bind Accounts.LoginTitle, Mode=OneWay}"
-          Style="{StaticResource Account.LoginSurface}" CloseRequested="CloseLogin_Click">
-    <StackPanel>
-     <Border x:Name="MethodBar" Background="{ThemeResource Settings.Brush.Active}" CornerRadius="6" Padding="2" Margin="0,0,0,16"
-             Visibility="{x:Bind Accounts.LoginRow.SupportsQr, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}">
-      <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
-       <RadioButton x:Name="QrModeButton" GroupName="PanLoginMode" Content="二维码登录" Style="{StaticResource Login.Segment}" Click="QrMode_Click"
-               IsEnabled="{x:Bind Accounts.CanChangeMethod, Mode=OneWay, FallbackValue=False}"/>
-       <RadioButton Grid.Column="1" x:Name="ManualModeButton" GroupName="PanLoginMode" Content="手动填写 Cookie" Style="{StaticResource Login.Segment}" Click="ManualMode_Click"
-               IsEnabled="{x:Bind Accounts.CanChangeMethod, Mode=OneWay, FallbackValue=False}"/>
-      </Grid>
-     </Border>
-     <StackPanel x:Name="QrPanel" HorizontalAlignment="Center">
-      <Border Style="{StaticResource Account.QrFrame}">
-       <Grid>
-        <Image Source="{x:Bind Accounts.QrImage, Mode=OneWay}" Stretch="Uniform"
-               AutomationProperties.Name="{x:Bind Accounts.QrAccessibleName, Mode=OneWay}"/>
-        <ProgressBar Height="3" IsIndeterminate="True" VerticalAlignment="Center"
-                     Visibility="{x:Bind Accounts.LoginBusy, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}"/>
-       </Grid>
-      </Border>
-      <Button Content="刷新二维码" Click="RetryQr_Click" Style="{StaticResource Settings.QuietButton}"
-              IsEnabled="{x:Bind Accounts.CanRetryQr, Mode=OneWay, FallbackValue=False}" HorizontalAlignment="Center" Margin="0,14,0,0"/>
-      <TextBlock Text="{x:Bind Accounts.LoginStatus, Mode=OneWay}" Style="{StaticResource Settings.Subtitle}"
-                 HorizontalAlignment="Center" Margin="0,8,0,0" AutomationProperties.LiveSetting="Polite"/>
-     </StackPanel>
-     <StackPanel x:Name="ManualPanel" Visibility="Collapsed">
-      <ContentControl IsEnabled="{x:Bind Accounts.CanSave, Mode=OneWay, FallbackValue=False}"
-                      IsTabStop="False" HorizontalContentAlignment="Stretch">
-       <ItemsControl x:Name="CredentialInputs" ItemsSource="{x:Bind CredentialFields}" IsTabStop="False">
-        <ItemsControl.ItemTemplate><DataTemplate x:DataType="local:PanCredentialField">
-         <StackPanel>
-          <TextBlock Text="{x:Bind Label}" Margin="0,0,0,8" Style="{StaticResource Settings.Text}"/>
-          <Border Margin="0,0,0,14" Height="40" CornerRadius="10" Background="{ThemeResource MeowFilm.Brush.InputSurface}"
-                  BorderBrush="{ThemeResource MeowFilm.Brush.Border}" BorderThickness="1"
-                  Visibility="{x:Bind IsSecret, Converter={StaticResource MeowFilm.Visible}}">
-           <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-            <PasswordBox Style="{StaticResource Account.Password}" Tag="{x:Bind}"
-                         AutomationProperties.Name="{x:Bind Label}" Loaded="CredentialInput_Loaded"/>
-            <Button Grid.Column="1" Style="{StaticResource MeowFilm.IconButton}" Width="28" Height="28" MinWidth="28" MinHeight="28"
-                    Margin="0,0,5,0" FontSize="14" Foreground="{ThemeResource MeowFilm.Brush.Muted}" Content="&#xED1A;"
-                    Click="RevealSecret_Click" AutomationProperties.Name="显示密码"/>
-           </Grid>
-          </Border>
-          <TextBox Style="{StaticResource Settings.TextBox}" Margin="0,0,0,14" Tag="{x:Bind}"
-                   Visibility="{x:Bind IsSecret, Converter={StaticResource MeowFilm.Visible}, ConverterParameter=Not}"
-                   AutomationProperties.Name="{x:Bind Label}" Loaded="CredentialInput_Loaded"/>
-         </StackPanel>
-        </DataTemplate></ItemsControl.ItemTemplate>
-       </ItemsControl>
-      </ContentControl>
-      <Button x:Name="SaveCredentials" Content="保存" Style="{StaticResource Settings.PrimaryButton}" Click="Save_Click"
-              IsEnabled="{x:Bind Accounts.CanSave, Mode=OneWay, FallbackValue=False}" HorizontalAlignment="Right" Margin="0,4,0,0" AutomationProperties.Name="保存网盘凭据"/>
-      <ProgressBar Height="3" IsIndeterminate="True" Margin="0,12,0,0"
-                   Visibility="{x:Bind Accounts.LoginBusy, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}"/>
-     </StackPanel>
-    </StackPanel>
-   </local:AccountLoginSurface>
-  </Grid>
  </Grid>
 </UserControl>

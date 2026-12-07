@@ -10,6 +10,7 @@ public sealed partial class FilmCapability
     {
         if (!ReferenceEquals(ActiveData, selected))
         {
+            RetireDataRequest();
             ActiveData = selected;
             Changed(nameof(ActiveData));
             Changed(nameof(BrowseActiveData));
@@ -28,8 +29,6 @@ public sealed partial class FilmCapability
         if (route is not (HomeRoute or DataRoute or PlaybackRoute))
             throw new ArgumentException("Unknown film route.", nameof(route));
 
-        long generation = ++navigationGeneration;
-        RetireRequests();
         this.route = route;
         Changed(nameof(IsHome));
         Changed(nameof(IsData));
@@ -45,6 +44,7 @@ public sealed partial class FilmCapability
         }
         await filmPlayback.LeaveAsync(retainedOwner: filmPlayback.CanRetainMedia);
         HistoryInvalidated?.Invoke(this, EventArgs.Empty);
+        if (this.route != route || stopping || disposed) return;
         if (route == DataRoute)
         {
             if (ActiveData.CanSeedFromHome)
@@ -52,14 +52,14 @@ public sealed partial class FilmCapability
                 var home = Sections.Single(section => section.Key == ActiveData.Key);
                 ActiveData.Seed(home.Items);
             }
-            await StartDataLoad(ActiveData, generation, DataPageSize, cancellationToken, replace: true);
+            if (dataRequest is null && ActiveData.State != CatalogSectionState.Ready) await StartDataLoad(ActiveData, DataPageSize, cancellationToken, replace: true);
             cancellationToken.ThrowIfCancellationRequested();
             return;
         }
 
-        var targets = Sections.Where(section => !requests.ContainsKey(section)).ToArray();
+        var targets = Sections.Where(section => section.State != CatalogSectionState.Ready && !requests.ContainsKey(section)).ToArray();
         await Task.WhenAll(targets.Select(section =>
-            StartSectionLoad(section, generation, cancellationToken)));
+            StartSectionLoad(section, cancellationToken)));
         cancellationToken.ThrowIfCancellationRequested();
     }
 
@@ -87,18 +87,13 @@ public sealed partial class FilmCapability
         await NavigateAsync(location, token);
     }
 
-    internal void SuspendPresentation(bool hiddenToTray = false)
+    internal void SuspendPresentation()
     {
-        navigationGeneration++;
-        RetireRequests();
-        if (hiddenToTray && filmPlayback is { HasOutput: false } owner)
-            ObservePresentationLeave(owner.LeaveAsync(owner.CanRetainMedia));
+        ObservePresentationLeave(filmPlayback.LeaveAsync(filmPlayback.CanRetainMedia));
     }
 
     public async Task LeaveNavigationAsync()
     {
-        navigationGeneration++;
-        RetireRequests();
         await filmPlayback.LeaveAsync(filmPlayback.CanRetainMedia);
         HistoryInvalidated?.Invoke(this, EventArgs.Empty);
     }
@@ -144,23 +139,23 @@ public sealed partial class FilmCapability
         if (stopping || disposed || dispatcher.IsClosing || !DesktopVisual.IsVisible(view) || !IsPlayback || Playback is null) return;
         if (filmPlayback.IsOpeningPage(Playback)) return;
         if (restoringPresentation is { IsCompleted: false }) return;
-        restoringPresentation = dispatcher.EnqueueAsync(async () =>
+        restoringPresentation = RestoreAsync();
+        ObservePresentationLeave(restoringPresentation, "播放资料恢复失败");
+
+        async Task RestoreAsync()
         {
             if (stopping || disposed || !DesktopVisual.IsVisible(view) || !IsPlayback || Playback is null) return;
             if (filmPlayback.IsOpeningPage(Playback)) return;
             if (filmPlayback.HasSession && filmPlayback.IsCurrentPage(Playback))
                 await filmPlayback.ResumePresentationAsync();
             else await OpenPageSessionAsync(Playback, lifetime.Token, restoreOnly: true);
-        }, DispatcherQueuePriority.Low);
-        ObservePresentationLeave(restoringPresentation, "播放资料恢复失败");
+        }
     }
 
     public Task PrepareRuntimeRecoveryAsync(CancellationToken cancellationToken) =>
         dispatcher.EnqueueAsync(async () =>
         {
             if (stopping || disposed) return;
-            navigationGeneration++;
-            RetireRequests();
             await Task.WhenAll(search.SuspendRuntimeAsync(), filmPlayback.CloseSessionAsync());
         }, DispatcherQueuePriority.Normal, cancellationToken);
 
@@ -183,9 +178,9 @@ public sealed partial class FilmCapability
         if (IsPlayback) ResumePresentation();
         else if (IsHome)
             await Task.WhenAll(Sections.Where(section => section.State is not CatalogSectionState.Ready)
-                .Select(section => StartSectionLoad(section, navigationGeneration, lifetime.Token)));
+                .Select(section => StartSectionLoad(section, lifetime.Token)));
         else if (IsData && ActiveData.State is not CatalogSectionState.Ready)
-            await StartDataLoad(ActiveData, navigationGeneration, NextDataLimit(ActiveData), lifetime.Token);
+            await StartDataLoad(ActiveData, NextDataLimit(ActiveData), lifetime.Token);
     }
 
     internal Task OpenDataAsync(FilmHomeSection? section = null)
@@ -227,13 +222,12 @@ public sealed partial class FilmCapability
         var entry = (item.Entry ?? item.SearchContext?.Entry)?.Own()
             ?? throw new ArgumentException("Missing film business identity.", nameof(item));
         entry.Validate();
-        navigationGeneration++;
         var context = item.SearchContext;
         var page = context is null ? null : playbackPages.Values.FirstOrDefault(candidate =>
             ReferenceEquals(candidate.SearchContext, context));
         if (page is null)
         {
-            page = new FilmPlaybackPage(item with { Entry = entry }, entry, filmPlayback, library, business);
+            page = new FilmPlaybackPage(item with { Entry = entry }, entry, filmPlayback, library, dispatcher, business);
             playbackPages.Add(page.NavigationIdentity, page);
         }
         else
@@ -288,21 +282,19 @@ public sealed partial class FilmCapability
     {
         if (item.Entry is not { } entry)
             throw new FilmPlaybackException("CAPABILITY_UNAVAILABLE");
-        long ticket = ++navigationGeneration;
         entry = entry.Own();
         entry.Validate();
-        var selected = new FilmPlaybackPage(item with { Entry = entry }, entry, filmPlayback, library, business);
+        var selected = new FilmPlaybackPage(item with { Entry = entry }, entry, filmPlayback, library, dispatcher, business);
         playbackPages.Add(selected.NavigationIdentity, selected);
         Playback = selected;
         ReleaseUnreachablePages();
         Changed(nameof(Playback)); Changed(nameof(HasPlayback));
         await OpenPageSessionAsync(selected, token);
-        return ticket == navigationGeneration && ReferenceEquals(Playback, selected) && !stopping && !disposed;
+        return ReferenceEquals(Playback, selected) && !stopping && !disposed;
     }
 
     private async Task OpenPageSessionAsync(FilmPlaybackPage page, CancellationToken token, bool restoreOnly = false)
     {
-        long ticket = navigationGeneration;
         if (!ReferenceEquals(Playback, page) || stopping || disposed) return;
         await filmPlayback.OpenAsync(page, new
         {
@@ -310,7 +302,7 @@ public sealed partial class FilmCapability
             entry = page.Entry.Wire(),
             searchReference = page.SearchContext?.Reference
         }, token);
-        if (ticket == navigationGeneration && ReferenceEquals(Playback, page) && !stopping && !disposed)
+        if (ReferenceEquals(Playback, page) && !stopping && !disposed)
             await page.LoadFavoriteAsync();
     }
 
@@ -360,8 +352,7 @@ public sealed partial class FilmCapability
         while (favoriteDirty && !stopping && !disposed)
         {
             favoriteDirty = false;
-            var items = await library.ReadAsync(lifetime.Token);
-            if (!stopping && !disposed) Playback?.RefreshFavorite(items);
+            if (Playback is { } page) await page.LoadFavoriteAsync();
         }
     }
 

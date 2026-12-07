@@ -370,7 +370,7 @@ public final class FilmSettingsRepository: @unchecked Sendable {
                     throw FilmSettingsStorageError.conflict
                 }
                 let next = try edit(before.value)
-                let effectiveBefore = before.value ?? FilmRuleSettings.record(from: FilmRuleSettings.initial)
+                let effectiveBefore = try before.value ?? FilmRuleSettings.record(from: FilmRuleSettings.defaults())
                 if effectiveBefore == next {
                     return ((effectiveBefore, before.revision), [])
                 }

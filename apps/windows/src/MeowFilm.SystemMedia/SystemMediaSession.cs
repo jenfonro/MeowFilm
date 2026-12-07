@@ -25,9 +25,9 @@ public sealed class SystemMediaSession : IAsyncDisposable
     public string? LastErrorCode { get; private set; }
 
     public SystemMediaSession(ISystemPlayback playback, WindowsSystemMediaBackend backend,
-        IEnumerable<SystemPlaybackOwner> owners, OwnerDispatcher? dispatcher = null, bool enabled = true)
+        IEnumerable<SystemPlaybackOwner> owners, OwnerDispatcher dispatcher, bool enabled = true)
     {
-        this.dispatcher = dispatcher ?? OwnerDispatcher.Current;
+        this.dispatcher = dispatcher;
         this.dispatcher.VerifyAccess();
         this.playback = playback ?? throw new ArgumentNullException(nameof(playback));
         this.backend = backend ?? throw new ArgumentNullException(nameof(backend));

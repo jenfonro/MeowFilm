@@ -22,7 +22,6 @@ public final class FilmLibrary: ObservableObject {
     @Published public private(set) var favoriteItems: [FilmItem] = []
     @Published public private(set) var loadError: FilmLibraryError?
     private var database: SQLiteDatabase?
-    private var changes: [FilmItemIdentity: UUID] = [:]
     private var closed = false
 
     public init() {}
@@ -60,6 +59,14 @@ public final class FilmLibrary: ObservableObject {
 
     public func contains(_ item: FilmItem) -> Bool { favorites.contains(item.identity) }
 
+    public func contains(targetID: String) async throws -> Bool {
+        guard !closed else { throw SQLiteStorageError.closed }
+        if let database {
+            return try await database.read { try FilmFavoriteRepository.contains(targetID: targetID, $0) }
+        }
+        return favoriteItems.contains { $0.targetID == targetID }
+    }
+
     @discardableResult
     public func toggle(_ item: FilmItem) async throws -> Bool {
         guard !closed else { throw SQLiteStorageError.closed }
@@ -68,37 +75,23 @@ public final class FilmLibrary: ObservableObject {
         guard let entry = item.entry, !entry.targetId.isEmpty, !entry.keyword.isEmpty else {
             throw FilmLibraryError.missingTarget
         }
-        let identity = item.identity, ticket = UUID()
+        let identity = item.identity
         let record = Self.makeRecord(item: item, entry: entry)
-        changes[identity] = ticket
         let added: Bool
-        let updatedRecords: [FilmFavoriteRecord]?
         if let database {
-            let txResult = try await database.transaction { db -> (Bool, [FilmFavoriteRecord]) in
-                let isAdded = try FilmFavoriteRepository.toggle(record, db)
-                let all = try FilmFavoriteRepository.load(db)
-                return (isAdded, all)
-            }
-            added = txResult.0
-            updatedRecords = txResult.1
+            added = try await database.transaction { db in try FilmFavoriteRepository.toggle(record, db) }
         } else {
             added = !favorites.contains(identity)
-            updatedRecords = nil
         }
-        if changes[identity] == ticket, !closed {
-            if let updatedRecords, let projected = try? Self.projectRecords(updatedRecords) {
-                favorites = projected.identities
-                favoriteItems = projected.items
-            } else if added {
+        if !closed {
+            if added {
                 favorites.insert(identity)
-                let projectedItem = Self.projectItem(record)
-                favoriteItems.removeAll { $0.identity == identity }
-                favoriteItems.insert(projectedItem, at: 0)
+                favoriteItems.removeAll { $0.targetID == entry.targetId }
+                favoriteItems.insert(Self.projectItem(record), at: 0)
             } else {
                 favorites.remove(identity)
-                favoriteItems.removeAll { $0.identity == identity }
+                favoriteItems.removeAll { $0.targetID == entry.targetId }
             }
-            changes[identity] = nil
         }
         return added
     }
@@ -129,7 +122,7 @@ public final class FilmLibrary: ObservableObject {
             FilmDoubanRef(kind: dk, id: did)
         } else { nil }
         let entry = FilmEntry(
-            targetId: rec.favoriteID,
+            targetId: rec.targetID,
             keyword: rec.keyword,
             title: rec.title,
             subtitle: rec.subtitle,
@@ -139,10 +132,11 @@ public final class FilmLibrary: ObservableObject {
             kind: rec.contentKind,
             year: rec.year,
             tmdb: tmdb,
-            douban: douban
+            douban: douban,
+            siteEntry: rec.siteEntry
         )
         let sourceID = tmdb != nil ? "tmdb" : douban != nil ? "douban" : "favorite"
-        let itemID = tmdb.map { String($0.id) } ?? douban?.id ?? rec.favoriteID
+        let itemID = tmdb.map { String($0.id) } ?? douban?.id ?? rec.targetID
         let posterURL = FilmPlaybackPresentation.artwork(.string(rec.poster))
         return FilmItem(
             sourceID: sourceID,
@@ -159,7 +153,7 @@ public final class FilmLibrary: ObservableObject {
 
     private static func makeRecord(item: FilmItem, entry: FilmEntry) -> FilmFavoriteRecord {
         FilmFavoriteRecord(
-            favoriteID: entry.targetId,
+            targetID: entry.targetId,
             keyword: entry.keyword,
             title: item.title.isEmpty ? entry.title : item.title,
             poster: item.posterURL?.absoluteString ?? entry.poster,
@@ -172,6 +166,7 @@ public final class FilmLibrary: ObservableObject {
             tmdbID: entry.tmdb?.id,
             doubanKind: entry.douban?.kind,
             doubanID: entry.douban?.id,
+            siteEntry: entry.siteEntry,
             addedAtMs: Int64((Date().timeIntervalSince1970 * 1000.0).rounded())
         )
     }

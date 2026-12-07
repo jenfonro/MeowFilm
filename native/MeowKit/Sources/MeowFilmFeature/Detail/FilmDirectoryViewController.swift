@@ -31,15 +31,8 @@ final class FilmDirectoryViewController: SettingsListViewController, FilmPlaybac
     override func viewDidLoad() {
         super.viewDidLoad()
         table.accessibilityIdentifier = "film.directory.list"
-        let directoryChanges = Publishers.MergeMany([
-            model.presentationStore.$snapshot.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            model.presentationStore.$presentation.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            model.presentationStore.$observationError.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            model.presentationStore.$actionError.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-        ]).eraseToAnyPublisher()
-        observe(directoryChanges, whenVisible: true) { [weak self] in
-            self?.update()
-        }
+        observeDistinct(model.presentationStore.$content.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.update() }
+        observeDistinct(model.presentationStore.$errors.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.update() }
         update()
     }
 

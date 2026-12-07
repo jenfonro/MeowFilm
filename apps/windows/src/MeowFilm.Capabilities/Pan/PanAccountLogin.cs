@@ -5,11 +5,10 @@ namespace MeowFilm.Capabilities;
 
 public sealed partial class PanAccounts
 {
-    private sealed class Login(PanAccountRow row, bool qr, long epoch, Task before)
+    private sealed class PanLoginSession(PanAccountRow row, bool qr, Task before)
     {
         internal readonly PanAccountRow Row = row;
         internal readonly bool Qr = qr;
-        internal readonly long Epoch = epoch, Generation = row.Generation;
         internal readonly Task Before = before;
         internal readonly CancellationTokenSource Cancellation = new();
         internal Task Start = Task.CompletedTask, Poll = Task.CompletedTask, Save = Task.CompletedTask;
@@ -19,7 +18,7 @@ public sealed partial class PanAccounts
         internal string Status = "";
         internal bool Busy, Confirmed, PollingStopped;
     }
-    private Login? login;
+    private PanLoginSession? login;
     private Task cleanup = Task.CompletedTask;
     public bool LoginOpen => login is not null;
     public PanAccountRow? LoginRow => login?.Row;
@@ -33,8 +32,8 @@ public sealed partial class PanAccounts
     public string LoginStatus => login?.Status ?? "";
     public string QrAccessibleName => LoginTitle + "登录二维码";
 
-    private bool Current(Login session) => active && !stopping && ReferenceEquals(login, session) &&
-        session.Epoch == epoch && session.Generation == session.Row.Generation && !session.Cancellation.IsCancellationRequested;
+    private bool Current(PanLoginSession session) => active && !stopping && ReferenceEquals(login, session) &&
+        !session.Cancellation.IsCancellationRequested;
     private void LoginChanged()
     {
         foreach (string name in new[] { nameof(LoginOpen), nameof(LoginRow), nameof(LoginTitle), nameof(QrMode),
@@ -64,7 +63,7 @@ public sealed partial class PanAccounts
     private Task SetLogin(PanAccountRow row, bool qr)
     {
         RetireLogin();
-        var session = new Login(row, qr, epoch, Task.WhenAll(cleanup, nativeWrites));
+        var session = new PanLoginSession(row, qr, Task.WhenAll(cleanup, nativeWrites));
         login = session;
         row.Editing = true; row.Changed();
         Notify("");
@@ -92,6 +91,7 @@ public sealed partial class PanAccounts
                 session.Image = PanQrImage.Create(challenge.GetProperty("type").GetString()!,
                     challenge.GetProperty("url").GetString()!);
                 session.Status = "等待扫码";
+                session.Poll = Track(PollSessionAsync(session));
             }
             catch (Exception error)
             {
@@ -105,16 +105,30 @@ public sealed partial class PanAccounts
         }
     }
 
+    private async Task PollSessionAsync(PanLoginSession session)
+    {
+        await Task.Yield();
+        try
+        {
+            while (Current(session) && session.Image is not null && !session.PollingStopped)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(2), session.Cancellation.Token);
+                if (Current(session)) await PollLoginAsync();
+            }
+        }
+        catch (OperationCanceledException) when (session.Cancellation.IsCancellationRequested) { }
+    }
+
     public Task PollLoginAsync()
     {
         if (login is not { Qr: true, Busy: false, Image: not null, SessionId: not null, PollingStopped: false } session ||
-            !Current(session) || !session.Poll.IsCompleted) return Task.CompletedTask;
+            !Current(session)) return Task.CompletedTask;
         if (session.ExpiresAt <= DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())
         {
             session.Image = null; session.Status = "二维码已过期"; LoginChanged();
             return Task.CompletedTask;
         }
-        return session.Poll = Track(Poll());
+        return Track(Poll());
 
         async Task Poll()
         {
@@ -213,10 +227,6 @@ public sealed partial class PanAccounts
         var before = cleanup;
         login = null;
         retired.Cancellation.Cancel();
-        retired.Row.Generation++;
-        var request = retired.Row.Request;
-        retired.Row.Request = null;
-        request?.Cancel();
         retired.Row.Editing = false; retired.Row.Changed();
         cleanup = Track(Cleanup());
         async Task Cleanup()

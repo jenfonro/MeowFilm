@@ -5,7 +5,7 @@ namespace MeowFilm.Capabilities;
 /// <summary>Native favorite rows anchored on canonical work identity. The runtime owns history, manual matches and blocks.</summary>
 public sealed class FilmLibrary(IStorageDatabase database) : IAsyncDisposable
 {
-    public const string StorageOwner = "film.library.v1";
+    public const string StorageOwner = "film.library";
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly object lifecycle = new();
     private readonly TaskCompletionSource drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -29,6 +29,14 @@ public sealed class FilmLibrary(IStorageDatabase database) : IAsyncDisposable
             catch (StorageException error) when (error.Error == StorageError.Corrupt) { throw Corrupt(); }
             finally { gate.Release(); }
         }
+        finally { Exit(); }
+    }
+
+    public async Task<bool> ContainsAsync(string targetId, CancellationToken token = default)
+    {
+        Enter();
+        try { return await database.ReadAsync(db => FilmFavoritesStore.Contains(db, targetId), token).ConfigureAwait(false); }
+        catch (StorageException error) when (error.Error == StorageError.Corrupt) { throw Corrupt(); }
         finally { Exit(); }
     }
 
@@ -62,7 +70,7 @@ public sealed class FilmLibrary(IStorageDatabase database) : IAsyncDisposable
         var tmdb = record.TmdbKind is not null && record.TmdbId is { } tid ? new FilmTmdbRef(record.TmdbKind, tid) : null;
         var douban = record.DoubanKind is not null && record.DoubanId is { } did ? new FilmDoubanRef(record.DoubanKind, did) : null;
         var entry = new FilmEntry(
-            record.FavoriteId,
+            record.TargetId,
             record.Keyword,
             record.Title,
             record.Subtitle,
@@ -74,9 +82,9 @@ public sealed class FilmLibrary(IStorageDatabase database) : IAsyncDisposable
             record.ContentKind,
             record.Year,
             Tmdb: tmdb,
-            Douban: douban);
+            Douban: douban, SiteEntry: record.SiteEntry);
 
-        return new FilmCardItem(record.FavoriteId, record.Title, record.Poster, record.Score)
+        return new FilmCardItem(record.TargetId, record.Title, record.Poster, record.Score)
         {
             TextBadge = record.TextBadge,
             Subtitle = record.Subtitle,
@@ -99,7 +107,7 @@ public sealed class FilmLibrary(IStorageDatabase database) : IAsyncDisposable
             entry.Tmdb?.Id,
             entry.Douban?.Kind,
             entry.Douban?.Id,
-            addedAtMs);
+            addedAtMs, entry.SiteEntry);
 
     private void Enter()
     {

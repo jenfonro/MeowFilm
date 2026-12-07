@@ -19,7 +19,7 @@ public sealed partial class MusicCapability : MusicStateObject, IDesktopModule, 
     IDesktopNavigationSource, IDesktopGeneralSettingsSource, IDesktopGlobalSurfaceSource, IDebugModuleAdapterSource,
     IMusicContentActions, IMusicVipActions
 {
-    private readonly OwnerDispatcher dispatcher = OwnerDispatcher.Current;
+    private readonly OwnerDispatcher dispatcher;
     private readonly GrantedMediaFiles localFiles;
     private readonly PlaybackCache.MusicAudioFileCache audioFiles;
     private readonly PlaybackCache.MusicChorusCache chorus;
@@ -34,8 +34,9 @@ public sealed partial class MusicCapability : MusicStateObject, IDesktopModule, 
     private Task? preparation, disposal;
     private bool stopping;
     public MusicCapability(IRuntimeClient runtime, IStorageDatabase dataStore, IStorageDatabase cacheStore,
-        NativeAudioPlayback audio, ArtworkService artwork, string playbackCacheRoot)
+        NativeAudioPlayback audio, ArtworkService artwork, string playbackCacheRoot, OwnerDispatcher dispatcher)
     {
+        this.dispatcher = dispatcher;
         Application = new(dataStore, cacheStore, runtime);
         ArtworkLoader = artwork; PlaybackDevice = audio;
         localFiles = new(dataStore, [".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".wma"]);
@@ -54,7 +55,7 @@ public sealed partial class MusicCapability : MusicStateObject, IDesktopModule, 
         Settings = new(Preferences, Exclusions, Application.Queue, Application.Songs, Application.Scripts,
             Playback.RevokeSourceAsync, () => ClearAllMusicCachesAsync(), official.CheckAsync);
         Accounts = new(Application.Accounts, Preferences, Application.LibrarySync,
-            Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread(), () => Presentation.Settings);
+            dispatcher.Queue, () => Presentation.Settings);
         Library = new(Application.Collections, Application.Songs, Application.History, Preferences, this, dispatcher);
         Home = new(Preferences, Application.Songs, homeSnapshots, Application.Catalog, Application.Accounts, this, dispatcher);
         Explore = new(Preferences, Application.Catalog, Application.Accounts, this, this, dispatcher);

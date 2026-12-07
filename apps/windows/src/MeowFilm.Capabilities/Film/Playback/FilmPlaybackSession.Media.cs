@@ -80,147 +80,108 @@ internal sealed partial class FilmPlaybackSession
         if (!IsCurrentPage(targetPage) || !HasSession || rpc is null || snapshot is null || connection is null)
             return Task.FromException(new FilmPlaybackException("STALE_SESSION"));
         SetExecutionError("");
-        intentGeneration++;
+        playbackRequest = null;
         pendingPublication?.Cancel();
         var request = new Dictionary<string, object?>(input, StringComparer.Ordinal);
         if (!request.ContainsKey("paused") && media.HasOutput) request["paused"] = media.IsPaused;
-        return Track(ResolveAndPlayAsync(targetPage, request, intentGeneration));
+        playbackRequest = request;
+        return Track(ResolveAndPlayAsync(targetPage, request, request));
     }
 
     private async Task ResolveAndPlayAsync(FilmPlaybackPage targetPage,
-        IReadOnlyDictionary<string, object?> request, long ticket)
+        IReadOnlyDictionary<string, object?> request, IReadOnlyDictionary<string, object?> requestIdentity)
     {
         var client = rpc ?? throw new FilmPlaybackException("STALE_SESSION");
         var capturedConnection = connection ?? throw new FilmPlaybackException("STALE_SESSION");
         var initialSnapshot = snapshot ?? throw new FilmPlaybackException("STALE_SESSION");
-        long generation = ownerGeneration;
+        var owner = sessionOwner;
         using var publication = CancellationTokenSource.CreateLinkedTokenSource(capturedConnection.Revoked);
         pendingPublication = publication;
         string requestId = Guid.NewGuid().ToString("N");
         processingId = requestId;
-        playbackCommands++;
-        if (playbackAdmission is null)
-            playbackAdmission = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        bool entered = false;
-        Input? preparing = null;
         try
         {
-            await nativeWork.WaitAsync(publication.Token);
-            entered = true;
-            if (generation != ownerGeneration || ticket != intentGeneration || !IsCurrentPage(targetPage))
-                throw new OperationCanceledException(publication.Token);
-            FilmPlayResolution resolution = await client.ResolvePlayAsync(initialSnapshot.SessionId, request, publication.Token);
-            while (true)
+            var resolution = await client.ResolvePlayAsync(initialSnapshot.SessionId, request, capturedConnection.Revoked);
+            while (IsActive())
             {
                 RequireResolution(resolution, initialSnapshot.SessionId);
-                if (generation != ownerGeneration || ticket != intentGeneration || !IsCurrentPage(targetPage))
-                    throw new OperationCanceledException(publication.Token);
-                var input = new Input(resolution.OccurrenceId, resolution.CandidateId,
-                    resolution.SourceInfo);
-                preparing = input;
-                pending = input;
-                snapshot = resolution.Snapshot;
-                page?.Apply(resolution.Snapshot);
+                var input = new Input(resolution.OccurrenceId, resolution.CandidateId, resolution.SourceInfo);
+                var priorNative = nativeTransition;
+                var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                nativeTransition = completion.Task;
                 bool outputReady = false;
-                Exception? candidateFailure = null;
                 try
                 {
-                    await media.PlayAsync(resolution.OccurrenceId, resolution.Candidates,
-                        resolution.ResumePosition, resolution.Paused, publication.Token);
-                    if (!media.HasOutput || media.Identity != resolution.OccurrenceId)
-                        throw new FilmPlaybackException(PlaybackError.OpenFailed);
-                    outputReady = true;
-                }
-                catch (OperationCanceledException) { throw; }
-                catch (Exception error) { candidateFailure = error; }
-
-                if (!outputReady)
-                {
-                    if (generation != ownerGeneration || ticket != intentGeneration || publication.IsCancellationRequested)
-                        throw candidateFailure!;
-                    if (resolution.Mode == "direct") throw candidateFailure!;
-                    rate = media.Rate;
-                    aspect = media.Aspect;
-                    resolution = await client.SwitchAsync(initialSnapshot.SessionId,
-                        resolution.CandidateId, resolution.Paused, publication.Token);
-                    RequireResolution(resolution, initialSnapshot.SessionId);
-                    preparing = new Input(resolution.OccurrenceId, resolution.CandidateId, resolution.SourceInfo);
-                    pending = preparing;
+                    await priorNative;
+                    if (!IsActive()) return;
+                    pending = input;
                     snapshot = resolution.Snapshot;
                     page?.Apply(resolution.Snapshot);
-                    continue;
-                }
-                string occurrenceId = resolution.OccurrenceId;
-                await media.RateAsync(occurrenceId, rate);
-                await media.AspectAsync(occurrenceId, aspect);
-
-                await control.WaitAsync(publication.Token);
-                try
-                {
-                    if (generation != ownerGeneration || ticket != intentGeneration || !IsCurrentPage(targetPage))
-                        throw new OperationCanceledException(publication.Token);
+                    await media.PlayAsync(input.OccurrenceId, resolution.Candidates,
+                        resolution.ResumePosition, resolution.Paused, publication.Token);
+                    if (!media.HasOutput || media.Identity != input.OccurrenceId)
+                        throw new FilmPlaybackException(PlaybackError.OpenFailed);
+                    await media.RateAsync(input.OccurrenceId, rate);
+                    await media.AspectAsync(input.OccurrenceId, aspect);
+                    if (!IsActive()) return;
                     current = input;
                     pending = null;
-                    current.LastConfirmedPosition = Math.Max(0, media.LastConfirmedPosition);
-                    current.Started = true;
-                    snapshot = resolution.Snapshot;
-                    Apply(resolution.Snapshot, scheduleMedia: false);
-                    var chapters = await media.ReadChaptersAsync(current.OccurrenceId);
-                    current.Chapters = chapters;
-                    var segments = await client.RecognizeChaptersAsync(initialSnapshot.SessionId,
-                        current.OccurrenceId, chapters, capturedConnection.Revoked);
-                    page?.ApplyChapterSegments(segments);
-                    await client.ReportProgressAsync(initialSnapshot.SessionId, current.OccurrenceId,
-                        Position, Duration, MediaPaused, capturedConnection.Revoked);
-                    QueueProgress(immediate: true);
-                    NotifyMedia();
-                    break;
+                    input.LastConfirmedPosition = Math.Max(0, media.LastConfirmedPosition);
+                    input.Started = true;
+                    outputReady = true;
+                    Apply(resolution.Snapshot);
                 }
-                finally { control.Release(); }
+                catch (OperationCanceledException) { throw; }
+                catch when (IsActive() && resolution.Mode != "direct") { }
+                finally
+                {
+                    try
+                    {
+                        if (!outputReady && ReferenceEquals(pending, input))
+                        {
+                            if (media.Identity == input.OccurrenceId) await media.StopAsync(input.OccurrenceId);
+                            pending = null;
+                        }
+                    }
+                    finally { completion.TrySetResult(); }
+                }
+                if (!IsActive()) return;
+                if (!outputReady)
+                {
+                    resolution = await client.SwitchAsync(initialSnapshot.SessionId,
+                        resolution.CandidateId, resolution.Paused, capturedConnection.Revoked);
+                    continue;
+                }
+                var chapters = await media.ReadChaptersAsync(input.OccurrenceId);
+                input.Chapters = chapters;
+                if (!IsActive() || !ReferenceEquals(current, input)) return;
+                var segments = await client.RecognizeChaptersAsync(initialSnapshot.SessionId,
+                    input.OccurrenceId, chapters, capturedConnection.Revoked);
+                if (!IsActive() || !ReferenceEquals(current, input)) return;
+                page?.ApplyChapterSegments(segments);
+                await client.ReportProgressAsync(initialSnapshot.SessionId, input.OccurrenceId,
+                    Position, Duration, MediaPaused, capturedConnection.Revoked);
+                if (IsActive()) QueueProgress(immediate: true);
+                return;
             }
         }
-        catch (OperationCanceledException) when (publication.IsCancellationRequested ||
-            generation != ownerGeneration || ticket != intentGeneration)
-        {
-            if (preparing is not null && ReferenceEquals(pending, preparing))
-            {
-                if (media.Identity == preparing.OccurrenceId)
-                    await media.StopAsync(preparing.OccurrenceId);
-                pending = null;
-            }
-        }
+        catch (OperationCanceledException) when (publication.IsCancellationRequested || !IsActive()) { }
         catch (Exception error)
         {
-            var attempted = preparing;
-            if (attempted is not null && media.Identity == attempted.OccurrenceId)
-                await media.StopAsync(attempted.OccurrenceId);
-            if (attempted is not null && ReferenceEquals(pending, attempted)) pending = null;
-            if (generation == ownerGeneration && ticket == intentGeneration &&
-                !capturedConnection.Revoked.IsCancellationRequested)
-            {
-                try
-                {
-                    var latest = new FilmPlaybackSnapshot(await client.CallAsync("session.snapshot",
-                        new { sessionId = initialSnapshot.SessionId.ToString() }, capturedConnection.Revoked));
-                    Apply(latest, scheduleMedia: false);
-                }
-                catch { }
-                SetExecutionError(Code(error));
-                OperationFailed?.Invoke(this, Code(error));
-            }
+            if (!IsActive()) return;
+            SetExecutionError(Code(error));
+            OperationFailed?.Invoke(this, Code(error));
         }
         finally
         {
             if (ReferenceEquals(pendingPublication, publication)) pendingPublication = null;
             if (processingId == requestId) processingId = "";
-            if (playbackCommands > 0 && --playbackCommands == 0)
-            {
-                playbackAdmission?.TrySetResult();
-                playbackAdmission = null;
-            }
-            if (entered) nativeWork.Release();
             NotifyMedia();
         }
+
+        bool IsActive() => ReferenceEquals(owner, sessionOwner) &&
+            ReferenceEquals(requestIdentity, playbackRequest) && IsCurrentPage(targetPage) &&
+            !publication.IsCancellationRequested;
     }
 
     private async Task BlockAndResolveAsync(FilmPlaybackPage targetPage, string occurrenceId, bool wholeItem)
@@ -230,18 +191,20 @@ internal sealed partial class FilmPlaybackSession
         var active = current ?? throw new FilmPlaybackException("STALE_SESSION");
         if (active.OccurrenceId != occurrenceId) throw new FilmPlaybackException("STALE_SESSION");
         var capturedConnection = connection ?? throw new FilmPlaybackException("STALE_SESSION");
-        long generation = ownerGeneration;
-        long ticket = ++intentGeneration;
+        SessionRequest? owner = sessionOwner;
+        IReadOnlyDictionary<string, object?> requestIdentity = new Dictionary<string, object?>
+        { ["occurrenceId"] = occurrenceId, ["wholeItem"] = wholeItem };
+        playbackRequest = requestIdentity;
         pendingPublication?.Cancel();
         var blocked = await client.BlockSourceAsync(
             state.SessionId, active.OccurrenceId, wholeItem, capturedConnection.Revoked);
         var blockedSnapshot = new FilmPlaybackSnapshot(FilmJson.Member(blocked, "snapshot"));
         if (blockedSnapshot.SessionId != state.SessionId) throw new FilmPlaybackException("INVALID_RESPONSE");
-        if (generation != ownerGeneration || ticket != intentGeneration ||
+        if (!ReferenceEquals(owner, sessionOwner) || !ReferenceEquals(requestIdentity, playbackRequest) ||
             !IsCurrentPage(targetPage) || !ReferenceEquals(current, active)) return;
-        Apply(blockedSnapshot, scheduleMedia: false);
-        if (!await StopNativeAsync(generation, ticket)) return;
-        if (generation != ownerGeneration || ticket != intentGeneration ||
+        Apply(blockedSnapshot);
+        if (!await StopNativeAsync(owner, requestIdentity)) return;
+        if (!ReferenceEquals(owner, sessionOwner) || !ReferenceEquals(requestIdentity, playbackRequest) ||
             !IsCurrentPage(targetPage)) return;
         await ScheduleResolve(targetPage, new Dictionary<string, object?>
         {
@@ -340,14 +303,14 @@ internal sealed partial class FilmPlaybackSession
         double duration = media.DurationSeconds;
         bool paused = media.IsPaused;
         input.TerminalReported = true;
-        long generation = ownerGeneration;
-        long ticket = intentGeneration;
+        SessionRequest? owner = sessionOwner;
+        IReadOnlyDictionary<string, object?>? requestIdentity = playbackRequest;
         try
         {
             await client.ReportProgressAsync(state.SessionId, input.OccurrenceId,
                 position, duration, paused, activeConnection.Revoked);
             var targetPage = page;
-            if (targetPage is null || generation != ownerGeneration || ticket != intentGeneration ||
+            if (targetPage is null || !ReferenceEquals(owner, sessionOwner) || !ReferenceEquals(requestIdentity, playbackRequest) ||
                 !IsCurrentPage(targetPage) || !ReferenceEquals(current, input)) return;
             if (failed && duringUserSeek)
             {
@@ -368,10 +331,10 @@ internal sealed partial class FilmPlaybackSession
             await ScheduleResolve(targetPage, request);
         }
         catch (OperationCanceledException) when (activeConnection.Revoked.IsCancellationRequested ||
-            generation != ownerGeneration || ticket != intentGeneration)
+            !ReferenceEquals(owner, sessionOwner) || !ReferenceEquals(requestIdentity, playbackRequest))
         {
         }
-        catch (Exception error) when (generation == ownerGeneration && ticket == intentGeneration)
+        catch (Exception error) when (ReferenceEquals(owner, sessionOwner) && ReferenceEquals(requestIdentity, playbackRequest))
         {
             if (ReferenceEquals(current, input))
             {

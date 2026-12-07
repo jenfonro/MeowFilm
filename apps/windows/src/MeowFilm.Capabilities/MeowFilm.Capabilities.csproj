@@ -5,7 +5,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../MeowFilm.Threading/MeowFilm.Threading.csproj" />
-    <EmbeddedResource Include="Film/Rules/FilmRuleDefaults.json" LogicalName="MeowFilm.FilmRuleDefaults.json" />
+    <EmbeddedResource Include="../../../../packages/film-rules/defaults.json" LogicalName="MeowFilm.FilmRuleDefaults.json" />
     <Content Include="Music/Accounts/Presentation/Assets/*.png" />
   </ItemGroup>
   <ItemGroup>

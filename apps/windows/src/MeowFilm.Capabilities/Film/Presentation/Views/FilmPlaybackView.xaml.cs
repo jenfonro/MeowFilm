@@ -1,8 +1,6 @@
 using System.ComponentModel;
 using System.Globalization;
-using System.Runtime.CompilerServices;
 using Microsoft.UI.Xaml;
-using Windows.Foundation;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
@@ -18,19 +16,15 @@ namespace MeowFilm.Capabilities;
 
 public partial class FilmPlaybackView : UserControl
 {
-    private readonly ConditionalWeakTable<FilmEpisodeDirectory, FilmEpisodeDirectoryView> directoryViews = [];
     private FilmPlaybackPage? boundPage, seekingPage;
     private FilmEpisodeDirectory? shownDirectory;
-    private ItemsControl? episodeList;
-    private bool restoringDirectory, restoringPage, shownList;
+    private FilmListView? episodeList;
+    private bool restoringPage, shownList;
     private FilmDirectoryDialogView? directory;
     private CancellationTokenSource? blockConfirmLifetime;
     private DesktopWindow? playerWindow;
     private bool pip, selectingControl, projectingSources, controlsSynced;
     private FilmVideoSurface? mediaSurface;
-    private Point? swipeStart;
-    private long lastSwipe;
-    private long rateGeneration, aspectGeneration;
     private string? seekingIdentity;
     private Slider? seekingSlider;
     private string? controlsIdentity;
@@ -77,11 +71,14 @@ public partial class FilmPlaybackView : UserControl
     public FilmPlaybackView()
     {
         InitializeComponent();
+        MeowFilm.Desktop.Artwork.ArtworkItemsScope.SetItemKeySelector(RelatedItems, item => ((FilmCardItem)item).Id);
+        MeowFilm.Desktop.Artwork.ArtworkItemsScope.SetItemResourcesSelector(RelatedItems,
+            item => FilmPlaybackPoster.ArtworkResources(((FilmCardItem)item).Poster, ((FilmCardItem)item).Id));
         DataContextChanged += (_, _) =>
         {
             RememberPagePosition();
             CancelPlayerInput();
-            if (boundPage is not null) boundPage.PropertyChanged -= PageChanged;
+            if (boundPage is not null) { boundPage.PropertyChanged -= PageChanged; boundPage.ProgressChanged -= ProgressChanged; }
             directory?.Hide(); directory = null;
             blockConfirmLifetime?.Cancel();
             playerWindow?.Close();
@@ -92,11 +89,10 @@ public partial class FilmPlaybackView : UserControl
                 VideoHost.Content = null;
             }
             boundPage = nextPage;
-            if (boundPage is not null && (IsLoaded || pip)) boundPage.PropertyChanged += PageChanged;
+            if (boundPage is not null && (IsLoaded || pip)) { boundPage.PropertyChanged += PageChanged; boundPage.ProgressChanged += ProgressChanged; }
             Bindings.Update();
             UpdateSourceSelections();
             seekingPage = null;
-            rateGeneration++; aspectGeneration++;
             controlsIdentity = null;
             controlsSynced = false;
             RestorePagePosition();
@@ -105,7 +101,7 @@ public partial class FilmPlaybackView : UserControl
         };
         Loaded += (_, _) =>
         {
-            if (boundPage is not null) { boundPage.PropertyChanged -= PageChanged; boundPage.PropertyChanged += PageChanged; }
+            if (boundPage is not null) { boundPage.PropertyChanged -= PageChanged; boundPage.ProgressChanged -= ProgressChanged; boundPage.PropertyChanged += PageChanged; boundPage.ProgressChanged += ProgressChanged; }
             Bindings.Update(); UpdateSourceSelections(); UpdateLayoutMode(); UpdateMedia();
         };
         Unloaded += (_, _) =>
@@ -114,7 +110,7 @@ public partial class FilmPlaybackView : UserControl
             RememberPagePosition();
             if (!pip)
             {
-                if (boundPage is not null) boundPage.PropertyChanged -= PageChanged;
+                if (boundPage is not null) { boundPage.PropertyChanged -= PageChanged; boundPage.ProgressChanged -= ProgressChanged; }
                 blockConfirmLifetime?.Cancel();
                 playerWindow?.Close();
                 CancelPlayerInput(); DetachControls(); VideoHost.Content = null;
@@ -128,7 +124,10 @@ public partial class FilmPlaybackView : UserControl
         PageScroll.SizeChanged += (_, _) => UpdateDirectoryHeight();
         HeroActions.SizeChanged += (_, _) => UpdateMetadataHeight();
         RelatedItems.SizeChanged += (_, _) => UpdateRailButtons();
-        RelatedScroll.SizeChanged += (_, _) => UpdateRailButtons();
+        RelatedItems.ScrollHostChanged += (_, _) =>
+        {
+            if (RelatedScroll is { } scroll) scroll.ViewChanged += Rail_ScrollChanged;
+        };
         PageScroll.ViewChanged += (_, _) =>
         {
             if (!restoringPage && DesktopVisual.IsVisible(this) && boundPage is { } page)
@@ -139,10 +138,15 @@ public partial class FilmPlaybackView : UserControl
             if (!restoringPage && DesktopVisual.IsVisible(this) && boundPage is { } page)
                 page.MetadataOffset = MetadataScroll.VerticalOffset;
         };
-        RelatedScroll.ViewChanged += (_, _) =>
+        RelatedItems.ScrollHostChanged += (_, _) =>
         {
-            if (!restoringPage && DesktopVisual.IsVisible(this) && boundPage is { } page)
-                page.RecommendationOffset = RelatedScroll.HorizontalOffset;
+            if (RelatedScroll is not { } scroll) return;
+            scroll.ChangeView(boundPage?.RecommendationOffset ?? 0, null, null, true);
+            scroll.ViewChanged += (_, _) =>
+            {
+                if (!restoringPage && DesktopVisual.IsVisible(this) && boundPage is { } page)
+                    page.RecommendationOffset = scroll.HorizontalOffset;
+            };
         };
         foreach (var slider in new Slider[] { SeekSlider, ShortVideoSeek })
         {
@@ -158,7 +162,7 @@ public partial class FilmPlaybackView : UserControl
         if (restoringPage || boundPage is not { } page) return;
         page.PageOffset = PageScroll.VerticalOffset;
         page.MetadataOffset = MetadataScroll.VerticalOffset;
-        page.RecommendationOffset = RelatedScroll.HorizontalOffset;
+        page.RecommendationOffset = RelatedScroll?.HorizontalOffset ?? 0;
     }
 
     private void RestorePagePosition()
@@ -170,7 +174,7 @@ public partial class FilmPlaybackView : UserControl
             if (!ReferenceEquals(page, boundPage)) return;
             PageScroll.ChangeView(null, page?.PageOffset ?? 0, null, true);
             MetadataScroll.ChangeView(null, page?.MetadataOffset ?? 0, null, true);
-            RelatedScroll.ChangeView(page?.RecommendationOffset ?? 0, null, null, true);
+            RelatedScroll?.ChangeView(page?.RecommendationOffset ?? 0, null, null, true);
             restoringPage = false;
         });
     }
@@ -213,6 +217,11 @@ public partial class FilmPlaybackView : UserControl
         if (DataContext is not FilmPlaybackPage page) return;
         page.SetListLayout(false);
         HorizontalLayout.IsChecked = page.IsHorizontalLayout;
+    }
+
+    private void ProgressChanged(object? sender, EventArgs e)
+    {
+        if (ReferenceEquals(sender, boundPage)) UpdatePlayerProgress();
     }
 
     private void PageChanged(object? sender, PropertyChangedEventArgs e)
@@ -277,7 +286,7 @@ public partial class FilmPlaybackView : UserControl
             episodeList = null;
             if (shownDirectory is { } selected && boundPage is { } page)
             {
-                if (!directoryViews.TryGetValue(selected, out var view))
+                if (page.DirectoryView is not { } view)
                 {
                     view = new FilmEpisodeDirectoryView(page, selected);
                     view.EpisodeActivated += async episode =>
@@ -295,7 +304,7 @@ public partial class FilmPlaybackView : UserControl
                         if (boundPage is { } current)
                             await ExecuteAsync(current, current.LoadMoreEpisodesAsync, "加载更多选集失败");
                     };
-                    directoryViews.Add(selected, view);
+                    page.DirectoryView = view;
                 }
                 else
                 {
@@ -306,32 +315,11 @@ public partial class FilmPlaybackView : UserControl
             }
         }
         UpdateDirectoryHeight();
-        restoringDirectory = true;
-        var directory = shownDirectory;
-        DispatcherQueue.TryEnqueue(() =>
-        {
-            if (!ReferenceEquals(directory, shownDirectory)) return;
-            if (episodeList is { } list && DesktopVisual.Descendant<ScrollViewer>(list) is { } scroll)
-            {
-                scroll.ViewChanged -= EpisodeList_ViewChanged;
-                scroll.ViewChanged += EpisodeList_ViewChanged;
-                scroll.ChangeView(null, directory?.VerticalOffset ?? 0, null, true);
-                scroll.UpdateLayout();
-            }
-            restoringDirectory = false;
-        });
     }
 
     private void UpdateDirectoryHeight()
     {
         if (episodeList is { } list) list.MaxHeight = PageScroll.ActualHeight;
-    }
-
-    private void EpisodeList_ViewChanged(object? sender, ScrollViewerViewChangedEventArgs e)
-    {
-        if (!restoringDirectory && episodeList?.Visibility == Visibility.Visible &&
-            ReferenceEquals(shownDirectory, boundPage?.EpisodeDirectory) && shownDirectory is { } selected && sender is ScrollViewer scroll)
-            selected.VerticalOffset = scroll.VerticalOffset;
     }
 
     private void UpdateMedia()
@@ -347,7 +335,6 @@ public partial class FilmPlaybackView : UserControl
             controlsIdentity = page.MediaIdentity;
             ClosePlayerMenus();
             CancelSeek();
-            rateGeneration++; aspectGeneration++;
             UpdateControlSelections();
         }
         // Mount the stable composition surface before the first committed frame.
@@ -663,16 +650,16 @@ public partial class FilmPlaybackView : UserControl
     {
         if (selectingControl || DataContext is not FilmPlaybackPage { HasOutput: true } page ||
             sender is not Button { Tag: string text }) return;
-        long ticket = ++rateGeneration; string? identity = page.MediaIdentity;
+        string? identity = page.MediaIdentity;
         try
         {
             await page.RateAsync(double.Parse(text, CultureInfo.InvariantCulture));
-            if (ticket == rateGeneration && ReferenceEquals(page, boundPage) && identity == page.MediaIdentity)
+            if (ReferenceEquals(page, boundPage) && identity == page.MediaIdentity)
                 UpdateControlSelections();
         }
         catch (Exception error)
         {
-            if (ticket != rateGeneration || !ReferenceEquals(page, boundPage) || identity != page.MediaIdentity) return;
+            if (!ReferenceEquals(page, boundPage) || identity != page.MediaIdentity) return;
             if (error is not OperationCanceledException) NoticeOutlet.Post(this, FilmPlaybackError.Message(error, "倍速设置失败"));
         }
     }
@@ -681,16 +668,16 @@ public partial class FilmPlaybackView : UserControl
         if (selectingControl || DataContext is not FilmPlaybackPage { HasOutput: true } page ||
             sender is not Button { Tag: string tag }) return;
         string? value = tag == "default" ? null : tag;
-        long ticket = ++aspectGeneration; string? identity = page.MediaIdentity;
+        string? identity = page.MediaIdentity;
         try
         {
             await page.AspectAsync(value);
-            if (ticket == aspectGeneration && ReferenceEquals(page, boundPage) && identity == page.MediaIdentity)
+            if (ReferenceEquals(page, boundPage) && identity == page.MediaIdentity)
                 UpdateControlSelections();
         }
         catch (Exception error)
         {
-            if (ticket != aspectGeneration || !ReferenceEquals(page, boundPage) || identity != page.MediaIdentity) return;
+            if (!ReferenceEquals(page, boundPage) || identity != page.MediaIdentity) return;
             if (error is not OperationCanceledException) NoticeOutlet.Post(this, FilmPlaybackError.Message(error, "比例设置失败"));
         }
     }
@@ -702,7 +689,6 @@ public partial class FilmPlaybackView : UserControl
     }
     private void ToggleFullscreen()
     {
-        pictureClickTimer.Stop(); clickPage = null; clickIdentity = null;
         if (playerWindow is not null && !pip) playerWindow.Close(); else OpenPlayerWindow(false);
     }
     private void OpenPlayerWindow(bool pictureInPicture)
@@ -720,7 +706,7 @@ public partial class FilmPlaybackView : UserControl
             if (!ReferenceEquals(PlayerSlot.Child, PlayerFrame)) PlayerSlot.Child = PlayerFrame;
             page.RetainOwner(null);
             if (dialog is not null && ReferenceEquals(playerWindow, dialog)) { playerWindow = null; pip = false; }
-            if (!IsLoaded && boundPage is not null) boundPage.PropertyChanged -= PageChanged;
+            if (!IsLoaded && boundPage is not null) { boundPage.PropertyChanged -= PageChanged; boundPage.ProgressChanged -= ProgressChanged; }
             UpdatePlayerWindowState(); UpdateLayoutMode(); UpdateMedia(); ShowPlayerControls();
         }
         try
@@ -748,21 +734,10 @@ public partial class FilmPlaybackView : UserControl
     {
         internal FilmPlayerWindow(Grid root) { Content = root; AttachRoot(); }
     }
-    private void Swipe_Begin(object sender, PointerRoutedEventArgs e)
-    {
-        if (!e.GetCurrentPoint(ShortVideoGesture).Properties.IsLeftButtonPressed) return;
-        e.Handled = true; swipeStart = e.GetCurrentPoint(ShortVideoGesture).Position;
-        ShortVideoGesture.CapturePointer(e.Pointer);
-    }
-    private async void Swipe_End(object sender, PointerRoutedEventArgs e)
+    private void ShortVideo_Tapped(object sender, TappedRoutedEventArgs e)
     {
         e.Handled = true;
-        var start = swipeStart; swipeStart = null; ShortVideoGesture.ReleasePointerCapture(e.Pointer);
-        if (start is { } point)
-        {
-            double distance = e.GetCurrentPoint(ShortVideoGesture).Position.Y - point.Y;
-            if (Math.Abs(distance) < 48) SchedulePictureClick(); else await SwipeAsync(distance);
-        }
+        SchedulePictureClick();
     }
     private async void Swipe_Completed(object sender, ManipulationCompletedRoutedEventArgs e)
     {
@@ -778,9 +753,6 @@ public partial class FilmPlaybackView : UserControl
     private Task SwipeAsync(double distance)
     {
         if (DataContext is not FilmPlaybackPage { ShortVideo: true } page || Math.Abs(distance) < 48) return Task.CompletedTask;
-        long now = Environment.TickCount64;
-        if (now - lastSwipe < 250) return Task.CompletedTask;
-        lastSwipe = now;
         return ExecuteAsync(page, () => page.CommandAsync(distance < 0 ? "next" : "previous"));
     }
 
@@ -809,8 +781,11 @@ public partial class FilmPlaybackView : UserControl
     private void RelatedPrevious_Click(object sender, RoutedEventArgs e) => PageRail(RelatedScroll, -1);
     private void RelatedNext_Click(object sender, RoutedEventArgs e) => PageRail(RelatedScroll, 1);
 
-    private static void PageRail(ScrollViewer rail, int direction)
+    private ScrollViewer? RelatedScroll => RelatedItems.ScrollHost;
+
+    private static void PageRail(ScrollViewer? rail, int direction)
     {
+        if (rail is null) return;
         rail.ChangeView(rail.HorizontalOffset + direction * rail.ViewportWidth * .85, null, null);
     }
 
@@ -819,8 +794,8 @@ public partial class FilmPlaybackView : UserControl
     private void UpdateRailButtons()
     {
         if (RelatedNext is null) return;
-        RelatedPrevious.IsEnabled = RelatedScroll.HorizontalOffset > .5;
-        RelatedNext.IsEnabled = RelatedScroll.ScrollableWidth - RelatedScroll.HorizontalOffset > .5;
+        RelatedPrevious.IsEnabled = (RelatedScroll?.HorizontalOffset ?? 0) > .5;
+        RelatedNext.IsEnabled = RelatedScroll is { } scroll && scroll.ScrollableWidth - scroll.HorizontalOffset > .5;
     }
 
 }

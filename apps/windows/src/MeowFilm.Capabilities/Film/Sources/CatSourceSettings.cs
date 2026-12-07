@@ -46,9 +46,13 @@ internal sealed class CatSourceSettings(IStorageDatabase database)
                 StringComparer.Ordinal);
     }
 
-    internal Task<IReadOnlyList<CatSourceConfiguration>> AddAsync(CatSourceConfiguration script, CancellationToken token) =>
-        UpdateAsync(script.InstallationId, current => current is not null
-            ? throw new FilmSourceException("STORAGE_CONFLICT") : script, token);
+    internal static string NormalizeSourceUrl(string value) => new Uri(value.Trim(), UriKind.Absolute).AbsoluteUri;
+
+    internal Task<IReadOnlyList<CatSourceConfiguration>> ImportAsync(CatSourceConfiguration script, CancellationToken token) =>
+        UpdateAsync(script.InstallationId, current => current is null ? script : script with
+        {
+            InputRevision = checked(current.InputRevision + 1)
+        }, token);
 
     internal Task<IReadOnlyList<CatSourceConfiguration>> EditAsync(string installationId, string name, string type,
         string? url, (string Path, string Hash)? input, CancellationToken token) => UpdateAsync(installationId, current =>

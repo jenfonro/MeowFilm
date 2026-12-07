@@ -1,6 +1,30 @@
 import { PanError, requireValue } from '../errors.js';
 import { isRawJSON, stringifyJSONValue } from '@meowfilm/runtime-bridge/json';
 import { decodeUTF8, parseJSON } from '../values.js';
+import { qualityBadgeFromDimensions } from '@meowfilm/film-rules/quality';
+
+export function videoMetadata(item) {
+  const source = item.video_meta && typeof item.video_meta === 'object' ? { ...item, ...item.video_meta } : item;
+  const number = value => typeof value === 'number' || typeof value === 'string' && value.trim()
+    ? Number(value) : NaN;
+  const width = number(source.video_width ?? source.width ?? source.vwidth);
+  const height = number(source.video_height ?? source.height ?? source.vheight);
+  const dimensions = Number.isSafeInteger(width) && width > 0 && Number.isSafeInteger(height) && height > 0;
+  const rawFPS = source.fps ?? source.frameRate ?? source.frame_rate;
+  const rational = /^(\d+)\/(\d+)$/.exec(String(rawFPS));
+  const fps = rational ? Number(rational[1]) / Number(rational[2]) : number(rawFPS);
+  const codec = source.video_codec ?? source.codec;
+  const resolution = dimensions ? `${width}x${height}`
+    : typeof source.resolution === 'string' && source.resolution.trim() ? source.resolution.trim() : undefined;
+  const quality = typeof source.quality === 'string' && source.quality.trim()
+    || (dimensions ? qualityBadgeFromDimensions(width, height) : '');
+  return {
+    ...(quality ? { quality } : {}),
+    ...(resolution === undefined ? {} : { resolution }),
+    ...(Number.isFinite(fps) && fps > 0 && fps < 1000 ? { fps } : {}),
+    ...(typeof codec === 'string' && codec.trim() ? { codec: codec.trim() } : {}),
+  };
+}
 
 export const VIDEO_FILE_PATTERN = /\.(?:mp4|mkv|mov|iso|flv|ts|m2ts|avi|wmv|rmvb|webm|m4v|mpg|mpeg)$/i;
 export function active(ctx) { if (ctx.signal?.aborted) throw new PanError('CANCELLED'); }

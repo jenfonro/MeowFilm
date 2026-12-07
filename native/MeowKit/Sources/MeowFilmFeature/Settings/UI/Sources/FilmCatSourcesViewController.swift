@@ -102,35 +102,10 @@ final class FilmCatSourcesViewController: FilmSourceManagementController {
         sourceURL.accessibilityIdentifier = "film.cat.editor.url"
         dialog.addInput(name, title: "名称")
         dialog.addInput(sourceURL, title: "URL")
-        var targetID: String?
-        let cats = snapshot?.cats ?? []
-        if !cats.isEmpty {
-            let targetButton = UIButton(type: .system)
-            targetButton.contentHorizontalAlignment = .leading
-            targetButton.showsMenuAsPrimaryAction = true
-            targetButton.accessibilityIdentifier = "film.cat.editor.target"
-            func syncTargetMenu() {
-                let currentTitle = targetID.flatMap { id in cats.first { $0.installationId == id }?.name } ?? "新安装"
-                targetButton.setTitle(currentTitle, for: .normal)
-                targetButton.menu = UIMenu(children: [
-                    UIAction(title: "新安装", state: targetID == nil ? .on : .off) { _ in targetID = nil; syncTargetMenu() }
-                ] + cats.map { cat in
-                    UIAction(title: cat.name, state: targetID == cat.installationId ? .on : .off) { _ in
-                        targetID = cat.installationId; syncTargetMenu()
-                    }
-                })
-            }
-            syncTargetMenu()
-            dialog.addBodyView(targetButton)
-        }
         dialog.submit = { [service] in
             let trimmedName = name.text ?? ""
             let trimmedURL = sourceURL.text ?? ""
-            if let targetID {
-                _ = try await service.editCat(targetID, name: trimmedName, sourceType: "network", sourceURL: trimmedURL)
-            } else {
-                _ = try await service.importNetwork(name: trimmedName, sourceURL: trimmedURL)
-            }
+            _ = try await service.importNetwork(name: trimmedName, sourceURL: trimmedURL)
             return true
         }
         presentPageModal(dialog)

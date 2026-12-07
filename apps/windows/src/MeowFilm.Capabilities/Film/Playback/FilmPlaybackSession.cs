@@ -39,14 +39,14 @@ internal sealed partial class FilmPlaybackSession : IAsyncDisposable
     private readonly IDisposable? leaseRegistration;
     private readonly object debugStateGate = new();
     private readonly SemaphoreSlim control = new(1, 1);
-    private readonly SemaphoreSlim nativeWork = new(1, 1);
-    private readonly SemaphoreSlim lifecycle = new(1, 1);
+    private Task nativeTransition = Task.CompletedTask;
     private readonly HashSet<Task> operations = [];
     private RuntimeConnection? connection;
     private FilmPlaybackClient? rpc;
     private FilmPlaybackSnapshot? snapshot;
     private FilmPlaybackPage? page;
-    private (FilmPlaybackPage Page, JsonElement Parameters)? openRequest;
+    private sealed record SessionRequest(FilmPlaybackPage Page, JsonElement Parameters);
+    private SessionRequest? openRequest;
     private CancellationTokenSource? observation;
     private CancellationTokenSource? opening;
     private CancellationTokenRegistration runtimeRevoke;
@@ -54,12 +54,11 @@ internal sealed partial class FilmPlaybackSession : IAsyncDisposable
     private Input? pending, current;
     private CancellationTokenSource? pendingPublication;
     private string processingId = "";
-    private long ownerGeneration, intentGeneration;
+    private SessionRequest? sessionOwner;
+    private IReadOnlyDictionary<string, object?>? playbackRequest;
     private bool closed, progressDirty, presenting;
     private long lastProgressSentTick;
     private bool lastProgressPaused;
-    private int playbackCommands;
-    private TaskCompletionSource? playbackAdmission;
     private MeowFilm.Desktop.DesktopWindow? retainedWindow;
     private Task? progress;
     private PageMediaState? pageMediaState;
@@ -72,11 +71,11 @@ internal sealed partial class FilmPlaybackSession : IAsyncDisposable
     private TaskCompletionSource browseChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     internal FilmPlaybackSession(FilmPlayback media,
-        Func<bool, CancellationToken, Task<RuntimeConnection>> connectRuntime)
+        Func<bool, CancellationToken, Task<RuntimeConnection>> connectRuntime, OwnerDispatcher dispatcher)
     {
         this.media = media;
         this.connectRuntime = connectRuntime;
-        dispatcher = OwnerDispatcher.Current;
+        this.dispatcher = dispatcher;
         videoSurface = new FilmVideoSurface();
         media.AttachTarget(videoSurface);
         media.StateChanged += MediaStateChangedHandler;
@@ -249,45 +248,42 @@ internal sealed partial class FilmPlaybackSession : IAsyncDisposable
         token.ThrowIfCancellationRequested();
         if (closed) throw new FilmPlaybackException("CLOSED");
         var ownedParameters = FilmJson.Encode(openParameters);
-        openRequest = (targetPage, ownedParameters);
+        openRequest = new(targetPage, ownedParameters);
         var retirement = CloseSessionAsync();
-        long generation = ++ownerGeneration;
+        sessionOwner = openRequest;
+        var owner = sessionOwner;
         DebugLog.Info(DebugCategories.FilmPlayback, "session", "session.open",
-            new { generation, targetId = targetPage.TargetId, keyword = targetPage.Entry.Keyword });
-        return Track(PrepareAsync(targetPage, ownedParameters, token, retirement, generation, reconnect: false));
+            new { owner = owner?.Page.NavigationIdentity, targetId = targetPage.TargetId, keyword = targetPage.Entry.Keyword });
+        return Track(PrepareAsync(targetPage, ownedParameters, token, retirement, owner, reconnect: false));
     }
 
     private async Task PrepareAsync(FilmPlaybackPage targetPage, JsonElement parameters, CancellationToken token,
-        Task retirement, long generation, bool reconnect)
+        Task retirement, SessionRequest? owner, bool reconnect)
     {
         using var preparation = CancellationTokenSource.CreateLinkedTokenSource(token);
         opening = preparation;
-        try { await OpenCoreAsync(targetPage, parameters, preparation.Token, retirement, generation, reconnect); }
+        try { await OpenCoreAsync(targetPage, parameters, preparation.Token, retirement, owner, reconnect); }
         catch (OperationCanceledException) when (preparation.IsCancellationRequested &&
-            !token.IsCancellationRequested && generation != ownerGeneration) { }
+            !token.IsCancellationRequested && !ReferenceEquals(owner, sessionOwner)) { }
         finally { if (ReferenceEquals(opening, preparation)) opening = null; }
     }
 
     private async Task OpenCoreAsync(FilmPlaybackPage targetPage, JsonElement openParameters, CancellationToken token,
-        Task retirement, long generation, bool reconnect)
+        Task retirement, SessionRequest? owner, bool reconnect)
     {
         await retirement;
         token.ThrowIfCancellationRequested();
-        await lifecycle.WaitAsync(token);
         try
         {
-            if (generation != ownerGeneration || closed) return;
-            await nativeWork.WaitAsync(token);
-            nativeWork.Release();
-            if (generation != ownerGeneration || closed) return;
+            if (!ReferenceEquals(owner, sessionOwner) || closed) return;
             page = targetPage; presenting = true;
             var captured = await connectRuntime(reconnect, token);
             captured.Revoked.ThrowIfCancellationRequested();
             token.ThrowIfCancellationRequested();
-            if (generation != ownerGeneration || closed) return;
+            if (!ReferenceEquals(owner, sessionOwner) || closed) return;
             var client = new FilmPlaybackClient(captured.Client);
             var opened = new FilmPlaybackSnapshot(await client.CallAsync("session.open", openParameters, captured.Revoked));
-            if (generation != ownerGeneration || token.IsCancellationRequested || closed)
+            if (!ReferenceEquals(owner, sessionOwner) || token.IsCancellationRequested || closed)
             {
                 if (!captured.Revoked.IsCancellationRequested)
                     await client.ReleaseAsync(opened.SessionId, token: captured.Revoked);
@@ -301,16 +297,16 @@ internal sealed partial class FilmPlaybackSession : IAsyncDisposable
                 if (!dispatcher.IsClosing)
                     _ = dispatcher.EnqueueAsync(new Action(() =>
                     {
-                        if (generation == ownerGeneration)
+                        if (ReferenceEquals(owner, sessionOwner))
                         {
-                            DebugLog.Warn(DebugCategories.FilmPlayback, "session", "runtime.revoked", new { generation });
+                            DebugLog.Warn(DebugCategories.FilmPlayback, "session", "runtime.revoked", new { owner = owner?.Page.NavigationIdentity });
                             page?.SetConnectionError("CLOSED");
                             StopNativeOutput();
                         }
                     }));
             });
             DebugLog.Info(DebugCategories.FilmPlayback, "session", "session.opened",
-                new { generation, sessionId = opened.SessionId, sequence = opened.Sequence,
+                new { owner = owner?.Page.NavigationIdentity, sessionId = opened.SessionId, sequence = opened.Sequence,
                     targetId = opened.TargetId, kind = opened.Work.Kind, reconnect });
             Apply(opened);
             StartObserving();
@@ -321,11 +317,10 @@ internal sealed partial class FilmPlaybackSession : IAsyncDisposable
         catch (Exception error)
         {
             DebugLog.Warn(DebugCategories.FilmPlayback, "session", "session.open.failed",
-                new { generation, code = Code(error), reconnect }, error: error);
-            if (generation == ownerGeneration) targetPage.SetConnectionError(Code(error));
+                new { owner = owner?.Page.NavigationIdentity, code = Code(error), reconnect }, error: error);
+            if (ReferenceEquals(owner, sessionOwner)) targetPage.SetConnectionError(Code(error));
             throw;
         }
-        finally { lifecycle.Release(); }
     }
 
     private void StartObserving()
@@ -333,35 +328,35 @@ internal sealed partial class FilmPlaybackSession : IAsyncDisposable
         if (rpc is null || snapshot is null || connection is null || observing is { IsCompleted: false }) return;
         observation?.Dispose();
         observation = CancellationTokenSource.CreateLinkedTokenSource(connection.Revoked);
-        observing = ObserveAsync(rpc, snapshot.SessionId, snapshot.Sequence, ownerGeneration, observation.Token);
+        observing = ObserveAsync(rpc, snapshot.SessionId, snapshot.Sequence, sessionOwner, observation.Token);
     }
 
-    private async Task ObserveAsync(FilmPlaybackClient client, Guid id, long after, long generation, CancellationToken token)
+    private async Task ObserveAsync(FilmPlaybackClient client, Guid id, long after, SessionRequest? owner, CancellationToken token)
     {
         try
         {
             await foreach (var next in client.ObserveAsync(id, after, token))
             {
-                if (token.IsCancellationRequested || generation != ownerGeneration) break;
+                if (token.IsCancellationRequested || !ReferenceEquals(owner, sessionOwner)) break;
                 Apply(next);
             }
-            if (!token.IsCancellationRequested && generation == ownerGeneration)
+            if (!token.IsCancellationRequested && ReferenceEquals(owner, sessionOwner))
             {
-                DebugLog.Warn(DebugCategories.FilmPlayback, "session", "observe.disconnected", new { generation, sessionId = id });
+                DebugLog.Warn(DebugCategories.FilmPlayback, "session", "observe.disconnected", new { owner = owner?.Page.NavigationIdentity, sessionId = id });
                 page?.SetConnectionError("DISCONNECTED");
                 WakeBrowsing();
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
-            if (generation == ownerGeneration && connection?.Revoked.IsCancellationRequested == true) StopNativeOutput();
+            if (ReferenceEquals(owner, sessionOwner) && connection?.Revoked.IsCancellationRequested == true) StopNativeOutput();
         }
         catch (Exception error)
         {
-            if (generation == ownerGeneration)
+            if (ReferenceEquals(owner, sessionOwner))
             {
                 DebugLog.Warn(DebugCategories.FilmPlayback, "session", "observe.failed",
-                    new { generation, sessionId = id, code = Code(error) }, error: error);
+                    new { owner = owner?.Page.NavigationIdentity, sessionId = id, code = Code(error) }, error: error);
                 page?.SetConnectionError(Code(error));
                 WakeBrowsing();
                 if (connection?.Revoked.IsCancellationRequested == true) StopNativeOutput();
@@ -379,31 +374,32 @@ internal sealed partial class FilmPlaybackSession : IAsyncDisposable
             var restore = JsonNode.Parse(request.Parameters.GetRawText())!.AsObject();
             restore["restoreOnly"] = true;
             restore.Remove("searchReference");
-            request = (request.Page, JsonSerializer.SerializeToElement(restore, FilmJson.Options));
+            request = new(request.Page, JsonSerializer.SerializeToElement(restore, FilmJson.Options));
             openRequest = request;
             var retirement = CloseSessionAsync();
-            long reopeningGeneration = ++ownerGeneration;
-            await Track(PrepareAsync(request.Page, request.Parameters, CancellationToken.None, retirement, reopeningGeneration,
+            sessionOwner = request;
+            var reopeningOwner = sessionOwner;
+            await Track(PrepareAsync(request.Page, request.Parameters, CancellationToken.None, retirement, reopeningOwner,
                 reconnect: true));
             return;
         }
         var client = rpc ?? throw new FilmPlaybackException("STALE_SESSION");
         var state = snapshot ?? throw new FilmPlaybackException("STALE_SESSION");
         var activeConnection = connection ?? throw new FilmPlaybackException("STALE_SESSION");
-        long generation = ownerGeneration;
+        SessionRequest? owner = sessionOwner;
         DebugLog.Info(DebugCategories.FilmPlayback, "session", "session.reconnect",
-            new { generation, sessionId = state.SessionId });
+            new { owner = owner?.Page.NavigationIdentity, sessionId = state.SessionId });
         var oldObservation = observation; var oldObserving = observing;
         if (oldObservation is not null) await oldObservation.CancelAsync();
         if (oldObserving is not null) await oldObserving;
         var latest = new FilmPlaybackSnapshot(await client.CallAsync("session.snapshot",
             new { sessionId = state.SessionId.ToString() }, activeConnection.Revoked));
-        if (generation != ownerGeneration || closing is not null) throw new FilmPlaybackException("STALE_SESSION");
+        if (!ReferenceEquals(owner, sessionOwner) || closing is not null) throw new FilmPlaybackException("STALE_SESSION");
         page?.SetConnectionError("");
-        Apply(latest, scheduleMedia: false);
+        Apply(latest);
         if (ExecutionError.Length > 0)
         {
-            if (generation != ownerGeneration) throw new FilmPlaybackException("STALE_SESSION");
+            if (!ReferenceEquals(owner, sessionOwner)) throw new FilmPlaybackException("STALE_SESSION");
             if (HasOutput || current is null)
                 SetExecutionError("");
         }
@@ -422,7 +418,7 @@ internal sealed partial class FilmPlaybackSession : IAsyncDisposable
         }
     }
 
-    private void Apply(FilmPlaybackSnapshot next, bool scheduleMedia = true)
+    private void Apply(FilmPlaybackSnapshot next)
     {
         if (snapshot is { } previous &&
             (next.SessionId != previous.SessionId || next.Sequence <= previous.Sequence)) return;
@@ -438,7 +434,6 @@ internal sealed partial class FilmPlaybackSession : IAsyncDisposable
         if (error.Length > 0 && error != previousError)
             OperationFailed?.Invoke(this, error);
         NotifyMedia();
-        if (scheduleMedia) NotifyMedia();
     }
 
     private static string DisplayError(FilmPlaybackSnapshot value)
@@ -451,24 +446,21 @@ internal sealed partial class FilmPlaybackSession : IAsyncDisposable
 
     internal async Task PreemptAsync() => await StopNativeAsync();
 
-    private async Task<bool> StopNativeAsync(long? expectedGeneration = null, long? expectedIntent = null)
+    private async Task<bool> StopNativeAsync(SessionRequest? expectedOwner = null,
+        IReadOnlyDictionary<string, object?>? expectedRequest = null)
     {
-        if (expectedGeneration is { } capturedGeneration &&
-            (capturedGeneration != ownerGeneration || expectedIntent != intentGeneration)) return false;
+        if (expectedOwner is not null &&
+            (!ReferenceEquals(expectedOwner, sessionOwner) || !ReferenceEquals(expectedRequest, playbackRequest))) return false;
         pendingPublication?.Cancel();
-        await nativeWork.WaitAsync();
-        try
-        {
-            if (expectedGeneration is { } generation &&
-                (generation != ownerGeneration || expectedIntent != intentGeneration)) return false;
-            if (current is { } active && media.Identity == active.OccurrenceId)
-                await media.StopAsync(active.OccurrenceId);
-            current = null;
-            pending = null;
-            NotifyMedia();
-            return true;
-        }
-        finally { nativeWork.Release(); }
+        await nativeTransition;
+        if (expectedOwner is not null &&
+            (!ReferenceEquals(expectedOwner, sessionOwner) || !ReferenceEquals(expectedRequest, playbackRequest))) return false;
+        if (current is { } active && media.Identity == active.OccurrenceId)
+            await media.StopAsync(active.OccurrenceId);
+        current = null;
+        pending = null;
+        NotifyMedia();
+        return true;
     }
 
     private void StopNativeOutput()
@@ -484,6 +476,7 @@ internal sealed partial class FilmPlaybackSession : IAsyncDisposable
     internal async Task LeaveAsync(bool retainedOwner)
     {
         presenting = false;
+        observation?.Cancel();
         if (retainedOwner && CanRetainMedia && HasOutput)
         {
             var state = snapshot;
@@ -499,8 +492,7 @@ internal sealed partial class FilmPlaybackSession : IAsyncDisposable
 
     internal Task CloseSessionAsync()
     {
-        ownerGeneration++; intentGeneration++;
-        opening?.Cancel();
+        sessionOwner = null; playbackRequest = null;
         pendingPublication?.Cancel();
         observation?.Cancel();
         if (closing is not null) return closing;
@@ -528,53 +520,44 @@ internal sealed partial class FilmPlaybackSession : IAsyncDisposable
 
     private async Task CloseCoreAsync()
     {
-        await lifecycle.WaitAsync();
+        Exception? failure = null;
+        async Task Drain(Task work)
+        {
+            try { await work; } catch (Exception error) { failure ??= error; }
+        }
+        async Task ReleaseRuntime(Func<Task> action)
+        {
+            if (connection?.Revoked.IsCancellationRequested == true) return;
+            try { await action(); }
+            catch (Exception error) when (connection?.Revoked.IsCancellationRequested == true &&
+                Code(error) is "CLOSED" or "CANCELLED") { }
+            catch (Exception error) { failure ??= error; }
+        }
+        if (observation is not null) await Drain(observation.CancelAsync());
+        if (observing is not null) await Drain(observing);
+        await nativeTransition;
+        await control.WaitAsync();
         try
         {
-            Exception? failure = null;
-            async Task Drain(Task work)
-            {
-                try { await work; } catch (Exception error) { failure ??= error; }
-            }
-            async Task ReleaseRuntime(Func<Task> action)
-            {
-                if (connection?.Revoked.IsCancellationRequested == true) return;
-                try { await action(); }
-                catch (Exception error) when (connection?.Revoked.IsCancellationRequested == true &&
-                    Code(error) is "CLOSED" or "CANCELLED") { }
-                catch (Exception error) { failure ??= error; }
-            }
-            if (observation is not null) await Drain(observation.CancelAsync());
-            if (observing is not null) await Drain(observing);
-            await nativeWork.WaitAsync();
-            try
-            {
-                await control.WaitAsync();
-                try
-                {
-                    if (DebugLog.IsEnabled && snapshot is { } closingSnap)
-                        DebugLog.Info(DebugCategories.FilmPlayback, "session", "session.close",
-                            new { sessionId = closingSnap.SessionId.ToString(), hadOutput = current is not null });
-                    await ReleaseRuntime(FlushProgressLockedAsync);
-                    if (current is { } active && media.Identity == active.OccurrenceId) await Drain(media.StopAsync(active.OccurrenceId));
-                    if (snapshot is { } state && rpc is { } client && connection is { } activeConnection)
-                        await ReleaseRuntime(() => client.ReleaseAsync(state.SessionId, token: activeConnection.Revoked));
-                    pending = null; current = null; processingId = "";
-                    snapshot = null; rpc = null; connection = null; retainedWindow = null; presenting = false;
-                    page?.ExecutionEnded();
-                    rate = 1; aspect = null;
-                    runtimeRevoke.Dispose();
-                    pendingPublication = null;
-                    observation?.Dispose(); observation = null; observing = null;
-                    NotifyMedia();
-                    if (failure is not null) throw failure;
-                    SetExecutionError("");
-                }
-                finally { control.Release(); }
-            }
-            finally { nativeWork.Release(); }
+            if (DebugLog.IsEnabled && snapshot is { } closingSnap)
+                DebugLog.Info(DebugCategories.FilmPlayback, "session", "session.close",
+                    new { sessionId = closingSnap.SessionId.ToString(), hadOutput = current is not null });
+            await ReleaseRuntime(FlushProgressLockedAsync);
+            if (current is { } active && media.Identity == active.OccurrenceId) await Drain(media.StopAsync(active.OccurrenceId));
+            if (snapshot is { } state && rpc is { } client && connection is { } activeConnection)
+                await ReleaseRuntime(() => client.ReleaseAsync(state.SessionId, token: activeConnection.Revoked));
+            pending = null; current = null; processingId = "";
+            snapshot = null; rpc = null; connection = null; retainedWindow = null; presenting = false;
+            page?.ExecutionEnded();
+            rate = 1; aspect = null;
+            runtimeRevoke.Dispose();
+            pendingPublication = null;
+            observation?.Dispose(); observation = null; observing = null;
+            NotifyMedia();
+            if (failure is not null) throw failure;
+            SetExecutionError("");
         }
-        finally { lifecycle.Release(); }
+        finally { control.Release(); }
     }
 
     private Task Track(Task task, bool notifyError = true)
@@ -627,8 +610,6 @@ internal sealed partial class FilmPlaybackSession : IAsyncDisposable
             media.AttachTarget(null);
             videoSurface.Dispose();
             control.Dispose();
-            nativeWork.Dispose();
-            lifecycle.Dispose();
         }
         if (failure is not null) throw failure;
     }

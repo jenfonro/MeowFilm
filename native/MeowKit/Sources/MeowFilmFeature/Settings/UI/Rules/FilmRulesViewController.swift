@@ -54,12 +54,11 @@ final class FilmRulePageViewController: SettingsFormViewController {
     private(set) var testing = false
     private(set) var result: FilmRuleResult?
     private var renderedRules: [FilmMatchRule] = []
-    private var editGeneration = UUID()
-    private var testGeneration = UUID()
-    private var pendingTest: (generation: UUID, request: FilmRuleRequest, rules: [FilmMatchRule])?
+    private var testWork: Task<Void, Never>?
+    private var pendingTest: (request: FilmRuleRequest, rules: [FilmMatchRule])?
     private lazy var saveButton = PageHeaderTextButton(title: "保存") { [weak self] in self?.save() }
     private lazy var addButton = PageHeaderTextButton(title: "＋ 添加规则") { [weak self] in
-        guard let self, !owner.busy, !writing else { return }
+        guard let self, !owner.busy, !writing, self.editors.indices.contains(index), self.editors[index] === editor else { return }
         cancelTest(); owner.add(group); render()
     }
     private lazy var restoreButton = PageHeaderTextButton(title: "恢复默认") { [weak self] in
@@ -130,9 +129,9 @@ final class FilmRulePageViewController: SettingsFormViewController {
         updateActionLayout(); render(); applyTheme()
     }
     override func pageDidBecomeActive() {
-        runPageTask(key: "load", retry: { [weak self] in self?.pageDidBecomeActive() }) { [weak self, owner] in
-            try await owner.load()
-            self?.render()
+        Task { [weak self, owner] in
+            do { try await owner.load(); self?.render() }
+            catch { self?.enqueueError(error.localizedDescription, retry: { [weak self] in self?.pageDidBecomeActive() }) }
         }
     }
     override func pageDidBecomeVisible() { render(); startPendingTest() }
@@ -149,20 +148,18 @@ final class FilmRulePageViewController: SettingsFormViewController {
         let rules = owner.rules(group)
         if renderedRules != rules {
             cancelTest()
-            editGeneration = UUID()
-            let generation = editGeneration
             for editor in editors { editor.setEnabled(false); editor.removeFromSuperview() }
             renderedRules = rules
             editors = rules.enumerated().map { index, rule in
                 let editor = FilmRuleEditorView(rule: rule, group: group, index: index, theme: theme)
-                editor.change = { [weak self] rule in
-                    guard let self, editGeneration == generation, !owner.busy, !writing else { return }
+                editor.change = { [weak self, weak editor] rule in
+                    guard let self, !owner.busy, !writing, self.editors.indices.contains(index), self.editors[index] === editor else { return }
                     cancelTest()
                     owner.edit(group, index: index, rule: rule)
                     renderedRules = owner.rules(group)
                 }
-                editor.delete = { [weak self] in
-                    guard let self, editGeneration == generation, !owner.busy, !writing else { return }
+                editor.delete = { [weak self, weak editor] in
+                    guard let self, !owner.busy, !writing, self.editors.indices.contains(index), self.editors[index] === editor else { return }
                     cancelTest(); owner.delete(group, index: index); render()
                 }
                 cards.addArrangedSubview(editor)
@@ -229,53 +226,51 @@ final class FilmRulePageViewController: SettingsFormViewController {
         let dialog = ManagementDialog(title: "测试", action: "测试", themeProvider: themeProvider)
         dialog.addBodyView(testFields.inputSection)
         if group == .search { dialog.addBodyView(testFields.querySection) }
-        var submitted: (generation: UUID, request: FilmRuleRequest, rules: [FilmMatchRule])?
+        var submitted: (request: FilmRuleRequest, rules: [FilmMatchRule])?
         dialog.submit = { [weak self] in
             guard let self, isPageActive, owner.draft != nil, !owner.busy, !writing else { return false }
-            submitted = (testGeneration, testRequest, owner.rules(group))
+            submitted = (testRequest, owner.rules(group))
             return true
         }
         dialog.accepted = { [weak self] in
             guard let self, let value = submitted else { return }
             submitted = nil
-            guard self.isPageActive, self.testGeneration == value.generation else { return }
+            guard self.isPageActive else { return }
             self.pendingTest = value
             self.startPendingTest()
         }
         presentPageModal(dialog)
     }
     private func startPendingTest() {
-        guard let value = pendingTest, isPageActive, isPageVisible, canPresentPageAlert else { return }
+        guard let value = pendingTest, testWork == nil, isPageActive, isPageVisible, canPresentPageAlert else { return }
         pendingTest = nil
-        guard owner.draft != nil, !owner.busy, !writing, testGeneration == value.generation,
-              testRequest == value.request, owner.rules(group) == value.rules else { cancelTest(); return }
-        let generation = value.generation, request = value.request, rules = value.rules
+        guard owner.draft != nil, !owner.busy, !writing, testRequest == value.request, owner.rules(group) == value.rules else { cancelTest(); return }
+        let request = value.request, rules = value.rules
         testing = true
         for editor in editors { editor.showResult(.init(text: "测试中"), theme: theme) }
         updateControls()
-        runPageTask(
-            key: "test",
-            retry: { [weak self] in self?.runTest() },
-            onFinally: { [weak self] in
-                guard let self, self.testGeneration == generation, self.testing else { return }
-                self.cancelTest()
+        testWork = Task { [weak self, service = owner.service, group] in
+            defer {
+                self?.testWork = nil
+                self?.startPendingTest()
             }
-        ) { [weak self, service = owner.service, group] in
-            let value = try await service.process(request, group: group, rules: rules)
-            guard let self, !Task.isCancelled, self.isPageActive, self.isPageVisible,
-                  self.testGeneration == generation else { return }
-            guard self.testRequest == request, self.owner.rules(group) == rules else { self.cancelTest(); return }
-            let results = try FilmRuleCardResult.values(value, group: group, count: rules.count)
-            self.result = value; self.testing = false
-            for (editor, row) in zip(self.editors, results) { editor.showResult(row, theme: self.theme) }
-            self.updateControls()
-            self.scrollFocusedField()
+            do {
+                let value = try await service.process(request, group: group, rules: rules)
+                guard let self, self.isPageActive, self.isPageVisible, self.testing,
+                      self.testRequest == request, self.owner.rules(group) == rules else { return }
+                let results = try FilmRuleCardResult.values(value, group: group, count: rules.count)
+                self.result = value; self.testing = false
+                for (editor, row) in zip(self.editors, results) { editor.showResult(row, theme: self.theme) }
+                self.updateControls(); self.scrollFocusedField()
+            } catch {
+                guard let self, self.testing, self.testRequest == request, self.owner.rules(group) == rules else { return }
+                self.cancelTest()
+                self.enqueueError(error.localizedDescription, retry: { [weak self] in self?.runTest() })
+            }
         }
     }
     func cancelTest() {
-        testGeneration = UUID()
         pendingTest = nil
-        cancelPageTask(key: "test")
         testing = false; result = nil
         for editor in editors { editor.showResult(nil, theme: theme) }
         if isViewLoaded { updateControls() }
