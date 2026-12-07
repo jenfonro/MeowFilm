@@ -315,9 +315,8 @@ final class FilmRulePageViewController: SettingsFormViewController {
                 self.writing = false
                 self.render()
             }
-        ) { [weak self, owner, group] in
+        ) { [owner, group] in
             try await owner.restore(group)
-            if self?.isPageVisible == true { self?.enqueueNotice(title: "默认规则已恢复") }
         }
     }
     override func pageDidBecomeHidden() { cancelTest() }
