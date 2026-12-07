@@ -17,10 +17,7 @@ public final class FilmSettingsViewController: SettingsListViewController {
     public override func viewDidLoad() {
         super.viewDidLoad()
         renderMenu()
-        observe(model, whenVisible: true) { [weak self] in
-            self?.renderMenu()
-            self?.showLoadError()
-        }
+        observeDistinct(model.$loadError.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.showLoadError() }
     }
 
     public override func pageDidBecomeVisible() {

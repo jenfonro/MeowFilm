@@ -8,18 +8,17 @@ import MeowRuntime
 @MainActor
 public final class FilmSearchService {
     let transport: FilmSearchTransport
-    private(set) var metadataRevision = UUID()
     private(set) var currentSourceSignature: String?
     private var current: FilmSearchSession?
     private final class WeakSession {
         weak var value: FilmSearchSession?
         init(_ value: FilmSearchSession) { self.value = value }
     }
-    private nonisolated(unsafe) var sessions: [WeakSession] = []
-    private var retirements: [UUID: Task<Void, Never>] = [:]
+    private var sessions: [WeakSession] = []
+    private var retirements: [ObjectIdentifier: Task<Void, Never>] = [:]
     private var closed = false
     private var closing: Task<Void, Never>?
-    private nonisolated(unsafe) var sourceObservation: Task<Void, Never>?
+    private var sourceObservation: Task<Void, Never>?
 
     public init(transport: FilmSearchTransport) {
         self.transport = transport
@@ -95,7 +94,6 @@ public final class FilmSearchService {
     /// Accepted settings changes revoke old queries without starting a new one.
     public func metadataSettingsChanged() {
         guard !closed else { return }
-        metadataRevision = UUID()
         let active = sessions.compactMap(\.value)
         if !active.isEmpty {
             DebugRuntime.log(.search, sub: "service", event: "metadata.changed", level: .debug,
@@ -108,7 +106,7 @@ public final class FilmSearchService {
     func release(_ session: FilmSearchSession) {
         if current === session { current = nil }
         let release = session.release()
-        let id = UUID()
+        let id = ObjectIdentifier(session)
         retirements[id] = Task { [weak self] in
             await release.value
             self?.retirements[id] = nil
@@ -133,14 +131,10 @@ public final class FilmSearchService {
     }
 
     nonisolated deinit {
-        sourceObservation?.cancel()
-        let live = sessions.compactMap(\.value)
-        guard !live.isEmpty else { return }
-        let cleanup: @MainActor @Sendable () -> Void = {
-            for session in live { _ = session.release() }
+        MainActor.assumeIsolated {
+            self.sourceObservation?.cancel()
+            for session in self.sessions.compactMap(\.value) { _ = session.release() }
         }
-        if Thread.isMainThread { MainActor.assumeIsolated(cleanup) }
-        else { DispatchQueue.main.async { MainActor.assumeIsolated(cleanup) } }
     }
 }
 #endif

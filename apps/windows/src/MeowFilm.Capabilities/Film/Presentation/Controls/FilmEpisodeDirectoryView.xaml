@@ -66,7 +66,7 @@
    </ItemsControl.ItemTemplate>
   </ItemsControl>
   <local:Shelf x:Name="EpisodeShelf" ItemsSource="{x:Bind Directory.Episodes, Mode=OneWay}" MinimumCardWidth="240" HorizontalOffset="{x:Bind Directory.HorizontalOffset, Mode=TwoWay}" NavigationButtonStyle="{StaticResource Capability.ShelfArrow}" Visibility="{x:Bind Page.ShowEpisodeCards, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}" CardTemplate="{StaticResource Film.EpisodeCard}" AutomationProperties.Name="横向选集列表" />
-  <ListView x:Name="EpisodeList" ItemsSource="{x:Bind Directory.Episodes, Mode=OneWay}" AutomationProperties.Name="逐集列表" Visibility="{x:Bind Page.ShowEpisodeList, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}" SelectionMode="None" IsItemClickEnabled="False" HorizontalContentAlignment="Stretch">
+  <local:FilmListView x:Name="EpisodeList" ItemsSource="{x:Bind Directory.Episodes, Mode=OneWay}" AutomationProperties.Name="逐集列表" Visibility="{x:Bind Page.ShowEpisodeList, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}" SelectionMode="None" IsItemClickEnabled="False" HorizontalContentAlignment="Stretch">
    <ListView.ItemsPanel>
     <ItemsPanelTemplate>
      <ItemsStackPanel />
@@ -102,7 +102,7 @@
      </Button>
     </DataTemplate>
    </ListView.ItemTemplate>
-  </ListView>
+  </local:FilmListView>
   <Button x:Name="LoadMoreEpisodesButton" Content="{x:Bind Page.LoadMoreEpisodesText, Mode=OneWay}" IsEnabled="{x:Bind Page.CanLoadMoreEpisodes, Mode=OneWay, FallbackValue=False}" Visibility="{x:Bind Page.ShowLoadMoreEpisodes, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}" Click="LoadMoreEpisodes_Click" Style="{StaticResource Film.PlaybackAction}" HorizontalAlignment="Center" Margin="0,12,0,0" AutomationProperties.Name="加载更多选集" />
  </StackPanel>
 </UserControl>

@@ -10,11 +10,11 @@ public sealed class SystemMediaWindowAttachment : IAsyncDisposable
 
     // The App supplies its typed playback projection and OS backend; this module owns the window lifetime.
     public SystemMediaWindowAttachment(Window window, ISystemPlayback playback,
-        WindowsSystemMediaBackend backend, IEnumerable<SystemPlaybackOwner> owners, bool enabled = true, OwnerDispatcher? dispatcher = null)
+        WindowsSystemMediaBackend backend, IEnumerable<SystemPlaybackOwner> owners, OwnerDispatcher dispatcher, bool enabled = true)
     {
         if (!window.DispatcherQueue.HasThreadAccess) throw new InvalidOperationException("SYSTEM_MEDIA_THREAD_ACCESS");
         this.window = window;
-        try { session = new SystemMediaSession(playback, backend, owners, dispatcher ?? OwnerDispatcher.FromQueue(window.DispatcherQueue), enabled); }
+        try { session = new SystemMediaSession(playback, backend, owners, dispatcher, enabled); }
         catch { backend.Dispose(); throw; }
         window.Closed += Closed;
     }

@@ -12,24 +12,19 @@ extension FilmPlaybackModel {
         guard allocatedSessionID == sessionID, !released, !closed || retained else {
             throw FilmPlaybackError(code: "STALE_SESSION")
         }
-        let generation = generation
-        let admission = UUID()
-        guard playbackAdmission == nil else { throw FilmPlaybackError(code: "BUSY") }
+        guard playbackTask == nil else { throw FilmPlaybackError(code: "BUSY") }
         let task = Task { @MainActor [weak self] in
-            guard let self, !Task.isCancelled, self.generation == generation,
-                  !self.closed || self.retained, self.allocatedSessionID == sessionID else {
+            guard let self, !Task.isCancelled, self.allocatedSessionID == sessionID,
+                  !self.closed || self.retained else {
                 throw CancellationError()
             }
             return try await self.resolveAndPlayCore(action: action, parameters: parameters,
-                                                     sessionID: sessionID, generation: generation,
-                                                     admission: admission)
+                                                     sessionID: sessionID)
         }
-        playbackAdmission = admission
         playbackTask = task
         defer {
             if playbackTask == task {
                 playbackTask = nil
-                if playbackAdmission == admission { playbackAdmission = nil }
             }
         }
         return try await task.value
@@ -39,8 +34,7 @@ extension FilmPlaybackModel {
         try await task.value
     }
 
-    private func resolveAndPlayCore(action: String, parameters: RuntimeObject, sessionID: UUID,
-                                    generation: UUID, admission: UUID) async throws -> FilmPlaybackSnapshot {
+    private func resolveAndPlayCore(action: String, parameters: RuntimeObject, sessionID: UUID) async throws -> FilmPlaybackSnapshot {
         if nativeStatus == nil { nativeStatus = .preparing }
         var fields = parameters
         let requestedPaused: Bool
@@ -51,7 +45,7 @@ extension FilmPlaybackModel {
         if let playbackPreferences, playbackPreferences.preferences == nil {
             try await playbackPreferences.reloadPreferences()
             try Task.checkCancellation()
-            guard self.generation == generation, playbackAdmission == admission else { throw CancellationError() }
+            guard self.allocatedSessionID == sessionID, !Task.isCancelled else { throw CancellationError() }
         }
         var resolveAction = action == "prepare" ? "play" : action
         var resolveParameters = fields
@@ -66,8 +60,8 @@ extension FilmPlaybackModel {
             do {
                 let value = try await transport.call("play.resolve", parameters: .object(request))
                 try Task.checkCancellation()
-                guard self.generation == generation, allocatedSessionID == sessionID,
-                      playbackAdmission == admission else { throw CancellationError() }
+                guard self.allocatedSessionID == sessionID,
+                      !Task.isCancelled else { throw CancellationError() }
                 let resolution = try FilmPlayResolution(value: value)
                 allocatedSessionID = resolution.sessionID
                 accept(resolution.snapshot, reconcileMedia: false)
@@ -87,14 +81,14 @@ extension FilmPlaybackModel {
                     position: resolution.resumePosition, paused: paused)
                 let preservePosition = !paused && preservesPosition(from: previousResolution, to: resolution)
                 let receive: @MainActor (FilmMediaEvent) -> Void = { [weak self] event in
-                    self?.receiveMedia(event, resolution: resolution, generation: generation)
+                    self?.receiveMedia(event, resolution: resolution)
                 }
                 do {
                     try await media.play(resolution, inputs: payload.inputs, paused: paused, model: self,
                                          preservePosition: preservePosition, receive: receive)
                 } catch {
-                    guard !Self.cancelled(error), self.generation == generation,
-                          playbackAdmission == admission else { throw error }
+                    guard !Self.cancelled(error), self.allocatedSessionID == sessionID,
+                          !Task.isCancelled else { throw error }
                     guard resolution.mode == "smart" else { throw error }
                     previousResolution = resolution
                     resolveAction = "switch"
@@ -102,7 +96,7 @@ extension FilmPlaybackModel {
                                          "paused": .bool(mediaState.paused)]
                     continue
                 }
-                guard self.generation == generation, playbackAdmission == admission,
+                guard self.allocatedSessionID == sessionID, !Task.isCancelled,
                       liveResolution?.occurrenceID == resolution.occurrenceID,
                       media.isCurrent(sessionID: sessionID, occurrenceID: resolution.occurrenceID) else {
                     throw CancellationError()
@@ -111,7 +105,7 @@ extension FilmPlaybackModel {
                 if !paused { try await reportProgress(force: true) }
                 return resolution.snapshot
             } catch {
-                if self.generation == generation, playbackAdmission == admission {
+                if self.allocatedSessionID == sessionID, !Task.isCancelled {
                     actionError = Self.failure(error)
                     nativeStatus = .failed
                 }
@@ -135,8 +129,8 @@ extension FilmPlaybackModel {
         return current.candidateID == resolution.candidateID
     }
 
-    private func receiveMedia(_ event: FilmMediaEvent, resolution: FilmPlayResolution, generation: UUID) {
-        guard self.generation == generation, liveResolution?.occurrenceID == resolution.occurrenceID,
+    private func receiveMedia(_ event: FilmMediaEvent, resolution: FilmPlayResolution) {
+        guard liveResolution?.occurrenceID == resolution.occurrenceID,
               allocatedSessionID == resolution.sessionID else { return }
         switch event {
         case .state(let state):
@@ -215,7 +209,7 @@ extension FilmPlaybackModel {
            lastProgressSentAt.duration(to: now) < .seconds(2) { return }
         lastProgressSentAt = now; lastProgressPaused = state.paused
         enqueue(.init(action: "play.progress", parameters: progressFields(resolution, state: state),
-                      key: "play.progress.\(resolution.occurrenceID)", intent: nil, ui: false))
+                      key: "play.progress.\(resolution.occurrenceID)", mediaIntent: false, ui: false))
     }
 
     func reportProgress(force: Bool = false) async throws {
@@ -315,7 +309,6 @@ extension FilmPlaybackModel {
     public func stopPictureInPicture() { if let sessionID { media.stopPictureInPicture(sessionID: sessionID) } }
     public var hasSystemOwner: Bool { guard let resolution = liveResolution, !released else { return false }; return media.hasSystemOwner(sessionID: resolution.sessionID) }
     public func applicationDidEnterBackground() async { await close(allowSystemOwner: true) }
-    func cancelPlaybackAdmission() { playbackTask?.cancel(); playbackAdmission = nil }
     #if os(iOS)
     public func makeVideoView() -> UIView? { sessionID.map { media.makeVideoView(sessionID: $0) } }
     public func setVideoScale(_ scale: FilmVideoScale) { if let sessionID { media.setVideoScale(sessionID: sessionID, scale: scale) } }

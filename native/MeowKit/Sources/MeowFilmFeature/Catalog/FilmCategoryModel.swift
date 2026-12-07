@@ -15,8 +15,8 @@ public final class FilmCategoryModel: ObservableObject {
     private let source: DoubanFilmSource
     private var offset = 0
     private var closed = false
-    private var requestID: UUID?
-    private var task: Task<Void, Never>?
+    private var loads: [Dictionary<String, String>: Task<Void, Never>] = [:]
+    private var task: Task<Void, Never>? { loads[filters] }
 
     public init(category: FilmCategory, source: DoubanFilmSource) {
         self.category = category
@@ -36,7 +36,6 @@ public final class FilmCategoryModel: ObservableObject {
         guard !closed, filters[id] != value,
               filterRows.first(where: { $0.id == id })?.options.contains(where: { $0.id == value }) == true
         else { return nil }
-        retireRequest()
         filters[id] = value
         items = []
         offset = 0
@@ -47,7 +46,6 @@ public final class FilmCategoryModel: ObservableObject {
     @discardableResult
     public func refresh() -> Task<Void, Never>? {
         guard !closed else { return nil }
-        retireRequest()
         return loadPage(offset: 0, replacing: true, refresh: true)
     }
 
@@ -61,8 +59,7 @@ public final class FilmCategoryModel: ObservableObject {
     private func loadPage(offset: Int, replacing: Bool, refresh: Bool) -> Task<Void, Never> {
         error = nil
         isLoading = true
-        let id = UUID()
-        requestID = id
+        if let task { return task }
         let source = source, category = category, filters = filters
         DebugRuntime.log(.filmCatalog, sub: "category", event: "load.start", level: .debug, data: .object([
             "category": .string(category.rawValue),
@@ -71,11 +68,10 @@ public final class FilmCategoryModel: ObservableObject {
             "refresh": .bool(refresh)
         ]))
         let task = Task { [weak self] in
+            defer { self?.loads[filters] = nil }
             do {
-                try Task.checkCancellation()
                 let page = try await source.loadCategory(category, filters: filters, offset: offset, refresh: refresh)
-                try Task.checkCancellation()
-                guard let self, !self.closed, self.requestID == id else { return }
+                guard let self, !self.closed, self.filters == filters else { return }
                 if let next = page.nextOffset, next <= offset { throw FilmHomeError.invalidResponse }
                 var seen = Set<FilmItemIdentity>()
                 let items = page.items.filter { seen.insert($0.identity).inserted }
@@ -94,9 +90,9 @@ public final class FilmCategoryModel: ObservableObject {
                     "itemCount": .int(self.items.count),
                     "hasMore": .bool(self.hasMore)
                 ]))
-                self.finish(id)
+                self.isLoading = false
             } catch {
-                guard let self, !self.closed, self.requestID == id else { return }
+                guard let self, !self.closed, self.filters == filters else { return }
                 if !(error is CancellationError) && !Task.isCancelled && (error as? URLError)?.code != .cancelled {
                     self.error = FilmHomeError.from(error)
                     DebugRuntime.logError(.filmCatalog, sub: "category", event: "load.error", error: error, data: .object([
@@ -104,35 +100,15 @@ public final class FilmCategoryModel: ObservableObject {
                         "offset": .int(offset)
                     ]))
                 }
-                self.finish(id)
+                self.isLoading = false
             }
         }
-        self.task = task
+        loads[filters] = task
         return task
     }
 
     public func close() {
         closed = true
-        cancel()
     }
 
-    public func cancel() {
-        retireRequest()
-    }
-
-    private func finish(_ id: UUID) {
-        guard requestID == id else { return }
-        task = nil
-        requestID = nil
-        isLoading = false
-    }
-
-    private func retireRequest() {
-        requestID = nil
-        task?.cancel()
-        task = nil
-        isLoading = false
-    }
-
-    deinit { task?.cancel() }
 }

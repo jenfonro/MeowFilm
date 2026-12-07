@@ -1,8 +1,9 @@
 import Foundation
 import MeowStorage
+import MeowRuntime
 
 struct FilmFavoriteRecord: Equatable, Sendable {
-    var favoriteID: String
+    var targetID: String
     var keyword: String
     var title: String
     var poster: String
@@ -15,20 +16,21 @@ struct FilmFavoriteRecord: Equatable, Sendable {
     var tmdbID: Int?
     var doubanKind: String?
     var doubanID: String?
+    var siteEntry: FilmSiteEntryRef?
     var addedAtMs: Int64
 }
 
 /// Strongly-typed SQLite repository for unified cross-platform `film_favorites`.
 enum FilmFavoriteRepository {
-    private static let ownerKey = "film.library.v1"
+    private static let ownerKey = "film.library"
 
     static func load(_ db: SQLiteConnection) throws -> [FilmFavoriteRecord] {
         try db.query(
-            "SELECT favorite_id,keyword,title,poster,score,text_badge,subtitle," +
-            "content_kind,year,tmdb_kind,tmdb_id,douban_kind,douban_id,added_at_ms " +
-            "FROM film_favorites ORDER BY added_at_ms DESC,position DESC,favorite_id ASC"
+            "SELECT target_id,keyword,title,poster,score,text_badge,subtitle," +
+            "content_kind,year,tmdb_kind,tmdb_id,douban_kind,douban_id,added_at_ms,site_source_key,site_installation_id,site_key,site_detail_id_kind,site_detail_id_text,site_raw_title,site_remark,site_poster " +
+            "FROM film_favorites ORDER BY added_at_ms DESC,position DESC,target_id ASC"
         ) { c in
-            let favoriteID = try c.text(0)
+            let targetID = try c.text(0)
             let keyword = try c.text(1)
             let title = try c.text(2)
             let poster = try c.text(3)
@@ -50,14 +52,30 @@ enum FilmFavoriteRepository {
             let doubanID = try c.optionalText(12)
             let addedAtMs = try c.int64(13)
 
-            guard !favoriteID.isEmpty, !keyword.isEmpty, !title.isEmpty,
+            guard !targetID.isEmpty, !keyword.isEmpty, !title.isEmpty,
                   (tmdbKind == nil) == (tmdbID == nil),
                   (doubanKind == nil) == (doubanID == nil) else {
                 throw FilmLibraryError.corruptedData
             }
 
+            let site: FilmSiteEntryRef?
+            if let sourceKey = try c.optionalText(14) {
+                let kind = try c.text(17), text = try c.text(18)
+                let detailID: FilmPlaybackIdentifier
+                switch kind {
+                case "text": detailID = .string(text)
+                case "number":
+                    guard let number = Int64(text) else { throw FilmLibraryError.corruptedData }
+                    detailID = .number(number)
+                default: throw FilmLibraryError.corruptedData
+                }
+                site = FilmSiteEntryRef(sourceKey: sourceKey, installationId: try c.optionalText(15),
+                    siteKey: try c.optionalText(16), detailId: detailID,
+                    rawTitle: try c.optionalText(19) ?? "", remark: try c.optionalText(20) ?? "",
+                    poster: try c.optionalText(21) ?? "")
+            } else { site = nil }
             return FilmFavoriteRecord(
-                favoriteID: favoriteID,
+                targetID: targetID,
                 keyword: keyword,
                 title: title,
                 poster: poster,
@@ -70,13 +88,18 @@ enum FilmFavoriteRepository {
                 tmdbID: tmdbID,
                 doubanKind: doubanKind,
                 doubanID: doubanID,
+                siteEntry: site,
                 addedAtMs: addedAtMs
             )
         }
     }
 
+    static func contains(targetID: String, _ db: SQLiteConnection) throws -> Bool {
+        try db.queryOne("SELECT 1 FROM film_favorites WHERE target_id=?", [.text(targetID)]) { try $0.integer(0) } != nil
+    }
+
     static func toggle(_ record: FilmFavoriteRecord, _ db: SQLiteConnection) throws -> Bool {
-        if try db.execute("DELETE FROM film_favorites WHERE favorite_id=?", [.text(record.favoriteID)]) > 0 {
+        if try db.execute("DELETE FROM film_favorites WHERE target_id=?", [.text(record.targetID)]) > 0 {
             let current = try db.ownerRevision(ownerKey)
             _ = try db.commitOwnerRevision(ownerKey, expectedRevision: current)
             return false
@@ -92,11 +115,13 @@ enum FilmFavoriteRepository {
         try db.upsert(
             "film_favorites",
             columns: [
-                "favorite_id", "position", "keyword", "title", "poster", "score", "text_badge", "subtitle",
-                "content_kind", "year", "tmdb_kind", "tmdb_id", "douban_kind", "douban_id", "added_at_ms"
+                "target_id", "position", "keyword", "title", "poster", "score", "text_badge", "subtitle",
+                "content_kind", "year", "tmdb_kind", "tmdb_id", "douban_kind", "douban_id", "added_at_ms",
+                "site_source_key", "site_installation_id", "site_key", "site_detail_id_kind",
+                "site_detail_id_text", "site_raw_title", "site_remark", "site_poster"
             ],
             values: [
-                .text(record.favoriteID),
+                .text(record.targetID),
                 .integer(nextPos),
                 .text(record.keyword),
                 .text(record.title),
@@ -110,9 +135,14 @@ enum FilmFavoriteRepository {
                 record.tmdbID.map(SQLiteValue.integer) ?? .null,
                 .optional(record.doubanKind),
                 .optional(record.doubanID),
-                .integer(record.addedAtMs)
+                .integer(record.addedAtMs),
+                .optional(record.siteEntry?.sourceKey), .optional(record.siteEntry?.installationId),
+                .optional(record.siteEntry?.siteKey),
+                .optional(record.siteEntry.map { if case .number = $0.detailId { "number" } else { "text" } }),
+                .optional(record.siteEntry?.detailId.display), .optional(record.siteEntry?.rawTitle),
+                .optional(record.siteEntry?.remark), .optional(record.siteEntry?.poster)
             ],
-            key: ["favorite_id"]
+            key: ["target_id"]
         )
     }
 }

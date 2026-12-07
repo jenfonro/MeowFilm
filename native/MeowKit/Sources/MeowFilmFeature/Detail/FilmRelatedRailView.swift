@@ -82,7 +82,6 @@ final class FilmRelatedRailView: UIView, UICollectionViewDelegate, UICollectionV
         let next = PosterCatalogMetrics(viewportWidth: max(240, width)).width
         guard abs(itemWidth - next) > 0.5 else { return }
         itemWidth = next
-        layout.invalidateLayout()
         updateHeight(isEmpty: projection.itemIDs.isEmpty)
     }
 
@@ -98,12 +97,6 @@ final class FilmRelatedRailView: UIView, UICollectionViewDelegate, UICollectionV
         emptyLabel.textColor = UIColor(theme.muted)
         for cell in collectionView.visibleCells {
             (cell as? PosterCatalogCell)?.applyTheme(theme)
-        }
-    }
-
-    func cancelVisibleArtworks() {
-        for cell in collectionView.visibleCells {
-            (cell as? PosterCatalogCell)?.cancelPendingLoad()
         }
     }
 
@@ -128,11 +121,5 @@ final class FilmRelatedRailView: UIView, UICollectionViewDelegate, UICollectionV
         (cell as? PosterCatalogCell)?.resumePendingLoad()
     }
 
-    func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell,
-                        forItemAt indexPath: IndexPath) {
-        guard let poster = cell as? PosterCatalogCell else { return }
-        poster.resetPressFeedback()
-        poster.cancelPendingLoad()
-    }
 }
 #endif

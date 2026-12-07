@@ -81,7 +81,7 @@ def generate():
     ]}
     ids.update({key: identifier(f"{product}:{key}") for key in [
         "nodeFramework", "nodeFrameworkLink", "nodeFrameworkEmbed", "embedFrameworks",
-        "runtimePayload", "runtimePayloadBuild",
+        "runtimePayload", "runtimePayloadBuild", "filmDefaults", "filmDefaultsBuild",
     ]})
     ids.update({f"{kind}{name}": identifier(f"{product}:{kind}{name}")
                 for name in NATIVE_FRAMEWORKS for kind in ("framework", "frameworkEmbed")})
@@ -126,6 +126,8 @@ def generate():
     obj("embedFrameworks", f'isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = ""; dstSubfolderSpec = 10; files = ({ids["nodeFrameworkEmbed"]}, {", ".join(ids[f"frameworkEmbed{framework_name}"] for framework_name in NATIVE_FRAMEWORKS)},); name = "Embed Frameworks"; runOnlyForDeploymentPostprocessing = 0;')
     obj("runtimePayload", f'isa = PBXFileReference; lastKnownFileType = folder; name = Runtime; path = {quoted(RUNTIME_PAYLOAD)}; sourceTree = "<group>";')
     obj("runtimePayloadBuild", f"isa = PBXBuildFile; fileRef = {ids['runtimePayload']};")
+    obj("filmDefaults", 'isa = PBXFileReference; lastKnownFileType = text.json; name = defaults.json; path = "../../packages/film-rules/defaults.json"; sourceTree = "<group>";')
+    obj("filmDefaultsBuild", f"isa = PBXBuildFile; fileRef = {ids['filmDefaults']};")
     media_license_references, media_license_builds = [], []
     for filename in license_files:
         reference, build = identifier(f"{product}:license:{filename}"), identifier(f"{product}:license-build:{filename}")
@@ -135,7 +137,7 @@ def generate():
         objects.append(f"\t\t{build} = {{ isa = PBXBuildFile; fileRef = {reference}; }};")
     obj("app", f'isa = PBXFileReference; explicitFileType = wrapper.application; path = {name}.app; sourceTree = BUILT_PRODUCTS_DIR;')
     obj("productsGroup", f'isa = PBXGroup; children = ({ids["app"]},); name = Products; sourceTree = "<group>";')
-    obj("mainGroup", f'isa = PBXGroup; children = {seq(app_references + media_license_references + [ids["assets"], ids["nodeFramework"], *[ids[f"framework{framework_name}"] for framework_name in NATIVE_FRAMEWORKS], ids["runtimePayload"], ids["productsGroup"]])}; sourceTree = "<group>";')
+    obj("mainGroup", f'isa = PBXGroup; children = {seq(app_references + media_license_references + [ids["filmDefaults"], ids["assets"], ids["nodeFramework"], *[ids[f"framework{framework_name}"] for framework_name in NATIVE_FRAMEWORKS], ids["runtimePayload"], ids["productsGroup"]])}; sourceTree = "<group>";')
     obj("sources", f'isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = {seq(app_builds)}; runOnlyForDeploymentPostprocessing = 0;')
     package_ids, framework_ids = [], []
     for library in libraries:
@@ -146,7 +148,7 @@ def generate():
         objects.append(f"\t\t{dependency_id} = {{ isa = XCSwiftPackageProductDependency; package = {ids['package']}; productName = {library}; }};")
         objects.append(f"\t\t{build_id} = {{ isa = PBXBuildFile; productRef = {dependency_id}; }};")
     obj("frameworks", f"isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = {seq(framework_ids + [ids['nodeFrameworkLink']])}; runOnlyForDeploymentPostprocessing = 0;")
-    obj("resources", f'isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = {seq([ids["assetsBuild"], ids["runtimePayloadBuild"]] + media_license_builds)}; runOnlyForDeploymentPostprocessing = 0;')
+    obj("resources", f'isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = {seq([ids["filmDefaultsBuild"], ids["assetsBuild"], ids["runtimePayloadBuild"]] + media_license_builds)}; runOnlyForDeploymentPostprocessing = 0;')
     obj("package", 'isa = XCLocalSwiftPackageReference; relativePath = ../../native/MeowKit;')
     common_project = "CLANG_ENABLE_MODULES = YES; IPHONEOS_DEPLOYMENT_TARGET = 18.0; SDKROOT = iphoneos; SWIFT_VERSION = 5.0;"
     app_info = plistlib.loads(plistlib.dumps(base_info))

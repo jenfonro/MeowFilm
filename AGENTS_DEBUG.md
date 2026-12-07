@@ -229,7 +229,7 @@ node scripts/debug.mjs blob <sha256> --session <sessionId> --out tmp/prev-payloa
 
 ### 6. 底层诊断：内存泄漏、线程卡顿、异常与 V8 剖析
 
-复杂流程可用动态 `batch` 串联动作、等待与证据收集；`quit` 应等待退出排空并核对 `session.json` 的 `exitSummary`。`nativeSettings` 是宿主所有权边界：猫源必须经 `action setting.action`，不得绕过原生 owner 直调 `invoke cat.script.import`。
+复杂流程可用动态 `batch` 串联动作、等待与证据收集；`quit` 应等待退出排空并核对 `session.json` 的 `exitSummary`。原生 owner 写入共享 SQLite 来源意图，运行器直接读取；猫源配置通过 `action setting.action` 提交，实际安装、状态与调用通过 `cat.script.*` 检查。
 
 ```bash
 # 1. 先看聚合快照（原生内存/句柄/活跃媒体与图片租约 + Node 堆内存/Worker 数）

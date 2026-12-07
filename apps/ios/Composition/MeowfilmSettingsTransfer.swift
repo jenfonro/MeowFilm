@@ -139,27 +139,6 @@ final class MeowfilmSettingsTransfer: ObservableObject {
                 "inputRevision": s.inputRevision,
             ]
         }
-        let probesJSON: [[String: Any]] = videoSources.probes.map { p in
-            let sites: [[String: Any]] = p.sites.map { site in
-                [
-                    "key": site.key,
-                    "name": site.name,
-                    "api": site.api,
-                    "actions": site.actions,
-                    "methods": site.methods,
-                ]
-            }
-            return [
-                "installationId": p.installationId,
-                "importedAt": p.importedAt as Any? ?? NSNull(),
-                "updatedAt": p.updatedAt as Any? ?? NSNull(),
-                "updateState": p.updateState,
-                "updateError": p.updateError as Any? ?? NSNull(),
-                "sourceHash": p.sourceHash as Any? ?? NSNull(),
-                "inputRevision": max(1, p.inputRevision),
-                "sites": sites,
-            ]
-        }
         let videosJSON: [[String: Any]] = videoSources.videos.map { v in
             let detObj: Any
             if let det = v.detection {
@@ -365,7 +344,6 @@ final class MeowfilmSettingsTransfer: ObservableObject {
                     "scripts": catScripts,
                 ],
                 "videoSources": [
-                    "probes": probesJSON,
                     "videos": videosJSON,
                     "deleted": deletedJSON,
                 ],
@@ -700,37 +678,6 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         }
 
         if let vsObj = Self.dict(block["videoSources"]) {
-            let probes: [ExportedFilmProbe]? = (vsObj["probes"] as? [Any]).map { arr in
-                arr.compactMap { item -> ExportedFilmProbe? in
-                    guard let obj = Self.dict(item), let id = Self.str(obj["installationId"]) else { return nil }
-                    let imp = Self.int64(obj["importedAt"])
-                    let upd = Self.int64(obj["updatedAt"])
-                    let uState = Self.str(obj["updateState"]) ?? "idle"
-                    let uErr = Self.str(obj["updateError"])
-                    let hash = Self.str(obj["sourceHash"])
-                    let inRev = Self.int64(obj["inputRevision"]).flatMap { $0 >= 1 ? $0 : nil } ?? 1
-                    let sites: [FilmSourceSite] = ((obj["sites"] as? [Any]) ?? []).compactMap { sItem in
-                        guard let sObj = Self.dict(sItem),
-                              let sKey = Self.str(sObj["key"]),
-                              let sName = Self.str(sObj["name"]),
-                              let sApi = Self.str(sObj["api"]) else { return nil }
-                        let sActions = Self.strArray(sObj["actions"]) ?? []
-                        let sMethods = Self.strDict(sObj["methods"])
-                        return FilmSourceSite(key: sKey, name: sName, api: sApi, actions: sActions, methods: sMethods)
-                    }
-                    return ExportedFilmProbe(
-                        installationId: id,
-                        importedAt: imp,
-                        updatedAt: upd,
-                        updateState: uState,
-                        updateError: uErr,
-                        sourceHash: hash,
-                        inputRevision: inRev,
-                        sites: sites
-                    )
-                }
-            }
-
             let videos: [FilmVideoSource]? = (vsObj["videos"] as? [Any]).map { arr in
                 var list: [FilmVideoSource] = []
                 for (idx, item) in arr.enumerated() {
@@ -783,7 +730,6 @@ final class MeowfilmSettingsTransfer: ObservableObject {
             }
 
             try? await resources.filmSourceSettings.replaceImportedVideoSources(
-                probes: probes,
                 videos: videos,
                 deleted: deleted
             )

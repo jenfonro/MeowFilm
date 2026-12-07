@@ -34,6 +34,8 @@ internal static class Program
         NativeAudioPlayback? musicPlayback = null;
         FilmPlayback? filmPlayback = null;
         FilmCapability? filmCapability = null;
+        PanAccounts? panAccounts = null;
+        MeowFilm.Threading.OwnerDispatcher? ownerDispatcher = null;
         AppPlaybackCoordinator? playbackCoordinator = null;
         FilmRuleService? pendingRules = null;
         FilmSourceService? pendingSources = null;
@@ -42,8 +44,10 @@ internal static class Program
         HistoryPage? historyPage = null;
         AppMediaWindowAttachment? pendingMediaAttachment = null;
         AppLauncher.Run(new(AppIdentity.RuntimeId, AppIdentity.ScriptModules),
-            (runtime, dataStorage, cacheStorage, artworkDiskStore, artwork, capabilities) =>
+            (runtime, dataStorage, cacheStorage, artworkDiskStore, artwork, capabilities, dispatcher) =>
             {
+                ownerDispatcher = dispatcher;
+                panAccounts = new PanAccounts(runtime, dataStorage, dispatcher);
                 playbackCoordinator = new(
                     stopMusic: () => musicPlayback?.StopAsync() ?? Task.CompletedTask,
                     stopFilm: () => filmCapability?.PreemptPlaybackAsync() ?? filmPlayback?.StopAsync() ?? Task.CompletedTask,
@@ -64,13 +68,13 @@ internal static class Program
                 };
                 var cacheRoot = effectivePaths.Caches;
                 capabilities.Add(new MusicCapability(runtime, dataStorage, cacheStorage, musicPlayback, artwork,
-                    Path.Combine(cacheRoot, "music-audio")));
+                    Path.Combine(cacheRoot, "music-audio"), dispatcher));
                 pendingRules = new FilmRuleService(runtime, dataStorage);
                 pendingSources = new FilmSourceService(runtime, dataStorage);
-                pendingMetadata = new FilmMetadataService(runtime, dataStorage);
+                pendingMetadata = new FilmMetadataService(runtime, dataStorage, dispatcher);
                 var capture = runtime as IRuntimeConnectionSource ?? throw new InvalidOperationException("RUNTIME_CAPTURE_UNAVAILABLE");
                 filmCapability = new FilmCapability(pendingRules, pendingSources, runtime, dataStorage, filmPlayback,
-                    capture.CaptureConnectionAsync, pendingMetadata);
+                    capture.CaptureConnectionAsync, pendingMetadata, panAccounts, dispatcher);
                 capabilities.Add(filmCapability);
                 // The completed module owns these services. On a constructor
                 // failure the App resource callback still owns the partial pair.
@@ -97,6 +101,7 @@ internal static class Program
                         pendingSources?.DisposeAsync().AsTask() ?? Task.CompletedTask,
                         pendingMetadata?.DisposeAsync().AsTask() ?? Task.CompletedTask);
                     pendingRules = null; pendingSources = null; pendingMetadata = null;
+                    if (panAccounts is not null) { await panAccounts.DisposeAsync(); panAccounts = null; }
                 }
                 finally
                 {
@@ -167,7 +172,7 @@ internal static class Program
                      new("film", _ => film.StepAsync(true), _ => film.StepAsync(false), Kind: SystemPlaybackKind.Video,
                         Play: _ => film.ResumePlaybackAsync())],
                     enabled: settings.IsAvailable && settings.Preferences.SystemMediaEnabled,
-                    dispatcher: MeowFilm.Threading.OwnerDispatcher.FromQueue(window.DispatcherQueue));
+                    dispatcher: window.Dispatcher);
                 attachment.OwnSystemMedia(systemMedia, systemMedia.SetEnabled);
                 attachment.OwnShortcuts(new MediaShortcutWindowAttachment(window, settings, action =>
                     playbackCoordinator!.ActiveOwner == "film" && action is MediaShortcutAction.TogglePlayback or
@@ -180,7 +185,7 @@ internal static class Program
             },
             capabilities =>
             [
-                searchPage = new SearchResultsPage(capabilities.OfType<MusicCapability>().Single(),
+                searchPage = new SearchResultsPage(ownerDispatcher!, capabilities.OfType<MusicCapability>().Single(),
                     capabilities.OfType<FilmCapability>().Single(), capabilities.OfType<NovelCapability>().Single()),
                 historyPage = new HistoryPage(capabilities.OfType<FilmCapability>().Single(),
                     capabilities.OfType<NovelCapability>().Single())
@@ -208,6 +213,7 @@ internal static class Program
                     cachePreferences,
                     music,
                     film,
+                    panAccounts!,
                     novel);
             });
     }

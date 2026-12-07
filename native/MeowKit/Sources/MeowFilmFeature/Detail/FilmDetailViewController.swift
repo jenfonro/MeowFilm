@@ -74,7 +74,6 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
     private(set) lazy var similarRail = FilmRelatedRailView(images: images, theme: theme)
     private var castHeadingContainer: UIView?
     private var similarHeadingContainer: UIView?
-    var selectedSeasonID: String?
     private var heroSpaceHeight: NSLayoutConstraint!
     var episodeDirectory: EpisodeDirectoryKey?
     var episodeOffsets: [EpisodeDirectoryKey: CGPoint] = [:]
@@ -107,7 +106,6 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         self.images = images
         poster = ArtworkView(size: 0, images: images)
         logo = ArtworkView(size: 0, images: images)
-        selectedSeasonID = detail.seasons.first?.id
         super.init(themeProvider: themeProvider)
         pageTitle = detail.title
     }
@@ -186,26 +184,11 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         configureTitle()
         configureActions()
         configureSections()
-        observe(library, whenVisible: true) { [weak self] in self?.renderFavorite() }
+        observeDistinct(library.$favorites.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderFavorite() }
         if let model {
-            let presentationVisuals = Publishers.MergeMany([
-                model.presentationStore.$snapshot.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                model.presentationStore.$presentation.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                model.presentationStore.$opening.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                model.presentationStore.$nativeStatus.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            ]).eraseToAnyPublisher()
-            observe(presentationVisuals, whenVisible: true) { [weak self] in
-                self?.renderPlayback()
-            }
-            let presentationErrors = Publishers.MergeMany([
-                model.presentationStore.$observationError.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                model.presentationStore.$actionError.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                model.presentationStore.$mediaStopError.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                model.presentationStore.$sessionReleaseError.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            ]).eraseToAnyPublisher()
-            observe(presentationErrors, whenVisible: true) { [weak self] in
-                self?.presentPlaybackError()
-            }
+            observeDistinct(model.presentationStore.$content.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderPlayback() }
+            observeDistinct(model.presentationStore.$lifecycle.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderPlayback() }
+            observeDistinct(model.presentationStore.$errors.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.presentPlaybackError() }
             renderPlayback()
         }
         renderFavorite()
@@ -229,21 +212,11 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
     public override func pageDidBecomeHidden() {
         model?.setPresentationVisible(false, owner: presentationOwner)
         playbackActivationRequested = false
-        cancelVisibleArtworks()
     }
 
     public override func pageDidBecomeInactive() {
-        cancelVisibleArtworks()
         guard let model else { return }
         Task { await model.close(allowSystemOwner: true) }
-    }
-
-    private func cancelVisibleArtworks() {
-        poster.cancelPendingLoad()
-        logo.cancelPendingLoad()
-        episodeCollection.cancelVisibleArtworks()
-        castRail.cancelVisibleArtworks()
-        similarRail.cancelVisibleArtworks()
     }
 
     private func resumeVisibleArtworks() {
@@ -434,7 +407,9 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         episodeStateContainer.isHidden = model == nil
         content.addArrangedSubview(episodeStateContainer)
         content.setCustomSpacing(26, after: episodeStateContainer)
-        renderSeason()
+        renderRuntimeEpisodes()
+        updateEpisodeAvailability()
+        renderEpisodeMenu()
         castHeadingContainer = addHeading("演职人员")
         content.addArrangedSubview(castRail)
         content.setCustomSpacing(26, after: castRail)

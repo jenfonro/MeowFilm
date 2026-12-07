@@ -7,7 +7,6 @@ namespace MeowFilm.Capabilities;
 
 public partial class FilmSettingsView
 {
-    private CancellationTokenSource? sourceOperation;
     private bool sourcesLoaded, sourcesBusy, sourcesFailed;
     private IReadOnlyDictionary<string, bool>? panInterception;
     public bool CanEditPanInterception => panInterception is not null && !sourcesBusy;
@@ -65,23 +64,21 @@ public partial class FilmSettingsView
     {
         if (!Active || SourcesBusy) return;
         using var operation = new CancellationTokenSource();
-        sourceOperation = operation;
-        long ticket = activation;
         sourcesBusy = true; sourcesFailed = false;
         SourceStateChanged();
         try
         {
             await work(operation.Token);
-            if (!operation.IsCancellationRequested && Active && ticket == activation && success is not null) Notify(success);
+            if (!operation.IsCancellationRequested && Active && success is not null) Notify(success);
         }
         catch (OperationCanceledException) when (operation.IsCancellationRequested) { }
         catch (OperationCanceledException)
         {
-            if (Active && ticket == activation) Notify("来源状态已变化，操作已取消");
+            if (Active) Notify("来源状态已变化，操作已取消");
         }
         catch (Exception error)
         {
-            if (Active && ticket == activation)
+            if (Active)
             {
                 sourcesFailed = true;
                 Notify("来源操作失败：" + error.Message);
@@ -89,16 +86,15 @@ public partial class FilmSettingsView
         }
         finally
         {
-            sourceOperation = null; sourcesBusy = false;
+            sourcesBusy = false;
             if (Active && sourcesLoaded) SynchronizeSources();
             else SourceStateChanged();
         }
-        if (Active && ticket != activation) await ActivateCurrentGuardedAsync();
     }
 
     private void Sources_Changed(object? sender, EventArgs e)
     {
-        DispatcherQueue.TryEnqueue(() =>
+        _ = dispatcher.EnqueueAsync(() =>
         {
             if (Active && sourcesLoaded && !SourcesBusy) SynchronizeSources();
         });
@@ -149,8 +145,8 @@ public partial class FilmSettingsView
         CatsList.SetColumns([
             new("名称", new(1, GridUnitType.Star), 88, Alignment: HorizontalAlignment.Left),
             new("类型", new(1, GridUnitType.Star), 64),
-            new("状态", new(1, GridUnitType.Star), 76),
             new("启用", new(1, GridUnitType.Star), 52),
+            new("状态", new(1, GridUnitType.Star), 76),
             new("修改时间", new(1, GridUnitType.Star), 128),
             new("更新状态", new(1, GridUnitType.Star), 76),
             new("操作", new(1, GridUnitType.Star), 196)]);
@@ -199,8 +195,8 @@ public partial class FilmSettingsView
 
     private static readonly string[] CatCellKeys =
     [
-        "FilmSettings.Cat.Name", "FilmSettings.Cat.Type", "FilmSettings.Cat.State",
-        "FilmSettings.Cat.Enabled", "FilmSettings.Cat.Modified", "FilmSettings.Cat.Update",
+        "FilmSettings.Cat.Name", "FilmSettings.Cat.Type", "FilmSettings.Cat.Enabled",
+        "FilmSettings.Cat.State", "FilmSettings.Cat.Modified", "FilmSettings.Cat.Update",
         "FilmSettings.Cat.Actions"
     ];
     private static readonly string[] VideoCellKeys =
@@ -222,7 +218,7 @@ public partial class FilmSettingsView
 
     private async void VideoAggregate_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is ToggleMenuFlyoutItem { Tag: FilmSettingsVideoRow row })
+        if (sender is ToggleMenuFlyoutItem { Tag: FilmSourceKey key } && VideoRows.FirstOrDefault(row => row.Source.Key == key) is { } row)
             await SetAggregateImagesAsync(row);
     }
 
@@ -288,14 +284,13 @@ public partial class FilmSettingsView
     private async void UpdateCat_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { DataContext: FilmSettingsCatRow row } anchor || !CurrentCat(anchor, row)) return;
-        long ticket = activation;
         string? path = null;
         if (row.Source.SourceType == "local")
         {
             try { path = await CapabilityFilePicker.OpenAsync(this, "更新猫源", ".js"); }
             catch (OperationCanceledException) { return; }
             catch (Exception) { if (Active) Notify("选择文件失败"); return; }
-            if (path is null || ticket != activation || !Active || section != "cats" || !CanEditSources || !CatRows.Contains(row))
+            if (path is null || !Active || section != "cats" || !CanEditSources || !CatRows.Contains(row))
                 return;
         }
         await RunSourcesAsync(async token =>
@@ -327,7 +322,11 @@ public partial class FilmSettingsView
         OpenPopup(anchor, "删除猫源", $"删除“{names}”及其对应的视频源？", "删除", () =>
             RunSourcesAsync(async token =>
             {
-                foreach (string id in ids) await sources.DeleteCatAsync(id, token);
+                foreach (string id in ids)
+                {
+                    if (!Active || section != "cats") break;
+                    await sources.DeleteCatAsync(id, token);
+                }
             }, "猫源已删除"));
     }
 
@@ -359,7 +358,6 @@ public partial class FilmSettingsView
         if (sender is not Button { DataContext: FilmSettingsVideoRow row } anchor ||
             !CurrentVideo(anchor, row) || !row.HasDiagnostics) return;
         OpenPopup(anchor, row.Name + "：检测详情", row.Diagnostics, "关闭", () => Task.CompletedTask);
-        PopupCancel.Visibility = Visibility.Collapsed;
     }
 
     private async void DetectVideo_Click(object sender, RoutedEventArgs e)
@@ -379,7 +377,11 @@ public partial class FilmSettingsView
             foreach (var row in rows) row.SetDetecting(true);
             try
             {
-                foreach (var key in keys) await sources.DetectAsync(key, token);
+                foreach (var key in keys)
+                {
+                    if (!Active || section != "videos") break;
+                    await sources.DetectAsync(key, token);
+                }
             }
             finally
             {
@@ -402,7 +404,11 @@ public partial class FilmSettingsView
         OpenPopup(anchor, "删除视频源", $"删除“{string.Join("、", rows.Select(row => row.Name))}”？", "删除", () =>
             RunSourcesAsync(async token =>
             {
-                foreach (var key in keys) await sources.DeleteVideoAsync(key, token);
+                foreach (var key in keys)
+                {
+                    if (!Active || section != "videos") break;
+                    await sources.DeleteVideoAsync(key, token);
+                }
             }, "视频源已删除"));
     }
 }

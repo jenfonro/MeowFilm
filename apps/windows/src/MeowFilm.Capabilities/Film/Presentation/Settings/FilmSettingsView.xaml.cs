@@ -2,12 +2,11 @@ using Windows.System;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using MeowFilm.Capabilities.Film.Rules;
 using MeowFilm.Desktop;
-using MeowFilm.Platform.Storage;
+using MeowFilm.Threading;
 
 namespace MeowFilm.Capabilities;
 
@@ -22,28 +21,25 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
     private string section = "rules";
     internal string CurrentDebugSection => section;
     private bool initialized, observingSources;
-    private IDisposable? visibility;
-    private long activation, popupGeneration;
-    private Func<Task>? popupAction;
-    private Control? popupAnchor;
-    private bool popupOpen;
+    private readonly OwnerDispatcher dispatcher;
+    private CancellationTokenSource? popupLifetime;
 
-    internal FilmSettingsView(FilmRuleService rules, FilmSourceService sources, IStorageDatabase store,
+    internal FilmSettingsView(FilmRuleService rules, FilmSourceService sources, PanAccounts panAccounts,
         FilmPlaybackSettings? business, Func<string?> targetId,
         FilmMetadataService? metadata = null)
     {
         this.rules = rules ?? throw new ArgumentNullException(nameof(rules));
         this.sources = sources ?? throw new ArgumentNullException(nameof(sources));
         this.metadata = metadata;
-        panAccounts = new(sources.Runtime, store);
+        this.panAccounts = panAccounts;
+        dispatcher = panAccounts.Dispatcher;
         InitializeComponent();
-        ModalStash.Children.Clear();
         PanPage.DataContext = panAccounts;
         if (business is not null)
         {
-            siteCleanSettings = new(business, targetId, "clean");
+            siteCleanSettings = new(business, targetId, dispatcher, "clean");
             SiteCleanHost.Content = siteCleanSettings;
-            playbackSettings = new(business, targetId, "preferences");
+            playbackSettings = new(business, targetId, dispatcher, "preferences");
             BusinessPage.Children.Add(playbackSettings);
             BusinessNavigation.Visibility = Visibility.Visible;
         }
@@ -85,8 +81,6 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
 
     private async void View_Loaded(object sender, RoutedEventArgs e)
     {
-        visibility?.Dispose();
-        visibility = DesktopVisual.ObserveVisibility(this, _ => View_VisibilityChanged());
         if (!observingSources) { sources.Changed += Sources_Changed; observingSources = true; }
         await ActivateCurrentGuardedAsync();
     }
@@ -94,28 +88,16 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
     private void View_Unloaded(object sender, RoutedEventArgs e)
     {
         if (IsLoaded) return;
-        visibility?.Dispose();
-        visibility = null;
         Deactivate();
         if (observingSources) { sources.Changed -= Sources_Changed; observingSources = false; }
     }
 
-    private async void View_VisibilityChanged()
-    {
-        if (!initialized) return;
-        if (!DesktopVisual.IsVisible(this)) Deactivate();
-        else if (IsLoaded) await ActivateCurrentGuardedAsync();
-    }
-
     private void Deactivate()
     {
-        activation++;
-        ruleOperation?.Cancel();
-        sourceOperation?.Cancel();
-        metadataOperation?.Cancel();
+        _ = panAccounts.DeactivateAsync();
         siteCleanSettings?.Deactivate();
         playbackSettings?.Deactivate();
-        ClosePopup(restoreFocus: false);
+        ClosePopup();
     }
     internal Task PreparePlaybackSettingsShutdownAsync() => Task.WhenAll(
         siteCleanSettings?.PrepareShutdownAsync() ?? Task.CompletedTask,
@@ -273,6 +255,7 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
         rulesLoaded = RulesLoaded,
         rulesBusy = RulesBusy,
         rulesFailed = RulesFailed,
+        rules = DebugDescribeRules(),
         sourcesBusy = SourcesBusy,
         sourcesFailed = SourcesFailed,
         catsCount = sources.Cats.Count,
@@ -298,6 +281,8 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
             status = r.Status,
             statusText = r.StatusText,
             canLogin = r.CanLogin,
+            loginTitle = r.LoginText,
+            canRefresh = r.CanRefresh,
             canLogout = r.CanLogout
         }).ToArray(),
         panInterception = new
@@ -328,92 +313,84 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
         return true;
     }
 
-    private void View_SizeChanged(object sender, SizeChangedEventArgs e)
-    {
-        if (!initialized) return;
-        ContentFrame.Margin = e.NewSize.Width < 700 || e.NewSize.Height < 450
-            ? new(16, 0, 0, 0) : new(32, 0, 0, 0);
-        if (popupOpen) UpdatePopupSize();
-    }
+    private readonly TextBox CatNameBox = new() { Header = "名称" };
+    private readonly TextBox CatUrlBox = new() { Header = "地址" };
+    private readonly ComboBox CatTypeBox = new() { Header = "类型", SelectedValuePath = "Tag" };
+    private readonly Button CatFileButton = new() { Content = "选择文件" };
+    private readonly StackPanel CatUrlField = new();
+    private readonly StackPanel CatFileField = new();
+    private string? catFilePath, originalCatType;
+    private string CatInputType => CatTypeBox.SelectedValue as string ?? "network";
 
     private async void OpenPopup(FrameworkElement anchor, string title, string message, string accept,
         Func<Task> execute, bool edit = false, FilmCatSource? cat = null, string? importType = null)
     {
-        if (!Active) return;
-        ClosePopup();
-        long token = ++popupGeneration;
-        long ticket = activation;
-        popupAnchor = anchor as Control;
-        popupAction = () => Active && ticket == activation ? execute() : Task.CompletedTask;
-        PopupTitle.Text = title;
-        PopupMessage.Text = message;
-        PopupMessage.Visibility = message.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-        PopupFields.Visibility = edit ? Visibility.Visible : Visibility.Collapsed;
-        CatNameBox.Text = cat?.Name ?? "";
-        CatUrlBox.Text = cat?.SourceUrl ?? "";
-        catFilePath = null;
-        originalCatType = cat?.SourceType;
-        CatFileButton.Content = cat?.LocalPath is { Length: > 0 } path ? System.IO.Path.GetFileName(path) : "选择文件";
-        CatTypeField.Visibility = edit && cat is not null ? Visibility.Visible : Visibility.Collapsed;
-        CatTypeBox.SelectedValue = importType ?? cat?.SourceType ?? "network";
-        UpdateCatInput();
-        PopupCancel.Visibility = Visibility.Visible;
-        PopupAccept.Content = accept;
-        AutomationProperties.SetName(PopupAccept, title + "：" + accept);
-        AutomationProperties.SetName(PopupCancel, title + "：取消");
-        AutomationProperties.SetName(PopupSurface, title);
-        UpdatePopupSize();
-        popupOpen = true;
-        try
+        if (!Active || popupLifetime is not null) return;
+        using var lifetime = new CancellationTokenSource();
+        popupLifetime = lifetime;
+        StackPanel? fields = null;
+        if (edit)
         {
-            await DesktopModalHost.ShowSurfaceAsync(this, PopupSurface, onOpened: () =>
-            {
-                if (popupGeneration != token) return;
-                if (PopupFields.Visibility == Visibility.Visible) { CatNameBox.Focus(FocusState.Programmatic); CatNameBox.SelectAll(); }
-                else if (PopupCancel.Visibility == Visibility.Visible) PopupCancel.Focus(FocusState.Programmatic);
-                else PopupAccept.Focus(FocusState.Programmatic);
-            });
+            CatNameBox.Text = cat?.Name ?? "";
+            CatUrlBox.Text = cat?.SourceUrl ?? "";
+            catFilePath = null;
+            originalCatType = cat?.SourceType;
+            CatFileButton.Content = cat?.LocalPath is { Length: > 0 } path ? System.IO.Path.GetFileName(path) : "选择文件";
+            CatTypeBox.Items.Clear();
+            CatTypeBox.Items.Add(new ComboBoxItem { Content = "本地源", Tag = "local" });
+            CatTypeBox.Items.Add(new ComboBoxItem { Content = "网络源", Tag = "network" });
+            CatTypeBox.SelectedValue = importType ?? cat?.SourceType ?? "network";
+            CatTypeBox.Visibility = cat is null ? Visibility.Collapsed : Visibility.Visible;
+            CatTypeBox.SelectionChanged += CatType_Changed;
+            CatFileButton.Click += CatFile_Click;
+            CatUrlField.Children.Add(CatUrlBox);
+            CatFileField.Children.Add(CatFileButton);
+            fields = new StackPanel { Spacing = 12 };
+            fields.Children.Add(CatNameBox); fields.Children.Add(CatTypeBox);
+            fields.Children.Add(CatUrlField); fields.Children.Add(CatFileField);
+            UpdateCatInput();
         }
+        var request = new DesktopDialogRequest
+        {
+            Title = title, Message = message.Length == 0 ? null : message, Content = fields,
+            PrimaryButtonText = accept, CloseButtonText = "取消", MinWidth = 320, MaxWidth = 420,
+            OnPrimaryAsync = async () =>
+            {
+                if (!Active || !ReferenceEquals(popupLifetime, lifetime)) return false;
+                if (edit && (string.IsNullOrWhiteSpace(CatNameBox.Text) ||
+                    CatInputType == "local" && catFilePath is null && originalCatType != "local" ||
+                    CatInputType == "network" && string.IsNullOrWhiteSpace(CatUrlBox.Text)))
+                { Notify("请填写猫源名称与来源"); return false; }
+                try { await execute(); return true; }
+                catch (Exception error) { Notify("操作失败：" + error.Message); return false; }
+            }
+        };
+        try { await DesktopModalHost.ShowDialogAsync(this, request, lifetime.Token); }
         catch (OperationCanceledException) { }
         finally
         {
-            if (popupGeneration == token)
-            {
-                popupOpen = false;
-                popupAction = null;
-                var restore = popupAnchor;
-                popupAnchor = null;
-                if (Active && restore is { Visibility: Visibility.Visible, IsEnabled: true }) restore.Focus(FocusState.Programmatic);
-            }
+            if (ReferenceEquals(popupLifetime, lifetime)) { popupLifetime = null; }
+            CatTypeBox.SelectionChanged -= CatType_Changed;
+            CatFileButton.Click -= CatFile_Click;
+            fields?.Children.Clear(); CatUrlField.Children.Clear(); CatFileField.Children.Clear();
         }
     }
-
-    private void UpdatePopupSize()
-    {
-        PopupSurface.Width = Math.Min(400, Math.Max(240, ActualWidth - 32));
-        PopupScroller.MaxHeight = Math.Max(100, ActualHeight - 64);
-    }
-
-    private string? catFilePath, originalCatType;
-    private string CatInputType => CatTypeBox.SelectedValue as string ?? "network";
     private void CatType_Changed(object sender, SelectionChangedEventArgs e) => UpdateCatInput();
     private void UpdateCatInput()
     {
-        if (CatUrlField is null || CatFileField is null) return;
         bool local = CatInputType == "local";
         CatUrlField.Visibility = local ? Visibility.Collapsed : Visibility.Visible;
         CatFileField.Visibility = local ? Visibility.Visible : Visibility.Collapsed;
     }
     private async void CatFile_Click(object sender, RoutedEventArgs e)
     {
-        if (!Active || !popupOpen) return;
-        long token = popupGeneration;
+        var current = popupLifetime;
+        if (!Active || current is null) return;
         try
         {
             string? path = await CapabilityFilePicker.OpenAsync(this, "选择猫源文件", ".js");
-            if (path is not null && Active && popupOpen && token == popupGeneration) SelectCatFile(path);
+            if (path is not null && Active && ReferenceEquals(popupLifetime, current)) SelectCatFile(path);
         }
-        catch (OperationCanceledException) { }
         catch (Exception) { if (Active) Notify("选择文件失败"); }
     }
     internal void SelectCatFile(string path)
@@ -422,50 +399,5 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
         CatFileButton.Content = System.IO.Path.GetFileName(path);
         if (string.IsNullOrWhiteSpace(CatNameBox.Text)) CatNameBox.Text = System.IO.Path.GetFileNameWithoutExtension(path);
     }
-
-    private void ClosePopup(bool restoreFocus = true)
-    {
-        if (!initialized) return;
-        popupGeneration++;
-        if (!restoreFocus) popupAnchor = null;
-        popupOpen = false;
-        popupAction = null;
-        DesktopModalHost.CloseFor(this, PopupSurface);
-    }
-
-    private void ActionPopup_KeyDown(object sender, KeyRoutedEventArgs e)
-    {
-        if (e.Key == VirtualKey.Escape) { ClosePopup(); e.Handled = true; }
-        else if (e.Key == VirtualKey.Enter && PopupFields.Visibility == Visibility.Visible)
-        {
-            PopupAccept_Click(PopupAccept, new());
-        }
-    }
-
-    private void PopupCancel_Click(object sender, RoutedEventArgs e) => ClosePopup();
-    private async void PopupAccept_Click(object sender, RoutedEventArgs e)
-    {
-        var execute = popupAction;
-        if (!popupOpen || execute is null || !Active) return;
-        if (PopupFields.Visibility == Visibility.Visible)
-        {
-            if (string.IsNullOrWhiteSpace(CatNameBox.Text))
-            {
-                Notify("请输入猫源名称"); CatNameBox.Focus(FocusState.Programmatic); return;
-            }
-            if (CatInputType == "local" && catFilePath is null && originalCatType != "local")
-            {
-                Notify("请选择猫源文件"); CatFileButton.Focus(FocusState.Programmatic); return;
-            }
-            if (CatUrlField.Visibility == Visibility.Visible && string.IsNullOrWhiteSpace(CatUrlBox.Text))
-            {
-                Notify("请输入网络地址"); CatUrlBox.Focus(FocusState.Programmatic); return;
-            }
-        }
-        ClosePopup();
-        try { await execute(); }
-        catch (OperationCanceledException) { }
-        catch (ObjectDisposedException) { }
-        catch (Exception error) { if (Active) Notify("操作失败：" + error.Message); }
-    }
+    private void ClosePopup() => popupLifetime?.Cancel();
 }

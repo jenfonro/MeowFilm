@@ -17,9 +17,9 @@ iOS 原生客户端、Windows 原生客户端及同一 App 内的 Node 运行器
   严禁将双端表混装到同一份产物中，也严禁在 `cache` 库建立指向 `data` 库的跨库外键。
 - 唯一生成与静态校验入口为 `scripts/storage/generate-schema.py`（支持 `--check` 门禁，在内存 SQLite 中验证可执行性、外键合法性、核心表 `storage_identity` / `owner_revisions`、全表 `STRICT`、全部含 `node_id` 表的 value-tree 主键末列与复合父外键，以及经 `SAVEPOINT` 写入验证的根节点／边拓扑、父节点存在性、非负数组索引和值类型互斥约束、`snake_case` 命名、全部外键子列被非部分索引前缀覆盖和零冗余前导重复显式索引）。表归属从各源文件所在目录层推导：外键不得指向目标顺序中更上层的表，`windows_`／`ios_` 表前缀与对应平台目录层双向一致。门禁拒绝 `shape_mask`／`null_mask` 列、`*_extensions` 列或表、`ALTER`／`DROP`／`PRAGMA user_version`，以及缺少 `_ms` 的 `_at`／`_until`／`_time` 时间点列；`*_at_ms`／`*_until_ms` 必须为 `INTEGER`。日历日与时长列不按时间点列处理。
 - 固定输出六份独立产物（并同步两份 iOS 镜像）：
-  - `packages/storage/generated/schema-data-standalone.sql`（44 表 / 13 索引）、`schema-cache-standalone.sql`（5 表 / 3 索引）（`core + runtime`）：独立 Node 运行器与验收工具使用。
-  - `packages/storage/generated/schema-data-windows.sql`（125 表 / 56 索引）、`schema-cache-windows.sql`（28 表 / 24 索引）（`core + runtime + shared + music + windows`）：Windows 原生客户端嵌入资源与 Windows Node 运行器校验使用，不得包含任何 `ios_*` 表。
-  - `packages/storage/generated/schema-data-ios.sql`（122 表 / 54 索引）、`schema-cache-ios.sql`（26 表 / 13 索引）（`core + runtime + shared + music + ios`，同步镜像至 `native/MeowKit/Sources/MeowStorage/Resources/storage-data-schema.sql` 与 `storage-cache-schema.sql`）：iOS 原生客户端与 iOS Node 运行器校验使用，不得包含任何 `windows_*` 表。
+  - `packages/storage/generated/schema-data-standalone.sql`（45 表 / 14 索引）、`schema-cache-standalone.sql`（5 表 / 3 索引）（`core + runtime`）：独立 Node 运行器与验收工具使用。
+  - `packages/storage/generated/schema-data-windows.sql`（121 表 / 55 索引）、`schema-cache-windows.sql`（28 表 / 24 索引）（`core + runtime + shared + music + windows`）：Windows 原生客户端嵌入资源与 Windows Node 运行器校验使用，不得包含任何 `ios_*` 表。
+  - `packages/storage/generated/schema-data-ios.sql`（118 表 / 53 索引）、`schema-cache-ios.sql`（26 表 / 13 索引）（`core + runtime + shared + music + ios`，同步镜像至 `native/MeowKit/Sources/MeowStorage/Resources/storage-data-schema.sql` 与 `storage-cache-schema.sql`）：iOS 原生客户端与 iOS Node 运行器校验使用，不得包含任何 `windows_*` 表。
 - `@meowfilm/storage`（目录按职责分为 `packages/storage/src/{engine,schema,query,values}/`）由运行器装配根调用 `createStorageHost({ driver, initialize, target, observer })` 构造宿主（`target` 为 `standalone | windows | ios`，schema SQL 缓存归宿主实例），宿主按 `openDatabase(dataRoot, { role: 'data' | 'cache' })` 分别打开与校验双库，`close()` 等待全部连接排空；运行时业务模块由装配根显式注入 `openDatabase` 函数给各自构造入口。任一库的根 schema identity（`application_id`、`user_version = 1` 与 `storage_identity.schema_hash`）不匹配即启动失败，不执行数据库升级。
 
 ## 存储格式与边界
@@ -58,15 +58,19 @@ Windows C#、iOS Swift 和 Node 使用各平台本机 `<dataRoot>/storage-v1/meo
 | `owner_revisions.owner` | 关系 | App 中的写入所有权 |
 | --- | --- | --- |
 | `app.cache` | `app_cache_settings` | 原生通用「缓存控制 / 缓存管理」写入全局图片缓存容量上限（`0` 为不限制），带 `owner_revisions('app.cache')` CAS |
-| `cat.sources` | `cat_settings`、`cat_providers`、`cat_mappings`、`cat_mapping_aliases`、`cat_scripts` | 原生写入来源意图；Node 直读并与 `cat_installations(mode='native')` 安装事实合并，安装事实归 `cat.native` |
+| `cat.sources` | `cat_settings`、`cat_providers`、`cat_mappings`、`cat_mapping_aliases`、`cat_scripts` | App 由原生写入来源意图；Node 直读并与 `cat_installations` 安装事实合并，安装事实归 `cat.native` |
 | `pan.accounts` | `pan_accounts` | 原生手动保存／清空；Node 扫码及刷新凭据按账号与行 revision CAS 回写 |
 | `tmdb` | `tmdb_settings` | 原生写入，Node 直读 |
 | `douban` | `douban_settings` | 原生写入，Node 直读 |
-| `film.rules` | `film_rule_groups`、`film_rules` | 原生写入；Node 将 `overridden=1` 的组与内置规则合并编译 |
+| `film.rules` | `film_rule_groups`、`film_rules` | 原生离线保存非空 `pattern` 行及原始 `flags`／`replace`；Node 将 `overridden=1` 的组与共享默认规则合并，统一执行正则／文本归一化与编译 |
 | `film.preferences` | `film_preferences`、`film_preference_items` | 原生写入；Node 读取选源策略 |
 | `film.video-sources` | `film_video_sources`、`film_video_actions`、`film_video_methods`、`film_video_probe_steps` | 原生写入；Node 读取配置并按当前猫源启用状态筛选 |
 
 七块 key 均不带版本后缀。`film.video-sources` owner revision 为 0 表示尚未初始化，此时运行器枚举启用且就绪的猫源站点；初始化后的配置行保留原始内容，在读取可用源时按最新 `catEnabled` 动态过滤，停用再启用猫源不会丢失已有视频源设置。
+
+猫源设置与安装关系位于 `data/runtime/12_cat_runtime.sql`：`cat_scripts` 是来源名称、类型、地址／内容哈希、启停及输入 revision 的唯一配置事实；`cat_installations` 只保存实际源码身份、版本、更新时间与装载状态，站点及能力由其所属关系保存。客户端从运行器状态取得只读目录，不另存安装或站点镜像；`film_video_*` 保存视频源选项、排序与检测，`film_source_deletions` 保存用户删除意图。添加来源按归一化 `sourceUrl` 或本地文件内容哈希命中已有安装时原位更新，清除该安装的删除记录并保留已有视频源开关与排序。
+
+影视收藏由原生 owner `film.library` 写入共享 `film_favorites`，主键 `target_id` 满足 `CHECK (target_id LIKE 'work:%')`；可选 `tmdb_*`、`douban_*` 与 `site_*` 列保存真实上游引用，`site_detail_id_kind`／`site_detail_id_text` 保留字符串与数字详情 ID 的区别。运行器 `data/runtime/20_film_playback.sql` 中的历史、人工匹配、屏蔽与点映选择同样以带 `work:` 前缀的 `target_id` 约束持久归属。
 
 装配以 `configurationOwner: 'native' | 'runtime'` 显式选择设置所有权。App 使用 `native`，独立运行器使用 `runtime` 和独立 schema；App 模式的猫源意图、网盘手动设置、元数据、影视规则和偏好 HTTP 写接口返回 `PERMISSION_DENIED`。iOS 书源仍单独使用 `sourceConfigurationOwner: 'runtime'`，Windows 书源使用 `native`。
 

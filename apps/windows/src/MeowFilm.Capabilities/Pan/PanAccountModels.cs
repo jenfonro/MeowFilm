@@ -5,6 +5,14 @@ using MeowFilm.Core.Runtime;
 
 namespace MeowFilm.Capabilities;
 
+public sealed record ExportedPanAccount(
+    string Provider,
+    string? Cookie,
+    string? Username,
+    string? Password,
+    string? Authorization,
+    long? RefreshedAtMs);
+
 internal sealed record PanProviderDescriptor(
     string Provider,
     string Name,
@@ -25,7 +33,7 @@ public sealed class PanCredentialField(string id)
     public string Id { get; } = id;
     public string Label => Id switch
     {
-        "cookie" => "Cookie", "username" => "用户名", "password" => "密码",
+        "cookie" => "Cookie", "username" => "账号", "password" => "密码",
         "authorization" => "Authorization", "refreshedAt" => "刷新时间（毫秒）",
         _ => throw new BridgeException("INVALID_RESPONSE")
     };
@@ -113,11 +121,11 @@ public sealed class PanAccountRow : INotifyPropertyChanged
     public bool CanEdit => Available;
     public bool CanRefresh => Available && Status is ("signedIn" or "unverified") && SupportsRefresh;
     public bool CanLogout => Available && Configured && Status is ("signedIn" or "unverified" or "expired");
-    public bool ShowLogin => HasSnapshot && Status is ("signedOut" or "expired");
-    public bool ShowEdit => Status is ("signedIn" or "unverified");
+    public bool ShowLogin => HasSnapshot && Status is ("signedOut" or "unverified" or "expired");
+    public bool ShowEdit => Status == "signedIn";
+    public bool ShowRefresh => Status is ("signedIn" or "unverified");
     public bool ShowLogout => Status is ("signedIn" or "unverified" or "expired");
     public string LoginText => Status == "expired" ? "重新登录" : "登录";
-    internal long Generation;
     internal CancellationTokenSource? Request;
     internal bool Editing;
     internal bool Active;
@@ -135,7 +143,7 @@ public sealed class PanAccountRow : INotifyPropertyChanged
     {
         foreach (string name in new[] { nameof(Revision), nameof(Configured), nameof(Status), nameof(StatusText), nameof(ErrorCode),
             nameof(HasSnapshot), nameof(IsBusy), nameof(CanLogin), nameof(CanEdit), nameof(CanRefresh), nameof(CanLogout),
-            nameof(ShowLogin), nameof(ShowEdit), nameof(ShowLogout), nameof(LoginText) })
+            nameof(ShowLogin), nameof(ShowEdit), nameof(ShowRefresh), nameof(ShowLogout), nameof(LoginText) })
             PropertyChanged?.Invoke(this, new(name));
     }
     public event PropertyChangedEventHandler? PropertyChanged;

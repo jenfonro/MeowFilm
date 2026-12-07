@@ -5,32 +5,28 @@ using System.Text.Json;
 using MeowFilm.Core.Debug;
 using MeowFilm.Core.Runtime;
 using MeowFilm.Platform.Storage;
+using MeowFilm.Threading;
 
 namespace MeowFilm.Capabilities;
 
-public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase store) : INotifyPropertyChanged, IAsyncDisposable
+public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase store, OwnerDispatcher dispatcher) : INotifyPropertyChanged, IAsyncDisposable
 {
     private readonly PanSettingsStore settings = new(runtime, store);
     private readonly HashSet<Task> pending = [];
     private CancellationTokenSource? loading;
     private Task load = Task.CompletedTask;
     private Task nativeWrites = Task.CompletedTask;
-    private long epoch;
     private bool active, stopping, reloadPending;
     private bool loadFailed;
-    private string notice = "";
     public ObservableCollection<PanAccountRow> Rows { get; } = [];
     public bool IsLoading => loading is not null;
     public bool LoadFailed => loadFailed;
-    public string Notice => notice;
+    internal OwnerDispatcher Dispatcher => dispatcher;
+    internal event Action<string>? NoticeRaised;
     public event PropertyChangedEventHandler? PropertyChanged;
 
     private void Changed([CallerMemberName] string? name = null) => PropertyChanged?.Invoke(this, new(name));
-    internal void Notify(string message)
-    {
-        notice = message;
-        Changed(nameof(Notice));
-    }
+    internal void Notify(string message) { if (message.Length > 0) NoticeRaised?.Invoke(message); }
     private async Task<JsonElement> Call(string operation, object? parameters = null,
         CancellationToken token = default, TimeSpan? timeout = null)
     {
@@ -69,6 +65,7 @@ public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase
 
     public Task ActivateAsync()
     {
+        dispatcher.VerifyAccess();
         if (stopping) return Task.CompletedTask;
         if (active) return load;
         active = true;
@@ -87,7 +84,6 @@ public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase
         reloadPending = false;
         var request = new CancellationTokenSource();
         loading = request;
-        long ticket = epoch;
         loadFailed = false;
         Notify("");
         Changed(nameof(IsLoading)); Changed(nameof(LoadFailed));
@@ -102,20 +98,18 @@ public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase
                 if (Rows.Count == 0)
                 {
                     var rows = PanSettingsStore.Providers.Select(value => new PanAccountRow(value)).ToArray();
-                    if (!active || ticket != epoch) return;
+                    if (!active) return;
                     foreach (var row in rows) { row.Active = true; Rows.Add(row); }
                 }
-                var generations = Rows.ToDictionary(row => row.Provider, row => row.Generation);
                 var accounts = (await settings.ReadAsync(request.Token))
                     .ToDictionary(account => account.Provider);
-                if (!active || ticket != epoch) return;
                 foreach (var row in Rows)
-                    if (row.Generation == generations[row.Provider]) row.Publish(accounts[row.Provider]);
+                    if (!row.IsBusy && !row.Editing) row.Publish(accounts[row.Provider]);
             }
             catch (OperationCanceledException) when (request.IsCancellationRequested) { }
             catch (Exception error)
             {
-                if (active && ticket == epoch) { loadFailed = true; Notify(Error(error)); }
+                if (active) { loadFailed = true; Notify(Error(error)); }
             }
             finally
             {
@@ -170,12 +164,11 @@ public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase
     private Task RunRow(PanAccountRow row, Func<CancellationTokenSource, Func<bool>, Task> execute)
     {
         var revision = row.Revision;
-        long generation = ++row.Generation, ticket = epoch;
         var request = new CancellationTokenSource();
         row.Request = request; row.Changed();
         Notify("");
         return Track(Run());
-        bool Current() => active && ticket == epoch && generation == row.Generation && !request.IsCancellationRequested;
+        bool Current() => ReferenceEquals(row.Request, request) && !stopping;
         async Task Run()
         {
             try { await execute(request, Current); }
@@ -228,16 +221,35 @@ public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase
 
     public Task DeactivateAsync()
     {
-        active = false; reloadPending = false; epoch++;
-        loading?.Cancel(); loading = null;
-        foreach (var row in Rows)
+        active = false; reloadPending = false;
+        foreach (var row in Rows) { row.Active = false; row.Changed(); }
+        return CloseLoginAsync();
+    }
+
+    public async Task<IReadOnlyList<ExportedPanAccount>> ExportAccountsAsync(CancellationToken token = default)
+    {
+        var (rows, _) = await new PanCredentialRepository(store).ReadAllAsync(token).ConfigureAwait(false);
+        return rows.Select(row => new ExportedPanAccount(row.Provider, row.Cookie, row.Username,
+            row.Password, row.Authorization, row.RefreshedAtMs)).ToArray();
+    }
+
+    public async Task ReplaceAccountsAsync(IReadOnlyDictionary<string, ExportedPanAccount?> accounts,
+        CancellationToken token = default)
+    {
+        foreach (var descriptor in PanSettingsStore.Providers)
         {
-            row.Active = false; row.Generation++;
-            var request = row.Request; row.Request = null;
-            request?.Cancel(); row.Changed();
+            string provider = descriptor.Provider;
+            if (!accounts.TryGetValue(provider, out var entry) || entry is null)
+            { await settings.ClearAsync(provider, token).ConfigureAwait(false); continue; }
+            var fields = new Dictionary<string, object>();
+            if (descriptor.HasField("cookie") && entry.Cookie is { } cookie) fields["cookie"] = cookie;
+            if (descriptor.HasField("username") && entry.Username is { } username) fields["username"] = username;
+            if (descriptor.HasField("password") && entry.Password is { } password) fields["password"] = password;
+            if (descriptor.HasField("authorization") && entry.Authorization is { } authorization) fields["authorization"] = authorization;
+            if (descriptor.HasField("refreshedAt") && entry.RefreshedAtMs is { } refreshedAt) fields["refreshedAt"] = refreshedAt;
+            await settings.SaveAsync(provider, fields, token).ConfigureAwait(false);
         }
-        Changed(nameof(IsLoading));
-        return Task.WhenAll(CloseLoginAsync(), nativeWrites);
+        await dispatcher.EnqueueAsync(async () => { if (active) await ReloadAsync(); });
     }
 
     internal async Task PrepareShutdownAsync()

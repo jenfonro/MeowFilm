@@ -15,15 +15,15 @@ Windows 将影视浏览作为独立的 `FilmCapability` 装配在音乐能力之
 
 首页每栏经公共运行器 `film.data.metadata.entry` 读取豆瓣 `recent_hot` 的 `start=0&limit=12`。进入栏目数据页时复用这 12 条种子，并以 `start=12&limit=12` 补齐首批 24 条；“加载更多”之后按 `limit=24` 继续推进偏移。适配器只传递 `kind` 对应路径及 `start/limit/category/type`，普通读取由运行器检查缓存，显式刷新传递 `refresh:true`；不以本地菜单、栏目 key 或展示标题建立业务许可表，不增加偏移上限或截断返回结果。网络、代理和凭据由[公共元数据 owner](../runtime/metadata-data.md)管理，原生不另建 HTTPS 客户端。
 
-响应消费影片 `id`、非空 `title`、评分 `rating.value`、海报候选及 Node 投影的轻量 `entry`（`targetId = "work:<sessionKey>"`、`keyword`、`douban: {kind, id}` 等）。`DoubanFilmHomeSource` 据此建立 `FilmCardItem` 并保留 `Entry`，不按栏目／影片字符串拼底层目标；共同语义见[稳定作品身份](../common/film/search.md#稳定作品身份与轻量卡片引用)。海报优先级为 `pic.normal`、`pic.large`、`cover.url`、`cover_url`、`poster`、`image`；零分不显示。图片保留运行器返回的 `/v1/douban/images/...` 相对引用，通过既有 `ArtworkService` 和受信图片通道获取、解码、缓存、取消与释放，不在通用图片 HTTP 层加入豆瓣分派。辅助 cache/components 或未消费字段的形状不阻断有效影片列表，未知缓存状态原样投影而不当作 fresh，真实刷新错误仍由通知报告。运行器未能投影有效 `entry` 的原始条目只隔离该条，不补造展示或播放身份；缺少有效列表、非空列表全部不可消费等真实格式错误不伪装成成功空列表。
+响应消费影片 `id`、非空 `title`、评分 `rating.value`、海报候选及 Node 投影的轻量 `entry`（`targetId = "work:<sessionKey>"`、`keyword`、`douban: {kind, id}` 等）。`DoubanFilmHomeSource` 据此建立 `FilmCardItem` 并保留 `Entry`，不按栏目／影片字符串拼底层目标；共同语义见[稳定作品身份](../common/film/search.md#稳定作品身份与轻量卡片引用)。海报优先级为 `pic.normal`、`pic.large`、`cover.url`、`cover_url`、`poster`、`image`；零分不显示。图片保留运行器返回的 `/v1/douban/images/...` 相对引用，通过既有 `ArtworkService` 和受信图片通道获取、解码、缓存与释放，不在通用图片 HTTP 层加入豆瓣分派。辅助 cache/components 或未消费字段的形状不阻断有效影片列表，未知缓存状态原样投影而不当作 fresh，真实刷新错误仍由通知报告。运行器未能投影有效 `entry` 的原始条目只隔离该条，不补造展示或播放身份；缺少有效列表、非空列表全部不可消费等真实格式错误不伪装成成功空列表。
 
 ## 状态与生命周期
 
 首次进入 `film-home` 时四栏并发读取。每栏独立发布加载、成功、空、失败或取消状态；一栏失败不撤销其余结果，并只由该栏“重试”重新请求。首页结果及四个栏目各自的数据页结果在模块生命周期内缓存，切页返回不会自动刷新；栏目数据补齐或后续分页失败时保留已显示卡片，并让同一按钮重试原范围。
 
-影片数据页的电影筛选为“分类／地区”，剧集与综艺为“分类／类型”，选项及豆瓣参数映射与服务器 `CategoryPage` 一致。新番服务器页的星期筛选依赖 Bangumi，Windows 不新增该依赖，只展示与既有豆瓣 `tv/tv_animation` 请求一致的“动漫”固定筛选。切换选项会取消当前数据请求、清空旧卡片并从 `start=0&limit=24` 重新加载；之后分页继续使用当前筛选。
+影片数据页的电影筛选为“分类／地区”，剧集与综艺为“分类／类型”，选项及豆瓣参数映射与服务器 `CategoryPage` 一致。新番服务器页的星期筛选依赖 Bangumi，Windows 不新增该依赖，只展示与既有豆瓣 `tv/tv_animation` 请求一致的“动漫”固定筛选。切换选项后从 `start=0&limit=24` 读取新筛选；旧在途请求自然完成并按原身份写入缓存，不覆盖新筛选，之后分页继续使用当前筛选。
 
-每个栏目请求同时绑定 Shell 调用令牌和模块生命周期。切页、筛选、取消、关闭或替换会先撤销请求准入并递增展示代次；迟到结果只有在栏目请求、路由、筛选和代次仍全部匹配时才能发布。进程内退役等待实际请求结算，不复活已退役的消费者或结果。
+栏目、路由与筛选身份决定结果归属，`FilmCapability` 使用 App 注入的 `OwnerDispatcher` 发布状态。切页、筛选或替换只停止旧消费者的新调度与 UI 发布，不取消已发出的短请求，不增加展示数字票据；进程内退役等待实际请求结算。海报首次可见时读取，同页复用已取得资源，滚出或离页不取消已在途图片，隐藏后不发新请求。
 
 离页播放与收藏刷新由 `FilmCapability` 观察并报告业务错误，关闭排空等待该观察实际结束；已结算的业务失败不跳过设置、播放和收藏 owner 的释放。`AbortAsync` 的真实释放失败仍向调用方报告，显式重试重新执行未完成的释放；成功后重复调用复用完成结果。普通保存仍按原回执报告失败，不因关闭排空完成而变成保存成功。
 
@@ -35,6 +35,6 @@ Windows 将影视浏览作为独立的 `FilmCapability` 装配在音乐能力之
 
 ## 页面保留与首次加载
 
-构造和初始化只准备页壳，首次导航才读取业务数据。`CaptureNavigationLocation()` 捕获当前路由，播放页位置为 `film-playback:<NavigationIdentity>`；`RestoreNavigationAsync(string location, CancellationToken token)` 按保留实例恢复，不从序列化卡片重建播放页，具体见[播放页保留](film-playback.md#页面保留与读取恢复)。首页／数据页由领域状态判断是否需要补齐未完成读取；Ready 分区不重新请求或清空集合，原有筛选、卡片和滚动宿主继续复用。Shell 保留的隐藏模块使用 Collapsed：FilmView 撤销未完成请求并收尾取消状态，共享 Shelf 停止滚动动画、暂停 ScrollChanged 挂接，显示后按当前尺寸恢复同一完整卡片锚点；没有隐藏定时翻页。共享卡片悬浮生命周期由 CardMotion 负责。
+构造和初始化只准备页壳，首次导航才读取业务数据。`CaptureNavigationLocation()` 捕获当前路由，播放页位置为 `film-playback:<NavigationIdentity>`；`RestoreNavigationAsync(string location, CancellationToken token)` 按保留实例恢复，不从序列化卡片重建播放页，具体见[播放页保留](film-playback.md#页面保留与读取恢复)。首页／数据页由领域状态判断是否需要补齐未完成读取；Ready 分区不重新请求或清空集合，原有筛选、卡片和滚动宿主继续复用。Shell 保留的隐藏模块使用 Collapsed：FilmView 停止新读取与旧 UI 发布，共享 Shelf 停止滚动动画、暂停 ScrollChanged 挂接，显示后按当前尺寸恢复同一完整卡片锚点；没有隐藏定时翻页。共享卡片悬浮生命周期由 CardMotion 负责。
 
 首次 Pending/Loading 且无结果时，共享首页栏目（`Shared/Catalog/CatalogShelf.xaml`）与栏目数据页（`Shared/Catalog/CatalogBrowseView.xaml`）按 `ShowLoading` 复用 `ProgressRing` 加载指示；首页栏目单行高度按同一 `Shelf.MeasureCards` 与 `FilmCard` 海报比例／标题行计算，在加载、空／失败状态与卡片就绪之间保持固定不变。真实结果到达后停止加载指示并呈现内容，空、失败、取消停止加载并保留原状态／重试；已有内容的补齐、分页及失败不遮盖卡片。

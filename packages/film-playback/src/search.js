@@ -67,7 +67,6 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
       query: session.query,
       rulesRevision: session.ruleSnapshot.revision,
       round: session.round,
-      revision: session.sequence,
       sequence: session.sequence,
       siteState: session.siteState,
       metadataState: session.metadataState,
@@ -359,7 +358,7 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
     requireValue(!closed, 'CLOSED');
     requireValue(!signal?.aborted, 'CANCELLED');
     requireValue(object(input) && text(input.query));
-    const allSources = await sourceRegistry.liveSources({ explicitSources: input.sources, signal });
+    const allSources = await sourceRegistry.liveSources({ signal });
     const sources = allSources.filter(source => source.enabled !== false && source.searchable !== false);
     const ruleSnapshot = await rules.snapshot();
     requireValue(!closed, 'CLOSED');
@@ -440,9 +439,9 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
     if (!object(reference) || !text(reference.sessionId)) return null;
     const session = sessions.get(reference.sessionId);
     if (!session || session.released) return null;
-    const cardId = text(reference.cardId);
-    if (!cardId) return null;
-    const selected = session.selections.get(cardId);
+    const selectionId = text(reference.selectionId);
+    if (!selectionId) return null;
+    const selected = session.selections.get(selectionId);
     if (!selected) return null;
 
     const isRaw = rawSelection(selected);

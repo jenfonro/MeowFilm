@@ -99,8 +99,10 @@ iOS `FilmPlaybackChapterModel` 与 Windows `FilmPlaybackClient` 借用现有 Run
 
 runtime 所有权模式下，规则文档由 `createFilmRulesService` 唯一读写，默认初始化、保存、恢复及清除
 均通过同一 owner。native 所有权模式下此服务直读当前共享关系；`rules.get`、默认值及预览仍可读取，
-`rules.set/group.set/restore/clear` 拒绝写入。iOS 的普通读取、分组保存、默认值与纯文本
-规范化在原生完成，不经这些 HTTP 写入方法；正则编译／执行仍只在 Node。
+`rules.set/group.set/restore/clear` 拒绝写入。双端的普通读取、保存及恢复默认在原生完成，
+不经这些 HTTP 写入方法；共享默认数据唯一来自 `packages/film-rules/defaults.json`，随两个 App 打包。
+原生离线保存只过滤空 `pattern`，保留原始 `flags`／`replace`；运行器加载 `film_rules` 行及执行预览时，
+统一解析 `/pattern/flags` 字面量、执行正则／文本归一化并跳过空白行，正则编译与执行只在 Node。
 分组接口的 `group` 为 `episodeClean`／`episode`／`season`／`movie`／`search`，分别对应
 `episodeCleanRegexRules`／`episodeRules`／`seasonRules`／`movieRules`／`aggregateRegexRules`。
 净化组 `rules` 是字符串数组，匹配组是 `{pattern,replace,flags}` 数组。空数组表示清空该组。
@@ -113,14 +115,14 @@ Windows 页面整份草稿由原生服务提交，不调用这两个运行器写
 实际正则错误、文本表示边界、取消和预算仍按执行结果处理。
 iOS 页面新增、编辑、删除和恢复默认只修改本组草稿，唯一页头保存提交本组；失败保留草稿。
 保存一旦交给稳定草稿 owner，其 Task 会等待实际落盘回执并更新本组草稿；离页或取消页面
-等待者不取消该写入，也不丢弃归一化结果。页内测试随页面隐藏或失活取消，旧结果不再发布；
-服务保留取消任务直到调用结束，Node 原生程序先停止并排空实际计算再结束取消。
+等待者不取消该写入，也不丢弃提交结果。页内测试随页面隐藏或失活停止新调度与旧 UI 发布；
+已接纳短请求自然完成，服务跟踪至结算，关闭时等待实际资源排空。
 Node 执行快照的 `revision` 包含共享 QuickJS-NG 0.18.0／Unicode 身份与实际规则内容，不等同于原生文档 CAS 指纹或页面保存 revision。搜索和播放持不可变快照，
 保存新规则不改变旧任务、不清原始数据缓存，也不打断媒体。设置预览与播放识别使用独立于第三方
 脚本的 Runtime/Context；纯计算可中断并排空，失败后下次调用重建同一内核，不回退到 Node vm。
 
-搜索 snapshot 含纯展示 `cards/rawCards`、查询、规则代次、轮次、`sequence/revision` 及站点／元数据通道状态，不向客户端暴露来源配置、爬虫原始行或缓存记录。客户端只选视图，不排序、聚合、再跑正则或重取同页。
-事件复用 `/v1/film/events/{sessionId}` 的 `snapshot`，`sequence/revision` 单调递增；
+搜索 snapshot 含纯展示 `cards/rawCards`、查询、规则代次、轮次、单一 `sequence` 及站点／元数据通道状态，不向客户端暴露来源配置、爬虫原始行或缓存记录。客户端只选视图，不排序、聚合、再跑正则或重取同页。
+事件复用 `/v1/film/events/{sessionId}` 的 `snapshot`，`sequence` 单调递增；
 重连发送最新完整快照，断流只撤观察者。`stop` 撤发布与后续调度，已接纳的有限网络 producer
 仍可完成入缓存；`resume` 仅继续未结算工作，失败页只在显式 `more` 时重试。站点本地路由返回 HTTP 404（未实现该动作）在影视数据边界归一为 `UNSUPPORTED_OPERATION`，与 `CAPABILITY_UNAVAILABLE` 一并立即结束该源搜索及候选扩搜游标，不影响其他成功结果。仅变更视频源聚合图片来源（`aggregateImages`）时，活跃搜索会话原位重算代表封面并发布新快照，不使当前会话失效。
 具体排序、原始身份、完整页和导航要求见[共同搜索契约](../common/film/search.md)。
@@ -134,6 +136,7 @@ Node 执行快照的 `revision` 包含共享 QuickJS-NG 0.18.0／Unicode 身份�
 - **未配置免请求与豆瓣游客态边界**：未配置 TMDB 时跳过官方 TMDB 请求；未配置豆瓣 Cookie（游客态）时仅允许对携带豆瓣 ID 的入口卡片调用 `/rexxar/api/v2/{movie|tv}/{id}` 读取简介与 `episodes_count`（生成 `1..N` 剧集列表，不复制主剧简介到单集，单季剧默认归第 1 季，单独第 2 季初始化至首个可用季集），绝不调用 `searchDouban`。当可用视频源与人工匹配源均为 0 时，发布 `noSources: true` 与 `error: "NO_VIDEO_SOURCES"`（双端统一显示 `暂无可用视频源`）。
 - **单次识别复用与网盘凭据边界**：每个站点结果按签名经 `ensureRecognized` 执行一次识别并缓存不可变快照，浏览、`智能列表`、切集与智能播放共用同一结果，切集不清空 `session.candidates`。`pan-list` 保持 5 分钟鉴权凭据 TTL 与站点作用域；客户端快照绝不暴露 `fileId`/`stoken`/`fileToken` 等网盘凭据，真正取流时凭据按 data owner 的有效性判定处理。
 - **无元数据「智能列表」与六级季度优先级**：当会话无 TMDB 且无豆瓣数据，且有效剧集站点结果 `>= 2` 时，`sourceMenu` 首位生成 `智能列表`（`id: "smart"`），按 **1) 文件名季集 > 2) 展示名季集 > 3) 网盘目录唯一季号（`folderStats` 含纯画质子目录向父目录穿透） > 4) 站点原始标题 `seasonRules` 提取季号 > 5) 手动匹配季提示 > 6) 无季标默认第 1 季低优兜底** 聚合分季与集数；选集区提供 `episodes.more`（「加载更多」）增量展开未读站点／分页。
+- **仅豆瓣默认选源**：只有豆瓣资料而无 TMDB 时，默认选中首个视频源，不提供智能列表；豆瓣保留作品资料及可手动浏览的资料入口身份。
 - **四阶段智能播放与语义快照**：智能选源严格按 **Stage 0 已缓存上下文候选（邻集预取 -> 当前同源同线亲和 -> 会话／智能列表已解析候选） -> Stage 1 历史记录（先网盘分享直展 `history_list`，再站点详情 `history_detail`） -> Stage 2 人工匹配源（连续 3 次失败自动停用） -> Stage 3 智能搜索（按已缓存可用、显式季标、`vod_remarks` 更新集数 `>=` 目标集、精确键、相关度与站点顺序预排，并在请求 `detail`/`expand` 前前置过滤 `searchable === false`、`smartSkip`、`siteCleanKeywords` 与 `film_blocked_sources`）** 执行。会话对外统一输出规范化 `work`、`sourceMenu`、`lineMenu`、`directory`、`player`、`noSources` 快照，客户端只发送 `session.command` 的 `browse.source`、`browse.line`、`browse.season`、`browse.refresh`、`episodes.more`、`search.more` 等展示动作，使用 `play.resolve` 取址。
 
 资料库启动不预检全部控制记录的业务语义；普通更新只校验实际新增或修改的记录，未改的坏兄弟保留原存储行，实际选用坏记录仍明确失败。history、manual、block、group 与偏好输入只投影已有 typed 字段，普通扩展不拒绝操作，也不进入永久存储；人工匹配保存省略的分享口令、季提示和来源字段按本次选择清空。
@@ -201,7 +204,7 @@ Pan `settings.get` 的坏账号以 `{provider,errorCode:'CORRUPT_STORAGE'}` 表�
 ## 匹配与页面命令
 
 - 两类业务分派、默认选择及智能净化作用域遵循[共同交接契约](../common/film/search.md#搜索到播放详情的交接)，
-  不以入口 displayKey、成员数量或自动触发判断智能播放。
+  不以入口 `selectionId`、成员数量或自动触发判断智能播放。
   - 客户端在会话打开后按各端策略启动 `play.resolve`；iOS 读取本地 `iosAutoPrepare` 决定是否自动准备，Windows 自动入口直接请求 resolve。`restoreOnly` 不自动取址。
     Resolve 同时选择来源／候选并调用 Cat `play` 或 `pan.play`，返回标准 `play` 包；请求中的 `mode:'direct'` 和精确来源／详情／线路／playId 描述用于目录文件直连，跳过智能匹配。
     `smart` 模式按有效候选、历史、人工匹配及来源搜索策略选择；只有同一真实内容和集身份才承接位置，电影不造集号。
@@ -334,6 +337,10 @@ Windows／iOS 内部 decoder lease 身份。上游请求头随每个直接地址
 不进入公开候选或快照。
 候选和公开投影保留实际存在的 `quality/resolution/fps/codec`；这些字段来自网盘／媒体
 规整，不由客户端从站点名、线路名或标题猜造。
+
+影视排序、菜单与五家网盘共用 `@meowfilm/film-rules/quality` 的画质与分辨率归一化。
+`2k` 显示为 `2K`，排序位于 `4k` 与 `1080p` 之间，接受 `2k`、`1440p`、`qhd`；
+宽高推导按真实短边分辨率划档，客户端只显示规范化结果。
 
 来源 `play` 若提供多候选地址，包内标签保留供客户端和诊断显示；运行器不假定一个地址是
 HLS variant，也不从 Cat 私有 `_meow` 字段生成质量菜单。显式 `quality` 条件只作用于

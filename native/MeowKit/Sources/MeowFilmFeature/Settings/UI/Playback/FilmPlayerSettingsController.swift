@@ -19,7 +19,8 @@ final class FilmPlayerSettingsController: SettingsListViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         table.accessibilityIdentifier = area == .settings ? "film.player.settings" : "film.player.controls"
-        observe(owner, whenVisible: true) { [weak self] in self?.update() }
+        observeDistinct(owner.$preferences.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.update() }
+        observeDistinct(owner.$persistenceError.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.update() }
         update()
     }
 
@@ -29,7 +30,7 @@ final class FilmPlayerSettingsController: SettingsListViewController {
 
     private func reloadOwner() {
         let owner = self.owner
-        runPageTask(key: "reload") { [weak self] in
+        Task { [weak self] in
             await owner.reload()
             self?.update()
         }

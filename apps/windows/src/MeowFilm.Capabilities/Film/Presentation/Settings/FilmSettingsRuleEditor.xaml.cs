@@ -24,7 +24,7 @@ public sealed class FilmSettingsRuleRow(string title, int number, string pattern
     private int number = number;
     public string Pattern { get => pattern; set { if (pattern == value) return; pattern = value; Changed(); } }
     public string Replace { get => replace; set { if (replace == value) return; replace = value; Changed(); } }
-    public string Flags => flags;
+    public string Flags { get => flags; set { if (flags == value) return; flags = value; Changed(); } }
     public bool HasReplacement { get; } = hasReplacement;
     public int Number => number;
     public string Preview { get => preview; set { if (preview == value) return; preview = value; Changed(); } }
@@ -64,6 +64,7 @@ public partial class FilmSettingsRuleEditor : UserControl
     public ObservableCollection<FilmSettingsRuleRow> Rows { get; } = [];
     public string NewPatternText => NewPattern.Text;
     public string NewReplaceText => NewReplace.Text;
+    public string NewFlagsText => NewFlags.Text;
     public event EventHandler<FilmSettingsRuleActionEventArgs>? ActionRequested;
     public event EventHandler? DraftChanged;
 
@@ -80,10 +81,10 @@ public partial class FilmSettingsRuleEditor : UserControl
         };
     }
 
-    public void ClearNewRule() { NewPattern.Text = ""; NewReplace.Text = ""; }
+    public void ClearNewRule() { NewPattern.Text = ""; NewReplace.Text = ""; NewFlags.Text = ""; }
     private void Row_Changed(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(FilmSettingsRuleRow.Pattern) or nameof(FilmSettingsRuleRow.Replace))
+        if (e.PropertyName is nameof(FilmSettingsRuleRow.Pattern) or nameof(FilmSettingsRuleRow.Replace) or nameof(FilmSettingsRuleRow.Flags))
             DraftChanged?.Invoke(this, EventArgs.Empty);
     }
     private void Add_Click(object sender, RoutedEventArgs e) => Raise(FilmSettingsRuleAction.Add, sender);

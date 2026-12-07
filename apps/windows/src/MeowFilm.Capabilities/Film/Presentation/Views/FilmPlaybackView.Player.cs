@@ -38,7 +38,6 @@ public partial class FilmPlaybackView
     }
 
     private readonly DispatcherTimer controlsTimer = new() { Interval = TimeSpan.FromMilliseconds(2200) };
-    private readonly DispatcherTimer pictureClickTimer = new() { Interval = TimeSpan.FromMilliseconds(220) };
     private Button? extraMenuAnchor;
     private readonly Dictionary<Button, (INotifyPropertyChanged Model, PropertyChangedEventHandler Handler)> optionSubscriptions = [];
     private Storyboard? volumeAnimation;
@@ -55,8 +54,6 @@ public partial class FilmPlaybackView
     private LinearGradientBrush? stageGradient, errorGradient;
     private double stageFraction;
 
-    private FilmPlaybackPage? clickPage;
-    private string? clickIdentity;
     private bool playerInputInitialized, keyboardControls, wasPlaying, wasBusy, wasBuffering;
     private int audibleVolume = 80;
     private bool? playingGlyph;
@@ -74,13 +71,6 @@ public partial class FilmPlaybackView
         {
             controlsTimer.Stop();
             if (CanHidePlayerControls()) SetPlayerControls(false);
-        };
-        pictureClickTimer.Tick += async (_, _) =>
-        {
-            pictureClickTimer.Stop();
-            var page = clickPage; var identity = clickIdentity; clickPage = null; clickIdentity = null;
-            if (page is not null && ReferenceEquals(page, boundPage) && identity == page.MediaIdentity)
-                await ExecuteAsync(page, page.PauseOrResumeAsync);
         };
     }
 
@@ -135,6 +125,8 @@ public partial class FilmPlaybackView
         ShowPlayerControls();
     }
 
+    private void Controls_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e) => e.Handled = true;
+
     private async void AudioTrack_Click(object sender, RoutedEventArgs e)
     {
         ShowPlayerControls();
@@ -181,12 +173,8 @@ public partial class FilmPlaybackView
         await ExecuteAsync(page, page.SkipOutroAsync, "跳过片尾失败");
     }
 
-    private static bool IsPlayerControl(DependencyObject? target)
-    {
-        for (var item = target; item is not null; item = VisualTreeHelper.GetParent(item))
-            if (item is ButtonBase or Slider or Selector or TextBox or PasswordBox or MenuFlyoutItemBase) return true;
-        return false;
-    }
+    private static bool IsPlayerControl(DependencyObject? target) =>
+        target is ButtonBase or Slider or Selector or TextBox or PasswordBox or MenuFlyoutItemBase;
     private void Picture_Tapped(object sender, TappedRoutedEventArgs e)
     {
         if (IsPlayerControl(e.OriginalSource as DependencyObject) || boundPage?.ShortVideo == true) return;
@@ -197,14 +185,13 @@ public partial class FilmPlaybackView
     private void Picture_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
     {
         if (IsPlayerControl(e.OriginalSource as DependencyObject)) return;
-        e.Handled = true; pictureClickTimer.Stop(); clickPage = null; clickIdentity = null;
+        e.Handled = true;
         ToggleFullscreen();
     }
     private void SchedulePictureClick()
     {
-        InitializePlayerInput(); pictureClickTimer.Stop();
-        clickPage = boundPage; clickIdentity = boundPage?.MediaIdentity;
-        pictureClickTimer.Start(); ShowPlayerControls();
+        if (boundPage is { } page) _ = ExecuteAsync(page, page.PauseOrResumeAsync);
+        ShowPlayerControls();
     }
     private async void Player_KeyDown(object sender, KeyRoutedEventArgs e)
     {
@@ -246,10 +233,10 @@ public partial class FilmPlaybackView
     }
     private void CancelPlayerInput()
     {
-        controlsTimer.Stop(); pictureClickTimer.Stop(); clickPage = null; clickIdentity = null;
+        controlsTimer.Stop();
         controlsHovered = false; volumeAnimation?.Stop(); volumeExpanded = false; VolumeSlider.Width = 0; VolumeSlider.Margin = new Thickness(0);
-        ClosePlayerMenus(); CancelSeek(); swipeStart = null; ShortVideoGesture.ReleasePointerCaptures();
-        if (BufferSpinner is not null) UnloadObject(BufferSpinner); wasBuffering = false;
+        ClosePlayerMenus(); CancelSeek(); ShortVideoGesture.ReleasePointerCaptures();
+        BufferSpinner.Visibility = Visibility.Collapsed; BufferSpinner.IsActive = false; wasBuffering = false;
     }
     private void Settings_Click(object sender, RoutedEventArgs e)
     {
@@ -320,6 +307,8 @@ public partial class FilmPlaybackView
     private void UpdatePlayerProgress()
     {
         if (boundPage is not { } page) return;
+        SkipIntroButton.Visibility = page.SkipIntroVisible ? Visibility.Visible : Visibility.Collapsed;
+        SkipOutroButton.Visibility = page.SkipOutroVisible ? Visibility.Visible : Visibility.Collapsed;
         SeekSlider.BufferedFraction = ShortVideoSeek.BufferedFraction = page.BufferedFraction;
         if (seekingPage is not null) return;
         int previousLength = PlayerTime.Text.Length;
@@ -332,6 +321,7 @@ public partial class FilmPlaybackView
     private void UpdatePlayerState()
     {
         if (boundPage is not { } page) return;
+        UpdatePlayerProgress();
         projectedPan = page.PlayerPanVisible; projectedQuality = page.PlayerQualityVisible;
         projectedActions = page.ShowPlayerSwitchActions;
         PanButton.IsEnabled = page.CanPlay && page.PlayerPanOptionCount > 0;
@@ -347,8 +337,8 @@ public partial class FilmPlaybackView
             wasPlaying = page.IsPlaying; wasBusy = page.PlayerBusy; ShowPlayerControls();
         }
         wasBuffering = page.PlayerBuffering;
-        if (wasBuffering) FindName(nameof(BufferSpinner));
-        else if (BufferSpinner is not null) UnloadObject(BufferSpinner);
+        BufferSpinner.IsActive = wasBuffering;
+        BufferSpinner.Visibility = wasBuffering ? Visibility.Visible : Visibility.Collapsed;
         if (page.Volume > 0) audibleVolume = page.Volume;
         string muteLabel = page.Volume == 0 ? "取消静音" : "静音";
         AutomationProperties.SetName(MuteButton, muteLabel);

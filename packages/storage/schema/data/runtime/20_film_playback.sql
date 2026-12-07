@@ -1,4 +1,4 @@
--- Unified film playback preferences, rules, history, manual matches, blocked sources, preview targets, and groups.
+-- Shared film playback preferences, rules, and keyword-anchored business records.
 CREATE TABLE film_preferences (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     ios_auto_prepare INTEGER NOT NULL CHECK (ios_auto_prepare IN (0, 1)),
@@ -33,7 +33,7 @@ CREATE TABLE film_rules (
 
 -- Unified keyword-anchored playback history. Upstream CatVod/Source detailId/lineId preserve exact JS string vs integer identity.
 CREATE TABLE film_history (
-    target_id TEXT PRIMARY KEY NOT NULL,
+    target_id TEXT PRIMARY KEY NOT NULL CHECK (target_id LIKE 'work:%'),
     keyword TEXT NOT NULL,
     title TEXT NOT NULL,
     poster TEXT NOT NULL DEFAULT '',
@@ -75,7 +75,7 @@ CREATE INDEX idx_film_history_order ON film_history(updated_at_ms DESC, target_i
 CREATE TABLE film_manual_matches (
     match_id TEXT PRIMARY KEY NOT NULL,
     position_order INTEGER NOT NULL CHECK (position_order >= 0),
-    target_id TEXT NOT NULL,
+    target_id TEXT NOT NULL CHECK (target_id LIKE 'work:%'),
     match_kind TEXT,
     title TEXT,
     name TEXT,
@@ -97,7 +97,7 @@ CREATE INDEX idx_film_manual_order ON film_manual_matches(position_order);
 CREATE TABLE film_blocked_sources (
     block_id TEXT PRIMARY KEY NOT NULL,
     position_order INTEGER NOT NULL CHECK (position_order >= 0),
-    target_id TEXT NOT NULL,
+    target_id TEXT NOT NULL CHECK (target_id LIKE 'work:%'),
     source_key TEXT NOT NULL,
     detail_id_kind TEXT NOT NULL CHECK (detail_id_kind IN ('text', 'integer')),
     detail_id_text TEXT NOT NULL,
@@ -110,7 +110,7 @@ CREATE INDEX idx_film_blocked_order ON film_blocked_sources(position_order);
 
 CREATE TABLE film_preview_targets (
     position_order INTEGER NOT NULL CHECK (position_order >= 0),
-    target_id TEXT PRIMARY KEY NOT NULL
+    target_id TEXT PRIMARY KEY NOT NULL CHECK (target_id LIKE 'work:%')
 ) STRICT;
 
 CREATE INDEX idx_film_preview_targets_order ON film_preview_targets(position_order);

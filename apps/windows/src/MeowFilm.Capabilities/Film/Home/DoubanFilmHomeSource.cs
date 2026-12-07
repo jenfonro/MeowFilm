@@ -47,8 +47,7 @@ internal sealed class DoubanFilmHomeSource(IRuntimeClient runtime)
                 path = "/rexxar/api/v2/subject/recent_hot/" + section.Kind,
                 query = new { start, limit, category = section.Category, type = section.Type },
                 refresh = section.Refresh ? true : (bool?)null
-            }, cancellationToken).ConfigureAwait(false);
-            cancellationToken.ThrowIfCancellationRequested();
+            }, CancellationToken.None).ConfigureAwait(false);
             var cache = FilmMetadataCache.Read(FilmJson.Member(entry, "cache"));
             return new FilmHomePage(Parse(FilmJson.Member(entry, "value")), cache);
         }

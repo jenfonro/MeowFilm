@@ -5,13 +5,12 @@ import MeowStorage
 
 /// Typed account rows are the credential authority. This cache holds only online
 /// display outcomes, bound to the exact native record, and is never persisted.
-final class PanSettingsStore: @unchecked Sendable {
+actor PanSettingsStore {
     private struct Verified {
         let signature: Data
         let account: PanAccount
     }
     private let repository: FilmSettingsRepository
-    private let lock = NSLock()
     private var verified: [PanProviderID: Verified] = [:]
 
     init(repository: FilmSettingsRepository) { self.repository = repository }
@@ -22,7 +21,6 @@ final class PanSettingsStore: @unchecked Sendable {
             let record = byProvider[id.rawValue]
             let account = Self.snapshot(record, id)
             let sig = Self.signature(record, id)
-            lock.lock(); defer { lock.unlock() }
             guard let prior = verified[id], prior.signature == sig else {
                 verified[id] = nil
                 return account
@@ -81,7 +79,7 @@ final class PanSettingsStore: @unchecked Sendable {
             throw PanAccountError.unconfirmed
         }
         let signature = Self.signature(record, account.provider)
-        lock.withLock { verified[account.provider] = Verified(signature: signature, account: account) }
+        verified[account.provider] = Verified(signature: signature, account: account)
         return account
     }
 
@@ -92,7 +90,7 @@ final class PanSettingsStore: @unchecked Sendable {
         let current = Self.snapshot(record, provider)
         guard current.configured == true, let revision = current.revision, let fields = current.fields else { return }
         let account = PanAccount(provider: provider, revision: revision, fields: fields, status: .expired)
-        lock.withLock { verified[provider] = Verified(signature: expected, account: account) }
+        verified[provider] = Verified(signature: expected, account: account)
     }
 
     private func readMap() async throws -> [String: FilmPanAccountRecord] {

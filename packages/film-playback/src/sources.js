@@ -77,16 +77,14 @@ export function createFilmSourceRegistry({ providerPorts, dataRoot, openDatabase
     return reply.value.instances;
   }
 
-  async function liveSources({ explicitSources, signal } = {}) {
-    if (Array.isArray(explicitSources)) {
-      return explicitSources.map((src, order) => ({ ...checkSource(src), order: src.order ?? order }));
-    }
+  async function liveSources({ signal } = {}) {
     const configured = videoSources;
     const [catInstances, sourceInstances] = await Promise.all([
       readProviderInstances('cat', signal),
       readProviderInstances('source', signal),
     ]);
 
+    const resolved = [];
     if (configured !== null) {
       const catByInstall = new Map(
         catInstances
@@ -98,7 +96,6 @@ export function createFilmSourceRegistry({ providerPorts, dataRoot, openDatabase
         (Number(a.position ?? 0) - Number(b.position ?? 0)) ||
         String(a.installationId ?? '').localeCompare(String(b.installationId ?? '')) ||
         String(a.siteKey ?? '').localeCompare(String(b.siteKey ?? '')));
-      const resolved = [];
       const seenKeys = new Set();
       for (const row of ordered) {
         if (!object(row) || !text(row.installationId) || !text(row.siteKey)) continue;
@@ -123,29 +120,26 @@ export function createFilmSourceRegistry({ providerPorts, dataRoot, openDatabase
         seenKeys.add(source.key);
         resolved.push(source);
       }
-      return resolved;
-    }
-
-    // Uninitialized `film.video-sources` (revision === 0) or configurationOwner === 'runtime':
-    // enumerate ready enabled instances directly using default options.
-    const resolved = [];
-    for (const inst of catInstances) {
-      if (inst?.state !== 'ready' || !Number.isSafeInteger(inst.generation) || inst.generation <= 0) continue;
-      if (catEnabled && catEnabled.get(inst.installationId) === false) continue;
-      for (const site of inst.sites ?? []) {
-        if (!text(site?.key)) continue;
-        const siteHasSearch = Array.isArray(site.actions) ? site.actions.includes('search') : site.searchable !== false;
-        resolved.push(checkSource({
-          engine: 'cat',
-          installationId: inst.installationId,
-          siteId: site.key,
-          generation: inst.generation,
-          name: text(site.name) || site.key,
-          enabled: true,
-          searchable: siteHasSearch,
-          aggregateImages: false,
-          order: resolved.length,
-        }));
+    } else {
+      // Uninitialized `film.video-sources` or runtime-owned configuration uses live defaults.
+      for (const inst of catInstances) {
+        if (inst?.state !== 'ready' || !Number.isSafeInteger(inst.generation) || inst.generation <= 0) continue;
+        if (catEnabled && catEnabled.get(inst.installationId) === false) continue;
+        for (const site of inst.sites ?? []) {
+          if (!text(site?.key)) continue;
+          const siteHasSearch = Array.isArray(site.actions) ? site.actions.includes('search') : site.searchable !== false;
+          resolved.push(checkSource({
+            engine: 'cat',
+            installationId: inst.installationId,
+            siteId: site.key,
+            generation: inst.generation,
+            name: text(site.name) || site.key,
+            enabled: true,
+            searchable: siteHasSearch,
+            aggregateImages: false,
+            order: resolved.length,
+          }));
+        }
       }
     }
     for (const inst of sourceInstances) {

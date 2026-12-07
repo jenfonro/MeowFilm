@@ -4,7 +4,7 @@ import { parseShare } from '@meowfilm/runtime-bridge/pan-resource';
 const ruleOrder = ['quality', 'pan', 'keyword'];
 const panOrder = ['yidong', 'tianyi', 'quark', 'uc', 'baidu'];
 const siteCleanKeywords = ['直播', '体育', '短剧', '听书', '舞曲', '哔哩'];
-const qualityRanks = { '8k': 7, '4k_hdr': 6, '4k_fps': 5, '4k': 4, '1080p': 2, '720p': 1 };
+const qualityRanks = { '8k': 7, '4k_hdr': 6, '4k_fps': 5, '4k': 4, '2k': 3, '1080p': 2, '720p': 1 };
 
 export function defaultPreferences() {
   return { ruleOrder: [...ruleOrder], panOrder: [...panOrder], keywords: [],

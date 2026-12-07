@@ -8,7 +8,7 @@ public partial class FilmView : UserControl, IDesktopHeaderSource
 {
     private readonly FilmCapability module;
     private readonly CatalogBrowseView browseView;
-    private IDisposable? visibility;
+    private DesktopWindow? ownerWindow;
     public FilmCapability Module => module;
     internal FilmPlaybackView PlaybackViewControl => PlaybackView;
 
@@ -24,27 +24,29 @@ public partial class FilmView : UserControl, IDesktopHeaderSource
             module.PropertyChanged += OnModulePropertyChanged;
             module.OperationFailed -= OnModuleOperationFailed;
             module.OperationFailed += OnModuleOperationFailed;
-            visibility?.Dispose();
-            visibility = DesktopVisual.ObserveVisibility(this, _ => UpdatePresentation());
+            if (ownerWindow is not null) ownerWindow.VisibilityChanged -= OwnerVisibilityChanged;
+            ownerWindow = DesktopWindow.GetWindow(this);
+            if (ownerWindow is not null) ownerWindow.VisibilityChanged += OwnerVisibilityChanged;
+            module.ResumePresentation();
         };
         Unloaded += (_, _) =>
         {
             if (IsLoaded) return;
             module.PropertyChanged -= OnModulePropertyChanged;
             module.OperationFailed -= OnModuleOperationFailed;
-            visibility?.Dispose();
-            visibility = null;
+            if (ownerWindow is not null) ownerWindow.VisibilityChanged -= OwnerVisibilityChanged;
+            ownerWindow = null;
+            module.SuspendPresentation();
         };
     }
 
-    private void OnModuleOperationFailed(object? sender, string message) => NoticeOutlet.Post(this, message);
-    private void UpdatePresentation()
+    private void OwnerVisibilityChanged(object? sender, EventArgs args)
     {
-        if (!DesktopVisual.IsVisible(this)) module.SuspendPresentation(
-            hiddenToTray: DesktopWindow.GetWindow(this) is ShellWindow { IsHiddenToTray: true });
-        else module.ResumePresentation();
+        if (ownerWindow?.IsVisible == true) module.ResumePresentation();
+        else module.SuspendPresentation();
     }
 
+    private void OnModuleOperationFailed(object? sender, string message) => NoticeOutlet.Post(this, message);
     public DesktopHeaderContribution Header =>
         new(module.Heading) { SearchTargetId = "film" };
 

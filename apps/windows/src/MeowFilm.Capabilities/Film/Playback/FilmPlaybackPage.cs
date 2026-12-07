@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Text.Json;
 using MeowFilm.Media;
+using MeowFilm.Threading;
 using Microsoft.UI.Xaml;
 
 namespace MeowFilm.Capabilities;
@@ -10,6 +11,7 @@ namespace MeowFilm.Capabilities;
 public sealed partial class FilmPlaybackPage : INotifyPropertyChanged
 {
     private readonly FilmPlaybackSession? session;
+    private readonly OwnerDispatcher dispatcher;
     private readonly FilmLibrary? library;
     private readonly FilmPlaybackSettings? preferences;
     private readonly ObservableCollection<FilmCardItem> recommendations = [];
@@ -42,7 +44,7 @@ public sealed partial class FilmPlaybackPage : INotifyPropertyChanged
         nameof(HasMetadataMappings), nameof(HasSeasons), nameof(HasImageEpisodes),
         nameof(ShowEpisodeCards), nameof(ShowEpisodeList), nameof(ShowMovieCandidates),
         nameof(CanBrowseRaw), nameof(ActiveItemId),
-        nameof(CanSearchMore), nameof(PreviewEpisodes), nameof(CanTogglePreview),
+        nameof(CanSearchMore), nameof(HasMoreCandidates), nameof(PreviewEpisodes), nameof(CanTogglePreview),
         nameof(ShowLoadMoreEpisodes), nameof(CanLoadMoreEpisodes), nameof(LoadMoreEpisodesText),
         nameof(ListLoading), nameof(ListError), nameof(ShowListStatus), nameof(ListStatus),
         nameof(ListMessage), nameof(ShowListMessage),
@@ -53,7 +55,8 @@ public sealed partial class FilmPlaybackPage : INotifyPropertyChanged
     private static readonly string[] PlaybackProperties =
     [
         nameof(HasCurrent), nameof(CanBlockAttempt), nameof(ActiveItemId), nameof(ShortVideo),
-        nameof(ReportFailed),
+        nameof(ReportFailed), nameof(CanPlay), nameof(CanRetryMedia), nameof(CanRetryLoading),
+        nameof(NeedsRecovery), nameof(PlayerSourceLabel), nameof(PlayerEpisodeLabel),
         nameof(PlayerPanLabel), nameof(PlayerQualityLabel),
         nameof(PlayerPanOptions), nameof(PlayerQualityOptions), nameof(ShowPlayerSwitchActions),
         nameof(PlayerBusy), nameof(PlayerBuffering), nameof(PlayerStatusVisible), nameof(PlayerStatusText),
@@ -76,12 +79,13 @@ public sealed partial class FilmPlaybackPage : INotifyPropertyChanged
     ];
 
     internal FilmPlaybackPage(FilmCardItem item, FilmEntry entry,
-        FilmPlaybackSession? session, FilmLibrary? library, FilmPlaybackSettings? preferences = null)
+        FilmPlaybackSession? session, FilmLibrary? library, OwnerDispatcher dispatcher, FilmPlaybackSettings? preferences = null)
     {
         entry.Validate();
         Entry = entry.Own();
         Item = item with { Entry = Entry };
         this.session = session;
+        this.dispatcher = dispatcher;
         this.library = library;
         this.preferences = preferences;
         NavigationIdentity = Guid.NewGuid().ToString("N");
@@ -105,7 +109,8 @@ public sealed partial class FilmPlaybackPage : INotifyPropertyChanged
 
     internal void Release()
     {
-        metadataChoiceGeneration++;
+        selectedMetadataSource = null;
+        DirectoryView = null;
         EpisodeDirectory.Apply("empty", default, "", "");
         Changed(nameof(Episodes));
         Changed(nameof(Candidates));
@@ -120,6 +125,7 @@ public sealed partial class FilmPlaybackPage : INotifyPropertyChanged
     internal double RecommendationOffset { get; set; }
 
     public FilmEpisodeDirectory EpisodeDirectory { get; } = new();
+    internal FilmEpisodeDirectoryView? DirectoryView { get; set; }
     public IReadOnlyList<FilmEpisodeItem> Episodes => EpisodeDirectory.Episodes;
     public IReadOnlyList<FilmCandidateItem> Candidates => EpisodeDirectory.Candidates;
     public IReadOnlyList<FilmCardItem> Recommendations => recommendations;
@@ -170,6 +176,7 @@ public sealed partial class FilmPlaybackPage : INotifyPropertyChanged
         DirectoryRawItems.ValueKind == JsonValueKind.Array && DirectoryRawItems.GetArrayLength() > 0 &&
         ListError.Length == 0 && !ListLoading;
 
+    public bool HasMoreCandidates => snapshot?.SourceCanLoadMore == true || snapshot?.SourceLoadingMore == true;
     public bool CanSearchMore => HasExecution && !NoSources && !searchMoreBusy &&
         snapshot?.SourceCanLoadMore == true && !snapshot.SourceLoadingMore;
     public bool PreviewEpisodes => snapshot?.PreviewEpisodes == true;
@@ -274,6 +281,7 @@ public sealed partial class FilmPlaybackPage : INotifyPropertyChanged
     public bool NeedsRecovery => ConnectionFailed || ExecutionFailed;
     public bool ReportFailed => (snapshot?.ReportError.Length ?? 0) > 0;
     public event PropertyChangedEventHandler? PropertyChanged;
+    internal event EventHandler? ProgressChanged;
 
     internal void Apply(FilmPlaybackSnapshot value)
     {
@@ -331,8 +339,16 @@ public sealed partial class FilmPlaybackPage : INotifyPropertyChanged
                 Changed(nameof(Episodes));
                 Changed(nameof(Candidates));
             }
-            foreach (string property in SnapshotProperties) Changed(property);
-            NotifyPlayback();
+            bool browseChanged = previous is null ||
+                !FilmJson.Equal(FilmJson.Member(previous.Raw, "sourceMenu"), FilmJson.Member(value.Raw, "sourceMenu")) ||
+                !FilmJson.Equal(FilmJson.Member(previous.Raw, "lineMenu"), FilmJson.Member(value.Raw, "lineMenu")) ||
+                !FilmJson.Equal(FilmJson.Member(previous.Raw, "directory"), FilmJson.Member(value.Raw, "directory"));
+            if (browseChanged || metadataChanged)
+                foreach (string property in SnapshotProperties) Changed(property);
+            if (previous is null || previous.Stage != value.Stage || previous.Error != value.Error ||
+                previous.ReportError != value.ReportError ||
+                !SamePlayerPresentation(previous, value))
+                NotifyPlayback();
         }
         finally
         {
@@ -340,20 +356,38 @@ public sealed partial class FilmPlaybackPage : INotifyPropertyChanged
         }
     }
 
+    private static bool SamePlayerPresentation(FilmPlaybackSnapshot left, FilmPlaybackSnapshot right) =>
+        left.NoSources == right.NoSources && left.ShortVideo == right.ShortVideo &&
+        left.Mode == right.Mode && left.CanRetry == right.CanRetry &&
+        left.CanPrevious == right.CanPrevious && left.CanNext == right.CanNext &&
+        left.CanSwitchSource == right.CanSwitchSource && left.CanBlockSource == right.CanBlockSource &&
+        left.ActiveSourceLabel == right.ActiveSourceLabel && left.ActiveEpisodeLabel == right.ActiveEpisodeLabel &&
+        left.ActiveQuality == right.ActiveQuality && left.ActivePan == right.ActivePan &&
+        left.ConstraintAction == right.ConstraintAction && left.ConstraintProvider == right.ConstraintProvider &&
+        left.ConstraintQuality == right.ConstraintQuality &&
+        left.AvailableQualities.SequenceEqual(right.AvailableQualities) && left.AvailablePans.SequenceEqual(right.AvailablePans) &&
+        left.CurrentOccurrenceId == right.CurrentOccurrenceId;
+
     internal void NotifyMedia(params string[] properties)
     {
-        if (properties.Length > 0)
+        if (properties.Length == 0)
         {
-            foreach (string property in properties) Changed(property);
+            foreach (string property in MediaStateProperties) Changed(property);
+            ProgressChanged?.Invoke(this, EventArgs.Empty);
             return;
         }
-        foreach (string property in MediaStateProperties) Changed(property);
-        foreach (string property in MediaProgressProperties) Changed(property);
+        bool progressChanged = false;
+        foreach (string property in properties)
+        {
+            if (MediaProgressProperties.Contains(property)) progressChanged = true;
+            else Changed(property);
+        }
+        if (progressChanged) ProgressChanged?.Invoke(this, EventArgs.Empty);
     }
 
     internal void ExecutionEnded()
     {
-        metadataChoiceGeneration++;
+        selectedMetadataSource = null;
         SyncMediaTracksAndChapters(null, [], 0);
         foreach (string property in SnapshotProperties) Changed(property);
         NotifyPlayback();
@@ -512,14 +546,9 @@ public sealed partial class FilmPlaybackPage : INotifyPropertyChanged
     {
         if (library is null) return;
         string identity = TargetId;
-        var items = await library.ReadAsync();
-        if (identity == TargetId) RefreshFavorite(items);
-    }
-
-    internal void RefreshFavorite(IReadOnlyList<FilmCardItem> items)
-    {
-        string targetId = TargetId;
-        favorite = items.Any(item => item.Entry?.TargetId == targetId || item.Id == targetId);
+        bool contains = await library.ContainsAsync(identity);
+        if (identity != TargetId) return;
+        favorite = contains;
         Changed(nameof(IsFavorite));
     }
 

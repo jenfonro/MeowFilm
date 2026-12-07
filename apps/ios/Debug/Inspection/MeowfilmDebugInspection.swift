@@ -340,8 +340,11 @@ extension MeowfilmDebugNavigator {
 
         case "dialog":
             let wantOpen = params["open"]?.boolValue ?? true
-            let isOpen = activeDialogController() != nil
-            guard isOpen == wantOpen else { return nil }
+            let dialog = activeDialogController()
+            let settled = wantOpen
+                ? (dialog != nil && dialog?.isBeingPresented == false && dialog?.isBeingDismissed == false)
+                : (dialog == nil)
+            guard settled else { return nil }
             return .object(["matched": .bool(true), "condition": .string("dialog"), "state": uiState()])
 
         default:

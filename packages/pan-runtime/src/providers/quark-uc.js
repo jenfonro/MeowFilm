@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { PanError, requireValue } from '../errors.js';
 import { CookieJar, mergeCookie } from '@meowfilm/runtime-bridge/cookies';
 import { decodeUTF8, object, parseJSON, text } from '../values.js';
-import { VIDEO_FILE_PATTERN, active, requireRecord, httpAddress, fileSize, delay, followRedirects, requestJSON, requestText } from './shared.js';
+import { VIDEO_FILE_PATTERN, active, requireRecord, httpAddress, fileSize, delay, followRedirects, requestJSON, requestText, videoMetadata } from './shared.js';
 
 const browserUA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36 Edg/121.0.0.0';
 const htmlAccept = 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8';
@@ -173,30 +173,6 @@ function isDirectory(item) {
 function itemToken(item) {
   return stringField(item.share_fid_token) || stringField(item.fid_token)
     || stringField(item.fidToken) || stringField(item.token);
-}
-
-function videoMetadata(item) {
-  const source = object(item.video_meta) ? { ...item, ...item.video_meta } : item;
-  const number = value => typeof value === 'number' || typeof value === 'string' && value.trim()
-    ? Number(value) : NaN;
-  const width = number(source.video_width ?? source.width ?? source.vwidth);
-  const height = number(source.video_height ?? source.height ?? source.vheight);
-  const dimensions = Number.isSafeInteger(width) && width > 0 && Number.isSafeInteger(height) && height > 0;
-  const rawFPS = source.fps ?? source.frameRate ?? source.frame_rate;
-  const rational = /^(\d+)\/(\d+)$/.exec(String(rawFPS));
-  const fps = rational ? Number(rational[1]) / Number(rational[2]) : number(rawFPS);
-  const codec = source.video_codec ?? source.codec;
-  const short = dimensions ? Math.min(width, height) : 0;
-  const resolution = dimensions ? `${width}x${height}`
-    : typeof source.resolution === 'string' && source.resolution.trim() ? source.resolution.trim() : undefined;
-  const quality = typeof source.quality === 'string' && source.quality.trim() || (short >= 4320 ? '8K'
-    : short >= 2160 ? '4K' : short >= 1440 ? '2K' : short >= 1080 ? '1080P' : short >= 720 ? '720P' : '');
-  return {
-    ...(quality ? { quality } : {}),
-    ...(resolution === undefined ? {} : { resolution }),
-    ...(Number.isFinite(fps) && fps > 0 && fps < 1000 ? { fps } : {}),
-    ...(typeof codec === 'string' && codec.trim() ? { codec: codec.trim() } : {}),
-  };
 }
 
 function totalCount(value) {

@@ -44,12 +44,12 @@
    </StackPanel>
   </ScrollViewer>
   <Grid x:Name="FilmBody" Grid.Row="1" Visibility="Collapsed">
-   <GridView x:Name="FilmItems" Margin="0,0,-36,0" ItemsSource="{x:Bind Page.Cards, Mode=OneWay}" SelectionMode="None" UseLayoutRounding="True" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="影视搜索结果" SizeChanged="Film_SizeChanged">
+   <local:FilmGridView x:Name="FilmItems" Margin="0,0,-36,0" ItemsSource="{x:Bind Page.Cards, Mode=OneWay}" SelectionMode="None" UseLayoutRounding="True" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="影视搜索结果" SizeChanged="Film_SizeChanged">
     <GridView.ItemContainerStyle><Style TargetType="GridViewItem" BasedOn="{StaticResource MeowFilm.BareGridViewItem}"><Setter Property="Padding" Value="0,0,36,36"/></Style></GridView.ItemContainerStyle>
     <GridView.ItemsPanel><ItemsPanelTemplate><ItemsWrapGrid Orientation="Horizontal" Loaded="FilmPanel_Loaded"/></ItemsPanelTemplate></GridView.ItemsPanel>
     <GridView.ItemTemplate><DataTemplate x:DataType="local:FilmSearchCardItem"><local:FilmCard Activated="Card_Activated"/></DataTemplate></GridView.ItemTemplate>
     <GridView.Footer><StackPanel><TextBlock Text="{x:Bind Page.Status, Mode=OneWay}" Margin="0,16" HorizontalAlignment="Center" Style="{StaticResource Capability.Muted}" AutomationProperties.LiveSetting="Polite"/><Button Content="加载更多" Click="More_Click" IsEnabled="{x:Bind Page.CanLoadMore, Mode=OneWay}" HorizontalAlignment="Center" Visibility="{x:Bind Page.HasMore, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}"/></StackPanel></GridView.Footer>
-   </GridView>
+   </local:FilmGridView>
   </Grid>
  </Grid>
 </UserControl>

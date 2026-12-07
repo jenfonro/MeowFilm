@@ -17,8 +17,8 @@ public final class FilmHomeModel: ObservableObject {
 
     private let sourceByID: [String: DoubanFilmSource]
     private var snapshots: [String: Snapshot] = [:]
-    private var requestID: UUID?
-    private var loadTask: Task<Void, Never>?
+    private var loads: [String: Task<Void, Never>] = [:]
+    private var loadTask: Task<Void, Never>? { selectedSourceID.flatMap { loads[$0] } }
     private var isClosed = false
 
     public init(sources: [DoubanFilmSource]) {
@@ -50,7 +50,6 @@ public final class FilmHomeModel: ObservableObject {
     @discardableResult
     public func refresh() -> Task<Void, Never>? {
         guard !isClosed else { return nil }
-        retireRequest()
         return startLoad(refresh: true)
     }
 
@@ -58,26 +57,18 @@ public final class FilmHomeModel: ObservableObject {
     public func selectSource(id: String) -> Task<Void, Never>? {
         guard !isClosed, sourceByID[id] != nil else { return nil }
         if selectedSourceID == id { return loadIfNeeded() }
-        retireRequest()
         selectedSourceID = id
         restoreSnapshot()
         return loadIfNeeded()
     }
 
-    public func cancel() {
-        retireRequest()
-        restoreSnapshot()
-    }
-
     public func close() {
         isClosed = true
-        cancel()
     }
 
     private func startLoad(refresh: Bool = false) -> Task<Void, Never>? {
         guard let selectedSourceID, let source = sourceByID[selectedSourceID] else { return nil }
-        let requestID = UUID()
-        self.requestID = requestID
+        if let loadTask { return loadTask }
         error = nil
         isLoading = true
         DebugRuntime.log(.filmCatalog, sub: "home", event: "load.start", level: .debug, data: .object([
@@ -86,32 +77,35 @@ public final class FilmHomeModel: ObservableObject {
         ]))
         let task = Task<Void, Never> { [weak self] in
             do {
-                try Task.checkCancellation()
                 let sections = try await source.loadHome(refresh: refresh)
-                try Task.checkCancellation()
-                self?.finish(.success(sections), sourceID: selectedSourceID, requestID: requestID)
+                self?.finish(.success(sections), sourceID: selectedSourceID)
             } catch {
                 if error is CancellationError || Task.isCancelled || (error as? URLError)?.code == .cancelled {
-                    self?.finishCancellation(sourceID: selectedSourceID, requestID: requestID)
+                    self?.loads[selectedSourceID] = nil
+                    if self?.selectedSourceID == selectedSourceID { self?.isLoading = false }
                 } else {
                     self?.finish(.failure(FilmHomeError.from(error)),
-                                 sourceID: selectedSourceID, requestID: requestID)
+                                 sourceID: selectedSourceID)
                 }
             }
         }
-        loadTask = task
+        loads[selectedSourceID] = task
         return task
     }
 
-    private func canPublish(sourceID: String, requestID: UUID) -> Bool {
-        !isClosed && self.requestID == requestID && selectedSourceID == sourceID
-    }
-
     private func finish(_ result: Result<[FilmHomeSection], FilmHomeError>,
-                        sourceID: String, requestID: UUID) {
-        guard canPublish(sourceID: sourceID, requestID: requestID) else { return }
-        self.requestID = nil
-        loadTask = nil
+                        sourceID: String) {
+        loads[sourceID] = nil
+        guard !isClosed else { return }
+        let loaded: Snapshot
+        switch result {
+        case .success(let sections):
+            loaded = Snapshot(sections: sections, error: sections.compactMap { $0.cache?.errorCode }.first.map { .runtime(code: $0) })
+        case .failure(let error):
+            loaded = Snapshot(sections: snapshots[sourceID]?.sections ?? [], error: error)
+        }
+        snapshots[sourceID] = loaded
+        guard selectedSourceID == sourceID else { return }
         switch result {
         case .success(let sections):
             self.sections = sections
@@ -127,22 +121,6 @@ public final class FilmHomeModel: ObservableObject {
                 "sourceId": .string(sourceID)
             ]))
         }
-        snapshots[sourceID] = Snapshot(sections: sections, error: error)
-        isLoading = false
-    }
-
-    private func finishCancellation(sourceID: String, requestID: UUID) {
-        guard canPublish(sourceID: sourceID, requestID: requestID) else { return }
-        self.requestID = nil
-        loadTask = nil
-        restoreSnapshot()
-    }
-
-    private func retireRequest() {
-        requestID = nil
-        let task = loadTask
-        loadTask = nil
-        task?.cancel()
         isLoading = false
     }
 
@@ -150,10 +128,7 @@ public final class FilmHomeModel: ObservableObject {
         let snapshot = selectedSourceID.flatMap { snapshots[$0] }
         sections = snapshot?.sections ?? []
         error = snapshot?.error
-        isLoading = false
+        isLoading = loadTask != nil
     }
 
-    deinit {
-        loadTask?.cancel()
-    }
 }

@@ -1,7 +1,7 @@
 import Foundation
 import MeowStorage
 
-/// Native editable video intent and read-only runtime probe facts.
+/// Native editable video intent and deletion tombstones.
 struct FilmSourceRepository: Sendable {
     private static let ownerKey = "film.video-sources"
     let database: SQLiteDatabase
@@ -9,51 +9,6 @@ struct FilmSourceRepository: Sendable {
     func load() async throws -> (FilmSourceState, Int) {
         try await database.snapshot { db in
             let revision = Int(try db.ownerRevision(Self.ownerKey))
-
-            var sourceActions: [FilmSourceKey: [String]] = [:]
-            try db.scan("SELECT installation_id,site_key,action FROM film_source_site_actions ORDER BY installation_id,site_key,position") { c in
-                let key = FilmSourceKey(installationId: try c.text(0), siteKey: try c.text(1))
-                sourceActions[key, default: []].append(try c.text(2))
-            }
-
-            var sourceMethods: [FilmSourceKey: [String: String]] = [:]
-            try db.scan("SELECT installation_id,site_key,action,method FROM film_source_site_methods") { c in
-                let key = FilmSourceKey(installationId: try c.text(0), siteKey: try c.text(1))
-                sourceMethods[key, default: [:]][try c.text(2)] = try c.text(3)
-            }
-
-            var sitesByCat: [String: [FilmSourceSite]] = [:]
-            try db.scan("SELECT installation_id,site_key,name,api FROM film_source_sites ORDER BY installation_id,position") { c in
-                let id = try c.text(0)
-                let key = try c.text(1)
-                let identity = FilmSourceKey(installationId: id, siteKey: key)
-                sitesByCat[id, default: []].append(FilmSourceSite(
-                    key: key,
-                    name: try c.text(2),
-                    api: try c.text(3),
-                    actions: sourceActions[identity] ?? [],
-                    methods: sourceMethods[identity] ?? [:]
-                ))
-            }
-
-            let cats: [StoredFilmCat] = try db.query(
-                "SELECT installation_id,input_revision,imported_at_ms,updated_at_ms,update_state,update_error,source_hash " +
-                "FROM film_source_probes ORDER BY position,installation_id"
-            ) { c in
-                let id = try c.text(0)
-                return StoredFilmCat(FilmCatSource(
-                    installationId: id,
-                    name: "",
-                    sourceType: "network",
-                    importedAt: try c.optionalInt64(2),
-                    updatedAt: try c.optionalInt64(3),
-                    updateState: try c.text(4),
-                    updateError: try c.optionalText(5),
-                    sourceHash: try c.optionalText(6),
-                    sites: sitesByCat[id] ?? [],
-                    inputRevision: try c.int64(1)
-                ))
-            }
 
             var videoActions: [FilmSourceKey: [String]] = [:]
             try db.scan("SELECT installation_id,site_key,action FROM film_video_actions ORDER BY installation_id,site_key,position") { c in
@@ -116,7 +71,7 @@ struct FilmSourceRepository: Sendable {
             let deleted = try db.query("SELECT installation_id,site_key FROM film_source_deletions ORDER BY position,installation_id,site_key") {
                 FilmSourceKey(installationId: try $0.text(0), siteKey: try $0.text(1))
             }
-            let state = FilmSourceState(cats: cats, videos: videos, deleted: deleted)
+            let state = FilmSourceState(videos: videos, deleted: deleted)
             return (state, revision)
         }
     }
@@ -126,52 +81,6 @@ struct FilmSourceRepository: Sendable {
             let current = try db.ownerRevision(Self.ownerKey)
             guard current == Int64(expected) else {
                 throw FilmSourceError(code: "STORAGE_CONFLICT")
-            }
-
-            // Incremental diff on film_source_probes (cascades to sites, site actions, site methods).
-            let prevCats = Dictionary(uniqueKeysWithValues: previous.cats.enumerated().map { ($0.element.installationId, ($0.offset, $0.element)) })
-            let nextCatIDs = Set(value.cats.map(\.installationId))
-            for removedID in prevCats.keys where !nextCatIDs.contains(removedID) {
-                try db.execute("DELETE FROM film_source_probes WHERE installation_id=?", [.text(removedID)])
-            }
-            for (catPos, cat) in value.cats.enumerated() {
-                let old = prevCats[cat.installationId]
-                if let old, old.0 == catPos, old.1 == cat { continue }
-                try db.upsert(
-                    "film_source_probes",
-                    columns: [
-                        "installation_id", "position", "input_revision",
-                        "imported_at_ms", "updated_at_ms", "update_state", "update_error", "source_hash"
-                    ],
-                    values: [
-                        .text(cat.installationId), .integer(catPos), .integer(cat.inputRevision),
-                        cat.importedAt.map(SQLiteValue.integer) ?? .null,
-                        cat.updatedAt.map(SQLiteValue.integer) ?? .null,
-                        .text(cat.updateState), .optional(cat.updateError), .optional(cat.sourceHash)
-                    ],
-                    key: ["installation_id"]
-                )
-                if old == nil || old!.1.sites != cat.sites {
-                    try db.execute("DELETE FROM film_source_sites WHERE installation_id=?", [.text(cat.installationId)])
-                    for (sitePos, site) in cat.sites.enumerated() {
-                        try db.execute(
-                            "INSERT INTO film_source_sites(installation_id,site_key,position,name,api) VALUES(?,?,?,?,?)",
-                            [.text(cat.installationId), .text(site.key), .integer(sitePos), .text(site.name), .text(site.api)]
-                        )
-                        for (actionPos, action) in site.actions.enumerated() {
-                            try db.execute(
-                                "INSERT INTO film_source_site_actions(installation_id,site_key,position,action) VALUES(?,?,?,?)",
-                                [.text(cat.installationId), .text(site.key), .integer(actionPos), .text(action)]
-                            )
-                        }
-                        for (action, method) in site.methods {
-                            try db.execute(
-                                "INSERT INTO film_source_site_methods(installation_id,site_key,action,method) VALUES(?,?,?,?)",
-                                [.text(cat.installationId), .text(site.key), .text(action), .text(method)]
-                            )
-                        }
-                    }
-                }
             }
 
             // Incremental diff on film_video_sources (cascades to actions, methods, probe steps).
@@ -281,4 +190,9 @@ struct FilmSourceRepository: Sendable {
             return Int(next)
         }
     }
+}
+
+struct FilmSourceState: Equatable, Sendable {
+    var videos: [FilmVideoSource] = []
+    var deleted: [FilmSourceKey] = []
 }

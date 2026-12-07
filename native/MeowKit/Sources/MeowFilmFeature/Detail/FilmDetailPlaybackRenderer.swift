@@ -289,7 +289,6 @@ extension FilmDetailViewController {
         let width = max(240, view.safeAreaLayoutGuide.layoutFrame.width)
         episodeCollection.apply(items: items, isList: episodeListVisible, viewportWidth: width, theme: theme)
         if changed || layoutChanged {
-            episodeCollection.layoutIfNeeded()
             let targetOffset = episodeListVisible
                 ? (episodeListOffsets[directory] ?? .zero)
                 : (episodeOffsets[directory] ?? .zero)
@@ -297,49 +296,6 @@ extension FilmDetailViewController {
         }
         episodeDirectory = directory
         shownEpisodeList = episodeListVisible
-    }
-
-    func renderSeason() {
-        if model != nil {
-            renderRuntimeEpisodes()
-            updateEpisodeAvailability()
-            renderEpisodeMenu()
-            seasonButton.setTitleColor(UIColor(seasonButton.isUserInteractionEnabled ? theme.accent : theme.ink), for: .normal)
-            return
-        }
-        let season = detail.seasons.first { $0.id == selectedSeasonID } ?? detail.seasons.first
-        selectedSeasonID = season?.id
-        let selectable = detail.seasons.count > 1
-        play.isEnabled = false
-        play.configuration?.title = "暂无可用视频源"
-        play.accessibilityLabel = "播放，暂无可用视频源"
-        seasonButton.setTitle((season?.title ?? "集数") + (selectable ? "  ﹀" : ""), for: .normal)
-        seasonButton.menu = detail.seasons.isEmpty ? nil : UIMenu(title: "选择季度", children: detail.seasons.map { season in
-            UIAction(title: season.title, state: season.id == selectedSeasonID ? .on : .off) { [weak self] _ in
-                self?.selectedSeasonID = season.id
-                self?.renderSeason()
-            }
-        })
-        seasonButton.isUserInteractionEnabled = selectable
-        seasonButton.accessibilityTraits = selectable ? [.header, .button] : .header
-        seasonButton.setTitleColor(UIColor(selectable ? theme.accent : theme.ink), for: .normal)
-
-        if let season, !season.episodes.isEmpty {
-            let items = season.episodes.map { episode in
-                FilmEpisodeListItem(
-                    id: episode.id,
-                    episode: episode,
-                    accessibilityID: "film.episode.\(episode.id)",
-                    enabled: false,
-                    onSelect: nil
-                )
-            }
-            let key = EpisodeDirectoryKey(source: nil, line: nil, season: season.number)
-            applyEpisodeItems(items, directory: key)
-        } else {
-            showEpisodeState("暂无集数")
-        }
-        renderEpisodeMenu()
     }
 
     func playSelection() {
@@ -362,11 +318,11 @@ extension FilmDetailViewController {
         var actions: [UIMenuElement] = [
             UIAction(title: "卡片视图", identifier: .init("film.detail.cards"),
                      state: episodeListVisible ? .off : .on) { [weak self] _ in
-                self?.episodeListVisible = false; self?.renderSeason()
+                self?.episodeListVisible = false; self?.renderRuntimeEpisodes(); self?.updateEpisodeAvailability(); self?.renderEpisodeMenu()
             },
             UIAction(title: "列表视图", identifier: .init("film.detail.list"),
                      state: episodeListVisible ? .on : .off) { [weak self] _ in
-                self?.episodeListVisible = true; self?.renderSeason()
+                self?.episodeListVisible = true; self?.renderRuntimeEpisodes(); self?.updateEpisodeAvailability(); self?.renderEpisodeMenu()
             },
         ]
         if showsDirectory {

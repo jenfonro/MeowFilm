@@ -30,8 +30,6 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
           c.episode !== undefined && c.episode > 0);
         const hasPendingShare = result.detail.lines.some(lineHasUnexpandedShare);
         if (!hasTvEpisode && !hasPendingShare) return false;
-      } else if (result.raw?.type_name === '电影' && !(result.seasonHint > 0 || result.remarkMaxEpisode > 1)) {
-        return false;
       }
       return true;
     });

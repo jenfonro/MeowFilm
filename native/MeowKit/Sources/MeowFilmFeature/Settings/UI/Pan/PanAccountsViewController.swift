@@ -62,7 +62,8 @@ public final class PanAccountsViewController: PageViewController, UITableViewDel
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
             (page: PanAccountsViewController, _: UITraitCollection) in page.reconfigureVisibleCells()
         }
-        observe(model, whenVisible: true) { [weak self] in self?.render() }
+        observeDistinct(model.$rows.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(model.$notice.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.showNotice() }
         render()
     }
 
@@ -138,8 +139,8 @@ public final class PanAccountsViewController: PageViewController, UITableViewDel
         switch action {
         case .refresh: model.refresh(provider)
         case .logout: model.logout(provider)
-        case .login:
-            guard canPresentPageAlert, let login = model.openLogin(provider) else { return }
+        case .login, .replaceCredentials:
+            guard canPresentPageAlert, let login = model.openLogin(provider, manual: action == .replaceCredentials) else { return }
             let card = PanLoginViewController(model: login, themeProvider: themeProvider) { [weak self] in self?.closeLogin() }
             loginCard = card
             if !presentPageModal(card) {
@@ -339,6 +340,7 @@ private final class PanAccountTableCell: UITableViewCell {
             let labelText: String, suffix: String
             switch action {
             case .login: labelText = row.account?.status == .expired ? "重新登录" : "登录"; suffix = "login"
+            case .replaceCredentials: labelText = "更换凭据"; suffix = "replaceCredentials"
             case .refresh: labelText = "刷新"; suffix = "refresh"
             case .logout: labelText = "退出登录"; suffix = "logout"
             }

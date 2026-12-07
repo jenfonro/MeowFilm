@@ -8,25 +8,20 @@ import MeowRuntime
 /// cards and search-to-playback facts.
 @MainActor
 public final class FilmSearchSession: ObservableObject {
-    private static let maxObserveReconnectAttempts = 3
-
     @Published public private(set) var snapshot: FilmSearchSnapshot
     @Published public private(set) var error: FilmPlaybackError?
-    private nonisolated(unsafe) var transport: FilmSearchTransport
-    private let metadataRevision: UUID
+    private var transport: FilmSearchTransport
     private let sourceSignature: String?
     private weak var service: FilmSearchService?
-    private nonisolated(unsafe) var allocatedID: UUID?
+    private var allocatedID: UUID?
     private var started = false, stopped = false
-    private nonisolated(unsafe) var released = false
+    private var released = false
     private var runtimeClosed = false
     private var presentationVisible = false
     private(set) var invalidated = false
     private var work: Task<Void, Never>?
-    private nonisolated(unsafe) var observation: Task<Void, Never>?
-    private nonisolated(unsafe) var runtimeAvailabilityTask: Task<Void, Never>?
-    private var observationID = UUID()
-    private var publicationID = UUID()
+    private var observation: Task<Void, Never>?
+    private var runtimeAvailabilityTask: Task<Void, Never>?
     private var releaseTask: Task<Void, Never>?
     private var settleWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
 
@@ -34,13 +29,12 @@ public final class FilmSearchSession: ObservableObject {
         let initial = FilmSearchSnapshot(sessionID: UUID(), query: query)
         snapshot = presentation.map { initial.retainingDisplay($0) } ?? initial
         transport = service.transport.renewed()
-        metadataRevision = service.metadataRevision
         sourceSignature = service.currentSourceSignature
         self.service = service
     }
 
     func belongs(to owner: FilmSearchService) -> Bool {
-        service === owner && metadataRevision == owner.metadataRevision
+        service === owner && !invalidated
     }
 
     func hasDifferentSources(_ signature: String) -> Bool {
@@ -51,29 +45,25 @@ public final class FilmSearchSession: ObservableObject {
     func startIfNeeded() {
         guard service?.ownsWork(for: self) == true, !invalidated, !released, !snapshot.query.isEmpty else { return }
         if runtimeClosed {
-            publicationID = UUID(); observationID = UUID()
             observation?.cancel(); observation = nil
             transport = transport.renewed()
             allocatedID = nil; runtimeClosed = false; started = false
         }
         if !started || allocatedID == nil && error != nil {
             started = true; stopped = false; snapshot.loading = true; clearError()
-            let token = publicationID
-            enqueue { session in await session.open(publication: token) }
+            enqueue { session in await session.open() }
         } else if stopped {
             stopped = false
-            let token = publicationID
             enqueue { session in
-                if session.allocatedID == nil { await session.open(publication: token) }
-                else { await session.command("resume", publication: token) }
+                if session.allocatedID == nil { await session.open() }
+                else { await session.command("resume") }
             }
         } else if error != nil, allocatedID != nil {
             clearError()
-            let token = publicationID
             enqueue { session in
                 do { try await session.refresh() }
                 catch {
-                    guard session.publicationID == token, !session.stopped, !session.invalidated, !session.released,
+                    guard !session.stopped, !session.invalidated, !session.released,
                           !Self.cancelled(error) else { return }
                     session.error = Self.failure(error)
                 }
@@ -86,18 +76,17 @@ public final class FilmSearchSession: ObservableObject {
     func setPresentationVisible(_ visible: Bool) {
         presentationVisible = visible
         if visible { startIfNeeded() }
+        else { cancel() }
     }
 
     func runtimeDidBecomeAvailable() {
         guard presentationVisible, !released, !invalidated else { return }
-        runtimeAvailabilityTask?.cancel()
-        let publication = publicationID
+        guard runtimeAvailabilityTask == nil else { return }
         runtimeAvailabilityTask = Task { [weak self] in
             guard let self else { return }
-            defer { if self.publicationID == publication { self.runtimeAvailabilityTask = nil } }
+            defer { self.runtimeAvailabilityTask = nil }
             let borrowed = await self.transport.borrowedProducer()
-            guard !Task.isCancelled, self.presentationVisible, !self.released, !self.invalidated,
-                  self.publicationID == publication else { return }
+            guard !Task.isCancelled, self.presentationVisible, !self.released, !self.invalidated else { return }
             if borrowed?.isClosed == true || self.runtimeClosed || (self.allocatedID == nil && self.error != nil) {
                 DebugRuntime.log(.search, sub: "session", event: "runtime.recover", level: .info, data: .object([
                     "hadSession": .bool(self.allocatedID != nil),
@@ -115,11 +104,10 @@ public final class FilmSearchSession: ObservableObject {
             return
         }
         clearError()
-        let token = publicationID
         enqueue { session in
             do { try await session.refresh() }
             catch {
-                guard session.publicationID == token, !session.stopped, !session.invalidated, !session.released,
+                guard !session.stopped, !session.invalidated, !session.released,
                       !Self.cancelled(error) else { return }
                 session.error = Self.failure(error)
             }
@@ -137,9 +125,8 @@ public final class FilmSearchSession: ObservableObject {
             guard snapshot.hasMore else { return }
         }
         snapshot.loading = true
-        let token = publicationID
         enqueue { session in
-            await session.command(wasStopped ? "resume" : "more", publication: token)
+            await session.command(wasStopped ? "resume" : "more")
         }
     }
 
@@ -147,10 +134,8 @@ public final class FilmSearchSession: ObservableObject {
     public func cancel() {
         guard !released, !stopped else { return }
         stopped = true
-        publicationID = UUID()
-        let token = publicationID
         let observer = observation
-        observationID = UUID(); observation = nil
+        observation = nil
         observer?.cancel()
         snapshot.loading = false
         if [.idle, .loading].contains(snapshot.siteState) { snapshot.siteState = .cancelled }
@@ -158,7 +143,7 @@ public final class FilmSearchSession: ObservableObject {
         finishSettlement()
         enqueue { session in
             await observer?.value
-            if session.allocatedID != nil { await session.command("stop", publication: token) }
+            if session.allocatedID != nil { await session.command("stop") }
             else { session.snapshot.loading = false; session.finishSettlement() }
         }
     }
@@ -185,11 +170,11 @@ public final class FilmSearchSession: ObservableObject {
 
     public func refresh() async throws {
         guard let id = allocatedID, !released, !invalidated else { throw FilmSearchError.closed }
-        let token = publicationID, previous = observation
-        observationID = UUID(); observation = nil
+        let previous = observation
+        observation = nil
         previous?.cancel(); await previous?.value
         let value = try FilmSearchSnapshot(value: await transport.call("search.snapshot", fields(id)))
-        guard !released, !invalidated, !stopped, publicationID == token else { throw CancellationError() }
+        guard !released, !invalidated, !stopped, allocatedID == id else { throw CancellationError() }
         try Task.checkCancellation()
         try accept(value)
         clearError()
@@ -209,15 +194,14 @@ public final class FilmSearchSession: ObservableObject {
     func reference(for cardID: String) -> RuntimeValue? {
         guard let id = allocatedID, !runtimeClosed, !released, !invalidated,
               snapshot.sessionID == id, !cardID.isEmpty else { return nil }
-        return .object(["sessionId": .string(id.uuidString.lowercased()), "cardId": .string(cardID)])
+        return .object(["sessionId": .string(id.uuidString.lowercased()), "selectionId": .string(cardID)])
     }
 
     func release() -> Task<Void, Never> {
         if let releaseTask { return releaseTask }
         released = true; invalidated = true; stopped = true
-        publicationID = UUID()
         runtimeAvailabilityTask?.cancel(); runtimeAvailabilityTask = nil
-        observationID = UUID(); observation?.cancel()
+        observation?.cancel()
         let accepted = work, observer = observation
         observation = nil
         let task = Task { [self] in
@@ -240,9 +224,9 @@ public final class FilmSearchSession: ObservableObject {
         return task
     }
 
-    private func open(publication token: UUID) async {
+    private func open() async {
         do {
-            guard publicationID == token, !stopped, !released else { return }
+            guard !stopped, !released else { return }
             let response = try await transport.call("search.open", [
                 "query": .string(snapshot.query),
             ])
@@ -252,43 +236,43 @@ public final class FilmSearchSession: ObservableObject {
             DebugRuntime.log(.search, sub: "session", event: "open.ok", level: .debug, data: .object([
                 "sessionId": .string(value.sessionID.uuidString.lowercased()),
             ]))
-            guard publicationID == token, !stopped, !released, !invalidated else { return }
+            guard !stopped, !released, !invalidated else { return }
             try accept(value)
             observe()
         } catch {
-            guard publicationID == token, !released, !invalidated else { return }
+            guard !released, !invalidated else { return }
             snapshot.loading = false
             if !Self.cancelled(error) {
                 self.error = Self.failure(error)
                 DebugRuntime.logError(.search, sub: "session", event: "open.error", error: error)
                 let disconnected = (await transport.borrowedProducer())?.isClosed == true
-                guard publicationID == token, !released, !invalidated else { return }
+                guard !released, !invalidated else { return }
                 self.runtimeClosed = disconnected
             }
             finishSettlement()
         }
     }
 
-    private func command(_ action: String, publication token: UUID) async {
+    private func command(_ action: String) async {
         guard let id = allocatedID, !released else { return }
-        guard action == "stop" || publicationID == token else { return }
+        guard action == "stop" || !stopped else { return }
         if action == "more", stopped { return }
         do {
             var input = fields(id); input["action"] = .string(action)
             let value = try FilmSearchSnapshot(value: await transport.call("search.command", input))
-            guard publicationID == token, !released, !invalidated,
-                  action == "stop" || !stopped else { return }
+            guard !released, !invalidated,
+                  allocatedID == id, (action == "stop" ? stopped : !stopped) else { return }
             try accept(value, stopping: action == "stop"); clearError()
             if action == "resume" || action == "more" { observe() }
         } catch {
-            guard publicationID == token, !released, !invalidated else { return }
+            guard !released, !invalidated else { return }
             snapshot.loading = false
             if !Self.cancelled(error) {
                 self.error = Self.failure(error)
                 DebugRuntime.logError(.search, sub: "session", event: "command.error", error: error,
                                       data: .object(["action": .string(action)]))
                 let disconnected = (await transport.borrowedProducer())?.isClosed == true
-                guard publicationID == token, !released, !invalidated else { return }
+                guard !released, !invalidated else { return }
                 self.runtimeClosed = disconnected
             }
             finishSettlement()
@@ -297,73 +281,29 @@ public final class FilmSearchSession: ObservableObject {
 
     private func observe() {
         guard observation == nil, !stopped, !released, !invalidated, let id = allocatedID else { return }
-        let token = UUID(); observationID = token
         let transport = transport
         observation = Task { [weak self] in
-            var reconnectAttempt = 0
-            while let self, self.observationID == token, !Task.isCancelled, !self.stopped, !self.released, !self.invalidated {
-                let after = self.snapshot.sequence
-                do {
-                    try await transport.snapshots(sessionID: id, after: after) { [weak self] value in
-                        try await self?.receive(value, token: token)
-                    }
-                    break
-                } catch {
-                    guard self.observationID == token, !Task.isCancelled, !self.released else { break }
-                    if Self.cancelled(error) { break }
-                    let disconnected = (await transport.borrowedProducer())?.isClosed == true
-                    guard self.observationID == token, !Task.isCancelled, !self.released else { break }
-                    if self.snapshot.sequence > after { reconnectAttempt = 0 }
-                    if disconnected || self.stopped || self.invalidated || reconnectAttempt >= Self.maxObserveReconnectAttempts {
-                        self.error = Self.failure(error)
-                        self.snapshot.loading = false
-                        self.runtimeClosed = disconnected
-                        DebugRuntime.logError(.search, sub: "session", event: "observe.error", error: error,
-                                              data: .object(["disconnected": .bool(disconnected), "attempts": .int(reconnectAttempt)]))
-                        self.finishSettlement()
-                        break
-                    }
-                    var caughtUp = false
-                    while !caughtUp {
-                        let delayMs: UInt64 = 500 << UInt64(reconnectAttempt)
-                        reconnectAttempt += 1
-                        DebugRuntime.log(.search, sub: "session", event: "observe.reconnect", level: .info, data: .object([
-                            "attempt": .int(reconnectAttempt),
-                            "delayMs": .int(Int(delayMs)),
-                        ]))
-                        do {
-                            try await Task.sleep(nanoseconds: delayMs * 1_000_000)
-                            guard self.observationID == token, !Task.isCancelled, !self.stopped, !self.released, !self.invalidated else { break }
-                            let latest = try FilmSearchSnapshot(value: await transport.call("search.snapshot", self.fields(id)))
-                            guard self.observationID == token, !Task.isCancelled, !self.stopped, !self.released, !self.invalidated else { break }
-                            try self.accept(latest)
-                            self.clearError()
-                            caughtUp = true
-                        } catch {
-                            guard self.observationID == token, !Task.isCancelled, !self.released else { break }
-                            if Self.cancelled(error) { break }
-                            let reconnectDisconnected = (await transport.borrowedProducer())?.isClosed == true
-                            guard self.observationID == token, !Task.isCancelled, !self.released else { break }
-                            if reconnectDisconnected || self.stopped || self.invalidated || reconnectAttempt >= Self.maxObserveReconnectAttempts {
-                                self.error = Self.failure(error)
-                                self.snapshot.loading = false
-                                self.runtimeClosed = reconnectDisconnected
-                                DebugRuntime.logError(.search, sub: "session", event: "observe.reconnect.failed", error: error)
-                                self.finishSettlement()
-                                break
-                            }
-                        }
-                    }
-                    if !caughtUp { break }
+            do {
+                guard let after = self?.snapshot.sequence else { return }
+                try await transport.snapshots(sessionID: id, after: after) { [weak self] value in
+                    try await self?.receive(value, sessionID: id)
                 }
+            } catch {
+                guard !Task.isCancelled, let self, self.allocatedID == id,
+                      !self.stopped, !self.released, !self.invalidated, !Self.cancelled(error) else { return }
+                self.error = Self.failure(error)
+                self.snapshot.loading = false
+                self.runtimeClosed = (await transport.borrowedProducer())?.isClosed == true
+                DebugRuntime.logError(.search, sub: "session", event: "observe.error", error: error)
+                self.finishSettlement()
             }
-            guard let self, self.observationID == token else { return }
+            guard !Task.isCancelled, let self, self.allocatedID == id else { return }
             self.observation = nil
         }
     }
 
-    private func receive(_ value: FilmSearchSnapshot, token: UUID) throws {
-        guard observationID == token, !stopped, !released, !invalidated else { return }
+    private func receive(_ value: FilmSearchSnapshot, sessionID: UUID) throws {
+        guard !Task.isCancelled, allocatedID == sessionID, !stopped, !released, !invalidated else { return }
         try accept(value)
         clearError()
     }
@@ -374,14 +314,13 @@ public final class FilmSearchSession: ObservableObject {
         }
         if value.sessionID == snapshot.sessionID {
             guard value.sequence > snapshot.sequence else { return }
-            guard value.revision >= snapshot.revision else { throw FilmSearchError.invalidResponse }
         }
         if value.invalidated {
             invalidated = true
         }
         if stopping {
             var state = value.retainingDisplay(snapshot)
-            state.sequence = value.sequence; state.revision = value.revision
+            state.sequence = value.sequence
             state.siteState = value.siteState; state.metadataState = value.metadataState
             state.loading = value.loading; state.hasMore = value.hasMore; state.noSources = value.noSources
             state.invalidated = value.invalidated
@@ -439,13 +378,15 @@ public final class FilmSearchSession: ObservableObject {
     }
 
     nonisolated deinit {
-        runtimeAvailabilityTask?.cancel()
-        observation?.cancel()
-        if !released, let id = allocatedID {
-            let transport = transport
-            Task {
-                do { _ = try await transport.call("search.release", ["sessionId": .string(id.uuidString.lowercased())]) }
-                catch { DebugRuntime.logError(.search, sub: "session", event: "deinit.release.error", error: error) }
+        MainActor.assumeIsolated {
+            self.runtimeAvailabilityTask?.cancel()
+            self.observation?.cancel()
+            if !self.released, let id = self.allocatedID {
+                let transport = self.transport
+                Task {
+                    do { _ = try await transport.call("search.release", ["sessionId": .string(id.uuidString.lowercased())]) }
+                    catch { DebugRuntime.logError(.search, sub: "session", event: "deinit.release.error", error: error) }
+                }
             }
         }
     }

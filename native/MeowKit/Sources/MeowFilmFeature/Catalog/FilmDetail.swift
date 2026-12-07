@@ -9,14 +9,13 @@ public struct FilmDetail: Equatable, Sendable {
     public let releaseDate: String?
     public let seasonCount: Int?
     public let episodeCount: Int?
-    public let seasons: [FilmSeason]
     public let cast: [FilmCastMember]
     public let similarItems: [FilmItem]
 
     public init(item: FilmItem, backdropURL: URL? = nil, title: String? = nil,
                 logoURL: URL? = nil, summary: String = "", releaseDate: String? = nil,
                 seasonCount: Int? = nil, episodeCount: Int? = nil,
-                seasons: [FilmSeason] = [], cast: [FilmCastMember] = [],
+                cast: [FilmCastMember] = [],
                 similarItems: [FilmItem] = []) {
         self.item = item
         self.backdropURL = backdropURL
@@ -26,25 +25,8 @@ public struct FilmDetail: Equatable, Sendable {
         self.releaseDate = releaseDate
         self.seasonCount = seasonCount
         self.episodeCount = episodeCount
-        self.seasons = seasons
         self.cast = cast
         self.similarItems = similarItems
-    }
-}
-
-public struct FilmSeason: Equatable, Sendable {
-    public let id: String
-    public let title: String
-    public let number: Int?
-    public let posterURL: URL?
-    public let episodes: [FilmEpisode]
-
-    public init(id: String, title: String, number: Int? = nil, posterURL: URL? = nil, episodes: [FilmEpisode] = []) {
-        self.id = id
-        self.title = title
-        self.number = number
-        self.posterURL = posterURL
-        self.episodes = episodes
     }
 }
 

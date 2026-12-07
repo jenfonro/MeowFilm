@@ -82,12 +82,6 @@ final class FilmCastRailView: UIView, UICollectionViewDelegateFlowLayout, PageTh
         }
     }
 
-    func cancelVisibleArtworks() {
-        for cell in collectionView.visibleCells {
-            (cell as? FilmCastCell)?.cancelPendingLoad()
-        }
-    }
-
     func resumeVisibleArtworks() {
         for cell in collectionView.visibleCells {
             (cell as? FilmCastCell)?.resumePendingLoad()
@@ -97,11 +91,6 @@ final class FilmCastRailView: UIView, UICollectionViewDelegateFlowLayout, PageTh
     func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell,
                         forItemAt indexPath: IndexPath) {
         (cell as? FilmCastCell)?.resumePendingLoad()
-    }
-
-    func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell,
-                        forItemAt indexPath: IndexPath) {
-        (cell as? FilmCastCell)?.cancelPendingLoad()
     }
 
     func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout,
@@ -143,10 +132,6 @@ private final class FilmCastCell: UICollectionViewCell {
         super.prepareForReuse()
         currentURL = nil
         portrait?.load(nil)
-    }
-
-    func cancelPendingLoad() {
-        portrait?.cancelPendingLoad()
     }
 
     func resumePendingLoad() {

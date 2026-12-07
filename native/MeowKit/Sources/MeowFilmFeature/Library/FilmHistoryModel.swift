@@ -28,8 +28,7 @@ public final class FilmHistoryModel: ObservableObject {
     }
 
     public func reload() {
-        guard !closed else { return }
-        activeTask?.cancel()
+        guard !closed, !isLoading else { return }
         isLoading = true
         error = nil
         activeTask = Task { [weak self, transport] in
@@ -57,7 +56,6 @@ public final class FilmHistoryModel: ObservableObject {
 
     public func loadMore() {
         guard !closed, !isLoading, let cursor = nextCursor else { return }
-        activeTask?.cancel()
         isLoading = true
         error = nil
         activeTask = Task { [weak self, transport] in
@@ -94,7 +92,7 @@ public final class FilmHistoryModel: ObservableObject {
 
     public func clearAll() async throws {
         guard !closed else { throw FilmPlaybackError(code: "CLOSED") }
-        activeTask?.cancel()
+        await activeTask?.value
         activeTask = nil
         _ = try await transport.call("library.remove", parameters: .object(["kind": .string("history")]))
         guard !closed else { return }
@@ -105,15 +103,8 @@ public final class FilmHistoryModel: ObservableObject {
         error = nil
     }
 
-    public func cancel() {
-        activeTask?.cancel()
-        activeTask = nil
-        isLoading = false
-    }
-
     public func close() {
         closed = true
-        cancel()
     }
 
     private static func parsePage(_ raw: RuntimeValue) throws -> (items: [FilmItem], cursor: RuntimeObject?) {

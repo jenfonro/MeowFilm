@@ -2,46 +2,7 @@ using MeowFilm.Platform.Storage;
 
 namespace MeowFilm.Capabilities;
 
-internal sealed record StoredFilmCat(
-    string InstallationId,
-    long? ImportedAt,
-    long? UpdatedAt,
-    string UpdateState,
-    string? UpdateError,
-    string? SourceHash,
-    IReadOnlyList<FilmSourceSite> Sites,
-    long InputRevision = 0)
-{
-    internal static StoredFilmCat From(FilmCatSource cat) => new(
-        cat.InstallationId,
-        cat.ImportedAt,
-        cat.UpdatedAt,
-        cat.UpdateState,
-        cat.UpdateError,
-        cat.SourceHash,
-        cat.Sites,
-        cat.InputRevision);
-
-    internal FilmCatSource ToConfigured(CatSourceConfiguration input) => new(
-        InstallationId,
-        input.Name,
-        input.SourceType,
-        input.SourceUrl,
-        input.Enabled,
-        ImportedAt,
-        UpdatedAt,
-        UpdateState,
-        UpdateError,
-        0,
-        input.Enabled ? "stopped" : "disabled",
-        SourceHash,
-        null,
-        Sites)
-    { LocalPath = input.LocalPath, InputRevision = InputRevision };
-}
-
 internal sealed record StoredFilmSourceState(
-    IReadOnlyList<StoredFilmCat> Cats,
     IReadOnlyList<FilmVideoSource> Videos,
     IReadOnlyList<FilmSourceKey> Deleted);
 
@@ -52,63 +13,6 @@ internal static class FilmSourceStore
     internal static (StoredFilmSourceState State, StorageRevision Revision) Read(DatabaseSession db)
     {
         var revision = db.Revision(Owner);
-
-        var catActionRows = db.Query("""
-            SELECT installation_id,site_key,action
-            FROM film_source_site_actions
-            ORDER BY installation_id, site_key, position
-            """,
-            row => (Key: new FilmSourceKey(row.GetString(0), row.GetString(1)), Action: row.GetString(2)));
-        var catActions = GroupLists(catActionRows, item => item.Key, item => item.Action);
-
-        var catMethodRows = db.Query("""
-            SELECT installation_id,site_key,action,method
-            FROM film_source_site_methods
-            ORDER BY installation_id, site_key, action
-            """,
-            row => (Key: new FilmSourceKey(row.GetString(0), row.GetString(1)), Action: row.GetString(2), Method: row.GetString(3)));
-        var catMethods = GroupDicts(catMethodRows, item => item.Key, item => item.Action, item => item.Method);
-
-        var siteRows = db.Query("""
-            SELECT installation_id,site_key,name,api
-            FROM film_source_sites
-            ORDER BY installation_id, position
-            """,
-            row =>
-            {
-                var key = new FilmSourceKey(row.GetString(0), row.GetString(1));
-                return (
-                    InstallationId: key.InstallationId,
-                    Site: new FilmSourceSite(
-                        key.SiteKey,
-                        row.GetString(2),
-                        row.GetString(3),
-                        catActions.TryGetValue(key, out var actions) ? actions.ToArray() : Array.Empty<string>(),
-                        catMethods.TryGetValue(key, out var methods) ? methods : new Dictionary<string, string>(StringComparer.Ordinal)));
-            });
-        var sitesByCat = GroupLists(siteRows, item => item.InstallationId, item => item.Site, StringComparer.Ordinal);
-
-        var cats = db.Query("""
-            SELECT installation_id,imported_at_ms,updated_at_ms,
-                   update_state,update_error,source_hash,input_revision
-            FROM film_source_probes
-            ORDER BY position
-            """,
-            row =>
-            {
-                string id = row.GetString(0);
-                long? importedAt = row.GetNullableInt64(1);
-                long? updatedAt = row.GetNullableInt64(2);
-                return new StoredFilmCat(
-                    id,
-                    importedAt,
-                    updatedAt,
-                    row.GetString(3),
-                    row.GetNullableString(4),
-                    row.GetNullableString(5),
-                    sitesByCat.TryGetValue(id, out var list) ? list.ToArray() : Array.Empty<FilmSourceSite>(),
-                    row.GetInt64(6));
-            }).ToArray();
 
         var videoActionRows = db.Query("""
             SELECT installation_id,site_key,action
@@ -172,7 +76,7 @@ internal static class FilmSourceStore
             """,
             row => new FilmSourceKey(row.GetString(0), row.GetString(1))).ToArray();
 
-        return (new StoredFilmSourceState(cats, videos, deleted), revision);
+        return (new StoredFilmSourceState(videos, deleted), revision);
     }
 
     internal static Task<(StoredFilmSourceState State, StorageRevision Revision)> ReadAsync(
@@ -190,68 +94,11 @@ internal static class FilmSourceStore
             if (db.Revision(Owner) != expected)
                 throw new StorageException(StorageError.Conflict);
 
-            WriteCats(db, previous.Cats, state.Cats);
             WriteVideos(db, previous.Videos, state.Videos);
             WriteDeletions(db, previous.Deleted, state.Deleted);
 
             return db.CommitRevision(Owner, expected);
         }, token);
-
-    private static void WriteCats(DatabaseSession db, IReadOnlyList<StoredFilmCat> previous, IReadOnlyList<StoredFilmCat> next)
-    {
-        var prevMap = previous.Select((c, i) => (c.InstallationId, Pos: i, Cat: c))
-            .ToDictionary(x => x.InstallationId, x => (x.Pos, x.Cat), StringComparer.Ordinal);
-        var nextIds = next.Select(c => c.InstallationId).ToHashSet(StringComparer.Ordinal);
-        foreach (var removed in prevMap.Keys)
-            if (!nextIds.Contains(removed))
-                db.Execute("DELETE FROM film_source_probes WHERE installation_id=$id", ("$id", removed));
-
-        for (int i = 0; i < next.Count; i++)
-        {
-            var cat = next[i];
-            if (prevMap.TryGetValue(cat.InstallationId, out var old) && old.Pos == i && CatEquals(old.Cat, cat))
-                continue;
-            db.Execute("""
-                INSERT INTO film_source_probes(
-                    installation_id,position,imported_at_ms,updated_at_ms,
-                    update_state,update_error,source_hash,input_revision)
-                VALUES($id,$pos,$imp,$upd,$ustate,$uerr,$hash,$rev)
-                ON CONFLICT(installation_id) DO UPDATE SET
-                    position=excluded.position,
-                    imported_at_ms=excluded.imported_at_ms,
-                    updated_at_ms=excluded.updated_at_ms,
-                    update_state=excluded.update_state,
-                    update_error=excluded.update_error,
-                    source_hash=excluded.source_hash,
-                    input_revision=excluded.input_revision
-                """,
-                ("$id", cat.InstallationId), ("$pos", i), ("$imp", cat.ImportedAt), ("$upd", cat.UpdatedAt),
-                ("$ustate", cat.UpdateState), ("$uerr", cat.UpdateError), ("$hash", cat.SourceHash), ("$rev", cat.InputRevision));
-
-            if (old.Cat is not null && SitesEqual(old.Cat.Sites, cat.Sites)) continue;
-            db.Execute("DELETE FROM film_source_sites WHERE installation_id=$id", ("$id", cat.InstallationId));
-            for (int s = 0; s < cat.Sites.Count; s++)
-            {
-                var site = cat.Sites[s];
-                db.Execute("""
-                    INSERT INTO film_source_sites(installation_id,site_key,position,name,api)
-                    VALUES($id,$skey,$pos,$name,$api)
-                    """, ("$id", cat.InstallationId), ("$skey", site.Key), ("$pos", s), ("$name", site.Name), ("$api", site.Api));
-
-                for (int a = 0; a < site.Actions.Count; a++)
-                    db.Execute("""
-                        INSERT INTO film_source_site_actions(installation_id,site_key,position,action)
-                        VALUES($id,$skey,$pos,$act)
-                        """, ("$id", cat.InstallationId), ("$skey", site.Key), ("$pos", a), ("$act", site.Actions[a]));
-
-                foreach (var (actionName, methodName) in site.Methods.OrderBy(p => p.Key, StringComparer.Ordinal))
-                    db.Execute("""
-                        INSERT INTO film_source_site_methods(installation_id,site_key,action,method)
-                        VALUES($id,$skey,$act,$meth)
-                        """, ("$id", cat.InstallationId), ("$skey", site.Key), ("$act", actionName), ("$meth", methodName));
-            }
-        }
-    }
 
     private static void WriteVideos(DatabaseSession db, IReadOnlyList<FilmVideoSource> previous, IReadOnlyList<FilmVideoSource> next)
     {
@@ -366,41 +213,18 @@ internal static class FilmSourceStore
 
     internal static bool StateEquals(StoredFilmSourceState left, StoredFilmSourceState right)
     {
-        if (left.Cats.Count != right.Cats.Count ||
-            left.Videos.Count != right.Videos.Count ||
+        if (left.Videos.Count != right.Videos.Count ||
             left.Deleted.Count != right.Deleted.Count)
             return false;
 
         for (int i = 0; i < left.Deleted.Count; i++)
             if (left.Deleted[i] != right.Deleted[i]) return false;
 
-        for (int i = 0; i < left.Cats.Count; i++)
-            if (!CatEquals(left.Cats[i], right.Cats[i])) return false;
-
         for (int i = 0; i < left.Videos.Count; i++)
             if (!VideoEquals(left.Videos[i], right.Videos[i])) return false;
 
         return true;
     }
-
-    private static bool SitesEqual(IReadOnlyList<FilmSourceSite> a, IReadOnlyList<FilmSourceSite> b)
-    {
-        if (a.Count != b.Count) return false;
-        for (int i = 0; i < a.Count; i++)
-            if (!SiteEquals(a[i], b[i])) return false;
-        return true;
-    }
-
-    private static bool CatEquals(StoredFilmCat a, StoredFilmCat b) =>
-        a.InstallationId == b.InstallationId && a.ImportedAt == b.ImportedAt &&
-        a.UpdatedAt == b.UpdatedAt && a.UpdateState == b.UpdateState && a.UpdateError == b.UpdateError &&
-        a.SourceHash == b.SourceHash && a.InputRevision == b.InputRevision &&
-        SitesEqual(a.Sites, b.Sites);
-
-    private static bool SiteEquals(FilmSourceSite a, FilmSourceSite b) =>
-        a.Key == b.Key && a.Name == b.Name && a.Api == b.Api &&
-        a.Actions.SequenceEqual(b.Actions, StringComparer.Ordinal) &&
-        DictEquals(a.Methods, b.Methods);
 
     private static bool VideoEquals(FilmVideoSource a, FilmVideoSource b) =>
         a.Key == b.Key && a.Name == b.Name && a.Api == b.Api && a.Order == b.Order &&

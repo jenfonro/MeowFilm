@@ -22,7 +22,7 @@ public static class AppLauncher
     /// later capability constructor fails. It is not a global service locator.
     /// </summary>
     public static void Run(AppDefinition definition,
-        Action<IRuntimeClient, IStorageDatabase, IStorageDatabase, SQLiteArtworkDiskStore, ArtworkService, ICollection<IDesktopModule>> createModules,
+        Action<IRuntimeClient, IStorageDatabase, IStorageDatabase, SQLiteArtworkDiskStore, ArtworkService, ICollection<IDesktopModule>, OwnerDispatcher> createModules,
         Func<Action<Application>, Application> createApplication,
         Func<ValueTask>? disposeResources = null,
         Func<ShellWindow, IReadOnlyList<IDesktopModule>, IAsyncDisposable?>? attachWindow = null,
@@ -95,9 +95,11 @@ public static class AppLauncher
                 {
                     app.UnhandledException += (_, e) =>
                     {
-                        lastFatalError = e.Exception?.ToString() ?? e.Message;
-                        if (e.Exception is not null)
-                            debugDiagnostics.RecordException("unhandled", e.Exception, "WinUI.Application.UnhandledException");
+                        lastFatalError = !string.IsNullOrWhiteSpace(e.Message) ? $"{e.Message}\n{e.Exception}" : (e.Exception?.ToString() ?? e.Message);
+                        var recordedException = e.Exception is not null && string.IsNullOrWhiteSpace(e.Exception.Message) && !string.IsNullOrWhiteSpace(e.Message)
+                            ? new InvalidOperationException(e.Message, e.Exception)
+                            : e.Exception ?? new InvalidOperationException(e.Message ?? "WinUI.Application.UnhandledException");
+                        debugDiagnostics.RecordException("unhandled", recordedException, "WinUI.Application.UnhandledException");
                     };
                 }
             });
@@ -133,7 +135,7 @@ public static class AppLauncher
         bool quietDebug = debugOptions is { Enabled: true };
         DesktopTypography.Install(application);
         var launchWindow = new DesktopWindow { Title = AppIdentity.Name };
-        var dispatcher = OwnerDispatcher.FromQueue(launchWindow.DispatcherQueue);
+        var dispatcher = launchWindow.Dispatcher;
         launchWindow.Resize(420, 220);
         if (launchWindow.AppWindow.Presenter is OverlappedPresenter presenter)
         {
@@ -305,7 +307,7 @@ public static class AppLauncher
                         });
                     }
                 }, diskStore: artworkDiskStore);
-                createModules(runtime, dataStore, cacheStore, artworkDiskStore, artwork, modules);
+                createModules(runtime, dataStore, cacheStore, artworkDiskStore, artwork, modules, dispatcher);
                 ValidateModuleComposition(modules);
                 await PrepareModulesAsync(modules, cancellationToken);
                 dataManagement = createDataManagement?.Invoke(dataStore, appearance, closePreferences, mediaControls, cachePreferences, modules);

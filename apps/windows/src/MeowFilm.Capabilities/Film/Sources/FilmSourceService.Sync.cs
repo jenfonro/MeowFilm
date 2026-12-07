@@ -8,29 +8,9 @@ namespace MeowFilm.Capabilities;
 
 public sealed partial class FilmSourceService
 {
-    private async Task AwaitStartupAsync(CancellationToken token)
-    {
-        // Observe actual "starting" completion independently of any page, bounded by timeout.
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-        deadline.CancelAfter(StartupConvergenceTimeout);
-        try
-        {
-            while (Cats.Any(cat => cat.State is "starting" or "stopping"))
-            {
-                await Task.Delay(TimeSpan.FromMilliseconds(250), deadline.Token).ConfigureAwait(false);
-                await InManagementAsync(() => SynchronizeAsync(deadline.Token), deadline.Token).ConfigureAwait(false);
-            }
-        }
-        catch (OperationCanceledException) when (!token.IsCancellationRequested)
-        {
-            DebugLog.Warn(DebugCategories.FilmCatalog, "sources", "startup.convergence.timeout",
-                new { timeoutMs = (int)StartupConvergenceTimeout.TotalMilliseconds });
-        }
-    }
-
     private Task<FilmCatSource> SaveCatConfigurationAsync(string id,
         Func<CancellationToken, Task<IReadOnlyList<CatSourceConfiguration>>> change,
-        CancellationToken token) => RunAsync(async ct =>
+        CancellationToken token, bool restoreDeleted = false) => RunAsync(async ct =>
     {
         FilmCatSource result = null!;
         RuntimeSettingsChange? settingsChange = null;
@@ -41,6 +21,8 @@ public sealed partial class FilmSourceService
             var configured = await change(admission).ConfigureAwait(false);
             // No runtime acknowledgement or cache write can revoke this native commit.
             ApplyConfiguration(configured);
+            if (restoreDeleted)
+                await CommitAsync(Cats, Videos, document.Deleted.Where(key => key.InstallationId != id), admission).ConfigureAwait(false);
             result = FindCat(id);
             if (before.FirstOrDefault(script => script.InstallationId == id) !=
                 configured.FirstOrDefault(script => script.InstallationId == id))
@@ -96,8 +78,11 @@ public sealed partial class FilmSourceService
             var connection = await source.CaptureConnectionAsync(token).ConfigureAwait(false);
             using var activeConnection = CancellationTokenSource.CreateLinkedTokenSource(token, connection.Revoked);
             await notifications.NotifySettingsChangedAsync(change, activeConnection.Token).ConfigureAwait(false);
-            await InManagementAsync(() => SynchronizeAsync(activeConnection.Token), activeConnection.Token).ConfigureAwait(false);
-            await AwaitStartupAsync(activeConnection.Token).ConfigureAwait(false);
+            await InManagementAsync(async () =>
+            {
+                await transport.CallAsync("refresh", new { }, activeConnection.Token).ConfigureAwait(false);
+                await SynchronizeAsync(activeConnection.Token).ConfigureAwait(false);
+            }, activeConnection.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception error)
@@ -154,43 +139,6 @@ public sealed partial class FilmSourceService
             // generation when reconciliation fails or shutdown interrupts it.
             await ReportRuntimeErrorAsync(error).ConfigureAwait(false);
             return false;
-        }
-    }
-
-    private void ScheduleReconcileConvergence(string id)
-    {
-        var task = TryRunAsync(async token =>
-        {
-            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-            deadline.CancelAfter(StartupConvergenceTimeout);
-            try
-            {
-                while (Cats.Any(cat => cat.InstallationId == id && cat.State is "starting" or "stopping"))
-                {
-                    await Task.Delay(TimeSpan.FromMilliseconds(250), deadline.Token).ConfigureAwait(false);
-                    await InManagementAsync(() => SynchronizeAsync(deadline.Token), deadline.Token).ConfigureAwait(false);
-                }
-            }
-            catch (OperationCanceledException) when (!token.IsCancellationRequested)
-            {
-                DebugLog.Warn(DebugCategories.FilmCatalog, "sources", "reconcile.convergence.timeout",
-                    new { installationId = id, timeoutMs = (int)StartupConvergenceTimeout.TotalMilliseconds });
-            }
-            catch (OperationCanceledException) { }
-            catch (Exception error)
-            {
-                await ReportRuntimeErrorAsync(error).ConfigureAwait(false);
-            }
-        }, CancellationToken.None);
-        if (task is not null) _ = ObserveReconcileAsync(task);
-
-        static async Task ObserveReconcileAsync(Task work)
-        {
-            try { await work.ConfigureAwait(false); }
-            catch (Exception error)
-            {
-                DebugLog.Warn(DebugCategories.FilmCatalog, "sources", "reconcile.convergence.failed", error: error);
-            }
         }
     }
 
@@ -288,10 +236,11 @@ public sealed partial class FilmSourceService
             var (loaded, rev) = await FilmSourceStore.ReadAsync(database, token).ConfigureAwait(false);
             var deletedSet = loaded.Deleted.ToHashSet();
             var configured = await settings.ReadAsync(token).ConfigureAwait(false);
-            var configuredById = configured.ToDictionary(item => item.InstallationId, StringComparer.Ordinal);
-            var cats = ConfiguredCats(configured, loaded.Cats
-                .Where(cat => configuredById.ContainsKey(cat.InstallationId))
-                .Select(cat => cat.ToConfigured(configuredById[cat.InstallationId]) with { Sites = Freeze(cat.Sites.Select(FreezeSite)) }));
+            var cats = ConfiguredCats(configured, []).Select(cat => cat with
+            {
+                Sites = Freeze(loaded.Videos.Where(video => video.Key.InstallationId == cat.InstallationId)
+                    .Select(video => new FilmSourceSite(video.Key.SiteKey, video.Name, video.Api, video.Actions, video.Methods)))
+            }).ToArray();
             var ids = cats.Select(cat => cat.InstallationId).ToHashSet(StringComparer.Ordinal);
             var videos = loaded.Videos
                 .Where(video => ids.Contains(video.Key.InstallationId) && !deletedSet.Contains(video.Key))
@@ -330,7 +279,7 @@ public sealed partial class FilmSourceService
         IReadOnlyList<FilmSourceKey>? videoKeys = null)
     {
         var next = new Snapshot(Freeze(cats), Freeze(videos));
-        var candidate = new StoredFilmSourceState(next.Cats.Select(StoredFilmCat.From).ToArray(), next.Videos,
+        var candidate = new StoredFilmSourceState(next.Videos,
             deleted.OrderBy(key => key.InstallationId, StringComparer.Ordinal).ThenBy(key => key.SiteKey, StringComparer.Ordinal).ToArray());
         var beforeVideos = document.Videos;
         var after = storageRevision;
@@ -402,8 +351,6 @@ public sealed partial class FilmSourceService
     private static IReadOnlyList<T> Freeze<T>(IEnumerable<T> values) => Array.AsReadOnly(values.ToArray());
     private static IReadOnlyDictionary<string, string> FreezeMethods(IEnumerable<KeyValuePair<string, string>> values) =>
         new ReadOnlyDictionary<string, string>(values.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal));
-    private static FilmSourceSite FreezeSite(FilmSourceSite site) =>
-        site with { Actions = Freeze(site.Actions), Methods = FreezeMethods(site.Methods) };
     private static FilmVideoSource FreezeVideo(FilmVideoSource video) => video with
     {
         Actions = Freeze(video.Actions), Methods = FreezeMethods(video.Methods),

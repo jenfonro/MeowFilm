@@ -87,7 +87,7 @@ public final class FilmPlayerPreferencesStore: ObservableObject {
     @Published public private(set) var preferences = FilmPlayerPreferences()
     @Published public private(set) var persistenceError: String?
     private var database: SQLiteDatabase?
-    private var epoch = UUID()
+    private var tail: Task<Void, Never>?
     private var closed = false
 
     /// An unbound owner is ephemeral. The product binds its one database before
@@ -103,14 +103,16 @@ public final class FilmPlayerPreferencesStore: ObservableObject {
 
     public func reload() async {
         guard !closed, let database else { return }
-        let ticket = UUID(); epoch = ticket
-        do {
-            let next = try await database.read { try FilmPlayerPreferencesRepository.load($0) }
-            guard epoch == ticket, !closed else { return }
-            if preferences != next { preferences = next }; persistenceError = nil
-        } catch {
-            if epoch == ticket, !closed { persistenceError = "播放器偏好读取失败" }
+        let previous = tail
+        let work = Task {
+            await previous?.value
+            do {
+                let next = try await database.read { try FilmPlayerPreferencesRepository.load($0) }
+                if preferences != next { preferences = next }; persistenceError = nil
+            } catch { persistenceError = "播放器偏好读取失败" }
         }
+        tail = work
+        await work.value
     }
 
     @discardableResult
@@ -125,29 +127,35 @@ public final class FilmPlayerPreferencesStore: ObservableObject {
 
     private func mutate(_ apply: @escaping @Sendable (inout FilmPlayerPreferences) -> Void) async -> Bool {
         guard !closed else { return false }
-        let ticket = UUID(); epoch = ticket
-        do {
-            let next: FilmPlayerPreferences
-            if let database {
-                next = try await database.transaction { db in
-                    var updated = try FilmPlayerPreferencesRepository.load(db)
-                    apply(&updated)
-                    try updated.normalize()
-                    try FilmPlayerPreferencesRepository.save(updated, db)
-                    return updated
+        let previous = tail
+        let work = Task {
+            await previous?.value
+            do {
+                let next: FilmPlayerPreferences
+                if let database {
+                    next = try await database.transaction { db in
+                        var updated = try FilmPlayerPreferencesRepository.load(db)
+                        apply(&updated)
+                        try updated.normalize()
+                        try FilmPlayerPreferencesRepository.save(updated, db)
+                        return updated
+                    }
+                } else {
+                    var local = preferences; apply(&local); try local.normalize(); next = local
                 }
-            } else {
-                var local = preferences; apply(&local); try local.normalize(); next = local
+                if preferences != next { preferences = next }; persistenceError = nil
+                return true
+            } catch {
+                persistenceError = "播放器偏好保存失败"
+                return false
             }
-            if epoch == ticket, !closed { if preferences != next { preferences = next }; persistenceError = nil }
-            return true
-        } catch {
-            if epoch == ticket, !closed { persistenceError = "播放器偏好保存失败" }
-            return false
         }
+        tail = Task { _ = await work.value }
+        return await work.value
     }
     public func close() async {
-        closed = true; epoch = UUID()
+        closed = true
+        await tail?.value
         do { try await database?.flush() }
         catch { DebugRuntime.logError(.storage, sub: "film.player-preferences", event: "flush.error", error: error) }
     }

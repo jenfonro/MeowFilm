@@ -64,6 +64,10 @@ extension MeowfilmDebugNavigator {
             result = try await active.debugPerformAction(DebugActionRequest(action: action, params: params))
         }
 
+        if let dialogVC = activeDialogController(), dialogVC.isBeingPresented {
+            await waitForTransitionIfNeeded(of: dialogVC)
+        }
+
         if waitIdle {
             _ = try await uiWait(["condition": .string("idle"), "timeoutMs": .int(timeoutMs)])
         }
@@ -342,10 +346,9 @@ extension MeowfilmDebugNavigator {
                     ])
                 case "cat.import":
                     let name = params["name"]?.stringValue ?? "猫源"
-                    let installationId = params["installationId"]?.stringValue
                     if let sourceUrl = params["sourceUrl"]?.stringValue {
                         let cat = try await resources.filmSourceSettings.importNetwork(
-                            name: name, sourceURL: sourceUrl, installationId: installationId)
+                            name: name, sourceURL: sourceUrl)
                         return .object([
                             "executed": .bool(true),
                             "command": .string(cmd),
@@ -354,7 +357,7 @@ extension MeowfilmDebugNavigator {
                         ])
                     } else if let source = params["source"]?.stringValue {
                         let cat = try await resources.filmSourceSettings.importLocal(
-                            name: name, source: source, installationId: installationId)
+                            name: name, source: source)
                         return .object([
                             "executed": .bool(true),
                             "command": .string(cmd),
@@ -388,6 +391,7 @@ extension MeowfilmDebugNavigator {
                         }
                     }
                     let saved = try await panService.replace(provider, credentials: .object(credObj))
+                    assembly.filmSettings?.pan.start()
                     return .object([
                         "executed": .bool(true),
                         "command": .string(cmd),

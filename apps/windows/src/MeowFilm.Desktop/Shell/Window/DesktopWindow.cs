@@ -59,7 +59,7 @@ public class DesktopWindow : Window
 
     public DesktopWindow()
     {
-        Dispatcher = OwnerDispatcher.FromQueue(DispatcherQueue);
+        Dispatcher = new OwnerDispatcher(DispatcherQueue);
         DesktopTypography.Install(Application.Current);
         Handle = WinRT.Interop.WindowNative.GetWindowHandle(this);
         callback = ProcessMessage;

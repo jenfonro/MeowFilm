@@ -1,7 +1,7 @@
 import { constants, publicEncrypt } from 'node:crypto';
 import { PanError, requireValue } from '../errors.js';
 import { CookieJar } from '@meowfilm/runtime-bridge/cookies';
-import { VIDEO_FILE_PATTERN as video, active, requireRecord as record, httpAddress as url, joinPath, fileSize, requestJSON, requestText, followRedirects, delay } from './shared.js';
+import { VIDEO_FILE_PATTERN as video, active, requireRecord as record, httpAddress as url, joinPath, fileSize, requestJSON, requestText, followRedirects, delay, videoMetadata } from './shared.js';
 import { parseJSON, text } from '../values.js';
 
 const cloud = 'https://cloud.189.cn';
@@ -264,6 +264,7 @@ export const tianyi = {
       emitted.add(fileId);
       const path = joinPath(parent, item.name);
       files.push({
+        ...videoMetadata(item),
         name: item.name, rawName: item.name, path,
         playId: `${fileId}*${parsed.id}*${shareId}*${parsed.password}***${item.name}`,
         ...(item.size === undefined ? {} : { size: fileSize(item.size) }),
@@ -271,7 +272,7 @@ export const tianyi = {
     };
     if (info.isFolder === false || info.isFolder === 0 || info.isFolder === '0' || info.isFolder === 'false') {
       identity(info.fileId);
-      addFile({ id: rootId, name: rootName, size: info.size }, '/');
+      addFile({ ...info, id: rootId, name: rootName, size: info.size }, '/');
       return { share: parsed, files };
     }
     const first = await api(ctx, '/api/open/share/listShareDir.action', {

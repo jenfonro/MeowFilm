@@ -79,6 +79,8 @@ aggregate 装配还将该 owner 的账号变更连接到 Cat 管理同步：保�
 
 `name/rawName/path` 保留原始名称与目录路径；`playId` 自包含 provider 后续取址所需的分享身份；size 若超过安全整数则为十进制字符串。列表不返回账号绑定的内部文件对象，影视 UI 的集身份由 Node 会话维护。
 
+五家网盘的真实分辨率画质徽标统一复用 `@meowfilm/film-rules/quality`，与影视排序和菜单使用相同档位。`2k` 显示为 `2K`，位于 `4k` 与 `1080p` 之间，识别 `2k`／`1440p`／`qhd`；从宽高推导时按短边分辨率划档，不由平台名或目录名推测画质。
+
 影视会话在收到已选分享或明确需要解析的文件时，才由 `pan.list`／`pan.play` 按 provider 能力取址，不在详情枚举时自动转存。provider 将真实上游 `url` 与 `headers` 原样组合为 Cat 标准播放包；具备多地址时保留地址顺序与线路标签，`play` 不另带 `mode`，播放失败后的来源重选归 Node film 会话。
 
 ### 取址行为
@@ -97,13 +99,22 @@ aggregate 装配还将该 owner 的账号变更连接到 Cat 管理同步：保�
 
 ## 设置页
 
-影视设置中的「网盘账号」保留平台、状态、操作三列及现有主题、登录浮层。未登录显示登录；已登录显示刷新与退出登录；失效显示重新登录与退出登录。操作失败走应用统一通知，在线操作可显示自身进度，不为原生配置读取增加进度条。
+影视设置中的「网盘账号」保留平台、状态、操作三列。原生 UI 按当前凭据与在线观察呈现四态，行内动作固定为：
+
+| 状态 | 行内动作 |
+| --- | --- |
+| `signedOut` | 登录 |
+| `unverified` | 登录、刷新、退出登录 |
+| `signedIn` | 更换凭据、刷新、退出登录 |
+| `expired` | 重新登录、退出登录 |
+
+已有凭据但无匹配当前内容的在线观察时为 `unverified`，不把配置存在或运行器默认状态当作已验证。更换凭据直接打开手动输入；操作失败走应用统一通知，在线操作可显示自身进度，不为原生配置读取增加进度条。
 
 百度、夸克和 UC 默认扫码，可切换手动 Cookie；其余 provider 按其凭据字段手动登录。手动输入只持有当前浮层草稿，不读取或回显已有秘密，提交采用账号配置的整份替换语义。二维码 `url` 使用客户端二维码编码能力，`image` 解码运行器交付的 data URI，不套用音乐平台的域名约束。
 
-Windows 表格直接读取原生设置，不自动请求 refresh，手动提交与退出等待原生 CAS 回执；二维码及显式验证仍调用运行器，配置读取不显示顶部进度条。页面及单行操作代次隔离迟到结果，关闭浮层不清除已保存账号；保护与回写见[原生设置](../common/settings-storage.md#owner-与并发写入)。
+Windows 的 `PanAccounts(IRuntimeClient runtime, IStorageDatabase store, OwnerDispatcher dispatcher)` 由 App 独立装配，负责账号、导入导出及关闭，并注入影视设置。表格直接读取原生设置，不自动请求 refresh，手动提交与退出等待原生 CAS 回执；二维码及显式验证仍调用运行器。`PanAccountLoginDialogView` 经 `DesktopModalHost` 呈现，异步 `PanLoginSession` 持有二维码轮询与取消排空。迟到结果按实际登录会话及账号身份接纳，关闭浮层不清除已保存账号；保护与回写见[原生设置](../common/settings-storage.md#owner-与并发写入)。
 
-iOS 的 `PanAccountService(document:request:)`／`PanAccountService(document:connection:)` 直接读取原生配置；`providers/accounts/replace/clear` 不请求运行器，页面进入不自动 refresh。已有凭据但无匹配当前内容的在线观察显示「未验证」，不把 configured 当作 signedIn。手动保存及退出在原生事务完成后结算，不等待验证或旧在线工作排空；扫码、显式刷新仍请求运行器，离线真实失败。关闭浮层不清除已保存账号，手动保存完成不冒充扫码 confirmed。文件保护与状态接线见[iOS 设置](../ios/film-settings.md#网盘账号)。
+iOS 的 `PanAccountService(settingsRepository:connection:)` 直接读取原生配置；`providers/accounts/replace/clear` 不请求运行器，页面进入不自动 refresh。`PanLoginViewController` 复用 `MeowUI/Settings` 的 `SettingsBadgeView`、`SettingsActionButton` 与公共输入组件。手动保存及退出在原生事务完成后结算，不等待验证或旧在线工作排空；扫码、显式刷新仍请求运行器，离线真实失败。关闭浮层不清除已保存账号，手动保存完成不冒充扫码 confirmed。文件保护与状态接线见[iOS 设置](../ios/film-settings.md#网盘账号)。
 
 未采用原生存储的消费者继续使用 `providers/settings.get` 与 `settings.set/clear`，不能把 Node HTTP 写入当作本地同步事务。页面及单行操作都须隔离迟到结果，已经接纳的持久化按真实回执结算；在线登录关闭、离页及后台取消轮询，但已 confirmed 的账号不因关闭浮层退出。端侧实际接线分别以平台文档为准，不将一端验证结果视为另一端通过。
 
@@ -121,7 +132,7 @@ await client.call('pan.login.poll', { sessionId }, { timeout: 45000 });
 
 百度／天翼解析播放重定向时仅需要响应头：保持上游要求的 GET／Range，收到头后停止并排空响应，不下载媒体正文。它不是按响应大小分类，也不改变其他完整响应接口。
 
-各请求可同时等待网络，无全局业务队列、并发额度或每账号线程。解析计算仍在 Node 主线程，不能把 async 等同于 CPU 并行。同 provider/账号代次的刷新、相同文件的在途取址（含转存）及相同登录交换会合并；取消一个等待者不影响其他等待者，全部取消、换号或关闭时取消上游。普通网络请求默认截止 30 秒；协议任务轮询受自身截止时间和调用方取消控制。`close()` 等待实际工作排空，不以等待者提前取消冒充物理释放。
+各请求可同时等待网络，无全局业务队列、并发额度或每账号线程。解析计算仍在 Node 主线程，不能把 async 等同于 CPU 并行。同 provider/账号代次的刷新、相同文件的在途取址（含转存）及相同登录交换会合并；页面离开或切换只停止后续新调度，已发出的普通短请求自然完成，不因等待者离开取消上游。真实换号、账号失效、登录会话取消及 owner 关闭按权限和资源边界撤销、排空；SSE 与媒体长连接在离页／切源时立即释放。普通网络请求默认截止 30 秒；协议任务轮询受自身截止时间和登录会话取消控制。`close()` 等待实际工作排空，不以等待者提前取消冒充物理释放。
 
 ## 错误边界
 

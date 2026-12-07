@@ -82,7 +82,7 @@ public enum PanAccountStatus: String, Sendable, Equatable {
     }
     public var actions: [PanAccountAction] {
         switch self {
-        case .signedIn: return [.refresh, .logout]
+        case .signedIn: return [.replaceCredentials, .refresh, .logout]
         case .expired: return [.login, .logout]
         case .signedOut: return [.login]
         case .unverified: return [.login, .refresh, .logout]
@@ -90,7 +90,7 @@ public enum PanAccountStatus: String, Sendable, Equatable {
     }
 }
 
-public enum PanAccountAction: Sendable, Equatable { case login, refresh, logout }
+public enum PanAccountAction: Sendable, Equatable { case login, replaceCredentials, refresh, logout }
 
 /// A display snapshot only. Native credentials imply `unverified`, never a
 /// successful login. Only an online receipt can publish signedIn or expired.

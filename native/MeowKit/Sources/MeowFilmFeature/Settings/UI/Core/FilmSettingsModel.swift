@@ -18,7 +18,6 @@ public final class FilmSettingsModel: ObservableObject {
     @Published public private(set) var sourcesError: String?
     private var observation: Task<Void, Never>?
     private var loading: Task<Void, Never>?
-    private var generation = UUID()
 
     public init(rules: FilmRuleService, sources: FilmSourceService, tmdb: FilmTMDBSettingsModel,
                 douban: FilmDoubanSettingsModel, pan: PanAccountsModel,
@@ -28,21 +27,22 @@ public final class FilmSettingsModel: ObservableObject {
         self.player = player ?? FilmPlayerPreferencesStore()
     }
     public func start(loadError: String? = nil) {
-        close()
+        guard observation == nil else { return }
         self.loadError = loadError
         rulesError = nil; sourcesError = nil
-        let generation = UUID(); self.generation = generation
-        loading = Task { [weak self, rules] in
-            do {
-                try await rules.service.initialize()
-                try Task.checkCancellation()
-                try await rules.load()
-                self?.rulesError = nil
-            }
-            catch {
-                guard let self, !Task.isCancelled, self.generation == generation else { return }
-                self.rulesError = error.localizedDescription
-                self.loadError = error.localizedDescription
+        if loading == nil {
+            loading = Task { [weak self, rules] in
+                defer { self?.loading = nil }
+                do {
+                    try await rules.service.initialize()
+                    try await rules.load()
+                    self?.rulesError = nil
+                }
+                catch {
+                    guard let self, !Task.isCancelled else { return }
+                    self.rulesError = error.localizedDescription
+                    self.loadError = error.localizedDescription
+                }
             }
         }
         observation = Task { [weak self, sources] in
@@ -51,19 +51,18 @@ public final class FilmSettingsModel: ObservableObject {
                 guard !Task.isCancelled else { return }
                 self?.sourcesError = nil
             } catch {
-                guard let self, !Task.isCancelled, self.generation == generation else { return }
+                guard let self, !Task.isCancelled else { return }
                 self.sourcesError = error.localizedDescription
                 self.loadError = error.localizedDescription
             }
             for await snapshot in await sources.snapshots() {
-                guard let self, !Task.isCancelled, self.generation == generation else { return }
+                guard let self, !Task.isCancelled else { return }
                 self.snapshot = snapshot
             }
         }
     }
     public func close() {
         pan.close()
-        generation = UUID(); loading?.cancel(); loading = nil
         observation?.cancel(); observation = nil
     }
     public func reloadAfterImport() async {
@@ -75,6 +74,6 @@ public final class FilmSettingsModel: ObservableObject {
         await player.reload()
         pan.start()
     }
-    deinit { loading?.cancel(); observation?.cancel() }
+    deinit { observation?.cancel() }
 }
 #endif

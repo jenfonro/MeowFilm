@@ -1,6 +1,5 @@
 using System;
 using System.Linq;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading;
@@ -41,7 +40,7 @@ public sealed class FilmRuleService : IAsyncDisposable
         {
             var (rules, revision) = await FilmRulesStore.ReadAsync(database, token).ConfigureAwait(false);
             storageRevision = revision;
-            AcceptLocal(rules ?? Defaults("initial"));
+            AcceptLocal(rules ?? Defaults());
             return true;
         }, cancellationToken);
 
@@ -66,7 +65,7 @@ public sealed class FilmRuleService : IAsyncDisposable
         var owned = Copy(draft);
         return RunAsync(token =>
         {
-            var defaults = Defaults("restore");
+            var defaults = Defaults();
             var next = section switch
             {
                 FilmRuleSection.Episode => owned with { EpisodeCleanRegexRules = defaults.EpisodeCleanRegexRules, EpisodeRules = defaults.EpisodeRules },
@@ -81,7 +80,7 @@ public sealed class FilmRuleService : IAsyncDisposable
     private async Task<FilmRuleSet> PersistAsync(FilmRuleSet candidate, CancellationToken token)
     {
         Validate(candidate);
-        var normalized = NormalizeForSave(candidate);
+        var normalized = FilterNonempty(candidate);
         if (saved is { } current && SameRules(current, normalized))
             return Copy(current);
         var before = saved is null ? null : Copy(saved);
@@ -121,19 +120,6 @@ public sealed class FilmRuleService : IAsyncDisposable
         }, cancellationToken);
     }
 
-    public FilmMatchRule? NormalizeNewMatchRule(string pattern, string replace = "")
-    {
-        var parsed = ParseInput(pattern);
-        return parsed is null ? null : new FilmMatchRule(parsed.Value.Pattern, TrimInput(replace), parsed.Value.Flags);
-    }
-
-    public string NormalizeNewCleanRule(string pattern)
-    {
-        var parsed = ParseInput(pattern);
-        return parsed is null ? "" : parsed.Value.Flags.Length == 0 ? parsed.Value.Pattern :
-            "/" + parsed.Value.Pattern + "/" + parsed.Value.Flags;
-    }
-
     private FilmRuleSet AcceptLocal(FilmRuleSet rules)
     {
         var next = Copy(rules);
@@ -142,49 +128,14 @@ public sealed class FilmRuleService : IAsyncDisposable
         return Copy(next);
     }
 
-    private static (string Pattern, string Flags)? ParseInput(string value)
+    private static FilmRuleSet FilterNonempty(FilmRuleSet rules)
     {
-        string pattern = TrimInput(value), flags = "";
-        if (pattern.StartsWith('/') && pattern.LastIndexOf('/') is > 0 and var end)
-        {
-            flags = TrimInput(pattern[(end + 1)..]);
-            pattern = TrimInput(pattern[1..end]);
-        }
-        pattern = NormalizeRegexText(pattern);
-        return pattern.Length == 0 ? null : (pattern, flags);
-    }
-
-    private static string TrimInput(string value) => value.Trim(FilmJson.InputWhitespace);
-
-    private static string NormalizeRegexText(string value)
-    {
-        var result = new StringBuilder(value.Length);
-        for (int i = 0; i < value.Length; i++)
-        {
-            result.Append(value[i]);
-            if (value[i] == '\\' && i + 2 < value.Length && value[i + 1] == '\\' &&
-                "dDsSwWbB.()[]{}+*?^$|\\-_/".Contains(value[i + 2])) i++;
-        }
-        return result.ToString();
-    }
-
-    // Settings encoding only; compiling and executing rules stays in Node.
-    private static FilmRuleSet NormalizeForSave(FilmRuleSet rules)
-    {
-        static string[] Clean(IEnumerable<string> rows) =>
-            rows.Select(TrimInput).Where(value => value.Length > 0).ToArray();
-        static FilmMatchRule[] Matches(IEnumerable<FilmMatchRule> rows) =>
-            rows.Select(row => row with
-            {
-                Pattern = NormalizeRegexText(TrimInput(row.Pattern)),
-                Flags = TrimInput(row.Flags)
-            }).Where(row => row.Pattern.Length > 0).ToArray();
+        static string[] Clean(IEnumerable<string> rows) => rows.Where(value => value.Trim(FilmJson.InputWhitespace).Length > 0).ToArray();
+        static FilmMatchRule[] Matches(IEnumerable<FilmMatchRule> rows) => rows.Where(row => row.Pattern.Trim(FilmJson.InputWhitespace).Length > 0).ToArray();
         return new()
         {
-            EpisodeCleanRegexRules = Clean(rules.EpisodeCleanRegexRules),
-            EpisodeRules = Matches(rules.EpisodeRules),
-            MovieRules = Matches(rules.MovieRules),
-            AggregateRegexRules = Clean(rules.AggregateRegexRules),
+            EpisodeCleanRegexRules = Clean(rules.EpisodeCleanRegexRules), EpisodeRules = Matches(rules.EpisodeRules),
+            MovieRules = Matches(rules.MovieRules), AggregateRegexRules = Clean(rules.AggregateRegexRules),
             SeasonRules = Matches(rules.SeasonRules)
         };
     }
@@ -196,14 +147,14 @@ public sealed class FilmRuleService : IAsyncDisposable
         left.AggregateRegexRules.SequenceEqual(right.AggregateRegexRules, StringComparer.Ordinal) &&
         left.SeasonRules.SequenceEqual(right.SeasonRules);
 
-    private static FilmRuleSet Defaults(string name)
+    private static FilmRuleSet Defaults()
     {
         using var stream = typeof(FilmRuleService).Assembly.GetManifestResourceStream("MeowFilm.FilmRuleDefaults.json")!;
         using var json = JsonDocument.Parse(stream);
-        return Copy(json.RootElement.GetProperty(name).Deserialize<FilmRuleSet>(Json)!);
+        return Copy(json.RootElement.Deserialize<FilmRuleSet>(Json)!);
     }
 
-    private static void Validate(FilmRuleSet rules)
+    internal static void Validate(FilmRuleSet rules)
     {
         static bool Valid(string value)
         {

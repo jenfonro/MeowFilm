@@ -112,13 +112,13 @@ importedAt 和 updatedAt 均为 epoch 毫秒或 null。新安装成功时记录 
 
 ## 原生来源意图直读
 
-App 以 `configurationOwner: 'native'` 装配 `CatStorage`，经 `openDatabase` 直接读取 `cat_settings`、`cat_providers`、`cat_mappings`、`cat_mapping_aliases` 与 `cat_scripts`，并与 native 模式的安装事实合并；磁盘意图 `disk` 与已经发布的 `value` 分别表达持久事实和生效配置，不向脚本授予数据库访问。`settingsChanged(change)` 按 sections、scripts 和 providers 读取目标并更新，未变 Worker 不重启。共同保存与通知语义见[原生设置契约](../common/settings-storage.md)，iOS 文件保护见[存储](../ios/storage.md#数据模型与-owner)。
+App 以 `configurationOwner: 'native'` 装配 `CatStorage`，经 `openDatabase` 直接读取 `cat_settings`、`cat_providers`、`cat_mappings`、`cat_mapping_aliases` 与 `cat_scripts`，并按安装身份与 `cat_installations` 的运行器事实合并；磁盘意图 `disk` 与已经发布的 `value` 分别表达持久事实和生效配置，不向脚本授予数据库访问。`settingsChanged(change)` 按 sections、scripts 和 providers 读取目标并更新，未变 Worker 不重启。共同保存与通知语义见[原生设置契约](../common/settings-storage.md)，iOS 文件保护见[存储](../ios/storage.md#数据模型与-owner)。
 
 原生关系行投影为端口、五盘接管、别名映射与脚本意图，缺省五盘接管均为 true。每条 script 的当前输入为 `installationId,name,sourceType,sourceUrl,localPath,localHash,enabled,inputRevision`；`inputRevision` 为正安全整数。网络源使用 HTTP(S) `sourceUrl`，不读取无关 `localPath/localHash`；本地源持 SHA-256 `localHash`、空 `sourceUrl`，可由受信平台提供绝对 `localPath`。iOS 固定 `localPath:null`，获准输入交接到同一运行器的 `sources/<localHash>.js`，不另建源码或安装仓库。
 
 意图及安装事实按结构值比较，JSON 对象成员的编码顺序不构成来源变化；源码摘要按实际源码字节计算，原生设置提交使用数据库 revision CAS。
 
-native 所有权模式下安装事实只记录运行器实际装载的源码身份、版本、私有配置、装载状态与站点投影；来源名称、类型、地址、启用意图仍归原生配置 owner。`loadedIdentity` 绑定实际采用的类型、输入 revision 及 URL／本地摘要，和当前意图分别保存；公开状态增加 `inputRevision`，不公开 `localPath/localHash`。这些事实保存在共享数据库，不生成内部 JSON 文件。
+`data/runtime/12_cat_runtime.sql` 中的 `cat_scripts` 是来源配置事实；`cat_installations` 及其所属关系只记录运行器实际装载的源码身份、版本、私有配置、装载状态与站点投影，不重复保存来源名称、类型、地址、启用意图与输入 revision。App 由原生配置 owner 写入 `cat_scripts`，运行器直接读取；客户端不复制安装或站点目录。`loadedIdentity` 绑定实际采用的类型、输入 revision 及 URL／本地摘要，和当前意图分别保存；公开状态增加 `inputRevision`，不公开 `localPath/localHash`。这些事实保存在共享数据库，不生成内部 JSON 文件。
 
 冷启动及 `cat.sources` 通知重读意图。已启用项尚无实际源码、输入身份改变或文件缺失时，由 Node 按当前意图读取本地输入或下载网络来源，再验证并装载；本地切网络不会拿旧本地文件冒充新网络输入。通知发起的实际应用归模块生命周期管理，不因短通知请求结束而取消；迟到结果核对最新输入身份，不能覆盖后保存意图。原生保存成功不代表安装或 ready，客户端清单仅采用匹配当前 `inputRevision` 的 ready 状态。
 

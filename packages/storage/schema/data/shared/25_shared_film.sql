@@ -1,18 +1,4 @@
--- Shared native App film configuration inputs, favorites, source probes, and video sources (Windows & iOS).
-CREATE TABLE cat_scripts (
-    installation_id TEXT PRIMARY KEY NOT NULL,
-    position INTEGER NOT NULL CHECK (position >= 0),
-    name TEXT NOT NULL,
-    source_type TEXT NOT NULL CHECK (source_type IN ('local', 'network')),
-    source_url TEXT,
-    local_path TEXT,
-    local_hash TEXT,
-    enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
-    input_revision INTEGER NOT NULL CHECK (input_revision BETWEEN 1 AND 9007199254740991)
-) STRICT;
-
-CREATE INDEX idx_cat_scripts_order ON cat_scripts(position, installation_id);
-
+-- Shared native App film configuration inputs, favorites, and video sources (Windows & iOS).
 CREATE TABLE film_source_deletions (
     installation_id TEXT NOT NULL,
     site_key TEXT NOT NULL,
@@ -21,7 +7,7 @@ CREATE TABLE film_source_deletions (
 ) STRICT;
 
 CREATE TABLE film_favorites (
-    favorite_id TEXT PRIMARY KEY NOT NULL,
+    target_id TEXT PRIMARY KEY NOT NULL CHECK (target_id LIKE 'work:%'),
     position INTEGER NOT NULL DEFAULT 0 CHECK (position >= 0),
     keyword TEXT NOT NULL,
     title TEXT NOT NULL,
@@ -35,56 +21,21 @@ CREATE TABLE film_favorites (
     tmdb_id INTEGER CHECK (tmdb_id IS NULL OR tmdb_id > 0),
     douban_kind TEXT CHECK (douban_kind IS NULL OR douban_kind IN ('movie', 'tv')),
     douban_id TEXT,
+    site_source_key TEXT CHECK (site_source_key IS NULL OR length(site_source_key) > 0),
+    site_installation_id TEXT CHECK (site_installation_id IS NULL OR length(site_installation_id) > 0),
+    site_key TEXT CHECK (site_key IS NULL OR length(site_key) > 0),
+    site_detail_id_kind TEXT CHECK (site_detail_id_kind IS NULL OR site_detail_id_kind IN ('text', 'number')),
+    site_detail_id_text TEXT,
+    site_raw_title TEXT,
+    site_remark TEXT,
+    site_poster TEXT,
     added_at_ms INTEGER NOT NULL DEFAULT 0,
     CHECK ((tmdb_kind IS NULL) = (tmdb_id IS NULL)),
-    CHECK ((douban_kind IS NULL) = (douban_id IS NULL))
+    CHECK ((douban_kind IS NULL) = (douban_id IS NULL)),
+    CHECK ((site_detail_id_kind IS NULL) = (site_detail_id_text IS NULL))
 ) STRICT;
 
-CREATE INDEX idx_film_favorites_order ON film_favorites(position, favorite_id);
-
--- Unified cross-platform film Cat source probes and video site configuration / detection records.
--- Cat configuration fields (name, source_type, source_url, enabled) are owned exclusively by cat_scripts.
-CREATE TABLE film_source_probes (
-    installation_id TEXT PRIMARY KEY NOT NULL,
-    position INTEGER NOT NULL DEFAULT 0 CHECK (position >= 0),
-    input_revision INTEGER NOT NULL,
-    imported_at_ms INTEGER,
-    updated_at_ms INTEGER,
-    update_state TEXT NOT NULL,
-    update_error TEXT,
-    source_hash TEXT
-) STRICT;
-
-CREATE INDEX idx_film_source_probes_order ON film_source_probes(position, installation_id);
-
-CREATE TABLE film_source_sites (
-    installation_id TEXT NOT NULL REFERENCES film_source_probes(installation_id) ON DELETE CASCADE,
-    site_key TEXT NOT NULL,
-    position INTEGER NOT NULL CHECK (position >= 0),
-    name TEXT NOT NULL,
-    api TEXT NOT NULL,
-    PRIMARY KEY (installation_id, site_key)
-) STRICT;
-
-CREATE TABLE film_source_site_actions (
-    installation_id TEXT NOT NULL,
-    site_key TEXT NOT NULL,
-    position INTEGER NOT NULL CHECK (position >= 0),
-    action TEXT NOT NULL,
-    PRIMARY KEY (installation_id, site_key, position),
-    FOREIGN KEY (installation_id, site_key)
-        REFERENCES film_source_sites(installation_id, site_key) ON DELETE CASCADE
-) STRICT;
-
-CREATE TABLE film_source_site_methods (
-    installation_id TEXT NOT NULL,
-    site_key TEXT NOT NULL,
-    action TEXT NOT NULL,
-    method TEXT NOT NULL,
-    PRIMARY KEY (installation_id, site_key, action),
-    FOREIGN KEY (installation_id, site_key)
-        REFERENCES film_source_sites(installation_id, site_key) ON DELETE CASCADE
-) STRICT;
+CREATE INDEX idx_film_favorites_order ON film_favorites(position, target_id);
 
 CREATE TABLE film_video_sources (
     installation_id TEXT NOT NULL,

@@ -59,6 +59,7 @@ open class PageViewController: UIViewController {
     private var nextObservationID = 0
     private var appliedTheme: PageTheme?
     private var themeNeedsUpdate = false
+    private var isMountedInWindow: Bool { isViewLoaded && view.window != nil && !view.isHidden }
     private var observers: [NSObjectProtocol] = []
     private var themeObservation: AnyCancellable?
     private var observationFactories: [() -> AnyCancellable] = []
@@ -146,6 +147,9 @@ open class PageViewController: UIViewController {
 
     open override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        if themeNeedsUpdate || appliedTheme != theme {
+            applyThemeIfNeeded(force: true)
+        }
         Self.reconcileWindowModalCoverage(from: self)
         finishAppearance()
     }
@@ -309,6 +313,9 @@ open class PageViewController: UIViewController {
 
     open override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        if themeNeedsUpdate || appliedTheme != theme {
+            applyThemeIfNeeded(force: true)
+        }
         guard hasOwnHeader else { return }
         view.bringSubviewToFront(pageHeader)
         updateHeaderGeometry()
@@ -329,7 +336,7 @@ open class PageViewController: UIViewController {
 
     public func setNeedsThemeUpdate() {
         guard isViewLoaded, !invalidated else { return }
-        if isPageVisible {
+        if isPageVisible || isMountedInWindow {
             applyThemeIfNeeded(force: true)
         } else {
             themeNeedsUpdate = true
@@ -339,7 +346,7 @@ open class PageViewController: UIViewController {
     private func applyThemeIfNeeded(force: Bool = false) {
         guard isViewLoaded, !invalidated else { return }
         let current = theme
-        guard force || isPageVisible || appliedTheme == nil else {
+        guard force || isPageVisible || isMountedInWindow || appliedTheme == nil else {
             if appliedTheme != current { themeNeedsUpdate = true }
             return
         }

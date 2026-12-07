@@ -8,18 +8,18 @@ namespace MeowFilm.Capabilities;
 /// <summary>Displays Node search snapshots and forwards actions; Node resolves live video sources directly.</summary>
 public sealed class FilmSearchService : IAsyncDisposable
 {
-    private const int MaxObserveReconnectAttempts = 3;
     private readonly Func<CancellationToken, Task<RuntimeConnection>> capture;
-    private readonly OwnerDispatcher dispatcher = OwnerDispatcher.Current;
+    private readonly OwnerDispatcher dispatcher;
     private readonly List<FilmSearchSession> sessions = [];
     private bool stopping, closed;
     private Task? preparation, disposal;
     public FilmSearchSession? Current { get; private set; }
     public event EventHandler? Changed;
 
-    public FilmSearchService(Func<CancellationToken, Task<RuntimeConnection>> capture)
+    public FilmSearchService(Func<CancellationToken, Task<RuntimeConnection>> capture, OwnerDispatcher dispatcher)
     {
         this.capture = capture;
+        this.dispatcher = dispatcher;
     }
 
     public FilmSearchSession Start(string query, CancellationToken token = default)
@@ -40,11 +40,12 @@ public sealed class FilmSearchService : IAsyncDisposable
             {
                 if (retained.Stopped && !retained.Resuming)
                 {
+                    retained.Stopped = false;
                     retained.Resuming = true;
                     retained.Commanding = true;
                     retained.Work = retained.Connection is null || retained.Connection.Revoked.IsCancellationRequested
-                        ? RebindAsync(retained, retained.Work, ++retained.Publication)
-                        : ResumeAsync(retained, retained.Work, ++retained.Publication);
+                        ? RebindAsync(retained, retained.Work)
+                        : ResumeAsync(retained, retained.Work);
                 }
                 return retained;
             }
@@ -64,9 +65,8 @@ public sealed class FilmSearchService : IAsyncDisposable
     {
         dispatcher.VerifyAccess();
         if (Current is not { } session) return Task.CompletedTask;
-        session.Publication++; session.Resuming = false; session.Commanding = false;
+        session.Resuming = false; session.Commanding = false;
         session.Fail(new FilmPlaybackException("CLOSED"));
-        session.Execution.Cancel();
         session.Observation?.Cancel();
         return DrainAsync();
 
@@ -78,22 +78,22 @@ public sealed class FilmSearchService : IAsyncDisposable
         }
     }
 
-    private async Task RebindAsync(FilmSearchSession session, Task prior, long publication)
+    private async Task RebindAsync(FilmSearchSession session, Task prior)
     {
         await Task.Yield();
         await prior;
-        if (closed || stopping || session.Retired || session.Publication != publication) return;
+        if (closed || stopping || session.Retired) return;
         try
         {
             session.Observation?.Cancel();
             await session.Observing;
-            if (closed || stopping || session.Retired || session.Publication != publication) return;
+            if (closed || stopping || session.Retired) return;
             session.ResetBinding(reopen: true);
             await OpenAsync(session);
         }
         finally
         {
-            if (session.Publication == publication)
+            if (!session.Stopped)
             {
                 session.Resuming = false; session.Commanding = false; session.Notify();
             }
@@ -131,8 +131,8 @@ public sealed class FilmSearchService : IAsyncDisposable
         dispatcher.VerifyAccess();
         if (Current is not { } session) return Task.CompletedTask;
         if (session.Stopped && !session.Resuming && ReferenceEquals(session.Work, session.Stopping)) return session.Work;
-        session.Publication++; session.Resuming = false; session.Commanding = false;
-        session.Stopped = true; session.Notify();
+        session.Resuming = false; session.Commanding = false;
+        session.Stopped = true; session.Observation?.Cancel(); session.Notify();
         return QueueStop(session);
     }
 
@@ -156,7 +156,7 @@ public sealed class FilmSearchService : IAsyncDisposable
         await CommandAsync(session, "stop");
     }
 
-    private async Task ResumeAsync(FilmSearchSession session, Task prior, long publication)
+    private async Task ResumeAsync(FilmSearchSession session, Task prior)
     {
         await Task.Yield();
         await prior;
@@ -181,21 +181,21 @@ public sealed class FilmSearchService : IAsyncDisposable
                 if (!CanResume()) return;
                 session.Stopped = false;
                 await ApplySnapshotAsync(session, snapshot, refresh: true);
-                if (CanPublish(session) && session.Observing.IsCompleted) Observe(session);
+                await session.Observing;
+                if (CanPublish(session)) Observe(session);
             }
             finally { session.Control.Release(); }
         }
         catch (Exception error) { if (CanResume()) session.Fail(error); }
         finally
         {
-            if (session.Publication == publication) { session.Commanding = false; session.Resuming = false; session.Notify(); }
+            if (!session.Stopped) { session.Commanding = false; session.Resuming = false; session.Notify(); }
         }
-        bool CanResume() => !closed && !stopping && !session.Retired && session.Publication == publication;
+        bool CanResume() => !closed && !stopping && !session.Retired && !session.Stopped;
     }
 
     private async Task CommandAsync(FilmSearchSession session, string action)
     {
-        long publication = session.Publication;
         await Task.Yield();
         await session.Control.WaitAsync();
         try
@@ -214,7 +214,7 @@ public sealed class FilmSearchService : IAsyncDisposable
         finally
         {
             session.Control.Release();
-            if (session.Publication == publication) { session.Commanding = false; session.Notify(); }
+            if (!session.Stopped) { session.Commanding = false; session.Notify(); }
         }
     }
 
@@ -227,92 +227,31 @@ public sealed class FilmSearchService : IAsyncDisposable
 
     private async Task ObserveAsync(FilmSearchSession session, CancellationToken token)
     {
-        int reconnectAttempt = 0;
-        while (!token.IsCancellationRequested && !session.Retired && !session.Stopped && !closed && !stopping)
+        var activeConnection = session.Connection!;
+        try
         {
-            var activeConnection = session.Connection;
-            var client = session.Client;
-            if (activeConnection is null || client is null || session.Id.Length == 0) return;
-            long revisionBefore = session.Revision;
-            try
+            await foreach (var snapshot in activeConnection.Client.EventsAsync(
+                "film", Guid.Parse(session.Id), Math.Max(0, session.Sequence), token))
             {
-                await foreach (var snapshot in activeConnection.Client.EventsAsync("film", Guid.Parse(session.Id),
-                    Math.Max(0, session.Revision), token))
-                {
-                    token.ThrowIfCancellationRequested();
-                    await ApplySnapshotAsync(session, snapshot);
-                }
-                if (token.IsCancellationRequested) return;
-                throw new FilmPlaybackException("DISCONNECTED");
+                token.ThrowIfCancellationRequested();
+                await ApplySnapshotAsync(session, snapshot);
             }
-            catch (OperationCanceledException) when (token.IsCancellationRequested)
-            {
-                if (activeConnection.Revoked.IsCancellationRequested)
-                    ObservationFailed(session, new FilmPlaybackException("DISCONNECTED"));
-                return;
-            }
-            catch (Exception error)
-            {
-                if (token.IsCancellationRequested || session.Retired || session.Stopped || closed || stopping) return;
-                if (activeConnection.Revoked.IsCancellationRequested)
-                {
-                    ObservationFailed(session, new FilmPlaybackException("DISCONNECTED"));
-                    return;
-                }
-                if (session.Revision > revisionBefore) reconnectAttempt = 0;
-                if (reconnectAttempt >= MaxObserveReconnectAttempts)
-                {
-                    ObservationFailed(session, error);
-                    return;
-                }
-                bool caughtUp = false;
-                while (!caughtUp)
-                {
-                    int delayMs = 500 << reconnectAttempt;
-                    reconnectAttempt++;
-                    DebugLog.Info(DebugCategories.Search, "film.search", "observe.reconnect",
-                        new { sessionId = session.Id, attempt = reconnectAttempt, delayMs });
-                    try
-                    {
-                        await Task.Delay(delayMs, token);
-                        if (token.IsCancellationRequested || session.Retired || session.Stopped || closed || stopping) return;
-                        var latest = await client.CallAsync("search.snapshot", new { sessionId = session.Id }, token);
-                        if (token.IsCancellationRequested || session.Retired || session.Stopped || closed || stopping) return;
-                        await ApplySnapshotAsync(session, latest, refresh: true);
-                        caughtUp = true;
-                    }
-                    catch (OperationCanceledException) when (token.IsCancellationRequested)
-                    {
-                        if (activeConnection.Revoked.IsCancellationRequested)
-                            ObservationFailed(session, new FilmPlaybackException("DISCONNECTED"));
-                        return;
-                    }
-                    catch (Exception reconnectError)
-                    {
-                        if (token.IsCancellationRequested || session.Retired || session.Stopped || closed || stopping) return;
-                        if (activeConnection.Revoked.IsCancellationRequested)
-                        {
-                            ObservationFailed(session, new FilmPlaybackException("DISCONNECTED"));
-                            return;
-                        }
-                        if (reconnectAttempt >= MaxObserveReconnectAttempts)
-                        {
-                            DebugLog.Warn(DebugCategories.Search, "film.search", "observe.reconnect.failed",
-                                new { sessionId = session.Id, attempt = reconnectAttempt }, error: reconnectError);
-                            ObservationFailed(session, reconnectError);
-                            return;
-                        }
-                    }
-                }
-            }
+            if (!token.IsCancellationRequested && CanPublish(session))
+                ObservationFailed(session, new FilmPlaybackException("DISCONNECTED"));
         }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            if (activeConnection.Revoked.IsCancellationRequested && CanPublish(session))
+                ObservationFailed(session, new FilmPlaybackException("DISCONNECTED"));
+        }
+        catch (Exception error) { if (CanPublish(session)) ObservationFailed(session, error); }
     }
 
     private void ObservationFailed(FilmSearchSession session, Exception error)
     {
         if (session.Retired || closed || stopping) return;
         bool requestStop = !ReferenceEquals(session.Work, session.Stopping);
-        session.Publication++; session.Resuming = false; session.Commanding = false;
+        session.Resuming = false; session.Commanding = false;
         session.Fail(error);
         if (requestStop) QueueStop(session);
     }
@@ -329,7 +268,6 @@ public sealed class FilmSearchService : IAsyncDisposable
             session.Bind(identity.Id, identity.Query);
             if (!CanPublish(session)) return;
         }
-        long publication = session.Publication;
         bool readDisplay = CanPublish(session);
         var previous = session.Display;
         while (true)
@@ -339,8 +277,8 @@ public sealed class FilmSearchService : IAsyncDisposable
             if (!session.Retired && !closed && prepared.Invalidated) { Invalidate(session); return; }
             if (session.Retired || closed || stopping) return;
             session.Connection!.Revoked.ThrowIfCancellationRequested();
-            if (readDisplay && session.Publication == publication && CanPublish(session) &&
-                (prepared.Revision > session.Revision || refresh && prepared.Revision == session.Revision))
+            if (readDisplay && !session.Stopped && CanPublish(session) &&
+                (prepared.Sequence > session.Sequence || refresh && prepared.Sequence == session.Sequence))
             {
                 if (!ReferenceEquals(previous, session.Display))
                 {
@@ -369,9 +307,8 @@ public sealed class FilmSearchService : IAsyncDisposable
     private void Invalidate(FilmSearchSession session)
     {
         if (session.Retired) return;
-        session.Publication++; session.Resuming = false; session.Commanding = false;
+        session.Resuming = false; session.Commanding = false;
         session.Retired = true; session.Stopped = true;
-        session.Execution.Cancel();
         session.Changed -= SessionChanged;
         session.Observation?.Cancel();
         QueueStop(session);
@@ -422,9 +359,9 @@ public sealed class FilmSearchService : IAsyncDisposable
         var active = sessions.ToArray();
         foreach (var session in active)
         {
-            session.Execution.Cancel();
+            session.Observation?.Cancel();
             if (session.Releasing is not null || ReferenceEquals(session.Work, session.Stopping)) continue;
-            session.Publication++; session.Resuming = false; session.Commanding = false;
+            session.Resuming = false; session.Commanding = false;
             session.Stopped = true;
             _ = QueueStop(session);
         }

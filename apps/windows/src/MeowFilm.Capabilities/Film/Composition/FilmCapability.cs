@@ -38,7 +38,7 @@ public sealed partial class FilmCapability : IDesktopModule, IDesktopNavigationS
     private readonly FilmLibrary library;
     private readonly FilmPlaybackSettings business;
     private readonly IStorageDatabase storage;
-    private readonly OwnerDispatcher dispatcher = OwnerDispatcher.Current;
+    private readonly OwnerDispatcher dispatcher;
     private Task? favoriteRefresh;
     private bool favoriteDirty;
     private string favoriteTargetId = "";
@@ -48,14 +48,15 @@ public sealed partial class FilmCapability : IDesktopModule, IDesktopNavigationS
     private Task? restoringPresentation;
     private CancellationTokenSource? dataRequest;
     private FilmDataSection? dataRequestSection;
+    private FilmSectionDefinition? dataRequestDefinition;
     private string route = HomeRoute;
-    private long navigationGeneration;
     private bool stopping;
     private bool disposed;
 
     public FilmCapability(FilmRuleService rules, FilmSourceService sources, IRuntimeClient runtime,
         IStorageDatabase storage, FilmPlayback playback,
-        Func<CancellationToken, Task<RuntimeConnection>> capture, FilmMetadataService metadata)
+        Func<CancellationToken, Task<RuntimeConnection>> capture, FilmMetadataService metadata,
+        PanAccounts panAccounts, OwnerDispatcher dispatcher)
     {
         ArgumentNullException.ThrowIfNull(rules);
         ArgumentNullException.ThrowIfNull(sources);
@@ -65,15 +66,16 @@ public sealed partial class FilmCapability : IDesktopModule, IDesktopNavigationS
         ArgumentNullException.ThrowIfNull(capture);
         ArgumentNullException.ThrowIfNull(metadata);
 
+        this.dispatcher = dispatcher;
         source = new DoubanFilmHomeSource(runtime);
         this.rules = rules;
         this.sources = sources;
         this.metadata = metadata;
         this.storage = storage;
-        search = new FilmSearchService(capture);
+        search = new FilmSearchService(capture, dispatcher);
         nativeFilmPlayback = playback;
         filmPlayback = new FilmPlaybackSession(playback,
-            (reconnect, token) => ConnectPlaybackRuntimeAsync(sources, capture, reconnect, token));
+            (reconnect, token) => ConnectPlaybackRuntimeAsync(sources, capture, reconnect, token), dispatcher);
         library = new FilmLibrary(storage);
         business = new FilmPlaybackSettings(runtime, storage);
 
@@ -94,7 +96,7 @@ public sealed partial class FilmCapability : IDesktopModule, IDesktopNavigationS
             new(PlaybackRoute, "播放页", "\uE8B2", ShowInSidebar: false)
         ];
         view = new(this);
-        settings = new FilmSettingsView(rules, sources, storage, business, () => Playback?.TargetId, metadata);
+        settings = new FilmSettingsView(rules, sources, panAccounts, business, () => Playback?.TargetId, metadata);
         debugAdapter = new(this);
     }
 
@@ -198,7 +200,6 @@ public sealed partial class FilmCapability : IDesktopModule, IDesktopNavigationS
     {
         if (preparation is not null) return preparation;
         stopping = true;
-        navigationGeneration++;
         RetireRequests();
         return preparation = PrepareCoreAsync();
     }
@@ -230,7 +231,6 @@ public sealed partial class FilmCapability : IDesktopModule, IDesktopNavigationS
     private async Task AbortCoreAsync()
     {
         stopping = true;
-        navigationGeneration++;
         lifetime.Cancel();
         RetireRequests();
         if (!dispatcher.IsClosing)
@@ -328,49 +328,6 @@ public sealed partial class FilmCapability : IDesktopModule, IDesktopNavigationS
         var merged = new FilmPreferences(nextRuleOrder, nextPanOrder, nextKeywords, nextClean, nextAutoPrepare, nextProvider);
         if (!current.ContentEquals(merged))
             await business.SavePreferencesAsync(merged).ConfigureAwait(false);
-    }
-
-    public async Task<IReadOnlyList<ExportedPanAccount>> ExportPanAccountsAsync(CancellationToken token = default)
-    {
-        var repo = new PanCredentialRepository(storage);
-        var (rows, revision) = await repo.ReadAllAsync(token).ConfigureAwait(false);
-        if (revision == 0) return [];
-        return rows.Select(r => new ExportedPanAccount(
-            r.Provider, r.Cookie, r.Username, r.Password, r.Authorization, r.RefreshedAtMs)).ToArray();
-    }
-
-    public async Task ReplacePanAccountsAsync(
-        IReadOnlyDictionary<string, ExportedPanAccount?> accounts,
-        CancellationToken token = default)
-    {
-        var panStore = new PanSettingsStore(sources.Runtime, storage);
-        foreach (var descriptor in PanSettingsStore.Providers)
-        {
-            token.ThrowIfCancellationRequested();
-            string provider = descriptor.Provider;
-            if (!accounts.TryGetValue(provider, out var entry) || entry is null)
-            {
-                try { await panStore.ClearAsync(provider, token).ConfigureAwait(false); } catch { }
-                continue;
-            }
-            var dict = new Dictionary<string, object>(StringComparer.Ordinal);
-            if (descriptor.HasField("cookie") && !string.IsNullOrEmpty(entry.Cookie) &&
-                !entry.Cookie.Contains('\0') && entry.Cookie.IndexOfAny(['\r', '\n']) < 0)
-                dict["cookie"] = entry.Cookie;
-            if (descriptor.HasField("username") && !string.IsNullOrEmpty(entry.Username) &&
-                !entry.Username.Contains('\0') && entry.Username.IndexOfAny(['\r', '\n']) < 0)
-                dict["username"] = entry.Username;
-            if (descriptor.HasField("password") && !string.IsNullOrEmpty(entry.Password) &&
-                !entry.Password.Contains('\0'))
-                dict["password"] = entry.Password;
-            if (descriptor.HasField("authorization") && !string.IsNullOrEmpty(entry.Authorization) &&
-                !entry.Authorization.Contains('\0') && entry.Authorization.IndexOfAny(['\r', '\n']) < 0)
-                dict["authorization"] = entry.Authorization;
-            if (descriptor.HasField("refreshedAt") && entry.RefreshedAtMs is >= 0 and <= BridgeCodec.MaximumSafeInteger)
-                dict["refreshedAt"] = entry.RefreshedAtMs.Value;
-
-            try { await panStore.SaveAsync(provider, dict, token).ConfigureAwait(false); } catch { }
-        }
     }
 
     public Task RefreshSettingsAfterImportAsync() => settings.RefreshAfterExternalImportAsync();

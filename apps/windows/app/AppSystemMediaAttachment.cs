@@ -13,13 +13,13 @@ internal sealed class AppSystemMediaAttachment : IAsyncDisposable
     private readonly SystemMediaWindowAttachment session;
 
     internal AppSystemMediaAttachment(DesktopWindow window, NativeAudioPlayback music, FilmPlayback video, FilmCapability film,
-        AppPlaybackCoordinator coordinator, SystemPlaybackOwner[] owners, bool enabled = true, OwnerDispatcher? dispatcher = null)
+        AppPlaybackCoordinator coordinator, SystemPlaybackOwner[] owners, OwnerDispatcher dispatcher, bool enabled = true)
     {
         var backend = new WindowsSystemMediaBackend(window);
         source = new(new AudioSource(music), video, film, coordinator);
         try { source.Attach(); }
         catch { source.Dispose(); backend.Dispose(); throw; }
-        try { session = new(window, source, backend, owners, enabled, dispatcher ?? OwnerDispatcher.FromQueue(window.DispatcherQueue)); }
+        try { session = new(window, source, backend, owners, dispatcher, enabled); }
         catch { source.Dispose(); throw; }
     }
 

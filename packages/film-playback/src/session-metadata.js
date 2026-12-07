@@ -255,7 +255,9 @@ export function createSessionMetadata({ runtime }) {
       }
       // If TMDB was discovered after Douban seed, align browsing & playback metadata to preferred provider.
       const preferredProvider = runtime.preferences().metadataViewProvider;
-      const preferred = session.metadata.sources.find(item => item.provider === preferredProvider)
+      const tmdb = session.metadata.sources.find(item => item.provider === 'tmdb');
+      const preferred = !tmdb && session.candidates.results.length > 0 ? null
+        : session.metadata.sources.find(item => item.provider === preferredProvider)
         ?? session.metadata.sources.find(item => item.provider === 'tmdb')
         ?? session.metadata.sources[0];
       if (preferred && !session.browsing.userBrowsedSource && !session.candidates.noSources &&

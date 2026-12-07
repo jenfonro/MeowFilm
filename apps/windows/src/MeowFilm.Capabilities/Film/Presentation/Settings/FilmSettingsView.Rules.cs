@@ -7,7 +7,6 @@ namespace MeowFilm.Capabilities;
 
 public partial class FilmSettingsView
 {
-    private CancellationTokenSource? ruleOperation;
     private FilmSettingsRuleEditor[]? ruleEditors;
     private bool rulesLoaded, rulesBusy, rulesFailed, replacingRules, rulesReloadPending;
     public bool RulesLoaded => rulesLoaded;
@@ -35,27 +34,25 @@ public partial class FilmSettingsView
     {
         if (!Active || RulesBusy) return;
         using var operation = new CancellationTokenSource();
-        ruleOperation = operation;
-        long ticket = activation;
         rulesBusy = true; rulesFailed = false;
         RulesStateChanged();
         try
         {
             var publish = await work(operation.Token);
-            if ((!operation.IsCancellationRequested || changesSavedRules) && Active && ticket == activation)
+            if (!operation.IsCancellationRequested || changesSavedRules)
             {
                 publish();
-                if (success is not null) Notify(success);
+                if (Active && success is not null) Notify(success);
             }
             else if (changesSavedRules) rulesReloadPending = true;
         }
         catch (OperationCanceledException) when (operation.IsCancellationRequested)
         {
-            if (Active && ticket == activation) rulesFailed = !rulesLoaded;
+            if (Active) rulesFailed = !rulesLoaded;
         }
         catch (Exception error)
         {
-            if (Active && ticket == activation)
+            if (Active)
             {
                 rulesFailed = !rulesLoaded;
                 Notify("规则操作失败：" + error.Message);
@@ -63,10 +60,9 @@ public partial class FilmSettingsView
         }
         finally
         {
-            ruleOperation = null; rulesBusy = false;
+            rulesBusy = false;
             RulesStateChanged();
         }
-        if (Active && ticket != activation) await ActivateCurrentGuardedAsync();
     }
 
     private FilmRuleSet ReadDraft() => new()
@@ -78,6 +74,58 @@ public partial class FilmSettingsView
         SeasonRules = SeasonEditor.Rows.Select(Match).ToArray()
     };
     private static FilmMatchRule Match(FilmSettingsRuleRow row) => new(row.Pattern, row.Replace, row.Flags);
+
+    internal object DebugDescribeRules() => new
+    {
+        loaded = RulesLoaded,
+        busy = RulesBusy,
+        episodeClean = EpisodeCleanEditor.Rows.Select(r => r.Pattern).ToArray(),
+        episode = EpisodeEditor.Rows.Select(r => new { pattern = r.Pattern, replace = r.Replace, flags = r.Flags }).ToArray(),
+        movie = MovieEditor.Rows.Select(r => new { pattern = r.Pattern, replace = r.Replace, flags = r.Flags }).ToArray(),
+        search = SearchEditor.Rows.Select(r => r.Pattern).ToArray(),
+        season = SeasonEditor.Rows.Select(r => new { pattern = r.Pattern, replace = r.Replace, flags = r.Flags }).ToArray()
+    };
+
+    internal void DebugFocusRuleGroup(string groupTag)
+    {
+        var editor = RuleEditors.FirstOrDefault(e => string.Equals(e.Tag as string, groupTag, StringComparison.OrdinalIgnoreCase))
+            ?? throw new ArgumentException($"Unknown rule group '{groupTag}'.", nameof(groupTag));
+        editor.StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = 0.15, AnimationDesired = false });
+        UpdateLayout();
+    }
+
+    internal async Task<FilmRuleSet> DebugAddRuleAsync(string groupTag, string pattern, string replace, string flags,
+        CancellationToken cancellationToken)
+    {
+        await rules.InitializeAsync(cancellationToken);
+        if (!rulesLoaded)
+        {
+            ReplaceRules(rules.GetSavedSnapshot());
+            rulesLoaded = true;
+        }
+        var editor = RuleEditors.FirstOrDefault(e => string.Equals(e.Tag as string, groupTag, StringComparison.OrdinalIgnoreCase))
+            ?? throw new ArgumentException($"Unknown rule group '{groupTag}'.", nameof(groupTag));
+        var next = FilmRuleEditorLogic.ApplyGroupEdit(ReadDraft(), editor.Tag as string ?? groupTag,
+            FilmSettingsRuleAction.Add, -1, editor.HasReplacement, pattern, replace, flags);
+        var saved = await rules.SaveAsync(next, cancellationToken);
+        ReplaceRules(saved);
+        editor.StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = 0.15, AnimationDesired = false });
+        UpdateLayout();
+        return saved;
+    }
+
+    internal async Task<FilmRuleSet> DebugRestoreRulesAsync(FilmRuleSection target, CancellationToken cancellationToken)
+    {
+        await rules.InitializeAsync(cancellationToken);
+        if (!rulesLoaded)
+        {
+            ReplaceRules(rules.GetSavedSnapshot());
+            rulesLoaded = true;
+        }
+        var saved = await rules.RestoreDefaultsAsync(target, ReadDraft(), cancellationToken);
+        ReplaceRules(saved);
+        return saved;
+    }
 
     private void ReplaceRules(FilmRuleSet snapshot)
     {
@@ -127,13 +175,13 @@ public partial class FilmSettingsView
     private Task SaveRuleChangeAsync(FilmSettingsRuleEditor editor, FilmSettingsRuleAction action, FilmSettingsRuleRow? row)
     {
         var draft = ReadDraft();
-        string pattern = editor.NewPatternText, replace = editor.NewReplaceText;
+        string pattern = editor.NewPatternText, replace = editor.NewReplaceText, flags = editor.NewFlagsText;
         string groupTag = editor.Tag as string ?? "";
         bool hasReplacement = editor.HasReplacement;
         int index = row is null ? -1 : editor.Rows.IndexOf(row);
         return RunRulesAsync(async token =>
         {
-            var next = FilmRuleEditorLogic.ApplyGroupEdit(draft, groupTag, action, index, hasReplacement, pattern, replace, rules);
+            var next = FilmRuleEditorLogic.ApplyGroupEdit(draft, groupTag, action, index, hasReplacement, pattern, replace, flags);
             var saved = await rules.SaveAsync(next, token);
             return () =>
             {

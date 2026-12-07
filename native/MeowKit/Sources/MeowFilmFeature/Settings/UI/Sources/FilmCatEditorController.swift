@@ -13,8 +13,6 @@ final class FilmCatEditorController: SettingsListViewController, UIDocumentPicke
     let name = filmTextField("名称", id: "film.cat.editor.name")
     let sourceURL = filmTextField("URL", id: "film.cat.editor.url")
     private(set) var file: FilmScriptFileSnapshot?
-    private var installationId: String?
-    private var targets: [FilmCatSource] = []
     private var busy = false
     var onSaved: (() -> Void)?
 
@@ -32,16 +30,6 @@ final class FilmCatEditorController: SettingsListViewController, UIDocumentPicke
         super.viewDidLoad()
         sourceURL.keyboardType = .URL
         render()
-    }
-
-    override func pageDidBecomeActive() {
-        runPageTask(key: "initialize") { [weak self, service] in
-            try await service.initialize()
-            let snapshot = await service.snapshot
-            guard let self, !Task.isCancelled else { return }
-            self.targets = snapshot.cats
-            self.render()
-        }
     }
 
     private var local: Bool {
@@ -77,16 +65,6 @@ final class FilmCatEditorController: SettingsListViewController, UIDocumentPicke
                     title: file?.fileName ?? "选择 .js 文件",
                     enabled: !busy,
                     action: { [weak self] in self?.chooseFile() }
-                ),
-            ]))
-        }
-        if importing {
-            sections.append(SettingsListSection(id: "target", title: "安装", rows: [
-                SettingsListRow(
-                    id: "film.cat.editor.target",
-                    title: installationId.flatMap { id in targets.first { $0.installationId == id }?.name } ?? "新安装",
-                    enabled: !busy,
-                    action: { [weak self] in self?.chooseTarget() }
                 ),
             ]))
         }
@@ -145,21 +123,6 @@ final class FilmCatEditorController: SettingsListViewController, UIDocumentPicke
 
     override func pageDidBecomeHidden() { onSaved = nil }
 
-    private func chooseTarget() {
-        guard canPresentPageAlert else { return }
-        var actions: [PageAlertAction] = [
-            PageAlertAction(title: "新安装") { [weak self] in
-                self?.installationId = nil; self?.render()
-            },
-        ]
-        for cat in targets {
-            actions.append(PageAlertAction(title: cat.name) { [weak self] in
-                self?.installationId = cat.installationId; self?.render()
-            })
-        }
-        presentPageActionSheet(title: "安装", sourceView: view, actions: actions)
-    }
-
     func save() {
         guard !busy else { return }
         if importing || isUpdatingLocal, file == nil {
@@ -167,30 +130,20 @@ final class FilmCatEditorController: SettingsListViewController, UIDocumentPicke
                          retry: { [weak self] in self?.chooseFile() })
             return
         }
-        if importing, installationId != nil {
-            presentPageConfirmation(title: "重新导入猫源？", confirmTitle: "确认", destructive: true) { [weak self] in
-                self?.commit()
-            }
-        } else {
-            commit()
-        }
+        commit()
     }
 
     private func commit() {
         guard !busy else { return }
         view.endEditing(true); busy = true; render()
-        let name = name.text ?? "", url = sourceURL.text ?? "", source = file?.source, target = installationId
+        let name = name.text ?? "", url = sourceURL.text ?? "", source = file?.source
         Task { [weak self] in
             guard let self else { return }
             do {
                 switch mode {
                 case .importLocal:
                     guard let source else { throw FilmScriptFileSnapshot.FileError.scriptRequired }
-                    if let target {
-                        _ = try await service.editCat(target, name: name, sourceType: "local", source: source)
-                    } else {
-                        _ = try await service.importLocal(name: name, source: source)
-                    }
+                    _ = try await service.importLocal(name: name, source: source)
                 case .edit(let cat): _ = try await service.editCat(cat.installationId, name: name, sourceURL: local ? nil : url)
                 case .updateLocal(let cat): _ = try await service.updateCat(cat.installationId, source: source)
                 }

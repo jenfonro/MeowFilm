@@ -28,6 +28,7 @@ internal sealed class AppSettingsTransfer(
     AppCachePreferences cachePreferences,
     MusicCapability music,
     FilmCapability film,
+    PanAccounts panAccounts,
     NovelCapability novel) : IDesktopDataManagement, IAsyncDisposable
 {
     private static readonly JsonSerializerOptions WriteOptions = new()
@@ -164,7 +165,7 @@ internal sealed class AppSettingsTransfer(
         await film.Rules.InitializeAsync(ct);
         var filmRules = film.Rules.GetSavedSnapshot();
         var (catSettings, videoSources) = await film.Sources.ExportSettingsAsync(ct);
-        var panAccounts = await film.ExportPanAccountsAsync(ct);
+        var accounts = await panAccounts.ExportAccountsAsync(ct);
 
         var musicAccounts = await music.Application.Accounts.ExportEntriesAsync(ct);
         int playbackMode = music.Playback.Mode;
@@ -218,36 +219,6 @@ internal sealed class AppSettingsTransfer(
             });
         }
 
-        var probesArr = new JsonArray();
-        foreach (var p in videoSources.Probes)
-        {
-            var sitesArr = new JsonArray();
-            foreach (var site in p.Sites)
-            {
-                var methodsObj = new JsonObject();
-                foreach (var (k, v) in site.Methods) methodsObj[k] = v;
-                sitesArr.Add(new JsonObject
-                {
-                    ["key"] = site.Key,
-                    ["name"] = site.Name,
-                    ["api"] = site.Api,
-                    ["actions"] = ToJsonArray(site.Actions),
-                    ["methods"] = methodsObj
-                });
-            }
-            probesArr.Add(new JsonObject
-            {
-                ["installationId"] = p.InstallationId,
-                ["importedAt"] = p.ImportedAt,
-                ["updatedAt"] = p.UpdatedAt,
-                ["updateState"] = p.UpdateState,
-                ["updateError"] = p.UpdateError,
-                ["sourceHash"] = p.SourceHash,
-                ["inputRevision"] = p.InputRevision >= 1 ? p.InputRevision : 1,
-                ["sites"] = sitesArr
-            });
-        }
-
         var videosArr = new JsonArray();
         foreach (var v in videoSources.Videos)
         {
@@ -289,7 +260,7 @@ internal sealed class AppSettingsTransfer(
             deletedArr.Add(new JsonObject { ["installationId"] = d.InstallationId, ["siteKey"] = d.SiteKey });
 
         var panAccountsObj = new JsonObject();
-        foreach (var acc in panAccounts)
+        foreach (var acc in accounts)
         {
             var creds = new JsonObject();
             if (!string.IsNullOrEmpty(acc.Cookie)) creds["cookie"] = acc.Cookie;
@@ -453,7 +424,6 @@ internal sealed class AppSettingsTransfer(
                 },
                 ["videoSources"] = new JsonObject
                 {
-                    ["probes"] = probesArr,
                     ["videos"] = videosArr,
                     ["deleted"] = deletedArr
                 }
@@ -769,7 +739,7 @@ internal sealed class AppSettingsTransfer(
                             !string.IsNullOrEmpty(password) || !string.IsNullOrEmpty(authorization) || refreshedAt is not null;
             map[provider] = anyField ? new ExportedPanAccount(provider, cookie, username, password, authorization, refreshedAt) : null;
         }
-        await film.ReplacePanAccountsAsync(map, ct);
+        await panAccounts.ReplaceAccountsAsync(map, ct);
     }
 
     private async Task ApplyFilmBlockAsync(JsonElement block, CancellationToken ct)
@@ -881,37 +851,6 @@ internal sealed class AppSettingsTransfer(
 
         if (TryGetObject(block, "videoSources", out var vsEl))
         {
-            List<ExportedFilmProbe>? probes = null;
-            if (TryGetArray(vsEl, "probes", out var probesEl))
-            {
-                probes = [];
-                foreach (var item in probesEl.EnumerateArray())
-                {
-                    if (item.ValueKind != JsonValueKind.Object || !TryGetString(item, "installationId", out var id)) continue;
-                    long? imp = TryGetInt64(item, "importedAt", out long iAt) ? iAt : null;
-                    long? upd = TryGetInt64(item, "updatedAt", out long uAt) ? uAt : null;
-                    string uState = TryGetString(item, "updateState", out var us) ? us : "idle";
-                    string? uErr = TryGetString(item, "updateError", out var ue) ? ue : null;
-                    string? hash = TryGetString(item, "sourceHash", out var sh) ? sh : null;
-                    long inRev = TryGetInt64(item, "inputRevision", out long ir) && ir >= 1 ? ir : 1;
-                    var sites = new List<FilmSourceSite>();
-                    if (TryGetArray(item, "sites", out var sitesEl))
-                    {
-                        foreach (var sEl in sitesEl.EnumerateArray())
-                        {
-                            if (sEl.ValueKind != JsonValueKind.Object ||
-                                !TryGetString(sEl, "key", out var sKey) ||
-                                !TryGetString(sEl, "name", out var sName) ||
-                                !TryGetString(sEl, "api", out var sApi)) continue;
-                            string[] sActions = TryGetStringArray(sEl, "actions", out var sa) ? sa : [];
-                            var sMethods = ReadStringDict(sEl, "methods");
-                            sites.Add(new FilmSourceSite(sKey, sName, sApi, sActions, sMethods));
-                        }
-                    }
-                    probes.Add(new ExportedFilmProbe(id, imp, upd, uState, uErr, hash, inRev, sites));
-                }
-            }
-
             List<FilmVideoSource>? videos = null;
             if (TryGetArray(vsEl, "videos", out var videosEl))
             {
@@ -972,7 +911,7 @@ internal sealed class AppSettingsTransfer(
                 }
             }
 
-            try { await film.Sources.ReplaceVideoSourcesAsync(probes, videos, deleted, ct); } catch { }
+            try { await film.Sources.ReplaceVideoSourcesAsync(videos, deleted, ct); } catch { }
         }
 
         await film.RefreshSettingsAfterImportAsync();

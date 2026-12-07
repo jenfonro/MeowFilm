@@ -106,15 +106,14 @@ internal sealed class FilmSearchCardProjection
         if (previous is not null && JsonElement.DeepEquals(previous.Json, json)) return previous;
         if (json.ValueKind != JsonValueKind.Array) throw new FilmPlaybackException("INVALID_RESPONSE");
         var items = json.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.Object &&
-            (FilmSearchJson.Text(item, "displayKey").Length > 0 || FilmSearchJson.Text(item, "id").Length > 0)).ToArray();
+            FilmSearchJson.Text(item, "selectionId").Length > 0).ToArray();
         if (json.GetArrayLength() > 0 && items.Length == 0) throw new FilmPlaybackException("INVALID_RESPONSE");
         var values = new FilmSearchCardValue[items.Length];
         var keys = new HashSet<string>(StringComparer.Ordinal);
         for (int index = 0; index < items.Length; index++)
         {
             var item = items[index];
-            string key = FilmSearchJson.Text(item, "displayKey");
-            if (key.Length == 0) key = FilmSearchJson.Text(item, "id");
+            string key = FilmSearchJson.Text(item, "selectionId");
             if (key.Length == 0 || !keys.Add(key)) throw new FilmPlaybackException("INVALID_RESPONSE");
             var entry = FilmEntry.Read(item);
             string subtitle = entry.SiteLabel.Length > 0 ? entry.SiteLabel : entry.Subtitle;
@@ -194,7 +193,7 @@ internal sealed class FilmSearchPreparedSnapshot
     {
         Snapshot = snapshot;
         (Id, Query) = ReadIdentity(snapshot);
-        Revision = snapshot.GetProperty("revision").GetInt64();
+        Sequence = snapshot.GetProperty("sequence").GetInt64();
         Invalidated = FilmJson.Bool(snapshot, "invalidated");
         if (Invalidated) return;
         SitesState = State(FilmJson.Text(snapshot, "siteState"));
@@ -209,7 +208,7 @@ internal sealed class FilmSearchPreparedSnapshot
     internal JsonElement Snapshot { get; }
     internal string Id { get; }
     internal string Query { get; }
-    internal long Revision { get; }
+    internal long Sequence { get; }
     internal bool Invalidated { get; }
     internal int Round { get; }
     internal bool Loading { get; }

@@ -1,5 +1,6 @@
 #if os(iOS)
 import UIKit
+import Combine
 import MeowUI
 
 @MainActor
@@ -28,7 +29,11 @@ public final class FilmCategoryViewController: PosterCategoryViewController {
 
     public override func viewDidLoad() {
         super.viewDidLoad()
-        observe(model, whenVisible: true) { [weak self] in self?.render() }
+        observeDistinct(model.$filters.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(model.$items.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(model.$isLoading.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(model.$hasMore.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(model.$error.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
         render()
     }
 
@@ -41,11 +46,6 @@ public final class FilmCategoryViewController: PosterCategoryViewController {
     public override func pageDidBecomeInactive() {
         super.pageDidBecomeInactive()
         model.close()
-    }
-
-    public override func pageDidBecomeHidden() {
-        model.cancel()
-        super.pageDidBecomeHidden()
     }
 
     public override func didSelectCard(cardID: String, index: Int) {

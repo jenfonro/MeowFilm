@@ -57,14 +57,11 @@ public final class FilmPersonalLibraryViewController: PosterHomeViewController {
 
     public override func viewDidLoad() {
         super.viewDidLoad()
-        let changes = Publishers.MergeMany([
-            library.$favoriteItems.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            library.$loadError.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            history.$items.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            history.$isLoading.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            history.$error.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-        ]).eraseToAnyPublisher()
-        observe(changes, whenVisible: true) { [weak self] in self?.render() }
+        observeDistinct(library.$favoriteItems.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(library.$loadError.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(history.$items.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(history.$isLoading.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(history.$error.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
         render()
     }
 
@@ -72,11 +69,6 @@ public final class FilmPersonalLibraryViewController: PosterHomeViewController {
         history.reload()
         render()
         super.pageDidBecomeVisible()
-    }
-
-    public override func pageDidBecomeHidden() {
-        history.cancel()
-        super.pageDidBecomeHidden()
     }
 
     public override func didRequestRefresh() {
@@ -215,17 +207,12 @@ public final class FilmPersonalCategoryViewController: PosterCategoryViewControl
         super.viewDidLoad()
         clearButton.accessibilityIdentifier = "library.film.history.clear"
         if sectionKind == .favorites {
-            observe(library.$favoriteItems.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(), whenVisible: true) { [weak self] in
-                self?.render()
-            }
+            observeDistinct(library.$favoriteItems.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
         } else {
-            let changes = Publishers.MergeMany([
-                history.$items.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                history.$isLoading.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                history.$hasMore.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                history.$error.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            ]).eraseToAnyPublisher()
-            observe(changes, whenVisible: true) { [weak self] in self?.render() }
+            observeDistinct(history.$items.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+            observeDistinct(history.$isLoading.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+            observeDistinct(history.$hasMore.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+            observeDistinct(history.$error.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
         }
         render()
     }
@@ -236,13 +223,6 @@ public final class FilmPersonalCategoryViewController: PosterCategoryViewControl
         }
         render()
         super.pageDidBecomeVisible()
-    }
-
-    public override func pageDidBecomeHidden() {
-        if sectionKind == .history {
-            history.cancel()
-        }
-        super.pageDidBecomeHidden()
     }
 
     public override func didSelectCard(cardID: String, index: Int) {

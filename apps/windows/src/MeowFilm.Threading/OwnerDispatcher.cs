@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using Microsoft.UI.Dispatching;
 
 namespace MeowFilm.Threading;
@@ -6,19 +5,17 @@ namespace MeowFilm.Threading;
 /// <summary>Work admitted to an existing owner thread, including cancellation before execution.</summary>
 public sealed class OwnerDispatcher
 {
-    private static readonly ConditionalWeakTable<DispatcherQueue, OwnerDispatcher> Owners = new();
     private readonly DispatcherQueue queue;
     private readonly DispatcherQueueSynchronizationContext syncContext;
     private readonly CancellationTokenSource shutdown = new();
-    private OwnerDispatcher(DispatcherQueue queue)
+    public OwnerDispatcher(DispatcherQueue queue)
     {
+        ArgumentNullException.ThrowIfNull(queue);
         this.queue = queue;
         syncContext = new DispatcherQueueSynchronizationContext(queue);
         queue.ShutdownStarting += ShutdownStarting;
     }
-    public static OwnerDispatcher Current => FromQueue(
-        DispatcherQueue.GetForCurrentThread() ?? throw new InvalidOperationException("OWNER_QUEUE_UNAVAILABLE"));
-    public static OwnerDispatcher FromQueue(DispatcherQueue queue) => Owners.GetValue(queue, value => new(value));
+    public DispatcherQueue Queue => queue;
     public bool HasThreadAccess => queue.HasThreadAccess;
     public bool IsClosing => shutdown.IsCancellationRequested;
     public void VerifyAccess()
@@ -74,8 +71,6 @@ public sealed class OwnerDispatcher
         // shuts down; process exit must not wait for arbitrary network tasks.
         shutdown.Cancel();
     }
-    public static Task YieldAsync(DispatcherQueuePriority priority = DispatcherQueuePriority.Low) =>
-        Current.EnqueueAsync(() => { }, priority);
     public DispatcherQueueTimer CreateTimer(TimeSpan interval, Action tick)
     {
         VerifyAccess();
