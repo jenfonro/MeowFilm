@@ -155,7 +155,7 @@ final class MeowfilmDebugDiagnosticsBridge: @unchecked Sendable {
         let before = runtime.diagnostics.memorySnapshot()
 
         URLCache.shared.removeAllCachedResponses()
-        let musicModel = await MainActor.run { () -> MusicViewModel? in
+        let musicModel = await MainActor.run { () -> MusicFeature? in
             autoreleasepool {
                 appDelegate?.assembly?.initializedFilmImagesForDiagnostics?.debugClearMemoryCache()
                 appDelegate?.assembly?.musicImages.debugClearMemoryCache()
@@ -292,26 +292,32 @@ final class MeowfilmDebugDiagnosticsBridge: @unchecked Sendable {
         }
         let audioCacheStats: DebugJSONValue
         if let cache = resources?.musicAudioCache {
-            audioCacheStats = await cache.debugCacheStats()
+            do { audioCacheStats = try await cache.debugCacheStats() }
+            catch { audioCacheStats = .object(["error": .string(error.localizedDescription)]) }
         } else {
             audioCacheStats = .null
         }
         let presentationCacheStats: DebugJSONValue
         if let cache = resources?.musicPresentationCache {
-            presentationCacheStats = await cache.debugStats()
+            do { presentationCacheStats = try await cache.debugStats() }
+            catch { presentationCacheStats = .object(["error": .string(error.localizedDescription)]) }
         } else {
             presentationCacheStats = .null
         }
         let discoveryCacheStats: DebugJSONValue
-        if let discovery = resources?.musicSourceDiscoveryCache {
-            discoveryCacheStats = await discovery.debugStats()
+        if let discovery = resources?.music.matcher {
+            do { discoveryCacheStats = try await discovery.debugStats() }
+            catch { discoveryCacheStats = .object(["error": .string(error.localizedDescription)]) }
         } else {
             discoveryCacheStats = .null
         }
-        let homeSnapshotStats = resources?.musicHomeSnapshot.debugStats() ?? .null
+        let homeSnapshotStats: DebugJSONValue
+        do { homeSnapshotStats = try resources?.music.homeSnapshot.debugStats() ?? .null }
+        catch { homeSnapshotStats = .object(["error": .string(error.localizedDescription)]) }
         let songPaletteStats: DebugJSONValue
         if let appearance {
-            songPaletteStats = await appearance.debugPaletteStats()
+            do { songPaletteStats = try await appearance.debugPaletteStats() }
+            catch { songPaletteStats = .object(["error": .string(error.localizedDescription)]) }
         } else {
             songPaletteStats = .null
         }

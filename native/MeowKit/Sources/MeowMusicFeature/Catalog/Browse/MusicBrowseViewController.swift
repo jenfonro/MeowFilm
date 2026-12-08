@@ -4,12 +4,24 @@ import MeowMusicNativeService
 import MeowContracts
 import UIKit
 import Combine
+import MeowDebug
 import MeowUI
 
 @MainActor
 public final class MusicBrowseViewController: MusicPageViewController, UICollectionViewDelegate {
     static let sectionHorizontalInset: CGFloat = 16
-    let model: MusicViewModel
+    let catalog: MusicCatalogService
+    let preferences: MusicPreferencesService
+    let recommendations: MusicRecommendationService
+    let queue: MusicQueueController
+    let playback: MusicPlaybackController
+    let library: MusicLibraryController
+    let resolver: MusicSourceResolver
+    let exclusions: MusicExclusionService
+    let sourceSession: MusicSourceSessionController
+    let songs: MusicSongService
+    let accounts: MusicAccountAccessStore
+    let artworkImages: MusicArtworkImages
     let page: MusicPublicBrowseViewModel?
     weak var router: (any MusicUIRouting)?
     let embedded: Bool
@@ -62,6 +74,7 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
     var observationNeedsRestart = false
     var renderedFilters: [MusicPublicBrowseFilter] = []
     var renderedFilter = ""
+    private var observedAccounts: [MusicAccountPlatform: MusicAccountSnapshot] = [:]
     var automaticPaginationHeld = false
     var moreButton: PageHeaderButton?
     var renderedActionsKey: BrowseActionsKey?
@@ -80,17 +93,33 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
         let selectedFilter: String
     }
 
-    public init(title: String, model: MusicViewModel,
-                request: MusicPublicBrowseRequest, appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding,
-                router: any MusicUIRouting, embedded: Bool = false) {
-        self.model = model; self.router = router; self.embedded = embedded
-        page = model.homeCatalogService.flatMap { catalog in model.queueService.map { MusicPublicBrowseViewModel(service: catalog, queueService: $0, request: request, owner: model) } }
+    public init(title: String, catalog: MusicCatalogService, preferences: MusicPreferencesService,
+                recommendations: MusicRecommendationService, queue: MusicQueueController,
+                playback: MusicPlaybackController, library: MusicLibraryController,
+                resolver: MusicSourceResolver, exclusions: MusicExclusionService,
+                sourceSession: MusicSourceSessionController, songs: MusicSongService,
+                accounts: MusicAccountAccessStore, artworkImages: MusicArtworkImages,
+                request: MusicPublicBrowseRequest, appearance: MusicAppearancePreferencesStore,
+                themeProvider: any PageThemeProviding, router: any MusicUIRouting, embedded: Bool = false) {
+        self.catalog = catalog
+        self.preferences = preferences
+        self.recommendations = recommendations
+        self.queue = queue
+        self.playback = playback
+        self.library = library
+        self.resolver = resolver
+        self.exclusions = exclusions
+        self.sourceSession = sourceSession
+        self.songs = songs
+        self.accounts = accounts
+        self.artworkImages = artworkImages
+        self.router = router
+        self.embedded = embedded
+        page = .init(catalog: catalog, songs: songs, accounts: accounts, preferences: preferences, request: request)
         super.init(appearance: appearance, themeProvider: themeProvider)
         embedsInParentHeader = embedded
         pageTitle = title
     }
-
-    private var cacheSubscriptions: Set<AnyCancellable> = []
 
     public override func viewDidLoad() {
         super.viewDidLoad()
@@ -115,7 +144,7 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
             guard let self else { return }
             guard let page = self.page else { self.collection.refreshControl?.endRefreshing(); return }
             self.automaticPaginationHeld = false
-            self.model.artworkImages.retryFailedVisible()
+            self.artworkImages.retryFailedVisible()
             self.runPageTask { [weak self] in
                 await page.refresh()
                 self?.collection.refreshControl?.endRefreshing()
@@ -147,17 +176,22 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
             collection.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
         if let page {
-            observeDistinct(page.$contentState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
-            observeDistinct(page.$activityState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderState() }
-        observeDistinct(page.$selectionState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderState() }
-        observeDistinct(page.$feedbackState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderState() }
-
-            observeDistinct(page.$selectionState.map(\.previewResetRevision).eraseToAnyPublisher()) {
-                [weak self] _ in self?.resetFMPreviews()
-            }
+            observe(page.$sections.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+            observeDistinct(page.$isLoading.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderState() }
+            observeDistinct(page.$isActing.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderState() }
+            observeDistinct(page.$error.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderState() }
+            observeDistinct(page.$actionError.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderState() }
+            observeDistinct(page.$filters.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderState() }
+            observeDistinct(page.$selectedFilter.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderState() }
+            observeDistinct(page.$previewResetRevision.eraseToAnyPublisher()) { [weak self] _ in self?.resetFMPreviews() }
         }
-        observeDistinct(model.accountChanges) { [weak self] platform in self?.accountChanged(platform.current.platform) }
-        model.cacheClearChanges.sink { [weak self] in self?.cachesCleared() }.store(in: &cacheSubscriptions)
+        observeDistinct(accounts.$snapshots.eraseToAnyPublisher()) { [weak self] values in
+            guard let self else { return }
+            for platform in MusicAccountPlatform.allCases where self.observedAccounts[platform] != values[platform] {
+                self.accountChanged(platform)
+            }
+            self.observedAccounts = values
+        }
         render()
     }
 
@@ -174,8 +208,6 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
         for cell in collection.visibleCells.compactMap({ $0 as? MusicBrowseCell }) { cell.setDisplayVisible(false) }
         observationNeedsRestart = true
         observation?.cancel()
-        previewTasks = [:]
-        previewRequests.removeAll()
         for cell in collection.visibleCells.compactMap({ $0 as? MusicBannerCarouselCell }) { cell.setActive(false) }
         page?.disappear()
         playbackOrigin = nil
@@ -184,7 +216,7 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
     public override func pageDidBecomeVisible() {
         activatePage()
         updateFMArtwork()
-        model.artworkImages.retryFailedVisible()
+        artworkImages.retryFailedVisible()
         updateVisiblePlaybackLoading()
         for cell in collection.visibleCells.compactMap({ $0 as? MusicBannerCarouselCell }) {
             cell.setActive(!tags.isExpanded)
@@ -225,14 +257,6 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
 
     func activatePage() {
         guard isPageActive, let page else { return }
-        if model.isClosed {
-            page.close()
-            observationNeedsRestart = false
-            observation?.cancel()
-            fmPreviews.removeAll(); previewRequests.removeAll()
-            previewTasks = [:]
-            render(); return
-        }
         page.appear()
         page.setDisplayVisible(isPageVisible)
         guard isPageVisible else {
@@ -273,16 +297,18 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
 
     func resetFMPreviews() {
         guard !fmPreviews.isEmpty || !previewRequests.isEmpty || !previewTasks.isEmpty else { return }
-        fmPreviews.removeAll(); previewRequests.removeAll()
+        for task in previewTasks.values { task.cancel() }
+        fmPreviews.removeAll()
+        previewRequests.removeAll()
         previewTasks = [:]
         updateFMArtwork()
-        if isPageActive, isPageVisible, !model.isClosed { loadVisibleFMPreviews() }
+        if isPageActive, isPageVisible { loadVisibleFMPreviews() }
     }
 
     func cachesCleared() {
         guard let page else { resetFMPreviews(); return }
         page.invalidateCachedDiscovery()
-        if isPageActive, isPageVisible, !model.isClosed {
+        if isPageActive, isPageVisible {
             runPageTask { [weak self] in
                 if self?.isPageVisible == true { await page.loadIfNeeded() }
             }
@@ -295,7 +321,7 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
         if platform == .netease { resetFMPreviews() }
         guard let page, page.invalidateAccount(platform) else { return }
         render()
-        if isPageActive, isPageVisible, !model.isClosed {
+        if isPageActive, isPageVisible {
             runPageTask { [weak self] in
                 if self?.isPageVisible == true { await page.loadIfNeeded() }
             }
@@ -361,14 +387,6 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
             collection.layer.removeAnimation(forKey: "music.home.refresh")
         }
         dataSource.applyIfNeeded(update, animatingDifferences: false)
-        if previousSections.count != sections.count ||
-            zip(previousSections, sections).contains(where: { pair in
-                pair.0.id != pair.1.id || pair.0.layout != pair.1.layout ||
-                    MusicBrowseHeader.height(for: pair.0, showsSectionPlayback: showsSectionPlayback) !=
-                    MusicBrowseHeader.height(for: pair.1, showsSectionPlayback: showsSectionPlayback)
-            }) {
-
-        }
         updateVisibleCells(items: changedItems)
         updateVisibleHeaders(sections: changedHeaders)
         renderState()
@@ -488,37 +506,26 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
     }
 
     func loadFMPreview(_ item: MusicPublicBrowseItem, action: MusicHomeAction) {
-        guard isPageActive, isPageVisible, !model.isClosed,
+        guard isPageActive, isPageVisible,
               item.artwork == nil,
               !previewRequests.contains(item.id), previewTasks[item.id] == nil,
-              isCurrentDisplayPreview(item),
-              let provider = model.queueService else { return }
+              isCurrentDisplayPreview(item) else { return }
+        let provider = recommendations
+        let access = accounts.snapshots
+        let request = page?.actionPageID
+        previewRequests.insert(item.id)
         previewTasks[item.id] = Task { [weak self] in
-            defer {
-                if let self {
-                    self.previewTasks[item.id] = nil
-                    self.loadVisibleFMPreview(item.id)
-                }
-            }
             do {
-                guard !Task.isCancelled, self?.isPageVisible == true, self?.isCurrentDisplayPreview(item) == true,
-                      self?.model.isClosed == false else { return }
-                self?.previewRequests.insert(item.id)
                 let value = try await provider.fmPreview(action)
-                guard let self, !Task.isCancelled, self.isPageActive, !self.model.isClosed else { return }
+                guard let self, !Task.isCancelled, self.isPageActive,
+                      self.accounts.snapshots == access, self.page?.actionPageID == request,
+                      self.isCurrentDisplayPreview(item) else { return }
                 self.fmPreviews[item.id] = value
                 self.updateFMArtwork()
-                if let value {
-                    for await _ in value.authorization.revocations() {
-                        guard !Task.isCancelled else { return }
-                        if self.fmPreviews[item.id]?.authorization === value.authorization {
-                            self.fmPreviews[item.id] = nil
-                            if self.isPageActive { self.updateFMArtwork() }
-                        }
-                        break
-                    }
-                }
-            } catch { /* Optional display art never creates a playback error. */ }
+            } catch {
+                DebugRuntime.logError(.musicCatalog, sub: "browse", event: "preview.failed", error: error)
+            }
+            self?.previewTasks[item.id] = nil
         }
     }
 
@@ -546,6 +553,250 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
         MainActor.assumeIsolated {
             observation?.cancel()
             previewTasks = [:]
+        }
+    }
+
+    func showActionErrorIfNeeded() {
+        guard let page, let error = page.actionError, let id = page.actionErrorID else { return }
+        enqueueError(error.message(operation: page.actionOperation, diagnosticID: page.actionDiagnosticID), acknowledged: { [weak page] in
+            page?.dismissActionError(id: id)
+        })
+    }
+
+    func showReadErrorIfNeeded() {
+        let section = sections.first { $0.error != nil }
+        let error = page?.error ?? section?.error
+        guard let error, let page else {
+            clearErrorSource("read")
+            return
+        }
+        let message = error.message(operation: page.errorContext,
+            diagnosticID: page.errorDiagnosticID ?? section.flatMap { page.sectionDiagnosticIDs[$0.id] })
+        let request = page.actionPageID
+        syncErrorSource("read", message: message, retry: { [weak self] in
+            guard let self, page.actionPageID == request else { return }
+            self.runPageTask { await page.retry() }
+        })
+    }
+
+    func configureActions() {
+        guard !embedded, let page else { return }
+        let hasError = page.error != nil || sections.contains(where: { $0.error != nil })
+        let nextTitle: String? = page.request == .discovery(.home) ? nil : page.nextCursor.map { _ in
+            page.usesPageNavigation ? "下一页" : "继续加载"
+        }
+        let key = BrowseActionsKey(
+            pageID: page.actionPageID, request: page.request,
+            hasError: hasError, canSave: page.canSaveCollection,
+            canPrevious: page.canPrevious, nextTitle: nextTitle,
+            filters: page.filters, selectedFilter: page.selectedFilter
+        )
+        if moreButton == nil {
+            moreButton = PageHeaderButton(
+                image: PageIcon.image(.more), accessibilityLabel: "更多",
+                menu: UIMenu(children: [])
+            )
+        }
+        guard let moreButton else { return }
+        if renderedActionsKey == key {
+            pageHeader.setTrailing([moreButton])
+            return
+        }
+        var actions: [UIMenuElement] = [
+            UIAction(title: "刷新", image: UIImage(systemName: "arrow.clockwise")) { [weak self] _ in
+                guard let self, page.actionPageID == key.pageID else { return }
+                self.automaticPaginationHeld = false
+                self.artworkImages.retryFailedVisible()
+                self.runMenuAction(pageID: key.pageID) { await page.refresh() }
+            },
+        ]
+        if hasError {
+            actions.append(UIAction(title: "重试") { [weak self] _ in
+                self?.runMenuAction(pageID: key.pageID) { await page.retry() }
+            })
+        }
+        if page.canSaveCollection {
+            actions.append(UIAction(title: "收藏歌单", image: UIImage(systemName: "star")) {
+                [weak self] _ in
+                guard page.actionPageID == key.pageID else { return }
+                self?.saveCollection()
+            })
+        }
+        if page.canPrevious {
+            actions.append(UIAction(title: "上一页") { [weak self] _ in
+                self?.runMenuAction(pageID: key.pageID) { await page.previous() }
+            })
+        }
+        if let nextTitle {
+            actions.append(UIAction(title: nextTitle) { [weak self] _ in
+                self?.runMenuAction(pageID: key.pageID) { await page.appendNext() }
+            })
+        }
+        if !page.filters.isEmpty {
+            actions.append(UIMenu(title: "筛选", children: page.filters.map { value in
+                UIAction(title: value.title, state: (value.selected || value.id == page.selectedFilter) ? .on : .off) {
+                    [weak self] _ in
+                    self?.runMenuAction(pageID: key.pageID) { await page.selectFilter(value.id) }
+                }
+            }))
+        }
+        moreButton.menu = UIMenu(children: actions)
+        renderedActionsKey = key
+        pageHeader.setTrailing([moreButton])
+    }
+
+    func runMenuAction(pageID: MusicPublicBrowseRequest, _ action: @escaping @MainActor () async -> Void) {
+        guard page?.actionPageID == pageID else { return }
+        runPageTask { [weak self] in
+            guard self?.page?.actionPageID == pageID else { return }
+            await action()
+        }
+    }
+
+    func setStatus(_ text: String?) {
+        guard let text else {
+            statusView.text = nil
+            collection.backgroundView = nil
+            return
+        }
+        statusView.text = text
+        statusView.numberOfLines = 0
+        statusView.textAlignment = .center
+        statusView.textColor = UIColor(theme.muted)
+        collection.backgroundView = statusView
+    }
+
+    func selectChoice(_ id: String, section: MusicPublicBrowseSection) {
+        guard let page else { return }
+        if section.tabs.contains(where: { $0.id == id }) {
+            runPageTask { await page.selectSectionTab(id, sectionID: section.id) }
+        } else {
+            runPageTask { await page.selectSectionFilter(id, sectionID: section.id) }
+        }
+    }
+
+    func play(_ item: MusicPublicBrowseItem, section: MusicPublicBrowseSection,
+              startingAt selected: MusicSong? = nil) {
+        guard let page else { return }
+        let origin = PlaybackOrigin(page: page.actionPageID, section: section.id, item: item, preview: selected?.ref)
+        perform(operation: "播放歌曲") { [weak self] in
+            guard let self else { return }
+            self.playbackOrigin = origin
+            self.updateVisiblePlaybackLoading()
+            defer {
+                if self.playbackOrigin?.id == origin.id {
+                    self.playbackOrigin = nil
+                    self.updateVisiblePlaybackLoading()
+                }
+            }
+            let operation: @MainActor () async throws -> Void = {
+                switch item.content {
+                case .track(let song):
+                    let tracks = section.items.compactMap { item -> MusicSong? in
+                        if case .track(let song) = item.content { return song }
+                        return nil
+                    }
+                    guard let index = tracks.firstIndex(where: { $0.ref == song.ref }) else {
+                        throw MusicServiceError.staleResult
+                    }
+                    if case .detail(let collection) = page.request {
+                        try await self.playCollection(collection, selected: song)
+                    } else {
+                        try await self.queue.playDisplayed(tracks, index: index, title: section.title)
+                    }
+                case .collection(let collection):
+                    try await self.playCollection(collection, selected: selected)
+                case .action(let action):
+                    try await self.queue.playHomeAction(action, title: item.title)
+                case .daily(let platform):
+                    let tracks = try await self.catalog.recommendationTracks(platform: platform, kind: "daily")
+                    try await self.queue.playDisplayed(tracks, index: 0, title: item.title)
+                default: break
+                }
+            }
+            if self.embedded, let presentation = self.router?.primaryPlaybackPresentation {
+                try await self.queue.performPrimaryPlayback(presentation: presentation, operation: operation)
+            } else { try await operation() }
+        }
+    }
+
+    private func playCollection(_ collection: MusicPublicBrowseCollection, selected: MusicSong?) async throws {
+        let access = accounts.snapshots
+        let own = page?.actionPageID
+        let tracks = try await catalog.collectionTracks(collection)
+        guard isPageActive, page?.actionPageID == own, accounts.snapshots == access, !Task.isCancelled else {
+            throw MusicServiceError.staleAccess
+        }
+        let index: Int
+        if let selected {
+            guard let position = tracks.firstIndex(where: {
+                if let sourcePosition = selected.sourcePosition { return $0.sourcePosition == sourcePosition }
+                return $0.songID == selected.songID
+            }) else { throw MusicServiceError.notFound }
+            index = position
+        } else { index = 0 }
+        try await queue.playRemoteSongs(tracks, title: collection.title,
+            reference: collection.kind == .playlist ? .init(platform: collection.platform, remoteID: collection.nativeID, creator: collection.creator) : nil, index: index)
+    }
+
+    func perform(operation: String, kind: MusicRequestTrace.Operation = .playback,
+                         _ action: @escaping @MainActor () async throws -> Void) {
+        guard let page else { return }
+        runPageTask { await page.perform(operation: operation, kind: kind, action) }
+    }
+
+    func saveCollection() {
+        guard let page, let collection = page.networkSaveCollection else { return }
+        let pageID = page.actionPageID
+        presentPageConfirmation(title: "收藏歌单", confirmTitle: "收藏", onConfirm: { [weak self] in
+            guard let self, page.actionPageID == pageID else { return }
+            self.runPageTask {
+                await page.perform(operation: "收藏歌单", kind: .library) {
+                    try await self.library.saveNetworkPlaylist(collection)
+                }
+            }
+        })
+    }
+
+    func showSources(_ track: MusicSong) {
+        guard let page, canPresentPageAlert else { return }
+        let request = page.actionPageID
+        let sources = MusicSourcesViewController(resolver: resolver, exclusions: exclusions,
+            sourceSession: sourceSession, queue: queue, accounts: accounts, tracks: [track],
+            appearance: appearance, themeProvider: themeProvider,
+            originIsCurrent: { [weak page] in page?.actionPageID == request })
+        presentPageSheet(sources)
+    }
+
+    func configureTags(force: Bool = false) {
+        let values = page?.filters ?? []
+        let selected = page?.selectedFilter ?? ""
+        guard force || values != renderedFilters || selected != renderedFilter else { return }
+        renderedFilters = values; renderedFilter = selected
+        tags.configure(filters: values, selectedID: selected, theme: theme) { [weak self] id in
+            guard let self, self.isPageVisible, let page = self.page else { return }
+            self.runPageTask { await page.selectFilter(id) }
+        }
+        updateTagsHeight()
+    }
+
+    func updateTagsHeight() {
+        guard isViewLoaded, tagsHeight != nil else { return }
+        let width = view.bounds.width
+        tagsLayoutWidth = width
+        tags.updateLayout(width: width)
+        let height = tags.preferredHeight(for: width)
+        let collapsed = tags.collapsedHeight
+        let wasExpanded = !tagsBackdrop.isHidden
+        if abs(tagsHeight.constant - height) > 0.5 { tagsHeight.constant = height }
+        if abs(collectionTop.constant - collapsed) > 0.5 { collectionTop.constant = collapsed }
+        tags.isHidden = height == 0
+        tagsBackdrop.isHidden = !tags.isExpanded
+        collection.accessibilityElementsHidden = tags.isExpanded
+        if wasExpanded != tags.isExpanded {
+            for cell in collection.visibleCells.compactMap({ $0 as? MusicBannerCarouselCell }) {
+                cell.setActive(isPageVisible && !tags.isExpanded)
+            }
         }
     }
 

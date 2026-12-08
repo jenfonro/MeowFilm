@@ -1,7 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
 #if os(iOS)
-import MeowMusicPlatform
-import MeowMusicNativeService
-import MeowContracts
 import UIKit
 import MeowUI
 
@@ -22,10 +20,8 @@ struct MusicSearchChartCardViewData: Equatable {
 }
 
 @MainActor
-final class MusicSearchChartRailCell: UITableViewCell, UIScrollViewDelegate {
+final class MusicSearchChartRailCell: UITableViewCell, UIScrollViewDelegate, PageThemeable {
     private static let preferredCardWidth: CGFloat = 244
-
-
 
     private let scroll = UIScrollView()
     private var cards: [String: MusicSearchChartCardView] = [:]
@@ -35,19 +31,24 @@ final class MusicSearchChartRailCell: UITableViewCell, UIScrollViewDelegate {
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
-        backgroundColor = .clear; selectionStyle = .none
+        backgroundColor = .clear
+        selectionStyle = .none
         accessibilityIdentifier = "music.search.charts"
         scroll.accessibilityIdentifier = "music.search.charts.scroll"
-        scroll.showsHorizontalScrollIndicator = false; scroll.showsVerticalScrollIndicator = false
+        scroll.showsHorizontalScrollIndicator = false
+        scroll.showsVerticalScrollIndicator = false
         scroll.isPagingEnabled = false
-        scroll.alwaysBounceVertical = false; scroll.isDirectionalLockEnabled = true
+        scroll.alwaysBounceVertical = false
+        scroll.isDirectionalLockEnabled = true
         scroll.contentInsetAdjustmentBehavior = .never
         scroll.decelerationRate = .fast
-        scroll.clipsToBounds = true; scroll.delegate = self
+        scroll.clipsToBounds = true
+        scroll.delegate = self
         contentView.addSubview(scroll)
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
             (cell: MusicSearchChartRailCell, _: UITraitCollection) in
-            cell.invalidateIntrinsicContentSize(); cell.setNeedsLayout()
+            cell.invalidateIntrinsicContentSize()
+            cell.setNeedsLayout()
         }
     }
 
@@ -56,7 +57,8 @@ final class MusicSearchChartRailCell: UITableViewCell, UIScrollViewDelegate {
 
     func configure(cards: [MusicSearchChartCardViewData], theme: PageTheme,
                    onRow: @escaping (String, String) -> Void, onPlay: @escaping (String) -> Void) {
-        self.onRow = onRow; self.onPlay = onPlay
+        self.onRow = onRow
+        self.onPlay = onPlay
         let retained = Set(cards.map(\.id))
         for id in self.cards.keys.filter({ !retained.contains($0) }) {
             self.cards.removeValue(forKey: id)?.removeFromSuperview()
@@ -77,6 +79,10 @@ final class MusicSearchChartRailCell: UITableViewCell, UIScrollViewDelegate {
         }
         scroll.alwaysBounceHorizontal = cards.count > 1
         setNeedsLayout()
+    }
+
+    func applyTheme(_ theme: PageTheme) {
+        for card in orderedCards { card.applyTheme(theme) }
     }
 
     func height(for width: CGFloat) -> CGFloat {
@@ -141,7 +147,8 @@ final class MusicSearchChartRailCell: UITableViewCell, UIScrollViewDelegate {
 
     override func prepareForReuse() {
         super.prepareForReuse()
-        onRow = nil; onPlay = nil
+        onRow = nil
+        onPlay = nil
     }
 
     private func cardWidth(for width: CGFloat) -> CGFloat {
@@ -152,7 +159,7 @@ final class MusicSearchChartRailCell: UITableViewCell, UIScrollViewDelegate {
 }
 
 @MainActor
-private final class MusicSearchChartCardView: UIView {
+private final class MusicSearchChartCardView: UIView, PageThemeable {
     private static let maximumRows = 20
     private static let waitingRows = 5
     private static let horizontalInset: CGFloat = 12
@@ -185,18 +192,23 @@ private final class MusicSearchChartCardView: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         isOpaque = true
-        layer.cornerRadius = 12; layer.cornerCurve = .continuous
-        layer.borderWidth = 0.5; clipsToBounds = true
-        heading.numberOfLines = 1; heading.lineBreakMode = .byTruncatingTail
+        layer.cornerRadius = 12
+        layer.cornerCurve = .continuous
+        layer.borderWidth = 0.5
+        clipsToBounds = true
+        heading.numberOfLines = 1
+        heading.lineBreakMode = .byTruncatingTail
         heading.accessibilityTraits = .header
         play.titleLabel?.numberOfLines = 1
         play.titleLabel?.lineBreakMode = .byClipping
         playBackground.isUserInteractionEnabled = false
         separator.isUserInteractionEnabled = false
-        empty.text = "暂无榜单歌曲"; empty.numberOfLines = 0
+        empty.text = "暂无榜单歌曲"
+        empty.numberOfLines = 0
         spinner.hidesWhenStopped = true
         for view in [heading, playBackground, play, separator, members] { addSubview(view) }
-        members.addSubview(empty); members.addSubview(spinner)
+        members.addSubview(empty)
+        members.addSubview(spinner)
         play.addAction(UIAction { [weak self] _ in
             guard let self, let data = self.data, data.showsPlayButton,
                   data.state == .loaded, !self.orderedRows.isEmpty else { return }
@@ -212,7 +224,8 @@ private final class MusicSearchChartCardView: UIView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func configure(data: MusicSearchChartCardViewData, theme: PageTheme) {
-        self.data = data; self.theme = theme
+        self.data = data
+        self.theme = theme
         let displayedRows = Array(data.rows.prefix(Self.maximumRows))
         let retained = Set(displayedRows.map(\.id))
         for id in rows.keys.filter({ !retained.contains($0) }) {
@@ -239,13 +252,16 @@ private final class MusicSearchChartCardView: UIView {
             button.isEnabled = data.state == .loaded
             return button
         }
-        heading.text = data.title; heading.textColor = UIColor(theme.ink)
+        heading.text = data.title
+        heading.textColor = UIColor(theme.ink)
         backgroundColor = UIColor(theme.surface).withAlphaComponent(1)
         layer.borderColor = UIColor(theme.border).cgColor
         separator.backgroundColor = UIColor(theme.border)
         playBackground.backgroundColor = UIColor(theme.chip)
-        empty.textColor = UIColor(theme.muted); spinner.color = UIColor(theme.muted)
-        play.isHidden = !data.showsPlayButton; playBackground.isHidden = play.isHidden
+        empty.textColor = UIColor(theme.muted)
+        spinner.color = UIColor(theme.muted)
+        play.isHidden = !data.showsPlayButton
+        playBackground.isHidden = play.isHidden
         play.isEnabled = data.showsPlayButton && data.state == .loaded && !orderedRows.isEmpty
         play.accessibilityLabel = "播放" + data.title
         empty.text = data.rowsAreMusic ? "暂无榜单歌曲" : "暂无热搜关键词"
@@ -265,6 +281,11 @@ private final class MusicSearchChartCardView: UIView {
         spinner.accessibilityLabel = data.title + "加载中"
         updatePlayStyle()
         setNeedsLayout()
+    }
+
+    func applyTheme(_ theme: PageTheme) {
+        guard let data else { return }
+        configure(data: data, theme: theme)
     }
 
     func height(for width: CGFloat) -> CGFloat {
@@ -304,9 +325,7 @@ private final class MusicSearchChartCardView: UIView {
         let membersY = Self.topInset + headerHeight + Self.membersTopGap
         members.frame = CGRect(x: Self.horizontalInset, y: membersY, width: width,
                                height: max(0, bounds.height - membersY - Self.bottomInset))
-        let rankWidth = max(20, orderedRows.map { $0.rankWidth }.max() ?? 0)
         for (index, button) in orderedRows.enumerated() {
-            button.rankColumnWidth = rankWidth
             button.frame = CGRect(x: 0, y: CGFloat(index) * rowHeight, width: width, height: rowHeight)
         }
         empty.frame = members.bounds
@@ -341,10 +360,12 @@ private final class MusicSearchChartCardView: UIView {
             for: .monospacedDigitSystemFont(ofSize: 14, weight: .regular), compatibleWith: traitCollection)
         playFont = UIFontMetrics(forTextStyle: .caption1).scaledFont(
             for: .systemFont(ofSize: 12), compatibleWith: traitCollection)
-        heading.font = titleFont; empty.font = songFont
+        heading.font = titleFont
+        empty.font = songFont
         for button in orderedRows { button.updateFonts(font: songFont, rankFont: rankFont) }
         updatePlayStyle()
-        invalidateIntrinsicContentSize(); setNeedsLayout()
+        invalidateIntrinsicContentSize()
+        setNeedsLayout()
     }
 
     private func updatePlayStyle() {
@@ -358,7 +379,9 @@ private final class MusicSearchChartCardView: UIView {
         configuration.baseForegroundColor = UIColor(theme.ink)
         configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer {
             [font = playFont] incoming in
-            var attributes = incoming; attributes.font = font; return attributes
+            var attributes = incoming
+            attributes.font = font
+            return attributes
         }
         play.configuration = configuration
         play.titleLabel?.numberOfLines = 1
@@ -367,60 +390,54 @@ private final class MusicSearchChartCardView: UIView {
 }
 
 @MainActor
-private final class MusicSearchChartRowButton: UIButton {
+private final class MusicSearchChartRowButton: UIButton, PageThemeable {
     private(set) var id = ""
-    private(set) var rankWidth: CGFloat = 0
     var onSelect: ((String) -> Void)?
-    var rankColumnWidth: CGFloat = 20
-    private let rank = UILabel()
-    private let song = UILabel()
+    private let copy = UIListContentView(configuration: UIListContentConfiguration.cell())
+    private var row: MusicSearchChartRowViewData?
+    private var theme = PageTheme()
+    private var font = UIFont.systemFont(ofSize: 14)
+    private var rankFont = UIFont.monospacedDigitSystemFont(ofSize: 14, weight: .regular)
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        rank.textAlignment = .right
-        rank.isAccessibilityElement = false; song.isAccessibilityElement = false
-        rank.isUserInteractionEnabled = false; song.isUserInteractionEnabled = false
-        song.numberOfLines = 1; song.lineBreakMode = .byTruncatingTail
-        addSubview(rank); addSubview(song)
-        isAccessibilityElement = true; accessibilityTraits = .button
+        copy.isUserInteractionEnabled = false
+        addSubview(copy)
+        copy.pinEdges(to: self)
         addAction(UIAction { [weak self] _ in
             guard let self, self.isEnabled else { return }
             self.onSelect?(self.id)
         }, for: .touchUpInside)
     }
-
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func configure(row: MusicSearchChartRowViewData, chartID: String, isMusic: Bool,
                    font: UIFont, rankFont: UIFont, theme: PageTheme) {
+        self.row = row
         id = row.id
-        rank.text = row.rank.map(String.init); song.text = row.title
-        rank.textColor = UIColor(row.rank.map { $0 <= 3 } == true ? theme.accent : theme.muted)
-        song.textColor = UIColor(theme.ink)
-        rank.accessibilityIdentifier = "music.search.chart.rank.\(chartID).\(row.id)"
-        song.accessibilityIdentifier = "music.search.chart.song.\(chartID).\(row.id)"
         accessibilityIdentifier = "music.search.chart.row.\(chartID).\(row.id)"
         accessibilityLabel = (isMusic ? "播放" : "搜索") + (row.rank.map { "第\($0)名，" } ?? "") + row.title
         updateFonts(font: font, rankFont: rankFont)
+        applyTheme(theme)
     }
-
     func updateFonts(font: UIFont, rankFont: UIFont) {
-        song.font = font; rank.font = rankFont
-        rankWidth = ceil(((rank.text ?? "") as NSString).size(withAttributes: [.font: rankFont]).width)
-        setNeedsLayout()
+        self.font = font
+        self.rankFont = rankFont
+        applyTheme(theme)
     }
-
-    override var isHighlighted: Bool {
-        didSet { alpha = isHighlighted ? 0.65 : 1 }
+    func applyTheme(_ theme: PageTheme) {
+        self.theme = theme
+        guard let row else { return }
+        var content = UIListContentConfiguration.cell()
+        let text = NSMutableAttributedString(string: row.rank.map { "\($0)  " } ?? "", attributes: [
+            .font: rankFont, .foregroundColor: UIColor(row.rank.map { $0 <= 3 } == true ? theme.accent : theme.muted)
+        ])
+        text.append(NSAttributedString(string: row.title, attributes: [.font: font, .foregroundColor: UIColor(theme.ink)]))
+        content.attributedText = text
+        content.directionalLayoutMargins = .zero
+        copy.configuration = content
     }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        let width = min(bounds.width, rankColumnWidth)
-        rank.frame = CGRect(x: 0, y: 0, width: width, height: bounds.height)
-        song.frame = CGRect(x: width + 8, y: 0,
-                            width: max(0, bounds.width - width - 8), height: bounds.height)
-    }
+    override var isHighlighted: Bool { didSet { alpha = isHighlighted ? 0.65 : 1 } }
 }
 #endif

@@ -10,7 +10,18 @@ import MeowUI
 public final class MusicChannelsViewController: MusicPageViewController, UIPageViewControllerDataSource,
     UIPageViewControllerDelegate, PrimaryPageHeaderConfiguring
 {
-    let model: MusicViewModel
+    let catalog: MusicCatalogService
+    let preferences: MusicPreferencesService
+    let recommendations: MusicRecommendationService
+    let queue: MusicQueueController
+    let playback: MusicPlaybackController
+    let library: MusicLibraryController
+    let resolver: MusicSourceResolver
+    let exclusions: MusicExclusionService
+    let sourceSession: MusicSourceSessionController
+    let songs: MusicSongService
+    let accounts: MusicAccountAccessStore
+    let artworkImages: MusicArtworkImages
     weak var router: (any MusicUIRouting)?
     let selection: MusicChannelSelection
     let catalogue: MusicPublicBrowseViewModel?
@@ -36,11 +47,30 @@ public final class MusicChannelsViewController: MusicPageViewController, UIPageV
     private let cataloguePlaceholder = UILabel()
     private let loadingSkeleton = MeowUI.LoadingSkeletonView()
 
-    public init(model: MusicViewModel,
-                appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding, router: any MusicUIRouting) {
-        self.model = model; self.router = router
-        selection = model.channelSelection
-        catalogue = model.homeCatalogService.flatMap { catalog in model.queueService.map { MusicPublicBrowseViewModel(service: catalog, queueService: $0, request: .discovery(.channels)) } }
+    public init(catalog: MusicCatalogService, preferences: MusicPreferencesService,
+                recommendations: MusicRecommendationService, queue: MusicQueueController,
+                playback: MusicPlaybackController, library: MusicLibraryController,
+                resolver: MusicSourceResolver, exclusions: MusicExclusionService,
+                sourceSession: MusicSourceSessionController, songs: MusicSongService,
+                accounts: MusicAccountAccessStore, artworkImages: MusicArtworkImages,
+                selection: MusicChannelSelection, appearance: MusicAppearancePreferencesStore,
+                themeProvider: any PageThemeProviding, router: any MusicUIRouting) {
+        self.catalog = catalog
+        self.preferences = preferences
+        self.recommendations = recommendations
+        self.queue = queue
+        self.playback = playback
+        self.library = library
+        self.resolver = resolver
+        self.exclusions = exclusions
+        self.sourceSession = sourceSession
+        self.songs = songs
+        self.accounts = accounts
+        self.artworkImages = artworkImages
+        self.selection = selection
+        self.router = router
+        catalogue = .init(catalog: catalog, songs: songs, accounts: accounts,
+            preferences: preferences, request: .discovery(.channels))
         super.init(appearance: appearance, themeProvider: themeProvider)
     }
 
@@ -78,12 +108,9 @@ public final class MusicChannelsViewController: MusicPageViewController, UIPageV
         ])
         pager.didMove(toParent: self)
         if let catalogue {
-            observeDistinct(catalogue.$contentState.eraseToAnyPublisher(), whenVisible: true) {
-                [weak self] _ in self?.renderCatalogue()
-            }
-            observeDistinct(catalogue.$activityState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderCatalogueState() }
-            observeDistinct(catalogue.$feedbackState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderCatalogueState() }
-
+            observe(catalogue.$sections.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderCatalogue() }
+            observeDistinct(catalogue.$isLoading.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderCatalogueState() }
+            observeDistinct(catalogue.$error.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderCatalogueState() }
         }
         observeDistinct(selection.$channel.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderSelection() }
     }
@@ -140,11 +167,11 @@ public final class MusicChannelsViewController: MusicPageViewController, UIPageV
     }
 
     public func showPicker() {
-        guard canPresentPageAlert, !model.isClosed else { return }
+        guard canPresentPageAlert, isPageActive else { return }
         let picker = MusicChannelsPickerViewController(channels: channels, selectedID: selection.channel?.identity,
                                                        emptyTitle: pickerEmptyTitle, appearance: appearance, themeProvider: themeProvider) {
             [weak self] channel in
-            guard let self, self.isPageActive, !self.model.isClosed else { return }
+            guard let self, self.isPageActive else { return }
             self.select(channel)
         }
         channelPicker = picker
@@ -175,7 +202,7 @@ public final class MusicChannelsViewController: MusicPageViewController, UIPageV
         if let pending = pendingChannel {
             pendingChannel = nil
             select(pending)
-        } else if completed, !model.isClosed,
+        } else if completed, isPageActive,
            let shown = pager.viewControllers?.first,
            let channel = channels.first(where: { pages[$0.identity] === shown }) {
             selection.selectChannel(channel)
@@ -185,11 +212,6 @@ public final class MusicChannelsViewController: MusicPageViewController, UIPageV
 
     private func activateCatalogue() {
         guard let catalogue, isPageActive else { return }
-        if model.isClosed {
-            catalogue.close()
-            renderCatalogue()
-            return
-        }
         catalogue.appear()
         catalogue.setDisplayVisible(isPageVisible)
         if !observingHome {
@@ -283,7 +305,10 @@ public final class MusicChannelsViewController: MusicPageViewController, UIPageV
         if let existing = pages[channel.identity] { return existing }
         guard let router else { return nil }
         let page = MusicBrowseViewController(
-            title: channel.title, model: model,
+            title: channel.title, catalog: catalog, preferences: preferences,
+            recommendations: recommendations, queue: queue, playback: playback, library: library,
+            resolver: resolver, exclusions: exclusions, sourceSession: sourceSession, songs: songs,
+            accounts: accounts, artworkImages: artworkImages,
             request: .discovery(.channel(channel, tag: "")), appearance: appearance, themeProvider: themeProvider,
             router: router, embedded: true
         )

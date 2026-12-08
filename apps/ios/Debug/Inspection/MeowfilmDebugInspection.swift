@@ -52,7 +52,7 @@ extension MeowfilmDebugNavigator {
 
         var notices: [DebugJSONValue] = []
         if let music = assembly?.music {
-            if let err = music.notices.error {
+            if let err = music.playback.lastError {
                 notices.append(.object([
                     "id": .string("music.error"),
                     "level": .string("error"),

@@ -1,6 +1,5 @@
 #if os(iOS)
 import MeowContracts
-import MeowMusicNativeService
 import MeowMusicPlatform
 import UIKit
 import Combine
@@ -28,7 +27,7 @@ final class MusicPlaybackControlsView: UIView {
     var onFMSettings: (() -> Void)?
     var onSources: (() -> Void)?
     var onCollapse: (() -> Void)?
-    private let content: MusicPlayerContentModel
+    private let presentation: MusicPlayerPresentationController
     private let title = LoopingTextView()
     private(set) lazy var titleSwipe = MusicMiniPlayerTitleSwipeView(title: title)
     private let artist = UILabel(), lyricPreview = UILabel()
@@ -43,6 +42,7 @@ final class MusicPlaybackControlsView: UIView {
     private let compactTrack = CAShapeLayer(), compactProgress = CAShapeLayer()
     private let playOutline = CAShapeLayer()
     private var subscriptions: [AnyCancellable] = []
+    private var queueSongs: [String: MusicSong] = [:]
     private var scrubFence: MusicReferencePlayerFence?
     private var rendering = false
     private var layout: Layout
@@ -53,7 +53,6 @@ final class MusicPlaybackControlsView: UIView {
     private var displayedTheme: PageTheme?
     private struct ModeMenuState: Equatable {
         let fence: MusicReferencePlayerFence
-        let command: ObjectIdentifier?
         let similarID: UUID?
         let recommendationID: UUID?
         let fmID: UUID?
@@ -87,8 +86,8 @@ final class MusicPlaybackControlsView: UIView {
             max(0, artist.font.lineHeight - 18)
     }
 
-    init(content: MusicPlayerContentModel, layout: Layout) {
-        self.content = content
+    init(presentation: MusicPlayerPresentationController, layout: Layout) {
+        self.presentation = presentation
         self.layout = layout
         super.init(frame: .zero)
         for item in [artist, lyricPreview, elapsed, durationLabel, progress,
@@ -146,11 +145,24 @@ final class MusicPlaybackControlsView: UIView {
         collapse.accessibilityIdentifier = "music.miniPlayer.collapse"
         collapse.addAction(UIAction { [weak self] _ in self?.onCollapse?() }, for: .touchUpInside)
         for button in [play, compactPlay] {
-            button.addAction(UIAction { [weak content] _ in content?.togglePlayback() }, for: .touchUpInside)
+            button.addAction(UIAction { [weak self] _ in self?.perform { try await $0.playback.togglePlayback() } }, for: .touchUpInside)
         }
-        previous.addAction(UIAction { [weak content] _ in content?.navigate(.previous) }, for: .touchUpInside)
-        nextButton.addAction(UIAction { [weak content] _ in content?.navigate(.next) }, for: .touchUpInside)
-        favorite.addAction(UIAction { [weak content] _ in content?.toggleFavorite() }, for: .touchUpInside)
+        previous.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.presentation.holdDock()
+            self.presentation.playback.requestPrevious()
+        }, for: .touchUpInside)
+        nextButton.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.presentation.holdDock()
+            self.presentation.playback.requestNext()
+        }, for: .touchUpInside)
+        favorite.addAction(UIAction { [weak self] _ in
+            self?.perform { presentation in
+                guard let song = presentation.metadata.track else { return }
+                try await presentation.library.toggleFavorite(song)
+            }
+        }, for: .touchUpInside)
         for button in [queue, compactQueue] {
             button.addAction(UIAction { [weak self] _ in self?.onPresent?(.queue) }, for: .touchUpInside)
         }
@@ -158,25 +170,40 @@ final class MusicPlaybackControlsView: UIView {
         quality.showsMenuAsPrimaryAction = true
         progress.addAction(UIAction { [weak self] _ in
             guard let self else { return }
-            self.content.holdDock()
-            self.scrubFence = self.content.fence
+            self.presentation.holdDock()
+            self.scrubFence = self.presentation.fence
         }, for: .touchDown)
         progress.addAction(UIAction { [weak self] _ in
-            guard let self, self.scrubFence?.admits(self.content.fence, permitted: self.rendering) == true else { return }
+            guard let self, self.scrubFence?.admits(self.presentation.fence, permitted: self.rendering) == true else { return }
             self.elapsed.text = MusicMiniPlayerText.time(Double(self.progress.value))
         }, for: .valueChanged)
         progress.addAction(UIAction { [weak self] _ in self?.finishSeek() }, for: [.touchUpInside, .touchUpOutside])
         progress.addAction(UIAction { [weak self] _ in self?.cancelSeek() }, for: .touchCancel)
         subscriptions = [
-            content.playbackChanges.sink { [weak self] in self?.updatePlayback() },
-            content.queueChanges.sink { [weak self] in self?.updateMode() },
-            content.metadataChanges.sink { [weak self] in self?.updateMetadata() },
-            content.favoriteChanges.sink { [weak self] in self?.updateFavorite() },
-            content.appearanceChanges.sink { [weak self] in self?.applyTheme() },
-            content.clockChanges.sink { [weak self] in
+            presentation.playback.$phase.receive(on: RunLoop.main).sink { [weak self] _ in self?.updatePlayback() },
+            presentation.queue.$queueState.receive(on: RunLoop.main).sink { [weak self] _ in
+                self?.readQueueSongs()
+                self?.updatePlayback()
+            },
+            presentation.queue.$preferences.receive(on: RunLoop.main).sink { [weak self] _ in self?.updatePlayback() },
+            presentation.queue.$similarMode.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateMode() },
+            presentation.queue.$queueRecommendations.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateMode() },
+            presentation.queue.$fmPlayback.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateMode() },
+            presentation.playback.$isNavigating.receive(on: RunLoop.main).sink { [weak self] _ in self?.updatePlayback() },
+            presentation.sourceSession.$isResolving.receive(on: RunLoop.main).sink { [weak self] _ in self?.updatePlayback() },
+            presentation.playback.$activeAttemptID.receive(on: RunLoop.main).sink { [weak self] _ in self?.updatePlayback() },
+            presentation.metadata.$track.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateMetadata() },
+            presentation.metadata.$lyricLines.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateClock() },
+            presentation.metadata.$chorus.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateClock() },
+            presentation.library.$favoriteSongIDs.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateFavorite() },
+            presentation.appearance.$effectivePalette.receive(on: RunLoop.main).sink { [weak self] _ in self?.applyTheme() },
+            presentation.playback.clock.$buffers.receive(on: RunLoop.main).sink { [weak self] _ in
                 if self?.rendering == true { self?.updateClock() }
             },
-            content.positionSamples.sink { [weak self] _ in
+            presentation.playback.clock.$duration.receive(on: RunLoop.main).sink { [weak self] _ in
+                if self?.rendering == true { self?.updateClock() }
+            },
+            presentation.playback.clock.$position.receive(on: RunLoop.main).sink { [weak self] _ in
                 if self?.rendering == true { self?.updateClock() }
             }
         ]
@@ -188,7 +215,7 @@ final class MusicPlaybackControlsView: UIView {
     }
 
     private var currentTheme: PageTheme {
-        content.controlTheme(dark: traitCollection.userInterfaceStyle == .dark)
+        presentation.controlTheme(dark: traitCollection.userInterfaceStyle == .dark)
     }
 
     @available(*, unavailable)
@@ -229,6 +256,7 @@ final class MusicPlaybackControlsView: UIView {
     func setRendering(_ rendering: Bool) {
         guard self.rendering != rendering else { return }
         self.rendering = rendering
+        if rendering { readQueueSongs() }
         if !rendering {
             cancelSeek()
             mode.contextMenuInteraction?.dismissMenu()
@@ -240,14 +268,15 @@ final class MusicPlaybackControlsView: UIView {
 
     func beginTitleSwipe(previous: MusicQueueEntry?, next: MusicQueueEntry?) {
         configureTitle(suspending: true)
-        titleSwipe.begin(current: swipeText(content.model.displayTrack),
-                         previous: previous.map { swipeText($0.track) },
-                         next: next.map { swipeText($0.track) } ??
-                            (content.model.canNext ? swipeText(nil, fallback: "下一首") : nil))
+        titleSwipe.begin(current: swipeText(presentation.metadata.track),
+                         previous: previous.map { swipeText(song(for: $0)) },
+                         next: next.map { swipeText(song(for: $0)) } ??
+                            (presentation.playback.canNext ? swipeText(nil, fallback: "下一首") : nil))
     }
 
     func updateIncomingTitle(_ entry: MusicQueueEntry, direction: MusicDirection) {
-        titleSwipe.updateIncoming(swipeText(entry.track), direction: direction)
+        readQueueSongs()
+        titleSwipe.updateIncoming(swipeText(song(for: entry)), direction: direction)
     }
 
     func endTitleSwipe() {
@@ -357,9 +386,9 @@ final class MusicPlaybackControlsView: UIView {
     }
 
     private func updatePlayback() {
-        let open = !content.model.isClosed
-        if scrubFence?.admits(content.fence, permitted: open) == false { cancelSeek() }
-        let playing = content.model.phase == .playing
+        let open = !presentation.playback.isClosed
+        if scrubFence?.admits(presentation.fence, permitted: open) == false { cancelSeek() }
+        let playing = presentation.playback.phase == .playing
         let playKind: PageIcon.Kind = layout == .full
             ? (playing ? .playerPause : .playerPlay) : (playing ? .pause : .play)
         play.setImage(PageIcon.image(playKind, size: layout == .full ? 34 : 28),
@@ -367,72 +396,68 @@ final class MusicPlaybackControlsView: UIView {
         compactPlay.setImage(PageIcon.image(playing ? .pause : .play, size: 18), for: .normal)
         play.isEnabled = open
         compactPlay.isEnabled = open
-        previous.isEnabled = content.model.canPrevious
-        nextButton.isEnabled = content.model.canNext
+        previous.isEnabled = presentation.playback.canPrevious
+        nextButton.isEnabled = presentation.playback.canNext
         queue.isEnabled = open
         compactQueue.isEnabled = open
-        progress.isEnabled = open && content.model.activeNativeAttemptID != nil
-        quality.isEnabled = open && content.model.current != nil
+        progress.isEnabled = open && presentation.playback.activeNativeAttemptID != nil
+        quality.isEnabled = open && presentation.queue.current != nil
         updateMode()
-        let model = content.model
-        let hasPlayback = model.activeResourceID != nil || model.isResolving
-        let qualityName = model.isResolving ? "匹配中" : model.activeAudioDelivery.map {
-            MusicSourceQualityPolicy.group($0.quality) == "spatial" ? "空间" : MusicQualityLabel.name($0.quality)
+        let playback = presentation.playback
+        let sourceSession = presentation.sourceSession
+        let hasPlayback = playback.activeResourceID != nil || sourceSession.isResolving
+        let qualityName = sourceSession.isResolving ? "匹配中" : playback.activeAudioDelivery.map {
+            MusicQualityPolicy.group($0.quality) == "spatial" ? "空间" : MusicQualityLabel.name($0.quality)
         } ?? "音质未知"
         let showQuality = layout == .full && hasPlayback
         quality.setTitle(qualityName, for: .normal)
         quality.alpha = showQuality ? 1 : 0
         quality.accessibilityElementsHidden = !showQuality
         quality.isUserInteractionEnabled = showQuality
-        let occurrence = model.current?.id
-        let enabled = MusicSourceQualityPolicy.ordered(model.state, automatic: false)
-        let qualityState = QualityMenuState(
-            occurrence: occurrence,
-            activeQuality: model.activeAudioDelivery?.quality,
-            enabledQualities: enabled
-        )
+        let occurrence = presentation.queue.current?.id
+        let enabled = MusicQualityPolicy.ordered(presentation.queue.preferences, automatic: false)
+        let qualityState = QualityMenuState(occurrence: occurrence,
+            activeQuality: playback.activeAudioDelivery?.quality, enabledQualities: enabled)
         if layout == .full, displayedQualityMenu != qualityState {
             displayedQualityMenu = qualityState
             func action(_ value: String) -> UIAction {
-                UIAction(title: MusicQualityLabel.name(value), state: model.activeAudioDelivery?.quality == value ? .on : .off) { [weak model] _ in
-                    Task {
-                        guard let model, !model.isClosed, model.current?.id == occurrence else { return }
-                        await model.switchQuality(value)
+                UIAction(title: MusicQualityLabel.name(value),
+                         state: playback.activeAudioDelivery?.quality == value ? .on : .off) { [weak self] _ in
+                    self?.perform { presentation in
+                        guard presentation.queue.current?.id == occurrence else { return }
+                        try await presentation.sourceSession.switchQuality(value)
                     }
                 }
             }
-            let spatial = enabled.filter { MusicSourceQualityPolicy.group($0) == "spatial" }
+            let spatial = enabled.filter { MusicQualityPolicy.group($0) == "spatial" }
             var children: [UIMenuElement] = [
                 UIAction(title: "查看更多", image: UIImage(systemName: "list.bullet")) { [weak self] _ in self?.onSources?() },
                 UIMenu(options: .displayInline, children: enabled.filter {
-                    MusicSourceQualityPolicy.group($0) != "spatial"
-                }.map(action)),
+                    MusicQualityPolicy.group($0) != "spatial"
+                }.map(action))
             ]
-            if !spatial.isEmpty {
-                children.append(UIMenu(title: "空间", children: spatial.map(action)))
-            }
+            if !spatial.isEmpty { children.append(UIMenu(title: "空间", children: spatial.map(action))) }
             quality.menu = UIMenu(children: children)
         }
-        quality.accessibilityValue = content.model.activeAudioIsCached.map { $0 ? "本机缓存" : "网络音源" } ?? "未选择音源"
+        quality.accessibilityValue = playback.candidate.map { $0.isCachedAudio ? "本机缓存" : "网络音源" } ?? "未选择音源"
         updateFavorite()
         updateClock()
     }
 
     private var modeMenuState: ModeMenuState {
-        let model = content.model, similar = model.similarMode, recommendations = model.queueRecommendations
-        let radio = model.fmPlayback
-        return ModeMenuState(fence: content.fence, command: model.recommendations.recommendationIntent.map(ObjectIdentifier.init),
-            similarID: similar?.id, recommendationID: recommendations?.id, fmID: radio?.id,
-            presentation: .init(mode: model.state.mode, similar: similar, recommendations: recommendations, fm: radio),
-            source: model.playbackSourceTitle,
-            activeSource: model.isFMActive || radio != nil || similar?.active == true || recommendations?.active == true,
+        let queue = self.presentation.queue, similar = self.presentation.queue.similarMode, recommendations = self.presentation.queue.queueRecommendations
+        let radio = queue.fmPlayback
+        return ModeMenuState(fence: presentation.fence, similarID: similar?.id, recommendationID: recommendations?.id, fmID: radio?.id,
+            presentation: .init(mode: queue.preferences.mode, similar: similar, recommendations: recommendations, fm: radio),
+            source: queue.playbackSourceTitle,
+            activeSource: queue.isFMActive || radio != nil || similar?.active == true || recommendations?.active == true,
             heartbeat: similar?.active == true && similar?.provider == .heartbeat,
-            canHeartbeat: model.canEnterSimilarMode, canRecommend: model.canEnterSongRecommendations,
+            canHeartbeat: queue.canEnterSimilarMode, canRecommend: queue.canEnterSongRecommendations,
             canReturn: similar?.canRestoreQueue == true,
             loading: radio?.loading == true || similar?.status == .loading || recommendations?.status == .loading,
             canRetry: similar?.canRetry == true || recommendations?.canRetry == true,
             errorID: similar?.errorID ?? recommendations?.errorID ?? radio?.errorID,
-            available: !model.isClosed && model.current != nil && !model.isChangingSimilarMode && !model.isChangingQueueRecommendations)
+            available: !self.presentation.playback.isClosed && queue.current != nil && !queue.isChangingSimilarMode && !queue.isChangingQueueRecommendations)
     }
 
     private func updateMode() {
@@ -458,38 +483,44 @@ final class MusicPlaybackControlsView: UIView {
         mode.accessibilityValue = presentation.title
         mode.isEnabled = state.available
         mode.showsMenuAsPrimaryAction = true
-        let model = content.model, similar = model.similarMode, recommendations = model.queueRecommendations
-        let radio = model.fmPlayback
+        let queue = self.presentation.queue, similar = self.presentation.queue.similarMode, recommendations = self.presentation.queue.queueRecommendations
+        let radio = queue.fmPlayback
         var actions: [UIMenuElement] = []
         if state.canReturn {
             actions.append(UIAction(title: state.heartbeat ? "退出心动模式" : "退出推荐模式",
                                     image: UIImage(systemName: "arrow.uturn.backward")) { [weak self] _ in
                 guard let self, self.admitsModeAction(state) else { return }
-                self.content.returnFromRecommendations(snapshot: similar?.id, expected: state.fence)
+                self.perform { try await $0.queue.exitSimilarMode() }
             })
         }
         if let special = presentation.special {
             actions.append(UIAction(title: special.title, image: specialImage(special),
                                     state: presentation.continuing ? .on : .off) { [weak self] _ in
                 guard let self, self.admitsModeAction(state) else { return }
-                if let radio { self.content.setFMContinue(true, session: radio.id, expected: state.fence) }
+                if let radio { self.perform { try await $0.queue.setContinue(true, sessionID: radio.id) } }
                 else if let similar, similar.active {
-                    self.content.setSimilarContinue(true, snapshot: similar.id, expected: state.fence)
+                    self.perform { try await $0.queue.setContinue(true, sessionID: similar.id) }
                 } else if let recommendations {
-                    self.content.setQueueRecommendationContinue(true, snapshot: recommendations.id, expected: state.fence)
+                    self.perform { try await $0.queue.setContinue(true, sessionID: recommendations.id) }
                 }
             })
         } else if !state.activeSource && !state.canRetry && !state.loading {
             if state.canRecommend {
                 actions.append(UIAction(title: "推荐模式", image: specialImage(.recommendations)) { [weak self] _ in
                     guard let self, self.admitsModeAction(state) else { return }
-                    self.content.startSongRecommendations(expected: state.fence)
+                    self.perform { presentation in
+                        guard let occurrence = state.fence.occurrence else { return }
+                        try await presentation.queue.startSongRecommendations(occurrenceID: occurrence, expectedRevision: state.fence.queueRevision)
+                    }
                 })
             }
             if state.canHeartbeat {
                 actions.append(UIAction(title: "心动模式", image: specialImage(.heartbeat)) { [weak self] _ in
                     guard let self, self.admitsModeAction(state) else { return }
-                    self.content.startCurrentHeartbeat(expected: state.fence)
+                    self.perform { presentation in
+                        guard let occurrence = state.fence.occurrence else { return }
+                        try await presentation.queue.startCurrentHeartbeat(occurrenceID: occurrence, expectedRevision: state.fence.queueRevision)
+                    }
                 })
             }
         }
@@ -498,7 +529,7 @@ final class MusicPlaybackControlsView: UIView {
             UIAction(title: choice.title, image: MusicPlaybackModeIcon.image(icon),
                      state: !presentation.continuing && presentation.mode == choice ? .on : .off) { [weak self] _ in
                 guard let self, self.admitsModeAction(state) else { return }
-                self.content.setMode(choice, expected: state.fence)
+                self.perform { try await $0.queue.setMode(choice) }
             }
         }
         mode.menu = UIMenu(children: actions)
@@ -509,7 +540,7 @@ final class MusicPlaybackControlsView: UIView {
     }
 
     private func updateFavorite() {
-        let liked = content.model.current.map { content.favorites.isFavorite($0.track) } ?? false
+        let liked = presentation.metadata.track.map(presentation.library.isFavorite) ?? false
         favorite.setImage(PageIcon.image(.heart, filled: liked, size: layout == .full ? 23 : 26), for: .normal)
         if layout == .full {
             favorite.tintColor = liked
@@ -517,19 +548,19 @@ final class MusicPlaybackControlsView: UIView {
                 : UIColor(currentTheme.muted)
         }
         favorite.accessibilityValue = liked ? "已收藏" : "未收藏"
-        favorite.isEnabled = !content.model.isClosed && content.model.current != nil &&
-            content.favorites.loaded && !content.favorites.loading && !content.favorites.busy
+        favorite.isEnabled = !presentation.playback.isClosed && presentation.queue.current != nil &&
+            !presentation.library.isLoading && !presentation.library.isChangingLibrary
     }
 
     private func updateMetadata() {
         configureTitle()
-        artist.text = content.model.displayTrack?.artist ?? ""
+        artist.text = presentation.metadata.track?.artistText ?? ""
         updateClock()
     }
 
     private func configureTitle(suspending: Bool = false) {
         guard layout == .full || !titleSwipe.isSwiping else { return }
-        let track = content.model.displayTrack
+        let track = presentation.metadata.track
         let text = layout == .compact ? MusicMiniPlayerText.compactTitle(track) : track?.title ?? "暂无播放"
         let theme = currentTheme
         let colorRanges = layout == .compact ? compactTitleColors(track, text: text) : []
@@ -541,9 +572,9 @@ final class MusicPlaybackControlsView: UIView {
                         gap: layout == .full ? 40 : 28, pointsPerSecond: 24, minimumDuration: 0)
     }
 
-    private func compactTitleColors(_ track: MusicRemoteTrack?, text: String) -> [(NSRange, UIColor)] {
+    private func compactTitleColors(_ track: MusicSong?, text: String) -> [(NSRange, UIColor)] {
         if let track {
-            let artist = track.artist.trimmingCharacters(in: .whitespacesAndNewlines)
+            let artist = track.artistText.trimmingCharacters(in: .whitespacesAndNewlines)
             let suffix = " - " + artist
             if !artist.isEmpty, artist != "未知", artist != "未知歌手", text.hasSuffix(suffix) {
                 let length = (suffix as NSString).length
@@ -554,7 +585,7 @@ final class MusicPlaybackControlsView: UIView {
         return []
     }
 
-    private func swipeText(_ track: MusicRemoteTrack?, fallback: String = "暂无播放") -> NSAttributedString {
+    private func swipeText(_ track: MusicSong?, fallback: String = "暂无播放") -> NSAttributedString {
         let text = track.map { MusicMiniPlayerText.compactTitle($0) } ?? fallback
         let result = NSMutableAttributedString(string: text, attributes: [
             .font: compactTitleFont, .foregroundColor: UIColor(currentTheme.ink)
@@ -640,7 +671,7 @@ final class MusicPlaybackControlsView: UIView {
     }
 
     private func updateClock() {
-        let clock = content.clock
+        let clock = presentation.playback.clock
         if layout == .compact {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -659,18 +690,42 @@ final class MusicPlaybackControlsView: UIView {
         let duration = MusicMiniPlayerText.time(clock.duration)
         if durationLabel.text != duration { durationLabel.text = duration }
         if progress.buffers != clock.buffers { progress.buffers = clock.buffers }
-        if progress.chorus != clock.chorus { progress.chorus = clock.chorus }
+        let chorus = presentation.metadata.chorus.map { $0.start / max(1, clock.duration ?? 1) }
+        if progress.chorus != chorus { progress.chorus = chorus }
         if layout == .card {
-            let text = content.model.currentLyricIndex.flatMap {
-                content.model.lyricLines.indices.contains($0) ? content.model.lyricLines[$0].text : nil
+            let text = presentation.metadata.currentLyricIndex.flatMap {
+                presentation.metadata.lyricLines.indices.contains($0) ? presentation.metadata.lyricLines[$0].text : nil
             } ?? ""
             if lyricPreview.text != text { lyricPreview.text = text }
         }
     }
 
+    private func perform(_ operation: @escaping @MainActor (MusicPlayerPresentationController) async throws -> Void) {
+        let expected = presentation.fence
+        presentation.holdDock()
+        Task { [weak self] in
+            guard let self, expected.admits(self.presentation.fence, permitted: self.rendering) else { return }
+            do { try await operation(self.presentation) }
+            catch { self.presentation.playback.report(error) }
+        }
+    }
+
+    private func readQueueSongs() {
+        let queue = presentation.queue
+        let entries = [queue.current, queue.recordPreview(.previous), queue.recordPreview(.next)].compactMap { $0 }
+        do {
+            queueSongs = try Dictionary(entries.map { ($0.id, try queue.song(for: $0)) },
+                                        uniquingKeysWith: { first, _ in first })
+        } catch { presentation.playback.report(error) }
+    }
+
+    private func song(for entry: MusicQueueEntry) -> MusicSong? { queueSongs[entry.id] }
+
     private func cancelSeek() { scrubFence = nil; updateClock() }
     private func finishSeek() {
-        if let scrubFence { _ = content.seek(to: Double(progress.value), expected: scrubFence) }
+        if let scrubFence, scrubFence.admits(presentation.fence, permitted: rendering) {
+            _ = presentation.playback.seek(to: Double(progress.value))
+        }
         cancelSeek()
     }
 }

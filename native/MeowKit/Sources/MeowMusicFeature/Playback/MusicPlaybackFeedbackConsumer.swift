@@ -3,23 +3,24 @@ import MeowContracts
 import MeowMusicNativeService
 import MeowMusicPlatform
 import Foundation
+import Combine
 import MeowPlayback
+import MeowDebug
 
-/// One consumer per music ViewModel. Coalesces steady-state `.progress` samples to
+/// One consumer per playback controller. Coalesces steady-state `.progress` samples to
 /// 1-second cadence while delivering all discrete state edges and discontinuities immediately.
 @MainActor
-public final class MusicPlaybackFeedbackConsumer {
+public final class MusicPlaybackFeedbackConsumer: ObservableObject {
     private static let steadyProgressInterval: TimeInterval = 1.0
 
-    private let service: MusicQueueService?
+    private let service: MusicFeedbackService
     private var tail: Task<Void, Never>?
     private var nativeID: UUID?, attemptID: String?
-    private var draining: [String: String] = [:]
     private var sequence: UInt64 = 0
-    private var played = false, broken = false, submitted = false
+    private var played = false, broken = false
     private var lastProgressSubmittedAt: TimeInterval?
 
-    public init(service: MusicQueueService?) {
+    public init(service: MusicFeedbackService) {
         self.service = service
     }
 
@@ -34,7 +35,7 @@ public final class MusicPlaybackFeedbackConsumer {
     public func consume(_ event: PlaybackEvent, candidate: MusicPlaybackCandidate, automatic: Bool? = nil,
                         continuing: Bool = false, endingReason: MusicPlaybackFeedbackReport.Reason? = nil,
                         after admission: Task<Void, Never>? = nil) -> Task<Void, Never>? {
-        guard let service, event.attempt.owner == "music", event.snapshot.owner == "music",
+        guard event.attempt.owner == "music", event.snapshot.owner == "music",
               event.attempt.resourceID == candidate.resourceId,
               event.snapshot.resourceID == candidate.resourceId else { return nil }
         if nativeID != event.attempt.id {
@@ -78,61 +79,39 @@ public final class MusicPlaybackFeedbackConsumer {
             await previous?.value
             await admission?.value
             guard let self else { return }
-            guard own == self.attemptID || self.draining[own] != nil, !Task.isCancelled else { return }
-            if own == self.attemptID { self.submitted = true }
-            await service.consumePlaybackFeedback(sample)
+            guard own == self.attemptID, !Task.isCancelled else { return }
+            do { try await service.consumePlaybackFeedback(sample) }
+            catch { DebugRuntime.logError(.musicPlayback, sub: "feedback", event: "consume.failed", error: error) }
         }
         return tail
     }
 
     public func invalidate(rejecting: Bool = false, reason: MusicPlaybackFeedbackReport.Reason = .interrupt) {
-        let retired = rejecting ? Array(draining.values) : []
-        if rejecting { draining.removeAll() }
-        let previous = tail, old = attemptID
-        if old != nil || rejecting { previous?.cancel() }
-        nativeID = nil; attemptID = nil; sequence = 0; played = false; broken = true; submitted = false
+        let previous = tail, retiredAttempt = attemptID
+        nativeID = nil
+        attemptID = nil
+        sequence = 0
+        played = false
+        broken = true
         lastProgressSubmittedAt = nil
-        if let service, old != nil || !retired.isEmpty {
-            let own = attemptID
-            tail = Task {
-                for id in Set(retired) { await service.rejectPlaybackFeedback(attemptID: id) }
-                if rejecting {
-                    if let old { await service.rejectPlaybackFeedback(attemptID: old) }
-                } else {
-                    await previous?.value
-                    guard own == self.attemptID, !Task.isCancelled, let old else { return }
-                    await service.finishPlaybackFeedback(attemptID: old, reason: reason)
-                }
+        if rejecting { previous?.cancel() }
+        tail = Task { [service] in
+            if rejecting {
+                await service.rejectPlaybackFeedback(attemptID: retiredAttempt)
+            } else {
+                await previous?.value
+                do { try await service.finishCurrent(reason: reason) }
+                catch { DebugRuntime.logError(.musicPlayback, sub: "feedback", event: "finish.failed", error: error) }
             }
         }
     }
 
-    func retire(reason: MusicPlaybackFeedbackReport.Reason) {
-        guard submitted else { invalidate(reason: reason); return }
-        guard let old = attemptID, let service else { return }
-        let previous = tail, own = old
-        draining[own] = old
-        nativeID = nil; attemptID = nil; sequence = 0; played = false; broken = true; submitted = false
-        lastProgressSubmittedAt = nil
-        tail = Task { [weak self] in
-            await previous?.value
-            guard let self else { return }
-            defer { self.draining.removeValue(forKey: own) }
-            guard self.draining[own] != nil, !Task.isCancelled else { return }
-            await service.finishPlaybackFeedback(attemptID: old, reason: reason)
-        }
-    }
-
-    func flushRetirements() async {
-        if !draining.isEmpty { await tail?.value }
-    }
-
-    public func finish(reason: MusicPlaybackFeedbackReport.Reason) async {
-        let old = attemptID, own = attemptID
+    public func finish(reason: MusicPlaybackFeedbackReport.Reason) async throws {
         await tail?.value
-        guard own == attemptID, !Task.isCancelled else { return }
-        if let old { await service?.finishPlaybackFeedback(attemptID: old, reason: reason) }
+        try await service.finishCurrent(reason: reason)
     }
 
-    public func flush() async { await tail?.value }
+    public func flush() async throws {
+        await tail?.value
+    }
 }

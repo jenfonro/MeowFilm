@@ -60,9 +60,9 @@ App 总设置与音乐／影视／小说全部设置页共用 `MeowUI/Settings/`
 | `MeowPlaybackVideo` | 显式注入共享协调器的视频解码／原生视图输出、候选内核选择与有界能力回退 | Contracts、Debug、Playback、KSPlayer、MeowAetherKernel |
 | `MeowUI` | 纯 UIKit 中性主题、窗口渐变、页面生命周期、自绘页头、导航栈与转场、统一设置底座、三层弹层、搜索页与图片加载基建 | Contracts、Debug |
 | `MeowRuntime` | runtime.http.v1 客户端、精确 JSON 值、事件观察／取消／关闭与单次内嵌启动机制；启动 fd 自 `node_start` 起由 Node 独占，其 `Socket` 销毁时关闭，Swift 不二次关闭 | Debug、JSON、Storage |
-| `MeowMusicPlatform` | 音乐领域公开模型／错误契约、网易／QQ／酷狗协议、账号会话／内容／传输／反馈协调器、HTTP 与文件缓存 | Contracts、Debug、JSON、Storage、Runtime |
-| `MeowMusicNativeService` | SQLite 强类型音乐持久化（`Persistence/{Core,Songs,Library,Queue,History,Discovery,Home}`）、队列、搜索、推荐、歌词、缓存编排及音乐脚本薄适配 | Contracts、Debug、JSON、Platform、Runtime、Storage |
-| `MeowMusicFeature` | 音乐界面、交互、按领域切片的视图状态、音乐外观与 `SearchHistory*`；显式消费独立音乐服务，`MusicUIRouting` 解耦 App 导航 | Contracts、Debug、Storage、Playback、UI、Platform、NativeService |
+| `MeowMusicPlatform` | 唯一歌曲与领域值契约、平台客户端与目录解码、账号会话／交换、HTTP 与文件缓存 | Contracts、Debug、JSON、Storage、Runtime |
+| `MeowMusicNativeService` | `MusicNativeApplication` 装配按表直写的 Songs、Preferences、Library、Sync、Queue、History、Search 与 Catalog 服务／Store，以及 Recommendations、Playback、Feedback、Lyrics、Scripting | Contracts、Debug、JSON、Platform、Runtime、Storage |
+| `MeowMusicFeature` | `MusicFeature` 生命周期、曲库／队列／来源会话／播放／元数据窄控制器、UIKit 界面、音乐外观与 `SearchHistory*`；显式消费独立音乐服务，`MusicUIRouting` 解耦 App 导航 | Contracts、Debug、Storage、Playback、UI、Platform、NativeService |
 | `MeowFilmFeature` | 影视页面、播放器偏好、规则／搜索 RPC 消费者及来源 owner，见[影视能力](film.md)与[设置](film-settings.md) | Contracts、Debug、Playback、UI、Storage、Runtime |
 | `MeowNovelFeature` | 小说发现、搜索、书架／历史、CoreText 原生阅读器、书源与净化管理，见[小说](novel.md) | Contracts、Debug、UI、Storage、Runtime |
 | `native/KSPlayer` | 锁定 Core-only `KSPlayer` 主视频内核：静态 FFmpeg 8.1.2（含 `libavfilter`）、VideoToolbox、`MetalPlayView`、内置 `AssParse`+`PGS` 字幕与轨道／章节 | 锁定静态 FFmpeg 8.1.2 与 Apple 系统媒体框架，无业务或系统媒体会话 owner |
@@ -72,7 +72,7 @@ App 总设置与音乐／影视／小说全部设置页共用 `MeowUI/Settings/`
 
 共享模块不依赖音乐模块。业务差异通过显式参数、契约或注入实现表达；模块边界由 `scripts/ios/check-source-scope.py` 检查。源码按 target 的实际输入和工程成员核对，未使用的 App 职责目录不必存在或非空，整个 target 仍须有有效源码。系统模块按 SwiftPM 声明类型、接口成员和实际 import 核对依赖；`CSQLite` 保留 SDK sqlite3 头及链接要求，不限制系统模块名称、消费者或接口文件的完整文本形状。
 
-`MeowUI` 的图片加载器只消费 `MeowContracts.ArtworkByteCaching`，不依赖 `MeowStorage`；装配根注入 `MeowStorage.SQLiteArtworkByteCache`。搜索历史的状态与仓储归 `MeowMusicFeature.SearchHistoryStore`／`SearchHistoryRepository`。`MeowMusicPlatform` 内的 `MusicAccountSessionService`、`MusicAccountContentPort`、`MusicAccountTransferService` 与 `MusicPlaybackFeedbackDispatcher` 分别拥有账号会话、受授权内容访问、账号交换与反馈派发；该模块不依赖 `MeowAudio` 或 `MeowUI`。音频缓存只消费 `MeowContracts.AudioFileValidating`，装配根注入 `MeowAudio.AudioFileValidator`，平台层不接触解码器实现。
+`MeowUI` 的图片加载器只消费 `MeowContracts.ArtworkByteCaching`，不依赖 `MeowStorage`；装配根注入 `MeowStorage.SQLiteArtworkByteCache`。搜索历史的状态与仓储归 `MeowMusicFeature.SearchHistoryStore`／`SearchHistoryRepository`。`MeowMusicPlatform` 内的 `MusicAccountSessionService` 与 `MusicAccountTransferService` 分别拥有账号授权会话和账号交换；反馈归原生业务层 `MusicFeedbackService`。该模块不依赖 `MeowAudio` 或 `MeowUI`。音频缓存只消费 `MeowContracts.AudioFileValidating`，装配根注入 `MeowAudio.AudioFileValidator`，平台层不接触解码器实现。
 
 音乐依赖闭包不包含视频目标；应用装配共享一个 `FilmPlayerPreferencesStore` 给设置、播放模型与媒体桥接，候选工厂通过 `makePlaybackVideoDecoder(engine:)` 读取首选内核。出厂默认 `KSPlayer`（`ksplayer`），设置变更只对下一媒体候选生效，当前实例不热切；播放页消费事件里的实际内核，不用首选值代替运行事实。选择、能力过滤及控制生效时机见[播放器设置](film-settings.md#播放器设置)，候选回退见[影视](film.md#内核选择与候选回退)。音乐 PCM／输出与取消排空边界见[独立音乐核心](music-audio-core.md)，系统会话仍由[系统媒体控制](system-media.md)说明。
 
@@ -94,13 +94,13 @@ iOS 端所有页面、设置表单、浮窗、列表、播放器与阅读器均�
 
 - `MeowUI/`：`Appearance/`、`Artwork/`、`Catalog/`、`Controls/`、`Layout/`、`List/`、`Management/`、`Navigation/`、`Presentation/`、`Search/`、`Settings/`
 - `MeowFilmFeature/`：`Home/`、`Detail/`、`Library/UI/`、`Player/`、`Search/UI/`、`Settings/UI/{Core,Sources,Playback,Rules,Pan}/`、`Debug/`（保留 `Catalog/`、`Library/`、`Pan/`、`Playback/`、`Rules/`、`Settings/`、`SettingsSources/`、`Sources/` 非 UI 业务目录）
-- `MeowMusicFeature/`：`Appearance/`、`Artwork/`、`Catalog/{Browse,Channels,DailyStyle}/`、`Library/UI/`、`Playback/{Artwork,Cache,FM,FullPlayer,Lyrics,MiniPlayer,Model,Presentation,Queue,Sources}/`、`Presentation/`、`Search/UI/`、`Settings/{State,Pages,Accounts,Sources,Search}/`、`Debug/`
+- `MeowMusicFeature/`：`Composition/`、`Accounts/`、`Appearance/`、`Artwork/`、`Catalog/{Browse,Channels,DailyStyle}/`、`Library/UI/`、`Playback/{FM,FullPlayer,Lyrics,MiniPlayer,Presentation,Queue,Sources}/`、`Presentation/`、`Search/UI/`、`Settings/{Pages,Accounts,Sources,Search}/`、`Debug/`
 - `MeowNovelFeature/`：`Artwork/`、`Browse/`、`Detail/`、`Library/UI/`、`Reader/`、`Settings/`、`Web/`、`Debug/`（业务与仓储位于 `Sources/`、`Library/`、`Reading/`、`Runtime/`）
 - `apps/ios/Debug/`：`Host/`、`Navigation/`、`Inspection/`、`Actions/`
 
 ### 主题传播、布局与外观策略
 
-- `PageAppearanceStore` 是唯一 `PageThemeProviding` owner，保有系统深浅色模式并向页面显式注入。`MusicAppearancePreferencesStore` 保存音乐外观偏好，结合当前曲目取色发布 `effectivePalette` 与 `animatesPaletteChanges`；装配层将其桥接至 `PageAppearanceStore`，音乐偏好 owner 不兼任页面主题提供者。播放器临时封面状态归 `MusicNowPlayingArtworkState`。
+- `PageAppearanceStore` 是唯一 `PageThemeProviding` owner，保有系统深浅色模式并向页面显式注入。`MusicAppearancePreferencesStore` 保存音乐外观偏好，结合当前曲目取色发布 `effectivePalette` 与 `animatesPaletteChanges`；装配层将其桥接至 `PageAppearanceStore`，音乐偏好 owner 不兼任页面主题提供者。播放器临时封面状态归 `MusicMetadataController`。
 - 主题刷新通过显式 `PageThemeable` 协议与类型化控件引用向下分发（`SettingsDividerView`、`SettingsSectionHeaderView`、`SettingsSegmentedControl` 等），禁止递归遍历 `subviews` 猜测叶子视图或分割线刷色。
 - 页面只订阅实际需要的字段 publisher；管理输入显式消费 `SettingsInputAppearance`，图标使用系统符号身份，通用控件不通过整对象观察或额外布尔外观模式承载业务状态。
 - 子视图不得反向调用 `superview?.layoutIfNeeded()` 或 `window?.layoutIfNeeded()`，容器布局动画统一由拥有者协调。

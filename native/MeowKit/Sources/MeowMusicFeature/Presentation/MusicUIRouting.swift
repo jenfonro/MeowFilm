@@ -1,3 +1,7 @@
+public enum MusicPlaybackDestination: Equatable, Sendable {
+    case player, queue, sources
+}
+
 #if os(iOS)
 import MeowContracts
 import MeowMusicPlatform
@@ -6,7 +10,7 @@ import MeowMusicPlatform
 /// singleton, second product stack, event bus or reverse access to App internals.
 @MainActor
 public protocol MusicUIRouting: AnyObject {
-    var primaryPlaybackPresentation: MusicMiniPlayerPresentation { get }
+    var primaryPlaybackPresentation: MusicMiniPlayerPresentation? { get }
     func showSearch()
     func showSettings()
     func showPublicBrowse(_ request: MusicPublicBrowseRequest, title: String)

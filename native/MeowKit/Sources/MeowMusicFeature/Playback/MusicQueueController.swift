@@ -1,0 +1,479 @@
+// SPDX-License-Identifier: GPL-3.0-only
+public enum MusicDirection: Sendable { case previous, next }
+
+#if os(iOS)
+import Combine
+import Foundation
+import MeowContracts
+import MeowMusicNativeService
+import MeowMusicPlatform
+
+enum MusicPrimaryPlaybackContext {
+    @TaskLocal static var intent: UUID?
+}
+
+@MainActor
+public final class MusicQueueController: ObservableObject {
+    @Published public private(set) var queueState = MusicQueueState.default
+    @Published public private(set) var preferences = MusicPlaybackPreferences()
+    @Published public private(set) var playedSongs: [MusicPlayedSong] = []
+    @Published public private(set) var playedPlaylists: [MusicPlayedPlaylist] = []
+    @Published public private(set) var similarMode: MusicSimilarModeSnapshot?
+    @Published public private(set) var queueRecommendations: MusicQueueRecommendationSnapshot?
+    @Published public private(set) var fmPlayback: MusicFMPlaybackSnapshot?
+    @Published public private(set) var isChangingQueue = false
+    @Published public private(set) var lastError: String?
+    @Published public private(set) var queueNotice: String?
+    private let services: MusicNativeApplication
+    private weak var playback: MusicPlaybackController?
+    private weak var accounts: MusicAccountAccessStore?
+    private var recommendationObservation: Task<Void, Never>?
+    private var command: MusicQueueAuthorization?
+    private var closed = false
+    private var primaryPlayback: (UUID, MusicMiniPlayerPresentation, MusicMiniPlayerPlaybackIdentity?)?
+
+    public init(services: MusicNativeApplication) { self.services = services }
+
+    func bind(playback: MusicPlaybackController, accounts: MusicAccountAccessStore) {
+        self.playback = playback
+        self.accounts = accounts
+    }
+
+    public var entries: [MusicQueueEntry] { queueState.entries }
+    public var current: MusicQueueEntry? { entries.first { $0.id == queueState.currentID } }
+    public var currentSong: MusicSong? {
+        get throws {
+            guard let current else { return nil }
+            var song = try services.songs.readSong(current.songID)
+            song.occurrenceID = current.id
+            return song
+        }
+    }
+
+    func song(for entry: MusicQueueEntry) throws -> MusicSong {
+        var song = try services.songs.readSong(entry.songID)
+        song.occurrenceID = entry.id
+        return song
+    }
+
+    func recordPreview(_ direction: MusicDirection) -> MusicQueueEntry? {
+        guard let id = previewID(direction) else { return nil }
+        return entries.first { $0.id == id }
+    }
+
+    var currentDisplayIdentity: MusicQueueDisplayIdentity? {
+        current.map {
+            .init(songID: $0.songID, occurrenceID: $0.id, sourceType: $0.context.sourceType ?? "",
+                  sourceID: $0.context.sourceId ?? "", hasContext: !$0.context.isEmpty)
+        }
+    }
+
+    func rememberedFM() async throws -> MusicHomeAction {
+        try await services.recommendations.rememberedFM()
+    }
+    public var isFMActive: Bool { fmPlayback != nil }
+    public var activeHomeFM: MusicHomeAction? { fmPlayback?.action }
+    public var isChangingSimilarMode: Bool { isChangingQueue && similarMode != nil }
+    public var isChangingQueueRecommendations: Bool { isChangingQueue && queueRecommendations != nil }
+    public var playbackSourceTitle: String {
+        if isFMActive { return "私人漫游" }
+        if let similarMode, similarMode.active { return similarMode.sourceTitle }
+        if queueRecommendations?.active == true { return "推荐" }
+        return queueState.source?.sourceTitle ?? "普通列表"
+    }
+
+    public func load() async throws {
+        let next = try await services.queue.state()
+        guard !closed else { return }
+        queueState = next
+        preferences = try services.preferences.playbackPreferences()
+        try await services.recommendations.restore()
+        try await refreshRecommendations()
+        try await loadHistory()
+        guard recommendationObservation == nil else { return }
+        let stream = await services.recommendations.changes()
+        recommendationObservation = Task { [weak self] in
+            for await _ in stream {
+                guard let self, !Task.isCancelled, !self.closed else { return }
+                do { try await self.refreshRecommendations() }
+                catch { self.lastError = MusicServiceError.sanitized(error).localizedDescription }
+            }
+        }
+    }
+
+    public func refresh() async throws {
+        let value = try await services.queue.state()
+        guard !closed else { return }
+        if value.revision >= queueState.revision { queueState = value }
+        preferences = try services.preferences.playbackPreferences()
+    }
+
+    public func refreshRecommendations() async throws {
+        let similar = try await services.recommendations.similarModeSnapshot()
+        let batch = try await services.recommendations.queueRecommendationSnapshot()
+        let fm = await services.recommendations.fmPlaybackSnapshot()
+        try await refresh()
+        guard !closed else { return }
+        similarMode = similar
+        fmPlayback = fm
+        queueRecommendations = fm == nil && similar?.active != true && batch?.currentEntryID == current?.id ? batch : nil
+        if let failure = similar?.error ?? batch?.error ?? fm?.error { lastError = failure.localizedDescription }
+    }
+
+    private func change(startPlayback: Bool, preservingRecommendations: Bool = false,
+                        _ operation: @escaping @MainActor (Int, MusicQueueAuthorization) async throws -> MusicQueueState) async throws {
+        guard !closed else { throw MusicServiceError.closed }
+        guard !isChangingQueue else { throw MusicServiceError.busy }
+        let access = accounts?.snapshots
+        let permission = MusicQueueAuthorization()
+        command = permission
+        isChangingQueue = true
+        defer {
+            permission.revoke()
+            if command === permission {
+                command = nil
+                isChangingQueue = false
+            }
+        }
+        do {
+            try await playback?.flushPlaybackFacts()
+            let before = try await services.queue.state()
+            try permission.check()
+            let value = try await withTaskCancellationHandler {
+                try await operation(before.revision, permission)
+            } onCancel: { permission.revoke() }
+            try permission.check()
+            guard accounts?.snapshots == access, !closed else { throw MusicServiceError.staleAccess }
+            let changedSelection = before.currentID != value.currentID
+            if startPlayback || changedSelection { playback?.retireSelection(reason: .ui) }
+            queueState = value
+            queueNotice = nil
+            if !preservingRecommendations {
+                similarMode = nil
+                queueRecommendations = nil
+                fmPlayback = nil
+            }
+            if startPlayback, permission.isActive { try await playback?.prepareCurrent() }
+            lastError = nil
+        } catch {
+            if accounts?.snapshots == access { lastError = MusicServiceError.sanitized(error).localizedDescription }
+            throw error
+        }
+    }
+
+    public func play(_ song: MusicSong) async throws { try await play([song], index: 0) }
+
+    public func play(_ songs: [MusicSong], index: Int) async throws {
+        try await change(startPlayback: true) { revision, intent in
+            try await self.services.queue.replace(songs: songs, startIndex: index, expectedRevision: revision, intent: intent)
+        }
+    }
+
+    public func play(_ collection: MusicCollection, index: Int) async throws {
+        let songs = try await services.collections.tracks(in: collection)
+        try await change(startPlayback: true) { revision, intent in
+            try await self.services.queue.replaceCollection(collection, songs: songs, startIndex: index,
+                expectedRevision: revision, intent: intent)
+        }
+    }
+
+    public func playDisplayed(_ songs: [MusicSong], index: Int, title: String) async throws {
+        try await change(startPlayback: true) { revision, intent in
+            try await self.services.queue.replaceDisplayedQueue(songs, title: title, startIndex: index,
+                expectedRevision: revision, intent: intent)
+        }
+    }
+
+    public func playSearchBatch(_ songs: [MusicSong], query: String, index: Int) async throws {
+        try await change(startPlayback: true) { revision, intent in
+            try await self.services.queue.replaceSearchBatch(songs, query: query, startIndex: index,
+                expectedRevision: revision, intent: intent)
+        }
+    }
+
+    public func playRemoteSongs(_ songs: [MusicSong], title: String,
+                                reference: MusicNetworkPlaylistReference?, index: Int) async throws {
+        try await change(startPlayback: true) { revision, intent in
+            try await self.services.queue.replaceRemoteSongs(songs, title: title, reference: reference,
+                startIndex: index, expectedRevision: revision, intent: intent)
+        }
+    }
+
+    public func selectOccurrence(_ id: String) async throws {
+        try await change(startPlayback: true, preservingRecommendations: true) { revision, _ in
+            try await self.services.queue.selectEntry(id, expectedRevision: revision)
+        }
+    }
+
+    public func append(_ songs: [MusicSong]) async throws {
+        try await change(startPlayback: false, preservingRecommendations: true) { revision, intent in
+            try await self.services.queue.append(songs: songs, priority: false,
+                expectedRevision: revision, intent: intent)
+        }
+    }
+
+    public func insertNext(_ songs: [MusicSong]) async throws {
+        try await change(startPlayback: false, preservingRecommendations: true) { revision, intent in
+            try await self.services.queue.append(songs: songs, priority: true, expectedRevision: revision, intent: intent)
+        }
+    }
+
+    public func removeOccurrences(_ ids: Set<String>, expectedRevision: Int) async throws {
+        try await change(startPlayback: false, preservingRecommendations: true) { revision, _ in
+            guard revision == expectedRevision else { throw MusicServiceError.revisionConflict }
+            return try await self.services.queue.removeEntries(ids, expectedRevision: revision)
+        }
+    }
+
+    public func reorder(_ ids: [String], expectedRevision: Int) async throws {
+        try await change(startPlayback: false, preservingRecommendations: true) { revision, _ in
+            guard revision == expectedRevision else { throw MusicServiceError.revisionConflict }
+            return try await self.services.queue.reorderEntries(ids, expectedRevision: revision)
+        }
+    }
+
+    public func prioritize(_ ids: [String], expectedRevision: Int) async throws {
+        try await change(startPlayback: false, preservingRecommendations: true) { revision, _ in
+            guard revision == expectedRevision else { throw MusicServiceError.revisionConflict }
+            return try await self.services.queue.prioritizeEntries(ids, expectedRevision: revision)
+        }
+    }
+
+    public func clearQueue() async throws {
+        try await change(startPlayback: false) { revision, _ in
+            var value = try await self.services.queue.state()
+            value.entries = []
+            value.currentID = nil
+            value.priority = []
+            value.history = []
+            value.failed = []
+            value.similar = nil
+            value.source = nil
+            return try await self.services.queue.updateState(value, expectedRevision: revision)
+        }
+    }
+
+    public func setMode(_ mode: MusicPlaybackMode) async throws {
+        preferences = try services.preferences.updatePlaybackPreferences(.init(ifRevision: preferences.revision, mode: mode))
+    }
+
+    public func previewID(_ direction: MusicDirection) -> String? {
+        let eligible = entries.filter { !queueState.failed.contains($0.id) }
+        guard !eligible.isEmpty else { return nil }
+        if direction == .previous, preferences.mode == .shuffle {
+            return queueState.history.reversed().first { id in
+                id != queueState.currentID && eligible.contains(where: { $0.id == id })
+            }
+        }
+        if direction == .next, let priority = queueState.priority.first,
+           eligible.contains(where: { $0.id == priority }) { return priority }
+        guard let index = eligible.firstIndex(where: { $0.id == queueState.currentID }) else { return eligible.first?.id }
+        if preferences.mode == .shuffle { return eligible.first { $0.id != queueState.currentID }?.id ?? eligible[index].id }
+        return eligible[(index + (direction == .next ? 1 : eligible.count - 1)) % eligible.count].id
+    }
+
+    public func advance(_ direction: MusicDirection, automatic: Bool = false,
+                        onSelection: (@MainActor (MusicQueueEntry) -> Void)? = nil) async throws {
+        let eligible = entries.filter { !queueState.failed.contains($0.id) }
+        let selected: String?
+        if automatic, preferences.mode == .single, let current = queueState.currentID,
+           eligible.contains(where: { $0.id == current }), queueState.priority.isEmpty {
+            selected = current
+        } else if preferences.mode == .shuffle, direction == .next, queueState.priority.isEmpty {
+            selected = eligible.filter { $0.id != queueState.currentID }.randomElement()?.id ?? eligible.first?.id
+        } else { selected = previewID(direction) }
+        guard let selected else { throw MusicServiceError.notFound }
+        try await change(startPlayback: false, preservingRecommendations: true) { revision, _ in
+            var value = try await self.services.queue.state()
+            if direction == .previous, self.preferences.mode == .shuffle {
+                while let last = value.history.popLast() {
+                    if last == selected { break }
+                }
+            } else if let old = value.currentID, old != selected { value.history.append(old) }
+            value.currentID = selected
+            value.priority.removeAll { $0 == selected }
+            return try await self.services.queue.updateState(value, expectedRevision: revision)
+        }
+        if let current { onSelection?(current) }
+        try await playback?.prepareCurrent(automatic: automatic)
+    }
+
+    public func loadHistory() async throws {
+        let songs = try await services.history.playedSongs()
+        let playlists = try await services.history.playedPlaylists()
+        guard !closed else { return }
+        playedSongs = songs
+        playedPlaylists = playlists
+    }
+
+    public func historyDetail(id: String) async throws -> MusicHistoryDetail {
+        try await services.history.historyDetail(id: id)
+    }
+
+    public func restoreHistory(id: String, startIndex: Int? = nil, startPlayback: Bool = false) async throws {
+        try await change(startPlayback: startPlayback) { revision, _ in
+            try await self.services.history.restoreHistory(id: id, startIndex: startIndex, expectedRevision: revision)
+        }
+    }
+
+    public func removeHistory(id: String) async throws {
+        try await services.history.removeHistory(id: id)
+        try await loadHistory()
+    }
+
+    public func clearHistory(_ category: MusicHistoryCategory) async throws {
+        try await playback?.flushPlaybackFacts()
+        try await services.history.clearHistory(category)
+        try await loadHistory()
+    }
+
+    private func recommendation(_ operation: @escaping @MainActor () async throws -> MusicSimilarModeResult) async throws {
+        guard !isChangingQueue else { throw MusicServiceError.busy }
+        let permission = MusicQueueAuthorization()
+        command = permission
+        isChangingQueue = true
+        defer {
+            permission.revoke()
+            if command === permission {
+                command = nil
+                isChangingQueue = false
+            }
+        }
+        try await playback?.flushPlaybackFacts()
+        let result = try await operation()
+        try permission.check()
+        switch result.action {
+        case .playCurrent, .restoreOnly: playback?.retireSelection(reason: .ui)
+        case .keepCurrent, .togglePlayback: break
+        }
+        queueState = result.state
+        switch result.action {
+        case .playCurrent: try await playback?.prepareCurrent()
+        case .togglePlayback: try await playback?.togglePlayback()
+        case .keepCurrent, .restoreOnly: break
+        }
+        try await refreshRecommendations()
+    }
+
+    public func playHomeAction(_ requested: MusicHomeAction, title: String, forceReload: Bool = false) async throws {
+        var action = requested
+        if !forceReload, case .fm(.default, "", nil) = requested { action = try await services.recommendations.rememberedFM() }
+        switch action {
+        case .heartbeat: try await startSimilarMode(.heartbeat)
+        case .heartbeatSong(let id): try await startSimilarMode(.heartbeatSong(songID: id))
+        case .similar(let ids, let name): try await startSimilarMode(.songRoaming(sourceIDs: ids, sourceName: name))
+        case .similarArtist(let ids, let name): try await startSimilarMode(.artistRoaming(sourceIDs: ids, sourceName: name))
+        default:
+            if action.isPersonalFM {
+                if !forceReload, fmPlayback?.action == action {
+                    try await playback?.togglePlayback()
+                    return
+                }
+                try await change(startPlayback: true, preservingRecommendations: true) { _, intent in
+                    try await self.services.recommendations.startFM(action, intent: intent)
+                }
+                try await refreshRecommendations()
+            } else {
+                let songs = try await services.catalog.actionTracks(action)
+                try await playDisplayed(songs, index: 0, title: title)
+            }
+        }
+    }
+
+    public func startSimilarMode(_ start: MusicSimilarModeStart) async throws {
+        try await recommendation { try await self.services.recommendations.startSimilarMode(start) }
+    }
+    public func enterSimilarMode() async throws {
+        try await recommendation { try await self.services.recommendations.enterSimilarMode() }
+    }
+    public func exitSimilarMode() async throws {
+        try await recommendation { try await self.services.recommendations.exitSimilarMode() }
+    }
+    public func playSimilarCandidate(snapshotID: UUID, candidateID: String) async throws {
+        try await recommendation { try await self.services.recommendations.playSimilarCandidate(snapshotID: snapshotID, candidateID: candidateID) }
+    }
+    public func playQueueRecommendation(snapshotID: UUID, candidateID: String) async throws {
+        try await recommendation { try await self.services.recommendations.playQueueRecommendation(snapshotID: snapshotID, candidateID: candidateID) }
+    }
+    public func previewQueueRecommendations() async throws {
+        queueRecommendations = try await services.recommendations.previewQueueRecommendations()
+    }
+    public func previewSimilarMode() async throws {
+        similarMode = try await services.recommendations.previewSimilarMode()
+    }
+    public func setContinue(_ enabled: Bool, sessionID: UUID) async throws {
+        try await services.recommendations.setContinue(enabled, sessionID: sessionID)
+        try await refreshRecommendations()
+    }
+    public func retryRecommendations(sessionID: UUID) async throws {
+        try await services.recommendations.retry(sessionID: sessionID)
+        try await refreshRecommendations()
+    }
+
+    public var canEnterSimilarMode: Bool { current != nil && !isFMActive && similarMode?.active != true }
+    public var canEnterSongRecommendations: Bool {
+        guard let current, !isFMActive else { return false }
+        do { return try services.songs.readSong(current.songID).sources.contains { $0.platform == "wy" } }
+        catch {
+            lastError = MusicServiceError.sanitized(error).localizedDescription
+            return false
+        }
+    }
+    public func startHeartbeat() async throws { try await startSimilarMode(.heartbeat) }
+    public func startSongRecommendations(occurrenceID: String, expectedRevision: Int) async throws {
+        try await startSimilarMode(.recommendations(occurrenceID: occurrenceID, expectedRevision: expectedRevision))
+    }
+    public func startCurrentHeartbeat(occurrenceID: String, expectedRevision: Int) async throws {
+        try await startSimilarMode(.currentHeartbeat(occurrenceID: occurrenceID, expectedRevision: expectedRevision))
+    }
+
+    public func performPrimaryPlayback(presentation: MusicMiniPlayerPresentation,
+                                       operation: @escaping @MainActor () async throws -> Void) async throws {
+        let intent = presentation.beginHomePlayback()
+        if let old = primaryPlayback { old.1.cancelHomePlayback(old.0) }
+        primaryPlayback = (intent, presentation, nil)
+        do {
+            try await MusicPrimaryPlaybackContext.$intent.withValue(intent) { try await operation() }
+            if primaryPlayback?.0 == intent, primaryPlayback?.2 == nil {
+                presentation.cancelHomePlayback(intent)
+                primaryPlayback = nil
+            }
+        } catch {
+            presentation.cancelHomePlayback(intent)
+            if primaryPlayback?.0 == intent { primaryPlayback = nil }
+            throw error
+        }
+    }
+
+    func admittedPlayback(_ identity: MusicMiniPlayerPlaybackIdentity) {
+        guard let intent = MusicPrimaryPlaybackContext.intent, primaryPlayback?.0 == intent else { return }
+        primaryPlayback?.2 = identity
+    }
+    func beganPlayback(_ identity: MusicMiniPlayerPlaybackIdentity) {
+        guard let pending = primaryPlayback, pending.2 == identity else { return }
+        _ = pending.1.finishHomePlayback(pending.0, playback: identity)
+        primaryPlayback = nil
+    }
+    func cancelPendingPlayback() {
+        command?.revoke()
+        if let pending = primaryPlayback { pending.1.cancelHomePlayback(pending.0) }
+        primaryPlayback = nil
+    }
+    func accountChanged(_ change: MusicAccountChange) async {
+        cancelPendingPlayback()
+        if change.current.platform == .netease {
+            similarMode = nil
+            queueRecommendations = nil
+            fmPlayback = nil
+        }
+        do { try await refresh() }
+        catch { lastError = MusicServiceError.sanitized(error).localizedDescription }
+    }
+    func close() {
+        closed = true
+        cancelPendingPlayback()
+        recommendationObservation?.cancel()
+        recommendationObservation = nil
+    }
+}
+#endif

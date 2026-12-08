@@ -35,7 +35,7 @@ extension MeowfilmAssembly {
         guard !closed, let resources else { throw FilmPlaybackError(code: "CLOSED") }
         if filmMedia == nil {
             let media = try FilmPlaybackMedia(playback: videoPlayback, preferences: playerPreferences, willCommit: { [weak self] in
-                self?.music?.mediaHandoffCompletion()
+                self?.music?.playback.mediaHandoffCompletion()
             })
             media.restoreUI = restoreFilmPlaybackUI
             filmMedia = media

@@ -18,7 +18,7 @@
 
 ## 当前歌曲会话
 
-`MusicSourceResolutionService.sourceSession` 拥有当前 occurrence 的 `MusicNativeSourceInspection`。自动播放、指定音质、查看更多、加载更多和指定结果共用取链记录。`MusicSourceInspectionLease` 关闭只取消页面加载，不丢弃播放会话。
+`MusicSourceResolver` 为当前 occurrence 创建 `MusicSourceSession`，界面由 `MusicSourceSessionController` 持有和观察该会话。自动播放、指定音质、查看更多、加载更多和指定结果共用取链记录。来源页隐藏立即释放其观察与长流读取，普通在途短请求自然完成，播放拥有的当前会话独立保留。
 
 播放与来源页并发首次进入时也复用同一有效会话；失效或配置变更后的旧创建请求不能覆盖已发布的新会话。已有会话的复用也核对其自身关闭状态，不能在账号撤权后返回已关闭的实例。
 
@@ -46,7 +46,7 @@ URL缓存、取链前后的脚本声明复核与新能力枚举遵循同一来�
 
 ## 准备与交接
 
-取链只创建 `MusicPreparedSource`，不会退役旧播放。手动切换由 `MeowPlayback.MusicPlaybackCoordinator.prepareReplacement` 在独立无输出的音频 decoder 上准备并校验时长；已停止输出的同曲恢复使用 `preparePlayback`，提交前不发布原生 attempt 或播放事实；异步记账/准入完成后，再通过 `synchronizeReplacement` 定位到旧流实时位置。同步及必要的重同步共用不超过 15 秒的追赶窗口；位置差 > 0.25 秒时继续同步，仍以 0.25 秒位置差为最终交接条件（<= 0.25s），不因中途seek放宽检查。取消、定位失败、过期、歌曲/设置/权限改变均不破坏旧流。普通媒体准备失败反馈同一会话并尝试同档其他候选，最新操作先取消并排空旧匹配，不将正常连续选择当作服务忙。解码与输出所有权见[独立音乐核心](music-audio-core.md)。
+取链只创建 `MusicPlaybackCandidate`，不会退役旧播放。手动切换由 `MeowPlayback.MusicPlaybackCoordinator.prepareReplacement` 在独立无输出的音频 decoder 上准备并校验时长；已停止输出的同曲恢复使用 `preparePlayback`，提交前不发布原生 attempt 或播放事实；异步记账/准入完成后，再通过 `synchronizeReplacement` 定位到旧流实时位置。同步及必要的重同步共用不超过 15 秒的追赶窗口；位置差 > 0.25 秒时继续同步，仍以 0.25 秒位置差为最终交接条件（<= 0.25s），不因中途seek放宽检查。取消、定位失败、过期、歌曲/设置/权限改变均不破坏旧流。普通媒体准备失败反馈同一会话并尝试同档其他候选，最新操作先取消并排空旧匹配，不将正常连续选择当作服务忙。解码与输出所有权见[独立音乐核心](music-audio-core.md)。
 
 播放反馈只在实际媒体提交后切换原生 attempt；同 occurrence／可信录音保留同一听音 instance 与累计，准备失败保留旧事实 owner。上述15秒是媒体同步 deadline，不是听音计量阈值。旧进展、反馈准入及本地事实顺序交接，网络 ACK 不参与媒体提交等待；已知错源先停止并使旧反馈失效。
 
@@ -70,7 +70,7 @@ URL缓存、取链前后的脚本声明复核与新能力枚举遵循同一来�
 
 ## 错源
 
-`MusicSourceExclusionServing` 经 `MusicPlaybackSettingsRepository` 在永久库 `music_source_exclusions` 保存歌曲×provider×平台，不保存链接或账号秘密。官方 provider 归一化为 `official:<platform>`，脚本使用稳定 installation ID。所有音质共享排除，先于缓存；不随缓存清除、时间或脚本更新解除。设置可从队列选择歌曲、音源、平台添加或恢复。操作只影响对应歌曲×provider×平台，不清理其他歌曲已准备/已交接的事实归属。
+`MusicExclusionService` 直接在永久库 `music_source_exclusions` 保存歌曲×provider×平台，不保存链接或账号秘密。官方 provider 归一化为 `official:<platform>`，脚本使用稳定 installation ID。所有音质共享排除，先于缓存；不随缓存清除、时间或脚本更新解除。设置可从队列选择歌曲、音源、平台添加或恢复。操作只影响对应歌曲×provider×平台，不清理其他歌曲已准备/已交接的事实归属。
 
 播放器“音源不对”立即退役用户拒绝的播放实例，保留歌曲和位置，再保存排除并只找同档替代；尚未收到首条播放事实时也遵循此顺序。保存失败则保持暂停并报告错误，不冒充已持久排除。找不到替代仍暂停当前歌、不跳歌，再按播放不能resume已排除实例。设置页添加的排除也会在恢复暂停播放前核对；主动解除后可重新匹配。替代成功保留原暂停状态，等待期间用户暂停会取消匹配。它不同于来源页“不是这首歌”的录音映射排除，后者按录音身份×精确 sourceKey 在同一 `music_source_exclusions` 关系持久保存，包括未收藏的临时歌曲，不受缓存清理、淘汰或重启影响；保存失败明确报错。现有错源管理页显示两类决定，可恢复指定录音来源，不扩大为平台禁用，恢复不自动播放。发现缓存仅保存可重建证据，不保存人工决定。来源在当前队列时仍通过候选 CAS 移除错误 sourceKey；如该录音正在播放，立即停止错误输出，同一歌曲会话复用其余合法结果寻找同档替代，保留位置/暂停，无替代不跳歌。
 

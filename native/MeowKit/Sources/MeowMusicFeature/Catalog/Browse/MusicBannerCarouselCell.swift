@@ -1,9 +1,9 @@
 #if os(iOS)
 import MeowMusicPlatform
-import MeowMusicNativeService
 import MeowContracts
 import UIKit
 import MeowUI
+import MeowDebug
 
 /// UIScrollView supplies paging and deceleration; a six-second task selects
 /// the next banner while the carousel is active.
@@ -155,7 +155,11 @@ final class MusicBannerCarouselCell: UICollectionViewCell, UIScrollViewDelegate 
                     self.dots.currentPage = (self.dots.currentPage + 1) % self.items.count
                     self.select(self.dots.currentPage)
                 }
-            } catch { }
+            } catch {
+                if !(error is CancellationError) {
+                    DebugRuntime.logError(.musicCatalog, sub: "browse", event: "banner.failed", error: error)
+                }
+            }
         }
     }
 

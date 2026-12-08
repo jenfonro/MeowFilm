@@ -161,9 +161,9 @@ Adapted portions:
   Capsule title dragging and settlement follow `static/mini-swipe.js` and
   `static/ui-motion.js`, with native UIKit gesture and animation lifetimes.
   `native/MeowKit/Sources/MeowMusicFeature/Playback/FullPlayer/MusicPlaybackModeIcon.swift`
-  adapts the heart/FM SVGs in `static/index.html` through the confirmed 24-unit
-  `MusicPlaybackIcon.cs` paths into native Core Graphics, retaining their
-  Apache-2.0 attribution.
+  adapts the 24-unit playback-mode SVG paths in `static/index.html` and the
+  32-unit FM scene SVG paths in `static/fm-icons.js` into native Core Graphics,
+  retaining their Apache-2.0 attribution.
   Ported files keep their SPDX and author notices.
 
 ## MeowMusic — GPL-3.0-only

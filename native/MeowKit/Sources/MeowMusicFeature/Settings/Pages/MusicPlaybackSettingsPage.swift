@@ -6,15 +6,16 @@ import UIKit
 import Combine
 import MeowUI
 
-struct MusicQualitySettingsProjection: Equatable { let value: MusicQualitySettingsSnapshot; let busy: Bool }
 
 @MainActor
 final class MusicPlaybackSettingsViewController: SettingsListViewController {
-    private let model: MusicViewModel
+    let queue: MusicQueueController
+    let preferences: MusicPreferencesService
     private let appearance: MusicAppearancePreferencesStore
 
-    init(model: MusicViewModel, appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding) {
-        self.model = model
+    init(queue: MusicQueueController, preferences: MusicPreferencesService, appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding) {
+        self.queue = queue
+        self.preferences = preferences
         self.appearance = appearance
         super.init(themeProvider: themeProvider)
         pageTitle = "播放设置"
@@ -43,7 +44,7 @@ final class MusicPlaybackSettingsViewController: SettingsListViewController {
     }
 
     private func openQuality(spatial: Bool) {
-        let controller = MusicQualitySettingsViewController(model: model, spatial: spatial, appearance: appearance, themeProvider: themeProvider)
+        let controller = MusicQualitySettingsViewController(queue: queue, preferences: preferences, spatial: spatial, appearance: appearance, themeProvider: themeProvider)
         controller.noticeHost = noticeHost
         navigationController?.pushViewController(controller, animated: true)
     }
@@ -51,55 +52,66 @@ final class MusicPlaybackSettingsViewController: SettingsListViewController {
 
 @MainActor
 final class MusicQualitySettingsViewController: SettingsListViewController {
-    private let model: MusicViewModel
-    private let state: MusicQualitySettingsState
-    private let spatial: Bool
+    let queue: MusicQueueController
+    let preferences: MusicPreferencesService
+    let spatial: Bool
 
     override var allowsRowReordering: Bool { true }
 
-    init(model: MusicViewModel, spatial: Bool, appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding) {
-        self.model = model
+    init(queue: MusicQueueController, preferences: MusicPreferencesService, spatial: Bool, appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding) {
+        self.queue = queue
+        self.preferences = preferences
         self.spatial = spatial
-        state = MusicQualitySettingsState(model: model)
         super.init(themeProvider: themeProvider)
         pageTitle = spatial ? "空间／全景音频设置" : "音质设置"
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        observeDistinct(model.playbackState.$state.map(MusicSettingsProjection.init).eraseToAnyPublisher()) { [weak state] _ in state?.reconcileSettings() }
-        observeDistinct(state.$value.combineLatest(state.$busy).map { MusicQualitySettingsProjection(value: $0, busy: $1) }.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(queue.$preferences.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
         render()
     }
 
-    override func pageDidBecomeActive() { state.noticeHost = noticeHost; state.start() }
-    override func pageDidBecomeVisible() { super.pageDidBecomeVisible(); state.noticeHost = noticeHost; state.visible = true }
-    override func pageDidBecomeHidden() { super.pageDidBecomeHidden(); state.visible = false }
-    override func pageDidBecomeInactive() { state.close() }
+    var value: MusicPlaybackPreferences { queue.preferences }
+    func order() -> [String] { spatial ? value.spatialOrder : value.qualityOrder }
+    func enabled(_ id: String) -> Bool { (spatial ? value.spatialEnabled : value.qualityEnabled).contains(id) }
+    func setEnabled(_ id: String, _ enabled: Bool) {
+        var values = spatial ? value.spatialEnabled : value.qualityEnabled
+        if enabled { values.append(id) } else { values.removeAll { $0 == id } }
+        save(spatial ? .init(ifRevision: value.revision, spatialEnabled: values)
+                     : .init(ifRevision: value.revision, qualityEnabled: values))
+    }
+    func save(_ change: MusicSettingsChange) {
+        runPageTask { [self] in
+            _ = try preferences.updatePlaybackPreferences(change)
+            try await queue.refresh()
+        }
+    }
 
     private func render() {
         guard isViewLoaded else { return }
-        let interactive = state.isActive && !state.busy
+        let interactive = isPageActive
         var sections: [SettingsListSection] = []
         if !spatial {
-            let menu = UIMenu(options: .singleSelection, children: MusicSourceQualityPolicy.qualities.map { quality in
+            let menu = UIMenu(options: .singleSelection, children: (["auto"] + MusicQualityPolicy.qualities).map { quality in
                 UIAction(
                     title: MusicQualityLabel.name(quality),
-                    state: state.value.requestQuality == quality ? .on : .off
-                ) { [weak state] _ in
-                    state?.setRequestQuality(quality)
+                    state: value.requestQuality == quality ? .on : .off
+                ) { [weak self] _ in
+                    guard let self else { return }
+                    save(.init(ifRevision: value.revision, requestQuality: quality))
                 }
             })
             sections.append(SettingsListSection(id: "request", rows: [
                 SettingsListRow(
                     id: "music.settings.quality.request",
                     title: "请求音质",
-                    accessory: .menu(title: MusicQualityLabel.name(state.value.requestQuality), menu: menu, enabled: interactive),
+                    accessory: .menu(title: MusicQualityLabel.name(value.requestQuality), menu: menu, enabled: interactive),
                     enabled: interactive
                 )
             ]))
         }
-        let order = state.order(spatial: spatial)
+        let order = order()
         let rows = order.map { id -> SettingsListRow in
             let name = MusicQualityLabel.name(id)
             let symbol = MusicQualityLabel.symbol(id)
@@ -110,9 +122,9 @@ final class MusicQualitySettingsViewController: SettingsListViewController {
                 title: name,
                 detail: detail,
                 accessory: .toggle(
-                    isOn: state.enabled(id, spatial: spatial),
+                    isOn: enabled(id),
                     enabled: toggleEnabled,
-                    onChange: { [weak state, spatial = self.spatial] value in state?.setEnabled(id, value, spatial: spatial) }
+                    onChange: { [weak self] value in self?.setEnabled(id, value) }
                 ),
                 enabled: interactive,
                 canMove: interactive
@@ -130,12 +142,13 @@ final class MusicQualitySettingsViewController: SettingsListViewController {
         let expectedSection = spatial ? 0 : 1
         guard sourceIndexPath.section == expectedSection,
               destinationIndexPath.section == expectedSection else { return }
-        var values = state.order(spatial: spatial)
+        var values = order()
         guard values.indices.contains(sourceIndexPath.row),
               values.indices.contains(destinationIndexPath.row) else { return }
         let moved = values.remove(at: sourceIndexPath.row)
         values.insert(moved, at: destinationIndexPath.row)
-        state.reorder(values, spatial: spatial)
+        save(spatial ? .init(ifRevision: value.revision, spatialOrder: values)
+                     : .init(ifRevision: value.revision, qualityOrder: values))
     }
 }
 #endif

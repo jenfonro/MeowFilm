@@ -1,25 +1,24 @@
 #if os(iOS)
 import MeowContracts
-import MeowMusicNativeService
 import MeowMusicPlatform
 import UIKit
 import MeowUI
 
-/// A distinct player page. Its content owner is shared with the dock, not its views.
+/// A distinct player page. Its presentation owner is shared with the dock, not its views.
 @MainActor
 public final class MusicPlayerViewController: MusicPageViewController {
     public var onDismiss: (() -> Void)?
     public var onPresent: ((MusicPlaybackDestination) -> Void)?
-    let content: MusicPlayerContentModel
+    let presentation: MusicPlayerPresentationController
     private let playerView: MusicFullPlayerView
     private let transition = VerticalPageTransition(edge: .bottom)
     private var closeQueued = false
     private var sourcesQueued = false
     private var finished = false
 
-    public init(content: MusicPlayerContentModel, appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding) {
-        self.content = content
-        playerView = MusicFullPlayerView(content: content)
+    public init(presentation: MusicPlayerPresentationController, appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding) {
+        self.presentation = presentation
+        playerView = MusicFullPlayerView(presentation: presentation)
         super.init(appearance: appearance, themeProvider: themeProvider)
         modalPresentationStyle = .custom
         transitioningDelegate = transition
@@ -49,6 +48,7 @@ public final class MusicPlayerViewController: MusicPageViewController {
         super.viewDidLoad()
         transition.installEdgeDismissal(on: self)
         playerView.prioritizeEdgeGesture(transition.edgeGesture)
+        playerView.onError = { [weak self] in self?.enqueueError($0) }
         playerView.onClose = { [weak self] in self?.requestClose() }
         playerView.onPresent = { [weak self] destination in self?.onPresent?(destination) }
         playerView.onMore = { [weak self] in self?.showMore() }
@@ -89,7 +89,7 @@ public final class MusicPlayerViewController: MusicPageViewController {
     }
 
     private func reconcileAccess() {
-        if content.model.isClosed { requestClose() }
+        if presentation.playback.isClosed { requestClose() }
     }
 
     private func requestClose() {
@@ -116,34 +116,34 @@ public final class MusicPlayerViewController: MusicPageViewController {
     private func finishDismissal() {
         guard !finished else { return }
         finished = true
-        content.presentation.setFullPlayerPresented(false)
+        presentation.setFullPlayerPresented(false)
         onDismiss?()
     }
 
     private func showMore() {
         guard isPageVisible, presentedViewController == nil else { return }
-        let occurrence = content.model.current?.id
-        let displayed = content.fence, account = content.model.accountSnapshots
+        let occurrence = presentation.queue.current?.id
+        let displayed = presentation.fence, account = presentation.accounts.snapshots
         var actions: [PageAlertAction] = [
             PageAlertAction(title: "播放倍速") { [weak self] in
                 self?.showRates()
             }
         ]
-        let sourceAttempt = content.model.activeNativeAttemptID
-        if content.model.canRejectCurrentSource {
+        let sourceAttempt = presentation.playback.activeNativeAttemptID
+        if presentation.sourceSession.canRejectCurrentSource {
             actions.append(PageAlertAction(title: "音源不对", style: .destructive) { [weak self] in
                 self?.runPageTask(key: "rejectSource") { [weak self] in
-                    guard let self, self.content.model.current?.id == occurrence,
-                          self.content.model.activeNativeAttemptID == sourceAttempt,
-                          !self.content.model.isClosed else { return }
-                    await self.content.model.rejectCurrentSource()
+                    guard let self, self.presentation.queue.current?.id == occurrence,
+                          self.presentation.playback.activeNativeAttemptID == sourceAttempt,
+                          !self.presentation.playback.isClosed else { return }
+                    try await self.presentation.sourceSession.rejectCurrentSource()
                 }
             })
         }
-        if content.model.isFMActive {
+        if presentation.queue.isFMActive {
             actions.append(PageAlertAction(title: "私人漫游模式") { [weak self] in
-                guard let self, self.content.fence == displayed,
-                      self.content.model.accountSnapshots == account else { return }
+                guard let self, self.presentation.fence == displayed,
+                      self.presentation.accounts.snapshots == account else { return }
                 self.openFMSettings()
             })
         }
@@ -152,24 +152,28 @@ public final class MusicPlayerViewController: MusicPageViewController {
 
     private func showRates() {
         guard isPageVisible, presentedViewController == nil else { return }
-        let attempt = content.playback.currentAttempt
+        let attempt = presentation.playback.transport.currentAttempt
         let actions = [0.5, 0.75, 1, 1.25, 1.5, 2].map { rate in
             PageAlertAction(title: "\(rate)x") { [weak self] in
-                guard let self, let attempt, self.content.playback.currentAttempt == attempt else { return }
-                _ = self.content.playback.setPreferredRate(rate, attempt: attempt)
+                guard let self, let attempt, self.presentation.playback.transport.currentAttempt == attempt else { return }
+                _ = self.presentation.playback.transport.setPreferredRate(rate, attempt: attempt)
             }
         }
         presentPageActionSheet(title: "播放倍速", sourceView: playerView.moreAnchor, actions: actions)
     }
 
     private func loadSources() {
-        guard let current = content.model.current, isPageVisible, presentedViewController == nil else { return }
-        presentPageSheet(MusicSourcesViewController(model: content.model, tracks: [current.track], appearance: appearance, themeProvider: themeProvider))
+        guard let song = presentation.metadata.track, isPageVisible, presentedViewController == nil else { return }
+        presentPageSheet(MusicSourcesViewController(
+            resolver: presentation.sourceSession.resolver, exclusions: presentation.sourceSession.exclusions,
+            sourceSession: presentation.sourceSession, queue: presentation.queue, accounts: presentation.accounts,
+            tracks: [song], appearance: appearance, themeProvider: themeProvider
+        ))
     }
 
     private func openFMSettings() {
-        guard content.model.isFMActive, !content.model.isClosed, isPageVisible, presentedViewController == nil else { return }
-        let page = MusicFMSettingsViewController(model: content.model, themeProvider: themeProvider)
+        guard presentation.queue.isFMActive, !presentation.playback.isClosed, isPageVisible, presentedViewController == nil else { return }
+        let page = MusicFMSettingsViewController(queue: presentation.queue, accounts: presentation.accounts, themeProvider: themeProvider)
         presentPageModal(page, animated: !UIAccessibility.isReduceMotionEnabled)
     }
 }

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// iWebPlus b900c259: index.html full-player, player-layout.css, lyrics.js.
+// iWebPlus: index.html full-player, player-layout.css, lyrics.js.
 import MeowUI
 import MeowContracts
-import MeowMusicNativeService
 import MeowMusicPlatform
 import Foundation
 

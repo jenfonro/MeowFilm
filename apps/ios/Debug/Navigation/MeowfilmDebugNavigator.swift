@@ -221,17 +221,17 @@ final class MeowfilmDebugNavigator {
 
         case "music.daily":
             let coordinator = try requireCoordinator()
-            guard let music = assembly?.music, let service = music.homeCatalogService, let queueService = music.queueService else {
+            guard let music = assembly?.music else {
                 throw DebugAPIError.invalidState("Music public browser is not available")
             }
             let platform = resolveAccountPlatform(params["platform"]?.stringValue, music: music)
             _ = try await resetToPrimaryRoot(.recommend)
-            let page = coordinator.makeMusicCollectionViewController(model: music, recommendation: .discovery(.daily(platform)), service: service, queueService: queueService)
+            let page = coordinator.makeMusicCollectionViewController(model: music, recommendation: .discovery(.daily(platform)))
             coordinator.navigation.pushViewController(page, animated: false)
 
         case "music.fm":
             let coordinator = try requireCoordinator()
-            guard let music = assembly?.music, let playback = assembly?.musicPlayback else {
+            guard let music = assembly?.music else {
                 throw DebugAPIError.invalidState("Music service is not ready")
             }
             if params["picker"]?.boolValue == true {
@@ -241,8 +241,8 @@ final class MeowfilmDebugNavigator {
             } else if params["settings"]?.boolValue == true {
                 try await openSettings(domain: "music", section: "playback")
             } else {
-                if music.current == nil {
-                    _ = try await music.debugPerformPlaybackCommand("start_fm", params: params, playback: playback)
+                if music.queue.current == nil {
+                    _ = try await music.playback.debugPerformPlaybackCommand("start_fm", params: params)
                 }
                 if coordinator.player == nil {
                     try await openMusicPlayerModal(expanded: true)
@@ -256,7 +256,7 @@ final class MeowfilmDebugNavigator {
             }
             let main = try await resetToPrimaryRoot(.library)
             (main.contentViewController(for: .library) as? MeowfilmLibraryViewController)?.selectTab(.music, animated: false)
-            if let fav = music.libraryState.collections.first(where: { $0.kind == "favorites" }) {
+            if let fav = music.library.collections.first(where: { $0.kind == "favorites" }) {
                 let page = coordinator.makeMusicCollectionViewController(model: music, collectionID: fav.id)
                 coordinator.navigation.pushViewController(page, animated: false)
             }
@@ -277,7 +277,7 @@ final class MeowfilmDebugNavigator {
             let main = try await resetToPrimaryRoot(.library)
             (main.contentViewController(for: .library) as? MeowfilmLibraryViewController)?.selectTab(.music, animated: false)
             if let id = params["id"]?.stringValue, !id.isEmpty {
-                guard let col = music.libraryState.collections.first(where: { $0.id == id }) else {
+                guard let col = music.library.collections.first(where: { $0.id == id }) else {
                     throw DebugAPIError.notFound("Local playlist not found: \(id)")
                 }
                 let page = coordinator.makeMusicCollectionViewController(model: music, collectionID: col.id)
@@ -285,9 +285,6 @@ final class MeowfilmDebugNavigator {
             } else if let platRaw = params["platform"]?.stringValue,
                       let remoteId = params["remoteId"]?.stringValue,
                       !remoteId.isEmpty {
-                guard let service = music.homeCatalogService, let queueService = music.queueService else {
-                    throw DebugAPIError.invalidState("Music public browser is not available")
-                }
                 guard let platform = parseBrowsePlatform(platRaw) else {
                     throw DebugAPIError.invalidArgument("Unknown music platform: \(platRaw)")
                 }
@@ -295,7 +292,7 @@ final class MeowfilmDebugNavigator {
                 let kind: MusicPublicBrowseCollection.Kind = (kindRaw == "album") ? .album : .playlist
                 let title = params["title"]?.stringValue ?? remoteId
                 let col = MusicPublicBrowseCollection(platform: platform, nativeID: remoteId, kind: kind, title: title)
-                let page = coordinator.makeMusicCollectionViewController(model: music, collection: col, service: service, queueService: queueService)
+                let page = coordinator.makeMusicCollectionViewController(model: music, collection: col)
                 coordinator.navigation.pushViewController(page, animated: false)
             } else {
                 throw DebugAPIError.invalidArgument("Provide 'id' or ('platform' + 'remoteId') for music.playlist")
@@ -622,10 +619,10 @@ final class MeowfilmDebugNavigator {
             }
             return
         }
-        guard let music = coordinator.assembly.music, !music.isClosed else {
+        guard let music = coordinator.assembly.music, !music.playback.isClosed else {
             throw DebugAPIError.invalidState("Music service is unavailable")
         }
-        guard music.current != nil else {
+        guard music.queue.current != nil else {
             throw DebugAPIError.invalidState("No active music track to display in player")
         }
         if coordinator.player != nil { return }
@@ -647,7 +644,7 @@ final class MeowfilmDebugNavigator {
             }
             return nil
         }
-        guard let music = coordinator.assembly.music, !music.isClosed else {
+        guard let music = coordinator.assembly.music, !music.playback.isClosed else {
             throw DebugAPIError.invalidState("Music service is unavailable")
         }
         if let existing = presentedModalChain().compactMap({ $0 as? MusicQueueViewController }).last {

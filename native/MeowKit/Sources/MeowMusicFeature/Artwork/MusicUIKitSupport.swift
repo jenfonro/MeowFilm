@@ -24,7 +24,7 @@ public final class MusicArtworkImages {
 
     fileprivate let images: ArtworkImages
     let effects = MusicArtworkEffectsCache()
-    private var sourceResolution: MusicSourceResolutionService?
+    private var sourceResolution: MusicSongService?
     private var failedViews: [ObjectIdentifier: WeakArtworkView] = [:]
 
     public convenience init() {
@@ -51,22 +51,22 @@ public final class MusicArtworkImages {
         images.debugClearMemoryCache()
     }
 
-    func configure(byteCache: (any ArtworkByteCaching)?, sourceResolution: MusicSourceResolutionService?) {
+    public func configure(byteCache: (any ArtworkByteCaching)?, sourceResolution: MusicSongService?) {
         images.setByteCache(byteCache)
-        bind(songs: nil, sourceResolution: sourceResolution)
-    }
-    public func bind(songs: MusicSongRepositoryService?, sourceResolution: MusicSourceResolutionService?) {
         self.sourceResolution = sourceResolution
+    }
+    public func bind(songs: MusicSongService) {
+        sourceResolution = songs
     }
     func read(_ url: URL) async throws -> (UIImage, Data?, URL) {
         let value = try await images.read(url)
         return (value.0, value.1, url)
     }
     func failed(songID: String, url: URL, attempted: Set<URL>) async throws -> URL? {
-        try await sourceResolution?.failedArtwork(songID: songID, url: url, attempted: attempted)
+        try sourceResolution?.failedArtwork(songID: songID, url: url)
     }
     func succeeded(songID: String, url: URL, replacing requested: URL) async throws {
-        _ = try await sourceResolution?.succeededArtwork(songID: songID, url: url, replacing: requested)
+        try sourceResolution?.succeededArtwork(songID: songID, url: url)
     }
 
     fileprivate func registerFailed(_ view: MusicArtworkView) {
@@ -123,17 +123,17 @@ final class MusicArtworkView: ArtworkView {
         }
     }
 
-    func load(_ track: MusicRemoteTrack, images: MusicArtworkImages? = nil) {
+    func load(_ track: MusicSong, images: MusicArtworkImages? = nil) {
         if let images { bind(images: images) }
         sharedImages?.unregisterFailed(self)
-        if representedSongID == track.songId, inputURL == track.artwork {
-            loadSelected(requestedURL, songID: track.songId)
+        if representedSongID == track.songID, inputURL == track.coverURL {
+            loadSelected(requestedURL, songID: track.songID)
             return
         }
-        representedSongID = track.songId; inputURL = track.artwork; requestedURL = track.artwork
-        selectionOriginURL = track.artwork
+        representedSongID = track.songID; inputURL = track.coverURL; requestedURL = track.coverURL
+        selectionOriginURL = track.coverURL
         attempted.removeAll()
-        super.load(track.artwork, displayIdentity: track.songId)
+        super.load(track.coverURL, displayIdentity: track.songID)
     }
     func load(_ url: URL?, images: MusicArtworkImages? = nil) {
         if let images { bind(images: images) }
@@ -147,7 +147,8 @@ final class MusicArtworkView: ArtworkView {
            let requested = selectionOriginURL, url != requested {
             selectionOriginURL = url
             selectionTask = Task { [sharedImages] in
-                try? await sharedImages.succeeded(songID: songID, url: url, replacing: requested)
+                do { try await sharedImages.succeeded(songID: songID, url: url, replacing: requested) }
+                catch { DebugRuntime.logError(.musicCatalog, sub: "artwork", event: "selection.failed", error: error) }
             }
         }
         super.didLoadImage(image, data: data)

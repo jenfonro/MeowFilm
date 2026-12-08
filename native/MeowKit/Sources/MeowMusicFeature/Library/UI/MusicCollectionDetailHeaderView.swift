@@ -1,9 +1,7 @@
 #if os(iOS)
 import MeowMusicPlatform
-import MeowMusicNativeService
-import MeowContracts
-import UIKit
 import MeowUI
+import UIKit
 
 struct MusicCollectionDetailContent {
     let title: String
@@ -13,36 +11,41 @@ struct MusicCollectionDetailContent {
 }
 
 @MainActor
-final class MusicCollectionDetailActionBar: UIView {
+final class MusicCollectionDetailActionBar: UIView, PageThemeable {
     static let actionHeight: CGFloat = 62
     static let searchHeight: CGFloat = 52
-
-    private let background: WindowGradientView
-    fileprivate let play = MusicCollectionPlayAllButton()
+    let play = UIButton(type: .system)
     let edit = UIButton(type: .system)
     let searchField = UITextField()
-    fileprivate(set) var searchVisible = false
-    var preferredHeight: CGFloat {
-        Self.actionHeight + (searchVisible ? Self.searchHeight : 0)
-    }
+    var searchVisible = false
+    var preferredHeight: CGFloat { Self.actionHeight + (searchVisible ? Self.searchHeight : 0) }
+    private let background: WindowGradientView
 
     init(themeProvider: any PageThemeProviding) {
         background = WindowGradientView(themeProvider: themeProvider)
         super.init(frame: .zero)
-        clipsToBounds = true
         accessibilityIdentifier = "music.collection.actions"
         background.isUserInteractionEnabled = false
-        background.accessibilityElementsHidden = true
         addSubview(background)
-
+        var config = UIButton.Configuration.plain()
+        config.contentInsets = .init(top: 12, leading: 16, bottom: 12, trailing: 16)
+        config.imagePadding = 12
+        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var attributes = incoming
+            attributes.font = .systemFont(ofSize: 17, weight: .regular)
+            return attributes
+        }
+        config.subtitleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var attributes = incoming
+            attributes.font = .systemFont(ofSize: 12, weight: .regular)
+            return attributes
+        }
+        play.configuration = config
+        play.contentHorizontalAlignment = .leading
         play.accessibilityIdentifier = "music.collection.playAll"
-        addSubview(play)
-
         edit.setImage(PageIcon.image(.multiSelect), for: .normal)
         edit.accessibilityLabel = "多选"
         edit.accessibilityIdentifier = "music.collection.edit"
-        addSubview(edit)
-
         searchField.placeholder = "歌单内搜索"
         searchField.accessibilityLabel = "歌单内搜索"
         searchField.accessibilityIdentifier = "music.collection.searchField"
@@ -52,63 +55,41 @@ final class MusicCollectionDetailActionBar: UIView {
         searchField.autocapitalizationType = .none
         searchField.layer.cornerRadius = 20
         searchField.layer.borderWidth = 1
-        let searchIcon = UIImageView(image: PageIcon.image(.search, size: 16))
-        let searchInset = UIView(frame: CGRect(x: 0, y: 0, width: 36, height: 40))
-        searchIcon.frame = CGRect(x: 12, y: 12, width: 16, height: 16)
-        searchInset.addSubview(searchIcon)
-        searchField.leftView = searchInset
+        searchField.font = .systemFont(ofSize: 15, weight: .regular)
+        let inset = UIView(frame: CGRect(x: 0, y: 0, width: 36, height: 40))
+        let icon = UIImageView(image: PageIcon.image(.search, size: 16))
+        icon.frame = CGRect(x: 12, y: 12, width: 16, height: 16)
+        inset.addSubview(icon)
+        searchField.leftView = inset
         searchField.leftViewMode = .always
-        searchField.font = .systemFont(ofSize: 15)
         searchField.isHidden = true
-        addSubview(searchField)
+        for view in [play, edit, searchField] { addSubview(view) }
     }
-
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    /// The pinned bar paints the same window-projected canvas as the page.
-    func updateBackgroundPosition() {
-        background.setNeedsLayout()
-
-    }
-
+    func updateBackgroundPosition() { background.setNeedsLayout() }
     func applyTheme(_ theme: PageTheme) {
+        play.configuration?.baseForegroundColor = UIColor(theme.ink)
         edit.tintColor = UIColor(theme.muted)
         searchField.tintColor = UIColor(theme.accent)
         searchField.textColor = UIColor(theme.ink)
         searchField.backgroundColor = UIColor(theme.control)
         searchField.layer.borderColor = UIColor(theme.border).cgColor
         searchField.leftView?.tintColor = UIColor(theme.muted)
-        play.applyTheme(theme)
         background.applyTheme()
     }
-
     override func layoutSubviews() {
         super.layoutSubviews()
         background.frame = bounds
-        let width = bounds.width
-        let editWidth: CGFloat = edit.isHidden ? 0 : 60
-        play.frame = CGRect(x: 0, y: 0, width: max(0, width - editWidth), height: Self.actionHeight)
-        edit.frame = edit.isHidden ? .zero :
-            CGRect(x: width - 16 - 44, y: 9, width: 44, height: 44)
-        searchField.frame = searchVisible ?
-            CGRect(x: 16, y: Self.actionHeight + 6, width: max(0, width - 32), height: 40) : .zero
-
+        play.frame = CGRect(x: 0, y: 0, width: max(0, bounds.width - (edit.isHidden ? 0 : 60)), height: Self.actionHeight)
+        edit.frame = CGRect(x: bounds.width - 60, y: 9, width: 44, height: 44)
+        searchField.frame = CGRect(x: 16, y: Self.actionHeight + 6, width: max(0, bounds.width - 32), height: 40)
     }
 }
 
 @MainActor
-final class MusicCollectionDetailHeaderView: UIView, UITextFieldDelegate {
-    private enum Metrics {
-        static let informationInset: CGFloat = 12
-        static let informationTop: CGFloat = 10
-        static let informationBottom: CGFloat = 12
-        static let informationPadding: CGFloat = 12
-        static let coverRatio: CGFloat = 0.3
-        static let copyGap: CGFloat = 16
-        static let saveSide: CGFloat = 44
-    }
-
+final class MusicCollectionDetailHeaderView: UIView, UITextFieldDelegate, PageThemeable {
     let actionBar: MusicCollectionDetailActionBar
     private let information = UIView()
     private let cover = UIView()
@@ -117,8 +98,12 @@ final class MusicCollectionDetailHeaderView: UIView, UITextFieldDelegate {
     private let ownerLabel = UILabel()
     private let countLabel = UILabel()
     private let save = UIButton(type: .system)
-
     private let styleChoice = UIButton(type: .system)
+    private var recommendation = false
+    private(set) var hasContent = false
+    private(set) var collapseProgress: CGFloat = 0
+    var isSearchVisible: Bool { actionBar.searchVisible }
+    var searchField: UITextField { actionBar.searchField }
     var onStyle: (() -> Void)?
     var onPlay: (() -> Void)?
     var onSave: (() -> Void)?
@@ -127,30 +112,11 @@ final class MusicCollectionDetailHeaderView: UIView, UITextFieldDelegate {
     var onSearchChange: ((String) -> Void)?
     var onSearchVisibilityChange: (() -> Void)?
 
-    private var isRecommendation = false
-    private(set) var hasContent = false
-    private var currentTheme = PageTheme()
-    private var renderedRenameState: (shows: Bool, enabled: Bool)?
-    private(set) var collapseProgress: CGFloat = 0
-    var isSearchVisible: Bool { actionBar.searchVisible }
-    var searchField: UITextField { actionBar.searchField }
-
     init(themeProvider: any PageThemeProviding) {
         actionBar = MusicCollectionDetailActionBar(themeProvider: themeProvider)
         super.init(frame: .zero)
-        clipsToBounds = false
-        backgroundColor = .clear
-
         information.accessibilityIdentifier = "music.collection.information"
         addSubview(information)
-        styleChoice.accessibilityIdentifier = "music.dailyStyle.current"
-        styleChoice.titleLabel?.font = .systemFont(ofSize: 13)
-        styleChoice.titleLabel?.lineBreakMode = .byTruncatingTail
-        styleChoice.layer.cornerRadius = 15
-        styleChoice.isHidden = true
-        styleChoice.addAction(UIAction { [weak self] _ in self?.onStyle?() }, for: .touchUpInside)
-        addSubview(styleChoice)
-
         cover.accessibilityIdentifier = "music.collection.cover"
         cover.isAccessibilityElement = true
         cover.accessibilityTraits = .image
@@ -160,94 +126,78 @@ final class MusicCollectionDetailHeaderView: UIView, UITextFieldDelegate {
         cover.layer.shadowRadius = 10
         cover.layer.shadowOffset = CGSize(width: 0, height: 5)
         artwork.layer.cornerRadius = 10
-        artwork.isAccessibilityElement = false
         cover.addSubview(artwork)
         information.addSubview(cover)
-
-        titleLabel.font = .systemFont(ofSize: 20)
         titleLabel.numberOfLines = 2
-        titleLabel.lineBreakMode = .byTruncatingTail
-        ownerLabel.font = .systemFont(ofSize: 13)
-        countLabel.font = .systemFont(ofSize: 13)
         for label in [titleLabel, ownerLabel, countLabel] {
+            label.font = .systemFont(ofSize: label === titleLabel ? 20 : 13, weight: .regular)
             label.isAccessibilityElement = false
             information.addSubview(label)
         }
-
         save.setImage(PageIcon.image(.heart, size: 22), for: .normal)
         save.accessibilityLabel = "收藏歌单"
         save.accessibilityIdentifier = "music.collection.save"
         save.addAction(UIAction { [weak self] _ in self?.onSave?() }, for: .touchUpInside)
         information.addSubview(save)
-
+        styleChoice.accessibilityIdentifier = "music.dailyStyle.current"
+        styleChoice.titleLabel?.font = .systemFont(ofSize: 13, weight: .regular)
+        styleChoice.titleLabel?.lineBreakMode = .byTruncatingTail
+        styleChoice.layer.cornerRadius = 15
+        styleChoice.isHidden = true
+        styleChoice.addAction(UIAction { [weak self] _ in self?.onStyle?() }, for: .touchUpInside)
+        addSubview(styleChoice)
         actionBar.play.addAction(UIAction { [weak self] _ in self?.onPlay?() }, for: .touchUpInside)
         actionBar.edit.addAction(UIAction { [weak self] _ in self?.onEdit?() }, for: .touchUpInside)
-        actionBar.searchField.delegate = self
-        actionBar.searchField.addAction(UIAction { [weak self] _ in
+        searchField.delegate = self
+        searchField.addAction(UIAction { [weak self] _ in
             guard let self else { return }
-            self.onSearchChange?(self.actionBar.searchField.text ?? "")
+            onSearchChange?(searchField.text ?? "")
         }, for: .editingChanged)
-
-        applyTheme(currentTheme)
     }
-
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func configure(
-        content: MusicCollectionDetailContent?,
-        filteredCount: Int,
-        searchQuery: String,
-        playTitle: String,
-        isPlaying: Bool,
-        canPlay: Bool,
-        showsSave: Bool,
-        canSave: Bool,
-        showsEdit: Bool,
-        canEdit: Bool,
-        showsRename: Bool,
-        canRename: Bool,
-        theme: PageTheme,
-        images: MusicArtworkImages,
-        recommendation: Bool = false
-    ) {
+    func configure(content: MusicCollectionDetailContent?, filteredCount: Int, searchQuery: String,
+                   playTitle: String, isPlaying: Bool, canPlay: Bool, showsSave: Bool, canSave: Bool,
+                   showsEdit: Bool, canEdit: Bool, showsRename: Bool, canRename: Bool,
+                   theme: PageTheme, images: MusicArtworkImages, recommendation: Bool = false) {
+        hasContent = content != nil
+        isHidden = !hasContent
+        actionBar.isHidden = !hasContent
         guard let content else {
-            hasContent = false
-            isHidden = true
-            actionBar.isHidden = true
             artwork.load(nil)
-            setNeedsLayout()
             return
         }
-        isRecommendation = recommendation
-        hasContent = true
-        isHidden = false
-        actionBar.isHidden = false
-
+        self.recommendation = recommendation
         information.isHidden = recommendation
         titleLabel.text = content.title
         ownerLabel.text = content.owner
         countLabel.text = "\(content.count)首"
-        cover.accessibilityLabel = [content.title, content.owner, countLabel.text]
-            .compactMap { $0 }.joined(separator: "，")
+        cover.accessibilityLabel = [content.title, content.owner, countLabel.text].compactMap { $0 }.joined(separator: "，")
         accessibilityIdentifier = "music.collection.header"
-
         artwork.load(recommendation ? nil : content.artwork, images: images)
-
-        if actionBar.searchField.text != searchQuery { actionBar.searchField.text = searchQuery }
-        actionBar.play.configure(title: playTitle, count: "\(filteredCount)首", playing: isPlaying,
-                                 enabled: canPlay, theme: theme)
+        if searchField.text != searchQuery { searchField.text = searchQuery }
+        actionBar.play.configuration?.title = playTitle
+        actionBar.play.configuration?.subtitle = "\(filteredCount)首"
+        actionBar.play.configuration?.image = PageIcon.image(isPlaying ? .pause : .play, size: 22)
+        actionBar.play.isEnabled = canPlay
+        actionBar.play.accessibilityLabel = playTitle
+        actionBar.play.accessibilityValue = "\(filteredCount)首"
+        actionBar.play.accessibilityTraits = isPlaying ? [.button, .selected] : .button
         save.isHidden = !showsSave
         save.isEnabled = canSave
         save.alpha = canSave ? 1 : 0.38
         actionBar.edit.isHidden = !showsEdit
         actionBar.edit.isEnabled = canEdit
-        configureRenameAction(shows: showsRename, enabled: canRename)
+        actionBar.edit.menu = showsRename ? UIMenu(children: [
+            UIAction(title: "重命名", image: UIImage(systemName: "pencil"), attributes: canRename ? [] : .disabled) {
+                [weak self] _ in self?.onRename?()
+            }
+        ]) : nil
         applyTheme(theme)
         setNeedsLayout()
         actionBar.setNeedsLayout()
     }
-
     func configureStyle(title: String?, enabled: Bool) {
         styleChoice.isHidden = title == nil
         styleChoice.setTitle(title.map { $0 + "  ▾" }, for: .normal)
@@ -255,218 +205,74 @@ final class MusicCollectionDetailHeaderView: UIView, UITextFieldDelegate {
         styleChoice.isEnabled = enabled
         setNeedsLayout()
     }
-
     func preferredHeight(for width: CGFloat) -> CGFloat {
-        guard hasContent else { return 0 }
-        return heroHeight(for: width) + actionBar.preferredHeight + (styleChoice.isHidden ? 0 : 52)
+        hasContent ? heroHeight(for: width) + actionBar.preferredHeight + (styleChoice.isHidden ? 0 : 52) : 0
     }
-
-    /// Height occupied by the scrolling information; the remaining header space reserves the pinned bar.
-    func heroHeight(for width: CGFloat) -> CGFloat {
-        hasContent && !isRecommendation ? ceil(Self.heroHeight(for: width)) : 0
-    }
-
-    /// 0 shows the complete information; 1 means it has left the visible content.
+    func heroHeight(for width: CGFloat) -> CGFloat { hasContent && !recommendation ? ceil(coverSide(width) + 46) : 0 }
+    private func coverSide(_ width: CGFloat) -> CGFloat { max(0, width - 48) * 0.3 }
     func setCollapseProgress(_ progress: CGFloat) {
-        let value = min(1, max(0, progress))
-        guard abs(value - collapseProgress) > 0.001 else { return }
-        collapseProgress = value
-        information.alpha = max(0, 1 - value * 1.25)
-        let scale = 1 - value * 0.04
-        information.transform = CGAffineTransform(translationX: 0, y: -value * 10).scaledBy(x: scale, y: scale)
+        collapseProgress = min(1, max(0, progress))
+        information.alpha = max(0, 1 - collapseProgress * 1.25)
+        let scale = 1 - collapseProgress * 0.04
+        information.transform = CGAffineTransform(translationX: 0, y: -collapseProgress * 10).scaledBy(x: scale, y: scale)
     }
-
     func setSearchVisible(_ visible: Bool, focus: Bool = false) {
-        let field = actionBar.searchField
-        if actionBar.searchVisible == visible {
-            if visible, focus { field.becomeFirstResponder() }
+        guard actionBar.searchVisible != visible else {
+            if visible, focus { searchField.becomeFirstResponder() }
             return
         }
         actionBar.searchVisible = visible
-        field.isHidden = !visible
+        searchField.isHidden = !visible
         if !visible {
-            field.resignFirstResponder()
-            if field.text?.isEmpty == false {
-                field.text = ""
+            searchField.resignFirstResponder()
+            if searchField.text?.isEmpty == false {
+                searchField.text = ""
                 onSearchChange?("")
             }
         }
         actionBar.setNeedsLayout()
         onSearchVisibilityChange?()
-        if visible, focus { field.becomeFirstResponder() }
+        if visible, focus { searchField.becomeFirstResponder() }
     }
-
     func applyTheme(_ theme: PageTheme) {
-        currentTheme = theme
-        let accent = UIColor(theme.accent)
         titleLabel.textColor = UIColor(theme.ink)
-        ownerLabel.textColor = accent
+        ownerLabel.textColor = UIColor(theme.accent)
         countLabel.textColor = UIColor(theme.muted)
         artwork.backgroundColor = UIColor(theme.chip)
-        save.tintColor = accent
-        styleChoice.tintColor = accent
+        save.tintColor = UIColor(theme.accent)
+        styleChoice.tintColor = UIColor(theme.accent)
         styleChoice.backgroundColor = UIColor(theme.chip)
         actionBar.applyTheme(theme)
     }
-
-
     override func layoutSubviews() {
         super.layoutSubviews()
         guard hasContent else { return }
         let width = bounds.width
+        let side = coverSide(width)
+        let transform = information.transform
+        information.transform = .identity
+        information.frame = CGRect(x: 12, y: 10, width: max(0, width - 24), height: side + 24)
+        information.transform = transform
+        cover.frame = CGRect(x: 12, y: 12, width: side, height: side)
+        artwork.frame = cover.bounds
+        cover.layer.shadowPath = UIBezierPath(roundedRect: cover.bounds, cornerRadius: 10).cgPath
+        let x = cover.frame.maxX + 16
+        let copyWidth = max(0, information.bounds.width - x - 12)
+        let titleHeight: CGFloat = titleLabel.sizeThatFits(CGSize(width: copyWidth, height: 60)).height > 30 ? 56 : 28
+        titleLabel.frame = CGRect(x: x, y: max(12, cover.frame.midY - (titleHeight + 47) / 2), width: copyWidth, height: titleHeight)
+        let metaWidth = max(0, copyWidth - (save.isHidden ? 0 : 48))
+        ownerLabel.frame = CGRect(x: x, y: titleLabel.frame.maxY + 8, width: metaWidth, height: 19.5)
+        countLabel.frame = CGRect(x: x, y: ownerLabel.frame.maxY, width: metaWidth, height: 19.5)
+        save.frame = CGRect(x: information.bounds.width - 50, y: ownerLabel.frame.minY - 2.5, width: 44, height: 44)
         if !styleChoice.isHidden {
             let size = styleChoice.sizeThatFits(CGSize(width: width - 56, height: 30))
             styleChoice.frame = CGRect(x: 16, y: heroHeight(for: width) + actionBar.preferredHeight + 8,
-                                       width: min(width - 32, size.width + 24), height: 30)
+                width: min(width - 32, size.width + 24), height: 30)
         }
-        let informationFrame = CGRect(x: Metrics.informationInset, y: Metrics.informationTop,
-                               width: max(0, width - Metrics.informationInset * 2),
-                               height: Self.informationHeight(for: width))
-        let transform = information.transform
-        information.transform = .identity
-        information.frame = informationFrame
-        information.transform = transform
-        let coverSide = Self.coverSide(for: width)
-        cover.frame = CGRect(x: Metrics.informationPadding, y: Metrics.informationPadding,
-                             width: coverSide, height: coverSide)
-        artwork.frame = cover.bounds
-        cover.layer.shadowPath = UIBezierPath(roundedRect: cover.bounds, cornerRadius: 10).cgPath
-
-        let informationWidth = information.bounds.width
-        let copyX = cover.frame.maxX + Metrics.copyGap
-        let copyWidth = max(0, informationWidth - copyX - Metrics.informationPadding)
-        let measuredTitle = titleLabel.sizeThatFits(CGSize(width: copyWidth, height: 60)).height
-        let titleHeight: CGFloat = measuredTitle > 30 ? 56 : 28
-        let metaHeight: CGFloat = 19.5
-        let copyHeight = titleHeight + 8 + metaHeight * 2
-        let copyY = max(Metrics.informationPadding, cover.frame.midY - copyHeight / 2)
-        let metaWidth = save.isHidden ? copyWidth : max(0, copyWidth - Metrics.saveSide - 4)
-        titleLabel.frame = CGRect(x: copyX, y: copyY, width: copyWidth, height: titleHeight)
-        ownerLabel.frame = CGRect(x: copyX, y: titleLabel.frame.maxY + 8,
-                                  width: metaWidth, height: metaHeight)
-        countLabel.frame = CGRect(x: copyX, y: ownerLabel.frame.maxY,
-                                  width: metaWidth, height: metaHeight)
-        save.frame = save.isHidden ? .zero : CGRect(
-            x: informationWidth - Metrics.informationPadding - Metrics.saveSide + 6,
-            y: (ownerLabel.frame.minY + countLabel.frame.maxY - Metrics.saveSide) / 2,
-            width: Metrics.saveSide,
-            height: Metrics.saveSide
-        )
     }
-
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
         textField.resignFirstResponder()
         return true
-    }
-
-    private func configureRenameAction(shows: Bool, enabled: Bool) {
-        if let rendered = renderedRenameState, rendered.shows == shows, rendered.enabled == enabled {
-            return
-        }
-        renderedRenameState = (shows, enabled)
-        let edit = actionBar.edit
-        guard shows else {
-            edit.menu = nil
-            edit.accessibilityCustomActions = []
-            return
-        }
-        var attributes: UIMenuElement.Attributes = []
-        if !enabled { attributes.insert(.disabled) }
-        edit.menu = UIMenu(children: [
-            UIAction(title: "重命名", image: UIImage(systemName: "pencil"),
-                     attributes: attributes) { [weak self] _ in self?.onRename?() },
-        ])
-        edit.showsMenuAsPrimaryAction = false
-        edit.accessibilityCustomActions = [
-            UIAccessibilityCustomAction(name: "重命名") { [weak self] _ in
-                guard enabled else { return false }
-                self?.onRename?()
-                return true
-            },
-        ]
-    }
-
-    private static func coverSide(for width: CGFloat) -> CGFloat {
-        max(0, width - (Metrics.informationInset + Metrics.informationPadding) * 2) * Metrics.coverRatio
-    }
-
-    private static func informationHeight(for width: CGFloat) -> CGFloat {
-        coverSide(for: width) + Metrics.informationPadding * 2
-    }
-
-    private static func heroHeight(for width: CGFloat) -> CGFloat {
-        Metrics.informationTop + informationHeight(for: width) + Metrics.informationBottom
-    }
-}
-
-@MainActor
-private final class MusicCollectionPlayAllButton: UIButton {
-    private let disc = UIView()
-    private let glyph = UIImageView()
-    private let titleLabelView = UILabel()
-    private let countLabelView = UILabel()
-    private var currentTheme = PageTheme()
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        disc.isUserInteractionEnabled = false
-        disc.layer.cornerRadius = 17
-        glyph.contentMode = .center
-        glyph.isUserInteractionEnabled = false
-        titleLabelView.font = .systemFont(ofSize: 17)
-        countLabelView.font = .systemFont(ofSize: 12)
-        for view in [disc, glyph, titleLabelView, countLabelView] {
-            view.isAccessibilityElement = false
-            addSubview(view)
-        }
-        layer.cornerRadius = 10
-        configurationUpdateHandler = { [weak self] button in
-            guard let self else { return }
-            self.backgroundColor = button.isHighlighted ? UIColor(self.currentTheme.chip) : .clear
-            self.alpha = button.isEnabled ? 1 : 0.42
-        }
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    func configure(title: String, count: String, playing: Bool, enabled: Bool, theme: PageTheme) {
-        titleLabelView.text = title
-        countLabelView.text = count
-        glyph.image = PageIcon.image(playing ? .pause : .play, size: 16)
-        isEnabled = enabled
-        accessibilityLabel = title
-        accessibilityValue = count
-        accessibilityTraits = playing ? [.button, .selected] : .button
-        applyTheme(theme)
-        setNeedsLayout()
-    }
-
-    func applyTheme(_ theme: PageTheme) {
-        currentTheme = theme
-        disc.backgroundColor = UIColor(theme.accent)
-        glyph.tintColor = UIColor(theme.onAccent)
-        titleLabelView.textColor = UIColor(theme.ink)
-        countLabelView.textColor = UIColor(theme.muted)
-        configurationUpdateHandler?(self)
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        disc.frame = CGRect(x: 16, y: (bounds.height - 34) / 2, width: 34, height: 34)
-        glyph.frame = disc.frame
-        let titleSize = titleLabelView.sizeThatFits(CGSize(width: max(0, bounds.width - 92),
-                                                          height: bounds.height))
-        let countSize = countLabelView.sizeThatFits(CGSize(width: max(0, bounds.width - 92),
-                                                          height: bounds.height))
-        let copyWidth = min(max(0, bounds.width - 70), titleSize.width + 10 + countSize.width)
-        let titleWidth = min(titleSize.width, max(0, copyWidth - countSize.width - 10))
-        titleLabelView.frame = CGRect(x: 60, y: (bounds.height - 26) / 2,
-                                      width: titleWidth, height: 26)
-        countLabelView.frame = CGRect(x: titleLabelView.frame.maxX + 10,
-                                      y: (bounds.height - 20) / 2,
-                                      width: min(countSize.width, max(0, bounds.width - titleLabelView.frame.maxX - 10)),
-                                      height: 20)
     }
 }
 #endif

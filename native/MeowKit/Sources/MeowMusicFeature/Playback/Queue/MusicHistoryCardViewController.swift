@@ -12,7 +12,8 @@ final class MusicHistoryCardViewController: MusicPageViewController,
     UITableViewDelegate
 {
     var isSelectedPage: (() -> Bool)?
-    private let model: MusicViewModel
+    private let queue: MusicQueueController
+    private let playback: MusicPlaybackController
     private var summary: MusicPlayedPlaylist
     private let table = UITableView(frame: .zero, style: .plain)
     private let heading = UILabel(), source = UILabel(), count = UILabel(), emptyLabel = UILabel()
@@ -25,12 +26,14 @@ final class MusicHistoryCardViewController: MusicPageViewController,
     private var reading = false
     private var needsRead = true
     private var error: String?
-    private var dataSource: UITableViewDiffableDataSource<Int, String>!
-    private var rowProjection = IndexedDiffableProjection<Int, String, MusicHistoryDisplayEntry>()
+    private var dataSource: UITableViewDiffableDataSource<Int, MusicReference>!
+    private var rowProjection = IndexedDiffableProjection<Int, MusicReference, MusicSong>()
     private var missing = false
 
-    init(model: MusicViewModel, summary: MusicPlayedPlaylist, appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding) {
-        self.model = model; self.summary = summary
+    init(queue: MusicQueueController, playback: MusicPlaybackController, summary: MusicPlayedPlaylist, appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding) {
+        self.queue = queue
+        self.playback = playback
+        self.summary = summary
         super.init(appearance: appearance, themeProvider: themeProvider)
     }
 
@@ -68,12 +71,8 @@ final class MusicHistoryCardViewController: MusicPageViewController,
         remove.addAction(UIAction { [weak self] _ in self?.confirmRemoval() }, for: .touchUpInside)
         for item in [table, source, heading, count, resume, remove] { view.addSubview(item) }
         view.layer.addSublayer(fade)
-        observeDistinct(model.playbackState.$queue.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisiblePlayback() }
-        observeDistinct(model.playbackState.$state.map(MusicQueueProjection.init).eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisiblePlayback() }
-        observeDistinct(model.playbackState.$transport.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisiblePlayback() }
-        observeDistinct(model.playbackState.$discovery.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisiblePlayback() }
-        observeDistinct(model.notices.$queueNotice.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisiblePlayback() }
-        observeDistinct(model.libraryState.$history.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.reconcileSummary() }
+        observeDistinct(queue.$queueState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisiblePlayback() }
+        observeDistinct(queue.$playedPlaylists.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.reconcileSummary() }
         renderRows(); renderState()
     }
 
@@ -124,8 +123,8 @@ final class MusicHistoryCardViewController: MusicPageViewController,
     }
 
     private func reconcileSummary() {
-        guard !model.isClosed,
-              let summary = model.playedPlaylists.first(where: { $0.id == self.summary.id }) else {
+        guard !playback.isClosed,
+              let summary = queue.playedPlaylists.first(where: { $0.id == self.summary.id }) else {
             invalidateDetail()
             missing = true; needsRead = false
             renderRows(); renderState()
@@ -135,11 +134,11 @@ final class MusicHistoryCardViewController: MusicPageViewController,
         update(summary: summary)
     }
 
-    private func configure(_ cell: MusicQueueSongCell, row: MusicHistoryDisplayEntry) {
-        let active = row.displayIdentity?.matches(model.current?.displayIdentity) == true
-        cell.row.configure(title: row.title, artist: row.artist, index: row.index, active: active,
+    private func configure(_ cell: MusicQueueSongCell, row: MusicSong) {
+        let active = row.occurrenceID == queue.current?.id && row.songID == queue.current?.songID
+        cell.row.configure(title: row.title, artist: row.artistText, index: detail?.entries.firstIndex(where: { $0.id == row.id }) ?? 0, active: active,
                            favorite: nil, removable: false, reorderable: false, theme: theme)
-        cell.accessibilityLabel = [row.title, row.artist].filter { !$0.isEmpty }.joined(separator: "，")
+        cell.accessibilityLabel = [row.title, row.artistText].filter { !$0.isEmpty }.joined(separator: "，")
         cell.accessibilityTraits = active ? [.staticText, .selected] : .staticText
     }
 
@@ -148,20 +147,20 @@ final class MusicHistoryCardViewController: MusicPageViewController,
     }
 
     private var permitted: Bool {
-        isPageActive && isSelectedPage?() == true && !model.isClosed &&
+        isPageActive && isSelectedPage?() == true && !playback.isClosed &&
             displayed == identity && detail != nil && !reading && !missing
     }
 
     private func read(force: Bool = false) {
-        guard isPageActive, !model.isClosed, !missing, !reading else { return }
+        guard isPageActive, !playback.isClosed, !missing, !reading else { return }
         guard force || error == nil && (detail == nil || displayed != identity) else { return }
         let own = identity, expected = identity
         reading = true; needsRead = false
         error = nil
         clearErrorSource("read")
         renderState()
-        let model = model
-        runPageTask(key: "read") { [weak self, model] in
+        let queue = queue
+        runPageTask(key: "read") { [weak self, queue] in
             defer {
                 if let self, self.readRequest == own {
                     self.reading = false
@@ -169,7 +168,7 @@ final class MusicHistoryCardViewController: MusicPageViewController,
                 }
             }
             do {
-                let value = try await model.historyDetail(id: expected.id)
+                let value = try await queue.historyDetail(id: expected.id)
                 guard !Task.isCancelled, let self, self.readRequest == own, self.isPageActive, !self.missing,
                       self.identity == expected else { return }
                 self.detail = value; self.displayed = expected
@@ -195,7 +194,7 @@ final class MusicHistoryCardViewController: MusicPageViewController,
         runPageTask { [weak self] in
             guard let self, self.permitted, self.command == expectedCommand,
                   self.detail?.summary.id == detail.summary.id else { return }
-            await self.model.restoreHistory(detail: detail)
+            try await self.queue.restoreHistory(id: detail.id, startIndex: detail.selectedIndex, startPlayback: true)
         }
     }
 
@@ -206,7 +205,7 @@ final class MusicHistoryCardViewController: MusicPageViewController,
             self?.runPageTask { [weak self] in
                 guard let self, self.permitted, self.command == expectedCommand,
                       self.detail?.summary.id == detail.summary.id else { return }
-                await self.model.removeHistory(detail: detail)
+                try await self.queue.removeHistory(id: detail.id)
             }
         })
     }
@@ -222,7 +221,7 @@ final class MusicHistoryCardViewController: MusicPageViewController,
         for path in table.indexPathsForVisibleRows ?? [] {
             guard let id = dataSource.itemIdentifier(for: path), let row = rowProjection[id],
                   let cell = table.cellForRow(at: path) as? MusicQueueSongCell else { continue }
-            let active = row.displayIdentity?.matches(model.current?.displayIdentity) == true
+            let active = row.occurrenceID == queue.current?.id && row.songID == queue.current?.songID
             if force || cell.accessibilityTraits.contains(.selected) != active { configure(cell, row: row) }
         }
     }
@@ -248,7 +247,10 @@ final class MusicHistoryCardViewController: MusicPageViewController,
         heading.text = missing ? nil : detail?.summary.title ?? summary.title
         count.text = missing ? nil : " · \(detail?.entries.count ?? summary.count) 首"
         source.text = missing ? nil : detail?.sourceLabel ?? "已播歌单"
-        let selected = detail?.selectedIndex.flatMap { index in detail?.entries.first { $0.index == index }?.title }
+        let selected = detail?.selectedIndex.flatMap { index in
+            guard let entries = detail?.entries, entries.indices.contains(index) else { return nil as String? }
+            return entries[index].title
+        }
         var configuration = UIButton.Configuration.plain()
         configuration.title = "继续播放" + (selected.map { "：" + $0 } ?? "")
         configuration.image = PageIcon.image(.miniResume, size: 18)

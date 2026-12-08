@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 #if os(iOS)
 import MeowContracts
 import MeowMusicNativeService
@@ -12,6 +13,7 @@ public final class MusicQueueViewController: MusicPageViewController,
 {
     private struct IndexedQueueEntry: Equatable {
         let entry: MusicQueueEntry
+        let track: MusicSong
         let index: Int
     }
 
@@ -26,8 +28,11 @@ public final class MusicQueueViewController: MusicPageViewController,
         }
     }
 
-    let model: MusicViewModel
-    private let favorites: MusicMiniPlayerFavorites
+    let queue: MusicQueueController
+    let playback: MusicPlaybackController
+    let library: MusicLibraryController
+    let artworkImages: MusicArtworkImages
+    let accounts: MusicAccountAccessStore
     private let sheet = FixedSheetTransition { viewport in
         let metrics = MusicReferenceQueueMetrics(viewportWidth: Double(viewport.width),
                                                 viewportHeight: Double(viewport.height))
@@ -61,9 +66,15 @@ public final class MusicQueueViewController: MusicPageViewController,
     private var previewAccount: [MusicAccountPlatform: MusicAccountSnapshot]?
     var selected: String { pager.selectedID }
 
-    public init(model: MusicViewModel, appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding) {
-        self.model = model
-        favorites = model.favorites
+    public init(queue: MusicQueueController, playback: MusicPlaybackController,
+                library: MusicLibraryController, artworkImages: MusicArtworkImages,
+                accounts: MusicAccountAccessStore, appearance: MusicAppearancePreferencesStore,
+                themeProvider: any PageThemeProviding) {
+        self.queue = queue
+        self.playback = playback
+        self.library = library
+        self.artworkImages = artworkImages
+        self.accounts = accounts
         super.init(appearance: appearance, themeProvider: themeProvider)
         modalPresentationStyle = .custom
         transitioningDelegate = sheet
@@ -99,15 +110,15 @@ public final class MusicQueueViewController: MusicPageViewController,
             tab.addAction(UIAction { [weak self] _ in
                 guard let self, let category = MusicReferenceQueuePage(rawValue: index) else { return }
                 self.pager.select(MusicReferenceQueueStrip.tab(category, selected: self.selected,
-                                                               history: self.model.playedPlaylists.map(\.id)))
+                                                               history: self.queue.playedPlaylists.map(\.id)))
             }, for: .touchUpInside)
         }
         clear.setImage(PageIcon.image(.remove), for: .normal)
         clear.accessibilityIdentifier = "music.queue.clear"
         clear.addAction(UIAction { [weak self] _ in self?.clearSelectedHistory() }, for: .touchUpInside)
         dots.addAction(UIAction { [weak self] _ in
-            guard let self, self.model.playedPlaylists.indices.contains(self.dots.currentPage) else { return }
-            self.pager.select("history:" + self.model.playedPlaylists[self.dots.currentPage].id)
+            guard let self, self.queue.playedPlaylists.indices.contains(self.dots.currentPage) else { return }
+            self.pager.select("history:" + self.queue.playedPlaylists[self.dots.currentPage].id)
         }, for: .valueChanged)
         pager.makePage = { [weak self] in self?.page($0) }
         pager.onCategoryPosition = { [weak self] in self?.positionIndicator($0) }
@@ -164,48 +175,39 @@ public final class MusicQueueViewController: MusicPageViewController,
         current.mode.addAction(UIAction { [weak self] _ in self?.cycleMode() }, for: .touchUpInside)
         current.retry.addAction(UIAction { [weak self] _ in
             guard let self else { return }
-            if let snapshot = self.model.similarMode, snapshot.canRetry {
-                self.runSimilar(snapshot) { await self.model.retrySimilarMode(snapshotID: snapshot.id) }
-            } else if let snapshot = self.model.queueRecommendations, snapshot.canRetry {
-                self.runQueueRecommendation(snapshot) { await self.model.retryQueueRecommendations(snapshotID: snapshot.id) }
+            if let snapshot = self.queue.similarMode, snapshot.canRetry {
+                self.runSimilar(snapshot) { try await self.queue.retryRecommendations(sessionID: snapshot.id) }
+            } else if let snapshot = self.queue.queueRecommendations, snapshot.canRetry {
+                self.runQueueRecommendation(snapshot) { try await self.queue.retryRecommendations(sessionID: snapshot.id) }
             }
         }, for: .touchUpInside)
         current.returnToQueue.addAction(UIAction { [weak self] _ in
             guard let self, self.isPageActive, self.selected == "current" else { return }
-            let account = self.model.accountSnapshots, snapshot = self.model.similarMode?.id
+            let account = self.accounts.snapshots, snapshot = self.queue.similarMode?.id
             self.runPageTask { [weak self] in
-                guard let self, self.model.accountSnapshots == account,
-                      self.model.similarMode?.id == snapshot || self.model.isChangingSimilarMode else { return }
-                await self.model.exitSimilarMode()
+                guard let self, self.accounts.snapshots == account,
+                      self.queue.similarMode?.id == snapshot || self.queue.isChangingSimilarMode else { return }
+                try await self.queue.exitSimilarMode()
             }
         }, for: .touchUpInside)
         current.onCandidate = { [weak self] snapshotID, candidateID in
-            guard let self, let snapshot = self.model.queueRecommendations, snapshot.id == snapshotID else { return }
+            guard let self, let snapshot = self.queue.queueRecommendations, snapshot.id == snapshotID else { return }
             self.runQueueRecommendation(snapshot) {
-                await self.model.playQueueRecommendation(snapshotID: snapshotID, candidateID: candidateID)
+                try await self.queue.playQueueRecommendation(snapshotID: snapshotID, candidateID: candidateID)
             }
         }
-        observeDistinct(model.playbackState.$queue.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
+        observeDistinct(queue.$queueState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
             self?.renderQueue(); self?.renderChrome(); self?.previewRecommendationsIfNeeded()
         }
-        observeDistinct(model.playbackState.$state.map(MusicQueueProjection.init).eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
-            self?.renderQueue(); self?.renderChrome(); self?.previewRecommendationsIfNeeded()
-        }
-        observeDistinct(model.playbackState.$transport.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
-            self?.renderQueue(); self?.renderChrome(); self?.previewRecommendationsIfNeeded()
-        }
-        observeDistinct(model.playbackState.$discovery.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
-            self?.renderQueue(); self?.renderChrome(); self?.previewRecommendationsIfNeeded()
-        }
-        observeDistinct(model.notices.$queueNotice.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
-            self?.renderQueue(); self?.renderChrome(); self?.previewRecommendationsIfNeeded()
-        }
-        observeDistinct(model.libraryState.$history.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderHistory() }
-        observe(model.accountChanges.map { _ in }.eraseToAnyPublisher()) { [weak self] in self?.reconcileAccess() }
-        observe(favorites.favoriteChanges, whenVisible: true) { [weak self] in self?.updateVisiblePlayback() }
-        observe(favorites.$error.removeDuplicates().dropFirst().map { _ in }.eraseToAnyPublisher(), whenVisible: true) { [weak self] in
-            self?.showFavoriteError()
-        }
+        observeDistinct(queue.$lastError.eraseToAnyPublisher(), whenVisible: true) { [weak self] value in self?.enqueueError(value) }
+        observeDistinct(queue.$preferences.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderChrome() }
+        observeDistinct(queue.$similarMode.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderChrome() }
+        observeDistinct(queue.$queueRecommendations.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderChrome() }
+        observeDistinct(queue.$fmPlayback.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderChrome() }
+        observeDistinct(queue.$playedSongs.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderHistory() }
+        observeDistinct(queue.$playedPlaylists.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderHistory() }
+        observeDistinct(accounts.$snapshots.eraseToAnyPublisher()) { [weak self] _ in self?.reconcileAccess() }
+        observeDistinct(library.$favoriteSongIDs.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisiblePlayback() }
         renderQueue(); renderHistory(); renderChrome()
     }
 
@@ -240,7 +242,6 @@ public final class MusicQueueViewController: MusicPageViewController,
         dragIntent = nil
         for card in histories.values { PageViewController.invalidatePages(in: card) }
         histories.removeAll()
-        model.cancelQueueRecommendationPreview()
     }
     public override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
         reorder?.cancel(); sheet.cancelInteraction()
@@ -269,21 +270,21 @@ public final class MusicQueueViewController: MusicPageViewController,
     }
 
     private func configure(_ cell: MusicQueueCell, row: IndexedQueueEntry) {
-        let track = row.entry.track, active = row.entry.id == model.state.currentId
-        cell.row.configure(title: track.title, artist: track.artist, index: row.index, active: active,
-                           favorite: favorites.isFavorite(track), removable: true, reorderable: true, theme: theme)
+        let track = row.track, active = row.entry.id == queue.queueState.currentID
+        cell.row.configure(title: track.title, artist: track.artistText, index: row.index, active: active,
+                           favorite: library.isFavorite(track), removable: true, reorderable: true, theme: theme)
         cell.row.onFavorite = { [weak self] in
-            guard let self, self.isPageActive, !self.model.isClosed else { return }
-            self.favorites.toggle(track)
+            guard let self, self.isPageActive, !self.playback.isClosed else { return }
+            self.runPageTask { try await self.library.toggleFavorite(track) }
         }
         cell.row.onRemove = { [weak self] in
             guard let self, let intent = self.captureQueueIntent() else { return }
             self.runQueue(.remove(row.entry.id), intent: intent)
         }
-        cell.accessibilityLabel = [track.title, track.artist].filter { !$0.isEmpty }.joined(separator: "，")
+        cell.accessibilityLabel = [track.title, track.artistText].filter { !$0.isEmpty }.joined(separator: "，")
         cell.accessibilityTraits = active ? [.button, .selected] : .button
         cell.accessibilityCustomActions = [
-            UIAccessibilityCustomAction(name: favorites.isFavorite(track) ? "取消收藏" : "收藏") {
+            UIAccessibilityCustomAction(name: library.isFavorite(track) ? "取消收藏" : "收藏") {
                 [weak cell] _ in cell?.row.onFavorite?(); return true
             },
             UIAccessibilityCustomAction(name: "移出队列") { [weak cell] _ in cell?.row.onRemove?(); return true },
@@ -294,17 +295,17 @@ public final class MusicQueueViewController: MusicPageViewController,
 
     private func configure(_ cell: MusicQueueSongCell, row: IndexedPlayedSong) {
         let track = row.song.track
-        let active = row.song.displayIdentity?.matches(model.current?.displayIdentity) == true
-        cell.row.configure(title: track.title, artist: track.artist, index: row.index, active: active,
-                           favorite: favorites.isFavorite(track), removable: false, reorderable: false, theme: theme)
+        let active = row.song.displayIdentity?.matches(queue.currentDisplayIdentity) == true
+        cell.row.configure(title: track.title, artist: track.artistText, index: row.index, active: active,
+                           favorite: library.isFavorite(track), removable: false, reorderable: false, theme: theme)
         cell.row.onFavorite = { [weak self] in
-            guard let self, self.isPageActive, !self.model.isClosed else { return }
-            self.favorites.toggle(track)
+            guard let self, self.isPageActive, !self.playback.isClosed else { return }
+            self.runPageTask { try await self.library.toggleFavorite(track) }
         }
-        cell.accessibilityLabel = [track.title, track.artist].filter { !$0.isEmpty }.joined(separator: "，")
+        cell.accessibilityLabel = [track.title, track.artistText].filter { !$0.isEmpty }.joined(separator: "，")
         cell.accessibilityTraits = active ? [.button, .selected] : .button
         cell.accessibilityCustomActions = [
-            UIAccessibilityCustomAction(name: favorites.isFavorite(track) ? "取消收藏" : "收藏") {
+            UIAccessibilityCustomAction(name: library.isFavorite(track) ? "取消收藏" : "收藏") {
                 [weak cell] _ in cell?.row.onFavorite?(); return true
             },
         ]
@@ -322,8 +323,8 @@ public final class MusicQueueViewController: MusicPageViewController,
         tableView.deselectRow(at: indexPath, animated: false)
         guard let id = songsDataSource.itemIdentifier(for: indexPath), let row = playedProjection[id]?.song else { return }
         runPageTask { [weak self] in
-            guard let self, self.selected == "songs", !self.model.isClosed else { return }
-            await self.model.playHistorySong(row)
+            guard let self, self.selected == "songs", !self.playback.isClosed else { return }
+            try await self.queue.play(row.track)
         }
     }
     public func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
@@ -343,50 +344,58 @@ public final class MusicQueueViewController: MusicPageViewController,
         guard isPageActive else { return }
         reorder?.cancel(); dragIntent = nil
         renderQueue(force: true); renderHistory()
-        guard !model.isClosed else { historyLoaded = false; return }
+        guard !playback.isClosed else { historyLoaded = false; return }
         previewRecommendationsIfNeeded()
         guard !historyLoaded else { return }
         historyLoaded = true
-        runPageTask { [weak self, model] in
+        runPageTask { [weak self, queue] in
             guard !Task.isCancelled, self?.historyLoaded == true else { return }
-            await model.loadHistory()
+            try await queue.loadHistory()
         }
     }
 
     private func previewRecommendationsIfNeeded() {
-        guard isPageActive, !model.isClosed, !model.isChangingQueue, !model.isNavigating,
-              !model.isChangingSimilarMode, !model.isChangingQueueRecommendations, !model.isFMActive,
-              model.similarMode?.active != true, model.current != nil, model.queueRecommendations != nil else { return }
-        let intent = MusicReferenceQueueIntent(revision: model.state.revision, ids: model.queue.map(\.id))
-        let account = model.accountSnapshots
+        guard isPageActive, !playback.isClosed, !queue.isChangingQueue, !playback.isNavigating,
+              !queue.isChangingSimilarMode, !queue.isChangingQueueRecommendations, !queue.isFMActive,
+              queue.similarMode?.active != true, queue.current != nil, queue.queueRecommendations != nil else { return }
+        let intent = MusicReferenceQueueIntent(revision: queue.queueState.revision, ids: queue.entries.map(\.id))
+        let account = accounts.snapshots
         guard previewAccount != account || previewedQueue != intent else { return }
         previewedQueue = intent; previewAccount = account
         runPageTask { [weak self] in
-            guard let self, self.model.accountSnapshots == account,
-                  intent.admits(revision: self.model.state.revision, ids: self.model.queue.map(\.id),
-                                permitted: self.isPageActive && !self.model.isClosed) else { return }
-            await self.model.previewQueueRecommendations()
+            guard let self, self.accounts.snapshots == account,
+                  intent.admits(revision: self.queue.queueState.revision, ids: self.queue.entries.map(\.id),
+                                permitted: self.isPageActive && !self.playback.isClosed) else { return }
+            try await self.queue.previewQueueRecommendations()
         }
     }
 
     private func renderQueue(force: Bool = false) {
         guard currentDataSource != nil else { return }
         if reorder?.isActive == true {
-            if dragIntent?.admits(revision: model.state.revision, ids: model.queue.map(\.id),
-                                   permitted: !model.isClosed) == true {
+            if dragIntent?.admits(revision: queue.queueState.revision, ids: queue.entries.map(\.id),
+                                   permitted: !playback.isClosed) == true {
                 return
             }
             reorder.cancel()
         }
         guard force || reorderTask == nil else { return }
-        entries = !model.isClosed ? model.queue : []
-        displayed = .init(revision: model.state.revision, ids: entries.map(\.id))
+        entries = !playback.isClosed ? queue.entries : []
+        displayed = .init(revision: queue.queueState.revision, ids: entries.map(\.id))
         applyQueueRows()
         updateVisiblePlayback()
     }
 
     private func applyQueueRows() {
-        let indexed = entries.enumerated().map { IndexedQueueEntry(entry: $0.element, index: $0.offset) }
+        let indexed: [IndexedQueueEntry]
+        do {
+            indexed = try entries.enumerated().map {
+                IndexedQueueEntry(entry: $0.element, track: try queue.song(for: $0.element), index: $0.offset)
+            }
+        } catch {
+            enqueueError(MusicServiceError.sanitized(error).localizedDescription)
+            return
+        }
         let update = entryProjection.update(section: 0, items: indexed, id: \.entry.id)
         if update.hasChanges || currentDataSource.snapshot().itemIdentifiers != entryProjection.itemIDs {
             currentDataSource.apply(update.snapshot, animatingDifferences: false)
@@ -396,7 +405,7 @@ public final class MusicQueueViewController: MusicPageViewController,
     private func renderHistory() {
         guard songsDataSource != nil else { return }
         var dates: [String] = [], groups: [String: [MusicPlayedSong]] = [:]
-        for row in !model.isClosed ? model.playedSongs : [] {
+        for row in !playback.isClosed ? queue.playedSongs : [] {
             if groups[row.date] == nil { dates.append(row.date) }
             groups[row.date, default: []].append(row)
         }
@@ -408,15 +417,15 @@ public final class MusicQueueViewController: MusicPageViewController,
         }
         let update = playedProjection.update(sections: sections, id: \.song.id)
         songsDataSource.applyIfNeeded(update, animatingDifferences: false)
-        let live = Set(model.playedPlaylists.map(\.id))
+        let live = Set(queue.playedPlaylists.map(\.id))
         for (id, card) in histories where !live.contains(id) {
             PageViewController.invalidatePages(in: card)
         }
         histories = histories.filter { live.contains($0.key) }
-        for summary in model.playedPlaylists { histories[summary.id]?.update(summary: summary) }
+        for summary in queue.playedPlaylists { histories[summary.id]?.update(summary: summary) }
         songs.setEmpty(playedProjection.items.isEmpty ? "还没有播放记录" : nil, theme: theme)
-        let reconciled = MusicReferenceQueueStrip.reconciled(selected, history: model.playedPlaylists.map(\.id))
-        pager.setPages(MusicReferenceQueueStrip.ids(history: model.playedPlaylists.map(\.id)), selected: reconciled)
+        let reconciled = MusicReferenceQueueStrip.reconciled(selected, history: queue.playedPlaylists.map(\.id))
+        pager.setPages(MusicReferenceQueueStrip.ids(history: queue.playedPlaylists.map(\.id)), selected: reconciled)
         renderChrome()
     }
 
@@ -443,15 +452,15 @@ public final class MusicQueueViewController: MusicPageViewController,
             tab.accessibilityTraits = active ? [.button, .selected] : .button
         }
         clear.accessibilityLabel = "清空" + category.title
-        dots.numberOfPages = model.playedPlaylists.count
-        dots.currentPage = model.playedPlaylists.firstIndex(where: { "history:" + $0.id == selected }) ?? 0
-        dots.isHidden = category != .playlists || model.playedPlaylists.isEmpty
-        current.configure(snapshot: model.similarMode, recommendations: model.queueRecommendations,
-                          changing: model.isChangingSimilarMode || model.isChangingQueueRecommendations,
-                          returning: model.isChangingSimilarMode, count: entries.count,
-                          modeTitle: MusicPlaybackModePresentation(mode: model.state.mode, similar: model.similarMode,
-                              recommendations: model.queueRecommendations, fm: model.fmPlayback).title,
-                          theme: theme, fm: model.fmPlayback)
+        dots.numberOfPages = queue.playedPlaylists.count
+        dots.currentPage = queue.playedPlaylists.firstIndex(where: { "history:" + $0.id == selected }) ?? 0
+        dots.isHidden = category != .playlists || queue.playedPlaylists.isEmpty
+        current.configure(snapshot: queue.similarMode, recommendations: queue.queueRecommendations,
+                          changing: queue.isChangingSimilarMode || queue.isChangingQueueRecommendations,
+                          returning: queue.isChangingSimilarMode, count: entries.count,
+                          modeTitle: MusicPlaybackModePresentation(mode: queue.preferences.mode, similar: queue.similarMode,
+                              recommendations: queue.queueRecommendations, fm: queue.fmPlayback).title,
+                          theme: theme, fm: queue.fmPlayback)
         songs.setEmpty(playedProjection.items.isEmpty ? "还没有播放记录" : nil, theme: theme)
         emptyHistory.setEmpty("还没有已播歌单", theme: theme)
         positionIndicator(pager.categoryPosition)
@@ -476,9 +485,9 @@ public final class MusicQueueViewController: MusicPageViewController,
     }
 
     private func captureQueueIntent() -> MusicReferenceQueueIntent? {
-        guard isPageActive, selected == "current", !model.isClosed, reorderTask == nil,
-              displayed != nil, entries == model.queue else { return nil }
-        return .init(revision: model.state.revision, ids: entries.map(\.id))
+        guard isPageActive, selected == "current", !playback.isClosed, reorderTask == nil,
+              displayed != nil, entries == queue.entries else { return nil }
+        return .init(revision: queue.queueState.revision, ids: entries.map(\.id))
     }
 
     private func move(_ id: String, step: Int) -> Bool {
@@ -492,22 +501,23 @@ public final class MusicQueueViewController: MusicPageViewController,
 
     private func commitReorder(_ order: [String], intent: MusicReferenceQueueIntent) {
         guard order != intent.ids, order.count == intent.ids.count, Set(order) == Set(intent.ids),
-              intent.admits(revision: model.state.revision, ids: model.queue.map(\.id),
-                            permitted: isPageActive && !model.isClosed && selected == "current"),
+              intent.admits(revision: queue.queueState.revision, ids: queue.entries.map(\.id),
+                            permitted: isPageActive && !playback.isClosed && selected == "current"),
               reorderTask == nil else { renderQueue(force: true); return }
         entries = order.compactMap { entryProjection[$0]?.entry }
         applyQueueRows()
         updateVisiblePlayback()
-        // An accepted drop belongs to the shared model. Closing the sheet
+        // An accepted drop belongs to the shared queue. Closing the sheet
         // releases its UI, not an already submitted local queue transaction.
-        reorderTask = Task { [weak self, model] in
+        reorderTask = Task { [weak self, queue] in
             defer {
                 if let self {
                     self.reorderTask = nil
                     if self.isPageActive { self.renderQueue(force: true); self.renderChrome() }
                 }
             }
-            await model.changeDisplayedQueue(.reorder(order), intent: intent)
+            do { try await queue.reorder(order, expectedRevision: intent.revision) }
+            catch { self?.enqueueError(MusicServiceError.sanitized(error).localizedDescription) }
         }
     }
 
@@ -527,80 +537,83 @@ public final class MusicQueueViewController: MusicPageViewController,
     }
 
     private func confirmClearHistory(_ category: MusicHistoryCategory) {
-        guard canPresentPageAlert, !model.isClosed,
-              !(category == .songs ? model.playedSongs.isEmpty : model.playedPlaylists.isEmpty) else { return }
+        guard canPresentPageAlert, !playback.isClosed,
+              !(category == .songs ? queue.playedSongs.isEmpty : queue.playedPlaylists.isEmpty) else { return }
         let page = MusicReferenceQueueStrip.category(selected)
         presentPageConfirmation(title: "清空\(page.title)？", confirmTitle: "清空", destructive: true, onConfirm: { [weak self] in
             self?.runPageTask {
-                guard let self, !self.model.isClosed,
+                guard let self, !self.playback.isClosed,
                       MusicReferenceQueueStrip.category(self.selected) == page else { return }
-                await self.model.clearHistory(category)
+                try await self.queue.clearHistory(category)
             }
         })
     }
 
-    private func runQueue(_ change: MusicQueueChange, intent: MusicReferenceQueueIntent, startPlayback: Bool = false) {
+    private enum QueueAction {
+        case clear, remove(String), select(String)
+    }
+
+    private func runQueue(_ change: QueueAction, intent: MusicReferenceQueueIntent, startPlayback: Bool = false) {
         runPageTask { [weak self] in
-            guard let self, self.selected == "current" else { return }
-            await self.model.changeDisplayedQueue(change, intent: intent, startPlayback: startPlayback)
+            guard let self, self.selected == "current",
+                  intent.admits(revision: self.queue.queueState.revision, ids: self.queue.entries.map(\.id),
+                                permitted: self.isPageActive && !self.playback.isClosed) else { return }
+            switch change {
+            case .clear: try await self.queue.clearQueue()
+            case .remove(let id): try await self.queue.removeOccurrences([id], expectedRevision: intent.revision)
+            case .select(let id): try await self.queue.selectOccurrence(id)
+            }
         }
     }
 
-    private func runSimilar(_ snapshot: MusicSimilarModeSnapshot, operation: @escaping @MainActor () async -> Void) {
+    private func runSimilar(_ snapshot: MusicSimilarModeSnapshot, operation: @escaping @MainActor () async throws -> Void) {
         guard let intent = captureQueueIntent() else { return }
-        let account = model.accountSnapshots, command = model.recommendations.recommendationIntent
+        let account = accounts.snapshots
         runPageTask { [weak self] in
-            guard let self, self.selected == "current", self.model.similarMode?.id == snapshot.id,
-                  self.model.similarMode?.errorID == snapshot.errorID,
-                  self.model.recommendations.recommendationIntent === command,
-                  !self.model.isChangingSimilarMode, self.model.accountSnapshots == account,
-                  intent.admits(revision: self.model.state.revision, ids: self.model.queue.map(\.id),
-                                permitted: self.isPageActive && !self.model.isClosed) else { return }
-            await operation()
+            guard let self, self.selected == "current", self.queue.similarMode?.id == snapshot.id,
+                  self.queue.similarMode?.errorID == snapshot.errorID,
+                  !self.queue.isChangingSimilarMode, self.accounts.snapshots == account,
+                  intent.admits(revision: self.queue.queueState.revision, ids: self.queue.entries.map(\.id),
+                                permitted: self.isPageActive && !self.playback.isClosed) else { return }
+            try await operation()
         }
     }
 
     private func runQueueRecommendation(_ snapshot: MusicQueueRecommendationSnapshot,
-                                        operation: @escaping @MainActor () async -> Void) {
+                                        operation: @escaping @MainActor () async throws -> Void) {
         guard let intent = captureQueueIntent() else { return }
-        let account = model.accountSnapshots, command = model.recommendations.recommendationIntent
+        let account = accounts.snapshots
         runPageTask { [weak self] in
-            guard let self, self.selected == "current", self.model.queueRecommendations?.id == snapshot.id,
-                  self.model.queueRecommendations?.errorID == snapshot.errorID,
-                  self.model.recommendations.recommendationIntent === command,
-                  self.model.accountSnapshots == account, !self.model.isChangingQueueRecommendations,
-                  !self.model.isChangingSimilarMode,
-                  intent.admits(revision: self.model.state.revision, ids: self.model.queue.map(\.id),
-                                permitted: self.isPageActive && !self.model.isClosed) else { return }
-            await operation()
+            guard let self, self.selected == "current", self.queue.queueRecommendations?.id == snapshot.id,
+                  self.queue.queueRecommendations?.errorID == snapshot.errorID,
+                  self.accounts.snapshots == account, !self.queue.isChangingQueueRecommendations,
+                  !self.queue.isChangingSimilarMode,
+                  intent.admits(revision: self.queue.queueState.revision, ids: self.queue.entries.map(\.id),
+                                permitted: self.isPageActive && !self.playback.isClosed) else { return }
+            try await operation()
         }
     }
 
     private func cycleMode() {
-        guard let index = MusicPlaybackMode.allCases.firstIndex(of: model.state.mode) else { return }
+        guard let index = MusicPlaybackMode.allCases.firstIndex(of: queue.preferences.mode) else { return }
         let mode = MusicPlaybackMode.allCases[(index + 1) % MusicPlaybackMode.allCases.count]
-        let revision = model.state.settingsRevision
-        let operation: @MainActor () async -> Void = { [weak self] in
-            guard let self, self.model.state.settingsRevision == revision else { return }
-            await self.model.setMode(mode)
+        let revision = queue.preferences.revision
+        let operation: @MainActor () async throws -> Void = { [weak self] in
+            guard let self, self.queue.preferences.revision == revision else { return }
+            try await self.queue.setMode(mode)
         }
-        if let snapshot = model.similarMode, snapshot.active { runSimilar(snapshot, operation: operation) }
-        else if let snapshot = model.queueRecommendations { runQueueRecommendation(snapshot, operation: operation) }
-        else { runPageTask { await operation() } }
+        if let snapshot = queue.similarMode, snapshot.active { runSimilar(snapshot, operation: operation) }
+        else if let snapshot = queue.queueRecommendations { runQueueRecommendation(snapshot, operation: operation) }
+        else { runPageTask { try await operation() } }
     }
-
-    private func showFavoriteError() {
-        enqueueError(favorites.error?.localizedDescription, acknowledged: { [weak self] in self?.favorites.clearError() })
-    }
-
 
     private func page(_ id: String) -> UIViewController? {
         if id == "current" { return current }
         if id == "songs" { return songs }
         if id == "playlists" { return emptyHistory }
-        guard let summary = model.playedPlaylists.first(where: { "history:" + $0.id == id }) else { return nil }
+        guard let summary = queue.playedPlaylists.first(where: { "history:" + $0.id == id }) else { return nil }
         if let existing = histories[summary.id] { return existing }
-        let card = MusicHistoryCardViewController(model: model, summary: summary, appearance: appearance, themeProvider: themeProvider)
+        let card = MusicHistoryCardViewController(queue: queue, playback: playback, summary: summary, appearance: appearance, themeProvider: themeProvider)
         card.noticeHost = noticeHost
         card.isSelectedPage = { [weak self] in self?.selected == id }
         card.lifetimeOwner = self
@@ -700,4 +713,52 @@ private final class MusicQueueTabButton: UIButton {
         setNeedsLayout()
     }
 }
+struct MusicReferenceQueueMetrics: Equatable, Sendable {
+    let width: Double
+    let height: Double
+    let horizontalPadding: Double
+    let handleHeight: Double
+    let headingBottomPadding: Double
+    let tabFontSize: Double
+    let selectionGap: Double
+    let rowControlWidth: Double
+
+    init(viewportWidth: Double, viewportHeight: Double) {
+        let w = viewportWidth.isFinite ? max(0, viewportWidth) : 0
+        let h = viewportHeight.isFinite ? max(0, viewportHeight) : 0
+        let narrow = w <= 350, short = h <= 500
+        width = min(480, w)
+        height = min(h, short ? max(180, h * 0.92) : max(260, min(640, h * 0.78)))
+        horizontalPadding = narrow ? 6 : 12
+        handleHeight = short ? 16 : 24
+        headingBottomPadding = short ? 0 : 8
+        tabFontSize = narrow ? 12 : 14
+        selectionGap = narrow ? 5 : 8
+        rowControlWidth = narrow ? 40 : 44
+    }
+
+    static func bottomPadding(safeArea: Double) -> Double {
+        max(12, safeArea.isFinite ? safeArea : 0)
+    }
+
+    static func historyCardWidth(pageWidth: Double) -> Double {
+        pageWidth.isFinite ? max(0, pageWidth - 32) : 0
+    }
+
+}
+
+/// Display identity is separate from the selected card and its action token.
+/// Paging must not erase/reload an unchanged, already read snapshot.
+struct MusicReferenceHistoryDisplayIdentity: Equatable, Sendable {
+    let id: String
+    let title: String
+    let count: Int
+    let at: Double
+
+    init(_ summary: MusicPlayedPlaylist) {
+        id = summary.id; title = summary.title; count = summary.count
+        at = summary.at
+    }
+}
+
 #endif

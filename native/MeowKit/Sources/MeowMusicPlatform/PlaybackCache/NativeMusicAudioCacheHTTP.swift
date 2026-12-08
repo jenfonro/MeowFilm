@@ -183,9 +183,9 @@ private final class NativeMusicAudioCacheHTTPTransfer: NSObject, URLSessionDataD
         lock.unlock()
         responseTask?.cancel()
         session?.invalidateAndCancel()
-        if error != nil {
+        if let error {
             sink.cancel()
-            continuation?.resume(throwing: NativeMusicAudioCacheFailure.miss)
+            continuation?.resume(throwing: error)
         } else { continuation?.resume() }
     }
 
@@ -211,14 +211,14 @@ private final class NativeMusicAudioCacheHTTPTransfer: NSObject, URLSessionDataD
                 completionHandler(.allow)
             } catch {
                 completionHandler(.cancel)
-                self.cancel()
+                self.finish(error)
             }
         }
         lock.unlock()
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        do { try sink.write(data) } catch { cancel() }
+        do { try sink.write(data) } catch { finish(error) }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
@@ -234,9 +234,8 @@ private final class NativeMusicAudioCacheHTTPTransfer: NSObject, URLSessionDataD
         let count = redirects
         let allowed = !finished && !receivedResponse && count <= NativeMusicAudioCacheHTTPPolicy.maxRedirects
         lock.unlock()
-        guard allowed, let redirected = try? NativeMusicAudioCacheHTTPPolicy.redirect(
-            response, proposed: request, count: count, headers: self.request.headers)
-        else { completionHandler(nil); cancel(); return }
-        completionHandler(redirected)
+        guard allowed else { completionHandler(nil); cancel(); return }
+        do { completionHandler(try NativeMusicAudioCacheHTTPPolicy.redirect(response, proposed: request, count: count, headers: self.request.headers)) }
+        catch { completionHandler(nil); finish(error) }
     }
 }

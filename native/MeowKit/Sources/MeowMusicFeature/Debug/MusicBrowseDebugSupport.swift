@@ -12,12 +12,8 @@ extension MusicBrowseViewController: DebugPageInspectable, DebugPageActionable, 
     public var debugPageStatus: DebugPageStatus {
         let isHome = page?.request == .discovery(.home) || embedded
         return DebugPageStatus(
-            target: isHome ? "music.home" : "music.browse",
-            moduleId: "music",
-            route: isHome ? "music/home" : "music/browse",
-            title: pageTitle ?? (isHome ? "首页" : "推荐"),
-            isBusy: page?.isLoading == true,
-            statusText: page?.notice,
+            target: isHome ? "music.home" : "music.browse", moduleId: "music", route: isHome ? "music/home" : "music/browse",
+            title: pageTitle ?? (isHome ? "首页" : "推荐"), isBusy: page?.isLoading == true, statusText: page?.notice,
             isError: page?.error != nil || page?.actionError != nil,
             errorText: page?.error?.localizedDescription ?? page?.actionError?.localizedDescription
         )
@@ -27,10 +23,7 @@ extension MusicBrowseViewController: DebugPageInspectable, DebugPageActionable, 
         let hasExplicitSelection = renderedFilters.contains(where: \.selected)
         let filterItems = renderedFilters.enumerated().map { idx, filter in
             DebugFilterItem(
-                group: filter.group.isEmpty ? "filter" : filter.group,
-                index: idx,
-                id: filter.id,
-                title: filter.title,
+                group: filter.group.isEmpty ? "filter" : filter.group, index: idx, id: filter.id, title: filter.title,
                 selected: hasExplicitSelection ? filter.selected : (filter.id == renderedFilter)
             )
         }
@@ -52,25 +45,16 @@ extension MusicBrowseViewController: DebugPageInspectable, DebugPageActionable, 
                 ]
                 if let playCount = item.playCount { meta["playCount"] = .int(playCount) }
                 return DebugContentItem(
-                    index: iIdx,
-                    id: item.id,
-                    kind: kindStr,
-                    title: item.title,
+                    index: iIdx, id: item.id, kind: kindStr, title: item.title,
                     subtitle: item.subtitle.isEmpty ? nil : item.subtitle,
                     badge: item.coverLabel.isEmpty ? (item.label.isEmpty ? nil : item.label) : item.coverLabel,
-                    coverUrl: artworkURL(for: item)?.absoluteString,
-                    actions: actions,
+                    coverUrl: artworkURL(for: item)?.absoluteString, actions: actions,
                     meta: meta
                 )
             }
             return DebugContentSection(
-                index: sIdx,
-                id: section.id,
-                title: section.title,
-                kind: section.items.first?.kind?.rawValue ?? "mixed",
-                layout: Self.debugLayout(for: section.layout),
-                hasMore: section.channel != nil,
-                itemCount: section.items.count,
+                index: sIdx, id: section.id, title: section.title, kind: section.items.first?.kind?.rawValue ?? "mixed",
+                layout: Self.debugLayout(for: section.layout), hasMore: section.channel != nil, itemCount: section.items.count,
                 items: items
             )
         }
@@ -78,23 +62,16 @@ extension MusicBrowseViewController: DebugPageInspectable, DebugPageActionable, 
         for (sIdx, section) in sections.enumerated() where !section.tabs.isEmpty {
             for (tIdx, tab) in section.tabs.enumerated() {
                 sectionTabs.append(DebugTabItem(
-                    group: "section-tab:\(sIdx)",
-                    index: tIdx,
-                    id: tab.id,
-                    title: tab.title,
+                    group: "section-tab:\(sIdx)", index: tIdx, id: tab.id, title: tab.title,
                     selected: tab.id == section.selectedTab
                 ))
             }
         }
         return DebugContentSnapshot(
-            target: debugPageStatus.target,
-            kind: sections.isEmpty ? "empty" : "sections",
-            loading: page?.isLoading == true,
-            error: page?.error?.localizedDescription,
-            tabs: sectionTabs,
+            target: debugPageStatus.target, kind: sections.isEmpty ? "empty" : "sections", loading: page?.isLoading == true,
+            error: page?.error?.localizedDescription, tabs: sectionTabs,
             filters: filterItems,
-            sections: projectedSections,
-            hasMore: page?.nextCursor != nil
+            sections: projectedSections, hasMore: page?.nextCursor != nil
         )
     }
 
@@ -106,8 +83,9 @@ extension MusicBrowseViewController: DebugPageInspectable, DebugPageActionable, 
             let verb = request.params["verb"]?.stringValue ?? "open"
             if verb == "favorite" {
                 guard case .track(let song) = item.content else { throw DebugAPIError.invalidState("Item does not carry a track") }
-                let add = try await model.debugToggleFavorite(song)
-                return .object(["invoked": .bool(true), "favorited": .bool(add), "songId": .string(song.songId),
+                let add = !library.isFavorite(song)
+                try await library.toggleFavorite(song)
+                return .object(["invoked": .bool(true), "favorited": .bool(add), "songId": .string(song.songID),
                                 "sectionId": .string(section.id), "itemId": .string(item.id), "verb": .string(verb)])
             } else if verb == "play" {
                 play(item, section: section)
@@ -130,20 +108,7 @@ extension MusicBrowseViewController: DebugPageInspectable, DebugPageActionable, 
             if group == "filter" || !matchingGroup.isEmpty {
                 guard let page else { throw DebugAPIError.invalidState("Browse page has no view model") }
                 let pool = matchingGroup.isEmpty ? renderedFilters : matchingGroup
-                let targetFilter: MusicPublicBrowseFilter
-                if let idx = request.params["index"]?.intValue {
-                    guard pool.indices.contains(idx) else {
-                        throw DebugAPIError.invalidArgument("Filter index \(idx) out of range")
-                    }
-                    targetFilter = pool[idx]
-                } else if let id = request.params["id"]?.stringValue {
-                    guard let found = pool.first(where: { $0.id == id || $0.title == id }) else {
-                        throw DebugAPIError.notFound("Filter not found: \(id)")
-                    }
-                    targetFilter = found
-                } else {
-                    throw DebugAPIError.invalidArgument("Provide 'index' or 'id' for tab.select")
-                }
+                let targetFilter = try MusicDebugLookup.item(request.params, in: pool, label: "Filter") { $0.id == $1 || $0.title == $1 }
                 await page.selectFilter(targetFilter.id)
                 return .object(["selectedFilter": .string(targetFilter.id)])
             } else if group.hasPrefix("section-tab:") {
@@ -153,16 +118,10 @@ extension MusicBrowseViewController: DebugPageInspectable, DebugPageActionable, 
                 }
                 let section = sections[sIdx]
                 let tabId: String
-                if let tIdx = request.params["index"]?.intValue {
-                    guard section.tabs.indices.contains(tIdx) else {
-                        throw DebugAPIError.invalidArgument("Section tab index out of range")
-                    }
-                    tabId = section.tabs[tIdx].id
-                } else if let id = request.params["id"]?.stringValue {
-                    tabId = id
-                } else {
-                    throw DebugAPIError.invalidArgument("Provide 'index' or 'id'")
-                }
+                if request.params["index"] != nil {
+                    tabId = try MusicDebugLookup.item(request.params, in: section.tabs, label: "Section tab") { $0.id == $1 || $0.title == $1 }.id
+                } else if let id = request.params["id"]?.stringValue { tabId = id }
+                else { throw DebugAPIError.invalidArgument("Provide 'index' or 'id'") }
                 selectChoice(tabId, section: section)
                 return .object(["selectedSectionTab": .string(tabId)])
             }
@@ -186,38 +145,13 @@ extension MusicBrowseViewController: DebugPageInspectable, DebugPageActionable, 
     }
 
     private func resolveSection(_ params: [String: DebugJSONValue]) throws -> MusicPublicBrowseSection {
-        if let sIdx = params["sectionIndex"]?.intValue {
-            guard sections.indices.contains(sIdx) else {
-                throw DebugAPIError.invalidArgument("sectionIndex \(sIdx) out of range (0..<\(sections.count))")
-            }
-            return sections[sIdx]
-        }
-        if let sId = params["sectionId"]?.stringValue {
-            guard let found = sections.first(where: { $0.id == sId || $0.title == sId }) else {
-                throw DebugAPIError.notFound("Section not found: \(sId)")
-            }
-            return found
-        }
-        guard let first = sections.first else {
-            throw DebugAPIError.invalidState("No sections available")
-        }
-        return first
+        try MusicDebugLookup.item(params, in: sections, indexKeys: ["sectionIndex"],
+            idKeys: ["sectionId"], defaultIndex: 0, label: "Section") { $0.id == $1 || $0.title == $1 }
     }
 
     private func resolveItem(_ params: [String: DebugJSONValue], in section: MusicPublicBrowseSection) throws -> MusicPublicBrowseItem {
-        if let iIdx = params["itemIndex"]?.intValue {
-            guard section.items.indices.contains(iIdx) else {
-                throw DebugAPIError.invalidArgument("itemIndex \(iIdx) out of range (0..<\(section.items.count))")
-            }
-            return section.items[iIdx]
-        }
-        if let iId = params["itemId"]?.stringValue {
-            guard let found = section.items.first(where: { $0.id == iId }) else {
-                throw DebugAPIError.notFound("Item not found in section '\(section.id)': \(iId)")
-            }
-            return found
-        }
-        throw DebugAPIError.invalidArgument("Provide 'itemIndex' or 'itemId'")
+        try MusicDebugLookup.item(params, in: section.items, indexKeys: ["itemIndex"],
+            idKeys: ["itemId"], label: "Item") { $0.id == $1 || $0.title == $1 }
     }
 
     private static func debugKind(for content: MusicPublicBrowseContent) -> String {
@@ -253,30 +187,22 @@ extension MusicChannelsViewController: DebugPageInspectable, DebugPageActionable
     }
 
     public func debugSelectChannel(key: String?, index: Int?) throws {
-        if let idx = index {
-            guard channels.indices.contains(idx) else {
-                throw DebugAPIError.invalidArgument("channelIndex \(idx) out of range (0..<\(channels.count))")
-            }
-            select(channels[idx])
-            return
-        }
-        if let key, !key.isEmpty {
-            guard let found = channels.first(where: { $0.identity == key || $0.id == key || $0.title == key }) else {
-                throw DebugAPIError.notFound("Music channel not found: \(key)")
-            }
-            select(found)
-        }
+        guard index != nil || key?.isEmpty == false else { return }
+        var params: [String: DebugJSONValue] = [:]
+        if let index { params["index"] = .int(index) }
+        if let key { params["id"] = .string(key) }
+        select(try MusicDebugLookup.item(params, in: channels, label: "Channel") {
+            $0.identity == $1 || $0.id == $1 || $0.title == $1
+        })
     }
 
     public var debugPageStatus: DebugPageStatus {
         let child = debugActiveChannelPage?.debugPageStatus
         return DebugPageStatus(
-            target: "music.channels",
-            moduleId: "music",
+            target: "music.channels", moduleId: "music",
             route: "music/channels" + (selection.channel.map { "/\($0.identity)" } ?? ""),
             title: selection.channel?.title ?? "频道",
-            isBusy: (catalogue?.isLoading == true && channels.isEmpty) || (child?.isBusy == true),
-            statusText: child?.statusText,
+            isBusy: (catalogue?.isLoading == true && channels.isEmpty) || (child?.isBusy == true), statusText: child?.statusText,
             isError: catalogue?.error != nil || (child?.isError == true),
             errorText: catalogue?.error?.localizedDescription ?? child?.errorText
         )
@@ -285,10 +211,7 @@ extension MusicChannelsViewController: DebugPageInspectable, DebugPageActionable
     public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
         let channelTabs = channels.enumerated().map { idx, ch in
             DebugTabItem(
-                group: "channel",
-                index: idx,
-                id: ch.identity,
-                title: ch.title,
+                group: "channel", index: idx, id: ch.identity, title: ch.title,
                 selected: ch.identity == selection.channel?.identity
             )
         }
@@ -323,26 +246,15 @@ extension MusicChannelsViewController: DebugPageInspectable, DebugPageActionable
     }
 }
 
-
 // MARK: - MusicChannelsPickerViewController & MusicDailyStyleViewController
 
 extension MusicChannelsPickerViewController: DebugPageInspectable {
     public var debugPageStatus: DebugPageStatus {
-        DebugPageStatus(
-            target: "music.channels",
-            moduleId: "music",
-            route: "music/channels/picker",
-            title: "全部频道"
-        )
+        DebugPageStatus(target: "music.channels", moduleId: "music", route: "music/channels/picker", title: "全部频道")
     }
     public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
         let rows = channels.prefix(maxItems).enumerated().map { idx, ch in
-            DebugContentRow(
-                index: idx,
-                id: ch.identity,
-                title: ch.title,
-                selected: ch.identity == selectedID
-            )
+            DebugContentRow(index: idx, id: ch.identity, title: ch.title, selected: ch.identity == selectedID)
         }
         return DebugContentSnapshot(target: "music.channels", kind: "list", rows: rows)
     }
@@ -351,13 +263,8 @@ extension MusicChannelsPickerViewController: DebugPageInspectable {
 extension MusicDailyStyleViewController: DebugPageInspectable, DebugPageActionable {
     public var debugPageStatus: DebugPageStatus {
         DebugPageStatus(
-            target: "music.daily",
-            moduleId: "music",
-            route: "music/daily/style",
-            title: "风格推荐",
-            isBusy: model.working,
-            isError: model.error != nil,
-            errorText: model.error
+            target: "music.daily", moduleId: "music", route: "music/daily/style", title: "风格推荐", isBusy: model.working,
+            isError: model.error != nil, errorText: model.error
         )
     }
     public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
@@ -365,21 +272,10 @@ extension MusicDailyStyleViewController: DebugPageInspectable, DebugPageActionab
             DebugTabItem(group: "category", index: idx, id: cat.id, title: cat.name, selected: cat.id == model.category)
         }
         let rows = (model.selectedCategory?.tags ?? []).prefix(maxItems).enumerated().map { idx, tag in
-            DebugContentRow(
-                index: idx,
-                id: tag.id,
-                title: tag.name,
-                selected: model.selected.contains(tag.id),
-                actions: ["toggle"]
-            )
+            DebugContentRow(index: idx, id: tag.id, title: tag.name, selected: model.selected.contains(tag.id), actions: ["toggle"])
         }
         return DebugContentSnapshot(
-            target: "music.daily",
-            kind: "list",
-            loading: model.working,
-            error: model.error,
-            tabs: tabs,
-            rows: rows,
+            target: "music.daily", kind: "list", loading: model.working, error: model.error, tabs: tabs, rows: rows,
             extra: [
                 "canSave": .bool(model.canSave),
                 "canRetry": .bool(model.canRetry),
@@ -391,39 +287,12 @@ extension MusicDailyStyleViewController: DebugPageInspectable, DebugPageActionab
         switch request.action {
         case "tab.select":
             let categories = model.categories
-            let target: MusicDailyStyleCategory
-            if let idx = request.params["index"]?.intValue {
-                guard categories.indices.contains(idx) else {
-                    throw DebugAPIError.invalidArgument("Category index \(idx) out of range (0..<\(categories.count))")
-                }
-                target = categories[idx]
-            } else if let id = request.params["id"]?.stringValue {
-                guard let found = categories.first(where: { $0.id == id || $0.name == id }) else {
-                    throw DebugAPIError.notFound("Daily style category not found: \(id)")
-                }
-                target = found
-            } else {
-                throw DebugAPIError.invalidArgument("Provide 'index' or 'id' for tab.select")
-            }
+            let target = try MusicDebugLookup.item(request.params, in: categories, label: "Category") { $0.id == $1 || $0.name == $1 }
             model.selectCategory(target.id)
             return .object(["categoryId": .string(target.id), "name": .string(target.name)])
         case "list.item.invoke", "section.item.invoke":
             let tags = model.selectedCategory?.tags ?? []
-            let tag = try { () throws -> MusicDailyStyleTag in
-                if let idx = (request.params["index"] ?? request.params["itemIndex"])?.intValue {
-                    guard tags.indices.contains(idx) else {
-                        throw DebugAPIError.invalidArgument("Tag index \(idx) out of range (0..<\(tags.count))")
-                    }
-                    return tags[idx]
-                } else if let id = (request.params["id"] ?? request.params["itemId"])?.stringValue {
-                    guard let found = tags.first(where: { $0.id == id || $0.name == id }) else {
-                        throw DebugAPIError.notFound("Daily style tag not found: \(id)")
-                    }
-                    return found
-                } else {
-                    throw DebugAPIError.invalidArgument("Provide 'index' or 'id' for \(request.action)")
-                }
-            }()
+            let tag = try MusicDebugLookup.item(request.params, in: tags, label: "Tag") { $0.id == $1 || $0.name == $1 }
             model.selectTag(tag.id)
             return .object([
                 "tagId": .string(tag.id),

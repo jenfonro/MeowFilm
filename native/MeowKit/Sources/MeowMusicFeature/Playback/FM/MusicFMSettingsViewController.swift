@@ -7,8 +7,12 @@ import MeowUI
 
 @MainActor
 public final class MusicFMSettingsViewController: PageViewController {
-    private let owner: MusicViewModel
-    let model: MusicFMSettingsViewModel
+    let queue: MusicQueueController
+    let accounts: MusicAccountAccessStore
+    var pendingChoice: String?
+    var selection: MusicHomeAction?
+    private var work: Task<Void, Never>?
+    var lastFailure: String?
     private let account: [MusicAccountPlatform: MusicAccountSnapshot]
     private let closeOnFMDeactivation: Bool
     private let transition = VerticalPageTransition(edge: .top)
@@ -20,18 +24,19 @@ public final class MusicFMSettingsViewController: PageViewController {
     var onSelected: @MainActor () -> Void
 
     public init(
-        model: MusicViewModel,
+        queue: MusicQueueController,
+        accounts: MusicAccountAccessStore,
         themeProvider: any PageThemeProviding,
         onSelected: @escaping @MainActor () -> Void = {}
     ) {
-        owner = model
-        account = model.accountSnapshots
-        let activeAtOpen = model.isFMActive
-        closeOnFMDeactivation = activeAtOpen
-        self.model = MusicFMSettingsViewModel(owner: model, requireActiveFM: activeAtOpen)
+        self.queue = queue
+        self.accounts = accounts
+        account = accounts.snapshots
+        closeOnFMDeactivation = queue.isFMActive
+        selection = queue.activeHomeFM
         self.onSelected = onSelected
         super.init(themeProvider: themeProvider)
-        pageTitle = MusicFMModeChoice.title(for: model.activeHomeFM)
+        pageTitle = MusicFMModeChoice.title(for: queue.activeHomeFM)
         modalPresentationStyle = .custom
         transitioningDelegate = transition
         transition.onTransitionEnded = { [weak self] presenting, completed in
@@ -82,7 +87,7 @@ public final class MusicFMSettingsViewController: PageViewController {
 
         for choice in MusicFMModeChoice.main {
             let button = MusicFMChoiceButton(choice: choice, scene: false, icon: nil) { [weak self] in
-                self?.model.select(choice)
+                self?.select(choice)
             }
             choiceButtons[choice.id] = button
             contentStack.addArrangedSubview(button)
@@ -108,8 +113,8 @@ public final class MusicFMSettingsViewController: PageViewController {
             for col in 0..<columns {
                 if index + col < scenes.count {
                     let choice = scenes[index + col]
-                    let button = MusicFMChoiceButton(choice: choice, scene: true, icon: MusicFMSceneIcon.image(code: choice.submode)) { [weak self] in
-                        self?.model.select(choice)
+                    let button = MusicFMChoiceButton(choice: choice, scene: true, icon: MusicPlaybackModeIcon.sceneImage(code: choice.submode, size: 32)) { [weak self] in
+                        self?.select(choice)
                     }
                     choiceButtons[choice.id] = button
                     row.addArrangedSubview(button)
@@ -124,15 +129,8 @@ public final class MusicFMSettingsViewController: PageViewController {
             index += columns
         }
 
-        observeDistinct(model.$pendingChoice.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
-        observeDistinct(model.$error.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
-        observeDistinct(model.$selectionCompleted.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
-        observeDistinct(model.$selection.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
-        observe(owner.accountChanges.map { _ in }.eraseToAnyPublisher()) { [weak self] in self?.syncAccess() }
-        observeDistinct(owner.playbackState.$state.map(MusicQueueProjection.init).eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
-        observeDistinct(owner.playbackState.$transport.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
-        observeDistinct(owner.playbackState.$sources.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
-        observeDistinct(owner.playbackState.$discovery.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(accounts.$snapshots.eraseToAnyPublisher()) { [weak self] _ in self?.syncAccess() }
+        observeDistinct(queue.$fmPlayback.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
         render()
     }
 
@@ -141,7 +139,7 @@ public final class MusicFMSettingsViewController: PageViewController {
     public override func pageDidFinishAppearing() {
         drainClose()
     }
-    public override func pageDidBecomeInactive() { model.close() }
+    public override func pageDidBecomeInactive() { work?.cancel() }
 
     public override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
         transition.cancelInteractiveDismissal()
@@ -158,43 +156,67 @@ public final class MusicFMSettingsViewController: PageViewController {
         for button in choiceButtons.values { button.applyTheme(theme) }
     }
 
+    private var hasAccess: Bool { isPageActive && account == accounts.snapshots }
+
     private func syncAccess() {
-        guard isPageActive else { return }
-        model.syncAccess()
+        guard hasAccess else { close(); return }
+        guard work == nil, selection == nil else { render(); return }
+        work = Task { [weak self] in
+            guard let self else { return }
+            defer { self.work = nil }
+            do {
+                let value = try await self.queue.rememberedFM()
+                guard self.hasAccess, !Task.isCancelled else { return }
+                self.selection = value
+                self.render()
+            } catch {
+                if self.hasAccess { self.enqueueError(MusicServiceError.sanitized(error).localizedDescription) }
+            }
+        }
+    }
+
+    func select(_ choice: MusicFMModeChoice) {
+        guard hasAccess, work == nil, !closeOnFMDeactivation || queue.isFMActive,
+              !queue.isFMActive || !choice.matches(selection) || lastFailure != nil else { return }
+        pendingChoice = choice.id
+        lastFailure = nil
         render()
+        work = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.pendingChoice = nil
+                self.work = nil
+                self.render()
+            }
+            do {
+                try await self.queue.playHomeAction(choice.action, title: choice.title, forceReload: true)
+                guard self.hasAccess, !Task.isCancelled else { return }
+                guard choice.matches(self.queue.activeHomeFM), self.queue.isFMActive else {
+                    throw MusicServiceError.staleResult
+                }
+                self.selection = self.queue.activeHomeFM
+                self.onSelected()
+                self.close()
+            } catch {
+                guard self.hasAccess, !Task.isCancelled else { return }
+                self.lastFailure = MusicServiceError.sanitized(error).localizedDescription
+                self.enqueueError(self.lastFailure)
+            }
+        }
     }
 
     private func render() {
         guard isViewLoaded else { return }
-        if account != owner.accountSnapshots || owner.isClosed ||
-            (closeOnFMDeactivation && !owner.isFMActive) {
-            model.close()
+        if account != accounts.snapshots || (closeOnFMDeactivation && !queue.isFMActive) {
             close()
             return
         }
-        let active = model.hasAccess ? model.selection : nil
-        let available = model.hasAccess && (!closeOnFMDeactivation || owner.isFMActive)
-        let pendingChoice = model.hasAccess ? model.pendingChoice : nil
-        pageTitle = MusicFMModeChoice.title(for: model.selection)
+        pageTitle = MusicFMModeChoice.title(for: selection)
         for choice in MusicFMModeChoice.main + MusicFMModeChoice.scenes {
             choiceButtons[choice.id]?.update(
-                selected: choice.matches(active),
-                pending: pendingChoice == choice.id,
-                enabled: available && pendingChoice == nil,
-                theme: theme
+                selected: choice.matches(selection), pending: pendingChoice == choice.id,
+                enabled: hasAccess && pendingChoice == nil, theme: theme
             )
-        }
-        if model.hasAccess, let error = model.error {
-            let access = owner.accountSnapshots
-            enqueueError(error, acknowledged: { [weak self] in
-                guard let self, self.owner.accountSnapshots == access else { return }
-                self.model.dismissError(error)
-            })
-        }
-        if isPageVisible, model.hasAccess, model.selectionCompleted {
-            model.acknowledgeSelection()
-            onSelected()
-            close()
         }
     }
 

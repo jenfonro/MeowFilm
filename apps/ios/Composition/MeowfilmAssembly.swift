@@ -108,7 +108,7 @@ final class MeowfilmAssembly: ObservableObject {
     }
     var initializedFilmImagesForDiagnostics: ArtworkImages? { initializedFilmImages }
     let musicImages = MusicArtworkImages()
-    @Published var music: MusicViewModel?
+    @Published var music: MusicFeature?
     private(set) var filmSettings: FilmSettingsModel?
     private(set) var filmHistory: FilmHistoryModel?
     private(set) var filmSearch: FilmSearchService?
@@ -132,7 +132,7 @@ final class MeowfilmAssembly: ObservableObject {
     var navigationCommands: (Bool, Bool)?
     var systemMetadata: MusicSystemMetadataCoordinator?
     // Capture teardown while isolated; deinit cannot read the Published getter.
-    var closeMusic: (@MainActor @Sendable () async -> Void)?
+    var closeMusic: (@MainActor @Sendable () async throws -> Void)?
     var automaticSync: MusicAutomaticLibrarySync?
     var foreground = UIApplication.shared.applicationState == .active
     var filmPlayback: FilmPlaybackModel?
@@ -328,25 +328,20 @@ final class MeowfilmAssembly: ObservableObject {
             try await resources.scriptSession.connection()
         })
         let model = await prepareMusic(resources, makeModel: {
-            let model = MusicViewModel(songRepository: resources.songRepository,
-                collectionService: resources.collectionService, queueService: resources.queueService,
-                homeCatalogService: resources.homeCatalogService, sourceResolutionService: resources.sourceResolutionService,
-                playback: musicPlayback, accountSessions: resources.accountSessions, accountContent: resources.accountContent,
-                accountTransfers: resources.accountTransfers, feedbackDispatcher: resources.feedbackDispatcher,
-                scriptSources: resources.musicScripts, artworkImages: self.musicImages)
-            self.musicImages.bind(songs: resources.songRepository, sourceResolution: resources.sourceResolutionService)
-            model.setPresentationCache(resources.musicPresentationCache, artworkByteCache: resources.artworkByteCache)
-            try await model.bindPreferences(database: resources.database)
+            let model = MusicFeature(services: resources.music, transport: musicPlayback,
+                appearance: appearance, artworkImages: musicImages)
+            self.musicImages.configure(byteCache: resources.artworkByteCache, sourceResolution: resources.music.songs)
             return model
         })
         runtimeStartupError = await runtimeError
         guard !closed, !Task.isCancelled, let model else {
-            await model?.close()
+            do { try await model?.close() }
+            catch { DebugRuntime.logError(.lifecycle, sub: "assembly.music", event: "close.failed", error: error) }
             return
         }
         filmSettings.start()
         guard !closed, !Task.isCancelled else { return }
-        await resources.musicScripts.start()
+        await resources.music.scripts.start()
         guard !closed, !Task.isCancelled else { return }
         scriptStartup = Task {
             // The source owner publishes a failed startup in its observable
@@ -360,7 +355,10 @@ final class MeowfilmAssembly: ObservableObject {
         music = model
         refreshCommands()
         refreshAutomaticSync()
-        loading = Task { await model.load() }
+        loading = Task {
+            do { try await model.load() }
+            catch { DebugRuntime.logError(.lifecycle, sub: "assembly.music", event: "load.failed", error: error) }
+        }
     }
 
     private nonisolated static func settleRuntimeStartup(_ session: RuntimeSession) async -> String? {
@@ -388,7 +386,6 @@ final class MeowfilmAssembly: ObservableObject {
     func clearAllMusicCaches() async throws {
         guard let resources else { throw MusicServiceError.unavailable }
         URLCache.shared.removeAllCachedResponses()
-        await resources.homeCatalogService.clearCachedHome()
         try await resources.clearMusicCaches()
         try await appearance.clearSongPalettes()
         await music?.debugClearMemoryCaches()
@@ -449,7 +446,8 @@ final class MeowfilmAssembly: ObservableObject {
                 filmImages: filmImages,
                 musicImages: musicImages,
                 closeStores: {
-                    await appearance.close()
+                    do { try await appearance.close() }
+                    catch { DebugRuntime.logError(.lifecycle, sub: "assembly", event: "appearance.close.error", error: error) }
                     await cachePreferences.close()
                     await playerPreferences.close()
                     await volumeStore.close()
@@ -487,12 +485,11 @@ final class MeowfilmAssembly: ObservableObject {
         await resources.novelLibrary.close()
         await resources.filmRules.close()
         await resources.filmSourceSettings.close()
-        do { try await resources.musicScripts.close() }
-        catch { DebugRuntime.logError(.lifecycle, sub: "assembly", event: "closeSettings.musicScripts.error", error: error) }
         do { try await resources.musicPlatform.close() }
         catch { DebugRuntime.logError(.lifecycle, sub: "assembly", event: "closeSettings.musicPlatform.error", error: error) }
         await resources.scriptSession.close()
-        await resources.musicAudioCache?.close()
+        do { try await resources.musicAudioCache?.close() }
+        catch { DebugRuntime.logError(.lifecycle, sub: "assembly", event: "closeSettings.musicAudioCache.error", error: error) }
         await resources.musicPresentationCache.close()
         await resources.artworkByteCache.close()
         do { try await resources.cacheDatabase.close() } catch { NSLog("Cache database shutdown failed") }
@@ -501,22 +498,13 @@ final class MeowfilmAssembly: ObservableObject {
 
     private static func closeMusicServices(_ resources: MeowfilmResources,
                                            record: (String) -> Void) async {
-        await resources.queueService.prepareForClose()
-        do { try await resources.collectionService.close() } catch { record(error.localizedDescription) }
-        do { try await resources.sourceResolutionService.close() } catch { record(error.localizedDescription) }
-        do { try await resources.queueService.close() } catch { record(error.localizedDescription) }
-        do { try await resources.homeCatalogService.close() } catch { record(error.localizedDescription) }
-        do { try await resources.songRepository.close() } catch { record(error.localizedDescription) }
-        do { try await resources.feedbackDispatcher.flushPendingPlaybackFeedback() } catch { record(error.localizedDescription) }
-        do { try await resources.feedbackDispatcher.close() } catch { record(error.localizedDescription) }
-        do { try await resources.accountContent.close() } catch { record(error.localizedDescription) }
+        do { try await resources.music.close() } catch { record(error.localizedDescription) }
         do { try await resources.accountSessions.close() } catch { record(error.localizedDescription) }
-        do { try await resources.musicLibrary.close() } catch { record(error.localizedDescription) }
     }
 
     private static func drainResources(
         resources: MeowfilmResources?,
-        closeMusic: (@MainActor @Sendable () async -> Void)?,
+        closeMusic: (@MainActor @Sendable () async throws -> Void)?,
         pendingStartup: Task<Void, Never>?,
         closeNovel: (@MainActor @Sendable () async -> Void)?,
         filmSearch: FilmSearchService?,
@@ -538,8 +526,8 @@ final class MeowfilmAssembly: ObservableObject {
         }
         // Strict topological shutdown: drain business sessions & flush progress while
         // Node Runtime is still alive, then drain native playback, then close Node & DBs.
-        await closeMusic?()
-        await resources?.queueService.prepareForClose()
+        do { try await closeMusic?() }
+        catch { record(error.localizedDescription) }
         await pendingStartup?.value
         await closeNovel?()
         await filmSearch?.close()
@@ -566,12 +554,11 @@ final class MeowfilmAssembly: ObservableObject {
         if let resources { await closeMusicServices(resources, record: record) }
         await filmImages?.close()
         await musicImages.close()
-        do { try await resources?.musicScripts.close() }
-        catch { record(error.localizedDescription) }
         do { try await resources?.musicPlatform.close() }
         catch { record(error.localizedDescription) }
         await resources?.scriptSession.close()
-        await resources?.musicAudioCache?.close()
+        do { try await resources?.musicAudioCache?.close() }
+        catch { record(error.localizedDescription) }
         await resources?.musicPresentationCache.close()
         await resources?.artworkByteCache.close()
         await closeStores?()
@@ -619,7 +606,8 @@ final class MeowfilmAssembly: ObservableObject {
                 filmImages: filmImages,
                 musicImages: musicImages,
                 closeStores: {
-                    await appearance.close()
+                    do { try await appearance.close() }
+                    catch { DebugRuntime.logError(.lifecycle, sub: "assembly", event: "appearance.close.error", error: error) }
                     await cachePreferences.close()
                     await playerPreferences.close()
                     await volumeStore.close()

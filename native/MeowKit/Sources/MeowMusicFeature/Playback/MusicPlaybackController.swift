@@ -1,0 +1,478 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#if os(iOS)
+import Combine
+import Foundation
+import MeowContracts
+import MeowDebug
+import MeowMusicNativeService
+import MeowMusicPlatform
+import MeowPlayback
+
+/// Time samples never invalidate collection, navigation, artwork or queue observers.
+@MainActor
+public final class MusicReferencePlaybackClock: ObservableObject {
+    @Published public internal(set) var position: Double = 0
+    @Published public internal(set) var duration: Double?
+    @Published public internal(set) var buffers: [Range<Double>] = []
+    @Published public internal(set) var rate: Double = 1
+}
+
+@MainActor
+public final class MusicPlaybackController: ObservableObject {
+    public let clock = MusicReferencePlaybackClock()
+    public let transport: MusicPlaybackCoordinator
+    @Published public private(set) var phase = PlaybackPhase.idle
+    @Published public var lastError: String?
+    @Published public private(set) var activeAttemptID: String?
+    @Published public private(set) var isNavigating = false
+    let seekEvents = PassthroughSubject<Void, Never>()
+    public private(set) var candidate: MusicPlaybackCandidate?
+    public private(set) var nativeAttempt: PlayAttempt?
+    public private(set) var isClosed = false
+    public private(set) var isClosing = false
+    private let services: MusicNativeApplication
+    private let queue: MusicQueueController
+    private let sourceSession: MusicSourceSessionController
+    private let accounts: MusicAccountAccessStore
+    private let feedback: MusicPlaybackFeedbackConsumer
+    private weak var metadata: MusicMetadataController?
+    private var pendingResourceID: String?
+    private var terminalAttemptID: String?
+    private var factTail: Task<Void, Error>?
+    private var control: Task<Void, Never>?
+    private var navigation: Task<Void, Never>?
+    private var byteUpdates: Task<Void, Never>?
+    private var wantsPlay = false
+    private var automatic = false
+
+    public init(services: MusicNativeApplication, queue: MusicQueueController,
+                sourceSession: MusicSourceSessionController, accounts: MusicAccountAccessStore,
+                transport: MusicPlaybackCoordinator) {
+        self.services = services
+        self.queue = queue
+        self.sourceSession = sourceSession
+        self.accounts = accounts
+        self.transport = transport
+        feedback = MusicPlaybackFeedbackConsumer(service: services.feedback)
+    }
+
+    func bind(metadata: MusicMetadataController) { self.metadata = metadata }
+    public var selectionIdentity: String? { queue.current?.id }
+    public var wantsPlayback: Bool { wantsPlay }
+    public var activePlaybackSelection: MusicPlaybackSelection? { nativeAttempt == nil ? nil : candidate?.resolvedSelection }
+    public var activeResourceID: String? { candidate?.resourceId }
+    public var activeOccurrenceID: String? { candidate?.occurrenceId }
+    public var activeNativeAttemptID: UUID? { nativeAttempt?.id }
+    public var activeAudioDelivery: MusicAudioDelivery? { nativeAttempt == nil ? nil : candidate?.delivery }
+    public var canNext: Bool { canNavigate && queue.previewID(.next) != nil }
+    public var canPrevious: Bool { canNavigate && queue.previewID(.previous) != nil }
+    var canNavigate: Bool {
+        !isClosed && !isClosing && !queue.isChangingQueue && !sourceSession.isResolving && navigation == nil
+    }
+
+    public func prepareCurrent(automatic: Bool = false) async throws {
+        guard !isClosed, !isClosing else { throw MusicServiceError.closed }
+        wantsPlay = true
+        self.automatic = automatic
+        try await sourceSession.select(.automatic)
+    }
+
+    func beginAdmission(_ value: MusicPlaybackCandidate) {
+        candidate = value
+        activeAttemptID = value.attemptId
+        nativeAttempt = nil
+        pendingResourceID = value.resourceId
+        terminalAttemptID = nil
+        phase = .preparing
+    }
+
+    func completeAdmission(_ value: MusicPlaybackCandidate, native: PlayAttempt) {
+        guard candidate?.attemptId == value.attemptId else { return }
+        nativeAttempt = native
+        pendingResourceID = nil
+        clock.position = value.startPosition
+        queue.admittedPlayback(.init(occurrenceID: value.occurrenceId, nativeAttemptID: native.id))
+        metadata?.selectCurrent()
+        observeBytes(value)
+    }
+
+    func restoreAdmission(_ value: MusicPlaybackCandidate?, native: PlayAttempt?) {
+        candidate = value
+        activeAttemptID = value?.attemptId
+        nativeAttempt = native
+        pendingResourceID = nil
+        if let native, transport.isCurrent(native) { phase = transport.snapshot.phase }
+    }
+
+    private func observeBytes(_ value: MusicPlaybackCandidate) {
+        byteUpdates?.cancel()
+        if value.isCachedAudio { clock.buffers = [0..<1] }
+        guard let source = value.byteSource else { return }
+        let stream = source.updates()
+        byteUpdates = Task { [weak self] in
+            for await _ in stream {
+                guard let self, !Task.isCancelled, self.candidate?.attemptId == value.attemptId else { return }
+                let progress = source.progress
+                let fraction = progress.complete ? 1 : progress.length > 0 ? Double(progress.received) / Double(progress.length) : 0
+                self.clock.buffers = fraction > 0 ? [0..<fraction] : []
+            }
+        }
+    }
+
+    public func togglePlayback() async throws {
+        guard !isClosed, !isClosing else { throw MusicServiceError.closed }
+        if wantsPlay || phase == .playing || phase == .buffering {
+            pause()
+            return
+        }
+        wantsPlay = true
+        if let nativeAttempt, terminalAttemptID == nil {
+            try candidate?.fileAuthorization?.check()
+            try candidate?.playbackAuthorization?.check()
+            if let selection = candidate?.resolvedSelection, let current = queue.current,
+               try services.exclusions.isSourceExcluded(songID: current.songID,
+                   provider: selection.installationId, platform: selection.siteId) {
+                try await sourceSession.select(.quality(selection.quality))
+            } else { transport.resume(attempt: nativeAttempt) }
+        } else { try await prepareCurrent() }
+    }
+
+    private func pause() {
+        wantsPlay = false
+        control?.cancel()
+        queue.cancelPendingPlayback()
+        if !sourceSession.pausePending(), let nativeAttempt { transport.pause(attempt: nativeAttempt) }
+        phase = .paused
+    }
+
+    public func acceptPlayPause(_ request: PlaybackPlayPauseCommand, attempt: PlayAttempt) -> Bool {
+        guard admits(attempt), !isClosed, !isClosing else { return false }
+        let command: PlaybackPlayPauseCommand
+        switch request {
+        case .toggle(let playing): command = playing || wantsPlay ? .pause : .play
+        case .play, .pause: command = request
+        }
+        if command == .pause { pause() }
+        else if !wantsPlay || terminalAttemptID != nil {
+            let access = accounts.snapshots
+            let occurrence = selectionIdentity
+            wantsPlay = true
+            control = Task { [weak self] in
+                guard let self, self.accounts.snapshots == access, self.selectionIdentity == occurrence,
+                      self.nativeAttempt == attempt, !Task.isCancelled else { return }
+                do {
+                    if self.terminalAttemptID != nil { try await self.prepareCurrent() }
+                    else {
+                        try self.candidate?.fileAuthorization?.check()
+                        try self.candidate?.playbackAuthorization?.check()
+                        self.transport.resume(attempt: attempt)
+                    }
+                } catch { self.report(error) }
+                self.control = nil
+            }
+        }
+        return true
+    }
+
+    private func admits(_ attempt: PlayAttempt) -> Bool {
+        attempt.owner == "music" && nativeAttempt == attempt && candidate?.resourceId == attempt.resourceID
+    }
+    public func acceptPrevious(_ attempt: PlayAttempt) -> Bool { admits(attempt) && requestPrevious() }
+    public func acceptNext(_ attempt: PlayAttempt) -> Bool { admits(attempt) && requestNext() }
+    @discardableResult public func requestPrevious() -> Bool { navigate(.previous) }
+    @discardableResult public func requestNext() -> Bool { navigate(.next) }
+
+    var navigationTask: Task<Void, Never>? { navigation }
+
+    @discardableResult
+    func requestNavigation(_ direction: MusicDirection,
+                           onSelection: @escaping @MainActor (MusicQueueEntry) -> Void,
+                           onCompletion: @escaping @MainActor () -> Void) -> Bool {
+        navigate(direction, onSelection: onSelection, onCompletion: onCompletion)
+    }
+
+    private func navigate(_ direction: MusicDirection, automatic: Bool = false,
+                          onSelection: (@MainActor (MusicQueueEntry) -> Void)? = nil,
+                          onCompletion: (@MainActor () -> Void)? = nil) -> Bool {
+        guard direction == .next ? canNext : canPrevious else { return false }
+        control?.cancel()
+        let access = accounts.snapshots
+        isNavigating = true
+        navigation = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.navigation = nil
+                self.isNavigating = false
+                onCompletion?()
+            }
+            do {
+                try self.accounts.check(access)
+                try await self.queue.advance(direction, automatic: automatic, onSelection: onSelection)
+            } catch { self.report(error) }
+        }
+        return true
+    }
+
+    @discardableResult public func seek(to seconds: Double) -> Bool {
+        guard !isClosed, !isClosing, terminalAttemptID == nil, let nativeAttempt else { return false }
+        guard transport.seek(to: seconds, attempt: nativeAttempt) else { return false }
+        feedback.discontinuity()
+        seekEvents.send()
+        return true
+    }
+
+    public func onOutputUnavailable() {
+        guard !isClosed, !isClosing else { return }
+        guard nativeAttempt != nil || wantsPlay || sourceSession.isResolving || queue.isChangingQueue else { return }
+        pause()
+    }
+
+    public func onPlayback(_ event: PlaybackEvent) {
+        guard !isClosed, event.attempt.owner == "music", event.snapshot.owner == "music",
+              let candidate, candidate.resourceId == event.attempt.resourceID,
+              event.snapshot.resourceID == candidate.resourceId else { return }
+        if let nativeAttempt, nativeAttempt != event.attempt { return }
+        if nativeAttempt == nil {
+            guard pendingResourceID == event.attempt.resourceID else { return }
+            nativeAttempt = event.attempt
+        }
+        guard terminalAttemptID != candidate.attemptId else { return }
+        let kind: MusicPlaybackFact.Kind
+        switch event.kind {
+        case .played: kind = .playing
+        case .progress: kind = .progress
+        case .paused: kind = .paused
+        case .ended: kind = .ended
+        case .failed: kind = .failed
+        case .replaced, .stopped: kind = .stopped
+        case .preparing, .prepared:
+            phase = event.snapshot.phase
+            return
+        }
+        let fact = MusicPlaybackFact(attemptId: candidate.attemptId, occurrenceId: candidate.occurrenceId,
+            resourceId: candidate.resourceId, kind: kind, position: event.position, duration: event.snapshot.duration)
+        if kind == .failed, sourceSession.recover(fact) {
+            _ = feedback.consume(event, candidate: candidate, automatic: automatic, continuing: true)
+            return
+        }
+        if kind != .progress { phase = event.snapshot.phase }
+        clock.position = event.position
+        clock.duration = event.snapshot.duration
+        clock.rate = event.rate
+        if kind == .paused || kind == .stopped { wantsPlay = false }
+        if kind == .playing {
+            queue.beganPlayback(.init(occurrenceID: candidate.occurrenceId, nativeAttemptID: event.attempt.id))
+        }
+        if [.stopped, .ended, .failed].contains(kind) { terminalAttemptID = candidate.attemptId }
+        enqueue(fact, event: event)
+        if kind == .stopped {
+            navigation?.cancel()
+            queue.cancelPendingPlayback()
+            nativeAttempt = nil
+            pendingResourceID = nil
+            sourceSession.cancelSelection()
+        }
+    }
+
+    public func onPlayback(_ fact: MusicPlaybackFact) {
+        guard candidate?.attemptId == fact.attemptId else { return }
+        if fact.kind == .failed, sourceSession.recover(fact) { return }
+        clock.position = fact.position
+        if let duration = fact.duration { clock.duration = duration }
+        enqueue(fact, event: nil)
+    }
+
+    private func enqueue(_ fact: MusicPlaybackFact, event: PlaybackEvent?) {
+        let previous = factTail
+        let access = accounts.snapshots
+        let navigation = navigation
+        let candidate = candidate
+        factTail = Task { [weak self] in
+            _ = await previous?.result
+            guard let self else { return }
+            do {
+                try self.accounts.check(access)
+                let accepted = try await self.services.playbackSession.record(fact)
+                if let event, let candidate {
+                    _ = self.feedback.consume(event, candidate: candidate, automatic: self.automatic)
+                }
+                guard accepted, self.candidate?.attemptId == fact.attemptId else { return }
+                if fact.kind == .ended, self.navigation == navigation {
+                    _ = self.navigate(.next, automatic: true)
+                }
+                if fact.kind == .playing || fact.kind == .ended || fact.kind == .failed {
+                    try await self.queue.refresh()
+                }
+            } catch {
+                self.report(error)
+                throw error
+            }
+        }
+    }
+
+    func finishFailedFact(_ fact: MusicPlaybackFact) { enqueue(fact, event: nil) }
+    func sourceFailed(_ error: Error) {
+        phase = .failed
+        report(error)
+    }
+    func report(_ error: Error) {
+        let failure = MusicServiceError.sanitized(error)
+        if failure != .cancelled { lastError = failure.localizedDescription }
+    }
+
+    public func flushPlaybackFacts() async throws {
+        try await factTail?.value
+        try await feedback.flush()
+    }
+
+    func retireSelection(reason: MusicPlaybackFeedbackReport.Reason, rejecting: Bool = false) {
+        sourceSession.cancelSelection()
+        feedback.invalidate(rejecting: rejecting, reason: reason)
+        let old = nativeAttempt
+        nativeAttempt = nil
+        pendingResourceID = nil
+        candidate = nil
+        activeAttemptID = nil
+        terminalAttemptID = nil
+        byteUpdates?.cancel()
+        if let old { transport.stop(attempt: old) }
+        phase = .idle
+    }
+
+    public func mediaHandoffCompletion() -> @MainActor () -> Void {
+        let access = accounts.snapshots
+        let selection = selectionIdentity
+        let native = nativeAttempt
+        let attempt = activeAttemptID
+        return { [weak self] in
+            guard let self, self.accounts.snapshots == access, self.selectionIdentity == selection,
+                  self.nativeAttempt == native, self.activeAttemptID == attempt else { return }
+            self.stopForMediaHandoff()
+        }
+    }
+
+    public func stopForMediaHandoff() {
+        wantsPlay = false
+        control?.cancel()
+        navigation?.cancel()
+        navigation = nil
+        queue.cancelPendingPlayback()
+        sourceSession.cancelSelection()
+        // Freeze the donor exit before dropping its native address; accepted facts retain their attempt.
+        if let nativeAttempt { transport.stop(attempt: nativeAttempt) }
+        nativeAttempt = nil
+        pendingResourceID = nil
+        phase = .idle
+    }
+
+    public func prepareForClose() {
+        guard !isClosing, !isClosed else { return }
+        isClosing = true
+        stopForMediaHandoff()
+    }
+    public func close() async throws {
+        prepareForClose()
+        try await flushPlaybackFacts()
+        try await feedback.finish(reason: .interrupt)
+        byteUpdates?.cancel()
+        try await services.playbackSession.cancel()
+        isClosed = true
+    }
+
+    public var debugPlaybackState: DebugJSONValue {
+        let song = metadata?.track
+        let debug = transport.debugSnapshot()
+        let audio = debug["audio"]
+        let owned = transport.snapshot.owner == "music"
+        let state: String
+        switch phase {
+        case .idle: state = "stopped"
+        case .preparing, .buffering: state = "buffering"
+        case .playing: state = transport.isOutputPlaying || transport.wantsPlayback ? "playing" : "paused"
+        case .paused: state = "paused"
+        case .ended: state = "ended"
+        case .failed: state = "error"
+        }
+        let selection = activePlaybackSelection
+        return .object([
+            "state": .string(owned ? state : "stopped"),
+            "track": song.map { .object(["occurrenceId": .optional(selectionIdentity), "songId": .string($0.songID),
+                "title": .string($0.title), "artist": .string($0.artistText), "album": .string($0.album),
+                "duration": .number($0.durationSeconds), "artworkUrl": .optional($0.coverURL?.absoluteString)]) } ?? .null,
+            "source": selection.map { .object(["installationId": .string($0.installationId),
+                "siteId": .string($0.siteId), "sourceKey": .string($0.sourceKey), "quality": .string($0.quality)]) } ?? .null,
+            "quality": .string(selection?.quality ?? queue.preferences.requestQuality),
+            "rate": .number(owned ? transport.effectiveRate : 1),
+            "canSeek": .bool(owned && debug["canSeek"]?.boolValue == true),
+            "positionSec": .number(owned ? transport.currentPosition : 0), "durationSec": .optional(clock.duration),
+            "bufferedSec": .number(owned ? audio?["bufferedSeconds"]?.doubleValue ?? 0 : 0),
+            "underrunCount": .int(owned ? audio?["underrunCount"]?.intValue ?? 0 : 0),
+            "inputRoute": .optional(owned ? audio?["inputRoute"]?.stringValue : nil),
+            "mode": .string(queue.preferences.mode.title), "modeRaw": .int(queue.preferences.mode.rawValue),
+            "queueIndex": .optional(queue.entries.firstIndex { $0.id == selectionIdentity }), "queueCount": .int(queue.entries.count),
+            "lyricLine": .optional(metadata?.currentLyricText(at: clock.position)), "lyricCount": .int(metadata?.lyricLines.count ?? 0),
+            "sourceTitle": .string(queue.playbackSourceTitle), "isFMActive": .bool(queue.isFMActive),
+            "availableOptionsCount": .int(sourceSession.sources.count), "lastError": .optional(lastError)
+        ])
+    }
+
+    public func debugPerformPlaybackCommand(_ command: String, params: [String: DebugJSONValue]) async throws -> DebugJSONValue {
+        switch command {
+        case "play":
+            if queue.current == nil, let first = queue.entries.first {
+                try await queue.selectOccurrence(first.id)
+            } else if !wantsPlay { try await togglePlayback() }
+        case "pause": pause()
+        case "toggle": try await togglePlayback()
+        case "stop": stopForMediaHandoff()
+        case "next": try await queue.advance(.next)
+        case "previous", "prev": try await queue.advance(.previous)
+        case "seek":
+            guard let seconds = params["seconds"]?.doubleValue else { throw DebugAPIError.invalidArgument("Missing numeric 'seconds' for seek") }
+            guard seek(to: seconds) else { throw DebugAPIError.invalidState("Music playback is not seekable right now") }
+        case "mode":
+            let mode: MusicPlaybackMode?
+            if let raw = params["mode"]?.intValue { mode = MusicPlaybackMode(rawValue: raw) }
+            else {
+                switch params["mode"]?.stringValue?.lowercased() {
+                case "loop", "list", "列表循环": mode = .loop
+                case "shuffle", "random", "随机播放": mode = .shuffle
+                case "single", "repeat_one", "单曲循环": mode = .single
+                default: mode = nil
+                }
+            }
+            guard let mode else { throw DebugAPIError.invalidArgument("Unknown music playback mode") }
+            try await queue.setMode(mode)
+        case "play_queue_index":
+            guard let index = params["index"]?.intValue, queue.entries.indices.contains(index) else {
+                throw DebugAPIError.invalidArgument("Queue index out of range")
+            }
+            try await queue.selectOccurrence(queue.entries[index].id)
+        case "select_source":
+            let selected: MusicResolvedSource?
+            if let index = params["index"]?.intValue { selected = sourceSession.sources.indices.contains(index) ? sourceSession.sources[index] : nil }
+            else { selected = sourceSession.sources.first { $0.id == params["id"]?.stringValue || $0.selection.sourceKey == params["id"]?.stringValue } }
+            guard let selected else { throw DebugAPIError.notFound("Music source option not found") }
+            let quality = params["quality"]?.stringValue ?? selected.selection.quality
+            func matches(_ source: MusicResolvedSource) -> Bool {
+                source.selection.installationId == selected.selection.installationId &&
+                source.selection.generation == selected.selection.generation &&
+                source.selection.siteId == selected.selection.siteId &&
+                source.selection.sourceKey == selected.selection.sourceKey && source.selection.quality == quality
+            }
+            if !sourceSession.sources.contains(where: matches) { try await sourceSession.loadMore() }
+            guard let source = sourceSession.sources.first(where: matches) else {
+                throw DebugAPIError.notFound("Music source option not found for quality: \(quality)")
+            }
+            try await sourceSession.choose(sourceID: source.id)
+        case "start_fm":
+            guard let mode = MusicHomeAction.FMMode(rawValue: params["mode"]?.stringValue ?? "DEFAULT") else {
+                throw DebugAPIError.invalidArgument("Unknown FM mode")
+            }
+            try await queue.playHomeAction(.fm(mode: mode, submode: params["submode"]?.stringValue ?? "", entry: nil), title: "私人漫游")
+        default: throw DebugAPIError.invalidArgument("Unsupported music playback command: \(command)")
+        }
+        return debugPlaybackState
+    }
+}
+#endif

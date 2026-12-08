@@ -20,11 +20,10 @@ public actor MusicNativePresentationCache {
         try db.execute("DELETE FROM cached_music_lyrics WHERE updated_at_ms<=?", [cutoff])
     }
 
-    public func lyrics(songID: String, authorization: MusicQueueAuthorization) -> MusicLyricDisplaySnapshot? {
+    public func lyrics(songID: String, authorization: MusicQueueAuthorization) throws -> MusicLyricsResult? {
         guard !closed, !Task.isCancelled, authorization.isActive else { return nil }
-        do {
             let value = try database.readSync { db in
-                try SQLiteDatabase.readSnapshot(db) { db -> MusicLyricDisplaySnapshot? in
+                try SQLiteDatabase.readSnapshot(db) { db -> MusicLyricsResult? in
                     let now = Date()
                     guard let sourceKey = try db.queryOne(
                         "SELECT source_key FROM cached_music_lyrics WHERE song_id=? AND updated_at_ms>?",
@@ -67,16 +66,10 @@ public actor MusicNativePresentationCache {
                 }
             }
             return try authorization.perform { !Task.isCancelled ? value : nil }
-        } catch {
-            if !(error is CancellationError) {
-                DebugRuntime.logError(.storage, sub: "music.presentationCache", event: "readLyrics.error", error: error)
-            }
-            return nil
-        }
     }
 
     public func storeLyrics(_ lines: [MusicLyricLine], sourceKey: String, songID: String,
-                            authorization: MusicQueueAuthorization) {
+                            authorization: MusicQueueAuthorization) throws {
         guard !closed, !Task.isCancelled, authorization.isActive,
               !lines.isEmpty, Self.usableLyrics(lines) else { return }
         let bytes = lines.reduce(songID.utf8.count + sourceKey.utf8.count) {
@@ -85,7 +78,6 @@ public actor MusicNativePresentationCache {
         }
         guard bytes <= Self.maximumLyricBytes else { return }
 
-        do {
             try database.writeSync { db in
                 let at = Date()
                 try SQLiteDatabase.transaction(db, commit: { action in
@@ -113,11 +105,6 @@ public actor MusicNativePresentationCache {
                     }
                 }
             }
-        } catch {
-            if !(error is CancellationError) {
-                DebugRuntime.logError(.storage, sub: "music.presentationCache", event: "storeLyrics.error", error: error)
-            }
-        }
     }
 
     private static func usableLyrics(_ lines: [MusicLyricLine]) -> Bool {
@@ -130,13 +117,12 @@ public actor MusicNativePresentationCache {
         }
     }
 
-    public func played(songID: String, confirmedAt: Date) {
+    public func played(songID: String, confirmedAt: Date) throws {
         guard !closed, !Task.isCancelled, confirmedAt.timeIntervalSince1970.isFinite,
               confirmedAt.timeIntervalSince1970 > 0 else { return }
         let oldest = Date().addingTimeInterval(-Self.lifetime)
         let confirmedMs = SQLiteValue.epochMillis(confirmedAt)
         let oldestMs = SQLiteValue.epochMillis(oldest)
-        do {
             try database.writeSync { db in
                 if !closed {
                     try SQLiteDatabase.transaction(db, commit: { try $0() }) { db in
@@ -147,11 +133,6 @@ public actor MusicNativePresentationCache {
                     }
                 }
             }
-        } catch {
-            if !(error is CancellationError) {
-                DebugRuntime.logError(.storage, sub: "music.presentationCache", event: "played.error", error: error)
-            }
-        }
     }
 
     public func clear() throws {
@@ -165,51 +146,13 @@ public actor MusicNativePresentationCache {
         }
     }
 
-    public func stats() -> MusicPresentationCacheStats {
-        if closed {
-            return MusicPresentationCacheStats(
-                imageCount: 0,
-                imageBytes: 0,
-                lyricCount: 0,
-                lyricBytes: 0,
-                totalBytes: 0,
-                capacityBytes: 0,
-                diskFileCount: 0,
-                diskBytes: 0,
-                closed: true
-            )
+    public func debugStats() throws -> DebugJSONValue {
+        let row = try database.readSync { db in
+            try db.queryOne("SELECT count(*),coalesce(sum(stored_bytes),0) FROM cached_music_lyrics") {
+                (try $0.integer(0), try $0.int64(1))
+            }!
         }
-        let lyricRow: (Int, Int64) = (try? database.readSync { db in
-            try db.queryOne(
-                "SELECT count(*), coalesce(sum(stored_bytes), 0) FROM cached_music_lyrics"
-            ) { (try $0.integer(0), try $0.int64(1)) } ?? (0, 0)
-        }) ?? (0, 0)
-        return MusicPresentationCacheStats(
-            imageCount: 0,
-            imageBytes: 0,
-            lyricCount: lyricRow.0,
-            lyricBytes: lyricRow.1,
-            totalBytes: lyricRow.1,
-            capacityBytes: 0,
-            diskFileCount: 0,
-            diskBytes: 0,
-            closed: closed
-        )
-    }
-
-    public func debugStats() -> DebugJSONValue {
-        let s = stats()
-        return .object([
-            "imageCount": .int(s.imageCount),
-            "imageBytes": .integer(s.imageBytes),
-            "lyricCount": .int(s.lyricCount),
-            "lyricBytes": .integer(s.lyricBytes),
-            "totalBytes": .integer(s.totalBytes),
-            "capacityBytes": .integer(s.capacityBytes),
-            "diskFileCount": .int(s.diskFileCount),
-            "diskBytes": .integer(s.diskBytes),
-            "closed": .bool(s.closed)
-        ])
+        return .object(["lyricCount": .int(row.0), "lyricBytes": .integer(row.1), "totalBytes": .integer(row.1), "closed": .bool(closed)])
     }
 
     public func close() {

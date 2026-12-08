@@ -1,0 +1,190 @@
+import Foundation
+import MeowDebug
+import MeowMusicPlatform
+
+struct MusicSourceProbe: Sendable {
+    let option: MusicPlaybackOption
+    let source: MusicSongSource
+    let script: MusicScriptDeclaration?
+}
+struct MusicSourceResult: Sendable {
+    let option: MusicPlaybackOption
+    let selection: MusicPlaybackSelection
+    let audio: MusicAudioDeliveryResult
+    var display: MusicResolvedSource {
+        .init(id: option.id + ":" + selection.quality, selection: selection, title: option.title, delivery: audio.delivery)
+    }
+}
+public struct MusicResolvedSource: Sendable, Identifiable {
+    public let id: String
+    public let selection: MusicPlaybackSelection
+    public let title: String
+    public let delivery: MusicAudioDelivery?
+}
+public struct MusicResolvedSourcesSnapshot: Sendable {
+    public let sources: [MusicResolvedSource]
+    public let hasMore: Bool
+    public let isLoading: Bool
+}
+
+public actor MusicSourceResolver {
+    let songs: MusicSongService
+    let preferences: MusicPreferencesService
+    let exclusions: MusicExclusionService
+    let matcher: MusicSongMatcher
+    let queue: MusicQueueService
+    let playbackSession: MusicPlaybackSessionService
+    let officialAudio: MusicOfficialAudioClient
+    let scripts: NativeMusicScriptService
+    private var history: [String: [MusicSourceResult]] = [:]
+    private var historyOrder: [String] = []
+    private var current: MusicSourceSession?
+    private var sessions: [MusicSourceSession] = []
+    private var closed = false
+
+    public init(songs: MusicSongService, preferences: MusicPreferencesService, exclusions: MusicExclusionService,
+                matcher: MusicSongMatcher, queue: MusicQueueService, playbackSession: MusicPlaybackSessionService,
+                officialAudio: MusicOfficialAudioClient, scripts: NativeMusicScriptService) {
+        self.songs = songs
+        self.preferences = preferences
+        self.exclusions = exclusions
+        self.matcher = matcher
+        self.queue = queue
+        self.playbackSession = playbackSession
+        self.officialAudio = officialAudio
+        self.scripts = scripts
+    }
+    public func sourceSession(occurrenceID: String, expectedQueueRevision: Int) async throws -> MusicSourceSession {
+        guard !closed else { throw MusicServiceError.closed }
+        let state = try await queue.state()
+        guard state.currentID == occurrenceID, state.revision == expectedQueueRevision,
+              let entry = state.entries.first(where: { $0.id == occurrenceID }) else { throw MusicServiceError.staleRevision }
+        let settings = try preferences.playbackPreferences()
+        if let current, await current.matches(occurrenceID: occurrenceID, settingsRevision: settings.revision) { return current }
+        await current?.close()
+        let session = MusicSourceSession(owner: self, song: try songs.readSong(entry.songID),
+            target: .playback(occurrenceID: occurrenceID), settings: settings)
+        current = session
+        sessions.append(session)
+        return session
+    }
+    public func inspectSources(for song: MusicSong) async throws -> MusicSourceSession {
+        guard !closed else { throw MusicServiceError.closed }
+        let settings = try preferences.playbackPreferences()
+        let access = try await inspectionAccounts()
+        guard !closed else { throw MusicServiceError.closed }
+        let session = MusicSourceSession(owner: self, song: song,
+            target: .inspection(accounts: access), settings: settings)
+        sessions.append(session)
+        return session
+    }
+
+    private func inspectionAccounts() async throws -> [MusicAccountPlatform: MusicAccountSnapshot] {
+        var result: [MusicAccountPlatform: MusicAccountSnapshot] = [:]
+        for platform in MusicAccountPlatform.allCases {
+            result[platform] = try await officialAudio.accountSessions.snapshot(platform: platform)
+        }
+        return result
+    }
+
+    func check(target: MusicSourceSession.Target, songID: String, settingsRevision: Int) async throws {
+        guard !closed else { throw MusicServiceError.closed }
+        guard try preferences.playbackPreferences().revision == settingsRevision else {
+            throw MusicServiceError.targetChanged
+        }
+        switch target {
+        case .playback(let occurrenceID):
+            let state = try await queue.state()
+            guard state.currentID == occurrenceID,
+                  state.entries.first(where: { $0.id == occurrenceID })?.songID == songID else {
+                throw MusicServiceError.targetChanged
+            }
+        case .inspection(let access):
+            guard try await inspectionAccounts() == access else { throw MusicServiceError.staleAccess }
+        }
+    }
+    func probes(_ song: MusicSong, settings: MusicPlaybackPreferences) async throws -> [MusicSourceProbe] {
+        let excluded = try exclusions.recordingExclusions(for: song)
+        let declarations: [MusicScriptDeclaration]
+        do { declarations = try await scripts.sources() }
+        catch {
+            guard MusicSourceFailureClassifier.mayTryAnother(MusicServiceError.sanitized(error)) else { throw error }
+            DebugRuntime.logError(.musicPlayback, sub: "source", event: "scriptOptions.failed", error: error)
+            declarations = []
+        }
+        var result: [MusicSourceProbe] = []
+        for source in song.sources where !excluded.contains(source.sourceKey) {
+            if let platform = MusicAccountPlatform(rawValue: source.platform), settings.officialSources.contains(platform) {
+                do {
+                    for option in try await officialAudio.options(source) where try !exclusions.isSourceExcluded(songID: song.songID, provider: option.installationId, platform: source.platform) {
+                        result.append(.init(option: option, source: source, script: nil))
+                    }
+                } catch {
+                    let failure = MusicServiceError.sanitized(error)
+                    guard failure.isAuthenticationFailure || MusicSourceFailureClassifier.mayTryAnother(failure) else { throw error }
+                    DebugRuntime.logError(.musicPlayback, sub: "source", event: "officialOptions.failed", error: error)
+                }
+            }
+            for declaration in declarations where declaration.item.enabled && [.idle, .ready].contains(declaration.item.state) {
+                guard try !exclusions.isSourceExcluded(songID: song.songID, provider: declaration.item.id, platform: source.platform),
+                      let capability = declaration.capabilities.first(where: { $0.siteID == source.platform && $0.actions.contains("musicUrl") }) else { continue }
+                let qualities = capability.qualities.filter { source.qualities.isEmpty || source.qualities.contains($0) }
+                let option = MusicPlaybackOption(installationId: declaration.item.id, generation: declaration.generation,
+                    siteId: source.platform, sourceKey: source.sourceKey, qualities: qualities, title: capability.title,
+                    version: declaration.identity.version, contentHash: declaration.identity.contentHash, revisionHash: declaration.identity.revisionHash)
+                result.append(.init(option: option, source: source, script: declaration))
+            }
+        }
+        return result
+    }
+    func resolve(_ probe: MusicSourceProbe, quality: String, song: MusicSong, cached: Bool) async throws -> MusicSourceResult? {
+        let audio: MusicAudioDeliveryResult
+        let selection = probe.option.selection(quality: quality)
+        if cached {
+            if probe.script != nil {
+                guard let hit = history[song.songID]?.first(where: {
+                    $0.selection == selection && ($0.audio.expiresAt.map { $0 > Date() } ?? true)
+                }) else { return nil }
+                return hit
+            }
+            guard let hit = try await officialAudio.cached(probe.source, quality: quality) else { return nil }
+            audio = hit
+        } else if let script = probe.script {
+            audio = try await scripts.resolve(source: script, songSource: probe.source, quality: quality)
+        } else { audio = try await officialAudio.resolve(probe.source, selection: selection) }
+        if let measured = audio.duration, let baseline = song.baselineDuration ?? (song.durationSeconds > 0 ? song.durationSeconds : nil),
+           abs(measured - baseline) > 10.0 { throw MusicServiceError.invalidMediaCandidate }
+        let result = MusicSourceResult(option: probe.option, selection: selection, audio: audio)
+        var rows = history[song.songID, default: []]
+        rows.removeAll { $0.display.id == result.display.id }
+        rows.append(result)
+        history[song.songID] = rows
+        historyOrder.removeAll { $0 == song.songID }
+        historyOrder.append(song.songID)
+        while historyOrder.count > 128 { history.removeValue(forKey: historyOrder.removeFirst()) }
+        return result
+    }
+    func discover(_ song: MusicSong, force: Bool) async throws -> MusicSong {
+        let policy = try preferences.metadataPreferences()
+        _ = try await matcher.discover(song, platforms: policy.platforms.filter(policy.enabledPlatforms.contains), force: force)
+        return try songs.readSong(song.songID)
+    }
+    func reject(songID: String, sourceKey: String) throws { try exclusions.excludeRecordingSource(songID: songID, sourceKey: sourceKey) }
+    public func sourceConfigurationChanged() async {
+        for session in sessions { await session.close() }
+        await playbackSession.discardUnarmedSources()
+        current = nil
+    }
+    public func clear() {
+        history.removeAll()
+        historyOrder.removeAll()
+    }
+    public func close() async {
+        closed = true
+        for session in sessions { await session.close() }
+        for session in sessions { await session.drain() }
+        sessions.removeAll()
+        current = nil
+        clear()
+    }
+}

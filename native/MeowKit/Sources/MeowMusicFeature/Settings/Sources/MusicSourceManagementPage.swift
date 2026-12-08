@@ -1,29 +1,25 @@
 #if os(iOS)
-import MeowMusicPlatform
-import MeowMusicNativeService
-import MeowContracts
-import UIKit
 import Combine
-import UniformTypeIdentifiers
+import MeowContracts
+import MeowMusicNativeService
+import MeowMusicPlatform
 import MeowUI
+import UIKit
+import UniformTypeIdentifiers
 
-/// Pure UIKit music source management directly hosting `ManagementListView` (eliminates 4-layer SwiftUI nesting).
 @MainActor
 final class MusicSourceManagementViewController: ManagementPageViewController, UIDocumentPickerDelegate {
-    private let model: MusicViewModel
-    private let appearance: MusicAppearancePreferencesStore
     let state: MusicSourceManagementState
-    private let importingIndicator = UIActivityIndicatorView(style: .medium)
+    let appearance: MusicAppearancePreferencesStore
+    private var observation: AnyCancellable?
     private var searchQuery = ""
     private var allRows: [ManagementListView.Row] = []
-    private weak var filePicker: UIDocumentPickerViewController?
     private var updatingID: String?
-    private weak var detail: MusicScriptSourceDetailViewController?
 
-    init(model: MusicViewModel, appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding) {
-        self.model = model
+    init(services: MusicNativeApplication, queue: MusicQueueController, accounts: MusicAccountAccessStore,
+         appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding) {
+        state = MusicSourceManagementState(services: services, queue: queue, accounts: accounts)
         self.appearance = appearance
-        state = MusicSourceManagementState(model: model)
         super.init(themeProvider: themeProvider)
         pageTitle = "音源管理"
     }
@@ -31,374 +27,229 @@ final class MusicSourceManagementViewController: ManagementPageViewController, U
     override func viewDidLoad() {
         super.viewDidLoad()
         view.accessibilityIdentifier = "music.sources.page"
-        importingIndicator.hidesWhenStopped = true
         manager.search.placeholder = "搜索音源"
         manager.footerMoreNeedsSelection = true
-        manager.onSearch = { [weak self] query in
-            self?.searchQuery = query
+        manager.onSearch = { [weak self] in
+            self?.searchQuery = $0
             self?.applyFilteredRows()
         }
         manager.onSelection = { [weak self] in
             guard let self else { return }
-            self.state.selected = self.manager.selected
-            self.updateFooterState()
+            state.selected = manager.selected
         }
         manager.onDelete = { [weak self] in self?.confirmRemoveSelected() }
-
-        if state.managesScripts {
-            let add = PageHeaderButton(image: PageIcon.image(.plus), accessibilityLabel: "添加音源", menu: UIMenu(children: [
-                UIAction(title: "本地导入", image: UIImage(systemName: "doc")) { [weak self] _ in self?.openFiles() },
-                UIAction(title: "网络导入", image: UIImage(systemName: "link")) { [weak self] _ in self?.openURL() },
-            ]))
-            add.accessibilityIdentifier = "music.sources.add"
-            setManagementActions([add])
+        let add = PageHeaderButton(image: PageIcon.image(.plus), accessibilityLabel: "添加音源", menu: UIMenu(children: [
+            UIAction(title: "本地导入", image: UIImage(systemName: "doc")) { [weak self] _ in self?.openFiles() },
+            UIAction(title: "网络导入", image: UIImage(systemName: "link")) { [weak self] _ in self?.openURL() }
+        ]))
+        add.accessibilityIdentifier = "music.sources.add"
+        setManagementActions([add])
+        observeDistinct(state.queue.$preferences.eraseToAnyPublisher()) { [weak state] _ in state?.reconcileSettings() }
+        observation = state.objectWillChange.receive(on: RunLoop.main).sink { [weak self] in
+            guard let self, isPageVisible else { return }
+            render()
         }
-
-        observeDistinct(model.playbackState.$state.map(MusicSettingsProjection.init).eraseToAnyPublisher()) { [weak state] _ in state?.reconcileSettings() }
-        observeDistinct(state.$contentState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
-        observeDistinct(state.$activityState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
-        observeDistinct(state.$selectionState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
-
-        observeDistinct(state.$feedbackState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
-            self?.showFailure()
-        }
-        applyTheme()
         render()
     }
-
     override func pageDidBecomeActive() { state.start() }
-    override func pageDidBecomeInactive() {
-        updatingID = nil
-        cancelPageTask(key: "edit")
-        state.close()
-    }
+    override func pageDidBecomeInactive() { state.close() }
     override func pageDidBecomeVisible() {
         super.pageDidBecomeVisible()
         state.noticeHost = noticeHost
         state.show(self)
-        showFailure()
+        render()
     }
-    override func pageDidBecomeHidden() {
-        cancelPageTask(key: "edit")
-        state.hide(self)
-    }
+    override func pageDidBecomeHidden() { state.hide(self) }
 
-    override func applyTheme() {
-        super.applyTheme()
-        guard isViewLoaded else { return }
-        view.tintColor = UIColor(theme.settings.accent)
-        importingIndicator.color = UIColor(theme.settings.accent)
-    }
-
-    private func render() {
-        guard isViewLoaded else { return }
+    func render() {
         allRows = MusicAccountPlatform.allCases.map { platform in
             let id = "official:" + platform.rawValue
-            let checking = state.checking.contains(id)
-            let status = checking ? "检测中" : Self.healthName(
-                state.officialChecks[platform].map { $0 ? "ok" : "failed" })
-            return ManagementListView.Row(
-                id: id,
-                title: platform.title,
-                detail: "内置 · \(status)",
-                enabled: state.officialEnabled(platform),
-                failed: state.officialChecks[platform] == false,
-                controlsEnabled: state.isActive,
-                toggleEnabled: !state.savingOfficial,
+            return ManagementListView.Row(id: id, title: platform.title,
+                detail: state.checking.contains(id) ? "检测中" : "内置 · " + Self.healthName(state.officialChecks[platform].map { $0 ? "ok" : "failed" }),
+                enabled: state.officialEnabled(platform), failed: state.officialChecks[platform] == false,
+                controlsEnabled: state.isActive, toggleEnabled: !state.savingOfficial,
                 toggle: { [weak state] in state?.setOfficial(platform, enabled: $0) },
-                menu: UIMenu(children: [
-                    UIAction(title: "检测", attributes: checking ? .disabled : []) { [weak state] _ in
-                        state?.checkOfficial(platform)
-                    }
-                ])
-            )
+                menu: UIMenu(children: [UIAction(title: "检测") { [weak state] _ in state?.checkOfficial(platform) }]))
         } + state.scripts.map { item in
-            let checking = state.checking.contains(item.id)
-            let status = state.isPending(item.id) && !checking
-                ? "处理中" : MusicScriptSourceDetailViewController.status(item.state)
-            let detail = "\(status) · \(checking ? "检测中" : Self.healthName(item.check?.summary))"
-            return ManagementListView.Row(
-                id: item.id,
-                title: item.name,
-                detail: detail,
-                enabled: state.scriptEnabled(item),
-                failed: item.state == .failed ||
-                    item.check?.summary == "failed" || item.check?.summary == "abnormal",
+            ManagementListView.Row(id: item.id, title: item.name,
+                detail: MusicScriptSourceDetailViewController.status(item.state) + " · " + Self.healthName(item.check?.summary),
+                enabled: state.scriptEnabled(item), failed: item.state == .failed || item.check?.summary == "failed",
                 controlsEnabled: state.isActive && !state.isPending(item.id),
                 edit: { [weak self] in self?.edit(item.id) },
                 open: { [weak self] in self?.openScript(item.id) },
                 toggle: { [weak state] in state?.setScript(item.id, enabled: $0) },
                 menu: UIMenu(children: [
-                    UIAction(title: "检测", attributes: state.isPending(item.id) ? .disabled : []) { [weak state] _ in
-                        state?.checkScript(item.id)
-                    },
-                    UIAction(title: "更新", attributes: state.isPending(item.id) ? .disabled : []) { [weak self] _ in
-                        self?.update(item.id)
-                    },
-                ])
-            )
+                    UIAction(title: "检测", attributes: state.isPending(item.id) ? .disabled : []) { [weak state] _ in state?.checkScript(item.id) },
+                    UIAction(title: "更新", attributes: state.isPending(item.id) ? .disabled : []) { [weak self] _ in self?.update(item.id) }
+                ]))
         }
         applyFilteredRows()
-        manager.configureToolbar(showsSearch: true, buttons: [],
-                                 accessories: state.importing ? [importingIndicator] : [])
-        if state.importing { importingIndicator.startAnimating() } else { importingIndicator.stopAnimating() }
-        updateFooterState()
-    }
-
-    private func applyFilteredRows() {
-        let term = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let visible = term.isEmpty ? allRows : allRows.filter {
-            $0.title.lowercased().contains(term) || $0.detail.lowercased().contains(term)
+        if let error = state.error {
+            state.error = nil
+            enqueueError(error)
         }
-        manager.setRows(
-            visible,
-            total: allRows.count,
-            validIDs: Set(allRows.map(\.id)),
-            emptyMessage: state.importing ? "正在导入音源" : (allRows.isEmpty ? "暂无音源" : "没有匹配的音源")
-        )
+    }
+    func applyFilteredRows() {
+        let term = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let rows = allRows.filter { term.isEmpty || $0.title.lowercased().contains(term) || $0.detail.lowercased().contains(term) }
+        manager.setRows(rows, total: allRows.count, validIDs: Set(allRows.map(\.id)),
+            emptyMessage: state.importing ? "正在导入音源" : "没有匹配的音源")
         manager.setSelection(state.selected.intersection(Set(allRows.map(\.id))))
-        updateFooterState()
+        let selected = state.scripts.filter { state.selected.contains($0.id) }
+        manager.deleteButton.isEnabled = state.isActive && !selected.isEmpty && !selected.contains { state.isPending($0.id) }
+        manager.footerMore.isEnabled = state.isActive && !state.selected.isEmpty
+        manager.footerMore.menu = UIMenu(children: [UIAction(title: "检测") { [weak state] _ in state?.checkSelected() }])
     }
-
-    private func updateFooterState() {
-        let selectedScripts = state.scripts.filter { manager.selected.contains($0.id) }
-        manager.deleteButton.isEnabled = state.isActive && !selectedScripts.isEmpty &&
-            !selectedScripts.contains { state.isPending($0.id) }
-        manager.footerMore.isEnabled = state.isActive && !manager.selected.isEmpty
-        manager.footerMore.menu = UIMenu(children: [
-            UIAction(title: "检测", attributes: manager.selected.isEmpty ? .disabled : []) { [weak state] _ in
-                state?.checkSelected()
-            }
-        ])
-    }
-
-    private func showFailure() {
-        guard detail == nil, let error = state.error else { return }
-        enqueueError(error)
-        state.error = nil
-    }
-
-    private func openFiles(updating id: String? = nil) {
-        guard isPageActive, state.isActive, !state.importing else { return }
+    func openFiles(updating id: String? = nil) {
+        guard isPageActive, !state.importing else { return }
         updatingID = id
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.javaScript], asCopy: true)
         picker.allowsMultipleSelection = id == nil
         picker.delegate = self
-        filePicker = picker
-        if !presentPageModal(picker) {
-            filePicker = nil
-            updatingID = nil
-        }
+        if !presentPageModal(picker) { updatingID = nil }
     }
-
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        filePicker = nil
-        let updating = updatingID
-        updatingID = nil
-        if controller.presentingViewController != nil { dismissPageModal(controller) }
-        guard isPageActive, !model.isClosed else { return }
-        if let updating, let file = urls.first { state.update(updating, file: file) }
+        if let id = updatingID, let file = urls.first { state.update(id, file: file) }
         else { state.importFiles(urls) }
-    }
-
-    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-        filePicker = nil
         updatingID = nil
     }
-
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { updatingID = nil }
     func openURL() {
-        guard isPageActive, state.isActive, !state.importing else { return }
         let dialog = ManagementDialog(title: "网络导入", action: "导入", themeProvider: themeProvider)
-        let input = ManagementDialog.input(placeholder: "音源网络地址")
-        input.keyboardType = .URL; input.textContentType = .URL
-        input.autocapitalizationType = .none; input.autocorrectionType = .no
-        input.accessibilityLabel = "网络地址"; input.accessibilityIdentifier = "music.sources.url"
-        dialog.addInput(input, title: "网络地址")
-        dialog.accepted = { [weak self] in
-            guard let self, self.isPageActive, let text = input.text else { return }
-            self.state.download(text)
-        }
+        let form = ManagementFormView()
+        var address = ""
+        let input = form.text("网络地址", value: address, id: "music.sources.url") { address = $0 }
+        (input as? UITextField)?.keyboardType = .URL
+        form.heightAnchor.constraint(equalToConstant: 100).isActive = true
+        dialog.addBodyView(form)
+        dialog.registerThemeable(form)
+        dialog.accepted = { [weak state] in state?.download(address) }
         presentPageModal(dialog)
     }
-
-    private func update(_ id: String) {
+    func update(_ id: String) {
         guard let item = state.item(id) else { return }
-        if case .file = item.origin { openFiles(updating: id) } else { state.update(id) }
+        if case .file = item.origin { openFiles(updating: id) }
+        else { state.update(id) }
     }
-
-    private func edit(_ id: String) {
-        guard isPageActive, !hasActivePageTask(key: "edit"), let service = model.scriptSources else { return }
-        runPageTask(
-            key: "edit",
-            mapError: { MusicServiceError.sanitized($0).localizedDescription }
-        ) { [weak self] in
-            let detail = try await service.scriptSourceDetail(id)
-            guard let self, !Task.isCancelled, self.isPageActive else { return }
-            let dialog = ManagementDialog(title: "编辑音源", action: "保存", themeProvider: self.themeProvider)
-            let name = ManagementDialog.input(placeholder: "名称")
-            name.text = detail.item.name; name.accessibilityLabel = "名称"
-            name.accessibilityIdentifier = "music.sources.edit.name"
-            dialog.addInput(name, title: "名称")
-            let address = detail.networkURL.map { url in
-                let input = ManagementDialog.input(placeholder: "网络地址")
-                input.text = url; input.keyboardType = .URL; input.textContentType = .URL
-                input.autocapitalizationType = .none; input.autocorrectionType = .no
-                input.accessibilityLabel = "网络地址"; input.accessibilityIdentifier = "music.sources.edit.url"
-                dialog.addInput(input, title: "网络地址")
-                return input
+    func edit(_ id: String) {
+        runPageTask { [self] in
+            let detail = try await state.services.scripts.scriptSourceDetail(id)
+            guard isPageVisible else { return }
+            let dialog = ManagementDialog(title: "编辑音源", action: "保存", themeProvider: themeProvider)
+            let form = ManagementFormView()
+            var name = detail.item.name
+            var address = detail.networkURL
+            form.text("名称", value: name, id: "music.sources.edit.name") { name = $0 }
+            if let url = address {
+                let input = form.text("网络地址", value: url, id: "music.sources.edit.url") { address = $0 }
+                (input as? UITextField)?.keyboardType = .URL
             }
-            dialog.accepted = { [weak self] in
-                guard let self, self.isPageActive, let text = name.text else { return }
-                self.state.edit(id, name: text, url: address?.text)
-            }
-            self.presentPageModal(dialog)
+            form.heightAnchor.constraint(equalToConstant: address == nil ? 100 : 184).isActive = true
+            dialog.addBodyView(form)
+            dialog.registerThemeable(form)
+            dialog.accepted = { [weak state] in state?.edit(id, name: name, url: address) }
+            presentPageModal(dialog)
         }
     }
-
     func confirmRemoveSelected() {
-        guard isPageActive, state.isActive else { return }
-        let ids = state.scripts.filter { state.selected.contains($0.id) }.map(\.id)
-        guard !ids.isEmpty, !ids.contains(where: state.isPending) else { return }
-        let dialog = ManagementDialog(title: "删除所选 \(ids.count) 个音源？", action: "删除", themeProvider: themeProvider)
-        dialog.accepted = { [weak self] in
-            guard let self, self.isPageActive else { return }
-            for id in ids { self.state.remove(id) }
+        let items = state.scripts.filter { state.selected.contains($0.id) }
+        guard !items.isEmpty, !items.contains(where: { state.isPending($0.id) }) else { return }
+        let dialog = ManagementDialog(title: "删除所选 \(items.count) 个音源？", action: "删除", themeProvider: themeProvider)
+        let preview = ManagementImportView(items: items.map { .init(title: $0.name, detail: $0.version, status: "删除") })
+        dialog.addBodyView(preview)
+        dialog.registerThemeable(preview)
+        dialog.accepted = { [weak state] in
+            for index in preview.selected { state?.remove(items[index].id) }
         }
         presentPageModal(dialog)
     }
-
-    private func openScript(_ id: String) {
-        guard isPageActive, presentedViewController == nil, detail == nil, state.item(id) != nil else { return }
-        let controller = MusicScriptSourceDetailViewController(state: state, id: id, appearance: appearance, themeProvider: themeProvider)
-        detail = controller
-        navigationController?.pushViewController(controller, animated: true)
+    func openScript(_ id: String) {
+        navigationController?.pushViewController(MusicScriptSourceDetailViewController(state: state, id: id,
+            appearance: appearance, themeProvider: themeProvider), animated: true)
     }
-
     static func healthName(_ summary: String?) -> String {
         switch summary {
-        case "ok": return "正常"
-        case "abnormal": return "异常"
-        case "failed": return "失败"
-        default: return "未检测"
+        case "ok": "正常"
+        case "abnormal": "异常"
+        case "failed": "失败"
+        default: "未检测"
         }
     }
 }
 
 @MainActor
 final class MusicScriptSourceDetailViewController: SettingsListViewController {
-    private let state: MusicSourceManagementState
+    let state: MusicSourceManagementState
     let id: String
+    private var observation: AnyCancellable?
 
-    init(state: MusicSourceManagementState, id: String, appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding) {
+    init(state: MusicSourceManagementState, id: String, appearance: MusicAppearancePreferencesStore,
+         themeProvider: any PageThemeProviding) {
         self.state = state
         self.id = id
         super.init(themeProvider: themeProvider)
         pageTitle = state.item(id)?.name
     }
-
     override func viewDidLoad() {
         super.viewDidLoad()
-        observeDistinct(state.$contentState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render(); self?.closeIfRemoved() }
-        observeDistinct(state.$activityState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render(); self?.closeIfRemoved() }
-
-        observeDistinct(state.$feedbackState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
-            self?.showFailure()
+        observation = state.objectWillChange.receive(on: RunLoop.main).sink { [weak self] in
+            guard let self, isPageVisible else { return }
+            render()
         }
-        render()
     }
-
+    override func pageDidBecomeActive() { state.start() }
+    override func pageDidBecomeInactive() { state.close() }
     override func pageDidBecomeVisible() {
         super.pageDidBecomeVisible()
         state.noticeHost = noticeHost
         state.show(self)
         state.readDetail(id)
-        showFailure()
+        render()
     }
-
-    override func pageDidBecomeHidden() {
-        state.hide(self)
-        super.pageDidBecomeHidden()
-    }
-
-    private func render() {
-        guard isViewLoaded else { return }
+    override func pageDidBecomeHidden() { state.hide(self) }
+    func render() {
         guard let item = state.item(id) else {
-            applySections([])
+            navigationController?.popViewController(animated: true)
             return
         }
         pageTitle = item.name
-        var infoRows: [SettingsListRow] = [
-            infoRow(id: "version", title: "版本", value: item.version)
+        let origin: String = if case .network(let host) = item.origin { host } else { "本地文件" }
+        let info: [(String, String, String)] = [
+            ("version", "版本", item.version), ("author", "作者", item.author), ("summary", "简介", item.summary),
+            ("homepage", "主页", item.homepage), ("origin", "来源", origin),
+            ("platforms", "支持平台", item.platforms.map(\.title).joined(separator: "、")),
+            ("health", "状态", MusicSourceManagementViewController.healthName(item.check?.summary)),
+            ("state", "运行状态", Self.status(item.state)), ("url", "网络地址", state.details[id]?.networkURL ?? ""),
+            ("checkedAt", "检测时间", item.check?.checkedAt.formatted() ?? "")
         ]
-        if !item.author.isEmpty { infoRows.append(infoRow(id: "author", title: "作者", value: item.author)) }
-        if !item.summary.isEmpty { infoRows.append(infoRow(id: "summary", title: "简介", value: item.summary)) }
-        if !item.homepage.isEmpty { infoRows.append(infoRow(id: "homepage", title: "主页", value: item.homepage)) }
-        let originText: String = {
-            if case .network(let host) = item.origin { return host }
-            return "本地文件"
-        }()
-        infoRows.append(infoRow(id: "origin", title: "来源", value: originText))
-        if !item.platforms.isEmpty {
-            infoRows.append(infoRow(id: "platforms", title: "支持平台", value: item.platforms.map(\.title).joined(separator: "、")))
-        }
-        infoRows.append(infoRow(id: "health", title: "状态", value: MusicSourceManagementViewController.healthName(item.check?.summary)))
-        infoRows.append(infoRow(id: "state", title: "运行状态", value: Self.status(item.state)))
-        if let detail = state.details[id], let url = detail.networkURL {
-            infoRows.append(infoRow(id: "url", title: "网络地址", value: url))
-        }
-        if let check = item.check {
-            infoRows.append(infoRow(id: "checkedAt", title: "检测时间", value: check.checkedAt.formatted()))
-        }
-
-        let platformRows = MusicPublicBrowsePlatform.allCases.map { platform in
-            infoRow(
-                id: "check.\(platform.rawValue)",
-                title: platform.title,
-                value: MusicSourceManagementViewController.healthName(item.check?.platforms[platform.rawValue])
-            )
-        }
-
-        var sections: [SettingsListSection] = [
-            SettingsListSection(id: "info", rows: infoRows),
-            SettingsListSection(id: "checks", title: "平台检测", rows: platformRows),
+        var sections = [
+            SettingsListSection(id: "info", rows: info.filter { !$0.2.isEmpty }.map {
+                SettingsListRow(id: "music.sources.detail." + $0.0, title: $0.1, detail: $0.2)
+            }),
+            SettingsListSection(id: "checks", title: "平台检测", rows: MusicPlatformID.allCases.map {
+                SettingsListRow(id: "music.sources.detail.check." + $0.rawValue, title: $0.title,
+                    detail: MusicSourceManagementViewController.healthName(item.check?.platforms[$0.rawValue]))
+            })
         ]
         if state.details[id]?.rollbackAvailable == true {
             sections.append(SettingsListSection(id: "rollback", rows: [
-                SettingsListRow(
-                    id: "music.sources.script.rollback",
-                    title: "回退更新",
-                    enabled: state.isActive && !state.isPending(id),
-                    accessibilityLabel: "回退更新",
-                    action: { [weak state, id] in state?.rollback(id) }
-                )
+                SettingsListRow(id: "music.sources.script.rollback", title: "回退更新", enabled: !state.isPending(id),
+                    action: { [weak state, id] in state?.rollback(id) })
             ]))
         }
         applySections(sections)
+        if let error = state.error {
+            state.error = nil
+            enqueueError(error)
+        }
     }
-
-    private func infoRow(id: String, title: String, value: String) -> SettingsListRow {
-        SettingsListRow(id: "music.sources.detail.\(id)", title: title, detail: value)
-    }
-
-    private func showFailure() {
-        guard let error = state.error else { return }
-        enqueueError(error)
-        state.error = nil
-    }
-
-    private func closeIfRemoved() {
-        pageTitle = state.item(id)?.name
-        guard state.item(id) == nil || !state.isActive, navigationController?.topViewController === self else { return }
-        navigationController?.popViewController(animated: true)
-    }
-
     static func status(_ value: MusicScriptSourceItem.State) -> String {
         switch value {
-        case .disabled: return "已停用"
-        case .idle: return "已启用"
-        case .starting: return "启动中"
-        case .ready: return "运行中"
-        case .failed: return "加载失败"
+        case .disabled: "已停用"
+        case .idle: "已启用"
+        case .starting: "启动中"
+        case .ready: "运行中"
+        case .failed: "加载失败"
         }
     }
 }

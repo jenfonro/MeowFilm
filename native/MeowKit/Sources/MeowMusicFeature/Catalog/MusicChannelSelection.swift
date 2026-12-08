@@ -1,5 +1,4 @@
 import MeowMusicPlatform
-import MeowMusicNativeService
 import MeowContracts
 import MeowUI
 import Foundation
@@ -81,6 +80,7 @@ import MeowStorage
     public func close() async {
         closed = true
         await writer?.value
-        _ = try? await database?.flush()
+        do { _ = try await database?.flush() }
+        catch { persistenceError = MusicServiceError.sanitized(error).localizedDescription }
     }
 }

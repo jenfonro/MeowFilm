@@ -1,173 +1,97 @@
 #if os(iOS)
-import MeowMusicPlatform
-import MeowMusicNativeService
-import MeowContracts
-import UIKit
 import Combine
 import MeowUI
-
-@MainActor
-final class MusicAppearanceSettingsState: ObservableObject {
-    @Published private(set) var value: MusicAppearancePreferences
-    @Published private(set) var error: String?
-    let store: MusicAppearancePreferencesStore
-    private var subscriptions: Set<AnyCancellable> = []
-
-    init(store: MusicAppearancePreferencesStore) {
-        self.store = store
-        value = store.preferences
-        error = store.persistenceError
-        store.$preferences.dropFirst().removeDuplicates().sink { [weak self] in self?.value = $0 }
-            .store(in: &subscriptions)
-        store.$persistenceError.dropFirst().removeDuplicates().sink { [weak self] in self?.error = $0 }
-            .store(in: &subscriptions)
-    }
-
-    func setMode(_ value: MusicColorMode) { Task { await store.set(\.colorMode, value) } }
-    func selectPalette(_ value: PagePalette) { Task { await store.selectFixedPalette(value) } }
-}
+import UIKit
 
 @MainActor
 public final class MusicAppearanceSettingsViewController: SettingsListViewController {
-    let state: MusicAppearanceSettingsState
     let appearance: MusicAppearancePreferencesStore
 
     public init(store: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding) {
         appearance = store
-        state = MusicAppearanceSettingsState(store: store)
         super.init(themeProvider: themeProvider)
         pageTitle = "偏好设置"
     }
-
     public override func viewDidLoad() {
         super.viewDidLoad()
-        observeDistinct(state.$value.eraseToAnyPublisher(), immediateOnMain: false, whenVisible: true) { [weak self] _ in
-            self?.render()
-        }
+        observeDistinct(appearance.$preferences.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
         render()
     }
-
-    private func render() {
-        guard isViewLoaded else { return }
-        let summary = state.value.colorMode == .fixed ? state.value.colorPalette.title : state.value.colorMode.title
-        applySections([
-            SettingsListSection(id: "main", rows: [
-                SettingsListRow(
-                    id: "settings.colors",
-                    title: "配色设置",
-                    accessory: .value(summary, disclosure: true),
-                    action: { [weak self] in self?.showColors() }
-                )
-            ])
-        ])
+    func render() {
+        let value = appearance.preferences
+        applySections([SettingsListSection(id: "main", rows: [
+            SettingsListRow(id: "settings.colors", title: "配色设置",
+                accessory: .value(value.colorMode == .fixed ? value.colorPalette.title : value.colorMode.title, disclosure: true),
+                action: { [weak self] in self?.showColors() })
+        ])])
     }
-
     func showColors() {
-        navigationController?.pushViewController(MusicColorSettingsViewController(state: state, themeProvider: themeProvider), animated: true)
+        navigationController?.pushViewController(MusicColorSettingsViewController(store: appearance, themeProvider: themeProvider), animated: true)
     }
 }
 
 @MainActor
 final class MusicColorSettingsViewController: SettingsListViewController {
-    private let state: MusicAppearanceSettingsState
-
-    init(state: MusicAppearanceSettingsState, themeProvider: any PageThemeProviding) {
-        self.state = state
+    let store: MusicAppearancePreferencesStore
+    init(store: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding) {
+        self.store = store
         super.init(themeProvider: themeProvider)
         pageTitle = "配色设置"
     }
-
     override func viewDidLoad() {
         super.viewDidLoad()
-        observeDistinct(state.$value.eraseToAnyPublisher(), immediateOnMain: false, whenVisible: true) { [weak self] _ in
-            self?.render()
-        }
-        observeDistinct(state.$error.eraseToAnyPublisher(), immediateOnMain: false, whenVisible: true) { [weak self] _ in
-            self?.syncError()
+        observeDistinct(store.$preferences.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(store.$persistenceError.eraseToAnyPublisher(), whenVisible: true) { [weak self] message in
+            self?.syncErrorSource("appearance", message: message)
         }
         render()
     }
-
-    override func pageDidBecomeVisible() {
-        super.pageDidBecomeVisible()
-        syncError()
-    }
-
-    private func syncError() {
-        syncErrorSource("appearance", message: state.error)
-    }
-
-    private func render() {
-        guard isViewLoaded else { return }
-        let modeMenu = UIMenu(options: .singleSelection, children: MusicColorMode.allCases.map { mode in
-            UIAction(title: mode.title, state: state.value.colorMode == mode ? .on : .off) { [weak state] _ in
-                state?.setMode(mode)
+    func render() {
+        let value = store.preferences
+        let menu = UIMenu(options: .singleSelection, children: MusicColorMode.allCases.map { mode in
+            UIAction(title: mode.title, state: value.colorMode == mode ? .on : .off) { [weak store] _ in
+                Task { await store?.set(\.colorMode, mode) }
             }
         })
-        var sections: [SettingsListSection] = [
-            SettingsListSection(id: "mode", rows: [
-                SettingsListRow(
-                    id: "settings.colors.mode",
-                    title: "主题模式",
-                    accessory: .menu(title: state.value.colorMode.title, menu: modeMenu)
-                )
-            ])
-        ]
-        if state.value.colorMode == .fixed {
-            let isCustom: Bool = {
-                if case .custom = state.value.colorPalette { return true }
-                return false
-            }()
-            var paletteRows: [SettingsListRow] = PageColorway.allCases.map { palette in
-                SettingsListRow(
-                    id: "music.settings.palette." + palette.rawValue,
-                    title: palette.title,
-                    accessory: state.value.colorPalette == .preset(palette) ? .checkmark : .none,
-                    action: { [weak state] in state?.selectPalette(.preset(palette)) }
-                )
+        var sections = [SettingsListSection(id: "mode", rows: [
+            SettingsListRow(id: "settings.colors.mode", title: "主题模式", accessory: .menu(title: value.colorMode.title, menu: menu))
+        ])]
+        if value.colorMode == .fixed {
+            var rows = PageColorway.allCases.map { palette in
+                SettingsListRow(id: "music.settings.palette." + palette.rawValue, title: palette.title,
+                    accessory: value.colorPalette == .preset(palette) ? .checkmark : .none,
+                    action: { [weak store] in Task { await store?.selectFixedPalette(.preset(palette)) } })
             }
-            paletteRows.append(SettingsListRow(
-                id: "settings.colors.custom",
-                title: "自定义颜色",
-                accessory: isCustom ? .checkmark : .none,
-                action: { [weak self] in self?.showCustomColor() }
-            ))
-            sections.append(SettingsListSection(id: "palettes", title: "固定配色", rows: paletteRows))
+            let custom = if case .custom = value.colorPalette { true } else { false }
+            rows.append(SettingsListRow(id: "settings.colors.custom", title: "自定义颜色", accessory: custom ? .checkmark : .none,
+                action: { [weak self] in self?.showCustomColor() }))
+            sections.append(SettingsListSection(id: "palettes", title: "固定配色", rows: rows))
         }
         applySections(sections)
     }
-
     func showCustomColor() {
-        let picker = MusicCustomColorPickerController(store: state.store)
-        let navigation = UINavigationController(rootViewController: picker)
-        let barAppearance = UINavigationBarAppearance()
-        barAppearance.configureWithDefaultBackground()
-        let regularTitle: [NSAttributedString.Key: Any] = [
-            .font: UIFont.systemFont(ofSize: 17, weight: .regular)
-        ]
-        barAppearance.titleTextAttributes = regularTitle
-        let buttonAppearance = UIBarButtonItemAppearance(style: .plain)
-        buttonAppearance.normal.titleTextAttributes = regularTitle
-        buttonAppearance.highlighted.titleTextAttributes = regularTitle
-        buttonAppearance.disabled.titleTextAttributes = regularTitle
-        barAppearance.buttonAppearance = buttonAppearance
-        barAppearance.doneButtonAppearance = buttonAppearance
-        navigation.navigationBar.standardAppearance = barAppearance
-        navigation.navigationBar.scrollEdgeAppearance = barAppearance
-        navigation.navigationBar.compactAppearance = barAppearance
+        let navigation = UINavigationController(rootViewController: MusicCustomColorPickerController(store: store))
+        let appearance = UINavigationBarAppearance()
+        appearance.configureWithDefaultBackground()
+        let regular: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 17, weight: .regular)]
+        appearance.titleTextAttributes = regular
+        let button = UIBarButtonItemAppearance(style: .plain)
+        for state in [button.normal, button.highlighted, button.disabled] { state.titleTextAttributes = regular }
+        appearance.buttonAppearance = button
+        appearance.doneButtonAppearance = button
+        navigation.navigationBar.standardAppearance = appearance
+        navigation.navigationBar.scrollEdgeAppearance = appearance
+        navigation.navigationBar.compactAppearance = appearance
         navigation.modalPresentationStyle = .pageSheet
         presentPageModal(navigation)
     }
 }
 
-/// The native picker is embedded in a phone sheet with explicit commit/cancel.
-/// Its preview lives only in the appearance owner, never in UserDefaults.
 @MainActor
 final class MusicCustomColorPickerController: UIColorPickerViewController, UIColorPickerViewControllerDelegate {
-    private let store: MusicAppearancePreferencesStore
+    let store: MusicAppearancePreferencesStore
     private var finished = false
     private var committing = false
-
     init(store: MusicAppearancePreferencesStore) {
         self.store = store
         super.init()
@@ -175,25 +99,11 @@ final class MusicCustomColorPickerController: UIColorPickerViewController, UICol
         supportsAlpha = false
         delegate = self
         title = "自定义颜色"
-        let regularButton: [NSAttributedString.Key: Any] = [
-            .font: UIFont.systemFont(ofSize: 17, weight: .regular)
-        ]
-        let cancelItem = UIBarButtonItem(title: "取消", style: .plain,
-            target: self, action: #selector(cancel))
-        let doneItem = UIBarButtonItem(title: "完成", style: .plain,
-            target: self, action: #selector(commit))
-        for item in [cancelItem, doneItem] {
-            for state: UIControl.State in [.normal, .highlighted, .disabled] {
-                item.setTitleTextAttributes(regularButton, for: state)
-            }
-        }
-        navigationItem.leftBarButtonItem = cancelItem
-        navigationItem.rightBarButtonItem = doneItem
+        navigationItem.leftBarButtonItem = UIBarButtonItem(title: "取消", style: .plain, target: self, action: #selector(cancel))
+        navigationItem.rightBarButtonItem = UIBarButtonItem(title: "完成", style: .plain, target: self, action: #selector(commit))
     }
-
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         preview()
@@ -202,36 +112,31 @@ final class MusicCustomColorPickerController: UIColorPickerViewController, UICol
         super.viewDidDisappear(animated)
         if !finished { store.endColorPreview() }
     }
-    func colorPickerViewController(_ viewController: UIColorPickerViewController,
-                                   didSelect color: UIColor, continuously: Bool) { preview() }
+    func colorPickerViewController(_ viewController: UIColorPickerViewController, didSelect color: UIColor, continuously: Bool) { preview() }
     func colorPickerViewControllerDidFinish(_ viewController: UIColorPickerViewController) { cancel() }
-
     private var rgb: UInt32 {
-        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, alpha: CGFloat = 0
-        selectedColor.getRed(&r, green: &g, blue: &b, alpha: &alpha)
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        selectedColor.getRed(&r, green: &g, blue: &b, alpha: &a)
         func byte(_ value: CGFloat) -> UInt32 { UInt32((min(1, max(0, value)) * 255).rounded()) }
         return byte(r) << 16 | byte(g) << 8 | byte(b)
     }
     private func preview() { store.previewFixedColor(rgb) }
     @objc func cancel() {
-        finished = true; store.endColorPreview()
+        finished = true
+        store.endColorPreview()
         (navigationController ?? self).dismissSelf(animated: true)
     }
     @objc func commit() {
         guard !committing else { return }
         committing = true
         let selected = rgb
-        let store = self.store
-        Task { [weak self] in
-            let saved = await store.selectFixedPalette(.custom(selected))
-            guard let self else { return }
-            self.committing = false
-            guard saved else {
-                (self.navigationController?.presentingViewController as? PageViewController)?.enqueueError(store.persistenceError)
+        Task { [self] in
+            defer { committing = false }
+            guard await store.selectFixedPalette(.custom(selected)) else {
+                (navigationController?.presentingViewController as? PageViewController)?.enqueueError(store.persistenceError)
                 return
             }
-            self.finished = true; store.endColorPreview()
-            (self.navigationController ?? self).dismissSelf(animated: true)
+            cancel()
         }
     }
 }

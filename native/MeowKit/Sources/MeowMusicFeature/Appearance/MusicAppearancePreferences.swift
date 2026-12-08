@@ -8,7 +8,7 @@ import MeowDebug
 import MeowUI
 import MeowStorage
 
-// Reference: iWebPlus b900c259:
+// Reference: iWebPlus:
 // - browse-settings.js:229-266 / account-settings.js:3-19: grid, starlight,
 //   song/lilac, lockLyric=true. Only starlight is registered in player-theme.js.
 // - player-layout.js:153-176 / player-layout.css:119,147-167: local translation
@@ -108,7 +108,7 @@ public struct MusicArtworkIdentity: Equatable, Sendable {
     public let artworkID: String
 }
 
-#if os(iOS) || os(macOS)
+#if os(iOS)
 import Combine
 
 /// One owner is injected into the music root, settings and player. No singleton,
@@ -182,8 +182,8 @@ import Combine
         MusicAppearanceRepository.encodePalette(palette)
     }
 
-    public static func decodePalette(_ text: String) -> PagePalette? {
-        try? MusicAppearanceRepository.decodePalette(text)
+    public static func decodePalette(_ text: String) throws -> PagePalette {
+        try MusicAppearanceRepository.decodePalette(text)
     }
 
     public func previewFixedColor(_ rgb: UInt32) {
@@ -289,11 +289,11 @@ import Combine
             colorWriter = nil
         }
     }
-    public func close() async {
+    public func close() async throws {
         closed = true
         await colorWriter?.value
-        _ = try? await cacheDatabase?.flush()
-        _ = try? await database?.flush()
+        try await cacheDatabase?.flush()
+        try await database?.flush()
     }
 
     public func clearSongPalettes() async throws {
@@ -312,10 +312,10 @@ import Combine
         publishPalette(animated: false)
     }
 
-    public func debugPaletteStats() async -> DebugJSONValue {
+    public func debugPaletteStats() async throws -> DebugJSONValue {
         let dbCount: Int
         if let cacheDatabase {
-            dbCount = (try? await cacheDatabase.read { try MusicAppearanceRepository.colorCount($0) }) ?? cache.colors.count
+            dbCount = try await cacheDatabase.read { try MusicAppearanceRepository.colorCount($0) }
         } else {
             dbCount = cache.colors.count
         }
@@ -329,7 +329,7 @@ import Combine
 }
 #endif
 
-#if os(iOS) || os(macOS)
+#if os(iOS)
 extension MusicAppearancePreferencesStore {
     public func exportTransferFields() -> (appearance: [String: Any], extras: [String: Any]) {
         let value = preferences
@@ -342,7 +342,7 @@ extension MusicAppearancePreferencesStore {
             let pv = fields.flatMap { JSONObject.str($0["playlistView"]) }.flatMap(MusicPlaylistAppearance.init(rawValue:))
             let pt = fields.flatMap { JSONObject.str($0["playerTheme"]) }.flatMap(MusicPlayerAppearance.init(rawValue:))
             let cm = fields.flatMap { JSONObject.str($0["colorMode"]) }.flatMap(MusicColorMode.init(rawValue:))
-            let cp = fields.flatMap { JSONObject.str($0["colorPalette"]) }.flatMap(MusicAppearancePreferencesStore.decodePalette)
+            let cp = try fields.flatMap { JSONObject.str($0["colorPalette"]) }.map(MusicAppearancePreferencesStore.decodePalette)
             let lockLyric = extras.flatMap { JSONObject.bool($0["lockLyric"]) }
             let lyricTrans = extras.flatMap { JSONObject.bool($0["lyricTranslation"]) }
             let lyricBg = extras.flatMap { JSONObject.bool($0["lyricBackground"]) }
@@ -369,6 +369,45 @@ extension MusicAppearancePreferencesStore {
             }
         } else { var value = preferences; change(&value); next = value }
         publishPreferences(next); persistenceError = nil; persistColors()
+    }
+}
+#endif
+
+public struct MusicAppearanceSongIdentity: Equatable, Sendable {
+    public let stableKey: String
+    public init(songID: String) { stableKey = songID }
+    public init(track: MusicSong) { stableKey = track.songID }
+}
+
+#if os(iOS)
+struct MusicSystemArtwork: Equatable {
+    let identity: MusicArtworkIdentity
+    let data: Data
+    func matches(_ track: MusicSong) -> Bool { identity.songKey == track.songID }
+}
+
+@MainActor
+final class MusicSystemArtworkState: ObservableObject {
+    @Published private(set) var displayedArtwork: MusicSystemArtwork?
+    @Published private(set) var systemArtworkTarget: MusicArtworkIdentity?
+    @Published private(set) var systemArtworkEnabled = true
+    func select(_ track: MusicSong) {
+        let identity = MusicArtworkIdentity(songKey: track.songID, artworkID: track.coverURL?.absoluteString ?? "")
+        if systemArtworkTarget != identity {
+            systemArtworkTarget = identity
+            displayedArtwork = nil
+        }
+        setEnabled(true)
+    }
+    func setEnabled(_ enabled: Bool) {
+        systemArtworkEnabled = enabled
+        if !enabled { displayedArtwork = nil }
+    }
+    func accepts(_ identity: MusicArtworkIdentity) -> Bool { systemArtworkEnabled && systemArtworkTarget == identity }
+    @discardableResult func apply(_ data: Data, identity: MusicArtworkIdentity) -> Bool {
+        guard accepts(identity) else { return false }
+        displayedArtwork = .init(identity: identity, data: data)
+        return true
     }
 }
 #endif

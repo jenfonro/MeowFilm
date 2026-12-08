@@ -1,6 +1,5 @@
 #if os(iOS)
 import MeowContracts
-import MeowMusicNativeService
 import MeowMusicPlatform
 import UIKit
 import Combine
@@ -11,6 +10,7 @@ import MeowUI
 final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate, UITableViewDelegate,
     UIGestureRecognizerDelegate
 {
+    var onError: ((String) -> Void)?
     var onClose: (() -> Void)?
     var onPresent: ((MusicPlaybackDestination) -> Void)? {
         get { controls.onPresent } set { controls.onPresent = newValue }
@@ -20,7 +20,7 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
     var onSources: (() -> Void)? { get { controls.onSources } set { controls.onSources = newValue } }
     var moreAnchor: UIView { controls.moreAnchor }
 
-    let content: MusicPlayerContentModel
+    let presentation: MusicPlayerPresentationController
     let controls: MusicPlaybackControlsView
     lazy var close: PageHeaderButton = {
         let button = PageHeaderButton(image: PageIcon.image(.playerDown, size: 25),
@@ -58,6 +58,9 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
         return value
     }()
 
+    private var recordSongs: [String: MusicSong] = [:]
+    private var recordImages: [URL: UIImage] = [:]
+    private var recordReads: [URL: Task<Void, Never>] = [:]
     var records = MusicRecordTransition()
     var lyricSelection = MusicReferenceLyricSelection()
     var lyricProjection = IndexedDiffableProjection<Int, Int, MusicLyricLine>()
@@ -87,13 +90,13 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
         return cell
     }
 
-    init(content: MusicPlayerContentModel) {
-        self.content = content
-        lyricColors = MusicPlayerBackgroundView.lyricColors(palette: content.appearance.effectivePalette, dark: UITraitCollection.current.userInterfaceStyle == .dark,
-            artwork: content.appearance.preferences.lyricBackground)
-        controls = MusicPlaybackControlsView(content: content, layout: .full)
-        super.init(style: .full, palette: content.appearance.effectivePalette, dark: UITraitCollection.current.userInterfaceStyle == .dark)
-        for disc in discs { disc.textures = content.recordTextures }
+    init(presentation: MusicPlayerPresentationController) {
+        self.presentation = presentation
+        lyricColors = MusicPlayerBackgroundView.lyricColors(palette: presentation.appearance.effectivePalette, dark: UITraitCollection.current.userInterfaceStyle == .dark,
+            artwork: presentation.appearance.preferences.lyricBackground)
+        controls = MusicPlaybackControlsView(presentation: presentation, layout: .full)
+        super.init(style: .full, palette: presentation.appearance.effectivePalette, dark: UITraitCollection.current.userInterfaceStyle == .dark)
+        for disc in discs { disc.textures = presentation.recordTextures }
         accessibilityIdentifier = "music.player.page"
         for item in [lyricBackdrop, recordScroll, tonearm, lyricPreview, lyricViewport, controls,
                      translationToggle, backgroundToggle, close, routeContainer, sourceButton,
@@ -115,7 +118,7 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
         sourceButton.titleLabel?.lineBreakMode = .byTruncatingTail
         sourceButton.accessibilityIdentifier = "music.player.fmSource"
         sourceButton.addAction(UIAction { [weak self] _ in
-            guard let self, self.rendering, !self.content.model.isClosed, self.content.model.isFMActive else { return }
+            guard let self, self.rendering, !self.presentation.playback.isClosed, self.presentation.queue.isFMActive else { return }
             self.onFMSettings?()
         }, for: .touchUpInside)
 
@@ -184,25 +187,34 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
         followLyrics.addAction(UIAction { [weak self] _ in self?.resumeLyricFollowing() }, for: .touchUpInside)
         translationToggle.setImage(PageIcon.image(.translation, size: 22), for: .normal)
         translationToggle.accessibilityIdentifier = "music.player.lyricTranslation"
-        translationToggle.addAction(UIAction { [weak content] _ in
-            guard let content else { return }
-            Task { await content.appearance.set(\.lyricTranslation, !content.appearance.preferences.lyricTranslation) }
+        translationToggle.addAction(UIAction { [weak presentation] _ in
+            guard let presentation else { return }
+            Task { await presentation.appearance.set(\.lyricTranslation, !presentation.appearance.preferences.lyricTranslation) }
         }, for: .touchUpInside)
         backgroundToggle.setImage(PageIcon.image(.image, size: 21), for: .normal)
         backgroundToggle.accessibilityIdentifier = "music.player.lyricBackground"
-        backgroundToggle.addAction(UIAction { [weak content] _ in
-            guard let content else { return }
-            Task { await content.appearance.set(\.lyricBackground, !content.appearance.preferences.lyricBackground) }
+        backgroundToggle.addAction(UIAction { [weak presentation] _ in
+            guard let presentation else { return }
+            Task { await presentation.appearance.set(\.lyricBackground, !presentation.appearance.preferences.lyricBackground) }
         }, for: .touchUpInside)
 
         addGestureRecognizer(contentTap)
         updateAccessibilityAction()
         subscriptions = [
-            content.playbackChanges.sink { [weak self] in self?.reconcilePlayback() },
-            content.queueChanges.sink { [weak self] in self?.synchronizeRecords(); self?.updateSource() },
-            content.metadataChanges.sink { [weak self] in self?.updateLyrics() },
-            content.artworkChanges.sink { [weak self] in self?.updateArtwork() },
-            content.seekChanges.sink { [weak self] _ in
+            presentation.playback.$phase.receive(on: RunLoop.main).sink { [weak self] _ in self?.reconcilePlayback() },
+            presentation.playback.$activeAttemptID.receive(on: RunLoop.main).sink { [weak self] _ in self?.reconcilePlayback() },
+            presentation.accounts.$snapshots.receive(on: RunLoop.main).sink { [weak self] _ in self?.reconcilePlayback() },
+            presentation.playback.$isNavigating.receive(on: RunLoop.main).sink { [weak self] _ in self?.synchronizeRecords() },
+            presentation.sourceSession.$isResolving.receive(on: RunLoop.main).sink { [weak self] _ in self?.synchronizeRecords() },
+            presentation.queue.$preferences.receive(on: RunLoop.main).sink { [weak self] _ in self?.reconcilePlayback() },
+            presentation.queue.$fmPlayback.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateSource() },
+            presentation.queue.$similarMode.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateSource() },
+            presentation.library.$collections.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateSource() },
+            presentation.queue.$queueState.receive(on: RunLoop.main).sink { [weak self] _ in self?.readRecordSongs(); self?.synchronizeRecords(); self?.updateSource() },
+            presentation.metadata.$lyricLines.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateLyrics() },
+            presentation.metadata.$lyricState.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateLyrics() },
+            presentation.metadata.$artwork.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateArtwork() },
+            presentation.playback.seekEvents.receive(on: RunLoop.main).sink { [weak self] _ in
                 guard let self else { return }
                 self.centerAfterSeekSample = true
                 self.lyricSelection.endInteraction(resumeAt: .distantPast)
@@ -210,7 +222,7 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
                 self.updateLyricClock(forceCalibrate: true)
                 self.updatePreviewControls()
             },
-            content.positionSamples.sink { [weak self] _ in
+            presentation.playback.clock.$position.receive(on: RunLoop.main).sink { [weak self] _ in
                 guard let self, self.rendering else { return }
                 if self.lyricExpanded {
                     self.updateLyricClock(forceCalibrate: false)
@@ -218,8 +230,9 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
                     self.updateLyricPreview()
                 }
             },
-            content.appearanceChanges.sink { [weak self] in self?.updateAppearance() },
-            content.clockChanges.sink { [weak self] in
+            presentation.appearance.$preferences.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateAppearance() },
+            presentation.appearance.$effectivePalette.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateAppearance() },
+            presentation.playback.clock.$duration.receive(on: RunLoop.main).sink { [weak self] _ in
                 guard let self, self.rendering else { return }
                 if self.lyricExpanded { self.updateLyricClock(forceCalibrate: false) } else { self.updateLyricPreview() }
                 self.updateRotation()
@@ -248,7 +261,7 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
         picker.prioritizesVideoDevices = false
         picker.accessibilityLabel = "音频输出"
         picker.accessibilityIdentifier = "music.player.audioOutput"
-        let theme = PageTheme(colors: content.appearance.effectivePalette, dark: traitCollection.userInterfaceStyle == .dark)
+        let theme = PageTheme(colors: presentation.appearance.effectivePalette, dark: traitCollection.userInterfaceStyle == .dark)
         picker.tintColor = UIColor(theme.ink)
         picker.activeTintColor = UIColor(theme.accent)
         picker.frame = routeContainer.bounds
@@ -267,6 +280,7 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
         guard self.rendering != rendering else { return }
         self.rendering = rendering
         controls.setRendering(rendering)
+        if rendering { readRecordSongs(); synchronizeRecords() }
         updateLyricBackdrop()
         updateLyricClock()
         updateLyricPreview(force: true)
@@ -406,12 +420,12 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
         if scrollView === lyricTable {
             lyricTable.setContentOffset(lyricTable.contentOffset, animated: false)
             centerAfterSeekSample = false
-            lyricSelection.begin(content.fence, selected: centeredLyric() ?? activeLine, dragging: true,
-                                 playbackLine: content.model.currentLyricIndex)
+            lyricSelection.begin(presentation.fence, selected: centeredLyric() ?? activeLine, dragging: true,
+                                 playbackLine: presentation.metadata.currentLyricIndex)
             followedLine = nil
             updateLyricClock()
         } else if scrollView === recordScroll {
-            _ = records.begin(content.fence)
+            _ = records.begin(presentation.fence)
         }
     }
 
@@ -437,7 +451,7 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
     }
     func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
         if scrollView === recordScroll, records.phase == .returning, let token = records.token {
-            _ = records.finish(token, currentID: content.model.current?.id)
+            _ = records.finish(token, currentID: presentation.queue.current?.id)
             synchronizeRecords()
         }
     }
@@ -447,7 +461,7 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
         lyricPreview.isHidden = lyricExpanded
         tonearm.isHidden = lyricExpanded || tonearm.bounds.isEmpty
         lyricViewport.isHidden = !lyricExpanded
-        lyricBackdrop.isHidden = !content.appearance.preferences.showsLyricBackground(expanded: lyricExpanded)
+        lyricBackdrop.isHidden = !presentation.appearance.preferences.showsLyricBackground(expanded: lyricExpanded)
         updateLyricBackdrop()
         updateLyricTools()
         updateAccessibilityAction()
@@ -455,15 +469,15 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
     }
 
     func reconcilePlayback() {
-        if displayedFence != content.fence {
-            if displayedFence?.occurrence != content.fence.occurrence { lyricsPositioned = false }
+        if displayedFence != presentation.fence {
+            if displayedFence?.occurrence != presentation.fence.occurrence { lyricsPositioned = false }
             centerAfterSeekSample = false
-            displayedFence = content.fence
+            displayedFence = presentation.fence
             lyricSelection.cancel()
             followedLine = nil
             updateLyricClock()
         }
-        if !records.accepts(content.fence) {
+        if !records.accepts(presentation.fence) {
             records.cancel()
             recordScroll.setContentOffset(CGPoint(x: recordScroll.bounds.width, y: 0), animated: false)
         }
@@ -475,19 +489,19 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
 
     func synchronizeRecords() {
         let old = records.slots[records.center].entry?.id
-        if records.phase == .idle, old != nil, old != content.model.current?.id {
+        if records.phase == .idle, old != nil, old != presentation.queue.current?.id {
             // Button/system navigation replaces the center in place. Retire the
             // old element before supplying the incoming artwork, never on image updates.
             discs[records.center].resetAfterDeparture()
         }
-        records.synchronize(current: content.model.current, previous: content.model.recordPreview(.previous),
-                            next: content.model.recordPreview(.next))
-        let theme = PageTheme(colors: content.appearance.effectivePalette, dark: traitCollection.userInterfaceStyle == .dark)
+        records.synchronize(current: presentation.queue.current, previous: presentation.queue.recordPreview(.previous),
+                            next: presentation.queue.recordPreview(.next))
+        let theme = PageTheme(colors: presentation.appearance.effectivePalette, dark: traitCollection.userInterfaceStyle == .dark)
         tonearm.configure(theme: theme)
         for slot in records.slots {
-            discs[slot.id].configure(theme: theme, image: content.artwork(for: slot.entry))
+            discs[slot.id].configure(theme: theme, image: artwork(for: slot.entry))
         }
-        recordScroll.isScrollEnabled = content.model.canNavigate && !records.busy
+        recordScroll.isScrollEnabled = presentation.playback.canNavigate && !records.busy
         updateRotation()
     }
 
@@ -501,7 +515,7 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
             updateLyricClock()
             return
         }
-        guard scrollView === recordScroll, recordScroll.bounds.width > 0, records.accepts(content.fence),
+        guard scrollView === recordScroll, recordScroll.bounds.width > 0, records.accepts(presentation.fence),
               !records.busy else { return }
         let page = Int((recordScroll.contentOffset.x / recordScroll.bounds.width).rounded())
         if page == 1 {
@@ -510,23 +524,23 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
             return
         }
         let direction: MusicDirection = page < 1 ? .previous : .next
-        guard let token = records.request(direction, fence: content.fence) else { return }
+        guard let token = records.request(direction, fence: presentation.fence) else { return }
         recordScroll.isScrollEnabled = false
-        let accepted = content.model.requestNavigation(direction, onSelection: { [weak self] entry in
+        let accepted = presentation.playback.requestNavigation(direction, onSelection: { [weak self] entry in
             guard let self else { return }
-            if self.records.selected(entry, token: token, current: self.content.fence) {
+            if self.records.selected(entry, token: token, current: self.presentation.fence) {
                 self.synchronizeRecords()
             }
         }, onCompletion: { [weak self] in
             guard let self, self.records.token == token else { return }
             let outgoing = self.records.center
-            if self.records.finish(token, currentID: self.content.model.current?.id) {
+            if self.records.finish(token, currentID: self.presentation.queue.current?.id) {
                 if outgoing != self.records.center { self.discs[outgoing].resetAfterDeparture() }
                 self.synchronizeRecords()
                 self.setNeedsLayout()
                 self.recordScroll.setContentOffset(CGPoint(x: self.recordScroll.bounds.width, y: 0),
                                                    animated: false)
-            } else if !self.records.accepts(self.content.fence) {
+            } else if !self.records.accepts(self.presentation.fence) {
                 self.records.cancel()
                 self.synchronizeRecords()
                 self.recordScroll.setContentOffset(CGPoint(x: self.recordScroll.bounds.width, y: 0),
@@ -544,7 +558,7 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
         let animated = rendering && !UIAccessibility.isReduceMotionEnabled && recordScroll.contentOffset != point
         recordScroll.setContentOffset(point, animated: animated)
         if !animated {
-            _ = records.finish(token, currentID: content.model.current?.id)
+            _ = records.finish(token, currentID: presentation.queue.current?.id)
             synchronizeRecords()
         }
     }
@@ -555,9 +569,9 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
     }
 
     func updateLyricBackdrop() {
-        let image = content.artwork
+        let image = presentation.metadata.artwork
         let currentKey = image.map {
-            content.model.displayTrack?.artwork?.absoluteString ?? String(ObjectIdentifier($0).hashValue)
+            presentation.metadata.track?.coverURL?.absoluteString ?? String(ObjectIdentifier($0).hashValue)
         }
         if blurKey != currentKey {
             blurTask?.cancel()
@@ -565,7 +579,7 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
             blurKey = nil
             lyricBackdrop.image = nil
         }
-        guard rendering, content.appearance.preferences.showsLyricBackground(expanded: lyricExpanded),
+        guard rendering, presentation.appearance.preferences.showsLyricBackground(expanded: lyricExpanded),
               let image, let key = currentKey else {
             blurTask?.cancel()
             blurTask = nil
@@ -576,10 +590,10 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
         blurTask?.cancel()
         blurTask = nil
         blurKey = key
-        if let cached = content.artworkImages.effects.cachedBlur(forKey: key) {
+        if let cached = presentation.metadata.artworkImages.effects.cachedBlur(forKey: key) {
             lyricBackdrop.image = cached
         } else {
-            let effects = content.artworkImages.effects
+            let effects = presentation.metadata.artworkImages.effects
             blurTask = Task { [weak self] in
                 let blurred = await effects.blurredImage(for: image, key: key, radius: 3)
                 guard let self, !Task.isCancelled, self.blurKey == key else { return }
@@ -590,15 +604,15 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
     }
 
     func updateAppearance() {
-        apply(palette: content.appearance.effectivePalette, dark: traitCollection.userInterfaceStyle == .dark,
-              animated: rendering && window != nil && content.appearance.animatesPaletteChanges)
-        let theme = PageTheme(colors: content.appearance.effectivePalette, dark: traitCollection.userInterfaceStyle == .dark)
+        apply(palette: presentation.appearance.effectivePalette, dark: traitCollection.userInterfaceStyle == .dark,
+              animated: rendering && window != nil && presentation.appearance.animatesPaletteChanges)
+        let theme = PageTheme(colors: presentation.appearance.effectivePalette, dark: traitCollection.userInterfaceStyle == .dark)
         close.tintColor = UIColor(theme.ink)
         previewSeek.tintColor = UIColor(theme.accent)
         followLyrics.tintColor = UIColor(theme.muted)
         sourceButton.configuration?.baseForegroundColor = UIColor(theme.ink)
-        let colors = MusicPlayerBackgroundView.lyricColors(palette: content.appearance.effectivePalette, dark: traitCollection.userInterfaceStyle == .dark,
-            artwork: content.appearance.preferences.lyricBackground)
+        let colors = MusicPlayerBackgroundView.lyricColors(palette: presentation.appearance.effectivePalette, dark: traitCollection.userInterfaceStyle == .dark,
+            artwork: presentation.appearance.preferences.lyricBackground)
         lyricStatus.textColor = UIColor(colors.normal)
         lyricLoading.color = UIColor(colors.normal)
         previewTime.textColor = UIColor(colors.normal)
@@ -613,7 +627,7 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
         updateVisibility()
         synchronizeRecords()
         updateLyricPreview(force: true)
-        let translation = content.appearance.preferences.lyricTranslation
+        let translation = presentation.appearance.preferences.lyricTranslation
         if lyricTranslation != translation || lyricColors != colors {
             lyricTranslation = translation
             lyricColors = colors
@@ -628,7 +642,7 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
             button.accessibilityElementsHidden = !lyricExpanded
         }
         guard lyricExpanded else { return }
-        let preferences = content.appearance.preferences
+        let preferences = presentation.appearance.preferences
         translationToggle.accessibilityLabel = preferences.translationActionLabel
         translationToggle.accessibilityValue = preferences.lyricTranslation ? "已显示" : "已隐藏"
         translationToggle.alpha = preferences.lyricTranslation ? 1 : 0.5
@@ -638,18 +652,54 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
     }
 
     func updateSource() {
-        let model = content.model
+        let queue = presentation.queue
         let title = MusicReferencePlayerLabels.source(
-            fm: model.isFMActive ? MusicReferencePlayerLabels.fmSource(model.activeHomeFM) : nil,
-            context: model.playbackSourceTitle,
-            collection: model.collections.first { $0.id == model.state.sourceCollectionID }?.title,
-            track: model.displayTrack?.title ?? "")
+            fm: queue.isFMActive ? MusicReferencePlayerLabels.fmSource(queue.activeHomeFM) : nil,
+            context: queue.playbackSourceTitle,
+            collection: presentation.library.collections.first { $0.id == queue.queueState.source?.collectionId }?.title,
+            track: presentation.metadata.track?.title ?? "")
         sourceButton.configuration?.title = title
-        sourceButton.configuration?.image = model.isFMActive ? PageIcon.image(.down, size: 10) : nil
-        sourceButton.isUserInteractionEnabled = model.isFMActive && !model.isClosed
-        sourceButton.accessibilityTraits = model.isFMActive ? .button : .staticText
-        sourceButton.accessibilityLabel = model.isFMActive
-            ? "切换 FM：" + MusicFMModeChoice.title(for: model.activeHomeFM) : title
+        sourceButton.configuration?.image = queue.isFMActive ? PageIcon.image(.down, size: 10) : nil
+        sourceButton.isUserInteractionEnabled = queue.isFMActive && !presentation.playback.isClosed
+        sourceButton.accessibilityTraits = queue.isFMActive ? .button : .staticText
+        sourceButton.accessibilityLabel = queue.isFMActive
+            ? "切换 FM：" + MusicFMModeChoice.title(for: queue.activeHomeFM) : title
+    }
+
+    private func readRecordSongs() {
+        guard rendering else { return }
+        let queue = presentation.queue
+        let entries = [queue.current, queue.recordPreview(.previous), queue.recordPreview(.next)].compactMap { $0 }
+        do {
+            recordSongs = try Dictionary(entries.map { ($0.id, try queue.song(for: $0)) }, uniquingKeysWith: { first, _ in first })
+        } catch {
+            onError?(MusicServiceError.sanitized(error).localizedDescription)
+            return
+        }
+        let urls = Set(recordSongs.values.compactMap(\.coverURL))
+        recordImages = recordImages.filter { urls.contains($0.key) }
+        for url in urls where recordImages[url] == nil && recordReads[url] == nil {
+            if let image = presentation.metadata.artworkImages.cached(url) {
+                recordImages[url] = image
+                continue
+            }
+            recordReads[url] = Task { [weak self, images = presentation.metadata.artworkImages] in
+                do {
+                    let (image, _, _) = try await images.read(url)
+                    guard let self else { return }
+                    if self.recordSongs.values.contains(where: { $0.coverURL == url }) {
+                        self.recordImages[url] = image
+                        if self.rendering { self.synchronizeRecords() }
+                    }
+                } catch { self?.onError?(MusicServiceError.sanitized(error).localizedDescription) }
+            }
+        }
+    }
+
+    private func artwork(for entry: MusicQueueEntry?) -> UIImage? {
+        guard let entry else { return nil }
+        if entry.id == presentation.queue.current?.id { return presentation.metadata.artwork }
+        return recordSongs[entry.id]?.coverURL.flatMap { recordImages[$0] }
     }
 
     func updateRotation() {
@@ -658,18 +708,15 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
         for index in discs.indices {
             discs[index].setRotating(index == current && rendering && recordScroll.bounds.height > 0 &&
                                      !lyricExpanded &&
-                                     content.clock.playing && !UIAccessibility.isReduceMotionEnabled)
+                                     (presentation.playback.phase == .playing) && !UIAccessibility.isReduceMotionEnabled)
         }
         updateTonearm()
     }
 
     func updateTonearm() {
-        let model = content.model
-        let navigatingToPlayback = model.isNavigating &&
-            (model.navigationPlaybackIntent?.isActive == true ||
-             (model.recommendations.fmAdvanceIntent?.isActive == true && model.recommendations.fmShouldPlay))
-        let engaged = model.phase == .playing || model.phase == .buffering ||
-            model.phase == .preparing || navigatingToPlayback
+        let playback = presentation.playback
+        let engaged = playback.phase == .playing || playback.phase == .buffering ||
+            playback.phase == .preparing || (playback.navigationTask != nil && playback.wantsPlayback)
         if records.phase != .idle, recordScroll.bounds.width > 0 {
             let page = recordScroll.contentOffset.x / recordScroll.bounds.width
             let nearest = min(2, max(0, page.rounded()))

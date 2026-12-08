@@ -1,9 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-only
-import MeowMusicNativeService
-import MeowContracts
-import MeowUI
 import Foundation
 import MeowMusicPlatform
+
+enum MusicSearchPagination {
+    struct Request: Hashable, Sendable {
+        let page: Int
+        let limit: Int
+        var nextPage: Int? {
+            let (next, overflow) = page.addingReportingOverflow(1)
+            return overflow ? nil : next
+        }
+    }
+    static func pageSize(_ platform: MusicPlatformID) -> Int { 30 }
+}
 
 /// Shared ordered page dispatcher for songs and playlists. Successful prefixes
 /// commit immediately; a failed range stays current, and speculative successes
@@ -13,7 +22,7 @@ import MeowMusicPlatform
         let request: MusicSearchPagination.Request
         let result: Result<Value, MusicServiceError>
     }
-    static func read<Value: Sendable>(platform: MusicPublicBrowsePlatform, start: Int,
+    static func read<Value: Sendable>(platform: MusicPlatformID, start: Int,
         pages: Int, concurrency: Int,
         load: @escaping @MainActor @Sendable (MusicSearchPagination.Request) async throws -> Value,
         accept: @escaping @MainActor (MusicSearchPagination.Request, Value) throws -> Int?) async throws {
@@ -30,7 +39,8 @@ import MeowMusicPlatform
                     let request = MusicSearchPagination.Request(page: nextToStart, limit: size)
                     let (next, overflow) = nextToStart.addingReportingOverflow(1)
                     if overflow { exhausted = true } else { nextToStart = next }
-                    started += 1; inFlight += 1
+                    started += 1
+                    inFlight += 1
                     group.addTask { @MainActor in
                         do { return .init(request: request, result: .success(try await load(request))) }
                         catch { return .init(request: request, result: .failure(.sanitized(error))) }
@@ -44,7 +54,8 @@ import MeowMusicPlatform
                     let request = MusicSearchPagination.Request(page: nextToAccept, limit: size)
                     switch result {
                     case .failure(let error):
-                        failed = error; halted = true; group.cancelAll()
+                        failed = error
+                        halted = true
                     case .success(let value):
                         do {
                             let cursor = try accept(request, value)
@@ -54,10 +65,11 @@ import MeowMusicPlatform
                                 if overflow { exhausted = true } else { nextToAccept = next }
                             } else {
                                 // A real end/gap supersedes speculative adjacent pages.
-                                halted = true; group.cancelAll()
+                                halted = true
                             }
                         } catch {
-                            failed = .sanitized(error); halted = true; group.cancelAll()
+                            failed = .sanitized(error)
+                            halted = true
                         }
                     }
                 }
