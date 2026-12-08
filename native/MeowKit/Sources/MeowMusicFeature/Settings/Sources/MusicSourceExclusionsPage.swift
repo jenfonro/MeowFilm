@@ -68,7 +68,7 @@ final class MusicSourceExclusionsState: ObservableObject {
     func reload() async throws {
         guard let service else { throw MusicServiceError.unsupported }
         let rows = try await service.sourceExclusions()
-        let scripts = (try? await model.scriptSources?.scriptSources()) ?? []
+        let scripts = try await model.scriptSources?.scriptSources() ?? []
         try Task.checkCancellation()
         guard !model.isClosed else { throw MusicServiceError.staleAccess }
         self.rows = rows; self.scripts = scripts

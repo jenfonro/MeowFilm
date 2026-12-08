@@ -84,28 +84,28 @@ public partial class UserDataResetDialog : UserControl, IDesktopDebugModal
             ? [new("取消", "cancel", !IsPending), new("确认清除", "confirm", !IsPending, "清除全部数据")]
             : [new("退出", "exit", !IsPending), new("重试清除", "confirm", !IsPending)]);
 
-    object IDesktopDebugModal.HandleDebugAction(string act)
+    Task<object> IDesktopDebugModal.HandleDebugActionAsync(string act)
     {
         if (act is "cancel" or "dismiss" or "close")
         {
             if (!confirming || IsPending)
                 throw DebugApiException.InvalidState("User data reset dialog cannot be cancelled in its current state.");
             CancelRequested?.Invoke();
-            return new { dialog = "user-data-reset", action = "cancel" };
+            return Task.FromResult<object>(new { dialog = "user-data-reset", action = "cancel" });
         }
         if (act == "exit")
         {
             if (confirming || IsPending)
                 throw DebugApiException.InvalidState("Exit action is only available after reset failure.");
             ExitRequested?.Invoke();
-            return new { dialog = "user-data-reset", action = "exit" };
+            return Task.FromResult<object>(new { dialog = "user-data-reset", action = "exit" });
         }
         if (act == "confirm")
         {
             if (IsPending)
                 throw DebugApiException.InvalidState("User data reset is currently in progress.");
             ConfirmRequested?.Invoke();
-            return new { dialog = "user-data-reset", action = "confirm" };
+            return Task.FromResult<object>(new { dialog = "user-data-reset", action = "confirm" });
         }
         throw DebugApiException.InvalidArgument($"Unsupported action '{act}' for dialog 'user-data-reset'.");
     }

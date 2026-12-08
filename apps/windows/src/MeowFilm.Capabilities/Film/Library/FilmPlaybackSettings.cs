@@ -1,3 +1,5 @@
+using System.Text.Json.Nodes;
+using static MeowFilm.Core.SettingsTransferJson;
 using System.Text.Json;
 using MeowFilm.Core.Runtime;
 using MeowFilm.Platform.Storage;
@@ -18,36 +20,22 @@ internal sealed record FilmPreferences(
     internal static FilmPreferences Defaults => new(ValidRuleOrder.ToArray(),
         ValidPanOrder.ToArray(), [], ["直播", "体育", "短剧", "听书", "舞曲", "哔哩"], true);
 
-    internal static string[] NormalizeList(string[]? value)
+    internal static bool TryNormalizeList(string[]? value, out string[] items)
     {
-        if (value is null || value.Any(item => item is null))
-            throw new FilmPlaybackException("INVALID_PREFERENCES");
-        var items = value.Select(item => item.Trim(FilmJson.InputWhitespace)).ToArray();
-        if (items.Any(item => item.Length == 0) || items.Distinct(StringComparer.OrdinalIgnoreCase).Count() != items.Length)
-            throw new FilmPlaybackException("INVALID_PREFERENCES");
-        return items;
+        items = value?.Where(item => item is not null).Select(item => item.Trim(FilmJson.InputWhitespace)).ToArray() ?? [];
+        return value is not null && items.Length == value.Length && items.All(item => item.Length > 0) && items.Distinct(StringComparer.OrdinalIgnoreCase).Count() == items.Length;
     }
-
-    internal static string[] NormalizeRuleOrder(string[]? value)
+    internal static bool TryNormalizeRuleOrder(string[]? value, out string[] items) => TryNormalizeList(value, out items) && items.Length == ValidRuleOrder.Length && items.All(item => ValidRuleOrder.Contains(item, StringComparer.Ordinal));
+    internal static bool TryNormalizePanOrder(string[]? value, out string[] items)
     {
-        var items = NormalizeList(value);
-        if (items.Length != ValidRuleOrder.Length ||
-            items.Any(item => !ValidRuleOrder.Contains(item, StringComparer.Ordinal)))
-            throw new FilmPlaybackException("INVALID_PREFERENCES");
-        return items;
+        if (!TryNormalizeList(value, out items) || items.Any(item => !ValidPanOrder.Contains(item, StringComparer.Ordinal))) return false;
+        var supplied = items;
+        items = supplied.Concat(ValidPanOrder.Where(item => !supplied.Contains(item, StringComparer.Ordinal))).ToArray();
+        return true;
     }
-
-    internal static string[] NormalizePanOrder(string[]? value)
-    {
-        var items = NormalizeList(value);
-        if (items.Any(item => !ValidPanOrder.Contains(item, StringComparer.Ordinal)))
-            throw new FilmPlaybackException("INVALID_PREFERENCES");
-        var result = new List<string>(ValidPanOrder.Length);
-        result.AddRange(items);
-        foreach (string provider in ValidPanOrder)
-            if (!result.Contains(provider, StringComparer.Ordinal)) result.Add(provider);
-        return result.ToArray();
-    }
+    internal static string[] NormalizeList(string[]? value) => TryNormalizeList(value, out var items) ? items : throw new FilmPlaybackException("INVALID_PREFERENCES");
+    internal static string[] NormalizeRuleOrder(string[]? value) => TryNormalizeRuleOrder(value, out var items) ? items : throw new FilmPlaybackException("INVALID_PREFERENCES");
+    internal static string[] NormalizePanOrder(string[]? value) => TryNormalizePanOrder(value, out var items) ? items : throw new FilmPlaybackException("INVALID_PREFERENCES");
 
     internal static string NormalizeProvider(string? value)
     {
@@ -105,9 +93,29 @@ internal sealed class FilmPlaybackSettings(IRuntimeClient runtime, IStorageDatab
             if (!previous.PanOrder.SequenceEqual(saved.PanOrder)) fields.Add("panOrder");
             if (!previous.Keywords.SequenceEqual(saved.Keywords)) fields.Add("keywords");
             if (!previous.SiteCleanKeywords.SequenceEqual(saved.SiteCleanKeywords)) fields.Add("siteCleanKeywords");
+            if (previous.MetadataViewProvider != saved.MetadataViewProvider) fields.Add("metadataViewProvider");
             if (fields.Count > 0) notifications?.NotifySettingsChanged(RuntimeSettingsChange.FilmPreferences(fields));
         }
         return saved;
+    }
+    internal Task<double?> TryReadPlaybackVolumeAsync(CancellationToken token = default) => database.ReadSnapshotAsync(db => db.TryQuerySingle("SELECT volume FROM playback_volume WHERE owner='film'", row => row.GetDouble(0), out var volume) ? (double?)volume : null, token);
+    internal Task SavePlaybackVolumeAsync(double volume, CancellationToken token = default) => database.WriteAsync(db => { db.Execute("INSERT INTO playback_volume(owner,revision,volume) VALUES('film',1,$vol) ON CONFLICT(owner) DO UPDATE SET revision=playback_volume.revision+1,volume=excluded.volume", ("$vol", volume)); return true; }, token);
+    internal async Task<JsonObject> ExportPreferencesTransferJsonAsync(CancellationToken token = default)
+    {
+        var p = await ReadPreferencesAsync(token);
+        return new JsonObject { ["ruleOrder"] = ToJsonArray(p.RuleOrder), ["panOrder"] = ToJsonArray(p.PanOrder), ["keywords"] = ToJsonArray(p.Keywords), ["siteCleanKeywords"] = ToJsonArray(p.SiteCleanKeywords), ["iosAutoPrepare"] = p.IosAutoPrepare, ["metadataViewProvider"] = p.MetadataViewProvider };
+    }
+    internal async Task ImportPreferencesTransferJsonAsync(JsonElement el, CancellationToken token = default)
+    {
+        var current = await ReadPreferencesAsync(token);
+        var next = current;
+        if (TryGetStringArray(el, "ruleOrder", out var ro) && FilmPreferences.TryNormalizeRuleOrder(ro, out var nr)) next = next with { RuleOrder = nr };
+        if (TryGetStringArray(el, "panOrder", out var po) && FilmPreferences.TryNormalizePanOrder(po, out var np)) next = next with { PanOrder = np };
+        if (TryGetStringArray(el, "keywords", out var kw) && FilmPreferences.TryNormalizeList(kw, out var nk)) next = next with { Keywords = nk };
+        if (TryGetStringArray(el, "siteCleanKeywords", out var sc) && FilmPreferences.TryNormalizeList(sc, out var ns)) next = next with { SiteCleanKeywords = ns };
+        if (TryGetBool(el, "iosAutoPrepare", out var ap)) next = next with { IosAutoPrepare = ap };
+        if (TryGetString(el, "metadataViewProvider", out var mp) && mp is "tmdb" or "douban") next = next with { MetadataViewProvider = mp };
+        if (!current.ContentEquals(next)) await SavePreferencesAsync(next);
     }
     internal Task<JsonElement> ReadLibraryAsync(CancellationToken token) => client.CallAsync("library.get", new { }, token);
     internal Task<JsonElement> ReadHistoryListAsync(int limit, JsonElement? historyAfter, CancellationToken token) =>

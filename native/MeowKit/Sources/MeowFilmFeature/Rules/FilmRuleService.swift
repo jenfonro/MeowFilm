@@ -1,4 +1,5 @@
 import Foundation
+import MeowJSON
 import MeowRuntime
 
 /// Native rule configuration and presentation snapshots. The borrowed runtime
@@ -216,5 +217,41 @@ public actor FilmRuleService {
         for cancel in cancellations.values { cancel() }
         return drain
     }
+
+}
+
+extension FilmRuleService {
+    public func exportTransferFields() async throws -> [String: Any] {
+        try await initialize()
+        let value = try savedSnapshot()
+        return ["episodeCleanRegexRules": value.episodeCleanRegexRules, "episodeRules": Self.encodeMatchRules(value.episodeRules),
+            "movieRules": Self.encodeMatchRules(value.movieRules), "aggregateRegexRules": value.aggregateRegexRules,
+            "seasonRules": Self.encodeMatchRules(value.seasonRules)]
+    }
+    public func importTransferFields(_ fields: JSONObject.Fields) async throws {
+            try await initialize()
+            let current = try await savedSnapshot()
+            let next = FilmRuleSet(
+                episodeCleanRegexRules: JSONObject.strArray(fields["episodeCleanRegexRules"]) ?? current.episodeCleanRegexRules,
+                episodeRules: Self.parseMatchRules(fields["episodeRules"]) ?? current.episodeRules,
+                movieRules: Self.parseMatchRules(fields["movieRules"]) ?? current.movieRules,
+                aggregateRegexRules: JSONObject.strArray(fields["aggregateRegexRules"]) ?? current.aggregateRegexRules,
+                seasonRules: Self.parseMatchRules(fields["seasonRules"]) ?? current.seasonRules
+            )
+            _ = try await save(next)
+    }
+    private static func encodeMatchRules(_ rules: [FilmMatchRule]) -> [[String: Any]] {
+        rules.map { ["pattern": $0.pattern, "replace": $0.replace, "flags": $0.flags] }
+    }
+
+    private static func parseMatchRules(_ raw: Any?) -> [FilmMatchRule]? {
+        guard let arr = raw as? [Any] else { return nil }
+        return arr.compactMap { item -> FilmMatchRule? in
+            guard let obj = JSONObject.dict(item), let pat = JSONObject.str(obj["pattern"]),
+                  !pat.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            return FilmMatchRule(pattern: pat, replace: JSONObject.str(obj["replace"]) ?? "", flags: JSONObject.str(obj["flags"]) ?? "")
+        }
+    }
+
 
 }

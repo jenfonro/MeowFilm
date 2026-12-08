@@ -142,9 +142,6 @@ public partial class MusicPlayerDetailView : UserControl
             : Playback.PlayerBackground;
     }
 
-    internal bool BrowseLyric(VirtualKey key) => LyricList.BrowseKey(key);
-    internal bool BrowseLyricWheel(int delta) => LyricList.BrowseWheel(delta);
-
     private void RefreshTranslation()
     {
         string label = Lyrics.ShowLyricTranslation ? "隐藏译文歌词" : "显示译文歌词";

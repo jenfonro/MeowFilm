@@ -14,7 +14,7 @@
 
 写事务核对账号基线与 `StorageRevision` CAS，只修改所选平台。坏的实际消费字段报 `CORRUPT_STORAGE`，冲突报 `STORAGE_CONFLICT`，不迁移、重置或重放认证。凭据保存确认后发布会话，独立展示缓存失败不逆转凭据提交。`AcquireAsync`／`AcquireSettledAsync` 返回当前平台、用户、scope 与授权 generation 的借用会话；敏感请求及发布由同一 owner 的 `IsCurrent` 核对，`Revoke` 仅撤销传入的精确会话，不能误伤新登录。
 
-`MusicAccountSettledReads` 的 `EnsureInitialObservationAsync` 合并首个耐久账号观察，等待者取消只退出自己的等待，owner 跟踪并排空真实读取。`RestoreForDiscoveryAsync` 执行本地列表与会话协调，不返回 JSON 列表；`AcquireSettledAsync` 对已开始的物理读取及其同步通知等待结算后才响应取消，尚在 gate 外的等待可以取消。该边界不等待全局 owner 空闲，也不以重发读取制造 barrier。
+`MusicAccountSettledReads.AcquireSettledAsync` 对已开始的物理读取及其同步通知等待结算后才响应取消，尚在 gate 外的等待可以取消。该边界不等待全局 owner 空闲，也不以重发读取制造 barrier。
 
 ## 登录、资料与文件交接
 
@@ -40,7 +40,7 @@
 
 网络引用保存／取消在本地 CAS 退出 gate 后调用定向订阅轮次，只访问所属平台，不触发自管成员融合或其他平台写入；本地结果与官方同步结果分别返回。`ResetAccountAsync` 清除该平台授权绑定、baseline、intent 与围栏，保留本地歌曲、自管集合和可见网络引用，不访问远端。
 
-初始化不联网，首次计划轮最早五分钟后；本地编辑以 1500ms 防抖进入同一协调器，显式设置、确认或手动同步立即调度。`blocked`、确认及 pending 不形成后台重试环。账号变化和关闭退休旧 round；页面隐藏只停 UI 观察。关闭取消 scheduler 并等待已登记 round、控制操作和事务物理结束，不另设整轮四分钟截止。
+初始化不联网，首次计划轮最早五分钟后；本地编辑立即进入同一协调器；已有 round 或控制操作时合并为待处理轮次，结束后立即调度，显式设置、确认或手动同步也直接调度。`blocked`、确认及 pending 不形成后台重试环。账号变化和关闭退休旧 round；页面隐藏只停 UI 观察。关闭取消 scheduler 并等待已登记 round、控制操作和事务物理结束，不另设整轮四分钟截止。
 
 ## 真实播放反馈与 Outbox
 

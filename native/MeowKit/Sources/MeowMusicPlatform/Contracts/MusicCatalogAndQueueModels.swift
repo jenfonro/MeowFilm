@@ -625,7 +625,6 @@ public actor MusicRemoteQueueSource {
     private var pages: [String: MusicQueueReferencePage] = [:]
     private var loading = false
     private var savingStyle = false
-    private var contentRevision = UUID()
     private var closed = false
     private var closing: Task<Void, Never>?
     private static let maximumReadbackCacheBytes = 6 * 1024 * 1024
@@ -718,37 +717,33 @@ public actor MusicRemoteQueueSource {
         guard let project else { throw MusicServiceError.unavailable }
         return try await project(items)
     }
-    public func completeTracks(intent: MusicQueueAuthorization) async throws -> [MusicNativeTrackData] {
-        let items = try await completeReferences(intent: intent)
-        let value = try await projectTracks(items)
-        try intent.check(); try await validate()
-        return value
-    }
     public func completeReferences(intent: MusicQueueAuthorization) async throws -> [MusicQueueTrackReference] {
-        let revision = contentRevision
-        var rows: [MusicQueueTrackReference] = [], cursor: String?, visited = Set<String>()
-        repeat {
+        try intent.check()
+        let root = try await referencePage(cursor: nil, intent: intent)
+        var rows = root.items, cursor = root.cursor, visited = Set<String>()
+        while let next = cursor {
             try intent.check()
-            guard visited.insert(cursor ?? "").inserted else { throw MusicServiceError.invalidResponse }
-            let value = try await referencePage(cursor: cursor, intent: intent)
-            guard revision == contentRevision else { throw MusicServiceError.staleResult }
+            guard visited.insert(next).inserted else { throw MusicServiceError.invalidResponse }
+            let value = try await referencePage(cursor: next, intent: intent)
+            guard root == pages[""] else { throw MusicServiceError.staleResult }
             rows += value.items; cursor = value.cursor
-        } while cursor != nil
+        }
         try intent.check(); try await validate()
-        guard revision == contentRevision else { throw MusicServiceError.staleResult }
+        guard root == pages[""] else { throw MusicServiceError.staleResult }
         return rows
     }
     public func saveDailyStyle(_ selection: MusicDailyStyleSelection) async throws -> MusicDailyStyleSave {
         try await validate()
         guard let dailyStyle else { throw MusicServiceError.unsupported }
         guard !loading, !savingStyle else { throw MusicServiceError.busy }
-        savingStyle = true; contentRevision = UUID()
+        savingStyle = true
         pages.removeAll()
         defer { savingStyle = false }
         let result = try await dailyStyle.save(selection)
         let bytes = result.page.items.reduce(0) { $0 + $1.data.count }
         if !closed, authorization.isActive, bytes <= Self.maximumReadbackCacheBytes, let adopt {
-            if let items = try? await adopt(result.page.items, authorization), !closed, authorization.isActive {
+            let items = try await adopt(result.page.items, authorization)
+            if !closed, authorization.isActive {
                 pages = ["": .init(items: items, total: result.page.total, nextPage: result.page.nextPage,
                     cursor: result.page.cursor, dailyStyle: result.page.dailyStyle)]
             }
@@ -1160,23 +1155,6 @@ public extension MusicSimilarModeSnapshot {
         case .artistRoaming: return "相似艺人"
         case .queueRecommendations: return "推荐"
         }
-    }
-    func headings(for entryIDs: [String]) -> [String: String] {
-        guard active else { return [:] }
-        var byEntry: [String: MusicSimilarModeBatch] = [:]
-        for batch in batches { for id in batch.entryIDs { byEntry[id] = batch } }
-        var previous = "", result: [String: String] = [:]
-        for id in entryIDs {
-            let batch = byEntry[id]
-            let group = batch?.id ?? (id == seedEntryID ? "seed" : "manual")
-            if group != previous {
-                result[id] = batch.map {
-                    $0.provider == .queueRecommendations ? "更多推荐" : "根据 \($0.basedOn.title) 推荐"
-                } ?? (group == "seed" ? "推荐种子" : "手动加入")
-            }
-            previous = group
-        }
-        return result
     }
 }
 

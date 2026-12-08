@@ -1,12 +1,11 @@
+using System.Text.Json.Nodes;
+using static MeowFilm.Core.SettingsTransferJson;
 using System.Text.Json;
 using MeowFilm.Core.Debug;
 using MeowFilm.Core.Runtime;
 using MeowFilm.Platform.Storage;
 
 namespace MeowFilm.Capabilities;
-
-public sealed record ExportedNovelSource(string InstallationId, long Revision, string Name, string SourceUrl,
-    string Group, double Order, bool Enabled, bool EnabledExplore, string Protocol, string Definition);
 
 internal sealed class NovelSourceProjectionChange(IReadOnlySet<string> retired) : EventArgs
 {
@@ -306,8 +305,6 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
         string.IsNullOrWhiteSpace(installationId) || string.IsNullOrWhiteSpace(coverUrl) ? "" :
         "/novel-cover/v1?installationId=" + Uri.EscapeDataString(installationId) + "&coverUrl=" + Uri.EscapeDataString(coverUrl) +
         (bookUrl is null ? "" : "&bookUrl=" + Uri.EscapeDataString(bookUrl));
-    public static Uri BuildCoverResourceUri(string installationId, string coverUrl, string? bookUrl = null) =>
-        new("meowfilm-novel-cover://cover" + BuildCoverAddress(installationId, coverUrl, bookUrl), UriKind.Absolute);
     public Task<byte[]?> LoadCoverBytesAsync(Uri uri, CancellationToken cancellationToken = default) =>
         LoadCoverBytesAsync(uri.IsAbsoluteUri ? uri.PathAndQuery : uri.OriginalString, cancellationToken);
     public Task<byte[]?> LoadCoverBytesAsync(string address, CancellationToken cancellationToken = default) => work.Run<byte[]?>(async _ =>
@@ -334,9 +331,9 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
         Task[] pending; lock (gate) pending = interactions.Concat(webPumps).ToArray();
         await Task.WhenAll(pending);
     }
-    public Task<IReadOnlyList<ExportedNovelSource>> ExportAllDefinitionsAsync(CancellationToken token = default) =>
+    private Task<IReadOnlyList<NovelSourceDefinition>> ExportAllDefinitionsAsync(CancellationToken token = default) =>
         work.Run(ct => configuration.ExportAllAsync(ct), token);
-    public Task ReplaceAllDefinitionsAsync(IReadOnlyList<ExportedNovelSource> items, CancellationToken token = default) =>
+    private Task ReplaceAllDefinitionsAsync(IReadOnlyList<NovelSourceDefinition> items, CancellationToken token = default) =>
         work.Run(async ct =>
         {
             await changes.WaitAsync(ct);
@@ -344,8 +341,55 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
                 await configuration.ReplaceAllAsync(items, ct); await PublishChangeAsync(before, ct); return true; }
             finally { changes.Release(); }
         }, token);
-    public Task<JsonElement> ExportCookiesAsync(CancellationToken token = default) => work.Run(async ct =>
+    private Task<JsonElement> ExportCookiesAsync(CancellationToken token = default) => work.Run(async ct =>
         (await CallAsync("library.exportCookies", new { }, ct)).GetProperty("items").Clone(), token);
-    public Task ReplaceCookiesAsync(JsonElement items, CancellationToken token = default) => work.Run(async ct =>
+    private Task ReplaceCookiesAsync(JsonElement items, CancellationToken token = default) => work.Run(async ct =>
         await CallAsync("library.replaceCookies", new { items }, ct), token);
+    public async Task<JsonArray> ExportSourcesTransferJsonAsync(CancellationToken token = default)
+    {
+        var items = await ExportAllDefinitionsAsync(token);
+        var itemsArr = new JsonArray();
+        foreach (var s in items)
+        {
+            JsonNode? defNode = JsonNode.Parse(s.Definition!);
+            itemsArr.Add(new JsonObject
+            {
+                ["installationId"] = s.InstallationId,
+                ["name"] = s.Name,
+                ["sourceUrl"] = s.SourceUrl,
+                ["group"] = s.Group,
+                ["order"] = s.Order,
+                ["enabled"] = s.Enabled,
+                ["enabledExplore"] = s.EnabledExplore,
+                ["protocol"] = s.Protocol,
+                ["definition"] = defNode
+            });
+        }
+
+        return itemsArr;
+    }
+    public async Task ImportSourcesTransferJsonAsync(JsonElement sourcesEl, CancellationToken ct = default)
+    {
+        var sourceItems = new List<NovelSourceDefinition>();
+        int idx = 0;
+        foreach (var item in sourcesEl.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty("definition", out var defProp) || defProp.ValueKind != JsonValueKind.Object) continue;
+            string defText = defProp.GetRawText();
+            TryGetString(item, "installationId", out var id);
+            TryGetString(item, "name", out var name);
+            TryGetString(item, "sourceUrl", out var url);
+            TryGetString(item, "group", out var grp);
+            double order = TryGetDouble(item, "order", out double ord) ? ord : idx;
+            bool en = !TryGetBool(item, "enabled", out bool ben) || ben;
+            bool exp = !TryGetBool(item, "enabledExplore", out bool bexp) || bexp;
+            TryGetString(item, "protocol", out var proto);
+            sourceItems.Add(new NovelSourceDefinition(id ?? "", 1, name ?? "", url ?? "", grp ?? "", order, en, exp, proto ?? "", defText));
+            idx++;
+        }
+        await ReplaceAllDefinitionsAsync(sourceItems, ct);
+    }
+    public async Task<JsonArray> ExportCookiesTransferJsonAsync(CancellationToken token = default) => (JsonArray)JsonNode.Parse((await ExportCookiesAsync(token)).GetRawText())!;
+    public Task ImportCookiesTransferJsonAsync(JsonElement cookiesEl, CancellationToken token = default) => ReplaceCookiesAsync(cookiesEl, token);
+
 }

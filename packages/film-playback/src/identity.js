@@ -42,7 +42,7 @@ export const identity = (...parts) => createHash('sha256')
 export const variantParentId = id => typeof id === 'string' && /^[a-f0-9]{64}:[a-f0-9]{64}$/.test(id)
   ? id.slice(0, 64) : null;
 export const sourceIdentity = source => identity(source.engine ?? 'cat', source.installationId, source.siteId);
-export const sourceRevision = source => identity(sourceIdentity(source), source.revision, source.generation);
+export const sourceRevision = source => identity(sourceIdentity(source), source.generation);
 export const codeOf = error => typeof error?.code === 'string' && /^[A-Z][A-Z_]+$/.test(error.code)
   ? error.code : 'UPSTREAM_ERROR';
 
@@ -60,28 +60,7 @@ export function workTargetId(keyword) {
   return `work:${key}`;
 }
 
-export const nativeMediaErrorCodes = new Set([
-  'MEDIA_INVALID_REQUEST', 'MEDIA_UNSUPPORTED_URI', 'MEDIA_UNSUPPORTED_HEADERS', 'MEDIA_INVALID_HEADERS',
-  'MEDIA_UNSUPPORTED_ADAPTIVE', 'MEDIA_ADAPTIVE_INVALID', 'MEDIA_ADAPTIVE_VARIANT_UNSUPPORTED',
-  'MEDIA_ADAPTIVE_DRM_UNSUPPORTED', 'MEDIA_ADAPTIVE_ENCRYPTION_UNSUPPORTED', 'MEDIA_ADAPTIVE_BUDGET',
-  'MEDIA_HTTP_REDIRECT_FAILED', 'MEDIA_HTTP_INVALID_RANGE', 'MEDIA_HTTP_RANGE_REJECTED',
-  'MEDIA_HTTP_REPRESENTATION_CHANGED', 'MEDIA_HTTP_ENCODING_UNSUPPORTED', 'MEDIA_HTTP_FORMAT_UNSUPPORTED',
-  'MEDIA_HTTP_DEADLINE', 'MEDIA_HTTP_UNAUTHORIZED', 'MEDIA_HTTP_NOT_FOUND', 'MEDIA_HTTP_EXPIRED',
-  'MEDIA_HTTP_THROTTLED', 'MEDIA_HTTP_SERVER_FAILED', 'MEDIA_HTTP_STATUS_FAILED', 'MEDIA_HTTP_TLS_FAILED',
-  'MEDIA_HTTP_NETWORK_FAILED', 'MEDIA_HTTP_TRUNCATED', 'MEDIA_INVALID_READ_LEASE', 'MEDIA_INVALID_RESOURCE_LEASE',
-  'MEDIA_RESOURCE_REVOKED', 'MEDIA_READ_FORMAT_UNSUPPORTED', 'MEDIA_READ_REVOKED', 'MEDIA_READ_FAILED',
-  'MEDIA_READ_TRUNCATED', 'MEDIA_READ_CHANGED', 'MEDIA_READ_SEEK_FAILED', 'MEDIA_INVALID_SEEK',
-  'MEDIA_NOT_SEEKABLE', 'MEDIA_NOT_PAUSABLE', 'MEDIA_INVALID_TRACK', 'MEDIA_TRACK_METADATA_INVALID',
-  'MEDIA_TRACK_SELECTION_FAILED', 'MEDIA_INVALID_RATE', 'MEDIA_INVALID_SUBTITLE_DELAY',
-  'MEDIA_SUBTITLE_UNAVAILABLE', 'MEDIA_NATIVE_UNAVAILABLE', 'MEDIA_OPEN_FAILED', 'MEDIA_PLAYBACK_FAILED',
-  'MEDIA_COMMAND_FAILED', 'MEDIA_RELEASE_FAILED', 'MEDIA_DISPATCHER_UNAVAILABLE',
-  'MEDIA_WRONG_THREAD', 'MEDIA_DISPOSED',
-  'MEDIA_INPUT_INVALID', 'MEDIA_DRM_UNSUPPORTED', 'MEDIA_FORMAT_UNSUPPORTED', 'MEDIA_DECODING_FAILED',
-  'MEDIA_OUTPUT_FAILED', 'MEDIA_SEEK_FAILED', 'MEDIA_DECRYPTION_FAILED',
-  'FILM_FORMAT_UNSUPPORTED', 'FILM_ENCRYPTION_UNSUPPORTED', 'FILM_DECODE_FAILED',
-  'FILM_AUDIO_FAILED', 'FILM_RENDER_FAILED', 'FILM_HDR_DISPLAY_UNSUPPORTED',
-  'FILM_DOVI_UNSUPPORTED', 'FILM_DEVICE_LOST',
-]);
+const nativeMediaErrorCodes = new Set(['FILM_LOAD_FAILED', 'FILM_NETWORK_ERROR', 'FILM_ABORTED']);
 
 export function playbackFeedbackFailure(code, stage) {
   requireValue(['prepare', 'playback'].includes(stage));
@@ -92,10 +71,9 @@ export function playbackFeedbackFailure(code, stage) {
 }
 
 export function checkSource(source) {
-  requireValue(object(source) && ['cat', 'source'].includes(source.engine ?? 'cat') &&
+  requireValue(object(source) && (source.engine ?? 'cat') === 'cat' &&
     text(source.installationId) && text(source.siteId) &&
     Number.isSafeInteger(source.generation) && source.generation > 0);
-  if (source.engine === 'source') requireValue(Number.isSafeInteger(source.revision) && source.revision > 0);
   requireValue(source.key === undefined || text(source.key));
   return { ...clone(source), engine: source.engine ?? 'cat',
     key: source.key === undefined ? sourceIdentity(source) : text(source.key) };

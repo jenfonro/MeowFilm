@@ -88,7 +88,7 @@
           <Button Click="HomeRefresh_Click" Style="{StaticResource Catalog.ShelfRefreshButton}" IsEnabled="{x:Bind CanRefresh, Mode=OneWay}" Visibility="{x:Bind ShowRefresh, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" AutomationProperties.Name="{x:Bind Title, Converter={StaticResource Catalog.ActionName}, ConverterParameter=刷新}"><FontIcon Glyph="&#xE72C;" FontSize="16" /></Button>
          </StackPanel>
         </Grid>
-        <local:CatalogShelf Admitted="Shelf_Admitted" ItemActivated="Shelf_ItemActivated" RetryRequested="Shelf_RetryRequested" />
+        <local:CatalogShelf ItemActivated="Shelf_ItemActivated" RetryRequested="Shelf_RetryRequested" />
        </StackPanel>
       </DataTemplate>
      </ItemsControl.ItemTemplate>

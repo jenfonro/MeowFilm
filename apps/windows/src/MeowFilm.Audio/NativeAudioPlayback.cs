@@ -5,24 +5,6 @@ namespace MeowFilm.Audio;
 
 public sealed record AudioPlaybackRate(string Identity, double RequestedRate);
 
-/// <summary>A single-use, in-memory capability; stop, replacement and authorization cancellation revoke it.</summary>
-public sealed class NativePlaybackContinuation
-{
-    internal NativePlaybackContinuation(object ownerToken, string identity, double position, CancellationToken revoked)
-    {
-        OwnerToken = ownerToken;
-        Identity = identity;
-        PositionSeconds = position;
-        Revoked = revoked;
-    }
-
-    internal object OwnerToken { get; }
-    public string Identity { get; }
-    public double PositionSeconds { get; }
-    public CancellationToken Revoked { get; }
-    internal bool Used;
-}
-
 /// <summary>
 /// Off-UI serial audio playback coordinator owning decoder, native WASAPI output,
 /// endpoint rebuilds and seamless handoff.
@@ -39,13 +21,11 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
     private Session? _prepared;
     private CancellationTokenSource? _authority;
     private CancellationTokenSource? _openingCts;
-    private NativePlaybackContinuation? _continuation;
     private Task? _disposal;
 
     private volatile bool _disposed;
     private volatile bool _pauseRequested;
     private volatile bool _devicePaused;
-    private volatile bool _recoverable;
     private volatile bool _hasMedia;
     private volatile bool _isPlaying;
     private volatile bool _isBuffering;
@@ -85,7 +65,6 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
     public long UnderrunCount => Volatile.Read(ref _session)?.Output?.UnderrunCount ?? 0;
     public string? ActiveDeviceId => Volatile.Read(ref _session)?.Output?.ActiveDeviceId;
     public bool PauseRequested => _pauseRequested;
-    public bool ContinuationPending => _continuation is { Used: false } c && !c.Revoked.IsCancellationRequested;
     public double DurationSeconds => Volatile.Read(ref _duration);
     public string? LastErrorCode => _lastErrorCode;
 
@@ -212,15 +191,6 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
             .ConfigureAwait(false);
     });
 
-    public Task<AudioPlaybackRate?> ReadRateAsync(CancellationToken token = default) => RunSerialAsync(() =>
-    {
-        ThrowIfDisposed();
-        token.ThrowIfCancellationRequested();
-        return Task.FromResult<AudioPlaybackRate?>(_session is null || _identity is null
-            ? null
-            : new AudioPlaybackRate(_identity, Volatile.Read(ref _rate)));
-    }, token);
-
     public Task<AudioPlaybackRate> SetRateAsync(string identity, double value, CancellationToken token = default) =>
         RunSerialAsync(async () =>
         {
@@ -237,40 +207,6 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
             }
             return new AudioPlaybackRate(identity, Volatile.Read(ref _rate));
         }, token);
-
-    public NativePlaybackContinuation? CaptureContinuation()
-    {
-        if (_disposed || !_recoverable || _authority is null || _authority.IsCancellationRequested || _identity is null)
-            return null;
-        if (_continuation is not null) return _continuation.Used ? null : _continuation;
-        _continuation = new NativePlaybackContinuation(_authority, _identity, PositionSeconds, _authority.Token);
-        RaiseStateChanged();
-        return _continuation;
-    }
-
-    public Task ReopenAsync(NativePlaybackContinuation capability, Uri uri,
-        IReadOnlyDictionary<string, string> headers, CancellationToken token = default)
-    {
-        var validated = AudioDecoder.ValidateRequest(uri, headers);
-        return RunSerialAsync(() => ReopenCoreAsync(
-            capability, lifetime => AudioDecoder.OpenValidatedAsync(uri, validated, lifetime), token), token);
-    }
-
-    public Task ReopenReadAsync(NativePlaybackContinuation capability, INativeMediaReadLease lease,
-        CancellationToken token = default)
-    {
-        if (lease is null) return Task.FromException(new PlaybackException(PlaybackError.InvalidReadLease));
-        return RunSerialWithLeaseAsync(lease, lifetime => AudioDecoder.OpenReadAsync(lease, lifetime),
-            (open, ct) => ReopenCoreAsync(capability, open, ct), token);
-    }
-
-    public Task StopOutputForHandoffAsync() => RunSerialAsync(async () =>
-    {
-        ThrowIfDisposed();
-        Volatile.Write(ref _stoppedPosition, PositionSeconds);
-        await RetireSessionAsync().ConfigureAwait(false);
-        RaiseStateChanged();
-    });
 
     public double PreparedHandoffDurationSeconds => Volatile.Read(ref _prepared)?.Decoder.DurationSeconds ?? 0;
 
@@ -311,7 +247,6 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
         _isBuffering = false;
         _prepared = null;
         _session = candidate;
-        _continuation = null;
         _devicePaused = false;
         AttachSession(candidate);
         candidate.Started = true;
@@ -372,8 +307,7 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
     public ValueTask DisposeAsync() => new(_disposal ??= DisposeCoreAsync());
 
     private async Task OpenCoreAsync(string mediaIdentity, string mediaTitle,
-        Func<CancellationToken, Task<AudioDecoder>> open, CancellationToken token,
-        NativePlaybackContinuation? reopening = null)
+        Func<CancellationToken, Task<AudioDecoder>> open, CancellationToken token)
     {
         ThrowIfDisposed();
         if (string.IsNullOrWhiteSpace(mediaIdentity) || mediaTitle is null)
@@ -381,15 +315,12 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
         token.ThrowIfCancellationRequested();
         _devicePaused = false;
 
-        if (reopening is null)
-        {
-            RevokeAuthority();
-            _authority = CancellationTokenSource.CreateLinkedTokenSource(token);
-            _pauseRequested = false;
-            Volatile.Write(ref _basePosition, 0);
-            Volatile.Write(ref _stoppedPosition, 0);
-            Volatile.Write(ref _rate, 1.0);
-        }
+        RevokeAuthority();
+        _authority = CancellationTokenSource.CreateLinkedTokenSource(token);
+        _pauseRequested = false;
+        Volatile.Write(ref _basePosition, 0);
+        Volatile.Write(ref _stoppedPosition, 0);
+        Volatile.Write(ref _rate, 1.0);
 
         _openingCts?.Cancel();
         var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token, _authority!.Token);
@@ -399,7 +330,6 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
         _identity = mediaIdentity;
         _title = mediaTitle;
         _lastErrorCode = null;
-        _recoverable = true;
         _hasMedia = false;
         _isPlaying = false;
         _isBuffering = false;
@@ -413,9 +343,7 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
         {
             lifetime.Token.ThrowIfCancellationRequested();
             candidate = new Session(await open(lifetime.Token).ConfigureAwait(false), lifetime, token);
-            if (reopening is { PositionSeconds: > 0 } && !candidate.Decoder.CanSeek)
-                throw new PlaybackException(PlaybackError.NotSeekable);
-            candidate.BasePosition = reopening?.PositionSeconds ?? 0;
+            candidate.BasePosition = 0;
             await ConfigureOutputAsync(candidate, candidate.BasePosition, Volatile.Read(ref _rate), lifetime.Token)
                 .ConfigureAwait(false);
 
@@ -427,7 +355,6 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
             Volatile.Write(ref _basePosition, candidate.BasePosition);
             Volatile.Write(ref _stoppedPosition, candidate.BasePosition);
             _hasMedia = true;
-            _continuation = null;
 
             if (DebugLog.IsEnabled)
                 DebugLog.Info(DebugCategories.MusicPlayback, "audiokernel", "open.ok",
@@ -470,7 +397,6 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
 
             if (!_disposed && !token.IsCancellationRequested && _authority?.IsCancellationRequested == false)
             {
-                _continuation = null;
                 PublishFailure(error);
             }
             else if (!_disposed)
@@ -485,20 +411,6 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
         {
             if (ReferenceEquals(_openingCts, lifetime)) _openingCts = null;
         }
-    }
-
-    private Task ReopenCoreAsync(NativePlaybackContinuation capability,
-        Func<CancellationToken, Task<AudioDecoder>> open, CancellationToken token)
-    {
-        ThrowIfDisposed();
-        if (!ReferenceEquals(_continuation, capability) || capability.Used ||
-            !ReferenceEquals(capability.OwnerToken, _authority) ||
-            !string.Equals(capability.Identity, _identity, StringComparison.Ordinal))
-            throw new PlaybackException(PlaybackError.CommandFailed);
-        capability.Revoked.ThrowIfCancellationRequested();
-        token.ThrowIfCancellationRequested();
-        capability.Used = true;
-        return OpenCoreAsync(_identity!, _title, open, token, capability);
     }
 
     private async Task PrepareCoreAsync(Func<CancellationToken, Task<AudioDecoder>> open, CancellationToken token)
@@ -798,7 +710,6 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
 
         if (ended)
         {
-            _recoverable = false;
             double dur = Volatile.Read(ref _duration);
             if (dur > 0) Volatile.Write(ref _stoppedPosition, dur);
             if (DebugLog.IsEnabled)
@@ -824,7 +735,6 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
                 new { identity = _identity, title = _title, code = _lastErrorCode }, error: error);
         if (_lastErrorCode == PlaybackError.ReadRevoked)
         {
-            _recoverable = false;
             RevokeAuthority();
         }
         RaiseStateChanged();
@@ -914,8 +824,6 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
 
     private void RevokeAuthority()
     {
-        _recoverable = false;
-        _continuation = null;
         var old = _authority;
         _authority = null;
         old?.Cancel();

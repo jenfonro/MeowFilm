@@ -1,4 +1,7 @@
 using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using static MeowFilm.Core.SettingsTransferJson;
 using MeowFilm.Capabilities.Feedback;
 using MeowFilm.Platform.Storage;
 
@@ -502,25 +505,198 @@ public sealed class MusicPreferencesService(IStorageDatabase database)
                 db.Query("SELECT platform FROM music_feedback_platforms WHERE scope='device' AND enabled=1 ORDER BY position",
                     row => row.GetString(0)).ToArray())), token);
 
-    /// <summary>Restores exported values through the same validated, confirmed setting writes used by the page.</summary>
-    public async Task ImportAsync(MusicPreferencesSnapshot snapshot, CancellationToken token = default)
+    public JsonObject ExportAppearanceTransferJson(MusicAppearanceRecord appearance) => new()
     {
-        var current = await ExportAsync(token).ConfigureAwait(false);
-        var appearance = snapshot.Appearance;
-        await SaveAppearanceAsync(current.Appearance.Revision, appearance.PlaylistView, appearance.PlayerTheme,
-            appearance.ColorMode, appearance.ColorPalette, token).ConfigureAwait(false);
-        await SaveCatalogSourceAsync(current.CatalogSource.Revision, snapshot.CatalogSource.Platform, token).ConfigureAwait(false);
-        await SaveDeviceSettingsAsync(current.DeviceSettings.Revision, checked((int)snapshot.DeviceSettings.Volume), token).ConfigureAwait(false);
-        var lyrics = snapshot.DesktopLyrics;
-        await SaveDesktopLyricsAsync(current.DesktopLyrics.Revision, lyrics.Layout, lyrics.NormalColor, lyrics.HighlightColor,
-            lyrics.Geometry, lyrics.Geometry is not null, token).ConfigureAwait(false);
-        var quality = snapshot.QualityPolicy;
-        await SaveQualityPolicyAsync(current.QualityPolicy.Revision, quality.Request, quality.QualityOrder, quality.QualityEnabled,
-            quality.SpatialOrder, quality.SpatialEnabled, token).ConfigureAwait(false);
-        await SaveOfficialSourcesAsync(current.OfficialSources.Revision, snapshot.OfficialSources.Enabled, token).ConfigureAwait(false);
-        await SaveMetadataPolicyAsync(current.MetadataPolicy.Revision, snapshot.MetadataPolicy.Platforms, snapshot.MetadataPolicy.Enabled, token).ConfigureAwait(false);
-        await SaveSearchPolicyAsync(current.SearchPolicy.Revision, snapshot.SearchPolicy.Songs, snapshot.SearchPolicy.Playlists, token).ConfigureAwait(false);
-        await SaveOnlineSettingsAsync(current.OnlineSettings.Revision, snapshot.OnlineSettings.LyricsEnabled, token).ConfigureAwait(false);
-        await SaveFeedbackSettingsAsync(current.FeedbackSettings.Revision, snapshot.FeedbackSettings.Enabled, token).ConfigureAwait(false);
+        ["playlistView"] = appearance.PlaylistView, ["playerTheme"] = appearance.PlayerTheme,
+        ["colorMode"] = appearance.ColorMode, ["colorPalette"] = appearance.ColorPalette
+    };
+    public JsonObject ExportDesktopLyricsTransferJson(MusicDesktopLyricsRecord lyrics) => new()
+    {
+        ["layout"] = lyrics.Layout, ["normalColor"] = lyrics.NormalColor, ["highlightColor"] = lyrics.HighlightColor,
+        ["geometry"] = lyrics.Geometry is { } geometry ? new JsonObject
+        {
+            ["monitor"] = geometry.Monitor, ["x"] = geometry.X, ["y"] = geometry.Y,
+            ["width"] = geometry.Width, ["height"] = geometry.Height
+        } : null
+    };
+    public JsonObject ExportPlaybackPolicyTransferJson(MusicPreferencesSnapshot snapshot, int playbackMode, bool showTranslation)
+    {
+        var quality = snapshot.QualityPolicy; var official = snapshot.OfficialSources; var metadata = snapshot.MetadataPolicy;
+        return new()
+        {
+            ["mode"] = playbackMode, ["showTranslation"] = showTranslation, ["qualityRequest"] = quality.Request,
+            ["qualityOrder"] = ToJsonArray(quality.QualityOrder), ["qualityEnabled"] = ToJsonArray(quality.QualityEnabled),
+            ["spatialOrder"] = ToJsonArray(quality.SpatialOrder), ["spatialEnabled"] = ToJsonArray(quality.SpatialEnabled),
+            ["officialPlatforms"] = ToJsonArray(official.Platforms), ["officialEnabled"] = ToJsonArray(official.Enabled),
+            ["metadataPlatforms"] = ToJsonArray(metadata.Platforms), ["metadataEnabled"] = ToJsonArray(metadata.Enabled)
+        };
     }
+    public JsonObject ExportSearchTransferJson(MusicSearchPolicyRecord policy) => new()
+    {
+        ["songs"] = ToSearchKindObject(policy.Songs), ["playlists"] = ToSearchKindObject(policy.Playlists)
+    };
+    public JsonObject ExportFeedbackTransferJson(MusicFeedbackSettings settings) => new() { ["enabled"] = ToJsonArray(settings.Enabled) };
+    public JsonObject ExportOnlineTransferJson(MusicOnlineSettingsRecord online) => new() { ["lyricsEnabled"] = online.LyricsEnabled };
+    public double ExportPlaybackVolumeTransfer(MusicDeviceSettingsRecord device) => Math.Clamp(device.Volume / 100.0, 0.0, 1.0);
+
+    public async Task<bool> ImportGeneralTransferJsonAsync(JsonElement block, CancellationToken ct = default)
+    {
+        bool musicTouched = false;
+
+        if (TryGetObject(block, "musicAppearance", out var appEl))
+        {
+            var current = await GetAppearanceAsync(ct);
+            string pv = TryGetString(appEl, "playlistView", out var pvStr) && pvStr is "grid" or "list" ? pvStr : current.PlaylistView;
+            string pt = TryGetString(appEl, "playerTheme", out var ptStr) && ptStr == "starlight" ? ptStr : current.PlayerTheme;
+            string cm = TryGetString(appEl, "colorMode", out var cmStr) && cmStr is "song" or "fixed" ? cmStr : current.ColorMode;
+            string cp = current.ColorPalette;
+            if (TryGetString(appEl, "colorPalette", out var cpStr) && MusicAppearancePalette.IsValid(cpStr))
+                cp = TryNormalizeHexColor(cpStr, out var c) ? c : cpStr;
+            await SaveAppearanceAsync(current.Revision, pv, pt, cm, cp, ct);
+            musicTouched = true;
+        }
+
+        if (TryGetString(block, "musicCatalogSource", out var catPlat) && catPlat is "wy" or "kg")
+        {
+            var current = await GetCatalogSourceAsync(ct);
+            if (current.Platform != catPlat)
+                await SaveCatalogSourceAsync(current.Revision, catPlat, ct);
+            musicTouched = true;
+        }
+
+        if (TryGetObject(block, "playbackVolumes", out var volsEl))
+        {
+            if (TryGetDouble(volsEl, "music", out double mv) && mv is >= 0 and <= 1)
+            {
+                var current = await GetDeviceSettingsAsync(ct);
+                int pct = Math.Clamp((int)Math.Round(mv * 100.0, MidpointRounding.AwayFromZero), 0, 100);
+                await SaveDeviceSettingsAsync(current.Revision, pct, ct);
+                musicTouched = true;
+            }
+        }
+        return musicTouched;
+    }
+    public async Task ImportDesktopLyricsTransferJsonAsync(JsonElement block, CancellationToken ct = default)
+    {
+        var current = await GetDesktopLyricsAsync(ct);
+        string layout = TryGetString(block, "layout", out var l) && l is "single" or "double" ? l : current.Layout;
+        string normal = TryGetString(block, "normalColor", out var nc) && TryNormalizeHexColor(nc, out var pnc)
+            ? pnc : current.NormalColor;
+        string highlight = TryGetString(block, "highlightColor", out var hc) && TryNormalizeHexColor(hc, out var phc)
+            ? phc : current.HighlightColor;
+        bool includeGeometry = false;
+        MusicDesktopLyricsGeometryRecord? geom = current.Geometry;
+        if (block.TryGetProperty("geometry", out var geomEl))
+        {
+            if (geomEl.ValueKind == JsonValueKind.Null)
+            {
+                geom = null;
+                includeGeometry = true;
+            }
+            else if (geomEl.ValueKind == JsonValueKind.Object &&
+                     TryGetString(geomEl, "monitor", out var mon) && !string.IsNullOrWhiteSpace(mon) &&
+                     TryGetDouble(geomEl, "x", out double x) &&
+                     TryGetDouble(geomEl, "y", out double y) &&
+                     TryGetDouble(geomEl, "width", out double w) && w > 0 &&
+                     TryGetDouble(geomEl, "height", out double h) && h > 0)
+            {
+                geom = new MusicDesktopLyricsGeometryRecord(mon, x, y, w, h);
+                includeGeometry = true;
+            }
+        }
+        await SaveDesktopLyricsAsync(current.Revision, layout, normal, highlight, geom, includeGeometry, ct);
+    }
+    public async Task ImportMusicPreferencesTransferJsonAsync(JsonElement block, CancellationToken ct = default)
+    {
+        if (TryGetObject(block, "online", out var onlineEl) && TryGetBool(onlineEl, "lyricsEnabled", out bool lyricsEnabled))
+        {
+            var current = await GetOnlineSettingsAsync(ct);
+            await SaveOnlineSettingsAsync(current.Revision, lyricsEnabled, ct);
+        }
+        if (TryGetObject(block, "playback", out var pbEl))
+        {
+            bool hasQuality = pbEl.TryGetProperty("qualityRequest", out _) ||
+                              pbEl.TryGetProperty("qualityOrder", out _) ||
+                              pbEl.TryGetProperty("qualityEnabled", out _) ||
+                              pbEl.TryGetProperty("spatialOrder", out _) ||
+                              pbEl.TryGetProperty("spatialEnabled", out _);
+            if (hasQuality)
+            {
+                var current = (await GetQualityPolicyAsync(ct)).Settings;
+                string req = TryGetString(pbEl, "qualityRequest", out var qr) && (qr == "auto" || MusicQualityPolicy.RequestTypes.Contains(qr, StringComparer.Ordinal))
+                    ? qr : current.Request;
+                string[] qOrder = NormalizeOrderedSubset(
+                    TryGetStringArray(pbEl, "qualityOrder", out var qo) ? qo : current.QualityOrder,
+                    MusicQualityPolicy.Categories, appendMissing: true);
+                string[] qEnabled = NormalizeOrderedSubset(
+                    TryGetStringArray(pbEl, "qualityEnabled", out var qe) ? qe : current.QualityEnabled,
+                    qOrder, appendMissing: false);
+                string[] sOrder = NormalizeOrderedSubset(
+                    TryGetStringArray(pbEl, "spatialOrder", out var so) ? so : current.SpatialOrder,
+                    MusicQualityPolicy.Spatial, appendMissing: true);
+                string[] sEnabled = NormalizeOrderedSubset(
+                    TryGetStringArray(pbEl, "spatialEnabled", out var se) ? se : current.SpatialEnabled,
+                    sOrder, appendMissing: false);
+                await SaveQualityPolicyAsync(current.Revision, req, qOrder, qEnabled, sOrder, sEnabled, ct);
+            }
+
+            if (TryGetStringArray(pbEl, "officialEnabled", out var offEn))
+            {
+                var current = await GetOfficialSourcesAsync(ct);
+                string[] enabled = NormalizeOrderedSubset(offEn, OfficialSourcePlatforms, appendMissing: false);
+                await SaveOfficialSourcesAsync(current.Revision, enabled, ct);
+            }
+
+            if (pbEl.TryGetProperty("metadataPlatforms", out _) || pbEl.TryGetProperty("metadataEnabled", out _))
+            {
+                var current = await GetMetadataPolicyAsync(ct);
+                string[] mOrder = NormalizeOrderedSubset(
+                    TryGetStringArray(pbEl, "metadataPlatforms", out var mp) ? mp : current.Platforms,
+                    SearchPlatforms, appendMissing: true);
+                string[] mEnabled = NormalizeOrderedSubset(
+                    TryGetStringArray(pbEl, "metadataEnabled", out var me) ? me : current.Enabled,
+                    mOrder, appendMissing: false);
+                await SaveMetadataPolicyAsync(current.Revision, mOrder, mEnabled, ct);
+            }
+        }
+
+        if (TryGetObject(block, "search", out var searchEl))
+        {
+            var current = await GetSearchPolicyAsync(null, ct);
+            var songs = TryGetObject(searchEl, "songs", out var sEl) ? ParseSearchKind(sEl, current.Songs) : current.Songs;
+            var playlists = TryGetObject(searchEl, "playlists", out var pEl) ? ParseSearchKind(pEl, current.Playlists) : current.Playlists;
+            await SaveSearchPolicyAsync(current.Revision, songs, playlists, ct);
+        }
+
+        if (TryGetObject(block, "feedback", out var fbEl) && TryGetStringArray(fbEl, "enabled", out var fbEnabled))
+        {
+            var current = await GetFeedbackSettingsAsync(ct);
+            string[] enabled = NormalizeOrderedSubset(fbEnabled, OfficialSourcePlatforms, appendMissing: false);
+            await SaveFeedbackSettingsAsync(current.Revision, enabled, ct);
+        }
+
+    }
+    private static MusicSearchKindRecord ParseSearchKind(JsonElement el, MusicSearchKindRecord fallback)
+    {
+        string[] order = NormalizeOrderedSubset(
+            TryGetStringArray(el, "order", out var o) ? o : fallback.Order,
+            SearchPlatforms, appendMissing: true);
+        string[] enabled = NormalizeOrderedSubset(
+            TryGetStringArray(el, "enabled", out var en) ? en : fallback.Enabled,
+            order, appendMissing: false);
+        long pages = TryGetInt64(el, "pages", out long p) && p is >= 1 and <= int.MaxValue ? p : fallback.Pages;
+        long conc = TryGetInt64(el, "concurrency", out long c) && cmBound(c) ? c : fallback.Concurrency;
+        long cache = TryGetInt64(el, "cacheMinutes", out long cm) && cm is >= 1 and <= 1440 ? cm : fallback.CacheMinutes;
+        return new MusicSearchKindRecord(order, enabled, pages, conc, cache);
+
+        static bool cmBound(long v) => v is >= 1 and <= int.MaxValue;
+    }
+    private static JsonObject ToSearchKindObject(MusicSearchKindRecord rec) => new()
+    {
+        ["order"] = ToJsonArray(rec.Order),
+        ["enabled"] = ToJsonArray(rec.Enabled),
+        ["pages"] = rec.Pages,
+        ["concurrency"] = rec.Concurrency,
+        ["cacheMinutes"] = rec.CacheMinutes
+    };
 }

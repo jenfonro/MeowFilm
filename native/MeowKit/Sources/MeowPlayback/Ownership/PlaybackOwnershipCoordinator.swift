@@ -25,7 +25,6 @@ public actor PlaybackOwnershipCoordinator {
         self.volumeStore = volumeStore
     }
 
-    public func currentOwner() -> String? { activeOwner }
     public func currentAttempt() -> PlayAttempt? { activeAttempt }
 
     public func resolvedVolume(for owner: String) async -> Double {

@@ -24,10 +24,10 @@ public final class FilmPlaybackSettingsModel: ObservableObject {
         try await reloadPreferences()
     }
 
-    public func reloadAfterImport() async {
+    public func reloadAfterImport() async throws {
         guard !preferencesBusy else { return }
         draft = nil
-        try? await loadPreferences()
+        try await loadPreferences()
     }
 
     func reloadPreferences() async throws {
@@ -38,17 +38,6 @@ public final class FilmPlaybackSettingsModel: ObservableObject {
         if draft == nil { draft = value }
     }
 
-    func setMetadataViewProvider(_ provider: FilmMetadataProvider) async throws {
-        try beginPreferences(); defer { preferencesBusy = false }
-        let savedRecord = try await settingsRepository.updatePreferences { current in
-            var value = try current.map(FilmPlaybackPreferences.init(record:)) ?? .defaults
-            value.metadataViewProvider = provider
-            return value.record
-        }
-        let saved = try FilmPlaybackPreferences(record: savedRecord.value)
-        if preferences != saved { preferences = saved }
-        if draft == nil { draft = saved }
-    }
 
     public func loadLibrary(area: FilmPlaybackLibrary.Area = .manual) async throws {
         try begin(); defer { busy = false }

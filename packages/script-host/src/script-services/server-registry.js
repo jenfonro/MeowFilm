@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import { requireValue, fault } from '../errors.js';
 import { ResourceScope } from '../scope.js';
 import { afterCloseDispatch, ignoreError } from '../resource-close.js';
-import { ownerScope, scopeCleanup, resourceOwner, requestScope, createRequestScope } from './tls-scope.js';
+import { ownerScope, scopeCleanup, resourceOwner } from './tls-scope.js';
 import { socketError } from './http-client.js';
 import { isLoopbackHost } from '../network-boundary.js';
 export class PortProbeServer extends EventEmitter {

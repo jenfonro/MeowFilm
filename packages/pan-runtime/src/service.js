@@ -81,9 +81,7 @@ function accountRevision(account) {
 }
 
 /** One in-process owner. Neither script engines nor platform credential bridges are required. */
-export function createPanService({ dataRoot, openDatabase, configurationOwner = 'runtime', debug } = {}) {
-  requireValue(['runtime', 'native'].includes(configurationOwner), 'INVALID_REQUEST');
-  const native = configurationOwner === 'native';
+export function createPanService({ dataRoot, openDatabase, debug } = {}) {
   const store = new PanStore(dataRoot, openDatabase);
   const now = Date.now;
   const transport = createTransport({ timeoutMs: 30_000, debug, debugCat: 'film-playback', debugSub: 'pan.http',
@@ -443,17 +441,6 @@ export function createPanService({ dataRoot, openDatabase, configurationOwner = 
     requireValue(!signal?.aborted, 'CANCELLED');
     requireValue(object(params));
     pruneLogins();
-    if (operation === 'providers') return { providers: [...providers.values()].map(capabilities) };
-    if (operation === 'settings.get') {
-      if (settingsError) throw settingsError;
-      return { accounts: [...providers.keys()].map(accountStatus) };
-    }
-    if (operation === 'settings.set' || operation === 'settings.clear') {
-      if (native) throw Object.assign(new Error('PERMISSION_DENIED'), { code: 'PERMISSION_DENIED' });
-      const provider = select(params.provider);
-      const credentials = operation === 'settings.set' ? credentialInput(provider, params.credentials) : {};
-      return replace(provider.id, credentials, signal);
-    }
     if (operation === 'login.poll' || operation === 'login.cancel') {
       requireValue(typeof params.sessionId === 'string');
       const login = logins.get(params.sessionId);
@@ -465,6 +452,7 @@ export function createPanService({ dataRoot, openDatabase, configurationOwner = 
       return pollLogin(login, params.sessionId, signal);
     }
     if (settingsError) throw settingsError;
+    if (operation === 'settings.get') return { accounts: [...providers.keys()].map(accountStatus) };
     requireValue(['list', 'play', 'refresh', 'login.start'].includes(operation), 'UNSUPPORTED_OPERATION');
     const provider = select(params.provider), account = accounts.get(provider.id);
     assertCurrent(provider.id, account, signal);

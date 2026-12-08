@@ -18,29 +18,28 @@ import {
 import { tmdbQuery } from './metadata/tmdb-query.mjs';
 
 /** App-owned business module, borrowing already-assembled provider owners. */
-export function createFilmPlaybackModule({ dataRoot, openDatabase, providers, configurationOwner = 'runtime', debug }) {
-  requireValue(object(providers) && ['cat', 'source', 'pan', 'tmdb', 'douban'].every(id => providers[id]));
+export function createFilmPlaybackModule({ dataRoot, openDatabase, providers, debug }) {
+  requireValue(object(providers) && ['cat', 'pan', 'tmdb', 'douban'].every(id => providers[id]));
   const providerPorts = Object.freeze(providers);
   const cache = createPlaybackCache();
-  const library = createPlaybackLibrary({ dataRoot, openDatabase, configurationOwner });
-  const sourceRegistry = createFilmSourceRegistry({ providerPorts, dataRoot, openDatabase, configurationOwner });
+  const library = createPlaybackLibrary({ dataRoot, openDatabase });
+  const sourceRegistry = createFilmSourceRegistry({ providerPorts, dataRoot, openDatabase });
   const catalog = createFilmCatalog();
   const streamCleaner = createStreamCleaner({ debug });
   const data = createPlaybackData({ providerPorts, normalizeTmdbQuery: tmdbQuery, cache, dataRoot, openDatabase, debug, sourceRegistry });
-  const rules = createFilmRulesService({ dataRoot, openDatabase, configurationOwner, debug });
+  const rules = createFilmRulesService({ dataRoot, openDatabase, debug });
   const moduleReady = Promise.all([library.ready, sourceRegistry.ready]);
   const search = createFilmSearchService({ data, rules, catalog, sourceRegistry, debug });
   const service = createPlaybackService({ data, library, streamCleaner, rules, sourceRegistry, catalog, debug });
   const spec = contracts.film;
   let closed = false, closing;
 
-  const stateMethod = { cat: 'status', source: 'status', tmdb: 'settings.get', douban: 'settings.get' };
+  const stateMethod = { cat: 'status', tmdb: 'settings.get', douban: 'settings.get' };
 
   async function providerState(moduleId) {
     const port = providerPorts[moduleId];
     await port.ready();
     const reply = await port[stateMethod[moduleId]]({});
-    if (moduleId === 'source' && reply?.ok === false && reply.code === 'CLOSED') return { instances: [] };
     if (reply?.ok !== true) return null;
     return ['tmdb', 'douban'].includes(moduleId) ? { revision: reply.value?.revision } : reply.value;
   }
@@ -52,7 +51,6 @@ export function createFilmPlaybackModule({ dataRoot, openDatabase, providers, co
   const trackInvalidation = promise => { pendingInvalidations.add(promise); promise.finally(() => pendingInvalidations.delete(promise)).catch(() => {}); return promise; };
   subscriptions.push(providerPorts.cat.onAccountSaved(input => trackInvalidation(invalidate({ kind: 'script-account', ...input }))));
   subscriptions.push(providerPorts.cat.onStateChanged(() => { trackInvalidation(observeProviderChange('cat')); }));
-  subscriptions.push(providerPorts.source.onStateChanged(() => { trackInvalidation(observeProviderChange('source')); }));
   subscriptions.push(providerPorts.pan.accounts.subscribe(event => {
     if (event.kind === 'account-changed') trackInvalidation(invalidate(event.provider));
   }));
@@ -67,7 +65,7 @@ export function createFilmPlaybackModule({ dataRoot, openDatabase, providers, co
     scope.sourceEngine === (domain.kind === 'script-account' ? 'cat' : domain.engine) &&
     (domain.installationId === undefined || scope.sourceInstallationId === domain.installationId) &&
     (domain.generation === undefined || scope.sourceGeneration === domain.generation)
-    : domain === 'source' ? ['cat', 'source'].includes(scope.sourceEngine)
+    : domain === 'source' ? scope.sourceEngine === 'cat'
       : domain === 'pan' ? Boolean(scope.accountProvider)
         : scope.sourceKey === domain || scope.accountProvider === domain;
 
@@ -86,7 +84,7 @@ export function createFilmPlaybackModule({ dataRoot, openDatabase, providers, co
   async function applyProviderChange(moduleId, before, after, { succeeded } = {}) {
     const work = [];
     let instances;
-    if (moduleId === 'cat' || moduleId === 'source') {
+    if (moduleId === 'cat') {
       const old = before?.instances ?? [], next = after?.instances ?? [];
       instances = next;
       const routingChanged = moduleId === 'cat' && !isDeepStrictEqual(before?.routing, after?.routing);
@@ -120,7 +118,7 @@ export function createFilmPlaybackModule({ dataRoot, openDatabase, providers, co
     }).catch(() => {});
     return work;
   }
-  for (const moduleId of ['source', 'tmdb', 'douban']) {
+  for (const moduleId of ['tmdb', 'douban']) {
     const work = stateQueue.then(async () => settledStates.set(moduleId, await providerState(moduleId)));
     stateQueue = work.catch(error => {
       debug?.emit({ level: 'warn', cat: 'film-playback', sub: 'film.providers', event: 'provider.state.error', data: { moduleId }, error });
@@ -133,58 +131,26 @@ export function createFilmPlaybackModule({ dataRoot, openDatabase, providers, co
       return service.open(input, searchEntry ? { searchEntry } : undefined);
     },
     'session.command': input => service.command(input),
-    'search.update': input => service.searchUpdate(input),
     'session.snapshot': input => service.snapshot(input),
     'session.release': input => service.release(input),
-    'play.resolve': (input, signal) => service.resolvePlay(input, { signal }),
-    'play.progress': (input, signal) => service.reportProgress(input, { signal }),
-    'play.block': (input, signal) => service.blockSource(input, { signal }),
-    'play.chapters': (input, signal) => service.recognizeMediaChapters(input, { signal }),
-    'settings.get': () => service.settings(),
-    'settings.set': input => service.setSettings(input),
+    'play.resolve': input => service.resolvePlay(input),
+    'play.progress': input => service.reportProgress(input),
+    'play.block': input => service.blockSource(input),
+    'play.chapters': input => service.recognizeMediaChapters(input),
     'library.get': async input => {
       const value = await service.library(input);
       return { ...value, history: value.history.map(catalog.history) };
     },
     'library.remove': input => service.removeLibrary(input),
     'manual.update': input => service.updateManual(input),
-    'rules.get': () => rules.snapshot(),
-    'rules.set': (input, signal) => rules.set(input, { signal }),
-    'rules.group.set': (input, signal) => rules.setGroup(input, { signal }),
-    'rules.group.defaults': (input, signal) => rules.groupDefaults(input, { signal }),
-    'rules.group.preview': (input, signal) => rules.previewGroup(input, { signal }),
-    'rules.restore': (input, signal) => rules.restore(input, { signal }),
-    'rules.preview': (input, signal) => rules.preview(input, { signal }),
-    'rules.normalize': (input, signal) => rules.normalize(input, { signal }),
-    'rules.clear': (input, signal) => rules.clear(input, { signal }),
-    'search.open': (input, signal) => search.open(input, { signal }),
+    'rules.group.preview': input => rules.previewGroup(input),
+    'rules.preview': input => rules.preview(input),
+    'search.open': input => search.open(input),
     'search.snapshot': input => search.snapshot(input),
     'search.command': input => search.command(input),
     'search.release': input => search.release(input),
-    'data.catalog': async (input, signal) => {
-      const source = await sourceRegistry.resolveSingleSource(input.source, { signal });
-      const value = await data.catalog(source, input.action, input.payload, { signal, refresh: input.refresh });
-      return catalog.sourceRows(source, value);
-    },
-    'data.search': async (input, signal) => {
-      const source = await sourceRegistry.resolveSingleSource(input.source, { signal });
-      const value = await data.search(source, input.query, input.page, { signal, refresh: input.refresh });
-      return {
-        ...value,
-        raw: catalog.sourceRows(source, value.raw),
-        items: catalog.sourceRows(source, { items: value.items }).items,
-      };
-    },
-    'data.detail': async (input, signal) => {
-      const source = await sourceRegistry.resolveSingleSource(input.source, { signal });
-      const value = await data.detail(source, input.detailId, { signal, refresh: input.refresh });
-      return catalog.directory(source, value);
-    },
-    'data.metadata': (input, signal) => data.metadata(input.provider, input.path, input.query,
-      { signal, imageSize: input.imageSize, refresh: input.refresh })
-      .then(value => catalog.metadata(input.provider, input.path, value)),
-    'data.metadata.entry': (input, signal) => data.metadataEntry(input.provider, input.path, input.query,
-      { signal, imageSize: input.imageSize, refresh: input.refresh })
+    'data.metadata.entry': input => data.metadataEntry(input.provider, input.path, input.query,
+      { imageSize: input.imageSize, refresh: input.refresh })
       .then(entry => ({ ...entry, value: catalog.metadata(input.provider, input.path, entry.value) })),
     'data.invalidate': async input => {
       requireValue(typeof input.domain === 'string' && input.domain.length > 0);

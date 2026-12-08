@@ -1,5 +1,9 @@
+using static MeowFilm.Core.SettingsTransferJson;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using MeowFilm.Core;
 using Key = Windows.System.VirtualKey;
 using ModifierKeys = Windows.System.VirtualKeyModifiers;
 using MeowFilm.Desktop;
@@ -155,6 +159,65 @@ public sealed class AppMediaControlSettings(IStorageDatabase database) : IDeskto
     {
         if (IsAvailable && Preferences.GlobalEnabled && !IsRecording)
             RegistrationRefreshRequested?.Invoke(this, EventArgs.Empty);
+    }
+
+    public async Task<JsonObject> ExportTransferJsonAsync()
+    {
+        if (!CanEdit) await LoadAsync();
+        var bindings = new JsonArray();
+        foreach (var b in Preferences.Bindings)
+            bindings.Add(new JsonObject { ["action"] = b.Action.ToString(), ["local"] = b.Local is { } l ? new JsonObject { ["key"] = l.Key.ToString(), ["modifiers"] = (int)l.Modifiers } : null, ["global"] = b.Global is { } g ? new JsonObject { ["key"] = g.Key.ToString(), ["modifiers"] = (int)g.Modifiers } : null });
+        return new JsonObject { ["globalEnabled"] = Preferences.GlobalEnabled, ["systemMediaEnabled"] = Preferences.SystemMediaEnabled, ["bindings"] = bindings };
+    }
+
+    public async Task ImportTransferJsonAsync(JsonElement mediaEl)
+    {
+        if (!CanEdit) await LoadAsync();
+        var current = Preferences;
+        bool globalEnabled = TryGetBool(mediaEl, "globalEnabled", out bool ge) ? ge : current.GlobalEnabled;
+        bool systemEnabled = TryGetBool(mediaEl, "systemMediaEnabled", out bool se) ? se : current.SystemMediaEnabled;
+        var bindingsByAction = current.Bindings.ToDictionary(b => b.Action);
+        if (TryGetArray(mediaEl, "bindings", out var bindingsEl))
+        {
+            foreach (var item in bindingsEl.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object ||
+                    !TryGetString(item, "action", out var actionStr) ||
+                    !Enum.TryParse<MediaShortcutAction>(actionStr, ignoreCase: true, out var action) ||
+                    !Enum.IsDefined(action))
+                    continue;
+                MediaShortcutGesture? local = bindingsByAction.GetValueOrDefault(action)?.Local;
+                MediaShortcutGesture? global = bindingsByAction.GetValueOrDefault(action)?.Global;
+                if (item.TryGetProperty("local", out var localEl))
+                    local = TryParseGesture(localEl, local);
+                if (item.TryGetProperty("global", out var globalEl))
+                    global = TryParseGesture(globalEl, global);
+                var candidateBinding = new MediaShortcutBinding(action, local, global);
+                var trialMap = new Dictionary<MediaShortcutAction, MediaShortcutBinding>(bindingsByAction)
+                {
+                    [action] = candidateBinding
+                };
+                var trial = new MediaControlPreferences(globalEnabled, systemEnabled, trialMap.Values.OrderBy(b => b.Action).ToArray());
+                if (MediaShortcutGestures.ValidationError(trial) is null)
+                    bindingsByAction[action] = candidateBinding;
+            }
+        }
+        var finalCandidate = new MediaControlPreferences(globalEnabled, systemEnabled, bindingsByAction.Values.OrderBy(b => b.Action).ToArray());
+        if (MediaShortcutGestures.ValidationError(finalCandidate) is null)
+        {
+            await SaveAsync(finalCandidate);
+        }
+    }
+
+    private static MediaShortcutGesture? TryParseGesture(JsonElement el, MediaShortcutGesture? fallback)
+    {
+        if (el.ValueKind == JsonValueKind.Null) return null;
+        if (el.ValueKind != JsonValueKind.Object) return fallback;
+        if (!TryGetString(el, "key", out var keyText) || !Enum.TryParse<Key>(keyText, ignoreCase: true, out var key))
+            return fallback;
+        int mods = TryGetInt32(el, "modifiers", out int m) ? m : 0;
+        var gesture = new MediaShortcutGesture(key, (ModifierKeys)mods);
+        return MediaShortcutGestures.IsValid(gesture) ? gesture : fallback;
     }
 
     public async ValueTask DisposeAsync()

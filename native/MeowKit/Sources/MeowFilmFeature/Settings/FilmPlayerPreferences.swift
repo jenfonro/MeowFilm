@@ -1,4 +1,5 @@
 import Foundation
+import MeowJSON
 import Combine
 import MeowContracts
 import MeowDebug
@@ -158,5 +159,75 @@ public final class FilmPlayerPreferencesStore: ObservableObject {
         await tail?.value
         do { try await database?.flush() }
         catch { DebugRuntime.logError(.storage, sub: "film.player-preferences", event: "flush.error", error: error) }
+    }
+}
+
+extension FilmPlayerPreferencesStore {
+    public func exportTransferFields() -> [String: Any] {
+        [
+                    "engine": preferences.engine.rawValue,
+                    "defaultRate": preferences.defaultRate,
+                    "holdRate": preferences.holdRate,
+                    "seekStep": preferences.seekStep,
+                    "showsControlCenter": preferences.showsControlCenter,
+                    "recognizesChapters": preferences.recognizesChapters,
+                    "singleTapCenter": preferences.singleTapCenter.rawValue,
+                    "singleTapSides": preferences.singleTapSides.rawValue,
+                    "doubleTapCenter": preferences.doubleTapCenter.rawValue,
+                    "doubleTapSides": preferences.doubleTapSides.rawValue,
+                    "swipeVolume": preferences.swipeVolume,
+                    "swipeBrightness": preferences.swipeBrightness,
+                    "swipeSeek": preferences.swipeSeek,
+                    "swipeEpisodes": preferences.swipeEpisodes,
+                    "hapticHold": preferences.hapticHold,
+                    "hapticBrightness": preferences.hapticBrightness,
+                    "hapticVolume": preferences.hapticVolume,
+                    "hapticSeek": preferences.hapticSeek,
+                ]
+    }
+    public func importTransferFields(_ fields: JSONObject.Fields) async throws {
+            let current = preferences
+            var candidate = current
+            if let raw = JSONObject.str(fields["engine"]), let eng = PlaybackVideoEngine(rawValue: raw) {
+                candidate.engine = eng
+            }
+            if let r = JSONObject.double(fields["defaultRate"]), FilmPlayerPreferences.defaultRates(for: .ksplayer).contains(r) {
+                candidate.defaultRate = min(r, candidate.engine.maximumRate)
+            }
+            if let hr = JSONObject.double(fields["holdRate"]), FilmPlayerPreferences.holdRates(for: .ksplayer).contains(hr) {
+                candidate.holdRate = min(hr, candidate.engine.maximumRate)
+            }
+            if let ss = JSONObject.double(fields["seekStep"]), FilmPlayerPreferences.seekSteps.contains(ss) {
+                candidate.seekStep = ss
+            }
+            if let b = JSONObject.bool(fields["showsControlCenter"]) { candidate.showsControlCenter = b }
+            if let b = JSONObject.bool(fields["recognizesChapters"]) { candidate.recognizesChapters = b }
+            if let raw = JSONObject.str(fields["singleTapCenter"]), let act = FilmPlayerTapAction(rawValue: raw), act != .seek {
+                candidate.singleTapCenter = act
+            }
+            if let raw = JSONObject.str(fields["singleTapSides"]), let act = FilmPlayerTapAction(rawValue: raw) {
+                candidate.singleTapSides = act
+            }
+            if let raw = JSONObject.str(fields["doubleTapCenter"]), let act = FilmPlayerTapAction(rawValue: raw),
+               act == .none || act == .playPause {
+                candidate.doubleTapCenter = act
+            }
+            if let raw = JSONObject.str(fields["doubleTapSides"]), let act = FilmPlayerTapAction(rawValue: raw),
+               act != .toggleControls {
+                candidate.doubleTapSides = act
+            }
+            if let b = JSONObject.bool(fields["swipeVolume"]) { candidate.swipeVolume = b }
+            if let b = JSONObject.bool(fields["swipeBrightness"]) { candidate.swipeBrightness = b }
+            if let b = JSONObject.bool(fields["swipeSeek"]) { candidate.swipeSeek = b }
+            if let b = JSONObject.bool(fields["swipeEpisodes"]) { candidate.swipeEpisodes = b }
+            if let b = JSONObject.bool(fields["hapticHold"]) { candidate.hapticHold = b }
+            if let b = JSONObject.bool(fields["hapticBrightness"]) { candidate.hapticBrightness = b }
+            if let b = JSONObject.bool(fields["hapticVolume"]) { candidate.hapticVolume = b }
+            if let b = JSONObject.bool(fields["hapticSeek"]) { candidate.hapticSeek = b }
+            try candidate.normalize()
+            guard !closed else { throw SQLiteStorageError.closed }
+            await tail?.value
+            if let database { try await database.transaction { try FilmPlayerPreferencesRepository.save(candidate, $0) } }
+            preferences = candidate; persistenceError = nil
     }
 }

@@ -46,13 +46,6 @@ internal static class NovelPresentation
         }
     }
 
-    internal static Dictionary<string, string> IndexSourceNames(IReadOnlyList<NovelSource> sources)
-    {
-        var map = new Dictionary<string, string>(sources.Count, StringComparer.Ordinal);
-        foreach (var source in sources) map[source.InstallationId] = source.Name;
-        return map;
-    }
-
     internal static async Task<string> ClipboardTextAsync()
     {
         var content = Clipboard.GetContent();

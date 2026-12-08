@@ -1,11 +1,10 @@
 import { isDeepStrictEqual } from 'node:util';
-import { fields, identity, requireValue } from './identity.js';
+import { fields, identity } from './identity.js';
 import { formatQualityBadge, extractMaxEpisodeFromRemark, normalizeTitleKey } from './rules.js';
 
 export { formatQualityBadge, extractMaxEpisodeFromRemark, normalizeTitleKey };
 
 export const addressLifetime = 3 * 60_000;
-export const MAX_IDLE_SESSIONS = 24;
 
 export function createSessionRecord({ id, registryKey, sessionKey, targetId, keyword, fallbackTitle,
   fallbackPoster, kind, year, requestedSeason, requestedEpisode, restoreOnly, rules: capturedRules,

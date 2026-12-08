@@ -157,7 +157,7 @@ export function createHttpServer({ sessionId = randomUUID(), resolve: resolveRou
       if (response.headersSent) { response.destroy(); return; }
       response.writeHead(status, { 'content-type': 'application/json',
         'x-meow-request-id': requestId });
-      response.end(Buffer.from(stringifyJSONValue(value, -1)));
+      response.end(Buffer.from(stringifyJSONValue(value)));
     };
     request.on('aborted', abort);
     response.on('close', abort);
@@ -235,14 +235,6 @@ export function createHttpServer({ sessionId = randomUUID(), resolve: resolveRou
   return Object.freeze({
     get baseUrl() { return baseUrl; },
     get state() { return { closed, active: active.size }; },
-    async abortActive(exceptRequestId) {
-      const owners = [...active.entries()].filter(([id]) => id !== exceptRequestId).map(([, owner]) => owner);
-      for (const owner of owners) { owner.controller.abort(); owner.response.destroy(); }
-      const results = await Promise.allSettled(owners.map(owner => owner.promise));
-      if (streamCleanupFailed || results.some(result => result.status === 'rejected')) {
-        throw new BridgeError('INVALID_RESPONSE');
-      }
-    },
     start() {
       if (closed) return Promise.reject(new BridgeError('CLOSED'));
       return starting ??= new Promise((resolve, reject) => {

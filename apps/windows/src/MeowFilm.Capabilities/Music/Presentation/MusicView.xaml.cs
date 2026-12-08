@@ -242,8 +242,6 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
     }
     internal MenuFlyout? OpenSongMenu(FrameworkElement host)
     { if (SongsList.SelectedItem is SongRow song) OpenSongMenu(host, song); return menu; }
-    internal async Task<bool> ExecuteSongKeyAsync(VirtualKey key)
-    { if (key != VirtualKey.Enter || SongsList.SelectedItem is not SongRow song) return false; await PlayAsync(song); return true; }
     private void HistoryDate_Changed(object sender, SelectionChangedEventArgs args)
     { if (HistoryPicker.SelectedItem is string date && date != Library.HistoryDate) RunUiAction(() => Library.SelectHistoryDateAsync(date)); }
     private void RestoreArchive_Click(object sender, RoutedEventArgs args)

@@ -1,5 +1,5 @@
 import { upsert, readOwnerRevision, commitOwnerRevision } from '@meowfilm/storage/statements';
-import { defaultPreferences, normalizePreferences } from './policy.js';
+import { defaultPreferences } from './policy.js';
 import { manualIdentity } from './session-helpers.js';
 import { normalizeDoubanImageURL } from './douban-image.js';
 import { identity, fields, freeze, isIdentifier, normalizeWorkKey, object, requireValue, text, fail, workTargetId } from './identity.js';
@@ -176,7 +176,7 @@ export function validateBlock(row, code = 'INVALID_REQUEST') {
 }
 
 /** Playback library uses owner-revision CAS for each targeted mutation. */
-export function createPlaybackLibrary({ dataRoot, openDatabase, configurationOwner = 'runtime', debug } = {}) {
+export function createPlaybackLibrary({ dataRoot, openDatabase, debug } = {}) {
   requireValue(typeof dataRoot === 'string' && dataRoot.length > 0 && typeof openDatabase === 'function', 'INVALID_REQUEST');
   const database = openDatabase(dataRoot);
   let closed = false, disposal, tail = Promise.resolve(), revision = 0;
@@ -188,7 +188,7 @@ export function createPlaybackLibrary({ dataRoot, openDatabase, configurationOwn
       { sql: `SELECT ${manualColumns.join(',')} FROM film_manual_matches ORDER BY position_order`, rows: true },
       { sql: `SELECT ${blockColumns.join(',')} FROM film_blocked_sources ORDER BY position_order`, rows: true },
       { sql: 'SELECT position_order,target_id FROM film_preview_targets ORDER BY position_order', rows: true },
-      { sql: 'SELECT ios_auto_prepare,metadata_view_provider FROM film_preferences WHERE singleton=1', rows: true },
+      { sql: 'SELECT metadata_view_provider FROM film_preferences WHERE singleton=1', rows: true },
       { sql: 'SELECT list_kind,position,item_value FROM film_preference_items ORDER BY list_kind,position', rows: true },
     ]);
     revision = state[0]?.revision ?? 0;
@@ -221,9 +221,8 @@ export function createPlaybackLibrary({ dataRoot, openDatabase, configurationOwn
       previewTargets: preview.map(row => row.target_id),
     };
     value.preferences = defaultPreferences();
-    if (configurationOwner !== 'native' || (prefState[0]?.revision ?? 0) > 0) {
+    if ((prefState[0]?.revision ?? 0) > 0) {
       if (prefs[0]) {
-        value.preferences.iosAutoPrepare = !!prefs[0].ios_auto_prepare;
         value.preferences.metadataViewProvider = prefs[0].metadata_view_provider;
         for (const key of preferenceLists) {
           value.preferences[key] = items.filter(row => row.list_kind === key).map(row => row.item_value);
@@ -272,7 +271,7 @@ export function createPlaybackLibrary({ dataRoot, openDatabase, configurationOwn
       params: [id ?? identity(fields(block, ['targetId', 'sourceKey', 'detailId', 'lineId']))] }]);
   }
   return {
-    ready, read, history, configurationOwner,
+    ready, read, history,
     async reloadPreferences() { await reload(); },
     normalizeTargetId: targetId,
     saveHistory(value) {
@@ -309,7 +308,6 @@ export function createPlaybackLibrary({ dataRoot, openDatabase, configurationOwn
     addBlock(block) { return serialize(async () => { validateBlock(block); const rows = await database.query('SELECT MAX(position_order) AS position FROM film_blocked_sources'); await mutate([upsert('film_blocked_sources', blockColumns, blockRowValues(block, (rows[0]?.position ?? -1) + 1), ['block_id'])]); }); },
     removeBlock(input) { return serialize(() => removeBlock(input)); },
     setPreviewTarget(id, enabled) { return serialize(async () => { const key = targetId(id); await mutate([enabled ? { sql: 'INSERT INTO film_preview_targets(position_order,target_id) SELECT COALESCE(MAX(position_order),-1)+1,? FROM film_preview_targets WHERE true ON CONFLICT(target_id) DO NOTHING', params: [key] } : { sql: 'DELETE FROM film_preview_targets WHERE target_id=?', params: [key] }]); }); },
-    setPreferences(next) { return serialize(async () => { requireValue(configurationOwner !== 'native', 'PERMISSION_DENIED'); next = normalizePreferences(next); const statements = [{ sql: 'INSERT INTO film_preferences(singleton,ios_auto_prepare,metadata_view_provider) VALUES(1,?,?) ON CONFLICT(singleton) DO UPDATE SET ios_auto_prepare=excluded.ios_auto_prepare,metadata_view_provider=excluded.metadata_view_provider', params: [Number(next.iosAutoPrepare), next.metadataViewProvider] }]; for (const key of preferenceLists) { statements.push({ sql: 'DELETE FROM film_preference_items WHERE list_kind=?', params: [key] }); next[key].forEach((item, position) => statements.push({ sql: 'INSERT INTO film_preference_items(list_kind,position,item_value) VALUES(?,?,?)', params: [key, position, item] })); } await mutate(statements); }); },
     list({ limit = 100, historyAfter } = {}) {
       open();
       return ready.then(async () => {

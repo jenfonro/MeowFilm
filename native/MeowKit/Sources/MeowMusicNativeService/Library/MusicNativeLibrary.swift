@@ -34,7 +34,7 @@ extension MusicCollectionService {
                 artwork: first.flatMap { MusicModel.artworkURL($0.coverURL) }
             )
         }
-        let network = state.library.networkReferences.filter(\.present).compactMap { try? networkCollectionDTO($0) }
+        let network = try state.library.networkReferences.filter(\.present).map { try networkCollectionDTO($0) }
         return managed + network
     }
 

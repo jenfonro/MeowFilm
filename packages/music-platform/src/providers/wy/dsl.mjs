@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 jenfonro and iWebPlus contributors; derived from iWebPlayer.
 // Data-only translation of the pinned discovery recipes; no URL/DSL execution.
-import { array, decodeJSON, first, image, images, input, number, optionalNumber, protocolInteger, record, scalar, text, wySong } from "../../model.mjs";
-import { browseCard, browsePage, browseSection, browseTags, channelDescriptor, songCard } from "../../content.mjs";
-import { fail } from "../../errors.mjs";
+import { array, decodeJSON, first, image, images, optionalNumber, record, scalar, text, wySong } from "../../model.mjs";
+import { browseCard, browsePage, browseSection, channelDescriptor } from "../../content.mjs";
 
 export const title = value => text(first(value?.name, value?.title, value?.uiElement?.mainTitle?.title));
 export const cover = (value, banner = false) => images(

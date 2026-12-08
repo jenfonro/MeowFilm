@@ -59,22 +59,22 @@ public partial class CloseWindowDialog : UserControl, IDesktopDebugModal
             new("退出应用", "exit", !IsPending, "退出")
         ]);
 
-    object IDesktopDebugModal.HandleDebugAction(string act)
+    Task<object> IDesktopDebugModal.HandleDebugActionAsync(string act)
     {
         if (act is "cancel" or "dismiss" or "close")
         {
             ForceDismissRequested?.Invoke();
-            return new { dialog = "close-window", action = "cancel" };
+            return Task.FromResult<object>(new { dialog = "close-window", action = "cancel" });
         }
         if (act is "confirm" or "exit")
         {
             ChoiceRequested?.Invoke(WindowCloseBehavior.Exit);
-            return new { dialog = "close-window", action = "exit" };
+            return Task.FromResult<object>(new { dialog = "close-window", action = "exit" });
         }
         if (act is "tray" or "minimize")
         {
             ChoiceRequested?.Invoke(WindowCloseBehavior.MinimizeToTray);
-            return new { dialog = "close-window", action = "tray" };
+            return Task.FromResult<object>(new { dialog = "close-window", action = "tray" });
         }
         throw DebugApiException.InvalidArgument($"Unsupported action '{act}' for dialog 'close-window'.");
     }

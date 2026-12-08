@@ -1,4 +1,5 @@
 import Foundation
+import MeowJSON
 import Combine
 import MeowStorage
 
@@ -71,5 +72,13 @@ final class AppCachePreferencesStore: ObservableObject {
         closed = true
         database = nil
         artworkByteCache = nil
+    }
+}
+
+extension AppCachePreferencesStore {
+    func importTransferFields(_ fields: JSONObject.Fields) async throws {
+        if let limit = fields.int("imageCacheLimitMb"), (0...Self.maximumLimitMegabytes).contains(limit) {
+            try await saveImageCacheLimitMb(limit)
+        }
     }
 }

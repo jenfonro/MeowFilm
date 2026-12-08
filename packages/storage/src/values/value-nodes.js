@@ -95,12 +95,12 @@ export function encodeValueNodes(rootValue, { maxDepth = MAX_DEPTH, maxNodes = I
 
 export function decodeValueNodes(rows, { numbers = exactNumbers } = {}) {
   if (!Array.isArray(rows) || rows.length === 0) return undefined;
-  const ordered = [...rows].sort((a, b) => (a.node_id ?? a.nodeId) - (b.node_id ?? b.nodeId));
+  const ordered = [...rows].sort((a, b) => a.node_id - b.node_id);
   const children = new Map();
   let root = null;
   for (const row of ordered) {
-    const nodeId = row.node_id ?? row.nodeId;
-    const parentId = row.parent_id ?? row.parentId ?? null;
+    const nodeId = row.node_id;
+    const parentId = row.parent_id;
     if (parentId === null) {
       if (root !== null) throw storageError('STORAGE_CORRUPT');
       root = row;
@@ -115,12 +115,12 @@ export function decodeValueNodes(rows, { numbers = exactNumbers } = {}) {
   let visited = 0;
   function build(row) {
     if (++visited > ordered.length) throw storageError('STORAGE_CORRUPT');
-    const nodeId = row.node_id ?? row.nodeId;
+    const nodeId = row.node_id;
     const kind = row.kind;
-    const boolValue = row.bool_value ?? row.boolValue;
-    const intValue = row.int_value ?? row.intValue;
-    const realValue = row.real_value ?? row.realValue;
-    const textValue = row.text_value ?? row.textValue;
+    const boolValue = row.bool_value;
+    const intValue = row.int_value;
+    const realValue = row.real_value;
+    const textValue = row.text_value;
     switch (kind) {
       case 'null': return null;
       case 'boolean':
@@ -141,13 +141,13 @@ export function decodeValueNodes(rows, { numbers = exactNumbers } = {}) {
         return textValue;
       case 'array': {
         const list = (children.get(nodeId) ?? [])
-          .sort((a, b) => (a.item_index ?? a.itemIndex ?? 0) - (b.item_index ?? b.itemIndex ?? 0));
+          .sort((a, b) => a.item_index - b.item_index);
         return list.map(build);
       }
       case 'object': {
         const result = {};
         for (const child of children.get(nodeId) ?? []) {
-          const key = child.prop_key ?? child.propKey;
+          const key = child.prop_key;
           if (typeof key !== 'string') throw storageError('STORAGE_CORRUPT');
           Object.defineProperty(result, key, {
             value: build(child), writable: true, enumerable: true, configurable: true,

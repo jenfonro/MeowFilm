@@ -20,7 +20,6 @@ const messages = Object.freeze({
   STALE_SESSION: 'Source session is no longer current',
   STORAGE_ERROR: 'Source storage operation failed',
   WEB_INTERACTION_REQUIRED: 'Source requires interactive web access',
-  VIRTUAL_ROUTE_NOT_FOUND: 'Virtual source route was not found',
 });
 
 export class SourceRuntimeError extends Error {

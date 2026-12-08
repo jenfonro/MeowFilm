@@ -217,13 +217,12 @@ internal static class Program
                 return filmPlayback?.StopForProcessExitAsync() ?? Task.CompletedTask;
             },
             debugOptions: debugOptions.Enabled ? debugOptions : null,
-            createDataManagement: (database, appearance, closePreferences, mediaControls, cachePreferences, capabilities) =>
+            createDataManagement: (appearance, closePreferences, mediaControls, cachePreferences, capabilities) =>
             {
                 var music = capabilities.OfType<MusicCapability>().Single();
                 var film = capabilities.OfType<FilmCapability>().Single();
                 var novel = capabilities.OfType<NovelCapability>().Single();
                 return new AppSettingsTransfer(
-                    database,
                     appearance,
                     closePreferences,
                     mediaControls,

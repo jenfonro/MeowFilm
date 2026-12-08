@@ -5,7 +5,6 @@ import { isUtf8 } from 'node:buffer';
 function failure(code = 'MEDIA_MANIFEST_INVALID') {
   return Object.assign(new Error(code), { code });
 }
-
 export function decodeManifest(bytes) {
   // NodeMobile omits ICU, which fatal TextDecoder requires. Validate the original
   // bytes first, then consume only the leading BOM during ordinary UTF-8 decoding.
@@ -225,7 +224,6 @@ export function parseXML(text) {
     node.namespace = node.namespaces[node.name.includes(':') ? node.name.split(':')[0] : ''] ?? '';
     append(node);
     if (!closed) {
-      if (stack.length >= 64) throw failure('MEDIA_MANIFEST_LIMIT');
       stack.push(node);
     }
   }
@@ -367,7 +365,6 @@ export function rewriteDASH(text, base, register, serialize = serializeXML) {
     }
     const ownBases = named(node, 'BaseURL');
     if (ownBases.length) {
-      if (bases.length * ownBases.length > 256) throw failure('MEDIA_MANIFEST_LIMIT');
       const next = [];
       for (const parent of bases) for (const child of ownBases) {
         const childBase = child.attrs['xml:base'] ? address(child.attrs['xml:base'], parent.url) : parent.url;
@@ -446,5 +443,3 @@ export function rewriteDASH(text, base, register, serialize = serializeXML) {
   if (!representations) throw failure();
   return serialize(document);
 }
-
-export { failure as manifestFailure, address as manifestAddress };

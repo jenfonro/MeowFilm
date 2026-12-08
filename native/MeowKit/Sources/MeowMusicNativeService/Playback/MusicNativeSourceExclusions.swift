@@ -1,7 +1,61 @@
 import Foundation
 import MeowMusicPlatform
+import MeowJSON
 
 extension MusicSourceResolutionService {
+    public func exportSourceExclusionsTransferFields() async throws -> [[String: Any]] {
+        let playback = try read().playback
+        return playback.sourceExclusions.map { row in
+            ["songId": row.songID, "provider": row.provider, "platform": row.platform,
+             "providerName": row.providerName, "title": row.title, "artist": row.artist,
+             "sourceKey": NSNull(), "excludedAtMs": row.excludedAtMs]
+        } + playback.recordingExclusions.map { row in
+            ["songId": row.songID, "provider": row.provider, "platform": row.platform,
+             "providerName": row.providerName, "title": row.title, "artist": row.artist,
+             "sourceKey": row.sourceKey, "excludedAtMs": row.excludedAtMs]
+        }
+    }
+
+    public func importSourceExclusionsTransferFields(_ rawItems: [Any]) async throws {
+        var providers: [MusicSourceExclusionRecord] = [], recordings: [MusicRecordingExclusionRecord] = []
+        var providerKeys = Set<String>(), recordingKeys = Set<String>()
+        for raw in rawItems {
+            guard let item = raw as? JSONObject.Fields,
+                  let rawSongID = item.string("songId"), !rawSongID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  let platform = item.string("platform"), MusicModel.sites.contains(platform) else { continue }
+            let songID = rawSongID.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawProvider = item.string("provider")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let sourceKeyRaw = item["sourceKey"]
+            let providerName = item.string("providerName") ?? ""
+            let title = item.string("title") ?? ""
+            let artist = item.string("artist") ?? ""
+            let at = item.int64("excludedAtMs") ?? 0
+            if sourceKeyRaw == nil || sourceKeyRaw is NSNull {
+                guard !rawProvider.isEmpty else { continue }
+                let provider = MusicSourceExclusion.providerID(rawProvider, platform: platform)
+                let key = "\(songID)\u{0}\(provider)\u{0}\(platform)"
+                guard providerKeys.insert(key).inserted else { continue }
+                providers.append(.init(id: UUID().uuidString.lowercased(), songID: songID, provider: provider,
+                    platform: platform, providerName: providerName, title: title, artist: artist, excludedAtMs: at))
+            } else if let rawKey = sourceKeyRaw as? String {
+                let sourceKey = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !sourceKey.isEmpty else { continue }
+                let provider = rawProvider.isEmpty ? "" : MusicSourceExclusion.providerID(rawProvider, platform: platform)
+                let key = "\(songID)\u{0}\(platform)\u{0}\(sourceKey)"
+                guard recordingKeys.insert(key).inserted else { continue }
+                recordings.append(.init(id: UUID().uuidString.lowercased(), songID: songID, provider: provider,
+                    platform: platform, providerName: providerName, title: title, artist: artist,
+                    sourceKey: sourceKey, excludedAtMs: at))
+            }
+        }
+        try transaction([.playback]) { state in
+            state.playback.sourceExclusions = providers
+            state.playback.recordingExclusions = recordings
+            state.playback.revision += 1
+        }
+        await sourceConfigurationChanged()
+    }
+
     public func sourceExclusions() async throws -> [MusicSourceExclusion] {
         let playback = try read().playback
         return playback.sourceExclusions.map {

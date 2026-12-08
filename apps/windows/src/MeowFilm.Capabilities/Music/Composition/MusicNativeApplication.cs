@@ -41,8 +41,9 @@ public sealed class MusicNativeApplication : IAsyncDisposable
     public MusicNativeApplication(IStorageDatabase dataStore, IStorageDatabase cacheStore, IRuntimeClient runtime)
     {
         dataDatabase = dataStore; cacheDatabase = cacheStore;
-        Songs = new(dataStore); Collections = new(dataStore); Queue = new(dataStore); History = new(dataStore);
-        Preferences = new(dataStore); Exclusions = new(dataStore); LocalLyrics = new(dataStore);
+        Songs = new(dataStore); History = new(dataStore, Songs); Queue = new(dataStore, Songs, History);
+        History.BindQueue(Queue.ReadQueueAsync); Collections = new(dataStore, Songs);
+        Preferences = new(dataStore); Exclusions = new(dataStore, Songs); LocalLyrics = new(dataStore, Songs, Queue);
         Platform = new(runtime);
         Accounts = new(dataStore, cacheStore, new MusicAccountProtocol(Platform));
         Platform.BindSessions(Accounts);
@@ -50,7 +51,7 @@ public sealed class MusicNativeApplication : IAsyncDisposable
         SourceCache = new(cacheStore); LyricsCache = new(cacheStore);
         Scripts = new(runtime);
         SongMatcher = new(Songs, new(cacheStore), PlatformCatalog);
-        Catalog = new(PlatformCatalog, Songs, Collections, Queue, Accounts);
+        Catalog = new(PlatformCatalog, Songs, Collections);
         VipPage = new(Accounts, Platform);
         Search = new(PlatformCatalog, Songs, Accounts);
         Discovery = new(Accounts, Platform, Songs);
@@ -62,7 +63,7 @@ public sealed class MusicNativeApplication : IAsyncDisposable
     private void AccountChanged(string platform)
     {
         Feedback.AccountChanged(platform); LibrarySync.Invalidate(platform);
-        Catalog.Invalidate(platform); Search.Invalidate(platform); Discovery.Invalidate(platform);
+        Search.Invalidate(platform); Discovery.Invalidate(platform);
         AccountSessionChanged?.Invoke(platform);
     }
     public async Task InitializeAsync(CancellationToken token = default)
@@ -90,6 +91,7 @@ public sealed class MusicNativeApplication : IAsyncDisposable
         () => Task.WhenAll(LibrarySync.PrepareShutdownAsync(), Feedback.PrepareShutdownAsync(),
             Search.PrepareShutdownAsync(), Scripts.PrepareShutdownAsync(), VipPage.PrepareShutdownAsync()),
         SongMatcher.DrainAsync, Lyrics.DrainAsync, Platform.DrainAsync,
+        () => Queue.FlushDurableStateAsync(), () => History.FlushDurableStateAsync(),
         () => Task.WhenAll(dataDatabase.DrainAsync(), cacheDatabase.DrainAsync()));
     public Task AbortAsync(CancellationToken token = default) => (release ??= ReleaseAsync()).WaitAsync(token);
     public ValueTask DisposeAsync() => new(AbortAsync());

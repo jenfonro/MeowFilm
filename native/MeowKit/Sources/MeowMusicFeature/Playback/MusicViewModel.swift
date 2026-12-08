@@ -56,16 +56,6 @@ import MeowUI
     let accountEvents = PassthroughSubject<MusicAccountChange, Never>()
     let cacheClearEvents = PassthroughSubject<Void, Never>()
     var accountObservation: Task<Void, Never>?
-    private var activeAccountLoginTransitions: Set<UUID> = []
-    var isAccountLoginInProgress: Bool { !activeAccountLoginTransitions.isEmpty }
-    func beginAccountLoginTransition() -> UUID {
-        let token = UUID()
-        activeAccountLoginTransitions.insert(token)
-        return token
-    }
-    func endAccountLoginTransition(_ token: UUID) {
-        activeAccountLoginTransitions.remove(token)
-    }
     public var accountChanges: AnyPublisher<MusicAccountChange, Never> {
         accountEvents.eraseToAnyPublisher()
     }
@@ -75,18 +65,6 @@ import MeowUI
         if !libraryState.isLoaded, !isLoading { await load() }
     }
 
-    public func accountSessionsChanged(_ platform: MusicAccountPlatform? = nil) {
-        guard let accountSessions, !isClosed else { return }
-        Task { [weak self] in
-            do {
-                for platform in platform.map({ [$0] }) ?? MusicAccountPlatform.allCases {
-                    let snapshot = try await accountSessions.snapshot(platform: platform)
-                    guard let self, !self.isClosed else { return }
-                    self.accountSnapshots[platform] = snapshot
-                }
-            } catch { self?.error = MusicServiceError.sanitized(error).localizedDescription }
-        }
-    }
 
     private func publishAccountSessionChange(_ change: MusicAccountChange) {
         accountSnapshots[change.current.platform] = change.current
@@ -412,6 +390,19 @@ import MeowUI
         } catch {
             DebugRuntime.logError(.musicLibrary, sub: "model", event: "load.error", error: error)
             report(error, account: account, operation: "读取曲库与播放状态", kind: .library)
+        }
+    }
+
+    public func reloadAfterSettingsImport(modeChanged: Bool) async throws {
+        let account = try requireOpen()
+        if isResolving { invalidateSelection(stopMedia: candidate == nil) }
+        try await reconcilePlaybackFeedbackSettings()
+        try checkAccess(account)
+        if modeChanged { await loadRecommendationState() }
+        if !state.lyricsEnabled {
+            beginPlaybackMetadata(); metadataState.lyricLines = []; metadataState.lyricState = "disabled"
+        } else if let current, candidate?.occurrenceId == current.id {
+            beginPlaybackMetadata(refreshSources: true)
         }
     }
 

@@ -16,16 +16,12 @@ import * as diagnostics from 'node:diagnostics_channel';
 import * as querystring from 'node:querystring';
 import * as assert from 'node:assert';
 import * as worker from 'node:worker_threads';
-import * as timers from 'node:timers';
 import { StringDecoder } from 'node:string_decoder';
 import { posix } from 'node:path';
 import { performance } from 'node:perf_hooks';
-import { fault, requireValue } from '../errors.js';
-import { PrivateVolume, inside } from '../private-volume.js';
-import { NativeResources } from '../cat-resources.js';
+import { requireValue } from '../errors.js';
 import { loadCatWebValues } from '../native-loader.js';
 import { dnsFacade } from '../network-boundary.js';
-import { afterCloseDispatch, closeResource, guardDetachedEmitter, ignoreError } from '../resource-close.js';
 
 
 const { Request, Response } = loadCatWebValues();

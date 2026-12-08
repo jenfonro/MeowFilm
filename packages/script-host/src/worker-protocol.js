@@ -2,10 +2,9 @@ import { parseJSONText, stringifyJSONValue } from '@meowfilm/runtime-bridge/json
 import { fault, safeError } from './errors.js';
 
 const WORKER_PROTOCOL_VERSION = 1;
-const RPC_DEPTH_OFFSET = -2;
 
 export function encodeWorkerPayload(value) {
-  return stringifyJSONValue(value, RPC_DEPTH_OFFSET);
+  return stringifyJSONValue(value);
 }
 
 export function decodeWorkerPayload(text) {
@@ -13,7 +12,7 @@ export function decodeWorkerPayload(text) {
 }
 
 const requestMethods = new Set(['start', 'activate', 'invoke', 'stop',
-  'stats', 'network', 'management.detect', 'management.sync']);
+  'stats', 'network', 'management.sync']);
 const eventNames = new Set(['activated', 'endpoints', 'capabilities',
   'failure', 'diagnostic', 'scriptError', 'network', 'stopped', 'stats', 'settings', 'invokePhase']);
 

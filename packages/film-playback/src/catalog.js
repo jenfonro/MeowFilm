@@ -1,7 +1,6 @@
-import { cloneJSONValue } from '@meowfilm/runtime-bridge/json';
 import { cleanKeywordFallback } from '@meowfilm/film-rules/text';
 import { normalizeDoubanImageURL } from './douban-image.js';
-import { checkSource, clone, isIdentifier, normalizeWorkKey, object, requireValue, resultDetailId, text, workTargetId } from './identity.js';
+import { isIdentifier, normalizeWorkKey, object, text, workTargetId } from './identity.js';
 
 const parseURL = value => { try { return new URL(value); } catch { return null; } };
 
@@ -184,51 +183,6 @@ export function createFilmCatalog() {
     return result;
   }
 
-  function sourceRows(source, value) {
-    if (!object(value)) return value;
-    source = checkSource(source);
-    const name = Array.isArray(value.list) ? 'list' : Array.isArray(value.items) ? 'items' : null;
-    if (!name) return value;
-    return {
-      ...value,
-      [name]: value[name].map(row => {
-        const detailId = resultDetailId(row);
-        const title = text(row?.vod_name ?? row?.title ?? row?.name);
-        if (!object(row) || !isIdentifier(detailId) || !title) return row;
-        const kind = ['movie', 'tv'].includes(row.kind ?? row.contentKind) ? row.kind ?? row.contentKind : undefined;
-        const keyword = cleanKeywordFallback(title, kind) || title;
-        const targetId = workTargetId(keyword);
-        const poster = normalizeCatalogPoster(row?.vod_pic ?? row?.pic);
-        const remark = text(row?.vod_remarks ?? row?.remark);
-        const card = {
-          id: `site:${source.key}:${String(detailId)}`,
-          targetId,
-          keyword,
-          title,
-          subtitle: remark,
-          poster,
-          backdrop: '',
-          score: '',
-          textBadge: remark,
-          siteLabel: text(source.name) || source.siteId,
-          ...(kind ? { kind } : {}),
-          tmdb: null,
-          douban: null,
-          siteEntry: {
-            sourceKey: source.key,
-            installationId: source.installationId,
-            siteKey: source.siteId,
-            detailId,
-            rawTitle: title,
-            remark,
-            poster,
-          },
-        };
-        return { ...row, card };
-      }),
-    };
-  }
-
   function formatWorkInfo({ fallbackTitle, fallbackPoster = '', fallbackKind = 'tv', keyword, targetId, tmdbRow, doubanRow }) {
     const primary = tmdbRow ?? doubanRow;
     const raw = primary?.metadata ?? null;
@@ -392,9 +346,7 @@ export function createFilmCatalog() {
     buildCardFromMetadata,
     searchCards,
     metadata,
-    sourceRows,
     formatWorkInfo,
     history,
-    directory: (_source, value) => clone(value),
   };
 }

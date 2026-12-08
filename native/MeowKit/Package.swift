@@ -46,9 +46,9 @@ let package = Package(
         .target(name: "MeowRuntime", dependencies: ["MeowDebug", "MeowJSON", "MeowStorage"]),
         .target(name: "MeowMusicPlatform", dependencies: ["MeowContracts", "MeowDebug", "MeowJSON", "MeowStorage", "MeowRuntime"]),
         .target(name: "MeowMusicNativeService", dependencies: ["MeowContracts", "MeowDebug", "MeowJSON", "MeowMusicPlatform", "MeowRuntime", "MeowStorage"]),
-        .target(name: "MeowMusicFeature", dependencies: ["MeowContracts", "MeowDebug", "MeowStorage", "MeowPlayback", "MeowUI", "MeowMusicPlatform", "MeowMusicNativeService"]),
-        .target(name: "MeowFilmFeature", dependencies: ["MeowContracts", "MeowDebug", "MeowPlayback", "MeowUI", "MeowStorage", "MeowRuntime"]),
-        .target(name: "MeowNovelFeature", dependencies: ["MeowContracts", "MeowDebug", "MeowUI", "MeowStorage", "MeowRuntime"])
+        .target(name: "MeowMusicFeature", dependencies: ["MeowContracts", "MeowDebug", "MeowStorage", "MeowPlayback", "MeowUI", "MeowMusicPlatform", "MeowMusicNativeService", "MeowJSON"]),
+        .target(name: "MeowFilmFeature", dependencies: ["MeowContracts", "MeowDebug", "MeowPlayback", "MeowUI", "MeowStorage", "MeowRuntime", "MeowJSON"]),
+        .target(name: "MeowNovelFeature", dependencies: ["MeowContracts", "MeowDebug", "MeowUI", "MeowStorage", "MeowRuntime", "MeowJSON"])
     ],
     swiftLanguageVersions: [.v5]
 )

@@ -83,7 +83,7 @@ extension MeowfilmDebugNavigator {
         }
 
         if let dialogVC = activeDialogController(), dialogVC.isBeingPresented {
-            await waitForTransitionIfNeeded(of: dialogVC)
+            try await waitForTransitionIfNeeded(of: dialogVC)
         }
 
         if waitIdle {
@@ -108,8 +108,8 @@ extension MeowfilmDebugNavigator {
             case "confirm":
                 chosen = registered.first(where: { $0.kind != "cancel" }) ?? registered.first
             case "dismiss":
-                if alert.isBeingPresented { await waitForTransitionIfNeeded(of: alert) }
-                await dismissAndWait(alert)
+                if alert.isBeingPresented { try await waitForTransitionIfNeeded(of: alert) }
+                try await dismissAndWait(alert)
                 return .object(["dismissed": .bool(true), "type": .string("UIAlertController")])
             case "button":
                 if let idx = params["index"]?.intValue {
@@ -123,12 +123,12 @@ extension MeowfilmDebugNavigator {
                 throw DebugAPIError.invalidArgument("Unknown dialog action: \(dialogAction)")
             }
             if let chosen {
-                if alert.isBeingPresented { await waitForTransitionIfNeeded(of: alert) }
+                if alert.isBeingPresented { try await waitForTransitionIfNeeded(of: alert) }
                 chosen.handler()
                 if alert.isBeingDismissed {
-                    await waitForTransitionIfNeeded(of: alert, expectDismissed: true)
+                    try await waitForTransitionIfNeeded(of: alert, expectDismissed: true)
                 } else if alert.presentingViewController != nil {
-                    await dismissAndWait(alert)
+                    try await dismissAndWait(alert)
                 }
                 return .object([
                     "invoked": .string(chosen.label),
@@ -140,31 +140,31 @@ extension MeowfilmDebugNavigator {
         }
 
         if let dialogVC = activeDialogController(), let dialog = dialogVC as? any DebugDialogControllable {
-            if dialogVC.isBeingPresented { await waitForTransitionIfNeeded(of: dialogVC) }
+            if dialogVC.isBeingPresented { try await waitForTransitionIfNeeded(of: dialogVC) }
             let snapshot = dialog.debugDialogSnapshot()
             switch dialogAction {
             case "confirm":
                 let label = try dialog.debugInvokeDialogAction(kind: "confirm", index: nil, label: nil)
-                if dialogVC.isBeingDismissed { await waitForTransitionIfNeeded(of: dialogVC, expectDismissed: true) }
+                if dialogVC.isBeingDismissed { try await waitForTransitionIfNeeded(of: dialogVC, expectDismissed: true) }
                 return .object(["invoked": .string(label), "type": .string(snapshot.typeName)])
             case "cancel":
                 let label = try dialog.debugInvokeDialogAction(kind: "cancel", index: nil, label: nil)
                 if dialogVC.isBeingDismissed {
-                    await waitForTransitionIfNeeded(of: dialogVC, expectDismissed: true)
+                    try await waitForTransitionIfNeeded(of: dialogVC, expectDismissed: true)
                 } else if dialogVC.presentingViewController != nil {
-                    await dismissAndWait(dialogVC)
+                    try await dismissAndWait(dialogVC)
                 }
                 return .object(["invoked": .string(label), "dismissed": .bool(true), "type": .string(snapshot.typeName)])
             case "dismiss":
                 if let label = try? dialog.debugInvokeDialogAction(kind: "cancel", index: nil, label: nil) {
                     if dialogVC.isBeingDismissed {
-                        await waitForTransitionIfNeeded(of: dialogVC, expectDismissed: true)
+                        try await waitForTransitionIfNeeded(of: dialogVC, expectDismissed: true)
                     } else if dialogVC.presentingViewController != nil {
-                        await dismissAndWait(dialogVC)
+                        try await dismissAndWait(dialogVC)
                     }
                     return .object(["invoked": .string(label), "dismissed": .bool(true), "type": .string(snapshot.typeName)])
                 }
-                await dismissAndWait(dialogVC)
+                try await dismissAndWait(dialogVC)
                 return .object(["dismissed": .bool(true), "type": .string(snapshot.typeName)])
             case "button":
                 let idx = params["index"]?.intValue
@@ -173,7 +173,7 @@ extension MeowfilmDebugNavigator {
                     throw DebugAPIError.invalidArgument("Provide 'index' or 'label' for dialog button action")
                 }
                 let invoked = try dialog.debugInvokeDialogAction(kind: nil, index: idx, label: labelArg)
-                if dialogVC.isBeingDismissed { await waitForTransitionIfNeeded(of: dialogVC, expectDismissed: true) }
+                if dialogVC.isBeingDismissed { try await waitForTransitionIfNeeded(of: dialogVC, expectDismissed: true) }
                 var payload: [String: DebugJSONValue] = [
                     "invoked": .string(invoked),
                     "type": .string(snapshot.typeName)
@@ -186,44 +186,46 @@ extension MeowfilmDebugNavigator {
         }
 
         if dialogAction == "dismiss", let sheet = presentedModalChain().last {
-            if sheet.isBeingPresented { await waitForTransitionIfNeeded(of: sheet) }
-            await dismissAndWait(sheet)
+            if sheet.isBeingPresented { try await waitForTransitionIfNeeded(of: sheet) }
+            try await dismissAndWait(sheet)
             return .object(["dismissed": .bool(true), "type": .string(String(describing: type(of: sheet)))])
         }
         throw DebugAPIError.invalidState("No active dialog is currently presented")
     }
 
-    private func dismissAndWait(_ controller: UIViewController) async {
+    private func dismissAndWait(_ controller: UIViewController) async throws {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             controller.dismiss(animated: false) { continuation.resume() }
         }
-        await waitForTransitionIfNeeded(of: controller, expectDismissed: true)
+        try await waitForTransitionIfNeeded(of: controller, expectDismissed: true)
     }
 
-    func waitForTransitionIfNeeded(of controller: UIViewController, expectDismissed: Bool = false) async {
+    func waitForTransitionIfNeeded(of controller: UIViewController, expectDismissed: Bool = false) async throws {
         @MainActor func isSettled() -> Bool {
             let transitioning = controller.isBeingPresented || controller.isBeingDismissed
             let stillPresented = expectDismissed && controller.presentingViewController != nil
             return !transitioning && !stillPresented
         }
         if isSettled() { return }
+        guard let coordinator = controller.transitionCoordinator else {
+            await Task.yield()
+            if expectDismissed && controller.presentingViewController != nil {
+                throw DebugAPIError.invalidState("Dialog dismissal did not complete")
+            }
+            return
+        }
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             MainActor.assumeIsolated {
                 let box = TransitionWaitBox(continuation: continuation)
                 box.lifecycleToken = PageViewController.addLifecycleObserver { _ in
                     if isSettled() { box.finish() }
                 }
-                if let coordinator = controller.transitionCoordinator {
-                    coordinator.animate(alongsideTransition: nil) { _ in
-                        box.finish()
-                    }
-                }
-                box.timeoutTask = Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(1500))
-                    box.finish()
-                }
+                coordinator.animate(alongsideTransition: nil) { _ in box.finish() }
                 if isSettled() { box.finish() }
             }
+        }
+        if expectDismissed && controller.presentingViewController != nil {
+            throw DebugAPIError.invalidState("Dialog dismissal did not complete")
         }
     }
 
@@ -699,7 +701,6 @@ private final class TransitionWaitBox {
     let continuation: CheckedContinuation<Void, Never>
     var resumed = false
     var lifecycleToken: UUID?
-    var timeoutTask: Task<Void, Never>?
 
     init(continuation: CheckedContinuation<Void, Never>) {
         self.continuation = continuation
@@ -712,8 +713,6 @@ private final class TransitionWaitBox {
             PageViewController.removeLifecycleObserver(token)
             lifecycleToken = nil
         }
-        timeoutTask?.cancel()
-        timeoutTask = nil
         continuation.resume()
     }
 }

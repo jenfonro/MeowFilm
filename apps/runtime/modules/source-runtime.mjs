@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import {
   createNodeNetwork,
@@ -9,22 +8,16 @@ import {
 } from '@meowfilm/script-host';
 import {
   createCapabilityClient,
-  normalizeSourceDefinition,
   SourceRuntimeError,
 } from '@meowfilm/source-runtime';
 
 import { BridgeError } from '@meowfilm/runtime-bridge';
-import { stringifyJSONValue } from '@meowfilm/runtime-bridge/json';
-import { canonicalJSON } from './json-canonical.mjs';
-import { SourceCandidates, InstallationOperations } from './source-candidates.mjs';
 import { createSourceLibrary } from './source-library.mjs';
 import { createSourceWebBroker } from './source-web.mjs';
 import { createSourceRules } from './source-rules.mjs';
 import { contracts } from '../contracts.mjs';
 
 const sourceRuntimeContract = contracts.source.contract;
-const protocols = new Set(['legado', 'qysg', 'cat']);
-
 class Failure extends Error {
   constructor(code) {
     super(typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? code : 'SOURCE_FAILURE');
@@ -36,7 +29,6 @@ const requireValue = (condition, code = 'INVALID_REQUEST') => {
   if (!condition) throw new Failure(code);
 };
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-const digest = value => createHash('sha256').update(value).digest('hex');
 
 function text(value) {
   requireValue(typeof value === 'string' && value.trim().length > 0 &&
@@ -51,13 +43,6 @@ function identifier(value) {
 function integer(value, minimum = 0) {
   requireValue(Number.isSafeInteger(value) && value >= minimum);
 }
-
-function metadataValue(value) {
-  requireValue(object(value));
-  return value;
-}
-
-const canonical = value => canonicalJSON(value, 0);
 
 function errorCode(error) {
   if (error instanceof Failure) return error.code;
@@ -97,7 +82,6 @@ function errorCode(error) {
     STORAGE_SCHEMA: 'CORRUPT_STORAGE',
     CORRUPT_STORAGE: 'CORRUPT_STORAGE',
     SCRIPT_CLEANUP: 'SOURCE_CLEANUP',
-    VIRTUAL_ROUTE_NOT_FOUND: 'VIRTUAL_ROUTE_NOT_FOUND',
   })[code] ?? 'SOURCE_FAILURE';
 }
 
@@ -109,14 +93,12 @@ export function createSourceRuntimeModule({
 } = {}) {
   const activeNetwork = createNodeNetwork({
     debug,
-    debugCategory: scope => scope?.protocol === 'cat' ? 'film-catalog' : 'novel',
+    debugCategory: 'novel',
     debugSub: 'source.http',
   });
   requireValue(typeof activeNetwork === 'function' &&
     typeof platform === 'string' && platform.length > 0);
   const web = createSourceWebBroker();
-  const stateListeners = new Set();
-  const notifyStateChanged = () => { for (const listener of stateListeners) { try { listener(); } catch {} } };
   const owner = createNodeSourceCapabilities({
     network: activeNetwork, web: input => web.interact(input),
     readStorage: input => library.readStorage(input),
@@ -139,14 +121,9 @@ export function createSourceRuntimeModule({
     metadata: { platform },
   });
   const host = createScriptHost({
-    adapters: { legado: adapter, qysg: adapter, cat: adapter },
+    adapters: { legado: adapter, qysg: adapter },
     debug,
   });
-  const sources = new SourceCandidates({ module: 'source', fail: code => new Failure(code) });
-  const operations = new InstallationOperations();
-  const bindings = new Map();
-  const initialLoads = new Map();
-  const profileInstallations = new Set();
   const lifetime = new AbortController();
   const rules = createSourceRules({ debug });
   let closed = false;
@@ -159,76 +136,7 @@ export function createSourceRuntimeModule({
     requireValue(!signal?.aborted, 'CANCELLED');
   };
   const library = createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
-    fail: code => new Failure(code), errorCode, guard, lifetime,
-    externalInstallation: id => bindings.has(id) || operations.has(id), operations });
-  const current = id => host.list().find(value => value.installationId === id);
-  const instance = (binding, live = current(binding.installationId)) => {
-    requireValue(live && live.generation === binding.generation, 'STALE_SOURCE');
-    return {
-      installationId: binding.installationId,
-      revision: binding.revision,
-      generation: binding.generation,
-      state: live.state,
-      protocol: live.protocol,
-      importedProtocol: binding.importedProtocol,
-      version: live.version,
-      contentHash: live.contentHash,
-      uploadHash: binding.uploadHash,
-      capabilities: live.capabilities,
-    };
-  };
-  const cleanup = installationId => {
-    requireValue(!host.stats().cleanupIssues.some(issue =>
-      issue.installationId === installationId) &&
-      host.cleanupPending(installationId) === 0, 'SOURCE_CLEANUP');
-  };
-  const releaseProfiles = async (installationId, keepGeneration) => {
-    const keep = keepGeneration === undefined
-      ? '' : `source:${installationId}:${keepGeneration}`;
-    try { await owner.releaseProfiles(`source:${installationId}:`, keep); }
-    catch { throw new Failure('SOURCE_CLEANUP'); }
-  };
-  const checkGeneration = (binding, live) => {
-    if (!binding || !live || binding.generation === live.generation) return;
-    requireValue(live.generation > binding.generation &&
-      live.contentHash === binding.contentHash && live.version === binding.version &&
-      live.protocol === binding.protocol, 'SOURCE_CLEANUP');
-  };
-  const refreshBinding = async (binding, live) => {
-    if (!binding || !live || binding.generation === live.generation) return;
-    checkGeneration(binding, live);
-    cleanup(binding.installationId);
-    await releaseProfiles(binding.installationId, live.generation);
-    requireValue(current(binding.installationId)?.generation === live.generation, 'STALE_SOURCE');
-    binding.generation = live.generation;
-    binding.observe = host.observe(binding.installationId);
-  };
-  const interruptLoad = params => {
-    if (!operations.has(params.installationId)) return;
-    const stop = host.captureInitialization(params.installationId);
-    if (!stop) return;
-    const old = bindings.get(params.installationId), live = current(params.installationId);
-    if ((old?.revision ?? 0) !== params.expectedRevision) return;
-    requireValue(!old || params.revision >= old.revision, 'STALE_SOURCE');
-    sources.peek(params.installationId, params.sourceRevision);
-    if (old?.revision === params.revision) return;
-    requireValue(!old || live?.generation === old.generation && live.state === 'ready', 'SOURCE_DISABLED');
-    stop();
-  };
-  const interruptUnload = params => {
-    if (!operations.has(params.installationId)) return;
-    const binding = bindings.get(params.installationId), live = current(params.installationId);
-    if (!binding) {
-      const initial = initialLoads.get(params.installationId);
-      if (!initial) return;
-      requireValue(initial.revision === params.revision && params.generation === undefined, 'STALE_SOURCE');
-      host.captureInitialization(params.installationId)?.();
-      return initial;
-    }
-    if (binding?.revision !== params.revision || live?.generation !== binding?.generation ||
-        params.generation !== undefined && params.generation !== binding?.generation) return;
-    host.captureInitialization(params.installationId)?.();
-  };
+    fail: code => new Failure(code), errorCode, guard, lifetime });
 
   function method(parametersUsed, body) {
     return async (parameters = {}, context = {}, debugHook) => {
@@ -240,9 +148,8 @@ export function createSourceRuntimeModule({
         requireValue(object(parameters));
         const captured = Object.fromEntries(parametersUsed
           .filter(key => Object.hasOwn(parameters, key)).map(key => [key, parameters[key]]));
-        const active = signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal;
-        const result = await body(captured, active);
-        guard(active);
+        const result = await body(captured, lifetime.signal);
+        guard(lifetime.signal);
         return success(result);
       } catch (error) {
         debugHook?.onError?.(error);
@@ -257,7 +164,6 @@ export function createSourceRuntimeModule({
     lifetime.abort();
     web.close();
     library.retireAll();
-    sources.close();
     const rulesClosed = rules.close();
     closing = (async () => {
       let result;
@@ -266,18 +172,9 @@ export function createSourceRuntimeModule({
       try { result = await host.close(); }
       catch { hostClosed = false; }
       finally {
-        await operations.drain();
         await activeNetwork.close?.();
         try { await rulesClosed; } catch { hostClosed = false; }
         try { await library.close(); } catch { profilesReleased = false; }
-        for (const id of bindings.keys()) profileInstallations.add(id);
-        const released = await Promise.allSettled(
-          [...profileInstallations].map(id => releaseProfiles(id)),
-        );
-        profilesReleased &&= released.every(value => value.status === 'fulfilled');
-        bindings.clear();
-        profileInstallations.clear();
-        notifyStateChanged();
       }
       requireValue(hostClosed && result?.cleanupComplete && profilesReleased, 'SOURCE_CLEANUP');
       return { closed: true, cleanupComplete: true };
@@ -290,247 +187,7 @@ export function createSourceRuntimeModule({
       try { return await rules.process(params.request, { signal }); }
       catch (error) { throw new Failure(error?.code); }
     }),
-    'source.runtime.load': method([
-      'sourceRevision', 'installationId', 'revision', 'expectedRevision', 'protocol', 'version', 'metadata',
-    ], (params, signal) => {
-      guard(signal);
-      identifier(params.installationId);
-      requireValue(!library.owns(params.installationId), 'STALE_SOURCE');
-      integer(params.revision, 1);
-      integer(params.expectedRevision);
-      if (params.protocol !== undefined) {
-        text(params.protocol);
-        requireValue(protocols.has(params.protocol), 'UNSUPPORTED_PROTOCOL');
-      }
-      const version = params.version ?? '1.0.0';
-      text(version);
-      requireValue(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$(?![\s\S])/.test(version));
-      const metadata = metadataValue(params.metadata ?? {});
-      integer(params.sourceRevision, 1);
-      interruptLoad(params);
-      return operations.run(params.installationId, async () => {
-        guard(signal);
-        const id = params.installationId;
-        const old = bindings.get(id);
-        const live = current(id);
-        requireValue((old?.revision ?? 0) === params.expectedRevision, 'STALE_SOURCE');
-        await refreshBinding(old, live);
-        guard(signal);
-        requireValue(Boolean(old) === Boolean(live), 'SOURCE_CLEANUP');
-        requireValue(!old || params.revision >= old.revision, 'STALE_SOURCE');
-        const uploaded = sources.peek(id, params.sourceRevision);
-        let execution = uploaded.execution;
-        if (!execution || execution.inputProtocol !== params.protocol) {
-          try {
-            const normalized = normalizeSourceDefinition(uploaded.source, params.protocol);
-            const source = stringifyJSONValue(normalized.source);
-            const hash = source === uploaded.source ? uploaded.contentHash
-              : source === execution?.source ? execution.hash : digest(source);
-            // Revision equality retains the existing object-order-independent
-            // definition identity, separate from actual executed byte identity.
-            const identity = canonical(normalized.source);
-            execution = { inputProtocol: params.protocol, protocol: normalized.protocol,
-              importedProtocol: normalized.importedProtocol, source, hash,
-              identityHash: identity === source ? hash : digest(identity) };
-            uploaded.execution = execution;
-          } catch (error) {
-            sources.finish(sources.take(id, params.sourceRevision));
-            throw error;
-          }
-        }
-        const { protocol, importedProtocol, source: normalizedSource, hash: executionHash, identityHash } = execution;
-        const signature = digest(canonical({
-          protocol,
-          importedProtocol,
-          contentHash: identityHash,
-          version,
-          metadata,
-        }));
-        if (old?.revision === params.revision) {
-          requireValue(old.signature === signature, 'SOURCE_INTEGRITY');
-          requireValue(live.generation === old.generation && live.state === 'ready', 'SOURCE_DISABLED');
-          sources.finish(sources.take(id, params.sourceRevision), true);
-          return { instance: instance(old, live) };
-        }
-        requireValue(!old || live.state === 'ready' && live.generation === old.generation,
-          'SOURCE_DISABLED');
-        const spec = {
-          installationId: id,
-          protocol,
-          source: normalizedSource,
-          contentHash: executionHash,
-          version,
-          metadata: { ...metadata, importedProtocol },
-          permissions: { storage: [] },
-          enabled: true,
-        };
-        const uploadHash = uploaded.contentHash;
-        sources.take(id, params.sourceRevision);
-        profileInstallations.add(id);
-        const initial = old ? null : { revision: params.revision, binding: null };
-        if (initial) initialLoads.set(id, initial);
-        try {
-          const result = old ? await host.update(id, spec, { signal }) : await host.install(spec, { signal });
-          guard(signal);
-          const next = current(id);
-          requireValue(next && result?.generation === next.generation &&
-            next.state === 'ready' && next.protocol === protocol &&
-            next.contentHash === executionHash && next.version === version,
-          'SOURCE_INTEGRITY');
-          cleanup(id);
-          const binding = {
-            installationId: id,
-            revision: params.revision,
-            generation: next.generation,
-            protocol,
-            importedProtocol,
-            uploadHash,
-            signature,
-            contentHash: next.contentHash,
-            version: next.version,
-            observe: host.observe(id),
-          };
-          const response = { instance: instance(binding, next) };
-          if (initial) initial.binding = binding;
-          bindings.set(id, binding);
-          notifyStateChanged();
-          await releaseProfiles(id, next.generation);
-          guard(signal);
-          sources.finish(uploaded, true);
-          return response;
-        } catch (error) {
-          sources.finish(uploaded);
-          if (closed) throw error;
-          const remaining = current(id);
-          if (old && remaining?.generation === old.generation &&
-              remaining.state === 'ready' && remaining.contentHash === live.contentHash) {
-            cleanup(id);
-            await releaseProfiles(id, old.generation);
-          } else if (old && remaining) {
-            try {
-              const restored = await host.rollback(id);
-              const recovered = current(id);
-              requireValue(recovered && restored.generation === recovered.generation &&
-                recovered.state === 'ready' && recovered.protocol === live.protocol &&
-                recovered.contentHash === live.contentHash && recovered.version === live.version,
-              'SOURCE_CLEANUP');
-              bindings.set(id, { ...old, generation: recovered.generation, observe: host.observe(id) });
-              notifyStateChanged();
-              cleanup(id);
-              await releaseProfiles(id, recovered.generation);
-            } catch {
-              bindings.delete(id); notifyStateChanged(); sources.retire(id);
-              try { if (current(id)) await host.uninstall(id); }
-              catch { /* Report the cleanup failure below. */ }
-              await releaseProfiles(id);
-              throw new Failure('SOURCE_CLEANUP');
-            }
-          } else {
-            bindings.delete(id); notifyStateChanged(); sources.retire(id);
-            if (remaining) {
-              try { await host.uninstall(id); }
-              catch { throw new Failure('SOURCE_CLEANUP'); }
-            }
-            cleanup(id);
-            await releaseProfiles(id);
-            profileInstallations.delete(id);
-          }
-          throw error;
-        } finally {
-          if (initial) initialLoads.delete(id);
-        }
-      });
-    }),
-    'source.runtime.unload': method(
-      ['installationId', 'revision', 'generation'],
-      (params, signal) => {
-        guard(signal);
-        identifier(params.installationId);
-        requireValue(!library.owns(params.installationId), 'STALE_SOURCE');
-        integer(params.revision, 1);
-        if (params.generation !== undefined) integer(params.generation, 1);
-        const initial = interruptUnload(params);
-        return operations.run(params.installationId, async () => {
-          guard(signal);
-          const binding = bindings.get(params.installationId);
-          const live = current(params.installationId);
-          requireValue(binding && live, 'SOURCE_NOT_FOUND');
-          // An unload admitted against an unpublished candidate cannot select
-          // a later same-revision installation after waiting for the queue.
-          requireValue(!initial || binding === initial.binding, 'STALE_SOURCE');
-          await refreshBinding(binding, live);
-          requireValue(binding.revision === params.revision &&
-            (params.generation === undefined || binding.generation === params.generation),
-          'STALE_SOURCE');
-          sources.remove(params.installationId);
-          try { await host.uninstall(params.installationId); }
-          catch { throw new Failure('SOURCE_CLEANUP'); }
-          finally {
-            if (!current(params.installationId)) bindings.delete(params.installationId);
-          }
-          requireValue(!current(params.installationId), 'SOURCE_CLEANUP');
-          cleanup(params.installationId);
-          await releaseProfiles(params.installationId);
-          profileInstallations.delete(params.installationId);
-          notifyStateChanged();
-          return { unloaded: true, cleanupComplete: true };
-        });
-      },
-    ),
-    'source.runtime.invoke': method([
-      'installationId', 'revision', 'generation', 'action', 'payload', 'timeoutMs',
-    ], async (params, signal) => {
-      identifier(params.installationId);
-      requireValue(!library.owns(params.installationId), 'STALE_SOURCE');
-      identifier(params.action);
-      integer(params.revision, 1);
-      integer(params.generation, 1);
-      requireValue(object(params.payload));
-      const { binding, live } = await operations.run(params.installationId, async () => {
-        guard(signal);
-        const binding = bindings.get(params.installationId);
-        const live = current(params.installationId);
-        requireValue(binding && live, 'SOURCE_NOT_FOUND');
-        await refreshBinding(binding, live);
-        return { binding, live };
-      });
-      requireValue(binding.revision === params.revision &&
-        binding.generation === params.generation &&
-        live.generation === params.generation, 'STALE_SOURCE');
-      requireValue(live.state === 'ready', 'SOURCE_DISABLED');
-      const invocation = host.invoke({
-        installationId: params.installationId,
-        generation: params.generation,
-        siteId: 'source',
-        operation: params.action,
-        payload: params.payload,
-      });
-      invocation.catch(() => {});
-      let onAbort, value;
-      try { value = signal ? await Promise.race([invocation, new Promise((_, reject) => {
-        onAbort = () => reject(new Failure('CANCELLED'));
-        if (signal.aborted) onAbort();
-        else signal.addEventListener('abort', onAbort, { once: true });
-      })]) : await invocation; }
-      finally { if (onAbort) signal.removeEventListener('abort', onAbort); }
-      guard(signal);
-      requireValue(bindings.get(params.installationId) === binding &&
-        current(params.installationId)?.generation === params.generation, 'STALE_SOURCE');
-      if (params.action === 'image' && value?.body instanceof Uint8Array) {
-        return { ...value, body: Buffer.from(value.body).toString('base64') };
-      }
-      return value ?? null;
-    }),
-    'source.runtime.status': method([], (_params, signal) => {
-      guard(signal);
-      return { instances: [...bindings.values()].map(binding => {
-        const live = operations.has(binding.installationId)
-          ? binding.observe() : current(binding.installationId);
-        checkGeneration(binding, live);
-        return instance({ ...binding, generation: live?.generation }, live);
-      }) };
-    }),
-    'source.runtime.close': async (_params, _context, debugHook) => close(debugHook),
+
   };
 
   const libraryParameters = {
@@ -566,10 +223,6 @@ export function createSourceRuntimeModule({
     requireValue(params.cancelled === true || Object.hasOwn(params, 'result'));
     return web.respond(params);
   });
-  methods['source.runtime.web.cancel'] = method(['id'], params => {
-    identifier(params.id);
-    return web.respond({ id: params.id, cancelled: true });
-  });
 
   if (debug) {
     for (const [name, handler] of Object.entries(methods)) {
@@ -577,13 +230,7 @@ export function createSourceRuntimeModule({
       methods[name] = async (parameters = {}, context = {}) => {
         const startedAt = performance.now();
         let rawError = null;
-        const protocol = typeof parameters?.installationId === 'string'
-          ? bindings.get(parameters.installationId)?.protocol : undefined;
-        const cat = ['load', 'unload', 'status', 'close'].includes(op)
-          ? 'runtime-node'
-          : op === 'invoke' && protocol === 'cat'
-            ? 'film-catalog'
-            : 'novel';
+        const cat = 'novel';
         const sub = `source.${op}`;
         debug.emit({ level: 'debug', cat, sub, event: 'source.call.start', data: { operation: op, input: parameters } });
         const reply = await handler(parameters, context, { onError: err => { rawError = err; } });
@@ -607,14 +254,6 @@ export function createSourceRuntimeModule({
     try { return success(await shutdown()); }
     catch (error) { debugHook?.onError?.(error); return failure(error); }
   };
-  async function upload(input, bytes, { signal } = {}) {
-    try { guard(signal); return success(sources.put(input, bytes, signal)); }
-    catch (error) { return failure(error); }
-  }
-  const port = Object.freeze({ ready: () => library.ready,
-    status: (params, context) => methods['source.runtime.status'](params, context),
-    invoke: (params, context) => methods['source.runtime.invoke'](params, context),
-    onStateChanged: listener => { stateListeners.add(listener); return () => stateListeners.delete(listener); } });
   const immutableMethods = Object.freeze(methods);
   return Object.freeze({
     id: 'source',
@@ -623,7 +262,6 @@ export function createSourceRuntimeModule({
     contract: sourceRuntimeContract,
     diagnostics: () => ({
       closed,
-      bindings: bindings.size,
       webPending: web.pendingCount(),
       activeEventStreams: web.activeEventStreams(),
       host: host.stats(),
@@ -633,7 +271,6 @@ export function createSourceRuntimeModule({
     clearMemoryCache: () => library.clearMemoryCache(),
     settingsChanged: change => library.settingsChanged(change),
     methods: immutableMethods,
-    port,
     events(url, context) {
       if (closed) throw new Failure('CLOSED');
       if (context?.signal?.aborted) throw new Failure('CANCELLED');
@@ -645,7 +282,6 @@ export function createSourceRuntimeModule({
       debug?.emit({ level: 'debug', cat: 'novel', sub: 'source.web.events', event: 'events.subscribe', data: { sessionId: id, after } });
       return web.events(id, after, context?.signal);
     },
-    upload,
     close: () => close(),
     image: (reference, context) => library.image(reference, context),
   });

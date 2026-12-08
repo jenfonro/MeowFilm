@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { isCandidateAllowed, isItemBlocked, isLineBlocked } from './policy.js';
 import { contentResults, matchesResult, normalizeDetail, recognizeCandidates } from './recognition.js';
 import { createRecognitionRules, providerFamily, qualityKey } from './rules.js';
-import { clone, codeOf, fields, identity, isIdentifier, normalizeWorkKey, object, requireValue,
+import { clone, codeOf, identity, isIdentifier, normalizeWorkKey,
   resultDetailId, text } from './identity.js';
 import { extractMaxEpisodeFromRemark, manualIdentity } from './session-helpers.js';
 

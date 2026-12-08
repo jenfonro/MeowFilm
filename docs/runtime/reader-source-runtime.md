@@ -9,7 +9,7 @@ Reader adapter 位于 `@meowfilm/source-runtime`，由 `source@0.3.0`／`source.
 | Legado JSON | 执行搜索、发现、详情、目录、正文、登录状态、登录入口和图片处理规则 |
 | 轻悦时光 HTML | 接受内联 HTML 或空白分隔的远程 HTML 候选 URL；提取脚本后在 QuickJS 中提供来源 DOM、jQuery 风格选择器和受控 `flutter_inappwebview.callHandler` bridge |
 
-协议自动识别也可由加载请求显式指定 `legado`、`qysg` 或 `cat`。原始 HTML、JSON 字符串包装的 HTML、带来源名称／地址的轻悦时光远程 HTML 对象和 CatVod JS 均可在 source 入口识别；不识别或转换旧书源格式。这里的 `cat` 是[独立 CatVod Spider 输入](cat-source-runtime.md)，不表示支持 `cat.script.v2` 的 CatNode 服务或 Node 兼容层。
+协议自动识别也可由加载请求显式指定 `legado`、`qysg` 或 `cat`。原始 HTML、JSON 字符串包装的 HTML、带来源名称／地址的轻悦时光远程 HTML 对象和 CatVod JS 均可在 source 入口识别；不识别或转换旧书源格式。这里的 `cat` 是，不表示支持 `cat.script.v2` 的 CatNode 服务或 Node 兼容层。
 
 ## 动作
 
@@ -60,7 +60,7 @@ guest 提供实际样本使用的 `fetch`、`Headers`、`Response`、`AbortContr
 
 Legado `java.webView(html,url,script="",delayTime=1000)` 与两个五参数变体 `webViewGetSource`／`webViewGetOverrideUrl` 保持 Reader 参数顺序；变体第四参数分别为匹配正则，第五参数为延时。sourceRegex 返回匹配资源 URL，overrideUrlRegex 返回导航 URL，不将资源 URL 当正文下载。`startBrowser`／`startBrowserAwait`／`showBrowser` 将原生页面结果包装为 StrResponse，脚本可调用 `.body()`／`.url()`／`.raw()`／`.code()`。Web 原参数中的 null 槽位不压缩；QYSG 未知签名不套用 Legado，参考实现证据及 Cookie 载体见[书源仓库 Web ABI](source-library.md#已核实的-web-helper-abi)。
 
-jQuery、内置 CryptoJS／js-sha1 及已知 AdGuard、Cloudflare、`bt-stats.js` 遥测或浏览器注入脚本不会从网络重复加载；脚本要求未内置的 CryptoJS 顶层算法时，仍按外部脚本预算经受信 HTTP 获取，不伪装成已支持。浏览器、验证码、动态页面和应用交互转为 `web.interact`；source 模块默认装配可取消的 Web broker，原生通过 `/v1/source/events/{sessionId}` SSE 接收当前请求，并以 `web.respond`／`web.cancel` 完成交互。
+jQuery、内置 CryptoJS／js-sha1 及已知 AdGuard、Cloudflare、`bt-stats.js` 遥测或浏览器注入脚本不会从网络重复加载；脚本要求未内置的 CryptoJS 顶层算法时，仍按外部脚本预算经受信 HTTP 获取，不伪装成已支持。浏览器、验证码、动态页面和应用交互转为 `web.interact`；source 模块默认装配可取消的 Web broker，原生通过 `/v1/source/events/{sessionId}` SSE 接收当前请求，并以 `web.respond`（含 `{id,cancelled:true}`）完成交互。
 
 `AbortController` 可立即终止 guest 对 `fetch` 的等待；底层 capability 由主线程跟踪至宿主 I/O 真正完成，不因动作结束提前记为已回收，也不设置网络任务数量门槛。`cache.all*`、登录信息和书籍变量仍按 source/generation 隔离，不采用上游“所有书源共享缓存”的语义。仓库恢复仅向当前 generation 注入持久私有数据副本；失败候选与退休请求不写回。
 
@@ -69,18 +69,12 @@ jQuery、内置 CryptoJS／js-sha1 及已知 AdGuard、Cloudflare、`bt-stats.js
 `apps/runtime/modules/source-runtime.mjs` 提供：
 
 ```text
-source.runtime.load
-source.runtime.invoke
-source.runtime.status
-source.runtime.unload
-source.runtime.close
 source.runtime.library.exportCookies
 source.runtime.library.replaceCookies
 source.runtime.library.invoke
 source.runtime.library.image
 source.runtime.library.releaseImage
 source.runtime.web.respond
-source.runtime.web.cancel
 source.runtime.rules.process
 ```
 

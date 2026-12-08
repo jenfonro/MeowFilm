@@ -47,12 +47,12 @@ public final class NovelCategoryViewController: PosterCategoryViewController {
     }
 
     public override func pageDidBecomeHidden() {
-        model.cancel()
+        feature.web.suspend()
         super.pageDidBecomeHidden()
     }
 
     public override func pageDidBecomeInactive() {
-        model.cancel()
+        feature.web.suspend()
         super.pageDidBecomeInactive()
         let model = model
         Task { await model.close() }

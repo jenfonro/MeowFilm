@@ -11,7 +11,7 @@
 | `music.platform.request` | `{platform,operation,params,candidate?}`；返回本次操作的规范结果 |
 | `music.platform.session.update` | `{platform,session}`，session 为 null 或当前 `{scope,userId,cookie}`；等待实际失效工作结算后返回 `{published:true}` |
 | `music.platform.cache.clear` | 可选 `{platform}`；清对应 API 结果缓存，返回 `{cleared:true}` |
-| `music.platform.describe` | 返回 `{execution:"node",contract:"music.platform.v1",platforms:["wy","tx","kg","kw","mg"]}` |
+| `music.platform.request` | 返回 `{execution:"node",contract:"music.platform.v1",platforms:["wy","tx","kg","kw","mg"]}` |
 
 以上返回沿现有 HTTP module envelope `{ok,contract,value}`；失败沿现有有限 code。`candidate` 只用于候选账号认证交接，session 材料不进入普通展示 DTO 或日志。operation 以 providers、accounts 和 mutations 的实际公开派发为准，不另建第二份配方表。
 

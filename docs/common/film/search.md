@@ -62,7 +62,7 @@ TMDB 上游身份为 `mediaType:id`，类型仅 `movie`／`tv`，ID 为正安全
 
 ## TMDB 数据、配置与图片
 
-搜索与播放共用 `film.data.search`／`film.data.metadata` 的成功缓存、完整度与 in-flight 合并。TMDB 搜索为 `/3/search/multi`、`{query,page:1}`、`imageSize:'w500'`；完整详情为 `/3/{movie|tv}/{id}`、`{append_to_response:'credits,similar,images'}`、`imageSize:'original'`。有效语言、地区、成人选项由当前配置补全并进入缓存身份，详情与播放同键。
+搜索与播放共用内部 TMDB 搜索与详情元数据缓存，并对相同请求进行 in-flight 合并。TMDB 搜索为 `/3/search/multi`、`{query,page:1}`、`imageSize:'w500'`；完整详情为 `/3/{movie|tv}/{id}`、`{append_to_response:'credits,similar,images'}`、`imageSize:'original'`。有效语言、地区、成人选项由当前配置补全并进入缓存身份，详情与播放同键。
 
 搜索海报保留搜索响应所选引用，详情补全不替换搜索封面；完整详情另供导航交接和作品资料。图片以 `/v1/tmdb/images/...` 相对引用为缓存身份，真正读取才绑定当前运行器地址与请求 ID；临时端口、请求 ID 和代理基址不改变图片身份。非法、截断或不完整解码不缓存为成功，图片预算独立于搜索条数。
 

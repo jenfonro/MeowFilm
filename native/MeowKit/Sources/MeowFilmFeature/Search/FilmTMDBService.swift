@@ -1,4 +1,5 @@
 import Foundation
+import MeowJSON
 import MeowRuntime
 
 public struct FilmTMDBSettings: Equatable, Sendable {
@@ -119,5 +120,28 @@ enum FilmMetadataSettingsNormalizer {
         if scheme == "https" && url.port == 443 || scheme == "http" && url.port == 80 { url.port = nil }
         guard let canonical = url.url?.standardized.absoluteString else { throw invalid }
         return String(canonical.reversed().drop(while: { $0 == "/" }).reversed())
+    }
+}
+
+extension FilmTMDBService {
+    public func exportTransferFields() async throws -> [String: Any] {
+        let value = try await settings()
+        return ["apiBase": value.apiBase, "imageBase": value.imageBase, "apiKey": value.apiKey, "accessToken": value.accessToken, "language": value.language, "region": value.region, "includeAdult": value.includeAdult]
+    }
+    @discardableResult public func importTransferFields(_ fields: JSONObject.Fields) async throws -> Bool {
+            var patch: RuntimeObject = [:]
+            for key in ["apiBase", "imageBase", "apiKey", "accessToken", "language", "region", "includeAdult"] {
+                guard let raw = fields[key] else { continue }
+                let rv: RuntimeValue? = key == "includeAdult"
+                    ? JSONObject.bool(raw).map(RuntimeValue.bool)
+                    : JSONObject.str(raw).map(RuntimeValue.string)
+                guard let rv else { continue }
+                patch[key] = rv
+            }
+            if !patch.isEmpty {
+                _ = try await updateSettings(patch)
+
+            }
+        return !patch.isEmpty
     }
 }

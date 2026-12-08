@@ -1,3 +1,5 @@
+using MeowFilm.Core.Debug;
+using MeowFilm.Platform.Storage;
 using System.Net.Http;
 using System.Text.Json.Serialization;
 
@@ -205,7 +207,9 @@ public sealed class ArtworkService : IAsyncDisposable
             {
                 try { cached = await diskStore.ReadAsync(key, request.Token).ConfigureAwait(false); }
                 catch (OperationCanceledException) when (request.IsCancellationRequested) { throw; }
-                catch { }
+                catch (StorageException error) when (error.Error == StorageError.Closed) { }
+                catch (StorageException error) when (error.Error == StorageError.Corrupt) { DebugLog.Error(DebugCategories.Storage, "artwork", "storage.corrupt", error: error); throw new ArtworkException("ARTWORK_STORAGE_CORRUPT"); }
+                catch (Exception error) { DebugLog.Warn(DebugCategories.Storage, "artwork", "disk.read.failed", error: error); }
             }
             if (cached is not null)
             {
@@ -215,15 +219,18 @@ public sealed class ArtworkService : IAsyncDisposable
                     image = Decode(cached, request.Token);
                 }
                 catch (OperationCanceledException) { throw; }
-                catch
+                catch (Exception decodeError)
                 {
+                    DebugLog.Warn(DebugCategories.Storage, "artwork", "disk.decode.failed", error: decodeError);
                     try
                     {
                         if (diskStore is not null)
                             await diskStore.RemoveAsync(key, request.Token).ConfigureAwait(false);
                     }
                     catch (OperationCanceledException) when (request.IsCancellationRequested) { throw; }
-                    catch { }
+                    catch (StorageException error) when (error.Error == StorageError.Closed) { }
+                    catch (StorageException error) when (error.Error == StorageError.Corrupt) { DebugLog.Error(DebugCategories.Storage, "artwork", "storage.corrupt", error: error); throw new ArtworkException("ARTWORK_STORAGE_CORRUPT"); }
+                    catch (Exception error) { DebugLog.Warn(DebugCategories.Storage, "artwork", "disk.remove.failed", error: error); }
                 }
             }
             if (image is null)

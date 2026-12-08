@@ -137,15 +137,6 @@ internal static partial class NativeMusicSong
             return true;
         }
 
-        internal bool TryAddSource(MusicSongSourceRecord source, bool replace = false)
-        {
-            var canonical = DurableSource(source);
-            var evidence = ReadIdentity(canonical);
-            if (!Accepts(evidence)) return false;
-            if (replace || !sources.ContainsKey(canonical.SourceKey)) SetSource(canonical);
-            return true;
-        }
-
         internal void SelectArtwork(string[] platforms, HashSet<string> enabled, bool force = false)
         {
             if (IsLocal) return;

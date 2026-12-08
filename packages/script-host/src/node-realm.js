@@ -3,7 +3,7 @@ import { posix as path } from 'node:path';
 import { createFetch } from './node-http-realm.js';
 import { loadCatWebValues } from './native-loader.js';
 import { discoverSourceRoutes, createLocalStartupLookup, startupWrapperTarget } from './cat-source-routes.js';
-import { fault, requireValue } from './errors.js';
+import { fault } from './errors.js';
 
 const { Headers, FormData } = loadCatWebValues();
 

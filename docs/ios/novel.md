@@ -10,7 +10,7 @@ helper ABI 见[书源仓库](../runtime/source-library.md)。本页记录端侧�
   `PosterHomeViewController`、`PosterCategoryViewController` 与 `PosterCatalogCell`，
   不设独立分类页。保留 App 原有“菜单＋搜索小说”头部；首页每一横向海报栏目对应当前书源
   `exploreKinds` 返回的分类分组（空 URL 标题归拢其后连续 URL 项，无分组标题的 URL 项
-  各自独立成栏），首屏批次与滚动进入视口按需准入栏目并限制并发请求数。点击栏目标题进入
+  各自独立成栏），取得分类后一次性调度当前书源各栏目加载，不由滚动进入视口分批准入。点击栏目标题进入
   `NovelCategoryViewController`（`novel.data`），多子分类栏目在顶部展示 `FilterTagsView`
   “分类”筛选行，单入口栏目隐藏筛选区；默认首项直接复用首页已加载的第 1 页书籍，切换筛选项
   或上拉／点击“加载更多”按页码请求并去重。不推测题材／字数等组合请求参数。

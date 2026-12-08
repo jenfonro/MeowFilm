@@ -251,18 +251,18 @@ extension MusicQueueService {
         case .queueRecommendations:
             request = .songRecommendations(seedID: session.sourceIDs[0], offset: session.offset)
         }
-        let requestID = UUID()
-        session.pendingID = requestID; session.pendingTail = String(session.offset)
+        let offset = session.offset
+        session.pendingOffset = offset; session.pendingTail = String(session.offset)
         session.status = .loading; session.error = nil; session.errorID = nil
-        session.pending = Task { await loadSimilarTail(sessionID: session.id, requestID: requestID, request: request) }
+        session.pending = Task { await loadSimilarTail(sessionID: session.id, offset: offset, request: request) }
         emitSimilar()
     }
 
-    func loadSimilarTail(sessionID: UUID, requestID: UUID, request: MusicNativeSimilarModeRequest) async {
+    func loadSimilarTail(sessionID: UUID, offset: Int, request: MusicNativeSimilarModeRequest) async {
         guard let session = similarMode.active, session.id == sessionID else { return }
         defer {
-            if session.pendingID == requestID {
-                session.pending = nil; session.pendingID = nil; session.pendingTail = nil
+            if session.pendingOffset == offset {
+                session.pending = nil; session.pendingOffset = nil; session.pendingTail = nil
                 if session.status == .loading { session.status = .ready }
                 if similarMode.active === session { emitSimilar() }
             }
@@ -275,27 +275,27 @@ extension MusicQueueService {
                 try await checkSimilarLease(lease)
                 references = buffered
             } else {
-                let response = try await similarWork(requestID) {
+                let response = try await similarWork(session.id) {
                     try await self.similarBatch(lease, request: request)
                 }
                 try await checkSimilarLease(lease)
                 try check(); try lease.authorization.check()
-                guard similarMode.active === session, session.pendingID == requestID else { return }
+                guard similarMode.active === session, session.pendingOffset == offset else { return }
                 if session.provider == .heartbeat {
                     guard response.heartbeatContext != nil else { throw MusicServiceError.invalidResponse }
                 }
                 let incoming = try adoptSongs(MusicNativeSimilarData.songs(response), authoritative: true)
-                let offset: Int
+                let nextOffset: Int
                 if session.provider == .queueRecommendations {
                     guard let next = response.offset, response.hasMore != nil else { throw MusicServiceError.invalidResponse }
-                    offset = next
-                } else { offset = session.offset + 1 }
+                    nextOffset = next
+                } else { nextOffset = session.offset + 1 }
                 references = .init(songIDs: incoming.map(\.songID),
                     recommendations: try MusicNativeSimilarData.recommendations(response.items),
-                    heartbeatContext: response.heartbeatContext, hasMore: response.hasMore, offset: offset)
+                    heartbeatContext: response.heartbeatContext, hasMore: response.hasMore, offset: nextOffset)
             }
             try check(); try lease.authorization.check()
-            guard similarMode.active === session, session.pendingID == requestID else { return }
+            guard similarMode.active === session, session.pendingOffset == offset else { return }
             guard session.continueEnabled else { session.buffered = references; return }
             let current = try read()
             let songsByID = try repositorySongMap(references.songIDs + current.queue.entries.map(\.songID), current)
@@ -369,12 +369,12 @@ extension MusicQueueService {
                 seedIDs: session.context.map { [$0.seedID] } ?? session.sourceIDs)
             session.status = .ready; session.exhausted = exhausted
         } catch {
-            guard similarMode.active === session, session.pendingID == requestID else { return }
+            guard similarMode.active === session, session.pendingOffset == offset else { return }
             if closed || !session.lease.authorization.isActive { await similarLeaseRevoked(session.lease.id); return }
             let failure = MusicServiceError.sanitized(error)
             session.status = failure == .cancelled ? .ready : .error
             session.error = failure == .cancelled ? nil : failure
-            session.errorID = failure == .cancelled ? nil : requestID
+            session.errorID = failure == .cancelled ? nil : UUID()
             do { if failure != .cancelled { try persistSimilarSession(session) } }
             catch { session.error = MusicServiceError.sanitized(error); session.status = .error }
         }

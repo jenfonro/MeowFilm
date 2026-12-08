@@ -161,14 +161,6 @@ internal static class MpvNative
         internal int PlaylistInsertNumEntries;
     }
 
-    [StructLayout(LayoutKind.Sequential)]
-    internal struct RenderStats
-    {
-        internal ulong Frame;
-        internal ulong FrameCount;
-        internal ulong Dropped;
-        internal ulong Mistimed;
-    }
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     internal delegate void RenderUpdateCallback(nint context);
@@ -201,16 +193,8 @@ internal static class MpvNative
     internal static extern int mpv_get_property(nint handle, [MarshalAs(UnmanagedType.LPUTF8Str)] string name,
         int format, nint data);
 
-    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern int mpv_set_property_async(nint handle, ulong userdata,
-        [MarshalAs(UnmanagedType.LPUTF8Str)] string name, int format, nint data);
 
-    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern int mpv_get_property_async(nint handle, ulong userdata,
-        [MarshalAs(UnmanagedType.LPUTF8Str)] string name, int format);
 
-    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern nint mpv_get_property_string(nint handle, [MarshalAs(UnmanagedType.LPUTF8Str)] string name);
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern void mpv_free(nint data);
@@ -250,8 +234,6 @@ internal static class MpvNative
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int mpv_render_context_render(nint context, [In] RenderParam[] parameters);
 
-    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern int mpv_request_log_messages(nint handle, [MarshalAs(UnmanagedType.LPUTF8Str)] string level);
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern void mpv_render_context_report_swap(nint context);

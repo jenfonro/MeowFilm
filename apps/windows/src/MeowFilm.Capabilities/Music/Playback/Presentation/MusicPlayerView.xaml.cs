@@ -192,7 +192,6 @@ public partial class MusicPlayerView : UserControl
         Show(MoreMenu, MoreButton);
     }
     private async Task RunAsync(Func<Task> action) { try { await action(); } catch (Exception error) { NoticeOutlet.Post(this, MusicErrors.ErrorText(error), this); } }
-    internal void OpenQualityMenu() => menuInput?.Show(QualityButton);
     private bool IsBlankSurface(object source) => ReferenceEquals(source, this) || ReferenceEquals(source, PlayerSurface) || ReferenceEquals(source, MetadataPanel);
     internal void BeginSurfaceGesture(object originalSource) => surfaceInput?.Press(IsBlankSurface(originalSource));
     internal (bool Handled, Task Work) EndSurfaceGesture(object originalSource, bool handled = false)

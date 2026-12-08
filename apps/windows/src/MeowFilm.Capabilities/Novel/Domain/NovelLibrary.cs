@@ -1,3 +1,5 @@
+using System.Text.Json.Nodes;
+using static MeowFilm.Core.SettingsTransferJson;
 using System.Text.Json;
 using MeowFilm.Capabilities.Library;
 using MeowFilm.Core.Debug;
@@ -254,17 +256,6 @@ public sealed class NovelLibrary(IStorageDatabase database)
         current is null ? entry : entry with { OnShelf = current.OnShelf, AddedAt = current.AddedAt, PinnedAt = current.PinnedAt }, token);
     public Task SaveMetadataAsync(NovelEntry entry, CancellationToken token = default) => EditEntry(entry.BookId, current =>
         current is null ? null : current with { Book = entry.Book, IdentityKey = entry.IdentityKey, ChapterCount = entry.ChapterCount }, token);
-    public Task SetShelfAsync(string id, bool value, CancellationToken token = default) => EditEntry(id, current =>
-    {
-        if (current is null) return null;
-        var next = current with
-        {
-            OnShelf = value,
-            AddedAt = value ? (current.OnShelf ? current.AddedAt ?? DateTimeOffset.UtcNow : DateTimeOffset.UtcNow) : null,
-            PinnedAt = value ? current.PinnedAt : null
-        };
-        return next.OnShelf || next.ReadAt is not null ? next : null;
-    }, token);
     public Task ToggleShelfAsync(NovelEntry entry, CancellationToken token = default) => EditEntry(entry.BookId, current =>
     {
         if (current is null) return entry with { OnShelf = true, AddedAt = DateTimeOffset.UtcNow, PinnedAt = null, ReadAt = null, Anchor = null };
@@ -272,8 +263,6 @@ public sealed class NovelLibrary(IStorageDatabase database)
             PinnedAt = current.OnShelf ? null : current.PinnedAt };
         return next.OnShelf || next.ReadAt is not null ? next : null;
     }, token);
-    public Task DeleteHistoryAsync(string id, CancellationToken token = default) => EditEntry(id, current =>
-        current?.OnShelf == true ? current with { ReadAt = null, Anchor = null } : null, token);
     public Task ClearHistoryAsync(CancellationToken token = default) => work.Run(async ct =>
     {
         await serial.WaitAsync(ct);
@@ -316,8 +305,6 @@ public sealed class NovelLibrary(IStorageDatabase database)
         }
         finally { serial.Release(); }
     }, token);
-    public Task PinAsync(string id, CancellationToken token = default) => EditEntry(id, current =>
-        current is null ? null : current with { PinnedAt = current.PinnedAt is null ? DateTimeOffset.UtcNow : null }, token);
 
     public Task SaveAppearanceAsync(NovelAppearance value, CancellationToken token = default) => work.Run(async ct =>
     {
@@ -366,4 +353,142 @@ public sealed class NovelLibrary(IStorageDatabase database)
         finally { serial.Release(); }
     }, token);
     public Task PrepareShutdownAsync() => work.PauseAsync();
+    public JsonObject ExportReadingTransferJson() => new()
+    {
+        ["mode"] = Appearance.Mode,
+        ["fontSize"] = Appearance.FontSize,
+        ["bold"] = Appearance.Bold,
+        ["fontFamily"] = Appearance.FontFamily,
+        ["lineSpacing"] = Appearance.LineHeight,
+        ["paragraphSpacing"] = Appearance.ParagraphSpacing,
+        ["margin"] = Appearance.Margin,
+        ["contentWidth"] = Appearance.ContentWidth,
+        ["conversion"] = Appearance.Conversion,
+        ["theme"] = Appearance.Theme,
+        ["foreground"] = Appearance.Foreground,
+        ["background"] = Appearance.Background,
+        ["backgroundImage"] = Appearance.BackgroundImage is { Length: > 0 } backgroundImage
+            ? Convert.ToBase64String(backgroundImage) : null,
+        ["autoSpeed"] = Appearance.AutoSpeed
+    };
+    public JsonArray ExportRulesTransferJson()
+    {
+        var result = new JsonArray();
+        foreach (var r in Rules)
+        {
+            result.Add(new JsonObject
+            {
+                ["id"] = r.Id,
+                ["name"] = r.Name,
+                ["group"] = r.Group,
+                ["pattern"] = r.Pattern,
+                ["replacement"] = r.Replacement,
+                ["isRegex"] = r.IsRegex,
+                ["isEnabled"] = r.Enabled,
+                ["scopeTitle"] = r.ScopeTitle,
+                ["scopeContent"] = r.ScopeContent,
+                ["scope"] = r.Scope,
+                ["excludeScope"] = r.ExcludeScope,
+                ["order"] = r.Order,
+                ["timeoutMillisecond"] = r.TimeoutMillisecond
+            });
+        }
+
+        return result;
+    }
+    public async Task ImportReadingTransferJsonAsync(JsonElement readEl, CancellationToken token = default)
+    {
+        await InitializeAsync(token);
+        var cur = Appearance;
+        string mode = TryGetString(readEl, "mode", out var m) && m is "cover" or "slide" or "none" or "scroll" ? m : cur.Mode;
+        double fontSize = TryGetDouble(readEl, "fontSize", out double fs) && NovelAppearance.ValidSize(fs) ? fs : cur.FontSize;
+        bool bold = TryGetBool(readEl, "bold", out bool b) ? b : cur.Bold;
+        string family = TryGetString(readEl, "fontFamily", out var ff) && NovelAppearance.ValidFamily(ff) ? ff : cur.FontFamily;
+        double lineSpacing = TryGetDouble(readEl, "lineSpacing", out double ls) && NovelAppearance.ValidLineHeight(fontSize, ls)
+            ? ls
+            : NovelAppearance.ValidLineHeight(fontSize, cur.LineHeight) ? cur.LineHeight : Math.Round(fontSize * 0.6, 1);
+        double paraSpacing = TryGetDouble(readEl, "paragraphSpacing", out double ps) && ps >= 0 ? ps : cur.ParagraphSpacing;
+        double margin = TryGetDouble(readEl, "margin", out double mg) && mg >= 0 && double.IsFinite(mg * 2) ? mg : cur.Margin;
+        double width = TryGetDouble(readEl, "contentWidth", out double cw) && cw > 0 ? cw : cur.ContentWidth;
+        string conv = TryGetString(readEl, "conversion", out var cv) && cv is "none" or "simplified" or "traditional" ? cv : cur.Conversion;
+        int theme = TryGetInt32(readEl, "theme", out int th) && th >= 0 && th < NovelAppearance.Themes.Length ? th : cur.Theme;
+        string fg = TryGetString(readEl, "foreground", out var fgStr) && NovelAppearance.TryParseColor(fgStr, out _, out _, out _, out _) ? fgStr : cur.Foreground;
+        string bg = TryGetString(readEl, "background", out var bgStr) && NovelAppearance.TryParseColor(bgStr, out _, out _, out _, out _) ? bgStr : cur.Background;
+        byte[]? bgImg = cur.BackgroundImage;
+        if (readEl.TryGetProperty("backgroundImage", out var image))
+        {
+            if (image.ValueKind == JsonValueKind.Null) bgImg = null;
+            else if (image.ValueKind == JsonValueKind.String)
+            {
+                string encoded = image.GetString()!;
+                var buffer = new byte[encoded.Length];
+                if (Convert.TryFromBase64String(encoded, buffer, out int count)) bgImg = buffer[..count];
+            }
+        }
+        double autoSpeed = TryGetDouble(readEl, "autoSpeed", out double spd) && spd is >= 1 and <= 10 ? spd : cur.AutoSpeed;
+
+        var next = new NovelAppearance
+        {
+            Mode = mode,
+            FontSize = fontSize,
+            Bold = bold,
+            FontFamily = family,
+            LineHeight = lineSpacing,
+            ParagraphSpacing = paraSpacing,
+            Margin = margin,
+            ContentWidth = width,
+            Conversion = conv,
+            Theme = theme,
+            Foreground = fg,
+            Background = bg,
+            BackgroundImage = bgImg,
+            AutoSpeed = autoSpeed
+        };
+        await SaveAppearanceAsync(next, token);
+    }
+    public async Task ImportRulesTransferJsonAsync(JsonElement rulesEl, CancellationToken token = default)
+    {
+        await InitializeAsync(token);
+        var seenIds = new HashSet<string>(StringComparer.Ordinal);
+        var list = new List<NovelRule>();
+        int idx = 0;
+        foreach (var item in rulesEl.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object) continue;
+            if (!TryGetString(item, "pattern", out var pattern) || string.IsNullOrEmpty(pattern)) continue;
+            string id = TryGetString(item, "id", out var rid) && !string.IsNullOrWhiteSpace(rid) && !seenIds.Contains(rid)
+                ? rid : Guid.NewGuid().ToString("N");
+            seenIds.Add(id);
+            string name = TryGetString(item, "name", out var rname) ? rname : "";
+            string grp = TryGetString(item, "group", out var rgrp) ? rgrp : "";
+            string rep = TryGetString(item, "replacement", out var rrep) ? rrep : "";
+            bool isRegex = !TryGetBool(item, "isRegex", out bool br) || br;
+            bool enabled = !TryGetBool(item, "isEnabled", out bool ben) || ben;
+            bool sTitle = TryGetBool(item, "scopeTitle", out bool bst) && bst;
+            bool sContent = !TryGetBool(item, "scopeContent", out bool bsc) || bsc;
+            string scope = TryGetString(item, "scope", out var rsc) ? rsc : "";
+            string exScope = TryGetString(item, "excludeScope", out var rex) ? rex : "";
+            long order = TryGetInt64(item, "order", out long ord) ? ord : idx;
+            int timeout = TryGetInt32(item, "timeoutMillisecond", out int tm) && tm > 0 ? tm : 3000;
+            list.Add(new NovelRule
+            {
+                Id = id,
+                Name = name,
+                Group = grp,
+                Pattern = pattern,
+                Replacement = rep,
+                IsRegex = isRegex,
+                Enabled = enabled,
+                ScopeTitle = sTitle,
+                ScopeContent = sContent,
+                Scope = scope,
+                ExcludeScope = exScope,
+                Order = order,
+                TimeoutMillisecond = timeout
+            });
+            idx++;
+        }
+        await SaveRulesAsync(list, token);
+    }
+
 }

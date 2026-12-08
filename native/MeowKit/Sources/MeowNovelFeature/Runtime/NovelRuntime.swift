@@ -1,4 +1,5 @@
 import Foundation
+import MeowJSON
 import MeowRuntime
 
 /// Borrows the App HTTP client. This owner drains its accepted operations,
@@ -205,15 +206,22 @@ public struct NovelSourceClient: Sendable {
         } catch { throw NovelError.imageReleaseFailed }
         return try result.get()
     }
-    public func exportCookies() async -> RuntimeValue {
-        do {
-            let value = try await runtime.call("library.exportCookies", .object([:]))
-            if case .array = value["items"] { return value["items"] }
-        } catch {}
-        return .array([])
+    public func exportCookies() async throws -> RuntimeValue {
+        let value = try await runtime.call("library.exportCookies", .object([:]))
+        guard case .array = value["items"] else { throw NovelError.invalidResponse }
+        return value["items"]
     }
-    public func replaceCookies(_ items: RuntimeValue) async {
-        guard case .array = items else { return }
-        _ = try? await runtime.call("library.replaceCookies", .object(["items": items]))
+    public func replaceCookies(_ items: RuntimeValue) async throws {
+        guard case .array = items else { throw NovelError.invalidInput("Cookie 数据无效") }
+        _ = try await runtime.call("library.replaceCookies", .object(["items": items]))
+    }
+}
+
+extension NovelSourceClient {
+    public func exportCookiesTransferFields() async throws -> Any {
+        try JSONObject.decodeValue(RuntimeJSON.encode(try await exportCookies()))
+    }
+    public func importCookiesTransferFields(_ items: [Any]) async throws {
+        try await replaceCookies(RuntimeJSON.decode(JSONObject.encode(items)))
     }
 }

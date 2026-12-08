@@ -4,7 +4,7 @@ using MeowFilm.Capabilities.Platforms;
 
 namespace MeowFilm.Capabilities.Search;
 
-/// <summary>Semantic search flights and five-minute page cache. Retired queries stop scheduling, never cancel dispatched reads.</summary>
+/// <summary>Semantic search flights and policy-configured page cache. Retired queries stop scheduling, never cancel dispatched reads.</summary>
 public sealed partial class MusicSearchCoordinator : IAsyncDisposable
 {
     private sealed record PageKey(string Query, MusicSearchKind Kind, string Platform, int Page, int Pages, int Limit, string Signature);
@@ -17,12 +17,12 @@ public sealed partial class MusicSearchCoordinator : IAsyncDisposable
         internal string Error = "";
         internal readonly List<SearchCandidate> Items = [];
     }
-    private sealed class Query(string word, MusicSearchKind kind, string[] order, int pages, int concurrency, string signature)
+    private sealed class Query(string word, MusicSearchKind kind, string[] order, int pages, int concurrency, int cacheMinutes, string signature)
     {
         internal string Id = Guid.NewGuid().ToString("N"), Word = word, Signature = signature;
         internal MusicSearchKind Kind = kind;
         internal string[] Order = order;
-        internal int Pages = pages, Concurrency = concurrency, Round;
+        internal int Pages = pages, Concurrency = concurrency, CacheMinutes = cacheMinutes, Round;
         internal long Revision;
         internal DateTimeOffset Accessed = DateTimeOffset.UtcNow;
         internal readonly List<MusicSearchObservation> Observations = [];
@@ -47,23 +47,23 @@ public sealed partial class MusicSearchCoordinator : IAsyncDisposable
     internal event Action<MusicSearchSnapshot>? MatchingObserved;
 
     internal Task<MusicSearchSnapshot> StartAdmittedAsync(string keyword, string kindName, string[] platforms,
-        int pages, int concurrency, bool refresh, CancellationToken cancellationToken,
+        int pages, int concurrency, int cacheMinutes, bool refresh, CancellationToken cancellationToken,
         string signature = "")
     {
         cancellationToken.ThrowIfCancellationRequested();
         var kind = kindName switch { "songs" => MusicSearchKind.Songs, "playlists" => MusicSearchKind.Playlists,
             _ => throw new MusicLibraryException("INVALID_REQUEST") };
         string word = keyword.Trim();
-        MusicRules.Require(word.Length > 0 && pages > 0 && concurrency > 0);
+        MusicRules.Require(word.Length > 0 && pages > 0 && concurrency > 0 && cacheMinutes is >= 1 and <= 1440);
         lock (gate)
         {
             ObjectDisposedException.ThrowIf(closed || stopping, this);
-            foreach (var old in queries.Values.Where(query => query.Retired && query.Work.IsCompleted && query.Accessed < DateTimeOffset.UtcNow.AddMinutes(-5)).ToArray()) queries.Remove(old.Id);
+            foreach (var old in queries.Values.Where(query => query.Retired && query.Work.IsCompleted && query.Accessed.AddMinutes(query.CacheMinutes) < DateTimeOffset.UtcNow).ToArray()) queries.Remove(old.Id);
             string identity = signature + "/" + string.Join(",", platforms) + "/" + pages + "/" + concurrency;
             if (!refresh && active.TryGetValue(kind, out var current) && !current.Retired && current.Word == word && current.Signature == identity)
                 return Task.FromResult(Snapshot(current));
             foreach (var query in active.Values.Where(query => query.Word != word || query.Kind == kind)) query.Retired = true;
-            var next = new Query(word, kind, platforms, pages, concurrency, identity);
+            var next = new Query(word, kind, platforms, pages, concurrency, cacheMinutes, identity);
             queries.Add(next.Id, next); active[kind] = next;
             next.Work = RunRoundAsync(next, refresh);
             return Task.FromResult(Snapshot(next));
@@ -154,11 +154,11 @@ public sealed partial class MusicSearchCoordinator : IAsyncDisposable
         {
             if (query.Retired || stopping) return (page, null);
             if (!refresh && cache.TryGetValue(key, out var cached) && cached.Expires > DateTimeOffset.UtcNow) return (page, cached.Page);
-            if (!flights.TryGetValue(key, out task!)) flights[key] = task = FetchAsync(key, refresh, session);
+            if (!flights.TryGetValue(key, out task!)) flights[key] = task = FetchAsync(key, query.CacheMinutes, refresh, session);
         }
         return (page, await task.ConfigureAwait(false));
     }
-    private async Task<MusicSearchPage> FetchAsync(PageKey key, bool refresh, MusicPlatformSession? session)
+    private async Task<MusicSearchPage> FetchAsync(PageKey key, int cacheMinutes, bool refresh, MusicPlatformSession? session)
     {
         await Task.Yield();
         try
@@ -167,7 +167,7 @@ public sealed partial class MusicSearchCoordinator : IAsyncDisposable
             if (key.Kind == MusicSearchKind.Songs) reply = await songs.AdoptAsync(reply, MusicPlatformSongShape.Page).ConfigureAwait(false);
             var page = MusicSearchPage.Read(reply, key.Platform, key.Kind, key.Page);
             lock (gate)
-                if (!closed && (session is null || sessions.IsCurrent(session))) cache[key] = new(page, DateTimeOffset.UtcNow.AddMinutes(5));
+                if (!closed && (session is null || sessions.IsCurrent(session))) cache[key] = new(page, DateTimeOffset.UtcNow.AddMinutes(cacheMinutes));
             return page;
         }
         finally { lock (gate) flights.Remove(key); }

@@ -53,7 +53,7 @@ function normalizeHeaders(...sources) {
     if (!source || typeof source !== 'object' || Array.isArray(source)) throw failure('MEDIA_INVALID_HEADERS');
     for (const [rawName, value] of Object.entries(source)) {
       const name = rawName.toLowerCase();
-      if (typeof value !== 'string' || Object.hasOwn(result, name) && result[name] !== value) {
+      if (typeof value !== 'string') {
         throw failure('MEDIA_INVALID_HEADERS');
       }
       try {

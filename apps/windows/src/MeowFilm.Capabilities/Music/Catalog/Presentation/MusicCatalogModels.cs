@@ -5,22 +5,12 @@ using MeowFilm.Capabilities.Search;
 
 namespace MeowFilm.Capabilities;
 
-public sealed record MusicCatalogPlatform(string Key, string Name)
-{
-    public string Key { get; } = Key;
-    public string Name { get; } = Name;
-}
 public sealed record MusicCatalogTag(string Id, string Name, string Group = "", bool Selected = false)
 {
     public string Id { get; } = Id;
     public string Name { get; } = Name;
     public string Group { get; } = Group;
     public bool Selected { get; } = Selected;
-}
-public sealed record MusicCatalogTagGroup(string Id, IReadOnlyList<MusicCatalogTag> Items)
-{
-    public string Id { get; } = Id;
-    public IReadOnlyList<MusicCatalogTag> Items { get; } = Items;
 }
 public sealed record MusicCatalogChoice(string Key, string Name)
 {
@@ -234,17 +224,6 @@ public sealed class MusicCatalogCard : INotifyPropertyChanged, IEquatable<MusicC
             nameof(FirstPreviewIdentity), nameof(SecondPreviewIdentity), nameof(ThirdPreviewIdentity) })
             PropertyChanged?.Invoke(this, new(name));
     }
-    internal void RefreshPreview(Func<string, MusicSongRecord?> read, long publication = -1)
-    {
-        bool changed = false;
-        foreach (var preview in PreviewSongs)
-            if (preview.Song is { } song) changed |= song.ApplyRepository(read(song.Id), publication);
-        if (changed)
-            foreach (var name in new[] { nameof(PreviewSongs), nameof(TopPreviewSongs), nameof(PreviewTitles),
-                nameof(FirstPreviewCover), nameof(SecondPreviewCover), nameof(ThirdPreviewCover),
-                nameof(FirstPreviewIdentity), nameof(SecondPreviewIdentity), nameof(ThirdPreviewIdentity) })
-                PropertyChanged?.Invoke(this, new(name));
-    }
     public bool HasPreview => PreviewSongs.Count > 0;
     public bool HasCalendarDay => DayOfMonth.HasValue;
     public bool IsPreviewEntry => Presentation == MusicCatalogEntryPresentation.Preview;
@@ -370,9 +349,6 @@ public sealed record MusicCatalogSection(string Title, IReadOnlyList<MusicCatalo
             PropertyChanged?.Invoke(this, new(name));
     }
     public double HorizontalOffset { get; set; }
-    internal static IEnumerable<MusicCatalogCard> RepositoryCards(IEnumerable<MusicCatalogSection> sections) =>
-        sections.SelectMany(section => section.Items.Concat(section.Action is { } action ? [action] : [])
-            .Concat(section.Tabs?.SelectMany(tab => tab.Items) ?? []));
     public MusicCatalogSectionPresentation Presentation => Layout switch
     {
         "feature-rail" => MusicCatalogSectionPresentation.Entries,
@@ -539,21 +515,6 @@ public static class MusicCatalogDto
     private static MusicRankPreview[] Preview(JsonElement item) => Rows(Field(item, "preview")).Take(3)
         .Select(row => new MusicRankPreview(Text(row, "title"), Text(row, "artist"), Text(row, "cover"),
             Number(row, "rank") ?? 0, Number(row, "lastRank"), Song(Field(row, "song")))).ToArray();
-    public static string CursorKey(JsonElement? value)
-    {
-        if (value is null) return "";
-        // Progress cursor, not opaque scope/order fields that may change while stalled.
-        foreach (var key in new[] { "cursor", "offset", "page", "before" })
-            if (value.Value.ValueKind == JsonValueKind.Object && value.Value.TryGetProperty(key, out var cursor)) return key + ":" + cursor.ToString();
-        return Canonical(value.Value);
-    }
-    private static string Canonical(JsonElement v) => v.ValueKind switch
-    {
-        JsonValueKind.Object => "{" + string.Join(",", v.EnumerateObject().OrderBy(p => p.Name, StringComparer.Ordinal)
-            .Select(p => JsonSerializer.Serialize(p.Name) + ":" + Canonical(p.Value))) + "}",
-        JsonValueKind.Array => "[" + string.Join(",", v.EnumerateArray().Select(Canonical)) + "]",
-        _ => v.GetRawText()
-    };
     public static string ErrorText(string code) => code switch
     {
         "AUTH_REQUIRED" or "AUTH_EXPIRED" => "当前内容需要平台登录",

@@ -6,11 +6,15 @@ namespace MeowFilm.Capabilities;
 
 /// <summary>Owns candidate observations and the progressive stream, independently of pause and view lifetime.</summary>
 internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySettingsResult policy,
-    MusicAudioCandidate[][] tiers, Func<Task<MusicSourceSession>>? complete = null) : IAsyncDisposable
+    MusicTierCandidates[] tiers, Func<Task<(MusicSongRecord Song, MusicTierCandidates[] Tiers)>>? discoverMissing = null,
+    Func<Task<MusicSourceSession>>? complete = null) : IAsyncDisposable
 {
     private MusicSourceSession? completed;
     private Task<MusicSourceSession>? completion;
-    internal MusicSongRecord Song { get; } = song;
+    internal MusicSongRecord Song { get; private set; } = song;
+    private MusicTierCandidates[] activeTiers = tiers;
+    private Task<(MusicSongRecord Song, MusicTierCandidates[] Tiers)>? discoveryFlight;
+    private readonly object discoveryGate = new();
     internal MusicQualitySettingsResult Policy { get; } = policy;
     internal readonly ConcurrentDictionary<string, ResolvedMusic> Resolved = new(StringComparer.Ordinal);
     internal readonly ConcurrentDictionary<string, string> Failures = new(StringComparer.Ordinal);
@@ -36,7 +40,7 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
     }
     internal async Task<ResolvedMusic> ResolveAsync(string? selectedKey = null, bool collect = false)
     {
-        foreach (var tier in tiers)
+        async Task<ResolvedMusic?> ProbeCandidates(MusicAudioCandidate[] tier)
         {
             var candidates = tier.Where(item => !rejected.ContainsKey(item.Key) &&
                 (selectedKey is null || selectedKey == item.Key)).ToArray();
@@ -76,6 +80,22 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
             await completed;
             if (!collect && first.Task.IsCompletedSuccessfully) return await first.Task;
             if (retired) throw new OperationCanceledException();
+            return null;
+        }
+        for (int tierIndex = 0; tierIndex < activeTiers.Length; tierIndex++)
+        {
+            if (await ProbeCandidates(activeTiers[tierIndex].Cached) is { } cached) return cached;
+            if (await ProbeCandidates(activeTiers[tierIndex].Live) is { } live) return live;
+            if (discoverMissing is not null)
+            {
+                lock (discoveryGate)
+                {
+                    discoveryFlight ??= discoverMissing();
+                }
+                var discovered = await discoveryFlight;
+                Song = discovered.Song; activeTiers = discovered.Tiers;
+                if (await ProbeCandidates(activeTiers[tierIndex].Live.Where(candidate => !flights.ContainsKey(candidate.Key)).ToArray()) is { } added) return added;
+            }
         }
         if (collect && Resolved.Values.FirstOrDefault(item => !rejected.ContainsKey(item.Candidate.Key)) is { } available) return available;
         if (!retired && complete is not null)
@@ -97,6 +117,7 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
     internal Task DrainProbesAsync() => Task.WhenAll(probes.Keys);
     internal async Task DrainAsync()
     {
+        if (discoveryFlight is not null) await discoveryFlight;
         await DrainProbesAsync();
         await Task.WhenAll(streams.Keys);
         if (completion is not null)

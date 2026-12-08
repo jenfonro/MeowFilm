@@ -49,20 +49,6 @@ public sealed partial class MusicCollectionService
             return ApplyNetworkPlaylistMutation(doc, library, references, existingIndex, before, selected, added, platform);
         }, cancellationToken);
 
-    public Task<MusicNetworkPlaylistMutationResult> RemoveNetworkPlaylistAsync(string id, long ifRevision, CancellationToken cancellationToken = default) =>
-        MutateNetworkPlaylistAsync(doc =>
-        {
-            MusicRules.Require(id.Length > 0);
-            var library = LibraryState(doc);
-            var references = library.NetworkPlaylists.ToList();
-            int existingIndex = references.FindIndex(r => r.PlaylistId == id);
-            if (existingIndex < 0) throw new MusicLibraryException("COLLECTION_NOT_FOUND");
-            var before = references[existingIndex];
-            MusicRules.Require(before.Revision == ifRevision, "REVISION_CONFLICT");
-            var selected = before with { Present = false };
-            return ApplyNetworkPlaylistMutation(doc, library, references, existingIndex, before, selected, false, before.Platform);
-        }, cancellationToken);
-
     private static ((MusicNetworkPlaylistRecord Selected, bool Synchronize) Result, bool Mutate) ApplyNetworkPlaylistMutation(
         DatabaseSession doc,
         MusicLibraryAreaRecord library,

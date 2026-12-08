@@ -36,19 +36,12 @@ await runtime.close();
 
 | operation | 请求 | 成功 value |
 | --- | --- | --- |
-| `providers` | `{}` | `{providers:[{provider,credentialFields,list,login,refresh}]}` |
-| `settings.get` | `{}` | `{accounts:[账号状态或{provider,errorCode:"CORRUPT_STORAGE"}]}` |
-| `settings.set` | `{provider,credentials:{...}}` | 对应账号状态 |
-| `settings.clear` | `{provider}` | 新 revision 的空账号状态 |
 | `refresh` | `{provider}` | `{refreshed:true,account:账号状态或单项错误}` |
 
-每个 provider 只有一份当前账号。`settings.set` **整份替换**该账号配置，不是合并；clear 删除凭据但保留递增 revision。`configured/fields` 只说明哪些字段非空，不证明账号有效或具备会员资格。普通配置读取、刷新及登录结果不回传原始秘密；不存在“读取 Cookie”接口。不同 provider 不互相读写凭据，也不接受另一 provider 的文件引用。
 
-普通操作忽略未消费参数，不按字段白名单拒绝请求。`settings.set` 只提取所选 provider 定义的凭据字段，其他字段不会进入持久配置、认证或网络；已定义的字段仍按实际凭据类型及 HTTP 头要求处理。只含未知凭据字段的请求投影为空配置，仍遵循整份替换语义。顶层附加的 `method/url/headers` 等不能改变实际操作或目标，clear 也不会消费附带的 credentials。
 
 账号按 SQLite provider 关系读取，不预检其他账号或当前动作未使用的凭据。provider 只能取得自己声明的字段，并在实际读取该字段时检查类型及头值约束；例如天翼使用健康 Cookie 列分享时，不预检未用的密码。持久凭据中的未知字段不参与 configured/fields，也不会成为 HTTP 头或取得认证权限。选定账号的 revision 必须有效，不能给坏记录补造身份。
 
-健康账号状态仍为 `{provider,revision,configured,fields,status}`。`settings.get` 为每个已知 provider 返回一项；无法投影的账号返回 `{provider,errorCode:"CORRUPT_STORAGE"}`，不附造 revision、fields 或 signedOut，不回填此前成功状态。一个坏账号不会阻断其他账号的读取、请求或变更；它的原始记录继续保留。未知 provider 不注册能力或授予权限。存储读取失败使配置读取与依赖配置的操作失败，不将其报告为空配置。独立数据库中新账号行依当前 schema 初始化；schema 损坏或 revision/凭据关系不符合约束时明确失败，不将错误伪装成空配置。
 
 可投影账号状态中的 `status` 为 `signedIn/expired/signedOut`。无凭据为 `signedOut`；已有凭据且本进程未收到明确账号认证失败时为 `signedIn`，不是永久有效性保证。`refresh` 成功后为 `signedIn`，明确账号认证失败后为 `expired`；网络、超时、上游格式等错误不改变此前状态，也不删除凭据。刷新只证明实际使用的凭据路径；未用字段仍损坏时，刷新可以成功，但 account 仍返回上述显式单项错误，不把坏材料投影成健康配置。此观察状态不另建持久库，配置读取本身不执行在线验证；原生离线配置投影与显式验证见[设置页](#设置页)。分享密码错误不作为账号失效依据。
 
@@ -62,9 +55,8 @@ aggregate 装配还将该 owner 的账号变更连接到 Cat 管理同步：保�
 
 ### 共享账号读取与变更
 
-`createPanService`／`createPanRuntimeModule` 接收 `dataRoot`、`openDatabase` 和 `configurationOwner: 'native' | 'runtime'`，通过 `PanStore` 直接访问 `pan_accounts`。App 使用 native 所有权，HTTP `settings.set/clear` 返回 `PERMISSION_DENIED`；扫码及刷新仍由运行器执行，并以单行 CAS 和 owner revision 同事务写回，详见[共享存储](../common/settings-storage.md#owner-与并发写入)。
+`createPanService`／`createPanRuntimeModule` 通过 `PanStore` 直接访问 `pan_accounts`。清除或替换手动凭据由原生 SQLite 与 `/v1/settings/changed` 所有；扫码及刷新仍由运行器执行，并以单行 CAS 和 owner revision 同事务写回，详见[共享存储](../common/settings-storage.md#owner-与并发写入)。
 
-`settingsChanged(change)` 根据可选 `providers` 仅读取目标账号，缺省时在块内比较差异；只有实际变化的账号触发关联更新。内存账号与 credentials 为不可变快照，同一账号的 Cookie 轮换保持 account revision，真实换号／清除撤销旧权限并排空操作。`ctx.updateCredentials` 在串行变更队列内基于最新凭据计算补丁，避免并发 Cookie 回写覆盖。CAS 冲突只重读目标 provider 后报告 `STALE_ACCOUNT`，不重试覆盖；confirmed／refreshed 只能在持久化成功后发布。
 
 ## 分享与播放
 
@@ -93,7 +85,6 @@ aggregate 装配还将该 owner 的账号变更连接到 Cat 管理同步：保�
 
 - `login.start({provider})` → `{sessionId,provider,status:"pending",challenge:{type:"url"|"image",url},expiresAt}`。`url` 类型供调用方编码二维码；百度 `image` 类型由运行器使用该登录会话获取上游二维码图片，以 `data:image/...;base64,...` 交付，不要求客户端补带运行器的会话 Cookie，不是网页自动化。
 - `login.poll({sessionId})` → `{sessionId,provider?,status:"pending"|"scanned"|"confirmed"|"expired"|"cancelled",account?}`。confirmed 只在凭据真实取得且原子持久化成功后发布，并发 poll 共用同一在途交换，不重复提交账号。
-- `login.cancel({sessionId})` 取消未完成会话；已确认的账号不会因此被清除。需要清除账号应使用 `settings.clear`。
 - 同 provider 新建登录会撤销旧挑战；换号、关闭与上游有效期结束均清理临时 Cookie／令牌和计时器。未知或已清除的过期 session 报 `LOGIN_EXPIRED`。
 - 运行器不后台轮询、不引入 qrencode／浏览器／脚本引擎；客户端登录浮层可见时驱动轮询，离开、关闭或切换方式时取消会话，包括清理迟到的 `login.start` 回执。已经 confirmed 的账号不因关闭浮层退出登录。
 
@@ -116,7 +107,7 @@ Windows 的 `PanAccounts(IRuntimeClient runtime, IStorageDatabase store, OwnerDi
 
 iOS 的 `PanAccountService(settingsRepository:connection:)` 直接读取原生配置；`providers/accounts/replace/clear` 不请求运行器，页面进入不自动 refresh。`PanLoginViewController` 复用 `MeowUI/Settings` 的 `SettingsBadgeView`、`SettingsActionButton` 与公共输入组件。手动保存及退出在原生事务完成后结算，不等待验证或旧在线工作排空；扫码、显式刷新仍请求运行器，离线真实失败。关闭浮层不清除已保存账号，手动保存完成不冒充扫码 confirmed。文件保护与状态接线见[iOS 设置](../ios/film-settings.md#网盘账号)。
 
-未采用原生存储的消费者继续使用 `providers/settings.get` 与 `settings.set/clear`，不能把 Node HTTP 写入当作本地同步事务。页面及单行操作都须隔离迟到结果，已经接纳的持久化按真实回执结算；在线登录关闭、离页及后台取消轮询，但已 confirmed 的账号不因关闭浮层退出。端侧接线分别见平台文档。
+未采用原生存储的消费者继续使用 内部 `pan.port` 的 `settings.get`、`list`、`play`，不能把 Node HTTP 写入当作本地同步事务。页面及单行操作都须隔离迟到结果，已经接纳的持久化按真实回执结算；在线登录关闭、离页及后台取消轮询，但已 confirmed 的账号不因关闭浮层退出。端侧接线分别见平台文档。
 
 百度未扫码时 `/channel/unicast` 可能等待超过 30 秒才返回 pending；该请求的上游预算为 40 秒，并取二维码 session 剩余有效期的较小值，仍受调用方取消控制。其他二维码请求保持 30 秒。调用百度 `pan.login.poll` 时使用现有单次调用 deadline 选项留出 45 秒：
 

@@ -124,7 +124,6 @@ export function* proxyPlaylistLines(text, rewrite) {
 }
 
 function manifestError(error) {
-  if (error?.code === 'MEDIA_MANIFEST_LIMIT') return fault('RESOURCE_LIMIT');
   if (['MEDIA_MANIFEST_UNSUPPORTED', 'MEDIA_DRM_UNSUPPORTED'].includes(error?.code)) return fault('UNSUPPORTED_PROTOCOL');
   if (error?.code === 'MEDIA_MANIFEST_INVALID') return fault('INVALID_RESPONSE');
   return error;

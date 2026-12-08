@@ -1,5 +1,4 @@
 import { requireValue, fault } from '../errors.js';
-import { isLoopbackHost } from '../network-boundary.js';
 import { ResourceScope } from '../scope.js';
 import { randomBytes } from 'node:crypto';
 import { afterCloseDispatch } from '../resource-close.js';

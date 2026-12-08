@@ -9,8 +9,7 @@ public struct PageTheme: Equatable, Sendable {
     public static let scrim = PageColor(rgb: 0x000000, alpha: 82)
     public let palette: PagePalette
     public let dark: Bool
-    public let top, bottom, mid, ink, muted, accent, surface, border, chip, headerDark: PageColor
-    public var headerMuted: PageColor { ink.mixed(with: top, ratio: 0.2) }
+    public let top, bottom, mid, ink, muted, accent, surface, border, chip: PageColor
     public var onAccent: PageColor { .init(rgb: dark ? 0x191724 : 0xffffff) }
     public var control: PageColor { .init(rgb: 0xffffff, alpha: dark ? 14 : 102) }
     public var buttonSurface: PageColor { .init(rgb: 0xffffff, alpha: dark ? 15 : 117) }
@@ -31,7 +30,6 @@ public struct PageTheme: Equatable, Sendable {
         surface = top.mixed(with: .init(rgb: 0xffffff), ratio: dark ? 0.045 : 0.89)
         border = top.mixed(with: .init(rgb: dark ? 0xffffff : 0x75737d), ratio: dark ? 0.17 : 0.15)
         chip = dark ? top.mixed(with: .init(rgb: 0xffffff), ratio: 0.04) : top.mixed(with: bottom, ratio: 0.48)
-        headerDark = .hsl(palette.hue, saturation: min(28, palette.darkSaturation * 1.12), lightness: 27)
     }
 
     /// app-colors.js replaces the CSS bootstrap's 32%/56% three-stop gradient.

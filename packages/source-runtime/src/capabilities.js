@@ -21,8 +21,6 @@ const names = new Set([
   'crypto.aes',
   'crypto.random',
   'web.interact',
-  'virtual.register',
-  'virtual.unregister',
 ]);
 const base64Alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 const textEncoder = new TextEncoder();
@@ -106,7 +104,6 @@ function normalizeInput(name, input) {
         iv: input.iv ?? new Uint8Array(),
         data: input.data,
       };
-    case 'virtual.register':
       return {
         version: hostApiVersion,
         profile: input.profile,

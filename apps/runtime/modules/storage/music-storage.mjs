@@ -185,7 +185,7 @@ export function createMusicStorage(dataRoot, openDatabase) {
         changes.push(...nodeInserts('music_script_kv_nodes', ['installation_id', 'site_id', 'entry_key'], scope, encodeValueNodes(input.value, { numbers })));
       }
       check();
-      await database.transaction(changes, { signal: input.signal });
+      await database.transaction(changes);
       return null;
     });
     const observed = work.catch(() => {});

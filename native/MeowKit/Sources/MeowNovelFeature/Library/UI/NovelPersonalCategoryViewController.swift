@@ -67,8 +67,10 @@ public final class NovelPersonalCategoryViewController: PosterCategoryViewContro
     public override func didRequestRefresh() {
         let feature = self.feature
         runPageTask(key: "novel.category.reload") { [weak self] in
-            try? await feature.reloadLocal()
-            self?.render()
+            do {
+                try await feature.reloadLocal()
+                self?.render()
+            } catch { self?.enqueueError(error.localizedDescription) }
         }
     }
 

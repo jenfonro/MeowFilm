@@ -138,16 +138,6 @@ internal sealed class MusicSourceCache(IStorageDatabase database)
             source.Duration, source.Img, source.QualityKnown,
             source.ArtistNames, source.WireExtras);
 
-    internal static MusicSongSourceRecord ToSongSourceRecord(PlaybackRecordingSnapshot rec) =>
-        new(
-            rec.SourceKey ?? "",
-            rec.Platform ?? "",
-            rec.InfoSource ?? rec.Platform ?? "",
-            rec.SongMid, rec.Mid, rec.NativeId, rec.Hash,
-            rec.Name, rec.Singer, rec.AlbumName,
-            rec.Duration, rec.Img, rec.QualityKnown,
-            rec.ArtistNames, rec.WireExtras);
-
     private static int EstimateEntryBytes(PlaybackSourceEntry entry)
     {
         static int Str(string? s) => s is null ? 0 : Encoding.UTF8.GetByteCount(s);

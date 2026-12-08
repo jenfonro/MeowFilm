@@ -45,7 +45,7 @@ export function createCatScriptModule({ dataRoot, openDatabase, configurationOwn
     methods['cat.script.' + name] = (input = {}, context = {}) => {
       const task = (async () => {
         const startedAt = debug ? performance.now() : 0;
-        const cat = ['install', 'import', 'update', 'restart', 'enable', 'uninstall', 'status'].includes(name)
+        const cat = ['install', 'update', 'restart', 'uninstall', 'status'].includes(name)
           ? 'runtime-node' : 'film-catalog';
         const sub = `cat.${name}`;
         debug?.emit({ level: 'debug', cat, sub, event: 'cat.call.start', data: { name, input } });
@@ -57,7 +57,7 @@ export function createCatScriptModule({ dataRoot, openDatabase, configurationOwn
           if (context.signal?.aborted) throw new ScriptHostError('CANCELLED');
           const captured = Object.fromEntries(parameters.filter(key => Object.hasOwn(input, key))
             .map(key => [key, input[key]]));
-          const signal = context.signal ? AbortSignal.any([context.signal, lifetime.signal]) : lifetime.signal;
+          const signal = lifetime.signal;
           if (signal.aborted) throw new ScriptHostError('CANCELLED');
           const value = await body(captured, signal, context);
           if (signal.aborted) throw new ScriptHostError('CANCELLED');
@@ -120,16 +120,8 @@ export function createCatScriptModule({ dataRoot, openDatabase, configurationOwn
         return result;
       } catch (error) { sources.finish(uploaded); throw error; }
     });
-  method('import', ['installationId', 'name', 'sourceUrl', 'enabled'], (input, signal) => {
-      identifier(input.installationId); name(input.name); sourceURL(input.sourceUrl);
-      requireValue(input.enabled === undefined || typeof input.enabled === 'boolean');
-      return runtime.import(input, { signal });
-    });
-  method('edit', ['installationId', 'name', 'sourceUrl'], (input, signal) => {
-    identifier(input.installationId); name(input.name);
-    if (input.sourceUrl !== undefined) sourceURL(input.sourceUrl);
-    return runtime.edit(input, { signal });
-  });
+
+
   method('update', native ? ['installationId'] : ['installationId', 'sourceRevision'], async (input, signal) => {
     identifier(input.installationId);
     if (native) {
@@ -157,11 +149,7 @@ export function createCatScriptModule({ dataRoot, openDatabase, configurationOwn
   });
   // CatRuntime owns the installation transaction and its pre-queue stop.
   // An extra module tail would hide that stop behind the blocked initializer.
-  method('enable', ['installationId', 'enabled'], (input, signal) => {
-    identifier(input.installationId);
-    requireValue(typeof input.enabled === 'boolean');
-    return runtime.setEnabled(input.installationId, input.enabled, { signal });
-  });
+
   method('uninstall', ['installationId'], async (input, signal) => {
     identifier(input.installationId);
     try { return await runtime.uninstall(input.installationId, { signal }); }
@@ -170,7 +158,7 @@ export function createCatScriptModule({ dataRoot, openDatabase, configurationOwn
   method('invoke', ['installationId', 'generation', 'siteId', 'operation', 'payload'], (input, signal, context) => {
       identifier(input.installationId); identifier(input.operation);
       requireValue(typeof input.siteId === 'string' && input.siteId.length > 0 &&
-        input.siteId.length <= 1024 && !/[\u0000-\u001f\u007f]/.test(input.siteId));
+        !/[\u0000-\u001f\u007f]/.test(input.siteId));
       if (input.generation !== undefined) integer(input.generation);
       requireValue(input.payload === undefined || object(input.payload));
       return runtime.invoke({ ...input, payload: input.payload ?? {} }, { signal });
@@ -179,7 +167,7 @@ export function createCatScriptModule({ dataRoot, openDatabase, configurationOwn
     identifier(input.installationId);
     if (input.generation !== undefined) integer(input.generation);
     requireValue(typeof input.siteId === 'string' && input.siteId.length > 0 &&
-      input.siteId.length <= 1024 && !/[\u0000-\u001f\u007f]/.test(input.siteId));
+      !/[\u0000-\u001f\u007f]/.test(input.siteId));
     requireValue(input.siteApi === undefined ||
       typeof input.siteApi === 'string' && !/[\u0000-\u001f\u007f]/.test(input.siteApi));
     requireValue(Array.isArray(input.actions) &&
@@ -198,17 +186,8 @@ export function createCatScriptModule({ dataRoot, openDatabase, configurationOwn
       debug,
     });
   });
-  method('management.describe', ['installationId', 'generation'], (input, signal) => {
-    identifier(input.installationId);
-    if (input.generation !== undefined) integer(input.generation);
-    return runtime.management(input.installationId, input.generation, { signal });
-  });
-  method('management.sync', ['installationId', 'generation', 'provider', 'credentials'], (input, signal) => {
-      identifier(input.installationId); identifier(input.provider);
-      if (input.generation !== undefined) integer(input.generation);
-      return runtime.sync(input.installationId, input.generation,
-        { provider: input.provider, credentials: input.credentials }, { signal });
-    });
+
+
   async function upload(input, bytes, { signal } = {}) {
     try {
       if (closed) throw new ScriptHostError('HOST_CLOSED');

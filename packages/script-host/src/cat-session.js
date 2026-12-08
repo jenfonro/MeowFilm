@@ -111,7 +111,7 @@ export class CatSession {
       requireValue(Array.isArray(sites) && sites.length > 0, 'SCRIPT_PROTOCOL_ERROR');
       for (const site of sites) {
         requireValue(site && typeof site.key === 'string' && site.key.length > 0 &&
-          site.key.length <= 1024 && !this.sites.has(site.key), 'SCRIPT_PROTOCOL_ERROR');
+!this.sites.has(site.key), 'SCRIPT_PROTOCOL_ERROR');
         requireValue(typeof site.api === 'string', 'SCRIPT_PROTOCOL_ERROR');
         let target;
         try { target = new URL(site.api, configOrigin); }

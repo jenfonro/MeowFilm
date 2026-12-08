@@ -1,7 +1,7 @@
 import { constants, publicEncrypt } from 'node:crypto';
 import { PanError, requireValue } from '../errors.js';
 import { CookieJar } from '@meowfilm/runtime-bridge/cookies';
-import { VIDEO_FILE_PATTERN as video, active, requireRecord as record, httpAddress as url, joinPath, fileSize, requestJSON, requestText, followRedirects, delay, videoMetadata } from './shared.js';
+import { VIDEO_FILE_PATTERN as video, active, requireRecord as record, httpAddress as url, joinPath, fileSize, followRedirects, videoMetadata } from './shared.js';
 import { parseJSON, text } from '../values.js';
 
 const cloud = 'https://cloud.189.cn';

@@ -491,7 +491,6 @@ sealed partial class MusicDesktopLyricsWindow : Window
         await Task.Yield();
         try { await save; } finally { closeReady = true; if (!closed) Close(); }
     }
-    internal void CloseForShutdown() { closeReady = true; Close(); }
 }
 
 // The desktop-lyrics window is intentionally transparent; all controls still

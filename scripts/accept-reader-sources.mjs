@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
 import {
   lstat, readFile, readdir, realpath,
 } from 'node:fs/promises';
@@ -7,20 +8,16 @@ import {
 } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
-  createReportWriter, loadAcceptanceHttp, preparePayloadRuntime, probeMedia,
+  createReportWriter, loadAcceptanceHttp, preparePayloadRuntime,
 } from './accept-common.mjs';
 import { inside } from './shared/build-utils.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const defaultOutput = join(root, 'tmp/test-results/script-sources/acceptance.json');
-const protocols = new Set(['auto', 'legado', 'qysg', 'cat']);
+const protocols = new Set(['auto', 'legado', 'qysg']);
 const sourceOrder = [
   'search', 'exploreKinds', 'explore', 'bookInfo', 'toc',
   'content', 'loginStatus', 'login', 'image',
-];
-const catOrder = [
-  'init', 'home', 'homeVideo', 'category', 'search',
-  'detail', 'play', 'proxy', 'action', 'destroy',
 ];
 
 function parseArguments(argv) {
@@ -30,11 +27,6 @@ function parseArguments(argv) {
     if (argument === '--live') {
       if (result.live) throw new Error('CLI_USAGE');
       result.live = true;
-      continue;
-    }
-    if (argument === '--probe-media') {
-      if (result.probeMedia) throw new Error('CLI_USAGE');
-      result.probeMedia = true;
       continue;
     }
     if (!['--kind', '--scripts', '--records', '--payload', '--output', '--protocol'].includes(argument) ||
@@ -93,7 +85,7 @@ async function sourceFiles(input) {
       const name = prefix ? `${prefix}/${entry.name}` : entry.name;
       if (entry.isSymbolicLink()) throw new Error('LINKED_SOURCE');
       if (entry.isDirectory()) await walk(path, name);
-      else if (entry.isFile() && ['.js', '.json', '.html', '.htm'].includes(extname(entry.name).toLowerCase())) {
+      else if (entry.isFile() && ['.json', '.html', '.htm'].includes(extname(entry.name).toLowerCase())) {
         const resolved = await realpath(path);
         if (!inside(sourcePath, resolved)) throw new Error('SOURCE_ESCAPE');
         if (excludedSourcePaths.has(resolve(resolved))) continue;
@@ -185,6 +177,14 @@ const [{ createSourceRuntimeModule }, { detectSourceProtocol }] = await Promise.
 const modulePath = sourceModulePath;
 
 const runtimeDirectory = dirname(dirname(modulePath));
+const loadRuntimePackage = specifier => import(options.payload
+  ? pathToFileURL(createRequire(join(runtimeDirectory, 'package.json')).resolve(specifier)).href
+  : specifier);
+const [{ encodeValueNodes }, { nodeInserts, commitOwnerRevision }, { parseJSONText, isRawJSON, rawJSON }] = await Promise.all([
+  loadRuntimePackage('@meowfilm/storage/values'),
+  loadRuntimePackage('@meowfilm/storage/statements'),
+  loadRuntimePackage('@meowfilm/runtime-bridge/json'),
+]);
 const openHttp = await loadAcceptanceHttp(runtimeDirectory, Boolean(options.payload));
 
 const recordsPath = options.records ? await realpath(options.records) : null;
@@ -213,10 +213,6 @@ function safeDiagnostic(event = {}) {
 
 function describe(value, action) {
   if (value === null || value === undefined || value === '') return { kind: 'empty' };
-  if (action === 'play') {
-    const url = typeof value === 'string' ? value : value?.url;
-    if (typeof url === 'string' && /^(?:https?|meow-source):\/\//.test(url)) return { kind: 'url' };
-  }
   if (Array.isArray(value)) return { kind: 'array', count: value.length };
   if (typeof value === 'object') {
     const list = value.books ?? value.chapters ?? value.kinds ?? value.list ??
@@ -284,38 +280,36 @@ function updateSourceState(state, action, raw) {
   if (action === 'search' || action === 'explore') {
     const item = firstList(value, ['books', 'list', 'data'])[0];
     if (item && typeof item === 'object') {
-      if (state.protocol === 'cat') state.video = item;
-      else state.book = item;
+    state.book = item;
     }
   } else if (action === 'exploreKinds') {
     const item = firstList(value, ['kinds', 'list', 'class'])[0];
     if (item && typeof item === 'object') state.kind = item;
-  } else if (action === 'home' || action === 'homeVideo' || action === 'category') {
-    const classes = firstList(value, ['class', 'classes']);
-    const videos = firstList(value, ['list', 'data']);
-    if (classes[0] && typeof classes[0] === 'object') state.category = classes[0];
-    if (videos[0] && typeof videos[0] === 'object') state.video = videos[0];
   } else if (action === 'bookInfo') {
     if (value?.book && typeof value.book === 'object') state.book = value.book;
   } else if (action === 'toc') {
     const item = firstList(value, ['chapters', 'list'])[0];
     if (item && typeof item === 'object') state.chapter = item;
-  } else if (action === 'detail') {
-    const item = firstList(value, ['list', 'data'])[0];
-    if (item && typeof item === 'object') {
-      state.detail = item;
-      const groups = String(item.vod_play_url ?? '').split('$$$');
-      const flags = String(item.vod_play_from ?? '').split('$$$');
-      const episode = groups[0]?.split('#')[0] ?? '';
-      const separator = episode.indexOf('$');
-      if (separator >= 0 && episode.slice(separator + 1)) {
-        state.play = { flag: flags[0] ?? '', id: episode.slice(separator + 1) };
-      }
-    }
-  } else if (action === 'play' && value && typeof value === 'object') {
-    const url = String(value.url ?? value.data?.url ?? '');
-    if (url.startsWith('meow-source://')) state.virtual = url;
   }
+}
+
+function declaredActions(item, normalized) {
+  const explicitImage = !!sourceActionRecord(item, 'image');
+  if (normalized.protocol === 'qysg') {
+    return sourceOrder.filter(action => action !== 'image' || explicitImage);
+  }
+  const source = normalized.source ?? {};
+  const search = typeof source.searchUrl === 'string' && source.searchUrl.trim();
+  const explore = typeof source.exploreUrl === 'string' && source.exploreUrl.trim();
+  const actions = [];
+  if (search) actions.push('search');
+  if (explore) actions.push('exploreKinds', 'explore');
+  if (search || explore || source.ruleBookInfo) actions.push('bookInfo');
+  if (search || explore || source.ruleToc) actions.push('toc');
+  if (source.ruleContent) actions.push('content');
+  if (typeof source.loginUrl === 'string' && source.loginUrl.trim()) actions.push('loginStatus', 'login');
+  if (explicitImage) actions.push('image');
+  return actions;
 }
 
 function sourceActionRecord(item, action) {
@@ -328,34 +322,6 @@ function sourceActionRecord(item, action) {
 function sourcePayload(item, action, state) {
   const explicit = sourceActionRecord(item, action);
   if (explicit) return explicit;
-  if (item.protocol === 'cat') {
-    switch (action) {
-      case 'init':
-      case 'home':
-      case 'homeVideo':
-      case 'destroy':
-        return {};
-      case 'search':
-        return { keyword: '测试', page: 1, quick: false };
-      case 'category': {
-        const id = state.category?.type_id ?? state.category?.id;
-        return id === undefined || id === null || id === ''
-          ? null : { id: String(id), page: 1, filter: false, extend: {} };
-      }
-      case 'detail': {
-        const id = state.video?.vod_id ?? state.video?.id ?? state.video?.url;
-        return id === undefined || id === null || id === '' ? null : { id: String(id) };
-      }
-      case 'play':
-        return state.play ? { ...state.play } : null;
-      case 'proxy':
-        return state.virtual ? { url: state.virtual } : null;
-      case 'action':
-        return null;
-      default:
-        return null;
-    }
-  }
   switch (action) {
     case 'search':
       return { keyword: '测试', page: 1 };
@@ -390,7 +356,7 @@ function sourcePayload(item, action, state) {
 }
 
 function orderedActions(item, actions) {
-  const order = item.protocol === 'cat' ? catOrder : sourceOrder;
+  const order = sourceOrder;
   return [...actions].sort((left, right) => {
     const a = order.indexOf(left), b = order.indexOf(right);
     return (a < 0 ? order.length : a) - (b < 0 ? order.length : b) ||
@@ -429,27 +395,24 @@ async function accept(item, index) {
   const id = `accept-${index}-${row.contentHash.slice(0, 8)}`;
   try {
     transport = await openHttp(input => createSourceRuntimeModule({ ...input, platform: 'acceptance' }),
-      { audit, diagnostics });
+      { audit, diagnostics, target: 'windows', settingsChanged: (change, module) => module.settingsChanged(change) });
     rpc = (name, params) => transport.client.call(`source.runtime.${name}`, params);
-    const uploaded = await transport.client.upload('source', id, 1, item.bytes, { basename: item.basename });
-    if (!uploaded.ok) throw Object.assign(new Error(), { code: uploaded.code });
     const began = Date.now();
-    const load = {
-      sourceRevision: 1,
-      installationId: id,
-      revision: 1,
-      expectedRevision: 0,
-      protocol: item.protocol,
-      version: '1.0.0',
-      metadata: {},
-    };
-    const loaded = await rpc('load', load);
+    const normalizeSourceDefinition = (await import(pathToFileURL(sourceRuntimePackagePath).href)).normalizeSourceDefinition;
+    const rawText = item.bytes.toString('utf8');
+    const rawInput = extname(item.file).toLowerCase() === '.json' ? parseJSONText(rawText) : rawText;
+    const normalized = normalizeSourceDefinition(rawInput, options.protocol === 'auto' ? undefined : options.protocol);
+    const db = await transport.openDatabase(transport.dataRoot);
+    const nodes = encodeValueNodes(normalized.protocol === 'qysg'
+      ? { html: typeof normalized.source === 'string' ? normalized.source : normalized.source.html }
+      : normalized.source, { numbers: { isRawJSON, rawJSON } });
+    await db.transaction([{ sql: 'DELETE FROM novel_sources WHERE installation_id=?', params: [id] },
+      commitOwnerRevision('novel.sources', 0),
+      { sql: 'INSERT INTO novel_sources(installation_id,revision,name,source_url,source_group,sort_order,position,enabled,enabled_explore,protocol) VALUES(?,?,?,?,?,?,?,?,?,?)', params: [id, 1, id, '', '', 0, 0, 1, 1, normalized.protocol] },
+      ...nodeInserts('novel_source_definition_nodes', ['installation_id'], [id], nodes)]);
+    await transport.client.settingsChanged({ block: 'novel.sources', sections: ['sources'], sources: [id] });
     row.initializationMs = Date.now() - began;
-    if (!loaded.ok) throw Object.assign(new Error(), { code: loaded.code });
-    instance = loaded.value.instance;
-    if (instance?.state !== 'ready') {
-      throw Object.assign(new Error(), { code: instance?.error ?? 'SOURCE_FAILURE' });
-    }
+    instance = { state: 'ready', protocol: normalized.protocol, capabilities: { source: { protocol: normalized.protocol, actions: declaredActions(item, normalized) } } };
     row.initialization = 'ready';
     row.importedProtocol = instance.importedProtocol ?? instance.protocol;
     row.capabilities = Object.fromEntries(Object.entries(instance.capabilities).map(([site, value]) => [
@@ -490,13 +453,7 @@ async function accept(item, index) {
         const before = audit.length;
         const beforeDiagnostic = diagnostics.length;
         const started = Date.now();
-        const reply = await rpc('invoke', {
-          installationId: id,
-          revision: 1,
-          generation: instance.generation,
-          action: operation,
-          payload,
-        });
+        const reply = await rpc('library.invoke', { installationId: id, revision: 1, action: operation, payload });
         action.elapsedMs = Date.now() - started;
         action.network = sanitizedNetwork(audit.slice(before));
         action.diagnostics = diagnostics.slice(beforeDiagnostic).map(safeDiagnostic);
@@ -504,27 +461,30 @@ async function accept(item, index) {
           action.state = 'returned';
           action.result = describe(reply.value, operation);
           updateSourceState(state, operation, reply.value);
-          const mediaUrl = typeof reply.value === 'string' ? reply.value : reply.value?.url;
-          if (options.probeMedia && operation === 'play' && /^https?:\/\//.test(mediaUrl)) {
-            action.media = await probeMedia(reply.value);
-          }
         } else {
+          if (normalized.protocol === 'qysg' && reply.code === 'UNSUPPORTED_ACTION') {
+            capability.actions = capability.actions.filter(value => value !== operation);
+            row.capabilities.source.actions = [...capability.actions];
+            continue;
+          }
           action.code = reply.code;
           action.state = classify(reply.code, action.network, action.diagnostics);
         }
         row.actions.push(action);
+      }
+      if (!capability.actions.some(operation => !['init', 'destroy'].includes(operation))) {
+        row.code = 'NO_BUSINESS_ACTIONS';
+        row.failure = 'engine_incompatible';
       }
     }
 
     row.unload = 'cleanup_failure';
     failureAuditStart = audit.length;
     failureDiagnosticsStart = diagnostics.length;
-    const unloaded = await rpc('unload', {
-      installationId: id,
-      revision: 1,
-      generation: instance.generation,
-    });
-    row.unload = unloaded.ok ? 'complete' : 'cleanup_failure';
+    await db.transaction([{ sql: 'DELETE FROM novel_sources WHERE installation_id=?', params: [id] },
+      commitOwnerRevision('novel.sources', 1)]);
+    const unloaded = await transport.client.settingsChanged({ block: 'novel.sources', sections: ['sources'], sources: [id] });
+    row.unload = unloaded.ok && unloaded.value?.notified === true ? 'complete' : 'cleanup_failure';
     if (!unloaded.ok) row.unloadCode = unloaded.code;
   } catch (error) {
     const code = typeof error?.code === 'string' ? error.code : 'SOURCE_FAILURE';

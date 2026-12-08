@@ -41,7 +41,6 @@ export async function startRuntimeOnChannel(stream, {
   expectedSessionId,
   storageDriver,
   storageInitialize,
-  configurationOwner = 'runtime',
   timeout = 0,
   signal,
   onStage = () => {},
@@ -194,7 +193,6 @@ export async function startRuntimeOnChannel(stream, {
     assembling = assembleAppModules({
       dataRoot: configuration.dataRoot,
       openDatabase: storageHost.openDatabase,
-      configurationOwner,
       debug,
       platform,
       onStage: recordStage,

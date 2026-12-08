@@ -7,21 +7,17 @@ namespace MeowFilm.Capabilities;
 
 public partial class CatalogShelf : UserControl
 {
-    private readonly DesktopViewport viewport;
     private object? boundContext;
     public CatalogHomeSection? Section => DataContext as CatalogHomeSection;
 
     public event EventHandler<CatalogCardActivatedEventArgs>? ItemActivated;
     public event EventHandler? RetryRequested;
-    public event EventHandler? Admitted;
 
     public CatalogShelf()
     {
         InitializeComponent();
-        viewport = new DesktopViewport(this, OnViewportChanged, active: false);
         DataContextChanged += (_, _) => SyncBindings();
-        Loaded += (_, _) => { SyncBindings(); viewport.Sync(Section is not null); NotifyIfAdmitted(); };
-        Unloaded += (_, _) => { if (IsLoaded) return; viewport.Reset(active: false); };
+        Loaded += (_, _) => SyncBindings();
         Cards.SetArtworkItemKeySelector(item => ((ICatalogCardDisplay)item).Id);
         Cards.SetArtworkItemResourcesSelector(item => ((ICatalogCardDisplay)item).ArtworkResources);
     }
@@ -45,18 +41,9 @@ public partial class CatalogShelf : UserControl
         {
             boundContext = DataContext;
             Bindings.Update();
-            viewport.Reset(IsLoaded && Section is not null);
         }
-        NotifyIfAdmitted();
     }
 
-    private void OnViewportChanged() => NotifyIfAdmitted();
-
-    private void NotifyIfAdmitted()
-    {
-        if (viewport.Admitted && viewport.IsVisible && Section is not null)
-            Admitted?.Invoke(this, EventArgs.Empty);
-    }
 
     private void Card_Activated(object? sender, CatalogCardActivatedEventArgs e) =>
         ItemActivated?.Invoke(this, e);

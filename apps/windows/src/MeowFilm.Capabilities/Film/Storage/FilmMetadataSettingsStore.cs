@@ -44,10 +44,6 @@ internal static class FilmMetadataSettingsStore
     internal static Task<FilmMetadataSettings> ReadTmdbAsync(IStorageDatabase database, CancellationToken token) =>
         database.ReadAsync(db => ReadTmdb(db) ?? TmdbDefaults, token);
 
-    internal static Task<(FilmMetadataSettings? Settings, long Revision)> ReadTmdbSnapshotAsync(
-        IStorageDatabase database, CancellationToken token) =>
-        database.ReadSnapshotAsync(db => (ReadTmdb(db), db.Revision(TmdbOwner).Revision), token);
-
     internal static Task<(FilmMetadataSettings Settings, bool Changed)> UpdateTmdbAsync(
         IStorageDatabase database,
         Func<FilmMetadataSettings, FilmMetadataSettings> update,
@@ -101,10 +97,6 @@ internal static class FilmMetadataSettingsStore
 
     internal static Task<FilmDoubanSettings> ReadDoubanAsync(IStorageDatabase database, CancellationToken token) =>
         database.ReadAsync(db => ReadDouban(db) ?? DoubanDefaults, token);
-
-    internal static Task<(FilmDoubanSettings? Settings, long Revision)> ReadDoubanSnapshotAsync(
-        IStorageDatabase database, CancellationToken token) =>
-        database.ReadSnapshotAsync(db => (ReadDouban(db), db.Revision(DoubanOwner).Revision), token);
 
     internal static Task<(FilmDoubanSettings Settings, bool Changed)> UpdateDoubanAsync(
         IStorageDatabase database,

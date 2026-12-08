@@ -14,7 +14,7 @@ const csccKey = `-----BEGIN PUBLIC KEY-----
 MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDECi0Np2UR87scwrvTr72L6oO01rBbbBPriSDFPxr3Z5syug0O24QyQO8bg27+0+4kBzTBTBOZ/WWU0WryL1JSXRTXLgFVxtzIY41Pe7lPOgsfTCn5kZcvKhYKJesKnnJDNr5/abvTGf+rHG3YRwsCHcQ08/q6ifSioBszvb3QiwIDAQAB
 -----END PUBLIC KEY-----`;
 const SESSION_TTL_MS = 6 * 60 * 60 * 1000;
-const MAX_SESSIONS = 128;
+
 const xml = value => scalar(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&apos;');
 const targetID = p => input(first(p.target?.nativeId, p.recording?.id));
 
@@ -131,7 +131,6 @@ export function createFeedbackOperations() {
   const sessions = new Map();
   function pruneSessions(now) {
     for (const [id, entry] of sessions) if (entry.expiresAt <= now) sessions.delete(id);
-    while (sessions.size >= MAX_SESSIONS) sessions.delete(sessions.keys().next().value);
   }
   function register(c, state) {
     if (!c.isCurrent()) return null;

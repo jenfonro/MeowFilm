@@ -53,7 +53,6 @@ flowchart TD
 - [CatNode 脚本契约 cat.script.v2](runtime/cat-script-runtime.md)
 - [Reader 书源契约 source.runtime.v2](runtime/reader-source-runtime.md)
 - [小说书源仓库、图片与交互](runtime/source-library.md)
-- [source CatVod Spider 输入契约](runtime/cat-source-runtime.md)
 - [来源 capability ABI（共同契约唯一来源）](runtime/source-capability-abi.md)
 - [Runtime bridge](runtime/runtime-bridge.md)
 - [TMDB／豆瓣只读数据、持久设置与图片流](runtime/metadata-data.md)

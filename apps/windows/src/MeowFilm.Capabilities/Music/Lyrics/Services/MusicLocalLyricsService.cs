@@ -2,14 +2,14 @@ using MeowFilm.Platform.Storage;
 
 namespace MeowFilm.Capabilities.Library;
 
-public sealed class MusicLocalLyricsService(IStorageDatabase database)
+public sealed class MusicLocalLyricsService(IStorageDatabase database, MusicSongService songs, MusicQueueService queue)
 {
     private const string scope = "local";
     public event Action? LocalLyricsChanged;
     private Task<T> ReadAsync<T>(Func<DatabaseSession, T> read, CancellationToken token) => database.ReadSnapshotAsync(read, token);
-    private async Task<T> WriteAsync<T>(Func<DatabaseSession, (T Result, bool Mutate)> write, CancellationToken token, Action? onCommitted = null)
+    private async Task<T> WriteAsync<T>(Func<DatabaseSession, (T Result, bool Mutate)> write, CancellationToken token, Action? onCommitted = null, Action<Action>? commit = null)
     {
-        var saved = await database.WriteAsync(write, token).ConfigureAwait(false);
+        var saved = await database.WriteAsync(write, token, commit).ConfigureAwait(false);
         if (saved.Mutate) onCommitted?.Invoke();
         return saved.Result;
     }
@@ -56,25 +56,38 @@ public sealed class MusicLocalLyricsService(IStorageDatabase database)
                 : new MusicLyricLookupResult("local", selected.Lines, Available: true);
         }, cancellationToken);
 
-    public Task<bool> SaveLocalLyricsAsync(MusicSongRecord song, string text, CancellationToken cancellationToken = default) =>
-        WriteAsync(doc =>
+    public async Task<bool> SaveLocalLyricsAsync(MusicSongRecord song, string text, CancellationToken cancellationToken = default)
+    {
+        await RequireCurrentLyricSong(song.SongId, cancellationToken).ConfigureAwait(false);
+        Action rollback = static () => { };
+        return await WriteAsync(doc =>
         {
-            string key = song.SongId;
-            RequireCurrentLyricSong(doc, key);
-            MusicRules.Require(text is { Length: > 0 } && !text.Any(c => c < 32 && c is not ('\r' or '\n' or '\t')),
-                "INVALID_LYRIC_RESPONSE");
-            var lines = MusicLyricTiming.ParseLinesRecord(text, duration: song.Duration ?? 0);
-            MusicRules.Require(lines.Length > 0, "INVALID_LYRIC_RESPONSE");
-            string contentHash = MusicRules.HashText(text);
-            var existing = MusicSettingsStore.ReadLocalLyric(doc, scope, key);
-            if (existing is not null && existing.ContentHash == contentHash && LocalLyricsEqual(existing.Lines, lines))
-                return (true, false);
+            try
+            {
+                string key = song.SongId;
+                var adopted = songs.AdoptInTransaction(doc, [song], durable: true);
+                rollback = adopted.Rollback;
+                MusicRules.Require(text is { Length: > 0 } && !text.Any(c => c < 32 && c is not ('\r' or '\n' or '\t')),
+                    "INVALID_LYRIC_RESPONSE");
+                var lines = MusicLyricTiming.ParseLinesRecord(text, duration: song.Duration ?? 0);
+                MusicRules.Require(lines.Length > 0, "INVALID_LYRIC_RESPONSE");
+                string contentHash = MusicRules.HashText(text);
+                var existing = MusicSettingsStore.ReadLocalLyric(doc, scope, key);
+                if (existing is not null && existing.ContentHash == contentHash && LocalLyricsEqual(existing.Lines, lines))
+                    return (true, false);
 
-            int ordinal = existing?.Ordinal ?? NextLocalLyricOrdinal(doc);
-            var next = new MusicLocalLyricRecord(key, ordinal, contentHash, lines);
-            MusicSettingsStore.ApplyLocalLyricMutation(doc, scope, new MusicLocalLyricMutation(key, next, ordinal));
-            return (true, true);
-        }, cancellationToken, onCommitted: () => InvokeSafe(LocalLyricsChanged));
+                int ordinal = existing?.Ordinal ?? NextLocalLyricOrdinal(doc);
+                var next = new MusicLocalLyricRecord(key, ordinal, contentHash, lines);
+                MusicSettingsStore.ApplyLocalLyricMutation(doc, scope, new MusicLocalLyricMutation(key, next, ordinal));
+                return (true, true);
+            }
+            catch { rollback(); throw; }
+        }, cancellationToken, onCommitted: () => InvokeSafe(LocalLyricsChanged), commit: commit =>
+        {
+            try { commit(); }
+            catch { rollback(); throw; }
+        }).ConfigureAwait(false);
+    }
 
     public Task<bool> RemoveLocalLyricsAsync(MusicSongRecord song, CancellationToken cancellationToken = default) =>
         WriteAsync(doc =>
@@ -93,10 +106,10 @@ public sealed class MusicLocalLyricsService(IStorageDatabase database)
         return all.Count == 0 ? 0 : all.Max(r => r.Ordinal) + 1;
     }
 
-    private void RequireCurrentLyricSong(DatabaseSession doc, string key)
+    private async Task RequireCurrentLyricSong(string key, CancellationToken cancellationToken)
     {
-        var queue = MusicQueueStore.ReadRecord(doc, scope) ?? new MusicQueueStateRecord(null, 0, 0, null, [], []);
-        var entry = queue.Entries.FirstOrDefault(row => row.EntryId == queue.CurrentId);
+        var current = await queue.ReadQueueAsync(cancellationToken).ConfigureAwait(false);
+        var entry = current.Entries.FirstOrDefault(row => row.EntryId == current.CurrentId);
         MusicRules.Require(entry is not null && entry.SongId == key, "TARGET_CHANGED");
     }
 }

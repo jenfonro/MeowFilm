@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { stringifyJSONValue, isRawJSON } from '@meowfilm/runtime-bridge/json';
+import { stringifyJSONValue } from '@meowfilm/runtime-bridge/json';
 import { readOwnerRevision } from '@meowfilm/storage/statements';
 
 export const metadataFailure = code => Object.assign(new Error(code), { code });
@@ -16,9 +16,8 @@ const columns = {
 };
 
 /** Native settings are a projection, not a second writable fact source. */
-export function createMetadataSettings(dataRoot, id, openDatabase, { configurationOwner = 'runtime' } = {}) {
+export function createMetadataSettings(dataRoot, id, openDatabase) {
   if (!Object.hasOwn(defaults, id)) throw metadataFailure('INVALID_REQUEST');
-  if (!['runtime', 'native'].includes(configurationOwner)) throw metadataFailure('INVALID_REQUEST');
   const database = openDatabase(dataRoot), keys = Object.keys(defaults[id]);
   const table = `${id}_settings`;
   let snapshot, rowRevision = 0, dirty = true, activeRead, tail = Promise.resolve();
@@ -35,7 +34,7 @@ export function createMetadataSettings(dataRoot, id, openDatabase, { configurati
       {
         const [owner, row] = await database.snapshot([readOwnerRevision(id),
           { sql: `SELECT ${columns[id].join(',')},row_revision FROM ${table} WHERE singleton=1`, rows: true }]);
-        if (configurationOwner === 'native' && (owner?.[0]?.revision ?? 0) === 0) {
+        if ((owner?.[0]?.revision ?? 0) === 0) {
           nextSnapshot = { ...defaults[id] };
           nextRowRevision = 0;
         } else {
@@ -66,37 +65,6 @@ export function createMetadataSettings(dataRoot, id, openDatabase, { configurati
     ready, read,
     invalidate() { activeRead = undefined; dirty = true; },
     async get() { return visible(await read()); },
-    update(patch) {
-      const work = tail.then(async () => {
-        if (configurationOwner === 'native') throw metadataFailure('PERMISSION_DENIED');
-        if (!object(patch) || isRawJSON(patch))
-          throw metadataFailure('INVALID_REQUEST');
-        const current = await read(), value = {...current};
-        for (const key of keys) if (Object.hasOwn(patch,key)) {
-          if (key === 'includeAdult' ? typeof patch[key] !== 'boolean' : typeof patch[key] !== 'string')
-            throw metadataFailure('INVALID_REQUEST');
-          value[key] = resettableBases.includes(key) && patch[key] === ''
-            ? defaults[id][key] : patch[key];
-        }
-        if (keys.every(key => current[key] === value[key])) return visible(current);
-        const values = keys.map(key => key === 'includeAdult' ? Number(value[key]) : value[key]);
-        try {
-          if (rowRevision) await database.execute(`UPDATE ${table} SET ${columns[id].map(key => key+'=?').join(',')},` +
-            'row_revision=row_revision+1 WHERE singleton=1 AND row_revision=?', [...values,rowRevision], {expectChanges:1});
-          else await database.execute(`INSERT INTO ${table}(singleton,${columns[id].join(',')},row_revision) VALUES(1,` +
-            values.map(() => '?').join(',') + ',1) ON CONFLICT(singleton) DO NOTHING', values, {expectChanges:1});
-        } catch (error) {
-          activeRead = undefined;
-          dirty = true;
-          throw metadataFailure(error?.code === 'STORAGE_CONFLICT' ? 'STORAGE_CONFLICT'
-            : isCorruptError(error) ? 'CORRUPT_STORAGE' : 'STORAGE_ERROR');
-        }
-        activeRead = undefined; ++rowRevision; snapshot = value; dirty = false;
-        return visible(value);
-      });
-      tail = work.catch(() => {});
-      return work;
-    },
     close() { return disposal ??= (async () => { await Promise.allSettled([ready,tail]); await database?.close(); })(); },
   };
 }

@@ -8,15 +8,11 @@ const qualityRanks = { '8k': 7, '4k_hdr': 6, '4k_fps': 5, '4k': 4, '2k': 3, '108
 
 export function defaultPreferences() {
   return { ruleOrder: [...ruleOrder], panOrder: [...panOrder], keywords: [],
-    siteCleanKeywords: [...siteCleanKeywords], iosAutoPrepare: true, metadataViewProvider: 'tmdb' };
+    siteCleanKeywords: [...siteCleanKeywords], metadataViewProvider: 'tmdb' };
 }
 
 function corruptPreferences() {
   throw Object.assign(new Error('CORRUPT_STORAGE'), { code: 'CORRUPT_STORAGE' });
-}
-
-function invalidPreferences() {
-  throw Object.assign(new Error('Invalid film playback preferences'), { code: 'INVALID_PREFERENCES' });
 }
 
 function parsePreferences(value, { onInvalid, ownOnly, unique }) {
@@ -30,10 +26,6 @@ function parsePreferences(value, { onInvalid, ownOnly, unique }) {
     if (items.some(item => !item) || unique && new Set(items.map(item => item.toLowerCase())).size !== items.length) onInvalid();
     result[field] = items;
   }
-  if (has('iosAutoPrepare')) {
-    if (typeof value.iosAutoPrepare !== 'boolean') onInvalid();
-    result.iosAutoPrepare = value.iosAutoPrepare;
-  }
   if (has('metadataViewProvider')) {
     if (!['tmdb', 'douban'].includes(value.metadataViewProvider)) onInvalid();
     result.metadataViewProvider = value.metadataViewProvider;
@@ -45,12 +37,8 @@ export function readPreferences(value = {}) {
   return parsePreferences(value, { onInvalid: corruptPreferences, ownOnly: false, unique: false });
 }
 
-export function normalizePreferences(value = {}) {
-  return parsePreferences(value, { onInvalid: invalidPreferences, ownOnly: true, unique: true });
-}
-
 export function isSmartSiteAllowed(source, preferences = defaultPreferences()) {
-  if (!source || source.enabled === false || source.searchable === false || source.smartSkip === true) return false;
+  if (!source || source.enabled === false || source.searchable === false) return false;
   const name = typeof source.name === 'string' ? source.name.toLowerCase() : '';
   return !preferences.siteCleanKeywords.some(keyword => name.includes(keyword.toLowerCase()));
 }

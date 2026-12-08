@@ -7,7 +7,6 @@ public actor MusicPlatformClient {
     private let connect: @Sendable () async throws -> RuntimeHTTPClient
     private var connection: RuntimeHTTPClient?
     private var connecting: Task<RuntimeHTTPClient, Error>?
-    private var prepareSession: (@Sendable (String) async throws -> Void)?
     private var publications: [String: Task<Void, Error>] = [:]
     private var scopes: [String: String] = [:]
     private var work: [UUID: (platform: String, writing: Bool, task: Task<RuntimeValue, Error>)] = [:]
@@ -28,10 +27,8 @@ public actor MusicPlatformClient {
         connection = value
         return value
     }
-    public func bindSessions(_ prepare: @escaping @Sendable (String) async throws -> Void) { prepareSession = prepare }
     public func contentRevision(platform: String) async throws -> String? {
         guard !closed else { throw MusicServiceError.closed }
-        try await prepareSession?(platform)
         if let publication = publications[platform] { try await publication.value }
         return scopes[platform]
     }
@@ -58,7 +55,6 @@ public actor MusicPlatformClient {
         guard !closed else { throw MusicServiceError.closed }
         try Task.checkCancellation()
         if candidate == nil {
-            try await prepareSession?(platform)
             if let publication = publications[platform] { try await publication.value }
         }
         let runtime = try await runtime()
@@ -118,7 +114,6 @@ public actor MusicPlatformClient {
             try await drain()
             try await revoke()
             closed = true
-            prepareSession = nil
         }
         closing = task
         try await task.value

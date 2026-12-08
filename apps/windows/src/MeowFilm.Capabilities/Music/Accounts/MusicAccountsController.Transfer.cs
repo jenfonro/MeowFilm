@@ -16,11 +16,6 @@ public sealed partial class MusicAccountsController
     private static string TransferPlatform(string value) =>
         value is "wy" or "tx" or "kg" ? MusicPlatformInfo.DisplayName(value) : "";
 
-    internal async Task RetireAccountTransferAsync()
-    {
-        await accountTransferSettlement;
-    }
-
     public Task ImportAccountsFileAsync() => StartAccountTransfer(import: true);
     public Task ExportAccountsFileAsync() => StartAccountTransfer(import: false);
 

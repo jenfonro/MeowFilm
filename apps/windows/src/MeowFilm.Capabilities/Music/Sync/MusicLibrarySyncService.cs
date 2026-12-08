@@ -1,3 +1,6 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using static MeowFilm.Core.SettingsTransferJson;
 using MeowFilm.Capabilities.Library;
 using MeowFilm.Capabilities.Platforms;
 using MeowFilm.Core.Debug;
@@ -29,7 +32,6 @@ public sealed class MusicLibrarySyncService : IAsyncDisposable
 {
     public const string ContractVersion = "1.1.0";
     public static readonly TimeSpan Interval = TimeSpan.FromMinutes(5);
-    internal static readonly TimeSpan LocalEditDebounce = TimeSpan.FromMilliseconds(1500);
     private readonly MusicCollectionService library;
     private readonly MusicSongService songs;
     private readonly MusicExclusionService exclusions;
@@ -38,7 +40,7 @@ public sealed class MusicLibrarySyncService : IAsyncDisposable
     private readonly object gate = new();
     private readonly SemaphoreSlim controls = new(1, 1);
     private readonly HashSet<Task> localEditTasks = [];
-    private CancellationTokenSource? schedulerCancellation, roundCancellation, localEditCancellation;
+    private CancellationTokenSource? schedulerCancellation, roundCancellation;
     private Task? scheduler, abortion;
     private Task<MusicLibrarySyncResult>? round;
     private bool closed, stopping, started, controlling, roundActive, localEditPending;
@@ -84,7 +86,7 @@ public sealed class MusicLibrarySyncService : IAsyncDisposable
         _ = Task.Run(async () =>
         {
             try { await work().ConfigureAwait(false); }
-            catch { /* Background debounce/follow-up failures are logged inside RunScheduledOnceCore. */ }
+            catch { /* Background follow-up failures are logged inside RunScheduledOnceCore. */ }
             finally
             {
                 lock (gate) localEditTasks.Remove(completion.Task);
@@ -95,54 +97,11 @@ public sealed class MusicLibrarySyncService : IAsyncDisposable
 
     private void RequestLocalEditSync()
     {
-        CancellationTokenSource? previous;
         lock (gate)
         {
-            if (closed || stopping || !started || schedulerCancellation is null) return;
-            previous = localEditCancellation;
-            var next = CancellationTokenSource.CreateLinkedTokenSource(schedulerCancellation.Token);
-            localEditCancellation = next;
-            TrackLocalEditLocked(() => RunLocalEditDebouncedAsync(next));
-        }
-        try { previous?.Cancel(); } catch (ObjectDisposedException) { } catch (AggregateException) { }
-    }
-
-    private async Task RunLocalEditDebouncedAsync(CancellationTokenSource cts)
-    {
-        try
-        {
-            await Task.Delay(LocalEditDebounce, cts.Token).ConfigureAwait(false);
-            if (cts.Token.IsCancellationRequested) return;
-            lock (gate)
-            {
-                if (closed || stopping) return;
-                if (controlling || roundActive)
-                {
-                    localEditPending = true;
-                    return;
-                }
-            }
-            var (_, result) = await RunScheduledOnceCore(cts.Token).ConfigureAwait(false);
-            if (result is { Ok: false, Code: "SYNC_BUSY" })
-            {
-                lock (gate)
-                {
-                    if (!closed && !stopping)
-                    {
-                        localEditPending = true;
-                        MaybeSchedulePendingLocalEditLocked();
-                    }
-                }
-            }
-        }
-        catch (OperationCanceledException) { }
-        finally
-        {
-            lock (gate)
-            {
-                if (ReferenceEquals(localEditCancellation, cts)) localEditCancellation = null;
-            }
-            cts.Dispose();
+            if (closed || stopping || !started) return;
+            localEditPending = true;
+            MaybeSchedulePendingLocalEditLocked();
         }
     }
 
@@ -431,16 +390,14 @@ public sealed class MusicLibrarySyncService : IAsyncDisposable
 
     public async Task PrepareShutdownAsync(CancellationToken cancellationToken = default)
     {
-        Task? timer; CancellationTokenSource? cts, editCts;
+        Task? timer; CancellationTokenSource? cts;
         lock (gate)
         {
             if (closed) return;
             stopping = true; localEditPending = false;
             cts = schedulerCancellation; timer = scheduler;
-            editCts = localEditCancellation;
         }
         Invalidate();
-        try { editCts?.Cancel(); } catch (ObjectDisposedException) { } catch (AggregateException) { }
         try { cts?.Cancel(); } catch (ObjectDisposedException) { } catch (AggregateException) { }
         await DrainLocalEdits(cancellationToken).ConfigureAwait(false);
         if (timer is not null) await timer.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -467,4 +424,31 @@ public sealed class MusicLibrarySyncService : IAsyncDisposable
     }
 
     public async ValueTask DisposeAsync() => await AbortAsync().ConfigureAwait(false);
+    public async Task<JsonObject> ExportTransferJsonAsync(CancellationToken ct = default)
+    {
+        var state = await GetStateAsync(ct); var result = new JsonObject();
+        foreach (string platform in MusicCollectionService.SyncPlatforms)
+        {
+            var value = state.Platforms?.GetValueOrDefault(platform);
+            result[platform] = new JsonObject { ["favorites"] = value?.Favorites ?? false, ["playlists"] = value?.Playlists ?? false };
+        }
+        return result;
+    }
+    public async Task ImportTransferJsonAsync(JsonElement block, CancellationToken ct = default)
+    {
+        foreach (string platform in MusicCollectionService.SyncPlatforms)
+        {
+            var state = await GetStateAsync(ct);
+            if (!state.Ok) break;
+            bool favorites = false, playlists = false;
+            if (TryGetObject(block, platform, out var value))
+            {
+                favorites = TryGetBool(value, "favorites", out bool f) && f;
+                playlists = TryGetBool(value, "playlists", out bool p) && p;
+            }
+            var current = state.Platforms?.GetValueOrDefault(platform);
+            if (current is not null && current.Favorites == favorites && current.Playlists == playlists) continue;
+            await SetPlatformAsync(platform, favorites, playlists, state.Revision, confirm: true, ct);
+        }
+    }
 }

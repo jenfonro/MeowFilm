@@ -1,5 +1,5 @@
 import { readFileSync, mkdirSync, writeFileSync, existsSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { runCli } from '../debug.mjs';
 import { launch } from './launcher.mjs';
 import { output } from './output.mjs';

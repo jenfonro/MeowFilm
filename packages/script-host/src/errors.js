@@ -35,7 +35,6 @@ const messages = Object.freeze({
   UNSUPPORTED_CRYPTO: 'Unsupported LX crypto operation',
   UNSUPPORTED_DEPENDENCY: 'Dependency is outside this protocol profile',
   WEB_INTERACTION_REQUIRED: 'Source requires interactive web access',
-  VIRTUAL_ROUTE_NOT_FOUND: 'Virtual source route was not found',
   UNMAPPED_LOCAL_URL: 'Local URL has no current scoped endpoint',
   UPSTREAM_HTTP_ERROR: 'Script HTTP endpoint failed',
   NATIVE_ARTIFACT_INVALID: 'Native script host artifact is invalid',

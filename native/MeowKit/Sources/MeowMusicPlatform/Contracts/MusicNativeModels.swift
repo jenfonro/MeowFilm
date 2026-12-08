@@ -35,7 +35,7 @@ public struct MusicNativeTrackPage: Sendable {
     }
 }
 
-public struct MusicQueueTrackReference: Sendable {
+public struct MusicQueueTrackReference: Sendable, Equatable {
     public let songID: String
     public let occurrenceID: String
     public let platform: String
@@ -50,7 +50,7 @@ public struct MusicQueueTrackReference: Sendable {
     }
 }
 
-public struct MusicQueueReferencePage: Sendable {
+public struct MusicQueueReferencePage: Sendable, Equatable {
     public let items: [MusicQueueTrackReference]
     public let total: Int
     public let nextPage: Int?
@@ -164,16 +164,17 @@ public struct MusicScriptSourceItem: Sendable, Equatable, Identifiable {
     public let summary: String
     public let homepage: String
     public let origin: Origin
+    public let networkURL: String?
     public let platforms: [MusicPublicBrowsePlatform]
     public let enabled: Bool
     public let state: State
     public let check: MusicScriptSourceCheck?
     public init(id: String, name: String, version: String, author: String = "", summary: String = "",
                 homepage: String = "", origin: Origin, platforms: [MusicPublicBrowsePlatform],
-                enabled: Bool, state: State, check: MusicScriptSourceCheck? = nil) {
+                enabled: Bool, state: State, check: MusicScriptSourceCheck? = nil, networkURL: String? = nil) {
         self.id = id; self.name = name; self.version = version; self.author = author
         self.summary = summary; self.homepage = homepage; self.origin = origin
-        self.platforms = platforms; self.enabled = enabled; self.state = state; self.check = check
+        self.platforms = platforms; self.enabled = enabled; self.state = state; self.check = check; self.networkURL = networkURL
     }
 }
 

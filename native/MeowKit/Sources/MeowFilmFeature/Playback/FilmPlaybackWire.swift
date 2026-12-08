@@ -869,8 +869,4 @@ extension RuntimeObject {
         }
         return value
     }
-    func filmOptional(_ key: String) throws -> RuntimeValue? {
-        let value = try filmValue(key)
-        return value == .null ? nil : value
-    }
 }

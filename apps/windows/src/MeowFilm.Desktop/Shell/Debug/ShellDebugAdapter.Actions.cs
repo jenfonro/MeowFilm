@@ -28,7 +28,7 @@ internal sealed partial class ShellDebugAdapter
             }
             else if (normalized == "dialog.action")
             {
-                outcome = HandleDialogAction(parameters);
+                outcome = await HandleDialogActionAsync(parameters);
             }
             else if (normalized == "window.close_request")
             {

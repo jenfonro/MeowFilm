@@ -511,7 +511,7 @@ export class ScriptHost {
   async invoke(target, { signal, timeoutMs } = {}) {
     requireValue(target && typeof target === 'object');
     requireValue(typeof target.siteId === 'string' && target.siteId.length > 0 &&
-      target.siteId.length <= 1024 && !/[\u0000-\u001f\u007f]/.test(target.siteId));
+!/[\u0000-\u001f\u007f]/.test(target.siteId));
     identifier(target.operation);
     const record = this.#target(target);
     const limits = this.#limitsFor(record.revision.protocol);

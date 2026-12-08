@@ -1,5 +1,5 @@
-import { state, taskContext, sync, error, objectEntries, objectCreate, objectAssign, objectKeys, objectFreeze, arrayFrom, arrayMap, isArray, HostProxy, call, documentRootsHas, documentRootsSet, documentRootsGet } from './globals.js';
-import { ScriptBuffer, PortableURL, PortableURLSearchParams, CryptoJS, createJava, sha1 } from './encoding-crypto.js';
+import { state, taskContext, sync, error, documentRootsHas, documentRootsSet, documentRootsGet } from './globals.js';
+import { PortableURL } from './encoding-crypto.js';
 export class NodeHandle {
     constructor(taskId, nodeId) { this.__taskId = taskId; this.__nodeId = nodeId; }
     get innerHTML() { return sync(this.__taskId, 'dom.html', { nodeId:this.__nodeId }); }

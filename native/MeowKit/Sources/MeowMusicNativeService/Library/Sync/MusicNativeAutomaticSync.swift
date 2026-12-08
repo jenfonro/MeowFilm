@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Fixed iWebPlus b900c259 account-settings.js / library.ts / collection.ts.
 import Foundation
+import MeowJSON
 import MeowMusicPlatform
 
 struct MusicNativeAutomaticSyncRuntime {
@@ -386,5 +387,33 @@ extension MusicCollectionService {
             for session in round.sessions.values { await round.endSession(session) }
             throw error
         }
+    }
+}
+
+extension MusicCollectionService {
+    public func exportTransferFields() async throws -> [String: Any] {
+        let value = try await automaticLibrarySyncPreferences()
+        var musicSyncObj: [String: Any] = [:]
+        for plat in MusicAccountPlatform.allCases {
+            let sel = value.selections.first { $0.platform == plat }
+            musicSyncObj[plat.rawValue] = [
+                "favorites": sel?.favorites ?? false,
+                "playlists": sel?.playlists ?? false,
+            ]
+        }
+
+        return musicSyncObj
+    }
+    public func importTransferFields(_ fields: JSONObject.Fields) async throws {
+            var selections: [MusicLibrarySyncSelection] = []
+            for plat in MusicAccountPlatform.allCases {
+                guard let pObj = JSONObject.dict(fields[plat.rawValue]) else { continue }
+                let fav = JSONObject.bool(pObj["favorites"]) ?? false
+                let pl = JSONObject.bool(pObj["playlists"]) ?? false
+                if fav || pl {
+                    selections.append(MusicLibrarySyncSelection(platform: plat, favorites: fav, playlists: pl))
+                }
+            }
+            try await replaceOfflineSyncPreferences(selections)
     }
 }

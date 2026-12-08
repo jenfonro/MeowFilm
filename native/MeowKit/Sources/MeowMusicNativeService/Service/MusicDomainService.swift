@@ -319,10 +319,6 @@ extension MusicDomainService {
     func sharedSongMetadata(_ song: MusicSongRecord) async throws -> MusicSongRecord { try await sharedSongMetadata([song])[0] }
     func sharedSongMetadata(_ songs: [MusicSongRecord]) async throws -> [MusicSongRecord] { try adoptSongs(songs) }
     func currentSongMetadata(_ song: MusicSongRecord) throws -> MusicSongRecord { try repositorySong(song.songID, read()) }
-    func projectSongMetadata(_ songs: [MusicSongRecord]) async throws -> [MusicSongRecord] {
-        let state = try read()
-        return try songs.map { try repositorySong($0.songID, state) }
-    }
     func metadataPage(_ value: MusicNativeTrackPage) async throws -> MusicBrowsePage {
         let candidates = try value.items.map { $0.platform.isEmpty ? nil : try MusicModel.normalize($0) }
         let songs = try adoptSongs(candidates.compactMap { $0 }, authoritative: true)

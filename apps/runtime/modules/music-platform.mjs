@@ -17,10 +17,6 @@ export function createMusicPlatformModule({ dataRoot, openDatabase, tokenProvide
         value: await owner.sessionUpdate(requireObject(input), { signal: context?.signal }) }),
       'music.platform.cache.clear': async (input, context) => ({ ok: true, contract: spec.contract,
         value: await owner.clear(requireObject(input), { signal: context?.signal }) }),
-      'music.platform.describe': (input = {}) => {
-        requireObject(input);
-        return { ok: true, contract: spec.contract, value: owner.describe() };
-      },
     });
   return Object.freeze({
     id: 'music-platform', ready: owner.ready, version: spec.version, contract: spec.contract,

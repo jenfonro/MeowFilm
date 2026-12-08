@@ -21,7 +21,7 @@ Content-Type: application/octet-stream
 
 | 方法 | 输入与 `value` |
 | --- | --- |
-| `sources.list` | `{}` → `{revision,items}`；只读安装事实，不执行脚本 |
+| `sources.list` | `{}` → `{revision,items}`；只读安装事实，不执行脚本；网络来源同时返回 `origin.host` 与 `origin.url` |
 | `sources.detail` | `{installationId}` → `{item}`；网络源详情包含完整更新地址 |
 | `sources.add` | `{installationId,sourceRevision}` → `{item}`；消费完整文件候选，创建停用安装 |
 | `sources.download` | `{url}` → `{item}`；运行器分配 UUID，下载并创建停用网络安装 |

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Native port of packages/music-core/src/queue.js and history.js.
 import Foundation
+import MeowJSON
 import MeowMusicPlatform
 
 extension MusicQueueService {
@@ -315,5 +316,61 @@ extension MusicQueueService {
             return stateDTO(d)
         }
         await invalidatePlayback(reason: .ui); similarDidChangeQueue(.replace); return result
+    }
+}
+
+extension MusicQueueService {
+    public func exportPlaybackTransferFields() async throws -> (playback: [String: Any], online: [String: Any]) {
+        let value = try await state()
+        return (["mode": value.mode.rawValue, "showTranslation": value.showTranslation, "qualityRequest": value.requestQuality,
+            "qualityOrder": value.qualityOrder, "qualityEnabled": value.qualityEnabled, "spatialOrder": value.spatialOrder,
+            "spatialEnabled": value.spatialEnabled, "officialPlatforms": MusicAccountPlatform.allCases.map(\.rawValue),
+            "officialEnabled": value.officialSources.map(\.rawValue)], ["lyricsEnabled": value.lyricsEnabled])
+    }
+    public func importPlaybackTransferFields(_ fields: JSONObject.Fields, online: JSONObject.Fields?) async throws -> Bool {
+                let current = try await state()
+                let mode = JSONObject.int(fields["mode"]).flatMap(MusicPlaybackMode.init(rawValue:))
+                let lyricsEnabled = online?.bool("lyricsEnabled")
+                let showTranslation = JSONObject.bool(fields["showTranslation"])
+                let requestQuality = JSONObject.str(fields["qualityRequest"]).flatMap {
+                    Set(MusicSourceQualityPolicy.qualities).union(["auto"]).contains($0) ? $0 : nil
+                }
+
+                let qOrder: [String]? = JSONObject.strArray(fields["qualityOrder"]).map {
+                    JSONObject.normalizeSubset($0, allowed: MusicSourceQualityPolicy.groups, appendMissing: true)
+                }
+                let effectiveQOrder = qOrder ?? current.qualityOrder
+                let qEnabled: [String]? = JSONObject.strArray(fields["qualityEnabled"]).map {
+                    JSONObject.normalizeSubset($0, allowed: effectiveQOrder, appendMissing: false)
+                }
+
+                let sOrder: [String]? = JSONObject.strArray(fields["spatialOrder"]).map {
+                    JSONObject.normalizeSubset($0, allowed: MusicSourceQualityPolicy.spatialTypes, appendMissing: true)
+                }
+                let effectiveSOrder = sOrder ?? current.spatialOrder
+                let sEnabled: [String]? = JSONObject.strArray(fields["spatialEnabled"]).map {
+                    JSONObject.normalizeSubset($0, allowed: effectiveSOrder, appendMissing: false)
+                }
+
+                let officialSources: [MusicAccountPlatform]? = JSONObject.strArray(fields["officialEnabled"]).map { arr in
+                    JSONObject.normalizeSubset(arr, allowed: MusicAccountPlatform.allCases.map(\.rawValue), appendMissing: false)
+                        .compactMap(MusicAccountPlatform.init(rawValue:))
+                }
+
+                let change = MusicSettingsChange(
+                    ifRevision: current.settingsRevision,
+                    mode: mode,
+                    qualityEnabled: qEnabled,
+                    qualityOrder: qOrder,
+                    spatialEnabled: sEnabled,
+                    spatialOrder: sOrder,
+                    lyricsEnabled: lyricsEnabled,
+                    showTranslation: showTranslation,
+                    officialSources: officialSources,
+                    requestQuality: requestQuality
+                )
+                _ = try await updateSettings(change)
+                return mode != nil
+
     }
 }

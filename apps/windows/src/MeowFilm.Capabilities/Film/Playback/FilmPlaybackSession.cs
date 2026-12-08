@@ -68,7 +68,6 @@ internal sealed partial class FilmPlaybackSession : IAsyncDisposable
     private double rate = 1;
     private string? aspect;
     private int progressQueued;
-    private TaskCompletionSource browseChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     internal FilmPlaybackSession(FilmPlayback media,
         Func<bool, CancellationToken, Task<RuntimeConnection>> connectRuntime, OwnerDispatcher dispatcher)
@@ -133,27 +132,12 @@ internal sealed partial class FilmPlaybackSession : IAsyncDisposable
     internal string? Aspect => aspect;
     internal FilmMediaTracks? Tracks => HasOutput ? media.Tracks : null;
     internal IReadOnlyList<FilmMediaChapter> Chapters => HasOutput ? media.Chapters : [];
-    internal int Volume
-    {
-        get => media.Volume;
-        set
-        {
-            if (!HasOutput) return;
-            media.Volume = value;
-        }
-    }
+    internal int Volume { get => media.Volume; set => media.Volume = value; }
     internal bool CanRetainMedia => retainedWindow?.IsVisible == true && HasOutput;
     internal bool HasSession => snapshot is not null && rpc is not null && connection is { Revoked.IsCancellationRequested: false };
     internal string? MediaIdentity => current?.OccurrenceId;
     internal string MediaTitle => current?.SourceInfo.Title ?? snapshot?.Current?.Title ?? "";
     internal event EventHandler? MediaStateChanged;
-
-    private void WakeBrowsing()
-    {
-        var previous = browseChanged;
-        browseChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        previous.TrySetResult();
-    }
 
     private void NotifyMedia()
     {
@@ -344,7 +328,6 @@ internal sealed partial class FilmPlaybackSession : IAsyncDisposable
             {
                 DebugLog.Warn(DebugCategories.FilmPlayback, "session", "observe.disconnected", new { owner = owner?.Page.NavigationIdentity, sessionId = id });
                 page?.SetConnectionError("DISCONNECTED");
-                WakeBrowsing();
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -358,7 +341,6 @@ internal sealed partial class FilmPlaybackSession : IAsyncDisposable
                 DebugLog.Warn(DebugCategories.FilmPlayback, "session", "observe.failed",
                     new { owner = owner?.Page.NavigationIdentity, sessionId = id, code = Code(error) }, error: error);
                 page?.SetConnectionError(Code(error));
-                WakeBrowsing();
                 if (connection?.Revoked.IsCancellationRequested == true) StopNativeOutput();
             }
         }
@@ -432,7 +414,6 @@ internal sealed partial class FilmPlaybackSession : IAsyncDisposable
         }
         page?.Apply(next);
         page?.SetConnectionError("");
-        WakeBrowsing();
         DebugLog.Debug(DebugCategories.FilmPlayback, "session", "session.snapshot",
             new { sessionId = next.SessionId, sequence = next.Sequence, stage = next.Stage,
                 occurrenceId = next.Current?.OccurrenceId, candidateId = next.Current?.CandidateId });

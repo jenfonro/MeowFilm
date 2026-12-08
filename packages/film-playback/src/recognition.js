@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { stringifyJSONValue } from '@meowfilm/runtime-bridge/json';
 import { parseShare } from '@meowfilm/runtime-bridge/pan-resource';
 import { buildEpisodeMap } from './episodes.js';
-import { fail, fields, isIdentifier, resultDetailId, requireValue, text } from './identity.js';
+import { fields, isIdentifier, resultDetailId, text } from './identity.js';
 import { invokeRecognition, providerFamily } from './rules.js';
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);

@@ -34,9 +34,6 @@ internal static class MusicQualityPolicy
     private static string[] Ordered(string[] order, string[] enabled) =>
         order.Concat(enabled.Except(order)).ToArray();
 
-    internal static bool HasEnabled(MusicQualityPolicyRecord policy) => policy.QualityEnabled
-        .Any(id => Categories.Contains(id) && (id != "spatial" || policy.SpatialEnabled.Any(Spatial.Contains)));
-
     internal static void Validate(MusicQualityPolicyRecord policy)
     {
         MusicRules.Require(policy.Revision is >= 0 and <= MusicRules.MaxInteger);

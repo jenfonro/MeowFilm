@@ -102,7 +102,6 @@ public final class FilmPlaybackMedia {
                                  preservePosition: preservePosition, receive: receive)
         }
         func stop(sessionID: UUID) async throws { try await owner.stop(sessionID: sessionID) }
-        func hasMedia(sessionID: UUID) -> Bool { owner.current?.sessionID == sessionID || owner.pending?.sessionID == sessionID }
         func isLocallyDrained(sessionID: UUID) -> Bool { owner.current?.sessionID != sessionID && owner.pending?.sessionID != sessionID }
         func isCurrent(sessionID: UUID, occurrenceID: String) -> Bool { owner.current?.sessionID == sessionID && owner.current?.occurrenceID == occurrenceID }
         func pause(sessionID: UUID) -> Bool { owner.pause(sessionID: sessionID) }
@@ -114,7 +113,6 @@ public final class FilmPlaybackMedia {
         func selectTrack(sessionID: UUID, id: Int, kind: PlaybackVideoTrack.Kind) async throws { try await owner.selectTrack(sessionID: sessionID, id: id, kind: kind) }
         func disableSubtitle(sessionID: UUID) throws { try owner.disableSubtitle(sessionID: sessionID) }
         func currentDiagnostics(sessionID: UUID) -> PlaybackVideoDiagnostics? { owner.currentDiagnostics(sessionID: sessionID) }
-        func currentState(sessionID: UUID) -> FilmMediaState? { owner.current?.sessionID == sessionID ? owner.current?.state : nil }
         func startPictureInPicture(sessionID: UUID) { owner.startPictureInPicture(sessionID: sessionID) }
         func stopPictureInPicture(sessionID: UUID) { owner.stopPictureInPicture(sessionID: sessionID) }
         func hasSystemOwner(sessionID: UUID) -> Bool { owner.hasSystemOwner(sessionID: sessionID) }

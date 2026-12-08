@@ -12,11 +12,11 @@
 
 ## 当前匹配与候选构建
 
-当前 Windows `MusicSourceResolver.CreateAsync` 先读取音质策略、官方启用、排除及脚本声明，汇总可参与的平台；对缺少录音的启用平台前置执行 `MusicSongMatcher.MatchAsync`，再读取最新歌曲并构造各档候选。探索入口还会传 `contentFailed: true` 进入 matcher 的条件重查。该时序发生在分档候选建立之前，与共同契约要求的“当前档已知候选耗尽后惰性补搜”及 iOS 当前接线存在差异。
+`MusicSourceResolver.CreateAsync` 读取当前歌曲、音质策略、官方启用、排除及脚本声明，构造每档缓存与已知录音候选。`MusicSourceSession` 先耗尽当前档缓存与已知候选，才单飞调用缺失平台的 `MusicSongMatcher.MatchAsync(contentFailed: false)`；补搜后立即在同档探测新候选，再进入下一档。缓存或已知候选命中不触发跨平台匹配。探索入口以 `contentFailed: true` 条件重查，退役时排空已派发匹配。
 
 `MusicSongMatcher` 接收搜索、目录及曲库已有观察，状态保存在可重建的 `music.source-discovery.v1` 缓存中，仅含逐歌曲／平台查询、范围、时间及 matched／notFound／failed，不保存歌曲副本或用户排除。相同条件精确 notFound 在 24 小时内复用，failed 不是查空；七天只是内容失败后可重查的新鲜度，不删除正确映射。`MatchingObserved` 采用实际查询范围和原检查时间，不把宽泛搜索某页缺席视为精确查空。
 
-实际歌曲及录音归 `MusicSongService`，其当前永久采用边界见[音乐总览](music.md#曲库歌单与当前持久化差异)。`music.official.candidates` 只投影映射及授权、不搜索；`music.songs.complete` 通过共享 matcher 补映射，脚本不各自重复搜索。补全不替换队列 occurrence，歌词、封面和反馈使用接受的歌曲／录音快照。
+实际歌曲及录音归 `MusicSongService`，其临时采用与永久晋升边界见[音乐总览](music.md#曲库歌单与歌曲持久化)。`music.official.candidates` 只投影映射及授权、不搜索；`music.songs.complete` 通过共享 matcher 补映射，脚本不各自重复搜索。补全不替换队列 occurrence，歌词、封面和反馈使用接受的歌曲／录音快照。
 
 ## 音质策略与来源会话
 
@@ -28,7 +28,7 @@
 
 来源列表打开只投影已有结果，加载更多才创建探索会话并收集结果，关闭面板清除呈现列表。当前 `MusicSourceCache` 的 URL 与历史指针上限均为 30 天；明确到期的 URL 提前十秒停止复用，无显式到期的 URL 使用该缓存上限。脚本返回请求头时不写 URL 缓存。实测音质未知显示未知，不能把请求档标签当证据。
 
-`MusicExclusionService` 在永久库 `music_source_exclusions` 保存来源通道及精确录音两层用户决定，并保护唯一主录音。解析会话构建时读取排除快照，设置恢复不自动播放。当前播放器报告错源或错版时，先保存排除，再在活动会话拒绝当前候选、释放渐进文件并调用手动恢复；这些入口没有调用 `StopOutputForHandoffAsync`，也未在最终交接重读排除。共同契约的先止声及最终排除复核要求与这一接线存在差异。
+`MusicExclusionService` 在永久库 `music_source_exclusions` 保存来源通道及精确录音两层用户决定，并保护唯一主录音。解析会话构建时读取排除快照，设置恢复不自动播放。当前播放器报告错源或错版时，先保存排除，再在活动会话拒绝当前候选、释放渐进文件并调用手动恢复；这些入口未在最终交接重读排除。共同契约的先止声及最终排除复核要求与这一接线存在差异。
 
 ## 顺序文件缓存与输入租约
 
@@ -44,7 +44,7 @@
 
 当前 `CommitHandoffAsync` 读取 donor 的 `PositionSeconds`，调用 `ConfigureOutputAsync` 对候选直接 seek／prime，并继承当前 rate；该后台准备期间 donor 继续播放。候选就绪后停止 donor 输出、交换 session、同步提交业务来源，再启动新输出，旧输入后台退休。定位由 FFmpeg 时间戳、flush 与前置样本裁剪完成，不以字节偏移冒充媒体定位。本端没有 iOS 的循环追赶与 0.25 秒最终差值门禁；iOS 的 15 秒同步窗口也不适用于 Windows。
 
-交接沿用当前歌曲、occurrence、暂停意图、倍速与音量。`StopOutputForHandoffAsync` 提供保留逻辑 occurrence 的止声能力；候选独立准备与 donor 输出分开管理。协调器恢复前会释放会话原有渐进文件，因此原生 donor 保持输出这一机制不等于所有输入类型都已满足健康旧流不中断的共同要求。成功交换不承诺相邻曲目交叉淡入或无缝切歌。
+交接沿用当前歌曲、occurrence、暂停意图、倍速与音量。候选独立准备与 donor 输出分开管理。协调器恢复前会释放会话原有渐进文件，因此原生 donor 保持输出这一机制不等于所有输入类型都已满足健康旧流不中断的共同要求。成功交换不承诺相邻曲目交叉淡入或无缝切歌。
 
 ## 故障恢复与单截止时限
 
@@ -54,4 +54,4 @@
 
 一次 `RecoverAsync` 取得一个解析结果，尝试完整文件或渐进／网络输入，然后准备、提交并确认来源。缓存专属候选的文件缺失可以拒绝后重新解析；原生准备或交接失败则释放候选并向上报告，没有包住原生准备的逐候选重试循环。新恢复会取消旧 deadline，当前也没有保留 B 准备并延后 A 故障恢复的独立仲裁。共同契约要求的活跃流连续恢复、候选耗尽后明确落入 `Failed` 并释放输出，不能由这些入口视为已完整实现。
 
-内核的 `NativePlaybackContinuation` 是单次不可持久的能力，绑定当前授权对象、媒体 identity 与位置；`ReopenAsync/ReopenReadAsync` 只接收业务已核验输入，不选择歌曲、平台或策略。换曲、停止、撤权及关闭令其失效，使用后不得重放；当前音乐协调器的恢复入口使用准备／交接 API。电影由独立内核及业务路径管理，System Media 仅转发当前 owner 命令，不持有另一份音乐恢复策略。
+音乐协调器通过准备、提交与丢弃交接 API 完成恢复，不另存内核续播能力。电影由独立内核及业务路径管理，System Media 仅转发当前 owner 命令，不持有另一份音乐恢复策略。

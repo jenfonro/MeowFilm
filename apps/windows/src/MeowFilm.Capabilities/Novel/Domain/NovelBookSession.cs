@@ -22,8 +22,7 @@ public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary li
     private readonly SemaphoreSlim progressSerial = new(1, 1);
     private readonly object progressGate = new();
     private CancellationTokenSource? request;
-    private long progressSequence;
-    private long lastSavedProgressSequence;
+    private NovelAnchor? pendingProgressAnchor;
     private int activeProgressCalls;
     private TaskCompletionSource? progressDrained;
     private bool progressClosed;
@@ -490,7 +489,7 @@ public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary li
             ct.ThrowIfCancellationRequested(); if (!ReferenceEquals(owner, request)) return;
             lock (progressGate)
             {
-                lastSavedProgressSequence = progressSequence;
+                pendingProgressAnchor = null;
             }
             var saved = library.Entries.FirstOrDefault(e => e.BookId == Entry.BookId);
             if (saved is not null)
@@ -536,12 +535,11 @@ public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary li
             anchor.Utf16Offset < 0 || !double.IsFinite(anchor.Ratio) || anchor.Ratio is < 0 or > 1) return;
         var chapter = Chapter;
         string sourceIdentity = Book.SourceIdentity;
-        long seq;
         lock (progressGate)
         {
             if (progressClosed) return;
             activeProgressCalls++;
-            seq = ++progressSequence;
+            pendingProgressAnchor = anchor;
         }
         bool acquired = false;
         try
@@ -552,8 +550,9 @@ public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary li
             lock (progressGate)
             {
                 if (!ReferenceEquals(chapter, Chapter) ||
-                    Book.SourceIdentity != sourceIdentity || seq <= lastSavedProgressSequence)
+                    Book.SourceIdentity != sourceIdentity || !ReferenceEquals(pendingProgressAnchor, anchor))
                     return;
+                pendingProgressAnchor = null;
             }
             var next = CurrentEntry() with { Anchor = anchor, ReadAt = DateTimeOffset.UtcNow, ChapterCount = Chapters.Count };
             await library.RecordReadingAsync(next, token);
@@ -561,7 +560,6 @@ public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary li
             lock (progressGate)
             {
                 if (Book.SourceIdentity != sourceIdentity) return;
-                if (seq > lastSavedProgressSequence) lastSavedProgressSequence = seq;
                 commitInMemory = ReferenceEquals(chapter, Chapter) && Book.SourceIdentity == sourceIdentity;
             }
             if (commitInMemory)

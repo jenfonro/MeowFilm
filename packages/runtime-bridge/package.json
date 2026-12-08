@@ -2,7 +2,7 @@
   "name": "@meowfilm/runtime-bridge",
   "version": "0.2.0",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "GPL-3.0-only",
   "type": "module",
   "engines": {
     "node": ">=18.20.4"

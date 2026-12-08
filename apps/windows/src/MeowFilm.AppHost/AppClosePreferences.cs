@@ -1,4 +1,6 @@
 using System.ComponentModel;
+using System.Text.Json;
+using MeowFilm.Core;
 using MeowFilm.Desktop;
 using MeowFilm.Platform.Storage;
 
@@ -96,6 +98,25 @@ public sealed class AppClosePreferences(IStorageDatabase database) : IDesktopClo
             }
             finally { SetState(AppSettingsState.Ready); }
         });
+    }
+
+    public async Task<string> ExportTransferCloseBehaviorAsync()
+    {
+        if (!CanEdit) await LoadAsync();
+        return Behavior switch
+        {
+            WindowCloseBehavior.MinimizeToTray => "minimizeToTray",
+            WindowCloseBehavior.Exit => "exit",
+            _ => "ask"
+        };
+    }
+    public async Task ImportTransferJsonAsync(JsonElement block)
+    {
+        if (!SettingsTransferJson.TryGetString(block, "closeBehavior", out var value)) return;
+        var behavior = value switch { "minimizeToTray" => WindowCloseBehavior.MinimizeToTray, "exit" => WindowCloseBehavior.Exit, "ask" => WindowCloseBehavior.Ask, _ => (WindowCloseBehavior?)null };
+        if (behavior is null) return;
+        if (!CanEdit) await LoadAsync();
+        await SaveAsync(behavior.Value);
     }
 
     public async ValueTask DisposeAsync()

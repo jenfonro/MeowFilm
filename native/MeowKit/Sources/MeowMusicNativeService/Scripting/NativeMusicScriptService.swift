@@ -1,4 +1,5 @@
 import Foundation
+import MeowJSON
 import MeowDebug
 import MeowMusicPlatform
 import MeowRuntime
@@ -346,6 +347,7 @@ public actor NativeMusicScriptService {
             origin = .network(host: host)
         default: throw MusicServiceError.invalidResponse
         }
+        let networkURL = value["origin"]?.scriptField("url")?.scriptText
         let capabilities = try capabilities(value)
         var check: MusicScriptSourceCheck?
         if case .object(let checked)? = value["check"] {
@@ -362,7 +364,7 @@ public actor NativeMusicScriptService {
         return .init(id: id, name: name, version: version, author: value["author"]?.scriptText ?? "",
             summary: value["description"]?.scriptText ?? "", homepage: value["homepage"]?.scriptText ?? "",
             origin: origin, platforms: capabilities.compactMap { MusicPublicBrowsePlatform(rawValue: $0.siteID) },
-            enabled: enabled, state: status, check: check)
+            enabled: enabled, state: status, check: check, networkURL: networkURL)
     }
     private static func capabilities(_ value: RuntimeObject) throws -> [MusicScriptCapability] {
         if value["sites"] == .null { return [] }
@@ -444,5 +446,56 @@ public actor NativeMusicScriptService {
             }
         }
         return .scriptFailed
+    }
+}
+
+extension NativeMusicScriptService {
+    public func exportTransferFields() async throws -> [[String: Any]] {
+        var result: [[String: Any]] = []
+        let list = try await scriptSources()
+        for item in list {
+            guard case .network = item.origin else { continue }
+            guard let url = item.networkURL, !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                continue
+            }
+            result.append([
+                "name": item.name,
+                "sourceUrl": url,
+                "enabled": item.enabled,
+            ])
+        }
+        return result
+
+    }
+    public func importTransferFields(_ scriptsArr: [Any]) async throws {
+        let existing = try await scriptSources()
+        for item in existing {
+            if Task.isCancelled { return }
+            try await removeScriptSource(item.id)
+        }
+        var seenUrls = Set<String>()
+        for raw in scriptsArr {
+            if Task.isCancelled { return }
+            guard let obj = JSONObject.dict(raw) else { continue }
+            let urlText = (JSONObject.str(obj["sourceUrl"]) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !urlText.isEmpty,
+                  let url = URL(string: urlText),
+                  let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
+                  url.host?.isEmpty == false,
+                  seenUrls.insert(urlText).inserted else { continue }
+            let desiredName = JSONObject.str(obj["name"]).flatMap {
+                let t = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                return t.isEmpty ? nil : t
+            }
+            let enabled = JSONObject.bool(obj["enabled"]) ?? true
+            let downloaded = try await downloadScriptSource(from: url)
+            if let desiredName, desiredName != downloaded.name {
+                _ = try await editScriptSource(downloaded.id, name: desiredName, networkURL: nil)
+            }
+            if enabled != downloaded.enabled {
+                _ = try await setScriptSourceEnabled(downloaded.id, enabled: enabled)
+            }
+        }
+
     }
 }

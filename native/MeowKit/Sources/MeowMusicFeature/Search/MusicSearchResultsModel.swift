@@ -21,14 +21,12 @@ public struct MusicSearchPlatformFailure: Equatable, Sendable, Identifiable {
 @MainActor public final class MusicSearchResultsModel: ObservableObject {
     public struct SelectionState: Equatable {
         public var query: String = ""
-        public var requestID: UUID = UUID()
         public var preferences: MusicSearchPreferences = MusicSearchPreferences()
         public var songsCancelled: Bool = false
         public var playlistsCancelled: Bool = false
         public var automaticPaginationHeld: Bool = false
         public static func == (lhs: Self, rhs: Self) -> Bool {
             (lhs.query == rhs.query) &&
-            (lhs.requestID == rhs.requestID) &&
             (lhs.preferences == rhs.preferences) &&
             (lhs.songsCancelled == rhs.songsCancelled) &&
             (lhs.playlistsCancelled == rhs.playlistsCancelled) &&
@@ -67,9 +65,8 @@ public struct MusicSearchPlatformFailure: Equatable, Sendable, Identifiable {
         get { selectionState.query }
         set { selectionState.query = newValue }
     }
-    public private(set) var requestID: UUID {
-        get { selectionState.requestID }
-        set { selectionState.requestID = newValue }
+    public func isCurrentQuery(_ expected: String) -> Bool {
+        available && !query.isEmpty && query == expected && accountSnapshot == (owner?.accountSnapshots ?? [:])
     }
     public private(set) var preferences: MusicSearchPreferences {
         get { selectionState.preferences }
@@ -251,7 +248,7 @@ public struct MusicSearchPlatformFailure: Equatable, Sendable, Identifiable {
         songProjectionRead = nil; songProjectionTask = nil
         recoveryTask = nil
         cancel(.songs, byUser: false); cancel(.playlists, byUser: false)
-        requestID = UUID(); query = ""; songs = []; playlists = []
+        query = ""; songs = []; playlists = []
         songStates = [:]; playlistStates = [:]; songFailures = []; playlistFailures = []
         songsLoaded = false; playlistsLoaded = false
         songsCancelled = false; playlistsCancelled = false; automaticPaginationHeld = false
@@ -506,7 +503,7 @@ public struct MusicSearchPlatformFailure: Equatable, Sendable, Identifiable {
         if first { publishPlaylists(first: true) }
     }
     private func accepts(_ request: String, _ generation: [MusicAccountPlatform: MusicAccountSnapshot]) -> Bool {
-        !Task.isCancelled && usable && query == request && accountSnapshot == generation && owner?.accountSnapshots == generation
+        !Task.isCancelled && available && query == request && accountSnapshot == generation && owner?.accountSnapshots == generation
     }
     private func publishSongs(first: Bool) {
         let batches = preferences.songPlatforms.map {

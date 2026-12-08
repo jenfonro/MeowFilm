@@ -10,7 +10,7 @@ using static MeowFilm.Capabilities.NovelCapability;
 
 namespace MeowFilm.Capabilities;
 
-internal sealed class NovelDiscoveryController(NovelCapability owner) : ICatalogBrowseController, IDisposable
+internal sealed class NovelDiscoveryController(NovelCapability owner) : ICatalogBrowseController
 {
     public event PropertyChangedEventHandler? PropertyChanged;
     public string OperationErrorText(Exception error) => owner.OperationErrorText(error);
@@ -19,8 +19,7 @@ internal sealed class NovelDiscoveryController(NovelCapability owner) : ICatalog
     private string route => owner.Route;
     private bool stopping => owner.IsStopping;
     private bool disposed => owner.IsStopping;
-    private const int InitialAdmittedSections = 4;
-    private readonly SemaphoreSlim sectionConcurrency = new(3, 3);
+    private CancellationTokenSource discoveryLifetime = new();
     private readonly Dictionary<NovelHomeSection, CancellationTokenSource> sectionRequests = [];
     private readonly HashSet<Task> discoveryOperations = [];
     private CancellationTokenSource? homeRequest;
@@ -101,6 +100,9 @@ internal sealed class NovelDiscoveryController(NovelCapability owner) : ICatalog
             ExploreSource = current;
             return;
         }
+        discoveryLifetime.Cancel();
+        discoveryLifetime.Dispose();
+        discoveryLifetime = new();
         RetireDiscoveryRequests();
         // Keep the selected identity, including a removed source, until the user chooses another.
         ExploreSource = current ?? selected;
@@ -143,16 +145,13 @@ internal sealed class NovelDiscoveryController(NovelCapability owner) : ICatalog
         if (forceReloadKinds || NeedsHomeKindsLoad)
         {
             await LoadHomeKindsAsync(token);
-            token.ThrowIfCancellationRequested();
         }
 
-        if (!stopping && !disposed && IsHome && Sections.Count > 0 && ExploreSource is { } active && CanExplore(active))
+        if (!stopping && !disposed && Sections.Count > 0 && ExploreSource is { } active && CanExplore(active))
         {
-            for (int i = 0; i < Math.Min(InitialAdmittedSections, Sections.Count); i++)
-                Sections[i].MarkAdmitted();
 
             var targets = Sections
-                .Where(s => s.Admitted && s.State != CatalogSectionState.Ready && !sectionRequests.ContainsKey(s))
+                .Where(s => s.State != CatalogSectionState.Ready && !sectionRequests.ContainsKey(s))
                 .ToArray();
             if (targets.Length > 0)
             {
@@ -165,7 +164,7 @@ internal sealed class NovelDiscoveryController(NovelCapability owner) : ICatalog
     internal async Task LoadHomeKindsAsync(CancellationToken token)
     {
         RetireDiscoveryRequests();
-        using var request = CancellationTokenSource.CreateLinkedTokenSource(token, owner.PresentationToken);
+        using var request = CancellationTokenSource.CreateLinkedTokenSource(discoveryLifetime.Token);
         homeRequest = request;
         DiscoveryError = "";
         HomeState = NovelDiscoveryState.Loading;
@@ -230,7 +229,7 @@ internal sealed class NovelDiscoveryController(NovelCapability owner) : ICatalog
                 DiscoveryError = DiscoveryErrorText(error, "发现加载失败");
                 HomeState = NovelDiscoveryState.Failed;
                 PublishBrowseProperties();
-                owner.Notify(DiscoveryError == "书源需要网页验证" ? "书源需要网页验证" : "发现加载失败，请重试");
+                if (IsHome && DesktopVisual.IsVisible(view)) owner.Notify(DiscoveryError == "书源需要网页验证" ? "书源需要网页验证" : "发现加载失败，请重试");
             }
         }
         finally
@@ -246,12 +245,12 @@ internal sealed class NovelDiscoveryController(NovelCapability owner) : ICatalog
         NovelHomeSection section,
         CancellationToken cancellationToken)
     {
-        if (stopping || disposed || !IsHome || ExploreSource is not { } source || !CanExplore(source))
+        if (stopping || disposed || ExploreSource is not { } source || !CanExplore(source))
             return Task.CompletedTask;
         if (sectionRequests.ContainsKey(section))
             return Task.CompletedTask;
 
-        var request = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, owner.PresentationToken);
+        var request = CancellationTokenSource.CreateLinkedTokenSource(discoveryLifetime.Token);
         sectionRequests.Add(section, request);
         section.Begin();
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -262,12 +261,9 @@ internal sealed class NovelDiscoveryController(NovelCapability owner) : ICatalog
 
         async Task RunAsync()
         {
-            bool acquired = false;
             try
             {
                 await Task.Yield();
-                await sectionConcurrency.WaitAsync(request.Token);
-                acquired = true;
                 request.Token.ThrowIfCancellationRequested();
                 var page = await Sources.InvokeAsync(source, "explore",
                     new { url = section.DefaultOption.Url, page = 1 }, request.Token);
@@ -288,12 +284,11 @@ internal sealed class NovelDiscoveryController(NovelCapability owner) : ICatalog
                 {
                     string text = DiscoveryErrorText(error, "栏目加载失败");
                     section.Fail(text);
-                    owner.Notify(text);
+                    if (IsHome && DesktopVisual.IsVisible(view)) owner.Notify(text);
                 }
             }
             finally
             {
-                if (acquired) sectionConcurrency.Release();
                 if (sectionRequests.TryGetValue(section, out var current) && ReferenceEquals(current, request))
                     sectionRequests.Remove(section);
                 discoveryOperations.Remove(operation);
@@ -307,7 +302,7 @@ internal sealed class NovelDiscoveryController(NovelCapability owner) : ICatalog
         NovelHomeSection section,
         NovelSource source,
         CancellationTokenSource request) =>
-        !stopping && !disposed && IsHome &&
+        !stopping && !disposed &&
         ExploreSource?.InstallationId == source.InstallationId && ExploreSource?.Revision == source.Revision &&
         sectionRequests.TryGetValue(section, out var current) && ReferenceEquals(current, request);
 
@@ -319,7 +314,6 @@ internal sealed class NovelDiscoveryController(NovelCapability owner) : ICatalog
         if (NeedsHomeKindsLoad)
         {
             await LoadHomeKindsAsync(token);
-            token.ThrowIfCancellationRequested();
         }
         if (!DataSections.Contains(ActiveNovelData))
         {
@@ -361,7 +355,7 @@ internal sealed class NovelDiscoveryController(NovelCapability owner) : ICatalog
 
         int nextPage = replace || section.Page == 0 ? 1 : section.Page + 1;
         string url = section.SelectedOption.Url;
-        var request = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, owner.PresentationToken);
+        var request = CancellationTokenSource.CreateLinkedTokenSource(discoveryLifetime.Token);
         dataRequest = request;
         dataRequestSection = section;
         section.Begin(replace);
@@ -397,7 +391,7 @@ internal sealed class NovelDiscoveryController(NovelCapability owner) : ICatalog
                 {
                     string text = DiscoveryErrorText(error, "书籍加载失败");
                     section.Fail(text);
-                    owner.Notify(text);
+                    if ((IsHome || IsData) && DesktopVisual.IsVisible(view)) owner.Notify(text);
                 }
             }
             finally
@@ -418,7 +412,7 @@ internal sealed class NovelDiscoveryController(NovelCapability owner) : ICatalog
         NovelDataSection section,
         NovelSource source,
         CancellationTokenSource request) =>
-        !stopping && !disposed && IsData && ReferenceEquals(ActiveNovelData, section) &&
+        !stopping && !disposed && ReferenceEquals(ActiveNovelData, section) &&
         ExploreSource?.InstallationId == source.InstallationId && ExploreSource?.Revision == source.Revision &&
         ReferenceEquals(dataRequest, request) && ReferenceEquals(dataRequestSection, section);
 
@@ -504,14 +498,6 @@ internal sealed class NovelDiscoveryController(NovelCapability owner) : ICatalog
         await StartNovelDataLoadAsync(section, owner.PresentationToken, replace: true);
     }
 
-    void ICatalogBrowseController.OnSectionAdmitted(CatalogHomeSection section)
-    {
-        if (stopping || disposed || !IsHome || section is not NovelHomeSection novelSection) return;
-        if (!Sections.Contains(novelSection)) return;
-        novelSection.MarkAdmitted();
-        if (novelSection.State == CatalogSectionState.Pending && !sectionRequests.ContainsKey(novelSection))
-            _ = StartNovelSectionLoadAsync(novelSection, owner.PresentationToken);
-    }
 
     Task ICatalogBrowseController.OpenSectionAsync(CatalogHomeSection section) =>
         OpenNovelDataAsync(section as NovelHomeSection);
@@ -537,19 +523,13 @@ internal sealed class NovelDiscoveryController(NovelCapability owner) : ICatalog
     Task ICatalogBrowseController.SelectDataFilterAsync(CatalogFilterOption option) => SelectNovelDataFilterAsync(option);
     void ICatalogBrowseController.ReportBrowseError(string message) => owner.Notify(message);
 
-    public void CancelDiscovery()
-    {
-        RetireDiscoveryRequests();
-        PublishBrowseProperties();
-    }
-
     internal void ResumeDiscoveryIfVisible()
     {
         if (stopping || disposed || !DesktopVisual.IsVisible(view)) return;
         if (IsHome)
         {
             bool needsHome = NeedsHomeKindsLoad ||
-                Sections.Any(s => s.Admitted && s.State is CatalogSectionState.Pending or CatalogSectionState.Cancelled);
+                Sections.Any(s => s.State is CatalogSectionState.Pending or CatalogSectionState.Cancelled);
             if (needsHome) owner.RunUi(ct => EnsureHomeLoadedAsync(ct));
         }
         else if (IsData && DataSections.Contains(ActiveNovelData) &&
@@ -569,54 +549,33 @@ internal sealed class NovelDiscoveryController(NovelCapability owner) : ICatalog
 
     private void RetireDiscoveryRequests()
     {
-        var retiredHome = homeRequest;
         homeRequest = null;
-        if (retiredHome is not null)
-        {
-            if (HomeState == NovelDiscoveryState.Loading)
-                HomeState = NovelDiscoveryState.Cancelled;
-            try { retiredHome.Cancel(); }
-            catch (ObjectDisposedException) { }
-        }
-
+        if (HomeState == NovelDiscoveryState.Loading) HomeState = NovelDiscoveryState.Cancelled;
         RetireSectionRequests();
         RetireDataRequest();
     }
-
     internal void RetireSectionRequests()
     {
-        var retiredSections = sectionRequests.Values.ToArray();
-        foreach (var sec in sectionRequests.Keys) sec.Cancel();
+        foreach (var section in sectionRequests.Keys) section.Cancel();
         sectionRequests.Clear();
-        foreach (var req in retiredSections)
-        {
-            try { req.Cancel(); }
-            catch (ObjectDisposedException) { }
-            catch (Exception error)
-            {
-                DebugLog.Warn(DebugCategories.Novel, "discovery", "section.cancel.failed", error: error);
-            }
-        }
     }
-
     internal void RetireDataRequest()
     {
-        var retiredData = dataRequest;
-        if (retiredData is not null) dataRequestSection?.Cancel();
+        dataRequestSection?.Cancel();
         dataRequest = null;
         dataRequestSection = null;
-        if (retiredData is not null)
-        {
-            try { retiredData.Cancel(); }
-            catch (ObjectDisposedException) { }
-            catch (Exception error)
-            {
-                DebugLog.Warn(DebugCategories.Novel, "discovery", "data.cancel.failed", error: error);
-            }
-        }
+    }
+    internal void PrepareShutdown()
+    {
+        discoveryLifetime.Cancel();
+        RetireDiscoveryRequests();
     }
 
-    internal Task DrainDiscoveryAsync() => Task.WhenAll(discoveryOperations.ToArray());
+    internal async Task DrainDiscoveryAsync()
+    {
+        await Task.WhenAll(discoveryOperations.ToArray());
+        if (stopping) discoveryLifetime.Dispose();
+    }
 
     internal void PublishBrowseProperties()
     {
@@ -681,5 +640,4 @@ internal sealed class NovelDiscoveryController(NovelCapability owner) : ICatalog
         }
         return sections.Select(s => new NovelSectionDefinition(s.Key, s.Title, s.Options)).ToArray();
     }
-    public void Dispose() => sectionConcurrency.Dispose();
 }

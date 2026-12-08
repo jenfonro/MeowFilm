@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { buildEpisodeMap, matchEpisodeMaps, resolveEpisode, sameSeasonPartition } from './episodes.js';
-import { clone, codeOf, fail, fields, object, requireValue, text } from './identity.js';
+import { clone, codeOf, fail, fields, text } from './identity.js';
 import { historyPosition, mergeSeason, metadataIdentity } from './session-helpers.js';
 
 export function createSessionMetadata({ runtime }) {

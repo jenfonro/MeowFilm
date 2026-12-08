@@ -11,7 +11,6 @@ final class NovelDiscoveryContentViewController: PosterHomeViewController {
         super.init(configuration: PosterHomeConfiguration(pageAccessibilityID: "novel.home.content", collectionAccessibilityID: "novel.home.sections", moreIdentifierPrefix: "novel.home.more"), themeProvider: themeProvider)
     }
     override func didRequestRefresh() { owner.didRequestRefresh() }
-    override func didDisplaySection(sectionID: String) { owner.didDisplaySection(sectionID: sectionID) }
     override func didTapSectionMore(sectionID: String) { owner.didTapSectionMore(sectionID: sectionID) }
     override func didSelectCard(inSection sectionID: String, cardID: String, index: Int) { owner.didSelectCard(inSection: sectionID, cardID: cardID, index: index) }
 }

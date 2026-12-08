@@ -107,7 +107,7 @@ public sealed partial class MusicCapability
         var selected = await MusicDialogs.SelectAudioFilesAsync(Presentation.Page);
         if (selected is null) return [];
         var files = await localFiles.GrantAsync(selected);
-        return await Application.Songs.AdoptSongsAsync(files.Select(file => NativeMusicSong.CreateLocal(file.Id, file.Title)).ToArray());
+        return await Application.Songs.AdoptSongsAsync(files.Select(file => NativeMusicSong.CreateLocal(file.Id, file.Title)).ToArray(), durable: true);
     }
     async Task IMusicContentActions.RecommendAsync(CatalogTarget target, MusicCatalogCard? card)
     {

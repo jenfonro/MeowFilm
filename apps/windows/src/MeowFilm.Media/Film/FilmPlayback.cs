@@ -43,7 +43,6 @@ public sealed class FilmPlayback : IAsyncDisposable
     private IFilmVideoTarget? target;
     private volatile bool disposed;
     private Session? current, pending;
-    private TaskCompletionSource firstFrame = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private volatile string? identity;
     private volatile bool hasOutput, buffering, paused, canSeek, muted;
     private int volume = 100, videoWidth, videoHeight;
@@ -71,8 +70,6 @@ public sealed class FilmPlayback : IAsyncDisposable
     }
 
     public void AttachTarget(IFilmVideoTarget? videoTarget) => Volatile.Write(ref target, videoTarget);
-
-    public Task WaitForFirstFrameAsync(CancellationToken token = default) => firstFrame.Task.WaitAsync(token);
 
     public string? Identity => identity;
     public bool HasOutput => hasOutput;
@@ -126,7 +123,6 @@ public sealed class FilmPlayback : IAsyncDisposable
 
     public Task PauseAsync() => Identity is { } id ? SetPausedAsync(id, true) : Task.CompletedTask;
     public Task SetPausedAsync(bool value) => Identity is { } id ? SetPausedAsync(id, value) : Task.CompletedTask;
-    public Task TogglePausedAsync() => Identity is { } id ? SetPausedAsync(id, !IsPaused) : Task.CompletedTask;
 
     public Task SeekAsync(double seconds, CancellationToken cancellationToken = default) =>
         Identity is { } id
@@ -163,14 +159,6 @@ public sealed class FilmPlayback : IAsyncDisposable
             UpdateDebugSnapshot();
         }
         finally { operations.Release(); }
-    }
-
-    public async Task<MpvDiagnostics?> ReadCurrentDiagnosticsAsync(CancellationToken token = default)
-    {
-        token.ThrowIfCancellationRequested();
-        var id = identity;
-        if (id is null || Volatile.Read(ref current) is null) return null;
-        return await ReadDiagnosticsAsync(id, token);
     }
 
     public async Task SetPausedAsync(string expectedOccurrenceId, bool value)
@@ -248,7 +236,6 @@ public sealed class FilmPlayback : IAsyncDisposable
         try
         {
             ThrowIfDisposed();
-            firstFrame = new(TaskCreationOptions.RunContinuationsAsynchronously);
             var oldCurrent = current;
             pending = session;
             current = null;
@@ -348,7 +335,6 @@ public sealed class FilmPlayback : IAsyncDisposable
                         chapters = CaptureChapters(session);
                         output = CaptureOutput(session);
                         hasOutput = true;
-                        firstFrame.TrySetResult();
                         UpdateDebugSnapshot();
                         StateChanged?.Invoke(this, EventArgs.Empty);
                         ProgressChanged?.Invoke(this, EventArgs.Empty);

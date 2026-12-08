@@ -149,11 +149,3 @@ public sealed record ArchivedPlaylist(string Id, string Title, int Count)
 
     public string CountText => $"{Count} 首";
 }
-
-internal static class MusicDto
-{
-    internal static void Require([System.Diagnostics.CodeAnalysis.DoesNotReturnIf(false)] bool value)
-    {
-        if (!value) throw new MusicOperationException("INVALID_RESPONSE");
-    }
-}

@@ -47,6 +47,6 @@ export async function applyReaderValues(database, id, patch, owner, ownerRevisio
     }
     changes.push(...nodeInserts('source_reader_value_nodes', ['installation_id', 'entry_key'], scope, nodes));
   }
-  await database.transaction(changes, { signal });
+  await database.transaction(changes);
   return revision + 1;
 }

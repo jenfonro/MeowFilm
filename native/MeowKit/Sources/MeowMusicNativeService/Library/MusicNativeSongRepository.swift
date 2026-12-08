@@ -225,28 +225,6 @@ public final class MusicSongRepositoryService: @unchecked Sendable {
             (id, MusicModel.track(song, .init(kind: .library, id: id)))
         })
     }
-    public func sourceSongLookup(sourceKeys: Set<String>) async throws -> [String: MusicRemoteTrack] {
-        let owners = try sourceOwners(keys: sourceKeys)
-        let tracks = try await repositoryTracks(songIDs: Set(owners.values))
-        return Dictionary(uniqueKeysWithValues: owners.compactMap { key, id in tracks[id].map { (key, $0) } })
-    }
-    public func adoptCollectionTracks(_ tracks: [MusicNativeTrackData]) async throws -> [MusicRemoteTrack] {
-        let input = try tracks.map(MusicModel.normalize)
-        var changed = Set<String>()
-        let rows = try database.withTransaction(commit: { try $0() }) { writer in
-            let preferences = try database.readSnapshot().playback ?? .default
-            var projected: [String: MusicSongRecord] = [:]
-            let ids = try registerSongs(input, writer: writer, playback: preferences, durable: true,
-                authoritative: true, project: { projected[$0] = $1 })
-            changed = writer.changedSongIDs
-            return try ids.map { id -> MusicRemoteTrack in
-                guard let row = projected[id] else { throw MusicServiceError.notFound }
-                return MusicModel.track(row, .init(kind: .library, id: id))
-            }
-        }
-        publishChanges(changed)
-        return rows
-    }
     public func songMetadataChanges() async throws -> AsyncStream<Set<String>> {
         try access {
             let id = UUID(), stream = AsyncStream<Set<String>>.makeStream(bufferingPolicy: .bufferingNewest(1))

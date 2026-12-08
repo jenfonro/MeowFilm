@@ -65,7 +65,7 @@ content 返回 `{title,chapter,chapterUrl,content,blocks,imageStyle,nextUrls,typ
 
 源私有数据在实际 generation 的 profile 中读写，候选执行使用隔离副本。只有当前已发布且未取消的 generation 可写回仓库。失败候选、退休请求、停用、删除及关闭后的迟到写入被拒绝；重启和启用会从持久状态向新 generation 注入副本。
 
-`source.get`、Reader cache／登录信息、CatVod local 及轻悦时光 storage helper 在实际交给脚本时，将选中的 JSON 值投影为脚本 Number／字符串／对象；原持久值和未读取键仍保持精确材料。读取、修改返回对象或写入另一键不会将该投影回写覆盖原值；仅显式写入该键才替换它。Reader 永久封套的恢复不走脚本投影，后续变量写入仍保留未编辑材料。
+`source.get`、Reader cache／登录信息、Reader local 及轻悦时光 storage helper 在实际交给脚本时，将选中的 JSON 值投影为脚本 Number／字符串／对象；原持久值和未读取键仍保持精确材料。读取、修改返回对象或写入另一键不会将该投影回写覆盖原值；仅显式写入该键才替换它。Reader 永久封套的恢复不走脚本投影，后续变量写入仍保留未编辑材料。
 
 ## 受信图片
 
@@ -73,11 +73,11 @@ content 返回 `{title,chapter,chapterUrl,content,blocks,imageStyle,nextUrls,typ
 
 客户端通过同一运行器端点 `GET reference`，得到 `image/png|jpeg|gif|webp|avif|bmp` 原始字节；HTTP 沿用[公共运行器](runtime-bridge.md)的无鉴权与跨域契约，不向公共图片客户端转交源站 Cookie。运行器不做卡片降采样，平台按封面／正文需要解码。`library.releaseImage {reference}` → `{released:true}` 在该引用的实际字节消费结束后释放，重复释放幂等；平台页面继续保留自己的缓存／像素，滚动不取消已准入读取。源退休和关闭撤销引用及活跃流。reference 是会话内不透明路径，不是持久图片身份；过期引用返回 `SOURCE_NOT_FOUND` 或 `STALE_SOURCE`。
 
-既有低层 `invoke image` 仍保留 ABI 的 body 语义，供直接规则调用；产品图片消费统一走 library.image 的二进制通道。
+产品图片消费统一走 `library.image` 的二进制通道。
 
 ## Web 待办与购章
 
-`GET /v1/source/events/{sessionId}` 以 SSE 推送当前 Web 交互快照 `{sessionId,sequence,requests:[{id,installationId,mode,request}]}`，帧事件名为 `snapshot`，`id` 为 sequence；可用 `after` 续接最新快照，不做定时轮询或心跳。快照不公开 generation、profile 或 host scope。原生仅呈现当前仍有效待办，离页、切源或断开立即关闭事件流并释放交互。`web.respond {id,result?,cancelled?}` → `{accepted:true}`，取消用 `{id,cancelled:true}`，完成用 `{id,result}`，两者互斥；`web.cancel {id}` 是取消同一待办的显式操作。
+`GET /v1/source/events/{sessionId}` 以 SSE 推送当前 Web 交互快照 `{sessionId,sequence,requests:[{id,installationId,mode,request}]}`，帧事件名为 `snapshot`，`id` 为 sequence；可用 `after` 续接最新快照，不做定时轮询或心跳。快照不公开 generation、profile 或 host scope。原生仅呈现当前仍有效待办，离页、切源或断开立即关闭事件流并释放交互。`web.respond {id,result?,cancelled?}` → `{accepted:true}`，取消用 `{id,cancelled:true}`，完成用 `{id,result}`，两者互斥。
 
 mode/request 严格沿用 [capability ABI](source-capability-abi.md)，没有第二个 Web 格式：
 

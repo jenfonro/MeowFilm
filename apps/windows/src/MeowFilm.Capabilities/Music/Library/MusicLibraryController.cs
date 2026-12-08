@@ -69,7 +69,6 @@ public sealed partial class MusicLibraryController : MusicContentController
     internal async Task ActivateAsync(MusicLocation target)
     { Activate(); await RefreshPlaylists(); await LoadAsync(target); }
     public Task RefreshAsync() => TrackAsync(async () => { await RefreshPlaylists(); await LoadAsync(location); });
-    public Task OpenPlaylistAsync(string id) => actions.NavigateAsync(NetworkPlaylists.FirstOrDefault(row => row.Id == id)?.Route ?? (id == "favorites" ? id : "playlist/" + id));
     public Task PageAsync(int direction) => direction is -1 or 1 && !IsCollectionPage
         ? LoadAsync(location with { Offset = Math.Max(0, location.Offset + direction * 100), Selected = null, Scroll = 0 }) : Task.CompletedTask;
     public Task SelectHistoryDateAsync(string date) => LoadAsync(location with { Date = date, Offset = 0, Selected = null, Scroll = 0 });
@@ -94,7 +93,6 @@ public sealed partial class MusicLibraryController : MusicContentController
         var destination = await collections.GetCollectionDetailAsync(id, 0, 1);
         await collections.AddSongsToCollectionAsync(id, destination.Collection.Revision, [song.Record]);
     });
-    public Task FavoriteAsync() => FavoriteSongAsync(SelectedSong);
     internal Task FavoriteSongAsync(SongRow? song) => AddSongToPlaylistAsync(song, "favorites");
     public async Task<bool> IsSongFavoritedAsync(SongRow? song, CancellationToken token = default) => song is not null &&
         (await collections.GetCollectionMembershipAsync("favorites", song.Record, token)).Present;
@@ -105,10 +103,7 @@ public sealed partial class MusicLibraryController : MusicContentController
         if (membership.Present) await collections.RemoveSongFromCollectionAsync("favorites", membership.Revision, membership.SongId!);
         else await collections.AddSongsToCollectionAsync("favorites", membership.Revision, [song.Record]);
     });
-    public Task AppendNextAsync() => AppendSongNextAsync(SelectedSong);
     internal Task AppendSongNextAsync(SongRow? song, MusicPlayContextRecord? context = null) => song is null ? Task.CompletedTask : actions.AppendAsync([song.Record], context);
-    internal Task PlaySingleSongAsync(SongRow song, bool searchDirect, MusicPlayContextRecord? queueContext, MusicQueueSourceRecord? queueSource) =>
-        actions.PlayAsync([song.Record], 0, queueContext, queueSource, searchDirect);
     public Task PlaySelectionAsync() => PlayCollectionCoreAsync(SelectedSong);
     public Task PlayCollectionAsync() => PlayCollectionCoreAsync(null);
     private Task PlayCollectionCoreAsync(SongRow? selected) => TrackAsync(async () =>
@@ -158,7 +153,6 @@ public sealed partial class MusicLibraryController : MusicContentController
             NavigationChanged?.Invoke(); NotifyAll();
         });
     }
-    internal Task<MusicAppearanceRecord> ReadAppearanceAsync() => preferences.GetAppearanceAsync();
     public override async ValueTask DisposeAsync()
     {
         collections.LocalCollectionsChanged -= CollectionsChanged; history.HistoryChanged -= HistoryChanged; songs.SongMetadataChanged -= MetadataChanged;

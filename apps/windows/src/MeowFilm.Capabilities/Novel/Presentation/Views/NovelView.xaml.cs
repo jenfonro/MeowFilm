@@ -43,7 +43,7 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
         surface.CrossChapterAsync = index => ChangeChapterAsync(index, automatic);
         surface.RunInteraction = module.RunUi;
         Loaded += (_, _) => { AttachWindow(); Present(); module.ResumeDiscoveryIfVisible(); module.RefreshReaderSettings(); };
-        Unloaded += (_, _) => { if (IsLoaded) return; PauseReading(); module.CancelPresentation(); module.CancelDiscovery(); module.Session?.Cancel(); DetachWindow(); };
+        Unloaded += (_, _) => { if (IsLoaded) return; PauseReading(); module.CancelPresentation(); module.Session?.Cancel(); DetachWindow(); };
     }
 
     internal FrameworkElement SidebarView => sidebar;

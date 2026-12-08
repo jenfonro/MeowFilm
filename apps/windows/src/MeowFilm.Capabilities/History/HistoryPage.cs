@@ -84,21 +84,17 @@ public sealed class HistoryPage : IDesktopPage, IDesktopHeaderSource, IDebugModu
     public event EventHandler? HeaderChanged;
     public event PropertyChangedEventHandler? PropertyChanged;
 
-    private CancellationTokenSource? activeScope;
+    private readonly CancellationTokenSource lifetime = new();
 
     public async Task ActivateAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         ObjectDisposedException.ThrowIf(disposed, this);
-        CancelScope();
-        var scope = new CancellationTokenSource();
-        activeScope = scope;
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, scope.Token);
         active = true;
         Subscribe();
         await Task.WhenAll(
-            FilmController.ReloadAsync(linked.Token),
-            NovelController.ReloadAsync(linked.Token));
+            FilmController.ReloadAsync(lifetime.Token),
+            NovelController.ReloadAsync(lifetime.Token));
     }
 
     public Task<bool> TryGoBackAsync(CancellationToken cancellationToken = default) =>
@@ -108,7 +104,6 @@ public sealed class HistoryPage : IDesktopPage, IDesktopHeaderSource, IDebugModu
     {
         active = false;
         Unsubscribe();
-        CancelScope();
     }
 
     public async Task SelectTabAsync(string tabId, CancellationToken cancellationToken = default)
@@ -125,11 +120,7 @@ public sealed class HistoryPage : IDesktopPage, IDesktopHeaderSource, IDebugModu
         Changed(nameof(IsFilmSelected));
         Changed(nameof(IsNovelSelected));
         HeaderChanged?.Invoke(this, EventArgs.Empty);
-        if (active && activeScope is { } scope)
-        {
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, scope.Token);
-            await ActiveController.ReloadAsync(linked.Token);
-        }
+        if (active) await ActiveController.ReloadAsync(lifetime.Token);
     }
 
     private async Task OpenFilmCardAsync(FilmCardItem card)
@@ -191,9 +182,10 @@ public sealed class HistoryPage : IDesktopPage, IDesktopHeaderSource, IDebugModu
         if (disposed || !active) return;
         _ = view.DispatcherQueue.TryEnqueue(async () =>
         {
-            if (disposed || !active || activeScope is not { } scope) return;
-            try { await FilmController.RefreshFavoritesOnlyAsync(scope.Token); }
-            catch { }
+            if (disposed || !active) return;
+            try { await FilmController.RefreshFavoritesOnlyAsync(lifetime.Token); }
+            catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+            catch (Exception error) { DebugLog.Warn(DebugCategories.Storage, "history", "refresh.failed", error: error); if (active && !disposed) ReportError("历史加载失败"); }
         });
     }
 
@@ -202,9 +194,10 @@ public sealed class HistoryPage : IDesktopPage, IDesktopHeaderSource, IDebugModu
         if (disposed || !active) return;
         _ = view.DispatcherQueue.TryEnqueue(async () =>
         {
-            if (disposed || !active || activeScope is not { } scope) return;
-            try { await FilmController.RefreshHistoryOnlyAsync(scope.Token); }
-            catch { }
+            if (disposed || !active) return;
+            try { await FilmController.RefreshHistoryOnlyAsync(lifetime.Token); }
+            catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+            catch (Exception error) { DebugLog.Warn(DebugCategories.Storage, "history", "refresh.failed", error: error); if (active && !disposed) ReportError("历史加载失败"); }
         });
     }
 
@@ -213,19 +206,11 @@ public sealed class HistoryPage : IDesktopPage, IDesktopHeaderSource, IDebugModu
         if (disposed || !active) return;
         _ = view.DispatcherQueue.TryEnqueue(async () =>
         {
-            if (disposed || !active || activeScope is not { } scope) return;
-            try { await NovelController.ReloadAsync(scope.Token); }
-            catch { }
+            if (disposed || !active) return;
+            try { await NovelController.ReloadAsync(lifetime.Token); }
+            catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+            catch (Exception error) { DebugLog.Warn(DebugCategories.Storage, "history", "refresh.failed", error: error); if (active && !disposed) ReportError("历史加载失败"); }
         });
-    }
-
-    private void CancelScope()
-    {
-        var previous = activeScope;
-        activeScope = null;
-        if (previous is null) return;
-        try { previous.Cancel(); } catch { }
-        previous.Dispose();
     }
 
     private void ReportError(string message) => view.PostNotice(message);
@@ -235,6 +220,8 @@ public sealed class HistoryPage : IDesktopPage, IDesktopHeaderSource, IDebugModu
         if (disposed) return;
         Deactivate();
         disposed = true;
+        lifetime.Cancel();
+        lifetime.Dispose();
         NavigateToPlaybackAsync = null;
         FilmNavigationToken = null;
         NavigateToNovelAsync = null;

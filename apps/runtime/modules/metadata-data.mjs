@@ -5,9 +5,9 @@ import { createMetadataRequest, createMetadataImageTransport } from './metadata/
 import { requestTMDB, tmdbImageTarget } from './metadata/tmdb.mjs';
 import { requestDouban, searchDouban, doubanImageTarget } from './metadata/douban.mjs';
 
-function createMetadataModule(id, { dataRoot, openDatabase, configurationOwner = 'runtime', debug } = {}) {
+function createMetadataModule(id, { dataRoot, openDatabase, debug } = {}) {
   const requests = createMetadataRequest({ debug, provider: id }), activeRequest = requests.request;
-  const spec = contracts[id], store = createMetadataSettings(dataRoot, id, openDatabase, { configurationOwner });
+  const spec = contracts[id], store = createMetadataSettings(dataRoot, id, openDatabase, {});
   const lifetime = new AbortController(), active = new Set(), streams = new Set();
   const images = createMetadataImageTransport();
   let closed = false, closing, cleanupFailure;
@@ -65,11 +65,6 @@ function createMetadataModule(id, { dataRoot, openDatabase, configurationOwner =
     })());
   }
   method('settings.get', () => store.get());
-  method('settings.update', async input => {
-    const value = await store.update(input);
-    notifyStateChanged();
-    return value;
-  });
   method('request', async (input, signal) => {
     const settings = await store.read();
     return (id === 'douban' ? requestDouban : requestTMDB)(input,
@@ -86,7 +81,7 @@ function createMetadataModule(id, { dataRoot, openDatabase, configurationOwner =
     ...(id === 'douban' ? { search: (params, context) => methods[spec.prefix + 'search'](params, context) } : {}),
     onStateChanged: listener => { stateListeners.add(listener); return () => stateListeners.delete(listener); } });
   return Object.freeze({
-    id, version: spec.version, contract: spec.contract, methods, ready: store.ready,
+    id, version: spec.version, contract: spec.contract, methods: Object.freeze({}), ready: store.ready,
     port,
     diagnostics() {
       return {

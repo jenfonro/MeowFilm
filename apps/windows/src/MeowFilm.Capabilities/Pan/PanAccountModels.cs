@@ -5,14 +5,6 @@ using MeowFilm.Core.Runtime;
 
 namespace MeowFilm.Capabilities;
 
-public sealed record ExportedPanAccount(
-    string Provider,
-    string? Cookie,
-    string? Username,
-    string? Password,
-    string? Authorization,
-    long? RefreshedAtMs);
-
 internal sealed record PanProviderDescriptor(
     string Provider,
     string Name,

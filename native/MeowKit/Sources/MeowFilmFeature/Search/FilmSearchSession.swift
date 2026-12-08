@@ -148,11 +148,6 @@ public final class FilmSearchSession: ObservableObject {
         }
     }
 
-    func invalidateSources() {
-        invalidated = true
-        snapshot.loading = false; finishSettlement()
-        cancel()
-    }
 
     public func drain() async {
         await work?.value

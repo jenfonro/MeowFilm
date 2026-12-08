@@ -65,10 +65,10 @@ public final class FilmDoubanSettingsModel: ObservableObject {
         try Task.checkCancellation()
         apply(value)
     }
-    public func reloadAfterImport() async {
+    public func reloadAfterImport() async throws {
         guard !busy else { return }
         saved = nil
-        try? await load()
+        try await load()
     }
     public func save() async throws {
         guard !busy, saved != nil else { return }

@@ -192,7 +192,6 @@ open class PosterHomeViewController: PageViewController, UICollectionViewDelegat
     open func didTapSectionMore(sectionID: String) {}
     open func didTapSectionAction(sectionID: String) {}
     open func didSelectCard(inSection sectionID: String, cardID: String, index: Int) {}
-    open func didDisplaySection(sectionID: String) {}
 
     private func updateVisibleHeaders() {
         let identifiers = dataSource.snapshot().sectionIdentifiers
@@ -269,9 +268,6 @@ open class PosterHomeViewController: PageViewController, UICollectionViewDelegat
         willDisplay cell: UICollectionViewCell,
         forItemAt indexPath: IndexPath
     ) {
-        if let section = section(at: indexPath.section) {
-            didDisplaySection(sectionID: section.id)
-        }
         if isPageVisible {
             (cell as? PosterCatalogCell)?.resumePendingLoad()
         }
@@ -283,10 +279,6 @@ open class PosterHomeViewController: PageViewController, UICollectionViewDelegat
         forElementKind elementKind: String,
         at indexPath: IndexPath
     ) {
-        if elementKind == UICollectionView.elementKindSectionHeader,
-           let section = section(at: indexPath.section) {
-            didDisplaySection(sectionID: section.id)
-        }
     }
 
     public func collectionView(

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { nativeSourceInputs, nativeBuildScriptInputs } from '../quickjs/native-inputs.mjs';
 import {
-  root, policy, loadedBuildInputs, commands, run, files, hashInputs, prepareSource, verifySourceInventory,
+  root, policy, loadedBuildInputs, commands, run, files, hashInputs, prepareSource,
   artifact, unchanged, sdkDependencyInputs,
 } from '../quickjs/build-native.mjs';
 import { buildSourceSDK } from '../quickjs/build-source-sdk.mjs';

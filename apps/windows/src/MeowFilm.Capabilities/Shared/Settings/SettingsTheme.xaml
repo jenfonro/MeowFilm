@@ -3,16 +3,12 @@
  <ResourceDictionary.ThemeDictionaries>
   <ResourceDictionary x:Key="Default">
    <SolidColorBrush x:Key="Settings.Brush.Rule" Color="#E5E7EB"/>
-   <SolidColorBrush x:Key="Settings.Brush.Active" Color="#F3F4F6"/>
   </ResourceDictionary>
   <ResourceDictionary x:Key="HighContrast">
    <SolidColorBrush x:Key="Settings.Brush.Rule" Color="{ThemeResource SystemColorWindowTextColor}"/>
-   <SolidColorBrush x:Key="Settings.Brush.Active" Color="{ThemeResource SystemColorWindowColor}"/>
   </ResourceDictionary>
  </ResourceDictionary.ThemeDictionaries>
  <local:SettingsValueConverter x:Key="Settings.ImageUri" Kind="ImageUri"/>
- <local:SettingsValueConverter x:Key="Settings.Not" Kind="Not"/>
- <local:SettingsValueConverter x:Key="Settings.PrefixName" Kind="PrefixName"/>
  <local:SettingsValueConverter x:Key="Settings.SuffixName" Kind="SuffixName"/>
  <Style x:Key="Settings.Text" TargetType="TextBlock" BasedOn="{StaticResource Capability.Text}"><Setter Property="FontSize" Value="14"/></Style>
  <Style x:Key="Settings.Subtitle" TargetType="TextBlock" BasedOn="{StaticResource Capability.Muted}"><Setter Property="FontSize" Value="12"/></Style>
@@ -52,14 +48,8 @@
   <Setter Property="Background" Value="{ThemeResource MeowFilm.Brush.Surface}"/><Setter Property="BorderBrush" Value="{ThemeResource MeowFilm.Brush.Border}"/>
   <Setter Property="BorderThickness" Value="1"/><Setter Property="CornerRadius" Value="10"/><Setter Property="Padding" Value="0"/>
  </Style>
- <Style x:Key="Settings.PopupTitle" TargetType="TextBlock" BasedOn="{StaticResource Settings.SectionTitle}"><Setter Property="FontSize" Value="18"/></Style>
- <Style x:Key="Settings.PopupClose" TargetType="Button" BasedOn="{StaticResource Settings.QuietButton}">
-  <Setter Property="Width" Value="28"/><Setter Property="Height" Value="28"/><Setter Property="MinHeight" Value="28"/><Setter Property="Padding" Value="0"/>
-  <Setter Property="FontFamily" Value="{StaticResource MeowFilm.Font.Icons}"/>
- </Style>
  <Style x:Key="Settings.RuleSurface" TargetType="Border" BasedOn="{StaticResource Settings.PopupSurface}"><Setter Property="Padding" Value="12,8"/></Style>
  <Style x:Key="Settings.ListSurface" TargetType="Border" BasedOn="{StaticResource Settings.PopupSurface}"><Setter Property="Padding" Value="6"/></Style>
- <Style x:Key="Settings.RowDivider" TargetType="Border"><Setter Property="BorderThickness" Value="0,0,0,1"/><Setter Property="BorderBrush" Value="{ThemeResource MeowFilm.Brush.Border}"/></Style>
  <Style x:Key="Settings.ListHeader" TargetType="TextBlock" BasedOn="{StaticResource Settings.Subtitle}"/>
  <Style x:Key="Settings.List" TargetType="ListView" BasedOn="{StaticResource MeowFilm.ListView}">
   <Setter Property="Background" Value="Transparent"/><Setter Property="BorderThickness" Value="0"/><Setter Property="Padding" Value="0"/>
@@ -69,12 +59,5 @@
  <Style x:Key="Settings.ListItem" TargetType="ListViewItem">
   <Setter Property="MinHeight" Value="52"/><Setter Property="Height" Value="52"/><Setter Property="Padding" Value="10,0"/>
   <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
- </Style>
- <Style x:Key="Settings.Grip" TargetType="Thumb">
-  <Setter Property="Width" Value="36"/><Setter Property="Height" Value="36"/><Setter Property="IsTabStop" Value="True"/>
-  <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Thumb"><Border Background="Transparent" CornerRadius="6">
-   <Path x:Name="Bars" Width="14" Height="10" Data="M 0,1 H 14 M 0,5 H 14 M 0,9 H 14" Stroke="{ThemeResource MeowFilm.Brush.Muted}" StrokeThickness="1.5"
-         HorizontalAlignment="Center" VerticalAlignment="Center"/>
-  </Border></ControlTemplate></Setter.Value></Setter>
  </Style>
 </ResourceDictionary>

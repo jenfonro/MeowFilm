@@ -47,7 +47,6 @@ public sealed class MusicFeedbackService : IAsyncDisposable
     }
     internal static void Require(bool condition, string code = "INVALID_REQUEST") { if (!condition) throw new MusicFeedbackException(code); }
     internal Task InitializeAsync(CancellationToken token = default) => outbox.InitializeAsync(token);
-    public Task<MusicFeedbackSettings> ReadSettingsAsync(bool refresh = false, CancellationToken token = default) => preferences.GetFeedbackSettingsAsync(token);
     public Task<MusicFeedbackSettings> SaveSettingsAsync(long revision, IReadOnlyList<string> enabled, CancellationToken token = default) => preferences.SaveFeedbackSettingsAsync(revision, enabled, token);
     public void Select(MusicFeedbackSelection value)
     {

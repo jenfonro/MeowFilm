@@ -1,4 +1,6 @@
 using System.ComponentModel;
+using System.Text.Json;
+using MeowFilm.Core;
 using MeowFilm.Desktop;
 using MeowFilm.Platform.Storage;
 
@@ -87,6 +89,18 @@ public sealed class AppAppearance(IStorageDatabase database) : IDesktopAppearanc
             }
             finally { SetState(AppSettingsState.Ready); }
         });
+    }
+
+    public async Task<string> ExportTransferThemeColorAsync()
+    {
+        if (!CanEdit) await LoadAsync();
+        return ThemeColor;
+    }
+    public async Task ImportTransferJsonAsync(JsonElement block)
+    {
+        if (!SettingsTransferJson.TryGetString(block, "themeColor", out var value) || !AppearanceColors.TryParse(value, out var parsed)) return;
+        if (!CanEdit) await LoadAsync();
+        await SaveAsync(AppearanceColors.Hex(parsed));
     }
 
     public async ValueTask DisposeAsync()

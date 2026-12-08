@@ -8,7 +8,7 @@ import { wyProvider } from '../providers/wy/index.mjs';
 import { txProvider } from '../providers/tx.mjs';
 import { settleWrite } from '../write.mjs';
 import { kgMixRow, kgProvider } from '../providers/kg.mjs';
-const PREPARATION_TTL_MS = 5 * 60 * 1000; const MAX_PREPARED = 64;
+const PREPARATION_TTL_MS = 5 * 60 * 1000;
 const providers = { wy: wyProvider, tx: txProvider, kg: kgProvider };
 async function kgCloud(c, path, body, callbacks) {
   const cookies = cookieFields(c.accountRequired().cookie), client = c.client();
@@ -49,7 +49,7 @@ async function kgCloud(c, path, body, callbacks) {
 }
 
 export function createSyncWriteOperations(prepared) {
-  function prunePrepared(now) { for (const [key, entry] of prepared) if (entry.expiresAt <= now) prepared.delete(key); while (prepared.size >= MAX_PREPARED) prepared.delete(prepared.keys().next().value); }
+  function prunePrepared(now) { for (const [key, entry] of prepared) if (entry.expiresAt <= now) prepared.delete(key); }
   return {  async 'sync.prepare'(c, { action, id }) {
     c.accountRequired(); id = input(id);
     if (c.platform !== 'wy' || !['subscribe', 'unsubscribe'].includes(action)) fail('UNSUPPORTED');

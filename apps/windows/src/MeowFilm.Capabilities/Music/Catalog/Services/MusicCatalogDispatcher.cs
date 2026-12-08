@@ -68,14 +68,6 @@ internal sealed record CatalogTarget(string Operation, string Platform, string T
 /// <summary>Pure non-UI catalog operation dispatcher and section/route helpers.</summary>
 internal static class MusicCatalogDispatcher
 {
-    internal static bool IsCatalogSourceRoute(string route) =>
-        route is "catalog-home" or "catalog-channels" || route.StartsWith("catalog-channel/", StringComparison.Ordinal);
-
-    internal static bool IsCatalogRoute(string route) =>
-        route is "catalog-home" or "catalog-channels" or "catalog-personal" or "catalog-daily" or "catalog-fm" ||
-        new[] { "playlist", "channel", "chart", "album", "artist", "daily", "fm", "similar", "heartbeat" }
-            .Any(kind => route.StartsWith("catalog-" + kind + "/", StringComparison.Ordinal));
-
     internal static CatalogTarget Target(string operation, string platform, string title, CatalogTargetParams? parameters = null) =>
         new(operation, platform, title, parameters ?? CatalogTargetParams.Empty);
 
@@ -284,15 +276,4 @@ internal static class MusicCatalogDispatcher
         return result.ToArray();
     }
 
-    internal static long? CatalogExpiry(JsonElement reply)
-    {
-        var expires = MusicCatalogDto.Field(reply, "expiresAt");
-        return expires.ValueKind == JsonValueKind.Number && expires.TryGetInt64(out var value) ? value : null;
-    }
-
-    internal static JsonElement DailySelectionSnapshot(JsonElement reply) => JsonSerializer.SerializeToElement(new
-    {
-        category = MusicCatalogDto.Text(reply, "category"),
-        tags = MusicCatalogDto.Rows(MusicCatalogDto.Field(reply, "tags")).ToArray()
-    });
 }

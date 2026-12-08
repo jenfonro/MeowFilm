@@ -1,5 +1,5 @@
 import { recognizeChapters } from './chapters.js';
-import { codeOf, fail, fields, identity, isIdentifier, object, playbackTime, requireValue, text } from './identity.js';
+import { codeOf, fail, isIdentifier, object, playbackTime, requireValue, text } from './identity.js';
 import { cancelled } from './session-helpers.js';
 
 export function createSessionCommands({ runtime, metadata, candidates, browsing, selection, lifecycle, snapshot }) {
@@ -66,11 +66,6 @@ export function createSessionCommands({ runtime, metadata, candidates, browsing,
         })());
         break;
       }
-      case 'search.update': {
-        requireValue(typeof input.query === 'string' && input.query.trim().length > 0, 'INVALID_REQUEST');
-        await searchUpdate({ sessionId: input.sessionId, query: input.query.trim() });
-        break;
-      }
       case 'preview': {
         requireValue(typeof input.enabled === 'boolean');
         await library.setPreviewTarget(session.identity.targetId, input.enabled);
@@ -87,40 +82,6 @@ export function createSessionCommands({ runtime, metadata, candidates, browsing,
       default: throw fail('INVALID_REQUEST');
     }
     return snapshot.build(session);
-  }
-
-  async function searchUpdate(input) {
-    requireValue(object(input) && text(input.query), 'INVALID_REQUEST');
-    const session = runtime.get(input.sessionId);
-    session.identity.keyword = text(input.query);
-    session.candidates.discoveryComplete = false;
-    session.candidates.activeSearch = {};
-    session.playback.activeResolution = null;
-    for (const state of session.candidates.search.values()) {
-      state.page = 0;
-      state.completed = false;
-      state.loading = false;
-      state.error = null;
-      state.seen.clear();
-      delete state.work;
-    }
-    session.candidates.results = [];
-    session.candidates.resultKeys.clear();
-    session.candidates.items.clear();
-    session.playback.playIntent = { mode: 'smart', kind: session.identity.kind,
-      ...(session.identity.kind === 'tv' ? { season: session.browsing.season ?? 1, episode: 1 } : {}) };
-    session.playback.current?.release?.();
-    session.playback.current = null;
-    session.candidates.excluded.clear();
-    session.playback.selectionError = null;
-    session.playback.error = null;
-    session.playback.stage = 'searching';
-    const snapshotValue = snapshot.build(session);
-    runtime.publish(session);
-    for (const source of session.candidates.sources) {
-      runtime.detached(session, candidates.searchPage(session, source, session.candidates.activeSearch));
-    }
-    return snapshotValue;
   }
 
   async function reportProgress(input) {
@@ -164,5 +125,5 @@ export function createSessionCommands({ runtime, metadata, candidates, browsing,
     return recognizeChapters(input.chapters);
   }
 
-  return { command, searchUpdate, reportProgress, blockSource, recognizeMediaChapters };
+  return { command, reportProgress, blockSource, recognizeMediaChapters };
 }

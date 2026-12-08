@@ -71,7 +71,7 @@ final class MusicNativeSimilarSession {
     var error: MusicServiceError?
     var errorID: UUID?
     var pending: Task<Void, Never>?
-    var pendingID: UUID?
+    var pendingOffset: Int?
     var pendingTail: String?
     var buffered: MusicNativeSimilarBatchReferences?
     init(id: UUID = UUID(), seed: MusicSongRecord, seedEntryID: String?, returnQueue: MusicQueueSimilarReturnRecord?,
@@ -142,7 +142,7 @@ final class MusicNativeQueueRecommendations {
     var errorID: UUID?
     var attempted = Set<String>()
     var pending: Task<Void, Never>?
-    var pendingID: UUID?
+    var pendingOffset: Int?
     var pendingTail: String?
     init(revision: Int, currentEntryID: String, seed: MusicSongRecord) {
         self.revision = revision; self.currentEntryID = currentEntryID
