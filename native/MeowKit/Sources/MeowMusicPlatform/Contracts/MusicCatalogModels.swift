@@ -139,7 +139,7 @@ public struct MusicPublicBrowseItem: Sendable, Identifiable, Equatable {
     }
 }
 
-public struct MusicPublicBrowseSectionTab: Sendable, Identifiable {
+public struct MusicPublicBrowseSectionTab: Sendable, Identifiable, Equatable {
     public let id: String
     public let title: String
     public let items: [MusicPublicBrowseItem]
@@ -148,8 +148,8 @@ public struct MusicPublicBrowseSectionTab: Sendable, Identifiable {
     }
 }
 
-public struct MusicPublicBrowseSection: Sendable, Identifiable {
-    public enum Layout: String, Codable, Sendable {
+public struct MusicPublicBrowseSection: Sendable, Identifiable, Equatable {
+    public enum Layout: String, Codable, Sendable, Equatable {
         case list = "song-list", featureRail = "feature-rail", playlistRail = "playlist-rail"
         case songColumns = "song-columns", grid = "playlist-grid", banner
         case artistGrid = "artist-grid", channelGrid = "channel-grid", artistUpdates = "artist-updates"
@@ -178,7 +178,7 @@ public struct MusicPublicBrowseSection: Sendable, Identifiable {
     }
 }
 
-public struct MusicPublicBrowsePage: Sendable {
+public struct MusicPublicBrowsePage: Sendable, Equatable {
     public let sections: [MusicPublicBrowseSection]
     public let continuation: MusicBrowseCursor?
     public let filters: [MusicPublicBrowseFilter]
