@@ -669,8 +669,7 @@ extension MeowfilmDebugHost {
            let found = categoryVC.debugBooks.first(where: { $0.id == bookId || $0.bookUrl == bookId }) {
             return found
         }
-        if let home = coordinator?.novelHome,
-           let found = home.discovery.allLoadedBooks.first(where: { $0.id == bookId || $0.bookUrl == bookId }) {
+        if let found = assembly?.novel?.discovery.allLoadedBooks.first(where: { $0.id == bookId || $0.bookUrl == bookId }) {
             return found
         }
         return nil

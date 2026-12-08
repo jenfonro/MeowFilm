@@ -183,7 +183,7 @@ public extension FilmPlaybackModel {
         case "pip_stop":
             stopPictureInPicture()
         case "retry":
-            try await requirePlaybackTask(command("media.retry"), message: "No retryable film media attempt")
+            try await requirePlaybackTask(self.command("media.retry"), message: "No retryable film media attempt")
         case "switch":
             try await requirePlaybackTask(send("switch"), message: "Cannot switch film source right now")
         case "block":
@@ -237,12 +237,12 @@ public extension FilmPlaybackModel {
             guard snapshot?.directory.canLoadMore == true else {
                 throw DebugAPIError.invalidState("Current directory cannot load more episodes")
             }
-            await command("episodes.more")?.value
+            await self.command("episodes.more")?.value
         case "search_more":
             guard snapshot?.sourceMenu.canLoadMore == true else {
                 throw DebugAPIError.invalidState("Current session cannot search more sources")
             }
-            await command("search.more")?.value
+            await self.command("search.more")?.value
         case "select_video_track", "select_audio_track", "select_subtitle_track":
             guard canControlPlayback else {
                 throw DebugAPIError.invalidState("No active film playback for track selection")

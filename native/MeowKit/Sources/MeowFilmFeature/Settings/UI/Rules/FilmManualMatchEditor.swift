@@ -65,7 +65,7 @@ final class FilmManualMatchEditor: SettingsListViewController {
         }
         if kind == "site" {
             sections.append(input("来源身份", sourceKey))
-            if owner.playbackSnapshot?().sourceMenu.options.contains(where: { $0.kind == "site" }) == true {
+            if owner.playbackSnapshot?()?.sourceMenu.options.contains(where: { $0.kind == "site" }) == true {
                 sections.append(SettingsListSection(id: "source-choice", rows: [action("film.manual.choose-source", "选择站点详情") { [weak self] in self?.chooseSource() }]))
             }
             sections.append(input("站点详情 ID", detailID))

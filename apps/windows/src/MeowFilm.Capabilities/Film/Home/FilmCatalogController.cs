@@ -167,7 +167,7 @@ public sealed class FilmCatalogController : ICatalogBrowseController
             () => LoadAsync(section.Definition with { Refresh = refresh }, CancellationToken.None),
             () => requests.TryGetValue(section, out var current) && ReferenceEquals(current, request),
             items => { section.Complete(items); NotifyCacheError(section.Cache); },
-            section.Cancel, section.Fail, "栏目加载失败",
+            section.Cancel, () => section.Fail(), "栏目加载失败",
             () => { if (requests.TryGetValue(section, out var current) && ReferenceEquals(current, request)) requests.Remove(section); });
     }
 
@@ -188,7 +188,7 @@ public sealed class FilmCatalogController : ICatalogBrowseController
                 if (replace) section.Replace(items, items.Count, items.Count >= limit, (items as FilmHomePage)?.Cache);
                 else section.Complete(items, start, limit);
                 NotifyCacheError(section.Cache);
-            }, section.Cancel, section.Fail, "影片数据加载失败",
+            }, section.Cancel, () => section.Fail(), "影片数据加载失败",
             () => { if (ReferenceEquals(dataRequest, request)) { dataRequest = null; dataRequestSection = null; } });
     }
 

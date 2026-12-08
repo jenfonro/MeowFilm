@@ -272,6 +272,8 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
     private Task ImportSourceFileAsync(CancellationToken token) => ImportFileAsync(async (path, text) =>
         await PreviewSourcesAsync(this, await module.Sources.PreviewImportAsync(text: text, fileName: Path.GetFileName(path), token: token), token), token, ".json", ".txt", ".html", "*");
 
+    private Task ImportSourceUrlAsync(CancellationToken token) => ImportFromAsync(this, token);
+
     internal async Task ImportFromAsync(FrameworkElement owner, CancellationToken token)
     {
         var input = new NovelImportInputDialogView("书源地址或 JSON 内容", "", rows: 4, automationId: "novel.source.import.text");
