@@ -217,7 +217,7 @@ public actor MusicPlaybackSessionService {
     }
     public func record(_ fact: MusicPlaybackFact) async throws -> Bool {
         guard !closed else { throw MusicServiceError.closed }
-        if let value = prepared[fact.attemptId], value.armed, fact.kind == .ready || fact.kind == .playing {
+        if let value = prepared[fact.attemptId], value.armed {
             guard fact.occurrenceId == value.source.occurrenceId,
                   fact.resourceId == value.source.resourceId else { throw MusicServiceError.staleResult }
             try value.authorization.check()

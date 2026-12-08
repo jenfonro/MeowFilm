@@ -38,7 +38,7 @@ public final class MusicPlaybackController: ObservableObject {
     private weak var metadata: MusicMetadataController?
     private var pendingResourceID: String?
     private var terminalAttemptID: String?
-    private var factTail: Task<Void, Error>?
+    private var factTail: Task<Void, Never>?
     private var control: Task<Void, Never>?
     private var navigation: Task<Void, Never>?
     private var byteUpdates: Task<Void, Never>?
@@ -121,7 +121,7 @@ public final class MusicPlaybackController: ObservableObject {
 
     public func togglePlayback() async throws {
         guard !isClosed, !isClosing else { throw MusicServiceError.closed }
-        if wantsPlay || phase == .playing || phase == .buffering {
+        if phase == .playing || phase == .buffering || (wantsPlay && (phase == .preparing || sourceSession.isResolving || queue.isChangingQueue)) {
             pause()
             return
         }
@@ -245,7 +245,8 @@ public final class MusicPlaybackController: ObservableObject {
         case .ended: kind = .ended
         case .failed: kind = .failed
         case .replaced, .stopped: kind = .stopped
-        case .preparing, .prepared:
+        case .prepared: kind = .ready
+        case .preparing:
             phase = event.snapshot.phase
             return
         }
@@ -259,7 +260,7 @@ public final class MusicPlaybackController: ObservableObject {
         clock.position = event.position
         clock.duration = event.snapshot.duration
         clock.rate = event.rate
-        if kind == .paused || kind == .stopped { wantsPlay = false }
+        if kind == .paused || kind == .stopped || (kind == .ready && !event.wantsPlayback) { wantsPlay = false }
         if kind == .playing {
             queue.beganPlayback(.init(occurrenceID: candidate.occurrenceId, nativeAttemptID: event.attempt.id))
         }
@@ -288,7 +289,7 @@ public final class MusicPlaybackController: ObservableObject {
         let navigation = navigation
         let candidate = candidate
         factTail = Task { [weak self] in
-            _ = await previous?.result
+            await previous?.value
             guard let self else { return }
             do {
                 try self.accounts.check(access)
@@ -304,8 +305,11 @@ public final class MusicPlaybackController: ObservableObject {
                     try await self.queue.refresh()
                 }
             } catch {
-                self.report(error)
-                throw error
+                let failure = MusicServiceError.sanitized(error)
+                if self.accounts.snapshots == access, self.candidate?.attemptId == fact.attemptId,
+                   ![.staleResult, .targetChanged, .closed, .cancelled].contains(failure) {
+                    self.report(failure)
+                }
             }
         }
     }
@@ -321,7 +325,7 @@ public final class MusicPlaybackController: ObservableObject {
     }
 
     public func flushPlaybackFacts() async throws {
-        try await factTail?.value
+        await factTail?.value
         try await feedback.flush()
     }
 
@@ -372,6 +376,7 @@ public final class MusicPlaybackController: ObservableObject {
     }
     public func close() async throws {
         prepareForClose()
+        await sourceSession.waitForRecovery()
         try await flushPlaybackFacts()
         try await feedback.finish(reason: .interrupt)
         byteUpdates?.cancel()
@@ -421,7 +426,7 @@ public final class MusicPlaybackController: ObservableObject {
         case "play":
             if queue.current == nil, let first = queue.entries.first {
                 try await queue.selectOccurrence(first.id)
-            } else if !wantsPlay { try await togglePlayback() }
+            } else if phase != .playing && phase != .buffering && !(wantsPlay && (phase == .preparing || sourceSession.isResolving || queue.isChangingQueue)) { try await togglePlayback() }
         case "pause": pause()
         case "toggle": try await togglePlayback()
         case "stop": stopForMediaHandoff()

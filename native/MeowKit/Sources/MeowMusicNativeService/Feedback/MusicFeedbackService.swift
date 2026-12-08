@@ -325,7 +325,7 @@ public actor MusicFeedbackService {
     }
     public func close() async throws {
         try await finishCurrent(reason: .interrupt)
-        for work in Array(workers.values) { try await work.task.value }
+        for work in Array(workers.values) { _ = await work.task.result }
         try outbox.suspend(preserving: true)
         closed = true
     }

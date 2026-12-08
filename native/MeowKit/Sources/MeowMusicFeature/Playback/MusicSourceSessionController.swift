@@ -341,6 +341,8 @@ public final class MusicSourceSessionController: ObservableObject {
         isResolving = false
     }
 
+    func waitForRecovery() async { await recovery?.value }
+
     func close() async {
         closed = true
         cancelSelection()

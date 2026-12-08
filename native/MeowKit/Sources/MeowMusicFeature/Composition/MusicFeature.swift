@@ -79,7 +79,9 @@ public final class MusicFeature {
     public func close() async throws {
         guard !closed else { return }
         prepareForClose()
-        try await playback.close()
+        var firstError: Error?
+        do { try await playback.close() }
+        catch { firstError = error }
         await sourceSession.close()
         await metadata.close()
         await library.close()
@@ -87,11 +89,13 @@ public final class MusicFeature {
         accounts.close()
         presentation.close()
         await searchPreferences.close()
-        try await searchHistory.close()
+        do { try await searchHistory.close() }
+        catch { if firstError == nil { firstError = error } }
         await channelSelection.close()
         await searchResultsCache.invalidate()
         await metadata.clearMemoryCache()
         closed = true
+        if let firstError { throw firstError }
     }
 
     public func debugClearMemoryCaches() async {
