@@ -28,9 +28,10 @@ public final class MusicFeature {
     private var closed = false
 
     public init(services: MusicNativeApplication, transport: MusicPlaybackCoordinator,
-                appearance: MusicAppearancePreferencesStore, artworkImages: MusicArtworkImages = .init()) {
+                appearance: MusicAppearancePreferencesStore, artworkImages: MusicArtworkImages? = nil) {
         self.services = services
         self.appearance = appearance
+        let artworkImages = artworkImages ?? .init()
         self.artworkImages = artworkImages
         library = .init(service: services.collections)
         queue = .init(services: services)

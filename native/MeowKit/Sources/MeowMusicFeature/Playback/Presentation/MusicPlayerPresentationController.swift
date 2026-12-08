@@ -26,7 +26,7 @@ public final class MusicPlayerPresentationController: ObservableObject {
                 sourceSession: MusicSourceSessionController, metadata: MusicMetadataController,
                 library: MusicLibraryController, accounts: MusicAccountAccessStore,
                 appearance: MusicAppearancePreferencesStore,
-                primaryPlaybackPresentation: MusicMiniPlayerPresentation = .init()) {
+                primaryPlaybackPresentation: MusicMiniPlayerPresentation? = nil) {
         self.playback = playback
         self.queue = queue
         self.sourceSession = sourceSession
@@ -34,6 +34,7 @@ public final class MusicPlayerPresentationController: ObservableObject {
         self.library = library
         self.accounts = accounts
         self.appearance = appearance
+        let primaryPlaybackPresentation = primaryPlaybackPresentation ?? .init()
         self.primaryPlaybackPresentation = primaryPlaybackPresentation
         queue.$queueState.map(\.currentID).removeDuplicates().receive(on: RunLoop.main).sink { [weak self] id in
             self?.changeDock { $0.select(id) }

@@ -17,10 +17,22 @@ enum MusicQueueStore {
     static func save(_ db: SQLiteConnection, scope: String, state: MusicQueueState, expectedRevision: Int) throws {
         try ensureQueueStateRow(db, scope: scope)
         var next = state
-        let referenced = Set(state.entries.map(\.songID) + state.entries.compactMap { $0.context.similarBasedOnSongId } +
-            [state.similar?.seedSongID].compactMap { $0 } + (state.similar?.returnQueue?.entries.map(\.songID) ?? []) +
-            (state.similar?.returnQueue?.entries.compactMap { $0.context.similarBasedOnSongId } ?? []) +
-            (state.similar?.batches.compactMap(\.basedOnSongID) ?? []))
+        var referenced = Set(state.entries.map(\.songID))
+        for entry in state.entries {
+            if let id = entry.context.similarBasedOnSongId { referenced.insert(id) }
+        }
+        if let similar = state.similar {
+            if let seed = similar.seedSongID { referenced.insert(seed) }
+            if let restore = similar.returnQueue {
+                for entry in restore.entries {
+                    referenced.insert(entry.songID)
+                    if let id = entry.context.similarBasedOnSongId { referenced.insert(id) }
+                }
+            }
+            for batch in similar.batches {
+                if let id = batch.basedOnSongID { referenced.insert(id) }
+            }
+        }
         let persistedSongIDs = try MusicSongStore.filterPersistedSongIDs(db, ids: referenced)
         if state.source?.sourceType == "fm" {
             next.entries = []
@@ -36,8 +48,15 @@ enum MusicQueueStore {
         next.history.removeAll { !entryIDs.contains($0) }
         next.failed.removeAll { !entryIDs.contains($0) }
         if var similar = next.similar {
-            let ids = [similar.seedSongID].compactMap { $0 } + (similar.returnQueue?.entries.map(\.songID) ?? []) + similar.batches.compactMap(\.basedOnSongID)
-            if !Set(ids).isSubset(of: persistedSongIDs) { next.similar = nil }
+            var ids = Set<String>()
+            if let seed = similar.seedSongID { ids.insert(seed) }
+            if let restore = similar.returnQueue {
+                for entry in restore.entries { ids.insert(entry.songID) }
+            }
+            for batch in similar.batches {
+                if let id = batch.basedOnSongID { ids.insert(id) }
+            }
+            if !ids.isSubset(of: persistedSongIDs) { next.similar = nil }
             else {
                 if var restore = similar.returnQueue {
                     restore.entries = restore.entries.map {
