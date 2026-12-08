@@ -25,53 +25,28 @@ extension NovelHomeViewController: DebugPageInspectable, DebugPageActionable, De
     }
 
     public var debugPageStatus: DebugPageStatus {
-        DebugPageStatus(
-            target: "novel.home",
-            moduleId: "novel",
-            route: "novel/home",
-            title: "小说",
-            isBusy: discovery.loading,
-            isError: discovery.error != nil,
-            errorText: discovery.error
+        DebugPageStatus( target: "novel.home", moduleId: "novel", route: "novel/home", title: "小说",
+            isBusy: discovery.loading, isError: discovery.error != nil, errorText: discovery.error
         )
     }
 
     public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
-        var remaining = maxItems
-        let projectedSections = discovery.sections.enumerated().map { sIdx, sec -> DebugContentSection in
-            let take = min(remaining, sec.books.count)
-            remaining = max(0, remaining - take)
-            let items = sec.books.prefix(take).enumerated().map { iIdx, book in
-                DebugContentItem(
-                    index: iIdx,
-                    id: book.id,
-                    kind: "novel",
-                    title: book.name,
+        let projectedSections = DebugContentSection.projectBudgeted(discovery.sections, maxItems: maxItems, items: { $0.books },
+            makeItem: { iIdx, book in
+                DebugContentItem( index: iIdx, id: book.id, kind: "novel", title: book.name,
                     subtitle: book.author.isEmpty ? nil : book.author,
                     badge: book.latestChapterTitle.isEmpty ? nil : book.latestChapterTitle,
-                    coverUrl: book.coverUrl.isEmpty ? nil : book.coverUrl,
-                    actions: ["open"],
+                    coverUrl: book.coverUrl.isEmpty ? nil : book.coverUrl, actions: ["open"],
                     meta: ["installationId": .string(book.installationId), "bookUrl": .string(book.bookUrl)]
                 )
-            }
-            return DebugContentSection(
-                index: sIdx,
-                id: sec.id,
-                title: sec.title,
-                kind: "novel",
-                layout: "rail",
-                hasMore: !sec.options.isEmpty,
-                itemCount: sec.books.count,
-                items: items
+
+            }, makeSection: { sIdx, sec, items, count in
+            return DebugContentSection( index: sIdx, id: sec.id, title: sec.title, kind: "novel", layout: "rail",
+                hasMore: !sec.options.isEmpty, itemCount: count, items: items
             )
-        }
-        return DebugContentSnapshot(
-            target: "novel.home",
-            kind: projectedSections.isEmpty ? "empty" : "sections",
-            loading: discovery.loading,
-            error: discovery.error,
-            sections: projectedSections,
-            extra: [
+            })
+        return DebugContentSnapshot( target: "novel.home", kind: projectedSections.isEmpty ? "empty" : "sections",
+            loading: discovery.loading, error: discovery.error, sections: projectedSections, extra: [
                 "selectedSource": discovery.selectedSource.map { .object(["id": .string($0.id), "name": .string($0.name)]) } ?? .null
             ]
         )
@@ -91,22 +66,9 @@ extension NovelHomeViewController: DebugPageInspectable, DebugPageActionable, De
             return .object(["selectedSource": .string(id)])
         case "section.item.invoke":
             let sec = try resolveSection(request.params)
-            let book: NovelBook
-            if let iIdx = request.params["itemIndex"]?.intValue {
-                guard sec.books.indices.contains(iIdx) else {
-                    throw DebugAPIError.invalidArgument("itemIndex \(iIdx) out of range (0..<\(sec.books.count))")
-                }
-                book = sec.books[iIdx]
-            } else if let id = request.params["itemId"]?.stringValue {
-                guard let found = sec.books.first(where: { $0.id == id || $0.bookUrl == id || $0.name == id }) else {
-                    throw DebugAPIError.notFound("Novel book not found: \(id)")
-                }
-                book = found
-            } else if let first = sec.books.first {
-                book = first
-            } else {
-                throw DebugAPIError.invalidState("Target novel section has no items")
-            }
+            guard !sec.books.isEmpty else { throw DebugAPIError.invalidState("Target novel section has no items") }
+            let book = try DebugLookup.item(request.params, in: sec.books, indexKeys: ["itemIndex"], idKeys: ["itemId"],
+                defaultIndex: 0, label: "Novel book") { $0.id == $1 || $0.bookUrl == $1 || $0.name == $1 }
             onSelect?(book)
             return .object(["openedBookId": .string(book.id), "name": .string(book.name)])
 
@@ -124,17 +86,7 @@ extension NovelHomeViewController: DebugPageInspectable, DebugPageActionable, De
     }
 
     private func resolveSection(_ params: [String: DebugJSONValue]) throws -> NovelHomeSection {
-        if let sId = params["sectionId"]?.stringValue {
-            guard let found = discovery.sections.first(where: { $0.id == sId || $0.title == sId }) else {
-                throw DebugAPIError.notFound("Novel section not found: \(sId)")
-            }
-            return found
-        }
-        let sIdx = params["sectionIndex"]?.intValue ?? 0
-        guard discovery.sections.indices.contains(sIdx) else {
-            throw DebugAPIError.invalidArgument("sectionIndex \(sIdx) out of range (0..<\(discovery.sections.count))")
-        }
-        return discovery.sections[sIdx]
+        try DebugLookup.section(params, in: discovery.sections) { $0.id == $1 || $0.title == $1 }
     }
 
     public func debugRefresh() {
@@ -148,61 +100,32 @@ extension NovelCategoryViewController: DebugPageInspectable, DebugPageActionable
     public var debugBooks: [NovelBook] { renderedBooks }
 
     public var debugPageStatus: DebugPageStatus {
-        DebugPageStatus(
-            target: "novel.data",
-            moduleId: "novel",
-            route: "novel/data/\(model.sectionID)",
-            title: model.title,
-            isBusy: model.isLoading,
-            isError: model.error != nil,
-            errorText: model.error
+        DebugPageStatus( target: "novel.data", moduleId: "novel", route: "novel/data/\(model.sectionID)", title: model.title,
+            isBusy: model.isLoading, isError: model.error != nil, errorText: model.error
         )
     }
 
     public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
         let filters: [DebugFilterItem] = model.options.count > 1
             ? model.options.enumerated().map { idx, opt in
-                DebugFilterItem(
-                    group: "category",
-                    index: idx,
-                    id: opt.id,
-                    title: opt.title,
+                DebugFilterItem( group: "category", index: idx, id: opt.id, title: opt.title,
                     selected: opt.id == model.selectedOptionID
                 )
             }
             : []
         let items = renderedBooks.prefix(maxItems).enumerated().map { idx, book in
-            DebugContentItem(
-                index: idx,
-                id: book.id,
-                kind: "novel",
-                title: book.name,
+            DebugContentItem( index: idx, id: book.id, kind: "novel", title: book.name,
                 subtitle: book.author.isEmpty ? nil : book.author,
                 badge: book.latestChapterTitle.isEmpty ? nil : book.latestChapterTitle,
-                coverUrl: book.coverUrl.isEmpty ? nil : book.coverUrl,
-                actions: ["open"],
+                coverUrl: book.coverUrl.isEmpty ? nil : book.coverUrl, actions: ["open"],
                 meta: ["installationId": .string(book.installationId), "bookUrl": .string(book.bookUrl)]
             )
         }
-        let sec = DebugContentSection(
-            index: 0,
-            id: model.sectionID,
-            title: model.title,
-            kind: "novel",
-            layout: "grid",
-            hasMore: model.hasMore,
-            itemCount: renderedBooks.count,
-            items: items
+        let sec = DebugContentSection( index: 0, id: model.sectionID, title: model.title, kind: "novel", layout: "grid",
+            hasMore: model.hasMore, itemCount: renderedBooks.count, items: items
         )
-        return DebugContentSnapshot(
-            target: "novel.data",
-            kind: "sections",
-            loading: model.isLoading,
-            error: model.error,
-            filters: filters,
-            sections: [sec],
-            hasMore: model.hasMore,
-            extra: [
+        return DebugContentSnapshot( target: "novel.data", kind: "sections", loading: model.isLoading, error: model.error,
+            filters: filters, sections: [sec], hasMore: model.hasMore, extra: [
                 "selectedSource": .object(["id": .string(model.source.id), "name": .string(model.source.name)])
             ]
         )
@@ -211,22 +134,9 @@ extension NovelCategoryViewController: DebugPageInspectable, DebugPageActionable
     public func debugPerformAction(_ request: DebugActionRequest) async throws -> DebugJSONValue {
         switch request.action {
         case "section.item.invoke", "list.item.invoke":
-            let book: NovelBook
-            if let idx = (request.params["itemIndex"] ?? request.params["index"])?.intValue {
-                guard renderedBooks.indices.contains(idx) else {
-                    throw DebugAPIError.invalidArgument("Novel item index \(idx) out of range (0..<\(renderedBooks.count))")
-                }
-                book = renderedBooks[idx]
-            } else if let id = (request.params["itemId"] ?? request.params["id"])?.stringValue {
-                guard let found = renderedBooks.first(where: { $0.id == id || $0.bookUrl == id || $0.name == id }) else {
-                    throw DebugAPIError.notFound("Novel book not found: \(id)")
-                }
-                book = found
-            } else if let first = renderedBooks.first {
-                book = first
-            } else {
-                throw DebugAPIError.invalidState("Novel category list is empty")
-            }
+            guard !renderedBooks.isEmpty else { throw DebugAPIError.invalidState("Novel category list is empty") }
+            let book = try DebugLookup.item(request.params, in: renderedBooks, indexKeys: ["itemIndex", "index"],
+                idKeys: ["itemId", "id"], defaultIndex: 0, label: "Novel book") { $0.id == $1 || $0.bookUrl == $1 || $0.name == $1 }
             onSelectItem?(book)
             return .object(["openedBookId": .string(book.id), "name": .string(book.name)])
 
@@ -234,20 +144,9 @@ extension NovelCategoryViewController: DebugPageInspectable, DebugPageActionable
             guard model.options.count > 1 else {
                 throw DebugAPIError.invalidState("Current novel section has no selectable sub-category filters")
             }
-            let value: String
-            if let id = request.params["id"]?.stringValue {
-                guard let found = model.options.first(where: { $0.id == id || $0.title == id || $0.url == id }) else {
-                    throw DebugAPIError.notFound("Novel filter option not found: \(id)")
-                }
-                value = found.id
-            } else if let idx = request.params["index"]?.intValue {
-                guard model.options.indices.contains(idx) else {
-                    throw DebugAPIError.invalidArgument("Filter index \(idx) out of range (0..<\(model.options.count))")
-                }
-                value = model.options[idx].id
-            } else {
-                throw DebugAPIError.invalidArgument("Provide 'id' or 'index'")
-            }
+            let value = try DebugLookup.item(request.params, in: model.options, label: "Novel filter option") {
+                $0.id == $1 || $0.title == $1 || $0.url == $1
+            }.id
             _ = model.selectOption(value)
             return .object(["group": .string("category"), "selected": .string(value)])
 
@@ -271,11 +170,7 @@ extension NovelDetailViewController: DebugPageInspectable, DebugPageActionable {
     public var debugBook: NovelBook { book }
 
     public var debugPageStatus: DebugPageStatus {
-        DebugPageStatus(
-            target: "novel.book",
-            moduleId: "novel",
-            route: "novel/book/\(book.id)",
-            title: book.name,
+        DebugPageStatus( target: "novel.book", moduleId: "novel", route: "novel/book/\(book.id)", title: book.name,
             isBusy: false
         )
     }
@@ -284,18 +179,10 @@ extension NovelDetailViewController: DebugPageInspectable, DebugPageActionable {
         let onShelf = feature.local.entries.contains {
             ($0.id == book.id || ($0.book.installationId == book.installationId && $0.book.bookUrl == book.bookUrl)) && $0.onShelf
         }
-        return DebugContentSnapshot(
-            target: "novel.book",
-            kind: "detail",
-            detail: .object([
-                "id": .string(book.id),
-                "name": .string(book.name),
-                "author": .string(book.author),
-                "intro": .string(book.intro),
-                "latestChapterTitle": .string(book.latestChapterTitle),
-                "installationId": .string(book.installationId),
-                "bookUrl": .string(book.bookUrl),
-                "onShelf": .bool(onShelf)
+        return DebugContentSnapshot( target: "novel.book", kind: "detail", detail: .object([ "id": .string(book.id),
+                "name": .string(book.name), "author": .string(book.author), "intro": .string(book.intro),
+                "latestChapterTitle": .string(book.latestChapterTitle), "installationId": .string(book.installationId),
+                "bookUrl": .string(book.bookUrl), "onShelf": .bool(onShelf)
             ])
         )
     }
@@ -332,14 +219,8 @@ extension NovelReaderViewController: DebugPageInspectable, DebugPageActionable {
         }
     }
     public var debugPageStatus: DebugPageStatus {
-        DebugPageStatus(
-            target: "novel.reader",
-            moduleId: "novel",
-            route: "novel/reader/\(session.book.id)",
-            title: session.book.name,
-            isBusy: session.loading,
-            isError: session.error != nil,
-            errorText: session.error
+        DebugPageStatus( target: "novel.reader", moduleId: "novel", route: "novel/reader/\(session.book.id)",
+            title: session.book.name, isBusy: session.loading, isError: session.error != nil, errorText: session.error
         )
     }
 
@@ -363,30 +244,16 @@ extension NovelReaderViewController: DebugPageInspectable, DebugPageActionable {
         let headSnippet = String(pageText.prefix(200))
         let tailSnippet = String(pageText.suffix(120))
         let settings = session.feature.local.settings
-        return DebugContentSnapshot(
-            target: "novel.reader",
-            kind: "reader",
-            loading: session.loading,
-            error: session.error,
-            reader: .object([
-                "bookId": .string(session.book.id),
-                "bookName": .string(session.book.name),
-                "sourceId": .string(session.book.installationId),
-                "chapterIndex": .int(session.chapterIndex),
-                "chapterTitle": .string(currentChapterTitle),
-                "chapterCount": .int(session.chapters.count),
-                "pageIndex": .int(currentPage),
-                "pageCount": .int(pages.count),
-                "headText": .string(headSnippet),
-                "tailText": .string(tailSnippet),
-                "rulesCount": .int(session.feature.local.rules.count),
+        return DebugContentSnapshot( target: "novel.reader", kind: "reader", loading: session.loading, error: session.error,
+            reader: .object([ "bookId": .string(session.book.id), "bookName": .string(session.book.name),
+                "sourceId": .string(session.book.installationId), "chapterIndex": .int(session.chapterIndex),
+                "chapterTitle": .string(currentChapterTitle), "chapterCount": .int(session.chapters.count),
+                "pageIndex": .int(currentPage), "pageCount": .int(pages.count), "headText": .string(headSnippet),
+                "tailText": .string(tailSnippet), "rulesCount": .int(session.feature.local.rules.count),
                 "awaitingSourceConfirmation": .bool(session.sourceConfirmation != nil),
-                "awaitingSourceSelection": .bool(session.sourceSelection != nil),
-                "settings": .object([
-                    "mode": .string(settings.mode.title),
-                    "fontSize": .number(settings.fontSize),
-                    "lineSpacing": .number(settings.lineSpacing),
-                    "conversion": .string(settings.conversion),
+                "awaitingSourceSelection": .bool(session.sourceSelection != nil), "settings": .object([
+                    "mode": .string(settings.mode.title), "fontSize": .number(settings.fontSize),
+                    "lineSpacing": .number(settings.lineSpacing), "conversion": .string(settings.conversion),
                     "theme": .int(settings.theme)
                 ])
             ])
@@ -422,34 +289,19 @@ extension NovelReaderViewController: DebugPageInspectable, DebugPageActionable {
 
 extension NovelSearchResultsContent: DebugPageInspectable, DebugPageActionable {
     public var debugPageStatus: DebugPageStatus {
-        DebugPageStatus(
-            target: "search",
-            moduleId: "novel",
-            route: "search/novel",
-            title: "小说搜索",
-            isBusy: session.loading,
-            isError: session.error != nil,
-            errorText: session.error
+        DebugPageStatus( target: "search", moduleId: "novel", route: "search/novel", title: "小说搜索", isBusy: session.loading,
+            isError: session.error != nil, errorText: session.error
         )
     }
 
     public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
         let projected = rows.prefix(maxItems).enumerated().map { idx, row in
-            DebugContentRow(
-                index: idx,
-                id: row.book.id,
-                title: row.book.name,
-                subtitle: "\(row.book.author) · \(row.candidates.count) 源",
-                actions: ["open"]
+            DebugContentRow( index: idx, id: row.book.id, title: row.book.name,
+                subtitle: "\(row.book.author) · \(row.candidates.count) 源", actions: ["open"]
             )
         }
-        return DebugContentSnapshot(
-            target: "search",
-            kind: "search",
-            loading: session.loading,
-            error: session.error,
-            rows: projected,
-            hasMore: session.canLoadMore
+        return DebugContentSnapshot( target: "search", kind: "search", loading: session.loading, error: session.error,
+            rows: projected, hasMore: session.canLoadMore
         )
     }
 
@@ -473,7 +325,7 @@ extension NovelSearchResultsContent: DebugPageInspectable, DebugPageActionable {
 
 // MARK: - Novel Settings Controllers
 
-extension NovelSettingsViewController: DebugPageInspectable, DebugPageActionable {
+extension NovelSettingsViewController: DebugSettingsListConfigurable {
     public func debugOpenSection(_ section: String) throws {
         let page: UIViewController
         switch section {
@@ -489,55 +341,26 @@ extension NovelSettingsViewController: DebugPageInspectable, DebugPageActionable
         navigationController?.pushViewController(page, animated: false)
     }
 
-    public var debugPageStatus: DebugPageStatus {
-        DebugPageStatus(
-            target: "settings.novel",
-            moduleId: "novel",
-            route: "settings/novel",
-            title: "小说设置",
-            settingsDomain: "novel",
-            settingsSection: nil
-        )
-    }
-
-    public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
+    public var debugSettingsSpec: DebugSettingsPageSpec { .init(target: "settings.novel", moduleId: "novel", route: "settings/novel", fallbackTitle: "小说设置", domain: "novel", section: nil) }
+    public func debugSettingsPayload(maxItems: Int) -> [String: DebugJSONValue] {
         let sources = feature.sources.prefix(maxItems).map { s -> DebugJSONValue in
-            .object([
-                "id": .string(s.installationId),
-                "name": .string(s.name),
-                "enabled": .bool(s.enabled),
-                "enabledExplore": .bool(s.enabledExplore),
-                "errorCode": .optional(s.errorCode)
+            .object([ "id": .string(s.installationId), "name": .string(s.name), "enabled": .bool(s.enabled),
+                "enabledExplore": .bool(s.enabledExplore), "errorCode": .optional(s.errorCode)
             ])
         }
-        return DebugContentSnapshot(
-            target: "settings.novel",
-            kind: "settings",
-            rows: debugContentRows(maxItems: maxItems),
-            settings: .object([
-                "domain": .string("novel"),
-                "section": .string("root"),
+        return [
+                "domain": .string("novel"), "section": .string("root"),
                 "sections": .array(["sources", "rules", "appearance"].map(DebugJSONValue.string)),
-                "sources": .array(sources),
-                "rulesCount": .int(feature.local.rules.count),
+                "sources": .array(sources), "rulesCount": .int(feature.local.rules.count),
                 "booksCount": .int(feature.local.entries.count)
-            ])
-        )
-    }
-    public func debugPerformAction(_ request: DebugActionRequest) async throws -> DebugJSONValue {
-        if request.action == "list.item.invoke" { return try debugInvokeRow(params: request.params) }
-        throw DebugAPIError.invalidArgument("Unsupported action '\(request.action)' on NovelSettingsViewController")
+            ]
     }
 }
 
-extension NovelSourcesViewController: DebugPageInspectable, DebugPageActionable {
-    public var debugPageStatus: DebugPageStatus {
-        DebugPageStatus(target: "settings.novel", moduleId: "novel", route: "settings/novel/sources", title: "书源管理", settingsDomain: "novel", settingsSection: "sources")
-    }
-    public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
-        DebugContentSnapshot(target: "settings.novel", kind: "settings", rows: debugManagementRows(maxItems: maxItems), settings: .object(["domain": .string("novel"), "section": .string("sources")]))
-    }
-    public func debugPerformAction(_ request: DebugActionRequest) async throws -> DebugJSONValue {
+extension NovelSourcesViewController: DebugManagementPageConfigurable {
+    public var debugSettingsSpec: DebugSettingsPageSpec { .init(target: "settings.novel", moduleId: "novel", route: "settings/novel/sources", fallbackTitle: "书源管理", domain: "novel", section: "sources") }
+    public func debugHandleExtraAction(_ request: DebugActionRequest) async throws -> DebugJSONValue? {
+        if request.action == "list.item.invoke" { return nil }
         if request.action == "setting.action" {
             let action = request.params["command"]?.stringValue
             switch action {
@@ -555,34 +378,79 @@ extension NovelSourcesViewController: DebugPageInspectable, DebugPageActionable 
             default: throw DebugAPIError.invalidArgument("Unknown source action")
             }
         }
-        if request.action == "list.item.invoke" { return try debugInvokeManagementRow(params: request.params) }
         throw DebugAPIError.invalidArgument("Unsupported action '\(request.action)' on NovelSourcesViewController")
     }
 }
 
-extension NovelRulesViewController: DebugPageInspectable, DebugPageActionable {
-    public var debugPageStatus: DebugPageStatus {
-        DebugPageStatus(target: "settings.novel", moduleId: "novel", route: "settings/novel/rules", title: "替换净化", settingsDomain: "novel", settingsSection: "rules")
-    }
-    public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
-        DebugContentSnapshot(target: "settings.novel", kind: "settings", rows: debugManagementRows(maxItems: maxItems), settings: .object(["domain": .string("novel"), "section": .string("rules")]))
-    }
-    public func debugPerformAction(_ request: DebugActionRequest) async throws -> DebugJSONValue {
-        if request.action == "list.item.invoke" { return try debugInvokeManagementRow(params: request.params) }
-        throw DebugAPIError.invalidArgument("Unsupported action '\(request.action)' on NovelRulesViewController")
-    }
+extension NovelRulesViewController: DebugManagementPageConfigurable {
+    public var debugSettingsSpec: DebugSettingsPageSpec { .init(target: "settings.novel", moduleId: "novel", route: "settings/novel/rules", fallbackTitle: "替换净化", domain: "novel", section: "rules") }
 }
 
-extension NovelAppearanceViewController: DebugPageInspectable, DebugPageActionable {
+extension NovelAppearanceViewController: DebugSettingsListConfigurable {
+    public var debugSettingsSpec: DebugSettingsPageSpec { .init(target: "settings.novel", moduleId: "novel", route: "settings/novel/appearance", fallbackTitle: "阅读排版", domain: "novel", section: "appearance") }
+}
+
+extension NovelPersonalLibraryViewController: DebugPageInspectable, DebugPageActionable, DebugPageRefreshable {
     public var debugPageStatus: DebugPageStatus {
-        DebugPageStatus(target: "settings.novel", moduleId: "novel", route: "settings/novel/appearance", title: "阅读排版", settingsDomain: "novel", settingsSection: "appearance")
+        .init(target: "library.novel", moduleId: "novel", route: "library/novel", title: "我的 · 小说")
     }
     public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
-        DebugContentSnapshot(target: "settings.novel", kind: "settings", rows: debugContentRows(maxItems: maxItems), settings: .object(["domain": .string("novel"), "section": .string("appearance")]))
+        DebugPersonalLibrary.makeRailsSnapshot(target: "library.novel", kind: "novel",
+            favorites: Self.orderedShelfEntries(feature.local.entries), history: Self.orderedHistoryEntries(feature.local.entries),
+            maxItems: maxItems) { isHistory, index, entry in
+            novelLibraryItem(index, entry, history: isHistory, metadata: true)
+        }
     }
     public func debugPerformAction(_ request: DebugActionRequest) async throws -> DebugJSONValue {
-        if request.action == "list.item.invoke" { return try debugInvokeRow(params: request.params) }
-        throw DebugAPIError.invalidArgument("Unsupported action '\(request.action)' on NovelAppearanceViewController")
+        try await DebugPersonalLibrary.performRailAction(request, favorites: Self.orderedShelfEntries(feature.local.entries),
+            history: Self.orderedHistoryEntries(feature.local.entries), pageName: "NovelPersonalLibraryViewController",
+            itemLabel: "Novel entry", emptyLabel: "novel", matches: novelEntryMatches,
+            openSection: { self.onSelectSection?($0 ? .history : .favorites) },
+            openItem: { self.onSelectBook?($0.book); return novelOpenedBook($0.book) },
+            clearHistory: { try await self.feature.clearHistory() }, requestClearHistory: { self.requestClearHistory() })
+    }
+    public func debugRefresh() { reloadNovelLibrary(feature) }
+}
+
+extension NovelPersonalCategoryViewController: DebugPageInspectable, DebugPageActionable, DebugPageRefreshable {
+    private var debugEntries: [NovelLibraryEntry] {
+        sectionKind == .history ? NovelPersonalLibraryViewController.orderedHistoryEntries(feature.local.entries)
+            : NovelPersonalLibraryViewController.orderedShelfEntries(feature.local.entries)
+    }
+    public var debugPageStatus: DebugPageStatus {
+        .init(target: "library.novel", moduleId: "novel", route: "library/novel/\(sectionKind.rawValue)", title: sectionKind.title)
+    }
+    public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
+        DebugPersonalLibrary.makeCategorySnapshot(target: "library.novel", kind: "novel", sectionId: sectionKind.rawValue,
+            title: sectionKind.title, items: debugEntries, maxItems: maxItems) { index, entry in
+            novelLibraryItem(index, entry, history: self.sectionKind == .history, metadata: false)
+        }
+    }
+    public func debugPerformAction(_ request: DebugActionRequest) async throws -> DebugJSONValue {
+        try await DebugPersonalLibrary.performCategoryAction(request, items: debugEntries, isHistory: sectionKind == .history,
+            pageName: "NovelPersonalCategoryViewController", itemLabel: "Novel entry", emptyLabel: "novel", matches: novelEntryMatches,
+            openItem: { self.onSelectBook?($0.book); return novelOpenedBook($0.book) }, clearHistory: { try await self.feature.clearHistory() })
+    }
+    public func debugRefresh() { reloadNovelLibrary(feature) }
+}
+
+private func novelLibraryItem(_ index: Int, _ entry: NovelLibraryEntry, history: Bool, metadata: Bool) -> DebugContentItem {
+    DebugContentItem(index: index, id: entry.id, kind: "novel", title: entry.book.name,
+        subtitle: entry.book.author.isEmpty ? nil : entry.book.author,
+        badge: !history && entry.pinnedAt != nil ? "置顶" : entry.anchor?.chapterTitle,
+        coverUrl: entry.book.coverUrl.isEmpty ? nil : entry.book.coverUrl, actions: ["open"],
+        meta: metadata ? ["installationId": .string(entry.book.installationId), "bookUrl": .string(entry.book.bookUrl)] : [:])
+}
+private func novelEntryMatches(_ entry: NovelLibraryEntry, _ id: String) -> Bool {
+    entry.id == id || entry.book.bookUrl == id || entry.book.name == id
+}
+private func novelOpenedBook(_ book: NovelBook) -> DebugJSONValue {
+    .object(["openedBookId": .string(book.id), "name": .string(book.name)])
+}
+@MainActor private func reloadNovelLibrary(_ feature: NovelFeature) {
+    Task {
+        do { try await feature.reloadLocal() }
+        catch { feature.error = error.localizedDescription }
     }
 }
 #endif

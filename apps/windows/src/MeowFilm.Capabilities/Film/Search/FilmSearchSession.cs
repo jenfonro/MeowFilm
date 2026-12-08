@@ -26,10 +26,8 @@ public sealed class FilmSearchSession
     internal FilmSearchDisplay? Display { get; private set; }
     internal ObservableCollection<FilmSearchCardItem> CardItems { get; } = [];
     internal ObservableCollection<FilmSearchCardItem> RawCardItems { get; } = [];
-    private readonly Dictionary<string, FilmSearchCardItem> cardModels = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, FilmSearchCardItem> rawCardModels = new(StringComparer.Ordinal);
     internal RuntimeConnection? Connection { get; set; }
-    internal FilmPlaybackClient? Client { get; set; }
+    internal FilmPlaybackSession.Transport? Client { get; set; }
     internal CancellationTokenSource? Observation { get; set; }
     internal CancellationTokenSource Execution { get; private set; } = new();
     internal Task Observing { get; set; } = Task.CompletedTask;
@@ -61,8 +59,8 @@ public sealed class FilmSearchSession
         var next = Rebinding && (snapshot.Loading || unavailable) && Display is not null ? Display : snapshot.Display!;
         if (!ReferenceEquals(Display, next))
         {
-            if (!ReferenceEquals(Display?.Cards, next.Cards)) next.Cards.Apply(this, CardItems, cardModels);
-            if (!ReferenceEquals(Display?.RawCards, next.RawCards)) next.RawCards.Apply(this, RawCardItems, rawCardModels);
+            if (!ReferenceEquals(Display?.Cards, next.Cards)) next.Cards.Apply(CardItems);
+            if (!ReferenceEquals(Display?.RawCards, next.RawCards)) next.RawCards.Apply(RawCardItems);
             Display = next;
         }
         Sequence = sequence; Round = snapshot.Round;

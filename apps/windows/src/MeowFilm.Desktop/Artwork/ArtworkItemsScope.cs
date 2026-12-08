@@ -7,7 +7,11 @@ using Windows.Foundation.Collections;
 
 namespace MeowFilm.Desktop.Artwork;
 
-public sealed record ArtworkItemResource(string Slot, string Address, string DisplayIdentity = "");
+public sealed record ArtworkItemResource(string Slot, string Address, string DisplayIdentity = "")
+{
+    public static IEnumerable<ArtworkItemResource> Cover(string? address, string displayIdentity = "") =>
+        string.IsNullOrEmpty(address) ? [] : [new("cover", address, displayIdentity ?? "")];
+}
 
 /// <summary>Lightweight container-item lifecycle helper for virtualized ListViewBase artwork slots.</summary>
 public sealed class ArtworkItemsScope

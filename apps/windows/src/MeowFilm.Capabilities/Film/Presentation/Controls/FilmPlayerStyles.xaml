@@ -126,35 +126,6 @@
   <Setter Property="Foreground" Value="#F5F8FAFC" /><Setter Property="FontSize" Value="22" />
   <Setter Property="FontWeight" Value="Normal" /><Setter Property="TextWrapping" Value="Wrap" />
  </Style>
- <Style x:Key="Film.PlayerSeek" TargetType="local:FilmBufferedSlider">
-  <Setter Property="IsThumbToolTipEnabled" Value="False" /><Setter Property="IsTabStop" Value="True" />
-  <Setter Property="MinHeight" Value="0" /><Setter Property="Height" Value="14" />
-  <Setter Property="Padding" Value="0" /><Setter Property="Background" Value="#40FFFFFF" />
-  <Setter Property="Foreground" Value="#FFFF0033" /><Setter Property="ManipulationMode" Value="None" />
-  <Setter Property="UseSystemFocusVisuals" Value="True" /><Setter Property="IsFocusEngagementEnabled" Value="True" />
-  <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="local:FilmBufferedSlider">
-   <Grid x:Name="SliderContainer" Background="Transparent">
-    <VisualStateManager.VisualStateGroups>
-     <VisualStateGroup x:Name="CommonStates">
-      <VisualState x:Name="Normal" /><VisualState x:Name="PointerOver" /><VisualState x:Name="Pressed" />
-      <VisualState x:Name="Disabled"><VisualState.Setters><Setter Target="SliderContainer.Opacity" Value="0.45" /></VisualState.Setters></VisualState>
-     </VisualStateGroup>
-    </VisualStateManager.VisualStateGroups>
-    <Grid x:Name="HorizontalTemplate" Height="{TemplateBinding Height}" Background="Transparent">
-     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-     <Rectangle x:Name="HorizontalTrackRect" Grid.ColumnSpan="3" Height="{TemplateBinding TrackHeight}" RadiusX="4" RadiusY="4" Fill="{TemplateBinding Background}" VerticalAlignment="Center" />
-     <Rectangle x:Name="BufferTrack" Grid.ColumnSpan="3" Height="{TemplateBinding TrackHeight}" RadiusX="4" RadiusY="4" Fill="#99FFFFFF" Width="0" HorizontalAlignment="Left" VerticalAlignment="Center" IsHitTestVisible="False" />
-     <Rectangle x:Name="HorizontalDecreaseRect" Height="{TemplateBinding TrackHeight}" RadiusX="4" RadiusY="4" Fill="{TemplateBinding Foreground}" VerticalAlignment="Center" />
-     <Thumb x:Name="HorizontalThumb" Grid.Column="1" Width="{TemplateBinding ThumbSize}" Height="{TemplateBinding ThumbSize}" Background="{TemplateBinding Foreground}" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw">
-      <Thumb.Template><ControlTemplate TargetType="Thumb"><Ellipse Fill="{TemplateBinding Background}" /></ControlTemplate></Thumb.Template>
-     </Thumb>
-    </Grid>
-   </Grid>
-  </ControlTemplate></Setter.Value></Setter>
- </Style>
- <Style x:Key="Film.PlayerVolume" TargetType="local:FilmBufferedSlider" BasedOn="{StaticResource Film.PlayerSeek}">
-  <Setter Property="Width" Value="86" /><Setter Property="MinWidth" Value="0" /><Setter Property="Foreground" Value="#E6FFFFFF" />
- </Style>
  <Style x:Key="Film.PlayerSettingsPanel" TargetType="Border">
   <Setter Property="Background" Value="#EB121212" /><Setter Property="CornerRadius" Value="14" />
   <Setter Property="BorderBrush" Value="#1FFFFFFF" /><Setter Property="BorderThickness" Value="1" />

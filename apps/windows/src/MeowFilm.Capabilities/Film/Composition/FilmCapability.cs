@@ -1,3 +1,4 @@
+using Microsoft.UI.Dispatching;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using static MeowFilm.Core.SettingsTransferJson;
@@ -15,20 +16,15 @@ using MeowFilm.Platform.Storage;
 
 namespace MeowFilm.Capabilities;
 
-public sealed partial class FilmCapability : IDesktopModule, IDesktopNavigationSource, IDesktopNavigationRetention, IDesktopGeneralSettingsSource,
-    IDebugModuleAdapterSource, IRuntimeRecoveryScope, ICatalogBrowseController
+public sealed class FilmCapability : IDesktopModule, IDesktopNavigationSource, IDesktopNavigationRetention, IDesktopGeneralSettingsSource,
+    IDebugModuleAdapterSource, IRuntimeRecoveryScope
 {
     internal const string HomeRoute = "film-home";
     internal const string DataRoute = "film-data";
     internal const string PlaybackRoute = "film-playback";
-    internal const int DataPageSize = 24;
 
-    private readonly DoubanFilmHomeSource source;
     private readonly CancellationTokenSource lifetime = new();
-    private readonly Dictionary<FilmHomeSection, CancellationTokenSource> requests = [];
     private readonly HashSet<Task> operations = [];
-    private readonly Dictionary<string, FilmPlaybackPage> playbackPages = new(StringComparer.Ordinal);
-    private IReadOnlySet<string> retainedNavigationLocations = new HashSet<string>(StringComparer.Ordinal);
     private readonly FilmView view;
     private readonly FilmSettingsView settings;
     private readonly FilmDebugAdapter debugAdapter;
@@ -37,25 +33,17 @@ public sealed partial class FilmCapability : IDesktopModule, IDesktopNavigationS
     private readonly FilmSearchService search;
     private readonly FilmMetadataService metadata;
     private readonly FilmPlaybackSession filmPlayback;
-    private readonly FilmPlayback nativeFilmPlayback;
     private readonly FilmLibrary library;
     private readonly FilmPlaybackSettings business;
     private readonly IStorageDatabase storage;
     private readonly OwnerDispatcher dispatcher;
-    private Task? favoriteRefresh;
-    private bool favoriteDirty;
-    private string favoriteTargetId = "";
     private Task? sourceStartup;
     private Task? preparation;
     private Task? abortion;
     private Task? restoringPresentation;
-    private CancellationTokenSource? dataRequest;
-    private FilmDataSection? dataRequestSection;
-    private FilmSectionDefinition? dataRequestDefinition;
     private string route = HomeRoute;
     private bool stopping;
     private bool disposed;
-    private int persistedVolumePct = 100;
 
     public FilmCapability(FilmRuleService rules, FilmSourceService sources, IRuntimeClient runtime,
         IStorageDatabase storage, FilmPlayback playback,
@@ -71,29 +59,21 @@ public sealed partial class FilmCapability : IDesktopModule, IDesktopNavigationS
         ArgumentNullException.ThrowIfNull(metadata);
 
         this.dispatcher = dispatcher;
-        source = new DoubanFilmHomeSource(runtime);
         this.rules = rules;
         this.sources = sources;
         this.metadata = metadata;
         this.storage = storage;
         search = new FilmSearchService(capture, dispatcher);
-        nativeFilmPlayback = playback;
-        nativeFilmPlayback.StateChanged += OnNativeVolumeCheck;
-        filmPlayback = new FilmPlaybackSession(playback,
-            (reconnect, token) => ConnectPlaybackRuntimeAsync(sources, capture, reconnect, token), dispatcher);
-        library = new FilmLibrary(storage);
+        library = new FilmLibrary(storage, runtime);
         business = new FilmPlaybackSettings(runtime, storage);
-
+        filmPlayback = new FilmPlaybackSession(playback, sources, capture, dispatcher, library, business);
+        Catalog = new FilmCatalogController(runtime, OpenPlaybackAsync, () => RequestNavigationAsync(DataRoute));
+        Catalog.OperationFailed += PlaybackFailed;
         CacheSettingsView = new FilmMetadataCacheSettingsView(metadata);
         metadata.Saved += MetadataSaved;
         filmPlayback.OperationFailed += PlaybackFailed;
-        filmPlayback.MediaStateChanged += PlaybackMediaChanged;
-        library.Changed += FavoritesChanged;
         (runtime as IRuntimeRecovery)?.RegisterRecoveryScope(this);
 
-        Sections = FilmSectionDefinition.Home.Select(definition => new FilmHomeSection(definition)).ToArray();
-        DataSections = FilmSectionDefinition.Home.Select(definition => new FilmDataSection(definition)).ToArray();
-        ActiveData = DataSections[0];
         Navigation =
         [
             new(HomeRoute, "影视", "\uE8B2") { IconData = "M5,5 L19,5 Q21,5 21,7 L21,18 Q21,20 19,20 L5,20 Q3,20 3,18 L3,7 Q3,5 5,5 M3,10 L21,10 M7,5 L10,10 M14,5 L17,10" },
@@ -101,7 +81,7 @@ public sealed partial class FilmCapability : IDesktopModule, IDesktopNavigationS
             new(PlaybackRoute, "播放页", "\uE8B2", ShowInSidebar: false)
         ];
         view = new(this);
-        settings = new FilmSettingsView(rules, sources, panAccounts, business, () => Playback?.TargetId, metadata);
+        settings = new FilmSettingsView(rules, sources, panAccounts, business, () => filmPlayback.Playback?.TargetId, metadata);
         debugAdapter = new(this);
     }
 
@@ -110,46 +90,23 @@ public sealed partial class FilmCapability : IDesktopModule, IDesktopNavigationS
     public string Version => "0.1.0";
     public IDebugModuleAdapter DebugAdapter => debugAdapter;
     internal FilmSettingsView DebugSettings => settings;
-    internal FilmSourceService DebugSources => sources;
-    internal FilmMetadataService DebugMetadata => metadata;
     internal IStorageDatabase DebugStorage => storage;
     internal FilmView DebugView => view;
     internal string DebugRoute => route;
-    internal FilmPlaybackSession DebugFilmPlayback => filmPlayback;
-    internal FilmPlayback DebugNativeFilmPlayback => nativeFilmPlayback;
-    internal FilmLibrary FavoritesLibrary => library;
-    internal event EventHandler? HistoryInvalidated;
     public ObservableCollection<NavigationItem> Navigation { get; }
     public FrameworkElement View => view;
     public FrameworkElement SettingsView => settings;
     public FrameworkElement? CacheSettingsView { get; }
     public FrameworkElement? PlayerView => null;
-    public IReadOnlyList<FilmHomeSection> Sections { get; }
-    public IReadOnlyList<FilmDataSection> DataSections { get; }
-    public FilmDataSection ActiveData { get; private set; }
-    public FilmPlaybackPage? Playback { get; private set; }
+    public FilmPlaybackSession PlaybackSession => filmPlayback;
+    public FilmCatalogController Catalog { get; }
+    public FilmLibrary Library => library;
     public FilmSearchService Search => search;
     private void MetadataSaved(object? sender, EventArgs e) => search.InvalidateMetadata();
-    public bool HasPlayback => Playback is not null;
-    public FilmPlaybackMediaState PlaybackMedia => new(filmPlayback.MediaIdentity, filmPlayback.MediaTitle,
-        filmPlayback.HasOutput, filmPlayback.IsPlaying,
-        filmPlayback.Position, filmPlayback.Duration);
     public bool IsHome => route == HomeRoute;
     public bool IsData => route == DataRoute;
     public bool IsBrowse => route is HomeRoute or DataRoute;
     public bool IsPlayback => route == PlaybackRoute;
-    System.Collections.IEnumerable ICatalogBrowseController.BrowseSections => Sections;
-    bool ICatalogBrowseController.HasSections => true;
-    bool ICatalogBrowseController.ShowHomeLoading => false;
-    bool ICatalogBrowseController.ShowHomeStatus => false;
-    string ICatalogBrowseController.HomeStatusText => "";
-    bool ICatalogBrowseController.CanRetryHome => false;
-    bool ICatalogBrowseController.CanImportHome => false;
-    public CatalogDataSection BrowseActiveData => ActiveData;
-    string ICatalogBrowseController.DataRefreshAutomationName => "刷新影片数据";
-    string ICatalogBrowseController.DataListAutomationName => "影片列表";
-    string ICatalogBrowseController.DataRetryAutomationName => "重试加载影片数据";
-    string ICatalogBrowseController.DataMoreAutomationName => "加载更多影片";
     public string Heading => route switch
     {
         HomeRoute => "影视",
@@ -163,17 +120,7 @@ public sealed partial class FilmCapability : IDesktopModule, IDesktopNavigationS
     public event EventHandler<string>? OperationFailed;
     internal event EventHandler? RuntimeRestored;
 
-    public async Task InitializeAsync(CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        if (stopping) return;
-        ObjectDisposedException.ThrowIf(disposed, this);
-        if (await business.TryReadPlaybackVolumeAsync(cancellationToken) is { } volume)
-        {
-            persistedVolumePct = Math.Clamp((int)Math.Round(volume * 100, MidpointRounding.AwayFromZero), 0, 100);
-            nativeFilmPlayback.Volume = persistedVolumePct;
-        }
-    }
+    public Task InitializeAsync(CancellationToken cancellationToken) => filmPlayback.InitializeAsync(cancellationToken);
 
     /// <summary>Called by App composition, never by view visibility. Failures stay
     /// observable on the source service; rule settings use the same Node owner.</summary>
@@ -209,7 +156,7 @@ public sealed partial class FilmCapability : IDesktopModule, IDesktopNavigationS
     {
         if (preparation is not null) return preparation;
         stopping = true;
-        RetireRequests();
+        Catalog.Suspend();
         return preparation = PrepareCoreAsync();
     }
 
@@ -235,7 +182,7 @@ public sealed partial class FilmCapability : IDesktopModule, IDesktopNavigationS
             sources.PrepareShutdownAsync(),
             filmPlayback.CloseSessionAsync(),
             settings.PreparePlaybackSettingsShutdownAsync(),
-            DrainOperationsAsync());
+            DrainOperationsAsync(), Catalog.DrainAsync());
         if (sourceStartup is not null) await sourceStartup;
     }
 
@@ -249,9 +196,9 @@ public sealed partial class FilmCapability : IDesktopModule, IDesktopNavigationS
     {
         stopping = true;
         lifetime.Cancel();
-        RetireRequests();
+        Catalog.Suspend();
         await ClosePlayerWindowAsync();
-        await DrainOperationsAsync();
+        await Task.WhenAll(DrainOperationsAsync(), Catalog.DrainAsync());
         await ReleaseSettingsAsync();
         Release();
     }
@@ -275,12 +222,8 @@ public sealed partial class FilmCapability : IDesktopModule, IDesktopNavigationS
     private void Release()
     {
         if (disposed) return;
-        foreach (var page in playbackPages.Values) page.Release();
-        playbackPages.Clear();
         filmPlayback.OperationFailed -= PlaybackFailed;
-        filmPlayback.MediaStateChanged -= PlaybackMediaChanged;
-        library.Changed -= FavoritesChanged;
-        nativeFilmPlayback.StateChanged -= OnNativeVolumeCheck;
+        Catalog.OperationFailed -= PlaybackFailed;
         disposed = true;
         lifetime.Dispose();
     }
@@ -292,39 +235,9 @@ public sealed partial class FilmCapability : IDesktopModule, IDesktopNavigationS
     public FilmRuleService Rules => rules;
     public FilmSourceService Sources => sources;
 
-    private void OnNativeVolumeCheck(object? sender, EventArgs args)
-    {
-        if (!dispatcher.HasThreadAccess)
-        {
-            dispatcher.Queue.TryEnqueue(() => OnNativeVolumeCheck(sender, args));
-            return;
-        }
-        int pct = nativeFilmPlayback.Volume;
-        if (pct == persistedVolumePct || stopping || disposed) return;
-        persistedVolumePct = pct;
-        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        operations.Add(completion.Task);
-        _ = SaveAsync();
-        async Task SaveAsync()
-        {
-            try { await business.SavePlaybackVolumeAsync(pct / 100.0); }
-            catch (Exception error)
-            {
-                DebugLog.Warn(DebugCategories.Storage, "film.volume", "save.failed", error: error);
-                if (!stopping && !disposed) OperationFailed?.Invoke(this, error.Message);
-            }
-            finally { operations.Remove(completion.Task); completion.TrySetResult(); }
-        }
-    }
-    public async Task<double> ExportPlaybackVolumeTransferAsync(CancellationToken ct = default) => await business.TryReadPlaybackVolumeAsync(ct) ?? Math.Clamp(nativeFilmPlayback.Volume / 100.0, 0, 1);
-    public async Task ImportPlaybackVolumeTransferAsync(double volume, CancellationToken ct = default)
-    {
-        double clamped = Math.Clamp(volume, 0, 1);
-        int pct = Math.Clamp((int)Math.Round(clamped * 100, MidpointRounding.AwayFromZero), 0, 100);
-        persistedVolumePct = pct;
-        await business.SavePlaybackVolumeAsync(clamped, ct);
-        nativeFilmPlayback.Volume = pct;
-    }
+
+    public Task<double> ExportPlaybackVolumeTransferAsync(CancellationToken ct = default) => filmPlayback.ExportPlaybackVolumeTransferAsync(ct);
+    public Task ImportPlaybackVolumeTransferAsync(double volume, CancellationToken ct = default) => filmPlayback.ImportPlaybackVolumeTransferAsync(volume, ct);
     public async Task<JsonObject> ExportTransferJsonAsync(CancellationToken ct = default)
     {
         var (cat, videoSources) = await sources.ExportTransferJsonAsync(ct);
@@ -342,4 +255,161 @@ public sealed partial class FilmCapability : IDesktopModule, IDesktopNavigationS
     }
 
     public Task RefreshSettingsAfterImportAsync() => settings.RefreshAfterExternalImportAsync();
+    public Task NavigateAsync(string route, CancellationToken cancellationToken) =>
+        NavigateCoreAsync(route, cancellationToken, restoreOnly: false);
+
+    private async Task NavigateCoreAsync(string route, CancellationToken cancellationToken, bool restoreOnly)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (stopping) return;
+        ObjectDisposedException.ThrowIf(disposed, this);
+        if (route is not (HomeRoute or DataRoute or PlaybackRoute))
+            throw new ArgumentException("Unknown film route.", nameof(route));
+
+        this.route = route;
+        Changed("");
+        if (route == PlaybackRoute)
+        {
+            if (filmPlayback.Playback is not null && (!filmPlayback.HasSession || !filmPlayback.IsCurrentPage(filmPlayback.Playback)))
+                await filmPlayback.OpenPageSessionAsync(filmPlayback.Playback, cancellationToken, restoreOnly);
+            else await filmPlayback.ResumePresentationAsync();
+            Catalog.Suspend();
+            return;
+        }
+        await filmPlayback.LeaveAsync(retainedOwner: filmPlayback.CanRetainMedia);
+        library.InvalidateHistory();
+        if (this.route != route || stopping || disposed) return;
+        await Catalog.NavigateAsync(route == HomeRoute);
+    }
+
+    public string CaptureNavigationLocation() =>
+        IsPlayback && filmPlayback.Playback is { } page
+            ? $"{PlaybackRoute}:{page.NavigationIdentity}"
+            : route;
+
+    public async Task RestoreNavigationAsync(string location, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (stopping) return;
+        ObjectDisposedException.ThrowIf(disposed, this);
+        if (location.StartsWith(PlaybackRoute + ":", StringComparison.Ordinal))
+        {
+            string identity = location[(PlaybackRoute.Length + 1)..];
+            filmPlayback.RestorePage(identity);
+            await NavigateCoreAsync(PlaybackRoute, token, restoreOnly: true);
+            return;
+        }
+        await NavigateAsync(location, token);
+    }
+
+    internal void SuspendPresentation()
+    {
+        ObservePresentationLeave(filmPlayback.LeaveAsync(filmPlayback.CanRetainMedia));
+    }
+
+    public async Task LeaveNavigationAsync()
+    {
+        await filmPlayback.LeaveAsync(filmPlayback.CanRetainMedia);
+        library.InvalidateHistory();
+    }
+
+    internal void ResumePresentation()
+    {
+        if (stopping || disposed || dispatcher.IsClosing || !DesktopVisual.IsVisible(view) || !IsPlayback || filmPlayback.Playback is null) return;
+        if (filmPlayback.IsOpeningPage(filmPlayback.Playback)) return;
+        if (restoringPresentation is { IsCompleted: false }) return;
+        restoringPresentation = RestoreAsync();
+        ObservePresentationLeave(restoringPresentation, "播放资料恢复失败");
+
+        async Task RestoreAsync()
+        {
+            if (stopping || disposed || !DesktopVisual.IsVisible(view) || !IsPlayback || filmPlayback.Playback is null) return;
+            if (filmPlayback.IsOpeningPage(filmPlayback.Playback)) return;
+            if (filmPlayback.HasSession && filmPlayback.IsCurrentPage(filmPlayback.Playback))
+                await filmPlayback.ResumePresentationAsync();
+            else await filmPlayback.OpenPageSessionAsync(filmPlayback.Playback, lifetime.Token, restoreOnly: true);
+        }
+    }
+
+    public Task PrepareRuntimeRecoveryAsync(CancellationToken cancellationToken) =>
+        dispatcher.EnqueueAsync(async () =>
+        {
+            if (stopping || disposed) return;
+            await Task.WhenAll(search.SuspendRuntimeAsync(), filmPlayback.CloseSessionAsync());
+        }, DispatcherQueuePriority.Normal, cancellationToken);
+
+    public void ResumeAfterRuntimeRecovery()
+    {
+        if (dispatcher.IsClosing) return;
+        _ = dispatcher.EnqueueAsync(new Action(() =>
+        {
+            if (stopping || disposed) return;
+            ObservePresentationLeave(RestoreVisibleAsync(), "影片资料恢复失败");
+        }));
+    }
+
+    private async Task RestoreVisibleAsync()
+    {
+        await sources.StartAsync(lifetime.Token);
+        if (stopping || disposed) return;
+        RuntimeRestored?.Invoke(this, EventArgs.Empty);
+        if (!DesktopVisual.IsVisible(view)) return;
+        if (IsPlayback) ResumePresentation();
+        else if (IsBrowse) await Catalog.NavigateAsync(IsHome);
+    }
+
+    internal async Task OpenPlaybackAsync(FilmCardItem item)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        if (stopping || disposed || (!IsHome && !IsData)) return;
+        if (!await filmPlayback.SelectPlaybackAsync(item, lifetime.Token)) return;
+        await RequestNavigationAsync(PlaybackRoute);
+    }
+
+    internal async Task OpenRecommendationAsync(FilmCardItem item)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        if (stopping || disposed || !IsPlayback || filmPlayback.Playback is null) return;
+        if (!await filmPlayback.SelectPlaybackAsync(item, lifetime.Token)) return;
+        await RequestNavigationAsync(PlaybackRoute);
+    }
+
+    public async Task OpenPlaybackAsync(FilmCardItem item, FilmEntry entry, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        if (stopping || disposed) return;
+        if (!await filmPlayback.SelectPlaybackAsync(item with { Entry = entry }, token)) return;
+        if (NavigationRequested is { } requested) requested(this, new(PlaybackRoute));
+        else await NavigateAsync(PlaybackRoute, token);
+    }
+
+    private void ObservePresentationLeave(Task operation, string failure = "停止播放失败")
+    {
+        var settled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        operations.Add(settled.Task);
+        _ = SettleAsync();
+        async Task SettleAsync()
+        {
+            try { await operation; }
+            catch (OperationCanceledException) { }
+            catch (Exception)
+            {
+                if (!stopping && !disposed) OperationFailed?.Invoke(this, failure);
+            }
+            finally
+            {
+                operations.Remove(settled.Task);
+                settled.TrySetResult();
+            }
+        }
+    }
+
+
+    void IDesktopNavigationRetention.RetainNavigationLocations(IReadOnlySet<string> locations) => filmPlayback.RetainNavigationLocations(locations);
+    private Task RequestNavigationAsync(string target)
+    {
+        if (NavigationRequested is { } requested) { requested(this, new(target)); return Task.CompletedTask; }
+        return NavigateAsync(target, lifetime.Token);
+    }
+    private void PlaybackFailed(object? sender, string error) => OperationFailed?.Invoke(this, FilmPlaybackError.Message(error, "播放操作失败"));
 }

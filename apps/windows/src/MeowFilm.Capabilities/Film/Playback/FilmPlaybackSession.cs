@@ -1,3 +1,5 @@
+using System.ComponentModel;
+using MeowFilm.Desktop;
 using MeowFilm.Core.Debug;
 using MeowFilm.Core.Media;
 using MeowFilm.Core.Runtime;
@@ -13,14 +15,8 @@ namespace MeowFilm.Capabilities;
 /// Stable native film owner. Node owns keyword-anchored sessions, source resolution, caching, and library;
 /// this class observes snapshots, fences native publication, and reports exact media occurrences.
 /// </summary>
-internal sealed partial class FilmPlaybackSession : IAsyncDisposable
+public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentModel.INotifyPropertyChanged
 {
-    private readonly record struct PageMediaState(FilmPlaybackPage? Page, FrameworkElement? View, string? Identity,
-        bool HasOutput, bool OwnsNativeMedia, bool IsPlaying, bool Buffering, bool CanSeek, bool IsMuted,
-        double Position, double Duration, double BufferedUntil, double Rate, string? Aspect, int Volume,
-        FilmMediaTracks? Tracks, IReadOnlyList<FilmMediaChapter> Chapters);
-    private readonly record struct PublishedMediaState(string? Identity, string Title,
-        bool HasOutput, bool IsPlaying, double Position, double Duration);
     private sealed class Input(string occurrenceId, string candidateId, FilmSourceInfo sourceInfo)
     {
         internal readonly string OccurrenceId = occurrenceId;
@@ -42,7 +38,7 @@ internal sealed partial class FilmPlaybackSession : IAsyncDisposable
     private Task nativeTransition = Task.CompletedTask;
     private readonly HashSet<Task> operations = [];
     private RuntimeConnection? connection;
-    private FilmPlaybackClient? rpc;
+    private Transport? rpc;
     private FilmPlaybackSnapshot? snapshot;
     private FilmPlaybackPage? page;
     private sealed record SessionRequest(FilmPlaybackPage Page, JsonElement Parameters);
@@ -61,19 +57,29 @@ internal sealed partial class FilmPlaybackSession : IAsyncDisposable
     private bool lastProgressPaused;
     private MeowFilm.Desktop.DesktopWindow? retainedWindow;
     private Task? progress;
-    private PageMediaState? pageMediaState;
-    private PublishedMediaState? publishedMediaState;
+    private readonly FilmLibrary library;
+    private readonly FilmPlaybackSettings business;
+    private readonly Dictionary<string, FilmPlaybackPage> playbackPages = new(StringComparer.Ordinal);
+    private IReadOnlySet<string> retainedNavigationLocations = new HashSet<string>(StringComparer.Ordinal);
+    private Task? favoriteRefresh;
+    private bool favoriteDirty;
+    private int persistedVolumePct = 100;
+    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+    private void Changed(string name) => PropertyChanged?.Invoke(this, new(name));
     private object debugSnapshot = new { hasSession = false, hasOutput = false, pending = false };
     internal string ExecutionError { get; private set; } = "";
     private double rate = 1;
     private string? aspect;
     private int progressQueued;
 
-    internal FilmPlaybackSession(FilmPlayback media,
-        Func<bool, CancellationToken, Task<RuntimeConnection>> connectRuntime, OwnerDispatcher dispatcher)
+    internal FilmPlaybackSession(FilmPlayback media, FilmSourceService sources,
+        Func<CancellationToken, Task<RuntimeConnection>> capture, OwnerDispatcher dispatcher, FilmLibrary library, FilmPlaybackSettings business)
     {
         this.media = media;
-        this.connectRuntime = connectRuntime;
+        connectRuntime = (reconnect, token) => ConnectPlaybackRuntimeAsync(sources, capture, reconnect, token);
+        this.library = library; this.business = business;
+        library.Changed += FavoritesChanged;
+        media.StateChanged += OnNativeVolumeCheck;
         this.dispatcher = dispatcher;
         videoSurface = new FilmVideoSurface();
         media.AttachTarget(videoSurface);
@@ -113,93 +119,47 @@ internal sealed partial class FilmPlaybackSession : IAsyncDisposable
     }
 
     internal event EventHandler<string>? OperationFailed;
-    internal FrameworkElement? MediaView => videoSurface;
-    internal bool IsPlaying => HasOutput && !MediaPaused;
+    public FrameworkElement? MediaView => videoSurface;
+    public bool IsPlaying => HasOutput && !MediaPaused;
     internal bool IsBuffering => HasOutput && media.IsBuffering;
-    internal bool HasOutput => current is { TerminalReported: false } input && HoldsNativeScope(input) && media.HasOutput;
-    internal bool OwnsNativeMedia => current is { TerminalReported: false } input && HoldsNativeScope(input);
+    public bool HasOutput => current is { TerminalReported: false } input && HoldsNativeScope(input) && media.HasOutput;
+    public bool OwnsNativeMedia => current is { TerminalReported: false } input && HoldsNativeScope(input);
     private bool HoldsNativeScope(Input input) => media.Identity == input.OccurrenceId;
     private bool MediaPaused => media.IsPaused;
-    internal double Position => HasOutput ? media.PositionSeconds : (current is { Started: true } input ? input.LastConfirmedPosition : 0);
-    internal double Duration => HasOutput ? media.DurationSeconds : 0;
-    internal double BufferedUntil => HasOutput ? media.BufferedUntilSeconds : 0;
+    public double Position => HasOutput ? media.PositionSeconds : (current is { Started: true } input ? input.LastConfirmedPosition : 0);
+    public double Duration => HasOutput ? media.DurationSeconds : 0;
+    public double BufferedUntil => HasOutput ? media.BufferedUntilSeconds : 0;
     internal int VideoWidth => HasOutput ? media.VideoWidth : 0;
     internal int VideoHeight => HasOutput ? media.VideoHeight : 0;
-    internal bool CanSeek => HasOutput && media.CanSeek;
-    internal bool IsMuted => media.IsMuted;
+    public bool CanSeek => HasOutput && media.CanSeek;
+    public bool IsMuted => media.IsMuted;
     internal FilmOutputObservation? Output => HasOutput ? media.Output : null;
     internal double Rate => rate;
     internal string? Aspect => aspect;
     internal FilmMediaTracks? Tracks => HasOutput ? media.Tracks : null;
-    internal IReadOnlyList<FilmMediaChapter> Chapters => HasOutput ? media.Chapters : [];
-    internal int Volume { get => media.Volume; set => media.Volume = value; }
+    internal IReadOnlyList<FilmMediaChapter> MediaChapters => HasOutput ? media.Chapters : [];
+    public int Volume { get => media.Volume; set => media.Volume = value; }
     internal bool CanRetainMedia => retainedWindow?.IsVisible == true && HasOutput;
     internal bool HasSession => snapshot is not null && rpc is not null && connection is { Revoked.IsCancellationRequested: false };
     internal string? MediaIdentity => current?.OccurrenceId;
-    internal string MediaTitle => current?.SourceInfo.Title ?? snapshot?.Current?.Title ?? "";
-    internal event EventHandler? MediaStateChanged;
+    internal string MediaTitle => current?.SourceInfo.Title ?? snapshot?.Player.Current?.Title ?? "";
 
-    private void NotifyMedia()
+    private void NotifyMedia(bool stateChanged = true)
     {
-        var nextPage = new PageMediaState(page, MediaView, MediaIdentity, page?.HasOutput == true,
-            page?.OwnsNativeMedia == true, page?.IsPlaying == true, page?.PlayerBuffering == true,
-            page?.CanSeek == true, page?.IsMuted == true,
-            page?.Position ?? 0, page?.Duration ?? 0, page?.BufferedUntil ?? 0, Rate, Aspect, Volume, Tracks, Chapters);
-        if (nextPage != pageMediaState)
-        {
-            var previous = pageMediaState;
-            pageMediaState = nextPage;
-            if (previous is not { } old || !ReferenceEquals(old.Page, nextPage.Page))
-            {
-                page?.SyncMediaTracksAndChapters(nextPage.Tracks, nextPage.Chapters, nextPage.Position);
-                page?.NotifyMedia();
-            }
-            else
-            {
-                if (!ReferenceEquals(old.Tracks, nextPage.Tracks) && old.Tracks != nextPage.Tracks)
-                    page?.SyncTracks(nextPage.Tracks);
-                if (!ReferenceEquals(old.Chapters, nextPage.Chapters))
-                    page?.SyncChapters(nextPage.Chapters, nextPage.Position);
-                else if ((old.Position != nextPage.Position || old.HasOutput != nextPage.HasOutput) && nextPage.Chapters.Count > 0)
-                    page?.UpdateActiveChapter(nextPage.Position);
-                if (!ReferenceEquals(old.View, nextPage.View)) page?.NotifyMedia(nameof(FilmPlaybackPage.MediaView));
-                if (old.Identity != nextPage.Identity) page?.NotifyMedia(nameof(FilmPlaybackPage.MediaIdentity));
-                if (old.HasOutput != nextPage.HasOutput)
-                    page?.NotifyMedia(nameof(FilmPlaybackPage.HasOutput), nameof(FilmPlaybackPage.NoOutput), nameof(FilmPlaybackPage.CanSeek));
-                if (old.OwnsNativeMedia != nextPage.OwnsNativeMedia)
-                    page?.NotifyMedia(nameof(FilmPlaybackPage.OwnsNativeMedia));
-                if (old.IsPlaying != nextPage.IsPlaying)
-                    page?.NotifyMedia(nameof(FilmPlaybackPage.IsPlaying));
-                if (old.CanSeek != nextPage.CanSeek)
-                    page?.NotifyMedia(nameof(FilmPlaybackPage.CanSeek));
-                if (old.IsMuted != nextPage.IsMuted)
-                    page?.NotifyMedia(nameof(FilmPlaybackPage.IsMuted));
-                if (old.Position != nextPage.Position)
-                    page?.NotifyMedia(nameof(FilmPlaybackPage.Position), nameof(FilmPlaybackPage.ProgressLabel),
-                        nameof(FilmPlaybackPage.SkipIntroVisible), nameof(FilmPlaybackPage.SkipOutroVisible));
-                if (old.Duration != nextPage.Duration)
-                    page?.NotifyMedia(nameof(FilmPlaybackPage.Duration), nameof(FilmPlaybackPage.CanSeek), nameof(FilmPlaybackPage.ProgressLabel));
-                if (old.BufferedUntil != nextPage.BufferedUntil)
-                    page?.NotifyMedia(nameof(FilmPlaybackPage.BufferedFraction));
-                if (old.Rate != nextPage.Rate) page?.NotifyMedia(nameof(FilmPlaybackPage.PlaybackRate));
-                if (old.Aspect != nextPage.Aspect) page?.NotifyMedia(nameof(FilmPlaybackPage.PlaybackAspect));
-                if (old.Volume != nextPage.Volume) page?.NotifyMedia(nameof(FilmPlaybackPage.Volume));
-                if (old.HasOutput != nextPage.HasOutput || old.IsPlaying != nextPage.IsPlaying || old.Buffering != nextPage.Buffering)
-                    page?.NotifyMedia(nameof(FilmPlaybackPage.PlayerBuffering), nameof(FilmPlaybackPage.PlayerStatusVisible),
-                        nameof(FilmPlaybackPage.PlayerStatusText), nameof(FilmPlaybackPage.StatusText));
-            }
-        }
-        var next = new PublishedMediaState(MediaIdentity, MediaTitle, HasOutput, IsPlaying, Position, Duration);
+        SyncTracks(Tracks);
+        SyncChapters(MediaChapters, Position);
+        Changed(nameof(Position)); Changed(nameof(Duration)); Changed(nameof(BufferedFraction));
+        Changed(nameof(ProgressLabel)); Changed(nameof(SkipIntroVisible)); Changed(nameof(SkipOutroVisible));
         UpdateDebugSnapshot();
-        if (next == publishedMediaState) return;
-        publishedMediaState = next;
-        MediaStateChanged?.Invoke(this, EventArgs.Empty);
+        if (stateChanged) Changed("");
+        Changed(nameof(PlaybackMedia));
     }
 
     private void SetExecutionError(string code)
     {
         if (ExecutionError == code) return;
         ExecutionError = code;
+        Changed(nameof(ExecutionError));
         page?.NotifyExecutionError();
     }
 
@@ -265,7 +225,7 @@ internal sealed partial class FilmPlaybackSession : IAsyncDisposable
             captured.Revoked.ThrowIfCancellationRequested();
             token.ThrowIfCancellationRequested();
             if (!ReferenceEquals(owner, sessionOwner) || closed) return;
-            var client = new FilmPlaybackClient(captured.Client);
+            var client = new Transport(captured.Client);
             var opened = new FilmPlaybackSnapshot(await client.CallAsync("session.open", openParameters, captured.Revoked));
             if (!ReferenceEquals(owner, sessionOwner) || token.IsCancellationRequested || closed)
             {
@@ -296,7 +256,7 @@ internal sealed partial class FilmPlaybackSession : IAsyncDisposable
             StartObserving();
             UpdateDebugSnapshot();
             if (!FilmJson.Bool(openParameters, "restoreOnly") && targetPage.CanPlay)
-                _ = Track(targetPage.PlayAsync());
+                _ = Track(PlayAsync(targetPage));
         }
         catch (Exception error)
         {
@@ -315,7 +275,7 @@ internal sealed partial class FilmPlaybackSession : IAsyncDisposable
         observing = ObserveAsync(rpc, snapshot.SessionId, snapshot.Sequence, sessionOwner, observation.Token);
     }
 
-    private async Task ObserveAsync(FilmPlaybackClient client, Guid id, long after, SessionRequest? owner, CancellationToken token)
+    private async Task ObserveAsync(Transport client, Guid id, long after, SessionRequest? owner, CancellationToken token)
     {
         try
         {
@@ -407,7 +367,7 @@ internal sealed partial class FilmPlaybackSession : IAsyncDisposable
         string error = DisplayError(next);
         string previousError = snapshot is { } old ? DisplayError(old) : "";
         snapshot = next;
-        if (current is { } active && pending is null && next.Current?.OccurrenceId != active.OccurrenceId)
+        if (current is { } active && pending is null && next.Player.Current?.OccurrenceId != active.OccurrenceId)
         {
             progressDirty = false;
             StopNativeOutput();
@@ -416,7 +376,7 @@ internal sealed partial class FilmPlaybackSession : IAsyncDisposable
         page?.SetConnectionError("");
         DebugLog.Debug(DebugCategories.FilmPlayback, "session", "session.snapshot",
             new { sessionId = next.SessionId, sequence = next.Sequence, stage = next.Stage,
-                occurrenceId = next.Current?.OccurrenceId, candidateId = next.Current?.CandidateId });
+                occurrenceId = next.Player.Current?.OccurrenceId, candidateId = next.Player.Current?.CandidateId });
         if (error.Length > 0 && error != previousError)
             OperationFailed?.Invoke(this, error);
         NotifyMedia();
@@ -426,11 +386,11 @@ internal sealed partial class FilmPlaybackSession : IAsyncDisposable
     {
         if (value.NoSources || value.Error == "NO_VIDEO_SOURCES") return "";
         if (value.ErrorStage is "prepare" or "playback" && value.Error.Length > 0) return value.Error;
-        if (value.DirectoryError.Length > 0) return value.DirectoryError;
+        if (value.Directory.Error.Length > 0) return value.Directory.Error;
         return value.Error;
     }
 
-    internal async Task PreemptAsync() => await StopNativeAsync();
+    public async Task PreemptAsync() => await StopNativeAsync();
 
     private async Task<bool> StopNativeAsync(SessionRequest? expectedOwner = null,
         IReadOnlyDictionary<string, object?>? expectedRequest = null)
@@ -574,6 +534,10 @@ internal sealed partial class FilmPlaybackSession : IAsyncDisposable
     private async Task DisposeCoreAsync()
     {
         closed = true;
+        library.Changed -= FavoritesChanged;
+        media.StateChanged -= OnNativeVolumeCheck;
+        foreach (var retained in playbackPages.Values) retained.Release();
+        playbackPages.Clear();
         leaseRegistration?.Dispose();
         Exception? failure = null;
         try { await CloseSessionAsync(); } catch (Exception error) { failure = error; }
@@ -598,5 +562,1097 @@ internal sealed partial class FilmPlaybackSession : IAsyncDisposable
             control.Dispose();
         }
         if (failure is not null) throw failure;
+    }
+
+    internal Task CommandAsync(string action, object? parameters = null)
+    {
+        if (rpc is null || snapshot is null || connection is null || closed || closing is not null)
+            return Task.FromException(new FilmPlaybackException("STALE_SESSION"));
+        var state = snapshot;
+        switch (action)
+        {
+            case "play": return PlayAsync(page!);
+            case "next": return StepAsync(page!, true);
+            case "previous": return StepAsync(page!, false);
+            case "switch": return SwitchSourceAsync(page!);
+            case "pan": return ChangePanAsync(page!, FilmJson.Text(FilmJson.Encode(parameters ?? new { }), "provider"));
+            case "quality": return ChangeQualityAsync(page!, FilmJson.Text(FilmJson.Encode(parameters ?? new { }), "quality"));
+            case "media.retry": return RetryAsync(page!);
+            case "block": return CurrentOccurrenceId is { Length: > 0 } occurrence
+                ? BlockSourceAsync(page!, occurrence, wholeItem: false) : Task.CompletedTask;
+            case "stop": return StopAsync(state.SessionId);
+            default: break;
+        }
+
+        SessionRequest? owner = sessionOwner;
+        IReadOnlyDictionary<string, object?>? requestIdentity = playbackRequest;
+        var client = rpc;
+        var activeConnection = connection;
+        return Track(BrowseCommandAsync(client, activeConnection, state.SessionId, owner, requestIdentity,
+            action, parameters));
+    }
+
+    private async Task BrowseCommandAsync(Transport client, RuntimeConnection activeConnection,
+        Guid sessionId, SessionRequest? owner, IReadOnlyDictionary<string, object?>? requestIdentity, string action, object? parameters)
+    {
+        var value = await client.CommandAsync(sessionId, action, parameters, activeConnection.Revoked);
+        if (!ReferenceEquals(owner, sessionOwner) || !ReferenceEquals(requestIdentity, playbackRequest)) return;
+        Apply(new FilmPlaybackSnapshot(value));
+    }
+
+    private async Task StopAsync(Guid sessionId)
+    {
+        if (snapshot is null || rpc is null || connection is null) return;
+        var owner = sessionOwner;
+        playbackRequest = null;
+        pendingPublication?.Cancel();
+        var client = rpc;
+        var activeConnection = connection;
+        await control.WaitAsync(activeConnection.Revoked);
+        try
+        {
+            await FlushProgressLockedAsync();
+            var value = await client.CommandAsync(sessionId, "stop", token: activeConnection.Revoked);
+            Apply(new FilmPlaybackSnapshot(value));
+        }
+        finally { control.Release(); }
+        await StopNativeAsync(owner);
+    }
+
+    internal Task PauseAsync() => SetPausedAsync(!MediaPaused);
+
+    internal Task SetPausedAsync(bool paused) => Track(ControlMediaAsync(async input =>
+    {
+        await media.SetPausedAsync(input.OccurrenceId, paused);
+        await FlushProgressLockedAsync();
+        NotifyMedia();
+    }));
+
+    internal Task SeekAsync(double position)
+    {
+        if (!double.IsFinite(position) || position < 0 || Duration > 0 && position > Duration)
+            throw new FilmPlaybackException("INVALID_REQUEST");
+        return Track(ControlMediaAsync(async input =>
+        {
+            await media.SeekAsync(input.OccurrenceId, position);
+            await FlushProgressLockedAsync();
+            NotifyMedia();
+        }));
+    }
+
+    internal Task RateAsync(double value)
+    {
+        if (!double.IsFinite(value) || value <= 0) throw new FilmPlaybackException("INVALID_REQUEST");
+        return Track(ControlMediaAsync(async input =>
+        {
+            await media.RateAsync(input.OccurrenceId, value);
+            rate = value; NotifyMedia();
+        }));
+    }
+
+    internal Task AspectAsync(string? value)
+    {
+        if (value is not (null or "16:9" or "4:3")) throw new FilmPlaybackException("INVALID_REQUEST");
+        return Track(ControlMediaAsync(async input =>
+        {
+            await media.AspectAsync(input.OccurrenceId, value);
+            aspect = value; NotifyMedia();
+        }));
+    }
+
+    internal Task SetMutedAsync(bool muted) => Track(ControlMediaAsync(async input =>
+    {
+        await media.SetMutedAsync(input.OccurrenceId, muted);
+        NotifyMedia();
+    }));
+
+    internal Task<FilmMediaTracks> ReadTracksAsync() =>
+        ControlMediaResultAsync(input => media.ReadTracksAsync(input.OccurrenceId));
+
+    internal Task<IReadOnlyList<FilmMediaChapter>> ReadChaptersAsync() =>
+        ControlMediaResultAsync(async input =>
+        {
+            var chapters = await media.ReadChaptersAsync(input.OccurrenceId);
+            input.Chapters = chapters;
+            if (snapshot is { } state && rpc is { } client && connection is { Revoked.IsCancellationRequested: false } active)
+            {
+                var segments = await client.RecognizeChaptersAsync(state.SessionId, input.OccurrenceId, chapters, active.Revoked);
+                ApplyChapterSegments(segments);
+            }
+            return chapters;
+        });
+
+    internal Task<MpvDiagnostics> ReadDiagnosticsAsync() =>
+        ControlMediaResultAsync(async input =>
+        {
+            var diagnostics = await media.ReadDiagnosticsAsync(input.OccurrenceId);
+            ApplyDiagnostics(diagnostics);
+            return diagnostics;
+        });
+
+    internal Task SelectVideoTrackAsync(int index) => Track(ControlMediaAsync(async input =>
+    {
+        await media.SelectVideoTrackAsync(input.OccurrenceId, index); NotifyMedia();
+    }));
+
+    internal Task SelectAudioTrackAsync(int index) => Track(ControlMediaAsync(async input =>
+    {
+        await media.SelectAudioTrackAsync(input.OccurrenceId, index); NotifyMedia();
+    }));
+
+    internal Task SelectSubtitleTrackAsync(int? index) => Track(ControlMediaAsync(async input =>
+    {
+        await media.SelectSubtitleTrackAsync(input.OccurrenceId, index); NotifyMedia();
+    }));
+
+    private async Task<T> ControlMediaResultAsync<T>(Func<Input, Task<T>> operation)
+    {
+        var input = current ?? throw new FilmPlaybackException("STALE_SESSION");
+        SessionRequest? owner = sessionOwner;
+        await control.WaitAsync();
+        try
+        {
+            if (!ReferenceEquals(owner, sessionOwner) || closing is not null || !ReferenceEquals(current, input) || !HasOutput)
+                throw new FilmPlaybackException("STALE_SESSION");
+            return await operation(input);
+        }
+        finally { control.Release(); }
+    }
+
+    private async Task ControlMediaAsync(Func<Input, Task> operation)
+    {
+        var input = current ?? throw new FilmPlaybackException("STALE_SESSION");
+        SessionRequest? owner = sessionOwner;
+        await control.WaitAsync();
+        try
+        {
+            if (!ReferenceEquals(owner, sessionOwner) || closing is not null || !ReferenceEquals(current, input) || !HasOutput)
+                throw new FilmPlaybackException("STALE_SESSION");
+            await operation(input);
+        }
+        finally { control.Release(); }
+    }
+
+    internal Task PlayAsync(FilmPlaybackPage targetPage) => ScheduleSmartAsync(targetPage, "play");
+
+    internal Task PlayEpisodeAsync(FilmPlaybackPage targetPage, int season, int episode) =>
+        ScheduleSmartAsync(targetPage, "play", new { season, episode });
+
+    internal Task PlayEpisodeAsync(FilmPlaybackPage targetPage, int season, int episode, int globalEpisode) =>
+        ScheduleSmartAsync(targetPage, "play", new { season, episode, globalEpisode });
+
+    internal Task ResolveDirectAsync(FilmPlaybackPage targetPage, string itemId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(itemId);
+        string candidateId = itemId.StartsWith("cand:", StringComparison.Ordinal) ? itemId[5..] : itemId;
+        return ScheduleResolve(targetPage, new Dictionary<string, object?>
+        {
+            ["mode"] = "direct",
+            ["itemId"] = candidateId
+        });
+    }
+
+    internal Task ResolveDirectAsync(FilmPlaybackPage targetPage, JsonElement direct)
+    {
+        if (direct.ValueKind != JsonValueKind.Object) throw new FilmPlaybackException("INVALID_REQUEST");
+        return ScheduleResolve(targetPage, new Dictionary<string, object?>
+        {
+            ["mode"] = "direct",
+            ["direct"] = direct.Clone()
+        });
+    }
+
+    internal Task ChangePanAsync(FilmPlaybackPage targetPage, string provider) =>
+        ScheduleSmartAsync(targetPage, "pan", new { pan = provider });
+
+    internal Task ChangeQualityAsync(FilmPlaybackPage targetPage, string quality) =>
+        ScheduleSmartAsync(targetPage, "quality", new { quality });
+
+    internal Task SwitchSourceAsync(FilmPlaybackPage targetPage) => ScheduleSmartAsync(targetPage, "switch");
+
+    internal Task BlockSourceAsync(FilmPlaybackPage targetPage, string occurrenceId, bool wholeItem) =>
+        Track(BlockAndResolveAsync(targetPage, occurrenceId, wholeItem));
+
+    internal Task RetryAsync(FilmPlaybackPage targetPage) => ScheduleSmartAsync(targetPage, "retry");
+
+    internal Task StepAsync(FilmPlaybackPage targetPage, bool next) =>
+        ScheduleSmartAsync(targetPage, next ? "next" : "previous");
+
+    private Task ScheduleSmartAsync(FilmPlaybackPage targetPage, string action, object? parameters = null)
+    {
+        var request = new Dictionary<string, object?> { ["mode"] = "smart", ["action"] = action };
+        if (parameters is not null)
+        {
+            foreach (var property in FilmJson.Encode(parameters).EnumerateObject())
+                request[property.Name] = property.Value.Clone();
+        }
+        return ScheduleResolve(targetPage, request);
+    }
+
+    private Task ScheduleResolve(FilmPlaybackPage targetPage, IReadOnlyDictionary<string, object?> input)
+    {
+        if (!IsCurrentPage(targetPage) || !HasSession || rpc is null || snapshot is null || connection is null)
+            return Task.FromException(new FilmPlaybackException("STALE_SESSION"));
+        SetExecutionError("");
+        playbackRequest = null;
+        pendingPublication?.Cancel();
+        var request = new Dictionary<string, object?>(input, StringComparer.Ordinal);
+        if (!request.ContainsKey("paused") && media.HasOutput) request["paused"] = media.IsPaused;
+        playbackRequest = request;
+        return Track(ResolveAndPlayAsync(targetPage, request, request));
+    }
+
+    private async Task ResolveAndPlayAsync(FilmPlaybackPage targetPage,
+        IReadOnlyDictionary<string, object?> request, IReadOnlyDictionary<string, object?> requestIdentity)
+    {
+        var client = rpc ?? throw new FilmPlaybackException("STALE_SESSION");
+        var capturedConnection = connection ?? throw new FilmPlaybackException("STALE_SESSION");
+        var initialSnapshot = snapshot ?? throw new FilmPlaybackException("STALE_SESSION");
+        var owner = sessionOwner;
+        using var publication = CancellationTokenSource.CreateLinkedTokenSource(capturedConnection.Revoked);
+        pendingPublication = publication;
+        string requestId = Guid.NewGuid().ToString("N");
+        processingId = requestId;
+        try
+        {
+            var resolution = await client.ResolvePlayAsync(initialSnapshot.SessionId, request, capturedConnection.Revoked);
+            while (IsActive())
+            {
+                RequireResolution(resolution, initialSnapshot.SessionId);
+                var input = new Input(resolution.OccurrenceId, resolution.CandidateId, resolution.SourceInfo);
+                var priorNative = nativeTransition;
+                var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                nativeTransition = completion.Task;
+                bool outputReady = false;
+                try
+                {
+                    await priorNative;
+                    if (!IsActive()) return;
+                    pending = input;
+                    snapshot = resolution.Snapshot;
+                    page?.Apply(resolution.Snapshot);
+                    await media.PlayAsync(input.OccurrenceId, resolution.Candidates,
+                        resolution.ResumePosition, resolution.Paused, publication.Token);
+                    if (!media.HasOutput || media.Identity != input.OccurrenceId)
+                        throw new FilmPlaybackException(PlaybackError.OpenFailed);
+                    await media.RateAsync(input.OccurrenceId, rate);
+                    await media.AspectAsync(input.OccurrenceId, aspect);
+                    if (!IsActive()) return;
+                    current = input;
+                    pending = null;
+                    input.LastConfirmedPosition = Math.Max(0, media.LastConfirmedPosition);
+                    input.Started = true;
+                    outputReady = true;
+                    Apply(resolution.Snapshot);
+                }
+                catch (OperationCanceledException) { throw; }
+                catch when (IsActive() && resolution.Mode != "direct") { }
+                finally
+                {
+                    try
+                    {
+                        if (!outputReady && ReferenceEquals(pending, input))
+                        {
+                            if (media.Identity == input.OccurrenceId) await media.StopAsync(input.OccurrenceId);
+                            pending = null;
+                        }
+                    }
+                    finally { completion.TrySetResult(); }
+                }
+                if (!IsActive()) return;
+                if (!outputReady)
+                {
+                    resolution = await client.SwitchAsync(initialSnapshot.SessionId,
+                        resolution.CandidateId, resolution.Paused, capturedConnection.Revoked);
+                    continue;
+                }
+                var chapters = await media.ReadChaptersAsync(input.OccurrenceId);
+                input.Chapters = chapters;
+                if (!IsActive() || !ReferenceEquals(current, input)) return;
+                var segments = await client.RecognizeChaptersAsync(initialSnapshot.SessionId,
+                    input.OccurrenceId, chapters, capturedConnection.Revoked);
+                if (!IsActive() || !ReferenceEquals(current, input)) return;
+                ApplyChapterSegments(segments);
+                await client.ReportProgressAsync(initialSnapshot.SessionId, input.OccurrenceId,
+                    Position, Duration, MediaPaused, capturedConnection.Revoked);
+                if (IsActive()) QueueProgress(immediate: true);
+                return;
+            }
+        }
+        catch (OperationCanceledException) when (publication.IsCancellationRequested || !IsActive()) { }
+        catch (Exception error)
+        {
+            if (!IsActive()) return;
+            SetExecutionError(Code(error));
+            OperationFailed?.Invoke(this, Code(error));
+        }
+        finally
+        {
+            if (ReferenceEquals(pendingPublication, publication)) pendingPublication = null;
+            if (processingId == requestId) processingId = "";
+            NotifyMedia();
+        }
+
+        bool IsActive() => ReferenceEquals(owner, sessionOwner) &&
+            ReferenceEquals(requestIdentity, playbackRequest) && IsCurrentPage(targetPage) &&
+            !publication.IsCancellationRequested;
+    }
+
+    private async Task BlockAndResolveAsync(FilmPlaybackPage targetPage, string occurrenceId, bool wholeItem)
+    {
+        var client = rpc ?? throw new FilmPlaybackException("STALE_SESSION");
+        var state = snapshot ?? throw new FilmPlaybackException("STALE_SESSION");
+        var active = current ?? throw new FilmPlaybackException("STALE_SESSION");
+        if (active.OccurrenceId != occurrenceId) throw new FilmPlaybackException("STALE_SESSION");
+        var capturedConnection = connection ?? throw new FilmPlaybackException("STALE_SESSION");
+        SessionRequest? owner = sessionOwner;
+        IReadOnlyDictionary<string, object?> requestIdentity = new Dictionary<string, object?>
+        { ["occurrenceId"] = occurrenceId, ["wholeItem"] = wholeItem };
+        playbackRequest = requestIdentity;
+        pendingPublication?.Cancel();
+        var blocked = await client.BlockSourceAsync(
+            state.SessionId, active.OccurrenceId, wholeItem, capturedConnection.Revoked);
+        var blockedSnapshot = new FilmPlaybackSnapshot(FilmJson.Member(blocked, "snapshot"));
+        if (blockedSnapshot.SessionId != state.SessionId) throw new FilmPlaybackException("INVALID_RESPONSE");
+        if (!ReferenceEquals(owner, sessionOwner) || !ReferenceEquals(requestIdentity, playbackRequest) ||
+            !IsCurrentPage(targetPage) || !ReferenceEquals(current, active)) return;
+        Apply(blockedSnapshot);
+        if (!await StopNativeAsync(owner, requestIdentity)) return;
+        if (!ReferenceEquals(owner, sessionOwner) || !ReferenceEquals(requestIdentity, playbackRequest) ||
+            !IsCurrentPage(targetPage)) return;
+        await ScheduleResolve(targetPage, new Dictionary<string, object?>
+        {
+            ["mode"] = "smart", ["action"] = "switch", ["failedCandidateId"] = active.CandidateId
+        });
+    }
+
+    private static void RequireResolution(FilmPlayResolution resolution, Guid sessionId)
+    {
+        if (resolution.SessionId != sessionId || resolution.Snapshot.SessionId != sessionId ||
+            resolution.OccurrenceId.Length == 0 || resolution.CandidateId.Length == 0 || resolution.Candidates.Count == 0)
+            throw new FilmPlaybackException("INVALID_RESPONSE");
+    }
+
+    private void MediaStateChangedHandler(object? sender, EventArgs args)
+    {
+        if (dispatcher.HasThreadAccess)
+        {
+            OnMediaStateChanged();
+            return;
+        }
+        if (!dispatcher.IsClosing)
+            _ = dispatcher.EnqueueAsync(OnMediaStateChanged);
+    }
+
+    private void MediaProgressChangedHandler(object? sender, EventArgs args)
+    {
+        if (dispatcher.HasThreadAccess)
+        {
+            OnMediaProgressChanged();
+            return;
+        }
+        if (Interlocked.Exchange(ref progressQueued, 1) != 0 || dispatcher.IsClosing) return;
+        _ = dispatcher.EnqueueAsync(() =>
+        {
+            Interlocked.Exchange(ref progressQueued, 0);
+            OnMediaProgressChanged();
+        });
+    }
+
+    private void OnMediaStateChanged()
+    {
+        if (closed) return;
+        if (current is { } input && HasOutput)
+        {
+            double confirmed = media.LastConfirmedPosition;
+            if (double.IsFinite(confirmed) && confirmed >= 0)
+                input.LastConfirmedPosition = confirmed;
+            if (MediaPaused != lastProgressPaused)
+                QueueProgress(immediate: true);
+        }
+        NotifyMedia();
+    }
+
+    private void OnMediaProgressChanged()
+    {
+        if (closed) return;
+        if (current is { } input && HasOutput)
+        {
+            double confirmed = media.LastConfirmedPosition;
+            if (double.IsFinite(confirmed) && confirmed >= 0)
+                input.LastConfirmedPosition = confirmed;
+            QueueProgress(immediate: false);
+        }
+        NotifyMedia(stateChanged: false);
+    }
+
+    private void MediaFailed(object? sender, FilmPlaybackFailedEventArgs args)
+    {
+        if (dispatcher.HasThreadAccess)
+        {
+            Track(ReportTerminalAsync(failed: true, args.ErrorCode, args.DuringUserSeek), notifyError: false);
+            return;
+        }
+        if (!dispatcher.IsClosing)
+            _ = dispatcher.EnqueueAsync(() => Track(ReportTerminalAsync(failed: true, args.ErrorCode, args.DuringUserSeek), notifyError: false));
+    }
+
+    private void MediaEnded(object? sender, EventArgs args)
+    {
+        if (dispatcher.HasThreadAccess)
+        {
+            Track(ReportTerminalAsync(failed: false, null, duringUserSeek: false), notifyError: false);
+            return;
+        }
+        if (!dispatcher.IsClosing)
+            _ = dispatcher.EnqueueAsync(() => Track(ReportTerminalAsync(failed: false, null, duringUserSeek: false), notifyError: false));
+    }
+
+    private async Task ReportTerminalAsync(bool failed, string? code, bool duringUserSeek)
+    {
+        if (current is not { Started: true } input || snapshot is not { } state || rpc is not { } client ||
+            connection is not { Revoked.IsCancellationRequested: false } activeConnection ||
+            media.Identity != input.OccurrenceId || input.TerminalReported) return;
+        double position = duringUserSeek ? input.LastConfirmedPosition : media.PositionSeconds;
+        double duration = media.DurationSeconds;
+        bool paused = media.IsPaused;
+        input.TerminalReported = true;
+        SessionRequest? owner = sessionOwner;
+        IReadOnlyDictionary<string, object?>? requestIdentity = playbackRequest;
+        try
+        {
+            await client.ReportProgressAsync(state.SessionId, input.OccurrenceId,
+                position, duration, paused, activeConnection.Revoked);
+            var targetPage = page;
+            if (targetPage is null || !ReferenceEquals(owner, sessionOwner) || !ReferenceEquals(requestIdentity, playbackRequest) ||
+                !IsCurrentPage(targetPage) || !ReferenceEquals(current, input)) return;
+            if (failed && duringUserSeek)
+            {
+                string seekError = code ?? PlaybackError.ReadSeekFailed;
+                SetExecutionError(seekError);
+                OperationFailed?.Invoke(this, seekError);
+                return;
+            }
+            if (failed && state.Player.Mode == "direct")
+                throw new FilmPlaybackException(code ?? PlaybackError.PlaybackFailed);
+            var request = new Dictionary<string, object?>
+            {
+                ["mode"] = "smart",
+                ["action"] = failed ? "switch" : "next",
+                ["paused"] = failed && paused
+            };
+            if (failed) request["failedCandidateId"] = input.CandidateId;
+            await ScheduleResolve(targetPage, request);
+        }
+        catch (OperationCanceledException) when (activeConnection.Revoked.IsCancellationRequested ||
+            !ReferenceEquals(owner, sessionOwner) || !ReferenceEquals(requestIdentity, playbackRequest))
+        {
+        }
+        catch (Exception error) when (ReferenceEquals(owner, sessionOwner) && ReferenceEquals(requestIdentity, playbackRequest))
+        {
+            if (ReferenceEquals(current, input))
+            {
+                if (media.Identity == input.OccurrenceId)
+                    await media.StopAsync(input.OccurrenceId);
+                current = null;
+            }
+            SetExecutionError(Code(error));
+            OperationFailed?.Invoke(this, Code(error));
+        }
+        finally
+        {
+            NotifyMedia();
+        }
+    }
+
+    private void QueueProgress(bool immediate = false)
+    {
+        if (!HasOutput || current is not { Started: true } input || rpc is null || snapshot is not { } state ||
+            state.Player.Current?.OccurrenceId != input.OccurrenceId || connection is null) return;
+        long now = Environment.TickCount64;
+        if (!immediate && MediaPaused == lastProgressPaused && now - lastProgressSentTick < ProgressIntervalMs)
+            return;
+        progressDirty = true;
+        if (progress is null || progress.IsCompleted) progress = Track(ProgressCoreAsync(), notifyError: false);
+    }
+
+    private async Task FlushProgressLockedAsync()
+    {
+        progressDirty = false;
+        if (current is not { Started: true } input || snapshot is not { } state || rpc is not { } client ||
+            state.Player.Current?.OccurrenceId != input.OccurrenceId ||
+            connection is not { Revoked.IsCancellationRequested: false } activeConnection || !HasOutput) return;
+        lastProgressSentTick = Environment.TickCount64;
+        lastProgressPaused = MediaPaused;
+        await client.ReportProgressAsync(state.SessionId, input.OccurrenceId,
+            Position, Duration, MediaPaused, activeConnection.Revoked);
+    }
+
+    private async Task ProgressCoreAsync()
+    {
+        while (progressDirty)
+        {
+            var activeConnection = connection;
+            if (activeConnection is null || activeConnection.Revoked.IsCancellationRequested)
+            {
+                progressDirty = false;
+                return;
+            }
+            await control.WaitAsync(activeConnection.Revoked);
+            try
+            {
+                if (!progressDirty || current is not { Started: true } input || snapshot is not { } state ||
+                    state.Player.Current?.OccurrenceId != input.OccurrenceId ||
+                    rpc is not { } client || !ReferenceEquals(connection, activeConnection) || !HasOutput)
+                {
+                    progressDirty = false;
+                    return;
+                }
+                progressDirty = false;
+                lastProgressSentTick = Environment.TickCount64;
+                lastProgressPaused = MediaPaused;
+                await client.ReportProgressAsync(state.SessionId, input.OccurrenceId,
+                    Position, Duration, MediaPaused, activeConnection.Revoked);
+            }
+            finally { control.Release(); }
+        }
+    }
+
+    internal Task SkipSegmentAsync(FilmPlaybackPage targetPage, double seconds)
+    {
+        RequirePage(targetPage);
+        return SeekAsync(Math.Max(0, seconds));
+    }
+    public Task ReceiveSearchPlaybackAsync(FilmCardItem item, CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        token.ThrowIfCancellationRequested();
+        if (closed) throw new InvalidOperationException("CLOSED");
+        var entry = (item.Entry ?? item.SearchContext?.Entry)?.Own()
+            ?? throw new ArgumentException("Missing film business identity.", nameof(item));
+        entry.Validate();
+        var context = item.SearchContext;
+        var page = context is null ? null : playbackPages.Values.FirstOrDefault(candidate =>
+            ReferenceEquals(candidate.SearchContext, context));
+        if (page is null)
+        {
+            page = new FilmPlaybackPage(item with { Entry = entry }, entry, this, library, dispatcher, business);
+            playbackPages.Add(page.NavigationIdentity, page);
+        }
+        else
+        {
+            page.UpdateItem(item with { Entry = entry });
+        }
+        SelectPage(page);
+        return Task.CompletedTask;
+    }
+
+    public void RetainNavigationLocations(IReadOnlySet<string> locations)
+    {
+        retainedNavigationLocations = locations;
+        ReleaseUnreachablePages();
+    }
+
+    private void SelectPage(FilmPlaybackPage selected)
+    {
+        Playback = selected;
+        ReleaseUnreachablePages();
+        Changed(nameof(Playback)); Changed(nameof(HasPlayback));
+    }
+
+    private void ReleaseUnreachablePages()
+    {
+        foreach (var entry in playbackPages.Where(entry => !ReferenceEquals(entry.Value, Playback) &&
+            !retainedNavigationLocations.Contains($"{FilmCapability.PlaybackRoute}:{entry.Key}")).ToArray())
+        {
+            entry.Value.Release();
+            playbackPages.Remove(entry.Key);
+        }
+    }
+
+    public async Task<bool> SelectPlaybackAsync(FilmCardItem item, CancellationToken token)
+    {
+        if (item.Entry is not { } entry)
+            throw new FilmPlaybackException("CAPABILITY_UNAVAILABLE");
+        entry = entry.Own();
+        entry.Validate();
+        var selected = new FilmPlaybackPage(item with { Entry = entry }, entry, this, library, dispatcher, business);
+        playbackPages.Add(selected.NavigationIdentity, selected);
+        SelectPage(selected);
+        await OpenPageSessionAsync(selected, token);
+        return ReferenceEquals(Playback, selected) && !closed;
+    }
+
+    internal async Task OpenPageSessionAsync(FilmPlaybackPage page, CancellationToken token, bool restoreOnly = false)
+    {
+        if (!ReferenceEquals(Playback, page) || closed) return;
+        await this.OpenAsync(page, new
+        {
+            restoreOnly = restoreOnly || page.HasPlaybackSnapshot,
+            entry = page.Entry.Wire(),
+            searchReference = page.SearchContext?.Reference
+        }, token);
+        if (ReferenceEquals(Playback, page) && !closed)
+            await page.LoadFavoriteAsync();
+    }
+
+    internal static async Task<RuntimeConnection> ConnectPlaybackRuntimeAsync(FilmSourceService sources,
+        Func<CancellationToken, Task<RuntimeConnection>> capture, bool reconnect, CancellationToken token)
+    {
+        if (reconnect) await sources.RefreshAsync(token);
+        var borrowed = await capture(token);
+        borrowed.Revoked.ThrowIfCancellationRequested();
+        await sources.StartAsync(token);
+        var verified = await capture(token);
+        if (verified.Revoked.IsCancellationRequested || !ReferenceEquals(borrowed.Client, verified.Client) ||
+            borrowed.Revoked != verified.Revoked)
+            throw new FilmPlaybackException("STALE_SESSION");
+        return borrowed;
+    }
+
+    private void FavoritesChanged(object? sender, EventArgs args)
+    {
+        if (dispatcher.IsClosing) return;
+        _ = dispatcher.EnqueueAsync(new Action(() =>
+        {
+            if (closed) return;
+            favoriteDirty = true;
+            if (favoriteRefresh is { IsCompleted: false }) return;
+            favoriteRefresh = RefreshFavoritesAsync();
+            Track(favoriteRefresh);
+        }));
+    }
+
+    private async Task RefreshFavoritesAsync()
+    {
+        while (favoriteDirty && !closed)
+        {
+            favoriteDirty = false;
+            if (Playback is { } page) await page.LoadFavoriteAsync();
+        }
+    }
+
+    public async Task ExecuteMediaShortcutAsync(MediaShortcutAction action)
+    {
+        if (closed) return;
+        try
+        {
+            switch (action)
+            {
+                case MediaShortcutAction.TogglePlayback:
+                    if (this.HasOutput) await this.PauseAsync();
+                    else if (Playback is { CanPlay: true } page) await PlayAsync(page);
+                    break;
+                case MediaShortcutAction.Previous:
+                case MediaShortcutAction.Next:
+                    if (this.HasSession) await StepAsync(action == MediaShortcutAction.Next);
+                    break;
+                case MediaShortcutAction.VolumeUp:
+                case MediaShortcutAction.VolumeDown:
+                    if (this.HasOutput)
+                        this.Volume = Math.Clamp(this.Volume + (action == MediaShortcutAction.VolumeUp ? 5 : -5), 0, 100);
+                    break;
+                default:
+                    break;
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception error)
+        {
+            if (!closed)
+                OperationFailed?.Invoke(this, FilmPlaybackError.Message(error, "播放快捷键操作失败"));
+        }
+    }
+    private void OnNativeVolumeCheck(object? sender, EventArgs args)
+    {
+        if (!dispatcher.HasThreadAccess)
+        {
+            dispatcher.Queue.TryEnqueue(() => OnNativeVolumeCheck(sender, args));
+            return;
+        }
+        int pct = media.Volume;
+        if (pct == persistedVolumePct || closed) return;
+        persistedVolumePct = pct;
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        operations.Add(completion.Task);
+        _ = SaveAsync();
+        async Task SaveAsync()
+        {
+            try { await business.SavePlaybackVolumeAsync(pct / 100.0); }
+            catch (Exception error)
+            {
+                DebugLog.Warn(DebugCategories.Storage, "film.volume", "save.failed", error: error);
+                if (!closed) OperationFailed?.Invoke(this, error.Message);
+            }
+            finally { operations.Remove(completion.Task); completion.TrySetResult(); }
+        }
+    }
+    public async Task<double> ExportPlaybackVolumeTransferAsync(CancellationToken ct = default) => await business.TryReadPlaybackVolumeAsync(ct) ?? Math.Clamp(media.Volume / 100.0, 0, 1);
+    public async Task ImportPlaybackVolumeTransferAsync(double volume, CancellationToken ct = default)
+    {
+        double clamped = Math.Clamp(volume, 0, 1);
+        int pct = Math.Clamp((int)Math.Round(clamped * 100, MidpointRounding.AwayFromZero), 0, 100);
+        persistedVolumePct = pct;
+        await business.SavePlaybackVolumeAsync(clamped, ct);
+        media.Volume = pct;
+    }
+
+    public FilmPlaybackPage? Playback { get; private set; }
+    public bool HasPlayback => Playback is not null;
+    public FilmPlaybackMediaState PlaybackMedia => new(MediaIdentity, MediaTitle, HasOutput, IsPlaying, Position, Duration);
+    public Task StepAsync(bool next) => Playback is { } selected ? StepAsync(selected, next) : Task.CompletedTask;
+    public Task ResumePlaybackAsync() => HasOutput ? SetPausedAsync(false) : Task.CompletedTask;
+    public Task PausePlaybackAsync() => HasOutput ? SetPausedAsync(true) : Task.CompletedTask;
+    public Task StopPlaybackAsync() => CommandAsync("stop");
+    public Task SeekPlaybackAsync(double seconds) => SeekAsync(seconds);
+    internal FilmPlaybackPage RestorePage(string identity)
+    {
+        var selected = playbackPages.TryGetValue(identity, out var page) ? page : throw new ArgumentException("Unknown film playback location.", nameof(identity));
+        SelectPage(selected);
+        return selected;
+    }
+    internal async Task InitializeAsync(CancellationToken token)
+    {
+        if (await business.TryReadPlaybackVolumeAsync(token) is { } volume)
+        {
+            persistedVolumePct = Math.Clamp((int)Math.Round(volume * 100, MidpointRounding.AwayFromZero), 0, 100);
+            media.Volume = persistedVolumePct;
+        }
+    }
+
+
+    public bool NoOutput => !HasOutput;
+    public double BufferedFraction => Duration > 0 ? Math.Clamp(BufferedUntil / Duration, 0, 1) : 0;
+    public double PlaybackRate => Rate;
+    public string? PlaybackAspect => Aspect;
+    public string ProgressLabel => $"{FilmJson.Time(Position)} / {FilmJson.Time(Duration)}";
+    internal string? CurrentOccurrenceId => snapshot?.Player.Current?.OccurrenceId;
+    internal string? CurrentCandidateId => snapshot?.Player.Current?.CandidateId;
+    internal string? BlockOccurrenceId => CurrentOccurrenceId;
+    private FilmChapterSegments chapterSegments = new([]);
+    private MpvDiagnostics? snapshotDiagnostics;
+    internal MpvDiagnostics? SnapshotDiagnostics => snapshotDiagnostics;
+    private void ApplyDiagnostics(MpvDiagnostics value) => snapshotDiagnostics = value;
+    internal Task SkipIntroAsync() => SkipSegmentAsync("intro");
+    internal Task SkipOutroAsync() => SkipSegmentAsync("outro");
+    private Task SkipSegmentAsync(string kind)
+    {
+        var segment = chapterSegments.Segments.FirstOrDefault(value => value.Kind == kind && Position >= value.Start && Position < value.End);
+        return segment is null || page is null ? Task.CompletedTask : SkipSegmentAsync(page, segment.End);
+    }
+    public bool SkipIntroVisible => chapterSegments.Segments.Any(segment => segment.Kind == "intro" &&
+        Position >= segment.Start && Position < segment.End);
+    public bool SkipOutroVisible => chapterSegments.Segments.Any(segment => segment.Kind == "outro" &&
+        Position >= segment.Start && Position < segment.End);
+
+    internal void ApplyChapterSegments(FilmChapterSegments value)
+    {
+        chapterSegments = value;
+        Changed(nameof(SkipIntroVisible));
+        Changed(nameof(SkipOutroVisible));
+    }
+
+    private IReadOnlyList<FilmTrackOption> videoTracks = [];
+    private IReadOnlyList<FilmTrackOption> audioTracks = [];
+    private IReadOnlyList<FilmTrackOption> subtitleTracks = [];
+    private IReadOnlyList<FilmChapterOption> chapterOptions = [];
+    private int? selectedVideoTrackIndex;
+    private int? selectedAudioTrackIndex;
+    private int? selectedSubtitleTrackIndex;
+    private int activeChapterIndex = -1;
+    private string activeChapterTitle = "";
+
+    public IReadOnlyList<FilmTrackOption> VideoTracks => videoTracks;
+    public IReadOnlyList<FilmTrackOption> AudioTracks => audioTracks;
+    public IReadOnlyList<FilmTrackOption> SubtitleTracks => subtitleTracks;
+    public IReadOnlyList<FilmChapterOption> Chapters => chapterOptions;
+    public bool HasMultipleVideoTracks => videoTracks.Count > 1;
+    public bool HasAudioTracks => audioTracks.Count > 0;
+    public bool HasSubtitleTracks => subtitleTracks.Count > 0;
+    public bool HasChapters => chapterOptions.Count > 0;
+    public int? SelectedVideoTrackIndex => selectedVideoTrackIndex;
+    public int? SelectedAudioTrackIndex => selectedAudioTrackIndex;
+    public int? SelectedSubtitleTrackIndex => selectedSubtitleTrackIndex;
+    public string SelectedVideoTrackLabel => videoTracks.FirstOrDefault(t => t.IsSelected)?.Label ?? "";
+    public string SelectedAudioTrackLabel => audioTracks.FirstOrDefault(t => t.IsSelected)?.Label ?? "";
+    public string SelectedSubtitleTrackLabel => subtitleTracks.FirstOrDefault(t => t.IsSelected)?.Label ?? "";
+    public int ActiveChapterIndex => activeChapterIndex;
+    public string ActiveChapterTitle => activeChapterTitle;
+
+    private FilmMediaTracks? projectedTracks;
+    private IReadOnlyList<FilmMediaChapter>? projectedChapters;
+    private void SyncTracks(FilmMediaTracks? tracks)
+    {
+        if (ReferenceEquals(projectedTracks, tracks)) return;
+        projectedTracks = tracks;
+        ApplyTrackOptions(ref videoTracks, BuildTrackOptions(tracks?.Video, tracks?.VideoIndex, false));
+        ApplyTrackOptions(ref audioTracks, BuildTrackOptions(tracks?.Audio, tracks?.AudioIndex, false));
+        ApplyTrackOptions(ref subtitleTracks, BuildTrackOptions(tracks?.Subtitles, tracks?.SubtitleIndex, true));
+        selectedVideoTrackIndex = tracks?.VideoIndex;
+        selectedAudioTrackIndex = tracks?.AudioIndex;
+        selectedSubtitleTrackIndex = tracks?.SubtitleIndex;
+        Changed(nameof(VideoTracks)); Changed(nameof(AudioTracks)); Changed(nameof(SubtitleTracks));
+        Changed(nameof(HasMultipleVideoTracks)); Changed(nameof(HasAudioTracks)); Changed(nameof(HasSubtitleTracks));
+        Changed(nameof(SelectedVideoTrackIndex)); Changed(nameof(SelectedAudioTrackIndex)); Changed(nameof(SelectedSubtitleTrackIndex));
+        Changed(nameof(SelectedVideoTrackLabel)); Changed(nameof(SelectedAudioTrackLabel)); Changed(nameof(SelectedSubtitleTrackLabel));
+    }
+    private void SyncChapters(IReadOnlyList<FilmMediaChapter> chapters, double position)
+    {
+        if (!ReferenceEquals(projectedChapters, chapters))
+        {
+            projectedChapters = chapters;
+            if (!chapterOptions.Select(ch => (ch.Index, ch.Title, ch.StartSeconds, ch.EndSeconds))
+                .SequenceEqual(chapters.Select(ch => (ch.Index, ch.Title.Trim().Length > 0 ? ch.Title.Trim() : $"章节 {ch.Index + 1}", ch.StartSeconds, ch.EndSeconds))))
+            {
+                chapterOptions = chapters.Select((ch, index) => new FilmChapterOption(ch.Index,
+                    ch.Title.Trim().Length > 0 ? ch.Title.Trim() : $"章节 {index + 1}", ch.StartSeconds, ch.EndSeconds, false)).ToArray();
+                activeChapterIndex = -1;
+                activeChapterTitle = "";
+                Changed(nameof(Chapters)); Changed(nameof(HasChapters));
+            }
+        }
+        int indexNow = HasOutput && double.IsFinite(position) ? chapterOptions.ToList().FindLastIndex(ch => position >= ch.StartSeconds) : -1;
+        if (activeChapterIndex == indexNow) return;
+        for (int index = 0; index < chapterOptions.Count; index++) chapterOptions[index].SetCurrent(index == indexNow);
+        activeChapterIndex = indexNow;
+        activeChapterTitle = indexNow >= 0 ? chapterOptions[indexNow].Title : "";
+        Changed(nameof(ActiveChapterIndex)); Changed(nameof(ActiveChapterTitle));
+    }
+
+    internal Task SelectChapterAsync(FilmChapterOption chapter)
+    {
+        ArgumentNullException.ThrowIfNull(chapter);
+        double target = Duration > 0
+            ? Math.Clamp(chapter.StartSeconds, 0, Duration)
+            : Math.Max(0, chapter.StartSeconds);
+        return SeekAsync(target);
+    }
+
+    private static FilmTrackOption[] BuildTrackOptions(IReadOnlyList<FilmMediaTrack>? items,
+        int? selectedIndex, bool includeDisable)
+    {
+        if (items is null || items.Count == 0) return [];
+        var list = new List<FilmTrackOption>(items.Count + (includeDisable ? 1 : 0));
+        if (includeDisable)
+            list.Add(new FilmTrackOption(null, "关闭", selectedIndex is null));
+        for (int i = 0; i < items.Count; i++)
+        {
+            var track = items[i];
+            list.Add(new FilmTrackOption(track.Index, FormatTrackLabel(track, i + 1),
+                selectedIndex == track.Index, track.Kind));
+        }
+        return [.. list];
+    }
+
+    private static void ApplyTrackOptions(ref IReadOnlyList<FilmTrackOption> current, FilmTrackOption[] next)
+    {
+        if (current.Select(t => (t.TrackIndex, t.Label)).SequenceEqual(next.Select(t => (t.TrackIndex, t.Label))))
+            for (int index = 0; index < current.Count; index++) current[index].Select(next[index].IsSelected);
+        else current = next;
+    }
+
+    private static string FormatTrackLabel(FilmMediaTrack track, int ordinal)
+    {
+        string title = track.Title.Trim();
+        string lang = FormatLanguage(track.Language.Trim());
+        string codec = track.Codec.Trim().ToUpperInvariant();
+        string primary = title.Length > 0 ? title
+            : lang.Length > 0 ? lang
+            : track.Kind switch
+            {
+                FilmTrackKind.Video => $"视频轨 {ordinal}",
+                FilmTrackKind.Audio => $"音轨 {ordinal}",
+                _ => $"字幕 {ordinal}"
+            };
+        var details = new List<string>(2);
+        if (title.Length > 0 && lang.Length > 0 && !title.Contains(lang, StringComparison.OrdinalIgnoreCase))
+            details.Add(lang);
+        if (codec.Length > 0)
+            details.Add(codec);
+        return details.Count > 0 ? $"{primary} · {string.Join(" · ", details)}" : primary;
+    }
+
+    private static string FormatLanguage(string code) => code.ToLowerInvariant() switch
+    {
+        "" or "und" or "unknown" => "",
+        "zh" or "zho" or "chi" => "中文",
+        "zh-cn" or "zh-hans" or "chs" or "sc" => "简体中文",
+        "zh-tw" or "zh-hk" or "zh-hant" or "cht" or "tc" => "繁体中文",
+        "en" or "eng" => "英语",
+        "ja" or "jpn" => "日语",
+        "ko" or "kor" => "韩语",
+        "fr" or "fra" or "fre" => "法语",
+        "de" or "deu" or "ger" => "德语",
+        "es" or "spa" => "西班牙语",
+        "ru" or "rus" => "俄语",
+        "it" or "ita" => "意大利语",
+        "pt" or "por" => "葡萄牙语",
+        "th" or "tha" => "泰语",
+        "vi" or "vie" => "越南语",
+        _ => code
+    };
+
+    internal sealed class Transport(IRuntimeClient client)
+    {
+        internal async Task<JsonElement> CallAsync(string operation, object parameters, CancellationToken token = default)
+        {
+            var envelope = await client.CallAsync("film." + operation, FilmJson.Encode(parameters), token).ConfigureAwait(false);
+            if (envelope.ValueKind != JsonValueKind.Object || FilmJson.Text(envelope, "contract") != "film.playback.v1")
+                throw new FilmPlaybackException("INVALID_RESPONSE");
+            var ok = FilmJson.Member(envelope, "ok");
+            if (ok.ValueKind == JsonValueKind.False)
+                throw new FilmPlaybackException(FilmJson.RequiredText(envelope, "code"));
+            if (ok.ValueKind != JsonValueKind.True || !envelope.TryGetProperty("value", out var value))
+                throw new FilmPlaybackException("INVALID_RESPONSE");
+            return value.Clone();
+        }
+
+        internal Task<JsonElement> CommandAsync(Guid sessionId, string action, object? parameters = null,
+            CancellationToken token = default)
+        {
+            var values = new Dictionary<string, object?> { ["sessionId"] = sessionId.ToString(), ["action"] = action };
+            if (parameters is not null)
+                foreach (var field in FilmJson.Encode(parameters).EnumerateObject()) values.Add(field.Name, field.Value);
+            return CallAsync("session.command", values, token);
+        }
+
+        internal async IAsyncEnumerable<FilmPlaybackSnapshot> ObserveAsync(Guid sessionId, long after,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken token)
+        {
+            await foreach (var value in client.EventsAsync("film", sessionId, after, token).ConfigureAwait(false))
+            {
+                var snapshot = new FilmPlaybackSnapshot(value);
+                if (snapshot.SessionId != sessionId) throw new FilmPlaybackException("INVALID_RESPONSE");
+                yield return snapshot;
+            }
+        }
+
+        internal async Task<FilmPlayResolution> ResolvePlayAsync(Guid sessionId,
+            IReadOnlyDictionary<string, object?> input, CancellationToken token = default)
+        {
+            var raw = await ResolveValueAsync(sessionId, input, token).ConfigureAwait(false);
+            return FilmPlayResolution.Read(raw);
+        }
+
+        internal Task<JsonElement> ReportProgressAsync(Guid sessionId, string occurrenceId,
+            double position, double duration, bool paused, CancellationToken token = default) =>
+            CallAsync("play.progress", new
+            {
+                sessionId = sessionId.ToString(), occurrenceId, position, duration, paused
+            }, token);
+
+        internal Task<JsonElement> BlockSourceAsync(Guid sessionId, string occurrenceId,
+            bool wholeItem, CancellationToken token = default) =>
+            CallAsync("play.block", new { sessionId = sessionId.ToString(), occurrenceId, wholeItem }, token);
+
+        internal Task<FilmPlayResolution> SwitchAsync(Guid sessionId, string failedCandidateId, bool paused,
+            CancellationToken token = default) => ResolvePlayAsync(sessionId,
+            new Dictionary<string, object?>
+            {
+                ["mode"] = "smart", ["action"] = "switch",
+                ["failedCandidateId"] = failedCandidateId, ["paused"] = paused
+            }, token);
+
+        internal Task<FilmPlayResolution> NextAsync(Guid sessionId, bool paused,
+            CancellationToken token = default) => ResolvePlayAsync(sessionId,
+            new Dictionary<string, object?>
+            {
+                ["mode"] = "smart", ["action"] = "next", ["paused"] = paused
+            }, token);
+
+        internal async Task<FilmChapterSegments> RecognizeChaptersAsync(Guid sessionId, string occurrenceId,
+            IReadOnlyList<FilmMediaChapter> chapters, CancellationToken token = default)
+        {
+            var value = await CallAsync("play.chapters", new
+            {
+                sessionId = sessionId.ToString(), occurrenceId,
+                chapters = chapters.Select(chapter => new
+                {
+                    title = chapter.Title,
+                    start = chapter.StartSeconds,
+                    end = chapter.EndSeconds
+                }).ToArray()
+            }, token).ConfigureAwait(false);
+            return FilmChapterSegments.Read(value);
+        }
+
+        private async Task<JsonElement> ResolveValueAsync(Guid sessionId, IReadOnlyDictionary<string, object?> input,
+            CancellationToken token)
+        {
+            var parameters = new Dictionary<string, object?>(input, StringComparer.Ordinal);
+            parameters["sessionId"] = sessionId.ToString();
+            return await CallAsync("play.resolve", parameters, token).ConfigureAwait(false);
+        }
+
+        internal async Task ReleaseAsync(Guid sessionId, bool keepMedia = false, CancellationToken token = default)
+        {
+            var result = await CallAsync("session.release", new { sessionId = sessionId.ToString(), keepMedia }, token).ConfigureAwait(false);
+            if (!FilmJson.Bool(result, "released") && !FilmJson.Bool(result, "retained"))
+                throw new FilmPlaybackException("INVALID_RESPONSE");
+        }
+    }
+
+}
+
+
+public sealed class FilmTrackOption : INotifyPropertyChanged
+{
+    private bool isSelected;
+
+    internal FilmTrackOption(int? trackIndex, string label, bool isSelected, FilmTrackKind kind = FilmTrackKind.Subtitle)
+    {
+        Kind = kind;
+        TrackIndex = trackIndex;
+        Label = label;
+        this.isSelected = isSelected;
+    }
+
+    public FilmTrackKind Kind { get; }
+    public int? TrackIndex { get; }
+    public string Label { get; }
+    public string CurrentStatus => IsSelected ? "当前" : "";
+    public bool IsSelected => isSelected;
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    internal void Select(bool value)
+    {
+        if (isSelected == value) return;
+        isSelected = value;
+        PropertyChanged?.Invoke(this, new(nameof(IsSelected)));
+        PropertyChanged?.Invoke(this, new(nameof(CurrentStatus)));
+    }
+}
+
+public sealed class FilmChapterOption : INotifyPropertyChanged
+{
+    private bool isCurrent;
+
+    internal FilmChapterOption(int index, string title, double startSeconds, double endSeconds, bool isCurrent)
+    {
+        Index = index;
+        Title = title;
+        StartSeconds = startSeconds;
+        EndSeconds = endSeconds;
+        StartLabel = FilmJson.Time(startSeconds);
+        AccessibleName = $"{title} {StartLabel}";
+        this.isCurrent = isCurrent;
+    }
+
+    public int Index { get; }
+    public string Title { get; }
+    public double StartSeconds { get; }
+    public double EndSeconds { get; }
+    public string StartLabel { get; }
+    public string AccessibleName { get; }
+    public string CurrentStatus => IsCurrent ? "当前" : "";
+    public bool IsCurrent => isCurrent;
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    internal void SetCurrent(bool value)
+    {
+        if (isCurrent == value) return;
+        isCurrent = value;
+        PropertyChanged?.Invoke(this, new(nameof(IsCurrent)));
+        PropertyChanged?.Invoke(this, new(nameof(CurrentStatus)));
     }
 }

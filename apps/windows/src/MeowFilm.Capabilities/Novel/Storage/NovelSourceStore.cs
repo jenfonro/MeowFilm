@@ -12,7 +12,8 @@ internal sealed record StoredNovelSourceRow(
     bool Enabled,
     bool EnabledExplore,
     string Protocol,
-    StorageValue? Definition);
+    StorageValue? Definition,
+    NovelSource? Projection = null);
 
 internal static class NovelSourceStore
 {
@@ -43,6 +44,58 @@ internal static class NovelSourceStore
                 return new StoredNovelSourceRow(id, sourceRev, name, url, group, order, enabled, enabledExplore, protocol, null);
             }).ToArray();
 
+        var hints = db.Query("""
+            SELECT n.installation_id,n.prop_key,n.kind,n.text_value,n.int_value,n.real_value,
+                EXISTS(SELECT 1 FROM novel_source_definition_nodes c
+                    WHERE c.installation_id=n.installation_id AND c.parent_id=n.node_id),
+                EXISTS(SELECT 1 FROM novel_source_definition_nodes c
+                    WHERE c.installation_id=n.installation_id AND c.parent_id=n.node_id
+                        AND c.prop_key='payAction' AND c.kind='text' AND c.text_value<>'')
+            FROM novel_source_definition_nodes n
+            WHERE n.parent_id=0 AND n.prop_key IN
+                ('searchUrl','exploreUrl','ruleBookInfo','ruleToc','ruleContent','loginUrl','loginUi',
+                 'weight','lastUpdateTime','respondTime')
+            """, row => (Id: row.GetString(0), Key: row.GetString(1), Kind: row.GetString(2),
+                Text: row.GetNullableString(3), Integer: row.GetNullableInt64(4), Real: row.GetNullableDouble(5),
+                Children: row.GetBool(6), Pay: row.GetBool(7)))
+            .ToLookup(row => row.Id, StringComparer.Ordinal);
+        sources = sources.Select(source =>
+        {
+            var values = hints[source.InstallationId].ToDictionary(value => value.Key, StringComparer.Ordinal);
+            bool Has(string key) => values.TryGetValue(key, out var value) && (value.Kind switch
+            { "null" => false, "text" => value.Text!.Length > 0, "object" => value.Children, _ => true });
+            double Number(string key, double fallback = 0)
+            {
+                if (!values.TryGetValue(key, out var value)) return fallback;
+                string? text = value.Kind switch
+                {
+                    "integer" => value.Integer?.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    "real" => value.Real?.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    "number_text" or "text" => value.Text, _ => null
+                };
+                return double.TryParse(text, System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out double number) && double.IsFinite(number) ? number : fallback;
+            }
+            var actions = new List<string> { "image", "loginStatus" };
+            if (source.Protocol == "qysg") actions.AddRange(["search", "exploreKinds", "explore", "bookInfo", "toc", "content", "login"]);
+            else
+            {
+                if (Has("searchUrl")) actions.Add("search");
+                if (Has("exploreUrl")) actions.AddRange(["exploreKinds", "explore"]);
+                if (Has("ruleBookInfo")) actions.Add("bookInfo");
+                if (Has("ruleToc")) actions.Add("toc");
+                if (Has("ruleContent"))
+                {
+                    actions.Add("content");
+                    if (values["ruleContent"].Kind == "object" && values["ruleContent"].Pay) actions.Add("payAction");
+                }
+                if (Has("loginUrl") || Has("loginUi")) actions.Add("login");
+            }
+            return source with { Projection = new(source.InstallationId, source.Revision, source.Name, source.SourceUrl,
+                source.Group, source.Order, source.Enabled, source.EnabledExplore, source.Protocol, actions.ToArray(),
+                Weight: Number("weight"), LastUpdateTime: Number("lastUpdateTime"), RespondTime: Number("respondTime", 180000),
+                HasExplore: source.Protocol == "qysg" || Has("exploreUrl")) };
+        }).ToArray();
         if (storageRevision == StorageRevision.Empty)
         {
             if (sources.Length > 0) throw new StorageException(StorageError.Corrupt);
@@ -54,74 +107,40 @@ internal static class NovelSourceStore
         return (sources, revision, storageRevision);
     }
 
-    internal static StorageRevision Save(
-        DatabaseSession db,
-        string owner,
-        StorageRevision expected,
-        long nextRevision,
-        IReadOnlyList<StoredNovelSourceRow> previous,
-        IReadOnlyList<StoredNovelSourceRow> sources)
+    internal static void Save(DatabaseSession db, StoredNovelSourceRow source)
     {
-        if (db.Revision(owner) != expected)
-            throw new StorageException(StorageError.Conflict);
-        if (nextRevision != expected.Revision + 2)
-            throw new StorageException(StorageError.Conflict);
+        if (db.Scalar<long>("SELECT 1 FROM novel_sources WHERE source_url=$url AND installation_id<>$id LIMIT 1",
+            ("$url", source.SourceUrl), ("$id", source.InstallationId)) == 1) throw new MeowFilm.Core.Runtime.BridgeException("SOURCE_INTEGRITY");
+        db.Execute("""
+            INSERT INTO novel_sources(
+                installation_id,position,revision,name,source_url,source_group,sort_order,enabled,enabled_explore,protocol)
+            VALUES($id,COALESCE((SELECT position FROM novel_sources WHERE installation_id=$id),
+                (SELECT COALESCE(MAX(position)+1,0) FROM novel_sources)),$rev,$name,$url,$grp,$ord,$enabled,$explore,$proto)
+            ON CONFLICT(installation_id) DO UPDATE SET
+                position=excluded.position,
+                revision=excluded.revision,
+                name=excluded.name,
+                source_url=excluded.source_url,
+                source_group=excluded.source_group,
+                sort_order=excluded.sort_order,
+                enabled=excluded.enabled,
+                enabled_explore=excluded.enabled_explore,
+                protocol=excluded.protocol
+            """,
+            ("$id", source.InstallationId),
+            ("$rev", source.Revision),
+            ("$name", source.Name),
+            ("$url", source.SourceUrl),
+            ("$grp", source.Group),
+            ("$ord", source.Order),
+            ("$enabled", source.Enabled),
+            ("$explore", source.EnabledExplore),
+            ("$proto", source.Protocol));
 
-        var prevMap = previous.Select((s, i) => (s.InstallationId, Pos: i, Source: s))
-            .ToDictionary(x => x.InstallationId, x => (x.Pos, x.Source), StringComparer.Ordinal);
-        var desiredIds = sources.Select(s => s.InstallationId).ToHashSet(StringComparer.Ordinal);
-        foreach (var id in prevMap.Keys)
-            if (!desiredIds.Contains(id))
-                db.Execute("DELETE FROM novel_sources WHERE installation_id=$id", ("$id", id));
-
-        for (int i = 0; i < sources.Count; i++)
-        {
-            var source = sources[i];
-            if (source.Definition is { Kind: not StorageValueKind.Object })
-                throw new StorageException(StorageError.InvalidRequest);
-            bool hadOld = prevMap.TryGetValue(source.InstallationId, out var old);
-            if (hadOld && old.Pos == i && RowEquals(old.Source, source))
-                continue;
-
-            db.Execute("""
-                INSERT INTO novel_sources(
-                    installation_id,position,revision,name,source_url,source_group,sort_order,enabled,enabled_explore,protocol)
-                VALUES($id,$pos,$rev,$name,$url,$grp,$ord,$enabled,$explore,$proto)
-                ON CONFLICT(installation_id) DO UPDATE SET
-                    position=excluded.position,
-                    revision=excluded.revision,
-                    name=excluded.name,
-                    source_url=excluded.source_url,
-                    source_group=excluded.source_group,
-                    sort_order=excluded.sort_order,
-                    enabled=excluded.enabled,
-                    enabled_explore=excluded.enabled_explore,
-                    protocol=excluded.protocol
-                """,
-                ("$id", source.InstallationId),
-                ("$pos", i),
-                ("$rev", source.Revision),
-                ("$name", source.Name),
-                ("$url", source.SourceUrl),
-                ("$grp", source.Group),
-                ("$ord", source.Order),
-                ("$enabled", source.Enabled),
-                ("$explore", source.EnabledExplore),
-                ("$proto", source.Protocol));
-
-            if (source.Definition is not null && (!hadOld || !StorageValue.StructuralEquals(old.Source.Definition, source.Definition)))
-                TypedValueNodes.Replace(db, "novel_source_definition_nodes",
-                    [("installation_id", source.InstallationId)], source.Definition, omitEmptyObject: false);
-        }
-
-        return db.CommitRevision(owner, expected);
+        if (source.Definition is not null)
+            TypedValueNodes.Replace(db, "novel_source_definition_nodes",
+                [("installation_id", source.InstallationId)], source.Definition, omitEmptyObject: false);
     }
-
-    private static bool RowEquals(StoredNovelSourceRow a, StoredNovelSourceRow b) =>
-        a.InstallationId == b.InstallationId && a.Revision == b.Revision && a.Name == b.Name &&
-        a.SourceUrl == b.SourceUrl && a.Group == b.Group && a.Order == b.Order &&
-        a.Enabled == b.Enabled && a.EnabledExplore == b.EnabledExplore && a.Protocol == b.Protocol &&
-        StorageValue.StructuralEquals(a.Definition, b.Definition);
 
     internal static StorageValue LoadDefinition(DatabaseSession db, string installationId)
     {

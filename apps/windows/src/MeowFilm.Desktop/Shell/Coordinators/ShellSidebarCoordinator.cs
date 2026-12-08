@@ -86,14 +86,14 @@ internal sealed class ShellSidebarCoordinator(ShellWindow shell) : IDisposable
         _suppressSelection = true;
         try
         {
-            shell.NavigationListElement.ItemsSource = _contentNavigation;
+            shell.NavigationList.ItemsSource = _contentNavigation;
             _collectionNavigation.Source = _navigationGroups;
-            shell.CollectionNavigationListElement.ItemsSource = _collectionNavigation.View;
-            _sidebarOwner = shell.Sessions[0];
-            foreach (var session in shell.Sessions) BindNavigation(session);
-            shell.ModuleNavigationListElement.ItemsSource = shell.Sessions;
-            shell.PublicNavigationListElement.ItemsSource = pages.Where(page => page.ShowInSidebar).ToArray();
-            shell.PublicNavigationListElement.Visibility = !pages.Any(page => page.ShowInSidebar) ? Visibility.Collapsed : Visibility.Visible;
+            shell.CollectionNavigationList.ItemsSource = _collectionNavigation.View;
+            _sidebarOwner = shell.Modules.Sessions[0];
+            foreach (var session in shell.Modules.Sessions) BindNavigation(session);
+            shell.ModuleNavigationList.ItemsSource = shell.Modules.Sessions;
+            shell.PublicNavigationList.ItemsSource = pages.Where(page => page.ShowInSidebar).ToArray();
+            shell.PublicNavigationList.Visibility = !pages.Any(page => page.ShowInSidebar) ? Visibility.Collapsed : Visibility.Visible;
         }
         finally { _suppressSelection = false; }
     }
@@ -124,26 +124,26 @@ internal sealed class ShellSidebarCoordinator(ShellWindow shell) : IDisposable
     public void ApplySidebarContribution(ModuleSession current)
     {
         var sidebar = (current.Module as IDesktopSidebarSource)?.SidebarView;
-        if (ReferenceEquals(shell.SidebarContributionHostElement.Content, sidebar)) return;
-        shell.SidebarContributionHostElement.Content = null;
-        if (sidebar is not null) ShellModuleCoordinator.ValidateView(sidebar, shell.SidebarContributionHostElement);
-        shell.SidebarContributionHostElement.Content = sidebar;
+        if (ReferenceEquals(shell.SidebarContributionHost.Content, sidebar)) return;
+        shell.SidebarContributionHost.Content = null;
+        if (sidebar is not null) ShellModuleCoordinator.ValidateView(sidebar, shell.SidebarContributionHost);
+        shell.SidebarContributionHost.Content = sidebar;
     }
 
     public void RestoreSelection()
     {
-        if (shell.CurrentSession is not { } current) return;
-        var route = shell.CurrentPage is null && !current.IsSettingsOpen && current.Current is { IsSearch: false } destination ? destination.Value : null;
+        if (shell.Modules.CurrentSession is not { } current) return;
+        var route = shell.Modules.CurrentPage is null && !current.IsSettingsOpen && current.Current is { IsSearch: false } destination ? destination.Value : null;
         _suppressSelection = true;
         try
         {
             var selected = _sidebar.FirstOrDefault(item => ReferenceEquals(item.Owner, current) && string.Equals(item.Route, route, StringComparison.Ordinal));
-            shell.ModuleNavigationListElement.SelectedItem = route is not null && route == current.Module.Navigation.FirstOrDefault()?.Route
+            shell.ModuleNavigationList.SelectedItem = route is not null && route == current.Module.Navigation.FirstOrDefault()?.Route
                 ? current : null;
-            if (shell.ModuleNavigationListElement.SelectedItem is not null) selected = null;
-            shell.NavigationListElement.SelectedItem = selected?.Group is null ? selected : null;
-            shell.CollectionNavigationListElement.SelectedItem = selected?.Group is not null ? selected : null;
-            shell.PublicNavigationListElement.SelectedItem = shell.CurrentPage is { Page: { ShowInSidebar: true } page } ? page : null;
+            if (shell.ModuleNavigationList.SelectedItem is not null) selected = null;
+            shell.NavigationList.SelectedItem = selected?.Group is null ? selected : null;
+            shell.CollectionNavigationList.SelectedItem = selected?.Group is not null ? selected : null;
+            shell.PublicNavigationList.SelectedItem = shell.Modules.CurrentPage is { Page: { ShowInSidebar: true } page } ? page : null;
         }
         finally { _suppressSelection = false; }
     }
@@ -151,26 +151,26 @@ internal sealed class ShellSidebarCoordinator(ShellWindow shell) : IDisposable
     public void ClearPublicPageSelection()
     {
         _suppressSelection = true;
-        try { shell.PublicNavigationListElement.SelectedItem = null; }
+        try { shell.PublicNavigationList.SelectedItem = null; }
         finally { _suppressSelection = false; }
     }
 
     public void OnModuleSelectionChanged(object sender)
     {
-        if (_suppressSelection || shell.IsClosing || !ReferenceEquals(sender, shell.ModuleNavigationListElement) ||
-            shell.ModuleNavigationListElement.SelectedItem is not ModuleSession session) return;
+        if (_suppressSelection || shell.IsClosing || !ReferenceEquals(sender, shell.ModuleNavigationList) ||
+            shell.ModuleNavigationList.SelectedItem is not ModuleSession session) return;
         shell.RunUiAction(() => session.Module.Navigation.FirstOrDefault() is { } home
-            ? shell.NavigateFromUiAsync(session, home.Route)
+            ? shell.Modules.NavigateFromUiAsync(session, home.Route)
             : shell.Modules.ActivateAsync(session));
     }
 
     public void OnNavigationSelectionChanged(object sender)
     {
         if (_suppressSelection || shell.IsClosing ||
-            (!ReferenceEquals(sender, shell.NavigationListElement) && !ReferenceEquals(sender, shell.CollectionNavigationListElement)) ||
-            shell.CurrentSession is null) return;
+            (!ReferenceEquals(sender, shell.NavigationList) && !ReferenceEquals(sender, shell.CollectionNavigationList)) ||
+            shell.Modules.CurrentSession is null) return;
         if (sender is not ListView { SelectedItem: ShellNavigationEntry item }) return;
-        shell.RunUiAction(() => shell.NavigateFromUiAsync(item.Owner, item.Route));
+        shell.RunUiAction(() => shell.Modules.NavigateFromUiAsync(item.Owner, item.Route));
     }
 
     public void OnContainerContentChanging(ContainerContentChangingEventArgs args)
@@ -190,15 +190,15 @@ internal sealed class ShellSidebarCoordinator(ShellWindow shell) : IDisposable
 
     public void Dispose()
     {
-        shell.ModuleNavigationListElement.ItemsSource = null;
-        foreach (var session in shell.Sessions)
+        shell.ModuleNavigationList.ItemsSource = null;
+        foreach (var session in shell.Modules.Sessions)
             if (session.Navigation is not null) session.Navigation.CollectionChanged -= OnNavigationChanged;
-        shell.SidebarContributionHostElement.Content = null;
+        shell.SidebarContributionHost.Content = null;
     }
 
     private void OnNavigationChanged(object? sender, NotifyCollectionChangedEventArgs e) => shell.QueueUi(() =>
     {
-        foreach (var session in shell.Sessions.Where(session => ReferenceEquals(session.Navigation, sender)))
+        foreach (var session in shell.Modules.Sessions.Where(session => ReferenceEquals(session.Navigation, sender)))
             SynchronizeNavigation(session);
     });
 
@@ -214,9 +214,9 @@ internal sealed class ShellSidebarCoordinator(ShellWindow shell) : IDisposable
                 var entry = _sidebar.FirstOrDefault(entry => ReferenceEquals(entry.Owner, session) && entry.Route == item.Route)
                     ?? new ShellNavigationEntry(session, item);
                 entry.Apply(item);
-                if (shell.NavigationListElement.ContainerFromItem(entry) is DependencyObject navContainer)
+                if (shell.NavigationList.ContainerFromItem(entry) is DependencyObject navContainer)
                     AutomationProperties.SetName(navContainer, entry.Title);
-                if (shell.CollectionNavigationListElement.ContainerFromItem(entry) is DependencyObject colContainer)
+                if (shell.CollectionNavigationList.ContainerFromItem(entry) is DependencyObject colContainer)
                     AutomationProperties.SetName(colContainer, entry.Title);
                 next.Add(entry);
             }
@@ -225,7 +225,7 @@ internal sealed class ShellSidebarCoordinator(ShellWindow shell) : IDisposable
             if (ReferenceEquals(_sidebarOwner, session)) RefreshNavigation();
         }
         finally { _suppressSelection = suppressed; }
-        if (ReferenceEquals(shell.CurrentSession, session)) RestoreSelection();
+        if (ReferenceEquals(shell.Modules.CurrentSession, session)) RestoreSelection();
     }
 
     private void RefreshNavigation()

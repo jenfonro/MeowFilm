@@ -100,18 +100,8 @@ public sealed class DebugDiagnostics : IDisposable
         var nativeSnapshot = CaptureNativeMemorySnapshot();
         var leases = DebugLeaseRegistry.Snapshot();
         var caches = await DebugCacheRegistry.SnapshotAsync(cancellationToken).ConfigureAwait(false);
-        object nodeSummary;
-        if (runtime is null || !runtime.IsConnected)
-        {
-            nodeSummary = new { available = false, reason = "RUNTIME_UNAVAILABLE" };
-        }
-        else
-        {
-            var forward = await runtime.SendNodeDebugRequestAsync(
-                HttpMethod.Get, "/v1/debug/diagnostics", null, TimeSpan.FromSeconds(10), cancellationToken)
-                .ConfigureAwait(false);
-            nodeSummary = forward.ToDiagnosticSection();
-        }
+        var nodeSummary = await ForwardNodeOrUnavailableAsync(runtime, HttpMethod.Get, "/v1/debug/diagnostics",
+            null, 10, cancellationToken).ConfigureAwait(false);
 
         var result = new
         {
@@ -134,27 +124,21 @@ public sealed class DebugDiagnostics : IDisposable
         using var proc = Process.GetCurrentProcess();
         proc.Refresh();
         var osThreads = new List<object>();
-        foreach (ProcessThread t in proc.Threads)
+        foreach (ProcessThread thread in proc.Threads)
         {
-            using (t)
+            using (thread)
             {
                 try
                 {
-                string? waitReason = null;
-                try { if (t.ThreadState == System.Diagnostics.ThreadState.Wait) waitReason = t.WaitReason.ToString(); } catch (Exception diagnosticError) { Console.Error.WriteLine($"Debug diagnostics failed: {diagnosticError}"); }
-                double userMs = 0, totalMs = 0;
-                try { userMs = Math.Round(t.UserProcessorTime.TotalMilliseconds, 2); } catch (Exception diagnosticError) { Console.Error.WriteLine($"Debug diagnostics failed: {diagnosticError}"); }
-                try { totalMs = Math.Round(t.TotalProcessorTime.TotalMilliseconds, 2); } catch (Exception diagnosticError) { Console.Error.WriteLine($"Debug diagnostics failed: {diagnosticError}"); }
-                osThreads.Add(new
-                {
-                    id = t.Id,
-                    state = t.ThreadState.ToString(),
-                    waitReason,
-                    basePriority = t.BasePriority,
-                    currentPriority = t.CurrentPriority,
-                    userProcessorTimeMs = userMs,
-                    totalProcessorTimeMs = totalMs
-                });
+                    var waitReason = ReadThreadValue(() => thread.ThreadState == System.Diagnostics.ThreadState.Wait ? thread.WaitReason.ToString() : null);
+                    var userMs = ReadThreadValue(() => Math.Round(thread.UserProcessorTime.TotalMilliseconds, 2));
+                    var totalMs = ReadThreadValue(() => Math.Round(thread.TotalProcessorTime.TotalMilliseconds, 2));
+                    osThreads.Add(new
+                    {
+                        id = thread.Id, state = thread.ThreadState.ToString(), waitReason,
+                        basePriority = thread.BasePriority, currentPriority = thread.CurrentPriority,
+                        userProcessorTimeMs = userMs, totalProcessorTimeMs = totalMs
+                    });
                 }
                 catch (Exception diagnosticError) { Console.Error.WriteLine($"Debug diagnostics failed: {diagnosticError}"); }
             }
@@ -179,14 +163,8 @@ public sealed class DebugDiagnostics : IDisposable
             }
         }
 
-        object nodeInfo = new { available = false, reason = "RUNTIME_UNAVAILABLE" };
-        if (runtime is { IsConnected: true })
-        {
-            var forward = await runtime.SendNodeDebugRequestAsync(
-                HttpMethod.Get, "/v1/debug/diagnostics", null, TimeSpan.FromSeconds(5), cancellationToken)
-                .ConfigureAwait(false);
-            nodeInfo = forward.ToDiagnosticSection();
-        }
+        var nodeInfo = await ForwardNodeOrUnavailableAsync(runtime, HttpMethod.Get, "/v1/debug/diagnostics",
+            null, 5, cancellationToken).ConfigureAwait(false);
 
         return new
         {
@@ -222,18 +200,8 @@ public sealed class DebugDiagnostics : IDisposable
         var elapsedMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
         var after = CaptureNativeMemorySnapshot();
 
-        object nodeGc;
-        if (runtime is null || !runtime.IsConnected)
-        {
-            nodeGc = new { available = false, reason = "RUNTIME_UNAVAILABLE" };
-        }
-        else
-        {
-            var forward = await runtime.SendNodeDebugRequestAsync(
-                HttpMethod.Post, "/v1/debug/gc", new { }, TimeSpan.FromSeconds(15), cancellationToken)
-                .ConfigureAwait(false);
-            nodeGc = forward.ToDiagnosticSection();
-        }
+        var nodeGc = await ForwardNodeOrUnavailableAsync(runtime, HttpMethod.Post, "/v1/debug/gc",
+            new { }, 15, cancellationToken).ConfigureAwait(false);
 
         var result = new
         {
@@ -248,6 +216,21 @@ public sealed class DebugDiagnostics : IDisposable
         };
         DebugLog.Info(DebugCategories.Diagnostics, "gc", "diag.gc", result, durationMs: elapsedMs);
         return result;
+    }
+
+    private static T? ReadThreadValue<T>(Func<T> read)
+    {
+        try { return read(); }
+        catch (Exception diagnosticError) { Console.Error.WriteLine($"Debug diagnostics failed: {diagnosticError}"); return default; }
+    }
+
+    private static async Task<object> ForwardNodeOrUnavailableAsync(IDebugRuntimeHost? runtime, HttpMethod method,
+        string path, object? body, int timeoutSeconds, CancellationToken cancellationToken)
+    {
+        if (runtime is null || !runtime.IsConnected) return new { available = false, reason = "RUNTIME_UNAVAILABLE" };
+        var forward = await runtime.SendNodeDebugRequestAsync(method, path, body,
+            TimeSpan.FromSeconds(timeoutSeconds), cancellationToken).ConfigureAwait(false);
+        return forward.ToDiagnosticSection();
     }
 
     public async Task<object> WriteMinidumpAsync(string mode, CancellationToken cancellationToken)

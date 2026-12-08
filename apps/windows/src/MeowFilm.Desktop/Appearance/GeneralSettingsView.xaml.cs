@@ -1,3 +1,4 @@
+using MeowFilm.Core.Debug;
 using System.Globalization;
 using System.Text.Json;
 using Microsoft.UI.Xaml;
@@ -161,23 +162,14 @@ public partial class GeneralSettingsView : UserControl
     {
         var visible = Areas.Children.OfType<RadioButton>().Where(tab => tab.Visibility == Visibility.Visible).ToArray();
         if (index < 0 || index >= visible.Length) return null;
-        var target = visible[index];
+        var target = DebugLookup.ResolveItem(visible, JsonSerializer.SerializeToElement(new { index }), "Settings area");
         if (target.IsChecked != true) target.IsChecked = true;
         else Area_Checked(target, new RoutedEventArgs());
         return target.Tag as string ?? currentArea;
     }
 
-    internal object[] DescribeDebugTabs() => Areas.Children.OfType<RadioButton>()
-        .Where(tab => tab.Visibility == Visibility.Visible)
-        .Select((tab, idx) => new
-        {
-            group = "settings-section",
-            index = idx,
-            id = tab.Tag as string ?? "",
-            title = tab.Content?.ToString() ?? "",
-            selected = tab.IsChecked == true,
-            enabled = tab.IsEnabled
-        }).ToArray();
+    internal object[] DescribeDebugTabs() => DesktopDebugTabs.FromRadioButtons(Areas.Children.OfType<RadioButton>()
+        .Where(tab => tab.Visibility == Visibility.Visible)).ToArray();
 
     internal object BuildDebugSnapshot()
     {

@@ -1,6 +1,11 @@
 <UserControl xmlns:desktop="using:MeowFilm.Desktop" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:local="using:MeowFilm.Capabilities" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" x:Class="MeowFilm.Capabilities.FilmSettingsRuleEditor" x:Name="Root">
  <StackPanel Margin="0,0,0,12" Spacing="8">
-  <TextBlock Text="{x:Bind Title, Mode=OneWay}" />
+  <Grid ColumnSpacing="12">
+   <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+   <TextBlock Text="{x:Bind Title, Mode=OneWay}" />
+   <Button Grid.Column="1" Content="恢复默认规则" Click="Restore_Click" Style="{StaticResource Settings.QuietButton}" Visibility="{x:Bind Section, Converter={StaticResource MeowFilm.Visible}}" />
+  </Grid>
+  <ContentControl x:Name="LeadingHost" HorizontalContentAlignment="Stretch" />
   <Grid ColumnSpacing="8">
    <Grid.ColumnDefinitions>
     <ColumnDefinition />
@@ -42,5 +47,19 @@
    </ItemsControl.ItemTemplate>
   </ItemsControl>
   <TextBlock Text="暂无规则" Visibility="{x:Bind Rows.Count, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, ConverterParameter=Not}" />
+  <StackPanel Spacing="8" Visibility="{x:Bind Section, Converter={StaticResource MeowFilm.Visible}}">
+   <StackPanel Spacing="8" Visibility="{x:Bind QueryLabel, Converter={StaticResource MeowFilm.Visible}}">
+    <TextBlock Text="{x:Bind QueryLabel}" /><TextBox x:Name="TestQuery" TextChanged="Input_Changed" AutomationProperties.Name="{x:Bind QueryLabel}" />
+   </StackPanel>
+   <TextBlock Text="{x:Bind InputLabel}" />
+   <Grid ColumnSpacing="12">
+    <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+    <TextBox x:Name="TestInput" TextChanged="Input_Changed" AutomationProperties.Name="{x:Bind InputLabel}" />
+    <Button Grid.Column="1" Content="测试" Click="Test_Click" Style="{StaticResource Settings.Button}" />
+   </Grid>
+   <ItemsControl ItemsSource="{x:Bind Results}" IsTabStop="False" AutomationProperties.LiveSetting="Polite">
+    <ItemsControl.ItemTemplate><DataTemplate x:DataType="local:FilmRuleResultLine"><TextBlock Text="{x:Bind Display}" TextWrapping="Wrap" /></DataTemplate></ItemsControl.ItemTemplate>
+   </ItemsControl>
+  </StackPanel>
  </StackPanel>
 </UserControl>

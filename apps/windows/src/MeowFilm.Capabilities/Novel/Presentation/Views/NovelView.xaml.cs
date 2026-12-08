@@ -42,7 +42,7 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
         surface.UserInteracted += (_, _) => PauseReading();
         surface.CrossChapterAsync = index => ChangeChapterAsync(index, automatic);
         surface.RunInteraction = module.RunUi;
-        Loaded += (_, _) => { AttachWindow(); Present(); module.ResumeDiscoveryIfVisible(); module.RefreshReaderSettings(); };
+        Loaded += (_, _) => { AttachWindow(); Present(); module.Discovery.ResumeDiscoveryIfVisible(); module.RefreshReaderSettings(); };
         Unloaded += (_, _) => { if (IsLoaded) return; PauseReading(); module.CancelPresentation(); module.Session?.Cancel(); DetachWindow(); };
     }
 
@@ -66,8 +66,8 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
     internal void PostNotice(string text) => NoticeOutlet.Post(this, text);
 
     private string CurrentDataScrollKey =>
-        module.ExploreSource is { } src && module.DataSections.Contains(module.ActiveNovelData)
-            ? $"{NovelCapability.DataRoute}:{src.InstallationId}:{module.ActiveNovelData.Key}"
+        module.Discovery.ExploreSource is { } src && module.Discovery.DataSections.Contains(module.Discovery.ActiveNovelData)
+            ? $"{NovelCapability.DataRoute}:{src.InstallationId}:{module.Discovery.ActiveNovelData.Key}"
             : NovelCapability.DataRoute;
 
     internal void ResetBrowseScroll()
@@ -152,7 +152,7 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
                 if (isBrowse)
                 {
                     BodyHost.Visibility = Visibility.Collapsed;
-                    browseView ??= new CatalogBrowseView(module);
+                    browseView ??= new CatalogBrowseView(module.Discovery);
                     if (!ReferenceEquals(BrowseHost.Content, browseView))
                         BrowseHost.Content = browseView;
                     BrowseHost.Visibility = Visibility.Visible;

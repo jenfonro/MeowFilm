@@ -267,25 +267,8 @@ final class MusicAccountLoginViewController: FloatingCardDialogController {
         return actions
     }
 
-    override func debugInvokeDialogAction(kind: String?, index: Int?, label: String?) throws -> String {
-        let actions = debugDialogActions()
-        let chosen: DebugDialogActionDescriptor?
-        if let index {
-            chosen = actions.first { $0.index == index }
-        } else if let label {
-            chosen = actions.first { $0.label == (label == "刷新" ? "刷新二维码" : label) }
-        } else if let kind {
-            chosen = actions.first { $0.kind == kind }
-        } else {
-            chosen = actions.first
-        }
-        guard let chosen else {
-            throw DebugAPIError.notFound("Dialog action not found")
-        }
-        guard chosen.enabled else {
-            throw DebugAPIError.invalidState("Dialog action '\(chosen.label)' is disabled")
-        }
-        switch chosen.label {
+    override func performDebugDialogAction(_ action: DebugDialogActionDescriptor) throws {
+        switch action.label {
         case "关闭":
             closeCard()
         case "重试":
@@ -301,7 +284,6 @@ final class MusicAccountLoginViewController: FloatingCardDialogController {
         default:
             break
         }
-        return chosen.label
     }
 }
 #endif

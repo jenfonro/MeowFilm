@@ -12,7 +12,6 @@ namespace MeowFilm.Capabilities;
 public sealed partial class NovelSettingsView : UserControl, IDisposable
 {
     private readonly NovelCapability module;
-    private readonly NovelOperationLifetime work = new();
     private readonly Button sourceSort, sourceGroups, sourceMore, ruleGroups, ruleMore;
     private readonly Dictionary<string, MenuFlyout> sourceRowMenus = new(StringComparer.Ordinal);
     private readonly Dictionary<string, MenuFlyout> ruleRowMenus = new(StringComparer.Ordinal);
@@ -38,11 +37,7 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
     {
         domain = "novel",
         section = tab,
-        tabs = new object[]
-        {
-            new { group = "settings-section", index = 0, id = "sources", title = "书源管理", selected = tab == "sources", enabled = true },
-            new { group = "settings-section", index = 1, id = "rules", title = "替换净化", selected = tab == "rules", enabled = true }
-        },
+        tabs = DesktopDebugTabs.FromDefinitions([("sources", "书源管理"), ("rules", "替换净化")], tab, "settings-section"),
         sourceCount = module.Sources.Sources.Count,
         enabledSourceCount = module.Sources.Sources.Count(s => s.Enabled),
         ruleCount = module.Library.Rules.Count,
@@ -151,7 +146,7 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
         foreach (string stale in sourceRowMenus.Keys.Where(id => !validIds.Contains(id)).ToArray())
             sourceRowMenus.Remove(stale);
         SourceList.SetRows(VisibleSources().Select(source => new ManagementRow(source.InstallationId, source.Name,
-            string.Join(" · ", new[] { NovelSourceFields.Title(source.Protocol), source.Group, source.ErrorCode }.Where(value => !string.IsNullOrEmpty(value))), source.Enabled,
+            string.Join(" · ", new[] { NovelSourceDraft.Title(source.Protocol), source.Group, source.ErrorCode }.Where(value => !string.IsNullOrEmpty(value))), source.Enabled,
             () => Run(ct => EditSourceAsync(source, source.Protocol, ct)), enabled => Run(ct => module.Sources.UpdateAsync(source, new { enabled }, ct)), GetSourceRowMenu(source.InstallationId), source.ErrorCode is not null)).ToArray(),
             allSources.Count, validIds, allSources.Count == 0 ? "暂无书源，请先导入" : "没有匹配的书源");
     }
@@ -197,7 +192,7 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
         var protocols = new MenuFlyoutSubItem { Text = "书源协议" };
         protocols.Items.Add(Item("全部协议", () => { sourceProtocol = null; RefreshSources(); }, sourceProtocol is null));
         foreach (string protocol in NovelSourceEditor.Protocols)
-            protocols.Items.Add(Item(NovelSourceFields.Title(protocol), () => { sourceProtocol = protocol; RefreshSources(); }, sourceProtocol == protocol));
+            protocols.Items.Add(Item(NovelSourceDraft.Title(protocol), () => { sourceProtocol = protocol; RefreshSources(); }, sourceProtocol == protocol));
         menu.Items.Add(Item("分组管理", () => Run(ct => ManageGroupsAsync(true, ct))));
         menu.Items.Add(protocols);
         menu.Items.Add(Item("全部分组", () => { sourceGroup = null; sourceStatus = 0; RefreshSources(); }, sourceGroup is null && sourceStatus == 0));
@@ -207,8 +202,8 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
             int status = index + 1;
             menu.Items.Add(Item(statuses[index], () => { sourceGroup = null; sourceStatus = status; RefreshSources(); }, sourceStatus == status));
         }
-        foreach (string group in module.Sources.Sources.SelectMany(s => NovelGroups.Split(s.Group)).Distinct().Order(StringComparer.CurrentCulture))
-            menu.Items.Add(Item(group, () => { sourceGroup = group; sourceStatus = 0; RefreshSources(); }, sourceGroup == group));
+        PopulateGroups(menu, module.Sources.Sources.Select(source => source.Group), sourceGroup, group =>
+            { sourceGroup = group; sourceStatus = 0; RefreshSources(); });
     }
 
     private MenuFlyout GetSourceRowMenu(string installationId)
@@ -237,28 +232,17 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
         if (double.IsFinite(edge + (top ? -1 : 1)) && edge + (top ? -1 : 1) != edge && edge + (top ? -1 : 1) is > -1e308 and < 1e308) { await module.Sources.UpdateAsync(source, new { order = edge + (top ? -1 : 1) }, token); return; }
         var others = module.Sources.Sources.Where(s => s.InstallationId != source.InstallationId).OrderBy(s => s.Order).ToList();
         if (top) others.Insert(0, source); else others.Add(source);
-        for (int index = 0; index < others.Count; index++) await module.Sources.UpdateAsync(others[index], new { order = index }, token);
+        await module.Sources.UpdateBatchAsync(others.Select((item, index) => (item, (object)new { order = index })).ToArray(), token);
     }
 
-    private async Task BatchSourcesAsync(bool enabled, CancellationToken token)
-    {
-        foreach (var source in module.Sources.Sources.Where(s => SourceList.Selected.Contains(s.InstallationId)).ToArray())
-            await module.Sources.UpdateAsync(source, new { enabled }, token);
-    }
+    private Task BatchSourcesAsync(bool enabled, CancellationToken token) =>
+        module.Sources.UpdateBatchAsync(module.Sources.Sources.Where(source => SourceList.Selected.Contains(source.InstallationId))
+            .Select(source => (source, (object)new { enabled })).ToArray(), token);
 
     private async Task RemoveSourcesAsync(NovelSource[] sources, CancellationToken token)
     {
-        if (sources.Length == 0) return;
-        var request = new DesktopDialogRequest
-        {
-            Title = "删除书源",
-            Message = $"删除所选 {sources.Length} 个书源及其私有数据？",
-            PrimaryButtonText = "删除",
-            CloseButtonText = "取消",
-            DefaultButton = DesktopDialogDefaultButton.Close
-        };
-        if (await DesktopModalHost.ShowDialogAsync(this, request, token) != DesktopDialogResult.Primary) return;
-        foreach (var source in sources) await module.Sources.RemoveAsync(source, token);
+        if (sources.Length > 0 && await ConfirmDeleteAsync("删除书源", $"删除所选 {sources.Length} 个书源及其私有数据？", token))
+            await module.Sources.RemoveBatchAsync(sources, token);
     }
 
     private async Task EditSourceAsync(NovelSource? source, string protocol, CancellationToken token)
@@ -285,49 +269,21 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
             await importAfterClose(token);
     }
 
-    private async Task ImportSourceFileAsync(CancellationToken token)
-    {
-        string? path = await NovelPresentation.OpenFileAsync(this, ".json", ".txt", ".html", "*");
-        token.ThrowIfCancellationRequested();
-        if (path is null) return;
-        await PreviewSourcesAsync(this, await module.Sources.PreviewImportAsync(text: await File.ReadAllTextAsync(path, token), fileName: Path.GetFileName(path), token: token), token);
-    }
-
-    private Task ImportSourceUrlAsync(CancellationToken token) => ImportFromAsync(this, token);
+    private Task ImportSourceFileAsync(CancellationToken token) => ImportFileAsync(async (path, text) =>
+        await PreviewSourcesAsync(this, await module.Sources.PreviewImportAsync(text: text, fileName: Path.GetFileName(path), token: token), token), token, ".json", ".txt", ".html", "*");
 
     internal async Task ImportFromAsync(FrameworkElement owner, CancellationToken token)
     {
-        var inputView = new NovelImportInputDialogView("书源地址或 JSON 内容", "", rows: 4, automationId: "novel.source.import.text");
+        var input = new NovelImportInputDialogView("书源地址或 JSON 内容", "", rows: 4, automationId: "novel.source.import.text");
         JsonElement preview = default;
-        var request = new DesktopDialogRequest
+        if (await ShowActionDialogAsync(owner, "导入书源", input, input.ShowError, async () =>
         {
-            Title = "导入书源",
-            Content = inputView,
-            PrimaryButtonText = "解析",
-            CloseButtonText = "取消",
-            MaxWidth = 520,
-            DefaultButton = DesktopDialogDefaultButton.Primary,
-            OnOpened = () => inputView.FocusInput(),
-            OnPrimaryAsync = async () =>
-            {
-                try
-                {
-                    string value = inputView.InputText.Trim();
-                    if (value.Length == 0) throw new InvalidDataException("请输入书源地址或 JSON 内容");
-                    preview = Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https"
-                        ? await module.Sources.PreviewImportAsync(url: value, token: token)
-                        : await module.Sources.PreviewImportAsync(text: value, token: token);
-                    return true;
-                }
-                catch (OperationCanceledException) { return false; }
-                catch (Exception error)
-                {
-                    inputView.ShowError(error is InvalidDataException ? error.Message : "解析失败，请检查输入或重试");
-                    return false;
-                }
-            }
-        };
-        if (await DesktopModalHost.ShowDialogAsync(owner, request, token) == DesktopDialogResult.Primary)
+            string value = input.InputText.Trim();
+            if (value.Length == 0) throw new InvalidDataException("请输入书源地址或 JSON 内容");
+            preview = Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https"
+                ? await module.Sources.PreviewImportAsync(url: value, token: token)
+                : await module.Sources.PreviewImportAsync(text: value, token: token);
+        }, "解析失败，请检查输入或重试", token, "解析", onOpened: input.FocusInput))
             await PreviewSourcesAsync(owner, preview, token);
     }
 
@@ -336,53 +292,22 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
         var items = preview.GetProperty("items").EnumerateArray().Select(item => item.Clone()).ToArray();
         var entries = items.Select(item => (
             Title: NovelJson.Text(item, "name"),
-            Detail: NovelSourceFields.Title(NovelJson.Text(item, "protocol")) + " · " + NovelJson.Text(item, "group"),
+            Detail: NovelSourceDraft.Title(NovelJson.Text(item, "protocol")) + " · " + NovelJson.Text(item, "group"),
             Status: item.GetProperty("exists").GetBoolean() ? "已存在" : "新增")).ToArray();
-        var errors = ImportErrors(preview).ToArray();
-        var previewView = new NovelImportPreviewDialogView(entries, errors: errors);
-        var request = new DesktopDialogRequest
+        await PreviewImportAsync(owner, "导入书源", entries, ImportErrors(preview).ToArray(), null, async selected =>
         {
-            Title = "导入书源",
-            Content = previewView,
-            PrimaryButtonText = "确定导入",
-            CloseButtonText = "取消",
-            MaxWidth = 560,
-            DefaultButton = DesktopDialogDefaultButton.Primary,
-            OnPrimaryAsync = async () =>
-            {
-                try
-                {
-                    var selected = previewView.SelectedIndices;
-                    if (selected.Count == 0) throw new InvalidDataException("请选择要导入的书源");
-                    string text = "[" + string.Join(',', items.Where((_, index) => selected.Contains(index)).Select(item => NovelJson.Text(item, "definition"))) + "]";
-                    var result = await module.Sources.ImportAsync(text: text, token: token);
-                    var failures = ImportErrors(result).ToArray();
-                    module.Notify($"已导入 {result.GetProperty("sources").GetArrayLength()} 个书源" + (failures.Length == 0 ? "" : "\n" + string.Join("\n", failures)));
-                    return true;
-                }
-                catch (OperationCanceledException) { return false; }
-                catch (Exception error)
-                {
-                    previewView.ShowError(error is InvalidDataException ? error.Message : "导入书源失败，请重试");
-                    return false;
-                }
-            }
-        };
-        await DesktopModalHost.ShowDialogAsync(owner, request, token);
+            string text = "[" + string.Join(',', items.Where((_, index) => selected.Contains(index)).Select(item => NovelJson.Text(item, "definition"))) + "]";
+            var result = await module.Sources.ImportAsync(text: text, token: token);
+            var failures = ImportErrors(result).ToArray();
+            module.Notify($"已导入 {result.GetProperty("sources").GetArrayLength()} 个书源" + (failures.Length == 0 ? "" : "\n" + string.Join("\n", failures)));
+        }, "请选择要导入的书源", "导入书源失败，请重试", token);
     }
 
     private static IEnumerable<string> ImportErrors(JsonElement value) =>
         value.GetProperty("failures").EnumerateArray().Select(item => $"条目 {item.GetProperty("index").GetInt32() + 1} · {NovelJson.Text(item, "name")} · {NovelJson.Text(item, "code")}");
 
-    private async Task ExportSourcesAsync(string[] ids, CancellationToken token)
-    {
-        string? path = await NovelPresentation.SaveJsonAsync(this, "book-sources.json");
-        token.ThrowIfCancellationRequested();
-        if (path is null) return;
-        var result = await module.Sources.ExportAsync(ids, token);
-        await File.WriteAllTextAsync(path, NovelJson.Text(result, "text"), token);
-        module.Notify("书源已导出");
-    }
+    private Task ExportSourcesAsync(string[] ids, CancellationToken token) => ExportJsonAsync("book-sources.json",
+        async () => NovelJson.Text(await module.Sources.ExportAsync(ids, token), "text"), "书源已导出", token);
 
     private static Button MenuButton(string title, string name)
     {
@@ -416,33 +341,11 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
         return item;
     }
 
-    private async Task EditAppearanceAsync(CancellationToken token)
+    private Task EditAppearanceAsync(CancellationToken token)
     {
         var editor = new NovelAppearanceEditor(module.Library.Appearance);
-        var request = new DesktopDialogRequest
-        {
-            Title = "阅读排版",
-            Content = editor,
-            PrimaryButtonText = "保存",
-            CloseButtonText = "取消",
-            MaxWidth = 520,
-            DefaultButton = DesktopDialogDefaultButton.Primary,
-            OnPrimaryAsync = async () =>
-            {
-                try
-                {
-                    await module.Library.SaveAppearanceAsync(editor.Read(), token);
-                    return true;
-                }
-                catch (OperationCanceledException) { return false; }
-                catch (Exception error)
-                {
-                    editor.ShowError(error is InvalidDataException ? error.Message : "操作失败，请检查输入或重试");
-                    return false;
-                }
-            }
-        };
-        await DesktopModalHost.ShowDialogAsync(this, request, token);
+        return ShowActionDialogAsync(this, "阅读排版", editor, editor.ShowError,
+            () => module.Library.SaveAppearanceAsync(editor.Read(), token), "操作失败，请检查输入或重试", token);
     }
 
     private void Run(Func<CancellationToken, Task> action, bool waitPrevious = false)
@@ -455,17 +358,9 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
         activeRun = Execute();
         async Task Execute()
         {
-            if (previous is not null)
-            {
-                try { await previous; }
-                catch (OperationCanceledException) { }
-                catch (Exception error)
-                {
-                    DebugLog.Warn(DebugCategories.Novel, "settings", "run.previous_error", error: error);
-                }
-            }
+            if (previous is not null) await previous;
             if (disposed || shuttingDown || token.IsCancellationRequested) return;
-            try { await work.Run(async ct => { await action(ct); return true; }, token); }
+            try { await action(token); }
             catch (OperationCanceledException) { }
             catch (Exception error)
             {
@@ -484,13 +379,12 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
     {
         shuttingDown = true;
         Cancel();
-        return work.PauseAsync();
+        return activeRun ?? Task.CompletedTask;
     }
     public void Resume()
     {
         if (disposed || shuttingDown) return;
         if (pending.IsCancellationRequested) { pending.Dispose(); pending = new(); }
-        work.Resume();
     }
     public void Dispose()
     {
@@ -500,4 +394,240 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
         if (!pending.IsCancellationRequested) pending.Cancel();
         pending.Dispose();
     }
+
+    private IReadOnlyList<NovelRule> VisibleRules() => module.Library.Rules.OrderBy(r => r.Order).ThenBy(r => r.Name, StringComparer.CurrentCulture).Where(rule =>
+        (!ungroupedRules || rule.Group.Length == 0) && (ruleGroup is null || NovelGroups.Split(rule.Group).Contains(ruleGroup)) &&
+        (ruleQuery.Trim().Length == 0 || new[] { rule.Name, rule.Group, rule.Pattern, rule.Replacement, rule.Scope }.Any(value => value.Contains(ruleQuery.Trim(), StringComparison.CurrentCultureIgnoreCase)))).ToArray();
+
+    private void RefreshRules()
+    {
+        var allRules = module.Library.Rules;
+        var validIds = allRules.Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
+        foreach (string stale in ruleRowMenus.Keys.Where(id => !validIds.Contains(id)).ToArray())
+            ruleRowMenus.Remove(stale);
+        RuleList.SetRows(VisibleRules().Select(rule => new ManagementRow(rule.Id, rule.Name.Length == 0 ? rule.Pattern : rule.Name, rule.Group, rule.Enabled,
+            () => Run(ct => EditRuleAsync(rule, ct)), enabled => Run(ct => SaveRuleAsync(rule with { Enabled = enabled }, ct)),
+            GetRuleRowMenu(rule.Id))).ToArray(),
+            allRules.Count, validIds, allRules.Count == 0 ? "暂无替换规则，请先新建" : "没有匹配的替换规则");
+    }
+
+    private void InitRuleMenus()
+    {
+        var groupMenu = Menu();
+        groupMenu.Opening += (_, _) => PopulateRuleGroupsMenu(groupMenu);
+        ruleGroups.ContextFlyout = groupMenu;
+
+        ruleMore.ContextFlyout = Menu(
+            Item("新建替换", () => Run(ct => EditRuleAsync(new NovelRule { Order = module.Library.Rules.Count }, ct))),
+            Item("本地导入", () => Run(ImportRuleFileAsync)),
+            Item("网络导入", () => Run(ImportRuleUrlAsync)),
+            Item("二维码导入", () => Run(ImportRuleQrAsync)),
+            Item("导出替换规则", () => Run(ct => ExportRulesAsync(module.Library.Rules, ct))));
+
+        RuleList.More.ContextFlyout = Menu(
+            Item("导出选中规则", () => Run(ct => ExportRulesAsync(module.Library.Rules.Where(r => RuleList.Selected.Contains(r.Id)).ToArray(), ct))));
+    }
+
+    private void PopulateRuleGroupsMenu(MenuFlyout menu)
+    {
+        menu.Items.Clear();
+        menu.Items.Add(Item("分组管理", () => Run(ct => ManageGroupsAsync(false, ct))));
+        menu.Items.Add(Item("全部分组", () => { ruleGroup = null; ungroupedRules = false; RefreshRules(); }, ruleGroup is null && !ungroupedRules));
+        menu.Items.Add(Item("无分组", () => { ruleGroup = null; ungroupedRules = true; RefreshRules(); }, ungroupedRules));
+        PopulateGroups(menu, module.Library.Rules.Select(rule => rule.Group), ruleGroup, group =>
+            { ruleGroup = group; ungroupedRules = false; RefreshRules(); });
+    }
+
+    private static void PopulateGroups(MenuFlyout menu, IEnumerable<string> values, string? selected, Action<string> select)
+    {
+        foreach (string group in values.SelectMany(NovelGroups.Split).Distinct().Order(StringComparer.CurrentCulture))
+            menu.Items.Add(Item(group, () => select(group), selected == group));
+    }
+
+    private MenuFlyout GetRuleRowMenu(string ruleId)
+    {
+        if (ruleRowMenus.TryGetValue(ruleId, out var cached)) return cached;
+        var menu = Menu();
+        menu.Opening += (_, _) =>
+        {
+            menu.Items.Clear();
+            var rule = module.Library.Rules.FirstOrDefault(r => r.Id == ruleId);
+            if (rule is null) return;
+            menu.Items.Add(Item("置顶", () => Run(ct => MoveRuleAsync(rule, true, ct))));
+            menu.Items.Add(Item("置底", () => Run(ct => MoveRuleAsync(rule, false, ct))));
+            menu.Items.Add(Item("删除", () => Run(ct => RemoveRulesAsync([rule], ct))));
+        };
+        ruleRowMenus[ruleId] = menu;
+        return menu;
+    }
+
+    private Task EditRuleAsync(NovelRule rule, CancellationToken token)
+    {
+        var editor = new NovelRuleEditor(rule, module.Notify);
+        return ShowActionDialogAsync(this, "替换规则编辑", editor, editor.ShowError,
+            () => SaveRuleAsync(editor.Read(), token), "操作失败，请检查输入或重试", token, width: 560);
+    }
+
+    private async Task SaveRuleAsync(NovelRule rule, CancellationToken token)
+    {
+        NovelRuleImport.Validate(rule);
+        var next = module.Library.Rules.ToList();
+        int at = next.FindIndex(r => r.Id == rule.Id);
+        if (at < 0) next.Add(rule); else next[at] = rule;
+        await SaveRulesAsync(next, token);
+    }
+
+    private Task SaveRulesAsync(IReadOnlyList<NovelRule> rules, CancellationToken token) =>
+        module.Library.SaveRulesAsync(rules, token);
+
+    private Task MoveRuleAsync(NovelRule rule, bool top, CancellationToken token)
+    {
+        var next = module.Library.Rules.OrderBy(r => r.Order).Where(r => r.Id != rule.Id).ToList();
+        if (top) next.Insert(0, rule); else next.Add(rule);
+        return SaveRulesAsync(next.Select((r, i) => r with { Order = i }).ToArray(), token);
+    }
+
+    private async Task RemoveRulesAsync(NovelRule[] rules, CancellationToken token)
+    {
+        if (rules.Length == 0 || !await ConfirmDeleteAsync("删除替换规则", $"删除所选 {rules.Length} 条规则？", token)) return;
+        var ids = rules.Select(rule => rule.Id).ToHashSet();
+        await SaveRulesAsync(module.Library.Rules.Where(rule => !ids.Contains(rule.Id)).ToArray(), token);
+    }
+
+    private Task ImportRuleFileAsync(CancellationToken token) =>
+        ImportFileAsync((_, text) => PreviewRulesAsync(text, token), token, ".json", ".txt", "*");
+
+    private async Task ImportRuleQrAsync(CancellationToken token)
+    {
+        string? path = await NovelPresentation.OpenFileAsync(this, ".png", ".jpg", ".jpeg", ".bmp", "*");
+        token.ThrowIfCancellationRequested();
+        if (path is null) return;
+        string text = await ReadRuleQrAsync(path, token);
+        await PreviewRulesAsync(text, token);
+    }
+
+    private static Task<string> ReadRuleQrAsync(string path, CancellationToken token) => Task.Run(() =>
+    {
+        token.ThrowIfCancellationRequested();
+        var image = ReaderImagePixels.Decode(File.ReadAllBytes(path), 0);
+        token.ThrowIfCancellationRequested();
+        var reader = new ZXing.BarcodeReaderGeneric { Options = new ZXing.Common.DecodingOptions { PossibleFormats = [ZXing.BarcodeFormat.QR_CODE], TryHarder = true } };
+        return reader.Decode(image.Pixels, image.PixelWidth, image.PixelHeight, ZXing.RGBLuminanceSource.BitmapFormat.BGRA32)?.Text
+            ?? throw new InvalidDataException("未识别到二维码内容");
+    }, token);
+
+    private async Task ImportRuleUrlAsync(CancellationToken token)
+    {
+        var input = new NovelImportInputDialogView("替换规则地址", "", rows: 1, automationId: "management.import.url", placeholder: "请输入网络替换规则地址");
+        string text = "";
+        if (await ShowActionDialogAsync(this, "网络导入", input, input.ShowError,
+            async () => { text = await NovelRuleImport.FetchUrlAsync(input.InputText.Trim(), token); },
+            "网络导入失败，请重试", token, "确定", onOpened: input.FocusInput))
+            await PreviewRulesAsync(text, token);
+    }
+
+    private Task PreviewRulesAsync(string text, CancellationToken token)
+    {
+        var (rules, failures) = NovelRuleImport.ParseBatch(text, token);
+        var current = module.Library.Rules.ToDictionary(rule => rule.Id);
+        var entries = rules.Select(rule => (
+            Title: rule.Name.Length == 0 ? rule.Pattern : rule.Name,
+            Detail: rule.Group, Status: NovelRuleImport.Status(rule, current.GetValueOrDefault(rule.Id)))).ToArray();
+        return PreviewImportAsync(this, "导入替换规则", entries, failures,
+            Enumerable.Range(0, rules.Length).Where(index => entries[index].Status != "已有"),
+            selected => MergeRulesAsync(rules.Where((_, index) => selected.Contains(index)).ToArray(), token),
+            "请选择要导入的替换规则", "导入替换规则失败，请重试", token);
+    }
+
+    private Task MergeRulesAsync(IReadOnlyList<NovelRule> rules, CancellationToken token)
+    {
+        var next = module.Library.Rules.ToList();
+        foreach (var rule in rules)
+        {
+            int at = next.FindIndex(r => r.Id == rule.Id);
+            if (at < 0) next.Add(rule); else next[at] = rule;
+        }
+        return SaveRulesAsync(next, token);
+    }
+
+    private Task ExportRulesAsync(IReadOnlyList<NovelRule> rules, CancellationToken token) => ExportJsonAsync("replace-rules.json",
+        () => Task.FromResult(JsonSerializer.Serialize(rules, NovelJson.Options)), "净化规则已导出", token);
+
+    private Task ManageGroupsAsync(bool sources, CancellationToken token)
+    {
+        string[] ids = (sources ? SourceList.Selected : RuleList.Selected).ToArray();
+        string[] ReadGroups() => (sources ? module.Sources.Sources.Select(s => s.Group) : module.Library.Rules.Select(r => r.Group))
+            .SelectMany(NovelGroups.Split)
+            .Distinct()
+            .Order(StringComparer.CurrentCulture)
+            .ToArray();
+
+        async Task ChangeAsync(string? old, string? next, CancellationToken ct)
+        {
+            if (sources)
+            {
+                await module.Sources.UpdateBatchAsync(module.Sources.Sources.Where(source => old is null ? ids.Contains(source.InstallationId) : NovelGroups.Split(source.Group).Contains(old))
+                    .Select(source => (source, (object)new { group = NovelGroups.Replacing(source.Group, old ?? "", next) })).ToArray(), ct);
+            }
+            else
+            {
+                await SaveRulesAsync(module.Library.Rules.Select(rule => (old is null ? ids.Contains(rule.Id) : NovelGroups.Split(rule.Group).Contains(old))
+                    ? rule with { Group = NovelGroups.Replacing(rule.Group, old ?? "", next) }
+                    : rule).ToArray(), ct);
+            }
+        }
+
+        return NovelGroupManagerDialogView.ShowAsync(this, ids.Length > 0, ReadGroups, ChangeAsync, token);
+    }
+    private async Task ImportFileAsync(Func<string, string, Task> import, CancellationToken token, params string[] extensions)
+    {
+        string? path = await NovelPresentation.OpenFileAsync(this, extensions);
+        token.ThrowIfCancellationRequested();
+        if (path is not null) await import(path, await File.ReadAllTextAsync(path, token));
+    }
+
+    private async Task ExportJsonAsync(string name, Func<Task<string>> read, string notice, CancellationToken token)
+    {
+        string? path = await NovelPresentation.SaveJsonAsync(this, name);
+        token.ThrowIfCancellationRequested();
+        if (path is null) return;
+        await File.WriteAllTextAsync(path, await read(), token);
+        module.Notify(notice);
+    }
+
+    private async Task<bool> ConfirmDeleteAsync(string title, string message, CancellationToken token) =>
+        await DesktopModalHost.ShowDialogAsync(this, new DesktopDialogRequest
+        {
+            Title = title, Message = message, PrimaryButtonText = "删除", CloseButtonText = "取消",
+            DefaultButton = DesktopDialogDefaultButton.Close
+        }, token) == DesktopDialogResult.Primary;
+
+    private Task PreviewImportAsync(FrameworkElement owner, string title,
+        (string Title, string Detail, string Status)[] entries, IReadOnlyList<string> errors, IEnumerable<int>? initial,
+        Func<IReadOnlySet<int>, Task> import, string emptyError, string errorText, CancellationToken token)
+    {
+        var preview = new NovelImportPreviewDialogView(entries, initial, errors);
+        return ShowActionDialogAsync(owner, title, preview, preview.ShowError, async () =>
+        {
+            var selected = preview.SelectedIndices;
+            if (selected.Count == 0) throw new InvalidDataException(emptyError);
+            await import(selected);
+        }, errorText, token, "确定导入", 560);
+    }
+
+    private static async Task<bool> ShowActionDialogAsync(FrameworkElement owner, string title, FrameworkElement content,
+        Action<string> showError, Func<Task> save, string errorText, CancellationToken token,
+        string primary = "保存", double width = 520, Action? onOpened = null) =>
+        await DesktopModalHost.ShowDialogAsync(owner, new DesktopDialogRequest
+        {
+            Title = title, Content = content, PrimaryButtonText = primary, CloseButtonText = "取消", MaxWidth = width,
+            DefaultButton = DesktopDialogDefaultButton.Primary, OnOpened = onOpened,
+            OnPrimaryAsync = async () =>
+            {
+                try { await save(); return true; }
+                catch (OperationCanceledException) { return false; }
+                catch (Exception error) { showError(error is InvalidDataException ? error.Message : errorText); return false; }
+            }
+        }, token) == DesktopDialogResult.Primary;
+
 }

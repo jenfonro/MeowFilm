@@ -59,7 +59,6 @@ public final class FilmPlaybackMedia {
     private let surface = PlaybackVideoSurface()
     #endif
     private var preferencesObservation: AnyCancellable?
-    weak var model: FilmPlaybackModel?
     private var pending: Media?
     private var current: Media?
     private var lastAttempt: PlayAttempt?
@@ -91,36 +90,12 @@ public final class FilmPlaybackMedia {
         }
     }
 
-    @MainActor
-    public final class Session {
-        public weak var model: FilmPlaybackModel?
-        let owner: FilmPlaybackMedia
-        public init(owner: FilmPlaybackMedia) { self.owner = owner }
-        func play(_ resolution: FilmPlayResolution, inputs: [PlaybackVideoInput], paused: Bool, model: FilmPlaybackModel,
-                  preservePosition: Bool, receive: @escaping @MainActor (FilmMediaEvent) -> Void) async throws {
-            try await owner.play(resolution, inputs: inputs, paused: paused, model: model,
-                                 preservePosition: preservePosition, receive: receive)
-        }
-        func stop(sessionID: UUID) async throws { try await owner.stop(sessionID: sessionID) }
-        func isLocallyDrained(sessionID: UUID) -> Bool { owner.current?.sessionID != sessionID && owner.pending?.sessionID != sessionID }
-        func isCurrent(sessionID: UUID, occurrenceID: String) -> Bool { owner.current?.sessionID == sessionID && owner.current?.occurrenceID == occurrenceID }
-        func pause(sessionID: UUID) -> Bool { owner.pause(sessionID: sessionID) }
-        func resume(sessionID: UUID, userInitiated: Bool) { owner.resume(sessionID: sessionID, userInitiated: userInitiated) }
-        func setTemporaryRate(sessionID: UUID, rate: Double?) { owner.setTemporaryRate(sessionID: sessionID, rate: rate) }
-        func seek(sessionID: UUID, to position: Double) { owner.seek(sessionID: sessionID, to: position) }
-        func setRate(sessionID: UUID, rate: Double) { owner.setRate(sessionID: sessionID, rate: rate) }
-        func setVolume(sessionID: UUID, volume: Double) { owner.setVolume(sessionID: sessionID, volume: volume) }
-        func selectTrack(sessionID: UUID, id: Int, kind: PlaybackVideoTrack.Kind) async throws { try await owner.selectTrack(sessionID: sessionID, id: id, kind: kind) }
-        func disableSubtitle(sessionID: UUID) throws { try owner.disableSubtitle(sessionID: sessionID) }
-        func currentDiagnostics(sessionID: UUID) -> PlaybackVideoDiagnostics? { owner.currentDiagnostics(sessionID: sessionID) }
-        func startPictureInPicture(sessionID: UUID) { owner.startPictureInPicture(sessionID: sessionID) }
-        func stopPictureInPicture(sessionID: UUID) { owner.stopPictureInPicture(sessionID: sessionID) }
-        func hasSystemOwner(sessionID: UUID) -> Bool { owner.hasSystemOwner(sessionID: sessionID) }
-        #if os(iOS)
-        func makeVideoView(sessionID: UUID) -> UIView { owner.surface }
-        func setVideoScale(sessionID: UUID, scale: FilmVideoScale) { owner.setVideoScale(scale) }
-        #endif
-    }
+    func isLocallyDrained(sessionID: UUID) -> Bool { current?.sessionID != sessionID && pending?.sessionID != sessionID }
+    func isCurrent(sessionID: UUID, occurrenceID: String) -> Bool { current?.sessionID == sessionID && current?.occurrenceID == occurrenceID }
+    #if os(iOS)
+    func makeVideoView(sessionID: UUID) -> UIView { surface }
+    func setVideoScale(sessionID: UUID, scale: FilmVideoScale) { setVideoScale(scale) }
+    #endif
 
     public init(playback: VideoPlaybackCoordinator, preferences: FilmPlayerPreferencesStore,
                 willCommit: @escaping @MainActor () -> (@MainActor () -> Void)?) throws {
@@ -152,8 +127,7 @@ public final class FilmPlaybackMedia {
         return record.model.navigateFromSystem(forward: forward)
     }
 
-
-    private func play(_ resolution: FilmPlayResolution, inputs: [PlaybackVideoInput], paused: Bool, model: FilmPlaybackModel,
+    func play(_ resolution: FilmPlayResolution, inputs: [PlaybackVideoInput], paused: Bool, model: FilmPlaybackModel,
                       preservePosition: Bool, receive: @escaping @MainActor (FilmMediaEvent) -> Void) async throws {
         guard !inputs.isEmpty else {
             throw FilmPlaybackError.invalidResponse
@@ -176,16 +150,16 @@ public final class FilmPlaybackMedia {
             } catch {
                 lastError = error
                 pending = nil
-                if Self.failure(error).code == "CANCELLED" { throw error }
+                if FilmPlaybackError.from(error, defaultCode: "MEDIA_INPUT_INVALID").code == "CANCELLED" { throw error }
             }
         }
         do {
             try await lease.stop()
             current = nil; lastAttempt = nil
         } catch {
-            throw Self.failure(error)
+            throw FilmPlaybackError.from(error, defaultCode: "MEDIA_INPUT_INVALID")
         }
-        throw Self.failure(lastError)
+        throw FilmPlaybackError.from(lastError, defaultCode: "MEDIA_INPUT_INVALID")
     }
 
     private func receive(_ event: PlaybackVideoEvent) {
@@ -217,50 +191,50 @@ public final class FilmPlaybackMedia {
             if current === record { current = nil; lastAttempt = nil }
         case .failed:
             if current === record {
-                record.receive(.failed(occurrenceID: occurrenceID, error: Self.failure(event.error ?? .outputFailed)))
+                record.receive(.failed(occurrenceID: occurrenceID, error: FilmPlaybackError.from(event.error ?? .outputFailed)))
             }
         case .seekFailed:
             if current === record {
-                record.receive(.seekFailed(occurrenceID: occurrenceID, error: Self.failure(event.error ?? .seekFailed)))
+                record.receive(.seekFailed(occurrenceID: occurrenceID, error: FilmPlaybackError.from(event.error ?? .seekFailed)))
             }
         case .ended:
             if current === record {
                 record.receive(.ended(occurrenceID: occurrenceID))
             }
         case .pictureInPictureChanged:
-            if event.pictureInPicture == .failed { record.model.reportMediaControlError(Self.failure(PlaybackVideoError.pictureInPictureFailed)) }
+            if event.pictureInPicture == .failed { record.model.reportMediaControlError(FilmPlaybackError.from(PlaybackVideoError.pictureInPictureFailed)) }
         case .systemOwnerEnded:
             record.receive(.systemOwnerEnded(occurrenceID: occurrenceID))
         }
     }
 
-    private func pause(sessionID: UUID) -> Bool {
+    func pause(sessionID: UUID) -> Bool {
         guard current?.sessionID == sessionID, let attempt = lastAttempt else { return false }
         return playback.pause(attempt: attempt)
     }
-    private func setTemporaryRate(sessionID: UUID, rate: Double?) {
+    func setTemporaryRate(sessionID: UUID, rate: Double?) {
         guard current?.sessionID == sessionID, let attempt = lastAttempt else { return }
         do { _ = try playback.setTemporaryVideoRate(rate, attempt: attempt) }
-        catch { current?.model.reportMediaControlError(Self.failure(error)) }
+        catch { current?.model.reportMediaControlError(FilmPlaybackError.from(error, defaultCode: "MEDIA_INPUT_INVALID")) }
     }
-    private func resume(sessionID: UUID, userInitiated: Bool) {
+    func resume(sessionID: UUID, userInitiated: Bool) {
         guard current?.sessionID == sessionID else { return }
         playback.resume(userInitiated: userInitiated)
     }
-    private func seek(sessionID: UUID, to position: Double) {
+    func seek(sessionID: UUID, to position: Double) {
         guard current?.sessionID == sessionID else { return }
         playback.seek(to: position)
     }
-    private func setRate(sessionID: UUID, rate: Double) {
+    func setRate(sessionID: UUID, rate: Double) {
         guard current?.sessionID == sessionID, let attempt = lastAttempt else { return }
         do { _ = try playback.setPreferredRate(rate, attempt: attempt) }
-        catch { current?.model.reportMediaControlError(Self.failure(error)) }
+        catch { current?.model.reportMediaControlError(FilmPlaybackError.from(error, defaultCode: "MEDIA_INPUT_INVALID")) }
     }
-    private func setVolume(sessionID: UUID, volume: Double) { if current?.sessionID == sessionID, let attempt = lastAttempt { _ = playback.setVolume(volume, attempt: attempt) } }
-    private func selectTrack(sessionID: UUID, id: Int, kind: PlaybackVideoTrack.Kind) async throws { guard let attempt = lastAttempt else { throw FilmPlaybackError(code: "MEDIA_UNAVAILABLE") }; try await lease.selectTrack(id, kind: kind, attempt: attempt) }
-    private func disableSubtitle(sessionID: UUID) throws { guard let attempt = lastAttempt else { throw FilmPlaybackError(code: "MEDIA_UNAVAILABLE") }; try lease.disableSubtitle(attempt: attempt) }
-    private func currentDiagnostics(sessionID: UUID) -> PlaybackVideoDiagnostics? { current?.sessionID == sessionID ? lease.diagnostics : nil }
-    private func startPictureInPicture(sessionID: UUID) {
+    func setVolume(sessionID: UUID, volume: Double) { if current?.sessionID == sessionID, let attempt = lastAttempt { _ = playback.setVolume(volume, attempt: attempt) } }
+    func selectTrack(sessionID: UUID, id: Int, kind: PlaybackVideoTrack.Kind) async throws { guard let attempt = lastAttempt else { throw FilmPlaybackError(code: "MEDIA_UNAVAILABLE") }; try await lease.selectTrack(id, kind: kind, attempt: attempt) }
+    func disableSubtitle(sessionID: UUID) throws { guard let attempt = lastAttempt else { throw FilmPlaybackError(code: "MEDIA_UNAVAILABLE") }; try lease.disableSubtitle(attempt: attempt) }
+    func currentDiagnostics(sessionID: UUID) -> PlaybackVideoDiagnostics? { current?.sessionID == sessionID ? lease.diagnostics : nil }
+    func startPictureInPicture(sessionID: UUID) {
         guard current?.sessionID == sessionID, let attempt = lastAttempt else { return }
         #if os(iOS)
         if !lease.startPictureInPicture(attempt: attempt) {
@@ -270,40 +244,125 @@ public final class FilmPlaybackMedia {
         current?.model.reportMediaControlError(.init(code: "PICTURE_IN_PICTURE_UNAVAILABLE"))
         #endif
     }
-    private func stopPictureInPicture(sessionID: UUID) {
+    func stopPictureInPicture(sessionID: UUID) {
         #if os(iOS)
         if current?.sessionID == sessionID, let attempt = lastAttempt { lease.stopPictureInPicture(attempt: attempt) }
         #endif
     }
-    private func hasSystemOwner(sessionID: UUID) -> Bool { current?.sessionID == sessionID && lease.canContinueInBackground }
+    func hasSystemOwner(sessionID: UUID) -> Bool { current?.sessionID == sessionID && lease.canContinueInBackground }
     #if os(iOS)
     private func setVideoScale(_ scale: FilmVideoScale) {
         switch scale { case .fit: surface.aspect = .fit; case .fill: surface.aspect = .fill; case .stretch: surface.aspect = .stretch }
     }
     #endif
-    private func stop(sessionID: UUID) async throws {
+    func stop(sessionID: UUID) async throws {
         if current?.sessionID == sessionID { try await lease.stop(); current = nil; lastAttempt = nil }
         if pending?.sessionID == sessionID { try await lease.cancelPending(); pending = nil }
     }
     public func close() async throws { try await lease.close(); pending = nil; current = nil; lastAttempt = nil }
-    private func failure(_ error: Error) -> FilmPlaybackError { Self.failure(error) }
-    private static func failure(_ error: Error) -> FilmPlaybackError {
-        if let error = error as? FilmPlaybackError { return error }
-        if error is CancellationError { return .init(code: "CANCELLED") }
-        guard let error = error as? PlaybackVideoError else { return .init(code: "MEDIA_INPUT_INVALID") }
-        return switch error {
-        case .cancelled, .staleAttempt: .init(code: "CANCELLED")
-        case .invalidInput: .init(code: "MEDIA_INPUT_INVALID")
-        case .inputFailed: .init(code: "MEDIA_READ_FAILED")
-        case .unsupportedFormat: .init(code: "MEDIA_FORMAT_UNSUPPORTED")
-        case .decodingFailed: .init(code: "MEDIA_DECODING_FAILED")
-        case .outputFailed: .init(code: "MEDIA_OUTPUT_FAILED")
-        case .seekFailed: .init(code: "MEDIA_SEEK_FAILED")
-        case .timedOut: .init(code: "TIMEOUT")
-        case .decryptionFailed: .init(code: "MEDIA_DECRYPTION_FAILED")
-        case .resourceReleaseFailed: .init(code: "MEDIA_RELEASE_FAILED")
-        case .pictureInPictureUnavailable: .init(code: "PICTURE_IN_PICTURE_UNAVAILABLE")
-        case .pictureInPictureFailed: .init(code: "PICTURE_IN_PICTURE_FAILED")
+
+}
+
+public struct FilmPlaybackSegment: Equatable, Sendable {
+    public enum Kind: String, Sendable { case intro, outro }
+    public let kind: Kind
+    public let start: Double
+    public let end: Double
+    public var title: String { kind == .intro ? "跳过片头" : "跳过片尾" }
+
+    public init(kind: Kind, start: Double, end: Double) {
+        self.kind = kind; self.start = start; self.end = end
+    }
+}
+
+@MainActor
+public final class FilmPlaybackChapterModel: ObservableObject {
+    @Published public private(set) var segments: [FilmPlaybackSegment] = []
+    @Published public private(set) var error: FilmPlaybackError?
+    private struct Input: Equatable {
+        let sessionID: UUID
+        let occurrenceID: String
+        let chapters: [PlaybackVideoChapter]
+    }
+    private let transport: FilmPlaybackTransport
+    private var input: Input?
+    private(set) var task: Task<Void, Never>?
+
+    public init(transport: FilmPlaybackTransport) { self.transport = transport }
+    deinit { task?.cancel() }
+
+    public func update(sessionID: UUID?, occurrenceID: String?, chapters: [PlaybackVideoChapter], enabled: Bool) {
+        let next: Input?
+        if enabled, let sessionID, let occurrenceID {
+            next = Input(sessionID: sessionID, occurrenceID: occurrenceID, chapters: chapters)
+        } else { next = nil }
+        guard next != input else { return }
+        let previousTask = task
+        previousTask?.cancel()
+        input = next
+        segments = []; error = nil
+        guard let next else {
+            task = Task { await previousTask?.value }
+            return
         }
+        guard !next.occurrenceID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              chapters.allSatisfy({ $0.start.isFinite && $0.start >= 0 && $0.end.isFinite && $0.end > $0.start }) else {
+            error = .init(code: "INVALID_REQUEST")
+            task = Task { await previousTask?.value }
+            return
+        }
+        let transport = transport
+        task = Task { [weak self] in
+            await previousTask?.value
+            guard !Task.isCancelled, let self, self.input == next else { return }
+            guard !chapters.isEmpty else { return }
+            do {
+                let value = try await transport.call("play.chapters", parameters: .object([
+                    "sessionId": .string(next.sessionID.uuidString.lowercased()),
+                    "occurrenceId": .string(next.occurrenceID),
+                    "chapters": .array(chapters.map {
+                        .object(["title": .string($0.title), "start": .number($0.start), "end": .number($0.end)])
+                    }),
+                ]))
+                try Task.checkCancellation()
+                let result = try Self.decode(value, chapters: chapters)
+                guard !Task.isCancelled, self.input == next else { return }
+                self.segments = result
+            } catch {
+                guard !Task.isCancelled, self.input == next else { return }
+                if !(error is CancellationError) { self.error = error as? FilmPlaybackError ?? .init(code: "UPSTREAM_ERROR") }
+            }
+        }
+    }
+
+    func invalidate() async {
+        input = nil; segments = []; error = nil
+        let activeTask = task
+        activeTask?.cancel()
+        await activeTask?.value
+        if input == nil { task = nil }
+    }
+
+    func drain() async { await task?.value }
+
+    private static func decode(_ value: RuntimeValue, chapters: [PlaybackVideoChapter]) throws -> [FilmPlaybackSegment] {
+        let fields = try value.filmRequiredObject()
+        let rows = try fields.filmArray("segments")
+        guard rows.count <= chapters.count else { throw FilmPlaybackError.invalidResponse }
+        var result: [FilmPlaybackSegment] = []
+        for row in rows {
+            let fields = try row.filmRequiredObject()
+            guard let kind = FilmPlaybackSegment.Kind(rawValue: try fields.filmString("kind")) else {
+                throw FilmPlaybackError.invalidResponse
+            }
+            let start = try fields.filmNumber("start"), end = try fields.filmNumber("end")
+            guard end > start, chapters.contains(where: { $0.start == start && $0.end == end }) else {
+                throw FilmPlaybackError.invalidResponse
+            }
+            let segment = FilmPlaybackSegment(kind: kind, start: start, end: end)
+            guard !result.contains(segment) else { throw FilmPlaybackError.invalidResponse }
+            result.append(segment)
+        }
+        return result
     }
 }

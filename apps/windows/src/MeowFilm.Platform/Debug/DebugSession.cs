@@ -146,13 +146,7 @@ public sealed class DebugSession : IDebugLogger, IDisposable
     {
         lock (configGate)
         {
-            return new DebugRuntimeHandshake(
-                Enabled: true,
-                SessionId: SessionId,
-                SessionDir: SessionDir,
-                InlineLimit: inlineLimit,
-                EventBytesLimit: eventBytesLimit,
-                Modules: moduleList);
+            return new(true, SessionId, SessionDir, inlineLimit, eventBytesLimit, moduleList);
         }
     }
 
@@ -393,39 +387,11 @@ public sealed class DebugSession : IDebugLogger, IDisposable
         var entries = new List<ParsedLogLine>();
         try
         {
-            using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            if (stream.Length < offset) offset = 0;
-            stream.Position = offset;
-            using var line = new MemoryStream();
-            var buffer = new byte[8192];
-            int read;
-            while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+            if (new FileInfo(file).Length < offset) offset = 0;
+            foreach (var line in ReadLogLines(file, offset, completeOnly: true, reportMalformed: true))
             {
-                int start = 0;
-                for (int i = 0; i < read; i++)
-                {
-                    if (buffer[i] != (byte)'\n') continue;
-                    line.Write(buffer, start, i - start);
-                    offset += line.Length + 1;
-                    var text = Encoding.UTF8.GetString(line.GetBuffer(), 0, (int)line.Length);
-                    if (!string.IsNullOrWhiteSpace(text))
-                    {
-                        try
-                        {
-                            using var doc = JsonDocument.Parse(text);
-                            var root = doc.RootElement;
-                            long itemSeq = root.TryGetProperty("seq", out var s) && s.ValueKind == JsonValueKind.Number && s.TryGetInt64(out var sv) ? sv : 0;
-                            string ts = root.TryGetProperty("ts", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString()! : "";
-                            bool isApp = !root.TryGetProperty("proc", out var p) ||
-                                (p.ValueKind == JsonValueKind.String && string.Equals(p.GetString(), "app", StringComparison.OrdinalIgnoreCase));
-                            entries.Add(new(text, ts, itemSeq, isApp, root.Clone()));
-                        }
-                        catch (JsonException ex) { Console.Error.WriteLine($"Debug log parse failed ({file}): {ex}"); }
-                    }
-                    line.SetLength(0);
-                    start = i + 1;
-                }
-                line.Write(buffer, start, read - start);
+                offset = line.Offset;
+                if (line.Parsed is { } parsed) entries.Add(parsed);
             }
         }
         catch (Exception ex)
@@ -434,6 +400,63 @@ public sealed class DebugSession : IDebugLogger, IDisposable
             throw;
         }
         return (entries, offset);
+    }
+
+    // All consumers share byte streaming and parsing; watchers only commit complete newline-terminated records.
+    private static IEnumerable<(string RawLine, ParsedLogLine? Parsed, long Offset)> ReadLogLines(
+        string file, long offset = 0, bool completeOnly = false, bool reportMalformed = false)
+    {
+        using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        stream.Position = offset;
+        using var line = new MemoryStream();
+        var buffer = new byte[8192];
+        int read;
+        while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            int start = 0;
+            for (int i = 0; i < read; i++)
+            {
+                if (buffer[i] != (byte)'\n') continue;
+                line.Write(buffer, start, i - start);
+                long nextOffset = offset + line.Length + 1;
+                yield return ParseLine(nextOffset);
+                offset = nextOffset;
+                line.SetLength(0);
+                start = i + 1;
+            }
+            line.Write(buffer, start, read - start);
+        }
+        if (!completeOnly && line.Length > 0) yield return ParseLine(offset + line.Length);
+
+        (string, ParsedLogLine?, long) ParseLine(long nextOffset)
+        {
+            var text = Encoding.UTF8.GetString(line.GetBuffer(), 0, (int)line.Length);
+            if (!completeOnly)
+            {
+                if (offset == 0) text = text.TrimStart('\uFEFF');
+                text = text.TrimEnd('\r');
+            }
+            ParsedLogLine? parsed = null;
+            if (!string.IsNullOrWhiteSpace(text))
+            {
+                try
+                {
+                    using var document = JsonDocument.Parse(text);
+                    var root = document.RootElement;
+                    long seq = root.TryGetProperty("seq", out var s) && s.ValueKind == JsonValueKind.Number && s.TryGetInt64(out var value) ? value : 0;
+                    string ts = root.TryGetProperty("ts", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString()! : "";
+                    bool isApp = !root.TryGetProperty("proc", out var p) ||
+                        (p.ValueKind == JsonValueKind.String && string.Equals(p.GetString(), "app", StringComparison.OrdinalIgnoreCase));
+                    parsed = new(text, ts, seq, isApp, root.Clone());
+                }
+                catch (JsonException ex)
+                {
+                    if (reportMalformed) Console.Error.WriteLine($"Debug log parse failed ({file}): {ex}");
+                }
+                catch (InvalidOperationException) when (!reportMalformed) { }
+            }
+            return (text, parsed, nextOffset);
+        }
     }
 
     private static (List<List<ParsedLogLine>> PerFile, bool AnyAppAcrossFiles, string? AppCutoffTs) ReadLogFilesWithCutoff(
@@ -475,78 +498,54 @@ public sealed class DebugSession : IDebugLogger, IDisposable
             ? perFile.SelectMany(entries => entries).Where(entry => entry.IsApp && entry.Seq <= floorSeq && entry.Ts.Length > 0)
                 .Select(entry => entry.Ts).OrderByDescending(ts => ts, StringComparer.Ordinal).FirstOrDefault()
             : null;
-        foreach (var parsed in perFile)
+        foreach (var entry in FilterSinceSequence(perFile, sinceSeq is > 0 ? sinceSeq : null, anyAppAcrossFiles, appCutoffTs))
         {
-            bool fileHasApp = parsed.Any(e => e.IsApp);
-            int startIndex = sinceSeq is { } floor && floor > 0 && (fileHasApp || !anyAppAcrossFiles)
-                ? ComputeSinceSeqStartIndex(parsed, floor)
-                : 0;
-            for (int i = startIndex; i < parsed.Count; i++)
-            {
-                var entry = parsed[i];
-                var root = entry.Element;
-                if (sinceSeq is { } seqFloor && seqFloor > 0)
-                {
-                    if (entry.IsApp && entry.Seq <= seqFloor) continue;
-                    if (!fileHasApp && anyAppAcrossFiles && appCutoffTs is not null &&
-                        !string.IsNullOrEmpty(entry.Ts) && string.CompareOrdinal(entry.Ts, appCutoffTs) < 0)
-                        continue;
-                }
-                if (entry.IsApp && entry.Seq <= excludeAppSeqAtOrBelow) continue;
-                if (minTimestamp is not null && (string.IsNullOrEmpty(entry.Ts) || string.CompareOrdinal(entry.Ts, minTimestamp) < 0))
-                    continue;
-                if (!string.IsNullOrEmpty(sub) && !MatchesField(root, "sub", sub)) continue;
-                if (!string.IsNullOrEmpty(eventName) && !MatchesField(root, "event", eventName)) continue;
-                return root.Clone();
-            }
+            var root = entry.Element;
+            if (entry.IsApp && entry.Seq <= excludeAppSeqAtOrBelow) continue;
+            if (minTimestamp is not null && (string.IsNullOrEmpty(entry.Ts) || string.CompareOrdinal(entry.Ts, minTimestamp) < 0)) continue;
+            if (!string.IsNullOrEmpty(sub) && !MatchesField(root, "sub", sub)) continue;
+            if (!string.IsNullOrEmpty(eventName) && !MatchesField(root, "event", eventName)) continue;
+            return root.Clone();
         }
         return null;
     }
 
+    private static IEnumerable<ParsedLogLine> FilterSinceSequence(List<List<ParsedLogLine>> perFile,
+        long? sinceSeq, bool anyAppAcrossFiles, string? appCutoffTs)
+    {
+        foreach (var parsed in perFile)
+        {
+            bool fileHasApp = parsed.Any(entry => entry.IsApp);
+            int start = sinceSeq is { } floor && (fileHasApp || !anyAppAcrossFiles) ? ComputeSinceSeqStartIndex(parsed, floor) : 0;
+            for (int i = start; i < parsed.Count; i++)
+            {
+                var entry = parsed[i];
+                if (sinceSeq is { } seqFloor)
+                {
+                    if (entry.IsApp && entry.Seq <= seqFloor) continue;
+                    if (!fileHasApp && anyAppAcrossFiles && appCutoffTs is not null && entry.Ts.Length > 0 &&
+                        string.CompareOrdinal(entry.Ts, appCutoffTs) < 0) continue;
+                }
+                yield return entry;
+            }
+        }
+    }
+
     private sealed record ParsedLogLine(string RawLine, string Ts, long Seq, bool IsApp, JsonElement Element);
 
-    private static List<ParsedLogLine> ReadParsedLines(string file)
-    {
-        var entries = new List<ParsedLogLine>();
-        using var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        using var reader = new StreamReader(fs, Encoding.UTF8);
-        while (reader.ReadLine() is { } line)
-        {
-            if (string.IsNullOrWhiteSpace(line)) continue;
-            try
-            {
-                using var doc = JsonDocument.Parse(line);
-                var root = doc.RootElement;
-                long itemSeq = root.TryGetProperty("seq", out var s) && s.ValueKind == JsonValueKind.Number && s.TryGetInt64(out var sv) ? sv : 0;
-                string ts = root.TryGetProperty("ts", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString()! : "";
-                bool isApp = !root.TryGetProperty("proc", out var p) ||
-                    (p.ValueKind == JsonValueKind.String && string.Equals(p.GetString(), "app", StringComparison.OrdinalIgnoreCase));
-                entries.Add(new(line, ts, itemSeq, isApp, root.Clone()));
-            }
-            catch { }
-        }
-        return entries;
-    }
+    private static List<ParsedLogLine> ReadParsedLines(string file) =>
+        ReadLogLines(file).Where(line => line.Parsed is not null).Select(line => line.Parsed!).ToList();
 
     // C# ("app") and Node ("runtime") maintain independent per-process seq counters.
     // Never compare an app seq floor directly against runtime seq values; instead advance
     // past the last line at or below the floor in append order.
     private static int ComputeSinceSeqStartIndex(List<ParsedLogLine> entries, long floor)
     {
-        bool hasApp = false;
+        bool hasApp = entries.Any(entry => entry.IsApp);
         int lastCutoff = -1;
         for (int i = 0; i < entries.Count; i++)
         {
-            if (entries[i].IsApp)
-            {
-                hasApp = true;
-                if (entries[i].Seq <= floor) lastCutoff = i;
-            }
-        }
-        if (hasApp) return lastCutoff + 1;
-        for (int i = 0; i < entries.Count; i++)
-        {
-            if (entries[i].Seq <= floor) lastCutoff = i;
+            if ((!hasApp || entries[i].IsApp) && entries[i].Seq <= floor) lastCutoff = i;
         }
         return lastCutoff + 1;
     }
@@ -576,25 +575,17 @@ public sealed class DebugSession : IDebugLogger, IDisposable
             var levels = new Dictionary<string, long>(StringComparer.Ordinal);
             try
             {
-                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                using var reader = new StreamReader(fs, Encoding.UTF8);
-                while (reader.ReadLine() is { } line)
+                foreach (var line in ReadLogLines(path))
                 {
-                    if (line.Length == 0) continue;
+                    if (line.RawLine.Length == 0) continue;
                     lines++;
-                    try
+                    if (line.Parsed is not { } parsed) continue;
+                    latestSeq = Math.Max(latestSeq, parsed.Seq);
+                    if (parsed.Element.TryGetProperty("level", out var level) && level.ValueKind == JsonValueKind.String)
                     {
-                        using var doc = JsonDocument.Parse(line);
-                        var root = doc.RootElement;
-                        if (root.TryGetProperty("seq", out var s) && s.ValueKind == JsonValueKind.Number && s.TryGetInt64(out var sv) && sv > latestSeq)
-                            latestSeq = sv;
-                        if (root.TryGetProperty("level", out var lv) && lv.ValueKind == JsonValueKind.String)
-                        {
-                            var key = lv.GetString()!;
-                            levels[key] = levels.TryGetValue(key, out var c) ? c + 1 : 1;
-                        }
+                        var key = level.GetString()!;
+                        levels[key] = levels.GetValueOrDefault(key) + 1;
                     }
-                    catch { }
                 }
             }
             catch (Exception ex) { Console.Error.WriteLine($"Debug log inspection failed: {ex}"); }
@@ -648,33 +639,16 @@ public sealed class DebugSession : IDebugLogger, IDisposable
 
         var matches = new List<(string Ts, int Order, JsonElement Element)>();
         int order = 0;
-        foreach (var parsed in perFile)
+        foreach (var entry in FilterSinceSequence(perFile, sinceSeq, anyAppAcrossFiles, appCutoffTs))
         {
-            bool fileHasApp = parsed.Any(e => e.IsApp);
-            int startIndex = sinceSeq is { } floor && (fileHasApp || !anyAppAcrossFiles)
-                ? ComputeSinceSeqStartIndex(parsed, floor)
-                : 0;
-            for (int i = startIndex; i < parsed.Count; i++)
-            {
-                var entry = parsed[i];
-                if (sinceSeq is { } seqFloor)
-                {
-                    if (entry.IsApp && entry.Seq <= seqFloor) continue;
-                    if (!fileHasApp && anyAppAcrossFiles && appCutoffTs is not null &&
-                        !string.IsNullOrEmpty(entry.Ts) && string.CompareOrdinal(entry.Ts, appCutoffTs) < 0)
-                        continue;
-                }
-                if (!string.IsNullOrEmpty(query) &&
-                    !entry.RawLine.Contains(query, StringComparison.OrdinalIgnoreCase))
-                    continue;
-                var root = entry.Element;
-                if (!string.IsNullOrEmpty(level) && !MatchesField(root, "level", level)) continue;
-                if (!string.IsNullOrEmpty(sub) && !MatchesField(root, "sub", sub)) continue;
-                if (!string.IsNullOrEmpty(eventName) && !MatchesField(root, "event", eventName)) continue;
-                if (!string.IsNullOrEmpty(opId) && !MatchesField(root, "opId", opId)) continue;
-                if (!string.IsNullOrEmpty(traceId) && !MatchesField(root, "traceId", traceId)) continue;
-                matches.Add((entry.Ts, order++, root));
-            }
+            if (!string.IsNullOrEmpty(query) && !entry.RawLine.Contains(query, StringComparison.OrdinalIgnoreCase)) continue;
+            var root = entry.Element;
+            if (!string.IsNullOrEmpty(level) && !MatchesField(root, "level", level)) continue;
+            if (!string.IsNullOrEmpty(sub) && !MatchesField(root, "sub", sub)) continue;
+            if (!string.IsNullOrEmpty(eventName) && !MatchesField(root, "event", eventName)) continue;
+            if (!string.IsNullOrEmpty(opId) && !MatchesField(root, "opId", opId)) continue;
+            if (!string.IsNullOrEmpty(traceId) && !MatchesField(root, "traceId", traceId)) continue;
+            matches.Add((entry.Ts, order++, root));
         }
 
         if (files.Count > 1)
@@ -741,15 +715,12 @@ public sealed class DebugSession : IDebugLogger, IDisposable
                 {
                     foreach (var logFile in Directory.EnumerateFiles(logsPath, "*.jsonl"))
                     {
-                        using var fs = new FileStream(logFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                        using var reader = new StreamReader(fs, Encoding.UTF8);
-                        while (reader.ReadLine() is { } line)
+                        foreach (var line in ReadLogLines(logFile))
                         {
-                            if (line.Length == 0) continue;
+                            if (line.RawLine.Length == 0) continue;
                             logLines++;
-                            if (line.Contains("\"level\":\"error\"", StringComparison.Ordinal) ||
-                                line.Contains("\"level\":\"fatal\"", StringComparison.Ordinal))
-                                errorCount++;
+                            if (line.RawLine.Contains("\"level\":\"error\"", StringComparison.Ordinal) ||
+                                line.RawLine.Contains("\"level\":\"fatal\"", StringComparison.Ordinal)) errorCount++;
                         }
                     }
                 }
@@ -858,66 +829,40 @@ public sealed class DebugSession : IDebugLogger, IDisposable
                 status = exiting ? "exited" : controlReady ? "running" : "starting";
                 endTime = endedAt;
                 summary = exitSummary;
-                optionsSnapshot = new
-                {
-                    modules = moduleList,
-                    inlineLimit,
-                    eventBytesLimit,
-                    keepSessions = Options.KeepSessions,
-                    firstChanceExceptions
-                };
+                optionsSnapshot = GetCurrentConfigSnapshot();
             }
 
-            var activePayload = new
+            var activePayload = new Dictionary<string, object?>
             {
-                schemaVersion = 1,
-                status,
-                platform = "windows",
-                appVersion,
-                pid,
-                sessionId = SessionId,
-                sessionDir = SessionDir,
-                controlUrl = ctrlUrl,
-                bind,
-                port = boundPort,
-                runtimeBaseUrl = rtUrl,
-                runtimePid = rtPid,
-                dataRoot = DataRoot,
-                startedAt = startedAt.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture),
-                endedAt = endTime?.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture),
-                options = optionsSnapshot
+                ["schemaVersion"] = 1,
+                ["status"] = status,
+                ["platform"] = "windows",
+                ["appVersion"] = appVersion,
+                ["pid"] = pid,
+                ["sessionId"] = SessionId,
+                ["sessionDir"] = SessionDir,
+                ["controlUrl"] = ctrlUrl,
+                ["bind"] = bind,
+                ["port"] = boundPort,
+                ["runtimeBaseUrl"] = rtUrl,
+                ["runtimePid"] = rtPid,
+                ["dataRoot"] = DataRoot,
+                ["startedAt"] = startedAt.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture),
+                ["endedAt"] = endTime?.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture),
+                ["options"] = optionsSnapshot
             };
-
-            var sessionPayload = new
+            var sessionPayload = new Dictionary<string, object?>(activePayload);
+            sessionPayload["environment"] = new
             {
-                schemaVersion = 1,
-                status,
-                platform = "windows",
-                appVersion,
-                pid,
-                sessionId = SessionId,
-                sessionDir = SessionDir,
-                controlUrl = ctrlUrl,
-                bind,
-                port = boundPort,
-                runtimeBaseUrl = rtUrl,
-                runtimePid = rtPid,
-                dataRoot = DataRoot,
-                startedAt = startedAt.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture),
-                endedAt = endTime?.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture),
-                options = optionsSnapshot,
-                environment = new
-                {
-                    osDescription = RuntimeInformation.OSDescription,
-                    osArchitecture = RuntimeInformation.OSArchitecture.ToString(),
-                    processArchitecture = RuntimeInformation.ProcessArchitecture.ToString(),
-                    frameworkDescription = RuntimeInformation.FrameworkDescription,
-                    machineName = Environment.MachineName,
-                    processorCount = Environment.ProcessorCount,
-                    baseDirectory = AppContext.BaseDirectory
-                },
-                exitSummary = summary
+                osDescription = RuntimeInformation.OSDescription,
+                osArchitecture = RuntimeInformation.OSArchitecture.ToString(),
+                processArchitecture = RuntimeInformation.ProcessArchitecture.ToString(),
+                frameworkDescription = RuntimeInformation.FrameworkDescription,
+                machineName = Environment.MachineName,
+                processorCount = Environment.ProcessorCount,
+                baseDirectory = AppContext.BaseDirectory
             };
+            sessionPayload["exitSummary"] = summary;
 
             if (includeActiveFile)
                 WriteAtomicJson(Path.Combine(DebugRoot, "active-session.json"), activePayload);

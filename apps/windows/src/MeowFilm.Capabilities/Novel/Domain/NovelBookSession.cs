@@ -20,13 +20,8 @@ public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary li
 
     private readonly NovelOperationLifetime work = new();
     private readonly SemaphoreSlim progressSerial = new(1, 1);
-    private readonly object progressGate = new();
     private CancellationTokenSource? request;
     private NovelAnchor? pendingProgressAnchor;
-    private int activeProgressCalls;
-    private TaskCompletionSource? progressDrained;
-    private bool progressClosed;
-    private bool progressDisposed;
     private PaidContext? paidContext;
     private RawContentState? rawContent;
 
@@ -476,21 +471,11 @@ public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary li
         var nextEntry = ContentEntry(result.Book, next.IdentityKey, next.Chapters, result, anchor);
         var resetAnchor = (nextEntry.Anchor ?? new()) with { BlockIndex = -1, Utf16Offset = 0 };
         var preResolved = NovelAnchorResolver.Resolve(resetAnchor, previous: null, result.Blocks, result.Chapter);
-        lock (progressGate)
-        {
-            if (progressClosed) throw new OperationCanceledException(ct);
-            activeProgressCalls++;
-        }
-        bool acquiredProgress = false;
+        await progressSerial.WaitAsync(ct);
         try
         {
-            await progressSerial.WaitAsync(ct);
-            acquiredProgress = true;
             ct.ThrowIfCancellationRequested(); if (!ReferenceEquals(owner, request)) return;
-            lock (progressGate)
-            {
-                pendingProgressAnchor = null;
-            }
+            pendingProgressAnchor = null;
             var saved = library.Entries.FirstOrDefault(e => e.BookId == Entry.BookId);
             if (saved is not null)
             {
@@ -514,68 +499,34 @@ public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary li
             ct.ThrowIfCancellationRequested(); if (!ReferenceEquals(owner, request)) return;
             CommitContent(nextEntry, next.Chapters, result, restoring: true, crossSource: true, preResolved: preResolved);
         }
-        finally
-        {
-            if (acquiredProgress) progressSerial.Release();
-            TaskCompletionSource? drained = null;
-            lock (progressGate)
-            {
-                if (--activeProgressCalls == 0 && progressClosed)
-                    drained = progressDrained;
-            }
-            drained?.TrySetResult();
-        }
+        finally { progressSerial.Release(); }
     }, token);
 
-    public async Task SaveProgressAsync(NovelAnchor anchor, CancellationToken token = default)
+    public Task SaveProgressAsync(NovelAnchor anchor, CancellationToken token = default)
     {
-        if (!HasContent || Chapter is null || anchor.ChapterUrl != Chapter.ChapterUrl) return;
-        if (!Blocks.Any(b => b.Type == "image" || !string.IsNullOrEmpty(b.Text))) return;
-        if (string.IsNullOrEmpty(anchor.ChapterUrl) || anchor.ChapterIndex < 0 || anchor.BlockIndex < 0 ||
-            anchor.Utf16Offset < 0 || !double.IsFinite(anchor.Ratio) || anchor.Ratio is < 0 or > 1) return;
+        if (!HasContent || Chapter is null || anchor.ChapterUrl != Chapter.ChapterUrl ||
+            !Blocks.Any(block => block.Type == "image" || !string.IsNullOrEmpty(block.Text)) ||
+            string.IsNullOrEmpty(anchor.ChapterUrl) || anchor.ChapterIndex < 0 || anchor.BlockIndex < 0 ||
+            anchor.Utf16Offset < 0 || !double.IsFinite(anchor.Ratio) || anchor.Ratio is < 0 or > 1) return Task.CompletedTask;
         var chapter = Chapter;
-        string sourceIdentity = Book.SourceIdentity;
-        lock (progressGate)
+        string identity = Book.SourceIdentity;
+        pendingProgressAnchor = anchor;
+        return work.Run(async ct =>
         {
-            if (progressClosed) return;
-            activeProgressCalls++;
-            pendingProgressAnchor = anchor;
-        }
-        bool acquired = false;
-        try
-        {
-            await progressSerial.WaitAsync(token);
-            acquired = true;
-            token.ThrowIfCancellationRequested();
-            lock (progressGate)
+            await progressSerial.WaitAsync(ct);
+            try
             {
-                if (!ReferenceEquals(chapter, Chapter) ||
-                    Book.SourceIdentity != sourceIdentity || !ReferenceEquals(pendingProgressAnchor, anchor))
-                    return;
+                ct.ThrowIfCancellationRequested();
+                if (!ReferenceEquals(chapter, Chapter) || Book.SourceIdentity != identity || !ReferenceEquals(pendingProgressAnchor, anchor)) return false;
                 pendingProgressAnchor = null;
+                var next = CurrentEntry() with { Anchor = anchor, ReadAt = DateTimeOffset.UtcNow, ChapterCount = Chapters.Count };
+                await library.RecordReadingAsync(next, ct);
+                if (ReferenceEquals(chapter, Chapter) && Book.SourceIdentity == identity)
+                    Entry = Entry with { Anchor = anchor, ReadAt = next.ReadAt };
+                return true;
             }
-            var next = CurrentEntry() with { Anchor = anchor, ReadAt = DateTimeOffset.UtcNow, ChapterCount = Chapters.Count };
-            await library.RecordReadingAsync(next, token);
-            bool commitInMemory;
-            lock (progressGate)
-            {
-                if (Book.SourceIdentity != sourceIdentity) return;
-                commitInMemory = ReferenceEquals(chapter, Chapter) && Book.SourceIdentity == sourceIdentity;
-            }
-            if (commitInMemory)
-                Entry = Entry with { Anchor = anchor, ReadAt = next.ReadAt };
-        }
-        finally
-        {
-            if (acquired) progressSerial.Release();
-            TaskCompletionSource? drained = null;
-            lock (progressGate)
-            {
-                if (--activeProgressCalls == 0 && progressClosed)
-                    drained = progressDrained;
-            }
-            drained?.TrySetResult();
-        }
+            finally { progressSerial.Release(); }
+        }, token);
     }
 
     private NovelEntry CurrentEntry()
@@ -689,28 +640,7 @@ public sealed class NovelBookSession(NovelSourceService sources, NovelLibrary li
     {
         SelectChapterAsync = null; ConfirmUnknownSourceAsync = null; paidContext = null;
         Cancel();
-        Task? drainProgress = null;
-        lock (progressGate)
-        {
-            progressClosed = true;
-            if (activeProgressCalls > 0)
-            {
-                progressDrained ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                drainProgress = progressDrained.Task;
-            }
-        }
         await work.PauseAsync();
-        if (drainProgress is not null) await drainProgress;
-        bool disposeProgress = false;
-        lock (progressGate)
-        {
-            if (!progressDisposed)
-            {
-                progressDisposed = true;
-                disposeProgress = true;
-            }
-        }
-        if (disposeProgress) progressSerial.Dispose();
         Interlocked.Exchange(ref request, null)?.Dispose();
     }
 }

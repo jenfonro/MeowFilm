@@ -6,7 +6,7 @@ using Microsoft.UI.Xaml.Controls;
 
 namespace MeowFilm.Capabilities;
 
-public enum FilmSettingsRuleAction { Add, Save, Delete }
+public enum FilmSettingsRuleAction { Add, Save, Delete, Restore, Test }
 
 public sealed class FilmSettingsRuleActionEventArgs(
     FilmSettingsRuleAction action, FilmSettingsRuleRow? row, Button anchor) : EventArgs
@@ -61,6 +61,13 @@ public partial class FilmSettingsRuleEditor : UserControl
         new PropertyMetadata(false));
     public string Title { get => (string)GetValue(TitleProperty); set => SetValue(TitleProperty, value); }
     public bool HasReplacement { get => (bool)GetValue(HasReplacementProperty); set => SetValue(HasReplacementProperty, value); }
+    public string Section { get; set; } = "";
+    public string InputLabel { get; set; } = "文件名";
+    public string QueryLabel { get; set; } = "";
+    public string InputText => TestInput.Text;
+    public string QueryText => TestQuery.Text;
+    public ObservableCollection<FilmRuleResultLine> Results { get; } = [];
+    public FilmSettingsRuleEditor? LeadingEditor { get; set; }
     public ObservableCollection<FilmSettingsRuleRow> Rows { get; } = [];
     public string NewPatternText => NewPattern.Text;
     public string NewReplaceText => NewReplace.Text;
@@ -71,6 +78,7 @@ public partial class FilmSettingsRuleEditor : UserControl
     public FilmSettingsRuleEditor()
     {
         InitializeComponent();
+        Loaded += (_, _) => LeadingHost.Content = LeadingEditor;
         Rows.CollectionChanged += (_, e) =>
         {
             if (e.OldItems is not null)
@@ -87,6 +95,9 @@ public partial class FilmSettingsRuleEditor : UserControl
         if (e.PropertyName is nameof(FilmSettingsRuleRow.Pattern) or nameof(FilmSettingsRuleRow.Replace) or nameof(FilmSettingsRuleRow.Flags))
             DraftChanged?.Invoke(this, EventArgs.Empty);
     }
+    private void Restore_Click(object sender, RoutedEventArgs e) => Raise(FilmSettingsRuleAction.Restore, sender);
+    private void Test_Click(object sender, RoutedEventArgs e) => Raise(FilmSettingsRuleAction.Test, sender);
+    private void Input_Changed(object sender, TextChangedEventArgs e) => DraftChanged?.Invoke(this, EventArgs.Empty);
     private void Add_Click(object sender, RoutedEventArgs e) => Raise(FilmSettingsRuleAction.Add, sender);
     private void Save_Click(object sender, RoutedEventArgs e) => Raise(FilmSettingsRuleAction.Save, sender);
     private void Delete_Click(object sender, RoutedEventArgs e) => Raise(FilmSettingsRuleAction.Delete, sender);

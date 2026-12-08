@@ -97,37 +97,14 @@ internal static class FilmRulesStore
                 session.Execute("DELETE FROM film_rules WHERE group_name=$g AND position>=$len",
                     ("$g", group), ("$len", count));
 
-            for (int i = 0; i < rules.EpisodeCleanRegexRules.Count; i++)
-                UpsertRule(db, "episodeCleanRegexRules", i, rules.EpisodeCleanRegexRules[i], null, null);
-            TrimGroup(db, "episodeCleanRegexRules", rules.EpisodeCleanRegexRules.Count);
-
-            for (int i = 0; i < rules.EpisodeRules.Count; i++)
+            foreach (var (group, rows, match) in rules.Groups())
             {
-                var r = rules.EpisodeRules[i];
-                UpsertRule(db, "episodeRules", i, r.Pattern, r.Replace ?? "", r.Flags ?? "");
-            }
-            TrimGroup(db, "episodeRules", rules.EpisodeRules.Count);
-
-            for (int i = 0; i < rules.MovieRules.Count; i++)
-            {
-                var r = rules.MovieRules[i];
-                UpsertRule(db, "movieRules", i, r.Pattern, r.Replace ?? "", r.Flags ?? "");
-            }
-            TrimGroup(db, "movieRules", rules.MovieRules.Count);
-
-            for (int i = 0; i < rules.AggregateRegexRules.Count; i++)
-                UpsertRule(db, "aggregateRegexRules", i, rules.AggregateRegexRules[i], null, null);
-            TrimGroup(db, "aggregateRegexRules", rules.AggregateRegexRules.Count);
-
-            for (int i = 0; i < rules.SeasonRules.Count; i++)
-            {
-                var r = rules.SeasonRules[i];
-                UpsertRule(db, "seasonRules", i, r.Pattern, r.Replace ?? "", r.Flags ?? "");
-            }
-            TrimGroup(db, "seasonRules", rules.SeasonRules.Count);
-
-            foreach (string group in new[] { "episodeCleanRegexRules", "episodeRules", "movieRules", "aggregateRegexRules", "seasonRules" })
-            {
+                for (int index = 0; index < rows.Count; index++)
+                {
+                    var rule = rows[index];
+                    UpsertRule(db, group, index, rule.Pattern, match ? rule.Replace : null, match ? rule.Flags : null);
+                }
+                TrimGroup(db, group, rows.Count);
                 db.Execute("""
                     INSERT INTO film_rule_groups(group_name,overridden,row_revision)
                     VALUES($g,1,1)

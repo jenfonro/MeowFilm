@@ -63,26 +63,19 @@ public sealed class DebugBlobStore(string blobsDirectory)
         {
             case JsonValueKind.Object:
                 var obj = new JsonObject();
-                foreach (var property in element.EnumerateObject())
-                    obj[property.Name] = ConvertElement(property.Value);
+                foreach (var property in element.EnumerateObject()) obj[property.Name] = ConvertElement(property.Value);
                 return obj;
             case JsonValueKind.Array:
                 var array = new JsonArray();
                 foreach (var item in element.EnumerateArray()) array.Add(ConvertElement(item));
                 return array;
-            case JsonValueKind.String:
-                return JsonValue.Create(element.GetString());
-            case JsonValueKind.Number:
-                // Keep the original JSON numeric literal, without rounding through a CLR number.
-                return JsonValue.Create(element.Clone());
-            case JsonValueKind.True:
-                return JsonValue.Create(true);
-            case JsonValueKind.False:
-                return JsonValue.Create(false);
-            case JsonValueKind.Null:
-                return null;
-            default:
-                throw new JsonException($"Unsupported JSON value kind: {element.ValueKind}.");
+            case JsonValueKind.String: return JsonValue.Create(element.GetString());
+            // Preserve the original numeric literal without rounding through a CLR number.
+            case JsonValueKind.Number: return JsonValue.Create(element.Clone());
+            case JsonValueKind.True: return JsonValue.Create(true);
+            case JsonValueKind.False: return JsonValue.Create(false);
+            case JsonValueKind.Null: return null;
+            default: throw new JsonException($"Unsupported JSON value kind: {element.ValueKind}.");
         }
     }
 
@@ -95,20 +88,11 @@ public sealed class DebugBlobStore(string blobsDirectory)
         if (!IsValidSha256(normalized)) return false;
         var blobsDir = Path.Combine(sessionDir, "blobs");
         if (!Directory.Exists(blobsDir)) return false;
-        foreach (var candidateExt in new[] { "txt", "json" })
+        var files = new[] { "txt", "json" }.Select(ext => Path.Combine(blobsDir, $"{normalized}.{ext}"))
+            .Where(File.Exists).Concat(Directory.EnumerateFiles(blobsDir, normalized + ".*")
+                .Where(file => !file.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)));
+        foreach (var file in files)
         {
-            var direct = Path.Combine(blobsDir, $"{normalized}.{candidateExt}");
-            if (File.Exists(direct))
-            {
-                bytes = ReadAllBytesShared(direct);
-                contentType = candidateExt == "json" ? "application/json; charset=utf-8" : "text/plain; charset=utf-8";
-                fileName = Path.GetFileName(direct);
-                return true;
-            }
-        }
-        foreach (var file in Directory.EnumerateFiles(blobsDir, normalized + ".*"))
-        {
-            if (file.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)) continue;
             bytes = ReadAllBytesShared(file);
             fileName = Path.GetFileName(file);
             contentType = ContentTypeForExtension(Path.GetExtension(file));
@@ -125,14 +109,8 @@ public sealed class DebugBlobStore(string blobsDirectory)
         return ms.ToArray();
     }
 
-    public static bool IsValidSha256(string? value)
-    {
-        if (value is not { Length: 64 }) return false;
-        foreach (char c in value)
-            if (c is not ((>= '0' and <= '9') or (>= 'a' and <= 'f')))
-                return false;
-        return true;
-    }
+    public static bool IsValidSha256(string? value) =>
+        value is { Length: 64 } && value.All(c => c is (>= '0' and <= '9') or (>= 'a' and <= 'f'));
 
     public static string ContentTypeForExtension(string ext) => ext.ToLowerInvariant() switch
     {
@@ -146,39 +124,15 @@ public sealed class DebugBlobStore(string blobsDirectory)
 
     private JsonNode FoldStrings(JsonNode node, int inlineLimit)
     {
-        switch (node)
-        {
-            case JsonValue value when value.TryGetValue<string>(out var text) && text.Length > inlineLimit:
-                return FoldSingleString(text);
-            case JsonObject obj:
-            {
-                if (IsFoldedBlob(obj)) return obj;
-                var keys = obj.Select(pair => pair.Key).ToArray();
-                foreach (var key in keys)
-                {
-                    if (obj[key] is { } child)
-                    {
-                        var replaced = FoldStrings(child, inlineLimit);
-                        if (!ReferenceEquals(replaced, child)) obj[key] = replaced;
-                    }
-                }
-                return obj;
-            }
-            case JsonArray array:
-            {
-                for (int i = 0; i < array.Count; i++)
-                {
-                    if (array[i] is { } child)
-                    {
-                        var replaced = FoldStrings(child, inlineLimit);
-                        if (!ReferenceEquals(replaced, child)) array[i] = replaced;
-                    }
-                }
-                return array;
-            }
-            default:
-                return node;
-        }
+        if (node is JsonValue value && value.TryGetValue<string>(out var text) && text.Length > inlineLimit)
+            return FoldSingleString(text);
+        if (node is JsonObject obj && !IsFoldedBlob(obj))
+            foreach (var (key, child) in obj.ToArray())
+                if (child is not null && FoldStrings(child, inlineLimit) is { } replaced && !ReferenceEquals(replaced, child)) obj[key] = replaced;
+        if (node is JsonArray array)
+            for (int i = 0; i < array.Count; i++)
+                if (array[i] is { } child && FoldStrings(child, inlineLimit) is { } replaced && !ReferenceEquals(replaced, child)) array[i] = replaced;
+        return node;
     }
 
     private static bool IsFoldedBlob(JsonObject obj) =>

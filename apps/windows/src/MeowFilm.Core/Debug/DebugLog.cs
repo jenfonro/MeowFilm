@@ -46,10 +46,7 @@ public static class DebugLog
     public static IDisposable PushCorrelation(string? opId = null, string? traceId = null)
     {
         var previous = CurrentCorrelation.Value;
-        var next = new DebugCorrelation(
-            opId ?? previous?.OpId,
-            traceId ?? previous?.TraceId);
-        CurrentCorrelation.Value = next;
+        CurrentCorrelation.Value = new(opId ?? previous?.OpId, traceId ?? previous?.TraceId);
         return new CorrelationScope(previous);
     }
 
@@ -124,10 +121,7 @@ public static class DebugLeaseRegistry
 
     private sealed class Registration(string name, Func<object?> provider) : IDisposable
     {
-        public void Dispose()
-        {
-            Providers.TryRemove(new KeyValuePair<string, Func<object?>>(name, provider));
-        }
+        public void Dispose() => Providers.TryRemove(new KeyValuePair<string, Func<object?>>(name, provider));
     }
 }
 
@@ -176,9 +170,6 @@ public static class DebugCacheRegistry
 
     private sealed class Registration(string name, Entry entry) : IDisposable
     {
-        public void Dispose()
-        {
-            Entries.TryRemove(new KeyValuePair<string, Entry>(name, entry));
-        }
+        public void Dispose() => Entries.TryRemove(new KeyValuePair<string, Entry>(name, entry));
     }
 }

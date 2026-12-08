@@ -2,8 +2,8 @@
  <Grid Background="Transparent">
   <ContentControl x:Name="BrowseHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" Visibility="{x:Bind Module.IsBrowse, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" />
   <Grid x:Name="PlaybackPage" Background="Transparent" Visibility="{x:Bind Module.IsPlayback, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}">
-   <local:FilmPlaybackView x:Name="PlaybackView" DataContext="{x:Bind Module.Playback, Mode=OneWay}" Visibility="{x:Bind Module.HasPlayback, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" RecommendationRequested="Playback_RecommendationRequested" />
-   <TextBlock x:Name="PlaybackEmpty" Text="尚未选择影片" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{ThemeResource MeowFilm.Brush.Muted}" AutomationProperties.LiveSetting="Polite" Visibility="{x:Bind Module.HasPlayback, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, ConverterParameter=Not}" />
+   <local:FilmPlaybackView x:Name="PlaybackView" DataContext="{x:Bind Module.PlaybackSession.Playback, Mode=OneWay}" Visibility="{x:Bind Module.PlaybackSession.HasPlayback, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" RecommendationRequested="Playback_RecommendationRequested" />
+   <TextBlock x:Name="PlaybackEmpty" Text="尚未选择影片" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{ThemeResource MeowFilm.Brush.Muted}" AutomationProperties.LiveSetting="Polite" Visibility="{x:Bind Module.PlaybackSession.HasPlayback, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, ConverterParameter=Not}" />
   </Grid>
  </Grid>
 </UserControl>

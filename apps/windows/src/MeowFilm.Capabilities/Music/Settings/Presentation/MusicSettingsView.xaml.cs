@@ -11,7 +11,7 @@ public sealed partial class MusicSettingsView : UserControl
     private bool active;
     internal string CurrentSectionKey { get; private set; } = "accounts";
     private static readonly string[] SectionKeys = ["accounts", "sources", "quality", "search", "appearance", "exclusions"];
-    internal object[] DescribeDebugTabs() => SectionKeys.Select((key, index) => (object)new { index, id = key, group = "settings-section", selected = CurrentSectionKey == key }).ToArray();
+    internal object[] DescribeDebugTabs() => DesktopDebugTabs.FromDefinitions(SectionKeys.Select(key => (key, key)).ToArray(), CurrentSectionKey, "settings-section").ToArray();
     internal bool SelectDebugSection(string key)
     {
         key = key switch { "home-source" or "playback" => "quality", "metadata" => "search", _ => key };

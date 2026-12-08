@@ -15,7 +15,7 @@ Windows 将影视浏览作为独立的 `FilmCapability` 装配在音乐能力之
 
 首页每栏经公共运行器 `film.data.metadata.entry` 读取豆瓣 `recent_hot` 的 `start=0&limit=12`。进入栏目数据页时复用这 12 条种子，并以 `start=12&limit=12` 补齐首批 24 条；“加载更多”之后按 `limit=24` 继续推进偏移。适配器只传递 `kind` 对应路径及 `start/limit/category/type`，普通读取由运行器检查缓存，显式刷新传递 `refresh:true`；不以本地菜单、栏目 key 或展示标题建立业务许可表，不增加偏移上限或截断返回结果。网络、代理和凭据由[公共元数据 owner](../runtime/metadata-data.md)管理，原生不另建 HTTPS 客户端。
 
-响应消费影片 `id`、非空 `title`、评分 `rating.value`、海报候选及 Node 投影的轻量 `entry`（`targetId = "work:<sessionKey>"`、`keyword`、`douban: {kind, id}` 等）。`DoubanFilmHomeSource` 据此建立 `FilmCardItem` 并保留 `Entry`，不按栏目／影片字符串拼底层目标；共同语义见[稳定作品身份](../common/film/search.md#稳定作品身份与轻量卡片引用)。海报优先级为 `pic.normal`、`pic.large`、`cover.url`、`cover_url`、`poster`、`image`；零分不显示。图片保留运行器返回的 `/v1/douban/images/...` 相对引用，通过既有 `ArtworkService` 和受信图片通道获取、解码、缓存与释放，不在通用图片 HTTP 层加入豆瓣分派。辅助 cache/components 或未消费字段的形状不阻断有效影片列表，未知缓存状态原样投影而不当作 fresh，真实刷新错误仍由通知报告。运行器未能投影有效 `entry` 的原始条目只隔离该条，不补造展示或播放身份；缺少有效列表、非空列表全部不可消费等真实格式错误不伪装成成功空列表。
+响应消费影片 `id`、非空 `title`、评分 `rating.value`、海报候选及 Node 投影的轻量 `entry`（`targetId = "work:<sessionKey>"`、`keyword`、`douban: {kind, id}` 等）。`FilmCatalogController` 据此建立 `FilmCardItem` 并保留 `Entry`，不按栏目／影片字符串拼底层目标；共同语义见[稳定作品身份](../common/film/search.md#稳定作品身份与轻量卡片引用)。海报优先级为 `pic.normal`、`pic.large`、`cover.url`、`cover_url`、`poster`、`image`；零分不显示。图片保留运行器返回的 `/v1/douban/images/...` 相对引用，通过既有 `ArtworkService` 和受信图片通道获取、解码、缓存与释放，不在通用图片 HTTP 层加入豆瓣分派。辅助 cache/components 或未消费字段的形状不阻断有效影片列表，未知缓存状态原样投影而不当作 fresh，真实刷新错误仍由通知报告。运行器未能投影有效 `entry` 的原始条目只隔离该条，不补造展示或播放身份；缺少有效列表、非空列表全部不可消费等真实格式错误不伪装成成功空列表。
 
 ## 状态与生命周期
 
@@ -23,7 +23,7 @@ Windows 将影视浏览作为独立的 `FilmCapability` 装配在音乐能力之
 
 影片数据页的电影筛选为“分类／地区”，剧集与综艺为“分类／类型”，选项及豆瓣参数映射与服务器 `CategoryPage` 一致。新番服务器页的星期筛选依赖 Bangumi，Windows 不新增该依赖，只展示与既有豆瓣 `tv/tv_animation` 请求一致的“动漫”固定筛选。切换选项后从 `start=0&limit=24` 读取新筛选；旧在途请求自然完成并按原身份写入缓存，不覆盖新筛选，之后分页继续使用当前筛选。
 
-栏目、路由与筛选身份决定结果归属，`FilmCapability` 使用 App 注入的 `OwnerDispatcher` 发布状态。切页、筛选或替换只停止旧消费者的新调度与 UI 发布，不取消已发出的短请求，不增加展示数字票据；进程内退役等待实际请求结算。海报首次可见时读取，同页复用已取得资源，滚出或离页不取消已在途图片，隐藏后不发新请求。
+栏目、路由与筛选身份决定结果归属，`FilmCatalogController` 实现 `ICatalogBrowseController`，持有首页、分类、筛选与分页状态，由 `FilmView` 的 `CatalogBrowseView` 直接消费。切页、筛选或替换只停止旧消费者的新调度与 UI 发布，按当前请求对象身份接收回执，不取消已发出的短请求，不增加展示数字票据；进程内退役等待实际请求结算。海报首次可见时读取，同页复用已取得资源，滚出或离页不取消已在途图片，隐藏后不发新请求。
 
 离页播放与收藏刷新由 `FilmCapability` 观察并报告业务错误，关闭排空等待该观察实际结束；已结算的业务失败不跳过设置、播放和收藏 owner 的释放。`AbortAsync` 的真实释放失败仍向调用方报告，显式重试重新执行未完成的释放；成功后重复调用复用完成结果。普通保存仍按原回执报告失败，不因关闭排空完成而变成保存成功。
 

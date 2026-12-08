@@ -34,7 +34,7 @@ internal sealed record HistoryNovelCardItem(
     public string Title => Entry.Book.Name;
     public string Poster => NovelSourceService.BuildCoverAddress(Entry.Book.InstallationId, Entry.Book.CoverUrl, Entry.Book.BookUrl);
     public IEnumerable<MeowFilm.Desktop.Artwork.ArtworkItemResource> ArtworkResources =>
-        FilmPlaybackPoster.ArtworkResources(Poster, Id);
+        MeowFilm.Desktop.Artwork.ArtworkItemResource.Cover(Poster, Id);
     public string Score => "";
     public bool HasScore => false;
     public string TextBadge => BadgeText;

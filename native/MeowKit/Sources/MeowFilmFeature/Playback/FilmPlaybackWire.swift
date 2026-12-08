@@ -28,11 +28,8 @@ public enum FilmPlaybackIdentifier: Hashable, Codable, Sendable {
 
     public init(from decoder: any Decoder) throws {
         let container = try decoder.singleValueContainer()
-        if let text = try? container.decode(String.self) {
-            self = .string(text)
-        } else {
-            self = .number(try container.decode(Int64.self))
-        }
+        do { self = .string(try container.decode(String.self)) }
+        catch DecodingError.typeMismatch { self = .number(try container.decode(Int64.self)) }
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -161,7 +158,8 @@ public struct FilmEntry: Hashable, Codable, Sendable {
         var parsedSite: FilmSiteEntryRef?
         if let siteObj = fields["siteEntry"]?.filmObject,
            let sourceKey = siteObj["sourceKey"]?.filmText, !sourceKey.isEmpty,
-           let detailRaw = siteObj["detailId"], let detailId = try? FilmPlaybackIdentifier(detailRaw) {
+           let detailRaw = siteObj["detailId"] {
+            let detailId = try FilmPlaybackIdentifier(detailRaw)
             parsedSite = FilmSiteEntryRef(
                 sourceKey: sourceKey,
                 installationId: siteObj["installationId"]?.filmText.flatMap { $0.isEmpty ? nil : $0 },
@@ -313,30 +311,7 @@ public struct FilmPlaybackPreferences: Equatable, Sendable {
         self.metadataViewProvider = metadataViewProvider
     }
 
-    init(record: FilmPreferencesRecord) throws {
-        let rules = record.ruleOrder.compactMap(FilmPreferenceDimension.init(rawValue:))
-        let pans = record.panOrder.compactMap(FilmPanProvider.init(rawValue:))
-        let provider = FilmMetadataProvider(rawValue: record.metadataViewProvider) ?? .tmdb
-        self.init(
-            ruleOrder: rules.isEmpty ? Self.defaults.ruleOrder : rules,
-            panOrder: pans.isEmpty ? Self.defaults.panOrder : pans,
-            keywords: record.keywords,
-            siteCleanKeywords: record.siteCleanKeywords,
-            iosAutoPrepare: record.iosAutoPrepare,
-            metadataViewProvider: provider
-        )
-    }
 
-    var record: FilmPreferencesRecord {
-        FilmPreferencesRecord(
-            iosAutoPrepare: iosAutoPrepare,
-            metadataViewProvider: metadataViewProvider.rawValue,
-            ruleOrder: ruleOrder.map(\.rawValue),
-            panOrder: panOrder.map(\.rawValue),
-            keywords: keywords,
-            siteCleanKeywords: siteCleanKeywords
-        )
-    }
 }
 
 public struct FilmSelectionOption: Equatable, Sendable {
@@ -351,6 +326,22 @@ public struct FilmSelectionOption: Equatable, Sendable {
 
     public var displayTitle: String {
         subtitle.isEmpty ? label : "\(label) · \(subtitle)"
+    }
+}
+
+private extension FilmSelectionOption {
+    enum Menu { case source, line, season }
+    init(_ value: RuntimeValue, menu: Menu) throws {
+        let fields = try value.filmRequiredObject()
+        let number = menu == .season ? fields["season"]?.filmInteger ?? 1 : nil
+        self.init(id: try number.map { "season:\($0)" } ?? fields.filmString("id"),
+                  label: fields["label"]?.filmText.flatMap { $0.isEmpty ? nil : $0 } ?? number.map { "第\($0)季" } ?? "",
+                  kind: menu == .source ? fields["kind"]?.filmText ?? "" : menu == .line ? "line" : "season",
+                  subtitle: menu == .source ? fields["subtitle"]?.filmText ?? "" : "",
+                  season: number,
+                  provider: menu == .line ? fields["provider"]?.filmText.flatMap { $0.isEmpty ? nil : $0 } : nil,
+                  state: menu == .source ? fields["state"]?.filmText : nil,
+                  error: menu == .source ? fields["error"]?.filmText.flatMap { $0.isEmpty ? nil : $0 } : nil)
     }
 }
 
@@ -423,10 +414,10 @@ public struct FilmWorkSnapshot: Equatable, Sendable {
             return FilmCastMember(id: id, name: name, role: role, portraitURL: avatarURL)
         }
 
-        relatedItems = (fields["relatedCards"]?.filmArray ?? []).compactMap { raw -> FilmItem? in
+        relatedItems = try (fields["relatedCards"]?.filmArray ?? []).compactMap { raw -> FilmItem? in
             guard let row = raw.filmObject,
-                  let id = row["id"]?.filmText, !id.isEmpty,
-                  let entry = try? FilmEntry(value: raw) else { return nil }
+                  let id = row["id"]?.filmText, !id.isEmpty else { return nil }
+            let entry = try FilmEntry(value: raw)
             return FilmItem(
                 sourceID: entry.tmdb != nil ? "tmdb" : entry.douban != nil ? "douban" : "related",
                 id: entry.tmdb.map { String($0.id) } ?? entry.douban?.id ?? id,
@@ -532,45 +523,55 @@ public struct FilmPlaybackSnapshot: Equatable, Sendable {
     public let errorStage: String?
     public let reportError: String?
     public let noSources: Bool
-    public let mode: String
-    public let canRetry: Bool
     public private(set) var work: FilmWorkSnapshot
 
-    public private(set) var sourceSelectedID: String?
-    public private(set) var sourcePlaceholder: String
-    public private(set) var sourceDisabled: Bool
-    public private(set) var sourceCanLoadMore: Bool
-    public private(set) var sourceLoadingMore: Bool
-    public private(set) var sourceOptions: [FilmSelectionOption]
+    public struct SourceMenu: Equatable, Sendable {
+        public var selectedID: String?
+        public var placeholder: String
+        public var disabled: Bool
+        public var canLoadMore: Bool
+        public var loadingMore: Bool
+        public var options: [FilmSelectionOption]
+    }
+    public private(set) var sourceMenu: SourceMenu
+    public struct LineMenu: Equatable, Sendable {
+        public var visible: Bool
+        public var selectedID: String?
+        public var options: [FilmSelectionOption]
+    }
+    public private(set) var lineMenu: LineMenu
+    public struct Directory: Equatable, Sendable {
+        public var mode: String
+        public var loading: Bool
+        public var refreshing: Bool
+        public var error: String?
+        public var selectedSeason: Int?
+        public var canLoadMore: Bool
+        public var loadingMore: Bool
+        public var previewEpisodes: Bool
+        public var canTogglePreview: Bool
+        public var seasons: [FilmSelectionOption]
+        public var items: [FilmDirectoryItem]
+        public var rawItems: [FilmDirectoryItem]
+    }
+    public private(set) var directory: Directory
+    public struct Player: Equatable, Sendable {
+        public var shortVideo: Bool
+        public var canPrevious: Bool
+        public var canNext: Bool
+        public var canSwitchSource: Bool
+        public var canBlockSource: Bool
+        public var activeSourceLabel: String
+        public var activeEpisodeLabel: String
+        public var activeQuality: String
+        public var activePan: String
+        public var availableQualities: [FilmPlayerOption]
+        public var availablePans: [FilmPlayerOption]
+        public var mode: String
+        public var canRetry: Bool
+    }
+    public private(set) var player: Player
 
-    public private(set) var lineVisible: Bool
-    public private(set) var lineSelectedID: String?
-    public private(set) var lineOptions: [FilmSelectionOption]
-
-    public private(set) var directoryMode: String
-    public private(set) var directoryLoading: Bool
-    public private(set) var directoryRefreshing: Bool
-    public private(set) var directoryError: String?
-    public private(set) var directorySelectedSeason: Int?
-    public private(set) var directoryCanLoadMore: Bool
-    public private(set) var directoryLoadingMore: Bool
-    public private(set) var previewEpisodes: Bool
-    public private(set) var canTogglePreview: Bool
-    public private(set) var directorySeasons: [FilmSelectionOption]
-    public private(set) var directoryItems: [FilmDirectoryItem]
-    public private(set) var directoryRawItems: [FilmDirectoryItem]
-
-    public let shortVideo: Bool
-    public let canPrevious: Bool
-    public let canNext: Bool
-    public let canSwitchSource: Bool
-    public let canBlockSource: Bool
-    public let activeSourceLabel: String
-    public let activeEpisodeLabel: String
-    public let activeQuality: String
-    public let activePan: String
-    public let availableQualities: [FilmPlayerOption]
-    public let availablePans: [FilmPlayerOption]
     public let current: FilmPlayerCurrent?
 
     public init(value: RuntimeValue) throws {
@@ -591,162 +592,68 @@ public struct FilmPlaybackSnapshot: Equatable, Sendable {
         work = try FilmWorkSnapshot(fields.filmValue("work"))
 
         let sm = try fields.filmValue("sourceMenu").filmRequiredObject()
-        sourceSelectedID = sm["selectedId"]?.filmText.flatMap { $0.isEmpty ? nil : $0 }
-        sourcePlaceholder = sm["placeholder"]?.filmText.flatMap { $0.isEmpty ? nil : $0 } ?? "选择站点源"
-        sourceDisabled = sm["disabled"] == .bool(true)
-        sourceCanLoadMore = sm["canLoadMore"] == .bool(true)
-        sourceLoadingMore = sm["loadingMore"] == .bool(true)
-        sourceOptions = try sm.filmArray("options").map { raw in
-            let opt = try raw.filmRequiredObject()
-            return FilmSelectionOption(
-                id: try opt.filmString("id"),
-                label: opt["label"]?.filmText ?? "",
-                kind: opt["kind"]?.filmText ?? "",
-                subtitle: opt["subtitle"]?.filmText ?? "",
-                season: nil,
-                provider: nil,
-                state: opt["state"]?.filmText,
-                error: opt["error"]?.filmText.flatMap { $0.isEmpty ? nil : $0 }
-            )
-        }
-
+        sourceMenu = SourceMenu(
+            selectedID: sm["selectedId"]?.filmText.flatMap { $0.isEmpty ? nil : $0 },
+            placeholder: sm["placeholder"]?.filmText.flatMap { $0.isEmpty ? nil : $0 } ?? "选择站点源",
+            disabled: sm["disabled"] == .bool(true), canLoadMore: sm["canLoadMore"] == .bool(true),
+            loadingMore: sm["loadingMore"] == .bool(true),
+            options: try sm.filmArray("options").map { try FilmSelectionOption($0, menu: .source) })
         let lm = try fields.filmValue("lineMenu").filmRequiredObject()
-        lineVisible = lm["visible"] == .bool(true)
-        lineSelectedID = lm["selectedId"]?.filmScalar.flatMap { $0.isEmpty ? nil : $0 }
-        lineOptions = try lm.filmArray("options").map { raw in
-            let opt = try raw.filmRequiredObject()
-            return FilmSelectionOption(
-                id: try opt.filmString("id"),
-                label: opt["label"]?.filmText ?? "",
-                kind: "line",
-                subtitle: "",
-                season: nil,
-                provider: opt["provider"]?.filmText.flatMap { $0.isEmpty ? nil : $0 },
-                state: nil,
-                error: nil
-            )
-        }
-
+        lineMenu = LineMenu(visible: lm["visible"] == .bool(true),
+            selectedID: lm["selectedId"]?.filmScalar.flatMap { $0.isEmpty ? nil : $0 },
+            options: try lm.filmArray("options").map { try FilmSelectionOption($0, menu: .line) })
         let dir = try fields.filmValue("directory").filmRequiredObject()
-        directoryMode = dir["mode"]?.filmText.flatMap { $0.isEmpty ? nil : $0 } ?? "empty"
-        directoryLoading = dir["loading"] == .bool(true)
-        directoryRefreshing = dir["refreshing"] == .bool(true)
-        directoryError = dir["error"]?.filmText.flatMap { $0.isEmpty ? nil : $0 }
-        directorySelectedSeason = dir["selectedSeason"]?.filmInteger
-        directoryCanLoadMore = dir["canLoadMore"] == .bool(true)
-        directoryLoadingMore = dir["loadingMore"] == .bool(true)
-        previewEpisodes = dir["previewEpisodes"] == .bool(true)
-        canTogglePreview = dir["canTogglePreview"] == .bool(true)
-        directorySeasons = try dir.filmArray("seasons").map { raw in
-            let s = try raw.filmRequiredObject()
-            let num = s["season"]?.filmInteger ?? 1
-            return FilmSelectionOption(
-                id: "season:\(num)",
-                label: s["label"]?.filmText.flatMap { $0.isEmpty ? nil : $0 } ?? "第\(num)季",
-                kind: "season",
-                subtitle: "",
-                season: num,
-                provider: nil,
-                state: nil,
-                error: nil
-            )
-        }
-        directoryItems = try dir.filmArray("items").map(FilmDirectoryItem.init)
-        directoryRawItems = try (dir["rawItems"]?.filmArray ?? []).map(FilmDirectoryItem.init)
-
+        directory = Directory(
+            mode: dir["mode"]?.filmText.flatMap { $0.isEmpty ? nil : $0 } ?? "empty",
+            loading: dir["loading"] == .bool(true), refreshing: dir["refreshing"] == .bool(true),
+            error: dir["error"]?.filmText.flatMap { $0.isEmpty ? nil : $0 },
+            selectedSeason: dir["selectedSeason"]?.filmInteger,
+            canLoadMore: dir["canLoadMore"] == .bool(true), loadingMore: dir["loadingMore"] == .bool(true),
+            previewEpisodes: dir["previewEpisodes"] == .bool(true), canTogglePreview: dir["canTogglePreview"] == .bool(true),
+            seasons: try dir.filmArray("seasons").map { try FilmSelectionOption($0, menu: .season) },
+            items: try dir.filmArray("items").map(FilmDirectoryItem.init),
+            rawItems: try (dir["rawItems"]?.filmArray ?? []).map(FilmDirectoryItem.init))
         let pl = try fields.filmValue("player").filmRequiredObject()
-        shortVideo = pl["shortVideo"] == .bool(true)
-        canPrevious = pl["canPrevious"] == .bool(true)
-        canNext = pl["canNext"] == .bool(true)
-        canSwitchSource = pl["canSwitchSource"] == .bool(true)
-        canBlockSource = pl["canBlockSource"] == .bool(true)
-        activeSourceLabel = pl["activeSourceLabel"]?.filmText ?? ""
-        activeEpisodeLabel = pl["activeEpisodeLabel"]?.filmText ?? ""
-        activeQuality = pl["activeQuality"]?.filmText ?? ""
-        activePan = pl["activePan"]?.filmText ?? ""
-        mode = pl["mode"]?.filmText ?? "smart"
-        canRetry = pl["canRetry"] == .bool(true)
-        availableQualities = try (pl["availableQualities"]?.filmArray ?? []).map { raw in
-            let q = try raw.filmRequiredObject()
-            return FilmPlayerOption(
-                key: try q.filmString("key"),
-                label: q["label"]?.filmText ?? "",
-                active: q["active"] == .bool(true)
-            )
+        func playerOptions(_ name: String, key: String) throws -> [FilmPlayerOption] {
+            try (pl[name]?.filmArray ?? []).map { raw in
+                let fields = try raw.filmRequiredObject()
+                return FilmPlayerOption(key: try fields.filmString(key), label: fields["label"]?.filmText ?? "", active: fields["active"] == .bool(true))
+            }
         }
-        availablePans = try (pl["availablePans"]?.filmArray ?? []).map { raw in
-            let p = try raw.filmRequiredObject()
-            return FilmPlayerOption(
-                key: try p.filmString("provider"),
-                label: p["label"]?.filmText ?? "",
-                active: p["active"] == .bool(true)
-            )
-        }
+        player = Player(
+            shortVideo: pl["shortVideo"] == .bool(true), canPrevious: pl["canPrevious"] == .bool(true),
+            canNext: pl["canNext"] == .bool(true), canSwitchSource: pl["canSwitchSource"] == .bool(true),
+            canBlockSource: pl["canBlockSource"] == .bool(true), activeSourceLabel: pl["activeSourceLabel"]?.filmText ?? "",
+            activeEpisodeLabel: pl["activeEpisodeLabel"]?.filmText ?? "", activeQuality: pl["activeQuality"]?.filmText ?? "",
+            activePan: pl["activePan"]?.filmText ?? "", availableQualities: try playerOptions("availableQualities", key: "key"),
+            availablePans: try playerOptions("availablePans", key: "provider"), mode: pl["mode"]?.filmText ?? "smart",
+            canRetry: pl["canRetry"] == .bool(true))
         current = try FilmPlayerCurrent(pl["current"])
     }
 
     func retainingLoadedPresentation(_ previous: Self?) -> Self {
         guard let previous else { return self }
         var result = self
-        if directoryLoading && directoryItems.isEmpty &&
-           sourceSelectedID == previous.sourceSelectedID &&
-           lineSelectedID == previous.lineSelectedID &&
-           directorySelectedSeason == previous.directorySelectedSeason {
-            result.directoryItems = previous.directoryItems
-            result.directoryRawItems = previous.directoryRawItems
-            result.directorySeasons = previous.directorySeasons
+        if directory.loading && directory.items.isEmpty &&
+           sourceMenu.selectedID == previous.sourceMenu.selectedID &&
+           lineMenu.selectedID == previous.lineMenu.selectedID &&
+           directory.selectedSeason == previous.directory.selectedSeason {
+            result.directory.items = previous.directory.items
+            result.directory.rawItems = previous.directory.rawItems
+            result.directory.seasons = previous.directory.seasons
         }
         return result
     }
 
-    /// True when only high-frequency playback telemetry (`sequence` or `current` position/duration/paused) changed.
     func hasSamePresentation(as other: Self) -> Bool {
-        sessionID == other.sessionID &&
-        targetID == other.targetID &&
-        keyword == other.keyword &&
-        stage == other.stage &&
-        error == other.error &&
-        errorStage == other.errorStage &&
-        reportError == other.reportError &&
-        noSources == other.noSources &&
-        work == other.work &&
-        sourceSelectedID == other.sourceSelectedID &&
-        sourcePlaceholder == other.sourcePlaceholder &&
-        sourceDisabled == other.sourceDisabled &&
-        sourceCanLoadMore == other.sourceCanLoadMore &&
-        sourceLoadingMore == other.sourceLoadingMore &&
-        sourceOptions == other.sourceOptions &&
-        lineVisible == other.lineVisible &&
-        lineSelectedID == other.lineSelectedID &&
-        lineOptions == other.lineOptions &&
-        directoryMode == other.directoryMode &&
-        directoryLoading == other.directoryLoading &&
-        directoryRefreshing == other.directoryRefreshing &&
-        directoryError == other.directoryError &&
-        directorySelectedSeason == other.directorySelectedSeason &&
-        directoryCanLoadMore == other.directoryCanLoadMore &&
-        directoryLoadingMore == other.directoryLoadingMore &&
-        previewEpisodes == other.previewEpisodes &&
-        canTogglePreview == other.canTogglePreview &&
-        directorySeasons == other.directorySeasons &&
-        directoryItems == other.directoryItems &&
-        directoryRawItems == other.directoryRawItems &&
-        shortVideo == other.shortVideo &&
-        canPrevious == other.canPrevious &&
-        canNext == other.canNext &&
-        canSwitchSource == other.canSwitchSource &&
-        canBlockSource == other.canBlockSource &&
-        activeSourceLabel == other.activeSourceLabel &&
-        activeEpisodeLabel == other.activeEpisodeLabel &&
-        activeQuality == other.activeQuality &&
-        activePan == other.activePan &&
-        mode == other.mode &&
-        canRetry == other.canRetry &&
-        availableQualities == other.availableQualities &&
-        availablePans == other.availablePans &&
-        current?.occurrenceID == other.current?.occurrenceID &&
+        sessionID == other.sessionID && targetID == other.targetID && keyword == other.keyword &&
+        stage == other.stage && error == other.error && errorStage == other.errorStage &&
+        reportError == other.reportError && noSources == other.noSources && work == other.work &&
+        sourceMenu == other.sourceMenu && lineMenu == other.lineMenu && directory == other.directory &&
+        player == other.player && current?.occurrenceID == other.current?.occurrenceID &&
         current?.candidateID == other.current?.candidateID
     }
+
 }
 
 public struct FilmPlayResolution: Sendable {

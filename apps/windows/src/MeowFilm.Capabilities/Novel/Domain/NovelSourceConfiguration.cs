@@ -13,15 +13,16 @@ using MeowFilm.Platform.Storage;
 namespace MeowFilm.Capabilities;
 
 internal sealed record NovelSourceDefinition(string InstallationId, long Revision, string Name, string SourceUrl,
-    string Group, double Order, bool Enabled, bool EnabledExplore, string Protocol, string? Definition)
+    string Group, double Order, bool Enabled, bool EnabledExplore, string Protocol, string? Definition, NovelSource? Projection = null)
 {
     internal NovelSource Source() => new(InstallationId, Revision, Name, SourceUrl, Group, Order,
-        Enabled, EnabledExplore, Protocol, [], HasExplore: EnabledExplore);
+        Enabled, EnabledExplore, Protocol, Projection?.Actions ?? [], Weight: Projection?.Weight ?? 0,
+        LastUpdateTime: Projection?.LastUpdateTime ?? 0, RespondTime: Projection?.RespondTime ?? 180000,
+        HasExplore: Projection?.HasExplore ?? EnabledExplore);
 
     internal NovelSource SourceFromDefinition()
     {
-        // Only an explicit import/edit or an applied execution consumes definition
-        // hints. Opening the configuration list never parses source rules.
+        // Imports and edits already own a definition; list loads use SQL projections.
         var raw = JsonSerializer.Deserialize<JsonElement>(Definition!);
         if (raw.ValueKind != JsonValueKind.Object)
             throw new StorageException(StorageError.Corrupt);
@@ -50,7 +51,7 @@ internal sealed record NovelSourceDefinition(string InstallationId, long Revisio
                 actions.Add("content");
                 var content = Member("ruleContent");
                 if (content.ValueKind == JsonValueKind.Object && content.TryGetProperty("payAction", out var pay) &&
-                    pay.ToString().Length > 0) actions.Add("payAction");
+                    pay.ValueKind == JsonValueKind.String && pay.GetString()!.Length > 0) actions.Add("payAction");
             }
             if (Has("loginUrl") || Has("loginUi")) actions.Add("login");
         }
@@ -63,8 +64,6 @@ internal sealed record NovelSourceDefinition(string InstallationId, long Revisio
     }
 }
 
-internal sealed record NovelSourceConfigurationSnapshot(int Version, long Revision, NovelSourceDefinition[] Sources);
-
 /// <summary>The native configuration owner. Execution and private source state never enter this store.</summary>
 internal sealed class NovelSourceConfiguration(IStorageDatabase database)
 {
@@ -72,9 +71,9 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
     private const long MaximumRevision = 9007199254740991;
     private readonly SemaphoreSlim serial = new(1, 1);
     private StorageRevision storageRevision = StorageRevision.Empty;
-    private StoredNovelSourceRow[] savedRows = [];
-    private NovelSourceConfigurationSnapshot? saved;
-    internal NovelSourceConfigurationSnapshot Snapshot => saved ?? throw new InvalidOperationException("NOT_INITIALIZED");
+    private Dictionary<string, NovelSourceDefinition>? saved;
+    internal IReadOnlyCollection<NovelSourceDefinition> Sources => (saved ?? throw new InvalidOperationException("NOT_INITIALIZED")).Values;
+    internal IReadOnlyList<string> ChangedIds { get; private set; } = [];
 
     internal async Task LoadAsync(CancellationToken token, bool reload = false)
     {
@@ -85,25 +84,23 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
     private async Task LoadCoreAsync(CancellationToken token, bool reload = false)
     {
         if (saved is not null && !reload) return;
-        var (rows, revision, rev) = await database.ReadSnapshotAsync(db => NovelSourceStore.Load(db, StorageOwner), token);
+        var (rows, _, rev) = await database.ReadSnapshotAsync(db => NovelSourceStore.Load(db, StorageOwner), token);
         storageRevision = rev;
-        savedRows = rows;
-        saved = new NovelSourceConfigurationSnapshot(1, revision, rows.Select(FromRow).ToArray());
+        saved = rows.Select(FromRow).ToDictionary(source => source.InstallationId, StringComparer.Ordinal);
     }
     internal NovelSourceDefinition Require(NovelSource source) =>
-        Snapshot.Sources.FirstOrDefault(s => s.InstallationId == source.InstallationId && s.Revision == source.Revision)
-            ?? throw new BridgeException("STALE_SOURCE");
+        saved is not null && saved.TryGetValue(source.InstallationId, out var value) && value.Revision == source.Revision
+            ? value : throw new BridgeException("STALE_SOURCE");
     internal async Task<NovelSourceDefinition> SaveAsync(NovelSource? source, string protocol, string definition, CancellationToken token)
     {
         NovelSourceDefinition? savedSource = null;
-        await MutateAsync(current =>
+        await CommitAsync(db =>
         {
             var old = source is null ? null : Require(source);
-            savedSource = Parse(definition, old, current.Sources.Length);
+            savedSource = Parse(definition, old, Sources.Count);
             if (savedSource.Protocol != protocol) throw new BridgeException("SOURCE_INTEGRITY");
-            if (current.Sources.Any(s => s.InstallationId != savedSource.InstallationId && s.SourceUrl == savedSource.SourceUrl))
-                throw new BridgeException("SOURCE_INTEGRITY");
-            return current.Sources.Where(s => s.InstallationId != savedSource.InstallationId).Append(savedSource).ToArray();
+            NovelSourceStore.Save(db, ToRow(savedSource));
+            return ([savedSource], []);
         }, token);
         return savedSource!;
     }
@@ -111,33 +108,28 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
     {
         var imported = new List<NovelSourceDefinition>();
         var failures = new List<object>();
-        await MutateAsync(current =>
+        await CommitAsync(db =>
         {
-            var next = current.Sources.ToList();
-            var persistedByUrl = new Dictionary<string, NovelSourceDefinition>(StringComparer.Ordinal);
-            foreach (var existing in current.Sources) persistedByUrl[existing.SourceUrl] = existing;
+            var persistedByUrl = Sources.ToDictionary(source => source.SourceUrl, StringComparer.Ordinal);
+            var byUrl = new Dictionary<string, NovelSourceDefinition>(persistedByUrl, StringComparer.Ordinal);
             foreach (var (entry, index) in Entries(text).Select((value, at) => (value, at)))
             {
                 token.ThrowIfCancellationRequested();
                 try
                 {
-                    var candidate = Parse(entry, null, next.Count, fileName, url);
-                    var persisted = persistedByUrl.GetValueOrDefault(candidate.SourceUrl);
-                    var priorInBatch = next.FirstOrDefault(s => s.SourceUrl == candidate.SourceUrl);
-                    var value = persisted is not null
-                        ? Parse(entry, persisted, next.Count, fileName, url)
-                        : priorInBatch is not null
-                            ? candidate with { InstallationId = priorInBatch.InstallationId, Revision = 1 }
-                            : candidate;
-                    next.RemoveAll(s => s.InstallationId == value.InstallationId);
-                    next.Add(value);
-                    imported.RemoveAll(s => s.InstallationId == value.InstallationId);
+                    var candidate = Parse(entry, null, Sources.Count + imported.Count, fileName, url);
+                    var value = persistedByUrl.TryGetValue(candidate.SourceUrl, out var old)
+                        ? Parse(entry, old, Sources.Count + imported.Count, fileName, url)
+                        : byUrl.TryGetValue(candidate.SourceUrl, out var prior) ? candidate with { InstallationId = prior.InstallationId } : candidate;
+                    NovelSourceStore.Save(db, ToRow(value));
+                    byUrl[value.SourceUrl] = value;
+                    imported.RemoveAll(source => source.InstallationId == value.InstallationId);
                     imported.Add(value);
                 }
                 catch (Exception error) when (error is JsonException or InvalidDataException or BridgeException)
                 { failures.Add(new { index, name = ExtractFailureName(entry, fileName), code = error is BridgeException bridge ? bridge.Code : "INVALID_REQUEST" }); }
             }
-            return next.ToArray();
+            return (imported, []);
         }, token);
         return NovelJson.Value(new { sources = imported.Select(s => s.SourceFromDefinition()), failures });
     }
@@ -148,16 +140,16 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
         {
             try
             {
-                var item = Parse(entry, null, Snapshot.Sources.Length, fileName, url);
+                var item = Parse(entry, null, Sources.Count, fileName, url);
                 items.Add(new { index, name = item.Name, sourceUrl = item.SourceUrl, group = item.Group, protocol = item.Protocol,
-                    exists = Snapshot.Sources.Any(s => s.SourceUrl == item.SourceUrl), definition = item.Definition });
+                    exists = Sources.Any(s => s.SourceUrl == item.SourceUrl), definition = item.Definition });
             }
             catch (Exception error) when (error is JsonException or InvalidDataException or BridgeException)
             { failures.Add(new { index, name = ExtractFailureName(entry, fileName), code = error is BridgeException bridge ? bridge.Code : "INVALID_REQUEST" }); }
         }
         return NovelJson.Value(new { items, failures });
     }
-    internal Task UpdateAsync(NovelSource source, JsonElement patch, CancellationToken token) => MutateAsync(current =>
+    private NovelSourceDefinition Patch(NovelSource source, JsonElement patch)
     {
         var old = Require(source);
         if (patch.ValueKind != JsonValueKind.Object) throw new BridgeException("INVALID_REQUEST");
@@ -196,7 +188,7 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
             bool nextExplore = exploreVal.GetBoolean();
             if (nextExplore != enabledExplore) { enabledExplore = nextExplore; changed = true; }
         }
-        if (!changed) return current.Sources;
+        if (!changed) return old;
         if (old.Revision == MaximumRevision) throw new BridgeException("LIMIT");
 
         var item = old with
@@ -208,32 +200,57 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
             Enabled = enabled,
             EnabledExplore = enabledExplore
         };
-        return current.Sources.Select(s => s.InstallationId == item.InstallationId ? item : s).ToArray();
-    }, token);
-    internal Task RemoveAsync(NovelSource source, CancellationToken token) => MutateAsync(current =>
+        return item;
+    }
+    internal Task UpdateAsync(NovelSource source, JsonElement patch, CancellationToken token) => UpdateBatchAsync([(source, patch)], token);
+    internal Task UpdateBatchAsync(IReadOnlyList<(NovelSource Source, JsonElement Patch)> updates, CancellationToken token) => CommitAsync(db =>
     {
-        Require(source); return current.Sources.Where(s => s.InstallationId != source.InstallationId).ToArray();
+        var targets = updates.Select(update => Patch(update.Source, update.Patch)).Where(value => value != saved![value.InstallationId]).ToArray();
+        foreach (var value in targets)
+        {
+            int changed = db.Execute("""
+                UPDATE novel_sources SET revision=$nextRev,name=$name,source_group=$group,sort_order=$order,
+                    enabled=$enabled,enabled_explore=$enabledExplore
+                WHERE installation_id=$id AND revision=$expectedSourceRev
+                """, ("$nextRev", value.Revision), ("$name", value.Name), ("$group", value.Group), ("$order", value.Order),
+                ("$enabled", value.Enabled), ("$enabledExplore", value.EnabledExplore), ("$id", value.InstallationId),
+                ("$expectedSourceRev", value.Revision - 1));
+            if (changed != 1) throw new BridgeException("STALE_SOURCE");
+        }
+        return (targets, []);
     }, token);
-    private async Task MutateAsync(Func<NovelSourceConfigurationSnapshot, NovelSourceDefinition[]> update, CancellationToken token)
+    internal Task RemoveAsync(NovelSource source, CancellationToken token) => RemoveBatchAsync([source], token);
+    internal Task RemoveBatchAsync(IReadOnlyList<NovelSource> targets, CancellationToken token) => CommitAsync(db =>
+    {
+        foreach (var source in targets)
+        {
+            Require(source);
+            if (db.Execute("DELETE FROM novel_sources WHERE installation_id=$id AND revision=$expectedSourceRev",
+                ("$id", source.InstallationId), ("$expectedSourceRev", source.Revision)) != 1) throw new BridgeException("STALE_SOURCE");
+        }
+        return ([], targets.Select(source => source.InstallationId).ToArray());
+    }, token);
+    private async Task CommitAsync(Func<DatabaseSession, (IReadOnlyList<NovelSourceDefinition> Updated, IReadOnlyList<string> Removed)> update, CancellationToken token)
     {
         await serial.WaitAsync(token);
         try
         {
             await LoadCoreAsync(token);
-            var current = Snapshot;
-            var values = update(current);
-            if (values.SequenceEqual(current.Sources)) return;
-            if (current.Revision == MaximumRevision) throw new BridgeException("LIMIT");
-            long nextRevision = current.Revision + 1;
             var expected = storageRevision;
-            var previousRows = savedRows;
-            var nextRows = values.Select(ToRow).ToArray();
-            var committed = await database.WriteAsync(
-                db => NovelSourceStore.Save(db, StorageOwner, expected, nextRevision, previousRows, nextRows),
-                token);
-            storageRevision = committed;
-            savedRows = nextRows;
-            saved = new NovelSourceConfigurationSnapshot(1, nextRevision, values);
+            var result = await database.WriteAsync(db =>
+            {
+                if (db.Revision(StorageOwner) != expected) throw new StorageException(StorageError.Conflict);
+                var changes = update(db);
+                var updated = changes.Updated.Select(item => item.Definition is null ? item : item with { Projection = item.SourceFromDefinition() }).ToArray();
+                bool changed = updated.Length + changes.Removed.Count > 0;
+                if (changed && expected.Revision >= MaximumRevision - 1) throw new BridgeException("LIMIT");
+                var revision = changed ? db.CommitRevision(StorageOwner, expected) : expected;
+                return (Updated: updated, changes.Removed, Revision: revision);
+            }, token);
+            storageRevision = result.Revision;
+            foreach (string id in result.Removed) saved!.Remove(id);
+            foreach (var item in result.Updated) saved![item.InstallationId] = item with { Definition = null };
+            ChangedIds = result.Updated.Select(source => source.InstallationId).Concat(result.Removed).Distinct(StringComparer.Ordinal).ToArray();
         }
         finally { serial.Release(); }
     }
@@ -241,7 +258,7 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
     private static NovelSourceDefinition FromRow(StoredNovelSourceRow row) => new(
         row.InstallationId, row.Revision, row.Name, row.SourceUrl, row.Group, row.Order,
         row.Enabled, row.EnabledExplore, row.Protocol,
-        null);
+        null, row.Projection);
 
     internal async Task<NovelSourceDefinition> ReadDefinitionAsync(NovelSource source, CancellationToken token)
     {
@@ -369,7 +386,7 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
     {
         await LoadAsync(token);
         var result = new List<NovelSourceDefinition>();
-        foreach (var metadata in Snapshot.Sources)
+        foreach (var metadata in Sources)
         {
             var s = await ReadDefinitionAsync(metadata.Source(), token);
             result.Add(new(s.InstallationId, s.Revision, s.Name, s.SourceUrl, s.Group, s.Order,
@@ -379,10 +396,10 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
     }
 
     internal Task ReplaceAllAsync(IReadOnlyList<NovelSourceDefinition> items, CancellationToken token) =>
-        MutateAsync(current =>
+        CommitAsync(db =>
         {
             var identities = new HashSet<string>(StringComparer.Ordinal);
-            return items.Select(raw =>
+            var values = items.Select(raw =>
             {
                 var parsed = Parse(raw.Definition!, old: null, order: 0);
                 if (!double.IsFinite(raw.Order) || raw.Order <= -1e308 || raw.Order >= 1e308 || raw.Revision < 1)
@@ -397,5 +414,9 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
                 return new NovelSourceDefinition(id, raw.Revision, name, url, raw.Group,
                     raw.Order, raw.Enabled, raw.EnabledExplore, parsed.Protocol, parsed.Definition);
             }).ToArray();
+            var removed = Sources.Where(source => !identities.Contains(source.InstallationId)).Select(source => source.InstallationId).ToArray();
+            foreach (string id in removed) db.Execute("DELETE FROM novel_sources WHERE installation_id=$id", ("$id", id));
+            foreach (var value in values) NovelSourceStore.Save(db, ToRow(value));
+            return (values, removed);
         }, token);
 }

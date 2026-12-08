@@ -2,7 +2,6 @@ using System.ComponentModel;
 using MeowFilm.Core.Debug;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
-using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
@@ -14,13 +13,12 @@ namespace MeowFilm.Desktop;
 public sealed partial class ShellWindow : DesktopWindow
 {
     private readonly ShellState _state = new();
-    private readonly ShellNavigationHistory _history = new();
     private readonly ShellModuleCoordinator _modules;
     private readonly ShellSidebarCoordinator _sidebar;
     private readonly ShellInputCoordinator _input;
     private readonly ShellSearchCoordinator _search;
     private readonly ShellCloseCoordinator _closeCoordinator;
-    private readonly ShellSurfaceMotion _motion = new();
+    private readonly ShellSurfaceCoordinator _surfaces;
     private readonly RectangleGeometry _presentationClip = new();
     private readonly CloseWindowDialog _closeDialog = new();
     private readonly UserDataResetDialog _resetDialog = new();
@@ -50,7 +48,6 @@ public sealed partial class ShellWindow : DesktopWindow
         }
         if (pages.Any(page => page is null || string.IsNullOrWhiteSpace(page.Id) || !ids.Add(page.Id)))
             throw new ArgumentException("Pages must have distinct, non-empty identities.", nameof(pages));
-        _pages = pages.Select(page => new ShellPageSession(page)).ToArray();
         _resetUserData = resetUserData;
         ArtworkLoader = artwork;
         MediaControls = mediaControls;
@@ -58,10 +55,11 @@ public sealed partial class ShellWindow : DesktopWindow
         InitializeComponent();
         Bindings?.Initialize();
         AttachRoot();
-        _modules = new ShellModuleCoordinator(this, sessions);
+        _modules = new ShellModuleCoordinator(this, sessions, pages);
+        _surfaces = new ShellSurfaceCoordinator(this, PlayerDetailSurface, PlayerDetailHost, PlayerDetailTransform, QueueSurface, QueueHost, QueueTransform, QueueDismissSurface);
         _sidebar = new ShellSidebarCoordinator(this);
         _input = new ShellInputCoordinator(this);
-        _search = new ShellSearchCoordinator(SearchBox, SearchTargetPicker, SearchInput, SearchDivider, () => _currentPage, () => _modules.ActiveRequest);
+        _search = new ShellSearchCoordinator(SearchBox, SearchTargetPicker, SearchInput, SearchDivider, () => _modules.CurrentPage, () => _modules.ActiveRequest);
         _closeCoordinator = new ShellCloseCoordinator(this, shutdown, closePreferences);
         SessionEnding += (_, _) => PrepareForSessionEnding();
         Root.Loading += (_, _) => RegisterArtwork();
@@ -77,7 +75,7 @@ public sealed partial class ShellWindow : DesktopWindow
         ShellWindowStartupSize.ApplyToPrimaryScreen(this, Handle);
         _nativeCaption = new(
             this, CaptionDragRegion,
-            () => _playerDetailOpen,
+            () => _surfaces.Detail.IsOpen,
             () => IsAnyModalOpen,
             [BackButton, ForwardButton, SearchInput, PageHeaderHost, CaptionBar],
             [WindowCaptionButtons, PlayerDetailBackButton, ModalHost, NotificationOverlay]);
@@ -86,7 +84,7 @@ public sealed partial class ShellWindow : DesktopWindow
         ModalHost.OpenStateChanged += (_, _) => { _nativeCaption?.RefreshImmediate(); ApplyPresentationVisibility(); };
         Activated += (_, _) => UpdateCaption();
         Root.ActualThemeChanged += (_, _) => UpdateCaption();
-        InitializeGeneralSettings(appearance, closePreferences, dataManagement, cachePreferences);
+        _modules.InitializeGeneralSettings(appearance, closePreferences, dataManagement, cachePreferences);
         _closeDialog.ChoiceRequested += _closeCoordinator.OnCloseChoiceRequested;
         _closeDialog.CancelRequested += _closeCoordinator.CancelCloseChoice;
         _closeDialog.ForceDismissRequested += () => _closeCoordinator.DismissCloseChoice(restoreFocus: false);
@@ -99,11 +97,12 @@ public sealed partial class ShellWindow : DesktopWindow
         SystemAppearance.Changed += OnSystemAppearanceChanged;
         _modules.SubscribeModules();
         _sidebar.Initialize(pages);
-        InitializeHeaderPresentation();
-        InitializeSettingsNavigation();
+        _modules.InitializeHeaderPresentation();
+        _modules.InitializeSettingsNavigation();
         ApplyAccessibilityPresentation();
     }
 
+    public Task OpenSearchAsync(string query, string target) => _modules.OpenSearchAsync(query, target);
     public Task ShutdownCompletion => _closeCoordinator.ShutdownCompletion;
     public IDesktopMediaControlSettings? MediaControls { get; }
     internal IDesktopCachePreferences? CachePreferences { get; }
@@ -115,54 +114,24 @@ public sealed partial class ShellWindow : DesktopWindow
     public bool IsHiddenToTray => _closeCoordinator.IsHiddenToTray;
 
     internal ShellState State => _state;
-    internal ShellNavigationHistory History => _history;
+    internal NativeCaption? Caption => _nativeCaption;
+    internal CloseWindowDialog CloseDialog => _closeDialog;
+    internal UserDataResetDialog ResetDialog => _resetDialog;
+    internal bool CanResetUserData => _resetUserData is not null;
+    internal void RefreshCaptionImmediate() => _nativeCaption?.RefreshImmediate();
     internal ShellModuleCoordinator Modules => _modules;
+    internal ShellSurfaceCoordinator Surfaces => _surfaces;
     internal ShellSidebarCoordinator Sidebar => _sidebar;
     internal ShellSearchCoordinator SearchCoordinator => _search;
     internal ShellCloseCoordinator CloseCoordinator => _closeCoordinator;
-    internal IReadOnlyList<ModuleSession> Sessions => _modules.Sessions;
-    internal IReadOnlyList<ShellPageSession> Pages => _pages;
-    internal ModuleSession? CurrentSession => _modules.CurrentSession;
-    internal ShellPageSession? CurrentPage => _currentPage;
-    internal ModuleSession? PlayerDetailSession => _playerDetailSession;
-    internal ModuleSession? QueueSession => _queueSession;
-    internal NativeCaption? NativeCaption => _nativeCaption;
-    internal ContentControl GeneralSettingsHost => _generalSettingsHost;
     internal bool IsLoaded => _loaded;
     internal bool IsClosing => _isClosing;
     internal bool IsClosed => _isClosed;
-    internal bool IsRequestBusy => _state.IsBusy || _modules.ActiveRequest is not null || _pageRequest is not null;
-    internal bool IsGeneralSettingsOpen => _generalSettingsOpen;
-    internal bool IsPlayerDetailOpen => _playerDetailOpen;
-    internal bool IsQueueOpen => _queueOpen;
+    internal bool IsRequestBusy => _state.IsBusy || _modules.ActiveRequest is not null;
     internal DesktopModalHost? ActiveModalHost => ModalHost.IsOpen ? ModalHost : null;
     internal bool IsSystemModalOpen => ModalHost.IsOpen &&
         (ReferenceEquals(ModalHost.ActiveContent, _closeDialog) || ReferenceEquals(ModalHost.ActiveContent, _resetDialog));
     internal bool IsAnyModalOpen => ModalHost.IsOpen;
-    internal Grid RootLayoutElement => RootLayout;
-    internal Grid ContentDeckElement => ContentDeck;
-    internal Grid HeaderChromeElement => HeaderChrome;
-    internal Grid SearchChromeElement => SearchChrome;
-    internal Grid SearchInputElement => SearchInput;
-    internal TextBox SearchBoxElement => SearchBox;
-    internal ShellSearchScope SearchTargetPickerElement => SearchTargetPicker;
-    internal StackPanel WindowCaptionButtonsElement => WindowCaptionButtons;
-    internal Border SidebarBackgroundElement => SidebarBackground;
-    internal Border PlayerFrameElement => PlayerFrame;
-    internal ContentControl PlayerHostElement => PlayerHost;
-    internal DesktopPageHeader PageHeaderHostElement => PageHeaderHost;
-    internal Button SettingsButtonElement => SettingsButton;
-    internal Button PlayerDetailBackButtonElement => PlayerDetailBackButton;
-    internal ListView ModuleNavigationListElement => ModuleNavigationList;
-    internal ListView NavigationListElement => NavigationList;
-    internal ListView PublicNavigationListElement => PublicNavigationList;
-    internal ListView CollectionNavigationListElement => CollectionNavigationList;
-    internal ContentControl SidebarContributionHostElement => SidebarContributionHost;
-    internal DesktopModalHost ModalHostElement => ModalHost;
-    internal CloseWindowDialog CloseDialogElement => _closeDialog;
-    internal UserDataResetDialog ResetDialogElement => _resetDialog;
-    internal NoticeStack NoticesElement => Notices;
-
     internal void ShowSystemModal(FrameworkElement content, Action? onCloseRequested = null) =>
         ModalHost.Show(Root, content, dismissOnOutside: false, onCloseRequested: onCloseRequested, priority: DesktopModalPriority.System);
 
@@ -175,21 +144,11 @@ public sealed partial class ShellWindow : DesktopWindow
     public CancellationToken GetPageNavigationToken(IDesktopPage page, string moduleId, string route) => _modules.GetPageNavigationToken(page, moduleId, route);
     public Task NavigateFromPageAsync(IDesktopPage page, string moduleId, string route, CancellationToken cancellationToken = default) => _modules.NavigateFromPageAsync(page, moduleId, route, cancellationToken);
 
-    internal void PreparePresentation(ModuleSession session, bool applyPresentation = true) =>
-        _modules.PreparePresentation(session, applyPresentation: applyPresentation);
-    internal Task NavigateFromUiAsync(ModuleSession session, string route) => _modules.NavigateFromUiAsync(session, route);
-    internal Task RunRequestAsync(RequestPlan plan, CancellationToken cancellationToken = default, bool reportOutcome = false) => _modules.RunRequestAsync(plan, cancellationToken, reportOutcome);
-    internal Task GoBackAsync() => _modules.GoBackAsync();
-    internal Task GoForwardAsync() => _modules.GoForwardAsync();
-    internal void CancelActive() => _modules.CancelActive();
-    internal void CloseGeneralSettingsFlag() => _generalSettingsOpen = false;
-    internal void OpenSettingsFromUi() => OnSettingsClick(this, new RoutedEventArgs());
-
     internal void CancelFromUi()
     {
         if (_isClosing) return;
-        CancelPageActivation(); CancelActive();
-        if (_currentPage is not null) _modules.ResetPageNavigation();
+        _modules.CancelPageActivation(); _modules.CancelActive();
+        if (_modules.CurrentPage is not null) _modules.ResetPageNavigation();
         _modules.RetryPlan = null;
         _search.ApplyPresentation(force: true);
         SetStatus();
@@ -199,7 +158,7 @@ public sealed partial class ShellWindow : DesktopWindow
     internal void MarkClosingForRelease()
     {
         _isClosing = true; ApplyPresentationVisibility(); _state.IsInteractive = false;
-        RetireHeaderPresentation(); CancelActive(); CancelPageActivation();
+        RetireHeaderPresentation(); _modules.CancelActive(); _modules.CancelPageActivation();
     }
 
     protected override void OnStateChanged(EventArgs e)
@@ -217,48 +176,11 @@ public sealed partial class ShellWindow : DesktopWindow
         _loaded = true;
         if (Root.XamlRoot is { } root) root.Changed += (_, _) => ApplyPresentationVisibility();
         ApplyPresentationVisibility();
-        RunUiAction(() => _modules.ActivateAsync(CurrentSession ?? Sessions[0]));
+        RunUiAction(() => _modules.ActivateAsync(_modules.CurrentSession ?? _modules.Sessions[0]));
     }
 
     private void OnPresentationSizeChanged(object sender, SizeChangedEventArgs args) =>
         _presentationClip.Rect = new Rect(0, 0, args.NewSize.Width, args.NewSize.Height);
-
-    internal void ApplyPresentation()
-    {
-        if (CurrentSession is not { } current) return;
-        if (current.Mounted && _currentPage is null) _modules.RefreshSuppliedViews(current);
-        foreach (var session in Sessions.Where(session => session.Mounted))
-        {
-            var selected = ReferenceEquals(session, current);
-            session.Surface.Visibility = selected && _currentPage is null ? Visibility.Visible : Visibility.Collapsed;
-            session.MainHost.Visibility = session.IsSettingsOpen ? Visibility.Collapsed : Visibility.Visible;
-            session.SettingsHost.Visibility = session.IsSettingsOpen && !_generalSettingsOpen ? Visibility.Visible : Visibility.Collapsed;
-        }
-        _generalSettingsHost.Visibility = _currentPage is null && current.IsSettingsOpen && _generalSettingsOpen
-            ? Visibility.Visible : Visibility.Collapsed;
-        _modules.ApplyPlayerPresentation(current);
-        _sidebar.ApplyOwner(current);
-        _sidebar.ApplySidebarContribution(current);
-        _modules.ApplyModuleAccent(current);
-        ApplyHeaderPresentation(current);
-        ApplyGlobalSurfacePresentation(applyPresentation: false);
-        bool immersive = _currentPage is null && !current.IsSettingsOpen &&
-            current.Module is IDesktopImmersiveSource { IsImmersive: true };
-        RootLayout.ColumnDefinitions[0].Width = new(immersive ? 0 : 216);
-        PageHeaderHost.Visibility = immersive ? Visibility.Collapsed : Visibility.Visible;
-        SidebarBackground.Visibility = Brand.Visibility = SidebarScroll.Visibility =
-            immersive ? Visibility.Collapsed : Visibility.Visible;
-        SidebarEdge.Visibility = immersive || SystemAppearance.IsHighContrast ? Visibility.Collapsed : Visibility.Visible;
-        _state.CanGoBack = _queueOpen || _playerDetailOpen || _currentPage is not null || current.IsSettingsOpen || _history.CanGoBack;
-        _state.CanGoForward = !_queueOpen && !_playerDetailOpen && !current.IsSettingsOpen && _history.CanGoForward;
-        _search.ApplyPresentation();
-        foreach (var page in _pages) page.Host.Visibility = ReferenceEquals(page, _currentPage) ? Visibility.Visible : Visibility.Collapsed;
-        _sidebar.RestoreSelection();
-        _modules.UpdateNavigationRetention();
-        _nativeCaption?.Refresh();
-        ApplyPresentationVisibility();
-        PresentationChanged?.Invoke(this, EventArgs.Empty);
-    }
 
     private void RegisterArtwork()
     {
@@ -266,25 +188,27 @@ public sealed partial class ShellWindow : DesktopWindow
             Artwork.WindowArtworkRegistry.Register(root, loader);
     }
 
+    internal void PresentationApplied() { ApplyPresentationVisibility(); PresentationChanged?.Invoke(this, EventArgs.Empty); }
+
     private void ApplyPresentationVisibility()
     {
         bool visible = _loaded && !_isClosing && Root.IsLoaded && IsVisible &&
             WindowState != DesktopWindowState.Minimized && Root.XamlRoot?.IsHostVisible == true;
-        bool contentVisible = visible && !IsAnyModalOpen && !_playerDetailOpen && !_queueOpen;
-        foreach (var session in Sessions.Where(session => session.Mounted))
+        bool contentVisible = visible && !IsAnyModalOpen && !_surfaces.Detail.IsOpen && !_surfaces.Queue.IsOpen;
+        foreach (var session in _modules.Sessions.Where(session => session.Mounted))
         {
-            bool selected = ReferenceEquals(session, CurrentSession) && _currentPage is null;
+            bool selected = ReferenceEquals(session, _modules.CurrentSession) && _modules.CurrentPage is null;
             if (session.MainHost.Content is FrameworkElement main)
                 DesktopPresentation.SetIsVisible(main, contentVisible && selected && !session.IsSettingsOpen);
             if (session.SettingsHost.Content is FrameworkElement settings)
-                DesktopPresentation.SetIsVisible(settings, contentVisible && selected && session.IsSettingsOpen && !_generalSettingsOpen);
+                DesktopPresentation.SetIsVisible(settings, contentVisible && selected && session.IsSettingsOpen && !_modules.IsGeneralSettingsOpen);
         }
-        foreach (var page in _pages)
-            DesktopPresentation.SetIsVisible(page.Page.View, contentVisible && ReferenceEquals(page, _currentPage));
+        foreach (var page in _modules.Pages)
+            DesktopPresentation.SetIsVisible(page.Page.View, contentVisible && ReferenceEquals(page, _modules.CurrentPage));
         if (PlayerDetailHost.Content is FrameworkElement detail)
-            DesktopPresentation.SetIsVisible(detail, visible && !IsAnyModalOpen && _playerDetailOpen && !_queueOpen);
+            DesktopPresentation.SetIsVisible(detail, visible && !IsAnyModalOpen && _surfaces.Detail.IsOpen && !_surfaces.Queue.IsOpen);
         if (QueueHost.Content is FrameworkElement queue)
-            DesktopPresentation.SetIsVisible(queue, visible && !IsAnyModalOpen && _queueOpen);
+            DesktopPresentation.SetIsVisible(queue, visible && !IsAnyModalOpen && _surfaces.Queue.IsOpen);
     }
 
     internal void SetStatus(string message = "", bool busy = false, bool error = false, bool retry = false)
@@ -292,7 +216,7 @@ public sealed partial class ShellWindow : DesktopWindow
         if (DebugLog.IsEnabled && (message.Length > 0 || error))
             DebugLog.Write(error ? "warn" : "debug", DebugCategories.UiNav, "shell.status",
                 "status.changed", new { message, busy, error, retry });
-        _state.SetStatus(message, busy, error, retry);
+        _state.IsBusy = busy;
         if (error && !string.IsNullOrWhiteSpace(message))
             Notices.Show(this, message, level: "error", actionText: retry ? "重试" : null, action: retry ? RetryFromNotice : null);
         else if (!busy)
@@ -311,7 +235,7 @@ public sealed partial class ShellWindow : DesktopWindow
     internal void QueueUi(Action action)
     {
         if (_isClosing || Dispatcher.IsClosing) return;
-        _ = ShellRequest.ObserveAsync(Dispatcher.EnqueueAsync(() =>
+        _ = ShellTasks.ObserveAsync(Dispatcher.EnqueueAsync(() =>
         {
             if (_isClosing) return;
             try { action(); }
@@ -322,24 +246,19 @@ public sealed partial class ShellWindow : DesktopWindow
     private void OnModuleSelectionChanged(object sender, SelectionChangedEventArgs e) => _sidebar.OnModuleSelectionChanged(sender);
     private void OnNavigationSelectionChanged(object sender, SelectionChangedEventArgs e) => _sidebar.OnNavigationSelectionChanged(sender);
     private void OnNavigationContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args) => _sidebar.OnContainerContentChanging(args);
-    private void OnBackClick(object sender, RoutedEventArgs e) => RunUiAction(GoBackAsync);
-    private void OnForwardClick(object sender, RoutedEventArgs e) => RunUiAction(GoForwardAsync);
+    private void OnSettingsClick(object sender, RoutedEventArgs e) => RunUiAction(_modules.OpenSettingsAsync);
+    private void OnPublicPageSelectionChanged(object sender, SelectionChangedEventArgs e) => _modules.OnPublicPageSelectionChanged(sender);
+    private void OnQueueDismissClick(object sender, RoutedEventArgs e) => RunUiAction(_surfaces.CloseQueueAsync);
+    private void OnBackClick(object sender, RoutedEventArgs e) => RunUiAction(_modules.GoBackAsync);
+    private void OnForwardClick(object sender, RoutedEventArgs e) => RunUiAction(_modules.GoForwardAsync);
     private void OnSearchCompositionStarted(TextBox sender, TextCompositionStartedEventArgs args) => _search.OnCompositionStarted();
     private void OnSearchCompositionEnded(TextBox sender, TextCompositionEndedEventArgs args) => _search.OnCompositionEnded();
     private void OnSearchTextChanged(object sender, TextChangedEventArgs e) => _search.OnTextChanged();
     private void OnSearchKeyDown(object sender, KeyRoutedEventArgs e) => _input.OnSearchKeyDown(e);
 
-    private void RetryFromNotice()
-    {
-        if (_retryPage is { } retry)
-        {
-            RunUiAction(() => ActivatePageAsync(retry.Session, retry.Operation, retry.Navigation, retry.RecordNavigation));
-            return;
-        }
-        if (_modules.RetryPlan is { } plan) RunUiAction(() => RunRequestAsync(plan));
-    }
+    private void RetryFromNotice() => RunUiAction(_modules.RetryAsync);
 
-    private void OnSystemAppearanceChanged(object? sender, EventArgs args) => QueueUi(() => { ApplyAccessibilityPresentation(); ApplyPresentation(); });
+    private void OnSystemAppearanceChanged(object? sender, EventArgs args) => QueueUi(() => { ApplyAccessibilityPresentation(); _modules.ApplyPresentation(); });
 
     protected override void OnClosing(CancelEventArgs e)
     {
@@ -358,7 +277,7 @@ public sealed partial class ShellWindow : DesktopWindow
         if (_closeCoordinator.IsSessionEnding) DismissSystemModal(_resetDialog, restoreFocus: false);
         _closeCoordinator.DismissCloseChoice(restoreFocus: false);
         _isClosing = true; ApplyPresentationVisibility(); _state.IsInteractive = false; _modules.RetryPlan = null;
-        RetireHeaderPresentation(); CancelActive(); CancelPageActivation();
+        RetireHeaderPresentation(); _modules.CancelActive(); _modules.CancelPageActivation();
         _modules.CancelAllRequests();
         if (_closeCoordinator.IsSessionEnding)
         {
@@ -373,17 +292,126 @@ public sealed partial class ShellWindow : DesktopWindow
 
     protected override void OnClosed(EventArgs e)
     {
-        _motion.Dispose();
         _isClosed = true; _isClosing = true;
         _closeCoordinator.Dispose();
-        CancelActive(); CancelPageActivation(); _modules.CancelAllRequests();
+        _modules.CancelActive(); _modules.CancelPageActivation(); _modules.CancelAllRequests();
         SystemAppearance.Changed -= OnSystemAppearanceChanged;
         _modules.DisposeSubscriptions();
         _sidebar.Dispose();
-        RetireHeaderPresentation(); DisposeGlobalSurfaces();
+        RetireHeaderPresentation(); _surfaces.Dispose();
         _nativeCaption?.Dispose(); _nativeCaption = null;
         if (!_userDataResetStarted || _closeCoordinator.IsSessionEnding) _ = _closeCoordinator.EnsureShutdownAsync();
         else _closeCoordinator.CompleteShutdownWithoutWork();
         base.OnClosed(e);
+    }
+
+    internal void ApplyAccessibilityPresentation()
+    {
+        bool highContrast = SystemAppearance.IsHighContrast;
+        DesktopTheme.SetIsHighContrast(Root, highContrast);
+        var background = (Brush)DesktopVisual.Resource(Root, highContrast ? "MeowFilm.Brush.Window" : "MeowFilm.Brush.AppBackground");
+        WindowFrame.Background = ApplicationBackground.Background = background;
+        SidebarMaterial.Visibility = SidebarTint.Visibility = highContrast ? Visibility.Collapsed : Visibility.Visible;
+        SidebarEdge.Visibility = highContrast || SidebarBackground.Visibility == Visibility.Collapsed ? Visibility.Collapsed : Visibility.Visible;
+        UpdateCaption();
+    }
+
+    internal void UpdateCaption()
+    {
+        bool maximized = WindowState == DesktopWindowState.Maximized;
+        MaximizeCaptionButton.Content = maximized ? "\uE923" : "\uE922";
+        AutomationProperties.SetName(MaximizeCaptionButton, maximized ? "向下还原" : "最大化");
+        WindowCaptionButtons.RequestedTheme = _surfaces.Detail.IsOpen ? ElementTheme.Dark : ElementTheme.Light;
+        WindowCaptionButtons.Opacity = IsActive ? 1.0 : 0.68;
+        _nativeCaption?.Refresh();
+    }
+
+    private void OnMinimizeCaptionClick(object sender, RoutedEventArgs e) { if (AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter p) p.Minimize(); }
+    private void OnMaximizeCaptionClick(object sender, RoutedEventArgs e)
+    {
+        if (AppWindow.Presenter is not Microsoft.UI.Windowing.OverlappedPresenter p) return;
+        if (p.State == Microsoft.UI.Windowing.OverlappedPresenterState.Maximized) p.Restore(); else p.Maximize();
+    }
+    private void OnCloseCaptionClick(object sender, RoutedEventArgs e) => Close();
+
+
+
+    internal void RetireHeaderPresentation() => PageHeaderHost.Retire();
+
+    private readonly Func<Task>? _resetUserData;
+    private bool _userDataResetStarted, _userDataResetBusy;
+
+    internal bool IsUserDataResetStarted => _userDataResetStarted;
+
+    internal void ConfirmUserDataReset()
+    {
+        if (_resetUserData is null || _isClosing || _isClosed || _closeCoordinator.IsSessionEnding ||
+            _closeCoordinator.IsChoiceQueued || IsSystemModalOpen) return;
+        _resetDialog.PrepareOpen();
+        ShowSystemModal(_resetDialog, onCloseRequested: CancelUserDataReset);
+        _resetDialog.FocusInitial();
+    }
+
+    internal void CancelUserDataReset()
+    {
+        if (_userDataResetStarted || !_resetDialog.IsOpen || _isClosing || _closeCoordinator.IsSessionEnding) return;
+        DismissSystemModal(_resetDialog, restoreFocus: true);
+    }
+
+    private void OnUserDataResetConfirmed() => _ = ConfirmUserDataResetAsync();
+
+    private async Task ConfirmUserDataResetAsync()
+    {
+        if (_resetUserData is null || _userDataResetBusy || _isClosed || _closeCoordinator.IsSessionEnding || !_resetDialog.IsOpen) return;
+        _userDataResetBusy = _userDataResetStarted = true;
+        _isClosing = true;
+        _state.IsInteractive = false;
+        _modules.RetryPlan = null;
+        RetireHeaderPresentation();
+        SetStatus();
+        _modules.CancelActive();
+        _modules.CancelPageActivation();
+        _modules.CancelAllRequests();
+        _resetDialog.SetBusy("正在清除…");
+        try
+        {
+            await _resetUserData();
+            ShowUserDataResetFailure("清除尚未完成，请重试");
+        }
+        catch (Exception error)
+        {
+            DebugLog.Warn(DebugCategories.Lifecycle, "shell.reset", "user_data_reset.failed", error: error);
+            ShowUserDataResetFailure("清除未完成，请重试");
+        }
+        finally { _userDataResetBusy = false; }
+    }
+
+    internal void OnUserDataResetExit()
+    {
+        if (!_userDataResetStarted || _userDataResetBusy || _isClosed || _closeCoordinator.IsSessionEnding || !_resetDialog.IsOpen) return;
+        _userDataResetStarted = false;
+        _ = _closeCoordinator.EnsureShutdownAsync();
+        _ = _closeCoordinator.RequestFinalCloseAsync();
+    }
+
+    private void ShowUserDataResetFailure(string message)
+    {
+        if (_isClosed || _closeCoordinator.IsSessionEnding) return;
+        _resetDialog.ShowFailure(message);
+    }
+}
+
+internal sealed class ShellState : INotifyPropertyChanged
+{
+    private bool busy, interactive = true, back, forward;
+    public event PropertyChangedEventHandler? PropertyChanged;
+    public bool IsBusy { get => busy; set => Set(ref busy, value); }
+    public bool IsInteractive { get => interactive; set => Set(ref interactive, value); }
+    public bool CanGoBack { get => back; set => Set(ref back, value); }
+    public bool CanGoForward { get => forward; set => Set(ref forward, value); }
+    private void Set(ref bool field, bool value, [System.Runtime.CompilerServices.CallerMemberName] string? name = null)
+    {
+        if (field == value) return;
+        field = value; PropertyChanged?.Invoke(this, new(name));
     }
 }

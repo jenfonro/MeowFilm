@@ -46,25 +46,25 @@
   </Grid.Resources>
   <Grid x:Name="PresentationSurface" SizeChanged="OnPresentationSizeChanged">
    <Border x:Name="ApplicationBackground" Background="{ThemeResource MeowFilm.Brush.AppBackground}" IsHitTestVisible="False"/>
-   <Grid x:Name="RootLayout" TabFocusNavigation="Cycle">
+   <Grid x:Name="RootLayout" x:FieldModifier="internal" TabFocusNavigation="Cycle">
     <Grid.RowDefinitions><RowDefinition Height="64"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
     <Grid.ColumnDefinitions><ColumnDefinition Width="216"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-    <Border x:Name="SidebarBackground" Grid.RowSpan="2" BorderBrush="{ThemeResource MeowFilm.Brush.SidebarBorder}" BorderThickness="0,0,1,0" IsHitTestVisible="False">
+    <Border x:Name="SidebarBackground" x:FieldModifier="internal" Grid.RowSpan="2" BorderBrush="{ThemeResource MeowFilm.Brush.SidebarBorder}" BorderThickness="0,0,1,0" IsHitTestVisible="False">
      <Grid><local:SidebarBackdrop x:Name="SidebarMaterial" Source="{x:Bind ApplicationBackground}"/><Border x:Name="SidebarTint" Background="#66FFFFFF"/></Grid>
     </Border>
-    <Border x:Name="SidebarEdge" Grid.Column="1" Grid.RowSpan="2" Width="30" HorizontalAlignment="Left" IsHitTestVisible="False">
+    <Border x:Name="SidebarEdge" x:FieldModifier="internal" Grid.Column="1" Grid.RowSpan="2" Width="30" HorizontalAlignment="Left" IsHitTestVisible="False">
      <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,0"><GradientStop Color="#12395467" Offset="0"/><GradientStop Color="#00395467" Offset="1"/></LinearGradientBrush></Border.Background>
     </Border>
     <Grid x:Name="CaptionDragRegion" Grid.ColumnSpan="2" Height="64" Background="Transparent" AutomationProperties.AccessibilityView="Raw"/>
-    <StackPanel x:Name="Brand" Orientation="Horizontal" VerticalAlignment="Center" Margin="24,0,16,0" IsHitTestVisible="False">
+    <StackPanel x:Name="Brand" x:FieldModifier="internal" Orientation="Horizontal" VerticalAlignment="Center" Margin="24,0,16,0" IsHitTestVisible="False">
      <Border Width="29" Height="29" CornerRadius="15" Margin="0,0,10,0" Background="{ThemeResource MeowFilm.Brush.Accent}">
       <TextBlock Text="m" FontSize="21" Foreground="{ThemeResource MeowFilm.Brush.OnAccent}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
      </Border>
      <TextBlock Text="meowfilm" Style="{StaticResource MeowFilm.Title}" VerticalAlignment="Center"/>
     </StackPanel>
-    <ScrollViewer x:Name="SidebarScroll" Grid.Row="1" Margin="16,22,8,16" IsTabStop="False" IsEnabled="{x:Bind State.IsInteractive,Mode=OneWay}" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+    <ScrollViewer x:Name="SidebarScroll" x:FieldModifier="internal" Grid.Row="1" Margin="16,22,8,16" IsTabStop="False" IsEnabled="{x:Bind State.IsInteractive,Mode=OneWay}" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
      <StackPanel Margin="0,0,8,0">
-      <ListView x:Name="ModuleNavigationList" Style="{StaticResource MeowFilm.NavigationList}" ItemContainerStyle="{StaticResource ShellNavigationItem}" ScrollViewer.VerticalScrollBarVisibility="Disabled" ContainerContentChanging="OnNavigationContainerContentChanging" SelectionChanged="OnModuleSelectionChanged" AutomationProperties.Name="媒体类型">
+      <ListView x:Name="ModuleNavigationList" x:FieldModifier="internal" Style="{StaticResource MeowFilm.NavigationList}" ItemContainerStyle="{StaticResource ShellNavigationItem}" ScrollViewer.VerticalScrollBarVisibility="Disabled" ContainerContentChanging="OnNavigationContainerContentChanging" SelectionChanged="OnModuleSelectionChanged" AutomationProperties.Name="媒体类型">
        <ListView.ItemsPanel><ItemsPanelTemplate><StackPanel/></ItemsPanelTemplate></ListView.ItemsPanel>
        <ListView.ItemTemplate><DataTemplate x:DataType="local:ModuleSession"><Grid ColumnSpacing="12">
         <Grid.ColumnDefinitions><ColumnDefinition Width="18"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
@@ -72,7 +72,7 @@
         <TextBlock Grid.Column="1" Text="{x:Bind ModuleTitle}" VerticalAlignment="Center"/>
        </Grid></DataTemplate></ListView.ItemTemplate>
       </ListView>
-      <ListView x:Name="PublicNavigationList" Style="{StaticResource MeowFilm.NavigationList}" ItemContainerStyle="{StaticResource ShellNavigationItem}" ScrollViewer.VerticalScrollBarVisibility="Disabled" ContainerContentChanging="OnNavigationContainerContentChanging" SelectionChanged="OnPublicPageSelectionChanged" AutomationProperties.Name="公共页面">
+      <ListView x:Name="PublicNavigationList" x:FieldModifier="internal" Style="{StaticResource MeowFilm.NavigationList}" ItemContainerStyle="{StaticResource ShellNavigationItem}" ScrollViewer.VerticalScrollBarVisibility="Disabled" ContainerContentChanging="OnNavigationContainerContentChanging" SelectionChanged="OnPublicPageSelectionChanged" AutomationProperties.Name="公共页面">
        <ListView.ItemsPanel><ItemsPanelTemplate><StackPanel/></ItemsPanelTemplate></ListView.ItemsPanel>
        <ListView.ItemTemplate><DataTemplate x:DataType="local:IDesktopPage"><Grid ColumnSpacing="12">
         <Grid.ColumnDefinitions><ColumnDefinition Width="18"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
@@ -81,22 +81,22 @@
        </Grid></DataTemplate></ListView.ItemTemplate>
       </ListView>
       <Border Height="1" Background="{ThemeResource MeowFilm.Brush.Border}" Margin="14,22,14,16"/>
-      <ListView x:Name="NavigationList" Style="{StaticResource MeowFilm.NavigationList}" ItemContainerStyle="{StaticResource ShellNavigationItem}" ItemTemplate="{StaticResource ShellNavigationTemplate}" ScrollViewer.VerticalScrollBarVisibility="Disabled" ContainerContentChanging="OnNavigationContainerContentChanging" SelectionChanged="OnNavigationSelectionChanged" AutomationProperties.Name="内容导航">
+      <ListView x:Name="NavigationList" x:FieldModifier="internal" Style="{StaticResource MeowFilm.NavigationList}" ItemContainerStyle="{StaticResource ShellNavigationItem}" ItemTemplate="{StaticResource ShellNavigationTemplate}" ScrollViewer.VerticalScrollBarVisibility="Disabled" ContainerContentChanging="OnNavigationContainerContentChanging" SelectionChanged="OnNavigationSelectionChanged" AutomationProperties.Name="内容导航">
        <ListView.ItemsPanel><ItemsPanelTemplate><StackPanel/></ItemsPanelTemplate></ListView.ItemsPanel>
       </ListView>
-      <ListView x:Name="CollectionNavigationList" Margin="0,20,0,0" Style="{StaticResource MeowFilm.NavigationList}" ItemContainerStyle="{StaticResource ShellNavigationItem}" ItemTemplate="{StaticResource ShellNavigationTemplate}" ScrollViewer.VerticalScrollBarVisibility="Disabled" ContainerContentChanging="OnNavigationContainerContentChanging" SelectionChanged="OnNavigationSelectionChanged" AutomationProperties.Name="我的">
+      <ListView x:Name="CollectionNavigationList" x:FieldModifier="internal" Margin="0,20,0,0" Style="{StaticResource MeowFilm.NavigationList}" ItemContainerStyle="{StaticResource ShellNavigationItem}" ItemTemplate="{StaticResource ShellNavigationTemplate}" ScrollViewer.VerticalScrollBarVisibility="Disabled" ContainerContentChanging="OnNavigationContainerContentChanging" SelectionChanged="OnNavigationSelectionChanged" AutomationProperties.Name="我的">
        <ListView.GroupStyle><GroupStyle HeaderContainerStyle="{StaticResource MeowFilm.GroupHeaderItem}">
         <GroupStyle.HeaderTemplate><DataTemplate>
          <local:ShellNavigationGroupHeader/>
         </DataTemplate></GroupStyle.HeaderTemplate>
        </GroupStyle></ListView.GroupStyle>
       </ListView>
-      <ContentControl x:Name="SidebarContributionHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Top" IsTabStop="False"/>
+      <ContentControl x:Name="SidebarContributionHost" x:FieldModifier="internal" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Top" IsTabStop="False"/>
      </StackPanel>
     </ScrollViewer>
-    <Grid x:Name="HeaderChrome" Grid.Column="1" Margin="34,0,136,0" VerticalAlignment="Top" Height="64">
+    <Grid x:Name="HeaderChrome" x:FieldModifier="internal" Grid.Column="1" Margin="34,0,136,0" VerticalAlignment="Top" Height="64">
      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-     <local:DesktopPageHeader x:Name="PageHeaderHost" IsEnabled="{x:Bind State.IsInteractive,Mode=OneWay}">
+     <local:DesktopPageHeader x:Name="PageHeaderHost" x:FieldModifier="internal" IsEnabled="{x:Bind State.IsInteractive,Mode=OneWay}">
       <local:DesktopPageHeader.Navigation>
        <Grid x:Name="SearchChrome" VerticalAlignment="Center" HorizontalAlignment="Left" ColumnSpacing="12">
         <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -105,9 +105,9 @@
        </Grid>
       </local:DesktopPageHeader.Navigation>
       <local:DesktopPageHeader.Center>
-       <Grid x:Name="SearchInput" MaxWidth="430" Height="34" VerticalAlignment="Center">
-        <TextBox x:Name="SearchBox" MinWidth="0" Height="34" MinHeight="34" Padding="36,0,12,0" FontSize="12" Style="{StaticResource MeowFilm.TextBox}" TextChanged="OnSearchTextChanged" KeyDown="OnSearchKeyDown" TextCompositionStarted="OnSearchCompositionStarted" TextCompositionEnded="OnSearchCompositionEnded" AutomationProperties.Name="搜索" AutomationProperties.AcceleratorKey="Ctrl+K"/>
-        <local:ShellSearchScope x:Name="SearchTargetPicker" Width="92" Height="28" MinHeight="0" Padding="0" Template="{StaticResource SearchScopeTemplate}" Foreground="{ThemeResource MeowFilm.Brush.Text}" FontSize="12" Margin="1,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Center" Visibility="Collapsed" Background="Transparent" BorderThickness="0" AutomationProperties.Name="搜索目标"/>
+       <Grid x:Name="SearchInput" x:FieldModifier="internal" MaxWidth="430" Height="34" VerticalAlignment="Center">
+        <TextBox x:Name="SearchBox" x:FieldModifier="internal" MinWidth="0" Height="34" MinHeight="34" Padding="36,0,12,0" FontSize="12" Style="{StaticResource MeowFilm.TextBox}" TextChanged="OnSearchTextChanged" KeyDown="OnSearchKeyDown" TextCompositionStarted="OnSearchCompositionStarted" TextCompositionEnded="OnSearchCompositionEnded" AutomationProperties.Name="搜索" AutomationProperties.AcceleratorKey="Ctrl+K"/>
+        <local:ShellSearchScope x:Name="SearchTargetPicker" x:FieldModifier="internal" Width="92" Height="28" MinHeight="0" Padding="0" Template="{StaticResource SearchScopeTemplate}" Foreground="{ThemeResource MeowFilm.Brush.Text}" FontSize="12" Margin="1,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Center" Visibility="Collapsed" Background="Transparent" BorderThickness="0" AutomationProperties.Name="搜索目标"/>
         <FontIcon Glyph="&#xE721;" FontSize="14" Width="28" Margin="1,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Center" Foreground="{ThemeResource MeowFilm.Brush.Muted}" IsHitTestVisible="False"/>
         <Border x:Name="SearchDivider" Width="1" Height="16" Background="{ThemeResource MeowFilm.Brush.Border}" Margin="94,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Center" Visibility="Collapsed"/>
        </Grid>
@@ -117,13 +117,13 @@
       <Button x:Name="SettingsButton" Style="{StaticResource MeowFilm.CaptionButton}" FontSize="17" Content="&#xE713;" IsEnabled="{x:Bind State.IsInteractive,Mode=OneWay}" Click="OnSettingsClick" AutomationProperties.Name="设置"/>
      </StackPanel>
     </Grid>
-    <Grid x:Name="ContentRegion" Grid.Row="1" Grid.Column="1"><ContentControl IsTabStop="False" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsEnabled="{x:Bind State.IsInteractive,Mode=OneWay}"><Grid x:Name="ContentDeck"/></ContentControl></Grid>
+    <Grid x:Name="ContentRegion" Grid.Row="1" Grid.Column="1"><ContentControl IsTabStop="False" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsEnabled="{x:Bind State.IsInteractive,Mode=OneWay}"><Grid x:Name="ContentDeck" x:FieldModifier="internal"/></ContentControl></Grid>
     <Grid x:Name="PlayerDetailSurface" Grid.RowSpan="3" Grid.ColumnSpan="2" Canvas.ZIndex="20" Background="Transparent" IsHitTestVisible="True" Visibility="Collapsed" RequestedTheme="Dark" TabFocusNavigation="Cycle">
      <Grid>
       <Grid.RenderTransform><TranslateTransform x:Name="PlayerDetailTransform"/></Grid.RenderTransform>
       <ContentControl x:Name="PlayerDetailHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsTabStop="False"/>
       <Grid x:Name="PlayerDetailChrome">
-       <Button x:Name="PlayerDetailBackButton" HorizontalAlignment="Left" VerticalAlignment="Top" Style="{StaticResource MeowFilm.IconButton}" Width="40" Height="40" Margin="20,12,0,0" Foreground="#ECECEE" Click="OnBackClick" Content="&#xE70D;" AutomationProperties.Name="收起播放器"/>
+       <Button x:Name="PlayerDetailBackButton" x:FieldModifier="internal" HorizontalAlignment="Left" VerticalAlignment="Top" Style="{StaticResource MeowFilm.IconButton}" Width="40" Height="40" Margin="20,12,0,0" Foreground="#ECECEE" Click="OnBackClick" Content="&#xE70D;" AutomationProperties.Name="收起播放器"/>
       </Grid>
      </Grid>
     </Grid>
@@ -133,18 +133,18 @@
      <Border.Shadow><ThemeShadow/></Border.Shadow>
      <ContentControl x:Name="QueueHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsTabStop="False"/>
     </Border>
-    <StackPanel x:Name="WindowCaptionButtons" Grid.ColumnSpan="2" Canvas.ZIndex="45" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,14,0" Spacing="4" RequestedTheme="Light">
+    <StackPanel x:Name="WindowCaptionButtons" x:FieldModifier="internal" Grid.ColumnSpan="2" Canvas.ZIndex="45" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,14,0" Spacing="4" RequestedTheme="Light">
      <Button x:Name="MinimizeCaptionButton" Style="{StaticResource MeowFilm.WindowCaptionButton}" Content="&#xE921;" Click="OnMinimizeCaptionClick" AutomationProperties.Name="最小化"/>
      <Button x:Name="MaximizeCaptionButton" Style="{StaticResource MeowFilm.WindowCaptionButton}" Content="&#xE922;" Click="OnMaximizeCaptionClick" AutomationProperties.Name="最大化"/>
      <Button x:Name="CloseCaptionButton" Style="{StaticResource MeowFilm.WindowCaptionCloseButton}" Content="&#xE8BB;" Click="OnCloseCaptionClick" AutomationProperties.Name="关闭"/>
     </StackPanel>
-    <Border x:Name="PlayerFrame" Grid.Row="2" Grid.ColumnSpan="2" Visibility="Collapsed">
-     <ContentControl x:Name="PlayerHost" IsEnabled="{x:Bind State.IsInteractive,Mode=OneWay}" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsTabStop="False"/>
+    <Border x:Name="PlayerFrame" x:FieldModifier="internal" Grid.Row="2" Grid.ColumnSpan="2" Visibility="Collapsed">
+     <ContentControl x:Name="PlayerHost" x:FieldModifier="internal" IsEnabled="{x:Bind State.IsInteractive,Mode=OneWay}" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsTabStop="False"/>
     </Border>
    </Grid>
-   <local:DesktopModalHost x:Name="ModalHost" Style="{StaticResource MeowFilm.DialogHost}" Canvas.ZIndex="90"/>
+   <local:DesktopModalHost x:Name="ModalHost" x:FieldModifier="internal" Style="{StaticResource MeowFilm.DialogHost}" Canvas.ZIndex="90"/>
    <StackPanel x:Name="NotificationOverlay" Canvas.ZIndex="100" HorizontalAlignment="Center" VerticalAlignment="Top" MaxWidth="460" Margin="24,16,24,16">
-    <local:NoticeStack x:Name="Notices"/>
+    <local:NoticeStack x:Name="Notices" x:FieldModifier="internal"/>
    </StackPanel>
   </Grid>
  </Grid>

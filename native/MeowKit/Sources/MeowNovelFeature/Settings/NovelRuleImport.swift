@@ -26,18 +26,6 @@ struct NovelRuleImport {
     }
     static func status(_ rule: NovelRule, existing: NovelRule?) -> String {
         guard let existing else { return "新增" }
-        let unchanged = rule.name == existing.name &&
-            rule.group == existing.group &&
-            rule.pattern == existing.pattern &&
-            rule.isRegex == existing.isRegex &&
-            rule.replacement == existing.replacement &&
-            rule.scopeTitle == existing.scopeTitle &&
-            rule.scopeContent == existing.scopeContent &&
-            rule.scope == existing.scope &&
-            rule.excludeScope == existing.excludeScope &&
-            rule.timeoutMillisecond == existing.timeoutMillisecond &&
-            rule.isEnabled == existing.isEnabled &&
-            rule.order == existing.order
-        return unchanged ? "已有" : "更新"
+        return rule == existing ? "已有" : "更新"
     }
 }

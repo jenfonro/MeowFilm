@@ -2,6 +2,43 @@
 import UIKit
 import MeowDebug
 
+@MainActor
+public protocol DebugManagementPageConfigurable: DebugPageInspectable, DebugPageActionable where Self: ManagementPageViewController {
+    var debugSettingsSpec: DebugSettingsPageSpec { get }
+    var debugIsBusy: Bool { get }
+    var debugErrorText: String? { get }
+    func debugSettingsPayload(maxItems: Int) -> [String: DebugJSONValue]
+    func debugHandleExtraAction(_ request: DebugActionRequest) async throws -> DebugJSONValue?
+}
+
+public extension DebugManagementPageConfigurable {
+    var debugIsBusy: Bool { false }
+    var debugErrorText: String? { nil }
+    func debugSettingsPayload(maxItems: Int) -> [String: DebugJSONValue] {
+        ["domain": .optional(debugSettingsSpec.domain), "section": .optional(debugSettingsSpec.section)]
+    }
+    func debugHandleExtraAction(_ request: DebugActionRequest) async throws -> DebugJSONValue? { nil }
+
+    var debugPageStatus: DebugPageStatus {
+        let spec = debugSettingsSpec
+        return DebugPageStatus(target: spec.target, moduleId: spec.moduleId, route: spec.route,
+                               title: pageTitle?.isEmpty == false ? pageTitle! : spec.fallbackTitle,
+                               isBusy: debugIsBusy, isError: debugErrorText != nil, errorText: debugErrorText,
+                               settingsDomain: spec.domain, settingsSection: spec.section)
+    }
+
+    func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
+        DebugContentSnapshot(target: debugSettingsSpec.target, kind: "settings", loading: debugIsBusy, error: debugErrorText,
+                             rows: debugManagementRows(maxItems: maxItems), settings: .object(debugSettingsPayload(maxItems: maxItems)))
+    }
+
+    func debugPerformAction(_ request: DebugActionRequest) async throws -> DebugJSONValue {
+        if let result = try await debugHandleExtraAction(request) { return result }
+        if request.action == "list.item.invoke" { return try debugInvokeManagementRow(params: request.params) }
+        throw DebugAPIError.invalidArgument("Unsupported action '\(request.action)' on \(type(of: self))")
+    }
+}
+
 /// Shared base controller owning `ManagementListView` layout, theme propagation, and `--debug` row projection.
 @MainActor
 open class ManagementPageViewController: PageViewController {

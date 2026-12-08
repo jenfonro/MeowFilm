@@ -61,7 +61,6 @@ struct PlaybackStateMachine {
     private(set) var activeSeek: Seek?
     private var interruptedGeneration: UUID?
     private var events: [PlaybackEvent] = []
-    private var seekResults: [PlaybackSeekResult] = []
     private var lastReportedTransport: Transport?
     private var lastProgress: (position: TimeInterval, duration: TimeInterval?)?
     private var hasEndedNaturally = false
@@ -80,11 +79,7 @@ struct PlaybackStateMachine {
         return result
     }
 
-    mutating func takeSeekResults() -> [PlaybackSeekResult] {
-        let result = seekResults
-        seekResults.removeAll(keepingCapacity: true)
-        return result
-    }
+
 
     var isPlayable: Bool {
         generation != nil && snapshot.phase != .failed && snapshot.phase != .idle
@@ -127,7 +122,7 @@ struct PlaybackStateMachine {
     }
 
     private mutating func beginIdentity(resourceID: String, title: String, owner: String, autoplay: Bool) -> UUID {
-        finishOutstandingSeek(.replaced)
+        clearOutstandingSeek()
         record(.replaced)
         let token = UUID()
         attempt = PlayAttempt(id: token, owner: owner, resourceID: resourceID)
@@ -136,15 +131,9 @@ struct PlaybackStateMachine {
         self.title = title
         error = nil
         wantsPlayback = autoplay
-        isReady = false
-        supportsSeeking = true
-        hasEndedNaturally = false
-        acceptedRate = 1
-        lastReportedTransport = nil
-        lastProgress = nil
-        pendingSeek = nil
-        activeSeek = nil
-        requestsAudioAdmission = false
+        isReady = false; supportsSeeking = true; hasEndedNaturally = false
+        acceptedRate = 1; lastReportedTransport = nil; lastProgress = nil
+        pendingSeek = nil; activeSeek = nil; requestsAudioAdmission = false
         // An interruption applies to the audio session, not just the old item.
         // Keep it active across a switch, but never transfer automatic-resume
         // permission from the old resource to the new one.
@@ -187,9 +176,7 @@ struct PlaybackStateMachine {
 
     mutating func pause() {
         guard isPlayable else { return }
-        wantsPlayback = false
-        requestsAudioAdmission = false
-        interruptedGeneration = nil
+        wantsPlayback = false; requestsAudioAdmission = false; interruptedGeneration = nil
         lastReportedTransport = .paused
         if snapshot.phase != .ended, snapshot.phase != .paused {
             snapshot.phase = .paused
@@ -203,7 +190,7 @@ struct PlaybackStateMachine {
         let needsTransition = !wantsPlayback || snapshot.phase == .ended
         if snapshot.phase == .ended {
             guard supportsSeeking, snapshot.duration != nil else { return false }
-            finishOutstandingSeek(.superseded)
+            clearOutstandingSeek()
             hasEndedNaturally = false
             pendingSeek = Seek(generation: token, id: UUID(), position: 0)
             activeSeek = nil
@@ -224,9 +211,7 @@ struct PlaybackStateMachine {
     mutating func audioSessionActivated(generation token: UUID) {
         guard accepts(token), wantsPlayback else { return }
         if requestsAudioAdmission {
-            requestsAudioAdmission = false
-            isInterrupted = false
-            interruptedGeneration = nil
+            requestsAudioAdmission = false; isInterrupted = false; interruptedGeneration = nil
             updatePendingPhase()
         }
     }
@@ -245,7 +230,7 @@ struct PlaybackStateMachine {
         guard isPlayable, (!isReady || supportsSeeking), let token = generation, position.isFinite, position >= 0 else { return false }
         let wasPlaying = snapshot.phase == .playing
         // Invalidates the preceding seek before the adapter cancels it.
-        finishOutstandingSeek(.superseded)
+        clearOutstandingSeek()
         pendingSeek = Seek(generation: token, id: UUID(), position: position)
         activeSeek = nil
         if snapshot.phase == .ended {
@@ -260,7 +245,7 @@ struct PlaybackStateMachine {
     @discardableResult
     mutating func cancelSeek() -> Bool {
         guard isPlayable, outstandingSeek != nil else { return false }
-        finishOutstandingSeek(.cancelled)
+        clearOutstandingSeek()
         // Cancelling a resume-position seek must not start from an unconfirmed
         // position. Cancellation is not terminal failure, but pauses playback.
         pause()
@@ -295,7 +280,7 @@ struct PlaybackStateMachine {
             fail(NativePlaybackError.seekFailed, generation: seek.generation)
             return
         }
-        finishOutstandingSeek(.completed, actualPosition: actualPosition)
+        clearOutstandingSeek()
         self.position = boundedPosition(actualPosition)
         if let duration = snapshot.duration, self.position >= duration {
             end(generation: seek.generation, naturally: true)
@@ -305,9 +290,9 @@ struct PlaybackStateMachine {
         recordProgress(discontinuity: true)
     }
 
-    mutating func failSeek(_ seek: Seek, outcome: PlaybackSeekResult.Outcome = .failed) {
+    mutating func failSeek(_ seek: Seek) {
         guard acceptsSeek(seek) else { return }
-        finishOutstandingSeek(outcome)
+        clearOutstandingSeek()
         updatePendingPhase()
         recordProgress(force: true, discontinuity: true)
     }
@@ -383,11 +368,9 @@ struct PlaybackStateMachine {
         guard isInterrupted else { return }
         let mayResume = wantsPlayback &&
             (requestsAudioAdmission || shouldResume && interruptedGeneration == generation)
-        isInterrupted = false
-        interruptedGeneration = nil
+        isInterrupted = false; interruptedGeneration = nil
         if (error as? NativePlaybackError) == .audioSessionUnavailable {
-            error = nil
-            snapshot.error = nil
+            error = nil; snapshot.error = nil
         }
         if isPlayable {
             wantsPlayback = mayResume
@@ -396,9 +379,7 @@ struct PlaybackStateMachine {
     }
 
     mutating func mediaServicesReset() {
-        requestsAudioAdmission = false
-        isInterrupted = false
-        interruptedGeneration = nil
+        requestsAudioAdmission = false; isInterrupted = false; interruptedGeneration = nil
         if let token = generation, isPlayable {
             fail(NativePlaybackError.mediaServicesReset, generation: token)
         }
@@ -407,9 +388,7 @@ struct PlaybackStateMachine {
     @discardableResult
     mutating func end(generation token: UUID, naturally: Bool = true) -> Bool {
         guard accepts(token), outstandingSeek == nil, snapshot.phase != .ended else { return false }
-        wantsPlayback = false
-        requestsAudioAdmission = false
-        interruptedGeneration = nil
+        wantsPlayback = false; requestsAudioAdmission = false; interruptedGeneration = nil
         lastReportedTransport = .paused
         snapshot.phase = .ended
         if naturally, !hasEndedNaturally {
@@ -426,43 +405,30 @@ struct PlaybackStateMachine {
 
     mutating func fail(_ failure: Error, generation token: UUID) {
         guard generation == token, snapshot.phase != .idle, snapshot.phase != .failed else { return }
-        finishOutstandingSeek((failure as? NativePlaybackError) == .seekTimedOut ? .timedOut : .failed)
+        clearOutstandingSeek()
         error = failure
         snapshot.error = failure.localizedDescription
         snapshot.phase = .failed
-        wantsPlayback = false
-        requestsAudioAdmission = false
-        isReady = false
-        pendingSeek = nil
-        activeSeek = nil
-        interruptedGeneration = nil
+        wantsPlayback = false; requestsAudioAdmission = false; isReady = false
+        pendingSeek = nil; activeSeek = nil; interruptedGeneration = nil
         // Terminal failure ends the system notification scope. Do not retain
         // an interruption whose eventual end can no longer be observed.
-        isInterrupted = false
-        lastReportedTransport = nil
+        isInterrupted = false; lastReportedTransport = nil
         record(.failed)
     }
 
     @discardableResult
     mutating func stop(owner: String? = nil) -> Bool {
         guard owner == nil || owner == snapshot.owner else { return false }
-        finishOutstandingSeek(.stopped)
+        clearOutstandingSeek()
         record(.stopped)
         attempt = nil
         snapshot = PlaybackSnapshot()
         title = ""
-        error = nil
-        wantsPlayback = false
-        requestsAudioAdmission = false
-        isReady = false
-        pendingSeek = nil
-        activeSeek = nil
-        interruptedGeneration = nil
-        isInterrupted = false
-        lastReportedTransport = nil
-        lastProgress = nil
-        hasEndedNaturally = false
-        acceptedRate = 1
+        error = nil; wantsPlayback = false; requestsAudioAdmission = false
+        isReady = false; pendingSeek = nil; activeSeek = nil
+        interruptedGeneration = nil; isInterrupted = false; lastReportedTransport = nil
+        lastProgress = nil; hasEndedNaturally = false; acceptedRate = 1
         return true
     }
 
@@ -473,16 +439,8 @@ struct PlaybackStateMachine {
                                     rate: acceptedRate, discontinuity: discontinuity))
     }
 
-    private mutating func finishOutstandingSeek(
-        _ outcome: PlaybackSeekResult.Outcome, actualPosition: TimeInterval? = nil
-    ) {
-        guard let seek = outstandingSeek, let attempt, seek.generation == attempt.id else { return }
-        // Clear identities before any cancellation or client delivery can run.
-        pendingSeek = nil
-        activeSeek = nil
-        seekResults.append(PlaybackSeekResult(
-            attempt: attempt, operationID: seek.id, outcome: outcome, actualPosition: actualPosition
-        ))
+    private mutating func clearOutstandingSeek() {
+        pendingSeek = nil; activeSeek = nil
     }
 
     private mutating func recordProgress(force: Bool = false, discontinuity: Bool = false) {

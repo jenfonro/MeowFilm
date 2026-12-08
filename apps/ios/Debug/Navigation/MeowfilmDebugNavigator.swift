@@ -1,3 +1,4 @@
+#if os(iOS)
 import UIKit
 import MeowContracts
 import MeowDebug
@@ -10,30 +11,19 @@ import MeowFilmFeature
 import MeowNovelFeature
 
 @MainActor
-final class MeowfilmDebugNavigator {
-    let runtime: DebugRuntime
-    weak var appDelegate: MeowfilmAppDelegate?
-    weak var window: UIWindow?
-    weak var coordinator: MeowfilmCoordinator?
-
-    init(runtime: DebugRuntime, appDelegate: MeowfilmAppDelegate) {
-        self.runtime = runtime
-        self.appDelegate = appDelegate
-    }
-
-    func attach(window: UIWindow?, coordinator: MeowfilmCoordinator?) {
-        self.window = window
-        self.coordinator = coordinator
-    }
-
+extension MeowfilmDebugHost {
     func drainForQuit() async -> (lastError: String?, state: DebugJSONValue) {
         await dismissAllModalsAndSidebar()
         let lastError = await appDelegate?.drainForDebugQuit()
-        return (lastError, uiState())
+        return (lastError, debugUIState())
     }
 
     var assembly: MeowfilmAssembly? { appDelegate?.assembly }
     var isWindowReady: Bool { window != nil && coordinator != nil }
+
+    func debugNavForward() throws -> DebugJSONValue {
+        throw DebugAPIError.unsupported("iOS does not support forward navigation history")
+    }
 
     // MARK: - Active Page Resolution
 
@@ -104,12 +94,8 @@ final class MeowfilmDebugNavigator {
         }
         let typeName = String(describing: type(of: vc))
         let busy = (vc as? MeowfilmLaunchViewController)?.isLoading == true
-        return DebugPageStatus(
-            target: busy ? "startup" : "unknown",
-            moduleId: "app",
-            route: typeName,
-            title: vc.title ?? (vc as? PageViewController)?.pageTitle ?? typeName,
-            isBusy: busy
+        return DebugPageStatus( target: busy ? "startup" : "unknown", moduleId: "app", route: typeName,
+            title: vc.title ?? (vc as? PageViewController)?.pageTitle ?? typeName, isBusy: busy
         )
     }
 
@@ -118,14 +104,16 @@ final class MeowfilmDebugNavigator {
         coordinator.root.dismissSidebarImmediately()
         coordinator.surface?.collapse()
         guard coordinator.root.presentedViewController != nil else { return }
+        await dismissImmediate(coordinator.root)
+    }
+
+    func dismissImmediate(_ controller: UIViewController) async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            coordinator.root.dismiss(animated: false) {
-                continuation.resume()
-            }
+            controller.dismiss(animated: false) { continuation.resume() }
         }
     }
 
-    func presentModal(_ vc: UIViewController, from presenter: UIViewController) async {
+    func presentImmediate(_ vc: UIViewController, from presenter: UIViewController) async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             presenter.present(vc, animated: false) {
                 continuation.resume()
@@ -149,7 +137,7 @@ final class MeowfilmDebugNavigator {
 
     // MARK: - Navigation (nav/open, nav/back, nav/refresh)
 
-    func navOpen(_ body: [String: DebugJSONValue]) async throws -> DebugJSONValue {
+    func debugNavOpen(_ body: [String: DebugJSONValue]) async throws -> DebugJSONValue {
         guard let target = body["target"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
               !target.isEmpty else {
             throw DebugAPIError.invalidArgument("Missing required string field 'target'")
@@ -158,8 +146,7 @@ final class MeowfilmDebugNavigator {
         let waitIdle = body["waitIdle"]?.boolValue ?? false
         let timeoutMs = body["timeoutMs"]?.intValue ?? 15000
 
-        DebugRuntime.log(.uiNav, sub: "debug.nav", event: "open.start", data: .object([
-            "target": .string(target),
+        DebugRuntime.log(.uiNav, sub: "debug.nav", event: "open.start", data: .object([ "target": .string(target),
             "params": .object(params)
         ]))
 
@@ -237,7 +224,7 @@ final class MeowfilmDebugNavigator {
             if params["picker"]?.boolValue == true {
                 await dismissAllModalsAndSidebar()
                 let page = coordinator.makeMusicFMSettingsViewController(model: music)
-                await presentModal(page, from: coordinator.presenter())
+                await presentImmediate(page, from: coordinator.presenter())
             } else if params["settings"]?.boolValue == true {
                 try await openSettings(domain: "music", section: "playback")
             } else {
@@ -283,8 +270,7 @@ final class MeowfilmDebugNavigator {
                 let page = coordinator.makeMusicCollectionViewController(model: music, collectionID: col.id)
                 coordinator.navigation.pushViewController(page, animated: false)
             } else if let platRaw = params["platform"]?.stringValue,
-                      let remoteId = params["remoteId"]?.stringValue,
-                      !remoteId.isEmpty {
+                      let remoteId = params["remoteId"]?.stringValue, !remoteId.isEmpty {
                 guard let platform = parseBrowsePlatform(platRaw) else {
                     throw DebugAPIError.invalidArgument("Unknown music platform: \(platRaw)")
                 }
@@ -386,7 +372,7 @@ final class MeowfilmDebugNavigator {
                 novelHome.discovery.selectSource(id: sourceId)
             }
             if novelHome.discovery.sections.isEmpty || novelHome.discovery.loading {
-                _ = try await uiWait(["condition": .string("idle"), "timeoutMs": .int(timeoutMs)])
+                _ = try await debugUIWait(["condition": .string("idle"), "timeoutMs": .int(timeoutMs)])
             }
             let category = params["category"]?.stringValue ?? params["sectionId"]?.stringValue
             let sectionIdx = params["sectionIndex"]?.intValue
@@ -434,8 +420,7 @@ final class MeowfilmDebugNavigator {
             await dismissAllModalsAndSidebar()
             let session = novel.makeReader(book: book)
             coordinator.navigation.pushViewController(
-                coordinator.makeNovelReaderViewController(session: session),
-                animated: false
+                coordinator.makeNovelReaderViewController(session: session), animated: false
             )
 
         // --- Search ---
@@ -478,35 +463,29 @@ final class MeowfilmDebugNavigator {
         }
 
         if waitIdle {
-            _ = try await uiWait(["condition": .string("idle"), "timeoutMs": .int(timeoutMs)])
+            _ = try await debugUIWait(["condition": .string("idle"), "timeoutMs": .int(timeoutMs)])
         }
 
-        let state = uiState()
-        DebugRuntime.log(.uiNav, sub: "debug.nav", event: "open.end", data: .object([
-            "target": .string(target),
-            "resolvedTarget": state["target"] ?? .null,
-            "route": state["route"] ?? .null
+        let state = debugUIState()
+        DebugRuntime.log(.uiNav, sub: "debug.nav", event: "open.end", data: .object([ "target": .string(target),
+            "resolvedTarget": state["target"] ?? .null, "route": state["route"] ?? .null
         ]))
         return state
     }
 
-    func navBack() async throws -> DebugJSONValue {
+    func debugNavBack() async throws -> DebugJSONValue {
         let coordinator = try requireCoordinator()
         if coordinator.root.isSidebarVisible {
             coordinator.root.dismissSidebarImmediately()
-            return uiState()
+            return debugUIState()
         }
         let modals = presentedModalChain()
         if let topModal = modals.last {
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                topModal.dismiss(animated: false) {
-                    continuation.resume()
-                }
-            }
+            await dismissImmediate(topModal)
             DebugRuntime.log(.uiNav, sub: "debug.nav", event: "back.dismiss_modal", data: .object([
                 "modal": .string(String(describing: type(of: topModal)))
             ]))
-            return uiState()
+            return debugUIState()
         }
         if coordinator.navigation.viewControllers.count > 1 {
             coordinator.navigation.popViewController(animated: false)
@@ -514,19 +493,19 @@ final class MeowfilmDebugNavigator {
                 "stackDepth": .int(coordinator.navigation.viewControllers.count)
             ]))
         }
-        return uiState()
+        return debugUIState()
     }
 
-    func navRefresh() async throws -> DebugJSONValue {
+    func debugNavRefresh() async throws -> DebugJSONValue {
         let active = activeBusinessController()
         if let refreshable = active as? any DebugPageRefreshable {
             refreshable.debugRefresh()
             DebugRuntime.log(.uiNav, sub: "debug.nav", event: "refresh", data: .object([
                 "page": .string(String(describing: type(of: refreshable)))
             ]))
-            return .object(["refreshed": .bool(true), "state": uiState()])
+            return .object(["refreshed": .bool(true), "state": debugUIState()])
         }
-        return .object(["refreshed": .bool(false), "state": uiState()])
+        return .object(["refreshed": .bool(false), "state": debugUIState()])
     }
 
     // MARK: - Settings & Modal Helpers
@@ -538,7 +517,7 @@ final class MeowfilmDebugNavigator {
         let coordinator = try requireCoordinator()
         await dismissAllModalsAndSidebar()
         if coordinator.navigation.viewControllers.contains(where: { ($0 as? any FilmPlaybackPage)?.filmPlaybackModel != nil }) {
-            try? await assembly?.leaveFilm()
+            try await assembly?.leaveFilm()
         }
         var baseStack: [UIViewController] = []
         if let main = coordinator.main {
@@ -550,21 +529,16 @@ final class MeowfilmDebugNavigator {
         switch domain {
         case "general":
             baseStack.append(coordinator.makeGeneralSettingsViewController())
-            switch section {
-            case nil, "", "root", "sources":
-                coordinator.navigation.setViewControllers(baseStack, animated: false)
-            case "appearance":
-                let vc = coordinator.makeAppearanceSettingsViewController()
-                coordinator.navigation.setViewControllers(baseStack + [vc], animated: false)
-            case "cache":
-                let vc = coordinator.makeCacheManagementViewController()
-                coordinator.navigation.setViewControllers(baseStack + [vc], animated: false)
-            case "data":
-                let vc = coordinator.makeDataManagementViewController()
-                coordinator.navigation.setViewControllers(baseStack + [vc], animated: false)
-            default:
-                throw DebugAPIError.notFound("Unknown general settings section: \(section ?? "")")
+            let pages: [String: () -> UIViewController] = [
+                "appearance": { coordinator.makeAppearanceSettingsViewController() },
+                "cache": { coordinator.makeCacheManagementViewController() },
+                "data": { coordinator.makeDataManagementViewController() }
+            ]
+            if let section, !["", "root", "sources"].contains(section) {
+                guard let makePage = pages[section] else { throw DebugAPIError.notFound("Unknown general settings section: \(section)") }
+                baseStack.append(makePage())
             }
+            coordinator.navigation.setViewControllers(baseStack, animated: false)
 
         case "music":
             guard let model = coordinator.assembly.music, let resources = coordinator.assembly.resources else {
@@ -613,9 +587,7 @@ final class MeowfilmDebugNavigator {
         let coordinator = try requireCoordinator()
         if !expanded {
             if let player = coordinator.player {
-                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                    player.dismiss(animated: false) { continuation.resume() }
-                }
+                await dismissImmediate(player)
             }
             return
         }
@@ -638,9 +610,7 @@ final class MeowfilmDebugNavigator {
         let coordinator = try requireCoordinator()
         if !open {
             if let queueVC = presentedModalChain().compactMap({ $0 as? MusicQueueViewController }).last {
-                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                    queueVC.dismiss(animated: false) { continuation.resume() }
-                }
+                await dismissImmediate(queueVC)
             }
             return nil
         }
@@ -652,7 +622,8 @@ final class MeowfilmDebugNavigator {
         }
         await dismissAllModalsAndSidebar()
         let queueVC = coordinator.makeMusicQueueViewController(model: music)
-        await presentModal(queueVC, from: coordinator.presenter())
+        await presentImmediate(queueVC, from: coordinator.presenter())
         return queueVC
     }
 }
+#endif

@@ -135,7 +135,7 @@ internal sealed class HistoryDomainController : ICatalogBrowseController
             await ReloadNovelAsync(cancellationToken);
             return;
         }
-        var favorites = await film.FavoritesLibrary.ReadAsync(cancellationToken);
+        var favorites = await film.Library.ReadAsync(cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         FavoritesSection.PresentItems(favorites);
         FavoritesDataSection.PresentItems(favorites, more: false);
@@ -148,7 +148,7 @@ internal sealed class HistoryDomainController : ICatalogBrowseController
             await ReloadNovelAsync(cancellationToken);
             return;
         }
-        var (historyItems, nextCursor) = await film.ReadHistoryCardsAsync(FilmHistoryPageSize, null, cancellationToken);
+        var (historyItems, nextCursor) = await film.Library.ReadHistoryCardsAsync(FilmHistoryPageSize, null, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         filmHistoryCursor = nextCursor;
         HistorySection.PresentItems(historyItems);
@@ -159,8 +159,8 @@ internal sealed class HistoryDomainController : ICatalogBrowseController
     {
         FavoritesSection.Begin();
         HistorySection.Begin();
-        var favoritesTask = film.FavoritesLibrary.ReadAsync(cancellationToken);
-        var historyTask = film.ReadHistoryCardsAsync(FilmHistoryPageSize, null, cancellationToken);
+        var favoritesTask = film.Library.ReadAsync(cancellationToken);
+        var historyTask = film.Library.ReadHistoryCardsAsync(FilmHistoryPageSize, null, cancellationToken);
 
         try
         {
@@ -284,7 +284,7 @@ internal sealed class HistoryDomainController : ICatalogBrowseController
         HistoryDataSection.Begin(replace: false);
         try
         {
-            var (items, nextCursor) = await film.ReadHistoryCardsAsync(FilmHistoryPageSize, cursor, CancellationToken.None);
+            var (items, nextCursor) = await film.Library.ReadHistoryCardsAsync(FilmHistoryPageSize, cursor, CancellationToken.None);
             filmHistoryCursor = nextCursor;
             HistoryDataSection.AppendPageItems(items, more: nextCursor is not null);
         }
@@ -311,7 +311,7 @@ internal sealed class HistoryDomainController : ICatalogBrowseController
     {
         if (domain == "film")
         {
-            await film.ClearHistoryAsync(cancellationToken);
+            await film.Library.ClearHistoryAsync(cancellationToken);
             filmHistoryCursor = null;
             HistorySection.PresentItems([]);
             HistoryDataSection.PresentItems([], more: false);

@@ -39,7 +39,6 @@ public sealed class FilmPlayback : IAsyncDisposable
     private readonly SemaphoreSlim commands = new(1, 1);
     private readonly HashSet<Session> sessions = [];
     private readonly object sessionsGate = new();
-    private readonly object debugGate = new();
     private IFilmVideoTarget? target;
     private volatile bool disposed;
     private Session? current, pending;
@@ -52,7 +51,6 @@ public sealed class FilmPlayback : IAsyncDisposable
     private volatile IReadOnlyList<FilmMediaChapter> chapters = [];
     private volatile MpvDiagnostics? lastDiagnostics;
     private volatile FilmOutputObservation? output;
-    private object debugSnapshot = new { activeSessions = 0, hasOutput = false };
     private Task? disposal;
     private IDisposable? leaseRegistration;
 
@@ -60,13 +58,7 @@ public sealed class FilmPlayback : IAsyncDisposable
     {
         this.acquireOutput = acquireOutput;
         if (DebugLog.IsEnabled)
-        {
-            UpdateDebugSnapshot();
-            leaseRegistration = DebugLeaseRegistry.Register("film.mpv", () =>
-            {
-                lock (debugGate) return debugSnapshot;
-            });
-        }
+            leaseRegistration = DebugLeaseRegistry.Register("film.mpv", BuildDebugSnapshot);
     }
 
     public void AttachTarget(IFilmVideoTarget? videoTarget) => Volatile.Write(ref target, videoTarget);
@@ -121,25 +113,10 @@ public sealed class FilmPlayback : IAsyncDisposable
     public event EventHandler<FilmPlaybackFailedEventArgs>? Failed;
     public event EventHandler? Ended;
 
-    public Task PauseAsync() => Identity is { } id ? SetPausedAsync(id, true) : Task.CompletedTask;
-    public Task SetPausedAsync(bool value) => Identity is { } id ? SetPausedAsync(id, value) : Task.CompletedTask;
-
-    public Task SeekAsync(double seconds, CancellationToken cancellationToken = default) =>
-        Identity is { } id
-            ? SeekAsync(id, seconds, cancellationToken)
-            : Task.FromException(new PlaybackException(PlaybackError.CommandFailed));
-
     public Task StopAsync() => Task.Run(() => StopCoreAsync(null));
     public Task StopAsync(string expectedOccurrenceId) => Task.Run(() => StopCoreAsync(expectedOccurrenceId));
 
-    public Task StopForProcessExitAsync() => Task.Run(async () =>
-    {
-        pending?.Lifetime.Cancel();
-        if (pending is { } p) { if (p.Handle != 0) MpvNative.mpv_wakeup(p.Handle); p.Wakeup.Set(); }
-        current?.Lifetime.Cancel();
-        if (current is { } c) { if (c.Handle != 0) MpvNative.mpv_wakeup(c.Handle); c.Wakeup.Set(); }
-        await StopCoreAsync(null);
-    });
+    public Task StopForProcessExitAsync() => StopAsync();
 
     private async Task StopCoreAsync(string? expectedOccurrenceId)
     {
@@ -156,14 +133,14 @@ public sealed class FilmPlayback : IAsyncDisposable
             current = null;
             if (active is not null) await RetireAsync(active);
             ClearOutput();
-            UpdateDebugSnapshot();
+
         }
         finally { operations.Release(); }
     }
 
     public async Task SetPausedAsync(string expectedOccurrenceId, bool value)
     {
-        await RunCommandAsync(expectedOccurrenceId, handle => SetProperty(handle, "pause", value ? "yes" : "no"));
+        await RunCommandAsync(expectedOccurrenceId, active => { SetProperty(active.Handle, "pause", value ? "yes" : "no"); return true; });
         paused = value;
         StateChanged?.Invoke(this, EventArgs.Empty);
     }
@@ -335,7 +312,6 @@ public sealed class FilmPlayback : IAsyncDisposable
                         chapters = CaptureChapters(session);
                         output = CaptureOutput(session);
                         hasOutput = true;
-                        UpdateDebugSnapshot();
                         StateChanged?.Invoke(this, EventArgs.Empty);
                         ProgressChanged?.Invoke(this, EventArgs.Empty);
                     }
@@ -385,7 +361,6 @@ public sealed class FilmPlayback : IAsyncDisposable
                 if (ReferenceEquals(Volatile.Read(ref current), session))
                 {
                     output = CaptureOutput(session);
-                    UpdateDebugSnapshot();
                     StateChanged?.Invoke(this, EventArgs.Empty);
                 }
             }
@@ -558,106 +533,52 @@ public sealed class FilmPlayback : IAsyncDisposable
             return;
         if (property.Name == 0 || Marshal.PtrToStringUTF8(property.Name) is not { } name) return;
 
+        if (name is "time-pos" or "duration" or "demuxer-cache-time")
+        {
+            if (property.Format != MpvNative.FormatDouble || property.Data == 0) return;
+            if (name == "time-pos")
+                lock (session.SeekGate)
+                    if (session.Seek is not null) return;
+            double value = Marshal.PtrToStructure<double>(property.Data);
+            if (!double.IsFinite(value) || value < 0) return;
+            if (name == "time-pos")
+            {
+                Volatile.Write(ref position, value);
+                if (session.HasPresentedFrame) Volatile.Write(ref lastConfirmedPosition, value);
+            }
+            else if (name == "duration") Volatile.Write(ref duration, value);
+            else Volatile.Write(ref bufferedUntil, Math.Max(Volatile.Read(ref position), value));
+            ProgressChanged?.Invoke(this, EventArgs.Empty);
+            return;
+        }
         switch (name)
         {
-            case "time-pos":
-                if (property.Format == MpvNative.FormatDouble && property.Data != 0)
-                {
-                    bool seeking;
-                    lock (session.SeekGate) seeking = session.Seek is not null;
-                    if (seeking) return;
-                    double val = Marshal.PtrToStructure<double>(property.Data);
-                    if (double.IsFinite(val) && val >= 0)
-                    {
-                        Volatile.Write(ref position, val);
-                        if (session.HasPresentedFrame) Volatile.Write(ref lastConfirmedPosition, val);
-                        UpdateDebugSnapshot();
-                        ProgressChanged?.Invoke(this, EventArgs.Empty);
-                    }
-                }
+            case "pause" or "paused-for-cache" or "seekable":
+                if (property.Format != MpvNative.FormatFlag || property.Data == 0) return;
+                bool flag = Marshal.ReadInt32(property.Data) != 0;
+                if (name == "pause") paused = flag;
+                else if (name == "paused-for-cache") buffering = flag;
+                else canSeek = flag;
                 break;
-            case "duration":
-                if (property.Format == MpvNative.FormatDouble && property.Data != 0)
-                {
-                    double val = Marshal.PtrToStructure<double>(property.Data);
-                    if (double.IsFinite(val) && val >= 0)
-                    {
-                        Volatile.Write(ref duration, val);
-                        UpdateDebugSnapshot();
-                        ProgressChanged?.Invoke(this, EventArgs.Empty);
-                    }
-                }
+            case "video-params/w" or "video-params/h":
+                if (property.Format != MpvNative.FormatInt64 || property.Data == 0) return;
+                int size = (int)Math.Max(0, Marshal.ReadInt64(property.Data));
+                if (name == "video-params/w") Volatile.Write(ref videoWidth, size);
+                else Volatile.Write(ref videoHeight, size);
                 break;
-            case "demuxer-cache-time":
-                if (property.Format == MpvNative.FormatDouble && property.Data != 0)
-                {
-                    double val = Marshal.PtrToStructure<double>(property.Data);
-                    if (double.IsFinite(val) && val >= 0)
-                    {
-                        Volatile.Write(ref bufferedUntil, Math.Max(Volatile.Read(ref position), val));
-                        UpdateDebugSnapshot();
-                        ProgressChanged?.Invoke(this, EventArgs.Empty);
-                    }
-                }
-                break;
-            case "pause":
-                if (property.Format == MpvNative.FormatFlag && property.Data != 0)
-                {
-                    paused = Marshal.ReadInt32(property.Data) != 0;
-                    UpdateDebugSnapshot();
-                    StateChanged?.Invoke(this, EventArgs.Empty);
-                }
-                break;
-            case "paused-for-cache":
-                if (property.Format == MpvNative.FormatFlag && property.Data != 0)
-                {
-                    buffering = Marshal.ReadInt32(property.Data) != 0;
-                    UpdateDebugSnapshot();
-                    StateChanged?.Invoke(this, EventArgs.Empty);
-                }
-                break;
-            case "seekable":
-                if (property.Format == MpvNative.FormatFlag && property.Data != 0)
-                {
-                    canSeek = Marshal.ReadInt32(property.Data) != 0;
-                    UpdateDebugSnapshot();
-                    StateChanged?.Invoke(this, EventArgs.Empty);
-                }
-                break;
-            case "video-params/w":
-                if (property.Format == MpvNative.FormatInt64 && property.Data != 0)
-                {
-                    Volatile.Write(ref videoWidth, (int)Math.Max(0, Marshal.ReadInt64(property.Data)));
-                    UpdateDebugSnapshot();
-                    StateChanged?.Invoke(this, EventArgs.Empty);
-                }
-                break;
-            case "video-params/h":
-                if (property.Format == MpvNative.FormatInt64 && property.Data != 0)
-                {
-                    Volatile.Write(ref videoHeight, (int)Math.Max(0, Marshal.ReadInt64(property.Data)));
-                    UpdateDebugSnapshot();
-                    StateChanged?.Invoke(this, EventArgs.Empty);
-                }
-                break;
-            case "hwdec-current":
-            case "video-params/gamma":
+            case "hwdec-current" or "video-params/gamma":
                 output = CaptureOutput(session);
-                UpdateDebugSnapshot();
-                StateChanged?.Invoke(this, EventArgs.Empty);
                 break;
             case "track-list":
                 tracks = CaptureTracks(session);
                 output = CaptureOutput(session);
-                UpdateDebugSnapshot();
-                StateChanged?.Invoke(this, EventArgs.Empty);
                 break;
             case "chapter-list":
                 chapters = CaptureChapters(session);
-                UpdateDebugSnapshot();
-                StateChanged?.Invoke(this, EventArgs.Empty);
                 break;
+            default: return;
         }
+        StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private static void Observe(nint handle, string property, int format) =>
@@ -669,41 +590,26 @@ public sealed class FilmPlayback : IAsyncDisposable
 
     private static int ReadFlag(nint handle, string name)
     {
-        var buffer = Marshal.AllocHGlobal(sizeof(int));
-        try
-        {
-            int result = MpvNative.mpv_get_property(handle, name, MpvNative.FormatFlag, buffer);
-            if (result == MpvNative.ErrorPropertyUnavailable) return 0;
-            MpvNative.Check(result);
-            return Marshal.ReadInt32(buffer);
-        }
-        finally { Marshal.FreeHGlobal(buffer); }
+        int result = MpvNative.mpv_get_property(handle, name, MpvNative.FormatFlag, out int value);
+        if (result == MpvNative.ErrorPropertyUnavailable) return 0;
+        MpvNative.Check(result);
+        return value;
     }
 
     private static double ReadNumber(nint handle, string name)
     {
-        var buffer = Marshal.AllocHGlobal(sizeof(double));
-        try
-        {
-            int result = MpvNative.mpv_get_property(handle, name, MpvNative.FormatDouble, buffer);
-            if (result == MpvNative.ErrorPropertyUnavailable) return 0;
-            MpvNative.Check(result);
-            return Marshal.PtrToStructure<double>(buffer);
-        }
-        finally { Marshal.FreeHGlobal(buffer); }
+        int result = MpvNative.mpv_get_property(handle, name, MpvNative.FormatDouble, out double value);
+        if (result == MpvNative.ErrorPropertyUnavailable) return 0;
+        MpvNative.Check(result);
+        return value;
     }
 
     private static string ReadString(nint handle, string name)
     {
-        nint buffer = Marshal.AllocHGlobal(IntPtr.Size);
-        try
-        {
-            int result = MpvNative.mpv_get_property(handle, name, MpvNative.FormatString, buffer);
-            if (result == MpvNative.ErrorPropertyUnavailable) return "";
-            MpvNative.Check(result);
-            return MpvNative.TakeString(Marshal.ReadIntPtr(buffer));
-        }
-        finally { Marshal.FreeHGlobal(buffer); }
+        int result = MpvNative.mpv_get_property(handle, name, MpvNative.FormatString, out nint value);
+        if (result == MpvNative.ErrorPropertyUnavailable) return "";
+        MpvNative.Check(result);
+        return MpvNative.TakeString(value);
     }
 
     private static void Command(nint handle, params string[] values)
@@ -740,27 +646,7 @@ public sealed class FilmPlayback : IAsyncDisposable
     private void SetVolume(Session session)
     {
         double value = Volatile.Read(ref volume);
-        var buffer = Marshal.AllocHGlobal(sizeof(double));
-        try { Marshal.StructureToPtr(value, buffer, false); MpvNative.Check(MpvNative.mpv_set_property(session.Handle, "volume", MpvNative.FormatDouble, buffer)); }
-        finally { Marshal.FreeHGlobal(buffer); }
-    }
-
-    private async Task RunCommandAsync(string expectedOccurrenceId, Action<nint> action, CancellationToken token = default)
-    {
-        ThrowIfDisposed();
-        var active = Volatile.Read(ref current);
-        if (active is null || active.Identity != expectedOccurrenceId)
-            throw new PlaybackException(PlaybackError.CommandFailed);
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(active.Lifetime.Token, token);
-        await commands.WaitAsync(linked.Token);
-        try
-        {
-            linked.Token.ThrowIfCancellationRequested();
-            if (!ReferenceEquals(Volatile.Read(ref current), active) || active.Handle == 0)
-                throw new PlaybackException(PlaybackError.CommandFailed);
-            action(active.Handle);
-        }
-        finally { commands.Release(); }
+        MpvNative.Check(MpvNative.mpv_set_property(session.Handle, "volume", MpvNative.FormatDouble, ref value));
     }
 
     private async Task<T> RunCommandAsync<T>(string expectedOccurrenceId, Func<Session, T> action, CancellationToken token = default)
@@ -784,14 +670,14 @@ public sealed class FilmPlayback : IAsyncDisposable
     public async Task RateAsync(string expectedOccurrenceId, double value)
     {
         if (!double.IsFinite(value) || value is < .25 or > 4) throw new PlaybackException(PlaybackError.InvalidRate);
-        await RunCommandAsync(expectedOccurrenceId, handle => SetProperty(handle, "speed", value.ToString(CultureInfo.InvariantCulture)));
+        await RunCommandAsync(expectedOccurrenceId, active => { SetProperty(active.Handle, "speed", value.ToString(CultureInfo.InvariantCulture)); return true; });
         Volatile.Write(ref rate, value);
         StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
     public async Task AspectAsync(string expectedOccurrenceId, string? value)
     {
-        await RunCommandAsync(expectedOccurrenceId, handle => SetProperty(handle, "video-aspect-override", value ?? "no"));
+        await RunCommandAsync(expectedOccurrenceId, active => { SetProperty(active.Handle, "video-aspect-override", value ?? "no"); return true; });
         aspect = value;
         StateChanged?.Invoke(this, EventArgs.Empty);
     }
@@ -913,15 +799,9 @@ public sealed class FilmPlayback : IAsyncDisposable
 
     private static T ReadNode<T>(nint handle, string property, Func<MpvNative.Node, T> consume)
     {
-        nint address = Marshal.AllocHGlobal(Marshal.SizeOf<MpvNative.Node>());
-        try
-        {
-            MpvNative.Check(MpvNative.mpv_get_property(handle, property, MpvNative.FormatNode, address));
-            var node = Marshal.PtrToStructure<MpvNative.Node>(address);
-            try { return consume(node); }
-            finally { MpvNative.mpv_free_node_contents(ref node); }
-        }
-        finally { Marshal.FreeHGlobal(address); }
+        MpvNative.Check(MpvNative.mpv_get_property(handle, property, MpvNative.FormatNode, out MpvNative.Node node));
+        try { return consume(node); }
+        finally { MpvNative.mpv_free_node_contents(ref node); }
     }
 
     private static IReadOnlyList<MpvNative.Node> NodeArray(MpvNative.Node node)
@@ -1007,7 +887,7 @@ public sealed class FilmPlayback : IAsyncDisposable
             Volatile.Write(ref position, Volatile.Read(ref lastConfirmedPosition));
         if (Volatile.Read(ref current)?.Renderer is { } renderer && output is { } previous)
             output = previous with { SubmittedPictures = renderer.SubmittedFrames };
-        UpdateDebugSnapshot();
+
         if (DebugLog.IsEnabled)
             DebugLog.Error(DebugCategories.FilmPlayback, "mpv", "playback.error",
                 new { identity, code, duringUserSeek }, error: error);
@@ -1032,17 +912,14 @@ public sealed class FilmPlayback : IAsyncDisposable
         Volatile.Write(ref bufferedUntil, 0);
         Volatile.Write(ref videoWidth, 0);
         Volatile.Write(ref videoHeight, 0);
-        UpdateDebugSnapshot();
         StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    private void UpdateDebugSnapshot()
+    private object BuildDebugSnapshot()
     {
-        if (!DebugLog.IsEnabled) return;
-        object value;
         lock (sessionsGate)
         {
-            value = new
+            return new
             {
                 activeSessions = sessions.Count,
                 hasOutput,
@@ -1065,7 +942,6 @@ public sealed class FilmPlayback : IAsyncDisposable
                 disposed
             };
         }
-        lock (debugGate) debugSnapshot = value;
     }
 
     public ValueTask DisposeAsync() => new(disposal ??= Task.Run(DisposeCoreAsync));

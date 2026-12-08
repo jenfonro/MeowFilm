@@ -64,8 +64,8 @@ public final class FilmSearchSession: ObservableObject {
                 do { try await session.refresh() }
                 catch {
                     guard !session.stopped, !session.invalidated, !session.released,
-                          !Self.cancelled(error) else { return }
-                    session.error = Self.failure(error)
+                          !FilmPlaybackError.isCancelled(error) else { return }
+                    session.error = FilmPlaybackError.from(error, defaultCode: "HOST_UNAVAILABLE")
                 }
             }
         } else if observation == nil, allocatedID != nil {
@@ -108,8 +108,8 @@ public final class FilmSearchSession: ObservableObject {
             do { try await session.refresh() }
             catch {
                 guard !session.stopped, !session.invalidated, !session.released,
-                      !Self.cancelled(error) else { return }
-                session.error = Self.failure(error)
+                      !FilmPlaybackError.isCancelled(error) else { return }
+                session.error = FilmPlaybackError.from(error, defaultCode: "HOST_UNAVAILABLE")
             }
         }
     }
@@ -205,7 +205,7 @@ public final class FilmSearchSession: ObservableObject {
             if let id = allocatedID {
                 do { _ = try await transport.call("search.release", fields(id)) }
                 catch {
-                    self.error = Self.failure(error)
+                    self.error = FilmPlaybackError.from(error, defaultCode: "HOST_UNAVAILABLE")
                     DebugRuntime.logError(.search, sub: "session", event: "release.error", error: error)
                 }
             }
@@ -237,8 +237,8 @@ public final class FilmSearchSession: ObservableObject {
         } catch {
             guard !released, !invalidated else { return }
             snapshot.loading = false
-            if !Self.cancelled(error) {
-                self.error = Self.failure(error)
+            if !FilmPlaybackError.isCancelled(error) {
+                self.error = FilmPlaybackError.from(error, defaultCode: "HOST_UNAVAILABLE")
                 DebugRuntime.logError(.search, sub: "session", event: "open.error", error: error)
                 let disconnected = (await transport.borrowedProducer())?.isClosed == true
                 guard !released, !invalidated else { return }
@@ -262,8 +262,8 @@ public final class FilmSearchSession: ObservableObject {
         } catch {
             guard !released, !invalidated else { return }
             snapshot.loading = false
-            if !Self.cancelled(error) {
-                self.error = Self.failure(error)
+            if !FilmPlaybackError.isCancelled(error) {
+                self.error = FilmPlaybackError.from(error, defaultCode: "HOST_UNAVAILABLE")
                 DebugRuntime.logError(.search, sub: "session", event: "command.error", error: error,
                                       data: .object(["action": .string(action)]))
                 let disconnected = (await transport.borrowedProducer())?.isClosed == true
@@ -285,8 +285,8 @@ public final class FilmSearchSession: ObservableObject {
                 }
             } catch {
                 guard !Task.isCancelled, let self, self.allocatedID == id,
-                      !self.stopped, !self.released, !self.invalidated, !Self.cancelled(error) else { return }
-                self.error = Self.failure(error)
+                      !self.stopped, !self.released, !self.invalidated, !FilmPlaybackError.isCancelled(error) else { return }
+                self.error = FilmPlaybackError.from(error, defaultCode: "HOST_UNAVAILABLE")
                 self.snapshot.loading = false
                 self.runtimeClosed = (await transport.borrowedProducer())?.isClosed == true
                 DebugRuntime.logError(.search, sub: "session", event: "observe.error", error: error)
@@ -343,35 +343,6 @@ public final class FilmSearchSession: ObservableObject {
         let pending = Array(settleWaiters.values); settleWaiters.removeAll()
         for waiter in pending { waiter.resume() }
     }
-    private static func cancelled(_ error: Error) -> Bool {
-        error is CancellationError ||
-            (error as? FilmPlaybackError)?.code == "CANCELLED" ||
-            (error as? RuntimeHTTPError) == .cancelled ||
-            (error as? RuntimeHTTPError) == .remote("CANCELLED")
-    }
-    private static func failure(_ error: Error) -> FilmPlaybackError {
-        if let error = error as? FilmPlaybackError { return error }
-        if let error = error as? RuntimeHTTPError {
-            switch error {
-            case .closed: return .closed
-            case .cancelled: return .init(code: "CANCELLED")
-            case .timeout: return .init(code: "TIMEOUT")
-            case .invalidRequest: return .init(code: "INVALID_REQUEST")
-            case .invalidResponse: return .invalidResponse
-            case .remote(let code): return .init(code: code)
-            }
-        }
-        if let error = error as? FilmSearchError {
-            switch error {
-            case .invalidResponse: return .init(code: "INVALID_RESPONSE")
-            case .closed: return .init(code: "CLOSED")
-            case .unavailable: return .init(code: "HOST_UNAVAILABLE")
-            }
-        }
-        if error is CancellationError { return .init(code: "CANCELLED") }
-        return .init(code: "HOST_UNAVAILABLE")
-    }
-
     nonisolated deinit {
         MainActor.assumeIsolated {
             self.runtimeAvailabilityTask?.cancel()

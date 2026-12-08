@@ -31,8 +31,16 @@ final class FilmDirectoryViewController: SettingsListViewController, FilmPlaybac
     override func viewDidLoad() {
         super.viewDidLoad()
         table.accessibilityIdentifier = "film.directory.list"
-        observeDistinct(model.presentationStore.$content.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.update() }
-        observeDistinct(model.presentationStore.$errors.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.update() }
+        observeDistinct(model.$snapshot.removeDuplicates(by: { lhs, rhs in
+                switch (lhs, rhs) { case (nil, nil): true; case (let lhs?, let rhs?): lhs.hasSamePresentation(as: rhs); default: false }
+            }).eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.update() }
+        observeDistinct(model.$presentation.removeDuplicates(by: { lhs, rhs in
+                switch (lhs, rhs) { case (nil, nil): true; case (let lhs?, let rhs?): lhs.hasSamePresentation(as: rhs); default: false }
+            }).eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.update() }
+        observeDistinct(model.$observationError.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.update() }
+        observeDistinct(model.$actionError.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.update() }
+        observeDistinct(model.$mediaStopError.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.update() }
+        observeDistinct(model.$sessionReleaseError.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.update() }
         update()
     }
 
@@ -47,10 +55,10 @@ final class FilmDirectoryViewController: SettingsListViewController, FilmPlaybac
 
     private func update() {
         let selected = model.presentation
-        let ownsSelection = selected?.sourceSelectedID == sourceID &&
-            (lineID == nil || selected?.lineSelectedID == lineID)
+        let ownsSelection = selected?.sourceMenu.selectedID == sourceID &&
+            (lineID == nil || selected?.lineMenu.selectedID == lineID)
         let failure = ownsSelection ? model.actionError ?? model.observationError ??
-            selected?.directoryError.map { FilmPlaybackError(code: $0) } : model.observationError
+            selected?.directory.error.map { FilmPlaybackError(code: $0) } : model.observationError
         syncErrorSource(
             "directory",
             message: failure?.code == "NO_VIDEO_SOURCES" ? nil : failure?.localizedDescription,
@@ -58,11 +66,11 @@ final class FilmDirectoryViewController: SettingsListViewController, FilmPlaybac
             retry: { [weak self] in
                 guard let self else { return }
                 if model.observationError != nil { model.reconnect() }
-                else { model.refreshBrowsing() }
+                else { model.command("browse.refresh") }
             }
         )
-        guard let selected, ownsSelection, selected.directoryError == nil, !selected.directoryRawItems.isEmpty else {
-            let loading = selected?.directoryLoading == true
+        guard let selected, ownsSelection, selected.directory.error == nil, !selected.directory.rawItems.isEmpty else {
+            let loading = selected?.directory.loading == true
             let state = loading ? "loading" : "暂无可用视频源"
             if displayedEntries != nil || displayedState != state {
                 displayedEntries = nil
@@ -76,7 +84,7 @@ final class FilmDirectoryViewController: SettingsListViewController, FilmPlaybac
             return
         }
         displayedState = nil
-        let entries = FilmPlaybackDirectory(files: selected.directoryRawItems).children(at: path)
+        let entries = FilmPlaybackDirectory(files: selected.directory.rawItems).children(at: path)
         let available = model.executionStage != nil && !model.restoringRead && !selected.noSources
         if entries == displayedEntries && playbackAvailable == available { return }
         displayedEntries = entries

@@ -8,20 +8,16 @@ import MeowDebug
 /// source after the same PiP controller has been rebound to a newer attempt.
 @MainActor
 final class PlaybackVideoPictureInPictureSource: NSObject {
-    weak var transport: PlaybackVideoTransport?
+    weak var transport: PlaybackVideoLease.OutputSession?
     weak var lease: PlaybackVideoLease?
     private weak var coordinator: VideoPlaybackCoordinator?
     let attempt: PlayAttempt
 
     init(
-        transport: PlaybackVideoTransport,
-        lease: PlaybackVideoLease,
-        coordinator: VideoPlaybackCoordinator,
+        transport: PlaybackVideoLease.OutputSession, lease: PlaybackVideoLease, coordinator: VideoPlaybackCoordinator,
         attempt: PlayAttempt
     ) {
-        self.transport = transport
-        self.lease = lease
-        self.coordinator = coordinator
+        self.transport = transport; self.lease = lease; self.coordinator = coordinator
         self.attempt = attempt
         super.init()
     }
@@ -34,8 +30,8 @@ final class PlaybackVideoPictureInPictureSource: NSObject {
     }
     func skip(by interval: Double, completion: @escaping () -> Void) {
         guard isCurrent, let coordinator, let transport else { completion(); return }
-        let target = max(0, transport.position + interval)
-        if !coordinator.seek(to: target, attempt: attempt, completion: { _ in completion() }) {
+        let target = max(0, transport.kernel.position + interval)
+        if !coordinator.seek(to: target, attempt: attempt, completion: completion) {
             completion()
         }
     }
@@ -57,9 +53,7 @@ final class PlaybackVideoPictureInPicture: NSObject, AVPictureInPictureControlle
     private var systemOwnerAttempt: PlayAttempt?
 
     init(
-        transport: PlaybackVideoTransport,
-        lease: PlaybackVideoLease,
-        coordinator: VideoPlaybackCoordinator,
+        transport: PlaybackVideoLease.OutputSession, lease: PlaybackVideoLease, coordinator: VideoPlaybackCoordinator,
         attempt: PlayAttempt
     ) {
         source = .init(transport: transport, lease: lease, coordinator: coordinator, attempt: attempt)
@@ -67,7 +61,7 @@ final class PlaybackVideoPictureInPicture: NSObject, AVPictureInPictureControlle
         bind(transport: transport)
     }
 
-    private func bind(transport: PlaybackVideoTransport) {
+    private func bind(transport: PlaybackVideoLease.OutputSession) {
         guard AVPictureInPictureController.isPictureInPictureSupported(),
               let content = contentSource(transport) else { return }
         let pip = AVPictureInPictureController(contentSource: content)
@@ -79,7 +73,7 @@ final class PlaybackVideoPictureInPicture: NSObject, AVPictureInPictureControlle
         }
     }
 
-    private func contentSource(_ transport: PlaybackVideoTransport) -> AVPictureInPictureController.ContentSource? {
+    private func contentSource(_ transport: PlaybackVideoLease.OutputSession) -> AVPictureInPictureController.ContentSource? {
         if let playerLayer = transport.output.playerLayer { return .init(playerLayer: playerLayer) }
         if let displayLayer = transport.output.displayLayer {
             return .init(sampleBufferDisplayLayer: displayLayer, playbackDelegate: source)
@@ -101,9 +95,7 @@ final class PlaybackVideoPictureInPicture: NSObject, AVPictureInPictureControlle
     }
 
     func rebind(
-        transport: PlaybackVideoTransport,
-        lease: PlaybackVideoLease,
-        coordinator: VideoPlaybackCoordinator,
+        transport: PlaybackVideoLease.OutputSession, lease: PlaybackVideoLease, coordinator: VideoPlaybackCoordinator,
         attempt: PlayAttempt
     ) {
         let owned = hasSystemOwner
@@ -119,17 +111,13 @@ final class PlaybackVideoPictureInPicture: NSObject, AVPictureInPictureControlle
             self.controller?.stopPictureInPicture()
             self.controller?.delegate = nil
             self.controller?.contentSource = nil
-            self.controller = nil
-            startRequested = false
-            stopRequested = false
+            self.controller = nil; startRequested = false; stopRequested = false
             systemOwnerAttempt = nil
             Task { @MainActor [weak self] in
                 guard let self, self.isCurrent, let currentTransport = self.source.transport else { return }
                 self.source.lease?.updatePictureInPicture(
                     .unavailable,
-                    transport: currentTransport,
-                    attempt: self.source.attempt,
-                    systemOwnerEnded: owned
+                    transport: currentTransport, attempt: self.source.attempt, systemOwnerEnded: owned
                 )
             }
             return
@@ -187,9 +175,7 @@ final class PlaybackVideoPictureInPicture: NSObject, AVPictureInPictureControlle
         controller?.contentSource = nil
         controller = nil
         source.transport?.output.setPictureInPictureActive(false)
-        startRequested = false
-        stopRequested = false
-        systemOwnerAttempt = nil
+        startRequested = false; stopRequested = false; systemOwnerAttempt = nil
     }
 
     private func publishActualState() {
@@ -204,9 +190,7 @@ final class PlaybackVideoPictureInPicture: NSObject, AVPictureInPictureControlle
         else if ended { systemOwnerAttempt = nil }
         source.lease?.updatePictureInPicture(
             state,
-            transport: transport,
-            attempt: source.attempt,
-            systemOwnerEnded: ended
+            transport: transport, attempt: source.attempt, systemOwnerEnded: ended
         )
     }
 
@@ -224,14 +208,11 @@ final class PlaybackVideoPictureInPicture: NSObject, AVPictureInPictureControlle
         publishActualState()
     }
     func pictureInPictureController(
-        _ controller: AVPictureInPictureController,
-        failedToStartPictureInPictureWithError error: Error
+        _ controller: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error
     ) {
-        startRequested = false
-        stopRequested = false
+        startRequested = false; stopRequested = false
         DebugRuntime.log(.filmPlayback, sub: "pip", event: "failed", level: .error, data: .object([
-            "attemptId": .optional(source.transport?.media.attemptID),
-            "reason": .string(error.localizedDescription)
+            "attemptId": .optional(source.transport?.media.attemptID), "reason": .string(error.localizedDescription)
         ]))
         publish(.failed)
         finishClose()
@@ -241,8 +222,7 @@ final class PlaybackVideoPictureInPicture: NSObject, AVPictureInPictureControlle
         publishActualState()
     }
     func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
-        startRequested = false
-        stopRequested = false
+        startRequested = false; stopRequested = false
         DebugRuntime.log(.filmPlayback, sub: "pip", event: "stopped", level: .info, data: .object([
             "attemptId": .optional(source.transport?.media.attemptID)
         ]))
@@ -276,7 +256,7 @@ extension PlaybackVideoPictureInPictureSource: AVPictureInPictureSampleBufferPla
     }
     func pictureInPictureControllerTimeRangeForPlayback(_ controller: AVPictureInPictureController) -> CMTimeRange {
         guard isCurrent else { return .zero }
-        guard let duration = transport?.duration else {
+        guard let duration = transport?.kernel.duration else {
             return CMTimeRange(start: .negativeInfinity, duration: .positiveInfinity)
         }
         return CMTimeRange(start: .zero, duration: .init(seconds: duration, preferredTimescale: 600))
@@ -285,12 +265,10 @@ extension PlaybackVideoPictureInPictureSource: AVPictureInPictureSampleBufferPla
         isPaused
     }
     func pictureInPictureController(
-        _ controller: AVPictureInPictureController,
-        didTransitionToRenderSize newRenderSize: CMVideoDimensions
+        _ controller: AVPictureInPictureController, didTransitionToRenderSize newRenderSize: CMVideoDimensions
     ) {}
     func pictureInPictureController(
-        _ controller: AVPictureInPictureController,
-        skipByInterval skipInterval: CMTime,
+        _ controller: AVPictureInPictureController, skipByInterval skipInterval: CMTime,
         completion completionHandler: @escaping () -> Void
     ) {
         skip(by: skipInterval.seconds, completion: completionHandler)

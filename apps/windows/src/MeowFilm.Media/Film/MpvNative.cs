@@ -187,14 +187,27 @@ internal static class MpvNative
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int mpv_set_property(nint handle, [MarshalAs(UnmanagedType.LPUTF8Str)] string name,
-        int format, nint data);
+        int format, ref int data);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int mpv_set_property(nint handle, [MarshalAs(UnmanagedType.LPUTF8Str)] string name,
+        int format, ref double data);
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int mpv_get_property(nint handle, [MarshalAs(UnmanagedType.LPUTF8Str)] string name,
-        int format, nint data);
+        int format, out int data);
 
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int mpv_get_property(nint handle, [MarshalAs(UnmanagedType.LPUTF8Str)] string name,
+        int format, out double data);
 
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int mpv_get_property(nint handle, [MarshalAs(UnmanagedType.LPUTF8Str)] string name,
+        int format, out nint data);
 
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int mpv_get_property(nint handle, [MarshalAs(UnmanagedType.LPUTF8Str)] string name,
+        int format, out Node data);
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern void mpv_free(nint data);

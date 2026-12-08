@@ -3,7 +3,7 @@ using MeowFilm.Platform.Storage;
 namespace MeowFilm.Capabilities;
 
 /// <summary>Native favorite rows anchored on canonical work identity. The runtime owns history, manual matches and blocks.</summary>
-public sealed class FilmLibrary(IStorageDatabase database) : IAsyncDisposable
+public sealed class FilmLibrary(IStorageDatabase database, MeowFilm.Core.Runtime.IRuntimeClient runtime) : IAsyncDisposable
 {
     public const string StorageOwner = "film.library";
     private readonly SemaphoreSlim gate = new(1, 1);
@@ -144,6 +144,56 @@ public sealed class FilmLibrary(IStorageDatabase database) : IAsyncDisposable
             await drained.Task.ConfigureAwait(false);
             gate.Dispose();
             Changed = null;
+            HistoryInvalidated = null;
         }
     }
+    private readonly FilmPlaybackSettings history = new(runtime, database);
+    internal event EventHandler? HistoryInvalidated;
+    internal void InvalidateHistory() => HistoryInvalidated?.Invoke(this, EventArgs.Empty);
+    internal async Task<(FilmCardItem[] Items, System.Text.Json.JsonElement? NextCursor)> ReadHistoryCardsAsync(
+        int limit,
+        System.Text.Json.JsonElement? historyAfter,
+        CancellationToken cancellationToken)
+    {
+        Enter();
+        try
+        {
+            var response = await history.ReadHistoryListAsync(limit, historyAfter, cancellationToken);
+            var items = new List<FilmCardItem>();
+            foreach (var row in FilmJson.Array(response, "history"))
+            {
+                if (FilmJson.Member(row, "card") is not { ValueKind: System.Text.Json.JsonValueKind.Object } cardJson)
+                    continue;
+                try
+                {
+                    var entry = FilmEntry.Read(cardJson);
+                    items.Add(new FilmCardItem(entry.TargetId, entry.Title, entry.Poster, entry.Score)
+                    {
+                        TextBadge = entry.TextBadge,
+                        Subtitle = entry.SiteLabel,
+                        Entry = entry
+                    });
+                }
+                catch (FilmPlaybackException) { }
+            }
+            System.Text.Json.JsonElement? nextCursor =
+                FilmJson.Member(response, "historyAfter") is { ValueKind: System.Text.Json.JsonValueKind.Object } cursor
+                    ? cursor.Clone()
+                    : null;
+            return (items.ToArray(), nextCursor);
+        }
+        finally { Exit(); }
+    }
+
+    internal async Task ClearHistoryAsync(CancellationToken cancellationToken)
+    {
+        Enter();
+        try
+        {
+            await history.ClearHistoryAsync(null, cancellationToken);
+            HistoryInvalidated?.Invoke(this, EventArgs.Empty);
+        }
+        finally { Exit(); }
+    }
+
 }

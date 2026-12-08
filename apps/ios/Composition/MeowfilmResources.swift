@@ -65,7 +65,7 @@ struct MeowfilmResources: Sendable {
         #if os(iOS)
         var backupValues = URLResourceValues()
         backupValues.isExcludedFromBackup = true
-        try? resources.setResourceValues(backupValues)
+        try resources.setResourceValues(backupValues)
         #endif
         let initialImageCacheLimitMb = try database.readSync { db in
             try db.queryOne(
@@ -116,6 +116,35 @@ struct MeowfilmResources: Sendable {
         music = MusicNativeApplication(dataDatabase: database, cacheDatabase: cacheDatabase, connection: connection,
             accountSessions: accountSessions, accountTransfers: accountTransfers,
             audioFileCache: musicAudioCache, presentationCache: musicPresentationCache)
+    }
+
+    /// Business/UI owners drain before these shared low-level handles close.
+    @MainActor
+    func close(beforeDatabases: @MainActor @Sendable () async -> Void = {}) async -> String? {
+        var firstError: String?
+        func perform(_ operation: () async throws -> Void) async {
+            do { try await operation() }
+            catch {
+                if firstError == nil { firstError = error.localizedDescription }
+                DebugRuntime.logError(.lifecycle, sub: "resources", event: "close.failed", error: error)
+            }
+        }
+        await perform { try await music.close() }
+        await perform { try await accountSessions.close() }
+        await novelRules.close()
+        await perform { try await novelRuntime.close() }
+        await novelLibrary.close()
+        await filmRules.close()
+        await filmSourceSettings.close()
+        await perform { try await musicPlatform.close() }
+        await scriptSession.close()
+        await perform { try await musicAudioCache?.close() }
+        await musicPresentationCache.close()
+        await artworkByteCache.close()
+        await beforeDatabases()
+        await perform { try await cacheDatabase.close() }
+        await perform { try await database.close() }
+        return firstError
     }
 
     /// Unified explicit clear across all music cache domains; propagates real errors.

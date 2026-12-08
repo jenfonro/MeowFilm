@@ -147,32 +147,32 @@ public actor FilmSourceService {
     }
 
     public func refresh() async throws {
-        try await run { try await self.managed { try await self.synchronize() } }
+        try await runMutation { try await self.synchronize() }
         observeStartedRuntime()
     }
 
     public func importLocal(name: String, fileURL: URL) async throws -> FilmCatSource {
-        try await run {
+        try await runMutation {
             let source = try await Self.readSource(fileURL)
             return try await self.importLocalCore(name: name, source: source)
         }
     }
 
     public func importLocal(name: String, source: String) async throws -> FilmCatSource {
-        try await run { try await self.importLocalCore(name: name, source: source) }
+        try await runMutation { try await self.importLocalCore(name: name, source: source) }
     }
 
     private func importLocalCore(name: String, source: String) async throws -> FilmCatSource {
         try CatSourceSettings.validateSource(name: name, type: "local", url: nil)
         let hash = try localInput.prepare(source)
-        return try await importConfiguration(name: name, type: "local", url: nil, hash: hash)
+        return try await importConfigurationCore(name: name, type: "local", url: nil, hash: hash)
     }
 
     public func importNetwork(name: String, sourceURL: String) async throws -> FilmCatSource {
         try CatSourceSettings.validateSource(name: name, type: "network", url: sourceURL)
         let url = Self.normalizedSourceURL(sourceURL)
-        return try await run {
-            try await self.importConfiguration(name: name, type: "network", url: url, hash: nil)
+        return try await runMutation {
+            try await self.importConfigurationCore(name: name, type: "network", url: url, hash: nil)
         }
     }
 
@@ -185,10 +185,6 @@ public actor FilmSourceService {
         }
         if components.path.isEmpty { components.path = "/" }
         return components.url!.standardized.absoluteString
-    }
-
-    private func importConfiguration(name: String, type: String, url: String?, hash: String?) async throws -> FilmCatSource {
-        try await managed { try await self.importConfigurationCore(name: name, type: type, url: url, hash: hash) }
     }
 
     private func importConfigurationCore(name: String, type: String, url: String?, hash: String?) async throws -> FilmCatSource {
@@ -227,7 +223,7 @@ public actor FilmSourceService {
         try CatSourceSettings.validateSource(name: name, type: sourceType, url: sourceURL)
         try available(); try await load()
         let previous = try await configuredCat(installationId)
-        return try await run {
+        return try await runMutation {
             let source: String?
             if let fileURL { source = try await Self.readSource(fileURL) } else { source = nil }
             return try await self.editCore(previous, name: name, type: sourceType, url: sourceURL, source: source)
@@ -238,7 +234,7 @@ public actor FilmSourceService {
                         sourceURL: String? = nil, source: String) async throws -> FilmCatSource {
         try available(); try await load()
         let previous = try await configuredCat(installationId)
-        return try await run {
+        return try await runMutation {
             try await self.editCore(previous, name: name, type: sourceType, url: sourceURL, source: source)
         }
     }
@@ -281,16 +277,16 @@ public actor FilmSourceService {
             return try await editCat(installationId, name: cat.name, sourceType: "local", source: source)
         }
         guard source == nil else { throw FilmSourceError(code: "INVALID_SOURCE") }
-        return try await run {
-            try await self.manage(installationId) {
+        return try await runMutation {
+            try await self.manageCore(installationId) {
                 try await self.transport.call("update", ["installationId": .string(installationId)])
             }
         }
     }
 
     public func restartCat(_ installationId: String) async throws -> FilmCatSource {
-        try await run {
-            try await self.manage(installationId) {
+        try await runMutation {
+            try await self.manageCore(installationId) {
                 guard try await self.findCat(installationId).enabled else { throw FilmSourceError(code: "DISABLED") }
                 return try await self.transport.call("restart", ["installationId": .string(installationId)])
             }
@@ -298,7 +294,7 @@ public actor FilmSourceService {
     }
 
     public func enableCat(_ installationId: String, enabled: Bool) async throws -> FilmCatSource {
-        try await run {
+        try await runMutation {
             try await self.saveConfiguration(installationId) { inputs in
                 guard inputs.contains(where: { $0.installationId == installationId }) else { throw FilmSourceError(code: "NOT_FOUND") }
                 return inputs.map { input in
@@ -310,16 +306,9 @@ public actor FilmSourceService {
         }
     }
 
-    private func manage(_ id: String,
-                        operation: @escaping @Sendable () async throws -> RuntimeValue) async throws -> FilmCatSource {
-        try nonempty(id)
-        return try await managed {
-            try await self.manageCore(id, operation: operation)
-        }
-    }
-
     private func manageCore(_ id: String,
                             operation: @Sendable () async throws -> RuntimeValue) async throws -> FilmCatSource {
+        try nonempty(id)
         let before = try await configuredCat(id)
         invalidateCat(id); changingCats.insert(id)
         defer { changingCats.remove(id) }
@@ -342,7 +331,7 @@ public actor FilmSourceService {
     }
 
     public func deleteCat(_ installationId: String) async throws {
-        try await run {
+        try await runMutation {
             try await self.removeConfiguration(installationId)
         }
     }
@@ -418,7 +407,7 @@ public actor FilmSourceService {
     }
 
     public func deleteVideo(_ key: FilmSourceKey) async throws {
-        try await run { try await self.managed { try await self.deleteVideoCore(key) } }
+        try await runMutation { try await self.deleteVideoCore(key) }
     }
 
     private func deleteVideoCore(_ key: FilmSourceKey) async throws {
@@ -430,7 +419,7 @@ public actor FilmSourceService {
     }
 
     public func saveVideoOptions(_ key: FilmSourceKey, options: FilmVideoOptions, order: Int? = nil) async throws {
-        try await run { try await self.managed { try await self.saveVideoOptionsCore(key, options: options, order: order) } }
+        try await runMutation { try await self.saveVideoOptionsCore(key, options: options, order: order) }
     }
 
     private func saveVideoOptionsCore(_ key: FilmSourceKey, options: FilmVideoOptions, order: Int?) async throws {
@@ -450,12 +439,12 @@ public actor FilmSourceService {
     }
 
     public func setVideosEnabled(installationId: String?, onlySiteKeys: Set<String>?, enableSiteKeys: Set<String>?, disableSiteKeys: Set<String>?) async throws -> [FilmVideoSource] {
-        try await run { try await self.managed { try await self.setVideosEnabledCore(
+        try await runMutation { try await self.setVideosEnabledCore(
             installationId: installationId,
             onlySiteKeys: onlySiteKeys,
             enableSiteKeys: enableSiteKeys,
             disableSiteKeys: disableSiteKeys
-        ) } }
+        ) }
     }
 
     private func setVideosEnabledCore(installationId: String?, onlySiteKeys: Set<String>?, enableSiteKeys: Set<String>?, disableSiteKeys: Set<String>?) async throws -> [FilmVideoSource] {
@@ -483,7 +472,7 @@ public actor FilmSourceService {
         let incoming: [FilmCatSource]
         do {
             let root = try await (observedTransport ?? transport).call("status")
-            guard let values = root.catField("instances")?.catArray else { throw FilmSourceError(code: "INVALID_RESPONSE") }
+            guard let values = root.filmObject?["instances"]?.filmArray else { throw FilmSourceError(code: "INVALID_RESPONSE") }
             incoming = try values.map(parseFilmCat)
             guard Set(incoming.map(\.installationId)).count == incoming.count else { throw FilmSourceError(code: "INVALID_RESPONSE") }
         } catch {
@@ -638,6 +627,10 @@ public actor FilmSourceService {
         return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
     }
 
+    private func runMutation<T: Sendable>(_ operation: @escaping @Sendable () async throws -> T) async throws -> T {
+        try await run { try await self.managed(operation) }
+    }
+
     private func managed<T: Sendable>(_ operation: @Sendable () async throws -> T) async throws -> T {
         if managementBusy { await withCheckedContinuation { managementWaiters.append($0) } }
         else { managementBusy = true }
@@ -702,13 +695,8 @@ public actor FilmSourceService {
         videos importedVideos: [FilmVideoSource]?,
         deleted importedDeleted: [FilmSourceKey]?
     ) async throws {
-        try await run {
-            try await self.managed {
-                try await self.replaceImportedVideoSourcesCore(
-                    videos: importedVideos,
-                    deleted: importedDeleted
-                )
-            }
+        try await runMutation {
+            try await self.replaceImportedVideoSourcesCore(videos: importedVideos, deleted: importedDeleted)
         }
     }
 
@@ -776,13 +764,11 @@ public actor FilmSourceService {
             }
             if let scripts {
                 var seenIDs = Set<Data>()
-                var normalized: [FilmCatScriptRecord] = []
+                var normalized: [CatSourceConfiguration] = []
                 for item in scripts {
                     let name = CatSourceSettings.trim(item.name)
                     let url = CatSourceSettings.trim(item.sourceUrl)
-                    guard (try? CatSourceSettings.validateSource(name: name, type: "network", url: url)) != nil else {
-                        continue
-                    }
+                    try CatSourceSettings.validateSource(name: name, type: "network", url: url)
                     let id: String
                     if Self.isValidCatID(item.installationId), seenIDs.insert(Data(item.installationId.utf8)).inserted {
                         id = item.installationId
@@ -792,7 +778,7 @@ public actor FilmSourceService {
                         id = fresh
                     }
                     let rev = (1...9_007_199_254_740_991).contains(item.inputRevision) ? item.inputRevision : 1
-                    normalized.append(FilmCatScriptRecord(
+                    normalized.append(CatSourceConfiguration(
                         installationId: id,
                         name: name,
                         sourceType: "network",
@@ -807,7 +793,7 @@ public actor FilmSourceService {
             }
             return next
         }, notify: false)
-        let configured = saved.value.scripts.map(CatSourceConfiguration.init)
+        let configured = saved.value.scripts
         cancelDetections()
         applyConfiguration(configured, received: snapshot.cats)
         return saved.change
@@ -944,7 +930,7 @@ public struct ExportedFilmVideoSources: Equatable, Sendable {
 func parseFilmCat(_ value: RuntimeValue) throws -> FilmCatSource {
     do {
         var fields = try value.filmRequiredObject()
-        for name in ["importedAt", "updatedAt"] where fields[name] != nil && fields[name] != .null && fields[name]?.catInteger == nil {
+        for name in ["importedAt", "updatedAt"] where fields[name] != nil && fields[name] != .null && fields[name]?.filmInteger == nil {
             fields[name] = nil
         }
         let cat = try JSONDecoder().decode(FilmCatSource.self, from: RuntimeJSON.encode(.object(fields)))

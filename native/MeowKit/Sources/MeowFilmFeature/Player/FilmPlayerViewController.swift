@@ -193,9 +193,18 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         configureBottom()
         configureSettings()
         configureVideoGestures()
-        observeDistinct(model.presentationStore.$content.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
-        observeDistinct(model.presentationStore.$lifecycle.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
-        observeDistinct(model.presentationStore.$errors.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(model.$snapshot.removeDuplicates(by: { lhs, rhs in
+                switch (lhs, rhs) { case (nil, nil): true; case (let lhs?, let rhs?): lhs.hasSamePresentation(as: rhs); default: false }
+            }).eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(model.$presentation.removeDuplicates(by: { lhs, rhs in
+                switch (lhs, rhs) { case (nil, nil): true; case (let lhs?, let rhs?): lhs.hasSamePresentation(as: rhs); default: false }
+            }).eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(model.$opening.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(model.$presentationStatus.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(model.$observationError.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(model.$actionError.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(model.$mediaStopError.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(model.$sessionReleaseError.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
         observe(model.mediaStore.didChange.eraseToAnyPublisher(), immediateOnMain: true, whenVisible: true) { [weak self] _ in
             self?.render()
         }
@@ -327,15 +336,11 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         configure(pan, title: "网盘", id: "pan", symbol: nil) {}
         pan.widthAnchor.constraint(lessThanOrEqualToConstant: 110).isActive = true
         pan.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        pan.menu = UIMenu(title: "网盘", children: FilmPanProvider.allCases.map { provider in
-            UIAction(title: provider.title, identifier: .init(provider.rawValue)) { [weak model] _ in model?.selectPan(provider) }
-        })
+        applyOptionMenu(pan, title: "网盘", values: FilmPanProvider.allCases.map { ($0.rawValue, $0.title) }, command: "pan", parameter: "provider")
         configure(quality, title: "画质", id: "quality", symbol: nil) {}
         quality.widthAnchor.constraint(lessThanOrEqualToConstant: 74).isActive = true
         quality.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        quality.menu = UIMenu(title: "画质", children: FilmResourceQuality.allCases.map { quality in
-            UIAction(title: quality.title, identifier: .init(quality.rawValue)) { [weak model] _ in model?.selectQuality(quality) }
-        })
+        applyOptionMenu(quality, title: "画质", values: FilmResourceQuality.allCases.map { ($0.rawValue, $0.title) }, command: "quality", parameter: "quality")
         configure(change, title: "换源", id: "switch", symbol: nil) { [weak model] in model?.send("switch") }
         configure(block, title: "片源错误", id: "block", symbol: nil) { [weak self] in self?.confirmBlock() }
         configure(skipChapter, title: "跳过片头", id: "skip-chapter", symbol: nil) { [weak model] in model?.skipChapter() }
@@ -431,9 +436,9 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         }, for: .valueChanged)
         configure(shortVideo, title: "短视频", id: "short-video", symbol: nil) { [weak model] in
             guard let model, let snapshot = model.snapshot else { return }
-            model.setShortVideo(!snapshot.shortVideo)
+            model.command("shortvideo", parameters: ["enabled": .bool(!snapshot.player.shortVideo)])
         }
-        configure(retryMedia, title: "重试地址", id: "retry-media", symbol: nil) { [weak model] in model?.retryMedia() }
+        configure(retryMedia, title: "重试地址", id: "retry-media", symbol: nil) { [weak model] in model?.command("media.retry") }
         let content = UIStackView(arrangedSubviews: [
             rateTitle, rateGrid, scaleTitle, scaleGrid,
             settingRow("音量", volume), row([shortVideo, retryMedia], equal: true),
@@ -507,7 +512,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         if titleLabel.text != nextTitle { titleLabel.text = nextTitle }
         let activeSource = model.executionStage == nil ? nil : snapshot?.current
         let nextSource: String? = if let snap = snapshot, model.executionStage != nil {
-            [snap.activeSourceLabel, snap.activeEpisodeLabel].filter { !$0.isEmpty }.joined(separator: " · ")
+            [snap.player.activeSourceLabel, snap.player.activeEpisodeLabel].filter { !$0.isEmpty }.joined(separator: " · ")
         } else {
             nil
         }
@@ -544,9 +549,9 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         pip.isEnabled = state.pictureInPicture || playing && state.pictureInPictureAvailable
         pip.isSelected = state.pictureInPicture
         pip.accessibilityLabel = state.pictureInPicture ? "退出画中画" : "画中画"
-        previous.isEnabled = (snapshot?.canPrevious == true) && playing
-        nextButton.isEnabled = (snapshot?.canNext == true) && playing
-        shortVideo.isSelected = snapshot?.shortVideo == true
+        previous.isEnabled = (snapshot?.player.canPrevious == true) && playing
+        nextButton.isEnabled = (snapshot?.player.canNext == true) && playing
+        shortVideo.isSelected = snapshot?.player.shortVideo == true
         setTitle(shortVideo.isSelected ? "短视频：开" : "短视频", on: shortVideo)
         shortVideo.isEnabled = model.executionStage != nil && kind != .movie && model.playbackStatus != .unavailable
         if let segment = model.skipSegment {
@@ -557,18 +562,18 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         } else { skipChapter.isHidden = true }
         let selected = model.executionStage != nil && (activeSource != nil || model.hasPlayableResolution) && snapshot?.noSources != true
         pan.isEnabled = selected; quality.isEnabled = selected
-        change.isEnabled = snapshot?.canSwitchSource == true
-        block.isEnabled = snapshot?.canBlockSource == true
+        change.isEnabled = snapshot?.player.canSwitchSource == true
+        block.isEnabled = snapshot?.player.canBlockSource == true
         retryMedia.isEnabled = model.canRetryMedia
-        let panTitle = (snapshot?.activePan).flatMap(FilmPanProvider.init(rawValue:))?.title ??
+        let panTitle = (snapshot?.player.activePan).flatMap(FilmPanProvider.init(rawValue:))?.title ??
             activeSource?.provider.flatMap(FilmPanProvider.init(rawValue:))?.title ?? "网盘"
-        let qualityTitle = (snapshot?.activeQuality).flatMap(FilmResourceQuality.init(rawValue:))?.title ??
+        let qualityTitle = (snapshot?.player.activeQuality).flatMap(FilmResourceQuality.init(rawValue:))?.title ??
             (activeSource?.quality.isEmpty == false ? activeSource!.quality : "画质")
         setTitle(panTitle, on: pan)
         setTitle(qualityTitle, on: quality)
         pan.accessibilityValue = panTitle; quality.accessibilityValue = qualityTitle
-        selectMenu(pan, value: snapshot?.activePan.isEmpty == false ? snapshot?.activePan : activeSource?.provider)
-        selectMenu(quality, value: snapshot?.activeQuality)
+        selectMenu(pan, value: snapshot?.player.activePan.isEmpty == false ? snapshot?.player.activePan : activeSource?.provider)
+        selectMenu(quality, value: snapshot?.player.activeQuality)
         let busy = model.playbackStatus.busy
         let isPlaybackError = model.playbackStatus == .failed || model.playbackStatus == .unavailable
         if busy { activity.startAnimating() } else { activity.stopAnimating() }
@@ -649,7 +654,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             cancelAutoHide()
         } else if !hasActivePageTask(key: "hideControls") {
             runPageTask(key: "hideControls") { [weak self] in
-                do { try await Task.sleep(for: .milliseconds(2200)) } catch { return }
+                do { try await ContinuousClock().sleep(for: .milliseconds(2200)) } catch { return }
                 guard let self, self.isPageVisible, !self.keepsControlsVisible else { return }
                 self.controlsRequested = false
                 self.updateControls()
@@ -670,50 +675,42 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         }
     }
 
-    private func rebuildRateGrid() {
-        rateGridValues = model.availableRates.filter { $0 <= 2 }
-        if rateGridButtons.count != rateGridValues.count {
-            for row in rateRows {
-                for button in row.arrangedSubviews {
-                    row.removeArrangedSubview(button)
-                    button.removeFromSuperview()
-                }
+    private func applyOptionMenu(_ button: UIButton, title: String, values: [(String, String)], command: String, parameter: String) {
+        button.menu = UIMenu(title: title, children: values.map { value, label in
+            UIAction(title: label, identifier: .init(value)) { [weak model] _ in
+                model?.command(command, parameters: [parameter: .string(value)])
             }
-            rateGridButtons = rateGridValues.map { value in
-                let button = settingsGridButton(title: rateTitle(for: value), id: "rate-\(value)") { [weak self] in
-                    self?.model.setRate(value); self?.showControls()
-                }
+        })
+    }
+
+    private func applyOptionPanel<Value>(_ values: [Value], buttons: inout [UIButton], rows: [UIStackView],
+                                        columns: Int, title: (Value) -> String, id: (Value) -> String,
+                                        selected: (Value) -> Bool, action: @escaping (Value) -> Void) {
+        if buttons.count != values.count {
+            for button in buttons {
+                for row in rows { row.removeArrangedSubview(button) }
+                button.removeFromSuperview()
+            }
+            buttons = values.enumerated().map { index, value in
+                let button = settingsGridButton(title: title(value), id: id(value)) { action(value) }
+                rows[index / columns].addArrangedSubview(button)
                 return button
             }
         }
-        for (index, button) in rateGridButtons.enumerated() {
-            let row = rateRows[index / 3]
-            if !row.arrangedSubviews.contains(button) { row.addArrangedSubview(button) }
-        }
-        for (button, value) in zip(rateGridButtons, rateGridValues) {
-            setGridSelection(button, selected: abs(model.mediaState.rate - value) < 0.001)
-        }
+        for (button, value) in zip(buttons, values) { setGridSelection(button, selected: selected(value)) }
     }
 
     private func updateSettingsGrids(state: FilmMediaState) {
-        rebuildRateGrid()
-        let rates = rateGridValues
-        for (button, value) in zip(rateGridButtons, rates) {
-            setGridSelection(button, selected: abs(state.rate - value) < 0.001)
+        rateGridValues = model.availableRates.filter { $0 <= 2 }
+        applyOptionPanel(rateGridValues, buttons: &rateGridButtons, rows: rateRows, columns: 3,
+                         title: rateTitle, id: { "rate-\($0)" }, selected: { abs(state.rate - $0) < 0.001 }) { [weak self] value in
+            self?.model.setRate(value); self?.showControls()
         }
-        let scales = FilmVideoScale.allCases
-        if scaleGridButtons.count != scales.count {
-            scaleGridButtons.forEach { scaleGrid.removeArrangedSubview($0); $0.removeFromSuperview() }
-            scaleGridButtons = scales.map { mode in
-                let button = settingsGridButton(title: mode.title, id: "scale-\(mode.rawValue)") { [weak self] in
-                    guard let self else { return }
-                    self.scaleMode = mode; self.model.setVideoScale(mode); self.showControls()
-                }
-                scaleGrid.addArrangedSubview(button)
-                return button
-            }
+        applyOptionPanel(FilmVideoScale.allCases, buttons: &scaleGridButtons, rows: [scaleGrid], columns: 3,
+                         title: { $0.title }, id: { "scale-\($0.rawValue)" }, selected: { scaleMode == $0 }) { [weak self] mode in
+            guard let self else { return }
+            self.scaleMode = mode; self.model.setVideoScale(mode); self.showControls()
         }
-        for (button, mode) in zip(scaleGridButtons, scales) { setGridSelection(button, selected: scaleMode == mode) }
     }
 
     private func settingsGridButton(title: String, id: String, action: @escaping () -> Void) -> UIButton {

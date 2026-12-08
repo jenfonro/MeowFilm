@@ -1,3 +1,4 @@
+using MeowFilm.Desktop;
 using System.Text.Json;
 using MeowFilm.Core.Debug;
 
@@ -45,7 +46,7 @@ internal sealed class NovelDebugAdapter(NovelCapability capability) : IDebugModu
                         string.Equals(s.InstallationId, sourceId, StringComparison.OrdinalIgnoreCase) ||
                         string.Equals(s.Name, sourceId, StringComparison.OrdinalIgnoreCase))
                         ?? throw DebugApiException.NotFound($"Novel source not found: '{sourceId}'.");
-                    capability.SelectExploreSource(source);
+                    capability.Discovery.SelectExploreSource(source);
                 }
                 await capability.NavigateAsync(NovelCapability.HomeRoute, cancellationToken);
                 return true;
@@ -59,30 +60,30 @@ internal sealed class NovelDebugAdapter(NovelCapability capability) : IDebugModu
                         string.Equals(s.InstallationId, sourceId, StringComparison.OrdinalIgnoreCase) ||
                         string.Equals(s.Name, sourceId, StringComparison.OrdinalIgnoreCase))
                         ?? throw DebugApiException.NotFound($"Novel source not found: '{sourceId}'.");
-                    capability.SelectExploreSource(source);
+                    capability.Discovery.SelectExploreSource(source);
                 }
-                await capability.EnsureHomeLoadedAsync(cancellationToken);
-                if (capability.DataSections.Count == 0)
+                await capability.Discovery.EnsureHomeLoadedAsync(cancellationToken);
+                if (capability.Discovery.DataSections.Count == 0)
                     throw DebugApiException.InvalidState("No novel discovery sections available.");
                 var category = DebugParams.GetString(parameters, "category") ?? DebugParams.GetString(parameters, "sectionId");
                 int? sectionIdx = DebugParams.GetInt(parameters, "sectionIndex");
-                NovelDataSection selected = capability.DataSections.Contains(capability.ActiveNovelData)
-                    ? capability.ActiveNovelData
-                    : capability.DataSections[0];
+                NovelDataSection selected = capability.Discovery.DataSections.Contains(capability.Discovery.ActiveNovelData)
+                    ? capability.Discovery.ActiveNovelData
+                    : capability.Discovery.DataSections[0];
                 if (sectionIdx is { } si)
                 {
-                    if (si < 0 || si >= capability.DataSections.Count)
-                        throw DebugApiException.InvalidArgument($"sectionIndex {si} out of range (0..{capability.DataSections.Count - 1}).");
-                    selected = capability.DataSections[si];
+                    if (si < 0 || si >= capability.Discovery.DataSections.Count)
+                        throw DebugApiException.InvalidArgument($"sectionIndex {si} out of range (0..{capability.Discovery.DataSections.Count - 1}).");
+                    selected = capability.Discovery.DataSections[si];
                 }
                 else if (!string.IsNullOrWhiteSpace(category))
                 {
-                    selected = capability.DataSections.FirstOrDefault(s =>
+                    selected = capability.Discovery.DataSections.FirstOrDefault(s =>
                         string.Equals(s.Key, category, StringComparison.OrdinalIgnoreCase) ||
                         string.Equals(s.Title, category, StringComparison.OrdinalIgnoreCase))
                         ?? throw DebugApiException.NotFound($"Novel section not found: '{category}'.");
                 }
-                await capability.SwitchToDataSectionAsync(selected, cancellationToken);
+                await capability.Discovery.SwitchToDataSectionAsync(selected, cancellationToken);
                 return true;
             }
             case "novel.book":
@@ -98,7 +99,7 @@ internal sealed class NovelDebugAdapter(NovelCapability capability) : IDebugModu
                         await capability.OpenEntryDirectAsync(entry, cancellationToken);
                         return true;
                     }
-                    var card = capability.ActiveNovelData.Items.Concat(capability.Sections.SelectMany(s => s.Items))
+                    var card = capability.Discovery.ActiveNovelData.Items.Concat(capability.Discovery.Sections.SelectMany(s => s.Items))
                         .OfType<NovelCardItem>()
                         .FirstOrDefault(c =>
                             string.Equals(c.Book.SourceIdentity, bookId, StringComparison.Ordinal) ||
@@ -136,44 +137,20 @@ internal sealed class NovelDebugAdapter(NovelCapability capability) : IDebugModu
         if (settingsOpen)
         {
             var snap = capability.DebugSettings.BuildDebugSnapshot();
-            return Task.FromResult<object?>(new
-            {
-                target = "settings.novel",
-                kind = "settings",
-                loading = false,
-                error = string.IsNullOrWhiteSpace(capability.Notice) ? null : capability.Notice,
-                tabs = new object[]
-                {
-                    new { group = "settings-section", index = 0, id = "sources", title = "书源管理", selected = capability.DebugSettings.CurrentDebugTab == "sources", enabled = true },
-                    new { group = "settings-section", index = 1, id = "rules", title = "替换净化", selected = capability.DebugSettings.CurrentDebugTab == "rules", enabled = true }
-                },
-                filters = Array.Empty<object>(),
-                sections = Array.Empty<object>(),
-                rows = Array.Empty<object>(),
-                hasMore = false,
-                detail = (object?)null,
-                player = (object?)null,
-                reader = (object?)null,
-                settings = snap
-            });
+            return Task.FromResult<object?>(new DebugContent(Target: "settings.novel",
+                Kind: "settings",
+                Error: string.IsNullOrWhiteSpace(capability.Notice) ? null : capability.Notice,
+                Tabs: DesktopDebugTabs.FromDefinitions([("sources", "书源管理"), ("rules", "替换净化")], capability.DebugSettings.CurrentDebugTab, "settings-section"),
+                Settings: snap));
         }
 
         if (capability.Route == NovelCapability.ReaderRoute && capability.Session is { } readerSession)
         {
-            return Task.FromResult<object?>(new
-            {
-                target = "novel.reader",
-                kind = "reader",
-                loading = readerSession.Loading,
-                error = string.IsNullOrWhiteSpace(capability.Notice) ? null : capability.Notice,
-                tabs = Array.Empty<object>(),
-                filters = Array.Empty<object>(),
-                sections = Array.Empty<object>(),
-                rows = Array.Empty<object>(),
-                hasMore = false,
-                detail = (object?)null,
-                player = (object?)null,
-                reader = new
+            return Task.FromResult<object?>(new DebugContent(Target: "novel.reader",
+                Kind: "reader",
+                Loading: readerSession.Loading,
+                Error: string.IsNullOrWhiteSpace(capability.Notice) ? null : capability.Notice,
+                Reader: new
                 {
                     bookId = readerSession.Entry.BookId,
                     bookName = readerSession.Book.Name,
@@ -185,34 +162,19 @@ internal sealed class NovelDebugAdapter(NovelCapability capability) : IDebugModu
                     pageStatus = capability.DebugView.DebugReaderPageStatus,
                     onShelf = readerSession.Entry.OnShelf,
                     ruleCount = capability.Library.Rules.Count
-                },
-                settings = (object?)null
-            });
+                }));
         }
 
         if (capability.Route == NovelCapability.BookRoute && capability.Session is { } bookSession)
         {
-            return Task.FromResult<object?>(new
-            {
-                target = "novel.book",
-                kind = "detail",
-                loading = bookSession.Loading,
-                error = string.IsNullOrWhiteSpace(capability.Notice) ? null : capability.Notice,
-                tabs = Array.Empty<object>(),
-                filters = Array.Empty<object>(),
-                sections = Array.Empty<object>(),
-                rows = bookSession.Chapters.Take(maxItems).Select((c, idx) => new
-                {
-                    index = idx,
-                    id = c.ChapterUrl,
-                    title = c.Name,
-                    subtitle = c.IsVip ? "VIP" : "",
-                    selected = bookSession.Chapter?.Index == c.Index,
-                    state = "chapter",
-                    actions = new[] { "open" }
-                }).ToArray(),
-                hasMore = false,
-                detail = new
+            return Task.FromResult<object?>(new DebugContent(Target: "novel.book",
+                Kind: "detail",
+                Loading: bookSession.Loading,
+                Error: string.IsNullOrWhiteSpace(capability.Notice) ? null : capability.Notice,
+                Rows: bookSession.Chapters.Take(maxItems).Select((chapter, index) => (object)new DebugRow(index,
+                    chapter.ChapterUrl, chapter.Name, chapter.IsVip ? "VIP" : "", bookSession.Chapter?.Index == chapter.Index,
+                    "chapter", ["open"])).ToArray(),
+                Detail: new
                 {
                     bookId = bookSession.Entry.BookId,
                     name = bookSession.Book.Name,
@@ -222,14 +184,10 @@ internal sealed class NovelDebugAdapter(NovelCapability capability) : IDebugModu
                     latestChapterTitle = bookSession.Book.LatestChapterTitle,
                     onShelf = bookSession.Entry.OnShelf,
                     chapterCount = bookSession.Chapters.Count
-                },
-                player = (object?)null,
-                reader = (object?)null,
-                settings = (object?)null
-            });
+                }));
         }
 
-        if (capability.IsData)
+        if (capability.Discovery.IsData)
             return Task.FromResult<object?>(BuildDataDebugContent(maxItems));
 
         return Task.FromResult<object?>(BuildHomeDebugContent(maxItems));
@@ -237,162 +195,83 @@ internal sealed class NovelDebugAdapter(NovelCapability capability) : IDebugModu
 
     private object BuildHomeDebugContent(int maxItems)
     {
-        var sections = capability.Sections.Select((sec, si) => new
-        {
-            index = si,
-            id = sec.Key,
-            title = sec.Title,
-            kind = "novel",
-            layout = "rail",
-            hasMore = sec.Definition.Options.Count > 0,
-            itemCount = sec.Items.Count,
-            items = sec.Items.OfType<NovelCardItem>().Take(maxItems).Select((card, ci) => new
-            {
-                index = ci,
-                id = card.Book.SourceIdentity,
-                kind = "novel",
-                title = card.Book.Name,
-                subtitle = card.Book.Author,
-                badge = card.Book.LatestChapterTitle,
-                coverUrl = card.Book.CoverUrl,
-                actions = new[] { "open" },
-                meta = new { sourceId = card.Book.InstallationId, bookUrl = card.Book.BookUrl }
-            }).ToArray()
-        }).ToArray();
+        var sections = capability.Discovery.Sections.Select((section, index) => (object)new DebugSection(
+            index, section.Key, section.Title, "novel", "rail", section.Definition.Options.Count > 0,
+            section.Items.Count, ProjectBooks(section.Items, maxItems))).ToArray();
 
-        return new
-        {
-            target = "novel.home",
-            kind = sections.Length == 0 ? "empty" : "sections",
-            loading = capability.IsDiscoveryBusy,
-            error = capability.HomeState == NovelDiscoveryState.Failed
-                ? (capability.DiscoveryError.Length > 0 ? capability.DiscoveryError : "LOAD_FAILED")
+        return new DebugContent(Target: "novel.home",
+                Kind: sections.Length == 0 ? "empty" : "sections",
+                Loading: capability.Discovery.IsDiscoveryBusy,
+                Error: capability.Discovery.HomeState == NovelDiscoveryState.Failed
+                ? (capability.Discovery.DiscoveryError.Length > 0 ? capability.Discovery.DiscoveryError : "LOAD_FAILED")
                 : null,
-            tabs = Array.Empty<object>(),
-            filters = Array.Empty<object>(),
-            sections,
-            rows = Array.Empty<object>(),
-            hasMore = false,
-            detail = (object?)null,
-            player = (object?)null,
-            reader = (object?)null,
-            settings = (object?)null,
-            selectedSource = capability.ExploreSource is { } src
+                Sections: sections).WithExtra(new { selectedSource = capability.Discovery.ExploreSource is { } src
                 ? new { id = src.InstallationId, name = src.Name }
-                : null
-        };
+                : null });
     }
 
     private object BuildDataDebugContent(int maxItems)
     {
-        var active = capability.DataSections.Contains(capability.ActiveNovelData)
-            ? capability.ActiveNovelData
+        var active = capability.Discovery.DataSections.Contains(capability.Discovery.ActiveNovelData)
+            ? capability.Discovery.ActiveNovelData
             : null;
-        var tabs = capability.DataSections.Select((ds, idx) => new
-        {
-            group = "category",
-            index = idx,
-            id = ds.Key,
-            title = ds.Title,
-            selected = ReferenceEquals(ds, active),
-            enabled = true
-        }).ToArray();
+        var tabs = DesktopDebugTabs.FromDefinitions(capability.Discovery.DataSections.Select(section => (section.Key, section.Title)).ToArray(), active?.Key, "category");
+        var filters = (active?.FilterRows ?? []).SelectMany(row => row.Options.Select((option, index) =>
+            (object)new DebugFilter(row.Key, index, option.Value, option.Label, option.IsSelected))).ToArray();
+        object[] sections = active is null ? [] : [new DebugSection(0, active.Key, active.Title, "novel", "grid",
+            active.ShowPageAction, active.Items.Count, ProjectBooks(active.Items, maxItems))];
 
-        var filters = (active?.FilterRows ?? []).SelectMany(row =>
-            row.Options.Select((opt, idx) => new
-            {
-                group = row.Key,
-                index = idx,
-                id = opt.Value,
-                title = opt.Label,
-                selected = opt.IsSelected
-            })).ToArray();
-
-        var items = (active?.Items ?? []).OfType<NovelCardItem>().Take(maxItems).Select((card, ci) => new
-        {
-            index = ci,
-            id = card.Book.SourceIdentity,
-            kind = "novel",
-            title = card.Book.Name,
-            subtitle = card.Book.Author,
-            badge = card.Book.LatestChapterTitle,
-            coverUrl = card.Book.CoverUrl,
-            actions = new[] { "open" },
-            meta = new { sourceId = card.Book.InstallationId, bookUrl = card.Book.BookUrl }
-        }).ToArray();
-
-        var sections = active is null
-            ? Array.Empty<object>()
-            : new object[]
-            {
-                new
-                {
-                    index = 0,
-                    id = active.Key,
-                    title = active.Title,
-                    kind = "novel",
-                    layout = "grid",
-                    hasMore = active.ShowPageAction,
-                    itemCount = active.Items.Count,
-                    items
-                }
-            };
-
-        return new
-        {
-            target = "novel.data",
-            kind = "sections",
-            loading = active?.State == CatalogSectionState.Loading,
-            error = active?.State == CatalogSectionState.Failed ? active.StatusText : null,
-            tabs,
-            filters,
-            sections,
-            rows = Array.Empty<object>(),
-            hasMore = active?.ShowPageAction ?? false,
-            detail = (object?)null,
-            player = (object?)null,
-            reader = (object?)null,
-            settings = (object?)null,
-            selectedSource = capability.ExploreSource is { } src
+        return new DebugContent(Target: "novel.data",
+                Kind: "sections",
+                Loading: active?.State == CatalogSectionState.Loading,
+                Error: active?.State == CatalogSectionState.Failed ? active.StatusText : null,
+                Tabs: tabs,
+                Filters: filters,
+                Sections: sections,
+                HasMore: active?.ShowPageAction ?? false).WithExtra(new { selectedSource = capability.Discovery.ExploreSource is { } src
                 ? new { id = src.InstallationId, name = src.Name }
-                : null
-        };
+                : null });
     }
+
+    private static object[] ProjectBooks(IEnumerable<ICatalogCardDisplay> items, int maxItems) =>
+        items.OfType<NovelCardItem>().Take(maxItems).Select((card, index) => (object)DesktopDebugCatalog.ProjectCard(
+            index, card.Book.SourceIdentity, "novel", card.Book.Name, card.Book.Author, card.Book.LatestChapterTitle,
+            card.Book.CoverUrl, meta: new { sourceId = card.Book.InstallationId, bookUrl = card.Book.BookUrl })).ToArray();
 
     public async Task<object?> TryHandleDebugActionAsync(string action, JsonElement? parameters, bool settingsOpen, CancellationToken cancellationToken)
     {
         switch (action)
         {
             case "refresh":
-                if (capability.IsData)
+                if (capability.Discovery.IsData)
                 {
-                    await capability.RefreshNovelDataAsync();
+                    await capability.Discovery.RefreshNovelDataAsync();
                     return new { refreshed = true, route = capability.Route };
                 }
-                if (capability.IsHome)
+                if (capability.Discovery.IsHome)
                 {
-                    await capability.RefreshNovelHomeAsync(cancellationToken);
-                    return new { refreshed = true, route = capability.Route, sections = capability.Sections.Count };
+                    await capability.Discovery.RefreshNovelHomeAsync(cancellationToken);
+                    return new { refreshed = true, route = capability.Route, sections = capability.Discovery.Sections.Count };
                 }
                 return new { refreshed = false, route = capability.Route };
 
             case "section.more":
             {
-                if (!capability.IsHome)
+                if (!capability.Discovery.IsHome)
                     throw DebugApiException.InvalidState("section.more is only supported on novel.home.");
                 var sec = ResolveHomeSection(parameters);
-                await capability.OpenNovelDataAsync(sec);
+                await capability.Discovery.OpenNovelDataAsync(sec);
                 return new { invoked = true, section = sec.Title, route = capability.Route };
             }
 
             case "section.item.invoke":
             {
                 NovelBook book;
-                if (capability.IsData)
+                if (capability.Discovery.IsData)
                 {
-                    book = ResolveNovelCard(capability.ActiveNovelData.Items, parameters);
+                    book = ResolveNovelCard(capability.Discovery.ActiveNovelData.Items, parameters);
                 }
-                else if (capability.IsHome)
+                else if (capability.Discovery.IsHome)
                 {
                     var sec = ResolveHomeSection(parameters);
                     book = ResolveNovelCard(sec.Items, parameters);
@@ -421,52 +300,30 @@ internal sealed class NovelDebugAdapter(NovelCapability capability) : IDebugModu
                     return new { group = "settings-section", selected = key };
                 }
 
-                if (capability.IsData && capability.ActiveNovelData.FilterRows.Count > 0 &&
-                    (group == "" || group == "filter" || group == "category" && capability.ActiveNovelData.FilterRows.Any(r => r.Key == "category")))
+                if (capability.Discovery.IsData && capability.Discovery.ActiveNovelData.FilterRows.Count > 0 &&
+                    (group == "" || group == "filter" || group == "category" && capability.Discovery.ActiveNovelData.FilterRows.Any(r => r.Key == "category")))
                 {
                     // Prefer filter option selection when group is "filter" or matches an option in ActiveNovelData.
-                    var row = capability.ActiveNovelData.FilterRows[0];
+                    var row = capability.Discovery.ActiveNovelData.FilterRows[0];
                     if (group == "filter" ||
                         (group != "section" && (idx is not null || row.Options.Any(o =>
                             string.Equals(o.Value, id, StringComparison.OrdinalIgnoreCase) ||
                             string.Equals(o.Label, id, StringComparison.OrdinalIgnoreCase)))))
                     {
-                        CatalogFilterOption? option = null;
-                        if (idx is { } fi)
-                        {
-                            if (fi < 0 || fi >= row.Options.Count)
-                                throw DebugApiException.InvalidArgument($"Filter index {fi} out of range (0..{row.Options.Count - 1}).");
-                            option = row.Options[fi];
-                        }
-                        else if (!string.IsNullOrWhiteSpace(id))
-                        {
-                            option = row.Options.FirstOrDefault(o =>
-                                string.Equals(o.Value, id, StringComparison.OrdinalIgnoreCase) ||
-                                string.Equals(o.Label, id, StringComparison.OrdinalIgnoreCase));
-                        }
-                        if (option is null) throw DebugApiException.NotFound($"Novel filter option not found: '{id}'.");
-                        await capability.SelectNovelDataFilterAsync(option);
+                        if (idx is null && string.IsNullOrWhiteSpace(id)) throw DebugApiException.NotFound($"Novel filter option not found: '{id}'.");
+                        var option = DebugLookup.ResolveTab(row.Options.ToArray(), parameters, "Novel filter option", (option, key) =>
+                            string.Equals(option.Value, key, StringComparison.OrdinalIgnoreCase) || string.Equals(option.Label, key, StringComparison.OrdinalIgnoreCase));
+                        await capability.Discovery.SelectNovelDataFilterAsync(option);
                         return new { group = row.Key, selected = option.Label, id = option.Value };
                     }
                 }
 
-                if (capability.DataSections.Count == 0)
+                if (capability.Discovery.DataSections.Count == 0)
                     throw DebugApiException.InvalidState("No novel sections available.");
-                NovelDataSection? target = null;
-                if (idx is { } ci)
-                {
-                    if (ci < 0 || ci >= capability.DataSections.Count)
-                        throw DebugApiException.InvalidArgument($"Novel section index {ci} out of range (0..{capability.DataSections.Count - 1}).");
-                    target = capability.DataSections[ci];
-                }
-                else if (!string.IsNullOrWhiteSpace(id))
-                {
-                    target = capability.DataSections.FirstOrDefault(d =>
-                        string.Equals(d.Key, id, StringComparison.OrdinalIgnoreCase) ||
-                        string.Equals(d.Title, id, StringComparison.OrdinalIgnoreCase));
-                }
-                if (target is null) throw DebugApiException.NotFound("Novel section tab not found.");
-                await capability.SwitchToDataSectionAsync(target, cancellationToken);
+                if (idx is null && string.IsNullOrWhiteSpace(id)) throw DebugApiException.NotFound("Novel section tab not found.");
+                var target = DebugLookup.ResolveTab(capability.Discovery.DataSections, parameters, "Novel section tab", (section, key) =>
+                    string.Equals(section.Key, key, StringComparison.OrdinalIgnoreCase) || string.Equals(section.Title, key, StringComparison.OrdinalIgnoreCase));
+                await capability.Discovery.SwitchToDataSectionAsync(target, cancellationToken);
                 return new { group = "section", selected = target.Title };
             }
 
@@ -476,29 +333,15 @@ internal sealed class NovelDebugAdapter(NovelCapability capability) : IDebugModu
                 var idxParam = DebugParams.GetInt(parameters, "index");
                 if (capability.Route == NovelCapability.BookRoute && capability.Session is { } s)
                 {
-                    int idx;
-                    if (idxParam is { } ci)
-                    {
-                        if (ci < 0 || ci >= s.Chapters.Count) throw DebugApiException.InvalidArgument("Chapter index out of range.");
-                        idx = ci;
-                    }
-                    else if (!string.IsNullOrWhiteSpace(id))
-                    {
-                        idx = -1;
-                        for (int i = 0; i < s.Chapters.Count; i++)
-                            if (string.Equals(s.Chapters[i].ChapterUrl, id, StringComparison.OrdinalIgnoreCase) ||
-                                string.Equals(s.Chapters[i].Name, id, StringComparison.OrdinalIgnoreCase)) { idx = i; break; }
-                        if (idx < 0) throw DebugApiException.NotFound($"Chapter '{id}' not found.");
-                    }
-                    else idx = 0;
-                    if (idx < 0 || idx >= s.Chapters.Count) throw DebugApiException.InvalidArgument("Chapter index out of range.");
+                    int idx = DebugLookup.ResolveIndex(s.Chapters, parameters, "Chapter", (chapter, key) =>
+                        string.Equals(chapter.ChapterUrl, key, StringComparison.OrdinalIgnoreCase) || string.Equals(chapter.Name, key, StringComparison.OrdinalIgnoreCase));
                     await s.ReadAsync(idx, token: cancellationToken);
                     if (s.HasContent) await capability.OpenReaderDirectAsync(cancellationToken);
                     return new { invoked = true, chapterIndex = idx, title = s.Chapters[idx].Name };
                 }
-                if (capability.IsData)
+                if (capability.Discovery.IsData)
                 {
-                    var book = ResolveNovelCardByListParams(capability.ActiveNovelData.Items, id, idxParam);
+                    var book = ResolveNovelCardByListParams(capability.Discovery.ActiveNovelData.Items, id, idxParam);
                     await capability.OpenBookAsync(book, cancellationToken);
                     return new { invoked = true, title = book.Name };
                 }
@@ -506,10 +349,10 @@ internal sealed class NovelDebugAdapter(NovelCapability capability) : IDebugModu
             }
 
             case "list.load_more":
-                if (capability.IsData)
+                if (capability.Discovery.IsData)
                 {
-                    await capability.LoadMoreNovelDataAsync();
-                    return new { loadedMore = true, count = capability.ActiveNovelData.Items.Count };
+                    await capability.Discovery.LoadMoreNovelDataAsync();
+                    return new { loadedMore = true, count = capability.Discovery.ActiveNovelData.Items.Count };
                 }
                 return new { loadedMore = false };
 
@@ -561,70 +404,20 @@ internal sealed class NovelDebugAdapter(NovelCapability capability) : IDebugModu
 
     private NovelHomeSection ResolveHomeSection(JsonElement? parameters)
     {
-        if (capability.Sections.Count == 0) throw DebugApiException.InvalidState("No novel sections available.");
-        if (DebugParams.GetInt(parameters, "sectionIndex") is { } si)
-        {
-            if (si < 0 || si >= capability.Sections.Count)
-                throw DebugApiException.InvalidArgument($"sectionIndex {si} out of range (0..{capability.Sections.Count - 1}).");
-            return capability.Sections[si];
-        }
-        if (DebugParams.GetString(parameters, "sectionId") is { Length: > 0 } sid)
-        {
-            return capability.Sections.FirstOrDefault(s =>
-                string.Equals(s.Key, sid, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(s.Title, sid, StringComparison.OrdinalIgnoreCase))
-                ?? throw DebugApiException.NotFound($"Novel section '{sid}' not found.");
-        }
-        return capability.Sections[0];
+        if (capability.Discovery.Sections.Count == 0) throw DebugApiException.InvalidState("No novel sections available.");
+        return DebugLookup.ResolveSection(capability.Discovery.Sections.ToArray(), parameters, "Novel section", (section, id) =>
+            string.Equals(section.Key, id, StringComparison.OrdinalIgnoreCase) || string.Equals(section.Title, id, StringComparison.OrdinalIgnoreCase));
     }
-
     private static NovelBook ResolveNovelCard(IReadOnlyList<ICatalogCardDisplay> rawItems, JsonElement? parameters)
     {
         var items = rawItems.OfType<NovelCardItem>().ToArray();
         if (items.Length == 0) throw DebugApiException.InvalidState("Target novel section has no items.");
-        if (DebugParams.GetInt(parameters, "itemIndex") is { } ii)
-        {
-            if (ii < 0 || ii >= items.Length)
-                throw DebugApiException.InvalidArgument($"itemIndex {ii} out of range (0..{items.Length - 1}).");
-            return items[ii].Book;
-        }
-        if (DebugParams.GetString(parameters, "itemId") is { Length: > 0 } iid)
-        {
-            return items.FirstOrDefault(c =>
-                string.Equals(c.Book.SourceIdentity, iid, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(c.Book.BookUrl, iid, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(c.Book.Name, iid, StringComparison.OrdinalIgnoreCase))?.Book
-                ?? throw DebugApiException.NotFound($"Novel item '{iid}' not found.");
-        }
-        return items[0].Book;
+        return DebugLookup.ResolveSectionItem(items, parameters, "Novel item", (card, id) =>
+            string.Equals(card.Book.SourceIdentity, id, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(card.Book.BookUrl, id, StringComparison.OrdinalIgnoreCase) || string.Equals(card.Book.Name, id, StringComparison.OrdinalIgnoreCase)).Book;
     }
-
-    private static NovelBook ResolveNovelCardByListParams(IReadOnlyList<ICatalogCardDisplay> rawItems, string? id, int? index)
-    {
-        var items = rawItems.OfType<NovelCardItem>().ToArray();
-        if (items.Length == 0) throw DebugApiException.InvalidState("Target novel section has no items.");
-        if (index is { } ii)
-        {
-            if (ii < 0 || ii >= items.Length)
-                throw DebugApiException.InvalidArgument($"index {ii} out of range (0..{items.Length - 1}).");
-            return items[ii].Book;
-        }
-        if (!string.IsNullOrWhiteSpace(id))
-        {
-            return items.FirstOrDefault(c =>
-                string.Equals(c.Book.SourceIdentity, id, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(c.Book.BookUrl, id, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(c.Book.Name, id, StringComparison.OrdinalIgnoreCase))?.Book
-                ?? throw DebugApiException.NotFound($"Novel item '{id}' not found.");
-        }
-        return items[0].Book;
-    }
-
-    public Task<object?> GetDebugPlaybackStateAsync(CancellationToken cancellationToken) =>
-        Task.FromResult<object?>(null);
-
-    public Task<object?> TryDebugPlaybackCommandAsync(string command, JsonElement? parameters, CancellationToken cancellationToken) =>
-        Task.FromResult<object?>(null);
+    private static NovelBook ResolveNovelCardByListParams(IReadOnlyList<ICatalogCardDisplay> items, string? id, int? index) =>
+        ResolveNovelCard(items, JsonSerializer.SerializeToElement(new { itemId = id, itemIndex = index }));
 
     public async Task<object?> TryDebugNovelCommandAsync(string command, JsonElement? parameters, CancellationToken cancellationToken)
     {
@@ -700,19 +493,9 @@ internal sealed class NovelDebugAdapter(NovelCapability capability) : IDebugModu
                         })
                         .OfType<NovelBook>()
                         .ToArray();
-                    NovelBook? picked;
-                    if (sourceIdx is { } si)
-                    {
-                        if (si < 0 || si >= candidates.Length)
-                            throw DebugApiException.InvalidArgument($"sourceIndex {si} out of range (0..{Math.Max(0, candidates.Length - 1)}).");
-                        picked = candidates[si];
-                    }
-                    else
-                    {
-                        picked = candidates.FirstOrDefault(c => string.Equals(c.InstallationId, sourceId, StringComparison.OrdinalIgnoreCase));
-                        if (picked is null)
-                            throw DebugApiException.NotFound($"No matching book candidate found for sourceId '{sourceId}'.");
-                    }
+                    var picked = DebugLookup.ResolveItem(candidates, parameters, "Book source candidate",
+                        (book, key) => string.Equals(book.InstallationId, key, StringComparison.OrdinalIgnoreCase),
+                        ["sourceIndex"], ["sourceId"], defaultIndex: null);
                     bool confirmedUnknown = DebugParams.GetBool(parameters, "confirmUnknown") ?? false;
                     await s.SwitchSourceAsync(picked, cancellationToken, confirmedUnknown: confirmedUnknown);
                     return new { switched = true, sourceId = s.Book.InstallationId, bookName = s.Book.Name, chapter = s.Chapter?.Name };

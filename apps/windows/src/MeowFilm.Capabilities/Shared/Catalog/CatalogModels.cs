@@ -101,7 +101,7 @@ public interface ICatalogCardDisplay
     bool HasSubtitle { get; }
     bool ShowPlayMark { get; }
     IEnumerable<MeowFilm.Desktop.Artwork.ArtworkItemResource> ArtworkResources =>
-        FilmPlaybackPoster.ArtworkResources(Poster, Id);
+        MeowFilm.Desktop.Artwork.ArtworkItemResource.Cover(Poster, Id);
     bool HasSameDisplay(ICatalogCardDisplay other);
 }
 

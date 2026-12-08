@@ -7,8 +7,9 @@ import Combine
 public final class FilmSettingsModel: ObservableObject {
     public let rules: FilmRulesDraft
     public let sources: FilmSourceService
-    public let tmdb: FilmTMDBSettingsModel
-    public let douban: FilmDoubanSettingsModel
+    public let tmdb: FilmTMDBService
+    public let douban: FilmDoubanSettingsService
+    public let onTMDBChanged: @MainActor () -> Void
     public let pan: PanAccountsModel
     public let playback: FilmPlaybackSettingsModel?
     public let player: FilmPlayerPreferencesStore
@@ -19,11 +20,11 @@ public final class FilmSettingsModel: ObservableObject {
     private var observation: Task<Void, Never>?
     private var loading: Task<Void, Never>?
 
-    public init(rules: FilmRuleService, sources: FilmSourceService, tmdb: FilmTMDBSettingsModel,
-                douban: FilmDoubanSettingsModel, pan: PanAccountsModel,
+    public init(rules: FilmRuleService, sources: FilmSourceService, tmdb: FilmTMDBService,
+                douban: FilmDoubanSettingsService, onTMDBChanged: @escaping @MainActor () -> Void, pan: PanAccountsModel,
                 playback: FilmPlaybackSettingsModel? = nil, player: FilmPlayerPreferencesStore? = nil) {
         self.rules = FilmRulesDraft(service: rules); self.sources = sources
-        self.tmdb = tmdb; self.douban = douban; self.pan = pan; self.playback = playback
+        self.onTMDBChanged = onTMDBChanged; self.tmdb = tmdb; self.douban = douban; self.pan = pan; self.playback = playback
         self.player = player ?? FilmPlayerPreferencesStore()
     }
     public func start(loadError: String? = nil) {
@@ -68,8 +69,7 @@ public final class FilmSettingsModel: ObservableObject {
     public func reloadAfterImport() async throws {
         try await rules.service.initialize()
         try await rules.reloadAfterImport()
-        try await tmdb.reloadAfterImport()
-        try await douban.reloadAfterImport()
+        onTMDBChanged()
         try await playback?.reloadAfterImport()
         await player.reload()
         pan.start()

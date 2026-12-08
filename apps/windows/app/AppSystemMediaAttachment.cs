@@ -40,7 +40,7 @@ internal sealed class AppSystemMediaAttachment : IAsyncDisposable
             get
             {
                 if (!FilmSelected) return music.State;
-                var media = film.PlaybackMedia;
+                var media = film.PlaybackSession.PlaybackMedia;
                 double rate = video.HasOutput ? video.Rate : 1.0;
                 return video.Identity == media.Identity
                     ? new("film", media.Identity, media.Title, media.HasMedia, media.IsPlaying,
@@ -56,7 +56,7 @@ internal sealed class AppSystemMediaAttachment : IAsyncDisposable
         {
             music.PropertyChanged += Changed;
             video.StateChanged += VideoStateChanged;
-            film.PropertyChanged += FilmChanged;
+            film.PlaybackSession.PropertyChanged += FilmChanged;
             coordinator.ActiveOwnerChanged += OwnerChanged;
         }
         private void Changed(object? sender, PropertyChangedEventArgs args) => PropertyChanged?.Invoke(this, args);
@@ -64,17 +64,17 @@ internal sealed class AppSystemMediaAttachment : IAsyncDisposable
         private void OwnerChanged(object? sender, EventArgs args) => PropertyChanged?.Invoke(this, new(nameof(State)));
         private void FilmChanged(object? sender, PropertyChangedEventArgs args)
         {
-            if (args.PropertyName == nameof(FilmCapability.PlaybackMedia)) Changed(sender, args);
+            if (args.PropertyName == nameof(FilmPlaybackSession.PlaybackMedia)) Changed(sender, args);
         }
-        public Task PlayAsync() => FilmSelected ? film.ResumePlaybackAsync() : music.PlayAsync();
-        public Task PauseAsync() => FilmSelected ? film.PausePlaybackAsync() : music.PauseAsync();
-        public Task StopAsync() => FilmSelected ? film.StopPlaybackAsync() : music.StopAsync();
-        public Task SeekAsync(double seconds) => FilmSelected ? film.SeekPlaybackAsync(seconds) : music.SeekAsync(seconds);
+        public Task PlayAsync() => FilmSelected ? film.PlaybackSession.ResumePlaybackAsync() : music.PlayAsync();
+        public Task PauseAsync() => FilmSelected ? film.PlaybackSession.PausePlaybackAsync() : music.PauseAsync();
+        public Task StopAsync() => FilmSelected ? film.PlaybackSession.StopPlaybackAsync() : music.StopAsync();
+        public Task SeekAsync(double seconds) => FilmSelected ? film.PlaybackSession.SeekPlaybackAsync(seconds) : music.SeekAsync(seconds);
         public void Dispose()
         {
             music.PropertyChanged -= Changed;
             video.StateChanged -= VideoStateChanged;
-            film.PropertyChanged -= FilmChanged;
+            film.PlaybackSession.PropertyChanged -= FilmChanged;
             coordinator.ActiveOwnerChanged -= OwnerChanged;
             if (music is IDisposable disposable) disposable.Dispose();
         }

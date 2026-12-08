@@ -24,39 +24,35 @@ public final class PlaybackVideoLease {
     public var canContinueInBackground: Bool {
         currentAttempt != nil && active?.hasActivePictureInPicture == true
     }
-    public var tracks: [PlaybackVideoTrack] { active?.tracks ?? [] }
-    public var diagnostics: PlaybackVideoDiagnostics? { active?.diagnostics }
-    public var bufferedPosition: Double { active?.bufferedPosition ?? 0 }
-    public var videoSize: CGSize { active?.videoSize ?? .zero }
-    public var canSeek: Bool { active?.seekable == true && (active?.duration ?? 0) > 0 }
+    public var tracks: [PlaybackVideoTrack] { active?.kernel.tracks ?? [] }
+    public var diagnostics: PlaybackVideoDiagnostics? { active?.kernel.diagnostics }
+    public var bufferedPosition: Double { active?.kernel.bufferedPosition ?? 0 }
+    public var videoSize: CGSize { active?.kernel.videoSize ?? .zero }
+    public var canSeek: Bool { active?.kernel.seekable == true && (active?.kernel.duration ?? 0) > 0 }
 
     private let coordinator: VideoPlaybackCoordinator
     let willCommit: @MainActor () -> (@MainActor () -> Void)?
     private let onEvent: @MainActor (PlaybackVideoEvent) -> Void
     private var binding: PlaybackOwnerLease?
-    private var pending: PlaybackVideoTransport?
-    private var active: PlaybackVideoTransport?
+    private var pending: PlaybackVideoLease.OutputSession?
+    private var active: PlaybackVideoLease.OutputSession?
     private var departingAttemptID: UUID?
     private var departingSystemOwnerEnded = false
     private var retiringTask: Task<Void, Error>?
     private var closed = false
 
     init(
-        coordinator: VideoPlaybackCoordinator,
-        owner: String,
+        coordinator: VideoPlaybackCoordinator, owner: String,
         willCommit: @escaping @MainActor () -> (@MainActor () -> Void)? = { nil },
         onEvent: @escaping @MainActor (PlaybackVideoEvent) -> Void
     ) {
-        self.coordinator = coordinator
-        self.owner = owner
-        self.willCommit = willCommit
+        self.coordinator = coordinator; self.owner = owner; self.willCommit = willCommit
         self.onEvent = onEvent
     }
 
     func bind(commands: PlaybackNavigationCommands) throws {
         binding = try coordinator.bindOwner(
-            owner: owner,
-            commands: commands,
+            owner: owner, commands: commands,
             onPlayPause: { [weak self] attempt, command in
                 guard let self, self.currentAttempt == attempt else { return false }
                 switch command {
@@ -73,13 +69,10 @@ public final class PlaybackVideoLease {
 
     public func debugSnapshot() -> DebugJSONValue {
         .object([
-            "owner": .string(owner),
-            "closed": .bool(closed),
-            "activeEngine": .optional(active?.kernel.engine.rawValue),
+            "owner": .string(owner), "closed": .bool(closed), "activeEngine": .optional(active?.kernel.engine.rawValue),
             "activeAttemptId": .optional(active?.media.attemptID),
             "pendingEngine": .optional(pending?.kernel.engine.rawValue),
-            "pendingAttemptId": .optional(pending?.media.attemptID),
-            "pipState": .string(pictureInPictureState.rawValue),
+            "pendingAttemptId": .optional(pending?.media.attemptID), "pipState": .string(pictureInPictureState.rawValue),
             "canContinueInBackground": .bool(canContinueInBackground)
         ])
     }
@@ -91,11 +84,8 @@ public final class PlaybackVideoLease {
     /// performs an explicit, observable fallback to KSPlayer on the same media receipt.
     @discardableResult
     public func play(
-        _ media: PlaybackVideoMediaLease,
-        paused: Bool = false,
-        preservePosition: Bool = false,
-        initialRate: Double? = nil,
-        showsNowPlaying: Bool = true,
+        _ media: PlaybackVideoMediaLease, paused: Bool = false, preservePosition: Bool = false,
+        initialRate: Double? = nil, showsNowPlaying: Bool = true,
         waitForCommit: @escaping @MainActor () async throws -> Void = {},
         canCommit: @escaping @MainActor () -> Bool = { true }
     ) async throws -> PlayAttempt {
@@ -109,15 +99,11 @@ public final class PlaybackVideoLease {
             try? await retire(preceding).value
         }
 
-        var candidate: PlaybackVideoTransport
+        var candidate: PlaybackVideoLease.OutputSession
         do {
             let decoder = try coordinator.makeVideoDecoder(engine: nil)
-            candidate = PlaybackVideoTransport(
-                media: media,
-                input: input,
-                decoder: decoder,
-                initialRate: initialRate,
-                showsNowPlaying: showsNowPlaying
+            candidate = PlaybackVideoLease.OutputSession(
+                media: media, input: input, decoder: decoder, initialRate: initialRate, showsNowPlaying: showsNowPlaying
             )
         } catch {
             let failure = Self.error(error)
@@ -130,10 +116,8 @@ public final class PlaybackVideoLease {
         var fallbackAttempted = false
 
         DebugRuntime.log(.filmPlayback, sub: "video.lease", event: "play.begin", level: .info, data: .object([
-            "attemptId": .string(media.attemptID),
-            "engine": .string(candidate.kernel.engine.rawValue),
-            "preservePosition": .bool(preservePosition),
-            "paused": .bool(paused)
+            "attemptId": .string(media.attemptID), "engine": .string(candidate.kernel.engine.rawValue),
+            "preservePosition": .bool(preservePosition), "paused": .bool(paused)
         ]))
 
         do {
@@ -164,13 +148,13 @@ public final class PlaybackVideoLease {
 
                         let donorActive = preservePosition && currentAttempt != nil
                         if donorActive {
-                            try await candidate.align(to: coordinator.replacementPosition)
+                            try await candidate.kernel.align(to: coordinator.replacementPosition)
                             try check(candidate: candidate)
                             try checkDeadline(deadline)
                             guard canCommit() else { throw PlaybackVideoError.staleAttempt }
                         }
                         try checkDeadline(deadline)
-                        try await candidate.renderFirstVideoFrame()
+                        try await candidate.kernel.renderFirstVideoFrame()
                         try check(candidate: candidate)
                         try checkDeadline(deadline)
                         guard canCommit() else { throw PlaybackVideoError.staleAttempt }
@@ -186,7 +170,7 @@ public final class PlaybackVideoLease {
                         #endif
 
                         if !donorActive { break commitAdmission }
-                        let landed = candidate.position
+                        let landed = candidate.kernel.position
                         let target = coordinator.replacementPosition
                         let delta = abs(landed - target)
                         alignAttempts += 1
@@ -208,10 +192,8 @@ public final class PlaybackVideoLease {
                     }
                     fallbackAttempted = true
                     DebugRuntime.log(.filmPlayback, sub: "video.lease", event: "decoder.fallback", level: .warn, data: .object([
-                        "attemptId": .string(media.attemptID),
-                        "from": .string(PlaybackVideoEngine.aether.rawValue),
-                        "to": .string(PlaybackVideoEngine.ksplayer.rawValue),
-                        "reason": .string("unsupportedFormat")
+                        "attemptId": .string(media.attemptID), "from": .string(PlaybackVideoEngine.aether.rawValue),
+                        "to": .string(PlaybackVideoEngine.ksplayer.rawValue), "reason": .string("unsupportedFormat")
                     ]))
                     let failing = candidate
                     #if os(iOS)
@@ -227,20 +209,13 @@ public final class PlaybackVideoLease {
                     let fallbackPosition = preservePosition && currentAttempt != nil
                         ? coordinator.replacementPosition : input.startPosition
                     let fallbackInput = try PlaybackVideoInput(
-                        resourceID: input.resourceID,
-                        url: input.url,
-                        title: input.title,
-                        format: input.format,
+                        resourceID: input.resourceID, url: input.url, title: input.title, format: input.format,
                         startPosition: fallbackPosition.isFinite && fallbackPosition >= 0 ? fallbackPosition : 0,
-                        decryption: input.decryption,
-                        requestContext: input.requestContext
+                        decryption: input.decryption, requestContext: input.requestContext
                     )
                     let fallbackDecoder = try coordinator.makeVideoDecoder(engine: .ksplayer)
-                    let replacement = PlaybackVideoTransport(
-                        media: media,
-                        input: fallbackInput,
-                        decoder: fallbackDecoder,
-                        initialRate: initialRate,
+                    let replacement = PlaybackVideoLease.OutputSession(
+                        media: media, input: fallbackInput, decoder: fallbackDecoder, initialRate: initialRate,
                         showsNowPlaying: showsNowPlaying
                     )
                     coordinator.registerCandidate(replacement)
@@ -255,10 +230,8 @@ public final class PlaybackVideoLease {
             guard coordinator.isCurrent(attempt), active === candidate else { throw PlaybackVideoError.staleAttempt }
             pending = nil
             DebugRuntime.log(.filmPlayback, sub: "video.lease", event: "play.committed", level: .info, data: .object([
-                "attemptId": .string(media.attemptID),
-                "engine": .string(candidate.kernel.engine.rawValue),
-                "position": .number(candidate.position),
-                "duration": .optional(candidate.duration),
+                "attemptId": .string(media.attemptID), "engine": .string(candidate.kernel.engine.rawValue),
+                "position": .number(candidate.kernel.position), "duration": .optional(candidate.kernel.duration),
                 "fallback": .bool(fallbackAttempted)
             ]))
             emit(.started, transport: candidate, attempt: attempt)
@@ -266,8 +239,7 @@ public final class PlaybackVideoLease {
         } catch {
             let originalFailure = Self.error(error)
             DebugRuntime.log(.filmPlayback, sub: "video.lease", event: "play.failed", level: .warn, data: .object([
-                "attemptId": .string(media.attemptID),
-                "engine": .string(candidate.kernel.engine.rawValue),
+                "attemptId": .string(media.attemptID), "engine": .string(candidate.kernel.engine.rawValue),
                 "error": .string(String(describing: originalFailure))
             ]))
             if pending === candidate, !closed, originalFailure != .cancelled, originalFailure != .staleAttempt {
@@ -308,8 +280,7 @@ public final class PlaybackVideoLease {
         do { try await drain() } catch { failure = error }
         if active === stopped { active = nil }
         if let id = attempt?.id, departingAttemptID == id {
-            departingAttemptID = nil
-            departingSystemOwnerEnded = false
+            departingAttemptID = nil; departingSystemOwnerEnded = false
         }
         if let failure { throw failure }
     }
@@ -317,10 +288,8 @@ public final class PlaybackVideoLease {
     public func close() async throws {
         closed = true
         defer {
-            binding?.cancel()
-            binding = nil
-            departingAttemptID = nil
-            departingSystemOwnerEnded = false
+            binding?.cancel(); binding = nil
+            departingAttemptID = nil; departingSystemOwnerEnded = false
         }
         try await stop()
     }
@@ -362,18 +331,14 @@ public final class PlaybackVideoLease {
     }
 
     func installPictureInPictureState(
-        _ state: PlaybackVideoPictureInPictureState,
-        transport: PlaybackVideoTransport,
-        attempt: PlayAttempt
+        _ state: PlaybackVideoPictureInPictureState, transport: PlaybackVideoLease.OutputSession, attempt: PlayAttempt
     ) {
         guard active === transport, currentAttempt == attempt else { return }
         pictureInPictureState = state
     }
 
     func updatePictureInPicture(
-        _ state: PlaybackVideoPictureInPictureState,
-        transport: PlaybackVideoTransport,
-        attempt: PlayAttempt,
+        _ state: PlaybackVideoPictureInPictureState, transport: PlaybackVideoLease.OutputSession, attempt: PlayAttempt,
         systemOwnerEnded: Bool = false
     ) {
         guard active === transport, currentAttempt == attempt else { return }
@@ -384,12 +349,12 @@ public final class PlaybackVideoLease {
         }
     }
 
-    func emitSeekFailed(_ error: PlaybackVideoError, transport: PlaybackVideoTransport, attempt: PlayAttempt?) {
+    func emitSeekFailed(_ error: PlaybackVideoError, transport: PlaybackVideoLease.OutputSession, attempt: PlayAttempt?) {
         guard active === transport else { return }
         emit(.seekFailed, transport: transport, attempt: attempt, error: error)
     }
 
-    func detach(_ transport: PlaybackVideoTransport) {
+    func detach(_ transport: PlaybackVideoLease.OutputSession) {
         if active === transport {
             let ended = transport.hasPictureInPictureOwner
             if binding?.isCancelled == false, let attempt = transport.attempt {
@@ -404,12 +369,12 @@ public final class PlaybackVideoLease {
         #endif
     }
 
-    func activate(_ transport: PlaybackVideoTransport) {
+    func activate(_ transport: PlaybackVideoLease.OutputSession) {
         if pending === transport { pending = nil }
         active = transport
     }
 
-    private func retire(_ candidate: PlaybackVideoTransport) -> Task<Void, Error> {
+    private func retire(_ candidate: PlaybackVideoLease.OutputSession) -> Task<Void, Error> {
         if pending === candidate { pending = nil }
         coordinator.clearCandidate(candidate)
         candidate.cancel()
@@ -428,7 +393,7 @@ public final class PlaybackVideoLease {
         guard ContinuousClock.now < deadline else { throw PlaybackVideoError.timedOut }
     }
 
-    private func check(candidate: PlaybackVideoTransport) throws {
+    private func check(candidate: PlaybackVideoLease.OutputSession) throws {
         try Task.checkCancellation()
         guard !closed, pending === candidate, binding?.isCancelled == false,
               coordinator.acceptsCandidate(candidate) else {
@@ -441,8 +406,7 @@ public final class PlaybackVideoLease {
             if let id = departingAttemptID, id == event.attempt.id,
                event.kind == .failed || event.kind == .replaced || event.kind == .stopped,
                departingSystemOwnerEnded {
-                departingAttemptID = nil
-                departingSystemOwnerEnded = false
+                departingAttemptID = nil; departingSystemOwnerEnded = false
                 if let active {
                     emit(.systemOwnerEnded, transport: active, attempt: event.attempt, snapshot: event.snapshot,
                          wantsPlayback: event.wantsPlayback)
@@ -462,12 +426,10 @@ public final class PlaybackVideoLease {
         let terminal = event.kind == .failed || event.kind == .replaced || event.kind == .stopped
         let systemOwnerEnded = terminal && departingAttemptID == event.attempt.id && departingSystemOwnerEnded
         if terminal && departingAttemptID == event.attempt.id {
-            departingAttemptID = nil
-            departingSystemOwnerEnded = false
+            departingAttemptID = nil; departingSystemOwnerEnded = false
         }
         emit(kind, transport: transport, attempt: event.attempt, snapshot: event.snapshot,
-             position: event.position, wantsPlayback: event.wantsPlayback,
-             error: event.error.map(Self.error))
+             position: event.position, wantsPlayback: event.wantsPlayback, error: event.error.map(Self.error))
         if systemOwnerEnded {
             emit(.systemOwnerEnded, transport: transport, attempt: event.attempt, snapshot: event.snapshot,
                  position: event.position, wantsPlayback: event.wantsPlayback)
@@ -475,12 +437,8 @@ public final class PlaybackVideoLease {
     }
 
     private func emit(
-        _ kind: PlaybackVideoEvent.Kind,
-        transport: PlaybackVideoTransport,
-        attempt: PlayAttempt? = nil,
-        snapshot: PlaybackSnapshot? = nil,
-        position: Double? = nil,
-        wantsPlayback: Bool? = nil,
+        _ kind: PlaybackVideoEvent.Kind, transport: PlaybackVideoLease.OutputSession, attempt: PlayAttempt? = nil,
+        snapshot: PlaybackSnapshot? = nil, position: Double? = nil, wantsPlayback: Bool? = nil,
         error: PlaybackVideoError? = nil
     ) {
         let sample = snapshot ?? (attempt == nil
@@ -490,22 +448,13 @@ public final class PlaybackVideoLease {
         let pip = active === transport
             ? (kind == .started ? transport.pictureInPictureState : pictureInPictureState) : .unavailable
         onEvent(PlaybackVideoEvent(
-            attemptID: transport.media.attemptID,
-            nativeAttempt: attempt,
-            kind: kind,
-            snapshot: sample,
-            position: position ?? transport.position,
-            wantsPlayback: wantsPlayback ?? coordinator.wantsPlayback,
-            error: error,
-            pictureInPicture: pip,
-            engine: transport.kernel.engine,
-            chapters: transport.kernel.chapters,
-            tracks: transport.tracks,
-            bufferedPosition: transport.bufferedPosition,
-            isBuffering: transport.isBuffering,
-            videoSize: transport.videoSize,
-            canSeek: transport.seekable && (transport.duration ?? 0) > 0,
-            diagnostics: transport.diagnostics
+            attemptID: transport.media.attemptID, nativeAttempt: attempt, kind: kind, snapshot: sample,
+            position: position ?? transport.kernel.position, wantsPlayback: wantsPlayback ?? coordinator.wantsPlayback,
+            error: error, pictureInPicture: pip, engine: transport.kernel.engine, chapters: transport.kernel.chapters,
+            tracks: transport.kernel.tracks, bufferedPosition: transport.kernel.bufferedPosition,
+            isBuffering: transport.kernel.isBuffering, videoSize: transport.kernel.videoSize,
+            canSeek: transport.kernel.seekable && (transport.kernel.duration ?? 0) > 0,
+            diagnostics: transport.kernel.diagnostics
         ))
     }
 
@@ -514,6 +463,159 @@ public final class PlaybackVideoLease {
         if let failure = error as? PlaybackVideoError { return failure }
         if error as? NativePlaybackError == .audioSessionUnavailable { return .outputFailed }
         return .inputFailed
+    }
+}
+extension PlaybackVideoLease {
+    @MainActor
+    final class OutputSession {
+        let media: PlaybackVideoMediaLease
+        let title: String
+        let initialRate: Double?
+        let showsNowPlaying: Bool
+        let kernel: any PlaybackVideoDecoding
+        var output: any PlaybackVideoOutput { kernel.output }
+        private var input: PlaybackVideoInput?
+        private var localClosing: Task<Void, Never>?
+        private var closing: Task<Void, Error>?
+        private(set) var attempt: PlayAttempt?
+        #if os(iOS)
+        private var pictureInPicture: PlaybackVideoPictureInPicture?
+        #endif
+
+        init(
+            media: PlaybackVideoMediaLease, input: PlaybackVideoInput, decoder: any PlaybackVideoDecoding,
+            initialRate: Double? = nil, showsNowPlaying: Bool = true
+        ) {
+            self.media = media; self.input = input; self.title = input.title
+            self.initialRate = initialRate; self.showsNowPlaying = showsNowPlaying; self.kernel = decoder
+        }
+
+        func prepare() async throws {
+            guard let input else { throw PlaybackVideoError.staleAttempt }
+            // Drop credential-bearing input immediately regardless of success or failure.
+            self.input = nil
+            let format: String?
+            switch input.format {
+            case .hls: format = "hls"
+            case .dash: format = "dash"
+            default: format = nil
+            }
+            do {
+                try await kernel.prepare(
+                    url: input.url, format: format,
+                    clearKeys: input.decryption?.withKeyMaterial { $0 } ?? [:],
+                    position: input.startPosition, headers: input.requestContext.headers
+                )
+            } catch {
+                throw PlaybackVideoLease.error(error)
+            }
+        }
+
+        func validateForCommit() throws {
+            do { try kernel.validateForCommit() }
+            catch { throw PlaybackVideoLease.error(error) }
+        }
+        func commit(attempt: PlayAttempt, rate: Float, volume: Float) {
+            self.attempt = attempt
+            kernel.commit(rate: rate, volume: volume)
+        }
+        func selectTrack(_ id: Int, kind: PlaybackVideoTrack.Kind) async throws {
+            do { try await kernel.selectTrack(id, kind: kind) }
+            catch { throw PlaybackVideoLease.error(error) }
+        }
+        func disableSubtitle() throws {
+            do { try kernel.disableSubtitle() }
+            catch { throw PlaybackVideoLease.error(error) }
+        }
+
+        func cancel() {
+            input = nil; output.onDisplayLayerChanged = nil
+            kernel.cancel()
+            #if os(iOS)
+            pictureInPicture?.stop()
+            #endif
+        }
+
+        func closeLocal() async {
+            if localClosing == nil {
+                cancel()
+                let kernel = kernel
+                #if os(iOS)
+                let pictureInPicture = pictureInPicture
+                self.pictureInPicture = nil
+                #endif
+                localClosing = Task {
+                    #if os(iOS)
+                    await pictureInPicture?.close()
+                    #endif
+                    await kernel.close()
+                }
+            }
+            await localClosing!.value
+        }
+
+        func close() async throws {
+            if closing == nil {
+                cancel()
+                let media = media
+                closing = Task { [self] in
+                    await closeLocal()
+                    do { try await media.close() }
+                    catch { throw PlaybackVideoError.resourceReleaseFailed }
+                }
+            }
+            try await closing!.value
+        }
+
+        #if os(iOS)
+        var hasActivePictureInPicture: Bool { pictureInPicture?.isActive == true }
+        var hasPictureInPictureOwner: Bool { pictureInPicture?.hasSystemOwner == true }
+        var pictureInPictureState: PlaybackVideoPictureInPictureState { pictureInPicture?.state ?? .unavailable }
+        func takeActivePictureInPicture() -> PlaybackVideoPictureInPicture? {
+            guard let pictureInPicture, pictureInPicture.isActive else { return nil }
+            self.pictureInPicture = nil
+            return pictureInPicture
+        }
+        func adoptPictureInPicture(_ controller: PlaybackVideoPictureInPicture) {
+            pictureInPicture = controller
+        }
+        func installPictureInPicture(
+            lease: PlaybackVideoLease, coordinator: VideoPlaybackCoordinator, attempt: PlayAttempt
+        ) {
+            if let pictureInPicture {
+                pictureInPicture.rebind(transport: self, lease: lease, coordinator: coordinator, attempt: attempt)
+            } else {
+                pictureInPicture = PlaybackVideoPictureInPicture(
+                    transport: self, lease: lease, coordinator: coordinator, attempt: attempt
+                )
+            }
+            lease.installPictureInPictureState(
+                pictureInPicture?.state ?? .unavailable,
+                transport: self, attempt: attempt
+            )
+            output.onDisplayLayerChanged = { [weak self, weak lease, weak coordinator] in
+                guard let self, let lease, let coordinator, coordinator.isCurrent(attempt) else { return }
+                lease.reapplySurfaceGravity()
+                self.pictureInPicture?.rebind(transport: self, lease: lease, coordinator: coordinator, attempt: attempt)
+            }
+        }
+        func startPictureInPicture(attempt: PlayAttempt) -> Bool {
+            guard self.attempt == attempt else { return false }
+            return pictureInPicture?.start() ?? false
+        }
+        func stopPictureInPicture() { pictureInPicture?.stop() }
+        func updatePictureInPicture() { pictureInPicture?.invalidateState() }
+        #else
+        var hasActivePictureInPicture: Bool { false }
+        var hasPictureInPictureOwner: Bool { false }
+        var pictureInPictureState: PlaybackVideoPictureInPictureState { .unavailable }
+        func installPictureInPicture(
+            lease: PlaybackVideoLease, coordinator: VideoPlaybackCoordinator, attempt: PlayAttempt
+        ) {
+            lease.installPictureInPictureState(.unavailable, transport: self, attempt: attempt)
+        }
+        func updatePictureInPicture() {}
+        #endif
     }
 }
 #endif

@@ -81,18 +81,8 @@ public enum DebugJSONValue: Sendable, Equatable {
         switch raw {
         case is NSNull: return .null
         case let value as String: return .string(value)
-        case let value as NSNumber:
-            if CFGetTypeID(value) == CFBooleanGetTypeID() {
-                return .bool(value.boolValue)
-            }
-            let objCType = String(cString: value.objCType)
-            if ["c", "i", "s", "l", "q", "C", "I", "S", "L", "Q"].contains(objCType) {
-                return .integer(value.int64Value)
-            }
-            let dbl = value.doubleValue
-            return dbl.isFinite ? .number(dbl) : .null
-        case let list as [Any]:
-            return .array(list.map(fromFoundationObject))
+        case let value as NSNumber: return fromNumber(value)
+        case let list as [Any]: return .array(list.map(fromFoundationObject))
         case let dict as [String: Any]:
             var result: [String: DebugJSONValue] = [:]
             result.reserveCapacity(dict.count)
@@ -101,6 +91,14 @@ public enum DebugJSONValue: Sendable, Equatable {
         default:
             return .string(String(describing: raw))
         }
+    }
+
+    private static func fromNumber(_ value: NSNumber) -> DebugJSONValue {
+        if CFGetTypeID(value) == CFBooleanGetTypeID() { return .bool(value.boolValue) }
+        let objCType = String(cString: value.objCType)
+        if ["c", "i", "s", "l", "q", "C", "I", "S", "L", "Q"].contains(objCType) { return .integer(value.int64Value) }
+        let dbl = value.doubleValue
+        return dbl.isFinite ? .number(dbl) : .null
     }
 
     public static func decode(data: Data) throws -> DebugJSONValue {
@@ -122,15 +120,7 @@ public enum DebugJSONValue: Sendable, Equatable {
             }
             if let values = raw as? [Any] { return .array(try values.map(convert)) }
             if let value = raw as? String { return .string(value) }
-            if let value = raw as? NSNumber {
-                if CFGetTypeID(value) == CFBooleanGetTypeID() { return .bool(value.boolValue) }
-                let type = String(cString: value.objCType)
-                if ["c", "i", "s", "l", "q", "C", "I", "S", "L", "Q"].contains(type) {
-                    return .integer(value.int64Value)
-                }
-                let double = value.doubleValue
-                return double.isFinite ? .number(double) : .null
-            }
+            if let value = raw as? NSNumber { return fromNumber(value) }
             throw JSONObject.Error.invalidJSON
         }
         return try convert(JSONObject.decodeValue(data))
@@ -143,8 +133,7 @@ public enum DebugJSONValue: Sendable, Equatable {
     }
 
     public static func fromEncodable<T: Encodable>(_ value: T) -> DebugJSONValue {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
         guard let data = try? encoder.encode(value),
               let decoded = try? decode(data: data) else { return .null }
         return decoded
@@ -180,5 +169,62 @@ extension DebugJSONValue: Codable {
         case .array(let items): try container.encode(items)
         case .object(let fields): try container.encode(fields)
         }
+    }
+}
+
+public struct DebugTraceScope: Sendable, Equatable {
+    public let traceId: String?, opId: String?
+
+    public init(traceId: String? = nil, opId: String? = nil) {
+        self.traceId = traceId; self.opId = opId
+    }
+}
+
+public enum DebugTraceContext {
+    @TaskLocal public static var current = DebugTraceScope()
+
+    private static let counter = AtomicCounter()
+
+    public static func nextTraceID() -> String {
+        let raw = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        return "tr_" + String(raw.prefix(12))
+    }
+
+    public static func nextOpID() -> String {
+        let value = counter.next()
+        return String(format: "op_%06lld", value)
+    }
+
+    public static func withTrace<T>(
+        traceId: String? = nil, opId: String? = nil, operation: () async throws -> T
+    ) async rethrows -> T {
+        let merged = DebugTraceScope(
+            traceId: traceId ?? current.traceId ?? nextTraceID(),
+            opId: opId ?? current.opId
+        )
+        return try await $current.withValue(merged, operation: operation)
+    }
+
+    public static func withOperation<T>(
+        opId: String? = nil, operation: () async throws -> T
+    ) async rethrows -> T {
+        let merged = DebugTraceScope(
+            traceId: current.traceId,
+            opId: opId ?? nextOpID()
+        )
+        return try await $current.withValue(merged, operation: operation)
+    }
+}
+
+private final class AtomicCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Int64 = 0
+
+    func next() -> Int64 {
+        lock.lock()
+        value += 1
+        let current = value
+        lock.unlock()
+        return current
     }
 }

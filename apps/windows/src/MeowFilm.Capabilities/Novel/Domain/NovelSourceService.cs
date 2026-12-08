@@ -52,20 +52,20 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
     private void PublishConfiguration()
     {
         var previous = sources;
-        sources = configuration.Snapshot.Sources.Select(s => previous.FirstOrDefault(p => p.InstallationId == s.InstallationId && p.Revision == s.Revision) ?? s.Source()).OrderBy(s => s.Order)
+        var previousById = previous.ToDictionary(source => source.InstallationId, StringComparer.Ordinal);
+        sources = configuration.Sources.Select(s => previousById.TryGetValue(s.InstallationId, out var prior) && prior.Revision == s.Revision ? prior : s.Source()).OrderBy(s => s.Order)
             .ThenBy(s => s.Name, StringComparer.CurrentCulture).ThenBy(s => s.InstallationId, StringComparer.Ordinal).ToArray();
         initialized = true;
-        var retired = previous.Where(p => !sources.Any(s => s.InstallationId == p.InstallationId && s.Revision == p.Revision && s.Enabled))
+        var activeById = sources.ToDictionary(source => source.InstallationId, StringComparer.Ordinal);
+        var retired = previous.Where(p => !activeById.TryGetValue(p.InstallationId, out var active) || active.Revision != p.Revision || !active.Enabled)
             .Select(p => p.InstallationId).ToHashSet(StringComparer.Ordinal);
         Changed?.Invoke(this, new NovelSourceProjectionChange(retired));
     }
-    private async Task PublishChangeAsync(NovelSourceConfigurationSnapshot before, CancellationToken token)
+    private async Task PublishChangeAsync()
     {
-        var after = configuration.Snapshot;
+        var ids = configuration.ChangedIds;
         PublishConfiguration();
-        var ids = before.Sources.Where(p => !after.Sources.Contains(p)).Select(s => s.InstallationId)
-            .Concat(after.Sources.Where(s => !before.Sources.Contains(s)).Select(s => s.InstallationId)).Distinct().ToArray();
-        if (ids.Length == 0) return;
+        if (ids.Count == 0) return;
         try
         {
             if (runtime is not IRuntimeSettingsNotifications notifications) throw new BridgeException("CAPABILITY_UNAVAILABLE");
@@ -77,17 +77,11 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
         ?? throw new BridgeException("SOURCE_DISABLED");
     internal async Task<NovelSource> RequireAsync(NovelBook book, CancellationToken token)
     { await EnsureReadyAsync(token); return await ReadSourceAsync(Require(book), token); }
-    private async Task<NovelSource> ReadSourceAsync(NovelSource source, CancellationToken token)
+    private Task<NovelSource> ReadSourceAsync(NovelSource source, CancellationToken token)
     {
-        var projected = (await configuration.ReadDefinitionAsync(source, token)).SourceFromDefinition();
+        token.ThrowIfCancellationRequested();
         if (!IsCurrent(source)) throw new BridgeException("STALE_SOURCE");
-        var previous = sources.First(s => s.InstallationId == source.InstallationId);
-        if (previous.ErrorCode != projected.ErrorCode || !previous.Actions.SequenceEqual(projected.Actions))
-        {
-            sources = sources.Select(s => s.InstallationId == source.InstallationId ? projected : s).ToArray();
-            Changed?.Invoke(this, new NovelSourceProjectionChange(new HashSet<string>()));
-        }
-        return projected;
+        return Task.FromResult(sources.First(value => value.InstallationId == source.InstallationId));
     }
     public bool IsCurrent(NovelSource source) => sources.Any(s => s.InstallationId == source.InstallationId && s.Revision == source.Revision && s.Enabled);
 
@@ -198,9 +192,8 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
         try
         {
             await configuration.LoadAsync(ct);
-            var before = configuration.Snapshot;
             var value = await configuration.ImportAsync(input, fileName, url, ct);
-            await PublishChangeAsync(before, ct); return value;
+            await PublishChangeAsync(); return value;
         }
         finally { changes.Release(); }
     }, token);
@@ -258,16 +251,20 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
         }, token);
     public Task<JsonElement> UpdateAsync(NovelSource source, object patch, CancellationToken token = default) =>
         EditAsync(async ct => { await configuration.UpdateAsync(source, NovelJson.Value(patch), ct);
-            return NovelJson.Value(new { source = configuration.Snapshot.Sources.Single(s => s.InstallationId == source.InstallationId).Source() }); }, token);
+            return NovelJson.Value(new { source = configuration.Sources.Single(s => s.InstallationId == source.InstallationId).Source() }); }, token);
     public Task<JsonElement> RemoveAsync(NovelSource source, CancellationToken token = default) =>
         EditAsync(async ct => { await configuration.RemoveAsync(source, ct); return NovelJson.Value(new { removed = true }); }, token);
+    public Task<JsonElement> UpdateBatchAsync(IReadOnlyList<(NovelSource Source, object Patch)> updates, CancellationToken token = default) =>
+        EditAsync(async ct => { await configuration.UpdateBatchAsync(updates.Select(update => (update.Source, NovelJson.Value(update.Patch))).ToArray(), ct); return NovelJson.Value(new { updated = true }); }, token);
+    public Task<JsonElement> RemoveBatchAsync(IReadOnlyList<NovelSource> targets, CancellationToken token = default) =>
+        EditAsync(async ct => { await configuration.RemoveBatchAsync(targets, ct); return NovelJson.Value(new { removed = true }); }, token);
     public Task<JsonElement> ExportAsync(string[] ids, CancellationToken token = default) => work.Run(async ct =>
     {
         await configuration.LoadAsync(ct);
         var definitions = new List<NovelSourceDefinition>();
         foreach (string id in ids)
         {
-            var metadata = configuration.Snapshot.Sources.FirstOrDefault(s => s.InstallationId == id) ?? throw new BridgeException("SOURCE_NOT_FOUND");
+            var metadata = configuration.Sources.FirstOrDefault(s => s.InstallationId == id) ?? throw new BridgeException("SOURCE_NOT_FOUND");
             definitions.Add(await configuration.ReadDefinitionAsync(metadata.Source(), ct));
         }
         string text = "[" + string.Join(",", definitions.Select(s => s.Definition)) + "]";
@@ -279,9 +276,8 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
         try
         {
             await configuration.LoadAsync(ct);
-            var before = configuration.Snapshot;
             var value = await update(ct);
-            await PublishChangeAsync(before, ct);
+            await PublishChangeAsync();
             return value;
         }
         finally { changes.Release(); }
@@ -337,8 +333,8 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
         work.Run(async ct =>
         {
             await changes.WaitAsync(ct);
-            try { await configuration.LoadAsync(ct); var before = configuration.Snapshot;
-                await configuration.ReplaceAllAsync(items, ct); await PublishChangeAsync(before, ct); return true; }
+            try { await configuration.LoadAsync(ct);
+                await configuration.ReplaceAllAsync(items, ct); await PublishChangeAsync(); return true; }
             finally { changes.Release(); }
         }, token);
     private Task<JsonElement> ExportCookiesAsync(CancellationToken token = default) => work.Run(async ct =>

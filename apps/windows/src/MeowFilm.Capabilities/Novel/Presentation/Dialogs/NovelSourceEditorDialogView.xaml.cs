@@ -41,7 +41,7 @@ public sealed partial class NovelSourceEditorDialogView : UserControl
 
         Editor.Load(protocol, definition);
         selectingProtocol = true;
-        ProtocolBox.ItemsSource = NovelSourceEditor.Protocols.Select(p => new NovelProtocolChoice(p, NovelSourceFields.Title(p))).ToArray();
+        ProtocolBox.ItemsSource = NovelSourceEditor.Protocols.Select(p => new NovelProtocolChoice(p, NovelSourceDraft.Title(p))).ToArray();
         ProtocolBox.SelectedValue = protocol;
         selectingProtocol = false;
     }

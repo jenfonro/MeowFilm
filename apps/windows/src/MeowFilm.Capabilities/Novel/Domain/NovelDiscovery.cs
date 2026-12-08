@@ -29,7 +29,7 @@ internal sealed record NovelCardItem(NovelSourceService Sources, NovelBook Book)
     public bool HasSubtitle => false;
     public bool ShowPlayMark => false;
     public IEnumerable<MeowFilm.Desktop.Artwork.ArtworkItemResource> ArtworkResources =>
-        FilmPlaybackPoster.ArtworkResources(Poster, Id);
+        MeowFilm.Desktop.Artwork.ArtworkItemResource.Cover(Poster, Id);
 
     public bool HasSameDisplay(ICatalogCardDisplay other) =>
         other is NovelCardItem card &&

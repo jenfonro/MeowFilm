@@ -32,7 +32,8 @@ public static class AppLauncher
         Func<AppAppearance, AppClosePreferences, AppMediaControlSettings, AppCachePreferences, IReadOnlyList<IDesktopModule>, IDesktopDataManagement>? createDataManagement = null)
     {
         var paths = AppDataPaths.Resolve(debugOptions);
-        var startup = new AppStartup();
+        CancellationTokenSource startupCancellation = new();
+        Task<StartupOutcome>? startupTask = null;
         UserDataDirectory? userData = null;
         AppShutdown? ownedLifecycle = null;
         DebugSession? debugSession = null;
@@ -113,7 +114,7 @@ public static class AppLauncher
         }
         finally
         {
-            startup.Dispose();
+            startupCancellation.Dispose();
             if (ownedLifecycle is null || ownedLifecycle.IsReleased) userData?.Dispose();
             if (debugServer is not null)
             {
@@ -157,10 +158,10 @@ public static class AppLauncher
             if (switched || allowLaunchClose) return;
             args.Cancel = true;
             exitRequested = true;
-            ExitStartup();
+            _ = dispatcher.EnqueueAsync(ExitStartupAsync);
         };
         string? startupErrorCode = null;
-        surface.ActionRequested += (_, _) => { if (exitRequested) ExitStartup(); else _ = dispatcher.EnqueueAsync(StartAsync); };
+        surface.ActionRequested += (_, _) => _ = dispatcher.EnqueueAsync(async () => { if (exitRequested) await ExitStartupAsync(); else await StartAsync(); });
         if (!quietDebug) launchWindow.Activate();
         _ = dispatcher.EnqueueAsync(StartAsync);
 
@@ -170,7 +171,9 @@ public static class AppLauncher
             {
                 startupErrorCode = null;
                 surface.ShowStarting();
-                var outcome = await startup.StartAsync(StartCoreAsync);
+                if (startupTask is null || startupTask.IsCompletedSuccessfully && startupTask.Result == StartupOutcome.RetryableFailure)
+                    startupTask = StartCoreAsync(startupCancellation.Token);
+                var outcome = await startupTask;
                 if (exitRequested) return;
                 if (outcome == StartupOutcome.RetryableFailure)
                 {
@@ -191,9 +194,10 @@ public static class AppLauncher
             }
         }
 
-        void ExitStartup()
+        async Task ExitStartupAsync()
         {
-            startup.Dispose();
+            await startupCancellation.CancelAsync();
+            if (startupTask is not null) await startupTask;
             allowLaunchClose = true;
             launchWindow.Close();
             application.Exit();
@@ -290,23 +294,7 @@ public static class AppLauncher
                 await mediaControls.LoadAsync();
                 await cachePreferences.LoadAsync();
                 artworkDiskStore = new SQLiteArtworkDiskStore(cacheStore, paths.Documents, cachePreferences.LimitBytes);
-                artwork = new ArtworkService(readTrusted: async (reference, token) =>
-                {
-                    try { return await runtime.ReadImageAsync(reference, token).ConfigureAwait(false); }
-                    catch (BridgeException error)
-                    {
-                        throw new ArtworkException(error.Code switch
-                        {
-                            "INVALID_REQUEST" => "ARTWORK_ADDRESS",
-                            "RESOURCE_LIMIT" => "ARTWORK_LIMIT",
-                            "INVALID_RESPONSE" or "UPSTREAM_FORMAT" => "ARTWORK_FORMAT",
-                            "CLOSED" => "ARTWORK_CLOSED",
-                            "TIMEOUT" => "ARTWORK_TIMEOUT",
-                            "PERMISSION_DENIED" => "ARTWORK_DENIED",
-                            _ => "ARTWORK_NETWORK"
-                        });
-                    }
-                }, diskStore: artworkDiskStore);
+                artwork = new ArtworkService(readTrusted: (reference, token) => ReadArtworkAsync(() => runtime.ReadImageAsync(reference, token)), diskStore: artworkDiskStore);
                 createModules(runtime, dataStore, cacheStore, artworkDiskStore, artwork, modules, dispatcher);
                 ValidateModuleComposition(modules);
                 await PrepareModulesAsync(modules, cancellationToken);
@@ -315,12 +303,25 @@ public static class AppLauncher
                 // The shared runtime starts with the App; starting it executes no script.
                 await runtime.StartAsync(cancellationToken);
                 var lifecycle = Lifecycle();
-                var reset = new AppUserDataReset(userData.RequestReset, ReleaseForResetAsync,
-                    () => Task.Run(userData.Clear), ReopenAsync);
+                Task? resetTask = null;
+                bool resetRequested = false, resetReleased = false, resetCleared = false;
+                Task ResetAsync()
+                {
+                    if (resetTask is null || resetTask.IsFaulted || resetTask.IsCanceled) resetTask = RunResetAsync();
+                    return resetTask;
+                }
+                async Task RunResetAsync()
+                {
+                    await Task.Yield();
+                    if (!resetRequested) { userData.RequestReset(); resetRequested = true; }
+                    if (!resetReleased) { await lifecycle.CloseAsync(); resetReleased = true; }
+                    if (!resetCleared) { await Task.Run(userData.Clear); resetCleared = true; }
+                    await ReopenAsync();
+                }
                 shell = new ShellWindow(modules, createPages?.Invoke(modules) ?? [],
                     () => replacing ? lifecycle.CloseAsync() : exiting ??= CloseProcessAsync(),
                     appearance, closePreferences, mediaControls: mediaControls,
-                    resetUserData: reset.ResetAsync, dataManagement: dataManagement,
+                    resetUserData: ResetAsync, dataManagement: dataManagement,
                     cachePreferences: cachePreferences, artwork: artwork) { Title = AppIdentity.Name };
                 Volatile.Write(ref activeShell, shell);
                 if (DebugLog.IsEnabled)
@@ -370,8 +371,6 @@ public static class AppLauncher
                 // Keep the startup/retry surface for an in-process data reset.
                 launchWindow.Hide();
                 return StartupOutcome.Started;
-
-                Task ReleaseForResetAsync() => lifecycle.CloseAsync();
 
                 async Task CloseProcessAsync()
                 {
@@ -423,8 +422,9 @@ public static class AppLauncher
                     if (exitRequested) return;
                     switched = false;
                     if (!quietDebug) launchWindow.Activate();
-                    startup.Dispose();
-                    startup = new AppStartup();
+                    await startupCancellation.CancelAsync();
+                    if (startupTask is not null) await startupTask;
+                    startupCancellation.Dispose(); startupCancellation = new(); startupTask = null;
                     ownedLifecycle = null;
                     await StartAsync();
                 }
@@ -453,6 +453,20 @@ public static class AppLauncher
         }
     }
 
+    }
+
+    public static async Task<T> ReadArtworkAsync<T>(Func<Task<T>> read)
+    {
+        try { return await read().ConfigureAwait(false); }
+        catch (BridgeException error)
+        {
+            throw new ArtworkException(error.Code switch
+            {
+                "INVALID_REQUEST" => "ARTWORK_ADDRESS", "RESOURCE_LIMIT" => "ARTWORK_LIMIT",
+                "INVALID_RESPONSE" or "UPSTREAM_FORMAT" => "ARTWORK_FORMAT", "CLOSED" => "ARTWORK_CLOSED",
+                "TIMEOUT" => "ARTWORK_TIMEOUT", "PERMISSION_DENIED" => "ARTWORK_DENIED", _ => "ARTWORK_NETWORK"
+            });
+        }
     }
 
     private static string ClassifyStartupErrorCode(Exception ex) => ex switch
@@ -489,3 +503,5 @@ public static class AppLauncher
     }
 
 }
+
+internal enum StartupOutcome { Started, RetryableFailure, CleanupFailed, Cancelled }

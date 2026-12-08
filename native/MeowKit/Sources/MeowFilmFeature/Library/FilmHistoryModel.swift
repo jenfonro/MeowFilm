@@ -113,7 +113,8 @@ public final class FilmHistoryModel: ObservableObject {
         var items: [FilmItem] = []
         items.reserveCapacity(historyRows.count)
         for row in historyRows {
-            guard let record = try? FilmPlaybackHistory(row), let entry = record.entry else { continue }
+            let record = try FilmPlaybackHistory(row)
+            guard let entry = record.entry else { continue }
             let posterURL = FilmPlaybackPresentation.artwork(.string(entry.poster))
             let sourceID = entry.tmdb != nil ? "tmdb" : entry.douban != nil ? "douban" : "history"
             let itemID = entry.tmdb.map { String($0.id) } ?? entry.douban?.id ?? entry.targetId

@@ -39,8 +39,8 @@ Core 不认识业务；基础设施不反向引用 App 或能力。一个窗口�
 | 目录 | 责任 |
 | --- | --- |
 | `Music/` | 唯一音乐能力垂直域：`Composition/` 装配与导航；`Accounts/{Owners,Protocol,Storage,Presentation}/` 账号及 `MusicAccountTransfer`；`Catalog/` 的 `MusicHomeController`、`MusicExploreController`、`MusicPlaylistDetailController`、`MusicDiscoveryController` 及卡片呈现；`Library/{Songs,Collections,Queue,History,Preferences,Exclusions}/` 聚焦领域服务；`Lyrics/` 的 `MusicLyricCoordinator`、`MusicLyricApplication`、`DesktopLyricsController` 与 `Services/MusicLocalLyricsService`；`Platforms/` 平台适配；`Playback/` 的 `MusicPlaybackCoordinator`、`MusicSourceResolver`、`MusicSourceSession`、`MusicQueueProjection` 及播放器视图；`PlaybackCache/` 的音频与 `MusicLyricsCache`；`Recommendations/` 推荐会话；`Scripting/` 音源脚本管理；`Search/Presentation/MusicSearchResultsView`；`Settings/` 的 `MusicSettingsPageController`、`MusicSourcesSettingsController` 与单页设置；`Sync/` 同步；`Presentation/` 页面装配 |
-| `Film/` | 影视垂直域：`Composition/`（`FilmCapability`、`FilmDebugAdapter`）、`Home/`、`Playback/`、`Library/`、`Rules/`、`Search/`、`Sources/` 与 `Presentation/{Controls,Dialogs,Settings,Views}/`（含声明式 `FilmEpisodeDirectoryView`、`FilmManualMatchDialogView`、`FilmDirectoryDialogView` 及全声明式 `FilmSettingsView` 表格单元模板） |
-| `Novel/` | 小说垂直域：`Composition/`（`NovelCapability`、`NovelDebugAdapter`、`NovelDiscoveryController`、`NovelSettingsController`、`NovelOperationLifetime`）、`Domain/`（共享书源配置、本地书架／历史／净化库、规则与会话）与 `Presentation/{Dialogs,Reader,Settings,Views}/`（公共主题资源、声明式 XAML 页面、`ManagementList` 规则设置及 Win2D／DirectWrite 原生阅读器） |
+| `Film/` | 影视垂直域：`Composition/`（`FilmCapability`、`FilmDebugAdapter`）、`Home/`（`FilmCatalogController`）、`Playback/`、`Library/`、`Rules/`、`Search/`、`Sources/`、`Settings/`、`Storage/` 与 `Presentation/{Controls,Dialogs,Settings,Views}/`（含声明式 `FilmEpisodeDirectoryView`、`FilmManualMatchDialogView`、`FilmDirectoryDialogView` 及全声明式 `FilmSettingsView` 表格单元模板） |
+| `Novel/` | 小说垂直域：`Composition/`（`NovelCapability`、`NovelDebugAdapter`、`NovelDiscoveryController`、`NovelOperationLifetime`）、`Domain/`（共享书源配置、本地书架／历史／净化库、规则与会话）、`Storage/`（`NovelLibraryStore`、`NovelSourceStore`）与 `Presentation/{Dialogs,Reader,Settings,Views}/`（公共主题资源、声明式 XAML 页面、`ManagementList` 规则设置及 Win2D／DirectWrite 原生阅读器） |
 | `History/` | 跨影视与小说的公共收藏与历史记录页：`HistoryPage`（`IDesktopPage`）、`HistoryPage.xaml(.cs)`（顶部 `影视`／`小说` 双标签，复用 `CatalogBrowseView` 固定展示 `我的收藏` 与 `历史记录` 两栏及二级全部网格／清空历史）、`HistoryDomainController`、`HistoryModels` 与 `HistoryDebugAdapter` |
 | `Pan/` | App 独立装配的 `PanAccounts`，拥有账号、导入导出与异步登录会话；`Presentation/` 的账号行与经 `DesktopModalHost` 呈现的 `PanAccountLoginDialogView` |
 | `Search/` | 跨能力统一搜索页：`SearchResultsPage`、`SearchResultsPage.xaml(.cs)`（全声明式小说/影视/音乐结果投影）与 `SearchResultsDebugAdapter` |
@@ -90,10 +90,10 @@ App 原生能力装配与 `AppIdentity.ScriptModules` 独立校验：原生能�
 
 通用设置的清除操作由 `AppLauncher` 注入。`UserDataDirectory` 管理唯一数据根 `%LOCALAPPDATA%\meowfilm\aggregate`；`AppDataPaths.Documents` 与 `ScriptRuntime` 均指向该根，`Caches` 为根内 `resources-v1`，结构化缓存库位于 `storage-v1\meowfilm-cache.sqlite3`。重置覆盖整个根下的双库、Node 数据、脚本私有卷与原生资源。
 
-`AppUserDataReset` 串行持有已确认操作的待清理请求、旧 owner 释放、数据根删除与重新装配阶段；显式重试只继续未完成阶段。旧窗口取消导航并锁定交互，媒体设置先封住系统输入，再由单向 `AppShutdown.CloseAsync` 停止业务所有者、运行器、共享 SQLite 与资源目录 owner。`UserDataDirectory` 通过数据根的 usage/admission 锁协调 App 准入与独占重置，并在根外保存 pending 标记；旧 owner 或已受理写入未结算、根删除失败时均不能放行替代装配。
+`AppLauncher` 统一串行持有启动与同进程重置生命周期，包括已确认操作的待清理请求、旧 owner 释放、数据根删除与重新装配阶段；显式重试只继续未完成阶段。旧窗口取消导航并锁定交互，媒体设置先封住系统输入，再由单向 `AppShutdown.CloseAsync` 停止业务所有者、运行器、共享 SQLite 与资源目录 owner。`UserDataDirectory` 通过数据根的 usage/admission 锁协调 App 准入与独占重置，并在根外保存 pending 标记；旧 owner 或已受理写入未结算、根删除失败时均不能放行替代装配。
 
 共享运行器在业务停止开始时立即退役；原生消费者通过[运行器关闭回执](app-runtime.md#所有权与关闭)完成本地排空，不向退役宿主再次请求会话重置或图片释放，真实关闭失败仍阻断删除与替代代次。清除失败后的退出直接走进程退出路径，不重试整套释放；持久重置标记留待冷启动完成。清除进行中不接纳竞争动作。
 
-数据根清除后才移除 pending，关闭旧 Shell，但不退出 WinUI Application 及其 UI 线程；复用启动/失败重试窗口创建新的 `AppStartup`、store、cache owner、runtime、业务模块、偏好、播放和窗口附件。小说原生写入、规则 RPC 与 Web 交互随旧 owner 取消并排空，搜索页及导航委托一并释放并重新装配，不借用旧 `NovelCapability`。入口装配闭包在资源成功释放后清空，旧 Shell 的 Closed 不会终止替代代次。程序 PID 不变，无需手动重启。中断后的进程启动先继续同一请求，部分删除失败仍不准入业务；完成请求的重试不再删除新代业务或缓存。范围及文件排他边界见[清除本机数据](protected-storage.md#清除本机数据)。
+数据根清除后才移除 pending，关闭旧 Shell，但不退出 WinUI Application 及其 UI 线程；`AppLauncher` 复用启动/失败重试窗口，重新装配 store、cache owner、runtime、业务模块、偏好、播放和窗口附件。小说原生写入、规则 RPC 与 Web 交互随旧 owner 取消并排空，搜索页及导航委托一并释放并重新装配，不借用旧 `NovelCapability`。入口装配闭包在资源成功释放后清空，旧 Shell 的 Closed 不会终止替代代次。程序 PID 不变，无需手动重启。中断后的进程启动先继续同一请求，部分删除失败仍不准入业务；完成请求的重试不再删除新代业务或缓存。范围及文件排他边界见[清除本机数据](protected-storage.md#清除本机数据)。
 
 正常退出与上述同进程重置分别处理：Shell 立即关窗，AppHost 停止播放器和 Node、封闭数据库准入并完成已经接纳的事务，然后结束应用消息循环。正常退出不等待全部业务 owner 的取消、网络 ACK 或资源释放证明。启动窗口关闭也直接取消启动并结束应用，不保留清理超时／重试清理循环。

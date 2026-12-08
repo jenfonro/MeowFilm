@@ -1,3 +1,4 @@
+#if os(iOS)
 import UIKit
 import Combine
 import UniformTypeIdentifiers
@@ -65,13 +66,13 @@ final class MeowfilmDataManagementViewController: SettingsListViewController, UI
         let canTransfer = transfer != nil && !isTransferBusy && !requestingReset
         var transferRows: [SettingsListRow] = [
             SettingsListRow(
-                id: "settings.data.import",
+                id: "import",
                 title: "导入全部数据",
                 enabled: canTransfer,
                 action: { [weak self] in self?.openImportPicker() }
             ),
             SettingsListRow(
-                id: "settings.data.export",
+                id: "export",
                 title: "导出全部数据",
                 enabled: canTransfer,
                 action: { [weak self] in self?.startExport() }
@@ -93,7 +94,7 @@ final class MeowfilmDataManagementViewController: SettingsListViewController, UI
         if resetUserData != nil {
             sections.append(SettingsListSection(id: "danger", rows: [
                 SettingsListRow(
-                    id: "settings.clearUserData",
+                    id: "clear_user_data",
                     title: requestingReset ? "正在清除本机数据…" : "清除本机数据",
                     destructive: true,
                     enabled: !requestingReset && !isTransferBusy,
@@ -147,7 +148,7 @@ final class MeowfilmDataManagementViewController: SettingsListViewController, UI
 
     private func presentExportPicker(_ url: URL) {
         guard isPageActive, canPresentPageAlert else {
-            try? FileManager.default.removeItem(at: url)
+            removeExportFile(url)
             return
         }
         activePicker = .exporting(url)
@@ -181,9 +182,14 @@ final class MeowfilmDataManagementViewController: SettingsListViewController, UI
         renderSections()
     }
 
+    private func removeExportFile(_ url: URL) {
+        do { try FileManager.default.removeItem(at: url) }
+        catch { DebugRuntime.logError(.storage, sub: "settings.export", event: "cleanup.failed", error: error) }
+    }
+
     private func clearActivePicker() {
         if case .exporting(let url) = activePicker {
-            try? FileManager.default.removeItem(at: url)
+            removeExportFile(url)
         }
         activePicker = nil
     }
@@ -252,49 +258,20 @@ final class MeowfilmDataManagementViewController: SettingsListViewController, UI
     }
 }
 
-extension MeowfilmDataManagementViewController: DebugPageInspectable, DebugPageActionable {
-    var debugPageStatus: DebugPageStatus {
-        DebugPageStatus(
-            target: "settings.general",
-            moduleId: "settings",
-            route: "settings.general.data",
-            title: pageTitle ?? "数据管理",
-            isBusy: isTransferBusy || requestingReset,
-            settingsDomain: "general",
-            settingsSection: "data"
-        )
-    }
-
-    func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
-        var rows: [DebugContentRow] = [
-            .init(index: 0, id: "import", title: "导入全部数据", actions: ["open"]),
-            .init(index: 1, id: "export", title: "导出全部数据", actions: ["open"]),
-        ]
-        if resetUserData != nil {
-            rows.append(.init(
-                index: 2,
-                id: "clear_user_data",
-                title: requestingReset ? "正在清除本机数据…" : "清除本机数据",
-                actions: ["open"]
-            ))
-        }
-        return DebugContentSnapshot(
-            target: "settings.general",
-            kind: "settings",
-            loading: isTransferBusy || requestingReset,
-            rows: Array(rows.prefix(maxItems)),
-            settings: .object([
+extension MeowfilmDataManagementViewController: DebugSettingsListConfigurable {
+    var debugSettingsSpec: DebugSettingsPageSpec { .init(target: "settings.general", moduleId: "settings", route: "settings.general.data", fallbackTitle: pageTitle ?? "数据管理", domain: "general", section: "data") }
+    var debugIsBusy: Bool { isTransferBusy || requestingReset }
+    func debugSettingsPayload(maxItems: Int) -> [String: DebugJSONValue] {
+        [
                 "domain": .string("general"),
                 "section": .string("data"),
                 "transferAvailable": .bool(transfer != nil),
                 "transferBusy": .bool(isTransferBusy),
                 "requestingReset": .bool(requestingReset),
                 "resetAvailable": .bool(resetUserData != nil),
-            ])
-        )
+            ]
     }
-
-    func debugPerformAction(_ request: DebugActionRequest) async throws -> DebugJSONValue {
+    func debugHandleExtraAction(_ request: DebugActionRequest) async throws -> DebugJSONValue? {
         switch request.action {
         case "list.item.invoke":
             let id = request.params["id"]?.stringValue
@@ -352,3 +329,4 @@ extension MeowfilmDataManagementViewController: DebugPageInspectable, DebugPageA
         }
     }
 }
+#endif

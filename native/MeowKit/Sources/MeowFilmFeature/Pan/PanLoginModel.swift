@@ -7,24 +7,15 @@ public enum PanLoginMethod: Sendable, Hashable { case qr, manual }
 
 @MainActor
 public final class PanLoginModel: ObservableObject {
-    public struct State: Equatable {
-        public var method: PanLoginMethod
-        public var challenge: PanLoginChallenge?
-        public var progress: PanLoginProgress?
-        public var busy = false
-        public var confirmed = false
-        public var saved = false
-    }
     public let provider: PanProvider
-    @Published public private(set) var state: State
+    @Published public private(set) var method: PanLoginMethod
+    @Published public private(set) var challenge: PanLoginChallenge?
+    @Published public private(set) var progress: PanLoginProgress?
+    @Published public private(set) var busy = false
+    @Published public private(set) var confirmed = false
+    @Published public private(set) var saved = false
     @Published public var draft: [String: String] = [:]
     @Published private(set) var notice: PanAccountNotice?
-    public var method: PanLoginMethod { state.method }
-    public var challenge: PanLoginChallenge? { state.challenge }
-    public var progress: PanLoginProgress? { state.progress }
-    public var busy: Bool { state.busy }
-    public var confirmed: Bool { state.confirmed }
-    public var saved: Bool { state.saved }
     public var completed: Bool { confirmed || saved }
     public var validateChallenge: (PanLoginChallenge.Payload) throws -> Void = { _ in }
     private let service: PanAccountService
@@ -40,7 +31,7 @@ public final class PanLoginModel: ObservableObject {
     init(provider: PanProvider, service: PanAccountService, operations: PanAccountOperations,
          manual: Bool = false, update: @escaping (PanAccount) -> Void) {
         self.provider = provider; self.service = service; self.operations = operations; self.update = update
-        state = State(method: manual || !provider.login ? .manual : .qr)
+        method = manual || !provider.login ? .manual : .qr
     }
     public var canRetry: Bool { method == .qr && !busy && !completed && (progress == .expired || progress == .cancelled || notice != nil) }
     private var acceptsQR: Bool { !closed && visible && method == .qr && !completed }
@@ -55,7 +46,7 @@ public final class PanLoginModel: ObservableObject {
     public func selectMethod(_ value: PanLoginMethod) {
         guard !closed, !completed, !busy || method == .qr, value != method,
               value == .manual || provider.login else { return }
-        stopQR(); state.method = value; notice = nil; state.progress = nil; draft.removeAll()
+        stopQR(); method = value; notice = nil; progress = nil; draft.removeAll()
         if visible, method == .qr { start() }
     }
     @discardableResult
@@ -66,7 +57,7 @@ public final class PanLoginModel: ObservableObject {
     @discardableResult
     public func start() -> Task<Void, Never>? {
         guard acceptsQR, starting == nil, polling == nil else { return starting }
-        notice = nil; state.busy = true; state.progress = nil
+        notice = nil; busy = true; progress = nil
         let provider = provider.id
         let receipt = operations.perform(provider) { [weak self, service] in
             guard let self else { return }
@@ -86,12 +77,12 @@ public final class PanLoginModel: ObservableObject {
                     }
                     throw error
                 }
-                self.state.challenge = challenge; self.state.progress = .pending; self.state.busy = false
+                self.challenge = challenge; self.progress = .pending; self.busy = false
                 self.beginPolling(challenge)
             } catch {
                 guard self.acceptsQR else { return }
-                self.state.busy = false
-                if panCancelled(error) { self.state.progress = .cancelled }
+                self.busy = false
+                if panCancelled(error) { self.progress = .cancelled }
                 else { self.notice = PanAccountNotice(error) }
             }
         }
@@ -102,19 +93,19 @@ public final class PanLoginModel: ObservableObject {
 
     public func save() {
         guard visible, !closed, method == .manual, !busy, !completed, saving == nil else { return }
-        notice = nil; state.busy = true
+        notice = nil; busy = true
         let credentials: RuntimeValue
         do { credentials = try provider.credentials(from: draft) }
-        catch { state.busy = false; notice = PanAccountNotice(error); return }
+        catch { busy = false; notice = PanAccountNotice(error); return }
         let receipt = operations.performLocal(provider.id) { [weak self, service, provider] in
             do {
                 let account = try await service.replace(provider.id, credentials: credentials)
                 guard let self else { return }
-                self.saving = nil; self.update(account); self.state.saved = true
-                self.draft.removeAll(); self.state.busy = false
+                self.saving = nil; self.update(account); self.saved = true
+                self.draft.removeAll(); self.busy = false
             } catch {
                 guard let self else { return }
-                self.saving = nil; self.state.busy = false
+                self.saving = nil; self.busy = false
                 if !panCancelled(error) { self.notice = PanAccountNotice(error) }
             }
         }
@@ -132,28 +123,28 @@ public final class PanLoginModel: ObservableObject {
                 while !Task.isCancelled {
                     guard let self, self.acceptsQR, self.challenge?.sessionID == challenge.sessionID else { return }
                     if Date() >= challenge.expiresAt {
-                        self.state.challenge = nil; self.polling = nil; self.state.progress = .expired
+                        self.challenge = nil; self.polling = nil; self.progress = .expired
                         self.cancel(challenge.sessionID); return
                     }
                     let receipt = try await service.poll(challenge.sessionID, provider: challenge.provider)
                     guard self.acceptsQR, self.challenge?.sessionID == challenge.sessionID else { return }
-                    self.state.progress = receipt.progress
+                    self.progress = receipt.progress
                     switch receipt.progress {
                     case .confirmed:
                         guard let account = receipt.account else { throw PanAccountError.unconfirmed }
-                        self.update(account); self.state.confirmed = true; self.state.challenge = nil
-                        self.state.busy = false; self.draft.removeAll(); self.polling = nil; return
+                        self.update(account); self.confirmed = true; self.challenge = nil
+                        self.busy = false; self.draft.removeAll(); self.polling = nil; return
                     case .expired, .cancelled:
-                        self.state.challenge = nil; self.polling = nil; self.cancel(challenge.sessionID); return
+                        self.challenge = nil; self.polling = nil; self.cancel(challenge.sessionID); return
                     case .pending, .scanned: break
                     }
-                    try await Task.sleep(for: .seconds(2))
+                    try await ContinuousClock().sleep(for: .seconds(2))
                 }
             } catch {
                 guard let self, self.acceptsQR, self.challenge?.sessionID == challenge.sessionID else { return }
-                self.polling = nil; self.state.challenge = nil; self.cancel(challenge.sessionID)
-                if error as? RuntimeHTTPError == .remote("LOGIN_EXPIRED") { self.state.progress = .expired }
-                else if panCancelled(error) { self.state.progress = .cancelled }
+                self.polling = nil; self.challenge = nil; self.cancel(challenge.sessionID)
+                if error as? RuntimeHTTPError == .remote("LOGIN_EXPIRED") { self.progress = .expired }
+                else if panCancelled(error) { self.progress = .cancelled }
                 else { self.notice = PanAccountNotice(error) }
             }
         }
@@ -162,9 +153,9 @@ public final class PanLoginModel: ObservableObject {
         let runningPoll = polling
         runningPoll?.cancel(); polling = nil
         if let challenge, !confirmed { cancel(challenge.sessionID, after: runningPoll) }
-        state.challenge = nil
+        challenge = nil
         closing = operations.drain(provider.id)
-        state.busy = false
+        busy = false
     }
     private func cancel(_ id: String, after poll: Task<Void, Never>? = nil) {
         _ = operations.perform(provider.id) { [weak self, service] in

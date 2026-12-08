@@ -1,3 +1,4 @@
+#if os(iOS)
 import UIKit
 import MeowDebug
 import MeowUI
@@ -17,35 +18,26 @@ final class MeowfilmGeneralSettingsViewController: SettingsListViewController {
         super.viewDidLoad()
         applySections([
             SettingsListSection(id: "general", rows: [
-                SettingsListRow(id: "settings.preferences", title: "偏好设置", accessory: .disclosure,
+                SettingsListRow(id: "appearance", title: "偏好设置", accessory: .disclosure,
                                 action: { [weak self] in self?.openPreferences?() }),
-                SettingsListRow(id: "settings.cache", title: "缓存管理", accessory: .disclosure,
+                SettingsListRow(id: "cache", title: "缓存管理", accessory: .disclosure,
                                 action: { [weak self] in self?.openCache?() }),
-                SettingsListRow(id: "settings.dataManagement", title: "数据管理", accessory: .disclosure,
+                SettingsListRow(id: "data", title: "数据管理", accessory: .disclosure,
                                 action: { [weak self] in self?.openDataManagement?() }),
             ]),
         ])
     }
 }
 
-extension MeowfilmGeneralSettingsViewController: DebugPageInspectable, DebugPageActionable {
-    var debugPageStatus: DebugPageStatus {
-        DebugPageStatus(target: "settings.general", moduleId: "settings", route: "settings.general",
-                        title: pageTitle ?? "通用", isBusy: false, settingsDomain: "general", settingsSection: "root")
-    }
-
-    func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
-        DebugContentSnapshot(target: "settings.general", kind: "settings", loading: false, rows: Array([
-            DebugContentRow(index: 0, id: "appearance", title: "偏好设置", actions: ["open"]),
-            DebugContentRow(index: 1, id: "cache", title: "缓存管理", actions: ["open"]),
-            DebugContentRow(index: 2, id: "data", title: "数据管理", actions: ["open"]),
-        ].prefix(maxItems)), settings: .object([
+extension MeowfilmGeneralSettingsViewController: DebugSettingsListConfigurable {
+    var debugSettingsSpec: DebugSettingsPageSpec { .init(target: "settings.general", moduleId: "settings", route: "settings.general", fallbackTitle: pageTitle ?? "通用", domain: "general", section: "root") }
+    func debugSettingsPayload(maxItems: Int) -> [String: DebugJSONValue] {
+        [
             "domain": .string("general"), "section": .string("root"),
             "sections": .array(["appearance", "cache", "data"].map(DebugJSONValue.string)),
-        ]))
+        ]
     }
-
-    func debugPerformAction(_ request: DebugActionRequest) async throws -> DebugJSONValue {
+    func debugHandleExtraAction(_ request: DebugActionRequest) async throws -> DebugJSONValue? {
         guard request.action == "list.item.invoke" else {
             throw DebugAPIError.invalidArgument("Unsupported action '\(request.action)' on general settings")
         }
@@ -63,3 +55,4 @@ extension MeowfilmGeneralSettingsViewController: DebugPageInspectable, DebugPage
         }
     }
 }
+#endif

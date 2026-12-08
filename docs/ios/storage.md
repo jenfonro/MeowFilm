@@ -29,7 +29,7 @@ iOS 专属双库关系模式按数据库角色与职责分层位于 `packages/st
 | UI 外观、音量、搜索、播放器与影视偏好 | `data` | 对应原生设置 owner 写永久库共享表（`music_appearance` / `ios_music_appearance_extras`、`playback_volume`、`music_search_*`、`ios_film_player_preferences`）；不使用 UserDefaults JSON 持久化 |
 | 影视规则、猫源设置、TMDB／豆瓣设置、网盘账号 | `data` | `MeowfilmResources` 直接持有 `FilmSettingsRepository`，提交 typed rows 与 revision；Node 直接读取相同 SQLite 关系，在线网盘登录／刷新以 provider revision CAS 回写同一账号行 |
 | 小说书架、进度、变量、阅读设置、净化规则与影视收藏／影视源 | `data` | iOS 原生业务 owner 写永久库共享关系表（`novel_*`、`film_favorites`、`film_source_deletions`、`film_video_*`） |
-| 小说来源配置与开放定义 | `data` | `NovelSourceConfiguration`／`NovelSourceRepository` 写共享 `novel_sources`／`novel_source_definition_nodes`，配置与 `owner_revisions('novel.sources')` CAS 同事务提交；Node 只直读与按源懒解码 |
+| 小说来源配置与开放定义 | `data` | `NovelSourceConfiguration` 是原生书源配置与 SQLite 读写的唯一 owner，写共享 `novel_sources`／`novel_source_definition_nodes`，配置与 `owner_revisions('novel.sources')` CAS 同事务提交；Node 只直读与按源懒解码 |
 | 音乐账号、歌曲、来源、上下文、队列、历史、播放反馈设置与出站箱 | `data` | 音乐原生 owner 写永久库音乐关系表（`music_accounts`、`music_songs`、`music_play_contexts`、`music_feedback_platforms`、`music_source_exclusions`、`ios_music_*`）；未收藏临时歌曲仅归 `MusicSongService` 进程内存，不写永久 `music_songs`；Node 执行外部配方，不持久化第二份账号或歌曲事实 |
 | 歌曲调色板、图片索引、在线歌词、高潮缓存、音频文件/URL 缓存、来源发现与首页快照 | `cache` | 对应缓存 owner 写缓存库（`cached_images`、`cached_music_lyrics*`（共享 `cached_music_lyric_lines` 含 `romanization` 列）、`cached_music_chorus`、`ios_music_song_palettes`、`ios_music_audio_*`、`ios_music_source_discovery*`、`ios_music_home_*`） |
 | Cat/music 脚本安装事实、source 执行私有状态、私有 KV、来源 Cookie 与影视播放历史/匹配/屏蔽 | `data` | 对应 Node owner 写永久库专属关系表；App 注入原生设置时，Node 不另存该配置 |

@@ -1,3 +1,4 @@
+#if os(iOS)
 import UIKit
 import MeowDebug
 import MeowUI
@@ -360,20 +361,7 @@ extension MeowfilmLibraryViewController: DebugPageInspectable, DebugPageActionab
 
     func debugPerformAction(_ request: DebugActionRequest) async throws -> DebugJSONValue {
         if request.action == "tab.select" {
-            let picked: Tab
-            if let idx = request.params["index"]?.intValue {
-                guard let tab = Tab(rawValue: idx) else {
-                    throw DebugAPIError.invalidArgument("Library tab index \(idx) out of range (0...2)")
-                }
-                picked = tab
-            } else if let id = request.params["id"]?.stringValue {
-                guard let tab = Tab(identifier: id) else {
-                    throw DebugAPIError.notFound("Library tab not found: \(id)")
-                }
-                picked = tab
-            } else {
-                throw DebugAPIError.invalidArgument("Provide 'id' or 'index' for tab.select")
-            }
+            let picked = try DebugLookup.item(request.params, in: Tab.allCases, label: "Library tab") { $0.id == $1 }
             selectTab(picked, animated: false)
             return .object(["group": .string("domain"), "selected": .string(picked.id)])
         }
@@ -387,3 +375,4 @@ extension MeowfilmLibraryViewController: DebugPageInspectable, DebugPageActionab
         (activeChildController as? any DebugPageRefreshable)?.debugRefresh()
     }
 }
+#endif
