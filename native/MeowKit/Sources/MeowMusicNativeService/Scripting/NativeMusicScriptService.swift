@@ -92,7 +92,7 @@ public actor NativeMusicScriptService {
     private func perform<T: Sendable>(
         _ operation: @escaping @Sendable (isolated NativeMusicScriptService) async throws -> T
     ) async throws -> T {
-        try musicRequire(!closed, .closed)
+        guard !closed else { throw MusicServiceError.closed }
         let id = UUID()
         let task = Task {
             try Task.checkCancellation()
@@ -219,119 +219,57 @@ public actor NativeMusicScriptService {
         }
     }
 
-    // Directory reads never enable, execute or retry an installation.
-    public func sources() async throws -> [MusicScriptSource] {
+    public func sources() async throws -> [MusicScriptDeclaration] {
         try await perform { service in
-            try await service.rows().filter { $0["enabled"] == .bool(true) }.map(Self.snapshot)
+            try await service.rows().filter { $0["enabled"] == .bool(true) }.map(Self.declaration)
         }
     }
-    public func source(installationID id: String) async throws -> MusicScriptSource {
+    public func source(installationID: String) async throws -> MusicScriptDeclaration {
         try await perform { service in
-            try await service.sourceSnapshot(installationID: id)
+            try Self.declaration(await service.row("sources.detail", ["installationId": .string(installationID)]))
         }
     }
-    private func sourceSnapshot(installationID id: String) async throws -> MusicScriptSource {
-        do { return try Self.snapshot(await row("sources.detail", ["installationId": .string(id)])) }
-        catch MusicServiceError.permissionDenied {
-            throw MusicSourceDeclarationFailure(failure: .permissionDenied)
-        }
-    }
-    private func request(_ request: MusicScriptRequest, operation: String,
-                         parameters: RuntimeObject) async throws -> MusicScriptResult<RuntimeValue> {
-        try musicRequire(request.source.isCandidate, .sourceUnavailable)
-        let result = try await call(operation, parameters)
-        let after = try await sourceSnapshot(installationID: request.installationID)
-        try Self.pin(after, to: request.source)
-        if operation == "resolve" {
-            guard result.scriptField("installationId") == .string(request.source.installationID),
-                  let generation = result.scriptField("generation")?.scriptInteger, generation > 0,
-                  result.scriptField("contentHash") == .string(request.source.contentHash),
-                  request.source.generation == 0 || generation == request.source.generation else {
-                throw MusicServiceError.sourceUnavailable
-            }
-            let executed = MusicScriptSource(
-                installationID: request.source.installationID,
-                generation: generation,
-                enabled: request.source.enabled,
-                state: .ready,
-                version: request.source.version,
-                contentHash: request.source.contentHash,
-                revisionHash: request.source.revisionHash,
-                capabilities: request.source.capabilities
-            )
-            return .init(value: result, source: executed)
-        }
-        try musicRequire(after.state == .ready && after.generation > 0, .sourceUnavailable)
-        return .init(value: result, source: after)
-    }
-    private static func pin(_ current: MusicScriptSource, to previous: MusicScriptSource) throws {
-        try musicRequire(current.isCandidate && previous.isCandidate &&
-            current.installationID == previous.installationID && current.identity == previous.identity &&
-            (current.generation == previous.generation ||
-             previous.generation == 0 && current.state == .ready && current.generation > 0),
-            .sourceUnavailable)
-    }
-    public func resolve(request: MusicScriptRequest) async throws -> MusicScriptResult<MusicNativeAudio> {
-        DebugRuntime.log(.musicPlayback, sub: "script.resolve", event: "start", level: .debug, data: .object([
-            "installationId": .string(request.installationID),
-            "siteId": .string(request.siteID),
-            "quality": .string(request.quality)
-        ]))
-        return try await perform { service in
-            let execution = try await service.request(request, operation: "resolve", parameters: [
-                "installationId": .string(request.installationID), "platform": .string(request.siteID),
-                "quality": .string(request.quality), "musicInfo": try Self.musicInfo(request.musicInfo),
+    public func resolve(source: MusicScriptDeclaration, songSource: MusicSongSource, quality: String) async throws -> MusicAudioDeliveryResult {
+        try await perform { service in
+            let result = try await service.execute(source, operation: "resolve", parameters: [
+                "installationId": .string(source.item.id), "platform": .string(songSource.platform),
+                "quality": .string(quality), "musicInfo": try MusicWireCodec.toRuntimeValue(songSource.musicInfo)
             ])
-            let result = execution.value
-            guard let url = result.scriptField("url")?.scriptText,
-                  result.scriptField("platform") == .string(request.siteID),
-                  result.scriptField("quality") == .string(request.quality),
-                  case .object(let values)? = result.scriptField("headers") else {
-                throw MusicServiceError.invalidMediaCandidate
-            }
+            guard let url = URL(string: try result[music: "url"].musicRequiredText()),
+                  ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+                  url.host?.isEmpty == false else { throw MusicServiceError.invalidMediaCandidate }
             var headers: [String: String] = [:]
-            for (key, value) in values {
-                guard key.utf8.allSatisfy({ $0 < 128 }), let text = value.scriptText else {
-                    throw MusicServiceError.invalidMediaCandidate
-                }
+            for (key, value) in result[music: "headers"].objectValue ?? [:] {
+                guard let text = value.stringValue else { throw MusicServiceError.invalidMediaCandidate }
                 headers[key] = text
             }
-            let expires: Date?
-            switch result.scriptField("expiresAt") {
-            case nil, .null?: expires = nil
-            case let value?:
-                guard let milliseconds = value.scriptInteger else { throw MusicServiceError.invalidMediaCandidate }
-                expires = Date(timeIntervalSince1970: Double(milliseconds) / 1000)
-            }
-            let duration: Double?
-            switch result.scriptField("duration") {
-            case nil, .null?: duration = nil
-            case .number(let value)? where value.isFinite && value >= 0: duration = value > 0 ? value : nil
-            default: throw MusicServiceError.invalidMediaCandidate
-            }
-            return .init(value: .init(url: try Self.mediaURL(url), headers: headers, expiresAt: expires,
-                                     fileCachePolicy: .init(allowed: true), duration: duration), source: execution.source)
+            return .init(url: url, headers: headers, expiresAt: MusicWireCodec.date(result[music: "expiresAt"]),
+                fileCachePolicy: true, duration: result[music: "duration"].musicNumber)
         }
     }
-    public func lyrics(request: MusicScriptRequest) async throws -> MusicScriptResult<MusicNativeLyrics> {
+    public func lyrics(source: MusicScriptDeclaration, songSource: MusicSongSource) async throws -> MusicLyricsResult {
         try await perform { service in
-            let execution = try await service.request(request, operation: "invoke", parameters: [
-                "installationId": .string(request.installationID), "siteId": .string(request.siteID),
-                "operation": .string("lyric"), "payload": .object(["musicInfo": try Self.musicInfo(request.musicInfo)]),
+            let result = try await service.execute(source, operation: "invoke", parameters: [
+                "installationId": .string(source.item.id), "siteId": .string(songSource.platform),
+                "operation": .string("lyric"), "payload": .object(["musicInfo": try MusicWireCodec.toRuntimeValue(songSource.musicInfo)])
             ])
-            guard case .object(let fields) = execution.value, let text = fields["lyric"]?.scriptText else {
-                throw MusicServiceError.invalidLyricResponse
-            }
-            func optional(_ key: String) throws -> String {
-                switch fields[key] {
-                case nil, .null?: return ""
-                case .string(let value)?: return value
-                default: throw MusicServiceError.invalidLyricResponse
-                }
-            }
-            return .init(value: .init(text: text, translation: try optional("tlyric"),
-                                     romanization: try optional("rlyric")), source: execution.source)
+            guard let text = result[music: "lyric"].stringValue else { throw MusicServiceError.invalidLyricResponse }
+            return .init(sourceKey: songSource.sourceKey, text: text,
+                translation: result[music: "tlyric"].musicText, romanization: result[music: "rlyric"].musicText)
         }
+    }
+    private func execute(_ source: MusicScriptDeclaration, operation: String, parameters: RuntimeObject) async throws -> RuntimeValue {
+        guard source.item.enabled, [.idle, .ready].contains(source.item.state) else { throw MusicServiceError.sourceUnavailable }
+        let value = try await call(operation, parameters)
+        let after = try Self.declaration(await row("sources.detail", ["installationId": .string(source.item.id)]))
+        guard after.identity == source.identity, after.item.enabled, after.item.state == .ready,
+              source.generation == 0 || source.generation == after.generation else { throw MusicServiceError.sourceUnavailable }
+        if operation == "resolve" {
+            guard value[music: "installationId"] == .string(source.item.id),
+                  value[music: "contentHash"] == .string(source.identity.contentHash),
+                  value[music: "generation"].intValue == after.generation else { throw MusicServiceError.sourceUnavailable }
+        }
+        return value
     }
 
     private static func item(_ value: RuntimeObject) throws -> MusicScriptSourceItem {
@@ -354,7 +292,7 @@ public actor NativeMusicScriptService {
             guard let summary = checked["summary"]?.scriptText, let at = checked["checkedAt"]?.scriptInteger,
                   case .object(let sites)? = checked["sites"] else { throw MusicServiceError.invalidResponse }
             var states: [String: String] = [:]
-            for platform in MusicPublicBrowsePlatform.allCases.map(\.rawValue) {
+            for platform in MusicPlatformID.allCases.map(\.rawValue) {
                 guard let result = sites[platform] else { continue }
                 guard let state = result.scriptField("state")?.scriptText else { throw MusicServiceError.invalidResponse }
                 states[platform] = state
@@ -363,13 +301,13 @@ public actor NativeMusicScriptService {
         }
         return .init(id: id, name: name, version: version, author: value["author"]?.scriptText ?? "",
             summary: value["description"]?.scriptText ?? "", homepage: value["homepage"]?.scriptText ?? "",
-            origin: origin, platforms: capabilities.compactMap { MusicPublicBrowsePlatform(rawValue: $0.siteID) },
+            origin: origin, platforms: capabilities.compactMap { MusicPlatformID(rawValue: $0.siteID) },
             enabled: enabled, state: status, check: check, networkURL: networkURL)
     }
     private static func capabilities(_ value: RuntimeObject) throws -> [MusicScriptCapability] {
         if value["sites"] == .null { return [] }
         guard case .object(let sites)? = value["sites"] else { throw MusicServiceError.invalidResponse }
-        return try MusicPublicBrowsePlatform.allCases.compactMap { platform in
+        return try MusicPlatformID.allCases.compactMap { platform in
             guard let site = sites[platform.rawValue] else { return nil }
             guard case .array(let actions)? = site.scriptField("actions"), case .array(let qualities)? = site.scriptField("qualitys"),
                   actions.allSatisfy({ $0.scriptText != nil }), qualities.allSatisfy({ $0.scriptText != nil }) else {
@@ -379,35 +317,14 @@ public actor NativeMusicScriptService {
                          actions: actions.compactMap(\.scriptText), qualities: qualities.compactMap(\.scriptText))
         }
     }
-    private static func snapshot(_ value: RuntimeObject) throws -> MusicScriptSource {
-        guard let id = value["installationId"]?.scriptText, let generation = value["generation"]?.scriptInteger,
-              let version = value["version"]?.scriptText, let hash = value["contentHash"]?.scriptText,
-              let execution = value["executionHash"]?.scriptText, case .bool(let enabled)? = value["enabled"],
-              let stateName = value["state"]?.scriptText, let state = MusicScriptSourceItem.State(rawValue: stateName),
-              generation >= 0, (state == .ready ? generation > 0 : generation == 0) else {
-            throw MusicServiceError.invalidResponse
-        }
-        return .init(installationID: id, generation: generation, enabled: enabled, state: state, version: version,
-                     contentHash: hash, revisionHash: execution, capabilities: try capabilities(value))
-    }
-
-    static func musicInfo(_ data: Data) throws -> RuntimeValue {
-        guard let value = try? RuntimeJSON.decode(data), case .object = value else {
-            throw MusicServiceError.invalidRequest
-        }
-        return value
-    }
-
-    /// LX media is a direct HTTP or HTTPS URL.
-    static func mediaURL(_ text: String) throws -> URL {
-        guard !text.unicodeScalars.contains(where: { $0.value <= 32 || $0.value == 127 }),
-              let components = URLComponents(string: text),
-              let scheme = components.scheme?.lowercased(), ["http", "https"].contains(scheme),
-              components.host?.isEmpty == false,
-              let url = components.url else {
-            throw MusicServiceError.invalidMediaCandidate
-        }
-        return url
+    private static func declaration(_ value: RuntimeObject) throws -> MusicScriptDeclaration {
+        let item = try item(value)
+        guard let generation = value["generation"]?.intValue,
+              let hash = value["contentHash"]?.stringValue,
+              let execution = value["executionHash"]?.stringValue else { throw MusicServiceError.invalidResponse }
+        return .init(item: item, generation: generation,
+            identity: .init(version: item.version, contentHash: hash, revisionHash: execution),
+            capabilities: try capabilities(value))
     }
 
     private static func failure(_ error: Error) -> MusicServiceError {
@@ -498,4 +415,17 @@ extension NativeMusicScriptService {
         }
 
     }
+}
+
+public struct MusicScriptDeclaration: Sendable, Equatable {
+    public let item: MusicScriptSourceItem
+    public let generation: Int
+    public let identity: MusicScriptIdentity
+    public let capabilities: [MusicScriptCapability]
+}
+
+public struct MusicScriptSourceDetail: Sendable {
+    public let item: MusicScriptSourceItem
+    public let networkURL: String?
+    public let rollbackAvailable: Bool
 }

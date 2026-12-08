@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// iWebPlus b900c259 record-swipe.js: resident three-slot identity and commands.
+// iWebPlus record-swipe.js: resident three-slot identity and commands.
 // Movement, snapping and cancellation are owned by the native pager.
 import MeowUI
 import MeowContracts
-import MeowMusicNativeService
 import MeowMusicPlatform
 import Foundation
 
-/// Presentation state only. Selection is supplied by MusicViewModel's real
+/// Presentation state only. Selection is supplied by MusicQueueController's real
 /// queue commit. No preview calls advance(), random(), a service or a player.
 struct MusicRecordTransition: Equatable, Sendable {
     enum Phase: Equatable, Sendable {

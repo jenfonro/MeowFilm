@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 #if os(iOS)
 import MeowMusicPlatform
 import MeowMusicNativeService
@@ -11,7 +12,19 @@ public final class MusicSearchViewController: SearchPageViewController,
     UITableViewDelegate
 {
     private enum RowID: Hashable, Sendable { case history, suggestions, charts }
-    let model: MusicViewModel
+    let catalog: MusicCatalogService
+    let songs: MusicSongService
+    let matcher: MusicSongMatcher
+    let accounts: MusicAccountAccessStore
+    let library: MusicLibraryController
+    let queue: MusicQueueController
+    let playback: MusicPlaybackController
+    let resolver: MusicSourceResolver
+    let exclusions: MusicExclusionService
+    let sourceSession: MusicSourceSessionController
+    let artworkImages: MusicArtworkImages
+    let cache: MusicSearchResultsCache.Storage
+    let preferences: MusicSearchPreferencesStore
     let appearance: MusicAppearancePreferencesStore
     weak var router: (any MusicUIRouting)?
     let history: SearchHistoryStore
@@ -24,8 +37,6 @@ public final class MusicSearchViewController: SearchPageViewController,
     private let loading = MeowUI.LoadingSkeletonView()
     let discoveryPage: MusicSearchDiscoveryModel?
     private var historyExpanded = false
-    private var rowHeights: [RowID: CGFloat] = [:]
-    private var updatingHeights = false
     private var applyingSnapshot = false, needsRender = false
     private var renderedTheme: PageTheme?
     var renderedHistory: [String] = [], renderedSuggestions: [String] = []
@@ -43,15 +54,35 @@ public final class MusicSearchViewController: SearchPageViewController,
         reconcileTarget()
     }
 
-    public init(model: MusicViewModel, appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding, router: any MusicUIRouting,
-                history: SearchHistoryStore? = nil,
+    public init(catalog: MusicCatalogService, songs: MusicSongService, matcher: MusicSongMatcher,
+                accounts: MusicAccountAccessStore, library: MusicLibraryController, queue: MusicQueueController,
+                playback: MusicPlaybackController, resolver: MusicSourceResolver, exclusions: MusicExclusionService,
+                sourceSession: MusicSourceSessionController, artworkImages: MusicArtworkImages,
+                preferences: MusicSearchPreferencesStore, history: SearchHistoryStore, cache: MusicSearchResultsCache.Storage,
+                appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding,
+                router: any MusicUIRouting, query: String = "",
                 primaryTarget: SearchTargetOption = .init(id: "music", title: "音乐", placeholder: "搜索歌曲、歌手、歌单"),
                 additionalCategories: [SearchResultCategory] = [], initialTargetID: String? = nil) {
-        self.model = model; self.appearance = appearance; self.router = router
-        self.history = history ?? model.searchHistory
-        self.additionalCategories = additionalCategories; self.primaryTarget = primaryTarget
-        discoveryPage = model.homeCatalogService.map { MusicSearchDiscoveryModel(service: $0) }
-        super.init(themeProvider: themeProvider, query: model.query, initialFocus: true)
+        self.catalog = catalog
+        self.songs = songs
+        self.matcher = matcher
+        self.accounts = accounts
+        self.library = library
+        self.queue = queue
+        self.playback = playback
+        self.resolver = resolver
+        self.exclusions = exclusions
+        self.sourceSession = sourceSession
+        self.artworkImages = artworkImages
+        self.cache = cache
+        self.preferences = preferences
+        self.history = history
+        self.appearance = appearance
+        self.router = router
+        self.additionalCategories = additionalCategories
+        self.primaryTarget = primaryTarget
+        discoveryPage = MusicSearchDiscoveryModel(catalog: catalog, songs: songs, accounts: accounts)
+        super.init(themeProvider: themeProvider, query: query, initialFocus: true)
         searchTargets = [primaryTarget] + additionalCategories.map(\.target)
         searchTargetID = initialTargetID ?? primaryTarget.id
     }
@@ -88,13 +119,21 @@ public final class MusicSearchViewController: SearchPageViewController,
         ])
         observeDistinct(history.$entries.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
         if let discoveryPage {
-            observeDistinct(discoveryPage.$contentState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
-            observeDistinct(discoveryPage.$activityState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
-            observeDistinct(discoveryPage.$selectionState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
-
-            observeDistinct(discoveryPage.$contentState.map(\.componentFailures).eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
+            observeDistinct(discoveryPage.$hot.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+            observeDistinct(discoveryPage.$charts.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+            observeDistinct(discoveryPage.$chartContent.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
+                self?.render()
                 self?.showDiscoveryError()
             }
+            observeDistinct(discoveryPage.$hotCanPlay.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+            observeDistinct(discoveryPage.$loadedComponents.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+            observeDistinct(discoveryPage.$suggestionOffset.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+            observeDistinct(discoveryPage.$loadingComponents.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+            observeDistinct(discoveryPage.$componentFailures.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render(); self?.showDiscoveryError() }
+        }
+        observeDistinct(accounts.$snapshots.eraseToAnyPublisher()) { [weak self] _ in self?.discoveryPage?.reconcileAccess() }
+        observeDistinct(history.$persistenceError.eraseToAnyPublisher(), whenVisible: true) { [weak self] message in
+            self?.syncErrorSource("history", message: message)
         }
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
             (page: MusicSearchViewController, _: UITraitCollection) in page.render()
@@ -172,20 +211,23 @@ public final class MusicSearchViewController: SearchPageViewController,
 
     func submit(_ keyword: String, animated: Bool = true) {
         let additional = additionalCategories.first { $0.target.id == searchTargetID }
-        guard additional != nil || !model.isClosed else { return }
-        model.query = keyword
+        guard additional != nil || !playback.isClosed else { return }
         Task { await history.record(keyword) }
         query = keyword
         searchField.resignFirstResponder()
         navigationController?.pushViewController(MusicSearchResultsViewController(
-            model: model, query: keyword, appearance: appearance, themeProvider: themeProvider, router: router, history: history,
+            catalog: catalog, songs: songs, matcher: matcher, accounts: accounts, library: library,
+            queue: queue, playback: playback, resolver: resolver, exclusions: exclusions,
+            sourceSession: sourceSession, artworkImages: artworkImages, preferences: preferences, cache: cache,
+            query: keyword, appearance: appearance, themeProvider: themeProvider, router: router, history: history,
             primaryTarget: primaryTarget, additionalCategories: additionalCategories,
             initialTargetID: additional?.target.id ?? primaryTarget.id
         ), animated: animated)
     }
 
     private func reconcileAccess() {
-        if model.isClosed { discoveryPage?.close() }
+        if playback.isClosed { discoveryPage?.close() }
+        else { discoveryPage?.reconcileAccess() }
         if discoveryPage?.failures.isEmpty != false {
             clearErrorSource("discovery")
         }
@@ -206,10 +248,10 @@ public final class MusicSearchViewController: SearchPageViewController,
         let targets = Set(failures.map(\.target))
         let message = failures.map { failure -> String in
             let operation = failure.target == .hot ? "热搜榜读取" : "音乐榜单读取"
-            return failure.error.message(operation: operation, platform: MusicPublicBrowsePlatform.netease.title)
+            return failure.error.message(operation: operation, platform: MusicPlatformID.netease.title)
         }.joined(separator: "；")
         syncErrorSource("discovery", message: message, retry: { [weak self] in
-            guard let self, self.isPageActive, self.isMusicTarget, !self.model.isClosed else { return }
+            guard let self, self.isPageActive, self.isMusicTarget, !self.playback.isClosed else { return }
             self.discoveryPage?.retry(targets)
         })
     }
@@ -226,9 +268,11 @@ public final class MusicSearchViewController: SearchPageViewController,
             onKeyword: { [weak self] in self?.submit($0) },
             onToggle: { [weak self] in
                 guard let self else { return }
-                self.historyExpanded.toggle(); self.render()
+                self.historyExpanded.toggle()
+                self.render()
             }, onClear: { [weak self] in Task { await self?.history.clear() } })
-            renderedHistory = historyIDs; renderedExpanded = historyExpanded
+            renderedHistory = historyIDs
+            renderedExpanded = historyExpanded
         }
         let cards: [MusicSearchChartCardViewData]
         if showsMusicDiscovery {
@@ -303,27 +347,17 @@ public final class MusicSearchViewController: SearchPageViewController,
             case .loaded: state = .loaded
             case .failed: state = .failed
             }
-            cards.append(.init(id: chart.id, title: chart.collection.title,
+            cards.append(.init(id: chart.id, title: chart.title,
                 rows: discoveryPage.members(of: chart.id).map {
-                    .init(id: $0.nativeID, rank: $0.sourcePosition.map { $0 + 1 }, title: $0.track.title)
+                    .init(id: $0.songID, rank: $0.sourcePosition.map { $0 + 1 }, title: $0.title)
                 }, rowsAreMusic: true, showsPlayButton: true, state: state))
         }
         return cards
     }
 
     private func updateRowHeights() {
-        guard dataSource != nil, !updatingHeights, !applyingSnapshot, table.bounds.width > 0 else { return }
-        var heights: [RowID: CGFloat] = [:]
-        for row in dataSource.snapshot().itemIdentifiers {
-            switch row {
-            case .history: heights[row] = historyCell.height(for: table.bounds.width)
-            case .suggestions: heights[row] = suggestionsCell.height(for: table.bounds.width)
-            case .charts: heights[row] = chartsCell.height(for: table.bounds.width)
-            }
-        }
-        guard heights != rowHeights else { return }
-        rowHeights = heights; updatingHeights = true
-        updatingHeights = false
+        guard dataSource != nil, !applyingSnapshot else { return }
+        table.performBatchUpdates(nil)
     }
 
     private func measureMemberDemand() {
@@ -336,35 +370,23 @@ public final class MusicSearchViewController: SearchPageViewController,
     }
 
     private func play(chartID: String, nativeID: String?) {
-        guard let discoveryPage, !discoveryPage.isPreparingPlayback, isPageVisible else { return }
-        runPageTask { [weak self] in
-            do {
-                let playback = try await discoveryPage.preparePlayback(chartID: chartID, nativeID: nativeID)
-                guard let self, !Task.isCancelled, self.isPageActive, self.isPageVisible,
-                      !self.model.isClosed else { return }
-                await self.model.play(playback.tracks, index: playback.index)
-            } catch {
-                guard let self, !Task.isCancelled, self.isPageVisible, !self.model.isClosed else { return }
-                guard MusicServiceError.sanitized(error) != .cancelled else { return }
-                self.model.report(error, operation: "播放榜单预览",
-                                  trace: MusicRequestTrace(.playback, platform: .netease))
-            }
-        }
+        playDiscovery { try await $0.preparePlayback(chartID: chartID, nativeID: nativeID) }
     }
 
     private func playHot() {
+        playDiscovery { try await $0.prepareHotPlayback() }
+    }
+
+    private func playDiscovery(_ prepare: @escaping @MainActor (MusicSearchDiscoveryModel) async throws -> MusicSearchDiscoveryModel.Playback) {
         guard let discoveryPage, !discoveryPage.isPreparingPlayback, isPageVisible else { return }
         runPageTask { [weak self] in
             do {
-                let playback = try await discoveryPage.prepareHotPlayback()
-                guard let self, !Task.isCancelled, self.isPageActive, self.isPageVisible,
-                      !self.model.isClosed else { return }
-                await self.model.play(playback.tracks, index: playback.index)
+                let value = try await prepare(discoveryPage)
+                guard let self, !Task.isCancelled, self.isPageVisible, !self.playback.isClosed else { return }
+                try await self.queue.play(value.tracks, index: value.index)
             } catch {
-                guard let self, !Task.isCancelled, self.isPageVisible, !self.model.isClosed else { return }
-                guard MusicServiceError.sanitized(error) != .cancelled else { return }
-                self.model.report(error, operation: "播放热搜榜",
-                                  trace: MusicRequestTrace(.playback, platform: .netease))
+                guard let self, !Task.isCancelled, self.isPageVisible else { return }
+                self.enqueueError(MusicServiceError.sanitized(error).localizedDescription)
             }
         }
     }

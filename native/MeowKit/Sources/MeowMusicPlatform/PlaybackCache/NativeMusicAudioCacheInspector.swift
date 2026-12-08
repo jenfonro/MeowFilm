@@ -13,11 +13,7 @@ struct NativeMusicAudioCacheInspection: Sendable {
     let bitDepth: Int?
     let lossless: Bool
 
-    private static let aliases = ["standard": "128k", "higher": "192k", "exhigh": "320k",
-                                  "lossless": "flac", "hires": "flac24bit"]
-    static func supportedRequest(_ quality: String) -> Bool {
-        ["128k", "192k", "320k", "flac", "flac24bit"].contains(aliases[quality] ?? quality)
-    }
+    static func supportedRequest(_ quality: String) -> Bool { ["128k", "192k", "320k", "flac", "flac24bit"].contains(MusicQualityPolicy.canonical(quality)) }
 
     func quality(for requested: String) throws -> String {
         guard Self.supportedRequest(requested),
@@ -26,7 +22,7 @@ struct NativeMusicAudioCacheInspection: Sendable {
               decodedFrames > 0, (1...2).contains(channels), bitrate.isFinite, bitrate > 0 else {
             throw NativeMusicAudioCacheFailure.miss
         }
-        let requested = Self.aliases[requested] ?? requested
+        let requested = MusicQualityPolicy.canonical(requested)
         if lossless {
             guard requested == "flac" || requested == "flac24bit" else {
                 throw NativeMusicAudioCacheFailure.miss
@@ -113,9 +109,9 @@ struct NativeMusicAudioCacheInspector: Sendable {
         }
 
         var audioBytes: UInt64 = 0
-        _ = try? Self.property(audio, kAudioFilePropertyAudioDataByteCount, &audioBytes)
+        try Self.property(audio, kAudioFilePropertyAudioDataByteCount, &audioBytes)
         var estimatedDuration = 0.0
-        _ = try? Self.property(audio, kAudioFilePropertyEstimatedDuration, &estimatedDuration)
+        try Self.property(audio, kAudioFilePropertyEstimatedDuration, &estimatedDuration)
 
         let stream = try await validator.validate(file, formatHint: nil)
         try file.checkCancellation()

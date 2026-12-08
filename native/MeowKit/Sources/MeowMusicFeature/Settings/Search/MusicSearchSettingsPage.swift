@@ -14,320 +14,286 @@ enum MusicSearchSettingsKind: String, CaseIterable {
 }
 
 @MainActor
-final class MusicSearchSettingsState: ObservableObject {
-    @Published private(set) var value: MusicSearchPreferences
-    @Published private(set) var error: String?
-    weak var noticeHost: (any PageNoticeHost)?
-    var visible = false
-    private let store: MusicSearchPreferencesStore
-    private var subscriptions: Set<AnyCancellable> = []
-
-    init(store: MusicSearchPreferencesStore) {
-        self.store = store
-        value = store.preferences
-        error = store.persistenceError
-        store.$preferences.dropFirst().removeDuplicates().sink { [weak self] in self?.value = $0 }
-            .store(in: &subscriptions)
-        store.$persistenceError.dropFirst().removeDuplicates().sink { [weak self] in self?.error = $0 }
-            .store(in: &subscriptions)
-    }
-
-    func settings(_ kind: MusicSearchSettingsKind) -> MusicSearchPreferences.Kind {
-        kind == .songs ? value.songs : value.playlists
-    }
-
-    @discardableResult
-    func setPlatforms(_ platforms: [MusicPublicBrowsePlatform], kind: MusicSearchSettingsKind) async -> Bool {
-        var value = store.preferences
-        if kind == .songs { value.songs.platforms = platforms }
-        else { value.playlists.platforms = platforms }
-        return await save(value)
-    }
-
-    @discardableResult
-    func setSearchPlaylists(_ enabled: Bool) async -> Bool {
-        var value = store.preferences
-        value.searchPlaylists = enabled
-        return await save(value)
-    }
-
-    @discardableResult
-    func setAdvanced(_ kind: MusicSearchSettingsKind,
-                     field: WritableKeyPath<MusicSearchPreferences.Kind, Int>, to number: Int) async -> Bool {
-        var value = store.preferences
-        if kind == .songs { value.songs[keyPath: field] = number }
-        else { value.playlists[keyPath: field] = number }
-        return await save(value)
-    }
-
-    private func save(_ value: MusicSearchPreferences) async -> Bool {
-        let succeeded = await store.update(value)
-        let key = "music.settings.search"
-        if succeeded { noticeHost?.clearNotice(key: key) }
-        else if !visible, let message = store.persistenceError { noticeHost?.enqueueNotice(.init(key: key, text: message, persistent: true)) }
-        return succeeded
-    }
-
-    func reload() async {
-        await store.reload()
-        value = store.preferences
-    }
-}
-
-@MainActor
 final class MusicSearchSettingsViewController: SettingsListViewController {
-    let state: MusicSearchSettingsState
+    let store: MusicSearchPreferencesStore
     private let appearance: MusicAppearancePreferencesStore
     weak var platformWindow: MusicSearchPlatformsViewController?
-    private var steppers: [String: MusicSearchStepperRowView] = [:]
+    private var steppers: [String: MusicSearchSettingsStepper] = [:]
 
     init(appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding, store: MusicSearchPreferencesStore) {
         self.appearance = appearance
-        state = MusicSearchSettingsState(store: store)
+        self.store = store
         super.init(themeProvider: themeProvider)
         pageTitle = "搜索设置"
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        observeDistinct(state.$value.eraseToAnyPublisher(), immediateOnMain: false, whenVisible: true) { [weak self] _ in
-            self?.render()
-        }
-        observeDistinct(state.$error.eraseToAnyPublisher(), immediateOnMain: false, whenVisible: true) { [weak self] _ in
-            self?.syncError()
+        observeDistinct(store.$preferences.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(store.$persistenceError.eraseToAnyPublisher(), whenVisible: true) { [weak self] in
+            self?.syncErrorSource("search.preferences", message: $0)
         }
         render()
     }
-
-    override func pageDidBecomeVisible() {
-        super.pageDidBecomeVisible()
-        state.noticeHost = noticeHost; state.visible = true
-        syncError()
-    }
-
-    override func pageDidBecomeHidden() {
-        super.pageDidBecomeHidden()
-        state.visible = false
-    }
-
-    private func syncError() {
-        syncErrorSource("search.preferences", message: state.error)
-    }
-
     override func pageDidBecomeInactive() {
-        if let window = platformWindow {
-            dismissPageModal(window, animated: false)
-        }
-        state.visible = false
+        if let window = platformWindow { dismissPageModal(window, animated: false) }
         super.pageDidBecomeInactive()
     }
 
     private func render() {
         guard isViewLoaded else { return }
-        var sections: [SettingsListSection] = [
+        var sections = [
             SettingsListSection(id: "general", rows: [
-                SettingsListRow(
-                    id: "music.search.searchPlaylists",
-                    title: "搜索歌曲同时搜索歌单",
-                    accessory: .toggle(isOn: state.value.searchPlaylists, enabled: true) { [weak self] value in
-                        guard let self else { return }
-                        let state = self.state
-                        Task { [weak self] in
-                            if !(await state.setSearchPlaylists(value)) {
-                                await state.reload()
-                                self?.render()
-                            }
-                        }
-                    }
-                )
+                SettingsListRow(id: "music.search.searchPlaylists", title: "搜索歌曲同时搜索歌单",
+                    accessory: .toggle(isOn: store.preferences.searchPlaylists) { [weak self] value in
+                        Task { await self?.save { $0.searchPlaylists = value } }
+                    })
             ]),
             SettingsListSection(id: "platforms", rows: MusicSearchSettingsKind.allCases.map { kind in
-                SettingsListRow(
-                    id: "music.search.\(kind.rawValue).platforms",
-                    title: kind.platformTitle,
-                    accessory: .disclosure,
-                    action: { [weak self] in self?.openPlatforms(kind) }
-                )
-            }),
+                SettingsListRow(id: "music.search.\(kind.rawValue).platforms", title: kind.platformTitle,
+                    accessory: .disclosure, action: { [weak self] in self?.openPlatforms(kind) })
+            })
         ]
         for kind in MusicSearchSettingsKind.allCases {
             let rows = [
                 stepperRow("单次请求页数", kind: kind, field: \.pages, name: "pages", maximum: Int.max),
                 stepperRow("平台并发数", kind: kind, field: \.concurrency, name: "concurrency", maximum: Int.max),
                 stepperRow("结果缓存（分钟）", kind: kind, field: \.cacheMinutes, name: "cacheMinutes",
-                           maximum: MusicSearchPreferences.maximumCacheMinutes),
+                           maximum: 1440),
             ]
-            sections.append(SettingsListSection(
-                id: "music.search.\(kind.rawValue).advanced",
-                title: kind.advancedTitle,
-                rows: rows
-            ))
+            sections.append(SettingsListSection(id: "music.search.\(kind.rawValue).advanced", title: kind.advancedTitle, rows: rows))
         }
         applySections(sections)
     }
 
-    private func stepperRow(
-        _ title: String,
-        kind: MusicSearchSettingsKind,
-        field: WritableKeyPath<MusicSearchPreferences.Kind, Int>,
-        name: String,
-        maximum: Int
-    ) -> SettingsListRow {
+    private func stepperRow(_ title: String, kind: MusicSearchSettingsKind,
+                            field: WritableKeyPath<MusicSearchPreferences.Kind, Int>, name: String, maximum: Int) -> SettingsListRow {
         let id = "music.search.\(kind.rawValue).\(name)"
-        let view: MusicSearchStepperRowView
-        if let existing = steppers[id] {
-            view = existing
-        } else {
-            let created = MusicSearchStepperRowView(title: title, identifier: id, maximum: maximum) { [weak self] next in
+        let control: MusicSearchSettingsStepper
+        if let existing = steppers[id] { control = existing }
+        else {
+            control = MusicSearchSettingsStepper(title: title, maximum: maximum) { [weak self] next in
                 guard let self else { return }
-                let state = self.state
-                Task { [weak self] in
-                    if !(await state.setAdvanced(kind, field: field, to: next)) {
-                        await state.reload()
-                        self?.render()
+                Task {
+                    await self.save {
+                        if kind == .songs { $0.songs[keyPath: field] = next }
+                        else { $0.playlists[keyPath: field] = next }
                     }
                 }
             }
-            steppers[id] = created
-            view = created
+            steppers[id] = control
         }
-        view.update(value: state.settings(kind)[keyPath: field], theme: theme)
-        return SettingsListRow(id: id, title: title, embeddedContent: view)
+        let value = (kind == .songs ? store.preferences.songs : store.preferences.playlists)[keyPath: field]
+        control.configure(value)
+        return SettingsListRow(id: id, embeddedContent: control)
     }
 
-    private func openPlatforms(_ kind: MusicSearchSettingsKind) {
-        let controller = MusicSearchPlatformsViewController(state: state, kind: kind, appearance: appearance, themeProvider: themeProvider)
+    @discardableResult
+    func save(_ change: (inout MusicSearchPreferences) -> Void) async -> Bool {
+        var value = store.preferences
+        change(&value)
+        let saved = await store.update(value)
+        if !saved {
+            render()
+            enqueueError(store.persistenceError)
+        }
+        return saved
+    }
+
+    func openPlatforms(_ kind: MusicSearchSettingsKind) {
+        let controller = MusicSearchPlatformsViewController(store: store, kind: kind, appearance: appearance, themeProvider: themeProvider)
         platformWindow = controller
         if !presentPageModal(controller) { platformWindow = nil }
     }
 }
 
 @MainActor
-private final class MusicSearchStepperRowView: UIView, PageThemeable {
-    private let titleText: String
-    private let maximum: Int
-    private let onChange: @MainActor (Int) -> Void
-    private var currentValue = 1
+final class MusicSearchPlatformsViewController: FloatingCardDialogController, UITableViewDelegate {
+    private final class DataSource: UITableViewDiffableDataSource<Int, MusicPlatformID> {
+        weak var owner: MusicSearchPlatformsViewController?
 
-    private let container = UIStackView()
-    private let titleLabel = UILabel()
-    private let capsule = StepperCapsuleView()
-    private let decreaseButton = UIButton(type: .system)
-    private let valueLabel = UILabel()
-    private let increaseButton = UIButton(type: .system)
-    private let leftDivider = SettingsDividerView(axis: .vertical)
-    private let rightDivider = SettingsDividerView(axis: .vertical)
+        override func tableView(_ tableView: UITableView, canEditRowAt indexPath: IndexPath) -> Bool { owner?.isActive == true }
+        override func tableView(_ tableView: UITableView, canMoveRowAt indexPath: IndexPath) -> Bool { owner?.isActive == true }
 
-    init(title: String, identifier: String, maximum: Int, onChange: @escaping @MainActor (Int) -> Void) {
-        self.titleText = title
-        self.maximum = maximum
-        self.onChange = onChange
-        super.init(frame: .zero)
-
-        titleLabel.text = title
-        titleLabel.font = .preferredFont(forTextStyle: .body)
-        titleLabel.adjustsFontForContentSizeCategory = true
-        titleLabel.numberOfLines = 0
-        titleLabel.accessibilityIdentifier = "\(identifier).label"
-        titleLabel.setContentCompressionResistancePriority(.required, for: .vertical)
-
-        decreaseButton.setImage(UIImage(systemName: "minus",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .regular)), for: .normal)
-        decreaseButton.accessibilityLabel = "减少\(title)"
-        decreaseButton.accessibilityIdentifier = "\(identifier).decrease"
-        decreaseButton.addAction(UIAction { [weak self] _ in self?.step(-1) }, for: .touchUpInside)
-
-        increaseButton.setImage(UIImage(systemName: "plus",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .regular)), for: .normal)
-        increaseButton.accessibilityLabel = "增加\(title)"
-        increaseButton.accessibilityIdentifier = "\(identifier).increase"
-        increaseButton.addAction(UIAction { [weak self] _ in self?.step(1) }, for: .touchUpInside)
-
-        valueLabel.font = .monospacedDigitSystemFont(ofSize: 16, weight: .regular)
-        valueLabel.adjustsFontForContentSizeCategory = true
-        valueLabel.textAlignment = .center
-        valueLabel.accessibilityIdentifier = "\(identifier).value"
-
-        for button in [decreaseButton, increaseButton] {
-            button.translatesAutoresizingMaskIntoConstraints = false
-            NSLayoutConstraint.activate([
-                button.widthAnchor.constraint(equalToConstant: 40),
-                button.heightAnchor.constraint(greaterThanOrEqualToConstant: 36),
-            ])
+        override func tableView(_ tableView: UITableView, moveRowAt sourceIndexPath: IndexPath,
+                                to destinationIndexPath: IndexPath) {
+            owner?.movePlatform(from: sourceIndexPath.row, to: destinationIndexPath.row)
         }
-        valueLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 38).isActive = true
+    }
 
-        capsule.axis = .horizontal
-        capsule.alignment = .fill
-        capsule.spacing = 0
-        capsule.layer.borderWidth = 1
-        capsule.clipsToBounds = true
-        capsule.translatesAutoresizingMaskIntoConstraints = false
-        for child in [decreaseButton, leftDivider, valueLabel, rightDivider, increaseButton] as [UIView] {
-            capsule.addArrangedSubview(child)
+    let store: MusicSearchPreferencesStore
+    let kind: MusicSearchSettingsKind
+    var order: [MusicPlatformID]
+    private var mutationTask: Task<Void, Never>?
+    private var isActive = true
+    private var observations: Set<AnyCancellable> = []
+    private let table = UITableView(frame: .zero, style: .plain)
+    private var projection = IndexedDiffableProjection<Int, MusicPlatformID, MusicPlatformID>()
+    private var dataSource: DataSource!
+
+    init(store: MusicSearchPreferencesStore, kind: MusicSearchSettingsKind,
+         appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding) {
+        self.store = store
+        self.kind = kind
+        let enabled = (kind == .songs ? store.preferences.songs : store.preferences.playlists).platforms
+        self.order = enabled + MusicPlatformID.allCases.filter { !enabled.contains($0) }
+        super.init(title: kind.platformTitle, themeProvider: themeProvider)
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.accessibilityIdentifier = "music.search.\(kind.rawValue).platformsWindow"
+        table.backgroundColor = .clear
+        table.separatorStyle = .none
+        table.isScrollEnabled = false
+        table.rowHeight = SettingsVisualMetrics.rowHeight
+        table.estimatedRowHeight = SettingsVisualMetrics.rowHeight
+        table.contentInsetAdjustmentBehavior = .never
+        table.delegate = self
+        table.register(SettingsTableCell.self, forCellReuseIdentifier: SettingsTableCell.reuseIdentifier)
+        table.accessibilityIdentifier = "music.search.\(kind.rawValue).platformTable"
+        table.heightAnchor.constraint(equalToConstant: SettingsVisualMetrics.rowHeight * CGFloat(MusicPlatformID.allCases.count)).isActive = true
+        addBodyView(table)
+
+        dataSource = DataSource(tableView: table) { [weak self] tableView, indexPath, platform in
+            let cell = tableView.dequeueReusableCell(withIdentifier: SettingsTableCell.reuseIdentifier, for: indexPath) as! SettingsTableCell
+            self?.configure(cell: cell, platform: platform, index: indexPath.row)
+            return cell
         }
-        NSLayoutConstraint.activate([
-            capsule.heightAnchor.constraint(greaterThanOrEqualToConstant: 36),
-        ])
-        capsule.setContentHuggingPriority(.required, for: .horizontal)
-        capsule.setContentCompressionResistancePriority(.required, for: .horizontal)
+        dataSource.owner = self
+        dataSource.defaultRowAnimation = .none
+        table.setEditing(true, animated: false)
 
-        container.axis = .horizontal
-        container.alignment = .center
-        container.spacing = 12
-        container.addArrangedSubview(titleLabel)
-        container.addArrangedSubview(capsule)
-        container.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(container)
-        container.pinEdges(to: self)
-        accessibilityIdentifier = identifier
+        store.$preferences.dropFirst().removeDuplicates().receive(on: RunLoop.main).sink { [weak self] _ in
+            self?.syncOrderAndRender()
+        }.store(in: &observations)
+        store.$persistenceError.dropFirst().removeDuplicates().receive(on: RunLoop.main).sink { [weak self] message in
+            self?.setErrorMessage(message)
+        }.store(in: &observations)
+        setErrorMessage(store.persistenceError)
+        syncOrderAndRender()
     }
 
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        let vertical = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
-        container.axis = vertical ? .vertical : .horizontal
-        container.alignment = vertical ? .leading : .center
+    override func dialogWillClose() {
+        super.dialogWillClose()
+        isActive = false
+        observations.removeAll()
     }
 
-    func update(value: Int, theme: PageTheme) {
-        currentValue = value
-        valueLabel.text = String(value)
-        valueLabel.accessibilityLabel = titleText + "，" + String(value)
-        decreaseButton.isEnabled = value > 1
-        decreaseButton.accessibilityValue = "\(value)"
-        increaseButton.isEnabled = value < maximum
-        increaseButton.accessibilityValue = "\(value)"
-        applyTheme(theme)
+    override func applyTheme() {
+        super.applyTheme()
+        guard isViewLoaded, dataSource != nil else { return }
+        for indexPath in table.indexPathsForVisibleRows ?? [] {
+            guard let platform = dataSource.itemIdentifier(for: indexPath),
+                  let cell = table.cellForRow(at: indexPath) as? SettingsTableCell else { continue }
+            configure(cell: cell, platform: platform, index: indexPath.row)
+        }
     }
 
-    func applyTheme(_ theme: PageTheme) {
-        let settings = theme.settings
-        titleLabel.textColor = UIColor(settings.ink)
-        valueLabel.textColor = UIColor(settings.ink)
-        decreaseButton.tintColor = UIColor(decreaseButton.isEnabled ? settings.ink : settings.muted)
-        increaseButton.tintColor = UIColor(increaseButton.isEnabled ? settings.ink : settings.muted)
-        capsule.backgroundColor = UIColor(settings.input)
-        capsule.layer.borderColor = UIColor(settings.inputBorder).cgColor
-        leftDivider.applyTheme(theme)
-        rightDivider.applyTheme(theme)
+    private func syncOrderAndRender() {
+        guard isViewLoaded, dataSource != nil else { return }
+        if mutationTask == nil {
+            let enabled = (kind == .songs ? store.preferences.songs : store.preferences.playlists).platforms
+            if order.filter({ enabled.contains($0) }) != enabled {
+                order = enabled + order.filter { !enabled.contains($0) }
+            }
+        }
+        let update = projection.update(section: 0, items: order, id: { $0 })
+        let applied = dataSource.applyIfNeeded(update, animatingDifferences: false)
+        if !applied { applyTheme() }
     }
 
-    private func step(_ delta: Int) {
-        let next = min(maximum, max(1, currentValue + delta))
-        guard next != currentValue else { return }
-        onChange(next)
+    private func configure(cell: SettingsTableCell, platform: MusicPlatformID, index: Int) {
+        let enabled = settings.platforms.contains(platform)
+        let row = SettingsListRow(id: "music.search.\(kind.rawValue).platform.\(platform.rawValue)",
+            title: platform.title, leadingIcon: .asset(platform.settingsLogoName),
+            accessory: .toggle(isOn: enabled, enabled: mutationTask == nil) { [weak self] in
+                self?.setEnabled(platform, enabled: $0)
+            }, canMove: true)
+        cell.configure(row: row, theme: theme, first: index == 0, last: index == order.count - 1)
+    }
+
+    var settings: MusicSearchPreferences.Kind {
+        kind == .songs ? store.preferences.songs : store.preferences.playlists
+    }
+    private func savePlatforms(_ platforms: [MusicPlatformID]) -> Task<Void, Never> {
+        let task = Task { [self] in
+            var value = store.preferences
+            if kind == .songs { value.songs.platforms = platforms }
+            else { value.playlists.platforms = platforms }
+            let saved = await store.update(value)
+            mutationTask = nil
+            if !saved { setErrorMessage(store.persistenceError) }
+            if isActive { syncOrderAndRender() }
+        }
+        mutationTask = task
+        return task
+    }
+
+    @discardableResult
+    func movePlatform(from source: Int, to destination: Int) -> Task<Void, Never>? {
+        guard isActive, mutationTask == nil, table.window != nil,
+              order.indices.contains(source), order.indices.contains(destination) else { return nil }
+        let platform = order.remove(at: source)
+        order.insert(platform, at: destination)
+        let updated = order.filter { settings.platforms.contains($0) }
+        let task = savePlatforms(updated)
+        syncOrderAndRender()
+        return task
+    }
+
+    @discardableResult
+    func setEnabled(_ platform: MusicPlatformID, enabled: Bool) -> Task<Void, Never>? {
+        guard isActive, mutationTask == nil, table.window != nil else { return nil }
+        let updated = order.filter { $0 == platform ? enabled : settings.platforms.contains($0) }
+        return savePlatforms(updated)
+    }
+
+    func tableView(_ tableView: UITableView, editingStyleForRowAt indexPath: IndexPath) -> UITableViewCell.EditingStyle {
+        .none
+    }
+
+    func tableView(_ tableView: UITableView, shouldIndentWhileEditingRowAt indexPath: IndexPath) -> Bool {
+        false
     }
 }
 
 @MainActor
-private final class StepperCapsuleView: UIStackView {
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        layer.cornerRadius = bounds.height / 2
+private final class MusicSearchSettingsStepper: UIView, PageThemeable {
+    private let label = UILabel()
+    private let stepper = UIStepper()
+    private let valueLabel = UILabel()
+
+    init(title: String, maximum: Int, changed: @escaping @MainActor (Int) -> Void) {
+        super.init(frame: .zero)
+        label.text = title
+        label.font = .systemFont(ofSize: 17, weight: .regular)
+        label.numberOfLines = 0
+        valueLabel.font = .systemFont(ofSize: 14, weight: .regular)
+        stepper.minimumValue = 1
+        stepper.maximumValue = Double(maximum)
+        stepper.accessibilityLabel = title
+        stepper.addAction(UIAction { [weak stepper] _ in
+            if let stepper { changed(Int(stepper.value)) }
+        }, for: .valueChanged)
+        let stack = UIStackView(arrangedSubviews: [label, valueLabel, stepper])
+        stack.alignment = .center
+        stack.spacing = 12
+        addSubview(stack)
+        stack.pinEdges(to: self)
+    }
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func configure(_ value: Int) {
+        stepper.value = Double(value)
+        valueLabel.text = String(value)
+        stepper.accessibilityValue = String(value)
+    }
+    func applyTheme(_ theme: PageTheme) {
+        label.textColor = UIColor(theme.settings.ink)
+        valueLabel.textColor = UIColor(theme.settings.muted)
+        stepper.tintColor = UIColor(theme.settings.accent)
     }
 }
 #endif

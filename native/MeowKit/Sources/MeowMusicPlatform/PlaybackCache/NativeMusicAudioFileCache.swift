@@ -1,585 +1,244 @@
 import Foundation
-import Darwin
 import MeowDebug
 import MeowContracts
 import MeowStorage
 
-/// Product-owned, evictable audio file cache (256 MiB, 30-day TTL).
-/// File I/O runs outside SQLite write transactions; active read leases protect playing files from unlink.
+/// SQLite owns the index; only active transfers and read leases live in memory.
 public actor NativeMusicAudioFileCache {
     private let rootURL: URL
     private let database: SQLiteDatabase
     private let transport = URLSessionNativeMusicAudioCacheTransport()
     private let inspector: NativeMusicAudioCacheInspector
-    private let capacity = NativeMusicAudioCacheHTTPPolicy.maximumBytes
     private var directory: NativeMusicAudioCacheDirectory?
-    private var entries: [String: NativeMusicAudioCacheEntry] = [:]
     private var pending: [UUID: Pending] = [:]
     private var activeReadLeases: [String: Int] = [:]
     private var pendingDeletes: [String: Int64] = [:]
     private var closed = false
-    private var captureCutoff: Date?
-    private var officialCaptureCutoff: Date?
+    private static let capacity = NativeMusicAudioCacheHTTPPolicy.maximumBytes
     private static let lifetime: TimeInterval = 30 * 86_400
-
     private struct Pending {
-        let id: UUID
         let key: String
         let identity: MusicAudioFileCacheIdentity
-        let fence: NativeMusicAudioCacheFence
+        let authorization: MusicQueueAuthorization
         let sink: NativeMusicAudioCacheSink
-        var task: Task<MusicAudioFileCacheVersion?, Never>?
+        var task: Task<String?, Never>?
         var reserved: Int64 = 0
-        var mayPublish = true
     }
-
     public init(database: SQLiteDatabase, rootURL: URL, validator: any AudioFileValidating) {
-        self.inspector = NativeMusicAudioCacheInspector(validator: validator)
-        self.database = database; self.rootURL = rootURL
+        self.database = database; self.rootURL = rootURL; inspector = .init(validator: validator)
     }
-
-    private func issueReadLease(for file: String) -> MusicAudioFileReadLease {
+    private func rows(_ clause: String = "", _ values: [SQLiteValue] = []) throws -> [MusicAudioFileIndexRow] {
+        try database.readSync { try $0.query(MusicAudioFileIndexRow.selectSQL + clause, values) { try MusicAudioFileIndexRow($0) } }
+    }
+    private func issueReadLease(_ file: String) -> MusicAudioFileReadLease {
         activeReadLeases[file, default: 0] += 1
-        return MusicAudioFileReadLease { [weak self] in
-            Task { await self?.releaseReadLease(for: file) }
-        }
+        return MusicAudioFileReadLease { [weak self] in Task { await self?.releaseReadLease(file) } }
     }
-
-    private func releaseReadLease(for file: String) {
+    private func releaseReadLease(_ file: String) {
         guard let count = activeReadLeases[file] else { return }
-        if count <= 1 {
-            activeReadLeases.removeValue(forKey: file)
-            if pendingDeletes.removeValue(forKey: file) != nil,
-               !entries.values.contains(where: { $0.file == file }) {
-                do {
-                    try directory?.remove(file)
-                } catch {
-                    DebugRuntime.logError(.storage, sub: "music.audioCache", event: "deferredDelete.failed", error: error)
-                }
-            }
-        } else {
-            activeReadLeases[file] = count - 1
+        if count > 1 { activeReadLeases[file] = count - 1; return }
+        activeReadLeases.removeValue(forKey: file)
+        if pendingDeletes[file] != nil {
+            do { try directory?.remove(file); pendingDeletes.removeValue(forKey: file) }
+            catch { DebugRuntime.logError(.storage, sub: "music.audioCache", event: "deferredDelete.failed", error: error) }
         }
     }
-
-    private func deleteOrDefer(_ file: String, size: Int64, in directory: NativeMusicAudioCacheDirectory, strict: Bool = false) throws {
-        if activeReadLeases[file, default: 0] > 0 {
-            pendingDeletes[file] = max(pendingDeletes[file] ?? 0, size)
-        } else {
-            pendingDeletes.removeValue(forKey: file)
-            if strict {
-                try directory.remove(file)
-            } else {
-                do {
-                    try directory.remove(file)
-                } catch {
-                    DebugRuntime.logError(.storage, sub: "music.audioCache", event: "delete.failed", error: error)
-                }
-            }
+    private func removeRows(_ rows: [MusicAudioFileIndexRow], directory: NativeMusicAudioCacheDirectory) throws {
+        try database.transactionSync { db in
+            for row in rows { try db.execute("DELETE FROM ios_music_audio_files WHERE cache_key=? AND file=?", [.text(row.key), .text(row.file)]) }
+        }
+        for row in rows {
+            if activeReadLeases[row.file, default: 0] > 0 { pendingDeletes[row.file] = row.fileSize }
+            else { try directory.remove(row.file) }
         }
     }
-
-    private var protectedFiles: Set<String> {
-        Set(activeReadLeases.keys).union(pendingDeletes.keys)
+    private func open() throws -> NativeMusicAudioCacheDirectory {
+        guard !closed else { throw MusicServiceError.closed }
+        if let directory { return directory }
+        let value = try NativeMusicAudioCacheDirectory(url: rootURL)
+        try prune(value)
+        let files = try database.readSync { try $0.query("SELECT file FROM ios_music_audio_files") { try $0.text(0) } }
+        try value.recover(keeping: Set(files), activeTemporaries: [], strict: true)
+        directory = value; return value
     }
-
-    private var deferredDeleteBytes: Int64 {
-        pendingDeletes.values.reduce(0, +)
+    private func prune(_ directory: NativeMusicAudioCacheDirectory) throws {
+        try removeRows(rows(" WHERE expires_at_ms<=?", [.epochMillis(Date())]), directory: directory)
     }
-
-    private static func actualDiskBytes(in directoryURL: URL) -> Int64 {
-        let normalized = directoryURL.standardizedFileURL
-        guard normalized.isFileURL else { return 0 }
-        let fm = FileManager.default
-        guard fm.fileExists(atPath: normalized.path) else { return 0 }
-        let names: [String]
-        do {
-            names = try fm.contentsOfDirectory(atPath: normalized.path)
-        } catch {
-            return 0
+    private func indexedBytes() throws -> Int64 {
+        try database.readSync { try $0.queryOne("SELECT coalesce(sum(file_size),0) FROM ios_music_audio_files") { try $0.int64(0) }! }
+    }
+    private func makeRoom(_ bytes: Int64, excluding key: String, directory: NativeMusicAudioCacheDirectory) throws {
+        var total = try indexedBytes() + pendingDeletes.values.reduce(0, +) + bytes
+        let pendingKeys = Set(pending.values.map(\.key))
+        for victim in try rows(" ORDER BY last_played_at_ms,cache_key") where total > Self.capacity {
+            if victim.key == key || pendingKeys.contains(victim.key) || activeReadLeases[victim.file, default: 0] > 0 { continue }
+            try removeRows([victim], directory: directory); total -= victim.fileSize
         }
-        var total: Int64 = 0
-        for name in names {
-            let path = normalized.appendingPathComponent(name, isDirectory: false).path
-            var info = stat()
-            if lstat(path, &info) == 0, info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG), info.st_size > 0 {
-                total += Int64(info.st_size)
-            }
-        }
-        return total
+        guard total <= Self.capacity else { throw NativeMusicAudioCacheFailure.miss }
     }
-
-    public func stats() -> MusicAudioFileCacheStats {
-        let entryCount: Int
-        if directory != nil || closed {
-            entryCount = entries.count
-        } else {
-            do {
-                entryCount = try database.readSync { db in
-                    try db.queryOne("SELECT count(*) FROM ios_music_audio_files") {
-                        try $0.integer(0)
-                    }
-                } ?? 0
-            } catch {
-                DebugRuntime.logError(.storage, sub: "music.audioCache", event: "stats.error", error: error)
-                entryCount = entries.count
-            }
-        }
-        let deferred = deferredDeleteBytes
-        let reserved = pending.values.reduce(Int64(0)) { $0 + $1.reserved }
-        let leaseCount = activeReadLeases.values.reduce(0, +)
-        let diskBytes = closed ? 0 : Self.actualDiskBytes(in: directory?.url ?? rootURL)
-        return MusicAudioFileCacheStats(
-            entryCount: entryCount,
-            totalDiskBytes: diskBytes,
-            reservedBytes: reserved,
-            pendingDeleteCount: pendingDeletes.count,
-            pendingDeleteBytes: deferred,
-            activeReadLeases: leaseCount,
-            pendingCaptures: pending.count,
-            capacityBytes: capacity,
-            closed: closed
-        )
-    }
-
-    public func debugCacheStats() -> DebugJSONValue {
-        let s = stats()
-        return .object([
-            "entryCount": .int(s.entryCount),
-            "totalDiskBytes": .integer(s.totalDiskBytes),
-            "reservedBytes": .integer(s.reservedBytes),
-            "pendingDeleteCount": .int(s.pendingDeleteCount),
-            "pendingDeleteBytes": .integer(s.pendingDeleteBytes),
-            "activeReadLeases": .int(s.activeReadLeases),
-            "pendingCount": .int(s.pendingCaptures),
-            "capacityBytes": .integer(s.capacityBytes),
-            "closed": .bool(s.closed),
-            "rootPath": .string(rootURL.path)
-        ])
-    }
-
     public func lookup(scope: String, songID: String, authorization: MusicQueueAuthorization,
-                       accepts: @escaping @Sendable (MusicAudioFileCacheIdentity) -> Bool) async -> MusicAudioFileCacheHit? {
-        guard !closed, !Task.isCancelled, authorization.isActive,
-              Self.text(scope), Self.text(songID) else { return nil }
-        do {
-            let result: MusicAudioFileCacheHit? = try authorization.perform {
-                let directory = try open()
-                try prune(directory)
-                let matches = entries.values
-                    .filter { $0.identity.scope == scope && $0.identity.songID == songID && accepts($0.identity) }
-                    .sorted(by: { Self.oldest($1, $0) })
-                var brokenKeys: [String] = []
-                var selected: NativeMusicAudioCacheEntry?
-                for candidate in matches {
-                    if directory.matches(candidate.file, expectedSize: candidate.fileSize) {
-                        selected = candidate
-                        break
-                    }
-                    brokenKeys.append(candidate.key)
-                }
-                if !brokenKeys.isEmpty {
-                    var next = entries
-                    for broken in brokenKeys { next.removeValue(forKey: broken) }
-                    do {
-                        try commitIndex(next, directory: directory)
-                    } catch {
-                        DebugRuntime.logError(.storage, sub: "music.audioCache", event: "lookup.pruneBrokenFailed", error: error)
-                    }
-                }
-                guard let entry = selected, authorization.isActive, !Task.isCancelled else { return nil }
-                let lease = issueReadLease(for: entry.file)
-                return .init(
-                    identity: entry.identity,
-                    fileURL: directory.url.appendingPathComponent(entry.file),
-                    duration: entry.inspection.duration,
-                    measuredQuality: entry.quality,
-                    expiresAt: entry.expiresAt,
-                    readLease: lease
-                )
-            }
-            if !authorization.isActive {
-                result?.readLease?.release()
-                return nil
-            }
-            return result
-        } catch {
-            if !(error is CancellationError) {
-                DebugRuntime.logError(.storage, sub: "music.audioCache", event: "lookup.error", error: error)
-            }
-            return nil
+                       accepts: @escaping @Sendable (MusicAudioFileCacheIdentity) -> Bool) async throws -> MusicAudioFileCacheEntry? {
+        try authorization.check()
+        let directory = try open(); try prune(directory)
+        for entry in try rows(" WHERE scope=? AND song_id=? ORDER BY last_played_at_ms DESC,cache_key DESC", [.text(scope), .text(songID)]) where accepts(entry.identity) {
+            guard directory.matches(entry.file, expectedSize: entry.fileSize) else { try removeRows([entry], directory: directory); continue }
+            try authorization.check()
+            return .init(identity: entry.identity, fileURL: directory.url.appendingPathComponent(entry.file),
+                duration: entry.inspection.duration, measuredQuality: entry.quality, expiresAt: entry.expiresAt,
+                readLease: issueReadLease(entry.file), cacheKey: entry.key, fileSize: entry.fileSize,
+                lastPlayedAt: entry.lastPlayedAt, container: entry.inspection.container, codec: entry.inspection.codec,
+                decodedFrames: entry.inspection.decodedFrames, sampleRate: entry.inspection.sampleRate,
+                channels: entry.inspection.channels, bitrate: entry.inspection.bitrate,
+                bitDepth: entry.inspection.bitDepth, lossless: entry.inspection.lossless)
         }
+        return nil
     }
-
     public func preparePlayback(_ request: MusicAudioFilePlaybackRequest) async throws -> NativeMusicAudioCacheSink {
-        let now = Date()
-        guard !closed, !Task.isCancelled, request.authorization.isActive, request.playbackAuthorization.isActive,
-              request.audio.playbackAuthorization?.isActive != false, Self.valid(request.identity),
-              request.expectedDuration.isFinite, request.expectedDuration >= 0,
-              NativeMusicAudioCacheHTTPPolicy.permits(request.audio.url),
-              request.audio.expiresAt.map({ $0.timeIntervalSince1970.isFinite && $0 > now }) ?? true else {
-            throw NativeMusicAudioCacheFailure.miss
-        }
-        let persist = request.audio.fileCachePolicy.allowed &&
-            NativeMusicAudioCacheInspection.supportedRequest(request.audio.delivery?.quality ?? request.identity.requestedQuality)
-        let key = Self.key(request.identity)
-        let id = UUID(), fence = NativeMusicAudioCacheFence(authorization: request.authorization)
-        let directory = try request.authorization.perform { try open() }
-        try prune(directory)
-        try request.authorization.check(); try request.playbackAuthorization.check()
-        let sink = try NativeMusicAudioCacheSink(id: id, directory: directory, fence: fence,
+        try request.authorization.check(); try request.playbackAuthorization.check(); try request.audio.playbackAuthorization?.check()
+        let directory = try open(); try prune(directory)
+        let id = UUID(), authorization = MusicQueueAuthorization(parent: request.authorization)
+        let sink = try NativeMusicAudioCacheSink(id: id, directory: directory, access: authorization,
             playbackAuthorization: request.playbackAuthorization,
-            released: { [weak self] in Task { await self?.finished(id: id) } }) { [weak self] length in
-                guard let self else { throw NativeMusicAudioCacheFailure.miss }
-                try await self.reserve(id: id, bytes: length)
+            released: { [weak self] in Task { await self?.finished(id) } }) { [weak self] bytes in
+                guard let self else { throw MusicServiceError.closed }; try await self.reserve(id, bytes: bytes)
             }
-        pending[id] = Pending(id: id, key: key, identity: request.identity, fence: fence, sink: sink)
-        let http = NativeMusicAudioCacheHTTPRequest(url: request.audio.url, headers: request.audio.headers)
-        let transport = self.transport, inspector = self.inspector
-        let task = Task<MusicAudioFileCacheVersion?, Never> {
-            let revocation = Task {
-                for await _ in request.authorization.revocations() {
-                    fence.cancel(); sink.cancel(); break
-                }
-            }
-            let playbackRevocation = Task {
-                for await _ in request.playbackAuthorization.revocations() {
-                    _ = sink.retireIfIncomplete(); break
-                }
-            }
+        pending[id] = Pending(key: Self.key(request.identity), identity: request.identity, authorization: authorization, sink: sink)
+        let transport = transport, inspector = inspector
+        let persist = request.audio.fileCachePolicy && NativeMusicAudioCacheInspection.supportedRequest(request.audio.delivery?.quality ?? request.identity.requestedQuality)
+        let task = Task<String?, Never> {
+            let revocation = Task { for await _ in authorization.revocations() { sink.cancel(); break } }
+            let playbackRevocation = Task { for await _ in request.playbackAuthorization.revocations() { _ = sink.retireIfIncomplete(); break } }
             let file: NativeMusicAudioCacheFile
             do {
                 try sink.checkReceivingAuthorization()
-                try await transport.transfer(http, into: sink)
+                try await transport.transfer(.init(url: request.audio.url, headers: request.audio.headers), into: sink)
                 file = try await Task.detached(priority: .utility) { try sink.seal() }.value
             } catch {
+                DebugRuntime.logError(.storage, sub: "music.audioCache", event: "capture.failed", error: error)
                 sink.cancel()
-                if error is CancellationError || (error as? NativeMusicAudioCacheFailure) == .miss {
-                    DebugRuntime.log(.storage, sub: "music.audioCache", event: "capture.cancelled", level: .debug)
-                } else {
-                    DebugRuntime.logError(.storage, sub: "music.audioCache", event: "capture.error", error: error)
-                }
-                revocation.cancel(); playbackRevocation.cancel()
-                await revocation.value; await playbackRevocation.value
-                self.finished(id: id)
-                return nil
+                revocation.cancel(); playbackRevocation.cancel(); await revocation.value; await playbackRevocation.value
+                self.finished(id); return nil
             }
-            let version: MusicAudioFileCacheVersion?
+            let version: String?
             do {
                 if persist {
-                    let measured = try await inspector.inspect(file)
-                    try fence.check()
+                    let inspection = try await inspector.inspect(file)
+                    try authorization.check()
                     if let confirmed = try await sink.firstPlayback() {
-                        let capture = MusicAudioFileCacheRequest(identity: request.identity, audio: request.audio,
-                            expectedDuration: request.expectedDuration, confirmedAt: confirmed,
-                            authorization: request.authorization, playbackAuthorization: request.playbackAuthorization)
-                        version = try self.publish(id: id, request: capture, inspection: measured)
+                        version = try self.publish(id, confirmedAt: confirmed, inspection: inspection,
+                            quality: request.audio.delivery?.quality ?? request.identity.requestedQuality)
                     } else { version = nil }
-                } else {
-                    try fence.check()
-                    version = nil
-                }
+                } else { version = nil }
                 sink.complete(published: version != nil)
             } catch {
-                DebugRuntime.log(.storage, sub: "music.audioCache", event: "capture.publishSkipped", level: .warn,
-                                 error: DebugErrorPayload(error: error))
-                version = nil
-                sink.complete(published: false)
+                DebugRuntime.logError(.storage, sub: "music.audioCache", event: "capture.failed", error: error)
+                sink.complete(published: false); version = nil
             }
-            revocation.cancel(); playbackRevocation.cancel()
-            await revocation.value; await playbackRevocation.value
-            self.finished(id: id)
-            return version
+            revocation.cancel(); playbackRevocation.cancel(); await revocation.value; await playbackRevocation.value
+            self.finished(id); return version
         }
-        pending[id]?.task = task
-        sink.attach(task)
-        return sink
+        pending[id]?.task = task; sink.attach(task); return sink
     }
-
-    public func touch(_ identity: MusicAudioFileCacheIdentity, version: MusicAudioFileCacheVersion, confirmedAt: Date,
-                      authorization: MusicQueueAuthorization) async {
-        guard !closed, !Task.isCancelled, authorization.isActive,
-              Self.valid(identity), Self.confirmed(confirmedAt, now: Date()) else { return }
+    private func reserve(_ id: UUID, bytes: Int64) throws {
+        guard let value = pending[id], value.reserved == 0, bytes > 0, bytes <= Self.capacity else { throw NativeMusicAudioCacheFailure.miss }
+        try value.authorization.check()
+        let directory = try open(); try prune(directory)
+        try makeRoom(bytes + pending.values.reduce(0) { $0 + $1.reserved }, excluding: value.key, directory: directory)
+        pending[id]?.reserved = bytes
+    }
+    private func publish(_ id: UUID, confirmedAt: Date, inspection: NativeMusicAudioCacheInspection, quality requested: String) throws -> String? {
+        guard let value = pending[id] else { return nil }
+        try value.authorization.check()
+        let expires = confirmedAt.addingTimeInterval(Self.lifetime)
+        guard confirmedAt <= Date(), expires > Date() else { throw NativeMusicAudioCacheFailure.miss }
+        let directory = try open(), quality = try inspection.quality(for: requested)
+        let name = UUID().uuidString.lowercased() + "." + inspection.container
+        let replaced = try rows(" WHERE cache_key=?", [.text(value.key)])
+        let size = try value.sink.publish(as: name)
+        let entry = MusicAudioFileIndexRow(key: value.key, identity: value.identity, file: name, fileSize: size,
+            inspection: inspection, quality: quality, lastPlayedAt: confirmedAt, expiresAt: expires)
         do {
-            try authorization.perform {
-                let directory = try open()
-                try prune(directory)
-                let key = Self.key(identity)
-                guard var entry = entries[key], entry.identity == identity, entry.file == version.rawValue,
-                      directory.matches(entry.file, expectedSize: entry.fileSize) else { return }
-                entry.lastPlayedAt = max(entry.lastPlayedAt, confirmedAt)
-                entry.expiresAt = Self.expiry(entry.lastPlayedAt)
-                var next = entries; next[key] = entry
-                try commitIndex(next, directory: directory)
+            let replacedBytes = replaced.filter { activeReadLeases[$0.file, default: 0] == 0 }.reduce(0) { $0 + $1.fileSize }
+            let reserved = pending.filter { $0.key != id }.values.reduce(0) { $0 + $1.reserved }
+            try makeRoom(size - replacedBytes + reserved, excluding: value.key, directory: directory)
+            try value.authorization.perform {
+                try database.transactionSync { try $0.upsert("ios_music_audio_files", columns: MusicAudioFileIndexRow.columns, values: entry.cells, key: ["cache_key"]) }
             }
-        } catch {
-            DebugRuntime.logError(.storage, sub: "music.audioCache", event: "touch.error", error: error)
+        } catch { try directory.remove(name); throw error }
+        for old in replaced {
+            if activeReadLeases[old.file, default: 0] > 0 { pendingDeletes[old.file] = old.fileSize }
+            else { try directory.remove(old.file) }
         }
+        pending[id]?.reserved = 0; return name
     }
-
-    public func remove(_ identity: MusicAudioFileCacheIdentity, version: MusicAudioFileCacheVersion) async {
-        guard !closed, Self.valid(identity) else { return }
-        do {
-            let directory = try open(), key = Self.key(identity)
-            guard entries[key]?.identity == identity, entries[key]?.file == version.rawValue else { return }
-            var next = entries; next.removeValue(forKey: key)
-            try commitIndex(next, directory: directory)
-        } catch {
-            DebugRuntime.logError(.storage, sub: "music.audioCache", event: "remove.error", error: error)
-        }
-    }
-
-    public func cancelPending() async {
-        fenceQueuedCaptures()
-        await cancelAndDrainCaptures()
-    }
-
-    /// Explicitly clears cached audio; decoupled from presentation cache.
-    /// Active read leases keep currently playing files alive until playback ends.
-    public func clear() async throws {
-        guard !closed else { return }
-        fenceQueuedCaptures()
-        for id in pending.keys { pending[id]?.mayPublish = false }
-        for value in pending.values { value.sink.discardPublication() }
-        let directory = try open()
-        try commitIndex([:], directory: directory, strictDelete: true)
-        let keepFiles = protectedFiles
-        try directory.recover(keeping: keepFiles, activeTemporaries: Set(pending.values.map(\.sink.name)), strict: true)
-    }
-
-    /// Revokes official account audio files while preserving independent script history.
-    public func clearOfficial() async throws {
-        guard !closed else { return }
-        let now = Date()
-        officialCaptureCutoff = max(officialCaptureCutoff ?? now, now)
-        let captures = pending.values.filter { $0.identity.isOfficial }
-        for value in captures { cancelCapture(value) }
-        for value in captures { _ = await value.task?.value }
-        let directory = try open()
-        try commitIndex(entries.filter { !$0.value.identity.isOfficial }, directory: directory)
-    }
-
-    public func close() async {
-        guard !closed else { return }
-        closed = true
-        await cancelAndDrainCaptures()
-        if let directory {
-            for file in pendingDeletes.keys where activeReadLeases[file, default: 0] == 0 {
-                do {
-                    try directory.remove(file)
-                } catch {
-                    DebugRuntime.logError(.storage, sub: "music.audioCache", event: "close.unlinkPendingDeleteError", error: error)
-                }
+    public func touch(_ identity: MusicAudioFileCacheIdentity, version: String, confirmedAt: Date,
+                      authorization: MusicQueueAuthorization) async throws {
+        try authorization.perform {
+            try database.transactionSync { db in
+                try db.execute("UPDATE ios_music_audio_files SET last_played_at_ms=max(last_played_at_ms,?),expires_at_ms=max(expires_at_ms,?) WHERE cache_key=? AND file=?",
+                    [.epochMillis(confirmedAt), .epochMillis(confirmedAt.addingTimeInterval(Self.lifetime)), .text(Self.key(identity)), .text(version)])
             }
         }
-        entries.removeAll()
-        activeReadLeases.removeAll()
-        pendingDeletes.removeAll()
-        directory = nil
     }
-
-    private func cancelAndDrainCaptures() async {
-        let captures = Array(pending.values)
-        for value in captures { cancelCapture(value) }
-        for value in captures { _ = await value.task?.value }
-        for value in captures { finished(id: value.id) }
+    public func remove(_ identity: MusicAudioFileCacheIdentity, version: String) async throws {
+        let directory = try open()
+        try removeRows(rows(" WHERE cache_key=? AND file=?", [.text(Self.key(identity)), .text(version)]), directory: directory)
     }
-
-    private func fenceQueuedCaptures() {
-        // Also reject previously confirmed requests whose caller Task has not
-        // entered this actor yet. A later real-playing event can start anew.
-        // Equal/backward wall times conservatively miss rather than resurrect
-        // pre-clear work; publication itself uses the independent monotonic cap.
-        let now = Date()
-        captureCutoff = max(captureCutoff ?? now, now)
-    }
-
-    private func cancelCapture(_ value: Pending) {
-        value.fence.cancel(); value.sink.cancel(); value.task?.cancel()
-    }
-
-    private func finished(id: UUID) {
-        guard let value = pending[id], !value.sink.finishCapture() else { return }
+    private func finished(_ id: UUID) {
+        guard let value = pending[id], value.sink.finishCapture() == false else { return }
         pending.removeValue(forKey: id)
     }
-
-    private func reserve(id: UUID, bytes: Int64) throws {
-        guard !closed, let value = pending[id], value.reserved == 0, bytes > 0, bytes <= capacity else {
-            throw NativeMusicAudioCacheFailure.miss
-        }
-        try value.fence.perform {
-            let directory = try open()
-            try prune(directory)
-            var next = entries
-            let otherPendingKeys = Set(pending.values.filter { $0.id != id }.map(\.key))
-            var total = next.values.reduce(Int64(0)) { $0 + $1.fileSize } +
-                deferredDeleteBytes + bytes +
-                pending.values.reduce(Int64(0)) { $0 + $1.reserved }
-            for victim in next.values.sorted(by: Self.oldest)
-                where total > capacity && !otherPendingKeys.contains(victim.key) && activeReadLeases[victim.file, default: 0] == 0 {
-                next.removeValue(forKey: victim.key)
-                total -= victim.fileSize
+    public func cancelPending() async {
+        let active = Array(pending.values)
+        for value in active { value.authorization.revoke(); value.sink.cancel(); value.task?.cancel() }
+        for value in active { _ = await value.task?.value }
+    }
+    public func clear() async throws {
+        await cancelPending()
+        let directory = try open(); try removeRows(rows(), directory: directory)
+        try directory.recover(keeping: Set(activeReadLeases.keys).union(pendingDeletes.keys), activeTemporaries: [], strict: true)
+    }
+    public func clearOfficial() async throws {
+        let active = Array(pending.values).filter { $0.identity.isOfficial }
+        for value in active { value.authorization.revoke(); value.sink.cancel(); value.task?.cancel() }
+        for value in active { _ = await value.task?.value }
+        let directory = try open()
+        try removeRows(rows(" WHERE provider LIKE 'official:%'"), directory: directory)
+    }
+    public func stats() throws -> MusicAudioFileCacheStats {
+        let count = try database.readSync { try $0.queryOne("SELECT count(*) FROM ios_music_audio_files") { try $0.integer(0) }! }
+        let diskBytes: Int64
+        if FileManager.default.fileExists(atPath: rootURL.path) {
+            diskBytes = try FileManager.default.contentsOfDirectory(at: rootURL, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey]).reduce(0) {
+                let info = try $1.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+                return $0 + (info.isRegularFile == true ? Int64(info.fileSize ?? 0) : 0)
             }
-            guard total <= capacity else { throw NativeMusicAudioCacheFailure.miss }
-            try commitIndex(next, directory: directory)
-            try directory.recover(keeping: Set(entries.values.map(\.file)).union(protectedFiles),
-                                  activeTemporaries: Set(pending.values.map(\.sink.name)))
-            pending[id]?.reserved = bytes
+        } else { diskBytes = 0 }
+        return .init(entryCount: count, totalDiskBytes: diskBytes, reservedBytes: pending.values.reduce(0) { $0 + $1.reserved },
+            pendingDeleteCount: pendingDeletes.count, pendingDeleteBytes: pendingDeletes.values.reduce(0, +),
+            activeReadLeases: activeReadLeases.values.reduce(0, +), pendingCaptures: pending.count, capacityBytes: Self.capacity, closed: closed)
+    }
+    public func debugCacheStats() throws -> DebugJSONValue {
+        let s = try stats()
+        return .object(["entryCount": .int(s.entryCount), "totalDiskBytes": .integer(s.totalDiskBytes), "reservedBytes": .integer(s.reservedBytes),
+            "pendingDeleteCount": .int(s.pendingDeleteCount), "pendingDeleteBytes": .integer(s.pendingDeleteBytes),
+            "activeReadLeases": .int(s.activeReadLeases), "pendingCount": .int(s.pendingCaptures),
+            "capacityBytes": .integer(s.capacityBytes), "closed": .bool(closed), "rootPath": .string(rootURL.path)])
+    }
+    public func close() async throws {
+        await cancelPending()
+        if let directory {
+            for file in Array(pendingDeletes.keys) where activeReadLeases[file, default: 0] == 0 { try directory.remove(file); pendingDeletes.removeValue(forKey: file) }
         }
+        closed = true
     }
-
-    private func publish(id: UUID, request: MusicAudioFileCacheRequest,
-                         inspection: NativeMusicAudioCacheInspection) throws -> MusicAudioFileCacheVersion? {
-        guard !closed, let value = pending[id] else { throw NativeMusicAudioCacheFailure.miss }
-        return try value.fence.perform {
-            let now = Date()
-            guard Self.confirmed(request.confirmedAt, now: now),
-                  captureCutoff.map({ request.confirmedAt > $0 }) ?? true,
-                  !request.identity.isOfficial || (officialCaptureCutoff.map({ request.confirmedAt > $0 }) ?? true),
-                  Self.expiry(request.confirmedAt) > now else {
-                throw NativeMusicAudioCacheFailure.miss
-            }
-            let quality = try inspection.quality(for: request.audio.delivery?.quality ?? request.identity.requestedQuality)
-            guard value.mayPublish else { return nil }
-            let directory = try open()
-            let name = UUID().uuidString.lowercased() + "." + inspection.container
-            let fileSize = try value.sink.publish(as: name)
-            var committed = false
-            defer {
-                if !committed {
-                    do { try directory.remove(name) }
-                    catch {
-                        DebugRuntime.logError(.storage, sub: "music.audioCache", event: "rollback.removeFailed", error: error)
-                    }
-                }
-            }
-            let entry = NativeMusicAudioCacheEntry(key: value.key, identity: request.identity, file: name,
-                fileSize: fileSize, inspection: inspection, quality: quality,
-                lastPlayedAt: request.confirmedAt,
-                expiresAt: Self.expiry(request.confirmedAt))
-            let replaced = entries[value.key]
-            let replacedDeferredBytes: Int64 = {
-                guard let replaced, replaced.file != name, activeReadLeases[replaced.file, default: 0] > 0 else { return 0 }
-                return max(0, replaced.fileSize - (pendingDeletes[replaced.file] ?? 0))
-            }()
-            var next = entries; next[value.key] = entry
-            let otherPendingKeys = Set(pending.values.filter { $0.id != id }.map(\.key))
-            var totalBytes = next.values.reduce(Int64(0)) { $0 + $1.fileSize } + deferredDeleteBytes + replacedDeferredBytes
-            if totalBytes > capacity {
-                for victim in next.values.sorted(by: Self.oldest)
-                where totalBytes > capacity &&
-                    victim.key != value.key &&
-                    !otherPendingKeys.contains(victim.key) &&
-                    activeReadLeases[victim.file, default: 0] == 0 {
-                    next.removeValue(forKey: victim.key)
-                    totalBytes -= victim.fileSize
-                }
-            }
-            guard totalBytes <= capacity else {
-                throw NativeMusicAudioCacheFailure.miss
-            }
-            try commitIndex(next, directory: directory) {
-                try value.fence.check()
-                guard Self.expiry(request.confirmedAt) > Date() else {
-                    throw NativeMusicAudioCacheFailure.miss
-                }
-            }
-            committed = true
-            pending[id]?.reserved = 0
-            return .init(rawValue: name)
-        }
-    }
-
-    private func open() throws -> NativeMusicAudioCacheDirectory {
-        guard !closed else { throw NativeMusicAudioCacheFailure.miss }
-        if let directory { return directory }
-        let value = try NativeMusicAudioCacheDirectory(url: rootURL)
-        var loaded: [String: NativeMusicAudioCacheEntry] = [:]
-        let saved = try database.readSync { db in
-            try db.query(NativeMusicAudioCacheEntry.selectSQL) { try NativeMusicAudioCacheEntry($0) }
-        }
-        let now = Date()
-        for entry in saved {
-            guard entry.expiresAt > now, value.matches(entry.file, expectedSize: entry.fileSize) else { continue }
-            loaded[entry.key] = entry
-        }
-        var total = loaded.values.reduce(Int64(0)) { $0 + $1.fileSize }
-        for entry in loaded.values.sorted(by: Self.oldest) where total > capacity {
-            loaded.removeValue(forKey: entry.key); total -= entry.fileSize
-        }
-        entries = Dictionary(uniqueKeysWithValues: saved.map { ($0.key, $0) })
-        if loaded.count != saved.count {
-            do { try commitIndex(loaded, directory: value) }
-            catch { entries = [:]; throw error }
-        }
-        try value.recover(keeping: Set(loaded.values.map(\.file)), activeTemporaries: [])
-        directory = value; entries = loaded
-        return value
-    }
-
-    private func prune(_ directory: NativeMusicAudioCacheDirectory) throws {
-        let now = Date()
-        let next = entries.filter { _, entry in
-            entry.expiresAt > now
-        }
-        if next.count != entries.count { try commitIndex(next, directory: directory) }
-    }
-
-    private func commitIndex(_ next: [String: NativeMusicAudioCacheEntry],
-                             directory: NativeMusicAudioCacheDirectory,
-                             strictDelete: Bool = false,
-                             validate: () throws -> Void = {}) throws {
-        let keptFiles = Set(next.values.map(\.file))
-        let removedEntries = entries.values.filter { !keptFiles.contains($0.file) }
-        let changed = next.values.filter { entries[$0.key]?.cells != $0.cells }
-        let deleted = entries.keys.filter { next[$0] == nil }
-        if !deleted.isEmpty || !changed.isEmpty {
-            try database.writeSync { db in
-                try SQLiteDatabase.transaction(db, commit: { action in try validate(); try action() }) { db in
-                    for key in deleted { try db.execute("DELETE FROM ios_music_audio_files WHERE cache_key=?", [.text(key)]) }
-                    for row in changed {
-                        try db.upsert("ios_music_audio_files", columns: NativeMusicAudioCacheEntry.columns, values: row.cells, key: ["cache_key"])
-                    }
-                }
-            }
-        } else {
-            try validate()
-        }
-        entries = next
-        // Delete unreferenced files outside SQLite transaction, honoring active read leases.
-        for item in removedEntries {
-            try deleteOrDefer(item.file, size: item.fileSize, in: directory, strict: strictDelete)
-        }
-    }
-
-    private static func oldest(_ a: NativeMusicAudioCacheEntry, _ b: NativeMusicAudioCacheEntry) -> Bool {
-        a.lastPlayedAt == b.lastPlayedAt ? a.key < b.key : a.lastPlayedAt < b.lastPlayedAt
-    }
-    private static func key(_ value: MusicAudioFileCacheIdentity) -> String {
-        let fields = [value.scope, value.songID, value.provider, value.platform, value.sourceKey, value.requestedQuality]
-        let bytes = Data(fields.map { "\($0.utf8.count):\($0)" }.joined().utf8)
-        return musicSHA256Hex(bytes)
-    }
-    private static func text(_ value: String) -> Bool {
-        !value.isEmpty && value.utf8.count <= 2048 &&
-        value == value.trimmingCharacters(in: .whitespacesAndNewlines) &&
-        !value.unicodeScalars.contains { $0.value < 32 || $0.value == 127 }
-    }
-    private static func valid(_ value: MusicAudioFileCacheIdentity) -> Bool {
-        !value.sourceKey.isEmpty && !value.nativeID.isEmpty &&
-            [value.scope, value.songID, value.requestedQuality, value.provider].allSatisfy(text) &&
-            (value.isOfficial ? ["wy", "tx", "kg"] : ["wy", "tx", "kg", "kw", "mg"]).contains(value.platform)
-    }
-    private static func confirmed(_ date: Date, now: Date) -> Bool {
-        date.timeIntervalSince1970.isFinite && date.timeIntervalSince1970 > 0 &&
-        now.timeIntervalSince1970.isFinite
-    }
-    private static func expiry(_ date: Date) -> Date {
-        date.addingTimeInterval(lifetime)
+    private static func key(_ identity: MusicAudioFileCacheIdentity) -> String {
+        musicSHA256Hex([identity.scope, identity.songID, identity.provider, identity.platform, identity.sourceKey, identity.requestedQuality]
+            .map { "\($0.utf8.count):\($0)" }.joined())
     }
 }
 
-private struct NativeMusicAudioCacheEntry {
+private struct MusicAudioFileIndexRow {
     let key: String
     let identity: MusicAudioFileCacheIdentity
     let file: String
@@ -620,26 +279,13 @@ private struct NativeMusicAudioCacheEntry {
     }
 }
 
-final class NativeMusicAudioCacheFence: Sendable {
-    private let authorization: MusicQueueAuthorization
-    init(authorization: MusicQueueAuthorization) { self.authorization = MusicQueueAuthorization(parent: authorization) }
-    func cancel() { authorization.revoke() }
-    func check() throws { try perform {} }
-    func perform<T>(_ body: () throws -> T) throws -> T {
-        try authorization.perform {
-            try Task.checkCancellation()
-            return try body()
-        }
-    }
-}
-
 /// The transport cannot choose a destination or obtain a path/file handle.
 /// Bounds, EOF, disk reservation and cancellation are enforced by this sink.
 public final class NativeMusicAudioCacheSink: PlaybackByteSource, @unchecked Sendable {
     public let id: UUID
     private let lock = NSLock()
     private var directory: NativeMusicAudioCacheDirectory?
-    private let fence: NativeMusicAudioCacheFence
+    private let authorization: MusicQueueAuthorization
     private let playbackAuthorization: MusicQueueAuthorization
     private let reserve: @Sendable (Int64) async throws -> Void
     private let released: @Sendable () -> Void
@@ -659,18 +305,18 @@ public final class NativeMusicAudioCacheSink: PlaybackByteSource, @unchecked Sen
     private var captureFinished = false
     private var confirmedAt: Date?
     private var publicationDiscarded = false
-    private var captureTask: Task<MusicAudioFileCacheVersion?, Never>?
+    private var captureTask: Task<String?, Never>?
     private var byteInformation: PlaybackByteInformation?
     private var cacheProgress = PlaybackCacheProgress(received: 0, length: 0)
     private var changeRevision: UInt64 = 0
     private var changes: [UUID: CheckedContinuation<Void, Error>] = [:]
     private var progressObservers: [UUID: AsyncStream<PlaybackCacheProgress>.Continuation] = [:]
 
-    init(id: UUID = UUID(), directory: NativeMusicAudioCacheDirectory, fence: NativeMusicAudioCacheFence,
+    init(id: UUID = UUID(), directory: NativeMusicAudioCacheDirectory, access: MusicQueueAuthorization,
          playbackAuthorization: MusicQueueAuthorization,
          released: @escaping @Sendable () -> Void = {},
          reserve: @escaping @Sendable (Int64) async throws -> Void) throws {
-        self.directory = directory; self.fence = fence
+        self.directory = directory; self.authorization = access
         self.reserve = reserve
         self.id = id
         self.released = released
@@ -696,18 +342,18 @@ public final class NativeMusicAudioCacheSink: PlaybackByteSource, @unchecked Sen
     }
 
     func checkReceivingAuthorization() throws {
-        try playbackAuthorization.perform { try fence.check() }
+        try playbackAuthorization.perform { try authorization.check() }
     }
 
     private func accepted(_ length: Int64?) throws {
-        try fence.perform {
+        try authorization.perform {
             lock.lock(); defer { lock.unlock() }
             guard descriptor >= 0, expected == nil, !sealed, !cancelled else { throw NativeMusicAudioCacheFailure.miss }
             expected = length
         }
     }
     func write(_ data: Data) throws {
-        try fence.perform {
+        try authorization.perform {
             lock.lock(); defer { lock.unlock() }
             guard descriptor >= 0, !sealed, !bodyComplete, !cancelled,
                   Int64(data.count) <= (expected ?? NativeMusicAudioCacheHTTPPolicy.maximumBytes) - received else {
@@ -726,7 +372,7 @@ public final class NativeMusicAudioCacheSink: PlaybackByteSource, @unchecked Sen
         // A delayed AsyncStream revocation observer cannot promote bytes to a
         // complete body after this request's selection lifetime has ended.
         try playbackAuthorization.perform {
-            try fence.perform {
+            try authorization.perform {
                 lock.lock(); defer { lock.unlock() }
                 guard descriptor >= 0, !cancelled, !bodyComplete, !sealed,
                       received > 0, expected.map({ $0 == received }) ?? true else { throw NativeMusicAudioCacheFailure.miss }
@@ -743,12 +389,12 @@ public final class NativeMusicAudioCacheSink: PlaybackByteSource, @unchecked Sen
         if bodyComplete { lock.unlock(); return false }
         cancelled = true
         lock.unlock()
-        fence.cancel(); cancel()
+        authorization.revoke(); cancel()
         return true
     }
 
     func seal() throws -> NativeMusicAudioCacheFile {
-        try fence.perform {
+        try authorization.perform {
             lock.lock(); defer { lock.unlock() }
             guard descriptor >= 0, !sealed, bodyComplete, !cancelled, let expected, received == expected else {
                 throw NativeMusicAudioCacheFailure.miss
@@ -759,7 +405,7 @@ public final class NativeMusicAudioCacheSink: PlaybackByteSource, @unchecked Sen
             let copy = fcntl(descriptor, F_DUPFD_CLOEXEC, 0)
             guard copy >= 0 else { throw NativeMusicAudioCacheFailure.miss }
             sealed = true; sealedSize = pinnedSize
-            return NativeMusicAudioCacheFile(descriptor: copy, size: expected, fence: fence)
+            return NativeMusicAudioCacheFile(descriptor: copy, size: expected, authorization: authorization)
         }
     }
 
@@ -795,7 +441,7 @@ public final class NativeMusicAudioCacheSink: PlaybackByteSource, @unchecked Sen
         lock.unlock()
         task?.cancel()
         notifyChanges()
-        if closeNow >= 0 { Darwin.close(closeNow) }
+        if closeNow >= 0 { Foundation.close(closeNow) }
         if remove {
             do { try directory?.remove(name) }
             catch {
@@ -805,7 +451,7 @@ public final class NativeMusicAudioCacheSink: PlaybackByteSource, @unchecked Sen
         if !wasCancelled { released() }
     }
 
-    func attach(_ task: Task<MusicAudioFileCacheVersion?, Never>) {
+    func attach(_ task: Task<String?, Never>) {
         lock.lock(); captureTask = task
         let stopped = cancelled
         lock.unlock()
@@ -884,7 +530,7 @@ public final class NativeMusicAudioCacheSink: PlaybackByteSource, @unchecked Sen
     public func information() async throws -> PlaybackByteInformation {
         while true {
             try Task.checkCancellation()
-            try fence.check()
+            try authorization.check()
             let (information, revision, cancelled, retired) = lock.withLock { (byteInformation, changeRevision, self.cancelled, readerRetired) }
             if retired { throw CancellationError() }
             if cancelled { throw NativeMusicAudioCacheFailure.miss }
@@ -895,7 +541,7 @@ public final class NativeMusicAudioCacheSink: PlaybackByteSource, @unchecked Sen
 
     public func readAvailable(offset: Int64, count: Int) throws -> Data? {
         guard offset >= 0, count > 0, count <= 65_536 else { throw NativeMusicAudioCacheFailure.miss }
-        try fence.check()
+        try authorization.check()
         let step: (fd: Int32, length: Int)? = try lock.withLock {
             if readerRetired { throw CancellationError() }
             if cancelled || descriptor < 0 { throw NativeMusicAudioCacheFailure.miss }
@@ -912,7 +558,7 @@ public final class NativeMusicAudioCacheSink: PlaybackByteSource, @unchecked Sen
         var result: Int
         repeat {
             result = data.withUnsafeMutableBytes { bytes in
-                Darwin.pread(step.fd, bytes.baseAddress, step.length, off_t(offset))
+                pread(step.fd, bytes.baseAddress, step.length, off_t(offset))
             }
         } while result < 0 && errno == EINTR
         let deferredClose: Int32 = lock.withLock {
@@ -924,7 +570,7 @@ public final class NativeMusicAudioCacheSink: PlaybackByteSource, @unchecked Sen
             }
             return -1
         }
-        if deferredClose >= 0 { Darwin.close(deferredClose) }
+        if deferredClose >= 0 { Foundation.close(deferredClose) }
         guard result == step.length else { throw NativeMusicAudioCacheFailure.miss }
         return data
     }
@@ -967,7 +613,7 @@ public final class NativeMusicAudioCacheSink: PlaybackByteSource, @unchecked Sen
         notifyChanges()
     }
 
-    public func result() async -> MusicAudioFileCacheVersion? {
+    public func result() async -> String? {
         let task = lock.withLock { captureTask }
         return await task?.value
     }
@@ -989,21 +635,21 @@ public final class NativeMusicAudioCacheSink: PlaybackByteSource, @unchecked Sen
 /// a URL path, symlink, redirect or external container reference.
 final class NativeMusicAudioCacheFile: AudioRandomAccessSource, @unchecked Sendable {
     private let descriptor: Int32
-    private let fence: NativeMusicAudioCacheFence
+    private let authorization: MusicQueueAuthorization
     let size: Int64
-    init(descriptor: Int32, size: Int64, fence: NativeMusicAudioCacheFence) {
-        self.descriptor = descriptor; self.size = size; self.fence = fence
+    init(descriptor: Int32, size: Int64, authorization: MusicQueueAuthorization) {
+        self.descriptor = descriptor; self.size = size; self.authorization = authorization
     }
-    func checkCancellation() throws { try fence.check() }
+    func checkCancellation() throws { try authorization.check() }
     func read(offset: Int64, into buffer: UnsafeMutableRawPointer?, count: Int) throws -> Int {
-        try fence.check()
+        try authorization.check()
         guard offset >= 0, offset <= size, count >= 0 else { throw NativeMusicAudioCacheFailure.miss }
         let count = min(count, Int(size - offset))
         if count == 0 { return 0 }
         guard let buffer else { throw NativeMusicAudioCacheFailure.miss }
         var done = 0
         while done < count {
-            try fence.check()
+            try authorization.check()
             let amount = pread(descriptor, buffer.advanced(by: done), min(65_536, count - done), off_t(offset) + off_t(done))
             if amount < 0 && errno == EINTR { continue }
             guard amount > 0 else { throw NativeMusicAudioCacheFailure.miss }
@@ -1011,7 +657,7 @@ final class NativeMusicAudioCacheFile: AudioRandomAccessSource, @unchecked Senda
         }
         return done
     }
-    deinit { Darwin.close(descriptor) }
+    deinit { Foundation.close(descriptor) }
 }
 
 /// Local atomic cache directory for `<dataRoot>/resources-v1/music-audio`.
@@ -1029,8 +675,8 @@ final class NativeMusicAudioCacheDirectory: @unchecked Sendable {
             throw NativeMusicAudioCacheFailure.miss
         }
         #if os(iOS)
-        Self.excludeFromBackup(normalized.deletingLastPathComponent())
-        Self.excludeFromBackup(normalized)
+        try Self.excludeFromBackup(normalized.deletingLastPathComponent())
+        try Self.excludeFromBackup(normalized)
         #endif
         self.url = normalized
     }
@@ -1038,7 +684,7 @@ final class NativeMusicAudioCacheDirectory: @unchecked Sendable {
     func create(_ name: String) throws -> Int32 {
         guard Self.temporary(name) else { throw NativeMusicAudioCacheFailure.miss }
         let path = url.appendingPathComponent(name, isDirectory: false).path
-        let fd = Darwin.open(path, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+        let fd = open(path, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw NativeMusicAudioCacheFailure.miss }
         return fd
     }
@@ -1064,7 +710,7 @@ final class NativeMusicAudioCacheDirectory: @unchecked Sendable {
         guard Self.temporary(from), Self.media(to) else { throw NativeMusicAudioCacheFailure.miss }
         let src = url.appendingPathComponent(from, isDirectory: false).path
         let dst = url.appendingPathComponent(to, isDirectory: false).path
-        guard Darwin.rename(src, dst) == 0 else { throw NativeMusicAudioCacheFailure.miss }
+        guard Foundation.rename(src, dst) == 0 else { throw NativeMusicAudioCacheFailure.miss }
     }
 
     /// Removes unindexed audio files, interrupted `.part` files, and stray leftovers.
@@ -1111,7 +757,7 @@ final class NativeMusicAudioCacheDirectory: @unchecked Sendable {
             guard let base = buffer.baseAddress else { return }
             var offset = 0
             while offset < buffer.count {
-                let count = Darwin.write(fd, base.advanced(by: offset), buffer.count - offset)
+                let count = Foundation.write(fd, base.advanced(by: offset), buffer.count - offset)
                 if count < 0 && errno == EINTR { continue }
                 guard count > 0 else { throw NativeMusicAudioCacheFailure.miss }
                 offset += count
@@ -1129,11 +775,11 @@ final class NativeMusicAudioCacheDirectory: @unchecked Sendable {
     }
 
     #if os(iOS)
-    private static func excludeFromBackup(_ url: URL) {
+    private static func excludeFromBackup(_ url: URL) throws {
         var mutable = url
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
-        try? mutable.setResourceValues(values)
+        try mutable.setResourceValues(values)
     }
     #endif
 }

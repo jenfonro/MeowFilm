@@ -1,5 +1,4 @@
 import MeowMusicPlatform
-import MeowMusicNativeService
 import MeowContracts
 import MeowUI
 import Foundation

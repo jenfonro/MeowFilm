@@ -21,10 +21,11 @@ public final class MusicDailyStyleViewController: PageViewController {
 
     public init(
         page: MusicPublicBrowseViewModel,
-        source: MusicRemoteQueueSource,
+        catalog: MusicCatalogService,
+        accounts: MusicAccountAccessStore,
         appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding
     ) {
-        model = MusicDailyStyleViewModel(page: page, source: source)
+        model = MusicDailyStyleViewModel(page: page, catalog: catalog, accounts: accounts)
         super.init(themeProvider: themeProvider)
         pageTitle = "选择推荐风格"
     }
@@ -77,9 +78,12 @@ public final class MusicDailyStyleViewController: PageViewController {
         contentStack.addArrangedSubview(categoryWrap)
         contentStack.addArrangedSubview(tagWrap)
 
-        observeDistinct(model.$contentState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
-        observeDistinct(model.$selectionState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
-        observeDistinct(model.$feedbackState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(model.$categories.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(model.$choices.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(model.$category.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(model.$working.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(model.$error.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(model.$saved.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
 
         render()
     }

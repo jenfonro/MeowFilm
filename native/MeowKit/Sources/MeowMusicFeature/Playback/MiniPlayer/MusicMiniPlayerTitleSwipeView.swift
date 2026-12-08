@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Title-track motion adapted from iWebPlus b900c259 static/mini-swipe.js.
+// Title-track motion adapted from iWebPlus static/mini-swipe.js.
 #if os(iOS)
 import MeowContracts
-import MeowMusicNativeService
 import MeowMusicPlatform
 import UIKit
 import MeowUI

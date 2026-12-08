@@ -1,6 +1,5 @@
 #if os(iOS)
 import MeowMusicPlatform
-import MeowMusicNativeService
 import MeowContracts
 import UIKit
 import MeowUI

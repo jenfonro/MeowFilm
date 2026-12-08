@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #if canImport(UIKit)
 import MeowMusicPlatform
-import MeowMusicNativeService
 import MeowContracts
 import UIKit
 import MeowUI

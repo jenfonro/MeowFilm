@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Presentation rules from iWebPlus b900c259, mini-player.js / mini-swipe.js.
+// Presentation rules from iWebPlus, mini-player.js / mini-swipe.js.
 import MeowUI
 import MeowContracts
-import MeowMusicNativeService
 import MeowMusicPlatform
 import Foundation
 
@@ -67,10 +66,10 @@ enum MusicMiniPlayerText {
         return String(format: "%02d:%02d", seconds / 60, seconds % 60)
     }
 
-    static func compactTitle(_ track: MusicRemoteTrack?) -> String {
+    static func compactTitle(_ track: MusicSong?) -> String {
         guard let track else { return "暂无播放" }
         var title = track.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let artist = track.artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        let artist = track.artistText.trimmingCharacters(in: .whitespacesAndNewlines)
         if !title.isEmpty, !artist.isEmpty, artist != "未知", artist != "未知歌手" {
             if title.hasPrefix(artist + " - ") { title.removeFirst(artist.count + 3) }
             else if title.hasPrefix(artist + "-") { title.removeFirst(artist.count + 1) }

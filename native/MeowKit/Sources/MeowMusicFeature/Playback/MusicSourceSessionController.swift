@@ -1,0 +1,366 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#if os(iOS)
+import Combine
+import Foundation
+import MeowMusicNativeService
+import MeowMusicPlatform
+import MeowPlayback
+
+@MainActor
+public final class MusicSourceSessionController: ObservableObject {
+    public enum Intent: Equatable {
+        case automatic
+        case quality(String)
+        case candidate(String)
+    }
+    @Published public private(set) var sources: [MusicResolvedSource] = []
+    @Published public private(set) var isResolving = false
+    @Published public private(set) var hasMore = true
+    @Published public private(set) var lastError: String?
+    public private(set) var intent = Intent.automatic
+    private let services: MusicNativeApplication
+    private let queue: MusicQueueController
+    private let transport: MusicPlaybackCoordinator
+    private weak var playback: MusicPlaybackController?
+    private weak var accounts: MusicAccountAccessStore?
+    private var session: MusicSourceSession?
+    private var updates: Task<Void, Never>?
+    private var selection: MusicQueueAuthorization?
+    private var matching: Task<MusicPlaybackCandidate, Error>?
+    private var preparing: Task<PlaybackPreparedReplacement, Error>?
+    private var recovery: Task<Void, Never>?
+    private var renewed = Set<String>()
+    private var pendingFailure: MusicPlaybackFact?
+    private var recoveryWantsPlayback: Bool?
+    private var authorizationObservation: Task<Void, Never>?
+    private var closed = false
+
+    public init(services: MusicNativeApplication, queue: MusicQueueController, transport: MusicPlaybackCoordinator) {
+        self.services = services
+        self.queue = queue
+        self.transport = transport
+    }
+
+    var resolver: MusicSourceResolver { services.resolver }
+    var exclusions: MusicExclusionService { services.exclusions }
+
+    func bind(playback: MusicPlaybackController, accounts: MusicAccountAccessStore) {
+        self.playback = playback
+        self.accounts = accounts
+    }
+
+    private func currentSession() async throws -> MusicSourceSession {
+        guard let occurrence = queue.current?.id else { throw MusicServiceError.notFound }
+        let value = try await services.resolver.sourceSession(occurrenceID: occurrence,
+            expectedQueueRevision: queue.queueState.revision)
+        if session !== value {
+            updates?.cancel()
+            session = value
+            let stream = await value.updates()
+            updates = Task { [weak self] in
+                do {
+                    for try await snapshot in stream {
+                        guard let self, self.session === value, !self.closed, !Task.isCancelled else { return }
+                        self.sources = snapshot.sources
+                        self.hasMore = snapshot.hasMore
+                    }
+                } catch { self?.lastError = MusicServiceError.sanitized(error).localizedDescription }
+            }
+        }
+        return value
+    }
+
+    public func loadMore() async throws {
+        let value = try await currentSession()
+        let snapshot = try await value.loadMore()
+        guard session === value, !closed else { return }
+        sources = snapshot.sources
+        hasMore = snapshot.hasMore
+    }
+
+    public func switchQuality(_ quality: String) async throws { try await select(.quality(quality)) }
+    public func choose(sourceID: String) async throws { try await select(.candidate(sourceID)) }
+
+    func choose(sourceID: String, from inspection: MusicSourceSession) async throws {
+        let value = try await currentSession()
+        if value !== inspection { try await value.include(sourceID: sourceID, from: inspection) }
+        try await choose(sourceID: sourceID)
+    }
+
+    public func select(_ requested: Intent = .automatic, recovering: Bool = false,
+                        position: Double? = nil, autoplay: Bool = true) async throws {
+        guard !closed, let playback, let occurrence = queue.current?.id else { throw MusicServiceError.closed }
+        let own = accounts?.snapshots
+        let oldNative = playback.nativeAttempt
+        let oldCandidate = playback.candidate
+        let oldMatch = matching
+        let oldPreparation = preparing
+        selection?.revoke()
+        preparing?.cancel()
+        let permission = MusicQueueAuthorization()
+        selection = permission
+        isResolving = true
+        lastError = nil
+        var committed = false
+        var prepared: PlaybackPreparedReplacement?
+        var candidate: MusicPlaybackCandidate?
+        defer {
+            if !committed { prepared?.cancel() }
+            if selection === permission {
+                matching = nil
+                preparing = nil
+                selection = nil
+                isResolving = recovery != nil
+            }
+            permission.revoke()
+        }
+        func check() throws {
+            try permission.check()
+            guard !closed, accounts?.snapshots == own, queue.current?.id == occurrence,
+                  selection === permission, playback.nativeAttempt == oldNative else { throw MusicServiceError.staleResult }
+        }
+        do {
+            _ = await oldMatch?.result
+            if case .success(let old)? = await oldPreparation?.result { old.cancel() }
+            try check()
+            let value = try await currentSession()
+            try check()
+            if !recovering {
+                await value.beginSelection()
+                renewed = []
+            }
+            while true {
+                try check()
+                let request = Task {
+                    switch requested {
+                    case .automatic: return try await value.match(quality: nil)
+                    case .quality(let quality): return try await value.match(quality: quality)
+                    case .candidate(let id): return try await value.adopt(sourceID: id)
+                    }
+                }
+                matching = request
+                let resolved = try await request.value
+                candidate = resolved
+                try check()
+                let start = pendingFailure?.position ?? position
+                let selected = start.map { resolved.starting(at: $0) } ?? resolved
+                candidate = selected
+                do {
+                    let resource = try selected.resource()
+                    let donor = oldNative.flatMap { transport.isCurrent($0) ? $0 : nil }
+                    let mediaTask = Task {
+                        if let donor { return try await self.transport.prepareReplacement(resource: resource, replacing: donor) }
+                        return try await self.transport.preparePlayback(resource: resource, owner: "music",
+                            autoplay: self.recoveryWantsPlayback ?? autoplay)
+                    }
+                    preparing = mediaTask
+                    prepared = try await withTaskCancellationHandler {
+                        try await mediaTask.value
+                    } onCancel: { mediaTask.cancel() }
+                    try check()
+                    try await playback.flushPlaybackFacts()
+                    try check()
+                    try await services.playbackSession.activateSource(attemptID: selected.attemptId)
+                    try check()
+                    guard let prepared else { throw MusicServiceError.staleResult }
+                    // Native transport owns the 15-second catch-up deadline and <=0.25-second handoff threshold.
+                    try await transport.synchronizeReplacement(prepared)
+                    try check()
+                    try selected.fileAuthorization?.check()
+                    try selected.playbackAuthorization?.check()
+                    let previous = playback.candidate
+                    playback.beginAdmission(selected)
+                    do {
+                        let started = try permission.perform { try self.transport.commitReplacement(prepared) }
+                        playback.completeAdmission(selected, native: started)
+                        if recoveryWantsPlayback == false || !autoplay { transport.pause(attempt: started) }
+                        intent = requested
+                        committed = true
+                        pendingFailure = nil
+                        recoveryWantsPlayback = nil
+                        observeAuthorization(selected, native: started)
+                        return
+                    } catch {
+                        playback.restoreAdmission(previous, native: oldNative)
+                        throw error
+                    }
+                } catch {
+                    try check()
+                    prepared?.cancel()
+                    prepared = nil
+                    await services.playbackSession.discardSource(attemptID: selected.attemptId)
+                    candidate = nil
+                    let failure = MusicServiceError.sanitized(error)
+                    guard MusicSourceFailureClassifier.mayTryAnother(failure) ||
+                        MusicSourceFailureClassifier.isContentFailure(failure) || error is NativePlaybackError else { throw error }
+                    // Media rejection exhausts peers within this selection; a healthy donor remains untouched.
+                    await value.rejectMedia(selected)
+                    if let pendingFailure, let oldCandidate {
+                        await value.rejectMedia(oldCandidate)
+                        recoveryWantsPlayback = pendingFailure.kind != .paused
+                    }
+                }
+            }
+        } catch {
+            if let candidate { await services.playbackSession.discardSource(attemptID: candidate.attemptId) }
+            if selection === permission {
+                lastError = MusicServiceError.sanitized(error).localizedDescription
+                if oldNative == nil || pendingFailure != nil { playback.sourceFailed(error) }
+            }
+            throw error
+        }
+    }
+
+    public var canRejectCurrentSource: Bool {
+        playback?.candidate?.occurrenceId == queue.current?.id && playback?.nativeAttempt != nil
+    }
+
+    public func rejectCurrentSource() async throws {
+        guard let playback, let candidate = playback.candidate, let current = queue.current else {
+            throw MusicServiceError.notFound
+        }
+        let quality = candidate.delivery?.quality ?? candidate.resolvedSelection.quality
+        let position = playback.clock.position
+        let playing = playback.wantsPlayback
+        playback.retireSelection(reason: .interrupt, rejecting: true)
+        try await services.exclusions.excludeSource(songID: current.songID,
+            provider: candidate.resolvedSelection.installationId, platform: candidate.resolvedSelection.siteId)
+        try await services.playbackSession.cancel(attemptID: candidate.attemptId)
+        try await select(.quality(quality), position: position, autoplay: playing)
+    }
+
+    public func reject(_ source: MusicResolvedSource) async throws {
+        if playback?.candidate?.resolvedSelection.sourceKey == source.selection.sourceKey {
+            try await rejectCurrentSource()
+        } else {
+            let value = try await currentSession()
+            try await value.reject(sourceKey: source.selection.sourceKey)
+        }
+    }
+
+    func recover(_ fact: MusicPlaybackFact) -> Bool {
+        guard let playback, let previous = playback.candidate, fact.kind == .failed else { return false }
+        if selection != nil {
+            pendingFailure = fact
+            recoveryWantsPlayback = playback.wantsPlayback
+            return true
+        }
+        guard recovery == nil else { return true }
+        let own = accounts?.snapshots
+        let occurrence = queue.current?.id
+        let desired = intent
+        let playing = playback.wantsPlayback
+        let key = previous.resolvedSelection.installationId + previous.resolvedSelection.sourceKey + previous.resolvedSelection.quality
+        let mayRenew = !previous.isCachedAudio && previous.resolvedSelection.installationId.hasPrefix("official:") && renewed.insert(key).inserted
+        isResolving = true
+        recoveryWantsPlayback = playing
+        recovery = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.recovery = nil
+                self.isResolving = self.selection != nil
+            }
+            do {
+                try await playback.flushPlaybackFacts()
+                guard self.accounts?.snapshots == own, self.queue.current?.id == occurrence else { throw MusicServiceError.staleResult }
+                if mayRenew {
+                    do {
+                        let renewed = try await self.services.playbackSession.recoverPlayback(attemptID: previous.attemptId, position: fact.position)
+                        guard playback.candidate?.attemptId == previous.attemptId else { throw MusicServiceError.staleResult }
+                        try await self.installRecovery(renewed, autoplay: playing)
+                        return
+                    } catch {
+                        let failure = MusicServiceError.sanitized(error)
+                        guard MusicSourceFailureClassifier.mayTryAnother(failure) ||
+                            MusicSourceFailureClassifier.isContentFailure(failure) || error is NativePlaybackError else { throw error }
+                        self.lastError = failure.localizedDescription
+                    }
+                }
+                let value = try await self.currentSession()
+                await value.rejectMedia(previous)
+                try await self.select(desired, recovering: true, position: fact.position, autoplay: playing)
+            } catch {
+                guard self.accounts?.snapshots == own, self.queue.current?.id == occurrence else { return }
+                playback.sourceFailed(error)
+                playback.finishFailedFact(fact)
+            }
+        }
+        return true
+    }
+
+    private func installRecovery(_ candidate: MusicPlaybackCandidate, autoplay: Bool) async throws {
+        guard let playback else { throw MusicServiceError.closed }
+        let old = playback.nativeAttempt
+        let resource = try candidate.resource()
+        let media: PlaybackPreparedReplacement
+        if let old, transport.isCurrent(old) { media = try await transport.prepareReplacement(resource: resource, replacing: old) }
+        else { media = try await transport.preparePlayback(resource: resource, owner: "music", autoplay: autoplay) }
+        do {
+            try await services.playbackSession.activateSource(attemptID: candidate.attemptId)
+            try await transport.synchronizeReplacement(media)
+            playback.beginAdmission(candidate)
+            let native = try transport.commitReplacement(media)
+            playback.completeAdmission(candidate, native: native)
+            if !autoplay { transport.pause(attempt: native) }
+            observeAuthorization(candidate, native: native)
+        } catch {
+            media.cancel()
+            await services.playbackSession.discardSource(attemptID: candidate.attemptId)
+            throw error
+        }
+    }
+
+    private func observeAuthorization(_ candidate: MusicPlaybackCandidate, native: PlayAttempt) {
+        authorizationObservation?.cancel()
+        guard let permission = candidate.playbackAuthorization ?? candidate.fileAuthorization else { return }
+        let stream = permission.revocations()
+        authorizationObservation = Task { [weak self] in
+            for await _ in stream {
+                guard let self, !Task.isCancelled, self.playback?.nativeAttempt == native else { return }
+                self.playback?.retireSelection(reason: .interrupt)
+                self.lastError = MusicServiceError.staleAccess.localizedDescription
+                return
+            }
+        }
+    }
+
+    func pausePending() -> Bool {
+        guard recovery != nil || selection != nil else { return false }
+        recoveryWantsPlayback = false
+        if let native = playback?.nativeAttempt { transport.pause(attempt: native) }
+        if pendingFailure == nil { cancelSelection() }
+        return true
+    }
+
+    func cancelSelection() {
+        selection?.revoke()
+        selection = nil
+        preparing?.cancel()
+        recovery?.cancel()
+        pendingFailure = nil
+        isResolving = false
+    }
+
+    func waitForRecovery() async { await recovery?.value }
+
+    func close() async {
+        closed = true
+        cancelSelection()
+        authorizationObservation?.cancel()
+        updates?.cancel()
+        await session?.close()
+        _ = await matching?.result
+        _ = await preparing?.result
+        await recovery?.value
+    }
+}
+
+private extension MusicPlaybackCandidate {
+    func starting(at position: Double) -> Self {
+        .init(attemptId: attemptId, occurrenceId: occurrenceId, resourceId: resourceId, url: url,
+            headers: headers, title: title, startPosition: position, requestedQuality: requestedQuality,
+            resolvedSelection: resolvedSelection, expiresAt: expiresAt, fileAuthorization: fileAuthorization,
+            delivery: delivery, playbackAuthorization: playbackAuthorization, byteSource: byteSource)
+    }
+}
+#endif

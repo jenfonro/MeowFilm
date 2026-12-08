@@ -272,15 +272,21 @@ extension MeowfilmDebugNavigator {
                 switch key {
                 case "requestQuality":
                     guard let q = val.stringValue else { throw DebugAPIError.invalidArgument("requestQuality must be string") }
-                    await music.updateSettings(.init(ifRevision: music.playbackState.state.settingsRevision, requestQuality: q))
+                    _ = try await music.services.preferences.updatePlaybackPreferences(.init(ifRevision: music.queue.preferences.revision, requestQuality: q))
+                    try await music.queue.refresh()
+                    music.metadata.reloadPreferences()
                     return .object(["key": .string(key), "value": .string(q)])
                 case "lyricsEnabled":
                     guard let b = val.boolValue else { throw DebugAPIError.invalidArgument("lyricsEnabled must be bool") }
-                    await music.updateSettings(.init(ifRevision: music.playbackState.state.settingsRevision, lyricsEnabled: b))
+                    _ = try await music.services.preferences.updatePlaybackPreferences(.init(ifRevision: music.queue.preferences.revision, lyricsEnabled: b))
+                    try await music.queue.refresh()
+                    music.metadata.reloadPreferences()
                     return .object(["key": .string(key), "value": .bool(b)])
                 case "showTranslation":
                     guard let b = val.boolValue else { throw DebugAPIError.invalidArgument("showTranslation must be bool") }
-                    await music.updateSettings(.init(ifRevision: music.playbackState.state.settingsRevision, showTranslation: b))
+                    _ = try await music.services.preferences.updatePlaybackPreferences(.init(ifRevision: music.queue.preferences.revision, showTranslation: b))
+                    try await music.queue.refresh()
+                    music.metadata.reloadPreferences()
                     return .object(["key": .string(key), "value": .bool(b)])
                 default:
                     return nil
@@ -489,9 +495,7 @@ extension MeowfilmDebugNavigator {
 
     func playbackState() -> DebugJSONValue {
         let playback = assembly?.musicPlayback
-        let musicJSON = assembly?.music.flatMap { m in
-            playback.map { m.debugPlaybackState(playback: $0) }
-        } ?? .null
+        let musicJSON = assembly?.music?.playback.debugPlaybackState ?? .null
         let filmModel = assembly?.filmMediaPlayback ?? assembly?.filmPlayback
         let activePlayer = coordinator?.filmPlayer.flatMap { $0.viewIfLoaded?.window != nil ? $0 : nil }
         let filmJSON = filmModel?.debugPlaybackState(activePanel: activePlayer?.debugActivePanel ?? "none", controlsVisible: activePlayer?.debugControlsVisible ?? false, panOptions: activePlayer?.debugPanOptionTitles ?? [], qualityOptions: activePlayer?.debugQualityOptionTitles ?? []) ?? .null
@@ -513,10 +517,10 @@ extension MeowfilmDebugNavigator {
         let params = body["params"]?.objectValue ?? [:]
         switch domain {
         case "music":
-            guard let music = assembly?.music, let playback = assembly?.musicPlayback else {
+            guard let music = assembly?.music else {
                 throw DebugAPIError.invalidState("Music playback is not ready")
             }
-            let updated = try await music.debugPerformPlaybackCommand(command, params: params, playback: playback)
+            let updated = try await music.playback.debugPerformPlaybackCommand(command, params: params)
             return .object(["domain": .string("music"), "command": .string(command), "state": updated])
         case "film":
             if command == "panel" {
@@ -656,7 +660,7 @@ extension MeowfilmDebugNavigator {
 
     // MARK: - Helper Utilities
 
-    func resolveAccountPlatform(_ raw: String?, music: MusicViewModel) -> MusicAccountPlatform {
+    func resolveAccountPlatform(_ raw: String?, music: MusicFeature) -> MusicAccountPlatform {
         if let raw = raw?.lowercased() {
             switch raw {
             case "wy", "netease": return .netease
@@ -668,14 +672,14 @@ extension MeowfilmDebugNavigator {
         return .netease
     }
 
-    func parseBrowsePlatform(_ raw: String) -> MusicPublicBrowsePlatform? {
+    func parseBrowsePlatform(_ raw: String) -> MusicPlatformID? {
         switch raw.lowercased() {
         case "wy", "netease": return .netease
         case "tx", "qq": return .qq
         case "kg", "kugou": return .kugou
         case "kw", "kuwo": return .kuwo
         case "mg", "migu": return .migu
-        default: return MusicPublicBrowsePlatform(rawValue: raw)
+        default: return MusicPlatformID(rawValue: raw)
         }
     }
 

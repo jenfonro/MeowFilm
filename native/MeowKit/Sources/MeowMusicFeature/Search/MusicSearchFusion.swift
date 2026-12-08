@@ -1,49 +1,50 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Dual-platform reciprocal-rank fusion matching Windows MusicRankFusion.cs.
 import MeowMusicPlatform
-import MeowMusicNativeService
-import MeowContracts
-import MeowUI
 import Foundation
 
 public struct MusicSearchSong: Equatable, Sendable, Identifiable {
     public let id: String
-    public let track: MusicRemoteTrack
+    public let track: MusicSong
     /// Each variant retains the real reference registered by its native owner.
-    public let variants: [MusicRemoteTrack]
+    public let variants: [MusicSong]
     public let matchedPlatforms: [String]
     public let score: Double
 }
 
 public enum MusicSearchFusion {
     public struct SongBatch: Sendable {
-        public let platform: MusicPublicBrowsePlatform
-        public let items: [MusicRemoteTrack]
+        public let platform: MusicPlatformID
+        public let items: [MusicSong]
         public let ranks: [String: Double]
-        public init(platform: MusicPublicBrowsePlatform, items: [MusicRemoteTrack], ranks: [String: Double] = [:]) {
-            self.platform = platform; self.items = items; self.ranks = ranks
+        public init(platform: MusicPlatformID, items: [MusicSong], ranks: [String: Double] = [:]) {
+            self.platform = platform
+            self.items = items
+            self.ranks = ranks
         }
     }
     public struct PlaylistBatch: Sendable {
-        public let platform: MusicPublicBrowsePlatform
+        public let platform: MusicPlatformID
         public let items: [MusicPublicBrowseCollection]
         public let ranks: [String: Double]
-        public init(platform: MusicPublicBrowsePlatform, items: [MusicPublicBrowseCollection], ranks: [String: Double] = [:]) {
-            self.platform = platform; self.items = items; self.ranks = ranks
+        public init(platform: MusicPlatformID, items: [MusicPublicBrowseCollection], ranks: [String: Double] = [:]) {
+            self.platform = platform
+            self.items = items
+            self.ranks = ranks
         }
     }
 
-    public static func sourceIdentity(_ track: MusicRemoteTrack, platform: MusicPublicBrowsePlatform) -> String {
-        track.sources.first(where: { $0.platform == platform.rawValue })?.sourceKey ?? track.songId
+    public static func sourceIdentity(_ track: MusicSong, platform: MusicPlatformID) -> String {
+        track.sources.first(where: { $0.platform == platform.rawValue })?.sourceKey ?? track.songID
     }
 
     public static func songs(_ batches: [SongBatch],
-                             platformOrder: [MusicPublicBrowsePlatform] = MusicPublicBrowsePlatform.allCases) -> [MusicSearchSong] {
+                             platformOrder: [MusicPlatformID] = MusicPlatformID.allCases) -> [MusicSearchSong] {
         fuse(batches, displayed: [], platformOrder: platformOrder)
     }
 
     public static func appendSongs(displayed: [MusicSearchSong], adding batches: [SongBatch],
-                                   platformOrder: [MusicPublicBrowsePlatform] = MusicPublicBrowsePlatform.allCases) -> [MusicSearchSong] {
+                                   platformOrder: [MusicPlatformID] = MusicPlatformID.allCases) -> [MusicSearchSong] {
         fuse(batches, displayed: displayed, platformOrder: platformOrder)
     }
 
@@ -67,19 +68,19 @@ public enum MusicSearchFusion {
     /// Retained (`displayed`) rows are locked verbatim in position and identity;
     /// new rows are ranked by RRF score -> platform priority -> FNV hash(sourceKeys) -> songId.
     private static func fuse(_ batches: [SongBatch], displayed: [MusicSearchSong],
-                             platformOrder: [MusicPublicBrowsePlatform]) -> [MusicSearchSong] {
+                             platformOrder: [MusicPlatformID]) -> [MusicSearchSong] {
         struct Candidate {
             let platform: String
             let priority: Int
             let rank: Double
             let sourceKey: String
-            let track: MusicRemoteTrack
+            let track: MusicSong
         }
         struct Group {
             let id: String
             let platform: String
             let priority: Int
-            var variants: [MusicRemoteTrack]
+            var variants: [MusicSong]
             var ranks: [String: Double]
         }
 
@@ -88,7 +89,7 @@ public enum MusicSearchFusion {
         func platformPriority(_ platform: String) -> Int {
             order[platform] ?? fallbackPriority
         }
-        func trackPriority(_ track: MusicRemoteTrack) -> Int {
+        func trackPriority(_ track: MusicSong) -> Int {
             track.sources.map { platformPriority($0.platform) }.min() ?? fallbackPriority
         }
 
@@ -98,7 +99,7 @@ public enum MusicSearchFusion {
             let platform = batch.platform.rawValue
             let priority = platformPriority(platform)
             for (offset, track) in batch.items.enumerated() {
-                if retainedIDs.contains(track.songId) { continue }
+                if retainedIDs.contains(track.songID) { continue }
                 let sourceKey = sourceIdentity(track, platform: batch.platform)
                 let rank = max(1, batch.ranks[sourceKey] ?? Double(offset) + 1)
                 candidates.append(Candidate(platform: platform, priority: priority, rank: rank,
@@ -108,8 +109,8 @@ public enum MusicSearchFusion {
         candidates.sort { lhs, rhs in
             if lhs.priority != rhs.priority { return lhs.priority < rhs.priority }
             if lhs.rank != rhs.rank { return lhs.rank < rhs.rank }
-            let leftKey = lhs.track.songId + ":" + lhs.sourceKey
-            let rightKey = rhs.track.songId + ":" + rhs.sourceKey
+            let leftKey = lhs.track.songID + ":" + lhs.sourceKey
+            let rightKey = rhs.track.songID + ":" + rhs.sourceKey
             if leftKey != rightKey { return ordinalLess(leftKey, rightKey) }
             return ordinalLess(lhs.track.ref.id, rhs.track.ref.id)
         }
@@ -117,7 +118,7 @@ public enum MusicSearchFusion {
         var groups: [Group] = []
         var positions: [String: Int] = [:]
         for candidate in candidates {
-            let songID = candidate.track.songId
+            let songID = candidate.track.songID
             let index: Int
             if let existing = positions[songID] {
                 index = existing
@@ -143,8 +144,8 @@ public enum MusicSearchFusion {
             let variants = group.variants.sorted { lhs, rhs in
                 let a = trackPriority(lhs), b = trackPriority(rhs)
                 if a != b { return a < b }
-                let leftKey = lhs.sources.first?.sourceKey ?? lhs.songId
-                let rightKey = rhs.sources.first?.sourceKey ?? rhs.songId
+                let leftKey = lhs.sources.first?.sourceKey ?? lhs.songID
+                let rightKey = rhs.sources.first?.sourceKey ?? rhs.songID
                 return ordinalLess(leftKey, rightKey)
             }
             let representative = variants[0]
@@ -172,30 +173,12 @@ public enum MusicSearchFusion {
         return displayed + added
     }
 
-    private static func jsonQuoted(_ value: String) -> String {
-        var result = "\""
-        for c in value.unicodeScalars {
-            switch c.value {
-            case 34: result += "\\\""
-            case 92: result += "\\\\"
-            case 8: result += "\\b"
-            case 9: result += "\\t"
-            case 10: result += "\\n"
-            case 12: result += "\\f"
-            case 13: result += "\\r"
-            case 0..<32: result += String(format: "\\u%04x", c.value)
-            default: result.unicodeScalars.append(c)
-            }
-        }
-        return result + "\""
-    }
-
     private static func playlistTieKey(_ item: MusicPublicBrowseCollection) -> String {
-        "[" + jsonQuoted(item.platform.rawValue) + "," + jsonQuoted(item.nativeID) + "]"
+        MusicWireCodec.canonicalStrings([item.platform.rawValue, item.nativeID])
     }
 
     public static func playlists(_ batches: [PlaylistBatch],
-                                 platformOrder: [MusicPublicBrowsePlatform] = MusicPublicBrowsePlatform.allCases) -> [MusicPublicBrowseCollection] {
+                                 platformOrder: [MusicPlatformID] = MusicPlatformID.allCases) -> [MusicPublicBrowseCollection] {
         let order = Dictionary(platformOrder.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: min)
         let fallbackPriority = platformOrder.count
         struct RankedPlaylist {
@@ -241,20 +224,13 @@ public enum MusicSearchFusion {
     }
 
     public static func appendPlaylists(displayed: [MusicPublicBrowseCollection], adding batches: [PlaylistBatch],
-                                       platformOrder: [MusicPublicBrowsePlatform] = MusicPublicBrowsePlatform.allCases) -> [MusicPublicBrowseCollection] {
+                                       platformOrder: [MusicPlatformID] = MusicPlatformID.allCases) -> [MusicPublicBrowseCollection] {
         var seen = Set(displayed.map(\.id))
         return displayed + playlists(batches, platformOrder: platformOrder).filter { seen.insert($0.id).inserted }
     }
 
-    public static func sameRecording(_ lhs: MusicRemoteTrack, _ rhs: MusicRemoteTrack) -> Bool {
-        lhs.songId.utf8.elementsEqual(rhs.songId.utf8)
+    public static func sameRecording(_ lhs: MusicSong, _ rhs: MusicSong) -> Bool {
+        lhs.songID.utf8.elementsEqual(rhs.songID.utf8)
     }
 
-    public static func isFavorite(_ row: MusicSearchSong, members: [MusicRemoteTrack]) -> Bool {
-        members.contains { matchesFavorite($0, row: row) }
-    }
-
-    public static func matchesFavorite(_ member: MusicRemoteTrack, row: MusicSearchSong) -> Bool {
-        row.variants.contains { sameRecording(member, $0) }
-    }
 }

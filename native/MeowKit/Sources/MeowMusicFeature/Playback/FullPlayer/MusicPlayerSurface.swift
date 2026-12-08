@@ -1,6 +1,5 @@
 #if os(iOS)
 import MeowContracts
-import MeowMusicNativeService
 import MeowMusicPlatform
 import UIKit
 import Combine
@@ -27,7 +26,7 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
             }
         }
     }
-    private let content: MusicPlayerContentModel
+    private let presentation: MusicPlayerPresentationController
     private let cover = UIButton(type: .custom)
     private let cardCover = UIButton(type: .custom)
     private let artworkHost = UIView()
@@ -35,7 +34,6 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
     private let cardBackground: MusicPlayerBackgroundView
     private var morphAnimator: UIViewPropertyAnimator?
     private var titleTransition = MusicRecordTransition()
-    private var titleRecommendation: MusicQueueAuthorization?
     private var titleNavigation: Task<Void, Never>?
     private var titleSelectedRevision: Int?
     private var titleSwipeSize = CGSize.zero
@@ -48,12 +46,12 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
     private var outsideInteraction: MusicDockInteractionObserver?
     public var moreAnchor: UIView { controls.moreAnchor }
 
-    public init(content: MusicPlayerContentModel) {
-        self.content = content
-        controls = MusicPlaybackControlsView(content: content, layout: .compact)
+    public init(presentation: MusicPlayerPresentationController) {
+        self.presentation = presentation
+        controls = MusicPlaybackControlsView(presentation: presentation, layout: .compact)
         cardBackground = MusicPlayerBackgroundView(
             style: .card,
-            palette: content.appearance.effectivePalette,
+            palette: presentation.appearance.effectivePalette,
             dark: UITraitCollection.current.userInterfaceStyle == .dark
         )
         super.init(frame: .zero)
@@ -105,11 +103,12 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
         addGestureRecognizer(titlePan)
         bodyTap.require(toFail: titlePan)
         subscriptions = [
-            content.dockChanges.sink { [weak self] in self?.updateForm(); self?.updateVisibility() },
-            content.artworkChanges.sink { [weak self] in self?.updateArtwork() },
-            content.appearanceChanges.sink { [weak self] in self?.updateBackground() },
-            content.playbackChanges.sink { [weak self] in self?.reconcileTitleSwipe() },
-            content.queueChanges.sink { [weak self] in self?.reconcileTitleSwipe() }
+            presentation.$dockState.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateForm(); self?.updateVisibility() },
+            presentation.$isFullPlayerPresented.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateVisibility() },
+            presentation.metadata.$artwork.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateArtwork() },
+            presentation.appearance.$effectivePalette.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateBackground() },
+            presentation.playback.$phase.receive(on: RunLoop.main).sink { [weak self] _ in self?.reconcileTitleSwipe() },
+            presentation.queue.$queueState.receive(on: RunLoop.main).sink { [weak self] _ in self?.reconcileTitleSwipe() }
         ]
         for name in [UIApplication.didBecomeActiveNotification, UIApplication.willResignActiveNotification] {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) {
@@ -134,7 +133,7 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
 
     public func collapseDockIfExpanded() { collapse() }
 
-    public func collapse() { content.collapseDock() }
+    public func collapse() { presentation.collapseDock() }
 
     public func observeOutsideInteractions(in host: UIView) {
         let observer = outsideInteraction ?? MusicDockInteractionObserver(surface: self)
@@ -142,7 +141,7 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
         host.addGestureRecognizer(observer)
     }
 
-    func interactOutside() { content.interactOutsideDock() }
+    func interactOutside() { presentation.interactOutsideDock() }
 
     @objc func presentPlayer() {
         cancelTitleSwipe()
@@ -155,11 +154,10 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
         case .began:
             guard canBeginTitleSwipe else { return }
             cancelTitleSwipe()
-            titleTransition.synchronize(current: content.model.current,
-                previous: content.model.recordPreview(.previous), next: content.model.recordPreview(.next))
-            guard titleTransition.begin(content.fence) else { return }
+            titleTransition.synchronize(current: presentation.queue.current,
+                previous: presentation.queue.recordPreview(.previous), next: presentation.queue.recordPreview(.next))
+            guard titleTransition.begin(presentation.fence) else { return }
             titleSwipeSize = bounds.size
-            titleRecommendation = content.model.recommendations.recommendationIntent
             let initialX = gesture.translation(in: self).x
             titleSwipeMoved = initialX != 0
             controls.beginTitleSwipe(previous: titleTransition.slots[titleTransition.neighbor(.previous)].entry,
@@ -192,17 +190,17 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
                 returnTitleSwipe()
                 return
             }
-            guard direction == .next ? content.model.canNext : content.model.canPrevious else {
+            guard direction == .next ? presentation.playback.canNext : presentation.playback.canPrevious else {
                 returnTitleSwipe()
                 return
             }
-            guard let token = titleTransition.request(direction, fence: content.fence) else { return }
+            guard let token = titleTransition.request(direction, fence: presentation.fence) else { return }
             controls.titleSwipe.showOutgoing()
-            let accepted = content.model.requestNavigation(direction, onSelection: { [weak self] entry in
+            let accepted = presentation.playback.requestNavigation(direction, onSelection: { [weak self] entry in
                 guard let self else { return }
                 self.reconcileTitleSwipe()
-                guard self.titleTransition.selected(entry, token: token, current: self.content.fence) else { return }
-                self.titleSelectedRevision = self.content.model.state.revision
+                guard self.titleTransition.selected(entry, token: token, current: self.presentation.fence) else { return }
+                self.titleSelectedRevision = self.presentation.queue.queueState.revision
                 self.controls.updateIncomingTitle(entry, direction: direction)
                 self.finishTitleSwipe(token)
             }, onCompletion: { [weak self] in
@@ -211,7 +209,7 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
                 if self.titleTransition.phase == .awaiting { self.returnTitleSwipe() }
             })
             if accepted {
-                titleNavigation = content.model.navigationTask
+                titleNavigation = presentation.playback.navigationTask
                 controls.titleSwipe.settle(toward: direction, animated: animatesTitleSwipe) { [weak self] in
                     self?.finishTitleSwipe(token)
                 }
@@ -224,7 +222,7 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
 
     private var canBeginTitleSwipe: Bool {
         form == .compact && morphAnimator == nil && window != nil && foreground &&
-            !content.presentation.isFullPlayerPresented && content.model.canNavigate &&
+            !presentation.isFullPlayerPresented && presentation.playback.canNavigate &&
             titleTransition.phase != .dragging && titleTransition.phase != .awaiting
     }
 
@@ -250,11 +248,10 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
 
     private func reconcileTitleSwipe() {
         guard titleTransition.phase != .idle else { return }
-        if content.model.isClosed || !titleTransition.accepts(content.fence) ||
-            (titleTransition.phase == .dragging && !content.model.canNavigate) ||
-            titleRecommendation !== content.model.recommendations.recommendationIntent ||
-            (titleNavigation != nil && titleNavigation != content.model.navigationTask) ||
-            (titleSelectedRevision != nil && titleSelectedRevision != content.model.state.revision) {
+        if presentation.playback.isClosed || !titleTransition.accepts(presentation.fence) ||
+            (titleTransition.phase == .dragging && !presentation.playback.canNavigate) ||
+            (titleTransition.phase == .awaiting && titleNavigation != nil && titleNavigation != presentation.playback.navigationTask) ||
+            (titleSelectedRevision != nil && titleSelectedRevision != presentation.queue.queueState.revision) {
             cancelTitleSwipe()
         }
     }
@@ -262,8 +259,7 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
     private func finishTitleSwipe(_ token: MusicRecordTransition.Command) {
         reconcileTitleSwipe()
         guard !controls.titleSwipe.isAnimating,
-              titleTransition.finish(token, currentID: content.model.current?.id) else { return }
-        titleRecommendation = nil
+              titleTransition.finish(token, currentID: presentation.queue.current?.id) else { return }
         titleNavigation = nil
         titleSelectedRevision = nil
         titleSwipeMoved = false
@@ -280,7 +276,6 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
     private func cancelTitleSwipe() {
         guard titleTransition.phase != .idle else { return }
         titleTransition.cancel()
-        titleRecommendation = nil
         titleNavigation = nil
         titleSelectedRevision = nil
         titleSwipeMoved = false
@@ -335,7 +330,7 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
         controls.layer.cornerRadius = layer.cornerRadius
         layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: layer.cornerRadius).cgPath
         let metrics = controls.miniLayout
-        // The capsule cover stays at the bottom while card content follows the top.
+        // The capsule cover stays at the bottom while card presentation follows the top.
         cover.frame = CGRect(x: 8, y: bounds.height - CGFloat(metrics.compactHeight - metrics.compactArtworkTop),
                              width: 42, height: 42)
         cover.layer.cornerRadius = 21
@@ -346,7 +341,7 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
     }
 
     private func updateForm() {
-        let target: Form = content.dockExpanded ? .card : .compact
+        let target: Form = presentation.dockExpanded ? .card : .compact
         guard form != target else { return }
         cancelTitleSwipe()
         let interrupted = morphAnimator != nil
@@ -393,7 +388,7 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
 
 
     public func updateVisibility() {
-        let visible = window != nil && foreground && !content.presentation.isFullPlayerPresented
+        let visible = window != nil && foreground && !presentation.isFullPlayerPresented
         if !visible { cancelTitleSwipe() }
         controls.setRendering(visible)
     }
@@ -401,7 +396,7 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
     private func updateArtwork() {
         UIView.performWithoutAnimation {
             for button in [cover, cardCover] {
-                if button.image(for: .normal) !== content.artwork { button.setImage(content.artwork, for: .normal) }
+                if button.image(for: .normal) !== presentation.metadata.artwork { button.setImage(presentation.metadata.artwork, for: .normal) }
             }
         }
     }
@@ -416,7 +411,7 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
 
     private func updateBackground() {
         let isDark = traitCollection.userInterfaceStyle == .dark
-        let palette = content.appearance.effectivePalette
+        let palette = presentation.appearance.effectivePalette
         let theme = PageTheme(colors: palette, dark: isDark)
         backgroundColor = UIColor(theme.surface)
         let placeholder = UIColor(theme.ink).withAlphaComponent(isDark ? 0.12 : 0.06)
@@ -425,7 +420,7 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
         cardBackground.apply(
             palette: palette,
             dark: isDark,
-            animated: foreground && window != nil && content.appearance.animatesPaletteChanges
+            animated: foreground && window != nil && presentation.appearance.animatesPaletteChanges
         )
     }
 

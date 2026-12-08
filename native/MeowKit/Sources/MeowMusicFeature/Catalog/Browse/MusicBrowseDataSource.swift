@@ -1,6 +1,5 @@
 #if os(iOS)
 import MeowMusicPlatform
-import MeowMusicNativeService
 import MeowContracts
 import UIKit
 import MeowUI
@@ -21,7 +20,7 @@ extension MusicBrowseViewController {
                            item: MusicPublicBrowseItem) {
         if let cell = cell as? MusicBannerCarouselCell {
             cell.accessibilityIdentifier = "music.browse.banner.\(section.id)"
-            cell.configure(section.items, theme: theme, images: model.artworkImages) { [weak self] item in
+            cell.configure(section.items, theme: theme, images: artworkImages) { [weak self] item in
                 if case .track = item.content { self?.play(item, section: section) }
                 else { self?.open(item, section: section) }
             }
@@ -29,7 +28,7 @@ extension MusicBrowseViewController {
             return
         }
         guard let cell = cell as? MusicBrowseCell else { return }
-        cell.configure(item: item, layout: section.layout, theme: theme, images: model.artworkImages, artworkURL: artworkURL(for: item),
+        cell.configure(item: item, layout: section.layout, theme: theme, images: artworkImages, artworkURL: artworkURL(for: item),
                        onPreview: { [weak self] track in
             guard let self, let current = self.currentSection(for: item, id: section.id) else { return }
             self.play(item, section: current, startingAt: track)
@@ -53,7 +52,7 @@ extension MusicBrowseViewController {
 
     func configure(_ header: MusicBrowseHeader, section: MusicPublicBrowseSection, first: Bool) {
         header.configure(section: section,
-                         theme: theme, images: model.artworkImages, showsSectionPlayback: showsSectionPlayback, onPlay: { [weak self] in
+                         theme: theme, images: artworkImages, showsSectionPlayback: showsSectionPlayback, onPlay: { [weak self] in
             guard let self, let current = self.sections.first(where: { $0.id == section.id }),
                   let item = current.items.first else { return }
             self.play(item, section: current)
@@ -142,7 +141,7 @@ extension MusicBrowseViewController {
                     [weak self] _ in
                     guard page.actionPageID == request else { return }
                     self?.perform(operation: "下一首播放", kind: .queue) {
-                        await self?.model.insertNext(track)
+                        try await self?.queue.insertNext([track])
                     }
                 },
                 UIAction(title: "音源", image: UIImage(systemName: "slider.horizontal.3")) { [weak self] _ in
@@ -153,17 +152,17 @@ extension MusicBrowseViewController {
                     [weak self] _ in
                     guard page.actionPageID == request else { return }
                     self?.perform(operation: "添加到播放队列", kind: .queue) {
-                        await self?.model.append(track)
+                        try await self?.queue.append([track])
                     }
                 },
             ]
-            let collections = self.model.collections.filter {
+            let collections = self.library.collections.filter {
                 ["playlist", "favorites"].contains($0.kind)
             }.map { target in
                 UIAction(title: target.title) { [weak self] _ in
                     guard page.actionPageID == request else { return }
                     self?.perform(operation: "添加到歌单", kind: .library) {
-                        await self?.model.add(track, to: target)
+                        try await self?.library.add(track, to: target)
                     }
                 }
             }

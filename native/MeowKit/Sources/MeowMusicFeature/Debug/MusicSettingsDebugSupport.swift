@@ -6,29 +6,20 @@ import UIKit
 import MeowDebug
 import MeowUI
 
-// MARK: - Music Settings Controllers
-
 extension MusicSettingsViewController: DebugPageInspectable, DebugPageActionable {
     public func debugOpenSection(_ section: String) throws {
         switch section {
-        case "accounts":
-            open(.aggregation, animated: false)
-        case "sources":
-            open(.sources, animated: false)
-        case "exclusions":
-            open(.exclusions, animated: false)
-        case "search":
-            open(.search, animated: false)
-        case "playback":
-            open(.playback, animated: false)
+        case "accounts": open(.aggregation, animated: false)
+        case "sources": open(.sources, animated: false)
+        case "exclusions": open(.exclusions, animated: false)
+        case "search": open(.search, animated: false)
+        case "playback": open(.playback, animated: false)
         case "quality":
             open(.playback, animated: false)
-            let qualityVC = MusicQualitySettingsViewController(model: model, spatial: false, appearance: appearance, themeProvider: themeProvider)
+            let qualityVC = MusicQualitySettingsViewController(queue: model.queue, preferences: model.services.preferences, spatial: false, appearance: appearance, themeProvider: themeProvider)
             navigationController?.pushViewController(qualityVC, animated: false)
-        case "metadata":
-            open(.metadata, animated: false)
-        case "home-source":
-            break
+        case "metadata": open(.metadata, animated: false)
+        case "home-source": break
         default:
             throw DebugAPIError.notFound("Unknown music settings section: \(section)")
         }
@@ -36,27 +27,19 @@ extension MusicSettingsViewController: DebugPageInspectable, DebugPageActionable
 
     public var debugPageStatus: DebugPageStatus {
         DebugPageStatus(
-            target: "settings.music",
-            moduleId: "music",
-            route: "settings/music",
-            title: "音乐设置",
-            isBusy: sourceSettings.isSaving,
-            settingsDomain: "music",
-            settingsSection: nil
+            target: "settings.music", moduleId: "music", route: "settings/music", title: "音乐设置", isBusy: false,
+            settingsDomain: "music", settingsSection: nil
         )
     }
 
     public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
         var values = model.debugSettingsJSON(appearance: appearance).objectValue ?? [:]
-        if let sel = sourceSettings.selection {
+        if let sel = selection {
             values["homeSourceSelected"] = .string(sel.selected.rawValue)
             values["homeSourceAvailable"] = .array(sel.available.map { .string($0.rawValue) })
         }
         return DebugContentSnapshot(
-            target: "settings.music",
-            kind: "settings",
-            loading: sourceSettings.isSaving,
-            rows: debugContentRows(maxItems: maxItems),
+            target: "settings.music", kind: "settings", loading: false, rows: debugContentRows(maxItems: maxItems),
             settings: .object([
                 "domain": .string("music"),
                 "section": .string("root"),
@@ -80,22 +63,24 @@ extension MusicSettingsViewController: DebugPageInspectable, DebugPageActionable
                 let ok = await appearance.set(\.lockLyric, b)
                 return .object(["key": .string(key), "saved": .bool(ok)])
             case "homeSource", "catalogSource":
-                guard let raw = val.stringValue, let plat = MusicPublicBrowsePlatform(rawValue: raw) else {
+                guard let raw = val.stringValue, let plat = MusicPlatformID(rawValue: raw) else {
                     throw DebugAPIError.invalidArgument("Invalid music catalog platform")
                 }
-                sourceSettings.select(plat)
+                try await applyHomeSource(plat)
                 return .object(["key": .string(key), "selected": .string(plat.rawValue)])
-            case "lyricsEnabled":
-                guard let b = val.boolValue else { throw DebugAPIError.invalidArgument("Expected bool") }
-                await model.updateSettings(.init(ifRevision: model.state.settingsRevision, lyricsEnabled: b))
-                return .object(["key": .string(key), "saved": .bool(true)])
-            case "showTranslation":
-                guard let b = val.boolValue else { throw DebugAPIError.invalidArgument("Expected bool") }
-                await model.updateSettings(.init(ifRevision: model.state.settingsRevision, showTranslation: b))
-                return .object(["key": .string(key), "saved": .bool(true)])
-            case "requestQuality":
-                guard let q = val.stringValue else { throw DebugAPIError.invalidArgument("Expected string") }
-                await model.updateSettings(.init(ifRevision: model.state.settingsRevision, requestQuality: q))
+            case "lyricsEnabled", "showTranslation", "requestQuality":
+                var change = MusicSettingsChange(ifRevision: model.queue.preferences.revision)
+                if key == "requestQuality" {
+                    guard let quality = val.stringValue else { throw DebugAPIError.invalidArgument("Expected string") }
+                    change.requestQuality = quality
+                } else {
+                    guard let enabled = val.boolValue else { throw DebugAPIError.invalidArgument("Expected bool") }
+                    if key == "lyricsEnabled" { change.lyricsEnabled = enabled }
+                    else { change.showTranslation = enabled }
+                }
+                _ = try await model.services.preferences.updatePlaybackPreferences(change)
+                try await model.queue.refresh()
+                model.metadata.reloadPreferences()
                 return .object(["key": .string(key), "saved": .bool(true)])
             default:
                 throw DebugAPIError.invalidArgument("Unsupported music setting key: \(key)")
@@ -103,7 +88,7 @@ extension MusicSettingsViewController: DebugPageInspectable, DebugPageActionable
         case "setting.action":
             let cmd = request.params["command"]?.stringValue ?? ""
             if cmd == "refresh" {
-                await model.load()
+                try await model.load()
                 return .object(["refreshed": .bool(true)])
             }
             throw DebugAPIError.invalidArgument("Unsupported music setting command: \(cmd)")
@@ -116,27 +101,21 @@ extension MusicSettingsViewController: DebugPageInspectable, DebugPageActionable
 extension MusicAppearanceSettingsViewController: DebugPageInspectable, DebugPageActionable {
     public var debugPageStatus: DebugPageStatus {
         DebugPageStatus(
-            target: "settings.general",
-            moduleId: "general",
-            route: "settings/general/appearance",
-            title: "偏好设置",
-            settingsDomain: "general",
-            settingsSection: "appearance"
+            target: "settings.general", moduleId: "general", route: "settings/general/appearance", title: "偏好设置",
+            settingsDomain: "general", settingsSection: "appearance"
         )
     }
 
     public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
         DebugContentSnapshot(
-            target: "settings.general",
-            kind: "settings",
-            rows: debugContentRows(maxItems: maxItems),
+            target: "settings.general", kind: "settings", rows: debugContentRows(maxItems: maxItems),
             settings: .object([
                 "domain": .string("general"),
                 "section": .string("appearance"),
                 "values": .object([
-                    "colorMode": .string(appearancePreferencesDebug().colorMode.rawValue),
-                    "playlistView": .string(appearancePreferencesDebug().playlistView.rawValue),
-                    "lockLyric": .bool(appearancePreferencesDebug().lockLyric)
+                    "colorMode": .string(appearance.preferences.colorMode.rawValue),
+                    "playlistView": .string(appearance.preferences.playlistView.rawValue),
+                    "lockLyric": .bool(appearance.preferences.lockLyric)
                 ])
             ])
         )
@@ -146,40 +125,33 @@ extension MusicAppearanceSettingsViewController: DebugPageInspectable, DebugPage
         if request.action == "list.item.invoke" { return try debugInvokeRow(params: request.params) }
         throw DebugAPIError.invalidArgument("Use general setting.set via host for appearance updates")
     }
-
-    private func appearancePreferencesDebug() -> MusicAppearancePreferences {
-        appearance.preferences
-    }
 }
 
 extension MusicAccountsViewController: DebugPageInspectable, DebugPageActionable {
     public var debugPageStatus: DebugPageStatus {
-        DebugPageStatus(target: "settings.music", moduleId: "music", route: "settings/music/accounts", title: "平台账号", isBusy: state.busy || transfer.busy, isError: state.error != nil, errorText: state.error, settingsDomain: "music", settingsSection: "accounts")
+        DebugPageStatus(target: "settings.music", moduleId: "music", route: "settings/music/accounts", title: "平台账号", isBusy: accounts.isBusy || sync.busy || transferBusy, isError: accounts.error != nil, errorText: accounts.error, settingsDomain: "music", settingsSection: "accounts")
     }
     public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
-        let accounts = state.rows.map { row -> DebugJSONValue in
+        let accountItems = accounts.rows.map { row -> DebugJSONValue in
             .object([
-                "platform": .string(row.account.platform.rawValue),
-                "loggedIn": .bool(row.account.phase == .signedIn),
-                "phase": .string(row.account.phase.rawValue),
-                "nickname": .string(row.account.nickname),
-                "statusText": .string(row.account.phase.title),
-                "canLogin": .bool(row.account.canLogin),
-                "pending": .bool(state.pendingAccounts.contains(row.account.platform))
+                "platform": .string(row.platform.rawValue),
+                "loggedIn": .bool(row.phase == .signedIn),
+                "phase": .string(row.phase.rawValue),
+                "nickname": .string(row.nickname),
+                "statusText": .string(row.phase.title),
+                "canLogin": .bool(row.canLogin),
+                "pending": .bool(accounts.refreshingPlatform == row.platform)
             ])
         }
         return DebugContentSnapshot(
-            target: "settings.music",
-            kind: "settings",
-            loading: state.busy || transfer.busy,
-            error: state.error,
-            rows: debugContentRows(maxItems: maxItems),
+            target: "settings.music", kind: "settings", loading: accounts.isBusy || sync.busy || transferBusy,
+            error: accounts.error, rows: debugContentRows(maxItems: maxItems),
             settings: .object([
                 "domain": .string("music"),
                 "section": .string("accounts"),
-                "available": .bool(state.isActive),
-                "canSync": .bool(state.canSync),
-                "accounts": .array(accounts)
+                "available": .bool(sync.isActive),
+                "canSync": .bool(sync.canSync),
+                "accounts": .array(accountItems)
             ])
         )
     }
@@ -190,12 +162,12 @@ extension MusicAccountsViewController: DebugPageInspectable, DebugPageActionable
             switch command {
             case "import_accounts", "account.import_file":
                 guard let path = request.params["path"]?.stringValue else { throw DebugAPIError.invalidArgument("Missing 'path'") }
-                guard transfer.beginSelection() else { throw DebugAPIError.invalidState("Account transfer unavailable or busy") }
-                transfer.importFile(URL(fileURLWithPath: path))
+                guard beginSelection() else { throw DebugAPIError.invalidState("Account transfer unavailable or busy") }
+                importFile(URL(fileURLWithPath: path))
                 return .object(["command": .string(command), "started": .bool(true)])
             case "export_accounts", "account.export_file":
                 guard let path = request.params["path"]?.stringValue else { throw DebugAPIError.invalidArgument("Missing 'path'") }
-                guard let service = transfer.service else { throw DebugAPIError.invalidState("Account transfer unavailable") }
+                let service = model.services.accountTransfers
                 let payload = try await service.exportAccountDocument()
                 try payload.write(to: URL(fileURLWithPath: path), options: [.atomic])
                 return .object(["command": .string(command), "exported": .bool(true), "bytes": .int(payload.count)])
@@ -242,10 +214,7 @@ extension MusicSourceManagementViewController: DebugPageInspectable, DebugPageAc
             ])
         }
         return DebugContentSnapshot(
-            target: "settings.music",
-            kind: "settings",
-            loading: state.savingOfficial || state.importing,
-            error: state.error,
+            target: "settings.music", kind: "settings", loading: state.savingOfficial || state.importing, error: state.error,
             rows: debugManagementRows(maxItems: maxItems),
             settings: .object([
                 "domain": .string("music"),
@@ -276,15 +245,13 @@ extension MusicSearchSettingsViewController: DebugPageInspectable, DebugPageActi
     }
     public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
         DebugContentSnapshot(
-            target: "settings.music",
-            kind: "settings",
-            rows: debugContentRows(maxItems: maxItems),
+            target: "settings.music", kind: "settings", rows: debugContentRows(maxItems: maxItems),
             settings: .object([
                 "domain": .string("music"),
                 "section": .string("search"),
-                "searchPlaylists": .bool(state.value.searchPlaylists),
-                "songPlatforms": .array(state.value.songs.platforms.map { .string($0.rawValue) }),
-                "playlistPlatforms": .array(state.value.playlists.platforms.map { .string($0.rawValue) }),
+                "searchPlaylists": .bool(store.preferences.searchPlaylists),
+                "songPlatforms": .array(store.preferences.songs.platforms.map { .string($0.rawValue) }),
+                "playlistPlatforms": .array(store.preferences.playlists.platforms.map { .string($0.rawValue) }),
                 "platformDialogOrder": platformWindow.map { .array($0.order.map { .string($0.rawValue) }) } ?? .null
             ])
         )
@@ -298,14 +265,14 @@ extension MusicSearchSettingsViewController: DebugPageInspectable, DebugPageActi
                 throw DebugAPIError.invalidState("MusicSearchPlatformsViewController is not open")
             }
             guard let raw = request.params["platform"]?.stringValue,
-                  let platform = MusicPublicBrowsePlatform(rawValue: raw),
+                  let platform = MusicPlatformID(rawValue: raw),
                   let enabled = request.params["enabled"]?.boolValue else {
                 throw DebugAPIError.invalidArgument("Provide 'platform' and boolean 'enabled'")
             }
             await window.setEnabled(platform, enabled: enabled)?.value
             return .object([
                 "kind": .string(window.kind.rawValue),
-                "platforms": .array(state.settings(window.kind).platforms.map { .string($0.rawValue) })
+                "platforms": .array(window.settings.platforms.map { .string($0.rawValue) })
             ])
         case "platform.move":
             guard let window = platformWindow else {
@@ -319,7 +286,7 @@ extension MusicSearchSettingsViewController: DebugPageInspectable, DebugPageActi
             return .object([
                 "kind": .string(window.kind.rawValue),
                 "order": .array(window.order.map { .string($0.rawValue) }),
-                "platforms": .array(state.settings(window.kind).platforms.map { .string($0.rawValue) })
+                "platforms": .array(window.settings.platforms.map { .string($0.rawValue) })
             ])
         default:
             throw DebugAPIError.invalidArgument("Unsupported action '\(request.action)' on MusicSearchSettingsViewController")

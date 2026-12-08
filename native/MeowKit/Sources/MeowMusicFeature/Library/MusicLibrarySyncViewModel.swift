@@ -7,82 +7,26 @@ import Foundation
 import Combine
 
 @MainActor public final class MusicLibrarySyncViewModel: ObservableObject {
-    public struct ContentState: Equatable {
-        public var selections: [MusicLibrarySyncSelection] = []
-        public var state: MusicLibrarySyncState = MusicLibrarySyncState()
-        public var accounts: [MusicAccountStatus] = []
-        public static func == (lhs: Self, rhs: Self) -> Bool {
-            (lhs.selections == rhs.selections) &&
-            (lhs.state.selections == rhs.state.selections && lhs.state.phase == rhs.state.phase && lhs.state.pending == rhs.state.pending && lhs.state.unresolvedFences == rhs.state.unresolvedFences && lhs.state.issues == rhs.state.issues) &&
-            (lhs.accounts == rhs.accounts)
-        }
-    }
-    @Published public private(set) var contentState = ContentState()
-    public struct ActivityState: Equatable {
-        public var busy: Bool = false
-        public var isActive: Bool = false
-        public static func == (lhs: Self, rhs: Self) -> Bool {
-            (lhs.busy == rhs.busy) &&
-            (lhs.isActive == rhs.isActive)
-        }
-    }
-    @Published public private(set) var activityState = ActivityState()
-    public struct FeedbackState: Equatable {
-        public var error: String? = nil
-        public static func == (lhs: Self, rhs: Self) -> Bool {
-            (lhs.error == rhs.error)
-        }
-    }
-    @Published public private(set) var feedbackState = FeedbackState()
-    public struct SelectionState: Equatable {
-        public var automaticRevision: Int? = nil
-        public static func == (lhs: Self, rhs: Self) -> Bool {
-            (lhs.automaticRevision == rhs.automaticRevision)
-        }
-    }
-    @Published public private(set) var selectionState = SelectionState()
-
-    public private(set) var selections: [MusicLibrarySyncSelection] {
-        get { contentState.selections }
-        set { contentState.selections = newValue }
-    }
-    public private(set) var state: MusicLibrarySyncState {
-        get { contentState.state }
-        set { contentState.state = newValue }
-    }
-    public private(set) var accounts: [MusicAccountStatus] {
-        get { contentState.accounts }
-        set { contentState.accounts = newValue }
-    }
-    public private(set) var busy: Bool {
-        get { activityState.busy }
-        set { activityState.busy = newValue }
-    }
-    public private(set) var isActive: Bool {
-        get { activityState.isActive }
-        set { activityState.isActive = newValue }
-    }
-    public private(set) var error: String? {
-        get { feedbackState.error }
-        set { feedbackState.error = newValue }
-    }
-    private let service: MusicCollectionService
+    @Published public private(set) var selections: [MusicLibrarySyncSelection] = []
+    @Published public private(set) var state = MusicLibrarySyncState()
+    @Published public private(set) var accounts: [MusicAccountStatus] = []
+    @Published public private(set) var busy = false
+    @Published public private(set) var isActive = false
+    @Published public private(set) var error: String?
+    @Published public private(set) var automaticRevision: Int?
+    private let service: MusicLibrarySyncService
     private let accountService: MusicAccountSessionService?
     private let onLibraryChanged: @MainActor () async -> Void
     public var supportsAutomatic: Bool { true }
-    public private(set) var automaticRevision: Int? {
-        get { selectionState.automaticRevision }
-        set { selectionState.automaticRevision = newValue }
-    }
     private var writeAuthorization: MusicQueueAuthorization?
     private var completionTask: Task<Void, Never>?
     private var syncID: UUID?
     private var syncTask: Task<MusicLibrarySyncState, Error>?
     private var settingsTask: Task<MusicAutomaticLibrarySyncSaveResult, Error>?
     private var loadTask: Task<Void, Never>?
-    private var resetTask: Task<MusicLibrarySyncState, Error>?
+    private var resetTask: Task<Void, Error>?
 
-    public init(service: MusicCollectionService, accounts: MusicAccountSessionService? = nil,
+    public init(service: MusicLibrarySyncService, accounts: MusicAccountSessionService? = nil,
                 onLibraryChanged: @escaping @MainActor () async -> Void = {}) {
         self.service = service; accountService = accounts
         self.onLibraryChanged = onLibraryChanged
@@ -172,7 +116,7 @@ import Combine
         syncTask?.cancel(); syncTask = nil; busy = false
         if let id = syncID {
             let service = service
-            Task { await service.cancelLibrarySync(id: id) }
+            Task { await service.cancelLibrarySync() }
         }
         syncID = nil
     }
@@ -207,13 +151,13 @@ import Combine
     }
     public func resetAccount(_ platform: MusicAccountPlatform) async {
         guard isActive, !busy, settingsTask == nil else { return }
-        let task = Task { try await service.resetSyncAccount(for: platform) }
+        let task = Task { try await service.resetSyncAccount(platform: platform) }
         resetTask = task; loadTask = nil; busy = true; error = nil
         defer { if resetTask == task { resetTask = nil; busy = false } }
         do {
-            let next = try await task.value
+            try await task.value
             guard current(), resetTask == task else { return }
-            state = next
+            state = try await service.librarySyncState()
             let preferences = try await service.automaticLibrarySyncPreferences()
             guard current(), resetTask == task else { return }
             selections = preferences.selections

@@ -1,6 +1,5 @@
 #if os(iOS)
 import MeowContracts
-import MeowMusicNativeService
 import MeowMusicPlatform
 import UIKit
 import MeowUI
@@ -11,7 +10,7 @@ extension MusicFullPlayerView {
                    forRowAt indexPath: IndexPath) {
         (cell as? MusicLyricCell)?.updateState(
             selected: false, active: false, timed: false, previewDragging: false,
-            position: content.clock.position, playing: false, rate: content.clock.rate
+            position: presentation.playback.clock.position, playing: false, rate: presentation.playback.clock.rate
         )
     }
 
@@ -19,14 +18,14 @@ extension MusicFullPlayerView {
         guard let id = lyricDataSource.itemIdentifier(for: indexPath), let line = lyricProjection[id] else { return 0 }
         if let height = lyricHeights[id] { return height }
         let height = MusicLyricCell.height(for: line, width: tableView.bounds.width,
-            preferences: content.appearance.preferences, traits: traitCollection)
+            preferences: presentation.appearance.preferences, traits: traitCollection)
         lyricHeights[id] = height
         return height
     }
 
     var activeLine: Int? {
-        content.model.currentLyricIndex.flatMap {
-            content.model.lyricLines.indices.contains($0) ? content.model.lyricLines[$0].id : nil
+        presentation.metadata.currentLyricIndex.flatMap {
+            presentation.metadata.lyricLines.indices.contains($0) ? presentation.metadata.lyricLines[$0].id : nil
         }
     }
 
@@ -40,9 +39,9 @@ extension MusicFullPlayerView {
         let selected = line.id == lyricSelection.selected
         let timed = !lyricSelection.isManual && line.id == activeLine
         cell.configure(line: line, selected: selected, active: line.id == visualActiveLine, timed: timed,
-                       previewDragging: lyricSelection.isDragging, position: content.clock.position,
-                       rate: content.clock.rate, playing: rendering && lyricExpanded &&
-                       content.clock.playing && timed, preferences: content.appearance.preferences,
+                       previewDragging: lyricSelection.isDragging, position: presentation.playback.clock.position,
+                       rate: presentation.playback.clock.rate, playing: rendering && lyricExpanded &&
+                       (presentation.playback.phase == .playing) && timed, preferences: presentation.appearance.preferences,
                        colors: lyricColors)
         cell.accessibilityCustomActions = [
             UIAccessibilityCustomAction(name: "返回唱片", target: self,
@@ -51,14 +50,14 @@ extension MusicFullPlayerView {
     }
 
     func updateLyrics() {
-        let next = content.model.lyricLines
-        if next.isEmpty, content.model.lyricState == "loading" {
+        let next = presentation.metadata.lyricLines
+        if next.isEmpty, presentation.metadata.lyricState == "loading" {
             lyricStatus.text = nil
             lyricLoading.startAnimating()
             lyricTable.backgroundView = lyricLoading
         } else {
             lyricLoading.stopAnimating()
-            lyricStatus.text = next.isEmpty ? (content.model.lyricState == "disabled" ? "歌词已关闭" : "暂无歌词") : nil
+            lyricStatus.text = next.isEmpty ? (presentation.metadata.lyricState == "disabled" ? "歌词已关闭" : "暂无歌词") : nil
             lyricTable.backgroundView = lyricStatus.text == nil ? nil : lyricStatus
         }
         let update = lyricProjection.update(section: 0, items: next, id: \.id)
@@ -71,7 +70,7 @@ extension MusicFullPlayerView {
         applyingLyrics = true
         followedLine = nil
         lyricDataSource.applyIfNeeded(update, animatingDifferences: false) { [weak self] in
-            guard let self, self.content.model.lyricLines == next else { return }
+            guard let self, self.presentation.metadata.lyricLines == next else { return }
             self.applyingLyrics = false
             self.updateLyricGeometry()
             self.updateLyricClock()
@@ -89,14 +88,14 @@ extension MusicFullPlayerView {
         let active = activeLine
         let visualActive = visualActiveLine
         let selected = lyricSelection.selected
-        let clock = content.clock
+        let clock = presentation.playback.clock
         for index in lyricTable.indexPathsForVisibleRows ?? [] {
             guard let id = lyricDataSource.itemIdentifier(for: index),
                   let cell = lyricTable.cellForRow(at: index) as? MusicLyricCell else { continue }
             let timed = !lyricSelection.isManual && id == active
             cell.updateState(selected: id == selected, active: id == visualActive, timed: timed,
                 previewDragging: lyricSelection.isDragging, position: clock.position,
-                playing: rendering && lyricExpanded && clock.playing && timed,
+                playing: rendering && lyricExpanded && (presentation.playback.phase == .playing) && timed,
                 rate: clock.rate, forceCalibrate: forceCalibrate)
         }
         guard rendering, lyricExpanded, !lyricSelection.isManual, !lyricTable.isDragging,
@@ -129,12 +128,12 @@ extension MusicFullPlayerView {
             setNeedsLayout()
         }
         guard manual else { return }
-        let time = lyricSelection.previewTime(lines: content.model.lyricLines,
-                                              current: content.fence, permitted: !content.model.isClosed)
+        let time = lyricSelection.previewTime(lines: presentation.metadata.lyricLines,
+                                              current: presentation.fence, permitted: !presentation.playback.isClosed)
         previewTime.text = time.map { MusicMiniPlayerText.time($0) }
         previewSeek.accessibilityLabel = time.map { "从 \(MusicMiniPlayerText.time($0)) 播放" } ?? "从选中歌词播放"
-        previewSeek.isEnabled = lyricSelection.target(lines: content.model.lyricLines, current: content.fence,
-            permitted: !content.model.isClosed, duration: content.clock.duration) != nil
+        previewSeek.isEnabled = lyricSelection.target(lines: presentation.metadata.lyricLines, current: presentation.fence,
+            permitted: !presentation.playback.isClosed, duration: presentation.playback.clock.duration) != nil
     }
 
     func centeredLyric() -> Int? {
@@ -206,9 +205,9 @@ extension MusicFullPlayerView {
     }
 
     func confirmLyric() {
-        guard let target = lyricSelection.target(lines: content.model.lyricLines, current: content.fence,
-            permitted: !content.model.isClosed, duration: content.clock.duration) else { return }
-        _ = content.seek(to: target, expected: content.fence)
+        guard let target = lyricSelection.target(lines: presentation.metadata.lyricLines, current: presentation.fence,
+            permitted: !presentation.playback.isClosed, duration: presentation.playback.clock.duration) else { return }
+        _ = presentation.playback.seek(to: target)
     }
 
     func resumeLyricFollowing() {
@@ -245,7 +244,7 @@ extension MusicFullPlayerView {
     }
 
     func updateLyricPreview(force: Bool = false) {
-        let activeIndex = content.model.currentLyricIndex
+        let activeIndex = presentation.metadata.currentLyricIndex
         var indices: [Int?] = [nil, nil, nil]
         if !lines.isEmpty {
             let center = lines.count >= 3
@@ -264,14 +263,14 @@ extension MusicFullPlayerView {
             let label = lyricPreviewLabels[index]
             guard let lineIndex = indices[index] else {
                 label.text = lines.isEmpty && index == 1 ? lyricStatus.text : nil
-                label.textColor = UIColor(content.controlTheme(dark: traitCollection.userInterfaceStyle == .dark).muted)
+                label.textColor = UIColor(presentation.controlTheme(dark: traitCollection.userInterfaceStyle == .dark).muted)
                 label.font = UIFontMetrics(forTextStyle: .body).scaledFont(
                     for: .systemFont(ofSize: baseSize))
                 continue
             }
             let isActive = lineIndex == activeIndex
             label.text = lines[lineIndex].text
-            label.textColor = UIColor(isActive ? content.controlTheme(dark: traitCollection.userInterfaceStyle == .dark).ink : content.controlTheme(dark: traitCollection.userInterfaceStyle == .dark).muted)
+            label.textColor = UIColor(isActive ? presentation.controlTheme(dark: traitCollection.userInterfaceStyle == .dark).ink : presentation.controlTheme(dark: traitCollection.userInterfaceStyle == .dark).muted)
             label.font = UIFontMetrics(forTextStyle: .body).scaledFont(
                 for: .systemFont(ofSize: baseSize))
         }

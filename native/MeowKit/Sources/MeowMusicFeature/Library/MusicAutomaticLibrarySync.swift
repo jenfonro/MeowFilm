@@ -8,7 +8,7 @@ import MeowMusicPlatform
 
 /// Application-owned synchronization reacts to foreground and committed mutations.
 @MainActor public final class MusicAutomaticLibrarySync {
-    private let service: MusicCollectionService
+    private let service: MusicLibrarySyncService
     private let refresh: @MainActor () async -> Void
     private var events: Task<Void, Never>?
     private var run: Task<Void, Never>?
@@ -17,7 +17,7 @@ import MeowMusicPlatform
     private var active = false
     private var pendingMutation = false
 
-    public init(service: MusicCollectionService, onLibraryChanged: @escaping @MainActor () async -> Void) {
+    public init(service: MusicLibrarySyncService, onLibraryChanged: @escaping @MainActor () async -> Void) {
         self.service = service; refresh = onLibraryChanged
     }
     public func setActive(_ shouldRun: Bool) {

@@ -33,7 +33,7 @@ public enum MusicCoverPaletteSampler {
     }
 }
 
-#if os(iOS) || os(macOS)
+#if os(iOS)
 extension MusicAppearancePreferencesStore {
     @discardableResult public func applyCover(_ image: CGImage, identity: MusicArtworkIdentity) -> Bool {
         guard accepts(identity), let pixels = MusicCoverPaletteSampler.rgba(image) else { return false }

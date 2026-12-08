@@ -1,8 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-import MeowMusicPlatform
-import MeowMusicNativeService
-import MeowContracts
-import MeowUI
 import Foundation
 import MeowStorage
 #if os(iOS) || os(macOS)
@@ -26,14 +22,16 @@ public struct SearchHistoryEntry: Codable, Equatable, Sendable, Identifiable {
     public init(database: SQLiteDatabase? = nil) { self.database = database }
     public func bind(database: SQLiteDatabase) async {
         guard self.database == nil, !closed else { return }
-        self.database = database; await reload()
+        self.database = database
+        await reload()
     }
     public func reload() async {
         guard !closed, let database else { return }
         do {
             let result = try await database.read { try SearchHistoryRepository.load($0) }
             guard !closed else { return }
-            entries = result; persistenceError = nil
+            entries = result
+            persistenceError = nil
         } catch { if !closed { persistenceError = "搜索历史读取失败" } }
     }
     public func record(_ keyword: String) async {

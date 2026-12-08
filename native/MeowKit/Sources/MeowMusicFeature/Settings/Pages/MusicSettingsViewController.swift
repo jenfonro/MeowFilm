@@ -6,18 +6,50 @@ import UIKit
 import Combine
 import MeowUI
 
-struct MusicHomeSourceSettingsProjection: Equatable { let selection: MusicHomeSourceSelection?; let saving: Bool }
+enum MusicSettingsDestination: CaseIterable, Hashable {
+    case aggregation, sources, exclusions, search, playback, metadata
+
+    private var labels: (title: String, symbol: String, id: String) {
+        switch self {
+        case .aggregation: ("平台账号", "person.crop.circle", "music.settings.aggregation")
+        case .sources: ("音源管理", "music.note.list", "music.settings.sources")
+        case .exclusions: ("错源管理", "speaker.slash", "music.settings.exclusions")
+        case .search: ("搜索设置", "magnifyingglass", "settings.search")
+        case .playback: ("播放设置", "play.circle", "music.settings.playback")
+        case .metadata: ("歌词／封面设置", "text.alignleft", "music.settings.metadata")
+        }
+    }
+    var title: String { labels.title }
+    var symbol: String { labels.symbol }
+    var accessibilityIdentifier: String { labels.id }
+}
+
+extension MusicPlatformID {
+    var settingsLogoName: String? {
+        switch self {
+        case .netease: return "MusicPlatformNetease"
+        case .qq: return "MusicPlatformQQ"
+        case .kugou: return "MusicPlatformKugou"
+        case .kuwo, .migu: return nil
+        }
+    }
+}
+
+extension MusicAccountPlatform {
+    var settingsLogoName: String? { MusicPlatformID(accountPlatform: self).settingsLogoName }
+}
+
 
 @MainActor
 public final class MusicSettingsViewController: SettingsListViewController {
-    let model: MusicViewModel
+    let model: MusicFeature
     let appearance: MusicAppearancePreferencesStore
     let tempRoot: URL
     weak var router: (any MusicUIRouting)?
-    let sourceSettings: MusicHomeSourceSettingsModel
+    var selection: MusicHomeSourceSelection?
 
     public init(
-        model: MusicViewModel,
+        model: MusicFeature,
         appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding,
         tempRoot: URL, noticeHost: (any PageNoticeHost)? = nil,
         router: any MusicUIRouting
@@ -26,12 +58,9 @@ public final class MusicSettingsViewController: SettingsListViewController {
         self.appearance = appearance
         self.tempRoot = tempRoot
         self.router = router
-        sourceSettings = MusicHomeSourceSettingsModel(model: model)
         super.init(themeProvider: themeProvider)
         self.noticeHost = noticeHost
-        sourceSettings.noticeHost = noticeHost
         pageTitle = "音乐设置"
-        sourceSettings.onError = { [weak self] in self?.enqueueError($0) }
     }
 
     public override func viewDidLoad() {
@@ -40,52 +69,48 @@ public final class MusicSettingsViewController: SettingsListViewController {
         observeDistinct(appearance.$preferences.map(\.lockLyric).dropFirst().eraseToAnyPublisher(), immediateOnMain: false, whenVisible: true) { [weak self] _ in
             self?.render()
         }
-        observeDistinct(sourceSettings.$selection.combineLatest(sourceSettings.$isSaving).map { MusicHomeSourceSettingsProjection(selection: $0, saving: $1) }.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
         render()
     }
 
     public override func pageDidBecomeVisible() {
         super.pageDidBecomeVisible()
-        sourceSettings.activate()
+        runPageTask { [self] in
+            selection = try await model.services.preferences.homeSourceSelection()
+            render()
+        }
     }
 
-    public override func pageDidBecomeHidden() {
-        super.pageDidBecomeHidden()
-        sourceSettings.deactivate()
+    func selectHomeSource(_ platform: MusicPlatformID) {
+        guard isPageVisible else { return }
+        runPageTask { [self] in try await applyHomeSource(platform) }
     }
 
-    public override func pageDidBecomeInactive() {
-        super.pageDidBecomeInactive()
-        sourceSettings.deactivate()
+    func applyHomeSource(_ platform: MusicPlatformID) async throws {
+        if selection == nil { selection = try await model.services.preferences.homeSourceSelection() }
+        guard let current = selection else { return }
+        selection = try await model.services.preferences.selectHomeSource(platform, ifRevision: current.revision)
+        render()
     }
 
     private func render() {
         guard isViewLoaded else { return }
         var mainRows: [SettingsListRow] = MusicSettingsDestination.allCases.map { destination in
-            SettingsListRow(
-                id: destination.accessibilityIdentifier,
-                title: destination.title,
-                leadingIcon: .symbol(destination.symbol),
-                accessory: .disclosure,
-                action: { [weak self] in self?.open(destination) }
-            )
+            SettingsListRow(id: destination.accessibilityIdentifier, title: destination.title,
+                leadingIcon: .symbol(destination.symbol), accessory: .disclosure,
+                action: { [weak self] in self?.open(destination) })
         }
 
-        if let catalogSource = sourceSettings.selection, !catalogSource.available.isEmpty {
+        if let catalogSource = selection, !catalogSource.available.isEmpty {
             let menu = UIMenu(options: .singleSelection, children: catalogSource.available.map { platform in
-                UIAction(
-                    title: platform.title,
-                    state: platform == catalogSource.selected ? .on : .off
-                ) { [weak self] _ in
-                    self?.sourceSettings.select(platform)
+                UIAction(title: platform.title, state: platform == catalogSource.selected ? .on : .off) {
+                    [weak self] _ in self?.selectHomeSource(platform)
                 }
             })
             mainRows.append(SettingsListRow(
                 id: "music.settings.catalogSource",
                 title: "数据源",
                 leadingIcon: .symbol("music.note.house"),
-                accessory: .menu(title: catalogSource.selected.title, menu: menu, enabled: !sourceSettings.isSaving),
-                enabled: !sourceSettings.isSaving
+                accessory: .menu(title: catalogSource.selected.title, menu: menu),
             ))
         }
 
@@ -119,15 +144,15 @@ public final class MusicSettingsViewController: SettingsListViewController {
         case .aggregation:
             controller = MusicAccountsViewController(model: model, appearance: appearance, themeProvider: themeProvider, tempRoot: tempRoot, router: router)
         case .sources:
-            controller = MusicSourceManagementViewController(model: model, appearance: appearance, themeProvider: themeProvider)
+            controller = MusicSourceManagementViewController(services: model.services, queue: model.queue, accounts: model.accounts, appearance: appearance, themeProvider: themeProvider)
         case .exclusions:
-            controller = MusicSourceExclusionsViewController(model: model, appearance: appearance, themeProvider: themeProvider)
+            controller = MusicSourceExclusionsViewController(exclusions: model.services.exclusions, queue: model.queue, scripts: model.services.scripts, appearance: appearance, themeProvider: themeProvider)
         case .search:
             controller = MusicSearchSettingsViewController(appearance: appearance, themeProvider: themeProvider, store: model.searchPreferences)
         case .playback:
-            controller = MusicPlaybackSettingsViewController(model: model, appearance: appearance, themeProvider: themeProvider)
+            controller = MusicPlaybackSettingsViewController(queue: model.queue, preferences: model.services.preferences, appearance: appearance, themeProvider: themeProvider)
         case .metadata:
-            controller = MusicMetadataSettingsViewController(model: model, appearance: appearance, themeProvider: themeProvider)
+            controller = MusicMetadataSettingsViewController(preferences: model.services.preferences, metadata: model.metadata, appearance: appearance, themeProvider: themeProvider)
         }
         (controller as? PageViewController)?.noticeHost = noticeHost
         navigationController?.pushViewController(controller, animated: animated)

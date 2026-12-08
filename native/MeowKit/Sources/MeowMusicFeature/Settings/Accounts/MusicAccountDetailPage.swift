@@ -1,443 +1,247 @@
 #if os(iOS)
+import Combine
+import UIKit
+import MeowDebug
 import MeowMusicPlatform
 import MeowMusicNativeService
-import MeowContracts
-import UIKit
-import Combine
-import MeowDebug
 import MeowUI
 
 struct MusicAccountDetailActions {
-    var perform: (MusicAccountSettingsAction) -> Void = { _ in }
-    var logout: () -> Void = {}
-    var recommend: (String, String) -> Void = { _, _ in }
-    var confirmDestructiveSync: () -> Void = {}
-    var resetSync: () -> Void = {}
-    var close: () -> Void = {}
+    let perform: (MusicAccountSettingsAction) -> Void
+    let logout: () -> Void
+    let recommend: (String, String) -> Void
+    let confirmDestructiveSync: () -> Void
+    let resetSync: () -> Void
+    let close: () -> Void
 }
 
-/// Pure UIKit music platform account detail floating card backed by `FloatingCardDialogController`.
 @MainActor
 final class MusicAccountDetailViewController: FloatingCardDialogController {
     let platform: MusicAccountPlatform
-    private let state: MusicAccountsSettingsState
-    private let artworkImages: MusicArtworkImages
-    private let actions: MusicAccountDetailActions
-    private struct MoreMenuSignature: Equatable {
-        let platform: MusicAccountPlatform
-        let canRefreshSession: Bool
-        let canSync: Bool
-        let canResetSync: Bool
-        let feedbackEnabled: Bool?
-        let showsRecommendations: Bool
-    }
-
-    private var subscriptions: Set<AnyCancellable> = []
-    private var currentAvatarURL: URL?
-    private var displayedMoreMenu: MoreMenuSignature?
-
-    private let platformMark: SettingsBadgeView
+    let accounts: MusicAccountsViewModel
+    let access: MusicAccountAccessStore
+    let sync: MusicLibrarySyncViewModel
+    let preferences: MusicPreferencesService
+    let feedbackService: MusicFeedbackService
+    let artworkImages: MusicArtworkImages
+    let actions: MusicAccountDetailActions
+    var feedback: MusicPlaybackFeedbackSettings?
     private let moreButton = UIButton(type: .system)
-
-    private let profileRow = UIStackView()
-    private let avatarContainer = UIView()
-    private let avatarPlaceholder = UIImageView()
-    private let avatarImageView = UIImageView()
+    private let avatar = UIImageView()
     private let nameLabel = UILabel()
-    private let validationBadge = UILabel()
     private let membershipLabel = UILabel()
-
-    private let profileDivider = SettingsDividerView()
-    private let expiryRow = UIStackView()
-    private let expiryTitleLabel = UILabel()
-    private let expiryValueLabel = UILabel()
-
+    private let expiryLabel = UILabel()
+    private let validationLabel = UILabel()
+    let syncFavoritesSwitch = SettingsSwitch()
+    let syncPlaylistsSwitch = SettingsSwitch()
     private let syncContainer = UIStackView()
-    private let syncTitleLabel = UILabel()
-    private let syncFavoritesSwitch = SettingsSwitch()
-    private let syncFavoritesLabel = UILabel()
-    private let syncDivider = SettingsDividerView()
-    private let syncPlaylistsSwitch = SettingsSwitch()
-    private let syncPlaylistsLabel = UILabel()
-    private var syncConfirmButton: SettingsActionButton!
-    private var syncResetButton: SettingsActionButton!
-
-    private let buttonsRow = UIStackView()
     private var refreshProfileButton: SettingsActionButton!
     private var logoutButton: SettingsActionButton!
+    private var syncConfirmButton: SettingsActionButton!
+    private var syncResetButton: SettingsActionButton!
+    private var currentAvatarURL: URL?
+    private var subscriptions: Set<AnyCancellable> = []
+    private var displayedAccount: MusicAccountStatus?
+    private var displayedSync: MusicLibrarySyncSelection?
+    private var displayedBusy: Bool?
+    private var displayedCanRefresh: Bool?
+    private var displayedCanSync: Bool?
 
-    init(
-        state: MusicAccountsSettingsState,
-        platform: MusicAccountPlatform,
-        appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding,
-        artworkImages: MusicArtworkImages,
-        actions: MusicAccountDetailActions
-    ) {
-        self.state = state
+    init(accounts: MusicAccountsViewModel, access: MusicAccountAccessStore, sync: MusicLibrarySyncViewModel,
+         preferences: MusicPreferencesService, feedbackService: MusicFeedbackService, platform: MusicAccountPlatform,
+         appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding,
+         artworkImages: MusicArtworkImages, actions: MusicAccountDetailActions) {
+        self.accounts = accounts
+        self.access = access
+        self.sync = sync
+        self.preferences = preferences
+        self.feedbackService = feedbackService
         self.platform = platform
         self.artworkImages = artworkImages
         self.actions = actions
-        platformMark = SettingsBadgeView(assetName: platform.settingsLogoName, symbol: "music.note", size: 34)
         super.init(title: platform.title, themeProvider: themeProvider)
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.accessibilityIdentifier = "music.accounts.detail"
-        setHeaderLeading(platformMark)
-        configureMoreButton()
+        setHeaderLeading(SettingsBadgeView(assetName: platform.settingsLogoName, symbol: "music.note", size: 34))
+        moreButton.setImage(UIImage(systemName: "ellipsis.circle"), for: .normal)
+        moreButton.showsMenuAsPrimaryAction = true
+        moreButton.accessibilityLabel = "更多"
+        moreButton.accessibilityIdentifier = "music.accounts.detail.more"
         setHeaderTrailing(moreButton)
-
-        buildProfileSection()
-        buildExpirySection()
-        buildSyncSection()
-        buildActionButtons()
-        bindState()
-        applyTheme()
+        avatar.contentMode = .scaleAspectFill
+        avatar.layer.cornerRadius = 30
+        avatar.clipsToBounds = true
+        NSLayoutConstraint.activate([
+            avatar.widthAnchor.constraint(equalToConstant: 60),
+            avatar.heightAnchor.constraint(equalToConstant: 60)
+        ])
+        let copy = UIStackView(arrangedSubviews: [nameLabel, validationLabel, membershipLabel])
+        copy.axis = .vertical
+        copy.spacing = 4
+        let profile = UIStackView(arrangedSubviews: [avatar, copy])
+        profile.spacing = 14
+        profile.alignment = .center
+        addBodyView(profile)
+        let divider = SettingsDividerView()
+        addBodyView(divider)
+        registerThemeable(divider)
+        nameLabel.font = .preferredFont(forTextStyle: .title3)
+        for label in [nameLabel, validationLabel, membershipLabel, expiryLabel] {
+            label.adjustsFontForContentSizeCategory = true
+            label.numberOfLines = 0
+            if label !== nameLabel { label.font = .preferredFont(forTextStyle: .subheadline) }
+        }
+        registerPrimaryLabel(nameLabel)
+        registerMutedLabel(expiryLabel)
+        addBodyView(expiryLabel)
+        syncContainer.axis = .vertical
+        addSwitch("收藏歌曲", control: syncFavoritesSwitch, identifier: "syncFavorites") { [weak self] in
+            self?.actions.perform(.favorites($0))
+        }
+        addSwitch("歌单", control: syncPlaylistsSwitch, identifier: "syncPlaylists") { [weak self] in
+            self?.actions.perform(.playlists($0))
+        }
+        addBodyView(syncContainer)
+        syncConfirmButton = button("继续同步", id: "confirmDestructiveSync", style: .primary) { [weak self] in
+            self?.actions.confirmDestructiveSync()
+        }
+        syncResetButton = button("重置同步状态", id: "resetSync", style: .destructive) { [weak self] in self?.actions.resetSync() }
+        refreshProfileButton = button("刷新资料", id: "refreshProfile", style: .primary) { [weak self] in self?.actions.perform(.refreshProfile) }
+        logoutButton = button("退出登录", id: "logout", style: .destructive) { [weak self] in self?.actions.logout() }
+        Publishers.MergeMany([
+            accounts.$rows.map { _ -> Void in }.eraseToAnyPublisher(),
+            accounts.$isBusy.map { _ -> Void in }.eraseToAnyPublisher(),
+            accounts.$error.map { _ -> Void in }.eraseToAnyPublisher(),
+            access.$snapshots.map { _ -> Void in }.eraseToAnyPublisher(),
+            sync.$state.map { _ -> Void in }.eraseToAnyPublisher(),
+            sync.$selections.map { _ -> Void in }.eraseToAnyPublisher(),
+            sync.$busy.map { _ -> Void in }.eraseToAnyPublisher(),
+            sync.$error.map { _ -> Void in }.eraseToAnyPublisher()
+        ]).receive(on: RunLoop.main).sink { [weak self] in self?.render() }.store(in: &subscriptions)
         render()
     }
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                self.feedback = try await self.preferences.playbackFeedbackSettings()
+                self.render()
+                if let account = self.summary?.account {
+                    self.moreButton.menu = self.buildMoreMenu(accounts: self.accounts, account: account, signedIn: account.phase == .signedIn)
+                }
+            } catch { self.setErrorMessage(MusicServiceError.sanitized(error).localizedDescription) }
+        }
+    }
 
+    private func addSwitch(_ title: String, control: SettingsSwitch, identifier: String,
+                           changed: @escaping (Bool) -> Void) {
+        let label = UILabel()
+        label.text = title
+        label.font = .preferredFont(forTextStyle: .body)
+        label.adjustsFontForContentSizeCategory = true
+        registerPrimaryLabel(label)
+        control.accessibilityLabel = title
+        control.accessibilityIdentifier = "music.accounts.detail." + identifier
+        control.changed = changed
+        registerThemeable(control)
+        let row = UIStackView(arrangedSubviews: [label, control])
+        row.alignment = .center
+        row.spacing = 12
+        row.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        syncContainer.addArrangedSubview(row)
+    }
+    private func button(_ title: String, id: String, style: SettingsActionButton.Style,
+                        action: @escaping @MainActor () -> Void) -> SettingsActionButton {
+        let button = SettingsActionButton(title: title, style: style, theme: theme, action: action)
+        button.accessibilityIdentifier = "music.accounts.detail." + id
+        registerThemeable(button)
+        addBodyView(button)
+        return button
+    }
+    override func requestDismiss() { actions.close() }
     override func dialogWillClose() {
         super.dialogWillClose()
         subscriptions.removeAll()
     }
-
-    override func requestDismiss() {
-        actions.close()
+    var summary: MusicAccountSettingsSummary? {
+        access.snapshots[platform].map { MusicAccountSettingsSummary(account: $0.status) }
     }
-
-    private func configureMoreButton() {
-        var config = UIButton.Configuration.plain()
-        config.image = UIImage(
-            systemName: "ellipsis.circle",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .regular)
-        )
-        config.contentInsets = .zero
-        moreButton.configuration = config
-        moreButton.showsMenuAsPrimaryAction = true
-        moreButton.accessibilityLabel = "更多"
-        moreButton.accessibilityIdentifier = "music.accounts.detail.more"
-        moreButton.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            moreButton.widthAnchor.constraint(equalToConstant: 44),
-            moreButton.heightAnchor.constraint(equalToConstant: 44),
-        ])
+    var canResetSync: Bool {
+        sync.state.phase == .blocked && (sync.state.hasUnresolvedFences || sync.state.issues.contains { $0.platform == platform })
     }
-
-    private func buildProfileSection() {
-        avatarContainer.layer.cornerRadius = 30
-        avatarContainer.clipsToBounds = true
-        avatarContainer.isAccessibilityElement = false
-        avatarContainer.translatesAutoresizingMaskIntoConstraints = false
-
-        avatarPlaceholder.image = UIImage(
-            systemName: "person.fill",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 22, weight: .regular)
-        )
-        avatarPlaceholder.contentMode = .center
-        avatarPlaceholder.translatesAutoresizingMaskIntoConstraints = false
-
-        avatarImageView.contentMode = .scaleAspectFill
-        avatarImageView.clipsToBounds = true
-        avatarImageView.translatesAutoresizingMaskIntoConstraints = false
-
-        avatarContainer.addSubview(avatarPlaceholder)
-        avatarContainer.addSubview(avatarImageView)
-        NSLayoutConstraint.activate([
-            avatarContainer.widthAnchor.constraint(equalToConstant: 60),
-            avatarContainer.heightAnchor.constraint(equalToConstant: 60),
-            avatarPlaceholder.centerXAnchor.constraint(equalTo: avatarContainer.centerXAnchor),
-            avatarPlaceholder.centerYAnchor.constraint(equalTo: avatarContainer.centerYAnchor),
-            avatarImageView.topAnchor.constraint(equalTo: avatarContainer.topAnchor),
-            avatarImageView.bottomAnchor.constraint(equalTo: avatarContainer.bottomAnchor),
-            avatarImageView.leadingAnchor.constraint(equalTo: avatarContainer.leadingAnchor),
-            avatarImageView.trailingAnchor.constraint(equalTo: avatarContainer.trailingAnchor),
-        ])
-
-        nameLabel.font = .preferredFont(forTextStyle: .title3)
-        nameLabel.adjustsFontForContentSizeCategory = true
-        nameLabel.numberOfLines = 2
-        registerPrimaryLabel(nameLabel)
-
-        validationBadge.font = .preferredFont(forTextStyle: .caption1)
-        validationBadge.adjustsFontForContentSizeCategory = true
-        validationBadge.textAlignment = .center
-        validationBadge.layer.cornerRadius = 10
-        validationBadge.clipsToBounds = true
-        validationBadge.setContentHuggingPriority(.required, for: .horizontal)
-        validationBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
-
-        let nameRow = UIStackView(arrangedSubviews: [nameLabel, validationBadge])
-        nameRow.axis = .horizontal
-        nameRow.alignment = .center
-        nameRow.spacing = 8
-
-        membershipLabel.font = .preferredFont(forTextStyle: .subheadline)
-        membershipLabel.adjustsFontForContentSizeCategory = true
-        membershipLabel.numberOfLines = 0
-
-        let infoStack = UIStackView(arrangedSubviews: [nameRow, membershipLabel])
-        infoStack.axis = .vertical
-        infoStack.alignment = .leading
-        infoStack.spacing = 4
-
-        profileRow.axis = .horizontal
-        profileRow.alignment = .center
-        profileRow.spacing = 14
-        profileRow.addArrangedSubview(avatarContainer)
-        profileRow.addArrangedSubview(infoStack)
-        addBodyView(profileRow)
-        addBodyView(profileDivider)
-    }
-
-    private func buildExpirySection() {
-        expiryTitleLabel.text = "会员有效期"
-        expiryTitleLabel.font = .preferredFont(forTextStyle: .subheadline)
-        expiryTitleLabel.adjustsFontForContentSizeCategory = true
-        registerMutedLabel(expiryTitleLabel)
-
-        expiryValueLabel.font = .monospacedDigitSystemFont(ofSize: UIFont.preferredFont(forTextStyle: .subheadline).pointSize, weight: .regular)
-        expiryValueLabel.adjustsFontForContentSizeCategory = true
-        expiryValueLabel.textAlignment = .right
-        registerPrimaryLabel(expiryValueLabel)
-
-        expiryRow.axis = .horizontal
-        expiryRow.alignment = .center
-        expiryRow.spacing = 8
-        expiryRow.addArrangedSubview(expiryTitleLabel)
-        expiryRow.addArrangedSubview(expiryValueLabel)
-        expiryRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
-        addBodyView(expiryRow)
-    }
-
-    private func buildSyncSection() {
-        syncContainer.axis = .vertical
-        syncContainer.spacing = 0
-
-        syncTitleLabel.text = "自动同步"
-        syncTitleLabel.font = .preferredFont(forTextStyle: .subheadline)
-        syncTitleLabel.adjustsFontForContentSizeCategory = true
-        registerMutedLabel(syncTitleLabel)
-
-        syncFavoritesLabel.text = "收藏歌曲"
-        syncFavoritesLabel.font = .preferredFont(forTextStyle: .body)
-        syncFavoritesLabel.adjustsFontForContentSizeCategory = true
-        registerPrimaryLabel(syncFavoritesLabel)
-        syncFavoritesSwitch.accessibilityLabel = "收藏歌曲"
-        syncFavoritesSwitch.accessibilityIdentifier = "music.accounts.detail.syncFavorites"
-        syncFavoritesSwitch.changed = { [weak self] enabled in
-            self?.actions.perform(.favorites(enabled))
-        }
-        registerThemeable(syncFavoritesSwitch)
-
-        let favoritesRow = UIStackView(arrangedSubviews: [syncFavoritesLabel, syncFavoritesSwitch])
-        favoritesRow.axis = .horizontal
-        favoritesRow.alignment = .center
-        favoritesRow.spacing = 12
-        favoritesRow.heightAnchor.constraint(greaterThanOrEqualToConstant: SettingsVisualMetrics.rowHeight).isActive = true
-
-        syncPlaylistsLabel.text = "歌单"
-        syncPlaylistsLabel.font = .preferredFont(forTextStyle: .body)
-        syncPlaylistsLabel.adjustsFontForContentSizeCategory = true
-        registerPrimaryLabel(syncPlaylistsLabel)
-        syncPlaylistsSwitch.accessibilityLabel = "歌单"
-        syncPlaylistsSwitch.accessibilityIdentifier = "music.accounts.detail.syncPlaylists"
-        syncPlaylistsSwitch.changed = { [weak self] enabled in
-            self?.actions.perform(.playlists(enabled))
-        }
-        registerThemeable(syncPlaylistsSwitch)
-
-        let playlistsRow = UIStackView(arrangedSubviews: [syncPlaylistsLabel, syncPlaylistsSwitch])
-        playlistsRow.axis = .horizontal
-        playlistsRow.alignment = .center
-        playlistsRow.spacing = 12
-        playlistsRow.heightAnchor.constraint(greaterThanOrEqualToConstant: SettingsVisualMetrics.rowHeight).isActive = true
-
-        syncConfirmButton = SettingsActionButton(title: "继续同步", style: .primary, theme: theme) { [weak self] in
-            self?.actions.confirmDestructiveSync()
-        }
-        syncConfirmButton.accessibilityIdentifier = "music.accounts.detail.confirmDestructiveSync"
-        syncConfirmButton.isHidden = true
-        registerThemeable(syncConfirmButton)
-
-        syncResetButton = SettingsActionButton(title: "重置同步状态", style: .destructive, theme: theme) { [weak self] in
-            self?.actions.resetSync()
-        }
-        syncResetButton.accessibilityIdentifier = "music.accounts.detail.resetSync"
-        syncResetButton.isHidden = true
-        registerThemeable(syncResetButton)
-
-        syncContainer.addArrangedSubview(syncTitleLabel)
-        syncContainer.setCustomSpacing(4, after: syncTitleLabel)
-        syncContainer.addArrangedSubview(favoritesRow)
-        syncContainer.addArrangedSubview(syncDivider)
-        syncContainer.addArrangedSubview(playlistsRow)
-        syncContainer.setCustomSpacing(8, after: playlistsRow)
-        syncContainer.addArrangedSubview(syncConfirmButton)
-        syncContainer.setCustomSpacing(8, after: syncConfirmButton)
-        syncContainer.addArrangedSubview(syncResetButton)
-        registerThemeable(syncDivider)
-        addBodyView(syncContainer)
-    }
-
-    private func buildActionButtons() {
-        refreshProfileButton = SettingsActionButton(title: "刷新资料", style: .primary, theme: theme) { [weak self] in
-            self?.actions.perform(.refreshProfile)
-        }
-        refreshProfileButton.accessibilityIdentifier = "music.accounts.detail.refreshProfile"
-        registerThemeable(refreshProfileButton)
-
-        logoutButton = SettingsActionButton(title: "退出登录", style: .destructive, theme: theme) { [weak self] in
-            self?.actions.logout()
-        }
-        logoutButton.accessibilityIdentifier = "music.accounts.detail.logout"
-        registerThemeable(logoutButton)
-
-        buttonsRow.axis = .horizontal
-        buttonsRow.distribution = .fillEqually
-        buttonsRow.spacing = 12
-        buttonsRow.addArrangedSubview(refreshProfileButton)
-        buttonsRow.addArrangedSubview(logoutButton)
-        addBodyView(buttonsRow)
-    }
-
-    private func bindState() {
-        var publishers: [AnyPublisher<Void, Never>] = [
-            state.$rows.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            state.$syncActionBusy.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            state.$pendingAccounts.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            state.errorChanges.map { _ -> Void in }.eraseToAnyPublisher(),
-        ]
-        if let sync = state.sync {
-            publishers.append(contentsOf: [
-                sync.$contentState.map(\.state).dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                sync.$contentState.map(\.selections).dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                sync.$activityState.map(\.busy).removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                sync.$activityState.map(\.isActive).removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-                sync.$selectionState.map(\.automaticRevision).removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            ])
-        }
-        if let feedback = state.feedback {
-            publishers.append(feedback.$value.dropFirst().map { _ -> Void in }.eraseToAnyPublisher())
-        }
-        Publishers.MergeMany(publishers)
-            .receive(on: RunLoop.main)
-            .sink { [weak self] in self?.render() }
-            .store(in: &subscriptions)
-    }
-
     override func applyTheme() {
         super.applyTheme()
-        guard isViewLoaded else { return }
-        let settings = theme.settings
-        moreButton.configuration?.baseForegroundColor = UIColor(settings.muted)
-        avatarContainer.backgroundColor = UIColor(settings.input)
-        avatarPlaceholder.tintColor = UIColor(settings.muted)
-        validationBadge.textColor = UIColor(settings.danger)
-        validationBadge.backgroundColor = UIColor(settings.danger).withAlphaComponent(0.1)
-        renderMembershipTone()
-    }
-
-    private func renderMembershipTone() {
-        guard let summary = state.rows.first(where: { $0.id == platform }) else { return }
-        let membership = summary.membership(at: Date())
-        switch membership.tone {
-        case .accent: membershipLabel.textColor = UIColor(theme.settings.accent)
-        case .muted: membershipLabel.textColor = UIColor(theme.settings.muted)
-        case .danger: membershipLabel.textColor = UIColor(theme.settings.danger)
+        moreButton.tintColor = UIColor(theme.settings.muted)
+        validationLabel.textColor = UIColor(theme.settings.danger)
+        avatar.backgroundColor = UIColor(theme.settings.input)
+        if let membership = summary?.membership(at: Date()) {
+            switch membership.tone {
+            case .accent: membershipLabel.textColor = UIColor(theme.settings.accent)
+            case .muted: membershipLabel.textColor = UIColor(theme.settings.muted)
+            case .danger: membershipLabel.textColor = UIColor(theme.settings.danger)
+            }
         }
     }
-
     private func render() {
-        guard isViewLoaded else { return }
-        setErrorMessage(state.error)
-
-        guard let summary = state.rows.first(where: { $0.id == platform }) else {
-            moreButton.isHidden = true
-            profileRow.isHidden = true
-            profileDivider.isHidden = true
-            expiryRow.isHidden = true
-            syncContainer.isHidden = true
-            buttonsRow.isHidden = true
-            return
-        }
-
-        profileRow.isHidden = false
-        profileDivider.isHidden = false
-        expiryRow.isHidden = false
-        buttonsRow.isHidden = false
-
+        guard isViewLoaded, let summary else { return }
+        setErrorMessage(accounts.error ?? sync.error)
         let account = summary.account
-        let now = Date()
-        let membership = summary.membership(at: now)
-        let signedIn = account.phase == .signedIn
-        let pending = state.pendingAccounts.contains(platform) || !state.isActive
-
-        loadAvatar(account.profile?.avatarURL)
-        nameLabel.text = summary.detail(at: now).name ?? platform.title
-        if account.phase == .requiresValidation {
-            validationBadge.text = "  \(account.phase.title)  "
-            validationBadge.isHidden = false
-        } else {
-            validationBadge.isHidden = true
-        }
+        let membership = summary.membership(at: Date())
+        nameLabel.text = summary.detail(at: Date()).name ?? platform.title
         membershipLabel.text = membership.title
-        renderMembershipTone()
-        expiryValueLabel.text = membership.expiry
-
-        if let sync = state.sync, sync.supportsAutomatic {
-            syncContainer.isHidden = false
-            let selection = sync.selection(platform)
-            let ready = signedIn && !pending && sync.automaticRevision != nil && !sync.busy
-            syncFavoritesSwitch.isOn = selection.favorites
-            syncFavoritesSwitch.isEnabled = ready
-            syncPlaylistsSwitch.isOn = selection.playlists
-            syncPlaylistsSwitch.isEnabled = ready
-            let showConfirm = state.needsDestructiveConfirmation(for: platform)
-            syncConfirmButton.isHidden = !showConfirm
-            syncConfirmButton.isEnabled = showConfirm && state.canSync && !pending
-            let showReset = state.canResetSync(for: platform)
-            syncResetButton.isHidden = !showReset
-            syncResetButton.isEnabled = state.canExecuteSyncReset(for: platform)
-        } else {
-            syncContainer.isHidden = true
-            syncConfirmButton.isHidden = true
-            syncResetButton.isHidden = true
+        expiryLabel.text = "会员有效期  " + membership.expiry
+        validationLabel.text = account.phase == .requiresValidation ? account.phase.title : nil
+        if view.window != nil, presentedViewController == nil { loadAvatar(account.profile?.avatarURL) }
+        let signedIn = account.phase == .signedIn
+        let ready = signedIn && !accounts.isBusy && !sync.busy && sync.automaticRevision != nil
+        let selection = sync.selection(platform)
+        syncFavoritesSwitch.isOn = selection.favorites
+        syncPlaylistsSwitch.isOn = selection.playlists
+        syncFavoritesSwitch.isEnabled = ready
+        syncPlaylistsSwitch.isEnabled = ready
+        syncConfirmButton.isHidden = !sync.needsDestructiveConfirmation
+        syncConfirmButton.isEnabled = sync.canSync
+        syncResetButton.isHidden = !canResetSync
+        syncResetButton.isEnabled = canResetSync && !sync.busy
+        refreshProfileButton.isEnabled = signedIn && !accounts.isBusy
+        logoutButton.isEnabled = !accounts.isBusy
+        let canRefresh = accounts.canRefreshSession(platform)
+        if displayedAccount != account || displayedSync != selection || displayedBusy != sync.busy ||
+            displayedCanRefresh != canRefresh || displayedCanSync != sync.canSync {
+            displayedAccount = account
+            displayedSync = selection
+            displayedBusy = sync.busy
+            displayedCanRefresh = canRefresh
+            displayedCanSync = sync.canSync
+            moreButton.menu = buildMoreMenu(accounts: accounts, account: account, signedIn: signedIn)
         }
-
-        refreshProfileButton.isEnabled = signedIn && !pending && (state.accounts?.supportsProfileRefresh == true)
-        logoutButton.isEnabled = !pending
-
-        if let accounts = state.accounts {
-            moreButton.isHidden = false
-            moreButton.isEnabled = !pending
-            let feedbackEnabled: Bool?
-            if let feedback = state.feedback,
-               account.platform == .netease || account.playbackFeedbackAvailable,
-               let setting = feedback.value?.platforms[account.platform] {
-                feedbackEnabled = setting.enabled
-            } else {
-                feedbackEnabled = nil
-            }
-            let signature = MoreMenuSignature(
-                platform: account.platform,
-                canRefreshSession: accounts.canRefreshSession(account.platform),
-                canSync: signedIn && state.canSync,
-                canResetSync: state.canExecuteSyncReset(for: account.platform),
-                feedbackEnabled: feedbackEnabled,
-                showsRecommendations: signedIn && account.platform != .netease
-            )
-            if displayedMoreMenu != signature {
-                displayedMoreMenu = signature
-                moreButton.menu = buildMoreMenu(accounts: accounts, account: account, signedIn: signedIn)
-            }
-        } else {
-            displayedMoreMenu = nil
-            moreButton.menu = nil
-            moreButton.isHidden = true
-        }
+        applyTheme()
     }
-
+    func updateFeedback(_ enabled: Bool) {
+        guard let feedback else { return }
+        let account = access.snapshots[platform]
+        let save: () -> Void = { [weak self] in
+            Task { [weak self] in
+                guard let self, self.access.snapshots[self.platform] == account else { return }
+                do {
+                    self.feedback = try await self.feedbackService.setPlaybackFeedback(platform: self.platform,
+                        enabled: enabled, expectedRevision: feedback.revision)
+                    if let account = self.summary?.account {
+                        self.moreButton.menu = self.buildMoreMenu(accounts: self.accounts, account: account, signedIn: account.phase == .signedIn)
+                    }
+                } catch { self.setErrorMessage(MusicServiceError.sanitized(error).localizedDescription) }
+            }
+        }
+        if platform == .kugou, enabled {
+            presentPageConfirmation(title: "允许通过HTTP发送酷狗听音记录？",
+                message: "HTTP传输会暴露记录、设备标识及CSCC会话信息，可能被窃取或伪造。",
+                confirmTitle: "允许", onConfirm: save)
+        } else { save() }
+    }
     private func buildMoreMenu(
         accounts: MusicAccountsViewModel,
         account: MusicAccountStatus,
@@ -453,24 +257,24 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
                 self?.actions.perform(.refreshSession)
             })
         }
-        if signedIn, state.canSync {
+        if signedIn, sync.canSync {
             primary.append(UIAction(title: "立即同步") { [weak self] _ in
                 self?.actions.perform(.synchronize)
             })
         }
-        if state.canExecuteSyncReset(for: account.platform) {
+        if canResetSync && !sync.busy {
             primary.append(UIAction(title: "重置同步状态", attributes: .destructive) { [weak self] _ in
                 self?.actions.resetSync()
             })
         }
-        if let feedback = state.feedback,
+        if let feedback,
            account.platform == .netease || account.playbackFeedbackAvailable,
-           let setting = feedback.value?.platforms[account.platform] {
+           let setting = feedback.platforms[account.platform] {
             primary.append(UIAction(
                 title: "播放上报",
                 state: setting.enabled ? .on : .off
             ) { [weak self] _ in
-                self?.actions.perform(.feedback(!setting.enabled))
+                self?.updateFeedback(!setting.enabled)
             })
         }
         if signedIn, account.platform != .netease {
@@ -490,17 +294,17 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
     private func loadAvatar(_ url: URL?) {
         guard url != currentAvatarURL else { return }
         currentAvatarURL = url
-        cancelDialogTask(key: "avatar")
-        avatarImageView.image = nil
+        avatar.image = nil
         guard let url else { return }
         let images = artworkImages
-        runDialogTask(key: "avatar") { [weak self] in
-            guard let result = try? await images.read(url), !Task.isCancelled else { return }
-            guard let self, self.currentAvatarURL == url else { return }
-            self.avatarImageView.image = result.0
+        runDialogTask { [weak self] in
+            do {
+                let result = try await images.read(url)
+                guard let self, self.currentAvatarURL == url else { return }
+                self.avatar.image = result.0
+            } catch { self?.setErrorMessage(MusicServiceError.sanitized(error).localizedDescription) }
         }
     }
-
     // MARK: - DebugDialogControllable
 
     override func debugDialogActions() -> [DebugDialogActionDescriptor] {

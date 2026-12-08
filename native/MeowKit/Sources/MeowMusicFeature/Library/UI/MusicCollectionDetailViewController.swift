@@ -19,7 +19,7 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
     }
 
     struct Row: Equatable {
-        let track: MusicRemoteTrack
+        let track: MusicSong
         let filteredIndex: Int
         let originalIndex: Int?
     }
@@ -29,9 +29,8 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
         let row: Row
     }
 
-    let model: MusicViewModel
+    let model: MusicFeature
     let content: Content
-    let favorites: MusicMiniPlayerFavorites?
     let table = UITableView(frame: .zero, style: .plain)
     lazy var detailHeader = MusicCollectionDetailHeaderView(themeProvider: themeProvider)
     let statusFooter = MusicCollectionStatusFooterView()
@@ -49,20 +48,19 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
         remotePage?.request.dailyBranch == .style ? "风格推荐" : "每日推荐"
     }
     var automaticPaginationHeld = false
-    var cachedLocalTracks: [MusicRemoteTrack]?
-    var cachedLocalQuery = ""
-    var localOriginalIndices: [MusicReference: Int] = [:]
     struct RowActionsIdentity: Equatable {
         let page: RowActionsKey?
         let collections: [MusicCollection]
     }
-    var rowActionsRevision: RowActionsIdentity { .init(page: renderedRowActions, collections: model.collections) }
-    var renderedRowActions: RowActionsKey?
+    var rowActionsRevision: RowActionsIdentity {
+        .init(page: .init(collection: localPage?.collection, remoteRequest: remotePage?.request,
+            filter: localPage?.searchQuery ?? remoteFilter, canEdit: localPage?.canEdit == true),
+            collections: model.library.collections)
+    }
     struct RowActionsKey: Equatable {
-        let presentation: UUID?
+        let collection: MusicCollection?
         var remoteRequest: MusicPublicBrowseRequest? = nil
-        let filter: UUID?
-        let remoteFilter: String
+        let filter: String
         let canEdit: Bool
     }
 
@@ -76,62 +74,36 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
         return page
     }
 
-    public convenience init(
-        model: MusicViewModel,
-        collectionID: String,
-        appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding,
-        router: any MusicUIRouting
-    ) {
-        let page = MusicCollectionViewModel(model: model, collectionID: collectionID)
-        self.init(model: model, content: .local(page), appearance: appearance, themeProvider: themeProvider, router: router)
+    public convenience init(model: MusicFeature, collectionID: String,
+                            appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding,
+                            router: any MusicUIRouting) {
+        let page = MusicCollectionViewModel(library: model.library, queue: model.queue, playback: model.playback,
+            songs: model.services.songs, collectionID: collectionID)
+        self.init(model: model, page: page, appearance: appearance, themeProvider: themeProvider, router: router)
     }
-
-    convenience init(
-        model: MusicViewModel,
-        page: MusicCollectionViewModel,
-        appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding,
-        router: any MusicUIRouting
-    ) {
-        self.init(model: model, content: .local(page), appearance: appearance, themeProvider: themeProvider, router: router)
+    convenience init(model: MusicFeature, page: MusicCollectionViewModel,
+                     appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding,
+                     router: any MusicUIRouting) {
+        self.init(model: model, content: .local(page), appearance: appearance, themeProvider: themeProvider)
     }
-
-    public convenience init(
-        model: MusicViewModel,
-        collection: MusicPublicBrowseCollection,
-        service: MusicHomeCatalogService, queueService: MusicQueueService,
-        appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding,
-        router: any MusicUIRouting
-    ) {
-        let page = MusicPublicBrowseViewModel(service: service, queueService: queueService, request: .detail(collection), owner: model)
-        self.init(model: model, content: .remote(collection, page), appearance: appearance, themeProvider: themeProvider, router: router)
+    public convenience init(model: MusicFeature, collection: MusicPublicBrowseCollection,
+                            appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding,
+                            router: any MusicUIRouting) {
+        let page = MusicPublicBrowseViewModel(catalog: model.services.catalog, songs: model.services.songs,
+            accounts: model.accounts, preferences: model.services.preferences, request: .detail(collection))
+        self.init(model: model, content: .remote(collection, page), appearance: appearance, themeProvider: themeProvider)
     }
-
-    public convenience init(
-        model: MusicViewModel,
-        recommendation request: MusicPublicBrowseRequest,
-        service: MusicHomeCatalogService, queueService: MusicQueueService,
-        appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding,
-        router: any MusicUIRouting
-    ) {
-        precondition(request.dailyPlatform != nil)
-        let page = MusicPublicBrowseViewModel(service: service, queueService: queueService, request: request, owner: model)
-        self.init(model: model, content: .remote(nil, page), appearance: appearance, themeProvider: themeProvider, router: router)
+    public convenience init(model: MusicFeature, recommendation request: MusicPublicBrowseRequest,
+                            appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding,
+                            router: any MusicUIRouting) {
+        let page = MusicPublicBrowseViewModel(catalog: model.services.catalog, songs: model.services.songs,
+            accounts: model.accounts, preferences: model.services.preferences, request: request)
+        self.init(model: model, content: .remote(nil, page), appearance: appearance, themeProvider: themeProvider)
     }
-
-    private init(
-        model: MusicViewModel,
-        content: Content,
-        appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding,
-        router: any MusicUIRouting
-    ) {
+    private init(model: MusicFeature, content: Content,
+                 appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding) {
         self.model = model
         self.content = content
-        if case .remote = content {
-            favorites = model.favorites
-        } else {
-            favorites = nil
-        }
-        _ = router
         super.init(appearance: appearance, themeProvider: themeProvider)
     }
 
@@ -147,21 +119,15 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
         table.rowHeight = 72
         table.estimatedRowHeight = 72
         table.keyboardDismissMode = .onDrag
-        table.register(MusicCollectionTrackCell.self,
-                       forCellReuseIdentifier: MusicCollectionTrackCell.reuseIdentifier)
+        table.register(MusicCollectionTrackCell.self, forCellReuseIdentifier: MusicCollectionTrackCell.reuseIdentifier)
         dataSource = UITableViewDiffableDataSource(tableView: table) { [weak self] view, path, id in
             guard let self, let row = self.projection[id]?.row else { return nil }
-            let cell = view.dequeueReusableCell(
-                withIdentifier: MusicCollectionTrackCell.reuseIdentifier,
-                for: path
-            ) as! MusicCollectionTrackCell
+            let cell = view.dequeueReusableCell(withIdentifier: MusicCollectionTrackCell.reuseIdentifier, for: path) as! MusicCollectionTrackCell
             self.configure(cell, row: row)
             return cell
         }
         table.refreshControl = UIRefreshControl()
-        table.refreshControl?.addAction(UIAction { [weak self] _ in
-            self?.refresh()
-        }, for: .valueChanged)
+        table.refreshControl?.addAction(UIAction { [weak self] _ in self?.refresh() }, for: .valueChanged)
         view.addSubview(table)
         table.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
@@ -185,9 +151,7 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
         detailHeader.onSave = { [weak self] in self?.saveRemoteCollection() }
         detailHeader.onEdit = { [weak self] in self?.openEditor() }
         detailHeader.onRename = { [weak self] in self?.rename() }
-        detailHeader.onSearchChange = { [weak self] query in
-            self?.updateSearch(query)
-        }
+        detailHeader.onSearchChange = { [weak self] in self?.updateSearch($0) }
         detailHeader.onSearchVisibilityChange = { [weak self] in
             guard let self else { return }
             self.searchButton?.accessibilityLabel = self.detailHeader.isSearchVisible
@@ -202,56 +166,47 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
         statusFooter.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: 0.01)
         table.tableFooterView = statusFooter
 
-        let search = PageHeaderButton(
-            image: PageIcon.image(.search), accessibilityLabel: "歌单内搜索"
-        ) { [weak self] in self?.toggleSearch() }
-        search.accessibilityIdentifier = "music.collection.search"
-        searchButton = search
-        let delete = PageHeaderButton(
-            image: PageIcon.image(.remove), accessibilityLabel: "删除歌单"
-        ) { [weak self] in self?.requestCollectionRemoval() }
-        delete.accessibilityIdentifier = "music.collection.delete"
-        deleteButton = delete
-        let refresh = PageHeaderButton(
-            image: UIImage(systemName: "arrow.clockwise") ?? PageIcon.image(.playing),
-            accessibilityLabel: "刷新歌单"
-        ) { [weak self] in self?.refreshFromNavigation() }
-        refresh.accessibilityIdentifier = "music.collection.refresh"
-        refreshButton = refresh
+        searchButton = headerButton(.search, title: "歌单内搜索", id: "search") { [weak self] in self?.toggleSearch() }
+        deleteButton = headerButton(.remove, title: "删除歌单", id: "delete") { [weak self] in self?.removeCollection() }
+        refreshButton = PageHeaderButton(image: UIImage(systemName: "arrow.clockwise")!, accessibilityLabel: "刷新歌单") { [weak self] in self?.refresh() }
+        refreshButton?.accessibilityIdentifier = "music.collection.refresh"
 
         switch content {
         case .local(let page):
-            observeDistinct(page.$contentState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
-            observeDistinct(page.$selectionState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
-            observeDistinct(page.$activityState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderState() }
-            observeDistinct(page.$feedbackState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderState() }
-            observeDistinct(page.$selectionState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderState() }
-
+            observeDistinct(page.$tracks.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+            observeDistinct(page.$searchQuery.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+            observeDistinct(page.$collection.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderState() }
+            observeDistinct(page.$isLoading.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderState() }
+            observeDistinct(page.$isActing.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderState() }
+            observeDistinct(page.$error.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderState() }
         case .remote(_, let page):
-            observeDistinct(page.$contentState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
-            observeDistinct(page.$activityState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderState() }
-            observeDistinct(page.$selectionState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderState() }
-            observeDistinct(page.$feedbackState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderState() }
-
-            if let favorites {
-                observeDistinct(favorites.$references.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisibleCells(force: true) }
-                observeDistinct(favorites.$loaded.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisibleCells(force: true) }
-                observeDistinct(favorites.$loading.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisibleCells(force: true) }
-                observeDistinct(favorites.$busy.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisibleCells(force: true) }
-                observeDistinct(favorites.$error.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
-                    self?.showFavoriteError()
-                }
-            }
+            observeDistinct(page.$sections.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+            observeDistinct(page.$isLoading.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderState() }
+            observeDistinct(page.$isActing.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderState() }
+            observeDistinct(page.$error.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderState() }
+            observeDistinct(page.$actionError.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.showRemoteActionError() }
         }
-        observeDistinct(model.playbackState.$transport.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
+        observeDistinct(model.library.$favoriteSongIDs.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.updateVisibleCells(force: true) }
+        observeDistinct(model.queue.$queueState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
             self?.updateVisibleCells()
             self?.renderHeader()
         }
-        observeDistinct(model.libraryState.$collections.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
+        observeDistinct(model.playback.$phase.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
+            self?.updateVisibleCells()
+            self?.renderHeader()
+        }
+        observeDistinct(model.library.$collections.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
             self?.renderNavigationActions()
             self?.updateVisibleCells(force: true)
         }
         render()
+    }
+
+    private func headerButton(_ icon: PageIcon.Kind, title: String, id: String,
+                              action: @escaping @MainActor () -> Void) -> PageHeaderButton {
+        let button = PageHeaderButton(image: PageIcon.image(icon), accessibilityLabel: title, action: action)
+        button.accessibilityIdentifier = "music.collection." + id
+        return button
     }
 
     public override func viewDidLayoutSubviews() {
@@ -273,14 +228,12 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
     public override func pageDidBecomeVisible() {
         if remotePage != nil { automaticPaginationHeld = false }
         remotePage?.setDisplayVisible(true)
+        localPage?.setDisplayVisible(true)
         if let page = remotePage, page.needsDateRefresh {
             runPageTask { await page.refreshForDateIfNeeded() }
         }
         renderState()
 
-        for case let cell as MusicCollectionTrackCell in table.visibleCells {
-
-        }
         model.artworkImages.retryFailedVisible()
     }
 
@@ -288,25 +241,14 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
         table.refreshControl?.endRefreshing()
         statusFooter.setDisplayVisible(false)
         remotePage?.setDisplayVisible(false)
+        localPage?.setDisplayVisible(false)
         if remotePage != nil { automaticPaginationHeld = true }
 
-        for case let cell as MusicCollectionTrackCell in table.visibleCells {
-
-        }
-    }
-
-    public override func pageDidFinishAppearing() {
-        if case .local(let page) = content, page.isMissing {
-            renderState()
-        }
     }
 
     public override func pageDidBecomeInactive() {
         statusFooter.setDisplayVisible(false)
 
-        for case let cell as MusicCollectionTrackCell in table.visibleCells {
-
-        }
         if let editor = activeEditor,
            navigationController?.viewControllers.contains(where: { $0 === editor }) == true {
             return
@@ -326,17 +268,11 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
         detailHeader.applyTheme(theme)
         statusFooter.applyTheme(theme)
         table.refreshControl?.tintColor = UIColor(theme.accent)
-        (table.backgroundView as? UILabel)?.textColor = UIColor(theme.muted)
         updateVisibleCells(force: true)
     }
 
     func activateRemotePage() {
         guard isPageActive, let page = remotePage else { return }
-        if model.isClosed {
-            page.close()
-            render()
-            return
-        }
         page.appear()
         page.setDisplayVisible(isPageVisible)
         if !page.loaded, !page.isLoading, page.error == nil {
@@ -350,38 +286,19 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
         let next: [(id: RowID, row: Row)]
         switch content {
         case .local(let page):
-            let tracksChanged = cachedLocalTracks != page.tracks
-            if !tracksChanged, cachedLocalQuery.utf8.elementsEqual(page.searchQuery.utf8) {
-                renderState()
-                return
+            let indices = Dictionary(page.tracks.enumerated().map { ($0.element.ref, $0.offset) },
+                uniquingKeysWith: { first, _ in first })
+            next = page.filteredTracks.enumerated().map { index, track in
+                (.local(track.ref), Row(track: track, filteredIndex: index, originalIndex: indices[track.ref]))
             }
-            if tracksChanged {
-                localOriginalIndices = Dictionary(
-                    page.tracks.enumerated().map { ($0.element.ref, $0.offset) },
-                    uniquingKeysWith: { first, _ in first }
-                )
-                cachedLocalTracks = page.tracks
-            }
-            next = MusicCollectionViewModel.filter(page.tracks, query: page.searchQuery)
-                .enumerated().map { filteredIndex, track in
-                    (
-                        .local(track.ref),
-                        Row(
-                            track: track,
-                            filteredIndex: filteredIndex,
-                            originalIndex: localOriginalIndices[track.ref]
-                        )
-                    )
-                }
-            cachedLocalQuery = page.searchQuery
         case .remote(_, let page):
             next = page.sections.flatMap { section in
-                section.items.compactMap { item -> (RowID, MusicRemoteTrack)? in
+                section.items.compactMap { item -> (RowID, MusicSong)? in
                     guard case .track(let track) = item.content else { return nil }
                     return (.remote(section: section.id, item: item.id), track)
                 }
             }.filter {
-                remoteFilter.isEmpty || MusicRemoteCollectionFilter.matches($0.1, query: remoteFilter)
+                remoteFilter.isEmpty || !MusicCollectionViewModel.filter([$0.1], query: remoteFilter).isEmpty
             }.enumerated().map { filteredIndex, value in
                 (
                     value.0,
@@ -395,7 +312,6 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
 
     func renderState() {
         guard isViewLoaded else { return }
-        updateRowActionsRevision()
         updateVisibleCells(force: true)
         renderHeader()
         renderNavigationActions()
@@ -408,162 +324,97 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
     }
 
     func renderLocalState(_ page: MusicCollectionViewModel) {
-        if page.collection == nil, detailHeader.isSearchVisible {
-            detailHeader.setSearchVisible(false)
+        if page.collection == nil { detailHeader.setSearchVisible(false) }
+        if page.isMissing, canPresentPageAlert, navigationController?.topViewController === self {
+            navigationController?.popViewController(animated: true)
         }
-        if page.isMissing {
-            configureFooter()
-            table.backgroundView = nil
-            if canPresentPageAlert, navigationController?.topViewController === self {
-                navigationController?.popViewController(animated: true)
-            }
-            return
-        }
-        if page.isLoading, orderedRows.isEmpty {
-            table.backgroundView = nil
-            configureFooter(loading: true)
-        } else if page.collection != nil, orderedRows.isEmpty {
-            table.backgroundView = nil
-            configureFooter(text: page.searchQuery.isEmpty ? "暂无歌曲" : "无匹配歌曲")
-        } else {
-            table.backgroundView = nil
-            configureFooter()
-        }
-        if let actionError = page.actionError, !actionError.isEmpty {
-            enqueueError(actionError, acknowledged: { [weak page] in page?.clearActionError() })
-        }
-        guard let error = page.error else {
-            clearErrorSource("read")
-            return
-        }
-        let presentation = page.presentationID
-        syncErrorSource("read", message: error.localizedDescription, retry: { [weak page] in
-            guard let page, page.presentationID == presentation else { return }
-            page.reload(preservingContent: true)
+        let empty = page.collection != nil && orderedRows.isEmpty
+        configureFooter(text: empty && !page.isLoading ? (page.searchQuery.isEmpty ? "暂无歌曲" : "无匹配歌曲") : nil,
+            loading: page.isLoading && orderedRows.isEmpty)
+        syncErrorSource("read", message: page.error?.localizedDescription, retry: { [weak page] in
+            page?.reload()
         })
     }
 
     func renderRemoteState(_ page: MusicPublicBrowseViewModel) {
-        var text: String?
-        var previousTitle: String?
-        var nextTitle: String?
-        if !remoteFilter.isEmpty {
-            if orderedRows.isEmpty, page.loaded { text = "无匹配歌曲" }
-        } else if page.isLoading {
-            // Spinner is rendered by statusFooter via `loading: page.isLoading`.
-        } else if page.error != nil {
-            // Read errors and retry action are presented via unified notice banner (`showRemoteReadErrorIfNeeded`).
-        } else if page.usesPageNavigation {
-            previousTitle = page.canPrevious ? "上一页" : nil
-            nextTitle = page.nextCursor == nil ? nil : "下一页"
-        } else if page.requiresExplicitNext, page.nextCursor != nil {
-            nextTitle = "继续加载"
-        } else if orderedRows.isEmpty, page.loaded {
-            text = "暂无歌曲"
-        }
-        configureFooter(text: text, previousTitle: previousTitle, nextTitle: nextTitle,
-                        loading: page.isLoading && remoteFilter.isEmpty)
-        table.backgroundView = nil
+        let ready = !page.isLoading && page.error == nil
+        let unfiltered = remoteFilter.isEmpty
+        let empty = orderedRows.isEmpty && page.loaded && ready
+        let previous = unfiltered && ready && page.usesPageNavigation && page.canPrevious ? "上一页" : nil
+        let next: String? = unfiltered && ready && page.nextCursor != nil
+            ? (page.usesPageNavigation ? "下一页" : page.requiresExplicitNext ? "继续加载" : nil) : nil
+        configureFooter(text: empty ? (unfiltered ? "暂无歌曲" : "无匹配歌曲") : nil,
+            previousTitle: previous, nextTitle: next, loading: page.isLoading && unfiltered)
         showRemoteActionError()
         showRemoteReadErrorIfNeeded()
-        // State notifications may arrive before the rows render. Only continue
-        // an actually empty source page, not a pending table snapshot.
-        if page.tracks.isEmpty, page.loaded, !page.requiresExplicitNext {
-            loadAutomaticRemoteNextPage()
-        }
+        if page.tracks.isEmpty, page.loaded, !page.requiresExplicitNext { loadAutomaticRemoteNextPage() }
     }
 
     func renderHeader() {
         guard isViewLoaded else { return }
+        let detail: MusicCollectionDetailContent?
+        let search: String
+        let playTitle: String
+        let playing: Bool
+        let canPlay: Bool
+        let canSave: Bool
+        let canEdit: Bool
+        let canRename: Bool
+        let showsEdit: Bool
+        let count: Int
         switch content {
         case .local(let page):
-            let collection = page.collection
-            let showsEdit = collection.map {
-                ["playlist", "favorites"].contains($0.kind)
-            } ?? false
-            let detail = collection.map {
-                MusicCollectionDetailContent(
-                    title: $0.title,
-                    owner: "我的歌单",
-                    count: $0.count > 0 ? $0.count : page.tracks.count,
-                    artwork: $0.artwork ?? page.tracks.first?.artwork
-                )
+            detail = page.collection.map {
+                .init(title: $0.title, owner: "我的歌单", count: $0.count > 0 ? $0.count : page.tracks.count,
+                    artwork: $0.artwork ?? page.tracks.first?.coverURL)
             }
-            detailHeader.configure(
-                content: detail,
-                filteredCount: orderedRows.count,
-                searchQuery: page.searchQuery,
-                playTitle: page.playAllTitle,
-                isPlaying: page.isPlayingCollection,
-                canPlay: page.canAct && !orderedRows.isEmpty,
-                showsSave: false,
-                canSave: false,
-                showsEdit: showsEdit,
-                canEdit: page.canEdit,
-                showsRename: collection?.kind == "playlist",
-                canRename: page.canRename,
-                theme: theme,
-                images: model.artworkImages
-            )
+            search = page.searchQuery
+            playTitle = page.playAllTitle
+            playing = page.isPlayingCollection
+            canPlay = page.canAct && !orderedRows.isEmpty
+            canSave = false
+            canEdit = page.canEdit
+            canRename = page.canRename
+            showsEdit = page.collection.map { ["playlist", "favorites"].contains($0.kind) } ?? false
+            count = orderedRows.count
         case .remote(let requested, let page):
             let collection = page.collection ?? requested
             let total = page.total ?? collection?.count ?? page.tracks.count
-            let owner = collection.map { $0.creator.isEmpty ? $0.platform.title : $0.creator } ?? ""
+            detail = .init(title: collection?.title ?? recommendationTitle,
+                owner: collection.map { $0.creator.isEmpty ? $0.platform.title : $0.creator } ?? "",
+                count: total, artwork: collection?.artwork ?? page.tracks.first?.coverURL)
+            search = remoteFilter
             let current = isCurrentRemoteCollection(page)
-            let playing = current && (model.phase == .playing || model.phase == .buffering)
-            detailHeader.configure(
-                content: MusicCollectionDetailContent(
-                    title: collection?.title ?? recommendationTitle,
-                    owner: owner,
-                    count: total,
-                    artwork: collection?.artwork ?? page.tracks.first?.artwork
-                ),
-                filteredCount: remoteFilter.isEmpty ? total : orderedRows.count,
-                searchQuery: remoteFilter,
-                playTitle: playing ? "暂停播放" : current ? "继续播放" : "播放全部",
-                isPlaying: playing,
-                canPlay: canActRemotely(page) && !orderedRows.isEmpty,
-                showsSave: page.canSaveCollection,
-                canSave: canActRemotely(page) && page.canSaveCollection,
-                showsEdit: true,
-                canEdit: canActRemotely(page) && !page.tracks.isEmpty,
-                showsRename: false,
-                canRename: false,
-                theme: theme,
-                images: model.artworkImages,
-                recommendation: isRecommendation
-            )
-            let selectedStyle = page.dailyStyle?.tags.map(\.name).joined(separator: " · ") ?? ""
-            let styleTitle: String? = page.request.dailyBranch == .style
-                ? (selectedStyle.isEmpty ? "选择推荐风格" : selectedStyle) : nil
-            detailHeader.configureStyle(title: styleTitle,
-                enabled: canActRemotely(page) && page.remoteSource?.dailyStyle != nil)
+            playing = current && (model.playback.phase == .playing || model.playback.phase == .buffering)
+            playTitle = playing ? "暂停播放" : current ? "继续播放" : "播放全部"
+            canPlay = canActRemotely(page) && !orderedRows.isEmpty
+            canSave = canActRemotely(page) && page.canSaveCollection
+            canEdit = canActRemotely(page) && !page.tracks.isEmpty
+            canRename = false
+            showsEdit = true
+            count = remoteFilter.isEmpty ? total : orderedRows.count
+            let style = page.dailyStyle?.tags.map(\.name).joined(separator: " · ") ?? ""
+            detailHeader.configureStyle(title: page.request.dailyBranch == .style ? (style.isEmpty ? "选择推荐风格" : style) : nil,
+                enabled: canActRemotely(page) && page.dailyStyle != nil)
             dailyBranches.selectedSegmentIndex = page.request.dailyBranch == .style ? 1 : 0
-            dailyBranches.isEnabled = !page.isActing && !model.isClosed
+            dailyBranches.isEnabled = !page.isActing
         }
+        detailHeader.configure(content: detail, filteredCount: count, searchQuery: search,
+            playTitle: playTitle, isPlaying: playing, canPlay: canPlay, showsSave: remotePage?.canSaveCollection == true,
+            canSave: canSave, showsEdit: showsEdit, canEdit: canEdit,
+            showsRename: localPage?.collection?.kind == "playlist", canRename: canRename,
+            theme: theme, images: model.artworkImages, recommendation: isRecommendation)
         updateHeaderFrame()
     }
 
     func renderNavigationActions() {
         guard isViewLoaded else { return }
-        switch content {
-        case .local(let page):
-            let hasCollection = page.collection != nil
-            searchButton?.isEnabled = hasCollection
-            refreshButton?.isEnabled = !page.isLoading && !page.isActing && !page.isMissing
-            if page.collection?.kind == "playlist" {
-                deleteButton?.isEnabled = page.canRename
-                pageHeader.setTrailing([searchButton, deleteButton, refreshButton].compactMap { $0 })
-            } else {
-                pageHeader.setTrailing([searchButton, refreshButton].compactMap { $0 })
-            }
-        case .remote:
-            searchButton?.isEnabled = true
-            if let page = remotePage {
-                refreshButton?.isEnabled = !page.isLoading && !page.isActing && !model.isClosed
-            }
-            pageHeader.setTrailing([searchButton, refreshButton].compactMap { $0 })
-        }
+        searchButton?.isEnabled = localPage == nil || localPage?.collection != nil
+        refreshButton?.isEnabled = !(localPage?.isLoading ?? remotePage?.isLoading ?? false) &&
+            !(localPage?.isActing ?? remotePage?.isActing ?? false) && localPage?.isMissing != true
+        deleteButton?.isEnabled = localPage?.canRename == true
+        pageHeader.setTrailing([searchButton, localPage?.collection?.kind == "playlist" ? deleteButton : nil,
+            refreshButton].compactMap { $0 })
     }
 
     func updateVisibleCells(force: Bool = false) {
@@ -571,33 +422,11 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
         for path in table.indexPathsForVisibleRows ?? [] {
             guard let id = dataSource.itemIdentifier(for: path), let row = projection[id]?.row,
                   let cell = table.cellForRow(at: path) as? MusicCollectionTrackCell else { continue }
-            let active: Bool
-            switch content {
-            case .local:
-                active = model.current?.track.songId.utf8.elementsEqual(row.track.songId.utf8) == true
-            case .remote:
-                active = model.current.map {
-                    MusicMiniPlayerFavorites.sameSong($0.track, row.track)
-                } == true
-            }
+            let active = model.queue.current?.songID == row.track.songID
             if force || cell.representedActive != active {
                 configure(cell, row: row)
             }
         }
-    }
-
-    func updateRowActionsRevision() {
-        let key: RowActionsKey
-        switch content {
-        case .local(let page):
-            key = .init(presentation: page.presentationID, filter: page.filterID,
-                        remoteFilter: "", canEdit: page.canEdit)
-        case .remote(_, let page):
-            key = .init(presentation: nil, remoteRequest: page.actionPageID, filter: nil,
-                        remoteFilter: remoteFilter, canEdit: false)
-        }
-        guard key != renderedRowActions else { return }
-        renderedRowActions = key
     }
 
     func updateHeaderFrame() {
@@ -630,10 +459,7 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
         // The table starts below the app-owned header. Its own coordinate
         // space is zero at the header's bottom edge.
         let pin = table.frame.minY
-        let heroBottom = table.convert(
-            CGPoint(x: 0, y: detailHeader.frame.minY + heroHeight),
-            to: view
-        ).y
+        let heroBottom = table.convert(CGPoint(x: 0, y: detailHeader.frame.minY + heroHeight), to: view).y
         let frame = CGRect(x: 0, y: max(pin, heroBottom),
                            width: view.bounds.width, height: bar.preferredHeight)
         if bar.frame != frame {
@@ -655,14 +481,8 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
         nextTitle: String? = nil,
         loading: Bool = false
     ) {
-        statusFooter.configure(
-            text: text,
-            previousTitle: previousTitle,
-            nextTitle: nextTitle,
-            loading: loading,
-            visible: isPageVisible,
-            theme: theme
-        )
+        statusFooter.configure(text: text, previousTitle: previousTitle, nextTitle: nextTitle,
+            loading: loading, visible: isPageVisible, theme: theme)
         updateFooterFrame()
     }
 
@@ -681,6 +501,77 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
 
     func row(at path: IndexPath) -> Row? {
         dataSource.itemIdentifier(for: path).flatMap { projection[$0]?.row }
+    }
+
+    func applyRows(_ next: [(id: RowID, row: Row)]) {
+        let projected = next.map { ProjectedRow(id: $0.id, row: $0.row) }
+        let update = projection.update(section: 0, items: projected, id: { $0.id })
+        dataSource.applyIfNeeded(update, animatingDifferences: false)
+    }
+
+    func configure(_ cell: MusicCollectionTrackCell, row: Row) {
+        let track = row.track
+        let enabled = localPage?.canAct ?? remotePage.map(canActRemotely) ?? false
+        cell.configure(track: track, active: model.queue.current?.songID == track.songID,
+            isFavorite: model.library.isFavorite(track),
+            favoriteEnabled: enabled && !model.library.isChangingLibrary, actionsEnabled: enabled,
+            theme: theme, images: model.artworkImages, actionRevision: rowActionsRevision,
+            menu: trackMenu(row), row: row,
+            onPlay: { [weak self] in self?.play(row) },
+            onFavorite: { [weak self] in self?.performTrack(row) { [weak self] in try await self?.model.library.toggleFavorite(track) } },
+            onAppend: { [weak self] in self?.performTrack(row) { [weak self] in try await self?.model.queue.append([track]) } })
+    }
+
+    public func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        guard let row = row(at: indexPath) else { return }
+        play(row)
+    }
+
+    public func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt path: IndexPath) -> UISwipeActionsConfiguration? {
+        guard let page = localPage, let row = row(at: path) else { return nil }
+        let favorite = UIContextualAction(style: .normal, title: page.isFavorite(row.track) ? "取消收藏" : "收藏") {
+            [weak page] _, _, finish in
+            finish(page?.toggleFavorite(row.track) != nil)
+        }
+        favorite.backgroundColor = UIColor(theme.accent)
+        var actions = [favorite]
+        if page.canEdit, let index = row.originalIndex {
+            actions.append(UIContextualAction(style: .destructive, title: "移除") { [weak self] _, _, finish in
+                self?.confirmLocalRemoval(track: row.track, index: index, page: page)
+                finish(true)
+            })
+        }
+        return UISwipeActionsConfiguration(actions: actions)
+    }
+
+    public func tableView(
+        _ tableView: UITableView,
+        contextMenuConfigurationForRowAt indexPath: IndexPath,
+        point: CGPoint
+    ) -> UIContextMenuConfiguration? {
+        guard let row = row(at: indexPath) else { return nil }
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+            self?.trackMenu(row)
+        }
+    }
+
+    public func tableView(
+        _ tableView: UITableView,
+        willDisplay cell: UITableViewCell,
+        forRowAt indexPath: IndexPath
+    ) {
+        guard remotePage != nil, remoteFilter.isEmpty,
+              indexPath.row >= max(0, orderedRows.count - 3) else { return }
+        loadAutomaticRemoteNextPage()
+    }
+
+    public func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        if remotePage != nil { automaticPaginationHeld = false }
+    }
+
+    public func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        updateScrollChrome()
     }
 
 }

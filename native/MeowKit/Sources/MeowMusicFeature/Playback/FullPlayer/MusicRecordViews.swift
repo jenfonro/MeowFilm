@@ -3,7 +3,6 @@
 // Theme-colored default cover follows static/utils.js and app-colors.css.
 #if os(iOS)
 import MeowContracts
-import MeowMusicNativeService
 import MeowMusicPlatform
 import UIKit
 import MeowUI

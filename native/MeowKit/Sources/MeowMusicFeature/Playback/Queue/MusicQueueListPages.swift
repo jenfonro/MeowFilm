@@ -1,6 +1,5 @@
 #if os(iOS)
 import MeowContracts
-import MeowMusicNativeService
 import MeowMusicPlatform
 import UIKit
 import MeowUI
@@ -132,10 +131,10 @@ final class MusicQueueCurrentPage: UIViewController, UITableViewDelegate {
 
     private func configure(_ cell: UITableViewCell, candidate: MusicSimilarModeCandidate, index: Int) {
         guard let cell = cell as? MusicQueueSongCell else { return }
-        cell.row.configure(title: candidate.song.title, artist: candidate.song.artist, index: index,
+        cell.row.configure(title: candidate.song.title, artist: candidate.song.artistText, index: index,
                            active: false, favorite: nil, removable: false, reorderable: false, theme: theme)
         cell.accessibilityIdentifier = "music.queue.recommendation." + candidate.id
-        cell.accessibilityLabel = [candidate.song.title, candidate.song.artist].filter { !$0.isEmpty }.joined(separator: "，")
+        cell.accessibilityLabel = [candidate.song.title, candidate.song.artistText].filter { !$0.isEmpty }.joined(separator: "，")
         cell.accessibilityTraits = .button
     }
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {

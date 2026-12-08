@@ -1,3 +1,4 @@
+#if os(iOS)
 import MeowMusicPlatform
 import MeowMusicNativeService
 import MeowContracts
@@ -6,468 +7,695 @@ import Foundation
 import Combine
 import MeowDebug
 
-public enum MusicPublicBrowseRequest: Sendable, Hashable {
-    case playlists(MusicPublicBrowsePlatform, query: String)
-    case detail(MusicPublicBrowseCollection)
-    case discovery(MusicPublicBrowseDestination)
-    case homeAction(MusicHomeAction, title: String)
-    case accountRecommendation(MusicAccountPlatform, kind: String, title: String)
-
-    public var dailyPlatform: MusicAccountPlatform? {
-        switch self {
-        case .discovery(.daily(let platform)): return platform
-        case .homeAction(.daily, _): return .netease
-        case .accountRecommendation(let platform, let kind, _) where kind == "daily": return platform
-        default: return nil
-        }
-    }
-
-    public var dailyBranch: MusicHomeAction.DailyBranch? {
-        guard dailyPlatform != nil else { return nil }
-        if case .homeAction(.daily(let branch), _) = self { return branch }
-        return .default
-    }
-}
-
-/// Owns page tasks only, not a library, account session, source selection or player.
-@MainActor public final class MusicPublicBrowseViewModel: ObservableObject {
-    public struct ContentState: Equatable {
-        public var sections: [MusicPublicBrowseSection] = []
-        public var filters: [MusicPublicBrowseFilter] = []
-        public var collection: MusicPublicBrowseCollection? = nil
-        public var total: Int? = nil
-        public static func == (lhs: Self, rhs: Self) -> Bool {
-            (lhs.sections.count == rhs.sections.count && zip(lhs.sections, rhs.sections).allSatisfy { a, b in a.id == b.id && a.title == b.title && a.items == b.items && a.layout == b.layout && a.avatars == b.avatars && a.channel == b.channel && a.filters == b.filters && a.selectedFilter == b.selectedFilter && a.error == b.error && a.tabs.map(\.id) == b.tabs.map(\.id) && a.tabs.map(\.title) == b.tabs.map(\.title) && a.tabs.map(\.items) == b.tabs.map(\.items) && a.selectedTab == b.selectedTab }) &&
-            (lhs.filters == rhs.filters) &&
-            (lhs.collection == rhs.collection) &&
-            (lhs.total == rhs.total)
-        }
-    }
-    @Published public private(set) var contentState = ContentState()
-    public struct SelectionState: Equatable {
-        public var selectedFilter: String = ""
-        public var requiresExplicitNext: Bool = false
-        public var usesPageNavigation: Bool = false
-        public var pageNumber: Int = 1
-        public var nextCursor: String? = nil
-        public var remoteSource: MusicRemoteQueueSource? = nil
-        public var dailyStyle: MusicDailyStyleSelection? = nil
-        public var request: MusicPublicBrowseRequest = .discovery(.home)
-        public var previewResetRevision: Int = 0
-        public static func == (lhs: Self, rhs: Self) -> Bool {
-            (lhs.selectedFilter == rhs.selectedFilter) &&
-            (lhs.requiresExplicitNext == rhs.requiresExplicitNext) &&
-            (lhs.usesPageNavigation == rhs.usesPageNavigation) &&
-            (lhs.pageNumber == rhs.pageNumber) &&
-            (lhs.nextCursor == rhs.nextCursor) &&
-            (lhs.remoteSource?.id == rhs.remoteSource?.id) &&
-            (lhs.dailyStyle == rhs.dailyStyle) &&
-            (lhs.request == rhs.request) &&
-            (lhs.previewResetRevision == rhs.previewResetRevision)
-        }
-    }
-    @Published public private(set) var selectionState = SelectionState()
-    public struct ActivityState: Equatable {
-        public var isLoading: Bool = false
-        public var isActing: Bool = false
-        public var loaded: Bool = false
-        public var contentIsCurrent: Bool = false
-        public static func == (lhs: Self, rhs: Self) -> Bool {
-            (lhs.isLoading == rhs.isLoading) &&
-            (lhs.isActing == rhs.isActing) &&
-            (lhs.loaded == rhs.loaded) &&
-            (lhs.contentIsCurrent == rhs.contentIsCurrent)
-        }
-    }
-    @Published public private(set) var activityState = ActivityState()
-    public struct FeedbackState: Equatable {
-        public var error: MusicServiceError? = nil
-        public var errorDiagnosticID: String? = nil
-        public var sectionDiagnosticIDs: [String: String] = [:]
-        public var notice: String? = nil
-        public var actionError: MusicServiceError? = nil
-        public var actionDiagnosticID: String? = nil
-        public var actionOperation: String = "歌单操作"
-        public static func == (lhs: Self, rhs: Self) -> Bool {
-            (lhs.error == rhs.error) &&
-            (lhs.errorDiagnosticID == rhs.errorDiagnosticID) &&
-            (lhs.sectionDiagnosticIDs == rhs.sectionDiagnosticIDs) &&
-            (lhs.notice == rhs.notice) &&
-            (lhs.actionError == rhs.actionError) &&
-            (lhs.actionDiagnosticID == rhs.actionDiagnosticID) &&
-            (lhs.actionOperation == rhs.actionOperation)
-        }
-    }
-    @Published public private(set) var feedbackState = FeedbackState()
-
-    public internal(set) var sections: [MusicPublicBrowseSection] {
-        get { contentState.sections }
-        set { contentState.sections = newValue }
-    }
-    public internal(set) var filters: [MusicPublicBrowseFilter] {
-        get { contentState.filters }
-        set { contentState.filters = newValue }
-    }
-    public internal(set) var selectedFilter: String {
-        get { selectionState.selectedFilter }
-        set { selectionState.selectedFilter = newValue }
-    }
-    public internal(set) var collection: MusicPublicBrowseCollection? {
-        get { contentState.collection }
-        set { contentState.collection = newValue }
-    }
-    public internal(set) var total: Int? {
-        get { contentState.total }
-        set { contentState.total = newValue }
-    }
-    public internal(set) var isLoading: Bool {
-        get { activityState.isLoading }
-        set { activityState.isLoading = newValue }
-    }
-    public internal(set) var isActing: Bool {
-        get { activityState.isActing }
-        set { activityState.isActing = newValue }
-    }
-    public internal(set) var error: MusicServiceError? {
-        get { feedbackState.error }
-        set { feedbackState.error = newValue }
-    }
-    public internal(set) var errorDiagnosticID: String? {
-        get { feedbackState.errorDiagnosticID }
-        set { feedbackState.errorDiagnosticID = newValue }
-    }
-    public internal(set) var sectionDiagnosticIDs: [String: String] {
-        get { feedbackState.sectionDiagnosticIDs }
-        set { feedbackState.sectionDiagnosticIDs = newValue }
-    }
-    public internal(set) var notice: String? {
-        get { feedbackState.notice }
-        set { feedbackState.notice = newValue }
-    }
-    public internal(set) var actionError: MusicServiceError? {
-        get { feedbackState.actionError }
-        set { feedbackState.actionError = newValue }
-    }
-    public internal(set) var actionDiagnosticID: String? {
-        get { feedbackState.actionDiagnosticID }
-        set { feedbackState.actionDiagnosticID = newValue }
-    }
-    public internal(set) var actionOperation: String {
-        get { feedbackState.actionOperation }
-        set { feedbackState.actionOperation = newValue }
-    }
-    public internal(set) var requiresExplicitNext: Bool {
-        get { selectionState.requiresExplicitNext }
-        set { selectionState.requiresExplicitNext = newValue }
-    }
-    public internal(set) var usesPageNavigation: Bool {
-        get { selectionState.usesPageNavigation }
-        set { selectionState.usesPageNavigation = newValue }
-    }
-    public internal(set) var loaded: Bool {
-        get { activityState.loaded }
-        set { activityState.loaded = newValue }
-    }
-    public internal(set) var contentIsCurrent: Bool {
-        get { activityState.contentIsCurrent }
-        set { activityState.contentIsCurrent = newValue }
-    }
-    public internal(set) var pageNumber: Int {
-        get { selectionState.pageNumber }
-        set { selectionState.pageNumber = newValue }
-    }
-    public internal(set) var nextCursor: String? {
-        get { selectionState.nextCursor }
-        set { selectionState.nextCursor = newValue }
-    }
-    public internal(set) var remoteSource: MusicRemoteQueueSource? {
-        get { selectionState.remoteSource }
-        set { selectionState.remoteSource = newValue }
-    }
-    public internal(set) var dailyStyle: MusicDailyStyleSelection? {
-        get { selectionState.dailyStyle }
-        set { selectionState.dailyStyle = newValue }
-    }
-    /// Offset of the first displayed song in the source snapshot. Account
-    /// pages are not necessarily 30 rows; never infer this from pageNumber.
-    public internal(set) var trackOffset = 0
-    public var canPrevious: Bool { !isHome && !back.isEmpty && !isLoading }
-    public var queueRequest: MusicPublicBrowseQueueRequest? {
-        guard let collection, loaded, contentIsCurrent, !isLoading else { return nil }
-        return .init(collection: collection)
-    }
-    public var canPlayRemoteQueue: Bool { remoteSource != nil || queueRequest != nil }
-    public var tracks: [MusicRemoteTrack] {
-        sections.flatMap(\.items).compactMap { if case .track(let value) = $0.content { return value }; return nil }
-    }
-    public var networkSaveCollection: MusicPublicBrowseCollection? {
-        guard case .detail(let requested) = request, requested.kind == .playlist else { return nil }
-        return collection ?? requested
-    }
-    public var canSaveCollection: Bool { networkSaveCollection != nil }
-    public var errorContext: String {
-        switch request {
-        case .detail(let collection): return collection.platform.title + " · 歌单读取"
-        case .playlists(let platform, _): return platform.title + " · 歌单搜索"
-        case .accountRecommendation(let platform, _, _): return platform.title + " · 推荐读取"
-        case .discovery(.daily(let platform)): return platform.title + " · 推荐读取"
-        case .discovery(.channel(let channel, _)): return channel.platform.title + " · 音乐内容读取"
-        // Home actions are NetEase account/radio recipes.
-        case .homeAction: return "网易云 · 音乐内容读取"
-        default: return "音乐内容读取"
-        }
-    }
-    public var needsDateRefresh: Bool {
-        guard isDaily, let contentDay else { return false }
-        return !Calendar.current.isDate(contentDay, inSameDayAs: Date())
-    }
-
-    let service: MusicHomeCatalogService
-    let queueService: MusicQueueService
-    public internal(set) var request: MusicPublicBrowseRequest {
-        get { selectionState.request }
-        set { selectionState.request = newValue }
-    }
-    var previewResetRevision: Int {
-        get { selectionState.previewResetRevision }
-        set { selectionState.previewResetRevision = newValue }
-    }
+/// Page content and request lifetime; playback, accounts and storage have separate owners.
+@MainActor
+public final class MusicPublicBrowseViewModel: ObservableObject {
+    @Published public private(set) var sections: [MusicPublicBrowseSection] = []
+    @Published public private(set) var filters: [MusicPublicBrowseFilter] = []
+    @Published public private(set) var collection: MusicPublicBrowseCollection?
+    @Published public private(set) var total: Int?
+    @Published public private(set) var selectedFilter = ""
+    @Published public private(set) var requiresExplicitNext = false
+    @Published public private(set) var usesPageNavigation = false
+    @Published public private(set) var pageNumber = 1
+    @Published public private(set) var nextCursor: MusicBrowseCursor?
+    @Published public private(set) var dailyStyle: MusicDailyStyleSelection?
+    @Published public private(set) var request: MusicPublicBrowseRequest
+    @Published private(set) var previewResetRevision = 0
+    @Published public private(set) var isLoading = false
+    @Published public private(set) var isActing = false
+    @Published public private(set) var loaded = false
+    @Published public private(set) var contentIsCurrent = false
+    @Published public private(set) var error: MusicServiceError?
+    @Published public private(set) var errorDiagnosticID: String?
+    @Published public private(set) var sectionDiagnosticIDs: [String: String] = [:]
+    @Published public private(set) var notice: String?
+    @Published public private(set) var actionError: MusicServiceError?
+    @Published public private(set) var actionDiagnosticID: String?
+    @Published public private(set) var actionOperation = "歌单操作"
+    public private(set) var trackOffset = 0
+    let catalog: MusicCatalogService
+    let songs: MusicSongService
+    let accounts: MusicAccountAccessStore
+    let preferences: MusicPreferencesService
+    var closed = false
+    var visible = false
+    var displayVisible = false
     var homeNeedsRefresh = true
     var playlistNeedsRefresh = true
     var displayedHomeSource: MusicHomeSourceSelection?
-    var isHome: Bool { request == .discovery(.home) }
-    /// Optional private artwork follows the settled home, not retained cards
-    /// that are about to be replaced. This never gates user actions.
-    var canLoadDisplayPreviews: Bool { !isHome || (!homeNeedsRefresh && !isLoading) }
-    /// Module-local identity for page-owned presentations, never queue authority.
-    var actionPageID: MusicPublicBrowseRequest { request }
-    static let discoveryCacheTTL: TimeInterval = 3600
-    var closed = false, visible = false, displayVisible = false
     var contentDay: Date?
     var contentLoadedAt: Date?
-    var isDiscoveryExpired: Bool {
-        guard loaded, let contentLoadedAt else { return false }
-        switch request {
-        case .discovery(.channel), .discovery(.featured), .discovery(.channels):
-            return Date().timeIntervalSince(contentLoadedAt) >= Self.discoveryCacheTTL
-        default:
-            return false
-        }
-    }
-    var isDaily: Bool {
-        switch request {
-        case .discovery(.daily), .homeAction(.daily, _): return true
-        case .accountRecommendation(_, let kind, _): return kind == "daily"
-        default: return false
-        }
-    }
-    var currentCursor: String?
-    var cursorOffsets: [String: Int] = ["": 0]
-    var detailSourcePositions: [MusicReference: Int] = [:]
-    var requestPlatform: MusicPublicBrowsePlatform? {
-        switch request {
-        case .detail(let collection): return collection.platform
-        case .playlists(let platform, _): return platform
-        case .accountRecommendation(let platform, _, _): return .init(accountPlatform: platform)
-        case .discovery(.daily(let platform)): return .init(accountPlatform: platform)
-        case .discovery(.channel(let channel, _)): return channel.platform
-        case .homeAction: return .netease
-        default: return nil
-        }
-    }
-    var failedPage: (cursor: String?, direction: Int)?
+    static let discoveryCacheTTL: TimeInterval = 3600
+    var currentCursor: MusicBrowseCursor?
+    var back: [MusicBrowseCursor?] = []
+    var loadedPages: [MusicBrowseCursor?: Loaded] = [:]
+    var cursorOffsets: [MusicBrowseCursor?: Int] = [nil: 0]
+    var failedPage: (cursor: MusicBrowseCursor?, direction: Int)?
     var failedRequest: MusicPublicBrowseRequest?
-    var back: [String?] = []
-    var loadedPages: [String: Loaded] = [:]
     var homeTask: Task<Void, Never>?
     var task: Task<Loaded, Error>?
-    var tabTask: Task<[MusicPublicBrowseItem], Error>?
     var actionTask: Task<Void, Error>?
-    var revocationTask: Task<Void, Never>?
-    var songObservation: Task<Void, Never>?
-    var songProjectionTask: Task<[String: MusicRemoteTrack], Error>?
+    private var songObserver: MusicSongProjectionObserver?
     enum ArtworkReadState {
         case loading, settled(URL?), failed(MusicServiceError)
     }
     var artworkReads: [MusicPublicBrowseItem.CoverReference: ArtworkReadState] = [:]
     var artworkDemand: Set<MusicPublicBrowseItem.CoverReference> = []
     var artworkTask: Task<Void, Never>?
-    weak var owner: MusicViewModel?
 
     struct Loaded: Sendable {
         var page: MusicPublicBrowsePage
         var collection: MusicPublicBrowseCollection?
         var total: Int?
-        var source: MusicRemoteQueueSource?
         var dailyStyle: MusicDailyStyleSelection?
         var consumed: Int?
-        var detailMembers: [MusicPublicBrowseMember]?
         var homeSource: MusicHomeSourceSelection?
     }
 
-    public init(service: MusicHomeCatalogService, queueService: MusicQueueService, request: MusicPublicBrowseRequest, owner: MusicViewModel? = nil) {
-        self.service = service; self.queueService = queueService; self.request = request; self.owner = owner
+    public init(catalog: MusicCatalogService, songs: MusicSongService,
+                accounts: MusicAccountAccessStore, preferences: MusicPreferencesService,
+                request: MusicPublicBrowseRequest) {
+        self.catalog = catalog
+        self.songs = songs
+        self.accounts = accounts
+        self.preferences = preferences
+        self.request = request
     }
 
-    func remotePage(_ source: MusicRemoteQueueSource, cursor: String?) async throws -> MusicBrowsePage {
-        if let owner { return try await owner.remoteQueuePage(source, cursor: cursor) }
-        let page = try await queueService.remoteQueuePage(source, cursor: cursor)
-        try source.authorization.check()
-        return page
-    }
-
-    func release(_ source: MusicRemoteQueueSource) {
-        if let owner { owner.releaseRemoteQueueSource(source); return }
-        source.revoke()
-        Task { [source] in await source.close() }
-    }
-
-    public func close() {
-        guard !closed else { return }
-        closed = true; visible = false; displayVisible = false
-        songObservation?.cancel(); songObservation = nil
-        invalidate(clear: true)
-    }
-
-    /// Personal queues use account leases. Public pages remain untouched;
-    /// home/featured/channel account invalidation already has its native stream.
-    @discardableResult public func invalidateAccount(_ platform: MusicAccountPlatform) -> Bool {
-        if artworkReads.keys.contains(where: { $0.platform == .init(accountPlatform: platform) }) {
-            retireArtwork()
+    public var tracks: [MusicSong] {
+        sections.flatMap(\.items).compactMap {
+            if case .track(let song) = $0.content { return song }
+            return nil
         }
-        let dependency: MusicAccountPlatform
+    }
+    public var canPrevious: Bool { !isHome && !back.isEmpty && !isLoading }
+    public var networkSaveCollection: MusicPublicBrowseCollection? {
+        guard case .detail(let value) = request, value.kind == .playlist else { return nil }
+        return collection ?? value
+    }
+    public var canSaveCollection: Bool { networkSaveCollection != nil }
+    public var needsDateRefresh: Bool {
+        guard request.dailyPlatform != nil, let contentDay else { return false }
+        return !Calendar.current.isDate(contentDay, inSameDayAs: Date())
+    }
+    public var errorContext: String {
+        (requestPlatform.map { $0.title + " · " } ?? "") + "音乐内容读取"
+    }
+    var requestPlatform: MusicPlatformID? {
         switch request {
-        case .accountRecommendation(let value, _, _), .discovery(.daily(let value)): dependency = value
-        case .homeAction(.songCollection, _): return false
-        case .homeAction: dependency = .netease
-        default: return false
+        case .detail(let value): return value.platform
+        case .accountRecommendation(let value, _, _), .discovery(.daily(let value)):
+            return .init(accountPlatform: value)
+        case .discovery(.channel(let channel, _)): return channel.platform
+        case .homeAction: return .netease
+        default: return nil
         }
-        guard dependency == platform || remoteSource?.context.platform == platform.rawValue else { return false }
-        invalidate(clear: true)
-        return true
     }
+    var isHome: Bool { request == .discovery(.home) }
+    var canLoadDisplayPreviews: Bool { !isHome || (!homeNeedsRefresh && !isLoading) }
+    var actionPageID: MusicPublicBrowseRequest { request }
 
     public func appear() {
         guard !closed else { return }
-        if !visible, case .detail(let collection) = request, collection.kind == .playlist { playlistNeedsRefresh = true }
-        visible = true; displayVisible = true
-        publishArtwork()
-        observeSongs()
-    }
-
-    /// Resource ownership and actual display demand are separate. A retained
-    /// page may keep its owner active while a covered page must not refill
-    /// display-only content.
-    public func setDisplayVisible(_ value: Bool) {
-        guard !closed else {
-            displayVisible = false
-            artworkDemand = []
-            return
+        if !visible, case .detail(let value) = request, value.kind == .playlist {
+            playlistNeedsRefresh = true
         }
-        displayVisible = value
-        if value { publishArtwork(); loadArtworkDemand() }
-        else { artworkDemand = [] }
+        visible = true
+        setDisplayVisible(true)
+        refreshSongProjections()
     }
-
-    /// Visibility only checks date-scoped data; it never suspends page work.
-    public func refreshForDateIfNeeded() async {
-        guard !closed, visible, displayVisible, needsDateRefresh else { return }
-        invalidate(clear: true)
-        await load(cursor: nil, direction: 0, refresh: true)
-    }
-
     public func disappear() {
-        visible = false; displayVisible = false
-        songObservation?.cancel(); songObservation = nil
+        visible = false
+        displayVisible = false
+        songObserver?.close()
+        songObserver = nil
     }
-
+    public func close() {
+        closed = true
+        disappear()
+        invalidate(clear: true)
+    }
+    public func setDisplayVisible(_ value: Bool) {
+        displayVisible = value && !closed
+        if displayVisible {
+            publishArtwork()
+            loadArtworkDemand()
+        } else { artworkDemand = [] }
+    }
+    @discardableResult
+    public func invalidateAccount(_ platform: MusicAccountPlatform) -> Bool {
+        if artworkReads.keys.contains(where: { $0.platform.accountPlatform == platform }) {
+            retireArtwork()
+        }
+        let dependency: MusicAccountPlatform?
+        switch request {
+        case .accountRecommendation(let value, _, _), .discovery(.daily(let value)): dependency = value
+        case .homeAction(.songCollection, _): dependency = nil
+        case .homeAction: dependency = .netease
+        default: dependency = nil
+        }
+        guard dependency == platform else { return false }
+        invalidate(clear: true)
+        return true
+    }
     func invalidateCachedDiscovery() {
         retireArtwork()
         if isHome { homeNeedsRefresh = true }
         if loaded { contentLoadedAt = .distantPast }
     }
-
     func invalidate(clear: Bool) {
         retireArtwork()
         previewResetRevision &+= 1
+        task = nil
         homeTask = nil
-        task = nil; actionTask = nil
-        tabTask = nil
-        revocationTask?.cancel(); revocationTask = nil
-        isLoading = false; isActing = false; error = nil; actionError = nil; notice = nil
-        errorDiagnosticID = nil; actionDiagnosticID = nil
+        actionTask = nil
+        isLoading = false
+        isActing = false
+        error = nil
+        actionError = nil
+        errorDiagnosticID = nil
+        actionDiagnosticID = nil
         sectionDiagnosticIDs = [:]
-        failedPage = nil; failedRequest = nil
+        notice = nil
+        failedPage = nil
+        failedRequest = nil
+        loadedPages = [:]
+        currentCursor = nil
+        nextCursor = nil
+        back = []
+        cursorOffsets = [nil: 0]
+        pageNumber = 1
+        trackOffset = 0
+        requiresExplicitNext = false
+        usesPageNavigation = false
         if clear {
-            loadedPages = [:]
-            if let remoteSource { release(remoteSource) }; remoteSource = nil
-            sections = []; filters = []; selectedFilter = ""; collection = nil; total = nil
-            nextCursor = nil; currentCursor = nil; back = []; loaded = false; pageNumber = 1
-            cursorOffsets = ["": 0]; trackOffset = 0
-            detailSourcePositions = [:]
-            requiresExplicitNext = false; usesPageNavigation = false
+            sections = []
+            filters = []
+            selectedFilter = ""
+            collection = nil
+            total = nil
             dailyStyle = nil
+            loaded = false
             contentIsCurrent = false
             contentDay = nil
             contentLoadedAt = nil
             homeNeedsRefresh = true
             displayedHomeSource = nil
+            songObserver?.observe([])
         }
     }
 
-    /// Home display and captured actions outlive a background read. Only a
-    /// navigation/source/access change retires their page identity.
-    func invalidateHomeRead() {
-        retireArtwork()
-        previewResetRevision &+= 1
-        homeTask = nil
-        task = nil
-        tabTask = nil
-        isLoading = false
-        error = nil; errorDiagnosticID = nil
-        failedPage = nil; failedRequest = nil
+    public func selectFilter(_ id: String) async {
+        DebugRuntime.log(.musicCatalog, sub: "browse", event: "filter.select", data: .object([
+            "filterId": .string(id)
+        ]))
+        guard !closed, visible, !isActing, selectedFilter != id,
+              filters.contains(where: { $0.id == id }), case .discovery(.channel(let channel, _)) = request else { return }
+        request = .discovery(.channel(channel, tag: id))
+        // Keep the directory and previous pixels while revoking all old actions.
+        // Only the completed new response can make its content actionable.
+        invalidate(clear: false)
         loadedPages = [:]
-        currentCursor = nil; nextCursor = nil; back = []
-        cursorOffsets = ["": 0]; trackOffset = 0
-        detailSourcePositions = [:]
-        pageNumber = 1; requiresExplicitNext = false; usesPageNavigation = false
+        contentIsCurrent = false
+        selectedFilter = id
+        nextCursor = nil; currentCursor = nil; back = []; cursorOffsets = [nil: 0]
+        await load(cursor: nil, direction: 0, refresh: true)
     }
 
-    func retireHomeAccountEntries() {
-        guard sections.contains(where: {
-            $0.items.contains(where: \.requiresAccount) || $0.tabs.contains(where: {
-                $0.items.contains(where: \.requiresAccount)
+    public func selectSectionFilter(_ id: String, sectionID: String) async {
+        guard !closed, visible, contentIsCurrent, !isLoading, !isActing,
+              let section = sections.first(where: { $0.id == sectionID }),
+              section.filters.contains(where: { $0.id == id }), section.selectedFilter != id,
+              case .discovery(.channel(let channel, _)) = request else { return }
+        let candidate = MusicPublicBrowseRequest.discovery(.channel(channel, tag: id))
+        invalidate(clear: false)
+        loadedPages = [:]
+        await load(cursor: nil, direction: 0, refresh: true, requestOverride: candidate)
+    }
+
+    public func selectSectionTab(_ id: String, sectionID: String) async {
+        guard !closed, visible, contentIsCurrent, !isLoading, !isActing,
+              let index = sections.firstIndex(where: { $0.id == sectionID }),
+              let tab = sections[index].tabs.first(where: { $0.id == id }),
+              sections[index].selectedTab != id else { return }
+        let old = sections[index]
+        sections[index] = .init(id: old.id, title: old.title, items: tab.items, layout: old.layout,
+            avatars: old.avatars, channel: old.channel, filters: old.filters,
+            selectedFilter: old.selectedFilter, tabs: old.tabs, selectedTab: id)
+        if var cached = loadedPages[currentCursor] {
+            cached.page = .init(sections: sections, continuation: cached.page.continuation,
+                filters: cached.page.filters, selectedFilter: cached.page.selectedFilter,
+                notice: cached.page.notice, consumed: cached.page.consumed)
+            loadedPages[currentCursor] = cached
+        }
+        sectionDiagnosticIDs[sectionID] = nil
+        publishArtwork()
+        refreshSongProjections()
+    }
+
+    public func selectDailyBranch(_ branch: MusicHomeAction.DailyBranch) async {
+        guard !closed, visible, !isActing, request.dailyPlatform == .netease,
+              request.dailyBranch != branch else { return }
+        let title = branch == .style ? "风格推荐" : "每日推荐"
+        request = .homeAction(.daily(branch: branch), title: title)
+        sections = []
+        dailyStyle = nil
+        total = nil
+        loaded = false
+        await refresh()
+    }
+
+
+    var actionErrorID: String? { actionError == nil ? nil : actionDiagnosticID }
+
+    func dismissActionError(id: String) {
+        guard actionErrorID == id else { return }
+        actionError = nil; actionDiagnosticID = nil
+    }
+
+    public func perform(operation: String = "歌单操作",
+                        kind: MusicRequestTrace.Operation = .library,
+                        _ body: @escaping @MainActor () async throws -> Void) async {
+        guard !closed, visible, contentIsCurrent, !isActing, isHome || !isLoading else { return }
+        let own = request, account = accounts.snapshots
+        let trace = MusicRequestTrace(kind, platform: requestPlatform)
+        trace.record(.started)
+        isActing = true; actionError = nil; actionDiagnosticID = nil; actionOperation = operation
+        let newTask = Task { @MainActor in
+            try await MusicRequestTrace.$current.withValue(trace) {
+                try Task.checkCancellation()
+                guard !self.closed, self.visible, self.request == own && self.accounts.snapshots == account else { throw MusicServiceError.staleAccess }
+                try await body()
+            }
+        }
+        actionTask = newTask
+        defer { if actionTask == newTask { isActing = false; actionTask = nil } }
+        do {
+            try await newTask.value
+            trace.record(.completed)
+        } catch {
+            trace.failed(error)
+            if !closed, visible, actionTask == newTask, request == own, accounts.snapshots == account, !Task.isCancelled {
+                let safe = MusicServiceError.sanitized(error)
+                if safe != .cancelled { actionError = safe; actionDiagnosticID = trace.logicalID }
+            }
+        }
+    }
+    /// UIKit reports actual visible cards. Retained pages/tabs share the same
+    /// content snapshot, but configuring a cell alone never starts a read.
+    func setVisibleArtworkItems(_ items: [MusicPublicBrowseItem]) {
+        let current = sections.flatMap(\.items)
+        artworkDemand = Set(items.compactMap { item in
+            guard displayVisible, item.artwork == nil, let ref = item.coverRef,
+                  current.contains(where: { $0.id == item.id && $0.coverRef == ref && $0.artwork == nil }) else { return nil }
+            return ref
+        })
+        let unresolved = artworkDemand.filter { artworkReads[$0] == nil }
+        if !unresolved.isEmpty {
+            let known = (sections + loadedPages.values.flatMap { $0.page.sections }).flatMap {
+                $0.items + $0.tabs.flatMap(\.items)
+            }.compactMap { item -> MusicPublicBrowseCollection? in
+                if case .collection(let value) = item.content { return value }; return nil
+            } + loadedPages.values.compactMap(\.collection)
+            for ref in unresolved {
+                if let cover = known.first(where: {
+                    $0.platform == ref.platform && $0.kind == ref.kind && $0.nativeID == ref.id && $0.artwork != nil
+                })?.artwork { artworkReads[ref] = .settled(cover) }
+            }
+        }
+        publishArtwork()
+        loadArtworkDemand()
+    }
+
+    func loadArtworkDemand() {
+        guard !closed, visible, displayVisible, contentIsCurrent, canLoadDisplayPreviews, !isLoading,
+              artworkTask == nil else { return }
+        let missing = artworkDemand.filter { artworkReads[$0] == nil }
+            .sorted { ($0.platform.rawValue, $0.id) < ($1.platform.rawValue, $1.id) }
+        guard let first = missing.first else { return }
+        let batch = Array(missing.filter { $0.platform == first.platform }.prefix(30))
+        let service = catalog, account = accounts.snapshots, own = request
+        for ref in batch { artworkReads[ref] = .loading }
+        artworkTask = Task { [weak self] in
+            let result: Result<[MusicPublicBrowseCollection], Error>
+            do { result = .success(try await service.publicPlaylistSummaries(platform: first.platform, ids: batch.map(\.id))) }
+            catch { result = .failure(error) }
+            guard let self else { return }
+            defer { self.artworkTask = nil; self.loadArtworkDemand() }
+            guard !Task.isCancelled, !self.closed, self.accounts.snapshots == account, self.request == own else { return }
+            for ref in batch {
+                switch result {
+                case .success(let rows):
+                    self.artworkReads[ref] = .settled(rows.first {
+                        $0.platform == ref.platform && $0.kind == ref.kind && $0.nativeID == ref.id && $0.artwork != nil
+                    }?.artwork)
+                case .failure(let error): self.artworkReads[ref] = .failed(MusicServiceError.sanitized(error))
+                }
+            }
+            self.publishArtwork()
+        }
+    }
+
+    func publishArtwork() {
+        guard displayVisible else { return }
+        let covers = artworkReads.compactMapValues { state -> URL? in
+            if case .settled(let url) = state { return url }; return nil
+        }
+        guard !covers.isEmpty else { return }
+        let needsFill: (MusicPublicBrowseSection) -> Bool = { section in
+            (section.items + section.tabs.flatMap(\.items)).contains {
+                $0.artwork == nil && $0.coverRef.flatMap { covers[$0] } != nil
+            }
+        }
+        if sections.contains(where: needsFill) { sections = sections.map { $0.fillingArtwork(covers) } }
+        for key in Array(loadedPages.keys) {
+            guard var value = loadedPages[key], value.page.sections.contains(where: needsFill) else { continue }
+            value.page = .init(sections: value.page.sections.map { $0.fillingArtwork(covers) },
+                continuation: value.page.continuation, filters: value.page.filters, selectedFilter: value.page.selectedFilter,
+                notice: value.page.notice, consumed: value.page.consumed)
+            loadedPages[key] = value
+        }
+    }
+
+    func retireArtwork() {
+        artworkDemand = []; artworkReads = [:]
+    }
+
+
+    public func observeHomeChanges() async {
+        guard case .discovery = request else { return }
+        let changes = await catalog.homeChanges()
+        for await _ in changes {
+            guard !closed, !Task.isCancelled else { return }
+            do {
+                let source = try await preferences.homeSourceSelection()
+                if isHome, displayedHomeSource == source {
+                    // A home read publishes its own cache receipt. It is already current.
+                    continue
+                }
+                invalidate(clear: true)
+                if isHome { displayedHomeSource = source }
+                if visible, displayVisible { await loadIfNeeded() }
+            } catch { self.error = MusicServiceError.sanitized(error) }
+        }
+    }
+
+    public func restoreHomeIfNeeded() async {
+        guard isHome, !closed, visible, displayVisible, !loaded, !isLoading else { return }
+        let own = request
+        let access = accounts.snapshots
+        do {
+            let source = try await preferences.homeSourceSelection()
+            guard let page = try await catalog.restoredHome(), page.continuation == nil,
+                  !closed, visible, request == own, accounts.snapshots == access,
+                  !loaded, !isLoading, !Task.isCancelled else { return }
+            displayedHomeSource = source
+            sections = page.sections
+            notice = page.notice
+            loaded = true
+            contentIsCurrent = true
+            refreshSongProjections()
+        } catch { self.error = MusicServiceError.sanitized(error) }
+    }
+
+    public func refresh() async {
+        if isHome, let homeTask { await homeTask.value; return }
+        invalidate(clear: false)
+        contentIsCurrent = false
+        homeNeedsRefresh = false
+        if case .detail(let value) = request {
+            playlistNeedsRefresh = false
+            let own = request
+            do { try await catalog.refreshPublicCollection(value) }
+            catch { self.error = MusicServiceError.sanitized(error); return }
+            guard !closed, visible, request == own, !Task.isCancelled else { return }
+        }
+        await load(cursor: nil, direction: 0, refresh: true)
+    }
+
+    public func loadIfNeeded() async {
+        guard !closed, visible, displayVisible, !isLoading else { return }
+        if isHome {
+            do {
+                let source = try await preferences.homeSourceSelection()
+                if let displayedHomeSource, displayedHomeSource != source { invalidate(clear: true) }
+            } catch { self.error = MusicServiceError.sanitized(error); return }
+        }
+        let expired = contentLoadedAt.map { Date().timeIntervalSince($0) >= Self.discoveryCacheTTL } == true
+        if needsDateRefresh || expired || isHome && homeNeedsRefresh || {
+            if case .detail(let value) = request { return value.kind == .playlist && playlistNeedsRefresh }
+            return false
+        }() {
+            await refresh()
+        } else if !loaded, error == nil {
+            await load(cursor: nil, direction: 0)
+        }
+    }
+
+    public func refreshForDateIfNeeded() async {
+        if visible, displayVisible, needsDateRefresh { await refresh() }
+    }
+
+    public func retry() async {
+        guard !isActing else { return }
+        if let failedPage {
+            await load(cursor: failedPage.cursor, direction: failedPage.direction, requestOverride: failedRequest)
+        } else { await refresh() }
+    }
+    public func next() async {
+        guard !isHome, let nextCursor, !isLoading else { return }
+        await load(cursor: nextCursor, direction: 1)
+    }
+    public func appendNext() async {
+        guard !isHome, let nextCursor, !isLoading, sections.allSatisfy({ $0.error == nil }) else { return }
+        await load(cursor: nextCursor, direction: usesPageNavigation ? 1 : 2)
+    }
+    public func previous() async {
+        guard canPrevious else { return }
+        await load(cursor: back[back.count - 1], direction: -1)
+    }
+
+    func load(cursor: MusicBrowseCursor?, direction: Int, refresh: Bool = false,
+              requestOverride: MusicPublicBrowseRequest? = nil) async {
+        guard isHome else {
+            _ = await loadPage(cursor: cursor, direction: direction, refresh: refresh, requestOverride: requestOverride)
+            return
+        }
+        if let homeTask { await homeTask.value; return }
+        let own = request
+        let access = accounts.snapshots
+        var work: Task<Void, Never>?
+        work = Task {
+            var cursor = cursor
+            var direction = direction
+            var refresh = refresh
+            while !closed, visible, displayVisible, !Task.isCancelled, homeTask == work,
+                  request == own, accounts.snapshots == access {
+                guard await loadPage(cursor: cursor, direction: direction, refresh: refresh),
+                      error == nil, sections.allSatisfy({ $0.error == nil }), let nextCursor else { return }
+                cursor = nextCursor
+                direction = 2
+                refresh = false
+            }
+        }
+        homeTask = work
+        defer { if homeTask == work { homeTask = nil } }
+        await work?.value
+    }
+
+    private func loadPage(cursor: MusicBrowseCursor?, direction: Int, refresh: Bool,
+                          requestOverride: MusicPublicBrowseRequest? = nil) async -> Bool {
+        guard !closed, visible, displayVisible, !isLoading else { return false }
+        let own = request
+        let access = accounts.snapshots
+        let requested = requestOverride ?? request
+        let day = Calendar.current.startOfDay(for: Date())
+        let trace = MusicRequestTrace(.browse, platform: requestPlatform)
+        trace.record(.started)
+        isLoading = true
+        error = nil
+        errorDiagnosticID = nil
+        let work = Task {
+            try await MusicRequestTrace.$current.withValue(trace) {
+                let key = cursor
+                if direction != 0, requestOverride == nil, let saved = loadedPages[key] { return saved }
+                return try await read(requested, cursor: cursor, refresh: refresh)
+            }
+        }
+        task = work
+        defer {
+            if task == work {
+                task = nil
+                isLoading = false
+                publishArtwork()
+                loadArtworkDemand()
+            }
+        }
+        do {
+            let value = try await work.value
+            guard !closed, visible, task == work, request == own,
+                  accounts.snapshots == access, !Task.isCancelled else { return false }
+            if requested.dailyPlatform != nil, !Calendar.current.isDate(day, inSameDayAs: Date()) {
+                throw MusicServiceError.staleResult
+            }
+            let key = cursor
+            let offset = cursorOffsets[key] ?? 0
+            let page = value.page
+            if let next = page.continuation,
+               next == cursor || back.contains(where: { $0 == next }) || direction > 0 && next == currentCursor {
+                throw MusicServiceError.invalidResponse
+            }
+            sectionDiagnosticIDs = Dictionary(page.sections.compactMap { section in
+                section.error.map { failure in
+                    trace.record(.failed, failure: failure)
+                    return (section.id, trace.logicalID)
+                }
+            }, uniquingKeysWith: { _, newest in newest })
+            if direction == 0, page.sections.contains(where: { $0.error != nil }) {
+                sections = page.sections.map { section in
+                    guard let failure = section.error,
+                          let old = sections.first(where: { $0.id == section.id && $0.layout == section.layout }) else { return section }
+                    return .init(id: old.id, title: old.title, items: old.items, layout: old.layout,
+                        avatars: old.avatars, channel: old.channel, filters: old.filters,
+                        selectedFilter: old.selectedFilter, error: failure, tabs: old.tabs, selectedTab: old.selectedTab)
+                }
+                filters = page.filters
+                selectedFilter = page.selectedFilter
+                loaded = true
+                failedPage = (cursor, direction)
+                failedRequest = requestOverride
+                return false
+            }
+            if direction == 2, let failure = page.sections.compactMap(\.error).first { throw failure }
+            var merged = direction == 2 ? sections : []
+            for section in page.sections {
+                if let index = merged.firstIndex(where: { $0.id == section.id && $0.layout == section.layout }) {
+                    var ids = Set(merged[index].items.map(\.id))
+                    let items = merged[index].items + section.items.filter { ids.insert($0.id).inserted }
+                    merged[index] = .init(id: section.id, title: section.title, items: items, layout: section.layout,
+                        avatars: section.avatars, channel: section.channel, filters: section.filters,
+                        selectedFilter: section.selectedFilter, tabs: section.tabs, selectedTab: section.selectedTab)
+                } else { merged.append(section) }
+            }
+            if direction == 0, cursor == nil {
+                back = []
+                pageNumber = 1
+                cursorOffsets = [nil: 0]
+            } else if direction > 0 {
+                back.append(currentCursor)
+                pageNumber += 1
+            } else if direction == -1 {
+                back.removeLast()
+                pageNumber -= 1
+            }
+            if direction != 2 { trackOffset = offset }
+            if let next = page.continuation {
+                cursorOffsets[next] = offset + (value.consumed ?? page.sections.flatMap(\.items).count)
+            }
+            if requestOverride != nil { loadedPages = [:] }
+            loadedPages[key] = value
+            request = requested
+            currentCursor = cursor
+            nextCursor = page.continuation
+            sections = merged
+            filters = page.filters
+            selectedFilter = page.selectedFilter
+            collection = value.collection
+            total = value.total
+            notice = page.notice
+            dailyStyle = value.dailyStyle
+            displayedHomeSource = value.homeSource ?? displayedHomeSource
+            loaded = true
+            contentIsCurrent = true
+            if cursor == nil {
+                contentLoadedAt = Date()
+                if requested.dailyPlatform != nil { contentDay = day }
+            }
+            requiresExplicitNext = page.sections.allSatisfy { $0.items.isEmpty } && nextCursor != nil
+            if direction == 1 { usesPageNavigation = true }
+            failedPage = nil
+            failedRequest = nil
+            refreshSongProjections()
+            trace.record(.completed)
+            return true
+        } catch {
+            trace.failed(error)
+            guard !closed, visible, task == work, request == own,
+                  accounts.snapshots == access, !Task.isCancelled else { return false }
+            let failure = MusicServiceError.sanitized(error)
+            if failure != .cancelled {
+                self.error = failure
+                errorDiagnosticID = trace.logicalID
+                failedPage = (cursor, direction)
+                failedRequest = requestOverride
+            }
+            return false
+        }
+    }
+
+    func refreshSongProjections() {
+        guard !closed, visible else { return }
+        if songObserver == nil {
+            songObserver = MusicSongProjectionObserver(songs: songs, apply: { [weak self] values in
+                self?.projectSongs(values)
+            }, failed: { [weak self] error in
+                self?.error = MusicServiceError.sanitized(error)
             })
-        }) else { return }
-        sections = sections.compactMap { section in
-            let tabs = section.tabs.compactMap { tab -> MusicPublicBrowseSectionTab? in
-                let items = tab.items.filter { !$0.requiresAccount }
-                return items.isEmpty ? nil : .init(id: tab.id, title: tab.title, items: items, loadItems: tab.loadItems)
-            }
-            let selected = tabs.first { $0.id == section.selectedTab } ?? tabs.first
-            let items = selected?.items ?? section.items.filter { !$0.requiresAccount }
-            guard !items.isEmpty || !tabs.isEmpty || section.error != nil else { return nil }
-            return .init(id: section.id, title: section.title, items: items, layout: section.layout,
-                avatars: section.avatars, channel: section.channel, filters: section.filters,
-                selectedFilter: section.selectedFilter, error: section.error, tabs: tabs,
-                selectedTab: selected?.id ?? "")
+        }
+        let ids = (sections + loadedPages.values.flatMap { $0.page.sections })
+            .reduce(into: Set<String>()) { $0.formUnion($1.songIDs) }
+        songObserver?.observe(ids)
+        guard !ids.isEmpty else { return }
+        Task { [weak self] in
+            guard let self, !self.closed, self.visible else { return }
+            do {
+                let values = try await self.songs.readSongs(ids)
+                self.projectSongs(values)
+            } catch { self.error = MusicServiceError.sanitized(error) }
         }
     }
 
-    func watchSource() {
-        revocationTask?.cancel()
-        guard let source = remoteSource else { return }
-        revocationTask = Task { [weak self] in
-            for await _ in source.authorization.revocations() {
-                guard !Task.isCancelled, let self, self.remoteSource?.id == source.id else { return }
-                self.invalidate(clear: true); self.error = .staleAccess
-                return
-            }
+    private func projectSongs(_ values: [String: MusicSong]) {
+        guard !closed, visible else { return }
+        if sections.contains(where: { !$0.songIDs.isDisjoint(with: values.keys) }) {
+            let next = sections.map { $0.projected(values) }
+            if !zip(sections, next).allSatisfy({ old, new in
+                old.items == new.items && old.tabs.map(\.items) == new.tabs.map(\.items)
+            }) { sections = next }
         }
-    }
-
-    deinit {
-        songObservation?.cancel()
-        revocationTask?.cancel()
+        for key in Array(loadedPages.keys) {
+            guard var value = loadedPages[key] else { continue }
+            value.page = .init(sections: value.page.sections.map { $0.projected(values) },
+                continuation: value.page.continuation, filters: value.page.filters,
+                selectedFilter: value.page.selectedFilter, notice: value.page.notice,
+                consumed: value.page.consumed)
+            loadedPages[key] = value
+        }
     }
 }
+
+private extension MusicPublicBrowseSection {
+    func fillingArtwork(_ covers: [MusicPublicBrowseItem.CoverReference: URL]) -> Self {
+        .init(id: id, title: title, items: items.map { $0.fillingArtwork(covers) }, layout: layout,
+            avatars: avatars, channel: channel, filters: filters, selectedFilter: selectedFilter, error: error,
+            tabs: tabs.map { .init(id: $0.id, title: $0.title, items: $0.items.map { $0.fillingArtwork(covers) }) }, selectedTab: selectedTab)
+    }
+}
+
+private extension MusicPublicBrowseItem {
+    func fillingArtwork(_ covers: [CoverReference: URL]) -> Self {
+        guard artwork == nil, let ref = coverRef, let cover = covers[ref] else { return self }
+        let next: MusicPublicBrowseContent
+        if case .collection(let value) = content, value.platform == ref.platform,
+           value.kind == ref.kind, value.nativeID == ref.id, value.artwork == nil {
+            next = .collection(.init(platform: value.platform, nativeID: value.nativeID, kind: value.kind,
+                title: value.title, creator: value.creator, artwork: cover, count: value.count, playCount: value.playCount))
+        } else { next = content }
+        return .init(id: id, title: title, subtitle: subtitle, artwork: cover, content: next,
+            ranking: ranking, previewSongs: previewSongs,
+            coverLabel: coverLabel, requiresAccount: requiresAccount, kind: kind, label: label,
+            presentation: presentation, coverRef: coverRef, contextText: contextText, playCount: playCount)
+    }
+}
+#endif

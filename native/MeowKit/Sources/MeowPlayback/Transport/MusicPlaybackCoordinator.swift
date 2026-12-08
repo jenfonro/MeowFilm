@@ -750,6 +750,7 @@ public final class MusicPlaybackCoordinator: ObservableObject {
         guard activeToken == token else { return }
         isOutputPlaying = false
         actualRate = 0
+        failedReplacementAutoplay = state.wantsPlayback
         state.fail(error, generation: token)
         if let attempt = state.attempt {
             Task { [ownership] in
