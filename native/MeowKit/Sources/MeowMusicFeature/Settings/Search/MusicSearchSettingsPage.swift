@@ -75,7 +75,7 @@ final class MusicSearchSettingsViewController: SettingsListViewController {
             control = MusicSearchSettingsStepper(title: title, maximum: maximum) { [weak self] next in
                 guard let self else { return }
                 Task {
-                    await save {
+                    await self.save {
                         if kind == .songs { $0.songs[keyPath: field] = next }
                         else { $0.playlists[keyPath: field] = next }
                     }

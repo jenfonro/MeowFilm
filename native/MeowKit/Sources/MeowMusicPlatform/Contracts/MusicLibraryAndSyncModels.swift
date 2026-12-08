@@ -72,7 +72,7 @@ public struct MusicLibrarySyncIssue: Codable,Equatable,Sendable { public let pla
  default: return "同步失败"
  }
  } }
-public struct MusicLibrarySyncState: Sendable { public enum Phase:String,Codable,Sendable{case idle,pulling,pushing,synced,partial,blocked,cancelled
+public struct MusicLibrarySyncState: Equatable, Sendable { public enum Phase:String,Codable,Equatable,Sendable{case idle,pulling,pushing,synced,partial,blocked,cancelled
  public var title:String { switch self { case .idle: return "未同步"; case .pulling: return "读取中"; case .pushing: return "同步中"; case .synced: return "已同步"; case .partial: return "部分完成"; case .blocked: return "同步待处理"; case .cancelled: return "已取消" } }
  };public let selections:[MusicLibrarySyncSelection];public let phase:Phase;public let pending:Int;public let unresolvedFences:Int;public let issues:[MusicLibrarySyncIssue];public var hasUnresolvedFences:Bool{unresolvedFences>0};public init(selections:[MusicLibrarySyncSelection]=[],phase:Phase = .idle,pending:Int=0,unresolvedFences:Int=0,issues:[MusicLibrarySyncIssue]=[]){self.selections=selections;self.phase=phase;self.pending=pending;self.unresolvedFences=unresolvedFences;self.issues=issues} }
 public struct MusicAutomaticLibrarySyncPreferences: Equatable, Sendable { public let revision:Int;public let selections:[MusicLibrarySyncSelection];public init(revision:Int=0,selections:[MusicLibrarySyncSelection]=[]){self.revision=revision;self.selections=selections} }
