@@ -444,7 +444,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
             self?.playerContent?.setFullPlayerPresented(false)
         }
         player = page
-        playerContent?.setFullPlayerPresented(true)
+        playerContent.setFullPlayerPresented(true)
         primaryPlaybackPresentation?.invalidate()
         host.present(page, animated: true) { [weak self, weak page] in
             if destination == .sources { page?.requestSources() }
@@ -452,7 +452,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
         }
         if page.presentingViewController == nil && host.presentedViewController !== page {
             player = nil
-            playerContent?.setFullPlayerPresented(false)
+            playerContent.setFullPlayerPresented(false)
         }
     }
 

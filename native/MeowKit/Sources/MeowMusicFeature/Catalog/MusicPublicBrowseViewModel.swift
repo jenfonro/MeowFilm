@@ -7,28 +7,6 @@ import Foundation
 import Combine
 import MeowDebug
 
-public enum MusicPublicBrowseRequest: Sendable, Hashable {
-    case detail(MusicPublicBrowseCollection)
-    case discovery(MusicPublicBrowseDestination)
-    case homeAction(MusicHomeAction, title: String)
-    case accountRecommendation(MusicAccountPlatform, kind: String, title: String)
-
-    public var dailyPlatform: MusicAccountPlatform? {
-        switch self {
-        case .discovery(.daily(let platform)): return platform
-        case .homeAction(.daily, _): return .netease
-        case .accountRecommendation(let platform, let kind, _) where kind == "daily": return platform
-        default: return nil
-        }
-    }
-
-    public var dailyBranch: MusicHomeAction.DailyBranch? {
-        guard dailyPlatform != nil else { return nil }
-        if case .homeAction(.daily(let branch), _) = self { return branch }
-        return .default
-    }
-}
-
 /// Page content and request lifetime; playback, accounts and storage have separate owners.
 @MainActor
 public final class MusicPublicBrowseViewModel: ObservableObject {
