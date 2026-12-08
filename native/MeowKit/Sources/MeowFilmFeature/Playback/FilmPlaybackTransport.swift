@@ -1,5 +1,7 @@
 import Foundation
 import MeowRuntime
+import MeowContracts
+import MeowPlayback
 
 /// Borrows one trusted App runtime. Neither a request nor observation owns close().
 public struct FilmPlaybackTransport: Sendable {
@@ -59,18 +61,7 @@ public struct FilmPlaybackTransport: Sendable {
     private func perform<T: Sendable>(_ operation: () async throws -> T) async throws -> T {
         try Task.checkCancellation()
         do { return try await operation() }
-        catch let error as RuntimeHTTPError {
-            switch error {
-            case .cancelled: throw CancellationError()
-            case .timeout: throw FilmPlaybackError(code: "TIMEOUT")
-            case .closed: throw FilmPlaybackError.closed
-            case .invalidRequest: throw FilmPlaybackError(code: "INVALID_REQUEST")
-            case .invalidResponse: throw FilmPlaybackError.invalidResponse
-            case .remote(let code):
-                if code == "CANCELLED" { throw CancellationError() }
-                throw FilmPlaybackError(code: code)
-            }
-        }
+        catch { throw FilmPlaybackError.from(error) }
     }
 }
 
@@ -92,4 +83,50 @@ private actor FilmPlaybackConnection {
 
     func currentBorrowed() -> RuntimeHTTPClient? { borrowed }
     func renew() { borrowed = nil }
+}
+
+extension FilmPlaybackError {
+    public static func isCancelled(_ error: Error) -> Bool {
+        error is CancellationError || (error as? FilmPlaybackError)?.code == "CANCELLED" ||
+            (error as? RuntimeHTTPError) == .cancelled || (error as? RuntimeHTTPError) == .remote("CANCELLED")
+    }
+    public static func from(_ error: Error, defaultCode: String = "FAILED") -> FilmPlaybackError {
+        if let error = error as? FilmPlaybackError { return error }
+        if let error = error as? RuntimeHTTPError {
+            switch error {
+            case .closed: return .closed
+            case .cancelled: return .init(code: "CANCELLED")
+            case .timeout: return .init(code: "TIMEOUT")
+            case .invalidRequest: return .init(code: "INVALID_REQUEST")
+            case .invalidResponse: return .invalidResponse
+            case .remote(let code): return .init(code: code)
+            }
+        }
+        if let error = error as? PlaybackVideoError {
+            return switch error {
+        case .cancelled, .staleAttempt: .init(code: "CANCELLED")
+        case .invalidInput: .init(code: "MEDIA_INPUT_INVALID")
+        case .inputFailed: .init(code: "MEDIA_READ_FAILED")
+        case .unsupportedFormat: .init(code: "MEDIA_FORMAT_UNSUPPORTED")
+        case .decodingFailed: .init(code: "MEDIA_DECODING_FAILED")
+        case .outputFailed: .init(code: "MEDIA_OUTPUT_FAILED")
+        case .seekFailed: .init(code: "MEDIA_SEEK_FAILED")
+        case .timedOut: .init(code: "TIMEOUT")
+        case .decryptionFailed: .init(code: "MEDIA_DECRYPTION_FAILED")
+        case .resourceReleaseFailed: .init(code: "MEDIA_RELEASE_FAILED")
+        case .pictureInPictureUnavailable: .init(code: "PICTURE_IN_PICTURE_UNAVAILABLE")
+        case .pictureInPictureFailed: .init(code: "PICTURE_IN_PICTURE_FAILED")
+        }
+        }
+        if let error = error as? FilmSearchError {
+            switch error {
+            case .closed: return .closed
+            case .invalidResponse: return .invalidResponse
+            case .unavailable: return .init(code: "HOST_UNAVAILABLE")
+            }
+        }
+        if let error = error as? FilmSourceError { return .init(code: error.code) }
+        if error is CancellationError { return .init(code: "CANCELLED") }
+        return .init(code: defaultCode)
+    }
 }

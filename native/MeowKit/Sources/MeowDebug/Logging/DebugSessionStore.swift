@@ -6,30 +6,24 @@ import UIKit
 
 public struct DebugActiveSessionMetadata: Codable, Sendable {
     public var schemaVersion: Int = 1
-    public var status: String
-    public var platform: String
+    public var status: String, platform: String
     public var appVersion: String
     public var pid: Int
-    public var sessionId: String
-    public var sessionDir: String
-    public var controlUrl: String
-    public var bind: String
+    public var sessionId: String, sessionDir: String
+    public var controlUrl: String, bind: String
     public var port: Int
     public var runtimeBaseUrl: String?
     public var runtimePid: Int?
-    public var dataRoot: String
-    public var startedAt: String
+    public var dataRoot: String, startedAt: String
     public var endedAt: String?
     public var options: DebugRuntimeOptions
 }
 
 public struct DebugSessionEnvironment: Codable, Sendable {
-    public let osVersion: String
-    public let arch: String
+    public let osVersion: String, arch: String
     public let deviceModel: String
     public let isSimulator: Bool
-    public let screenWidth: Double?
-    public let screenHeight: Double?
+    public let screenWidth: Double?, screenHeight: Double?
     public let screenScale: Double?
 }
 
@@ -39,78 +33,81 @@ public struct DebugExitSummary: Codable, Sendable {
     public let lastError: String?
 
     public init(code: Int, clean: Bool, lastError: String?) {
-        self.code = code
-        self.clean = clean
-        self.lastError = lastError
+        self.code = code; self.clean = clean; self.lastError = lastError
     }
 }
 
 public struct DebugSessionFileMetadata: Codable, Sendable {
-    public var schemaVersion: Int = 1
-    public var status: String
-    public var platform: String
-    public var appVersion: String
-    public var pid: Int
-    public var sessionId: String
-    public var sessionDir: String
-    public var controlUrl: String
-    public var bind: String
-    public var port: Int
-    public var runtimeBaseUrl: String?
-    public var runtimePid: Int?
-    public var dataRoot: String
-    public var startedAt: String
-    public var endedAt: String?
-    public var options: DebugRuntimeOptions
+    private var active: DebugActiveSessionMetadata
+    public var schemaVersion: Int { get { active.schemaVersion } set { active.schemaVersion = newValue } }
+    public var status: String { get { active.status } set { active.status = newValue } }
+    public var platform: String { get { active.platform } set { active.platform = newValue } }
+    public var appVersion: String { get { active.appVersion } set { active.appVersion = newValue } }
+    public var pid: Int { get { active.pid } set { active.pid = newValue } }
+    public var sessionId: String { get { active.sessionId } set { active.sessionId = newValue } }
+    public var sessionDir: String { get { active.sessionDir } set { active.sessionDir = newValue } }
+    public var controlUrl: String { get { active.controlUrl } set { active.controlUrl = newValue } }
+    public var bind: String { get { active.bind } set { active.bind = newValue } }
+    public var port: Int { get { active.port } set { active.port = newValue } }
+    public var runtimeBaseUrl: String? { get { active.runtimeBaseUrl } set { active.runtimeBaseUrl = newValue } }
+    public var runtimePid: Int? { get { active.runtimePid } set { active.runtimePid = newValue } }
+    public var dataRoot: String { get { active.dataRoot } set { active.dataRoot = newValue } }
+    public var startedAt: String { get { active.startedAt } set { active.startedAt = newValue } }
+    public var endedAt: String? { get { active.endedAt } set { active.endedAt = newValue } }
+    public var options: DebugRuntimeOptions { get { active.options } set { active.options = newValue } }
     public var environment: DebugSessionEnvironment
     public var exitSummary: DebugExitSummary?
+
+    init(active: DebugActiveSessionMetadata, environment: DebugSessionEnvironment, exitSummary: DebugExitSummary?) {
+        self.active = active; self.environment = environment; self.exitSummary = exitSummary
+    }
+
+    private enum CodingKeys: String, CodingKey { case environment, exitSummary }
+    public init(from decoder: Decoder) throws {
+        active = try DebugActiveSessionMetadata(from: decoder)
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        environment = try container.decode(DebugSessionEnvironment.self, forKey: .environment)
+        exitSummary = try container.decodeIfPresent(DebugExitSummary.self, forKey: .exitSummary)
+    }
+    public func encode(to encoder: Encoder) throws {
+        try active.encode(to: encoder)
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(environment, forKey: .environment)
+        try container.encodeIfPresent(exitSummary, forKey: .exitSummary)
+    }
+    var activeMetadata: DebugActiveSessionMetadata { active }
 }
 
 public enum DebugTimestamp {
     public static func iso8601UTC(_ date: Date = Date()) -> String {
-        let interval = date.timeIntervalSince1970
-        let wholeSeconds = floor(interval)
-        var sec = time_t(wholeSeconds)
-        let ms = Int(((interval - wholeSeconds) * 1000.0).rounded(.towardZero))
-        let clampedMs = min(max(ms, 0), 999)
+        let interval = date.timeIntervalSince1970; let wholeSeconds = floor(interval); var sec = time_t(wholeSeconds)
+        let ms = Int(((interval - wholeSeconds) * 1000.0).rounded(.towardZero)); let clampedMs = min(max(ms, 0), 999)
         var utc = tm()
         gmtime_r(&sec, &utc)
         return String(
             format: "%04d-%02d-%02dT%02d:%02d:%02d.%03dZ",
-            Int(utc.tm_year) + 1900,
-            Int(utc.tm_mon) + 1,
-            Int(utc.tm_mday),
-            Int(utc.tm_hour),
-            Int(utc.tm_min),
-            Int(utc.tm_sec),
+            Int(utc.tm_year) + 1900, Int(utc.tm_mon) + 1, Int(utc.tm_mday),
+            Int(utc.tm_hour), Int(utc.tm_min), Int(utc.tm_sec),
             clampedMs
         )
     }
 
     public static func compactUTC(_ date: Date = Date()) -> String {
-        var sec = time_t(floor(date.timeIntervalSince1970))
-        var utc = tm()
+        var sec = time_t(floor(date.timeIntervalSince1970)); var utc = tm()
         gmtime_r(&sec, &utc)
         return String(
             format: "%04d%02d%02dT%02d%02d%02dZ",
-            Int(utc.tm_year) + 1900,
-            Int(utc.tm_mon) + 1,
-            Int(utc.tm_mday),
-            Int(utc.tm_hour),
-            Int(utc.tm_min),
-            Int(utc.tm_sec)
+            Int(utc.tm_year) + 1900, Int(utc.tm_mon) + 1, Int(utc.tm_mday),
+            Int(utc.tm_hour), Int(utc.tm_min), Int(utc.tm_sec)
         )
     }
 }
 
 public final class DebugSessionStore: @unchecked Sendable {
-    public let debugRoot: URL
-    public let sessionsRoot: URL
+    public let debugRoot: URL, sessionsRoot: URL
     public let sessionId: String
-    public let sessionDir: URL
-    public let logsDir: URL
-    public let blobsDir: URL
-    public let dumpsDir: URL
+    public let sessionDir: URL, logsDir: URL
+    public let blobsDir: URL, dumpsDir: URL
     public let screenshotsDir: URL
     public let startedAtDate: Date
     public let startedAt: String
@@ -123,11 +120,7 @@ public final class DebugSessionStore: @unchecked Sendable {
     private var screenshotSeq: Int = 0
     private var dumpSeq: Int = 0
 
-    public init(
-        configuration: DebugLaunchConfiguration,
-        dataRoot: URL,
-        appVersion: String
-    ) throws {
+    public init(configuration: DebugLaunchConfiguration, dataRoot: URL, appVersion: String) throws {
         let fm = FileManager.default
         let debugRoot = try (configuration.debugRootOverride ?? DebugLaunchConfiguration.defaultDebugRoot())
             .standardizedFileURL
@@ -137,9 +130,7 @@ public final class DebugSessionStore: @unchecked Sendable {
         let sessionsRoot = debugRoot.appendingPathComponent("sessions", isDirectory: true)
         try fm.createDirectory(at: sessionsRoot, withIntermediateDirectories: true)
 
-        let now = Date()
-        let pid = Int(getpid())
-        let sessionId = "\(DebugTimestamp.compactUTC(now))-\(pid)"
+        let now = Date(); let pid = Int(getpid()); let sessionId = "\(DebugTimestamp.compactUTC(now))-\(pid)"
         let sessionDir = sessionsRoot.appendingPathComponent(sessionId, isDirectory: true)
         let logsDir = sessionDir.appendingPathComponent("logs", isDirectory: true)
         let blobsDir = sessionDir.appendingPathComponent("blobs", isDirectory: true)
@@ -150,25 +141,16 @@ public final class DebugSessionStore: @unchecked Sendable {
         }
         Self.excludeFromBackup(sessionDir)
 
-        self.debugRoot = debugRoot
-        self.sessionsRoot = sessionsRoot
-        self.sessionId = sessionId
-        self.sessionDir = sessionDir
-        self.logsDir = logsDir
-        self.blobsDir = blobsDir
-        self.dumpsDir = dumpsDir
-        self.screenshotsDir = screenshotsDir
-        self.startedAtDate = now
-        self.startedAt = DebugTimestamp.iso8601UTC(now)
-        self.startUptimeNs = DispatchTime.now().uptimeNanoseconds
-        self.pid = pid
-        self.appVersion = appVersion
+        self.debugRoot = debugRoot; self.sessionsRoot = sessionsRoot; self.sessionId = sessionId
+        self.sessionDir = sessionDir; self.logsDir = logsDir; self.blobsDir = blobsDir
+        self.dumpsDir = dumpsDir; self.screenshotsDir = screenshotsDir; self.startedAtDate = now
+        self.startedAt = DebugTimestamp.iso8601UTC(now); self.startUptimeNs = DispatchTime.now().uptimeNanoseconds
+        self.pid = pid; self.appVersion = appVersion
 
-        let env = Self.collectEnvironment()
-        let initialBind = configuration.bindAddress
+        let env = Self.collectEnvironment(); let initialBind = configuration.bindAddress
         let initialPort = Int(configuration.port)
         let controlUrl = Self.formatControlURL(bind: initialBind, port: initialPort)
-        self.metadata = DebugSessionFileMetadata(
+        self.metadata = DebugSessionFileMetadata(active: DebugActiveSessionMetadata(
             status: "running",
             platform: "ios",
             appVersion: appVersion,
@@ -183,7 +165,7 @@ public final class DebugSessionStore: @unchecked Sendable {
             dataRoot: dataRoot.standardizedFileURL.path,
             startedAt: self.startedAt,
             endedAt: nil,
-            options: configuration.options,
+            options: configuration.options),
             environment: env,
             exitSummary: nil
         )
@@ -221,8 +203,7 @@ public final class DebugSessionStore: @unchecked Sendable {
 
     public func updateControlEndpoint(bind: String, port: UInt16) {
         lock.lock()
-        metadata.bind = bind
-        metadata.port = Int(port)
+        metadata.bind = bind; metadata.port = Int(port)
         metadata.controlUrl = Self.formatControlURL(bind: bind, port: Int(port))
         persistMetadataLocked()
         lock.unlock()
@@ -235,16 +216,13 @@ public final class DebugSessionStore: @unchecked Sendable {
         case "::": host = "::1"
         default: host = bind
         }
-        if host.contains(":") && !host.hasPrefix("[") {
-            return "http://[\(host)]:\(port)"
-        }
+        if host.contains(":") && !host.hasPrefix("[") { return "http://[\(host)]:\(port)" }
         return "http://\(host):\(port)"
     }
 
     public func updateRuntimeEndpoint(_ baseURL: URL?) {
         lock.lock()
-        metadata.runtimeBaseUrl = baseURL?.absoluteString
-        metadata.runtimePid = baseURL == nil ? nil : pid
+        metadata.runtimeBaseUrl = baseURL?.absoluteString; metadata.runtimePid = baseURL == nil ? nil : pid
         persistMetadataLocked()
         lock.unlock()
     }
@@ -267,8 +245,7 @@ public final class DebugSessionStore: @unchecked Sendable {
 
     public func markExited(code: Int = 0, clean: Bool = true, lastError: String? = nil) {
         lock.lock()
-        metadata.status = "exited"
-        metadata.endedAt = DebugTimestamp.iso8601UTC()
+        metadata.status = "exited"; metadata.endedAt = DebugTimestamp.iso8601UTC()
         metadata.exitSummary = DebugExitSummary(code: code, clean: clean, lastError: lastError)
         persistMetadataLocked()
         lock.unlock()
@@ -308,9 +285,7 @@ public final class DebugSessionStore: @unchecked Sendable {
         guard let requested, !requested.isEmpty else { return sessionDir }
         let candidate = sessionsRoot.appendingPathComponent(requested, isDirectory: true).standardizedFileURL
         var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDir), isDir.boolValue else {
-            return nil
-        }
+        guard FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDir), isDir.boolValue else { return nil }
         return candidate
     }
 
@@ -318,11 +293,8 @@ public final class DebugSessionStore: @unchecked Sendable {
         guard let base = resolveSessionDirectory(sessionId: requested) else { return nil }
         let trimmed = relativePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard !trimmed.isEmpty else { return nil }
-        let target = base.appendingPathComponent(trimmed, isDirectory: false)
-        var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: target.path, isDirectory: &isDir), !isDir.boolValue else {
-            return nil
-        }
+        let target = base.appendingPathComponent(trimmed, isDirectory: false); var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: target.path, isDirectory: &isDir), !isDir.boolValue else { return nil }
         return (target, Self.contentType(for: target.pathExtension))
     }
 
@@ -332,24 +304,17 @@ public final class DebugSessionStore: @unchecked Sendable {
         let sorted = names.sorted(by: >)
         var result: [DebugJSONValue] = []
         for name in sorted {
-            let dir = sessionsRoot.appendingPathComponent(name, isDirectory: true)
-            var isDir: ObjCBool = false
+            let dir = sessionsRoot.appendingPathComponent(name, isDirectory: true); var isDir: ObjCBool = false
             guard fm.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue else { continue }
             let metaURL = dir.appendingPathComponent("session.json")
             let metaJSON = (try? Data(contentsOf: metaURL)).flatMap { try? DebugJSONValue.decode(data: $0) }
-            let stats = Self.directoryStats(dir)
-            let files = Self.listDownloadableFiles(in: dir)
+            let stats = Self.directoryStats(dir); let files = Self.listDownloadableFiles(in: dir)
             result.append(.object([
-                "sessionId": .string(name),
-                "active": .bool(name == sessionId),
-                "status": metaJSON?["status"] ?? .string("unknown"),
-                "startedAt": metaJSON?["startedAt"] ?? .null,
-                "endedAt": metaJSON?["endedAt"] ?? .null,
-                "pid": metaJSON?["pid"] ?? .null,
-                "sizeBytes": .uint64(stats.totalBytes),
-                "logLines": .int(stats.logLines),
-                "errorCount": .int(stats.errorCount),
-                "files": .array(files.map(DebugJSONValue.string))
+                "sessionId": .string(name), "active": .bool(name == sessionId),
+                "status": metaJSON?["status"] ?? .string("unknown"), "startedAt": metaJSON?["startedAt"] ?? .null,
+                "endedAt": metaJSON?["endedAt"] ?? .null, "pid": metaJSON?["pid"] ?? .null,
+                "sizeBytes": .uint64(stats.totalBytes), "logLines": .int(stats.logLines),
+                "errorCount": .int(stats.errorCount), "files": .array(files.map(DebugJSONValue.string))
             ]))
         }
         return result
@@ -362,11 +327,8 @@ public final class DebugSessionStore: @unchecked Sendable {
             let dir = sessionDir.appendingPathComponent(subdir, isDirectory: true)
             guard let entries = try? fm.contentsOfDirectory(atPath: dir.path) else { continue }
             for name in entries.sorted() where !name.hasPrefix(".") {
-                var isDir: ObjCBool = false
-                let full = dir.appendingPathComponent(name)
-                if fm.fileExists(atPath: full.path, isDirectory: &isDir), !isDir.boolValue {
-                    results.append("\(subdir)/\(name)")
-                }
+                var isDir: ObjCBool = false; let full = dir.appendingPathComponent(name)
+                if fm.fileExists(atPath: full.path, isDirectory: &isDir), !isDir.boolValue { results.append("\(subdir)/\(name)") }
             }
         }
         return results
@@ -377,8 +339,7 @@ public final class DebugSessionStore: @unchecked Sendable {
         guard keep >= 1,
               let names = try? fm.contentsOfDirectory(atPath: sessionsRoot.path) else { return }
         let candidates = names.filter { name in
-            var isDir: ObjCBool = false
-            let url = sessionsRoot.appendingPathComponent(name, isDirectory: true)
+            var isDir: ObjCBool = false; let url = sessionsRoot.appendingPathComponent(name, isDirectory: true)
             return fm.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue
         }.sorted(by: >)
         guard candidates.count > keep else { return }
@@ -389,25 +350,7 @@ public final class DebugSessionStore: @unchecked Sendable {
     }
 
     private func persistMetadataLocked() {
-        let active = DebugActiveSessionMetadata(
-            schemaVersion: metadata.schemaVersion,
-            status: metadata.status,
-            platform: metadata.platform,
-            appVersion: metadata.appVersion,
-            pid: metadata.pid,
-            sessionId: metadata.sessionId,
-            sessionDir: metadata.sessionDir,
-            controlUrl: metadata.controlUrl,
-            bind: metadata.bind,
-            port: metadata.port,
-            runtimeBaseUrl: metadata.runtimeBaseUrl,
-            runtimePid: metadata.runtimePid,
-            dataRoot: metadata.dataRoot,
-            startedAt: metadata.startedAt,
-            endedAt: metadata.endedAt,
-            options: metadata.options
-        )
-        let encoder = JSONEncoder()
+        let active = metadata.activeMetadata; let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         if metadata.port > 0, let data = try? encoder.encode(active) {
             try? Self.atomicWrite(data: data, to: debugRoot.appendingPathComponent("active-session.json"))
@@ -434,9 +377,7 @@ public final class DebugSessionStore: @unchecked Sendable {
     }
 
     private static func excludeFromBackup(_ url: URL) {
-        var mutable = url
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
+        var mutable = url; var values = URLResourceValues(); values.isExcludedFromBackup = true
         try? mutable.setResourceValues(values)
     }
 
@@ -470,9 +411,7 @@ public final class DebugSessionStore: @unchecked Sendable {
                     .compactMap { $0 as? UIWindowScene }
                     .first?.screen
             }) {
-                width = Double(screen.bounds.width)
-                height = Double(screen.bounds.height)
-                scale = Double(screen.scale)
+                width = Double(screen.bounds.width); height = Double(screen.bounds.height); scale = Double(screen.scale)
             }
         }
         #endif
@@ -488,10 +427,7 @@ public final class DebugSessionStore: @unchecked Sendable {
     }
 
     private static func directoryStats(_ dir: URL) -> (totalBytes: UInt64, logLines: Int, errorCount: Int) {
-        let fm = FileManager.default
-        var total: UInt64 = 0
-        var logLines = 0
-        var errorCount = 0
+        let fm = FileManager.default; var total: UInt64 = 0; var logLines = 0; var errorCount = 0
         if let enumerator = fm.enumerator(at: dir, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey]) {
             for case let fileURL as URL in enumerator {
                 guard let values = try? fileURL.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
@@ -501,9 +437,7 @@ public final class DebugSessionStore: @unchecked Sendable {
                    let text = try? String(contentsOf: fileURL, encoding: .utf8) {
                     for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
                         logLines += 1
-                        if line.contains("\"level\":\"error\"") || line.contains("\"level\":\"fatal\"") {
-                            errorCount += 1
-                        }
+                        if line.contains("\"level\":\"error\"") || line.contains("\"level\":\"fatal\"") { errorCount += 1 }
                     }
                 }
             }

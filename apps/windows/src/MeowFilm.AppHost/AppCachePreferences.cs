@@ -1,4 +1,3 @@
-using System.ComponentModel;
 using System.Text.Json;
 using MeowFilm.Core;
 using MeowFilm.Desktop;
@@ -7,20 +6,15 @@ using MeowFilm.Platform.Storage;
 
 namespace MeowFilm.AppHost;
 
-public sealed class AppCachePreferences(IStorageDatabase database) : IDesktopCachePreferences, IAsyncDisposable
+public sealed class AppCachePreferences(IStorageDatabase database) : AppSettingsOwner<int>, IDesktopCachePreferences
 {
     public const string StorageOwner = "app.cache";
-    private readonly AppSettingsQueue queue = new();
     private StorageRevision storageRevision = StorageRevision.Empty;
-    private AppSettingsState state;
     private SQLiteArtworkDiskStore? diskStore;
     private ArtworkService? globalArtwork;
 
     public int ImageCacheLimitMb { get; private set; }
     public long LimitBytes => ImageCacheLimitMb <= 0 ? 0L : ImageCacheLimitMb * 1024L * 1024L;
-    public bool CanEdit => state == AppSettingsState.Ready;
-    public bool HasLoadError { get; private set; }
-    public event PropertyChangedEventHandler? PropertyChanged;
 
     public void AttachStores(SQLiteArtworkDiskStore diskStore, ArtworkService globalArtwork)
     {
@@ -30,21 +24,7 @@ public sealed class AppCachePreferences(IStorageDatabase database) : IDesktopCac
         this.globalArtwork = globalArtwork;
     }
 
-    private void SetState(AppSettingsState value)
-    {
-        bool before = CanEdit;
-        state = value;
-        if (before != CanEdit) PropertyChanged?.Invoke(this, new(nameof(CanEdit)));
-    }
-
-    private void SetHasLoadError(bool value)
-    {
-        if (HasLoadError == value) return;
-        HasLoadError = value;
-        PropertyChanged?.Invoke(this, new(nameof(HasLoadError)));
-    }
-
-    private async Task Read()
+    protected override async Task<int> ReadAsync()
     {
         var (saved, revision) = await database.ReadSnapshotAsync(db =>
         {
@@ -55,31 +35,9 @@ public sealed class AppCachePreferences(IStorageDatabase database) : IDesktopCac
             return (value, db.Revision(StorageOwner));
         });
         storageRevision = revision;
-        int next = saved is >= 0 and <= 1048576 ? saved.Value : 0;
-        if (ImageCacheLimitMb != next)
-        {
-            ImageCacheLimitMb = next;
-            PropertyChanged?.Invoke(this, new(nameof(ImageCacheLimitMb)));
-        }
+        return saved is >= 0 and <= 1048576 ? saved.Value : 0;
     }
-
-    public Task LoadAsync() => queue.Enqueue(async () =>
-    {
-        SetState(AppSettingsState.Loading);
-        try
-        {
-            await Read();
-            SetHasLoadError(false);
-            SetState(AppSettingsState.Ready);
-        }
-        catch
-        {
-            SetState(AppSettingsState.Unloaded);
-            SetHasLoadError(true);
-            throw;
-        }
-    });
-
+    protected override void Apply(int value) { if (ImageCacheLimitMb != value) { ImageCacheLimitMb = value; Notify(nameof(ImageCacheLimitMb)); } }
     public Task SaveImageCacheLimitAsync(int limitMb)
     {
         if (!CanEdit) return Task.CompletedTask;
@@ -103,7 +61,7 @@ public sealed class AppCachePreferences(IStorageDatabase database) : IDesktopCac
                     return db.CommitRevision(StorageOwner, expected);
                 });
                 ImageCacheLimitMb = limitMb;
-                PropertyChanged?.Invoke(this, new(nameof(ImageCacheLimitMb)));
+                Changed(new(nameof(ImageCacheLimitMb)));
                 if (diskStore is not null)
                     await diskStore.SetLimitMegabytesAsync(limitMb);
             }
@@ -129,9 +87,4 @@ public sealed class AppCachePreferences(IStorageDatabase database) : IDesktopCac
         await SaveImageCacheLimitAsync(value);
     }
 
-    public async ValueTask DisposeAsync()
-    {
-        await queue.CloseAsync();
-        SetState(AppSettingsState.Closed);
-    }
 }

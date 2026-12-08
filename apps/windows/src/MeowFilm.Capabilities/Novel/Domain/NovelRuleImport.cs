@@ -82,16 +82,5 @@ internal static class NovelRuleImport
     }
 
     internal static string Status(NovelRule rule, NovelRule? existing) => existing is null ? "新增" :
-        rule.Name != existing.Name ||
-        rule.Group != existing.Group ||
-        rule.Pattern != existing.Pattern ||
-        rule.IsRegex != existing.IsRegex ||
-        rule.Replacement != existing.Replacement ||
-        rule.ScopeTitle != existing.ScopeTitle ||
-        rule.ScopeContent != existing.ScopeContent ||
-        rule.Scope != existing.Scope ||
-        rule.ExcludeScope != existing.ExcludeScope ||
-        rule.TimeoutMillisecond != existing.TimeoutMillisecond ||
-        rule.Enabled != existing.Enabled ||
-        rule.Order != existing.Order ? "更新" : "已有";
+        rule == existing ? "已有" : "更新";
 }

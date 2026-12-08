@@ -42,6 +42,7 @@ public actor MusicPlaybackSessionService {
         let file: MusicAudioFileCacheEntry?
         let identity: MusicAudioFileCacheIdentity?
         var armed = false
+        var captureCompleted = false
     }
     private let songs: MusicSongService
     private let preferences: MusicPreferencesService
@@ -79,13 +80,22 @@ public actor MusicPlaybackSessionService {
         self.presentationCache = presentationCache
         self.recommendations = recommendations
     }
-    private func observeCapture(_ sink: NativeMusicAudioCacheSink?, authorization: MusicQueueAuthorization) {
+    private func observeCapture(_ sink: NativeMusicAudioCacheSink?, attemptID: String, authorization: MusicQueueAuthorization) {
         guard let sink else { return }
         let id = UUID()
         captures[id] = Task {
             _ = await sink.result()
+            self.finishCapture(id: id, attemptID: attemptID, authorization: authorization)
+        }
+    }
+    private func finishCapture(id: UUID, attemptID: String, authorization: MusicQueueAuthorization) {
+        captures.removeValue(forKey: id)
+        if active?.source.attemptId == attemptID {
+            active?.captureCompleted = true
+        } else if prepared[attemptID] != nil {
+            prepared[attemptID]?.captureCompleted = true
+        } else {
             authorization.revoke()
-            captures.removeValue(forKey: id)
         }
     }
     private func admit(_ song: MusicSong, selection: MusicPlaybackSelection) throws {
@@ -143,7 +153,7 @@ public actor MusicPlaybackSessionService {
             let value = candidate
             prepared[id] = .init(source: value, song: song, queueRevision: state.revision, settingsRevision: settings.revision,
                 authorization: authorization, captureAuthorization: captureAuthorization, sink: sink, file: nil, identity: identity)
-            observeCapture(sink, authorization: captureAuthorization)
+            observeCapture(sink, attemptID: id, authorization: captureAuthorization)
             return value
         } catch {
             sink?.retire()
@@ -214,6 +224,9 @@ public actor MusicPlaybackSessionService {
         value.sink?.retire()
         value.file?.readLease?.release()
         value.authorization.revoke()
+        if value.sink == nil || value.captureCompleted {
+            value.captureAuthorization?.revoke()
+        }
     }
     public func record(_ fact: MusicPlaybackFact) async throws -> Bool {
         guard !closed else { throw MusicServiceError.closed }

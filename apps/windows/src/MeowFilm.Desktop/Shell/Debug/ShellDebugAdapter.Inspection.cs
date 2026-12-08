@@ -26,8 +26,8 @@ internal sealed partial class ShellDebugAdapter
 
     private RouteState ResolveRouteStateOnUi()
     {
-        var current = shell.CurrentSession;
-        var currentPage = shell.CurrentPage;
+        var current = shell.Modules.CurrentSession;
+        var currentPage = shell.Modules.CurrentPage;
         bool settingsOpen = currentPage is null && current is { IsSettingsOpen: true };
         string? settingsDomain = null;
         string? settingsSection = null;
@@ -35,11 +35,11 @@ internal sealed partial class ShellDebugAdapter
         string? route = currentPage is not null ? currentPage.Page.Id : current?.Current?.Value ?? current?.Module.CaptureNavigationLocation();
         string target;
 
-        if (shell.IsQueueOpen)
+        if (shell.Surfaces.Queue.IsOpen)
         {
             target = "music.queue";
         }
-        else if (shell.IsPlayerDetailOpen)
+        else if (shell.Surfaces.Detail.IsOpen)
         {
             target = "music.player";
         }
@@ -53,10 +53,10 @@ internal sealed partial class ShellDebugAdapter
         }
         else if (settingsOpen)
         {
-            if (shell.IsGeneralSettingsOpen)
+            if (shell.Modules.IsGeneralSettingsOpen)
             {
                 settingsDomain = "general";
-                settingsSection = (shell.GeneralSettingsHost.Content as GeneralSettingsView)?.CurrentArea ?? "appearance";
+                settingsSection = (shell.Modules.GeneralSettingsHost.Content as GeneralSettingsView)?.CurrentArea ?? "appearance";
                 target = "settings.general";
             }
             else
@@ -85,7 +85,7 @@ internal sealed partial class ShellDebugAdapter
         var resolved = ResolveRouteStateOnUi();
         var searchPageId = shell.SearchCoordinator.SearchPage?.Id;
 
-        var stack = shell.History.Entries.Select(entry => new
+        var stack = shell.Modules.History.Entries.Select(entry => new
         {
             target = entry.Destination.PageId is { Length: > 0 } pid
                 ? (searchPageId is not null && string.Equals(pid, searchPageId, StringComparison.Ordinal) ? "search" : pid)
@@ -95,34 +95,34 @@ internal sealed partial class ShellDebugAdapter
         }).ToArray();
 
         object? activeDialog = BuildActiveDialogStateOnUi();
-        var notices = shell.NoticesElement.ActiveNotices
+        var notices = shell.Notices.ActiveNotices
             .Select(n => new { id = n.Id, level = n.Level, message = n.Message })
             .ToArray();
         var size = shell.AppWindow.Size;
         double scale = shell.Root.XamlRoot?.RasterizationScale ?? 1.0;
-        var regions = shell.NativeCaption?.InspectRegions() ?? ([], []);
-        var nonClient = shell.NativeCaption?.InspectDebugState();
+        var regions = shell.Caption?.InspectRegions() ?? ([], []);
+        var nonClient = shell.Caption?.InspectDebugState();
         var activeDropdown = DropdownPlacement.DescribeActiveDropdown(shell.Root);
 
         var header = new
         {
-            visible = shell.HeaderChromeElement.Visibility == Visibility.Visible,
-            searchVisible = shell.SearchInputElement.Visibility == Visibility.Visible,
-            searchEnabled = shell.SearchBoxElement.IsEnabled,
-            searchText = shell.SearchBoxElement.Text,
-            searchScopeVisible = DesktopVisual.IsVisible(shell.SearchTargetPickerElement),
-            searchScopeEnabled = shell.SearchTargetPickerElement.IsEnabled,
-            searchScopeOpen = shell.SearchTargetPickerElement.IsDropDownOpen,
-            searchScopeValue = shell.SearchTargetPickerElement.SelectedValue,
-            searchScopeLabel = shell.SearchTargetPickerElement.SelectedItem?.Label,
-            searchScopes = shell.SearchTargetPickerElement.ItemsSource.Select((item, index) => new
+            visible = shell.HeaderChrome.Visibility == Visibility.Visible,
+            searchVisible = shell.SearchInput.Visibility == Visibility.Visible,
+            searchEnabled = shell.SearchBox.IsEnabled,
+            searchText = shell.SearchBox.Text,
+            searchScopeVisible = DesktopVisual.IsVisible(shell.SearchTargetPicker),
+            searchScopeEnabled = shell.SearchTargetPicker.IsEnabled,
+            searchScopeOpen = shell.SearchTargetPicker.IsDropDownOpen,
+            searchScopeValue = shell.SearchTargetPicker.SelectedValue,
+            searchScopeLabel = shell.SearchTargetPicker.SelectedItem?.Label,
+            searchScopes = shell.SearchTargetPicker.ItemsSource.Select((item, index) => new
             {
                 index,
                 id = item.Id,
                 label = item.Label,
-                selected = string.Equals(item.Id, shell.SearchTargetPickerElement.SelectedValue, StringComparison.Ordinal)
+                selected = string.Equals(item.Id, shell.SearchTargetPicker.SelectedValue, StringComparison.Ordinal)
             }).ToArray(),
-            captionButtonsTheme = shell.WindowCaptionButtonsElement.RequestedTheme.ToString(),
+            captionButtonsTheme = shell.WindowCaptionButtons.RequestedTheme.ToString(),
             windowState = shell.WindowState.ToString().ToLowerInvariant()
         };
 
@@ -135,17 +135,17 @@ internal sealed partial class ShellDebugAdapter
             settingsOpen = resolved.SettingsOpen,
             settingsDomain = resolved.SettingsDomain,
             settingsSection = resolved.SettingsSection,
-            sidebarVisible = shell.SidebarBackgroundElement.Visibility == Visibility.Visible,
-            playerBarVisible = shell.PlayerFrameElement.Visibility == Visibility.Visible && shell.PlayerHostElement.Content is not null && !shell.IsPlayerDetailOpen,
-            playerDetailOpen = shell.IsPlayerDetailOpen,
-            queueOpen = shell.IsQueueOpen,
+            sidebarVisible = shell.SidebarBackground.Visibility == Visibility.Visible,
+            playerBarVisible = shell.PlayerFrame.Visibility == Visibility.Visible && shell.PlayerHost.Content is not null && !shell.Surfaces.Detail.IsOpen,
+            playerDetailOpen = shell.Surfaces.Detail.IsOpen,
+            queueOpen = shell.Surfaces.Queue.IsOpen,
             navigationStack = stack,
             canGoBack = shell.State.CanGoBack,
             canGoForward = shell.State.CanGoForward,
             isBusy = shell.IsRequestBusy,
-            statusText = shell.State.Status,
-            isError = shell.State.IsError,
-            errorText = shell.State.IsError ? shell.State.Status : null,
+            statusText = "",
+            isError = false,
+            errorText = (string?)null,
             header,
             activeDropdown,
             activeDialog,
@@ -153,7 +153,7 @@ internal sealed partial class ShellDebugAdapter
             nonClient,
             caption = new
             {
-                titleBarHeight = shell.NativeCaption?.CaptionHeightPx ?? 0,
+                titleBarHeight = shell.Caption?.CaptionHeightPx ?? 0,
                 captionRects = regions.Caption.Select(r => new { x = r.X, y = r.Y, width = r.Width, height = r.Height }).ToArray(),
                 passthroughRects = regions.Passthrough.Select(r => new { x = r.X, y = r.Y, width = r.Width, height = r.Height }).ToArray()
             },
@@ -178,52 +178,27 @@ internal sealed partial class ShellDebugAdapter
                     ?? await overlayAdapter.BuildDebugContentAsync(false, maxItems, includeRaw, cancellationToken);
                 if (proj is not null) return proj;
             }
-            if (shell.CurrentPage is { } currentPage && AsAdapter(currentPage.Page) is { } pageAdapter)
+            if (shell.Modules.CurrentPage is { } currentPage && AsAdapter(currentPage.Page) is { } pageAdapter)
             {
                 var content = await pageAdapter.BuildDebugContentAsync(false, maxItems, includeRaw, cancellationToken);
                 if (content is not null) return content;
             }
-            if (shell.CurrentSession is { IsSettingsOpen: true } && shell.IsGeneralSettingsOpen &&
-                shell.GeneralSettingsHost.Content is GeneralSettingsView general)
+            if (shell.Modules.CurrentSession is { IsSettingsOpen: true } && shell.Modules.IsGeneralSettingsOpen &&
+                shell.Modules.GeneralSettingsHost.Content is GeneralSettingsView general)
             {
-                return new
-                {
-                    target = "settings.general",
-                    kind = "settings",
-                    loading = false,
-                    error = (string?)null,
-                    tabs = general.DescribeDebugTabs(),
-                    filters = Array.Empty<object>(),
-                    sections = Array.Empty<object>(),
-                    rows = Array.Empty<object>(),
-                    hasMore = false,
-                    detail = (object?)null,
-                    player = (object?)null,
-                    reader = (object?)null,
-                    settings = general.BuildDebugSnapshot()
-                };
+                return new DebugContent(Target: "settings.general",
+                Kind: "settings",
+                Tabs: general.DescribeDebugTabs(),
+                Settings: general.BuildDebugSnapshot());
             }
-            if (shell.CurrentSession is { } current && AsAdapter(current.Module) is { } adapter)
+            if (shell.Modules.CurrentSession is { } current && AsAdapter(current.Module) is { } adapter)
             {
                 var proj = await adapter.BuildDebugContentAsync(current.IsSettingsOpen, maxItems, includeRaw, cancellationToken);
                 if (proj is not null) return proj;
             }
-            return new
-            {
-                target = shell.CurrentSession?.Module.Id ?? "",
-                kind = "empty",
-                loading = shell.State.IsBusy,
-                error = shell.State.IsError ? shell.State.Status : null,
-                tabs = Array.Empty<object>(),
-                filters = Array.Empty<object>(),
-                sections = Array.Empty<object>(),
-                rows = Array.Empty<object>(),
-                hasMore = false,
-                detail = (object?)null,
-                player = (object?)null,
-                reader = (object?)null,
-                settings = (object?)null
-            };
+            return new DebugContent(Target: shell.Modules.CurrentSession?.Module.Id ?? "",
+                Kind: "empty",
+                Loading: shell.State.IsBusy);
         }, cancellationToken);
 
     public Task<object> GetUiTreeAsync(int maxDepth, bool visibleOnly, CancellationToken cancellationToken) => GetUiTreeAsync(maxDepth, visibleOnly, null, cancellationToken);
@@ -443,13 +418,13 @@ internal sealed partial class ShellDebugAdapter
 
         shell.State.PropertyChanged += OnPropertyChanged;
         shell.PresentationChanged += OnEvent;
-        shell.ModalHostElement.OpenStateChanged += OnEvent;
-        shell.NoticesElement.NoticesChanged += OnEvent;
+        shell.ModalHost.OpenStateChanged += OnEvent;
+        shell.Notices.NoticesChanged += OnEvent;
         Artwork.ArtworkImage.DebugStateChanged += OnEvent;
         shell.Root.LayoutUpdated += OnLayout;
-        foreach (var session in shell.Sessions)
+        foreach (var session in shell.Modules.Sessions)
             session.Module.PropertyChanged += OnPropertyChanged;
-        foreach (var page in shell.Pages)
+        foreach (var page in shell.Modules.Pages)
             if (page.Page is System.ComponentModel.INotifyPropertyChanged observable)
                 observable.PropertyChanged += OnPropertyChanged;
 
@@ -477,7 +452,7 @@ internal sealed partial class ShellDebugAdapter
                 {
                     case "idle":
                     {
-                        if (!shell.IsRequestBusy && shell.CurrentPage?.Page is not IDesktopSearchPage { IsLoading: true })
+                        if (!shell.IsRequestBusy && shell.Modules.CurrentPage?.Page is not IDesktopSearchPage { IsLoading: true })
                         { matched = true; snapshot = BuildUiStateOnUi(); }
                         break;
                     }
@@ -589,13 +564,13 @@ internal sealed partial class ShellDebugAdapter
             Volatile.Write(ref activeWaiter, null);
             shell.State.PropertyChanged -= OnPropertyChanged;
             shell.PresentationChanged -= OnEvent;
-            shell.ModalHostElement.OpenStateChanged -= OnEvent;
-            shell.NoticesElement.NoticesChanged -= OnEvent;
+            shell.ModalHost.OpenStateChanged -= OnEvent;
+            shell.Notices.NoticesChanged -= OnEvent;
             Artwork.ArtworkImage.DebugStateChanged -= OnEvent;
             shell.Root.LayoutUpdated -= OnLayout;
-            foreach (var session in shell.Sessions)
+            foreach (var session in shell.Modules.Sessions)
                 session.Module.PropertyChanged -= OnPropertyChanged;
-            foreach (var page in shell.Pages)
+            foreach (var page in shell.Modules.Pages)
                 if (page.Page is System.ComponentModel.INotifyPropertyChanged observable)
                     observable.PropertyChanged -= OnPropertyChanged;
         }

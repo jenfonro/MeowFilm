@@ -511,7 +511,7 @@ internal sealed record FilmPlayResolution(Guid SessionId, string OccurrenceId, s
         if (snapshot.SessionId != sessionId) throw new FilmPlaybackException("INVALID_RESPONSE");
         string occurrenceId = FilmJson.RequiredText(value, "occurrenceId");
         string candidateId = FilmJson.RequiredText(value, "candidateId");
-        if (snapshot.Current is not { } current || current.OccurrenceId != occurrenceId || current.CandidateId != candidateId)
+        if (snapshot.Player.Current is not { } current || current.OccurrenceId != occurrenceId || current.CandidateId != candidateId)
             throw new FilmPlaybackException("INVALID_RESPONSE");
         return new(sessionId, occurrenceId, candidateId, mode,
             PlayPayloadResolver.Read(FilmJson.Member(value, "play")),
@@ -557,80 +557,23 @@ internal sealed class FilmPlaybackSnapshot
             FilmJson.Member(value, "player").ValueKind != JsonValueKind.Object)
             throw new FilmPlaybackException("INVALID_RESPONSE");
 
-        Raw = value.Clone();
         SessionId = id;
         Sequence = sequence;
-        TargetId = FilmJson.RequiredText(Raw, "targetId");
-        Keyword = FilmJson.Text(Raw, "keyword");
-        Stage = FilmJson.Text(Raw, "stage");
-        Error = FilmJson.Text(Raw, "error");
-        ErrorStage = FilmJson.Text(Raw, "errorStage");
-        ReportError = FilmJson.Text(Raw, "reportError");
-        NoSources = FilmJson.Bool(Raw, "noSources");
-        Work = FilmWorkSnapshot.Read(FilmJson.Member(Raw, "work"));
+        TargetId = FilmJson.RequiredText(value, "targetId");
+        Keyword = FilmJson.Text(value, "keyword");
+        Stage = FilmJson.Text(value, "stage");
+        Error = FilmJson.Text(value, "error");
+        ErrorStage = FilmJson.Text(value, "errorStage");
+        ReportError = FilmJson.Text(value, "reportError");
+        NoSources = FilmJson.Bool(value, "noSources");
+        Work = FilmWorkSnapshot.Read(FilmJson.Member(value, "work"));
 
-        var sm = FilmJson.Member(Raw, "sourceMenu");
-        SourceSelectedId = FilmJson.Text(sm, "selectedId") is { Length: > 0 } sid ? sid : null;
-        SourcePlaceholder = FilmJson.Text(sm, "placeholder") is { Length: > 0 } ph ? ph : "选择站点源";
-        SourceDisabled = FilmJson.Bool(sm, "disabled");
-        SourceCanLoadMore = FilmJson.Bool(sm, "canLoadMore");
-        SourceLoadingMore = FilmJson.Bool(sm, "loadingMore");
-        SourceOptions = FilmJson.Array(sm, "options").Select(opt => new FilmSelection(
-            FilmJson.RequiredText(opt, "id"),
-            FilmJson.Text(opt, "label"),
-            Kind: FilmJson.Text(opt, "kind"))).ToArray();
-
-        var lm = FilmJson.Member(Raw, "lineMenu");
-        LineVisible = FilmJson.Bool(lm, "visible");
-        LineSelectedId = FilmJson.Text(lm, "selectedId") is { Length: > 0 } lid ? lid : null;
-        LineOptions = FilmJson.Array(lm, "options").Select(opt => new FilmSelection(
-            FilmJson.RequiredText(opt, "id"),
-            FilmJson.Text(opt, "label"),
-            Provider: FilmJson.Text(opt, "provider") is { Length: > 0 } lp ? lp : null)).ToArray();
-
-        var dir = FilmJson.Member(Raw, "directory");
-        DirectoryMode = FilmJson.Text(dir, "mode") is { Length: > 0 } dm ? dm : "empty";
-        DirectoryLoading = FilmJson.Bool(dir, "loading");
-        DirectoryRefreshing = FilmJson.Bool(dir, "refreshing");
-        DirectoryError = FilmJson.Text(dir, "error");
-        DirectorySelectedSeason = FilmJson.Integer(dir, "selectedSeason");
-        DirectoryCanLoadMore = FilmJson.Bool(dir, "canLoadMore");
-        DirectoryLoadingMore = FilmJson.Bool(dir, "loadingMore");
-        PreviewEpisodes = FilmJson.Bool(dir, "previewEpisodes");
-        CanTogglePreview = FilmJson.Bool(dir, "canTogglePreview");
-        DirectorySeasons = FilmJson.Array(dir, "seasons").Select(s =>
-        {
-            int seasonNum = FilmJson.Integer(s, "season") ?? 1;
-            string label = FilmJson.Text(s, "label") is { Length: > 0 } sl ? sl : $"第{seasonNum}季";
-            return new FilmSelection($"season:{seasonNum}", label, Kind: "season", Season: seasonNum);
-        }).ToArray();
-        DirectoryItems = FilmJson.Member(dir, "items");
-        DirectoryRawItems = FilmJson.Member(dir, "rawItems");
-
-        var pl = FilmJson.Member(Raw, "player");
-        ShortVideo = FilmJson.Bool(pl, "shortVideo");
-        CanPrevious = FilmJson.Bool(pl, "canPrevious");
-        CanNext = FilmJson.Bool(pl, "canNext");
-        CanSwitchSource = FilmJson.Bool(pl, "canSwitchSource");
-        CanBlockSource = FilmJson.Bool(pl, "canBlockSource");
-        ActiveSourceLabel = FilmJson.Text(pl, "activeSourceLabel");
-        ActiveEpisodeLabel = FilmJson.Text(pl, "activeEpisodeLabel");
-        ActiveQuality = FilmJson.Text(pl, "activeQuality");
-        ActivePan = FilmJson.Text(pl, "activePan");
-        Mode = FilmJson.Text(pl, "mode");
-        CanRetry = FilmJson.Bool(pl, "canRetry");
-        var constraint = FilmJson.Member(pl, "constraint");
-        ConstraintAction = FilmJson.Text(constraint, "action");
-        ConstraintProvider = FilmJson.Text(constraint, "provider");
-        ConstraintQuality = FilmJson.Text(constraint, "quality");
-        AvailableQualities = FilmJson.Array(pl, "availableQualities").Select(q =>
-            new FilmPlayerOption(FilmJson.RequiredText(q, "key"), FilmJson.Text(q, "label"), FilmJson.Bool(q, "active"))).ToArray();
-        AvailablePans = FilmJson.Array(pl, "availablePans").Select(p =>
-            new FilmPlayerOption(FilmJson.RequiredText(p, "provider"), FilmJson.Text(p, "label"), FilmJson.Bool(p, "active"))).ToArray();
-        Current = FilmPlayerCurrent.Read(FilmJson.Member(pl, "current"));
+        SourceMenu = FilmSourceMenuSnapshot.Read(FilmJson.Member(value, "sourceMenu"));
+        LineMenu = FilmLineMenuSnapshot.Read(FilmJson.Member(value, "lineMenu"));
+        Directory = FilmDirectorySnapshot.Read(FilmJson.Member(value, "directory"));
+        Player = FilmPlayerSnapshot.Read(FilmJson.Member(value, "player"));
     }
 
-    internal JsonElement Raw { get; }
     internal Guid SessionId { get; }
     internal long Sequence { get; }
     internal string TargetId { get; }
@@ -642,47 +585,81 @@ internal sealed class FilmPlaybackSnapshot
     internal bool NoSources { get; }
     internal FilmWorkSnapshot Work { get; }
 
-    internal string? SourceSelectedId { get; }
-    internal string SourcePlaceholder { get; }
-    internal bool SourceDisabled { get; }
-    internal bool SourceCanLoadMore { get; }
-    internal bool SourceLoadingMore { get; }
-    internal IReadOnlyList<FilmSelection> SourceOptions { get; }
+    internal FilmSourceMenuSnapshot SourceMenu { get; }
+    internal FilmLineMenuSnapshot LineMenu { get; }
+    internal FilmDirectorySnapshot Directory { get; }
+    internal FilmPlayerSnapshot Player { get; }
+}
 
-    internal bool LineVisible { get; }
-    internal string? LineSelectedId { get; }
-    internal IReadOnlyList<FilmSelection> LineOptions { get; }
+internal sealed record FilmSourceMenuSnapshot(string? SelectedId, string Placeholder, bool Disabled,
+    bool CanLoadMore, bool LoadingMore, IReadOnlyList<FilmSelection> Options)
+{
+    internal static FilmSourceMenuSnapshot Read(JsonElement value) => new(
+        FilmJson.Text(value, "selectedId") is { Length: > 0 } id ? id : null,
+        FilmJson.Text(value, "placeholder") is { Length: > 0 } placeholder ? placeholder : "选择站点源",
+        FilmJson.Bool(value, "disabled"), FilmJson.Bool(value, "canLoadMore"), FilmJson.Bool(value, "loadingMore"),
+        FilmJson.Array(value, "options").Select(option => new FilmSelection(FilmJson.RequiredText(option, "id"),
+            FilmJson.Text(option, "label"), Kind: FilmJson.Text(option, "kind"))).ToArray());
+    internal bool SameContent(FilmSourceMenuSnapshot other) =>
+        (SelectedId, Placeholder, Disabled, CanLoadMore, LoadingMore) ==
+        (other.SelectedId, other.Placeholder, other.Disabled, other.CanLoadMore, other.LoadingMore) && Options.SequenceEqual(other.Options);
+}
 
-    internal string DirectoryMode { get; }
-    internal bool DirectoryLoading { get; }
-    internal bool DirectoryRefreshing { get; }
-    internal string DirectoryError { get; }
-    internal int? DirectorySelectedSeason { get; }
-    internal bool DirectoryCanLoadMore { get; }
-    internal bool DirectoryLoadingMore { get; }
-    internal bool PreviewEpisodes { get; }
-    internal bool CanTogglePreview { get; }
-    internal IReadOnlyList<FilmSelection> DirectorySeasons { get; }
-    internal JsonElement DirectoryItems { get; }
-    internal JsonElement DirectoryRawItems { get; }
+internal sealed record FilmLineMenuSnapshot(bool Visible, string? SelectedId, IReadOnlyList<FilmSelection> Options)
+{
+    internal static FilmLineMenuSnapshot Read(JsonElement value) => new(FilmJson.Bool(value, "visible"),
+        FilmJson.Text(value, "selectedId") is { Length: > 0 } id ? id : null,
+        FilmJson.Array(value, "options").Select(option => new FilmSelection(FilmJson.RequiredText(option, "id"), FilmJson.Text(option, "label"),
+            Provider: FilmJson.Text(option, "provider") is { Length: > 0 } provider ? provider : null)).ToArray());
+    internal bool SameContent(FilmLineMenuSnapshot other) => Visible == other.Visible && SelectedId == other.SelectedId && Options.SequenceEqual(other.Options);
+}
 
-    internal bool ShortVideo { get; }
-    internal bool CanPrevious { get; }
-    internal bool CanNext { get; }
-    internal bool CanSwitchSource { get; }
-    internal bool CanBlockSource { get; }
-    internal string ActiveSourceLabel { get; }
-    internal string ActiveEpisodeLabel { get; }
-    internal string ActiveQuality { get; }
-    internal string ActivePan { get; }
-    internal string Mode { get; }
-    internal bool CanRetry { get; }
-    internal string ConstraintAction { get; }
-    internal string ConstraintProvider { get; }
-    internal string ConstraintQuality { get; }
-    internal IReadOnlyList<FilmPlayerOption> AvailableQualities { get; }
-    internal IReadOnlyList<FilmPlayerOption> AvailablePans { get; }
-    internal FilmPlayerCurrent? Current { get; }
+internal sealed record FilmDirectorySnapshot(string Mode, bool Loading, bool Refreshing, string Error,
+    int? SelectedSeason, bool CanLoadMore, bool LoadingMore, bool PreviewEpisodes, bool CanTogglePreview,
+    IReadOnlyList<FilmSelection> Seasons, JsonElement Items, JsonElement RawItems)
+{
+    internal static FilmDirectorySnapshot Read(JsonElement value) => new(
+        FilmJson.Text(value, "mode") is { Length: > 0 } mode ? mode : "empty",
+        FilmJson.Bool(value, "loading"), FilmJson.Bool(value, "refreshing"), FilmJson.Text(value, "error"),
+        FilmJson.Integer(value, "selectedSeason"), FilmJson.Bool(value, "canLoadMore"), FilmJson.Bool(value, "loadingMore"),
+        FilmJson.Bool(value, "previewEpisodes"), FilmJson.Bool(value, "canTogglePreview"),
+        FilmJson.Array(value, "seasons").Select(season =>
+        {
+            int number = FilmJson.Integer(season, "season") ?? 1;
+            string label = FilmJson.Text(season, "label") is { Length: > 0 } text ? text : $"第{number}季";
+            return new FilmSelection($"season:{number}", label, Kind: "season", Season: number);
+        }).ToArray(), FilmJson.Copy(FilmJson.Member(value, "items")), FilmJson.Copy(FilmJson.Member(value, "rawItems")));
+    internal bool SameContent(FilmDirectorySnapshot other) =>
+        (Mode, Loading, Refreshing, Error, SelectedSeason, CanLoadMore, LoadingMore, PreviewEpisodes, CanTogglePreview) ==
+        (other.Mode, other.Loading, other.Refreshing, other.Error, other.SelectedSeason, other.CanLoadMore, other.LoadingMore, other.PreviewEpisodes, other.CanTogglePreview) &&
+        Seasons.SequenceEqual(other.Seasons) && FilmJson.Equal(Items, other.Items) && FilmJson.Equal(RawItems, other.RawItems);
+}
+
+internal sealed record FilmPlayerSnapshot(bool ShortVideo, bool CanPrevious, bool CanNext, bool CanSwitchSource,
+    bool CanBlockSource, string ActiveSourceLabel, string ActiveEpisodeLabel, string ActiveQuality, string ActivePan,
+    string Mode, bool CanRetry, string ConstraintAction, string ConstraintProvider, string ConstraintQuality,
+    IReadOnlyList<FilmPlayerOption> AvailableQualities, IReadOnlyList<FilmPlayerOption> AvailablePans, FilmPlayerCurrent? Current)
+{
+    internal static FilmPlayerSnapshot Read(JsonElement value)
+    {
+        var constraint = FilmJson.Member(value, "constraint");
+        return new(FilmJson.Bool(value, "shortVideo"), FilmJson.Bool(value, "canPrevious"), FilmJson.Bool(value, "canNext"),
+            FilmJson.Bool(value, "canSwitchSource"), FilmJson.Bool(value, "canBlockSource"), FilmJson.Text(value, "activeSourceLabel"),
+            FilmJson.Text(value, "activeEpisodeLabel"), FilmJson.Text(value, "activeQuality"), FilmJson.Text(value, "activePan"),
+            FilmJson.Text(value, "mode"), FilmJson.Bool(value, "canRetry"), FilmJson.Text(constraint, "action"),
+            FilmJson.Text(constraint, "provider"), FilmJson.Text(constraint, "quality"),
+            FilmJson.Array(value, "availableQualities").Select(option => new FilmPlayerOption(FilmJson.RequiredText(option, "key"),
+                FilmJson.Text(option, "label"), FilmJson.Bool(option, "active"))).ToArray(),
+            FilmJson.Array(value, "availablePans").Select(option => new FilmPlayerOption(FilmJson.RequiredText(option, "provider"),
+                FilmJson.Text(option, "label"), FilmJson.Bool(option, "active"))).ToArray(), FilmPlayerCurrent.Read(FilmJson.Member(value, "current")));
+    }
+    internal bool SamePresentation(FilmPlayerSnapshot other) =>
+        (ShortVideo, CanPrevious, CanNext, CanSwitchSource, CanBlockSource, ActiveSourceLabel, ActiveEpisodeLabel, ActiveQuality,
+            ActivePan, Mode, CanRetry, ConstraintAction, ConstraintProvider, ConstraintQuality) ==
+        (other.ShortVideo, other.CanPrevious, other.CanNext, other.CanSwitchSource, other.CanBlockSource, other.ActiveSourceLabel, other.ActiveEpisodeLabel,
+            other.ActiveQuality, other.ActivePan, other.Mode, other.CanRetry, other.ConstraintAction, other.ConstraintProvider, other.ConstraintQuality) &&
+        AvailableQualities.SequenceEqual(other.AvailableQualities) && AvailablePans.SequenceEqual(other.AvailablePans) &&
+        Current?.OccurrenceId == other.Current?.OccurrenceId && Current?.CandidateId == other.Current?.CandidateId;
     internal string CurrentOccurrenceId => Current?.OccurrenceId ?? "";
 }
 
@@ -690,12 +667,14 @@ public sealed record FilmCandidateItem(string Id, string Name, string Path, stri
     string SourceLabel, string Image, string Overview) : INotifyPropertyChanged
 {
     public string DisplayLabel { get; init; } = "";
+    public string CurrentStatus => IsSelected ? "当前" : "";
     public bool IsSelected { get; private set; }
     internal void Select(bool value)
     {
         if (IsSelected == value) return;
         IsSelected = value;
         PropertyChanged?.Invoke(this, new(nameof(IsSelected)));
+        PropertyChanged?.Invoke(this, new(nameof(CurrentStatus)));
     }
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -720,3 +699,5 @@ public sealed record FilmCandidateItem(string Id, string Name, string Path, stri
         };
     }
 }
+
+public sealed record FilmPlayerOption(string Value, string Label, bool IsSelected);

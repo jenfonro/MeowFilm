@@ -2,6 +2,7 @@ using System.ComponentModel;
 using MeowFilm.Core.Debug;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Media;
 using DispatcherQueuePriority = Microsoft.UI.Dispatching.DispatcherQueuePriority;
 
@@ -9,37 +10,42 @@ namespace MeowFilm.Desktop;
 
 internal sealed class ShellModuleCoordinator
 {
+    internal NavigationHistory History { get; } = new();
+    internal ShellPageSession[] Pages { get; }
+    internal ShellPageSession? CurrentPage { get; private set; }
+    private Func<Task>? retry;
+    internal Task RetryAsync() => retry?.Invoke() ?? Task.CompletedTask;
     public static readonly TimeSpan OperationTimeout = TimeSpan.FromSeconds(30);
-    private static readonly string[] ModuleAccentKeys =
-        ["MeowFilm.Brush.Accent", "MeowFilm.Brush.AccentHover", "MeowFilm.Brush.OnAccent", "MeowFilm.Brush.AccentSoft"];
 
     private readonly ShellWindow _shell;
     private readonly List<ModuleSession> _sessions;
-    private readonly HashSet<ShellRequest> _requests = [];
+    private Task serial = Task.CompletedTask;
+    private CancellationTokenSource? active;
+    private Func<Task>? cancelActive;
+    private RequestPlan? activePlan;
+    private readonly List<RequestPlan> requests = [];
     private readonly List<(IDesktopNavigationSource Source, EventHandler<DesktopNavigationRequestEventArgs> Handler)> _navigationSubscriptions = [];
     private readonly List<(IDesktopSidebarSource Source, EventHandler Handler)> _sidebarSubscriptions = [];
-    private readonly object _moduleChangesGate = new();
-    private readonly Dictionary<IDesktopModule, (bool Navigation, bool Presentation, bool Player)> _moduleChanges = new(ReferenceEqualityComparer.Instance);
-    private bool _moduleChangesQueued;
     private ModuleSession? _current;
     private ModuleSession? _activeContentSession;
     private ModuleSession? _playerSession;
     private ModuleSession? _settingsReturn;
-    private ShellRequest? _activeRequest;
     private RequestPlan? _retryPlan;
     private CancellationTokenSource? _pageNavigation;
 
-    public ShellModuleCoordinator(ShellWindow shell, List<ModuleSession> sessions)
+    public ShellModuleCoordinator(ShellWindow shell, List<ModuleSession> sessions, IReadOnlyList<IDesktopPage> pages)
     {
         _shell = shell;
         _sessions = sessions;
+        Pages = pages.Select(page => new ShellPageSession(page)).ToArray();
     }
 
     public IReadOnlyList<ModuleSession> Sessions => _sessions;
     public ModuleSession? CurrentSession => _current;
     public ModuleSession? PlayerSession => _playerSession;
     public ModuleSession? SettingsReturn { get => _settingsReturn; set => _settingsReturn = value; }
-    public ShellRequest? ActiveRequest => _activeRequest;
+    public RequestPlan? ActiveRequest => activePlan;
+    internal bool IsBusy => active is not null;
     public RequestPlan? RetryPlan { get => _retryPlan; set => _retryPlan = value; }
 
     public void SubscribeModules()
@@ -47,7 +53,7 @@ internal sealed class ShellModuleCoordinator
         foreach (var session in _sessions)
         {
             session.Module.PropertyChanged += OnModulePropertyChanged;
-            _shell.SubscribeGlobalSurfaces(session);
+            _shell.Surfaces.Subscribe(session);
             if (session.Module is IDesktopNavigationSource source)
             {
                 EventHandler<DesktopNavigationRequestEventArgs> handler = (_, args) => OnNavigationRequested(session, args);
@@ -58,8 +64,8 @@ internal sealed class ShellModuleCoordinator
             {
                 EventHandler handler = (_, _) => _shell.QueueUi(() =>
                 {
-                    if (!_shell.IsClosing && ReferenceEquals(_current, session) && _shell.CurrentPage is null)
-                        _shell.OpenSettingsFromUi();
+                    if (!_shell.IsClosing && ReferenceEquals(_current, session) && CurrentPage is null)
+                        _shell.RunUiAction(OpenSettingsAsync);
                 });
                 sidebar.SettingsRequested += handler;
                 _sidebarSubscriptions.Add((sidebar, handler));
@@ -88,7 +94,7 @@ internal sealed class ShellModuleCoordinator
         var leaving = _activeContentSession;
         _activeContentSession = null;
         if (leaving is not null)
-            _ = ShellRequest.ObserveAsync(leaving.Module.LeaveNavigationAsync());
+            _ = ShellTasks.ObserveAsync(leaving.Module.LeaveNavigationAsync());
     }
 
     public void NotifyContentEntered(ModuleSession session)
@@ -100,7 +106,7 @@ internal sealed class ShellModuleCoordinator
 
     public void PreparePresentation(ModuleSession session, bool enteringContent = true, bool applyPresentation = true)
     {
-        _shell.LeavePublicPage();
+        LeavePublicPage();
         if (enteringContent && !session.IsSettingsOpen)
             NotifyContentEntered(session);
         if (!ReferenceEquals(_current, session))
@@ -112,7 +118,7 @@ internal sealed class ShellModuleCoordinator
             _shell.SetStatus();
         }
         Mount(session);
-        if (applyPresentation) _shell.ApplyPresentation();
+        if (applyPresentation) ApplyPresentation();
     }
 
     public void Mount(ModuleSession session)
@@ -121,7 +127,7 @@ internal sealed class ShellModuleCoordinator
         RefreshSuppliedViews(session);
         session.Surface.Children.Add(session.MainHost);
         session.Surface.Children.Add(session.SettingsHost);
-        _shell.ContentDeckElement.Children.Add(session.Surface);
+        _shell.ContentDeck.Children.Add(session.Surface);
         session.Mounted = true;
     }
 
@@ -134,7 +140,7 @@ internal sealed class ShellModuleCoordinator
             throw new InvalidOperationException();
         ValidateView(main, session.MainHost);
         ValidateView(settings, session.SettingsHost);
-        if (session.IsSettingsOpen && !_shell.IsGeneralSettingsOpen)
+        if (session.IsSettingsOpen && !IsGeneralSettingsOpen)
         {
             if (!ReferenceEquals(session.SettingsHost.Content, settings)) session.SettingsHost.Content = settings;
         }
@@ -153,8 +159,8 @@ internal sealed class ShellModuleCoordinator
 
     public void ApplyPlayerPresentation(ModuleSession current)
     {
-        if (_shell.IsPlayerDetailOpen) return;
-        var playerHost = _shell.PlayerHostElement;
+        if (_shell.Surfaces.Detail.IsOpen) return;
+        var playerHost = _shell.PlayerHost;
         var currentPlayer = current.Module.PlayerView;
         if (currentPlayer is not null)
         {
@@ -184,26 +190,11 @@ internal sealed class ShellModuleCoordinator
         else if (playerHost.Content is not null)
             playerHost.Content = null;
 
-        _shell.PlayerFrameElement.Visibility = playerHost.Content is not null &&
-            !(_shell.CurrentPage is null && !current.IsSettingsOpen && current.Module is IDesktopImmersiveSource { IsImmersive: true })
+        _shell.PlayerFrame.Visibility = playerHost.Content is not null &&
+            !(CurrentPage is null && !current.IsSettingsOpen && current.Module is IDesktopImmersiveSource { IsImmersive: true })
             ? Visibility.Visible
             : Visibility.Collapsed;
         _shell.UpdateCaption();
-    }
-
-    public void ApplyModuleAccent(ModuleSession current)
-    {
-        var resources = (current.MainHost.Content as FrameworkElement ?? current.Module.View)?.Resources;
-        var rootResources = _shell.RootLayoutElement.Resources;
-        foreach (var key in ModuleAccentKeys)
-        {
-            if (resources?.ContainsKey(key) == true && resources[key] is Brush brush)
-            {
-                if (!rootResources.ContainsKey(key) || !ReferenceEquals(rootResources[key], brush))
-                    rootResources[key] = brush;
-            }
-            else rootResources.Remove(key);
-        }
     }
 
     public void UpdateNavigationRetention()
@@ -212,11 +203,11 @@ internal sealed class ShellModuleCoordinator
         {
             if (session.Module is not IDesktopNavigationRetention owner) continue;
             var locations = new HashSet<string>(StringComparer.Ordinal);
-            _shell.History.CollectRetainedLocations(session, locations);
-            if (_shell.CurrentPage is null && ReferenceEquals(_current, session)) Retain(session.Current);
+            History.CollectRetainedLocations(session, locations);
+            if (CurrentPage is null && ReferenceEquals(_current, session)) Retain(session.Current);
             if (ReferenceEquals(_settingsReturn, session)) Retain(session.Current);
-            foreach (var request in _requests)
-                if ((request.Plan.IsBack || request.Plan.IsForward) && ReferenceEquals(request.Plan.Session, session)) Retain(request.Plan.Destination);
+            foreach (var request in requests)
+                if ((request.IsBack || request.IsForward) && ReferenceEquals(request.Session, session)) Retain(request.Destination);
             if (_retryPlan is { } retry && (retry.IsBack || retry.IsForward) && ReferenceEquals(retry.Session, session)) Retain(retry.Destination);
             owner.RetainNavigationLocations(locations);
 
@@ -237,8 +228,8 @@ internal sealed class ShellModuleCoordinator
         if (_current is { } previous) previous.IsSettingsOpen = false;
         session.IsSettingsOpen = false;
         bool alreadyPending = ReferenceEquals(_current, session) &&
-            _activeRequest is { } active && ReferenceEquals(active.Plan.Session, session) &&
-            active.Plan.Destination is { IsSearch: false } pending && string.Equals(pending.Value, route, StringComparison.Ordinal);
+            activePlan is { } pendingPlan && ReferenceEquals(pendingPlan.Session, session) &&
+            pendingPlan.Destination is { IsSearch: false } pending && string.Equals(pending.Value, route, StringComparison.Ordinal);
         PreparePresentation(session, applyPresentation: alreadyPending);
         if (alreadyPending) return Task.CompletedTask;
         return RunRequestAsync(new(session, new(route)));
@@ -247,7 +238,7 @@ internal sealed class ShellModuleCoordinator
     public async Task RunRequestAsync(RequestPlan plan, CancellationToken cancellationToken = default, bool reportOutcome = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (_shell.IsClosing || _shell.CurrentPage is not null || !ReferenceEquals(_current, plan.Session))
+        if (_shell.IsClosing || CurrentPage is not null || !ReferenceEquals(_current, plan.Session))
         {
             if (reportOutcome) throw new OperationCanceledException("SHELL_NAVIGATION_STALE");
             return;
@@ -255,118 +246,123 @@ internal sealed class ShellModuleCoordinator
         CancelActive();
         _shell.RetireHeaderPresentation();
         if (plan.Destination is { } target) _shell.SearchCoordinator.PrepareDestination(plan.Session, target);
-        var request = new ShellRequest(plan);
-        var token = request.GetToken();
-        _requests.Add(request);
-        _activeRequest = request;
-        using var cancellation = cancellationToken.Register(request.Cancel);
-        _retryPlan = null;
-        _shell.ApplyPresentation();
-        _shell.SetStatus(plan.Destination?.IsSearch == true ? "正在搜索…" : plan.Session.Initialized ? "正在打开…" : "正在加载…", busy: true);
-        var work = ExecuteModuleRequestAsync(plan, token);
-        _ = ReapRequestAsync(request, work);
-        try
+        await ExecuteRequestAsync(plan, token => ExecuteModuleRequestAsync(plan, token), destination =>
         {
-            var destination = await work.WaitAsync(OperationTimeout, token);
-            token.ThrowIfCancellationRequested();
-            if (!IsCurrent(request))
-            {
-                if (reportOutcome) throw new OperationCanceledException("SHELL_NAVIGATION_STALE");
-                return;
-            }
             if (destination is not null)
             {
-                _shell.History.Commit(plan, destination);
+                History.Commit(plan, destination);
                 _shell.SearchCoordinator.CommitSearchDestination(plan.Session, destination);
             }
             RefreshSuppliedViews(plan.Session);
+        }, () => RunRequestAsync(plan), cancellationToken, reportOutcome);
+    }
+
+    private async Task ExecuteRequestAsync(RequestPlan plan, Func<CancellationToken, Task<Destination?>> operation,
+        Action<Destination?> commit, Func<Task> retryOperation, CancellationToken caller = default, bool reportOutcome = false)
+    {
+        CancelActive();
+        var source = CancellationTokenSource.CreateLinkedTokenSource(caller);
+        active = source; activePlan = plan; retry = null; _retryPlan = null;
+        var token = source.Token;
+        Task? cancellation = null;
+        Task CancelAsync() => cancellation ??= source.CancelAsync();
+        cancelActive = CancelAsync;
+        var previous = serial;
+        var settled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        serial = settled.Task;
+        requests.Add(plan);
+        var work = RunAsync();
+        _shell.SetStatus(busy: true);
+        ApplyPresentation();
+        try
+        {
+            var result = await work.WaitAsync(OperationTimeout, token);
+            token.ThrowIfCancellationRequested();
+            if (!Current()) return;
+            commit(result);
             _shell.SetStatus();
         }
-        catch (OperationCanceledException)
-        {
-            if (IsCurrent(request)) _shell.SetStatus();
-            if (reportOutcome) throw;
-        }
-        catch (TimeoutException)
-        {
-            request.Cancel();
-            if (IsCurrent(request))
-            {
-                _retryPlan = plan;
-                _shell.SetStatus("操作超时", error: true, retry: true);
-            }
-            if (reportOutcome) throw;
-        }
+        catch (OperationCanceledException) { if (Current()) _shell.SetStatus(); if (reportOutcome) throw; }
         catch (Exception error)
         {
-            if (IsCurrent(request))
+            if (Current())
             {
-                _retryPlan = plan;
-                _shell.SetStatus(plan.Session.Module.OperationErrorText(error), error: true, retry: true);
+                retry = retryOperation; _retryPlan = plan;
+                _shell.SetStatus(error is TimeoutException ? "操作超时" : plan.Session.Module.OperationErrorText(error), error: true, retry: true);
             }
-            if (reportOutcome) throw new InvalidOperationException("SHELL_NAVIGATION_FAILED");
+            if (reportOutcome) throw;
         }
         finally
         {
-            if (IsCurrent(request))
+            if (Current()) { active = null; activePlan = null; cancelActive = null; ApplyPresentation(); }
+            _ = ShellTasks.ObserveAsync(CancelAndDisposeAsync());
+        }
+        bool Current() => !_shell.IsClosing && ReferenceEquals(active, source);
+        async Task<Destination?> RunAsync()
+        {
+            await previous; token.ThrowIfCancellationRequested(); return await operation(token);
+        }
+        async Task CancelAndDisposeAsync()
+        {
+            var cancelled = CancelAsync();
+            await ShellTasks.ObserveAsync(work);
+            try { await cancelled; }
+            finally
             {
-                _activeRequest = null;
-                _shell.ApplyPresentation();
+                source.Dispose(); requests.Remove(plan); settled.TrySetResult();
+                if (!_shell.IsClosing) UpdateNavigationRetention();
             }
         }
     }
 
     public void CancelActive()
     {
-        var request = _activeRequest;
-        _activeRequest = null;
-        request?.Cancel();
+        if (cancelActive is { } cancel) _ = ShellTasks.ObserveAsync(cancel());
+        cancelActive = null;
+        active = null; activePlan = null; retry = null; _retryPlan = null;
+        _shell.State.IsBusy = false;
     }
-
-    public void CancelAllRequests()
-    {
-        foreach (var request in _requests.ToArray()) request.Cancel();
-    }
+    public void CancelAllRequests() { CancelActive(); CancelPageNavigation(); }
 
     public async Task GoForwardAsync()
     {
         if (!_shell.State.CanGoForward) return;
-        var next = _shell.History.PeekForward();
+        var next = History.PeekForward();
         await RestoreHistoryAsync(new(next.Session, next.Destination, IsForward: true));
     }
 
     public async Task GoBackAsync()
     {
-        if (_shell.IsQueueOpen) { await _shell.CloseQueueAsync(); return; }
-        if (_shell.IsPlayerDetailOpen) { await _shell.ClosePlayerDetailAsync(); return; }
+        if (_shell.Surfaces.Queue.IsOpen) { await _shell.Surfaces.CloseQueueAsync(); return; }
+        if (_shell.Surfaces.Detail.IsOpen) { await _shell.Surfaces.ClosePlayerDetailAsync(); return; }
         if (_current is not { } current) return;
-        if (_shell.CurrentPage is { } currentPage)
+        if (CurrentPage is { } currentPage)
         {
-            if (await currentPage.Page.TryGoBackAsync()) { _shell.ApplyPresentation(); return; }
-            if (!_shell.History.CanGoBack ||
-                !string.Equals(_shell.History.LastPageId, currentPage.Page.Id, StringComparison.Ordinal))
+            if (await currentPage.Page.TryGoBackAsync()) { ApplyPresentation(); return; }
+            if (!History.CanGoBack ||
+                !string.Equals(History.LastPageId, currentPage.Page.Id, StringComparison.Ordinal))
             {
-                _shell.LeavePublicPage(); NotifyContentEntered(current); _shell.SetStatus(); _shell.ApplyPresentation(); return;
+                LeavePublicPage(); NotifyContentEntered(current); _shell.SetStatus(); ApplyPresentation(); return;
             }
-            var previous = _shell.History.PeekBack();
+            var previous = History.PeekBack();
             await RestoreHistoryAsync(new(previous.Session, previous.Destination, IsBack: true));
             return;
         }
         if (current.IsSettingsOpen)
         {
             CancelActive(); _shell.RetireHeaderPresentation();
-            current.IsSettingsOpen = false; _shell.CloseGeneralSettingsFlag();
+            current.IsSettingsOpen = false; IsGeneralSettingsOpen = false;
             var restore = _settingsReturn ?? current;
             _settingsReturn = null;
-            var lastPageId = _shell.History.LastPageId;
+            var lastPageId = History.LastPageId;
             PreparePresentation(restore, enteringContent: lastPageId is null, applyPresentation: false);
             _retryPlan = null; _shell.SetStatus();
             if (lastPageId is { } pageId)
             {
-                await _shell.ActivatePageAsync(_shell.Pages.Single(page => page.Page.Id == pageId), recordNavigation: false);
+                await ActivatePageAsync(Pages.Single(page => page.Page.Id == pageId), recordNavigation: false);
                 return;
             }
-            _shell.ApplyPresentation();
+            ApplyPresentation();
             _shell.QueueUi(() =>
             {
                 if (!ReferenceEquals(_current, restore) || restore.IsSettingsOpen) return;
@@ -377,9 +373,9 @@ internal sealed class ShellModuleCoordinator
             if (!restore.Initialized) await RunRequestAsync(new(restore));
             return;
         }
-        if (_shell.History.CanGoBack)
+        if (History.CanGoBack)
         {
-            var previous = _shell.History.PeekBack();
+            var previous = History.PeekBack();
             await RestoreHistoryAsync(new(previous.Session, previous.Destination, IsBack: true));
         }
     }
@@ -389,7 +385,7 @@ internal sealed class ShellModuleCoordinator
         if (plan.Destination?.PageId is { } pageId)
         {
             PreparePresentation(plan.Session, enteringContent: false, applyPresentation: false);
-            await _shell.ActivatePageAsync(_shell.Pages.Single(item => item.Page.Id == pageId), navigation: plan);
+            await ActivatePageAsync(Pages.Single(item => item.Page.Id == pageId), navigation: plan);
             return;
         }
         plan.Session.IsSettingsOpen = false;
@@ -408,7 +404,7 @@ internal sealed class ShellModuleCoordinator
 
         static async Task RetireAsync(CancellationTokenSource source)
         {
-            try { await ShellRequest.ObserveAsync(source.CancelAsync()); }
+            try { await ShellTasks.ObserveAsync(source.CancelAsync()); }
             finally { source.Dispose(); }
         }
     }
@@ -443,7 +439,7 @@ internal sealed class ShellModuleCoordinator
     private ModuleSession ValidatePageNavigation(IDesktopPage page, string moduleId, string route)
     {
         if (_shell.IsClosing || _shell.IsClosed) throw new InvalidOperationException("SHELL_NAVIGATION_CLOSED");
-        if (page is null || !ReferenceEquals(_shell.CurrentPage?.Page, page) || _pageNavigation is null)
+        if (page is null || !ReferenceEquals(CurrentPage?.Page, page) || _pageNavigation is null)
             throw new InvalidOperationException("SHELL_NAVIGATION_STALE");
         var session = _sessions.SingleOrDefault(item => string.Equals(item.Module.Id, moduleId, StringComparison.Ordinal))
             ?? throw new InvalidOperationException("SHELL_MODULE_UNAVAILABLE");
@@ -457,16 +453,16 @@ internal sealed class ShellModuleCoordinator
     {
         if (args is null || string.IsNullOrWhiteSpace(args.Route)) return;
         var currentSession = _current;
-        var currentPage = _shell.CurrentPage;
+        var currentPage = CurrentPage;
         var route = args.Route;
         var fromPlayer = args.FromPlayer;
         _shell.QueueUi(() =>
         {
-            if (!ReferenceEquals(_current, currentSession) || !ReferenceEquals(_shell.CurrentPage, currentPage) ||
+            if (!ReferenceEquals(_current, currentSession) || !ReferenceEquals(CurrentPage, currentPage) ||
                 !MayNavigate(session, fromPlayer)) return;
             if (fromPlayer && !session.Module.Navigation.Any(item => item.Route == route)) return;
-            if (_activeRequest is { } inFlight && ReferenceEquals(inFlight.Plan.Session, session) &&
-                inFlight.Plan.Destination is { IsSearch: false } destination &&
+            if (activePlan is { } inFlight && ReferenceEquals(inFlight.Session, session) &&
+                inFlight.Destination is { IsSearch: false } destination &&
                 string.Equals(destination.Value, route, StringComparison.Ordinal))
                 return;
             _shell.RunUiAction(() => NavigateFromUiAsync(session, route));
@@ -478,9 +474,9 @@ internal sealed class ShellModuleCoordinator
         var current = _current;
         return fromPlayer
             ? current is { IsSettingsOpen: false } && ReferenceEquals(_playerSession, session)
-            : _shell.CurrentPage is { Page: IDesktopSearchPage search }
+            : CurrentPage is { Page: IDesktopSearchPage search }
                 ? ReferenceEquals(search.ContentOwner, session.Module)
-                : _shell.CurrentPage is null && ReferenceEquals(current, session);
+                : CurrentPage is null && ReferenceEquals(current, session);
     }
 
     private void OnModulePropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -493,94 +489,445 @@ internal sealed class ShellModuleCoordinator
             module is IDesktopSidebarSource && e.PropertyName == nameof(IDesktopSidebarSource.SidebarView) ||
             module is IDesktopImmersiveSource && e.PropertyName == nameof(IDesktopImmersiveSource.IsImmersive);
         if (!navigation && !player && !presentation) return;
-        lock (_moduleChangesGate)
+        _shell.QueueUi(() =>
         {
-            _moduleChanges.TryGetValue(module, out var previous);
-            _moduleChanges[module] = (
-                previous.Navigation || navigation,
-                previous.Presentation || presentation,
-                previous.Player || player);
-            if (_moduleChangesQueued) return;
-            _moduleChangesQueued = true;
-        }
-        _ = ShellRequest.ObserveAsync(_shell.Dispatcher.EnqueueAsync(() =>
-        {
-            try { ApplyModuleChanges(); }
-            catch (Exception) { if (!_shell.IsClosing) _shell.SetStatus("暂时无法完成操作", error: true); }
-        }, DispatcherQueuePriority.Normal));
-    }
-
-    private void ApplyModuleChanges()
-    {
-        KeyValuePair<IDesktopModule, (bool Navigation, bool Presentation, bool Player)>[] changes;
-        lock (_moduleChangesGate)
-        {
-            changes = _moduleChanges.ToArray();
-            _moduleChanges.Clear();
-            _moduleChangesQueued = false;
-        }
-        if (_shell.IsClosing) return;
-        var refreshPresentation = false;
-        var refreshPlayer = false;
-        foreach (var change in changes)
-        {
-            var session = _sessions.FirstOrDefault(item => ReferenceEquals(item.Module, change.Key));
-            if (session is null) continue;
-            if (change.Value.Navigation) _shell.Sidebar.BindNavigation(session);
-            refreshPresentation |= ReferenceEquals(session, _current) && change.Value.Presentation;
-            refreshPlayer |= change.Value.Player && (ReferenceEquals(session, _current) || ReferenceEquals(session, _playerSession));
-        }
-        if (refreshPresentation) _shell.ApplyPresentation();
-        else if (refreshPlayer && _current is { } current)
-        { ApplyPlayerPresentation(current); _shell.ApplyGlobalSurfacePresentation(applyPresentation: true); }
+            var session = _sessions.First(item => ReferenceEquals(item.Module, module));
+            if (navigation) _shell.Sidebar.BindNavigation(session);
+            if (presentation && ReferenceEquals(session, _current)) ApplyPresentation();
+            else if (player && (ReferenceEquals(session, _current) || ReferenceEquals(session, _playerSession)) && _current is { } current)
+            { ApplyPlayerPresentation(current); _shell.Surfaces.ApplyPresentation(true); }
+        });
     }
 
     private static async Task<Destination?> ExecuteModuleRequestAsync(RequestPlan plan, CancellationToken token)
     {
         var session = plan.Session;
-        await session.Gate.WaitAsync(token);
+        token.ThrowIfCancellationRequested();
+        if (!session.Initialized)
+        {
+            await session.Module.InitializeAsync(token);
+            session.Initialized = true;
+        }
+        token.ThrowIfCancellationRequested();
+        var destination = plan.Destination;
+        if (destination is null && session.Current is null && !session.IsSettingsOpen && session.Module.Navigation.Count > 0)
+            destination = new(session.Module.Navigation[0].Route);
+        if (destination is null) return null;
+        if (plan.IsBack || plan.IsForward)
+        {
+            if (string.IsNullOrEmpty(destination.Location)) throw new InvalidOperationException("SHELL_NAVIGATION_LOCATION_MISSING");
+            await session.Module.RestoreNavigationAsync(destination.Location, token);
+        }
+        else if (destination.IsSearch) await session.Module.SearchAsync(destination.Value, token);
+        else await session.Module.NavigateAsync(destination.Value, token);
+        token.ThrowIfCancellationRequested();
+        if (!plan.IsBack && !plan.IsForward)
+        {
+            var location = session.Module.CaptureNavigationLocation();
+            token.ThrowIfCancellationRequested();
+            if (string.IsNullOrEmpty(location)) throw new InvalidOperationException("SHELL_NAVIGATION_LOCATION_MISSING");
+            destination = destination with { Location = location };
+        }
+        return destination;
+    }
+
+    internal void OnPublicPageSelectionChanged(object sender)
+    {
+        if (_shell.Sidebar.SuppressSelection || _shell.IsClosing || !ReferenceEquals(sender, _shell.PublicNavigationList)) return;
+        if (_shell.PublicNavigationList.SelectedItem is IDesktopPage page)
+            _shell.RunUiAction(() => ActivatePageAsync(Pages.Single(item => ReferenceEquals(item.Page, page))));
+    }
+    internal Task OpenSearchAsync(string query, string target)
+    {
+        var session = Pages.Single(item => item.Page is IDesktopSearchPage);
+        session.SearchDraft = query;
+        return ActivatePageAsync(session, token => ((IDesktopSearchPage)session.Page).SubmitAsync(query, target, token));
+    }
+    internal async Task ActivatePageAsync(ShellPageSession session, Func<CancellationToken, Task>? operation = null,
+        RequestPlan? navigation = null, bool recordNavigation = true)
+    {
+        if (_shell.IsClosing) return;
+        CancelPageActivation(); _shell.RetireHeaderPresentation();
+        var previous = CurrentPage;
+        if (previous is null) LeaveActiveContentSession();
+        else if (!ReferenceEquals(previous, session)) DeactivatePage(previous);
+        ResetPageNavigation();
+        CurrentPage = session;
+        var owner = navigation?.Session ?? CurrentSession ?? Sessions[0];
+        var destination = navigation?.Destination ?? new Destination(session.Page.Id, Location: session.Page.Id, PageId: session.Page.Id);
+        if (session.Page is IDesktopSearchPage search) _shell.SearchCoordinator.SetBoxText(session.SearchDraft ?? search.Query);
+        if (!_shell.ContentDeck.Children.Contains(session.Host))
+        {
+            ValidateView(session.Page.View, session.Host); session.Host.Content = session.Page.View;
+            _shell.ContentDeck.Children.Add(session.Host);
+        }
+        await ExecuteRequestAsync(navigation ?? new(owner, destination), async token =>
+        {
+            if (session.Page is IDesktopSearchPage searchPage)
+            {
+                var module = Sessions.Single(item => ReferenceEquals(item.Module, searchPage.ContentOwner));
+                if (!module.Initialized) { await module.Module.InitializeAsync(token); module.Initialized = true; }
+            }
+            if (operation is not null) await operation(token); else await session.Page.ActivateAsync(token);
+            return destination;
+        }, value =>
+        {
+            if (recordNavigation) History.Commit(navigation ?? new(owner, destination), value!);
+        }, () => ActivatePageAsync(session, operation, navigation, recordNavigation));
+    }
+    internal void CancelPageActivation() { CancelPageNavigation(); CancelActive(); retry = null; }
+    internal void LeavePublicPage()
+    {
+        if (CurrentPage is not { } page) return;
+        if (page.Page is IDesktopSearchPage) page.SearchDraft = _shell.SearchBox.Text;
+        _shell.RetireHeaderPresentation(); CancelPageActivation(); CurrentPage = null;
+        DeactivatePage(page); _shell.Sidebar.ClearPublicPageSelection();
+    }
+    private static void DeactivatePage(ShellPageSession session) { session.Page.Deactivate(); session.Host.Visibility = Visibility.Collapsed; }
+
+    internal readonly ContentControl GeneralSettingsHost = new()
+    {
+        Visibility = Visibility.Collapsed, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+        VerticalContentAlignment = VerticalAlignment.Stretch
+    };
+    internal bool IsGeneralSettingsOpen;
+    internal readonly StackPanel SettingsTabs = new()
+    {
+        Orientation = Orientation.Horizontal,
+        VerticalAlignment = VerticalAlignment.Bottom,
+        Margin = new(0)
+    };
+    private bool updatingSettingsTabs;
+
+    internal void InitializeGeneralSettings(IDesktopAppearance? appearance, IDesktopClosePreferences? closePreferences,
+        IDesktopDataManagement? dataManagement = null, IDesktopCachePreferences? cachePreferences = null)
+    {
+        if (appearance is null) return;
+        GeneralSettingsHost.Content = new GeneralSettingsView(appearance,
+            Sessions.Select(session => session.Module).OfType<IDesktopGeneralSettingsSource>(),
+            closePreferences, mediaControls: _shell.MediaControls,
+            resetUserData: !_shell.CanResetUserData ? null : _shell.ConfirmUserDataReset,
+            dataManagement: dataManagement,
+            cachePreferences: cachePreferences);
+        _shell.ContentDeck.Children.Add(GeneralSettingsHost);
+        string? appliedColor = null;
+        void Apply(bool refreshAccessibility)
+        {
+            if (appliedColor == appearance.ThemeColor) return;
+            _shell.Resources["MeowFilm.Brush.AppBackground"] = AppearanceColors.Background(appearance.ThemeColor);
+            if (refreshAccessibility) _shell.ApplyAccessibilityPresentation();
+            AppearanceColors.ApplyFloatingPalette(appearance.ThemeColor);
+            appliedColor = appearance.ThemeColor;
+        }
+        System.ComponentModel.PropertyChangedEventHandler handler = (_, e) =>
+        {
+            if (e.PropertyName == nameof(IDesktopAppearance.ThemeColor)) Apply(refreshAccessibility: true);
+        };
+        Apply(refreshAccessibility: false);
+        appearance.PropertyChanged += handler;
+        _shell.Closed += (_, _) => appearance.PropertyChanged -= handler;
+    }
+
+    internal void InitializeSettingsNavigation()
+    {
+        AutomationProperties.SetName(SettingsTabs, "设置类别");
+        if (GeneralSettingsHost.Content is not null)
+        {
+            var general = new RadioButton
+            {
+                Content = "通用", GroupName = "SettingsArea",
+                Style = (Style)DesktopVisual.Resource(_shell.Root, "MeowFilm.SettingsArea")
+            };
+            AutomationProperties.SetName(general, "通用设置");
+            general.Checked += (_, _) =>
+            {
+                if (updatingSettingsTabs || _shell.IsClosing || CurrentSession is not { IsSettingsOpen: true }) return;
+                CancelActive();
+                IsGeneralSettingsOpen = true;
+                ApplyPresentation();
+                DesktopVisual.FocusFirst(GeneralSettingsHost);
+            };
+            SettingsTabs.Children.Add(general);
+        }
+        foreach (var session in Sessions)
+        {
+            var tab = new RadioButton
+            {
+                Content = session.Module.Title,
+                Tag = session,
+                GroupName = "SettingsArea",
+                Style = (Style)DesktopVisual.Resource(_shell.Root, "MeowFilm.SettingsArea")
+            };
+            AutomationProperties.SetName(tab, session.Module.Title + "设置");
+            tab.Checked += (_, _) =>
+            {
+                if (!updatingSettingsTabs)
+                    _shell.RunUiAction(() => SwitchSettingsAsync(session));
+            };
+            SettingsTabs.Children.Add(tab);
+        }
+        if (SettingsTabs.Children.LastOrDefault() is FrameworkElement last)
+            last.Margin = new(0, 0, 24, 0);
+    }
+
+    internal async Task OpenSettingsAsync()
+    {
+        if (CurrentSession is not { } current) return;
+        if (_shell.Surfaces.Detail.IsOpen) await _shell.Surfaces.ClosePlayerDetailAsync();
+        if (current.IsSettingsOpen && CurrentPage is null) { ApplyPresentation(); return; }
+        var leftPublicPage = CurrentPage is not null;
+        LeavePublicPage();
+        CancelActive();
+        if (!leftPublicPage) _shell.RetireHeaderPresentation();
+        if (DesktopVisual.ContainsFocus(current.MainHost)) current.ContentFocus = DesktopVisual.Focused(_shell.Root);
+        SettingsReturn = current;
+        current.IsSettingsOpen = true;
+        IsGeneralSettingsOpen = GeneralSettingsHost.Content is not null;
+        RetryPlan = null;
+        _shell.SetStatus();
+        ApplyPresentation();
+        _shell.QueueUi(() =>
+        {
+            if (ReferenceEquals(CurrentSession, current) && current.IsSettingsOpen)
+                DesktopVisual.FocusFirst(IsGeneralSettingsOpen ? GeneralSettingsHost : current.SettingsHost);
+        });
+        if (!IsGeneralSettingsOpen && !current.Initialized) await RunRequestAsync(new(current));
+    }
+
+    internal void EnterGeneralSettings()
+    {
+        var current = CurrentSession ?? Sessions[0];
+        if (!current.IsSettingsOpen || CurrentPage is not null)
+        {
+            LeavePublicPage(); CancelActive(); _shell.RetireHeaderPresentation();
+            SettingsReturn = current;
+            current.IsSettingsOpen = true;
+        }
+        IsGeneralSettingsOpen = GeneralSettingsHost.Content is not null;
+        _shell.SetStatus(); ApplyPresentation();
+    }
+
+    internal async Task EnterModuleSettingsAsync(ModuleSession targetSession)
+    {
+        var current = CurrentSession ?? Sessions[0];
+        if (!current.IsSettingsOpen || CurrentPage is not null)
+        {
+            LeavePublicPage(); CancelActive(); _shell.RetireHeaderPresentation();
+            SettingsReturn = current;
+        }
+        IsGeneralSettingsOpen = false;
+        if (!ReferenceEquals(current, targetSession))
+            current.IsSettingsOpen = false;
+        if (!ReferenceEquals(CurrentSession, targetSession))
+        {
+            if (CurrentSession is { } prev) prev.IsSettingsOpen = false;
+            targetSession.IsSettingsOpen = true;
+            PreparePresentation(targetSession, applyPresentation: false);
+        }
+        else targetSession.IsSettingsOpen = true;
+        _shell.SetStatus(); ApplyPresentation();
+        if (!targetSession.Initialized) await RunRequestAsync(new(targetSession));
+    }
+
+    internal async Task PrepareModuleTargetAsync(ModuleSession session)
+    {
+        IsGeneralSettingsOpen = false;
+        if (CurrentSession is { } prev) prev.IsSettingsOpen = false;
+        session.IsSettingsOpen = false;
+        PreparePresentation(session, applyPresentation: session.Initialized);
+        if (!session.Initialized) await RunRequestAsync(new(session));
+    }
+
+    internal void CommitDebugDestination(ModuleSession session)
+    {
+        var location = session.Module.CaptureNavigationLocation();
+        if (string.IsNullOrEmpty(location)) return;
+        var destination = new Destination(location, Location: location);
+        History.Commit(new(session, destination), destination);
+        ApplyPresentation();
+    }
+
+    internal void SelectSettingsTab(ModuleSession current)
+    {
+        updatingSettingsTabs = true;
         try
         {
-            token.ThrowIfCancellationRequested();
-            if (!session.Initialized)
-            {
-                await session.Module.InitializeAsync(token);
-                session.Initialized = true;
-            }
-            token.ThrowIfCancellationRequested();
-            var destination = plan.Destination;
-            if (destination is null && session.Current is null && !session.IsSettingsOpen && session.Module.Navigation.Count > 0)
-                destination = new(session.Module.Navigation[0].Route);
-            if (destination is null) return null;
-            if (plan.IsBack || plan.IsForward)
-            {
-                if (string.IsNullOrEmpty(destination.Location)) throw new InvalidOperationException("SHELL_NAVIGATION_LOCATION_MISSING");
-                await session.Module.RestoreNavigationAsync(destination.Location, token);
-            }
-            else if (destination.IsSearch) await session.Module.SearchAsync(destination.Value, token);
-            else await session.Module.NavigateAsync(destination.Value, token);
-            token.ThrowIfCancellationRequested();
-            if (!plan.IsBack && !plan.IsForward)
-            {
-                var location = session.Module.CaptureNavigationLocation();
-                token.ThrowIfCancellationRequested();
-                if (string.IsNullOrEmpty(location)) throw new InvalidOperationException("SHELL_NAVIGATION_LOCATION_MISSING");
-                destination = destination with { Location = location };
-            }
-            return destination;
+            foreach (var tab in SettingsTabs.Children.OfType<RadioButton>())
+                tab.IsChecked = IsGeneralSettingsOpen ? tab.Tag is null : ReferenceEquals(tab.Tag, current);
         }
-        finally { session.Gate.Release(); }
+        finally { updatingSettingsTabs = false; }
     }
 
-    private async Task ReapRequestAsync(ShellRequest request, Task work)
+    private async Task SwitchSettingsAsync(ModuleSession target)
     {
-        await ShellRequest.ObserveAsync(work);
-        await ShellRequest.ObserveAsync(request.Cancellation);
-        _requests.Remove(request);
-        request.Dispose();
-        if (!_shell.IsClosing) UpdateNavigationRetention();
+        if (_shell.IsClosing || CurrentSession is not { IsSettingsOpen: true } current ||
+            (ReferenceEquals(current, target) && !IsGeneralSettingsOpen)) return;
+        CancelActive();
+        IsGeneralSettingsOpen = false;
+        current.IsSettingsOpen = false;
+        target.IsSettingsOpen = true;
+        // Keep SettingsReturn: Back returns to the original content, not to
+        // whichever module's settings happened to be selected last.
+        PreparePresentation(target, applyPresentation: false);
+        _shell.SetStatus();
+        ApplyPresentation();
+        if (!target.Initialized) await RunRequestAsync(new(target));
+        if (ReferenceEquals(CurrentSession, target) && target.IsSettingsOpen)
+            DesktopVisual.FocusFirst(target.SettingsHost);
     }
 
-    private bool IsCurrent(ShellRequest request) => !_shell.IsClosing && _shell.CurrentPage is null &&
-        ReferenceEquals(_activeRequest, request) && ReferenceEquals(_current, request.Plan.Session);
+    internal void ApplyPresentation()
+    {
+        if (CurrentSession is not { } current) return;
+        if (current.Mounted && CurrentPage is null) RefreshSuppliedViews(current);
+        foreach (var session in Sessions.Where(session => session.Mounted))
+        {
+            var selected = ReferenceEquals(session, current);
+            session.Surface.Visibility = selected && CurrentPage is null ? Visibility.Visible : Visibility.Collapsed;
+            session.MainHost.Visibility = session.IsSettingsOpen ? Visibility.Collapsed : Visibility.Visible;
+            session.SettingsHost.Visibility = session.IsSettingsOpen && !IsGeneralSettingsOpen ? Visibility.Visible : Visibility.Collapsed;
+        }
+        GeneralSettingsHost.Visibility = CurrentPage is null && current.IsSettingsOpen && IsGeneralSettingsOpen
+            ? Visibility.Visible : Visibility.Collapsed;
+        ApplyPlayerPresentation(current);
+        _shell.Sidebar.ApplyOwner(current);
+        _shell.Sidebar.ApplySidebarContribution(current);
+        ApplyHeaderPresentation(current);
+        _shell.Surfaces.ApplyPresentation(applyPresentation: false);
+        bool immersive = CurrentPage is null && !current.IsSettingsOpen &&
+            current.Module is IDesktopImmersiveSource { IsImmersive: true };
+        _shell.RootLayout.ColumnDefinitions[0].Width = new(immersive ? 0 : 216);
+        _shell.PageHeaderHost.Visibility = immersive ? Visibility.Collapsed : Visibility.Visible;
+        _shell.SidebarBackground.Visibility = _shell.Brand.Visibility = _shell.SidebarScroll.Visibility =
+            immersive ? Visibility.Collapsed : Visibility.Visible;
+        _shell.SidebarEdge.Visibility = immersive || SystemAppearance.IsHighContrast ? Visibility.Collapsed : Visibility.Visible;
+        _shell.State.CanGoBack = _shell.Surfaces.Queue.IsOpen || _shell.Surfaces.Detail.IsOpen || CurrentPage is not null || current.IsSettingsOpen || History.CanGoBack;
+        _shell.State.CanGoForward = !_shell.Surfaces.Queue.IsOpen && !_shell.Surfaces.Detail.IsOpen && !current.IsSettingsOpen && History.CanGoForward;
+        _shell.SearchCoordinator.ApplyPresentation();
+        foreach (var page in Pages) page.Host.Visibility = ReferenceEquals(page, CurrentPage) ? Visibility.Visible : Visibility.Collapsed;
+        _shell.Sidebar.RestoreSelection();
+        UpdateNavigationRetention();
+        _shell.Caption?.Refresh();
+        _shell.PresentationApplied();
+    }
+
+    internal void InitializeHeaderPresentation()
+    {
+        _shell.SearchCoordinator.Initialize(Pages);
+        _shell.PageHeaderHost.ContributionChanged += (_, _) =>
+        {
+            if (!_shell.IsClosing && CurrentSession is { } current && _shell.PageHeaderHost.Contribution is { } contribution)
+                ApplyHeaderContext(current, contribution);
+        };
+        _shell.PageHeaderHost.ActionCancelled += (_, _) => { if (!_shell.IsClosing) _shell.SetStatus(); };
+        _shell.PageHeaderHost.OperationFailed += (_, _) => { if (!_shell.IsClosing) _shell.SetStatus("暂时无法完成操作", error: true); };
+    }
+
+    private void ApplyHeaderPresentation(ModuleSession current)
+    {
+        if (CurrentPage is null && current.IsSettingsOpen)
+        {
+            SelectSettingsTab(current);
+            var additionalActions = Pages
+                .Where(item => !item.Page.ShowInSidebar && item.Page is not IDesktopSearchPage)
+                .Select(target => new DesktopHeaderAction(
+                    "page/" + target.Page.Id, target.Page.Title,
+                    token =>
+                    {
+                        token.ThrowIfCancellationRequested();
+                        return ActivatePageAsync(target);
+                    },
+                    () => !_shell.IsClosing, automationName: target.Page.Title))
+                .ToArray();
+            _shell.PageHeaderHost.Present(null,
+                new("设置", SearchVisible: false, SearchEnabled: false, Slot: SettingsTabs),
+                "设置", additionalActions);
+            return;
+        }
+        var source = ResolveHeaderSource(current);
+        var fallback = CurrentPage is { } page
+            ? new DesktopHeaderContribution(page.Page.Title, SearchVisible: false, SearchEnabled: false)
+            : new DesktopHeaderContribution(current.Module.Title);
+        _shell.PageHeaderHost.Present(source, fallback);
+    }
+
+    private void ApplyHeaderContext(ModuleSession current, DesktopHeaderContribution contribution)
+    {
+        _shell.SearchCoordinator.ApplyHeaderContext(current, contribution);
+        var title = string.IsNullOrWhiteSpace(contribution.Title) ? current.Module.Title : contribution.Title;
+        AutomationProperties.SetName(_shell.ContentDeck, title);
+        _shell.Title = string.IsNullOrWhiteSpace(title) ? "meowfilm" : $"meowfilm · {title}";
+    }
+
+    private IDesktopHeaderSource? ResolveHeaderSource(ModuleSession current)
+    {
+        if (CurrentPage is { } page)
+            return page.Page as IDesktopHeaderSource ?? page.Host.Content as IDesktopHeaderSource;
+        return (current.IsSettingsOpen ? current.SettingsHost.Content : current.MainHost.Content) as IDesktopHeaderSource;
+    }
+}
+
+internal sealed class NavigationHistory
+{
+    private const int HistoryLimit = 64;
+    private readonly List<(ModuleSession Session, Destination Destination)> _history = [];
+    private readonly List<(ModuleSession Session, Destination Destination)> _future = [];
+
+    public bool CanGoBack => _history.Count > 1;
+    public bool CanGoForward => _future.Count > 0;
+    public string? LastPageId => _history.LastOrDefault().Destination?.PageId;
+    public IReadOnlyList<(ModuleSession Session, Destination Destination)> Entries => _history;
+
+    public (ModuleSession Session, Destination Destination) PeekBack() => _history[^2];
+    public (ModuleSession Session, Destination Destination) PeekForward() => _future[^1];
+
+    public void Commit(RequestPlan plan, Destination destination)
+    {
+        var target = (plan.Session, destination);
+        if (plan.IsBack && _history.Count > 1 && _history[^2] == target)
+        {
+            _future.Add(_history[^1]);
+            if (_future.Count > HistoryLimit) _future.RemoveAt(0);
+            _history.RemoveAt(_history.Count - 1);
+        }
+        else
+        {
+            if (plan.IsForward && _future.Count > 0 && _future[^1] == target) _future.RemoveAt(_future.Count - 1);
+            else if (!plan.IsBack) _future.Clear();
+            if (_history.Count == 0 || _history[^1] != target)
+            {
+                _history.Add(target);
+                if (_history.Count > HistoryLimit) _history.RemoveAt(0);
+            }
+        }
+        if (destination.PageId is null) plan.Session.Current = destination;
+    }
+
+    public void CollectRetainedLocations(ModuleSession session, HashSet<string> locations)
+    {
+        foreach (var entry in _history)
+            if (ReferenceEquals(entry.Session, session) && entry.Destination.Location is { } location)
+                locations.Add(location);
+        foreach (var entry in _future)
+            if (ReferenceEquals(entry.Session, session) && entry.Destination.Location is { } location)
+                locations.Add(location);
+    }
+}
+
+internal sealed class ShellPageSession(IDesktopPage page)
+{
+    internal IDesktopPage Page { get; } = page;
+    internal ContentControl Host { get; } = new() { Visibility = Visibility.Collapsed,
+        HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch, IsTabStop = false };
+    internal string? SearchDraft { get; set; }
+}
+
+internal static class ShellTasks
+{
+    internal static async Task ObserveAsync(Task task)
+    {
+        try { await task.ConfigureAwait(false); }
+        catch (OperationCanceledException) { }
+        catch (Exception error) { DebugLog.Warn(DebugCategories.UiNav, "shell", "operation.failed", error: error); }
+    }
 }

@@ -2,27 +2,6 @@ import Foundation
 import MeowJSON
 import MeowRuntime
 
-public struct FilmTMDBSettings: Equatable, Sendable {
-    public let apiBase: String
-    public let imageBase: String
-    public let apiKey: String
-    public let accessToken: String
-    public let language: String
-    public let region: String
-    public let includeAdult: Bool
-    public var apiToken: String { accessToken.isEmpty ? apiKey : accessToken }
-
-    init(_ record: FilmTMDBSettingsRecord) {
-        apiBase = record.apiBase
-        imageBase = record.imageBase
-        apiKey = record.apiKey
-        accessToken = record.accessToken
-        language = record.language
-        region = record.region
-        includeAdult = record.includeAdult
-    }
-}
-
 /// Native settings are independent of the borrowed runtime. Metadata image
 /// reads still use the runtime's upstream owner.
 public struct FilmTMDBService: Sendable {
@@ -39,7 +18,7 @@ public struct FilmTMDBService: Sendable {
         try Task.checkCancellation()
         let record = try await settingsRepository.readTMDB().value ?? .defaults
         try Task.checkCancellation()
-        return FilmTMDBSettings(record)
+        return record
     }
     public func updateSettings(_ patch: RuntimeObject) async throws -> FilmTMDBSettings {
         try Task.checkCancellation()
@@ -48,12 +27,12 @@ public struct FilmTMDBService: Sendable {
             if let v = patch["apiBase"] {
                 let text = try FilmMetadataSettingsNormalizer.text(v)
                 record.apiBase = try FilmMetadataSettingsNormalizer.endpoint(
-                    text.isEmpty ? FilmTMDBSettingsRecord.defaults.apiBase : text, proxy: false)
+                    text.isEmpty ? FilmTMDBSettings.defaults.apiBase : text, proxy: false)
             }
             if let v = patch["imageBase"] {
                 let text = try FilmMetadataSettingsNormalizer.text(v)
                 record.imageBase = try FilmMetadataSettingsNormalizer.endpoint(
-                    text.isEmpty ? FilmTMDBSettingsRecord.defaults.imageBase : text, proxy: false)
+                    text.isEmpty ? FilmTMDBSettings.defaults.imageBase : text, proxy: false)
             }
             if let v = patch["apiKey"] {
                 record.apiKey = FilmMetadataSettingsNormalizer.trim(try FilmMetadataSettingsNormalizer.text(v))
@@ -73,7 +52,7 @@ public struct FilmTMDBService: Sendable {
             }
             return record
         }
-        return FilmTMDBSettings(saved.value)
+        return saved.value
     }
     public func imageURL(path: String) -> URL? { RuntimeHTTPClient.metadataImageURL(path) }
     public func readImage(_ reference: URL) async throws -> Data {
@@ -144,4 +123,99 @@ extension FilmTMDBService {
             }
         return !patch.isEmpty
     }
+}
+
+/// The native repository is the only editable settings owner.
+public struct FilmDoubanSettingsService: Sendable {
+    private let settingsRepository: FilmSettingsRepository
+    public init(settingsRepository: FilmSettingsRepository) {
+        self.settingsRepository = settingsRepository
+    }
+
+    public func settings() async throws -> FilmDoubanSettings {
+        try Task.checkCancellation()
+        let record = try await settingsRepository.readDouban().value ?? .defaults
+        try Task.checkCancellation()
+        return record
+    }
+
+    public func updateSettings(_ patch: RuntimeObject) async throws -> FilmDoubanSettings {
+        try Task.checkCancellation()
+        let saved = try await settingsRepository.updateDouban { current in
+            var record = current ?? .defaults
+            if let v = patch["apiBase"] {
+                let text = try FilmMetadataSettingsNormalizer.text(v)
+                record.apiBase = try FilmMetadataSettingsNormalizer.endpoint(
+                    text.isEmpty ? FilmDoubanSettings.defaults.apiBase : text, proxy: false)
+            }
+            if let v = patch["searchBase"] {
+                let text = try FilmMetadataSettingsNormalizer.text(v)
+                record.searchBase = try FilmMetadataSettingsNormalizer.endpoint(
+                    text.isEmpty ? FilmDoubanSettings.defaults.searchBase : text, proxy: false)
+            }
+            if let v = patch["imageBase"] {
+                let text = try FilmMetadataSettingsNormalizer.text(v)
+                record.imageBase = try FilmMetadataSettingsNormalizer.endpoint(
+                    text.isEmpty ? FilmDoubanSettings.defaults.imageBase : text, proxy: false)
+            }
+            if let v = patch["apiProxy"] {
+                record.apiProxy = try FilmMetadataSettingsNormalizer.endpoint(try FilmMetadataSettingsNormalizer.text(v), proxy: true)
+            }
+            if let v = patch["imageProxy"] {
+                record.imageProxy = try FilmMetadataSettingsNormalizer.endpoint(try FilmMetadataSettingsNormalizer.text(v), proxy: true)
+            }
+            if let v = patch["cookie"] {
+                record.cookie = FilmMetadataSettingsNormalizer.trim(try FilmMetadataSettingsNormalizer.text(v))
+            }
+            return record
+        }
+        return saved.value
+    }
+}
+
+extension FilmDoubanSettingsService {
+    public func exportTransferFields() async throws -> [String: Any] {
+        let value = try await settings()
+        return ["apiBase": value.apiBase, "searchBase": value.searchBase, "imageBase": value.imageBase, "apiProxy": value.apiProxy, "imageProxy": value.imageProxy, "cookie": value.cookie]
+    }
+    @discardableResult public func importTransferFields(_ fields: JSONObject.Fields) async throws -> Bool {
+            var patch: RuntimeObject = [:]
+            for key in ["apiBase", "searchBase", "imageBase", "apiProxy", "imageProxy", "cookie"] {
+                guard let s = JSONObject.str(fields[key]) else { continue }
+                patch[key] = .string(s)
+            }
+            if !patch.isEmpty {
+                _ = try await updateSettings(patch)
+            }
+        return !patch.isEmpty
+    }
+}
+
+public struct FilmTMDBSettings: Equatable, Sendable {
+    public var apiBase: String, imageBase: String, apiKey: String, accessToken: String
+    public var language: String, region: String, includeAdult: Bool
+    public init(apiBase: String, imageBase: String, apiKey: String, accessToken: String,
+                language: String, region: String, includeAdult: Bool) {
+        self.apiBase = apiBase; self.imageBase = imageBase; self.apiKey = apiKey
+        self.accessToken = accessToken; self.language = language; self.region = region; self.includeAdult = includeAdult
+    }
+    public static let defaults = FilmTMDBSettings(
+        apiBase: "https://api.themoviedb.org/3", imageBase: "https://image.tmdb.org",
+        apiKey: "", accessToken: "", language: "zh-CN", region: "CN", includeAdult: false
+    )
+    public var apiToken: String { accessToken.isEmpty ? apiKey : accessToken }
+}
+
+public struct FilmDoubanSettings: Equatable, Sendable {
+    public var apiBase: String, searchBase: String, imageBase: String
+    public var apiProxy: String, imageProxy: String, cookie: String
+    public init(apiBase: String, searchBase: String, imageBase: String,
+                apiProxy: String, imageProxy: String, cookie: String) {
+        self.apiBase = apiBase; self.searchBase = searchBase; self.imageBase = imageBase
+        self.apiProxy = apiProxy; self.imageProxy = imageProxy; self.cookie = cookie
+    }
+    public static let defaults = FilmDoubanSettings(
+        apiBase: "https://m.douban.com", searchBase: "https://search.douban.com",
+        imageBase: "https://img3.doubanio.com", apiProxy: "", imageProxy: "", cookie: ""
+    )
 }

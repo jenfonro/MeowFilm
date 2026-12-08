@@ -10,10 +10,7 @@ extension RuntimeHTTPClient {
     }
 
     public func debugRawRequest(
-        method: String,
-        path: String,
-        body: Data? = nil,
-        timeout: TimeInterval? = nil
+        method: String, path: String, body: Data? = nil, timeout: TimeInterval? = nil
     ) async throws -> DebugRawHTTPResponse {
         guard !isClosed else { throw DebugAPIError.runtimeUnavailable("Node runtime client is closed") }
         guard let url = URL(string: path, relativeTo: baseURL)?.absoluteURL else {
@@ -21,13 +18,10 @@ extension RuntimeHTTPClient {
         }
         let requestID = UUID().uuidString.lowercased()
         let opId = DebugTraceContext.current.opId ?? DebugTraceContext.nextOpID()
-        let traceId = DebugTraceContext.current.traceId
-        let deadline = timeout ?? max(self.timeout, 30)
+        let traceId = DebugTraceContext.current.traceId; let deadline = timeout ?? max(self.timeout, 30)
 
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: deadline)
-        req.httpMethod = method
-        req.httpBody = body
-        req.httpShouldHandleCookies = false
+        req.httpMethod = method; req.httpBody = body; req.httpShouldHandleCookies = false
         req.setValue(requestID, forHTTPHeaderField: "X-Meow-Request-Id")
         req.setValue(opId, forHTTPHeaderField: "X-Meow-Debug-Op")
         if let traceId { req.setValue(traceId, forHTTPHeaderField: "X-Meow-Debug-Trace") }
@@ -44,13 +38,10 @@ extension RuntimeHTTPClient {
             let ms = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000.0
             DebugRuntime.logError(.runtimeBridge, sub: "debug.forward", event: "error", error: error,
                                   opId: opId, traceId: traceId, durationMs: ms, data: .object([
-                "method": .string(method),
-                "path": .string(path)
+                "method": .string(method), "path": .string(path)
             ]))
             let ns = error as NSError
-            if ns.code == NSURLErrorTimedOut {
-                throw DebugAPIError.timeout("Node runtime request timed out: \(path)")
-            }
+            if ns.code == NSURLErrorTimedOut { throw DebugAPIError.timeout("Node runtime request timed out: \(path)") }
             throw DebugAPIError.runtimeUnavailable("Node runtime request failed: \(error.localizedDescription)")
         }
         let ms = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000.0
@@ -59,9 +50,7 @@ extension RuntimeHTTPClient {
         }
         DebugRuntime.log(.runtimeBridge, sub: "debug.forward", event: "response", level: .debug,
                          opId: opId, traceId: traceId, durationMs: ms, data: .object([
-                            "method": .string(method),
-                            "path": .string(path),
-                            "status": .int(http.statusCode),
+                            "method": .string(method), "path": .string(path), "status": .int(http.statusCode),
                             "bytes": .int(data.count)
                          ]))
         return DebugRawHTTPResponse(
@@ -73,25 +62,18 @@ extension RuntimeHTTPClient {
     }
 
     public static func resolveDebugInvokeTarget(
-        method: String?,
-        module explicitModule: String?,
-        operation explicitOperation: String?
+        method: String?, module explicitModule: String?, operation explicitOperation: String?
     ) throws -> (module: String, operation: String) {
         if let explicitModule, !explicitModule.isEmpty,
            let explicitOperation, !explicitOperation.isEmpty {
             return (explicitModule, explicitOperation)
         }
-        if let method, !method.isEmpty {
-            return try resolveInvokeTarget(method)
-        }
+        if let method, !method.isEmpty { return try resolveInvokeTarget(method) }
         throw DebugAPIError.invalidArgument("Missing 'method' or ('module' and 'operation')")
     }
 
     public func debugInvoke(
-        method: String?,
-        module explicitModule: String?,
-        operation explicitOperation: String?,
-        input: DebugJSONValue,
+        method: String?, module explicitModule: String?, operation explicitOperation: String?, input: DebugJSONValue,
         timeoutMs: Int?
     ) async throws -> DebugJSONValue {
         let resolved = try Self.resolveDebugInvokeTarget(
@@ -108,11 +90,8 @@ extension RuntimeHTTPClient {
             ?? .string(String(decoding: raw.data, as: UTF8.self))
 
         return .object([
-            "module": .string(resolved.module),
-            "operation": .string(resolved.operation),
-            "path": .string(path),
-            "httpStatus": .int(raw.statusCode),
-            "durationMs": .number((raw.durationMs * 1000).rounded() / 1000),
+            "module": .string(resolved.module), "operation": .string(resolved.operation), "path": .string(path),
+            "httpStatus": .int(raw.statusCode), "durationMs": .number((raw.durationMs * 1000).rounded() / 1000),
             "response": parsed
         ])
     }
@@ -146,19 +125,14 @@ extension RuntimeHTTPClient {
     }
 
     private func debugNodeProbe(
-        method: String,
-        path: String,
-        body: Data?,
-        timeout: TimeInterval,
-        scalarKey: String
+        method: String, path: String, body: Data?, timeout: TimeInterval, scalarKey: String
     ) async -> DebugJSONValue {
         do {
             let raw = try await debugRawRequest(method: method, path: path, body: body, timeout: timeout)
             guard raw.statusCode == 200,
                   let decoded = try? DebugJSONValue.decode(data: raw.data) else {
                 return .object([
-                    "available": .bool(false),
-                    "httpStatus": .int(raw.statusCode),
+                    "available": .bool(false), "httpStatus": .int(raw.statusCode),
                     "reason": .string(raw.statusCode == 404 ? "NODE_DEBUG_ENDPOINT_UNAVAILABLE" : "NODE_DEBUG_ERROR")
                 ])
             }
@@ -186,15 +160,10 @@ extension RuntimeHTTPClient {
 
     private static func resolveInvokeTarget(_ method: String) throws -> (module: String, operation: String) {
         let trimmed = method.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed == "runtime.settings.changed" {
-            return ("settings", "changed")
-        }
+        if trimmed == "runtime.settings.changed" { return ("settings", "changed") }
         if let slash = trimmed.firstIndex(of: "/") {
-            let mod = String(trimmed[..<slash])
-            let op = String(trimmed[trimmed.index(after: slash)...])
-            guard !mod.isEmpty, !op.isEmpty else {
-                throw DebugAPIError.invalidArgument("Invalid method format: \(method)")
-            }
+            let mod = String(trimmed[..<slash]); let op = String(trimmed[trimmed.index(after: slash)...])
+            guard !mod.isEmpty, !op.isEmpty else { throw DebugAPIError.invalidArgument("Invalid method format: \(method)") }
             return (mod, op)
         }
         let contractPrefixes: [(prefix: String, module: String)] = [
@@ -214,11 +183,8 @@ extension RuntimeHTTPClient {
             return (entry.module, op)
         }
         if let dot = trimmed.firstIndex(of: ".") {
-            let mod = String(trimmed[..<dot])
-            let op = String(trimmed[trimmed.index(after: dot)...])
-            if !mod.isEmpty, !op.isEmpty {
-                return (mod, op)
-            }
+            let mod = String(trimmed[..<dot]); let op = String(trimmed[trimmed.index(after: dot)...])
+            if !mod.isEmpty, !op.isEmpty { return (mod, op) }
         }
         throw DebugAPIError.invalidArgument("Invalid method format: \(method)")
     }

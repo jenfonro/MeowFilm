@@ -14,7 +14,7 @@
 
 `FilmDetailViewController` 以显式 FilmDetail／FilmEntry 为初始展示，FilmPlaybackModel 提供运行器 work、菜单、目录与播放器投影。主资料、演职员、相似推荐和季集均按真实内容呈现，空区块收起。上游来源准入和智能列表资格由运行器决定，原生不造集数或关联关系。
 
-`FilmMediaStateStore` 与 `FilmPresentationStateStore` 分离高频媒体态及低频目录态。全屏播放器消费前者，详情和目录仅观察后者；进度变化不唤醒后台详情重绘。FilmEpisodeCollectionView、FilmCastRailView、FilmRelatedRailView 使用虚拟化 UICollectionView 和 Diffable 数据源，按稳定身份复用条目。
+`FilmMediaStateStore` 与 `FilmPlaybackModel` 分离高频媒体态及低频目录态。全屏播放器消费前者，详情和目录仅观察后者的低频字段；进度变化不唤醒后台详情重绘。`FilmEpisodeCollectionView` 使用虚拟化 UICollectionView 和 Diffable 数据源；演职员与推荐横轨在 `Detail/FilmCastRailView.swift` 中共用 `FilmHorizontalRailView`，按稳定身份复用条目及图片资源。
 
 详情按来源、typed 线路、资料入口与季度保留成功切片、目录控件和滚动位置。切回已加载项不发 browse RPC，未加载项同步显示 loading；刷新失败保留成功展示并通过统一浮层报告。切片不保存媒体 stage/current，也不授予过期文件执行资格。实际命令与恢复见[运行器读取恢复](../runtime/film-playback.md#读取恢复)。
 
@@ -48,7 +48,7 @@ Aether 准备时 autoplay=false、静音并关闭上游系统 owner，截止 15 
 
 ## 真实章节与跳过
 
-两核将真实章节映射为 PlaybackVideoChapter，FilmPlaybackChapterModel 按当前 sessionId／occurrenceId 调用 play.chapters。标签与时间边界由[运行器章节契约](../runtime/film-playback.md#真实媒体章节识别)定义。自动识别默认开，仅提供有效区间的跳过按钮，用户点击才 seek；关闭、换 occurrence 或关闭模型使旧结果失效。
+两核将真实章节映射为 `PlaybackVideoChapter`，`FilmPlaybackMedia.swift` 内的章节模型按当前 sessionId／occurrenceId 调用 `play.chapters`。标签与时间边界由[运行器章节契约](../runtime/film-playback.md#真实媒体章节识别)定义。自动识别默认开，仅提供有效区间的跳过按钮，用户点击才 seek；关闭、换 occurrence 或关闭模型使旧结果失效。
 
 ## 布局和交互
 

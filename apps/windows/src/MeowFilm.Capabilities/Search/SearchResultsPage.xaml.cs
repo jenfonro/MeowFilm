@@ -31,7 +31,7 @@ public sealed class NovelSearchCardItem(NovelBook book) : INotifyPropertyChanged
     public string Identity { get; } = book.SourceIdentity;
     public NovelBook Book => book;
     public string CoverAddress => NovelSourceService.BuildCoverAddress(book.InstallationId, book.CoverUrl, book.BookUrl);
-    public IEnumerable<ArtworkItemResource> ArtworkResources => FilmPlaybackPoster.ArtworkResources(CoverAddress, Identity);
+    public IEnumerable<ArtworkItemResource> ArtworkResources => MeowFilm.Desktop.Artwork.ArtworkItemResource.Cover(CoverAddress, Identity);
     public string Name => book.Name;
     public string Author => book.Author;
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -75,7 +75,7 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
         ArtworkItemsScope.SetItemResourcesSelector(NovelBooks, item => ((NovelSearchCardItem)item).ArtworkResources);
         MeowFilm.Desktop.Artwork.ArtworkItemsScope.SetItemKeySelector(FilmItems, item => ((FilmSearchCardItem)item).Id);
         MeowFilm.Desktop.Artwork.ArtworkItemsScope.SetItemResourcesSelector(FilmItems,
-            item => FilmPlaybackPoster.ArtworkResources(((FilmSearchCardItem)item).Poster, ((FilmSearchCardItem)item).Id));
+            item => MeowFilm.Desktop.Artwork.ArtworkItemResource.Cover(((FilmSearchCardItem)item).Poster, ((FilmSearchCardItem)item).Id));
         Loaded += (_, _) =>
         {
             page.PropertyChanged -= PageChanged;

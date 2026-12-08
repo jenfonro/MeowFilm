@@ -143,3 +143,33 @@ extension FilmRuleServiceError: LocalizedError {
         }
     }
 }
+
+/// Native normalization and defaults for the rule settings document.
+/// Regex compilation, validation and execution belong to the Node owner.
+public extension FilmRuleSet {
+    private static func trim(_ value: String) -> String { FilmInputWhitespace.trim(value) }
+
+    static func normalize(_ rules: FilmRuleSet) -> FilmRuleSet {
+        func clean(_ rows: [String]) -> [String] {
+            rows.map(trim).filter { !$0.isEmpty }
+        }
+        func matches(_ rows: [FilmMatchRule]) -> [FilmMatchRule] {
+            rows.map { row in
+                var next = row
+                next.pattern = trim(row.pattern)
+                return next
+            }.filter { !$0.pattern.isEmpty }
+        }
+        return .init(episodeCleanRegexRules: clean(rules.episodeCleanRegexRules),
+            episodeRules: matches(rules.episodeRules), movieRules: matches(rules.movieRules),
+            aggregateRegexRules: clean(rules.aggregateRegexRules),
+            seasonRules: matches(rules.seasonRules))
+    }
+
+    static func defaults() throws -> FilmRuleSet {
+        guard let url = Bundle.main.url(forResource: "defaults", withExtension: "json") else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        return try JSONDecoder().decode(FilmRuleSet.self, from: Data(contentsOf: url))
+    }
+}

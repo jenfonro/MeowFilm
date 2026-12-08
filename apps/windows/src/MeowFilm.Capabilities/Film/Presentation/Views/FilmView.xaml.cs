@@ -15,7 +15,7 @@ public partial class FilmView : UserControl, IDesktopHeaderSource
     public FilmView(FilmCapability module)
     {
         this.module = module ?? throw new ArgumentNullException(nameof(module));
-        browseView = new CatalogBrowseView(module);
+        browseView = new CatalogBrowseView(module.Catalog);
         InitializeComponent();
         BrowseHost.Content = browseView;
         Loaded += (_, _) =>

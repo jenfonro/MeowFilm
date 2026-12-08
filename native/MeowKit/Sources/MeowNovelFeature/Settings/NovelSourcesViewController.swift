@@ -3,6 +3,7 @@ import UIKit
 import UniformTypeIdentifiers
 import MeowUI
 import MeowRuntime
+import MeowDebug
 
 @MainActor
 final class NovelSourcesViewController: NovelManagementPage, UIDocumentPickerDelegate {
@@ -70,7 +71,11 @@ final class NovelSourcesViewController: NovelManagementPage, UIDocumentPickerDel
     }
     private static func mutate(_ feature: NovelFeature, _ operation: @escaping @MainActor () async throws -> Void) async throws {
         do { try await operation() }
-        catch { try? await feature.refreshSources(); throw error }
+        catch {
+            do { try await feature.refreshSources() }
+            catch { DebugRuntime.logError(.storage, sub: "novel.sources", event: "refresh.failed", error: error) }
+            throw error
+        }
         try await feature.refreshSources()
     }
     private func update(_ source: NovelSource, _ patch: RuntimeObject) { perform { [feature] in try await Self.mutate(feature) { try await feature.sourcesConfig.update(source, patch: patch) } } }
@@ -84,21 +89,19 @@ final class NovelSourcesViewController: NovelManagementPage, UIDocumentPickerDel
                 if order.isFinite, order > -1e308, order < 1e308, order != edge {
                     try await feature.sourcesConfig.update(source, patch: ["order": .number(order)])
                 } else {
-                    for (index, item) in next.enumerated() { try await feature.sourcesConfig.update(item, patch: ["order": .number(Double(index))]) }
+                    try await feature.sourcesConfig.updateBatch(next.enumerated().map { ($0.element, ["order": .number(Double($0.offset))]) })
                 }
             }
         }
     }
     private func batchEnabled(_ enabled: Bool) {
         let selected = feature.sources.filter { self.manager.selected.contains($0.id) }
-        perform { [feature] in try await Self.mutate(feature) { for item in selected { try await feature.sourcesConfig.update(item, patch: ["enabled": .bool(enabled)]) } } }
+        perform { [feature] in try await Self.mutate(feature) { try await feature.sourcesConfig.updateBatch(selected.map { ($0, ["enabled": .bool(enabled)]) }) } }
     }
     private func remove(_ sources: [NovelSource]) {
         confirmDelete(sources.count) { [feature, weak self] in
             defer { self?.render() }
-            do { for source in sources { try await feature.sourcesConfig.remove(source) } }
-            catch { try? await feature.refreshSources(); throw error }
-            try await feature.refreshSources()
+            try await Self.mutate(feature) { try await feature.sourcesConfig.removeBatch(sources) }
         }
     }
     private func export(_ sources: [NovelSource]) { perform { [weak self] in guard let self else { return }; try presentNovelExport(try await feature.sourcesConfig.export(sources), name: "book-sources.json", tempRoot: tempRoot) } }
@@ -150,9 +153,9 @@ final class NovelSourcesViewController: NovelManagementPage, UIDocumentPickerDel
         groupsPage(groups: { [feature] in
             Array(Set(feature.sources.flatMap { NovelGroups.split($0.group) })).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
         }, create: { [feature] name in
-            try await Self.mutate(feature) { for source in feature.sources.filter({ selected.contains($0.id) }) { try await feature.sourcesConfig.update(source, patch: ["group": .string(NovelGroups.replacing(source.group, old: "", new: name))]) } }
+            try await Self.mutate(feature) { try await feature.sourcesConfig.updateBatch(feature.sources.filter { selected.contains($0.id) }.map { ($0, ["group": .string(NovelGroups.replacing($0.group, old: "", new: name))]) }) }
         }, change: { [feature] old, next in
-            try await Self.mutate(feature) { for source in feature.sources.filter({ NovelGroups.split($0.group).contains(old) }) { try await feature.sourcesConfig.update(source, patch: ["group": .string(NovelGroups.replacing(source.group, old: old, new: next))]) } }
+            try await Self.mutate(feature) { try await feature.sourcesConfig.updateBatch(feature.sources.filter { NovelGroups.split($0.group).contains(old) }.map { ($0, ["group": .string(NovelGroups.replacing($0.group, old: old, new: next))]) }) }
         })
     }
 }

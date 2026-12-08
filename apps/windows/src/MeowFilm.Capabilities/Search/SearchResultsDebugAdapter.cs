@@ -1,5 +1,6 @@
 using System.Text.Json;
 using MeowFilm.Core.Debug;
+using MeowFilm.Desktop;
 
 namespace MeowFilm.Capabilities;
 
@@ -29,20 +30,10 @@ internal sealed class SearchResultsDebugAdapter(SearchResultsPage page) : IDebug
         return target == "search";
     }
 
-    public Task<bool> TryOpenDebugSettingsSectionAsync(string section, CancellationToken cancellationToken) =>
-        Task.FromResult(false);
 
     public Task<object?> BuildDebugContentAsync(bool settingsOpen, int maxItems, bool includeRaw, CancellationToken cancellationToken)
     {
-        var tabs = page.Tabs.Select((t, idx) => new
-        {
-            group = "search-tab",
-            index = idx,
-            id = t.Id,
-            title = t.Label,
-            selected = t.Selected,
-            enabled = true
-        }).ToArray();
+        var tabs = DesktopDebugTabs.FromDefinitions(page.Tabs.Select(tab => (tab.Id, tab.Label)).ToArray(), page.SelectedTab, "search-tab");
 
         if (page.SelectedTab == "film")
         {
@@ -64,60 +55,27 @@ internal sealed class SearchResultsDebugAdapter(SearchResultsPage page) : IDebug
                 state = "film",
                 actions = new[] { "open" }
             }).ToArray();
-            return Task.FromResult<object?>(new
-            {
-                target = "search",
-                kind = "search",
-                query = page.Query,
-                searchTarget = "film",
-                selectedTab = page.SelectedTab,
-                rawListMode = page.RawListMode,
-                loading = page.FilmLoading,
-                error = string.IsNullOrWhiteSpace(page.Error) ? null : page.Error,
-                metadataStatus = page.MetadataStatus,
-                tabs,
-                filters,
-                sections = Array.Empty<object>(),
-                rows,
-                hasMore = page.HasMore,
-                detail = (object?)null,
-                player = (object?)null,
-                reader = (object?)null,
-                settings = (object?)null
-            });
+            return Task.FromResult<object?>(new DebugContent(Target: "search",
+                Kind: "search",
+                Loading: page.FilmLoading,
+                Error: string.IsNullOrWhiteSpace(page.Error) ? null : page.Error,
+                Tabs: tabs,
+                Filters: filters,
+                Rows: rows,
+                HasMore: page.HasMore).WithExtra(new { query = page.Query, searchTarget = "film", selectedTab = page.SelectedTab, rawListMode = page.RawListMode, metadataStatus = page.MetadataStatus }));
         }
 
         if (page.SelectedTab == "novel" && page.Novel is { } novel)
         {
-            var rows = novel.Search.Books.Take(maxItems).Select((b, idx) => new
-            {
-                index = idx,
-                id = b.SourceIdentity,
-                title = b.Name,
-                subtitle = b.Author,
-                selected = false,
-                state = "novel",
-                actions = new[] { "open" }
-            }).ToArray();
-            return Task.FromResult<object?>(new
-            {
-                target = "search",
-                kind = "search",
-                query = page.Query,
-                searchTarget = "novel",
-                selectedTab = page.SelectedTab,
-                loading = novel.Search.Loading,
-                error = string.IsNullOrWhiteSpace(page.Error) ? null : page.Error,
-                tabs,
-                filters = Array.Empty<object>(),
-                sections = Array.Empty<object>(),
-                rows,
-                hasMore = novel.Search.CanLoadMore,
-                detail = (object?)null,
-                player = (object?)null,
-                reader = (object?)null,
-                settings = (object?)null
-            });
+            var rows = novel.Search.Books.Take(maxItems).Select((book, index) => (object)new DebugRow(
+                index, book.SourceIdentity, book.Name, book.Author, State: "novel", Actions: ["open"])).ToArray();
+            return Task.FromResult<object?>(new DebugContent(Target: "search",
+                Kind: "search",
+                Loading: novel.Search.Loading,
+                Error: string.IsNullOrWhiteSpace(page.Error) ? null : page.Error,
+                Tabs: tabs,
+                Rows: rows,
+                HasMore: novel.Search.CanLoadMore).WithExtra(new { query = page.Query, searchTarget = "novel", selectedTab = page.SelectedTab }));
         }
 
         var musicSections = page.Music.DebugAdapterInstance.ProjectCatalogSections(page.Music.Search.ActiveSections, maxItems, includeRaw);
@@ -132,25 +90,14 @@ internal sealed class SearchResultsDebugAdapter(SearchResultsPage page) : IDebug
             state = "song",
             actions = new[] { "play", "select", "favorite" }
         }).ToArray();
-        return Task.FromResult<object?>(new
-        {
-            target = "search",
-            kind = "search",
-            query = page.Query,
-            searchTarget = "music",
-            selectedTab = page.SelectedTab,
-            loading = page.Music.Search.IsLoading,
-            error = string.IsNullOrWhiteSpace(page.Error) ? null : page.Error,
-            tabs,
-            filters = Array.Empty<object>(),
-            sections = musicSections,
-            rows = musicRows,
-            hasMore = page.Music.Search.CanSearchMore,
-            detail = (object?)null,
-            player = (object?)null,
-            reader = (object?)null,
-            settings = (object?)null
-        });
+        return Task.FromResult<object?>(new DebugContent(Target: "search",
+                Kind: "search",
+                Loading: page.Music.Search.IsLoading,
+                Error: string.IsNullOrWhiteSpace(page.Error) ? null : page.Error,
+                Tabs: tabs,
+                Sections: musicSections,
+                Rows: musicRows,
+                HasMore: page.Music.Search.CanSearchMore).WithExtra(new { query = page.Query, searchTarget = "music", selectedTab = page.SelectedTab }));
     }
 
     public async Task<object?> TryHandleDebugActionAsync(string action, JsonElement? parameters, bool settingsOpen, CancellationToken cancellationToken)
@@ -177,19 +124,9 @@ internal sealed class SearchResultsDebugAdapter(SearchResultsPage page) : IDebug
                     page.RawListMode = wantRaw;
                     return new { group = "filter", selected = wantRaw ? "raw" : "aggregate", rawListMode = page.RawListMode };
                 }
-                string? picked;
-                if (idx is { } i)
-                {
-                    if (i < 0 || i >= page.Tabs.Count)
-                        throw DebugApiException.InvalidArgument($"Search tab index {i} out of range (0..{Math.Max(0, page.Tabs.Count - 1)}).");
-                    picked = page.Tabs[i].Id;
-                }
-                else picked = id;
-                var matched = !string.IsNullOrWhiteSpace(picked)
-                    ? page.Tabs.FirstOrDefault(t => string.Equals(t.Id, picked, StringComparison.OrdinalIgnoreCase))
-                    : null;
-                if (matched is null)
-                    throw DebugApiException.NotFound($"Search tab not found (id='{id}', index={idx}).");
+                if (idx is null && string.IsNullOrWhiteSpace(id)) throw DebugApiException.NotFound($"Search tab not found (id='{id}', index={idx}).");
+                var matched = DebugLookup.ResolveTab(page.Tabs, parameters, "Search tab",
+                    (tab, key) => string.Equals(tab.Id, key, StringComparison.OrdinalIgnoreCase));
                 await page.OpenTabAsync(matched.Id);
                 DebugLog.Info(DebugCategories.Search, "debug.action", "tab.select", new { query = page.Query, tab = matched.Id });
                 return new { group = "search-tab", selected = matched.Id };
@@ -201,67 +138,23 @@ internal sealed class SearchResultsDebugAdapter(SearchResultsPage page) : IDebug
                 var idxParam = DebugParams.GetInt(parameters, "index");
                 if (page.SelectedTab == "film")
                 {
-                    FilmSearchCardItem card;
-                    if (idxParam is { } fi)
-                    {
-                        if (fi < 0 || fi >= page.Cards.Count) throw DebugApiException.InvalidArgument("Film search card index out of range.");
-                        card = page.Cards[fi];
-                    }
-                    else if (!string.IsNullOrWhiteSpace(id))
-                    {
-                        card = page.Cards.FirstOrDefault(c => string.Equals(c.Id, id, StringComparison.OrdinalIgnoreCase) ||
-                            string.Equals(c.SearchContext.Entry.TargetId, id, StringComparison.OrdinalIgnoreCase) ||
-                            string.Equals(c.Title, id, StringComparison.OrdinalIgnoreCase))
-                            ?? throw DebugApiException.NotFound($"Film search item '{id}' not found.");
-                    }
-                    else
-                    {
-                        if (page.Cards.Count == 0) throw DebugApiException.InvalidState("No film search results.");
-                        card = page.Cards[0];
-                    }
+                    if (page.Cards.Count == 0 && idxParam is null && string.IsNullOrWhiteSpace(id)) throw DebugApiException.InvalidState("No film search results.");
+                    var card = DebugLookup.ResolveItem(page.Cards, parameters, "Film search card",
+                        (item, key) => new[] { item.Id, item.SearchContext.Entry.TargetId, item.Title }.Contains(key, StringComparer.OrdinalIgnoreCase), idKeys: ["id"]);
                     await page.OpenCardAsync(card);
                     return new { invoked = true, domain = "film", title = card.Title };
                 }
                 if (page.SelectedTab == "novel" && page.Novel is { } novel)
                 {
-                    NovelBook book;
-                    if (idxParam is { } ni)
-                    {
-                        if (ni < 0 || ni >= novel.Search.Books.Count) throw DebugApiException.InvalidArgument("Novel search index out of range.");
-                        book = novel.Search.Books[ni];
-                    }
-                    else if (!string.IsNullOrWhiteSpace(id))
-                    {
-                        book = novel.Search.Books.FirstOrDefault(b => string.Equals(b.SourceIdentity, id, StringComparison.OrdinalIgnoreCase) ||
-                            string.Equals(b.Name, id, StringComparison.OrdinalIgnoreCase))
-                            ?? throw DebugApiException.NotFound($"Novel search item '{id}' not found.");
-                    }
-                    else
-                    {
-                        if (novel.Search.Books.Count == 0) throw DebugApiException.InvalidState("No novel search results.");
-                        book = novel.Search.Books[0];
-                    }
+                    if (novel.Search.Books.Count == 0 && idxParam is null && string.IsNullOrWhiteSpace(id)) throw DebugApiException.InvalidState("No novel search results.");
+                    var book = DebugLookup.ResolveItem(novel.Search.Books, parameters, "Novel search item",
+                        (item, key) => string.Equals(item.SourceIdentity, key, StringComparison.OrdinalIgnoreCase) || string.Equals(item.Name, key, StringComparison.OrdinalIgnoreCase), idKeys: ["id"]);
                     await page.OpenNovelAsync(book);
                     return new { invoked = true, domain = "novel", title = book.Name };
                 }
                 var search = page.Music.Search;
-                SongRow musicSong;
-                if (idxParam is { } musicIndex)
-                {
-                    if (musicIndex < 0 || musicIndex >= search.SearchSongsSource.Count)
-                        throw DebugApiException.InvalidArgument("Music search index out of range.");
-                    musicSong = search.SearchSongsSource[musicIndex];
-                }
-                else if (!string.IsNullOrWhiteSpace(id))
-                {
-                    musicSong = search.SearchSongsSource.FirstOrDefault(row => row.Id == id)
-                        ?? throw DebugApiException.NotFound($"Music search item '{id}' not found.");
-                }
-                else
-                {
-                    if (search.SearchSongsSource.Count == 0) throw DebugApiException.InvalidState("No music search results.");
-                    musicSong = search.SearchSongsSource[0];
-                }
+                if (search.SearchSongsSource.Count == 0 && idxParam is null && string.IsNullOrWhiteSpace(id)) throw DebugApiException.InvalidState("No music search results.");
+                var musicSong = DebugLookup.ResolveItem(search.SearchSongsSource, parameters, "Music search item", (song, key) => song.Id == key, idKeys: ["id"]);
                 search.SearchSelectedSong = musicSong;
                 string musicVerb = DebugParams.GetString(parameters, "verb") ?? "play";
                 if (musicVerb == "favorite") await page.Music.Library.FavoriteSongAsync(musicSong);
@@ -288,54 +181,20 @@ internal sealed class SearchResultsDebugAdapter(SearchResultsPage page) : IDebug
         }
     }
 
-    public Task<object?> GetDebugPlaybackStateAsync(CancellationToken cancellationToken) =>
-        Task.FromResult<object?>(null);
 
-    public Task<object?> TryDebugPlaybackCommandAsync(string command, JsonElement? parameters, CancellationToken cancellationToken) =>
-        Task.FromResult<object?>(null);
 
-    public Task<object?> TryDebugNovelCommandAsync(string command, JsonElement? parameters, CancellationToken cancellationToken) =>
-        Task.FromResult<object?>(null);
     private async Task<object> InvokeMusicSectionAsync(string action, JsonElement? parameters)
     {
         var sections = page.Music.Search.ActiveSections;
-        MusicCatalogSection section;
-        if (DebugParams.GetString(parameters, "sectionId") is { } id)
-        {
-            section = sections.FirstOrDefault(item => item.Id == id)
-                ?? throw DebugApiException.NotFound($"Music search section '{id}' not found.");
-        }
-        else if (DebugParams.GetInt(parameters, "sectionIndex") is { } sectionIndex)
-        {
-            if (sectionIndex < 0 || sectionIndex >= sections.Count)
-                throw DebugApiException.InvalidArgument("Music search section index out of range.");
-            section = sections[sectionIndex];
-        }
-        else
-        {
-            if (sections.Count == 0) throw DebugApiException.InvalidState("No music search sections.");
-            section = sections[0];
-        }
+        if (sections.Count == 0) throw DebugApiException.InvalidState("No music search sections.");
+        var section = DebugLookup.ResolveItem(sections, parameters, "Music search section", (item, key) => item.Id == key,
+            indexKeys: DebugParams.GetString(parameters, "sectionId") is null ? ["sectionIndex"] : [], idKeys: ["sectionId"]);
         if (action == "section.more") await page.Music.Search.OpenSearchTabAsync(section.Id == "search-playlists" ? "playlists" : "songs");
         else
         {
-            MusicCatalogCard card;
-            if (DebugParams.GetString(parameters, "itemId") is { } cardId)
-            {
-                card = section.Items.FirstOrDefault(item => item.Id == cardId || item.Key == cardId)
-                    ?? throw DebugApiException.NotFound($"Music search section item '{cardId}' not found.");
-            }
-            else if (DebugParams.GetInt(parameters, "itemIndex") is { } itemIndex)
-            {
-                if (itemIndex < 0 || itemIndex >= section.Items.Count)
-                    throw DebugApiException.InvalidArgument("Music search section item index out of range.");
-                card = section.Items[itemIndex];
-            }
-            else
-            {
-                if (section.Items.Count == 0) throw DebugApiException.InvalidState("No music search section items.");
-                card = section.Items[0];
-            }
+            if (section.Items.Count == 0) throw DebugApiException.InvalidState("No music search section items.");
+            var card = DebugLookup.ResolveItem(section.Items, parameters, "Music search section item", (item, key) => item.Id == key || item.Key == key,
+                indexKeys: DebugParams.GetString(parameters, "itemId") is null ? ["itemIndex"] : [], idKeys: ["itemId"]);
             await page.Music.Search.OpenCardAsync(card);
         }
         return new { invoked = true };

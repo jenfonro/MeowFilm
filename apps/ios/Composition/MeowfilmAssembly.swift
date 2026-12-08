@@ -1,3 +1,4 @@
+#if os(iOS)
 import UIKit
 import Combine
 import MeowAudio
@@ -255,7 +256,7 @@ final class MeowfilmAssembly: ObservableObject {
             do {
                 let resources = try MeowfilmResources(dataRootOverride: dataRootOverride, debugHandshake: handshake)
                 guard !Task.isCancelled, let self else {
-                    await Self.closeSettings(resources)
+                    _ = await resources.close()
                     return
                 }
                 await self.install(resources)
@@ -274,7 +275,7 @@ final class MeowfilmAssembly: ObservableObject {
 
     private func install(_ resources: MeowfilmResources) async {
         guard !closed, !Task.isCancelled, self.resources == nil else {
-            await Self.closeSettings(resources)
+            _ = await resources.close()
             return
         }
         self.resources = resources
@@ -309,10 +310,6 @@ final class MeowfilmAssembly: ObservableObject {
         filmImages.setByteCache(resources.artworkByteCache)
         closeNovel = { await novel.close() }
         self.novel = novel
-        let tmdb = FilmTMDBSettingsModel(service: resources.filmMetadata) { [weak filmSearch = self.filmSearch] in
-            filmSearch?.metadataSettingsChanged()
-        }
-        let douban = FilmDoubanSettingsModel(service: resources.filmDoubanSettings)
         let playbackSettings = FilmPlaybackSettingsModel(transport: FilmPlaybackTransport {
             try await resources.scriptSession.connection()
         }, settingsRepository: resources.filmSettings)
@@ -321,7 +318,9 @@ final class MeowfilmAssembly: ObservableObject {
         }
         let pan = PanAccountsModel(service: resources.panAccountService)
         let filmSettings = FilmSettingsModel(rules: resources.filmRules, sources: resources.filmSourceSettings,
-                                             tmdb: tmdb, douban: douban, pan: pan, playback: playbackSettings,
+                                             tmdb: resources.filmMetadata, douban: resources.filmDoubanSettings,
+                                             onTMDBChanged: { [weak filmSearch = self.filmSearch] in filmSearch?.metadataSettingsChanged() },
+                                             pan: pan, playback: playbackSettings,
                                              player: playerPreferences)
         self.filmSettings = filmSettings
         self.filmHistory = FilmHistoryModel(transport: FilmPlaybackTransport {
@@ -430,7 +429,7 @@ final class MeowfilmAssembly: ObservableObject {
         let volumeStore = self.volumeStore
         let filmLibrary = self.filmLibrary
         stopping = Task { [weak self] in
-            let firstError = await Self.drainResources(
+            let firstError = await ShutdownResources(
                 resources: resources,
                 closeMusic: closeMusic,
                 pendingStartup: pendingStartup,
@@ -445,16 +444,9 @@ final class MeowfilmAssembly: ObservableObject {
                 pendingScripts: pendingScripts,
                 filmImages: filmImages,
                 musicImages: musicImages,
-                closeStores: {
-                    do { try await appearance.close() }
-                    catch { DebugRuntime.logError(.lifecycle, sub: "assembly", event: "appearance.close.error", error: error) }
-                    await cachePreferences.close()
-                    await playerPreferences.close()
-                    await volumeStore.close()
-                    await filmLibrary.close()
-                },
+                closeStores: { await Self.closeStores(appearance, cachePreferences, playerPreferences, volumeStore, filmLibrary) },
                 lease: lease
-            )
+            ).close()
             if let firstError, self?.shutdownError == nil {
                 self?.shutdownError = firstError
             }
@@ -475,99 +467,67 @@ final class MeowfilmAssembly: ObservableObject {
         }
     }
 
-    /// Resources produced after cancellation still belong to this start attempt.
-    /// No service may survive just because its install was never published.
-    private nonisolated static func closeSettings(_ resources: MeowfilmResources) async {
-        await closeMusicServices(resources) { message in NSLog("%@", message) }
-        await resources.novelRules.close()
-        do { try await resources.novelRuntime.close() }
-        catch { DebugRuntime.logError(.lifecycle, sub: "assembly", event: "closeSettings.novelRuntime.error", error: error) }
-        await resources.novelLibrary.close()
-        await resources.filmRules.close()
-        await resources.filmSourceSettings.close()
-        do { try await resources.musicPlatform.close() }
-        catch { DebugRuntime.logError(.lifecycle, sub: "assembly", event: "closeSettings.musicPlatform.error", error: error) }
-        await resources.scriptSession.close()
-        do { try await resources.musicAudioCache?.close() }
-        catch { DebugRuntime.logError(.lifecycle, sub: "assembly", event: "closeSettings.musicAudioCache.error", error: error) }
-        await resources.musicPresentationCache.close()
-        await resources.artworkByteCache.close()
-        do { try await resources.cacheDatabase.close() } catch { NSLog("Cache database shutdown failed") }
-        do { try await resources.database.close() } catch { NSLog("Database shutdown failed") }
+    private static func closeStores(_ appearance: MusicAppearancePreferencesStore, _ cache: AppCachePreferencesStore,
+                                    _ player: FilmPlayerPreferencesStore, _ volume: PlaybackVolumeStore,
+                                    _ library: FilmLibrary) async {
+        do { try await appearance.close() }
+        catch { DebugRuntime.logError(.lifecycle, sub: "assembly", event: "appearance.close.error", error: error) }
+        await cache.close(); await player.close(); await volume.close(); await library.close()
     }
 
-    private static func closeMusicServices(_ resources: MeowfilmResources,
-                                           record: (String) -> Void) async {
-        do { try await resources.music.close() } catch { record(error.localizedDescription) }
-        do { try await resources.accountSessions.close() } catch { record(error.localizedDescription) }
-    }
+    private struct ShutdownResources {
+        let resources: MeowfilmResources?
+        let closeMusic: (@MainActor @Sendable () async throws -> Void)?
+        let pendingStartup: Task<Void, Never>?
+        let closeNovel: (@MainActor @Sendable () async -> Void)?
+        let filmSearch: FilmSearchService?
+        let filmBackground: Task<Void, Never>?
+        let films: [FilmPlaybackModel]
+        let filmMedia: FilmPlaybackMedia?
+        let ownership: PlaybackOwnershipCoordinator?
+        let musicPlayback: MusicPlaybackCoordinator?
+        let videoPlayback: VideoPlaybackCoordinator?
+        let pendingScripts: Task<Void, Never>?
+        let filmImages: ArtworkImages?
+        let musicImages: MusicArtworkImages
+        let closeStores: (@MainActor @Sendable () async -> Void)?
+        let lease: PlaybackOwnerLease?
 
-    private static func drainResources(
-        resources: MeowfilmResources?,
-        closeMusic: (@MainActor @Sendable () async throws -> Void)?,
-        pendingStartup: Task<Void, Never>?,
-        closeNovel: (@MainActor @Sendable () async -> Void)?,
-        filmSearch: FilmSearchService?,
-        filmBackground: Task<Void, Never>?,
-        films: [FilmPlaybackModel],
-        filmMedia: FilmPlaybackMedia?,
-        ownership: PlaybackOwnershipCoordinator?,
-        musicPlayback: MusicPlaybackCoordinator?,
-        videoPlayback: VideoPlaybackCoordinator?,
-        pendingScripts: Task<Void, Never>?,
-        filmImages: ArtworkImages?,
-        musicImages: MusicArtworkImages,
-        closeStores: (@MainActor () async -> Void)?,
-        lease: PlaybackOwnerLease?
-    ) async -> String? {
-        var firstError: String?
-        func record(_ message: String) {
-            if firstError == nil { firstError = message }
-        }
-        // Strict topological shutdown: drain business sessions & flush progress while
-        // Node Runtime is still alive, then drain native playback, then close Node & DBs.
-        do { try await closeMusic?() }
-        catch { record(error.localizedDescription) }
-        await pendingStartup?.value
-        await closeNovel?()
-        await filmSearch?.close()
-        await filmBackground?.value
-        for film in films {
-            await film.close()
-            if !film.canLeave {
-                record((film.actionError ?? FilmPlaybackError(code: "MEDIA_RELEASE_FAILED")).localizedDescription)
+        @MainActor func close() async -> String? {
+            var firstError: String?
+            func record(_ message: String) {
+                if firstError == nil { firstError = message }
             }
+            // Strict topological shutdown: drain business sessions & flush progress while
+            // Node Runtime is still alive, then drain native playback, then close Node & DBs.
+            do { try await closeMusic?() }
+            catch { record(error.localizedDescription) }
+            await pendingStartup?.value
+            await closeNovel?()
+            await filmSearch?.close()
+            await filmBackground?.value
+            for film in films {
+                await film.close()
+                if !film.canLeave {
+                    record((film.actionError ?? FilmPlaybackError(code: "MEDIA_RELEASE_FAILED")).localizedDescription)
+                }
+            }
+            do { try await filmMedia?.close() }
+            catch { record(error.localizedDescription) }
+            do { try await musicPlayback?.close() }
+            catch { record(error.localizedDescription) }
+            do { try await videoPlayback?.close() }
+            catch { record(error.localizedDescription) }
+            await ownership?.close()
+            await pendingScripts?.value
+            await filmImages?.close()
+            await musicImages.close()
+            if let resources {
+                if let error = await resources.close(beforeDatabases: { [closeStores] in await closeStores?() }) { record(error) }
+            } else { await closeStores?() }
+            lease?.cancel()
+            return firstError
         }
-        do { try await filmMedia?.close() }
-        catch { record(error.localizedDescription) }
-        do { try await musicPlayback?.close() }
-        catch { record(error.localizedDescription) }
-        do { try await videoPlayback?.close() }
-        catch { record(error.localizedDescription) }
-        await ownership?.close()
-        if let resources {
-            async let rules: Void = resources.filmRules.close()
-            async let sources: Void = resources.filmSourceSettings.close()
-            _ = await (rules, sources)
-        }
-        await pendingScripts?.value
-        if let resources { await closeMusicServices(resources, record: record) }
-        await filmImages?.close()
-        await musicImages.close()
-        do { try await resources?.musicPlatform.close() }
-        catch { record(error.localizedDescription) }
-        await resources?.scriptSession.close()
-        do { try await resources?.musicAudioCache?.close() }
-        catch { record(error.localizedDescription) }
-        await resources?.musicPresentationCache.close()
-        await resources?.artworkByteCache.close()
-        await closeStores?()
-        do { try await resources?.cacheDatabase.close() }
-        catch { record("缓存数据库关闭失败") }
-        do { try await resources?.database.close() }
-        catch { record("数据库关闭失败") }
-        lease?.cancel()
-        return firstError
     }
 
     deinit {
@@ -590,7 +550,7 @@ final class MeowfilmAssembly: ObservableObject {
             let films = ([film].compactMap { $0 } + (filmMedia?.models ?? [])).filter {
                 identities.insert(ObjectIdentifier($0)).inserted
             }
-            if let error = await Self.drainResources(
+            if let error = await ShutdownResources(
                 resources: resources,
                 closeMusic: closeMusic,
                 pendingStartup: nil,
@@ -605,18 +565,172 @@ final class MeowfilmAssembly: ObservableObject {
                 pendingScripts: pendingScripts,
                 filmImages: filmImages,
                 musicImages: musicImages,
-                closeStores: {
-                    do { try await appearance.close() }
-                    catch { DebugRuntime.logError(.lifecycle, sub: "assembly", event: "appearance.close.error", error: error) }
-                    await cachePreferences.close()
-                    await playerPreferences.close()
-                    await volumeStore.close()
-                    await filmLibrary.close()
-                },
+                closeStores: { await Self.closeStores(appearance, cachePreferences, playerPreferences, volumeStore, filmLibrary) },
                 lease: lease
-            ) {
+            ).close() {
                 NSLog("Assembly deinit shutdown error: %@", error)
             }
         }
     }
 }
+
+@MainActor
+extension MeowfilmAssembly {
+    /// Account preparation is local only; the service retains the pre-read home for the first page.
+    func prepareMusic(_ resources: MeowfilmResources,
+                      makeModel: () async throws -> MusicFeature) async -> MusicFeature? {
+        guard !closed, !Task.isCancelled else { return nil }
+        do {
+            try await resources.music.prepareStartup()
+            guard !closed, !Task.isCancelled else { return nil }
+            let model = try await makeModel()
+            guard !closed, !Task.isCancelled else { try await model.close(); return nil }
+            systemMetadata = MusicSystemMetadataCoordinator(playback: model.playback, metadata: model.metadata,
+                queue: model.queue, library: model.library, appearance: appearance)
+            automaticSync = MusicAutomaticLibrarySync(service: resources.music.sync, onLibraryChanged: { [weak model] in
+                do { try await model?.library.load() }
+                catch { DebugRuntime.logError(.musicLibrary, sub: "autoSync", event: "reload.failed", error: error) }
+            })
+            bindPlayback(model)
+            closeMusic = { try await model.close() }
+            return model
+        } catch {
+            if !Task.isCancelled {
+                DebugRuntime.logError(.lifecycle, sub: "assembly.music", event: "prepare.failed", error: error)
+            }
+            failedStartup()
+            return nil
+        }
+    }
+
+    func bindPlayback(_ model: MusicFeature) {
+        do {
+            lease = try musicPlayback.bind(owner: "music", onPlayPause: { [weak model] attempt, command in
+                model?.playback.acceptPlayPause(command, attempt: attempt) ?? false
+            }, onOutputUnavailable: { [weak model] in
+                model?.playback.onOutputUnavailable()
+            }) { [weak self, weak model] event in
+                model?.playback.onPlayback(event)
+                self?.refreshCommands()
+            }
+        } catch {
+            DebugRuntime.logError(.lifecycle, sub: "assembly.music", event: "bindPlayback.failed", error: error)
+            model.playback.lastError = MusicServiceError.unavailable.localizedDescription
+            return
+        }
+        commandObservation = Publishers.MergeMany([
+            model.playback.$phase.map { _ in () }.eraseToAnyPublisher(),
+            model.queue.$queueState.map { _ in () }.eraseToAnyPublisher(),
+            model.sourceSession.$isResolving.map { _ in () }.eraseToAnyPublisher(),
+            model.playback.$isNavigating.map { _ in () }.eraseToAnyPublisher(),
+            model.queue.$isChangingQueue.map { _ in () }.eraseToAnyPublisher()
+        ]).sink { [weak self] _ in
+            self?.commandRefresh?.cancel()
+            self?.commandRefresh = Task { @MainActor [weak self] in
+                guard !Task.isCancelled else { return }
+                self?.refreshCommands()
+                self?.refreshAutomaticSync()
+            }
+        }
+        refreshCommands()
+    }
+
+    func refreshCommands() {
+        guard let music, let lease else { return }
+        let canPrevious = music.playback.canPrevious
+        let canNext = music.playback.canNext
+        if let current = navigationCommands, current.0 == canPrevious, current.1 == canNext { return }
+        navigationCommands = (canPrevious, canNext)
+        let previous: (@MainActor (PlayAttempt) -> Bool)?
+        if canPrevious {
+            previous = { [weak music] attempt in music?.playback.acceptPrevious(attempt) ?? false }
+        } else { previous = nil }
+        let next: (@MainActor (PlayAttempt) -> Bool)?
+        if canNext {
+            next = { [weak music] attempt in music?.playback.acceptNext(attempt) ?? false }
+        } else { next = nil }
+        lease.updateCommands(.init(previous: previous, next: next))
+    }
+
+    func refreshAutomaticSync() {
+        guard let music else { automaticSync?.stop(); return }
+        automaticSync?.setActive(!music.playback.isClosed && !closed && foreground)
+    }
+}
+
+@MainActor
+extension MeowfilmAssembly {
+    func makeFilmPlayback(item: FilmItem) throws -> FilmPlaybackModel {
+        guard !closed, resources != nil else { throw FilmPlaybackError(code: "CLOSED") }
+        guard let entry = item.entry, !entry.targetId.isEmpty else {
+            throw FilmPlaybackError(code: "INVALID_REQUEST")
+        }
+        return try makeFilmPlayback { [weak self] in
+            guard let self, await !self.closed else { throw FilmPlaybackError(code: "CLOSED") }
+            await self.scriptStartup?.value
+            try Task.checkCancellation()
+            guard await !self.closed else { throw FilmPlaybackError(code: "CLOSED") }
+            return FilmPlaybackRequest(entry: entry)
+        }
+    }
+
+    func makeFilmPlayback(context: FilmSearchContext) throws -> FilmPlaybackModel {
+        guard !closed, resources != nil else { throw FilmPlaybackError(code: "CLOSED") }
+        return try makeFilmPlayback(searchContext: context) { [weak self, context] in
+            guard let self, await !self.closed else { throw FilmPlaybackError(code: "CLOSED") }
+            await self.scriptStartup?.value
+            try Task.checkCancellation()
+            guard await !self.closed else { throw FilmPlaybackError(code: "CLOSED") }
+            return await context.playbackRequest()
+        }
+    }
+
+    /// Node resolves live video sources via `film.video-sources` and owns session state.
+    func makeFilmPlayback(searchContext: FilmSearchContext? = nil,
+                          request: @escaping @Sendable () async throws -> FilmPlaybackRequest) throws -> FilmPlaybackModel {
+        guard !closed, let resources else { throw FilmPlaybackError(code: "CLOSED") }
+        if filmMedia == nil {
+            let media = try FilmPlaybackMedia(playback: videoPlayback, preferences: playerPreferences, willCommit: { [weak self] in
+                self?.music?.playback.mediaHandoffCompletion()
+            })
+            media.restoreUI = restoreFilmPlaybackUI
+            filmMedia = media
+        }
+        let model = FilmPlaybackModel(transport: FilmPlaybackTransport {
+            try await resources.scriptSession.connection()
+        }, media: filmMedia!, searchContext: searchContext, playerPreferences: playerPreferences,
+           playbackPreferences: filmSettings?.playback, request: request)
+        return model
+    }
+
+    func activateFilm(_ model: FilmPlaybackModel) async throws {
+        await filmBackground?.value
+        guard !closed else { throw FilmPlaybackError(code: "CLOSED") }
+        if let current = filmPlayback, current !== model {
+            await current.close(allowSystemOwner: true)
+            guard current.canLeave || current.hasSystemOwner else {
+                throw current.actionError ?? FilmPlaybackError(code: "MEDIA_UNAVAILABLE")
+            }
+            if filmPlayback === current { filmPlayback = nil }
+        }
+        try Task.checkCancellation()
+        guard !closed else { throw FilmPlaybackError(code: "CLOSED") }
+        filmPlayback = model
+    }
+
+    func leaveFilm(allowSystemOwner: Bool = true) async throws {
+        let models = allowSystemOwner ? [filmPlayback].compactMap { $0 } : filmModels
+        let hadModels = !models.isEmpty
+        for model in models {
+            await model.close(allowSystemOwner: allowSystemOwner)
+            guard model.canLeave || allowSystemOwner && model.hasSystemOwner else {
+                throw model.actionError ?? FilmPlaybackError(code: "MEDIA_RELEASE_FAILED")
+            }
+            if filmPlayback === model { filmPlayback = nil }
+        }
+        if hadModels, !closed {
+            filmHistory?.reload()
+        }
+    }
+}
+#endif

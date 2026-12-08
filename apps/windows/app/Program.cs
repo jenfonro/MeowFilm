@@ -51,7 +51,7 @@ internal static class Program
                 panAccounts = new PanAccounts(runtime, dataStorage, dispatcher);
                 playbackCoordinator = new(
                     stopMusic: () => musicPlayback?.StopAsync() ?? Task.CompletedTask,
-                    stopFilm: () => filmCapability?.PreemptPlaybackAsync() ?? filmPlayback?.StopAsync() ?? Task.CompletedTask,
+                    stopFilm: () => filmCapability?.PlaybackSession.PreemptAsync() ?? filmPlayback?.StopAsync() ?? Task.CompletedTask,
                     hasOutput: owner => owner == "film"
                         ? filmPlayback?.HasOutput == true
                         : musicPlayback is { HasMedia: true } or { IsPlaying: true });
@@ -83,27 +83,9 @@ internal static class Program
                 pendingSources = null;
                 pendingMetadata = null;
                 var novelCapability = new NovelCapability(runtime, dataStorage, effectivePaths.Temp);
-                artwork.RegisterTrustedPrefix("/novel-cover/", async (address, token) =>
-                {
-                    try
-                    {
-                        return await novelCapability.Sources.LoadCoverBytesAsync(address, token).ConfigureAwait(false)
-                            ?? throw new ArtworkException("ARTWORK_EMPTY");
-                    }
-                    catch (BridgeException error)
-                    {
-                        throw new ArtworkException(error.Code switch
-                        {
-                            "INVALID_REQUEST" => "ARTWORK_ADDRESS",
-                            "RESOURCE_LIMIT" => "ARTWORK_LIMIT",
-                            "INVALID_RESPONSE" or "UPSTREAM_FORMAT" => "ARTWORK_FORMAT",
-                            "CLOSED" => "ARTWORK_CLOSED",
-                            "TIMEOUT" => "ARTWORK_TIMEOUT",
-                            "PERMISSION_DENIED" => "ARTWORK_DENIED",
-                            _ => "ARTWORK_NETWORK"
-                        });
-                    }
-                });
+                artwork.RegisterTrustedPrefix("/novel-cover/", (address, token) =>
+                    AppLauncher.ReadArtworkAsync(async () => await novelCapability.Sources.LoadCoverBytesAsync(address, token).ConfigureAwait(false)
+                        ?? throw new ArtworkException("ARTWORK_EMPTY")));
                 capabilities.Add(novelCapability);
             },
             launch => new NativeApplication(launch),
@@ -154,7 +136,7 @@ internal static class Program
                 page.NavigateToPlaybackAsync = async (item, token) =>
                 {
                     token.ThrowIfCancellationRequested();
-                    await film.ReceiveSearchPlaybackAsync(item, token);
+                    await film.PlaybackSession.ReceiveSearchPlaybackAsync(item, token);
                     // The page lease is admission only; leaving retires that lease itself.
                     await shell.NavigateFromPageAsync(page, film.Id, "film-playback");
                 };
@@ -169,7 +151,7 @@ internal static class Program
                 history.NavigateToPlaybackAsync = async (item, token) =>
                 {
                     token.ThrowIfCancellationRequested();
-                    await film.ReceiveSearchPlaybackAsync(item, token);
+                    await film.PlaybackSession.ReceiveSearchPlaybackAsync(item, token);
                     await shell.NavigateFromPageAsync(history, film.Id, "film-playback");
                 };
                 history.NovelNavigationToken = () => shell.GetPageNavigationToken(history, novel.Id, NovelCapability.BookRoute);
@@ -190,8 +172,8 @@ internal static class Program
                     playbackCoordinator!,
                     [new("music", _ => music.Playback.StepAsync(true), _ => music.Playback.StepAsync(false),
                         Play: _ => music.Playback.ResumePlaybackAsync()),
-                     new("film", _ => film.StepAsync(true), _ => film.StepAsync(false), Kind: SystemPlaybackKind.Video,
-                        Play: _ => film.ResumePlaybackAsync())],
+                     new("film", _ => film.PlaybackSession.StepAsync(true), _ => film.PlaybackSession.StepAsync(false), Kind: SystemPlaybackKind.Video,
+                        Play: _ => film.PlaybackSession.ResumePlaybackAsync())],
                     enabled: settings.IsAvailable && settings.Preferences.SystemMediaEnabled,
                     dispatcher: window.Dispatcher);
                 attachment.OwnSystemMedia(systemMedia, systemMedia.SetEnabled);
@@ -199,7 +181,7 @@ internal static class Program
                     playbackCoordinator!.ActiveOwner == "film" && action is MediaShortcutAction.TogglePlayback or
                         MediaShortcutAction.Previous or MediaShortcutAction.Next or
                         MediaShortcutAction.VolumeUp or MediaShortcutAction.VolumeDown
-                        ? film.ExecuteMediaShortcutAsync(action)
+                        ? film.PlaybackSession.ExecuteMediaShortcutAsync(action)
                         : music.ExecuteMediaShortcutAsync(action)));
                 pendingMediaAttachment = null;
                 return attachment;

@@ -1,8 +1,32 @@
-import Foundation
 import Combine
+import Foundation
 import MeowContracts
 import MeowDebug
 import MeowRuntime
+#if os(iOS)
+import UIKit
+#endif
+
+/// High-frequency playback telemetry store (position, buffering, rate, chapters, preferences).
+/// Observed exclusively by active video player UI (`FilmPlayerViewController`) so playback
+/// ticks never wake browsing or detail pages.
+@MainActor
+public final class FilmMediaStateStore: ObservableObject {
+    public let didChange = PassthroughSubject<Void, Never>()
+    @Published public internal(set) var mediaState = FilmMediaState() {
+        didSet { didChange.send() }
+    }
+    @Published public internal(set) var nativeStatus: FilmPlaybackStatus? {
+        didSet { didChange.send() }
+    }
+
+    public init() {}
+
+    func notifyChange() {
+        objectWillChange.send()
+        didChange.send()
+    }
+}
 
 public enum FilmPlaybackStatus: Equatable {
     case idle, loading, searching, preparing, buffering, playing, paused, ended, unavailable, failed
@@ -26,58 +50,17 @@ public enum FilmPlaybackStatus: Equatable {
 /// Node owns keyword sessions, smart list, matching, freshness, and persistent playback facts.
 /// This owner holds one observation and one admitted native preparation at a time.
 @MainActor
-public final class FilmPlaybackModel {
+public final class FilmPlaybackModel: ObservableObject {
     /// High-frequency playback telemetry store (only observed by `FilmPlayerViewController`).
     public let mediaStore = FilmMediaStateStore()
-    /// Low-frequency detail/browsing/error store (observed by detail & directory pages).
-    public let presentationStore = FilmPresentationStateStore()
-
-    public private(set) var snapshot: FilmPlaybackSnapshot? {
-        didSet {
-            let changed: Bool
-            switch (oldValue, snapshot) {
-            case (nil, nil): changed = false
-            case (let lhs?, let rhs?): changed = !lhs.hasSamePresentation(as: rhs)
-            default: changed = true
-            }
-            if changed {
-                presentationStore.snapshot = snapshot
-            }
-        }
-    }
-    public internal(set) var presentation: FilmPlaybackSnapshot? {
-        didSet {
-            let changed: Bool
-            switch (oldValue, presentation) {
-            case (nil, nil): changed = false
-            case (let lhs?, let rhs?): changed = !lhs.hasSamePresentation(as: rhs)
-            default: changed = true
-            }
-            if changed {
-                presentationStore.presentation = presentation
-            }
-        }
-    }
-    public private(set) var opening: Bool {
-        get { presentationStore.opening }
-        set { guard presentationStore.opening != newValue else { return }; presentationStore.opening = newValue }
-    }
-    public private(set) var observationError: FilmPlaybackError? {
-        get { presentationStore.observationError }
-        set { guard presentationStore.observationError != newValue else { return }; presentationStore.observationError = newValue }
-    }
-    public internal(set) var actionError: FilmPlaybackError? {
-        get { presentationStore.actionError }
-        set { guard presentationStore.actionError != newValue else { return }; presentationStore.actionError = newValue }
-    }
-    public private(set) var mediaStopError: FilmPlaybackError? {
-        get { presentationStore.mediaStopError }
-        set { guard presentationStore.mediaStopError != newValue else { return }; presentationStore.mediaStopError = newValue }
-    }
-    public private(set) var sessionReleaseError: FilmPlaybackError? {
-        get { presentationStore.sessionReleaseError }
-        set { guard presentationStore.sessionReleaseError != newValue else { return }; presentationStore.sessionReleaseError = newValue }
-    }
+    @Published public private(set) var snapshot: FilmPlaybackSnapshot?
+    @Published public internal(set) var presentation: FilmPlaybackSnapshot?
+    @Published public private(set) var opening = false
+    @Published public private(set) var observationError: FilmPlaybackError?
+    @Published public internal(set) var actionError: FilmPlaybackError?
+    @Published public private(set) var mediaStopError: FilmPlaybackError?
+    @Published public private(set) var sessionReleaseError: FilmPlaybackError?
+    @Published public private(set) var presentationStatus: FilmPlaybackStatus?
     public internal(set) var mediaState: FilmMediaState {
         get { mediaStore.mediaState }
         set {
@@ -92,7 +75,7 @@ public final class FilmPlaybackModel {
     var nativeStatus: FilmPlaybackStatus? {
         get { mediaStore.nativeStatus }
         set {
-            let coarse = newValue == .buffering ? presentationStore.nativeStatus : newValue
+            let coarse = newValue == .buffering ? presentationStatus : newValue
             setNativeStatus(newValue, coarsePresentation: coarse)
         }
     }
@@ -100,8 +83,8 @@ public final class FilmPlaybackModel {
         if mediaStore.nativeStatus != status {
             mediaStore.nativeStatus = status
         }
-        if presentationStore.nativeStatus != coarsePresentation {
-            presentationStore.nativeStatus = coarsePresentation
+        if presentationStatus != coarsePresentation {
+            presentationStatus = coarsePresentation
         }
     }
 
@@ -128,19 +111,19 @@ public final class FilmPlaybackModel {
         guard executionStage != nil, !playbackStatus.busy, !restoringRead, let snapshot,
               !snapshot.noSources, snapshot.stage != "error" else { return false }
         if snapshot.current != nil { return true }
-        if !snapshot.directoryItems.isEmpty {
-            return snapshot.directoryItems.contains(where: \.isPlayable)
+        if !snapshot.directory.items.isEmpty {
+            return snapshot.directory.items.contains(where: \.isPlayable)
         }
-        return snapshot.work.kind == .movie || snapshot.sourceCanLoadMore || !snapshot.sourceOptions.isEmpty
+        return snapshot.work.kind == .movie || snapshot.sourceMenu.canLoadMore || !snapshot.sourceMenu.options.isEmpty
     }
 
     public var canSelectFromPresentation: Bool {
         guard executionStage != nil, !restoringRead, let presentation, !presentation.noSources else { return false }
-        return !presentation.directoryLoading && presentation.directoryError == nil
+        return !presentation.directory.loading && presentation.directory.error == nil
     }
 
     public var canRetryMedia: Bool {
-        executionStage != nil && snapshot?.canRetry == true
+        executionStage != nil && snapshot?.player.canRetry == true
     }
 
     public var directoryHasNoVideoSource: Bool {
@@ -162,7 +145,7 @@ public final class FilmPlaybackModel {
     var restoringRead: Bool { restorePresentation != nil }
     public var executionStage: String? {
         guard !closed, !runtimeClosed, observationError == nil else { return nil }
-        if restorePresentation != nil { return snapshot?.directoryLoading == true ? "loading" : nil }
+        if restorePresentation != nil { return snapshot?.directory.loading == true ? "loading" : nil }
         return snapshot?.stage
     }
     public var isReleased: Bool { released && mediaStopped }
@@ -175,7 +158,7 @@ public final class FilmPlaybackModel {
     let makeRequest: @Sendable () async throws -> FilmPlaybackRequest
     let searchContext: FilmSearchContext?
     var restorePresentation: FilmPlaybackSnapshot?
-    let media: FilmPlaybackMedia.Session
+    let media: FilmPlaybackMedia
     let preferencesStore: FilmPlayerPreferencesStore
     let playbackPreferences: FilmPlaybackSettingsModel?
     let chapterModel: FilmPlaybackChapterModel
@@ -218,7 +201,7 @@ public final class FilmPlaybackModel {
         let ui: Bool
     }
 
-    public init(transport: FilmPlaybackTransport, media: FilmPlaybackMedia.Session,
+    public init(transport: FilmPlaybackTransport, media: FilmPlaybackMedia,
                 searchContext: FilmSearchContext? = nil,
                 playerPreferences: FilmPlayerPreferencesStore? = nil,
                 playbackPreferences: FilmPlaybackSettingsModel? = nil,
@@ -228,7 +211,6 @@ public final class FilmPlaybackModel {
         preferencesStore = playerPreferences ?? FilmPlayerPreferencesStore()
         self.playbackPreferences = playbackPreferences
         chapterModel = FilmPlaybackChapterModel(transport: transport)
-        media.model = self
         var previousPreferences = preferencesStore.preferences
         preferencesObservation = preferencesStore.$preferences.removeDuplicates().dropFirst().sink { [weak self] value in
             guard let self else { return }
@@ -255,7 +237,7 @@ public final class FilmPlaybackModel {
                 do { try await playbackPreferences.reloadPreferences() }
                 catch {
                     guard !Task.isCancelled else { return }
-                    self.actionError = Self.failure(error)
+                    self.actionError = FilmPlaybackError.from(error)
                 }
             }
         }
@@ -282,8 +264,8 @@ public final class FilmPlaybackModel {
                 defer { self.openingTask = nil }
                 do { try await self.playbackPreferences?.reloadPreferences() }
                 catch {
-                    if !self.closed, !Task.isCancelled, !Self.cancelled(error) {
-                        self.actionError = Self.failure(error)
+                    if !self.closed, !Task.isCancelled, !FilmPlaybackError.isCancelled(error) {
+                        self.actionError = FilmPlaybackError.from(error)
                         DebugRuntime.logError(.filmPlayback, sub: "session", event: "preferences.reload.error", error: error)
                     }
                 }
@@ -328,8 +310,8 @@ public final class FilmPlaybackModel {
                 self.observe()
             } catch {
                 self.restorePresentation = nil
-                if !self.closed, !Self.cancelled(error) {
-                    self.actionError = Self.failure(error)
+                if !self.closed, !FilmPlaybackError.isCancelled(error) {
+                    self.actionError = FilmPlaybackError.from(error)
                     DebugRuntime.logError(.filmPlayback, sub: "session", event: "open.error", error: error)
                     self.observeRuntimeClosure()
                 }
@@ -452,8 +434,8 @@ public final class FilmPlaybackModel {
                 self.resetSession()
                 await self.open(restoreOnly: true)?.value
             } catch {
-                if !Self.cancelled(error) {
-                    self.observationError = Self.failure(error)
+                if !FilmPlaybackError.isCancelled(error) {
+                    self.observationError = FilmPlaybackError.from(error)
                     DebugRuntime.logError(.filmPlayback, sub: "session", event: "runtime.recover.error", error: error)
                 }
             }
@@ -471,7 +453,7 @@ public final class FilmPlaybackModel {
             } catch {
                 if let self, !Task.isCancelled {
                     self.runtimeClosureTask = nil
-                    if !Self.cancelled(error) { self.observationError = Self.failure(error) }
+                    if !FilmPlaybackError.isCancelled(error) { self.observationError = FilmPlaybackError.from(error) }
                 }
                 return
             }
@@ -494,8 +476,8 @@ public final class FilmPlaybackModel {
                     try await self?.receive(value)
                 }
             } catch {
-                if let self, !self.closed || self.retained, !Task.isCancelled, !Self.cancelled(error) {
-                    self.observationError = Self.failure(error)
+                if let self, !self.closed || self.retained, !Task.isCancelled, !FilmPlaybackError.isCancelled(error) {
+                    self.observationError = FilmPlaybackError.from(error)
                     DebugRuntime.logError(.filmPlayback, sub: "session", event: "observe.error", error: error)
                 }
             }
@@ -516,15 +498,17 @@ public final class FilmPlaybackModel {
         if let current = snapshot, current.sessionID == value.sessionID, value.sequence <= current.sequence { return }
         snapshot = value
         if let previous = restorePresentation {
-            if !value.directoryLoading {
+            if !value.directory.loading {
                 restorePresentation = nil
-                if let error = value.directoryError ?? (value.noSources ? nil : value.error) {
+                if let error = value.directory.error ?? (value.noSources ? nil : value.error) {
                     actionError = FilmPlaybackError(code: error)
                 }
-                presentation = value.retainingLoadedPresentation(previous)
+                let next = value.retainingLoadedPresentation(previous)
+                presentation = next
             }
         } else {
-            presentation = value.retainingLoadedPresentation(presentation)
+            let next = value.retainingLoadedPresentation(presentation)
+            presentation = next
         }
         if reconcileMedia { reconcileMediaState(with: value) }
         updateChapters()
@@ -550,7 +534,7 @@ public final class FilmPlaybackModel {
                 self.nativeStatus = nil
                 self.mediaStopped = true
             } catch {
-                self?.actionError = Self.failure(error)
+                self?.actionError = FilmPlaybackError.from(error)
             }
             self?.stoppingMedia = nil
         }
@@ -597,7 +581,7 @@ public final class FilmPlaybackModel {
             _ = await openingTask?.value
             if !keepNative, let activePlayback {
                 do { _ = try await resumePlaybackTask(activePlayback) }
-                catch { if !Self.cancelled(error) { actionError = Self.failure(error) } }
+                catch { if !FilmPlaybackError.isCancelled(error) { actionError = FilmPlaybackError.from(error) } }
                 if playbackTask == activePlayback { playbackTask = nil }
             }
             queuedCommands.removeAll { $0.ui || !keepNative && $0.mediaIntent }
@@ -609,14 +593,14 @@ public final class FilmPlaybackModel {
                     try await media.stop(sessionID: sessionID)
                     mediaStopped = true; mediaStopError = nil
                 } catch {
-                    mediaStopped = false; mediaStopError = Self.failure(error)
+                    mediaStopped = false; mediaStopError = FilmPlaybackError.from(error)
                     failure = mediaStopError
                     DebugRuntime.logError(.filmPlayback, sub: "session", event: "close.mediaStop.error", error: error)
                 }
             }
             _ = await commandWorker?.value
             do { try await flushProgress() }
-            catch { failure = failure ?? Self.failure(error) }
+            catch { failure = failure ?? FilmPlaybackError.from(error) }
             if !keepNative, media.isLocallyDrained(sessionID: sessionID) {
                 liveResolution = nil; mediaState = FilmMediaState(); nativeStatus = nil
             }
@@ -631,7 +615,7 @@ public final class FilmPlaybackModel {
                     released = !keepNative
                     sessionReleaseError = nil
                 } catch {
-                    sessionReleaseError = Self.failure(error)
+                    sessionReleaseError = FilmPlaybackError.from(error)
                     failure = failure ?? sessionReleaseError
                     DebugRuntime.logError(.filmPlayback, sub: "session", event: "close.release.error", error: error)
                 }
@@ -650,33 +634,6 @@ public final class FilmPlaybackModel {
     }
 
     static let mediaActions: Set<String> = ["prepare", "play", "select.item", "pan", "quality", "switch", "block", "next", "previous", "media.retry", "stop"]
-    static func cancelled(_ error: Error) -> Bool {
-        error is CancellationError || (error as? FilmPlaybackError)?.code == "CANCELLED" ||
-            (error as? RuntimeHTTPError) == .cancelled
-    }
-    static func failure(_ error: Error) -> FilmPlaybackError {
-        if let error = error as? FilmPlaybackError { return error }
-        if let error = error as? RuntimeHTTPError {
-            switch error {
-            case .closed: return .closed
-            case .cancelled: return .init(code: "CANCELLED")
-            case .timeout: return .init(code: "TIMEOUT")
-            case .invalidRequest: return .init(code: "INVALID_REQUEST")
-            case .invalidResponse: return .invalidResponse
-            case .remote(let code): return .init(code: code)
-            }
-        }
-        if let error = error as? FilmSearchError {
-            switch error {
-            case .closed: return .closed
-            case .invalidResponse: return .invalidResponse
-            case .unavailable: return .init(code: "HOST_UNAVAILABLE")
-            }
-        }
-        if let error = error as? FilmSourceError { return .init(code: error.code) }
-        if error is CancellationError { return .init(code: "CANCELLED") }
-        return .init(code: "FAILED")
-    }
     nonisolated deinit {
         MainActor.assumeIsolated {
             self.runtimeAvailabilityTask?.cancel()
@@ -684,5 +641,679 @@ public final class FilmPlaybackModel {
             self.runtimeClosureTask?.cancel()
             self.observationTask?.cancel(); self.commandWorker?.cancel()
         }
+    }
+}
+
+@MainActor
+extension FilmPlaybackModel {
+    /// One serial RPC worker. UI intents coalesce by operation group while each
+    /// resolve is allowed to publish one complete occurrence.
+    @discardableResult
+    public func send(_ action: String, parameters: RuntimeObject = [:]) -> Task<Void, Never>? {
+        DebugRuntime.log(.filmPlayback, sub: "session", event: "action.\(action)", level: .debug, data: .object([
+            "action": .string(action),
+            "sessionId": .optional(sessionID?.uuidString.lowercased()),
+        ]))
+        if Self.resolveActions.contains(action) || action == "block" { cancelTemporaryRate() }
+        if action == "stop", closed || closingTask != nil || openingTask != nil || reopeningTask != nil {
+            return Task { [weak self] in
+                guard let self else { return }
+                await self.close()
+            }
+        }
+        if openingTask == nil, restorePresentation != nil {
+            restorePresentation = nil
+        }
+        if action == "pause" || action == "resume" {
+            guard let resolution = liveResolution else { return nil }
+            if action == "pause" {
+                if !mediaState.paused { _ = media.pause(sessionID: resolution.sessionID) }
+            } else if mediaState.paused {
+                media.resume(sessionID: resolution.sessionID, userInitiated: true)
+            }
+            return nil
+        }
+        let explicitPlayback = Self.resolveActions.contains(action)
+        if (explicitPlayback || runtimeClosed || openingTask != nil),
+           closed || openingTask != nil || reopeningTask != nil {
+            let opening = open()
+            return Task { [weak self] in
+                await opening?.value
+                guard let self else { return }
+                guard !Task.isCancelled, !self.closed else { return }
+                guard self.allocatedSessionID != nil else { return }
+                await self.enqueueAction(action, parameters: parameters, ui: true)?.value
+            }
+        }
+        guard allocatedSessionID != nil, !closed else { return nil }
+        return enqueueAction(action, parameters: parameters, ui: true)
+    }
+
+    public func navigateFromSystem(forward: Bool) -> Bool {
+        guard (!closed || retained), !released, let sessionID = allocatedSessionID,
+              let resolution = liveResolution,
+              media.isCurrent(sessionID: sessionID, occurrenceID: resolution.occurrenceID) else { return false }
+        enqueueAction(forward ? "next" : "previous", parameters: [:], ui: false)
+        return true
+    }
+
+    @discardableResult
+    func enqueueAction(_ action: String, parameters: RuntimeObject, ui: Bool) -> Task<Void, Never>? {
+        let mediaIntent = Self.resolveActions.contains(action) || action == "block" || action == "stop"
+        let browsing = action.hasPrefix("browse.")
+        let key = browsing ? "browse.selection" : !mediaIntent ? action : "media.intent"
+        enqueue(.init(action: action, parameters: parameters, key: key, mediaIntent: mediaIntent, ui: ui))
+        return commandWorker
+    }
+
+    func enqueue(_ command: Command) {
+        if let index = queuedCommands.firstIndex(where: { $0.key == command.key }) {
+            queuedCommands[index] = command
+        } else if !command.ui, let index = queuedCommands.firstIndex(where: { $0.ui }) {
+            queuedCommands.insert(command, at: index)
+        } else { queuedCommands.append(command) }
+        if commandWorker == nil {
+            commandWorker = Task { [weak self] in
+                guard let self else { return }
+                await self.runCommands()
+            }
+        }
+    }
+
+    private func runCommands() async {
+        while !queuedCommands.isEmpty, let sessionID = allocatedSessionID, !released {
+            let command = queuedCommands.removeFirst()
+            if closed && (command.ui || !retained && command.mediaIntent) { continue }
+            do {
+                if command.action == "play.progress" {
+                    try await transport.call("play.progress", parameters: .object(command.parameters))
+                    continue
+                }
+                if command.action == "stop" {
+                    try await stopMedia(sessionID: sessionID, reportProgress: true)
+                    liveResolution = nil
+                    mediaState = FilmMediaState()
+                    nativeStatus = nil
+                    mediaStopped = true
+                }
+                let value: FilmPlaybackSnapshot
+                let resolvesMedia = Self.resolveActions.contains(command.action)
+                if command.action == "block" {
+                    value = try await blockAndSwitch(parameters: command.parameters, sessionID: sessionID)
+                } else if resolvesMedia {
+                    let (resolveAction, parameters) = makeResolveRequest(command.action, parameters: command.parameters)
+                    value = try await resolveAndPlay(action: resolveAction, parameters: parameters, sessionID: sessionID)
+                } else {
+                    value = try await callCommand(command.action, fields: command.parameters, sessionID: sessionID)
+                }
+                guard allocatedSessionID == sessionID else { continue }
+                if command.ui, closed { continue }
+                accept(value, reconcileMedia: command.action != "block" && !resolvesMedia)
+            } catch {
+                if command.ui, closed { continue }
+                if !FilmPlaybackError.isCancelled(error), allocatedSessionID == sessionID,
+                   !queuedCommands.contains(where: { $0.key == command.key }),
+                   command.ui || (error as? FilmPlaybackError)?.code != "STALE_SESSION" {
+                    actionError = FilmPlaybackError.from(error)
+                }
+            }
+        }
+        commandWorker = nil
+    }
+
+    private func makeResolveRequest(_ action: String, parameters: RuntimeObject) -> (String, RuntimeObject) {
+        var request = parameters
+        switch action {
+        case "prepare":
+            request["paused"] = .bool(true)
+            return ("play", request)
+        case "play":
+            return ("play", request)
+        case "select.item":
+            return directOrEpisodeRequest(parameters)
+        case "pan":
+            if let provider = request["provider"] { request["pan"] = provider; request["provider"] = nil }
+            return ("pan", request)
+        case "quality":
+            return ("quality", request)
+        case "switch":
+            return ("switch", request)
+        case "media.retry":
+            return ("retry", request)
+        case "next", "previous":
+            return (action, request)
+        default:
+            preconditionFailure("Unexpected resolve action: \(action)")
+        }
+    }
+
+    private func directOrEpisodeRequest(_ parameters: RuntimeObject) -> (String, RuntimeObject) {
+        if let direct = parameters["direct"]?.filmObject {
+            return ("direct", ["direct": .object(direct)])
+        }
+        guard let itemID = parameters["itemId"]?.filmText else { return ("direct", parameters) }
+        if itemID.hasPrefix("ep:") {
+            let values = itemID.dropFirst(3).split(separator: ":").compactMap { Int($0) }
+            guard values.count >= 2 else { return ("direct", ["itemId": .string(itemID)]) }
+            var request: RuntimeObject = [
+                "season": .number(Double(values[0])), "episode": .number(Double(values[1])),
+            ]
+            if values.count > 2 { request["globalEpisode"] = .number(Double(values[2])) }
+            return ("play", request)
+        }
+        if itemID.hasPrefix("smart:") {
+            let values = itemID.dropFirst(6).split(separator: ":").compactMap { Int($0) }
+            guard values.count == 2 else { return ("direct", ["itemId": .string(itemID)]) }
+            return ("play", [
+                "season": .number(Double(values[0])), "episode": .number(Double(values[1])),
+            ])
+        }
+        return ("direct", ["itemId": .string(itemID)])
+    }
+
+    private func blockAndSwitch(parameters: RuntimeObject, sessionID: UUID) async throws -> FilmPlaybackSnapshot {
+        guard let resolution = liveResolution else { throw FilmPlaybackError(code: "MEDIA_UNAVAILABLE") }
+        let occurrenceID = parameters["occurrenceId"]?.filmText ?? resolution.occurrenceID
+        let wholeItem = parameters["wholeItem"] == .bool(true)
+        let paused = mediaState.paused
+        do {
+            let blocked = try await transport.call("play.block", parameters: .object([
+                "sessionId": .string(sessionID.uuidString.lowercased()),
+                "occurrenceId": .string(occurrenceID),
+                "wholeItem": .bool(wholeItem),
+            ]))
+            try await stopMedia(sessionID: sessionID, reportProgress: false)
+            guard let rawSnapshot = blocked.filmObject?["snapshot"] else { throw FilmPlaybackError.invalidResponse }
+            let blockedSnapshot = try FilmPlaybackSnapshot(value: rawSnapshot)
+            guard blockedSnapshot.sessionID == sessionID else { throw FilmPlaybackError.invalidResponse }
+            accept(blockedSnapshot, reconcileMedia: false)
+            return try await resolveAndPlay(action: "switch", parameters: [
+                "failedCandidateId": .string(resolution.candidateID),
+                "paused": .bool(paused),
+            ], sessionID: sessionID)
+        } catch {
+            if mediaStopped, !FilmPlaybackError.isCancelled(error) { actionError = FilmPlaybackError.from(error); nativeStatus = .failed }
+            throw error
+        }
+    }
+
+    private func callCommand(_ action: String, fields: RuntimeObject, sessionID: UUID) async throws -> FilmPlaybackSnapshot {
+        var fields = fields
+        fields["sessionId"] = .string(sessionID.uuidString.lowercased()); fields["action"] = .string(action)
+        let value = try FilmPlaybackSnapshot(value: await transport.call("session.command", parameters: .object(fields)))
+        guard value.sessionID == sessionID else { throw FilmPlaybackError.invalidResponse }
+        return value
+    }
+
+    @discardableResult
+    public func selectItem(_ itemID: String) -> Task<Void, Never>? {
+        var fields: RuntimeObject = ["itemId": .string(itemID)]
+        if let direct = (snapshot?.directory.items ?? []).first(where: { $0.id == itemID })?.direct
+            ?? (snapshot?.directory.rawItems ?? []).first(where: { $0.id == itemID })?.direct {
+            fields["direct"] = .object(direct)
+        }
+        return send("select.item", parameters: fields)
+    }
+
+    @discardableResult
+    public func command(_ action: String, parameters: RuntimeObject = [:]) -> Task<Void, Never>? {
+        if action == "media.retry", snapshot?.player.canRetry != true { return nil }
+        actionError = nil
+        return send(action, parameters: parameters)
+    }
+
+    private static let resolveActions: Set<String> = [
+        "prepare", "play", "select.item", "pan", "quality", "switch", "next", "previous", "media.retry",
+    ]
+}
+
+@MainActor
+extension FilmPlaybackModel {
+    func resolveAndPlay(action: String, parameters: RuntimeObject, sessionID: UUID) async throws -> FilmPlaybackSnapshot {
+        guard allocatedSessionID == sessionID, !released, !closed || retained else {
+            throw FilmPlaybackError(code: "STALE_SESSION")
+        }
+        guard playbackTask == nil else { throw FilmPlaybackError(code: "BUSY") }
+        let task = Task { @MainActor [weak self] in
+            guard let self, !Task.isCancelled, self.allocatedSessionID == sessionID,
+                  !self.closed || self.retained else {
+                throw CancellationError()
+            }
+            return try await self.resolveAndPlayCore(action: action, parameters: parameters,
+                                                     sessionID: sessionID)
+        }
+        playbackTask = task
+        defer {
+            if playbackTask == task {
+                playbackTask = nil
+            }
+        }
+        return try await task.value
+    }
+
+    func resumePlaybackTask(_ task: Task<FilmPlaybackSnapshot, Error>) async throws -> FilmPlaybackSnapshot {
+        try await task.value
+    }
+
+    private func resolveAndPlayCore(action: String, parameters: RuntimeObject, sessionID: UUID) async throws -> FilmPlaybackSnapshot {
+        if nativeStatus == nil { nativeStatus = .preparing }
+        var fields = parameters
+        let requestedPaused: Bool
+        if case .bool(let paused)? = fields["paused"] { requestedPaused = paused }
+        else { requestedPaused = action == "prepare" }
+        fields["paused"] = .bool(requestedPaused)
+        if action == "prepare" { fields["paused"] = .bool(true) }
+        if let playbackPreferences, playbackPreferences.preferences == nil {
+            try await playbackPreferences.reloadPreferences()
+            try Task.checkCancellation()
+            guard self.allocatedSessionID == sessionID, !Task.isCancelled else { throw CancellationError() }
+        }
+        var resolveAction = action == "prepare" ? "play" : action
+        var resolveParameters = fields
+        var previousResolution = liveResolution
+
+        while true {
+            var request = resolveParameters
+            request["sessionId"] = .string(sessionID.uuidString.lowercased())
+            request["action"] = .string(resolveAction)
+            if resolveAction == "direct" { request["mode"] = .string("direct") }
+            else if request["mode"] == nil { request["mode"] = .string("smart") }
+            do {
+                let value = try await transport.call("play.resolve", parameters: .object(request))
+                try Task.checkCancellation()
+                guard self.allocatedSessionID == sessionID,
+                      !Task.isCancelled else { throw CancellationError() }
+                let resolution = try FilmPlayResolution(value: value)
+                allocatedSessionID = resolution.sessionID
+                accept(resolution.snapshot, reconcileMedia: false)
+                liveResolution = resolution
+                mediaStopped = false
+                actionError = nil
+
+                guard let current = resolution.snapshot.current,
+                      current.occurrenceID == resolution.occurrenceID,
+                      current.candidateID == resolution.candidateID else {
+                    throw FilmPlaybackError.invalidResponse
+                }
+                let paused = current.paused
+                let payload = try FilmPlayPayload(value: resolution.play,
+                    occurrenceID: resolution.occurrenceID,
+                    title: resolution.sourceInfo["title"]?.filmText ?? resolution.snapshot.work.title,
+                    position: resolution.resumePosition, paused: paused)
+                let preservePosition = !paused && preservesPosition(from: previousResolution, to: resolution)
+                let receive: @MainActor (FilmMediaEvent) -> Void = { [weak self] event in
+                    self?.receiveMedia(event, resolution: resolution)
+                }
+                do {
+                    try await media.play(resolution, inputs: payload.inputs, paused: paused, model: self,
+                                         preservePosition: preservePosition, receive: receive)
+                } catch {
+                    guard !FilmPlaybackError.isCancelled(error), self.allocatedSessionID == sessionID,
+                          !Task.isCancelled else { throw error }
+                    guard resolution.mode == "smart" else { throw error }
+                    previousResolution = resolution
+                    resolveAction = "switch"
+                    resolveParameters = ["failedCandidateId": .string(resolution.candidateID),
+                                         "paused": .bool(mediaState.paused)]
+                    continue
+                }
+                guard self.allocatedSessionID == sessionID, !Task.isCancelled,
+                      liveResolution?.occurrenceID == resolution.occurrenceID,
+                      media.isCurrent(sessionID: sessionID, occurrenceID: resolution.occurrenceID) else {
+                    throw CancellationError()
+                }
+                nativeStatus = paused ? .paused : .playing
+                if !paused { try await reportProgress(force: true) }
+                return resolution.snapshot
+            } catch {
+                if self.allocatedSessionID == sessionID, !Task.isCancelled {
+                    actionError = FilmPlaybackError.from(error)
+                    nativeStatus = .failed
+                }
+                throw error
+            }
+        }
+    }
+
+    private func preservesPosition(from current: FilmPlayResolution?, to resolution: FilmPlayResolution) -> Bool {
+        guard let current, current.sessionID == resolution.sessionID else { return false }
+        if current.snapshot.targetID != resolution.snapshot.targetID { return false }
+        if current.snapshot.work.kind == .movie && resolution.snapshot.work.kind == .movie { return true }
+        if let before = current.snapshot.current?.globalEpisode,
+           let after = resolution.snapshot.current?.globalEpisode { return before == after }
+        if let beforeSeason = current.snapshot.current?.season,
+           let beforeEpisode = current.snapshot.current?.episode,
+           let afterSeason = resolution.snapshot.current?.season,
+           let afterEpisode = resolution.snapshot.current?.episode {
+            return beforeSeason == afterSeason && beforeEpisode == afterEpisode
+        }
+        return current.candidateID == resolution.candidateID
+    }
+
+    private func reportProgressWithFeedback() async {
+        do { try await reportProgress(force: true) }
+        catch { actionError = FilmPlaybackError.from(error) }
+    }
+
+    private func receiveMedia(_ event: FilmMediaEvent, resolution: FilmPlayResolution) {
+        guard liveResolution?.occurrenceID == resolution.occurrenceID,
+              allocatedSessionID == resolution.sessionID else { return }
+        switch event {
+        case .state(let state):
+            guard state.sessionID == resolution.sessionID, state.occurrenceID == resolution.occurrenceID else { return }
+            mediaState = state
+            nativeStatus = state.buffering ? .buffering : state.paused ? .paused : .playing
+            queueProgress(state)
+        case .started(let occurrenceID):
+            guard occurrenceID == resolution.occurrenceID else { return }
+            nativeStatus = mediaState.paused ? .paused : .playing
+            Task { [weak self] in await self?.reportProgressWithFeedback() }
+        case .failed(let occurrenceID, let error):
+            guard occurrenceID == resolution.occurrenceID else { return }
+            actionError = error; nativeStatus = .failed
+            Task { [weak self] in
+                guard let self else { return }
+                await self.reportProgressWithFeedback()
+                if resolution.mode == "smart" {
+                    _ = self.send("switch", parameters: [
+                        "failedCandidateId": .string(resolution.candidateID),
+                        "paused": .bool(self.mediaState.paused),
+                    ])
+                }
+            }
+        case .seekFailed(let occurrenceID, let error):
+            // Decision 4: post-commit seek failure preserves occurrenceID & confirmedPosition,
+            // reports single error, and never triggers smart source switch.
+            guard occurrenceID == resolution.occurrenceID else { return }
+            actionError = error
+        case .ended(let occurrenceID):
+            guard occurrenceID == resolution.occurrenceID else { return }
+            nativeStatus = .ended
+            Task { [weak self] in
+                guard let self else { return }
+                await self.reportProgressWithFeedback()
+                _ = self.send("next")
+            }
+        case .systemOwnerEnded:
+            guard retained, retainedMediaReleaseTask == nil else { return }
+            retainedMediaReleaseTask = Task { [weak self] in
+                guard let self else { return }
+                do { try await self.media.stop(sessionID: resolution.sessionID) }
+                catch { self.actionError = FilmPlaybackError.from(error) }
+                guard self.liveResolution?.occurrenceID == resolution.occurrenceID else { return }
+                self.liveResolution = nil; self.mediaState = FilmMediaState(); self.nativeStatus = nil
+                self.mediaStopped = true; self.retained = false
+                do {
+                    let released = try await self.transport.call("session.release", parameters: .object([
+                        "sessionId": .string(resolution.sessionID.uuidString.lowercased()),
+                    ]))
+                    guard released.filmObject?["released"] == .bool(true) else { throw FilmPlaybackError.invalidResponse }
+                    self.released = true; self.closeDrained = true
+                } catch { self.actionError = FilmPlaybackError.from(error) }
+                self.retainedMediaReleaseTask = nil
+            }
+        }
+    }
+
+    private func progressFields(_ resolution: FilmPlayResolution, state: FilmMediaState) -> RuntimeObject {
+        ["sessionId": .string(resolution.sessionID.uuidString.lowercased()),
+         "occurrenceId": .string(resolution.occurrenceID),
+         "position": .number(state.position), "duration": .number(state.duration),
+         "paused": .bool(state.paused)]
+    }
+
+    private func queueProgress(_ state: FilmMediaState, force: Bool = false) {
+        guard let resolution = liveResolution, state.occurrenceID == resolution.occurrenceID else { return }
+        let now = ContinuousClock.now
+        if !force, lastProgressPaused == state.paused, let lastProgressSentAt,
+           lastProgressSentAt.duration(to: now) < .seconds(2) { return }
+        lastProgressSentAt = now; lastProgressPaused = state.paused
+        enqueue(.init(action: "play.progress", parameters: progressFields(resolution, state: state),
+                      key: "play.progress.\(resolution.occurrenceID)", mediaIntent: false, ui: false))
+    }
+
+    func reportProgress(force: Bool = false) async throws {
+        guard let resolution = liveResolution, let sessionID, resolution.sessionID == sessionID,
+              !released, resolution.occurrenceID == mediaState.occurrenceID else { return }
+        _ = try await transport.call("play.progress", parameters: .object(progressFields(resolution, state: mediaState)))
+        lastProgressSentAt = .now; lastProgressPaused = mediaState.paused
+    }
+
+    func flushProgress() async throws {
+        guard !released, liveResolution != nil else { return }
+        try await reportProgress(force: true)
+    }
+
+    func stopMedia(sessionID: UUID, reportProgress: Bool) async throws {
+        if reportProgress { try await flushProgress() }
+        try await media.stop(sessionID: sessionID)
+        if liveResolution?.sessionID == sessionID {
+            liveResolution = nil
+            mediaState = FilmMediaState()
+            nativeStatus = nil
+        }
+        mediaStopped = true
+        await chapterModel.drain()
+    }
+
+    public func pauseOrResume() {
+        guard !runtimeClosed, let resolution = liveResolution else {
+            if canStartPlayback, let sessionID {
+                _ = send("play")
+            }
+            return
+        }
+        if mediaState.paused { media.resume(sessionID: resolution.sessionID, userInitiated: true) }
+        else { _ = media.pause(sessionID: resolution.sessionID) }
+    }
+
+    var controlIdentity: FilmPlayerControlIdentity? {
+        guard (!closed || retained), !runtimeClosed, let resolution = liveResolution,
+              mediaState.sessionID == resolution.sessionID,
+              mediaState.occurrenceID == resolution.occurrenceID,
+              media.isCurrent(sessionID: resolution.sessionID, occurrenceID: resolution.occurrenceID) else { return nil }
+        return .init(sessionID: resolution.sessionID, occurrenceID: resolution.occurrenceID)
+    }
+
+    public func seek(to value: Double) {
+        guard value.isFinite, let identity = controlIdentity, mediaState.duration > 0 else { return }
+        media.seek(sessionID: identity.sessionID, to: min(mediaState.duration, max(0, value)))
+    }
+    public func seekByStep(forward: Bool) { seek(to: mediaState.position + (forward ? 1 : -1) * playerPreferences.seekStep) }
+    public func setRate(_ value: Double) {
+        guard value.isFinite, (0.5...actualEngine.maximumRate).contains(value), let identity = controlIdentity else { return }
+        cancelTemporaryRate(); guard identity == controlIdentity else { return }
+        media.setRate(sessionID: identity.sessionID, rate: value)
+    }
+    public func setVolume(_ value: Double) {
+        guard value.isFinite, let identity = controlIdentity else { return }
+        media.setVolume(sessionID: identity.sessionID, volume: min(1, max(0, value)))
+    }
+    public func selectTrack(id: Int, kind: PlaybackVideoTrack.Kind) async throws {
+        guard let identity = controlIdentity else { throw FilmPlaybackError(code: "MEDIA_UNAVAILABLE") }
+        try await media.selectTrack(sessionID: identity.sessionID, id: id, kind: kind)
+    }
+    public func disableSubtitle() throws {
+        guard let identity = controlIdentity else { throw FilmPlaybackError(code: "MEDIA_UNAVAILABLE") }
+        try media.disableSubtitle(sessionID: identity.sessionID)
+    }
+    public var currentDiagnostics: PlaybackVideoDiagnostics? {
+        guard let identity = controlIdentity else { return mediaState.diagnostics }
+        return media.currentDiagnostics(sessionID: identity.sessionID) ?? mediaState.diagnostics
+    }
+
+    public var playbackRate: Double { mediaState.rate }
+
+    public func beginTemporaryRate() -> UUID? {
+        cancelTemporaryRate(); guard let identity = controlIdentity else { return nil }
+        let token = UUID(); heldRate = (token, identity)
+        media.setTemporaryRate(sessionID: identity.sessionID, rate: min(playerPreferences.holdRate, actualEngine.maximumRate))
+        return token
+    }
+    public func endTemporaryRate(_ token: UUID) { guard heldRate?.token == token else { return }; cancelTemporaryRate() }
+    public func cancelTemporaryRate() {
+        guard let heldRate else { return }
+        self.heldRate = nil
+        guard media.isCurrent(sessionID: heldRate.identity.sessionID, occurrenceID: heldRate.identity.occurrenceID) else { return }
+        media.setTemporaryRate(sessionID: heldRate.identity.sessionID, rate: nil)
+    }
+
+    public func skipChapter() { if let skipSegment { seek(to: skipSegment.end) } }
+    func updateChapters(enabled: Bool? = nil) {
+        let current = closed ? nil : controlIdentity
+        chapterModel.update(sessionID: current?.sessionID, occurrenceID: current?.occurrenceID,
+                            chapters: current == nil ? [] : mediaState.chapters,
+                            enabled: enabled ?? playerPreferences.recognizesChapters)
+    }
+    public func startPictureInPicture() { if !runtimeClosed, let sessionID { media.startPictureInPicture(sessionID: sessionID) } }
+    public func stopPictureInPicture() { if let sessionID { media.stopPictureInPicture(sessionID: sessionID) } }
+    public var hasSystemOwner: Bool { guard let resolution = liveResolution, !released else { return false }; return media.hasSystemOwner(sessionID: resolution.sessionID) }
+    public func applicationDidEnterBackground() async { await close(allowSystemOwner: true) }
+    #if os(iOS)
+    public func makeVideoView() -> UIView? { sessionID.map { media.makeVideoView(sessionID: $0) } }
+    public func setVideoScale(_ scale: FilmVideoScale) { if let sessionID { media.setVideoScale(sessionID: sessionID, scale: scale) } }
+    #endif
+}
+
+/// Projects normalized Node snapshots for UIKit without client-side JSON scraping or episode inference.
+enum FilmPlaybackPresentation {
+    static func detail(_ snapshot: FilmPlaybackSnapshot, original: FilmDetail) -> FilmDetail {
+        let work = snapshot.work
+        let entry = original.item
+        let posterURL = artwork(.string(work.poster)) ?? entry.posterURL
+        let backdropURL = artwork(.string(work.backdrop)) ?? original.backdropURL
+        let logoURL = artwork(.string(work.logo))
+        let itemKind = FilmItemKind(rawValue: work.kind.rawValue) ?? entry.kind
+
+        let updatedEntry: FilmEntry? = if let base = entry.entry {
+            FilmEntry(
+                targetId: work.targetID.isEmpty ? base.targetId : work.targetID,
+                keyword: work.keyword.isEmpty ? base.keyword : work.keyword,
+                title: work.title.isEmpty ? base.title : work.title,
+                subtitle: work.subtitle.isEmpty ? base.subtitle : work.subtitle,
+                poster: work.poster.isEmpty ? base.poster : work.poster,
+                backdrop: work.backdrop.isEmpty ? base.backdrop : work.backdrop,
+                score: work.score.isEmpty ? base.score : work.score,
+                textBadge: base.textBadge,
+                siteLabel: base.siteLabel,
+                kind: itemKind,
+                year: Int(work.year) ?? base.year,
+                season: base.season,
+                episode: base.episode,
+                seasonHint: base.seasonHint,
+                tmdb: work.tmdb ?? base.tmdb,
+                douban: work.douban ?? base.douban,
+                siteEntry: base.siteEntry
+            )
+        } else if !work.targetID.isEmpty && !work.title.isEmpty {
+            FilmEntry(
+                targetId: work.targetID,
+                keyword: work.keyword.isEmpty ? work.title : work.keyword,
+                title: work.title,
+                subtitle: work.subtitle,
+                poster: work.poster,
+                backdrop: work.backdrop,
+                score: work.score,
+                kind: itemKind,
+                year: Int(work.year),
+                tmdb: work.tmdb,
+                douban: work.douban
+            )
+        } else {
+            nil
+        }
+
+        let item = FilmItem(
+            sourceID: entry.sourceID,
+            id: entry.id,
+            title: work.title.isEmpty ? entry.title : work.title,
+            kind: itemKind,
+            posterURL: posterURL,
+            largePosterURL: entry.largePosterURL ?? posterURL,
+            score: work.score.isEmpty ? entry.score : work.score,
+            subtitle: work.subtitle.isEmpty ? entry.subtitle : work.subtitle,
+            entry: updatedEntry
+        )
+
+        let metaLine = [work.year, work.countries, work.duration, work.genres.joined(separator: " / ")]
+            .filter { !$0.isEmpty }
+            .joined(separator: " · ")
+
+        return FilmDetail(
+            item: item,
+            backdropURL: backdropURL,
+            title: item.title,
+            logoURL: logoURL,
+            summary: work.summary,
+            releaseDate: metaLine.isEmpty ? original.releaseDate : metaLine,
+            seasonCount: work.seasonCount,
+            episodeCount: work.episodeCount,
+            cast: work.cast,
+            similarItems: work.relatedItems
+        )
+    }
+
+    static func episode(from item: FilmDirectoryItem, mode: String, fallbackArtworkURL: URL?) -> FilmEpisode {
+        let artworkURL = artwork(.string(item.still)) ?? fallbackArtworkURL
+        if mode == "episodes" {
+            let subParts = [item.duration, item.airDate, item.quality, item.sourceLabel]
+                .filter { !$0.isEmpty }
+            let summaryText = !item.summary.isEmpty
+                ? item.summary
+                : subParts.joined(separator: " · ")
+            return FilmEpisode(
+                id: item.id,
+                title: item.title,
+                number: nil,
+                summary: summaryText,
+                artworkURL: artworkURL,
+                releaseDate: item.airDate.isEmpty ? nil : item.airDate
+            )
+        }
+        let subParts = [item.quality, item.sourceLabel, item.duration].filter { !$0.isEmpty }
+        return FilmEpisode(
+            id: item.id,
+            title: item.fileName.isEmpty ? item.title : item.fileName,
+            number: item.episode,
+            summary: subParts.joined(separator: " · "),
+            artworkURL: artworkURL,
+            releaseDate: nil
+        )
+    }
+
+    static func artwork(_ value: RuntimeValue?) -> URL? {
+        guard let text = value?.filmText, !text.isEmpty else { return nil }
+        if let reference = RuntimeHTTPClient.metadataImageURL(text) { return reference }
+        guard let url = URL(string: text), ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return nil }
+        return url
+    }
+}
+
+/// Navigates raw file paths inside a concrete site/pan directory.
+struct FilmPlaybackDirectory {
+    enum Entry: Equatable {
+        case folder(String)
+        case file(FilmDirectoryItem)
+    }
+
+    let files: [FilmDirectoryItem]
+
+    func children(at path: [String]) -> [Entry] {
+        var folders = Set<Data>(), entries: [Entry] = []
+        for file in files {
+            let components = file.path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).map(String.init)
+            let parents = components.isEmpty ? [] : Array(components.dropLast())
+            guard parents.count >= path.count,
+                  zip(parents, path).allSatisfy({ $0.utf8.elementsEqual($1.utf8) }) else { continue }
+            if parents.count == path.count {
+                entries.append(.file(file))
+            } else {
+                let name = parents[path.count]
+                if folders.insert(Data(name.utf8)).inserted {
+                    entries.append(.folder(name))
+                }
+            }
+        }
+        return entries
     }
 }

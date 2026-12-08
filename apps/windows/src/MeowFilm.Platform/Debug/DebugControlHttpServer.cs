@@ -117,7 +117,17 @@ public sealed class DebugControlHttpServer : IAsyncDisposable
             using var scope = DebugLog.PushCorrelation(opId, traceId);
             try
             {
-                await DispatchAsync(request, stream, traceId, token).ConfigureAwait(false);
+                var response = await DispatchAsync(request, token).ConfigureAwait(false);
+                if (response is BinaryResponse binary)
+                    await WriteBinaryResponseAsync(stream, 200, binary.ContentType, binary.Body, binary.Headers, token).ConfigureAwait(false);
+                else if (response is FileResponse file)
+                {
+                    using var source = new FileStream(file.Path, FileMode.Open, FileAccess.Read,
+                        FileShare.ReadWrite | FileShare.Delete, 64 * 1024, useAsync: true);
+                    await WriteStreamResponseAsync(stream, 200, file.ContentType, source, source.Length, null, token).ConfigureAwait(false);
+                }
+                else
+                    await WriteJsonEnvelopeAsync(stream, 200, true, traceId, response, null, token).ConfigureAwait(false);
             }
             catch (DebugApiException apiEx)
             {
@@ -145,10 +155,25 @@ public sealed class DebugControlHttpServer : IAsyncDisposable
         }
     }
 
-    private async Task DispatchAsync(HttpRequestData req, NetworkStream stream, string traceId, CancellationToken token)
+    private async Task<object?> DispatchAsync(HttpRequestData req, CancellationToken token)
     {
         var method = req.Method;
         var path = req.Path;
+
+        switch ((method, path))
+        {
+            case ("POST", "/debug/v1/nav/back"): return await RequireShell().NavigateBackAsync(token).ConfigureAwait(false);
+            case ("POST", "/debug/v1/nav/forward"): return await RequireShell().NavigateForwardAsync(token).ConfigureAwait(false);
+            case ("POST", "/debug/v1/nav/refresh"): return await RequireShell().RefreshAsync(token).ConfigureAwait(false);
+            case ("GET", "/debug/v1/ui/state"): return await RequireShell().GetUiStateAsync(token).ConfigureAwait(false);
+            case ("GET", "/debug/v1/ui/images"): return await RequireShell().GetUiImagesAsync(token).ConfigureAwait(false);
+            case ("GET", "/debug/v1/playback/state"): return await RequireShell().GetPlaybackStateAsync(token).ConfigureAwait(false);
+            case ("GET", "/debug/v1/sessions"): return session.ListSessions();
+            case ("GET", "/debug/v1/logs/categories"): return session.GetCategoriesSummary(req.Query.GetValueOrDefault("sessionId"));
+            case ("GET", "/debug/v1/diag/summary"): return await diagnostics.GetSummaryAsync(getRuntime(), token).ConfigureAwait(false);
+            case ("GET", "/debug/v1/diag/threads"): return await diagnostics.GetThreadsAsync(getShell(), getRuntime(), token).ConfigureAwait(false);
+            case ("POST", "/debug/v1/diag/gc"): return await diagnostics.RunGcAsync(getRuntime(), token).ConfigureAwait(false);
+        }
 
         if (method == "GET" && path == "/debug/v1/health")
         {
@@ -170,8 +195,7 @@ public sealed class DebugControlHttpServer : IAsyncDisposable
                 windowReady = shell?.IsWindowReady ?? false,
                 dataRoot = session.DataRoot
             };
-            await WriteOkAsync(stream, traceId, data, token).ConfigureAwait(false);
-            return;
+            return data;
         }
 
         if (method == "GET" && path == "/debug/v1/capabilities")
@@ -200,8 +224,7 @@ public sealed class DebugControlHttpServer : IAsyncDisposable
                     sessionFiles = true
                 }
             };
-            await WriteOkAsync(stream, traceId, data, token).ConfigureAwait(false);
-            return;
+            return data;
         }
 
         if (method == "POST" && path == "/debug/v1/config")
@@ -212,29 +235,29 @@ public sealed class DebugControlHttpServer : IAsyncDisposable
             IReadOnlyList<string>? modules = null;
             int? inlineLimit = null, eventBytesLimit = null;
             bool? firstChance = null;
-                if (body.TryGetProperty("modules", out var mProp))
+            if (body.TryGetProperty("modules", out var mProp))
+            {
+                if (mProp.ValueKind != JsonValueKind.Array)
+                    throw DebugApiException.InvalidArgument("modules must be an array of strings.");
+                var list = new List<string>();
+                foreach (var elem in mProp.EnumerateArray())
                 {
-                    if (mProp.ValueKind != JsonValueKind.Array)
+                    if (elem.ValueKind != JsonValueKind.String)
                         throw DebugApiException.InvalidArgument("modules must be an array of strings.");
-                    var list = new List<string>();
-                    foreach (var elem in mProp.EnumerateArray())
-                    {
-                        if (elem.ValueKind != JsonValueKind.String)
-                            throw DebugApiException.InvalidArgument("modules must be an array of strings.");
-                        list.Add(elem.GetString()!);
-                    }
-                    modules = list;
+                    list.Add(elem.GetString()!);
                 }
-                if (body.TryGetProperty("inlineLimit", out var ilProp))
-                    inlineLimit = RequireInt(ilProp, "inlineLimit");
-                if (body.TryGetProperty("eventBytesLimit", out var elProp))
-                    eventBytesLimit = RequireInt(elProp, "eventBytesLimit");
-                if (body.TryGetProperty("firstChanceExceptions", out var fcProp))
-                {
-                    if (fcProp.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
-                        throw DebugApiException.InvalidArgument("firstChanceExceptions must be a boolean.");
-                    firstChance = fcProp.GetBoolean();
-                }
+                modules = list;
+            }
+            if (body.TryGetProperty("inlineLimit", out var ilProp))
+                inlineLimit = RequireInt(ilProp, "inlineLimit");
+            if (body.TryGetProperty("eventBytesLimit", out var elProp))
+                eventBytesLimit = RequireInt(elProp, "eventBytesLimit");
+            if (body.TryGetProperty("firstChanceExceptions", out var fcProp))
+            {
+                if (fcProp.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                    throw DebugApiException.InvalidArgument("firstChanceExceptions must be a boolean.");
+                firstChance = fcProp.GetBoolean();
+            }
             var updated = session.UpdateConfig(modules, inlineLimit, eventBytesLimit, firstChance);
             object? nodeSync = null;
             var runtime = getRuntime();
@@ -246,64 +269,37 @@ public sealed class DebugControlHttpServer : IAsyncDisposable
                     TimeSpan.FromSeconds(5), token).ConfigureAwait(false);
                 nodeSync = forward.ToDiagnosticSection();
             }
-            await WriteOkAsync(stream, traceId, new { config = updated, node = nodeSync }, token).ConfigureAwait(false);
-            return;
+            return new { config = updated, node = nodeSync };
         }
 
-        // Navigation
-        if (method == "POST" && path == "/debug/v1/nav/open")
+        // Navigation and UI actions share the same parameter and idle-wait contract.
+        if (method == "POST" && path is "/debug/v1/nav/open" or "/debug/v1/ui/action")
         {
             var shell = RequireShell();
             var body = ParseJsonBody(req.Body);
-            var target = RequireString(body, "target");
+            bool navigation = path == "/debug/v1/nav/open";
+            var name = RequireString(body, navigation ? "target" : "action");
             JsonElement? parameters = body.TryGetProperty("params", out var p) ? p : null;
             bool waitIdle = body.TryGetProperty("waitIdle", out var w) && w.ValueKind == JsonValueKind.True;
             int timeoutMs = body.TryGetProperty("timeoutMs", out var t) ? Math.Clamp(RequireInt(t, "timeoutMs"), 500, 120_000) : 15_000;
-            var result = await shell.OpenTargetAsync(target, parameters, waitIdle, timeoutMs, token).ConfigureAwait(false);
-            await WriteOkAsync(stream, traceId, result, token).ConfigureAwait(false);
-            return;
-        }
-        if (method == "POST" && path == "/debug/v1/nav/back")
-        {
-            await WriteOkAsync(stream, traceId, await RequireShell().NavigateBackAsync(token).ConfigureAwait(false), token).ConfigureAwait(false);
-            return;
-        }
-        if (method == "POST" && path == "/debug/v1/nav/forward")
-        {
-            await WriteOkAsync(stream, traceId, await RequireShell().NavigateForwardAsync(token).ConfigureAwait(false), token).ConfigureAwait(false);
-            return;
-        }
-        if (method == "POST" && path == "/debug/v1/nav/refresh")
-        {
-            await WriteOkAsync(stream, traceId, await RequireShell().RefreshAsync(token).ConfigureAwait(false), token).ConfigureAwait(false);
-            return;
+            return navigation
+                ? await shell.OpenTargetAsync(name, parameters, waitIdle, timeoutMs, token).ConfigureAwait(false)
+                : await shell.PerformActionAsync(name, parameters, waitIdle, timeoutMs, token).ConfigureAwait(false);
         }
 
         // UI Inspection & Screenshot
-        if (method == "GET" && path == "/debug/v1/ui/state")
-        {
-            await WriteOkAsync(stream, traceId, await RequireShell().GetUiStateAsync(token).ConfigureAwait(false), token).ConfigureAwait(false);
-            return;
-        }
         if (method == "GET" && path == "/debug/v1/ui/content")
         {
             int maxItems = ParseQueryInt(req.Query, "maxItems", 200, 1, 2000);
             bool includeRaw = ParseQueryBool(req.Query, "includeRaw", false);
-            await WriteOkAsync(stream, traceId, await RequireShell().GetUiContentAsync(maxItems, includeRaw, token).ConfigureAwait(false), token).ConfigureAwait(false);
-            return;
+            return await RequireShell().GetUiContentAsync(maxItems, includeRaw, token).ConfigureAwait(false);
         }
         if (method == "GET" && path == "/debug/v1/ui/tree")
         {
             int maxDepth = ParseQueryInt(req.Query, "maxDepth", 8, 1, 32);
             bool visibleOnly = ParseQueryBool(req.Query, "visibleOnly", true);
             string? window = req.Query.GetValueOrDefault("window")?.Trim();
-            await WriteOkAsync(stream, traceId, await RequireShell().GetUiTreeAsync(maxDepth, visibleOnly, window, token).ConfigureAwait(false), token).ConfigureAwait(false);
-            return;
-        }
-        if (method == "GET" && path == "/debug/v1/ui/images")
-        {
-            await WriteOkAsync(stream, traceId, await RequireShell().GetUiImagesAsync(token).ConfigureAwait(false), token).ConfigureAwait(false);
-            return;
+            return await RequireShell().GetUiTreeAsync(maxDepth, visibleOnly, window, token).ConfigureAwait(false);
         }
         if (method == "GET" && path == "/debug/v1/ui/screenshot")
         {
@@ -320,23 +316,10 @@ public sealed class DebugControlHttpServer : IAsyncDisposable
                 var saved = session.SaveScreenshot(png);
                 headers["X-Meow-Screenshot-Path"] = saved.RelativePath;
             }
-            await WriteBinaryResponseAsync(stream, 200, "image/png", png, headers, token).ConfigureAwait(false);
-            return;
+            return new BinaryResponse("image/png", png, headers);
         }
 
         // UI Actions & Wait
-        if (method == "POST" && path == "/debug/v1/ui/action")
-        {
-            var shell = RequireShell();
-            var body = ParseJsonBody(req.Body);
-            var action = RequireString(body, "action");
-            JsonElement? parameters = body.TryGetProperty("params", out var p) ? p : null;
-            bool waitIdle = body.TryGetProperty("waitIdle", out var w) && w.ValueKind == JsonValueKind.True;
-            int timeoutMs = body.TryGetProperty("timeoutMs", out var t) ? Math.Clamp(RequireInt(t, "timeoutMs"), 500, 120_000) : 15_000;
-            var result = await shell.PerformActionAsync(action, parameters, waitIdle, timeoutMs, token).ConfigureAwait(false);
-            await WriteOkAsync(stream, traceId, result, token).ConfigureAwait(false);
-            return;
-        }
         if (method == "POST" && path == "/debug/v1/ui/wait")
         {
             var body = ParseJsonBody(req.Body);
@@ -364,65 +347,41 @@ public sealed class DebugControlHttpServer : IAsyncDisposable
                 try
                 {
                     var matched = await session.WaitForEventAsync(cat, sub, ev, sinceSeq, waitCts.Token).ConfigureAwait(false);
-                    await WriteOkAsync(stream, traceId, new { matched = true, condition, @event = matched }, token).ConfigureAwait(false);
+                    return new { matched = true, condition, @event = matched };
                 }
                 catch (OperationCanceledException) when (!token.IsCancellationRequested)
                 {
                     throw DebugApiException.Timeout($"Timed out waiting for log_event '{cat}' after {timeoutMs}ms.");
                 }
-                return;
             }
-            var waitResult = await RequireShell().WaitAsync(condition, parameters, timeoutMs, token).ConfigureAwait(false);
-            await WriteOkAsync(stream, traceId, waitResult, token).ConfigureAwait(false);
-            return;
+            return await RequireShell().WaitAsync(condition, parameters, timeoutMs, token).ConfigureAwait(false);
         }
 
         // Playback & Novel
-        if (method == "GET" && path == "/debug/v1/playback/state")
-        {
-            await WriteOkAsync(stream, traceId, await RequireShell().GetPlaybackStateAsync(token).ConfigureAwait(false), token).ConfigureAwait(false);
-            return;
-        }
         if (method == "POST" && path == "/debug/v1/playback/command")
         {
             var body = ParseJsonBody(req.Body);
             var domain = RequireString(body, "domain");
             var command = RequireString(body, "command");
             JsonElement? parameters = body.TryGetProperty("params", out var p) ? p : null;
-            var result = await RequireShell().PlaybackCommandAsync(domain, command, parameters, token).ConfigureAwait(false);
-            await WriteOkAsync(stream, traceId, result, token).ConfigureAwait(false);
-            return;
+            return await RequireShell().PlaybackCommandAsync(domain, command, parameters, token).ConfigureAwait(false);
         }
         if (method == "POST" && path == "/debug/v1/novel/command")
         {
             var body = ParseJsonBody(req.Body);
             var command = RequireString(body, "command");
             JsonElement? parameters = body.TryGetProperty("params", out var p) ? p : null;
-            var result = await RequireShell().NovelCommandAsync(command, parameters, token).ConfigureAwait(false);
-            await WriteOkAsync(stream, traceId, result, token).ConfigureAwait(false);
-            return;
+            return await RequireShell().NovelCommandAsync(command, parameters, token).ConfigureAwait(false);
         }
 
         // Sessions, Files, Logs & Blobs
-        if (method == "GET" && path == "/debug/v1/sessions")
-        {
-            await WriteOkAsync(stream, traceId, session.ListSessions(), token).ConfigureAwait(false);
-            return;
-        }
         if (method == "GET" && path.StartsWith("/debug/v1/files/", StringComparison.Ordinal))
         {
             var rel = SafeUnescapeDataString(path["/debug/v1/files/".Length..]);
             var sessionId = req.Query.GetValueOrDefault("sessionId");
             var fullPath = session.ResolveSessionFile(sessionId, rel);
             var contentType = DebugBlobStore.ContentTypeForExtension(Path.GetExtension(fullPath));
-            using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 64 * 1024, useAsync: true);
-            await WriteStreamResponseAsync(stream, 200, contentType, fs, fs.Length, null, token).ConfigureAwait(false);
-            return;
-        }
-        if (method == "GET" && path == "/debug/v1/logs/categories")
-        {
-            await WriteOkAsync(stream, traceId, session.GetCategoriesSummary(req.Query.GetValueOrDefault("sessionId")), token).ConfigureAwait(false);
-            return;
+            return new FileResponse(contentType, fullPath);
         }
         if (method == "GET" && path == "/debug/v1/logs/tail")
         {
@@ -447,8 +406,7 @@ public sealed class DebugControlHttpServer : IAsyncDisposable
                 traceId: req.Query.GetValueOrDefault("traceId"),
                 query: req.Query.GetValueOrDefault("q"),
                 sessionId: req.Query.GetValueOrDefault("sessionId"));
-            await WriteOkAsync(stream, traceId, new { sessionId = resolvedSessionId, cat, count = events.Count, events }, token).ConfigureAwait(false);
-            return;
+            return new { sessionId = resolvedSessionId, cat, count = events.Count, events };
         }
         if (method == "GET" && path.StartsWith("/debug/v1/blobs/", StringComparison.Ordinal))
         {
@@ -458,8 +416,7 @@ public sealed class DebugControlHttpServer : IAsyncDisposable
             var targetSession = session.ResolveSessionDirectory(req.Query.GetValueOrDefault("sessionId"));
             if (!DebugBlobStore.TryReadBlob(targetSession, sha, out var blobBytes, out var contentType, out _))
                 throw DebugApiException.NotFound($"Blob not found: '{sha}'.");
-            await WriteBinaryResponseAsync(stream, 200, contentType, blobBytes, null, token).ConfigureAwait(false);
-            return;
+            return new BinaryResponse(contentType, blobBytes, null);
         }
 
         // Runtime Invoke & Storage Query
@@ -477,7 +434,7 @@ public sealed class DebugControlHttpServer : IAsyncDisposable
                 throw DebugApiException.RuntimeUnavailable("Node runtime is not connected.");
             var invokeResult = await runtime.InvokeDebugAsync(targetPath, input, TimeSpan.FromMilliseconds(timeoutMs), token).ConfigureAwait(false);
             object? responseValue = invokeResult.JsonBody is { } json ? json : invokeResult.RawText;
-            await WriteOkAsync(stream, traceId, new
+            return new
             {
                 module = targetModule,
                 operation = targetOperation,
@@ -485,8 +442,7 @@ public sealed class DebugControlHttpServer : IAsyncDisposable
                 httpStatus = invokeResult.StatusCode,
                 durationMs = invokeResult.DurationMs,
                 response = responseValue
-            }, token).ConfigureAwait(false);
-            return;
+            };
         }
         if (method == "POST" && path == "/debug/v1/storage/query")
         {
@@ -500,30 +456,10 @@ public sealed class DebugControlHttpServer : IAsyncDisposable
             var sql = RequireString(body, "sql");
             JsonElement? parameters = body.TryGetProperty("params", out var p) ? p : null;
             int maxRows = body.TryGetProperty("maxRows", out var m) ? Math.Clamp(RequireInt(m, "maxRows"), 1, 5000) : 200;
-            var result = await storage.ExecuteReadOnlyQueryAsync(sql, parameters, maxRows, token).ConfigureAwait(false);
-            await WriteOkAsync(stream, traceId, result, token).ConfigureAwait(false);
-            return;
+            return await storage.ExecuteReadOnlyQueryAsync(sql, parameters, maxRows, token).ConfigureAwait(false);
         }
 
         // Diagnostics
-        if (method == "GET" && path == "/debug/v1/diag/summary")
-        {
-            var result = await diagnostics.GetSummaryAsync(getRuntime(), token).ConfigureAwait(false);
-            await WriteOkAsync(stream, traceId, result, token).ConfigureAwait(false);
-            return;
-        }
-        if (method == "GET" && path == "/debug/v1/diag/threads")
-        {
-            var result = await diagnostics.GetThreadsAsync(getShell(), getRuntime(), token).ConfigureAwait(false);
-            await WriteOkAsync(stream, traceId, result, token).ConfigureAwait(false);
-            return;
-        }
-        if (method == "POST" && path == "/debug/v1/diag/gc")
-        {
-            var result = await diagnostics.RunGcAsync(getRuntime(), token).ConfigureAwait(false);
-            await WriteOkAsync(stream, traceId, result, token).ConfigureAwait(false);
-            return;
-        }
         if (method == "POST" && path == "/debug/v1/diag/dump")
         {
             var body = ParseJsonBody(req.Body, allowEmpty: true);
@@ -534,16 +470,13 @@ public sealed class DebugControlHttpServer : IAsyncDisposable
                     throw DebugApiException.InvalidArgument("Field 'mode' must be a string ('mini' or 'heap').");
                 mode = mp.GetString()!;
             }
-            var result = await diagnostics.WriteMinidumpAsync(mode, token).ConfigureAwait(false);
-            await WriteOkAsync(stream, traceId, result, token).ConfigureAwait(false);
-            return;
+            return await diagnostics.WriteMinidumpAsync(mode, token).ConfigureAwait(false);
         }
         if (method == "POST" && path == "/debug/v1/diag/node/heapsnapshot")
         {
             var data = await ForwardNodeDebugCommandAsync("/v1/debug/heapsnapshot", new { },
                 TimeSpan.FromSeconds(120), token).ConfigureAwait(false);
-            await WriteOkAsync(stream, traceId, data, token).ConfigureAwait(false);
-            return;
+            return data;
         }
         if (method == "POST" && path == "/debug/v1/diag/node/cpu-profile")
         {
@@ -552,15 +485,13 @@ public sealed class DebugControlHttpServer : IAsyncDisposable
                 ? Math.Clamp(RequireInt(dp, "durationMs"), 500, 60_000) : 5000;
             var data = await ForwardNodeDebugCommandAsync("/v1/debug/cpu-profile", new { durationMs },
                 TimeSpan.FromMilliseconds(durationMs + 30_000), token).ConfigureAwait(false);
-            await WriteOkAsync(stream, traceId, data, token).ConfigureAwait(false);
-            return;
+            return data;
         }
         if (method == "GET" && path == "/debug/v1/diag/exceptions")
         {
             int limit = ParseQueryInt(req.Query, "limit", 100, 1, 512);
             var kind = req.Query.GetValueOrDefault("kind") ?? "all";
-            await WriteOkAsync(stream, traceId, diagnostics.GetExceptions(limit, kind), token).ConfigureAwait(false);
-            return;
+            return diagnostics.GetExceptions(limit, kind);
         }
 
         throw DebugApiException.NotFound($"Unknown debug endpoint: {method} {path}");
@@ -687,9 +618,6 @@ public sealed class DebugControlHttpServer : IAsyncDisposable
         if (!query.TryGetValue(name, out var raw) || string.IsNullOrWhiteSpace(raw)) return defaultValue;
         return raw.Equals("true", StringComparison.OrdinalIgnoreCase) || raw == "1";
     }
-
-    private static Task WriteOkAsync(NetworkStream stream, string traceId, object? data, CancellationToken token) =>
-        WriteJsonEnvelopeAsync(stream, 200, true, traceId, data, null, token);
 
     private async Task<JsonElement?> ForwardNodeDebugCommandAsync(string nodePath, object payload,
         TimeSpan timeout, CancellationToken token)
@@ -982,6 +910,9 @@ public sealed class DebugControlHttpServer : IAsyncDisposable
         try { await Task.WhenAll(activeConnections.Keys).ConfigureAwait(false); } catch { }
         lifetime.Dispose();
     }
+
+    private sealed record BinaryResponse(string ContentType, byte[] Body, Dictionary<string, string>? Headers);
+    private sealed record FileResponse(string ContentType, string Path);
 
     private sealed record HttpRequestData(
         string Method,

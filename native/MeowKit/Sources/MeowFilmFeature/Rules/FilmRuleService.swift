@@ -46,20 +46,20 @@ public actor FilmRuleService {
 
     private func saveGroup(_ group: FilmRuleGroup, rules: [FilmMatchRule]) async throws -> FilmRuleSet {
         let saved = try await settingsRepository.updateRules(expectedRevision: savedStorageRevision) { current in
-            var snapshot = try FilmRuleSettings.ruleSet(from: current)
+            var snapshot = try (current ?? FilmRuleSet.defaults())
             snapshot.replace(group, with: rules)
-            let normalized = FilmRuleSettings.normalize(snapshot)
-            var merged = try FilmRuleSettings.ruleSet(from: current)
+            let normalized = FilmRuleSet.normalize(snapshot)
+            var merged = try (current ?? FilmRuleSet.defaults())
             merged.replace(group, with: normalized.rules(in: group))
-            return FilmRuleSettings.record(from: merged)
+            return merged
         }
-        return try accept(try FilmRuleSettings.ruleSet(from: saved.value), storageRevision: saved.revision)
+        return try accept(saved.value, storageRevision: saved.revision)
     }
 
     /// Defaults are a draft value; requesting them never writes the document.
     public func defaults(_ group: FilmRuleGroup) async throws -> [FilmMatchRule] {
         try available()
-        return try FilmRuleSettings.defaults().rules(in: group)
+        return try FilmRuleSet.defaults().rules(in: group)
     }
 
     public func process(_ request: FilmRuleRequest, group: FilmRuleGroup,
@@ -96,7 +96,7 @@ public actor FilmRuleService {
 
     private func refresh() async throws {
         let snapshot = try await settingsRepository.readRules()
-        let rules = try FilmRuleSettings.ruleSet(from: snapshot.value)
+        let rules = try (snapshot.value ?? FilmRuleSet.defaults())
         try Task.checkCancellation()
         _ = try accept(rules, storageRevision: snapshot.revision)
     }
@@ -106,9 +106,9 @@ public actor FilmRuleService {
         if let savedStorageRevision { expected = savedStorageRevision }
         else { expected = try await settingsRepository.readRules().revision }
         let saved = try await settingsRepository.updateRules(expectedRevision: expected) { _ in
-            FilmRuleSettings.record(from: FilmRuleSettings.normalize(draft))
+            FilmRuleSet.normalize(draft)
         }
-        return try accept(try FilmRuleSettings.ruleSet(from: saved.value), storageRevision: saved.revision)
+        return try accept(saved.value, storageRevision: saved.revision)
     }
 
     private func accept(_ snapshot: FilmRuleSet, storageRevision: Int64) throws -> FilmRuleSet {

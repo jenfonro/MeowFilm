@@ -1,5 +1,6 @@
 #if os(iOS)
 import UIKit
+import MeowDebug
 
 public struct PosterHomeConfiguration: Sendable {
     public let pageAccessibilityID: String
@@ -304,6 +305,123 @@ open class PosterHomeViewController: PageViewController, UICollectionViewDelegat
         for cell in collection.visibleCells.compactMap({ $0 as? PosterCatalogCell }) {
             cell.resumePendingLoad()
         }
+    }
+}
+
+/// Shared projection and dispatch; domains retain ownership of entries and section identities.
+@MainActor
+public enum DebugPersonalLibrary {
+    public static func makeRailsSnapshot<Element>(
+        target: String, kind: String, favorites: [Element], history: [Element], maxItems: Int,
+        loading: Bool = false, error: String? = nil,
+        favoritesTitle: String = "我的收藏", historyTitle: String = "历史记录",
+        makeItem: (Bool, Int, Element) -> DebugContentItem
+    ) -> DebugContentSnapshot {
+        let sections = DebugContentSection.projectBudgeted([false, true], maxItems: maxItems,
+            items: { isHistory in (isHistory ? history : favorites).map { (isHistory, $0) } },
+            makeItem: { index, entry in makeItem(entry.0, index, entry.1) },
+            makeSection: { index, isHistory, projected, count in
+                DebugContentSection(index: index, id: isHistory ? "history" : "favorites",
+                    title: isHistory ? historyTitle : favoritesTitle, kind: kind, layout: "rail", hasMore: true,
+                    itemCount: count, items: projected)
+            })
+        return DebugContentSnapshot(target: target, kind: "sections", loading: loading, error: error, sections: sections)
+    }
+
+    public static func resolveSectionKind<Section>(_ params: [String: DebugJSONValue], favorites: Section, history: Section,
+                                                   favoritesTitle: String = "我的收藏", historyTitle: String = "历史记录") throws -> Section {
+        if let id = params["sectionId"]?.stringValue {
+            if id == "favorites" || id == favoritesTitle { return favorites }
+            if id == "history" || id == historyTitle { return history }
+            throw DebugAPIError.notFound("Section not found: \(id)")
+        }
+        let index = params["sectionIndex"]?.intValue ?? 0
+        switch index {
+        case 0: return favorites
+        case 1: return history
+        default: throw DebugAPIError.invalidArgument("sectionIndex \(index) out of range (0...1)")
+        }
+    }
+
+    public static func performRailAction<Element>(
+        _ request: DebugActionRequest, favorites: [Element], history: [Element], pageName: String,
+        itemLabel: String, emptyLabel: String,
+        matches: (Element, String) -> Bool, openSection: (Bool) -> Void,
+        openItem: (Element) -> DebugJSONValue, clearHistory: () async throws -> Void,
+        requestClearHistory: @escaping () -> Void
+    ) async throws -> DebugJSONValue {
+        switch request.action {
+        case "section.more", "section.item.invoke":
+            let isHistory = try resolveSectionKind(request.params, favorites: false, history: true)
+            if request.action == "section.more" {
+                openSection(isHistory)
+                return .object(["openedSection": .string(isHistory ? "history" : "favorites")])
+            }
+            return try openItem(resolveItem(request.params, in: isHistory ? history : favorites,
+                                           label: itemLabel, emptyLabel: emptyLabel, matches: matches))
+        case "setting.action":
+            return try await performSettingAction(request, pageName: pageName, allowClear: true,
+                                                   clearHistory: clearHistory, requestClearHistory: requestClearHistory)
+        default: throw DebugAPIError.invalidArgument("Unsupported action '\(request.action)' on \(pageName)")
+        }
+    }
+
+    public static func makeCategorySnapshot<Element>(
+        target: String, kind: String, sectionId: String, title: String, items: [Element], maxItems: Int,
+        loading: Bool = false, error: String? = nil, hasMore: Bool = false,
+        makeItem: (Int, Element) -> DebugContentItem
+    ) -> DebugContentSnapshot {
+        DebugContentSnapshot(target: target, kind: "sections", loading: loading, error: error,
+            sections: [DebugContentSection(index: 0, id: sectionId, title: title, kind: kind, layout: "grid",
+                hasMore: hasMore, itemCount: items.count, items: items.prefix(max(0, maxItems)).enumerated().map(makeItem))],
+            hasMore: hasMore)
+    }
+
+    public static func performCategoryAction<Element>(
+        _ request: DebugActionRequest, items: [Element], isHistory: Bool, pageName: String,
+        itemLabel: String, emptyLabel: String, matches: (Element, String) -> Bool,
+        openItem: (Element) -> DebugJSONValue, loadMore: (() -> Void)? = nil,
+        clearHistory: () async throws -> Void
+    ) async throws -> DebugJSONValue {
+        switch request.action {
+        case "section.item.invoke", "list.item.invoke":
+            return try openItem(resolveItem(request.params, in: items, label: itemLabel, emptyLabel: emptyLabel, matches: matches))
+        case "list.load_more" where loadMore != nil:
+            if isHistory { loadMore?() }
+            return .object(["triggered": .bool(isHistory)])
+        case "setting.action":
+            return try await performSettingAction(request, pageName: nil, allowClear: isHistory,
+                                                   clearHistory: clearHistory, requestClearHistory: nil)
+        default: throw DebugAPIError.invalidArgument("Unsupported action '\(request.action)' on \(pageName)")
+        }
+    }
+
+    private static func resolveItem<Element>(_ params: [String: DebugJSONValue], in items: [Element],
+                                             label: String, emptyLabel: String, matches: (Element, String) -> Bool) throws -> Element {
+        guard !items.isEmpty else { throw DebugAPIError.invalidState("Target \(emptyLabel) section is empty") }
+        if let index = (params["itemIndex"] ?? params["index"])?.intValue {
+            guard items.indices.contains(index) else { throw DebugAPIError.invalidArgument("itemIndex \(index) out of range") }
+            return items[index]
+        }
+        if let id = (params["itemId"] ?? params["id"])?.stringValue {
+            guard let item = items.first(where: { matches($0, id) }) else { throw DebugAPIError.notFound("\(label) not found: \(id)") }
+            return item
+        }
+        return items[0]
+    }
+
+    private static func performSettingAction(_ request: DebugActionRequest, pageName: String?, allowClear: Bool,
+                                              clearHistory: () async throws -> Void, requestClearHistory: (() -> Void)?) async throws -> DebugJSONValue {
+        let command = request.params["command"]?.stringValue
+        if allowClear, command == "clear_history" {
+            try await clearHistory()
+            return .object(["executed": .bool(true), "command": .string("clear_history")])
+        }
+        if command == "request_clear_history", let requestClearHistory {
+            requestClearHistory()
+            return .object(["requested": .bool(true), "command": .string("request_clear_history")])
+        }
+        throw DebugAPIError.invalidArgument("Unsupported setting.action" + (pageName.map { " on \($0)" } ?? ""))
     }
 }
 #endif

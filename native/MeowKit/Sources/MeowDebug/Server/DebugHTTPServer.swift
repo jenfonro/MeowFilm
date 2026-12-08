@@ -13,8 +13,7 @@ public final class DebugHTTPServer: @unchecked Sendable {
     private var postSendHook: (@Sendable () -> Void)?
 
     public init(runtime: DebugRuntime, delegate: any DebugControlDelegate) {
-        self.runtime = runtime
-        self.delegate = delegate
+        self.runtime = runtime; self.delegate = delegate
     }
 
     public func scheduleAfterNextResponse(_ action: @escaping @Sendable () -> Void) {
@@ -29,13 +28,10 @@ public final class DebugHTTPServer: @unchecked Sendable {
     }
 
     public func start() throws {
-        let bind = runtime.configuration.bindAddress
-        let requestedPort = runtime.configuration.port
+        let bind = runtime.configuration.bindAddress; let requestedPort = runtime.configuration.port
         let nwListener: NWListener
         if bind == "0.0.0.0" || bind == "::" {
-            if requestedPort == 0 {
-                nwListener = try NWListener(using: .tcp)
-            } else if let nwPort = NWEndpoint.Port(rawValue: requestedPort) {
+            if requestedPort == 0 { nwListener = try NWListener(using: .tcp) } else if let nwPort = NWEndpoint.Port(rawValue: requestedPort) {
                 nwListener = try NWListener(using: .tcp, on: nwPort)
             } else {
                 throw DebugArgumentError.invalidPort(String(requestedPort))
@@ -61,8 +57,7 @@ public final class DebugHTTPServer: @unchecked Sendable {
                     sub: "debug.server",
                     event: "listen.ready",
                     data: .object([
-                        "bind": .string(bind),
-                        "port": .int(Int(assigned)),
+                        "bind": .string(bind), "port": .int(Int(assigned)),
                         "controlUrl": .string(self.runtime.session.currentMetadata.controlUrl)
                     ])
                 )
@@ -93,9 +88,7 @@ public final class DebugHTTPServer: @unchecked Sendable {
 
     public func stop() {
         lock.lock()
-        let activeListener = listener
-        let activeConnections = Array(connections.values)
-        listener = nil
+        let activeListener = listener; let activeConnections = Array(connections.values); listener = nil
         connections.removeAll()
         lock.unlock()
 
@@ -140,14 +133,10 @@ public final class DebugHTTPServer: @unchecked Sendable {
                 return
             }
             var next = buffer
-            if let chunk, !chunk.isEmpty {
-                next.append(chunk)
-            }
+            if let chunk, !chunk.isEmpty { next.append(chunk) }
             switch Self.parseHTTPRequest(next) {
             case .incomplete:
-                if isComplete {
-                    connection.cancel()
-                } else {
+                if isComplete { connection.cancel() } else {
                     self.readRequest(from: connection, buffer: next)
                 }
             case .invalid(let message):
@@ -181,21 +170,14 @@ public final class DebugHTTPServer: @unchecked Sendable {
 
     private static func parseHTTPRequest(_ data: Data) -> ParseResult {
         let separator = Data([0x0D, 0x0A, 0x0D, 0x0A])
-        guard let headerRange = data.range(of: separator) else {
-            return .incomplete
-        }
+        guard let headerRange = data.range(of: separator) else { return .incomplete }
         let headerData = data[..<headerRange.lowerBound]
-        guard let headerText = String(data: headerData, encoding: .utf8) else {
-            return .invalid("Malformed UTF-8 HTTP header")
-        }
+        guard let headerText = String(data: headerData, encoding: .utf8) else { return .invalid("Malformed UTF-8 HTTP header") }
         let lines = headerText.components(separatedBy: "\r\n")
-        guard let requestLine = lines.first, !requestLine.isEmpty else {
-            return .invalid("Empty HTTP request line")
-        }
+        guard let requestLine = lines.first, !requestLine.isEmpty else { return .invalid("Empty HTTP request line") }
         let parts = requestLine.split(separator: " ", omittingEmptySubsequences: true)
         guard parts.count >= 2 else { return .invalid("Invalid HTTP request line") }
-        let method = String(parts[0]).uppercased()
-        let rawTarget = String(parts[1])
+        let method = String(parts[0]).uppercased(); let rawTarget = String(parts[1])
 
         var headers: [String: String] = [:]
         for line in lines.dropFirst() {
@@ -215,9 +197,7 @@ public final class DebugHTTPServer: @unchecked Sendable {
             case .decoded(let decoded): body = decoded
             }
         } else if let rawLen = headers["content-length"] {
-            guard let parsedLen = Int(rawLen), parsedLen >= 0 else {
-                return .invalid("Invalid Content-Length")
-            }
+            guard let parsedLen = Int(rawLen), parsedLen >= 0 else { return .invalid("Invalid Content-Length") }
             let availableBody = data.count - bodyStart
             guard availableBody >= parsedLen else { return .incomplete }
             body = Data(data[bodyStart..<(bodyStart + parsedLen)])
@@ -228,14 +208,12 @@ public final class DebugHTTPServer: @unchecked Sendable {
         let path: String
         var query: [String: String] = [:]
         if let qIdx = rawTarget.firstIndex(of: "?") {
-            path = String(rawTarget[..<qIdx])
-            let rawQuery = String(rawTarget[rawTarget.index(after: qIdx)...])
+            path = String(rawTarget[..<qIdx]); let rawQuery = String(rawTarget[rawTarget.index(after: qIdx)...])
             for pair in rawQuery.split(separator: "&", omittingEmptySubsequences: true) {
                 if let eq = pair.firstIndex(of: "=") {
                     let rawKey = String(pair[..<eq]).replacingOccurrences(of: "+", with: " ")
                     let rawVal = String(pair[pair.index(after: eq)...]).replacingOccurrences(of: "+", with: " ")
-                    let k = rawKey.removingPercentEncoding ?? rawKey
-                    let v = rawVal.removingPercentEncoding ?? rawVal
+                    let k = rawKey.removingPercentEncoding ?? rawKey; let v = rawVal.removingPercentEncoding ?? rawVal
                     query[k] = v
                 } else {
                     let rawKey = String(pair).replacingOccurrences(of: "+", with: " ")
@@ -257,13 +235,9 @@ public final class DebugHTTPServer: @unchecked Sendable {
     }
 
     private static func decodeChunkedBody(_ slice: Data) -> ChunkedDecodeResult {
-        let crlf = Data([0x0D, 0x0A])
-        var cursor = slice.startIndex
-        var output = Data()
+        let crlf = Data([0x0D, 0x0A]); var cursor = slice.startIndex; var output = Data()
         while true {
-            guard let lineEnd = slice[cursor...].range(of: crlf) else {
-                return .incomplete
-            }
+            guard let lineEnd = slice[cursor...].range(of: crlf) else { return .incomplete }
             guard let sizeLine = String(data: slice[cursor..<lineEnd.lowerBound], encoding: .ascii) else {
                 return .invalid("Malformed chunk size header")
             }
@@ -274,18 +248,12 @@ public final class DebugHTTPServer: @unchecked Sendable {
             }
             let dataStart = lineEnd.upperBound
             if chunkSize == 0 {
-                if slice[dataStart...].starts(with: crlf) {
-                    return .decoded(output)
-                }
+                if slice[dataStart...].starts(with: crlf) { return .decoded(output) }
                 let trailerEnd = Data([0x0D, 0x0A, 0x0D, 0x0A])
-                if slice[dataStart...].range(of: trailerEnd) != nil {
-                    return .decoded(output)
-                }
+                if slice[dataStart...].range(of: trailerEnd) != nil { return .decoded(output) }
                 return .incomplete
             }
-            guard slice.endIndex - dataStart >= chunkSize + 2 else {
-                return .incomplete
-            }
+            guard slice.endIndex - dataStart >= chunkSize + 2 else { return .incomplete }
             output.append(slice[dataStart..<(dataStart + chunkSize)])
             let trailerStart = dataStart + chunkSize
             guard slice[trailerStart] == 0x0D, slice[trailerStart + 1] == 0x0A else {
@@ -316,9 +284,7 @@ public final class DebugHTTPServer: @unchecked Sendable {
                         event: "request.end",
                         durationMs: elapsedMs,
                         data: .object([
-                            "method": .string(request.method),
-                            "path": .string(request.path),
-                            "ok": .bool(true)
+                            "method": .string(request.method), "path": .string(request.path), "ok": .bool(true)
                         ])
                     )
                 }
@@ -359,23 +325,18 @@ public final class DebugHTTPServer: @unchecked Sendable {
         } catch {
             throw DebugAPIError.invalidArgument("Invalid JSON request body: \(error.localizedDescription)")
         }
-        guard case .object(let fields) = decoded else {
-            throw DebugAPIError.invalidArgument("Request body must be a JSON object")
-        }
+        guard case .object(let fields) = decoded else { throw DebugAPIError.invalidArgument("Request body must be a JSON object") }
         return fields
     }
 
     private func dispatch(_ request: HTTPRequest) async throws -> DispatchResult {
-        guard let delegate else {
-            throw DebugAPIError.internalError("Debug host delegate detached")
-        }
+        guard let delegate else { throw DebugAPIError.internalError("Debug host delegate detached") }
 
         // Direct session / log / file / blob endpoints served by MeowDebug core
         if request.method == "GET", request.path == "/debug/v1/sessions" {
             return .json(.object([
                 "currentSessionId": .string(runtime.session.sessionId),
-                "debugRoot": .string(runtime.session.debugRoot.path),
-                "sessions": .array(runtime.session.listSessions())
+                "debugRoot": .string(runtime.session.debugRoot.path), "sessions": .array(runtime.session.listSessions())
             ]))
         }
 
@@ -432,9 +393,7 @@ public final class DebugHTTPServer: @unchecked Sendable {
             )
             let events = try runtime.logger.tail(tailQuery, in: sessionDir)
             return .json(.object([
-                "cat": .string(cat),
-                "count": .int(events.count),
-                "events": .array(events)
+                "cat": .string(cat), "count": .int(events.count), "events": .array(events)
             ]))
         }
 
@@ -455,26 +414,17 @@ public final class DebugHTTPServer: @unchecked Sendable {
 
         // Delegate-backed Control API endpoints
         switch (request.method, request.path) {
-        case ("GET", "/debug/v1/health"):
-            return .json(try await delegate.debugHealth())
-        case ("GET", "/debug/v1/capabilities"):
-            return .json(try await delegate.debugCapabilities())
-        case ("POST", "/debug/v1/config"):
-            return .json(try await delegate.debugUpdateConfig(try decodeJSONObjectBody(request)))
+        case ("GET", "/debug/v1/health"): return .json(try await delegate.debugHealth())
+        case ("GET", "/debug/v1/capabilities"): return .json(try await delegate.debugCapabilities())
+        case ("POST", "/debug/v1/config"): return .json(try await delegate.debugUpdateConfig(try decodeJSONObjectBody(request)))
 
-        case ("POST", "/debug/v1/nav/open"):
-            return .json(try await delegate.debugNavOpen(try decodeJSONObjectBody(request)))
-        case ("POST", "/debug/v1/nav/back"):
-            return .json(try await delegate.debugNavBack())
-        case ("POST", "/debug/v1/nav/forward"):
-            return .json(try await delegate.debugNavForward())
-        case ("POST", "/debug/v1/nav/refresh"):
-            return .json(try await delegate.debugNavRefresh())
+        case ("POST", "/debug/v1/nav/open"): return .json(try await delegate.debugNavOpen(try decodeJSONObjectBody(request)))
+        case ("POST", "/debug/v1/nav/back"): return .json(try await delegate.debugNavBack())
+        case ("POST", "/debug/v1/nav/forward"): return .json(try await delegate.debugNavForward())
+        case ("POST", "/debug/v1/nav/refresh"): return .json(try await delegate.debugNavRefresh())
 
-        case ("GET", "/debug/v1/ui/state"):
-            return .json(try await delegate.debugUIState())
-        case ("GET", "/debug/v1/ui/images"):
-            return .json(try await delegate.debugUIImages())
+        case ("GET", "/debug/v1/ui/state"): return .json(try await delegate.debugUIState())
+        case ("GET", "/debug/v1/ui/images"): return .json(try await delegate.debugUIImages())
         case ("GET", "/debug/v1/ui/content"):
             let maxItems = min(max(request.query["maxItems"].flatMap(Int.init) ?? 200, 1), 2000)
             let includeRaw = request.query["includeRaw"] == "true" || request.query["includeRaw"] == "1"
@@ -489,35 +439,22 @@ public final class DebugHTTPServer: @unchecked Sendable {
                 throw DebugAPIError.invalidArgument("Unsupported screenshot format: \(format) (only 'png' supported)")
             }
             return .binary(try await delegate.debugUIScreenshot(save: save))
-        case ("POST", "/debug/v1/ui/action"):
-            return .json(try await delegate.debugUIAction(try decodeJSONObjectBody(request)))
-        case ("POST", "/debug/v1/ui/wait"):
-            return .json(try await delegate.debugUIWait(try decodeJSONObjectBody(request)))
+        case ("POST", "/debug/v1/ui/action"): return .json(try await delegate.debugUIAction(try decodeJSONObjectBody(request)))
+        case ("POST", "/debug/v1/ui/wait"): return .json(try await delegate.debugUIWait(try decodeJSONObjectBody(request)))
 
-        case ("GET", "/debug/v1/playback/state"):
-            return .json(try await delegate.debugPlaybackState())
-        case ("POST", "/debug/v1/playback/command"):
-            return .json(try await delegate.debugPlaybackCommand(try decodeJSONObjectBody(request)))
-        case ("POST", "/debug/v1/novel/command"):
-            return .json(try await delegate.debugNovelCommand(try decodeJSONObjectBody(request)))
+        case ("GET", "/debug/v1/playback/state"): return .json(try await delegate.debugPlaybackState())
+        case ("POST", "/debug/v1/playback/command"): return .json(try await delegate.debugPlaybackCommand(try decodeJSONObjectBody(request)))
+        case ("POST", "/debug/v1/novel/command"): return .json(try await delegate.debugNovelCommand(try decodeJSONObjectBody(request)))
 
-        case ("POST", "/debug/v1/runtime/invoke"):
-            return .json(try await delegate.debugRuntimeInvoke(try decodeJSONObjectBody(request)))
-        case ("POST", "/debug/v1/storage/query"):
-            return .json(try await delegate.debugStorageQuery(try decodeJSONObjectBody(request)))
+        case ("POST", "/debug/v1/runtime/invoke"): return .json(try await delegate.debugRuntimeInvoke(try decodeJSONObjectBody(request)))
+        case ("POST", "/debug/v1/storage/query"): return .json(try await delegate.debugStorageQuery(try decodeJSONObjectBody(request)))
 
-        case ("GET", "/debug/v1/diag/summary"):
-            return .json(try await delegate.debugDiagSummary())
-        case ("GET", "/debug/v1/diag/threads"):
-            return .json(try await delegate.debugDiagThreads())
-        case ("POST", "/debug/v1/diag/gc"):
-            return .json(try await delegate.debugDiagGC())
-        case ("POST", "/debug/v1/diag/dump"):
-            return .json(try await delegate.debugDiagDump(try decodeJSONObjectBody(request)))
-        case ("POST", "/debug/v1/diag/node/heapsnapshot"):
-            return .json(try await delegate.debugDiagNodeHeapSnapshot())
-        case ("POST", "/debug/v1/diag/node/cpu-profile"):
-            return .json(try await delegate.debugDiagNodeCPUProfile(try decodeJSONObjectBody(request)))
+        case ("GET", "/debug/v1/diag/summary"): return .json(try await delegate.debugDiagSummary())
+        case ("GET", "/debug/v1/diag/threads"): return .json(try await delegate.debugDiagThreads())
+        case ("POST", "/debug/v1/diag/gc"): return .json(try await delegate.debugDiagGC())
+        case ("POST", "/debug/v1/diag/dump"): return .json(try await delegate.debugDiagDump(try decodeJSONObjectBody(request)))
+        case ("POST", "/debug/v1/diag/node/heapsnapshot"): return .json(try await delegate.debugDiagNodeHeapSnapshot())
+        case ("POST", "/debug/v1/diag/node/cpu-profile"): return .json(try await delegate.debugDiagNodeCPUProfile(try decodeJSONObjectBody(request)))
         case ("GET", "/debug/v1/diag/exceptions"):
             let limit = min(max(request.query["limit"].flatMap(Int.init) ?? 100, 1), 500)
             let kind = request.query["kind"] ?? "all"
@@ -530,10 +467,7 @@ public final class DebugHTTPServer: @unchecked Sendable {
 
     private func sendJSONSuccess(on connection: NWConnection, traceId: String, data: DebugJSONValue) {
         let envelope = DebugJSONValue.object([
-            "ok": .bool(true),
-            "ts": .string(DebugTimestamp.iso8601UTC()),
-            "traceId": .string(traceId),
-            "data": data
+            "ok": .bool(true), "ts": .string(DebugTimestamp.iso8601UTC()), "traceId": .string(traceId), "data": data
         ])
         let body = (try? envelope.encode()) ?? Data("{\"ok\":true}".utf8)
         sendRaw(
@@ -547,18 +481,13 @@ public final class DebugHTTPServer: @unchecked Sendable {
 
     private func sendJSONError(on connection: NWConnection, traceId: String, error: DebugAPIError) {
         var errFields: [String: DebugJSONValue] = [
-            "code": .string(error.code.rawValue),
-            "message": .string(error.message)
+            "code": .string(error.code.rawValue), "message": .string(error.message)
         ]
-        if let details = error.details {
-            errFields["details"] = details
-        } else {
+        if let details = error.details { errFields["details"] = details } else {
             errFields["details"] = .object([:])
         }
         let envelope = DebugJSONValue.object([
-            "ok": .bool(false),
-            "ts": .string(DebugTimestamp.iso8601UTC()),
-            "traceId": .string(traceId),
+            "ok": .bool(false), "ts": .string(DebugTimestamp.iso8601UTC()), "traceId": .string(traceId),
             "error": .object(errFields)
         ])
         let body = (try? envelope.encode()) ?? Data("{\"ok\":false}".utf8)
@@ -578,11 +507,7 @@ public final class DebugHTTPServer: @unchecked Sendable {
     }
 
     private func sendRaw(
-        on connection: NWConnection,
-        status: Int,
-        contentType: String,
-        headers: [String: String],
-        body: Data
+        on connection: NWConnection, status: Int, contentType: String, headers: [String: String], body: Data
     ) {
         let reason: String
         switch status {
@@ -606,16 +531,14 @@ public final class DebugHTTPServer: @unchecked Sendable {
         for (k, v) in headers.sorted(by: { $0.key < $1.key }) {
             headerLines.append("\(k): \(v)")
         }
-        let head = headerLines.joined(separator: "\r\n") + "\r\n\r\n"
-        var payload = Data(head.utf8)
+        let head = headerLines.joined(separator: "\r\n") + "\r\n\r\n"; var payload = Data(head.utf8)
         payload.append(body)
         connection.send(content: payload, isComplete: true, completion: .contentProcessed { [weak self] _ in
             connection.cancel()
             var hook: (@Sendable () -> Void)?
             if let self {
                 self.lock.lock()
-                hook = self.postSendHook
-                self.postSendHook = nil
+                hook = self.postSendHook; self.postSendHook = nil
                 self.lock.unlock()
             }
             hook?()

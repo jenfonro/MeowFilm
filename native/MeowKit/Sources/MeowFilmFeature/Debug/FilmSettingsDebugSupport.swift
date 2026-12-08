@@ -6,7 +6,7 @@ import MeowUI
 
 // MARK: - Film Settings Controllers
 
-extension FilmSettingsViewController: DebugPageInspectable, DebugPageActionable {
+extension FilmSettingsViewController: DebugSettingsListConfigurable {
     public func debugOpenSection(_ section: String) throws {
         let page: UIViewController
         switch section {
@@ -21,7 +21,7 @@ extension FilmSettingsViewController: DebugPageInspectable, DebugPageActionable 
         case "videos":
             page = FilmVideoSourcesViewController(service: model.sources, themeProvider: themeProvider)
         case "metadata":
-            page = FilmDataSourceSettingsViewController(tmdb: model.tmdb, douban: model.douban, themeProvider: themeProvider)
+            page = FilmDataSourceSettingsViewController(tmdb: model.tmdb, douban: model.douban, onTMDBChanged: model.onTMDBChanged, themeProvider: themeProvider)
         case "pan":
             page = PanAccountsViewController(model: model.pan, themeProvider: themeProvider)
         case "pan-routing":
@@ -59,18 +59,9 @@ extension FilmSettingsViewController: DebugPageInspectable, DebugPageActionable 
         navigationController?.pushViewController(page, animated: false)
     }
 
-    public var debugPageStatus: DebugPageStatus {
-        DebugPageStatus(
-            target: "settings.film",
-            moduleId: "film",
-            route: "settings/film",
-            title: "影视设置",
-            isError: model.loadError != nil,
-            errorText: model.loadError,
-            settingsDomain: "film",
-            settingsSection: nil
-        )
-    }
+    public var debugSettingsSpec: DebugSettingsPageSpec { .init(target: "settings.film", moduleId: "film", route: "settings/film", fallbackTitle: "影视设置", domain: "film") }
+    public var debugIsBusy: Bool { false }
+    public var debugErrorText: String? { model.loadError }
 
     public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
         DebugContentSnapshot(
@@ -90,7 +81,7 @@ extension FilmSettingsViewController: DebugPageInspectable, DebugPageActionable 
         )
     }
 
-    public func debugPerformAction(_ request: DebugActionRequest) async throws -> DebugJSONValue {
+    public func debugHandleExtraAction(_ request: DebugActionRequest) async throws -> DebugJSONValue? {
         if request.action == "setting.action", request.params["command"]?.stringValue == "refresh" {
             model.start()
             return .object(["refreshed": .bool(true)])
@@ -99,18 +90,10 @@ extension FilmSettingsViewController: DebugPageInspectable, DebugPageActionable 
     }
 }
 
-extension FilmMetadataCacheSettingsViewController: DebugPageInspectable, DebugPageActionable {
-    public var debugPageStatus: DebugPageStatus {
-        DebugPageStatus(
-            target: "settings.cache",
-            moduleId: "general",
-            route: "settings/cache",
-            title: "缓存管理",
-            isBusy: owner.busy,
-            settingsDomain: "general",
-            settingsSection: "cache"
-        )
-    }
+extension FilmMetadataCacheSettingsViewController: DebugSettingsListConfigurable {
+    public var debugSettingsSpec: DebugSettingsPageSpec { .init(target: "settings.cache", moduleId: "general", route: "settings/cache", fallbackTitle: "缓存管理", domain: "general", section: "cache") }
+    public var debugIsBusy: Bool { owner.busy }
+    public var debugErrorText: String? { nil }
 
     public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
         DebugContentSnapshot(
@@ -125,7 +108,7 @@ extension FilmMetadataCacheSettingsViewController: DebugPageInspectable, DebugPa
         )
     }
 
-    public func debugPerformAction(_ request: DebugActionRequest) async throws -> DebugJSONValue {
+    public func debugHandleExtraAction(_ request: DebugActionRequest) async throws -> DebugJSONValue? {
         if request.action == "setting.action", request.params["command"]?.stringValue == "clear_cache" {
             let scopeRaw = (request.params["scope"] ?? request.params["params"]?["scope"])?.stringValue
                 ?? FilmMetadataCacheScope.allCases.first?.rawValue
@@ -208,33 +191,16 @@ extension FilmRulePageViewController: DebugPageInspectable, DebugPageActionable 
     }
 }
 
-extension FilmSmartMatchingViewController: DebugPageInspectable, DebugPageActionable {
-    public var debugPageStatus: DebugPageStatus {
-        DebugPageStatus(target: "settings.film", moduleId: "film", route: "settings/film/rules", title: pageTitle ?? "智能匹配", settingsDomain: "film", settingsSection: "rules")
-    }
-    public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
-        DebugContentSnapshot(target: "settings.film", kind: "settings", rows: debugContentRows(maxItems: maxItems), settings: .object(["domain": .string("film"), "section": .string("rules")]))
-    }
-    public func debugPerformAction(_ request: DebugActionRequest) async throws -> DebugJSONValue {
-        if request.action == "list.item.invoke" { return try debugInvokeRow(params: request.params) }
-        throw DebugAPIError.invalidArgument("Unsupported action '\(request.action)' on FilmSmartMatchingViewController")
-    }
+extension FilmSmartMatchingViewController: DebugSettingsListConfigurable {
+    public var debugSettingsSpec: DebugSettingsPageSpec { .init(target: "settings.film", moduleId: "film", route: "settings/film/rules", fallbackTitle: "智能匹配", domain: "film", section: "rules") }
+
 }
 
-extension FilmCatSourcesViewController: DebugPageInspectable, DebugPageActionable {
-    public var debugPageStatus: DebugPageStatus {
-        DebugPageStatus(
-            target: "settings.film",
-            moduleId: "film",
-            route: "settings/film/cats",
-            title: pageTitle ?? "猫源管理",
-            isBusy: busy,
-            isError: snapshot?.runtimeError != nil,
-            errorText: snapshot?.runtimeError,
-            settingsDomain: "film",
-            settingsSection: "cats"
-        )
-    }
+extension FilmCatSourcesViewController: DebugManagementPageConfigurable {
+    public var debugSettingsSpec: DebugSettingsPageSpec { .init(target: "settings.film", moduleId: "film", route: "settings/film/cats", fallbackTitle: "猫源管理", domain: "film", section: "cats") }
+    public var debugIsBusy: Bool { busy }
+    public var debugErrorText: String? { snapshot?.runtimeError }
+
     public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
         let cats = snapshot?.cats ?? []
         let rows = cats.prefix(maxItems).enumerated().map { idx, cat in
@@ -266,7 +232,7 @@ extension FilmCatSourcesViewController: DebugPageInspectable, DebugPageActionabl
             ])
         )
     }
-    public func debugPerformAction(_ request: DebugActionRequest) async throws -> DebugJSONValue {
+    public func debugHandleExtraAction(_ request: DebugActionRequest) async throws -> DebugJSONValue? {
         switch request.action {
         case "setting.action":
             let command = request.params["command"]?.stringValue ?? ""
@@ -305,10 +271,11 @@ extension FilmCatSourcesViewController: DebugPageInspectable, DebugPageActionabl
     }
 }
 
-extension FilmVideoSourcesViewController: DebugPageInspectable, DebugPageActionable {
-    public var debugPageStatus: DebugPageStatus {
-        DebugPageStatus(target: "settings.film", moduleId: "film", route: "settings/film/videos", title: pageTitle ?? "视频源管理", isBusy: busy || detecting, settingsDomain: "film", settingsSection: "videos")
-    }
+extension FilmVideoSourcesViewController: DebugManagementPageConfigurable {
+    public var debugSettingsSpec: DebugSettingsPageSpec { .init(target: "settings.film", moduleId: "film", route: "settings/film/videos", fallbackTitle: "视频源管理", domain: "film", section: "videos") }
+    public var debugIsBusy: Bool { busy || detecting }
+    public var debugErrorText: String? { nil }
+
     public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
         let rows = debugManagementRows(maxItems: maxItems).map { row in
             DebugContentRow(index: row.index, id: row.id, title: row.title, subtitle: row.subtitle,
@@ -317,7 +284,7 @@ extension FilmVideoSourcesViewController: DebugPageInspectable, DebugPageActiona
         }
         return DebugContentSnapshot(target: "settings.film", kind: "settings", loading: busy || detecting, rows: rows, settings: .object(["domain": .string("film"), "section": .string("videos")]))
     }
-    public func debugPerformAction(_ request: DebugActionRequest) async throws -> DebugJSONValue {
+    public func debugHandleExtraAction(_ request: DebugActionRequest) async throws -> DebugJSONValue? {
         if (request.action == "list.item.invoke" && (request.params["action"]?.stringValue == "delete" || request.params["verb"]?.stringValue == "delete")) ||
             (request.action == "setting.action" && request.params["command"]?.stringValue == "video.delete") {
             guard !busy && !detecting else {
@@ -425,48 +392,21 @@ extension PanAccountsViewController: DebugPageInspectable, DebugPageActionable {
     }
 }
 
-extension FilmPanInterceptionViewController: DebugPageInspectable, DebugPageActionable {
-    public var debugPageStatus: DebugPageStatus {
-        DebugPageStatus(target: "settings.film", moduleId: "film", route: "settings/film/pan-routing", title: pageTitle ?? "网盘拦截", settingsDomain: "film", settingsSection: "pan-routing")
-    }
-    public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
-        DebugContentSnapshot(target: "settings.film", kind: "settings", rows: debugContentRows(maxItems: maxItems), settings: .object(["domain": .string("film"), "section": .string("pan-routing")]))
-    }
-    public func debugPerformAction(_ request: DebugActionRequest) async throws -> DebugJSONValue {
-        if request.action == "list.item.invoke" { return try debugInvokeRow(params: request.params) }
-        throw DebugAPIError.invalidArgument("Unsupported action '\(request.action)' on FilmPanInterceptionViewController")
-    }
+extension FilmPanInterceptionViewController: DebugSettingsListConfigurable {
+    public var debugSettingsSpec: DebugSettingsPageSpec { .init(target: "settings.film", moduleId: "film", route: "settings/film/pan-routing", fallbackTitle: "网盘拦截", domain: "film", section: "pan-routing") }
+
 }
 
-extension FilmSmartPlaybackSettingsController: DebugPageInspectable, DebugPageActionable {
-    public var debugPageStatus: DebugPageStatus {
-        DebugPageStatus(target: "settings.film", moduleId: "film", route: "settings/film/preferences", title: pageTitle ?? "智能播放", settingsDomain: "film", settingsSection: "preferences")
-    }
-    public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
-        DebugContentSnapshot(target: "settings.film", kind: "settings", rows: debugContentRows(maxItems: maxItems), settings: .object(["domain": .string("film"), "section": .string("preferences")]))
-    }
-    public func debugPerformAction(_ request: DebugActionRequest) async throws -> DebugJSONValue {
-        if request.action == "list.item.invoke" { return try debugInvokeRow(params: request.params) }
-        throw DebugAPIError.invalidArgument("Unsupported action '\(request.action)' on FilmSmartPlaybackSettingsController")
-    }
+extension FilmSmartPlaybackSettingsController: DebugSettingsListConfigurable {
+    public var debugSettingsSpec: DebugSettingsPageSpec { .init(target: "settings.film", moduleId: "film", route: "settings/film/preferences", fallbackTitle: "智能播放", domain: "film", section: "preferences") }
+
 }
 
-extension FilmPlayerSettingsController: DebugPageInspectable, DebugPageActionable {
-    public var debugPageStatus: DebugPageStatus {
-        DebugPageStatus(target: "settings.film", moduleId: "film", route: "settings/film/player", title: pageTitle ?? "播放器设置", settingsDomain: "film", settingsSection: "player")
-    }
-    public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
-        DebugContentSnapshot(
-            target: "settings.film",
-            kind: "settings",
-            rows: debugContentRows(maxItems: maxItems),
-            settings: .object(["domain": .string("film"), "section": .string("player")])
-        )
-    }
-    public func debugPerformAction(_ request: DebugActionRequest) async throws -> DebugJSONValue {
+extension FilmPlayerSettingsController: DebugSettingsListConfigurable {
+    public var debugSettingsSpec: DebugSettingsPageSpec { .init(target: "settings.film", moduleId: "film", route: "settings/film/player", fallbackTitle: "播放器设置", domain: "film", section: "player") }
+
+    public func debugHandleExtraAction(_ request: DebugActionRequest) async throws -> DebugJSONValue? {
         switch request.action {
-        case "list.item.invoke":
-            return try debugInvokeRow(params: request.params)
         case "setting.set":
             let key = (request.params["key"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let value = (request.params["value"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -482,12 +422,14 @@ extension FilmPlayerSettingsController: DebugPageInspectable, DebugPageActionabl
                 throw DebugAPIError.invalidArgument("Unsupported setting key '\(key)' on FilmPlayerSettingsController")
             }
         default:
-            throw DebugAPIError.invalidArgument("Unsupported action '\(request.action)' on FilmPlayerSettingsController")
+            return nil
         }
     }
 }
 
-extension FilmPlaybackPreferencesController: DebugPageInspectable, DebugPageActionable {
+extension FilmPlaybackPreferencesController: DebugSettingsListConfigurable {
+    public var debugSettingsSpec: DebugSettingsPageSpec { .init(target: "settings.film", moduleId: "film", route: "settings/film/\(debugAreaKey)", fallbackTitle: "偏好设置", domain: "film", section: "\(debugAreaKey)") }
+
     private var debugAreaKey: String {
         switch area {
         case .preferences: return "preferences-detail"
@@ -495,20 +437,6 @@ extension FilmPlaybackPreferencesController: DebugPageInspectable, DebugPageActi
         case .autoPrepare: return "auto-prepare"
         }
     }
-    public var debugPageStatus: DebugPageStatus {
-        DebugPageStatus(target: "settings.film", moduleId: "film", route: "settings/film/\(debugAreaKey)", title: pageTitle ?? "偏好设置", settingsDomain: "film", settingsSection: debugAreaKey)
-    }
-    public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
-        DebugContentSnapshot(
-            target: "settings.film",
-            kind: "settings",
-            rows: debugContentRows(maxItems: maxItems),
-            settings: .object(["domain": .string("film"), "section": .string(debugAreaKey)])
-        )
-    }
-    public func debugPerformAction(_ request: DebugActionRequest) async throws -> DebugJSONValue {
-        if request.action == "list.item.invoke" { return try debugInvokeRow(params: request.params) }
-        throw DebugAPIError.invalidArgument("Unsupported action '\(request.action)' on FilmPlaybackPreferencesController")
-    }
+
 }
 #endif

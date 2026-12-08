@@ -1,3 +1,4 @@
+#if os(iOS)
 import UIKit
 import MeowDebug
 import MeowUI
@@ -7,10 +8,10 @@ import MeowMusicPlatform
 import MeowContracts
 
 @MainActor
-extension MeowfilmDebugNavigator {
+extension MeowfilmDebugHost {
     // MARK: - UI State, Content, Tree, Screenshot
 
-    func uiState() -> DebugJSONValue {
+    func debugUIState() -> DebugJSONValue {
         let activeVC = activeBusinessController()
         let status = statusFor(activeVC)
 
@@ -18,19 +19,13 @@ extension MeowfilmDebugNavigator {
         if let vcs = coordinator?.navigation.viewControllers {
             for vc in vcs {
                 let s = statusFor(unwrapInspectable(vc))
-                navStack.append(.object([
-                    "target": .string(s.target),
-                    "route": .string(s.route),
-                    "title": .string(s.title)
+                navStack.append(.object([ "target": .string(s.target), "route": .string(s.route), "title": .string(s.title)
                 ]))
             }
         }
         for modal in presentedModalChain() where !isDialogController(modal) {
             let s = statusFor(unwrapInspectable(modal))
-            navStack.append(.object([
-                "target": .string(s.target),
-                "route": .string(s.route),
-                "title": .string(s.title)
+            navStack.append(.object([ "target": .string(s.target), "route": .string(s.route), "title": .string(s.title)
             ]))
         }
 
@@ -53,24 +48,17 @@ extension MeowfilmDebugNavigator {
         var notices: [DebugJSONValue] = []
         if let music = assembly?.music {
             if let err = music.playback.lastError {
-                notices.append(.object([
-                    "id": .string("music.error"),
-                    "level": .string("error"),
-                    "message": .string(err)
+                notices.append(.object([ "id": .string("music.error"), "level": .string("error"), "message": .string(err)
                 ]))
             }
         }
         if assembly?.startupFailed == true {
-            notices.append(.object([
-                "id": .string("app.startupFailed"),
-                "level": .string("error"),
+            notices.append(.object([ "id": .string("app.startupFailed"), "level": .string("error"),
                 "message": .string("本地数据不可用")
             ]))
         }
         if let shutdownErr = assembly?.shutdownError {
-            notices.append(.object([
-                "id": .string("app.shutdownError"),
-                "level": .string("error"),
+            notices.append(.object([ "id": .string("app.shutdownError"), "level": .string("error"),
                 "message": .string(shutdownErr)
             ]))
         }
@@ -78,9 +66,7 @@ extension MeowfilmDebugNavigator {
             let filmErr = filmModel.actionError ?? filmModel.observationError
                 ?? filmModel.mediaStopError ?? filmModel.sessionReleaseError
             if let filmErr {
-                notices.append(.object([
-                    "id": .string("film.error.\(filmErr.code)"),
-                    "level": .string("error"),
+                notices.append(.object([ "id": .string("film.error.\(filmErr.code)"), "level": .string("error"),
                     "message": .string(filmErr.localizedDescription)
                 ]))
             }
@@ -88,51 +74,33 @@ extension MeowfilmDebugNavigator {
 
         let bounds = window?.bounds ?? .zero
         let scale = window?.windowScene?.screen.scale ?? window?.traitCollection.displayScale ?? 3
-        let windowJSON: DebugJSONValue = .object([
-            "visible": .bool(window != nil && window?.isHidden == false),
-            "active": .bool(UIApplication.shared.applicationState == .active),
-            "width": .number(Double(bounds.width)),
-            "height": .number(Double(bounds.height)),
-            "scale": .number(Double(scale)),
+        let windowJSON: DebugJSONValue = .object([ "visible": .bool(window != nil && window?.isHidden == false),
+            "active": .bool(UIApplication.shared.applicationState == .active), "width": .number(Double(bounds.width)),
+            "height": .number(Double(bounds.height)), "scale": .number(Double(scale)),
             "sidebarVisible": .bool(coordinator?.root.isSidebarVisible ?? false)
         ])
 
-        return .object([
-            "target": .string(status.target),
-            "moduleId": .string(status.moduleId),
-            "route": .string(status.route),
-            "title": .string(status.title),
-            "settingsOpen": .bool(settingsOpen),
-            "settingsDomain": .optional(status.settingsDomain),
-            "settingsSection": .optional(status.settingsSection),
-            "navigationStack": .array(navStack),
-            "canGoBack": .bool(canGoBack),
-            "canGoForward": .bool(false),
-            "isBusy": .bool(status.isBusy),
-            "statusText": .optional(status.statusText),
-            "isError": .bool(status.isError),
-            "errorText": .optional(status.errorText),
-            "activeDialog": activeDialogJSON,
-            "notices": .array(notices),
+        return .object([ "target": .string(status.target), "moduleId": .string(status.moduleId),
+            "route": .string(status.route), "title": .string(status.title), "settingsOpen": .bool(settingsOpen),
+            "settingsDomain": .optional(status.settingsDomain), "settingsSection": .optional(status.settingsSection),
+            "navigationStack": .array(navStack), "canGoBack": .bool(canGoBack), "canGoForward": .bool(false),
+            "isBusy": .bool(status.isBusy), "statusText": .optional(status.statusText), "isError": .bool(status.isError),
+            "errorText": .optional(status.errorText), "activeDialog": activeDialogJSON, "notices": .array(notices),
             "window": windowJSON
         ])
     }
 
-    func uiContent(maxItems: Int, includeRaw: Bool) -> DebugJSONValue {
+    func debugUIContent(maxItems: Int, includeRaw: Bool) -> DebugJSONValue {
         let activeVC = activeBusinessController()
         if let inspectable = activeVC as? any DebugPageInspectable {
             return inspectable.debugContent(maxItems: maxItems, includeRaw: includeRaw).toJSON()
         }
         let status = statusFor(activeVC)
-        return DebugContentSnapshot(
-            target: status.target,
-            kind: "empty",
-            loading: status.isBusy,
-            error: status.errorText
+        return DebugContentSnapshot( target: status.target, kind: "empty", loading: status.isBusy, error: status.errorText
         ).toJSON()
     }
 
-    func uiImages() -> DebugJSONValue {
+    func debugUIImages() -> DebugJSONValue {
         var images: [DebugJSONValue] = []
         if let root = window { collectUIImages(root, into: &images) }
         let byState = Dictionary(grouping: images, by: { $0["state"]?.stringValue ?? "idle" }).mapValues { $0.count }
@@ -166,7 +134,7 @@ extension MeowfilmDebugNavigator {
         for child in view.subviews { collectUIImages(child, into: &result) }
     }
 
-    func uiTree(maxDepth: Int, visibleOnly: Bool) -> DebugJSONValue {
+    func debugUITree(maxDepth: Int, visibleOnly: Bool) -> DebugJSONValue {
         guard let window else {
             return .object(["error": .string("window not attached"), "children": .array([])])
         }
@@ -178,7 +146,7 @@ extension MeowfilmDebugNavigator {
         return serializeView(window, depth: 0, maxDepth: clampedDepth, visibleOnly: visibleOnly, window: window, vcMap: vcMap)
     }
 
-    func uiScreenshot(save: Bool) throws -> DebugBinaryResponse {
+    func debugUIScreenshot(save: Bool) throws -> DebugBinaryResponse {
         guard let window else {
             throw DebugAPIError.invalidState("UIWindow is not ready for screenshot")
         }
@@ -203,11 +171,8 @@ extension MeowfilmDebugNavigator {
             let saved = try runtime.session.saveScreenshotPNG(png)
             headers["X-Meow-Screenshot-Path"] = saved.relativePath
             DebugRuntime.log(.uiAction, sub: "screenshot", event: "saved", data: .object([
-                "path": .string(saved.relativePath),
-                "relativePath": .string(saved.relativePath),
-                "bytes": .int(png.count),
-                "width": .int(Int(bounds.width * format.scale)),
-                "height": .int(Int(bounds.height * format.scale))
+                "path": .string(saved.relativePath), "relativePath": .string(saved.relativePath), "bytes": .int(png.count),
+                "width": .int(Int(bounds.width * format.scale)), "height": .int(Int(bounds.height * format.scale))
             ]))
         }
         return DebugBinaryResponse(data: png, contentType: "image/png", headers: headers)
@@ -215,7 +180,7 @@ extension MeowfilmDebugNavigator {
 
     // MARK: - Condition Waiting (ui/wait)
 
-    func uiWait(_ body: [String: DebugJSONValue]) async throws -> DebugJSONValue {
+    func debugUIWait(_ body: [String: DebugJSONValue]) async throws -> DebugJSONValue {
         guard let condition = body["condition"]?.stringValue else {
             throw DebugAPIError.invalidArgument("Missing required string field 'condition'")
         }
@@ -253,10 +218,7 @@ extension MeowfilmDebugNavigator {
         return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<DebugJSONValue, Error>) in
             MainActor.assumeIsolated {
                 let box = UIWaitBox(
-                    navigator: self,
-                    condition: condition,
-                    params: params,
-                    continuation: continuation
+                    navigator: self, condition: condition, params: params, continuation: continuation
                 )
                 box.lifecycleToken = PageViewController.addLifecycleObserver { _ in
                     box.evaluateNow()
@@ -266,9 +228,8 @@ extension MeowfilmDebugNavigator {
                         box.evaluateNow()
                     }
                 }
-                box.timeoutTask = Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(timeoutMs))
-                    box.handleTimeout(timeoutMs: timeoutMs)
+                box.timeoutTimer = Timer.scheduledTimer(withTimeInterval: Double(timeoutMs) / 1000, repeats: false) { _ in
+                    MainActor.assumeIsolated { box.handleTimeout(timeoutMs: timeoutMs) }
                 }
                 box.evaluateNow()
             }
@@ -278,7 +239,7 @@ extension MeowfilmDebugNavigator {
     fileprivate func evaluateWaitCondition(condition: String, params: [String: DebugJSONValue]) -> DebugJSONValue? {
         switch condition {
         case "images_settled":
-            let snapshot = uiImages()
+            let snapshot = debugUIImages()
             let list = snapshot["items"]?.arrayValue ?? []
             let minLoaded = params["minLoaded"]?.intValue ?? 0
             let allowFailed = params["allowFailed"]?.boolValue ?? true
@@ -288,7 +249,7 @@ extension MeowfilmDebugNavigator {
             guard loaded >= minLoaded, !pending, allowFailed || !failed else { return nil }
             return .object(["matched": .bool(true), "condition": .string(condition), "images": snapshot])
         case "idle":
-            let state = uiState()
+            let state = debugUIState()
             let busy = state["isBusy"]?.boolValue ?? true
             let transitioning = coordinator?.navigation.transitionCoordinator != nil
             if !busy && !transitioning {
@@ -297,7 +258,7 @@ extension MeowfilmDebugNavigator {
             return nil
 
         case "route":
-            let state = uiState()
+            let state = debugUIState()
             let wantTarget = params["target"]?.stringValue
             let wantRoute = params["route"]?.stringValue
             let curTarget = state["target"]?.stringValue
@@ -311,7 +272,7 @@ extension MeowfilmDebugNavigator {
             return nil
 
         case "section_count":
-            let content = uiContent(maxItems: 200, includeRaw: false)
+            let content = debugUIContent(maxItems: 200, includeRaw: false)
             let sections = content["sections"]?.arrayValue ?? []
             let minSections = params["minSections"]?.intValue ?? 1
             guard sections.count >= minSections else { return nil }
@@ -324,7 +285,7 @@ extension MeowfilmDebugNavigator {
             return .object(["matched": .bool(true), "condition": .string("section_count"), "sectionCount": .int(sections.count)])
 
         case "row_count":
-            let content = uiContent(maxItems: 500, includeRaw: false)
+            let content = debugUIContent(maxItems: 500, includeRaw: false)
             let rows = content["rows"]?.arrayValue ?? []
             let minRows = params["minRows"]?.intValue ?? 1
             guard rows.count >= minRows else { return nil }
@@ -333,7 +294,7 @@ extension MeowfilmDebugNavigator {
         case "playback_state":
             let domain = params["domain"]?.stringValue ?? "music"
             let wantState = params["state"]?.stringValue ?? "playing"
-            let pb = playbackState()
+            let pb = debugPlaybackState()
             let actual = pb[domain]?["state"]?.stringValue
             guard actual == wantState else { return nil }
             return .object(["matched": .bool(true), "condition": .string("playback_state"), "playback": pb])
@@ -345,7 +306,7 @@ extension MeowfilmDebugNavigator {
                 ? (dialog != nil && dialog?.isBeingPresented == false && dialog?.isBeingDismissed == false)
                 : (dialog == nil)
             guard settled else { return nil }
-            return .object(["matched": .bool(true), "condition": .string("dialog"), "state": uiState()])
+            return .object(["matched": .bool(true), "condition": .string("dialog"), "state": debugUIState()])
 
         default:
             return nil
@@ -367,9 +328,7 @@ extension MeowfilmDebugNavigator {
         let match = await DebugLogEventWaiter.waitForEvent(
             logger: runtime.logger,
             logsDirectory: runtime.session.sessionDir.appendingPathComponent("logs", isDirectory: true),
-            categories: cat == "all" ? nil : Set([cat]),
-            sinceSeq: sinceSeq,
-            timeoutMs: timeoutMs
+            categories: cat == "all" ? nil : Set([cat]), sinceSeq: sinceSeq, timeoutMs: timeoutMs
         ) { value in
             if let wantSub, value["sub"]?.stringValue != wantSub { return false }
             if let wantEvent, value["event"]?.stringValue != wantEvent { return false }
@@ -390,10 +349,7 @@ extension MeowfilmDebugNavigator {
             let buttons: [DebugJSONValue]
             if let registered, !registered.isEmpty {
                 buttons = registered.map { act in
-                    .object([
-                        "index": .int(act.index),
-                        "label": .string(act.label),
-                        "kind": .string(act.kind)
+                    .object([ "index": .int(act.index), "label": .string(act.label), "kind": .string(act.kind)
                     ])
                 }
             } else {
@@ -404,35 +360,23 @@ extension MeowfilmDebugNavigator {
                     case .destructive: kind = "destructive"
                     default: kind = "default"
                     }
-                    return .object([
-                        "index": .int(idx),
-                        "label": .string(act.title ?? ""),
-                        "kind": .string(kind)
+                    return .object([ "index": .int(idx), "label": .string(act.title ?? ""), "kind": .string(kind)
                     ])
                 }
             }
-            return .object([
-                "type": .string("UIAlertController"),
-                "title": .optional(alert.title),
-                "message": .optional(alert.message),
-                "buttons": .array(buttons)
+            return .object([ "type": .string("UIAlertController"), "title": .optional(alert.title),
+                "message": .optional(alert.message), "buttons": .array(buttons)
             ])
         }
         if let controllable = dialog as? any DebugDialogControllable {
             let snapshot = controllable.debugDialogSnapshot()
             let buttons = snapshot.actions.map { act -> DebugJSONValue in
-                .object([
-                    "index": .int(act.index),
-                    "label": .string(act.label),
-                    "kind": .string(act.kind),
+                .object([ "index": .int(act.index), "label": .string(act.label), "kind": .string(act.kind),
                     "enabled": .bool(act.enabled)
                 ])
             }
-            return .object([
-                "type": .string(snapshot.typeName),
-                "title": .string(snapshot.title),
-                "message": .optional(snapshot.message),
-                "errorText": .optional(snapshot.errorText),
+            return .object([ "type": .string(snapshot.typeName), "title": .string(snapshot.title),
+                "message": .optional(snapshot.message), "errorText": .optional(snapshot.errorText),
                 "buttons": .array(buttons)
             ])
         }
@@ -452,11 +396,7 @@ extension MeowfilmDebugNavigator {
     }
 
     private func serializeView(
-        _ view: UIView,
-        depth: Int,
-        maxDepth: Int,
-        visibleOnly: Bool,
-        window: UIWindow,
+        _ view: UIView, depth: Int, maxDepth: Int, visibleOnly: Bool, window: UIWindow,
         vcMap: [ObjectIdentifier: UIViewController]
     ) -> DebugJSONValue {
         let frame = view.convert(view.bounds, to: window)
@@ -486,40 +426,31 @@ extension MeowfilmDebugNavigator {
         }
 
         let ownerName = vcMap[ObjectIdentifier(view)].map { String(describing: type(of: $0)) }
-        return .object([
-            "type": .string(String(describing: type(of: view))),
-            "controller": .optional(ownerName),
-            "name": .optional(view.accessibilityLabel),
-            "automationId": .optional(view.accessibilityIdentifier),
-            "visible": .bool(visible),
-            "enabled": .bool(enabled),
-            "bounds": .object([
+        return .object([ "type": .string(String(describing: type(of: view))), "controller": .optional(ownerName),
+            "name": .optional(view.accessibilityLabel), "automationId": .optional(view.accessibilityIdentifier),
+            "visible": .bool(visible), "enabled": .bool(enabled), "bounds": .object([
                 "x": .number((Double(frame.origin.x) * 10).rounded() / 10),
                 "y": .number((Double(frame.origin.y) * 10).rounded() / 10),
                 "w": .number((Double(frame.size.width) * 10).rounded() / 10),
                 "h": .number((Double(frame.size.height) * 10).rounded() / 10)
-            ]),
-            "text": .optional(text),
-            "children": .array(children)
+            ]), "text": .optional(text), "children": .array(children)
         ])
     }
 }
 
 @MainActor
 private final class UIWaitBox {
-    weak var navigator: MeowfilmDebugNavigator?
+    weak var navigator: MeowfilmDebugHost?
     let condition: String
     let params: [String: DebugJSONValue]
     let continuation: CheckedContinuation<DebugJSONValue, Error>
     var resumed = false
     var lifecycleToken: UUID?
     var loggerToken: UUID?
-    var timeoutTask: Task<Void, Never>?
+    var timeoutTimer: Timer?
 
     init(
-        navigator: MeowfilmDebugNavigator,
-        condition: String,
-        params: [String: DebugJSONValue],
+        navigator: MeowfilmDebugHost, condition: String, params: [String: DebugJSONValue],
         continuation: CheckedContinuation<DebugJSONValue, Error>
     ) {
         self.navigator = navigator
@@ -539,8 +470,8 @@ private final class UIWaitBox {
             DebugRuntime.current?.logger.unsubscribe(token)
             loggerToken = nil
         }
-        timeoutTask?.cancel()
-        timeoutTask = nil
+        timeoutTimer?.invalidate()
+        timeoutTimer = nil
         continuation.resume(with: result)
     }
 
@@ -558,15 +489,14 @@ private final class UIWaitBox {
             return
         }
         var details: [String: DebugJSONValue] = [
-            "condition": .string(condition),
-            "state": navigator?.uiState() ?? .null
+            "condition": .string(condition), "state": navigator?.debugUIState() ?? .null
         ]
         if condition == "playback_state", let navigator {
-            details["playback"] = navigator.playbackState()
+            details["playback"] = navigator.debugPlaybackState()
         }
         finish(.failure(DebugAPIError.timeout(
-            "ui/wait timed out after \(timeoutMs)ms waiting for '\(condition)'",
-            details: .object(details)
+            "ui/wait timed out after \(timeoutMs)ms waiting for '\(condition)'", details: .object(details)
         )))
     }
 }
+#endif

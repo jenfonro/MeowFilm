@@ -1,3 +1,4 @@
+using MeowFilm.Desktop;
 using System.Text.Json;
 using MeowFilm.Core.Debug;
 
@@ -48,79 +49,32 @@ internal sealed class HistoryDebugAdapter(HistoryPage page) : IDebugModuleAdapte
         return true;
     }
 
-    public Task<bool> TryOpenDebugSettingsSectionAsync(string section, CancellationToken cancellationToken) =>
-        Task.FromResult(false);
 
     public Task<object?> BuildDebugContentAsync(bool settingsOpen, int maxItems, bool includeRaw, CancellationToken cancellationToken)
     {
         var controller = page.ActiveController;
-        var tabs = page.Tabs.Select((t, idx) => new
-        {
-            group = "domain",
-            index = idx,
-            id = t.Id,
-            title = t.Label,
-            selected = t.Selected,
-            enabled = true
-        }).ToArray();
+        var tabs = DesktopDebugTabs.FromDefinitions(page.Tabs.Select(tab => (tab.Id, tab.Label)).ToArray(), page.SelectedTab, "domain");
 
         string domainKind = controller.Domain;
-        object[] sections;
-        if (controller.IsData)
-        {
-            var active = controller.ActiveData;
-            sections =
-            [
-                new
-                {
-                    index = 0,
-                    id = active.Key,
-                    title = active.Title,
-                    kind = domainKind,
-                    layout = "grid",
-                    hasMore = active.ShowPageAction,
-                    itemCount = active.Items.Count,
-                    items = active.Items.Take(maxItems).Select((card, ci) => ProjectCard(card, ci, domainKind)).ToArray()
-                }
-            ];
-        }
-        else
-        {
-            sections = controller.Sections.Select((sec, si) => (object)new
-            {
-                index = si,
-                id = sec.Key,
-                title = sec.Title,
-                kind = domainKind,
-                layout = "rail",
-                hasMore = true,
-                itemCount = sec.Items.Count,
-                items = sec.Items.Take(maxItems).Select((card, ci) => ProjectCard(card, ci, domainKind)).ToArray()
-            }).ToArray();
-        }
+        var active = controller.ActiveData;
+        object[] sections = controller.IsData
+            ? [new DebugSection(0, active.Key, active.Title, domainKind, "grid", active.ShowPageAction,
+                active.Items.Count, active.Items.Take(maxItems).Select((card, index) => ProjectCard(card, index, domainKind)).ToArray())]
+            : controller.Sections.Select((section, index) => (object)new DebugSection(index, section.Key, section.Title,
+                domainKind, "rail", true, section.Items.Count,
+                section.Items.Take(maxItems).Select((card, itemIndex) => ProjectCard(card, itemIndex, domainKind)).ToArray())).ToArray();
 
         var sectionError = controller.IsData
             ? (controller.ActiveData.State == CatalogSectionState.Failed ? controller.ActiveData.StatusText : "")
             : controller.Sections.FirstOrDefault(s => s.State == CatalogSectionState.Failed)?.StatusText ?? "";
 
-        return Task.FromResult<object?>(new
-        {
-            target = "history",
-            kind = "sections",
-            selectedTab = page.SelectedTab,
-            viewMode = controller.IsData ? "grid" : "home",
-            loading = controller.IsLoading,
-            error = sectionError.Length > 0 ? sectionError : null,
-            tabs,
-            filters = Array.Empty<object>(),
-            sections,
-            rows = Array.Empty<object>(),
-            hasMore = controller.IsData && controller.ActiveData.ShowPageAction,
-            detail = (object?)null,
-            player = (object?)null,
-            reader = (object?)null,
-            settings = (object?)null
-        });
+        return Task.FromResult<object?>(new DebugContent(Target: "history",
+                Kind: "sections",
+                Loading: controller.IsLoading,
+                Error: sectionError.Length > 0 ? sectionError : null,
+                Tabs: tabs,
+                Sections: sections,
+                HasMore: controller.IsData && controller.ActiveData.ShowPageAction).WithExtra(new { selectedTab = page.SelectedTab, viewMode = controller.IsData ? "grid" : "home" }));
     }
 
     private static object ProjectCard(ICatalogCardDisplay card, int index, string kind) => new
@@ -147,21 +101,8 @@ internal sealed class HistoryDebugAdapter(HistoryPage page) : IDebugModuleAdapte
 
             case "tab.select":
             {
-                var id = DebugParams.GetString(parameters, "id");
-                var idx = DebugParams.GetInt(parameters, "index");
-                string? targetId = idx switch
-                {
-                    0 => "film",
-                    1 => "novel",
-                    not null => throw DebugApiException.InvalidArgument($"History tab index {idx} out of range (0..1)."),
-                    null => id
-                };
-                if (string.IsNullOrWhiteSpace(targetId))
-                    throw DebugApiException.InvalidArgument("Provide 'id' or 'index' for tab.select.");
-                var matched = page.Tabs.FirstOrDefault(t =>
-                    string.Equals(t.Id, targetId, StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(t.Label, targetId, StringComparison.OrdinalIgnoreCase))
-                    ?? throw DebugApiException.NotFound($"History tab not found: '{targetId}'.");
+                var matched = DebugLookup.ResolveTab(page.Tabs.ToArray(), parameters, "History tab", (tab, id) =>
+                    string.Equals(tab.Id, id, StringComparison.OrdinalIgnoreCase) || string.Equals(tab.Label, id, StringComparison.OrdinalIgnoreCase));
                 await page.SelectTabAsync(matched.Id, cancellationToken);
                 return new { group = "domain", selected = matched.Id };
             }
@@ -233,54 +174,12 @@ internal sealed class HistoryDebugAdapter(HistoryPage page) : IDebugModuleAdapte
         }
     }
 
-    private static HistoryHomeSection ResolveSection(HistoryDomainController controller, JsonElement? parameters)
+    private static HistoryHomeSection ResolveSection(HistoryDomainController controller, JsonElement? parameters) =>
+        DebugLookup.ResolveSection(controller.Sections.ToArray(), parameters, "History section", (section, id) =>
+            string.Equals(section.Key, id, StringComparison.OrdinalIgnoreCase) || string.Equals(section.Title, id, StringComparison.OrdinalIgnoreCase));
+    private static ICatalogCardDisplay ResolveCard(IReadOnlyList<ICatalogCardDisplay> items, JsonElement? parameters, string indexKey, string idKey)
     {
-        if (DebugParams.GetInt(parameters, "sectionIndex") is { } si)
-        {
-            if (si < 0 || si >= controller.Sections.Count)
-                throw DebugApiException.InvalidArgument($"sectionIndex {si} out of range (0..{controller.Sections.Count - 1}).");
-            return controller.Sections[si];
-        }
-        if (DebugParams.GetString(parameters, "sectionId") is { Length: > 0 } sid)
-        {
-            return controller.Sections.FirstOrDefault(s =>
-                string.Equals(s.Key, sid, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(s.Title, sid, StringComparison.OrdinalIgnoreCase))
-                ?? throw DebugApiException.NotFound($"History section '{sid}' not found.");
-        }
-        return controller.Sections[0];
+        if (items.Count == 0) throw DebugApiException.InvalidState("Target history section has no items.");
+        return DesktopDebugCatalog.ResolveCard(items, parameters, "History item", card => card.Id, card => card.Title, indexKey == "itemIndex");
     }
-
-    private static ICatalogCardDisplay ResolveCard(
-        IReadOnlyList<ICatalogCardDisplay> items,
-        JsonElement? parameters,
-        string indexKey,
-        string idKey)
-    {
-        if (items.Count == 0)
-            throw DebugApiException.InvalidState("Target history section has no items.");
-        if (DebugParams.GetInt(parameters, indexKey) is { } idx)
-        {
-            if (idx < 0 || idx >= items.Count)
-                throw DebugApiException.InvalidArgument($"{indexKey} {idx} out of range (0..{items.Count - 1}).");
-            return items[idx];
-        }
-        if (DebugParams.GetString(parameters, idKey) is { Length: > 0 } id)
-        {
-            return items.FirstOrDefault(c =>
-                string.Equals(c.Id, id, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(c.Title, id, StringComparison.OrdinalIgnoreCase))
-                ?? throw DebugApiException.NotFound($"History item '{id}' not found.");
-        }
-        return items[0];
-    }
-
-    public Task<object?> GetDebugPlaybackStateAsync(CancellationToken cancellationToken) =>
-        Task.FromResult<object?>(null);
-
-    public Task<object?> TryDebugPlaybackCommandAsync(string command, JsonElement? parameters, CancellationToken cancellationToken) =>
-        Task.FromResult<object?>(null);
-
-    public Task<object?> TryDebugNovelCommandAsync(string command, JsonElement? parameters, CancellationToken cancellationToken) =>
-        Task.FromResult<object?>(null);
 }

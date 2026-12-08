@@ -580,16 +580,7 @@ internal sealed class NovelDiscoveryController(NovelCapability owner) : ICatalog
     internal void PublishBrowseProperties()
     {
         PropertyChanged?.Invoke(this, new(null));
-        owner.RaisePropertyChanged(nameof(IsHome));
-        owner.RaisePropertyChanged(nameof(IsData));
-        owner.RaisePropertyChanged(nameof(ICatalogBrowseController.BrowseSections));
-        owner.RaisePropertyChanged(nameof(HasSections));
-        owner.RaisePropertyChanged(nameof(ShowHomeLoading));
-        owner.RaisePropertyChanged(nameof(ShowHomeStatus));
-        owner.RaisePropertyChanged(nameof(HomeStatusText));
-        owner.RaisePropertyChanged(nameof(CanRetryHome));
-        owner.RaisePropertyChanged(nameof(CanImportHome));
-        owner.RaisePropertyChanged(nameof(ICatalogBrowseController.BrowseActiveData));
+        owner.RaisePropertyChanged(nameof(NovelCapability.Discovery));
     }
 
     private static string DiscoveryErrorText(Exception error, string fallback) =>

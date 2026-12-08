@@ -2,41 +2,55 @@
 import UIKit
 import MeowUI
 
-/// Virtualized horizontal cast rail backed by `MeowUI.IndexedDiffableProjection`.
+/// Shared virtualized rail: stable identity projection, horizontal layout, theme and artwork lifecycle.
 @MainActor
-final class FilmCastRailView: UIView, UICollectionViewDelegateFlowLayout, PageThemeable {
-    private struct ProjectedMember: Equatable {
-        let id: String
-        let member: FilmCastMember
+class FilmHorizontalRailView<Item, Cell: UICollectionViewCell>: UIView, UICollectionViewDelegate, PageThemeable {
+    let images: ArtworkImages
+    var theme: PageTheme
+    var itemSize: CGSize {
+        didSet { if itemSize != oldValue { collectionView.collectionViewLayout.invalidateLayout() } }
     }
-
-    private let images: ArtworkImages
-    private let layout = UICollectionViewFlowLayout()
+    var onSelect: ((Item) -> Void)?
     private let collectionView: UICollectionView
     private let emptyLabel = UILabel()
-    private var projection = IndexedDiffableProjection<Int, String, ProjectedMember>()
+    private var projection = IndexedDiffableProjection<Int, String, Item>()
     private var dataSource: UICollectionViewDiffableDataSource<Int, String>!
-    private var theme: PageTheme
     private var heightConstraint: NSLayoutConstraint!
+    private let configure: (Cell, Item, ArtworkImages, PageTheme) -> Void
+    private let applyCellTheme: (Cell, PageTheme) -> Void
+    private let resume: (Cell) -> Void
 
-    init(images: ArtworkImages, theme: PageTheme) {
+    init(images: ArtworkImages, theme: PageTheme, size: CGSize, emptyText: String, reuseIdentifier: String,
+         configure: @escaping (Cell, Item, ArtworkImages, PageTheme) -> Void,
+         applyTheme: @escaping (Cell, PageTheme) -> Void, resume: @escaping (Cell) -> Void) {
         self.images = images
         self.theme = theme
-        layout.scrollDirection = .horizontal
-        layout.minimumLineSpacing = 12
-        layout.sectionInset = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
-        collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
+        itemSize = size
+        self.configure = configure
+        applyCellTheme = applyTheme
+        self.resume = resume
+        collectionView = UICollectionView(frame: .zero, collectionViewLayout: UICollectionViewFlowLayout())
         super.init(frame: .zero)
-
+        let configuration = UICollectionViewCompositionalLayoutConfiguration()
+        configuration.scrollDirection = .horizontal
+        collectionView.collectionViewLayout = UICollectionViewCompositionalLayout(sectionProvider: { [weak self] _, _ in
+            guard let self else { return nil }
+            let size = NSCollectionLayoutSize(widthDimension: .absolute(self.itemSize.width), heightDimension: .absolute(self.itemSize.height))
+            let item = NSCollectionLayoutItem(layoutSize: .init(widthDimension: .fractionalWidth(1), heightDimension: .fractionalHeight(1)))
+            let section = NSCollectionLayoutSection(group: .vertical(layoutSize: size, subitems: [item]))
+            section.interGroupSpacing = 12
+            section.contentInsets = .init(top: 0, leading: 16, bottom: 0, trailing: 16)
+            return section
+        }, configuration: configuration)
         collectionView.backgroundColor = .clear
         collectionView.showsHorizontalScrollIndicator = false
+        collectionView.delaysContentTouches = false
         collectionView.delegate = self
-        collectionView.register(FilmCastCell.self, forCellWithReuseIdentifier: FilmCastCell.reuseIdentifier)
+        collectionView.register(Cell.self, forCellWithReuseIdentifier: reuseIdentifier)
         collectionView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(collectionView)
         collectionView.pinEdges(to: self)
-
-        emptyLabel.text = "暂无演职人员"
+        emptyLabel.text = emptyText
         emptyLabel.font = .systemFont(ofSize: 14)
         emptyLabel.translatesAutoresizingMaskIntoConstraints = false
         addSubview(emptyLabel)
@@ -44,15 +58,11 @@ final class FilmCastRailView: UIView, UICollectionViewDelegateFlowLayout, PageTh
             emptyLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
             emptyLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
-
-        heightConstraint = heightAnchor.constraint(equalToConstant: 180)
+        heightConstraint = heightAnchor.constraint(equalToConstant: size.height + 4)
         heightConstraint.isActive = true
-
         dataSource = UICollectionViewDiffableDataSource<Int, String>(collectionView: collectionView) { [weak self] cv, indexPath, id in
-            let cell = cv.dequeueReusableCell(withReuseIdentifier: FilmCastCell.reuseIdentifier, for: indexPath) as! FilmCastCell
-            if let self, let entry = self.projection[id] {
-                cell.configure(member: entry.member, images: self.images, theme: self.theme)
-            }
+            let cell = cv.dequeueReusableCell(withReuseIdentifier: reuseIdentifier, for: indexPath) as! Cell
+            if let self, let item = self.projection[id] { self.configure(cell, item, self.images, self.theme) }
             return cell
         }
     }
@@ -60,47 +70,74 @@ final class FilmCastRailView: UIView, UICollectionViewDelegateFlowLayout, PageTh
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func apply(members: [FilmCastMember], theme: PageTheme) {
+    func apply(items: [Item], theme: PageTheme, id: (Item) -> String, isChanged: (Item, Item) -> Bool) {
         self.theme = theme
-        emptyLabel.isHidden = !members.isEmpty
+        emptyLabel.isHidden = !items.isEmpty
         emptyLabel.textColor = UIColor(theme.muted)
-        collectionView.isHidden = members.isEmpty
-        heightConstraint.constant = members.isEmpty ? 36 : 180
-
-        let projected = members.enumerated().map { index, member in
-            ProjectedMember(id: "\(index):\(member.name):\(member.role)", member: member)
-        }
-        let update = projection.update(section: 0, items: projected, id: { $0.id })
+        collectionView.isHidden = items.isEmpty
+        let update = projection.update(section: 0, items: items, id: id, isChanged: isChanged)
         dataSource.applyIfNeeded(update, animatingDifferences: false)
+        updateHeight()
     }
 
+    func updateHeight() { heightConstraint.constant = projection.itemIDs.isEmpty ? 36 : itemSize.height + 4 }
     func applyTheme(_ theme: PageTheme) {
         self.theme = theme
         emptyLabel.textColor = UIColor(theme.muted)
-        for cell in collectionView.visibleCells {
-            (cell as? FilmCastCell)?.applyTheme(theme)
-        }
+        for case let cell as Cell in collectionView.visibleCells { applyCellTheme(cell, theme) }
     }
-
     func resumeVisibleArtworks() {
-        for cell in collectionView.visibleCells {
-            (cell as? FilmCastCell)?.resumePendingLoad()
-        }
+        for case let cell as Cell in collectionView.visibleCells { resume(cell) }
     }
-
-    func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell,
-                        forItemAt indexPath: IndexPath) {
-        (cell as? FilmCastCell)?.resumePendingLoad()
+    func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+        if let cell = cell as? Cell { resume(cell) }
     }
+    func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+        guard let id = dataSource.itemIdentifier(for: indexPath), let item = projection[id] else { return }
+        onSelect?(item)
+    }
+}
 
-    func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout,
-                        sizeForItemAt indexPath: IndexPath) -> CGSize {
-        CGSize(width: 86, height: 176)
+struct FilmCastRailMember: Equatable {
+    let id: String
+    let member: FilmCastMember
+}
+
+@MainActor
+final class FilmCastRailView: FilmHorizontalRailView<FilmCastRailMember, FilmCastCell> {
+    init(images: ArtworkImages, theme: PageTheme) {
+        super.init(images: images, theme: theme, size: CGSize(width: 86, height: 176), emptyText: "暂无演职人员", reuseIdentifier: FilmCastCell.reuseIdentifier,
+                   configure: { $0.configure(member: $1.member, images: $2, theme: $3) }, applyTheme: { $0.applyTheme($1) }, resume: { $0.resumePendingLoad() })
+    }
+    func apply(members: [FilmCastMember], theme: PageTheme) {
+        // Cast order is part of identity because a person can have several roles in one work.
+        let indexed = members.enumerated().map { FilmCastRailMember(id: "\($0.offset):\($0.element.name):\($0.element.role)", member: $0.element) }
+        super.apply(items: indexed, theme: theme, id: { $0.id }, isChanged: { $0 != $1 })
     }
 }
 
 @MainActor
-private final class FilmCastCell: UICollectionViewCell {
+final class FilmRelatedRailView: FilmHorizontalRailView<FilmItem, PosterCatalogCell> {
+    init(images: ArtworkImages, theme: PageTheme) {
+        super.init(images: images, theme: theme, size: CGSize(width: 88, height: 174), emptyText: "暂无相似作品", reuseIdentifier: PosterCatalogCell.reuseIdentifier,
+                   configure: { cell, item, images, theme in
+                       cell.configure(card: PosterCatalogCard(id: "\(item.sourceID):\(item.id)", title: item.title,
+                           accessibilityIdentifier: "film.similar.\(item.sourceID).\(item.id)", artwork: .url(item.posterURL, images: images)), theme: theme)
+                   }, applyTheme: { $0.applyTheme($1) }, resume: { $0.resumePendingLoad() })
+    }
+    func apply(items: [FilmItem], viewportWidth: CGFloat, theme: PageTheme) {
+        updateViewportWidth(viewportWidth)
+        super.apply(items: items, theme: theme, id: { "\($0.sourceID):\($0.id)" }, isChanged: { $0 != $1 })
+    }
+    func updateViewportWidth(_ width: CGFloat) {
+        let width = PosterCatalogMetrics(viewportWidth: max(240, width)).width
+        itemSize = CGSize(width: width, height: ceil(width * 1.5) + 42)
+        updateHeight()
+    }
+}
+
+@MainActor
+final class FilmCastCell: UICollectionViewCell {
     static let reuseIdentifier = "film.detail.cast.cell"
 
     private var portrait: ArtworkView?

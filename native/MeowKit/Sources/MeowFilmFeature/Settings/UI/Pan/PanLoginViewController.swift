@@ -3,6 +3,9 @@ import Combine
 import UIKit
 import MeowDebug
 import MeowUI
+import CoreImage
+import ImageIO
+import UniformTypeIdentifiers
 
 /// Pure UIKit pan account login floating card backed by `FloatingCardDialogController`.
 @MainActor
@@ -124,9 +127,7 @@ final class PanLoginViewController: FloatingCardDialogController {
         manualContainer.addArrangedSubview(saveButton)
         addBodyView(manualContainer)
 
-        observation = Publishers.Merge(
-            model.$state.removeDuplicates().dropFirst().map { _ in () },
-            model.$notice.removeDuplicates().dropFirst().map { _ in () })
+        observation = model.objectWillChange
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.render() }
         applyTheme()
@@ -230,20 +231,54 @@ final class PanLoginViewController: FloatingCardDialogController {
         return items
     }
 
-    override func debugInvokeDialogAction(kind: String?, index: Int?, label: String?) throws -> String {
-        if kind == "cancel" || index == 0 || label == "关闭" {
+    override func performDebugDialogAction(_ action: DebugDialogActionDescriptor) throws {
+        if action.index == 0 {
             requestDismiss()
-            return "关闭"
+            return
         }
-        if model.method == .qr && model.canRetry && (kind == "default" || kind == "confirm" || index == 1 || label == "重试") {
+        if action.index == 1, model.method == .qr, model.canRetry {
             model.retry()
-            return "重试"
+            return
         }
-        if model.method == .manual && (kind == "default" || kind == "confirm" || index == 1 || label == "保存") {
+        if action.index == 1, model.method == .manual {
             model.save()
-            return "保存"
+            return
         }
         throw DebugAPIError.notFound("PanLoginViewController action not available")
+    }
+}
+#endif
+
+#if os(iOS)
+
+/// Uses the same CoreImage QR encoder as the native music providers. Image
+/// challenges remain images: their bytes are decoded according to the real type.
+enum PanQRCode {
+    private static let context = CIContext(options: [.cacheIntermediates: false])
+
+    static func image(_ payload: PanLoginChallenge.Payload) throws -> UIImage {
+        switch payload {
+        case .url(let text):
+            guard let filter = CIFilter(name: "CIQRCodeGenerator") else { throw PanAccountError.invalidQRCode }
+            filter.setValue(Data(text.utf8), forKey: "inputMessage")
+            filter.setValue("M", forKey: "inputCorrectionLevel")
+            guard let code = filter.outputImage else { throw PanAccountError.invalidQRCode }
+            let background = CIImage(color: CIColor(red: 1, green: 1, blue: 1))
+                .cropped(to: code.extent.insetBy(dx: -4, dy: -4))
+            let padded = code.composited(over: background).transformed(by: CGAffineTransform(scaleX: 6, y: 6))
+            guard let image = context.createCGImage(padded, from: padded.extent) else {
+                throw PanAccountError.invalidQRCode
+            }
+            return UIImage(cgImage: image)
+        case .image(let bytes, _):
+            guard let source = CGImageSourceCreateWithData(bytes as CFData, nil),
+                  let identifier = CGImageSourceGetType(source), let type = UTType(identifier as String),
+                  type.conforms(to: .image),
+                  let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+                throw PanAccountError.invalidQRCode
+            }
+            return UIImage(cgImage: image)
+        }
     }
 }
 #endif

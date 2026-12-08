@@ -205,7 +205,7 @@ public sealed class FilmSearchService : IAsyncDisposable
                 session.Connection!.Revoked);
             if (action == "stop")
             {
-                var prepared = await Task.Run(() => new FilmSearchPreparedSnapshot(snapshot, null, readDisplay: false));
+                var prepared = await Task.Run(() => new FilmSearchPreparedSnapshot(session, snapshot, null, readDisplay: false));
                 if (!session.Retired && !closed) session.ApplyStopped(prepared);
             }
             else await ApplySnapshotAsync(session, snapshot);
@@ -272,7 +272,7 @@ public sealed class FilmSearchService : IAsyncDisposable
         var previous = session.Display;
         while (true)
         {
-            var prepared = await Task.Run(() => new FilmSearchPreparedSnapshot(snapshot, previous, readDisplay));
+            var prepared = await Task.Run(() => new FilmSearchPreparedSnapshot(session, snapshot, previous, readDisplay));
             dispatcher.VerifyAccess();
             if (!session.Retired && !closed && prepared.Invalidated) { Invalidate(session); return; }
             if (session.Retired || closed || stopping) return;

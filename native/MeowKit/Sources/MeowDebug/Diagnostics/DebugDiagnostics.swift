@@ -3,14 +3,10 @@ import Darwin
 
 public struct DebugExceptionRecord: Codable, Sendable {
     public let id: Int64
-    public let ts: String
-    public let kind: String
-    public let type: String
-    public let message: String
-    public let thread: String
-    public let stack: String
-    public let opId: String?
-    public let traceId: String?
+    public let ts: String, kind: String
+    public let type: String, message: String
+    public let thread: String, stack: String
+    public let opId: String?, traceId: String?
 }
 
 private final class UncaughtExceptionBox: @unchecked Sendable {
@@ -24,8 +20,7 @@ private final class UncaughtExceptionBox: @unchecked Sendable {
 private func meowDebugUncaughtNSExceptionHandler(_ exception: NSException) {
     let box = UncaughtExceptionBox.shared
     box.lock.lock()
-    let buffer = box.buffer
-    let previous = box.previousHandler
+    let buffer = box.buffer; let previous = box.previousHandler
     box.lock.unlock()
     buffer?.record(
         kind: "unhandled",
@@ -41,8 +36,7 @@ private func meowDebugUncaughtNSExceptionHandler(_ exception: NSException) {
         event: "uncaught",
         level: .fatal,
         data: .object([
-            "name": .string(exception.name.rawValue),
-            "reason": .optional(exception.reason)
+            "name": .string(exception.name.rawValue), "reason": .optional(exception.reason)
         ]),
         error: DebugErrorPayload(
             code: exception.name.rawValue,
@@ -79,17 +73,10 @@ public final class DebugExceptionBuffer: @unchecked Sendable {
     }
 
     public func record(
-        kind: String,
-        type: String,
-        message: String,
-        stack: String,
-        opId: String?,
-        traceId: String?
+        kind: String, type: String, message: String, stack: String, opId: String?, traceId: String?
     ) {
         let threadName: String
-        if Thread.isMainThread {
-            threadName = "main"
-        } else if let name = Thread.current.name, !name.isEmpty {
+        if Thread.isMainThread { threadName = "main" } else if let name = Thread.current.name, !name.isEmpty {
             threadName = name
         } else {
             var buf = [CChar](repeating: 0, count: 64)
@@ -112,9 +99,7 @@ public final class DebugExceptionBuffer: @unchecked Sendable {
             traceId: traceId
         )
         records.append(item)
-        if records.count > capacity {
-            records.removeFirst(records.count - capacity)
-        }
+        if records.count > capacity { records.removeFirst(records.count - capacity) }
         lock.unlock()
     }
 
@@ -130,25 +115,17 @@ public final class DebugExceptionBuffer: @unchecked Sendable {
 }
 
 public struct DebugProcessMemorySnapshot: Sendable {
-    public let physFootprintBytes: UInt64
-    public let residentBytes: UInt64
-    public let virtualBytes: UInt64
-    public let compressedBytes: UInt64
-    public let internalBytes: UInt64
-    public let externalBytes: UInt64
-    public let threadCount: Int
-    public let fdCount: Int
+    public let physFootprintBytes: UInt64, residentBytes: UInt64
+    public let virtualBytes: UInt64, compressedBytes: UInt64
+    public let internalBytes: UInt64, externalBytes: UInt64
+    public let threadCount: Int, fdCount: Int
 
     public func toJSON() -> DebugJSONValue {
         .object([
-            "physFootprintBytes": .uint64(physFootprintBytes),
-            "residentBytes": .uint64(residentBytes),
-            "virtualBytes": .uint64(virtualBytes),
-            "compressedBytes": .uint64(compressedBytes),
-            "internalBytes": .uint64(internalBytes),
-            "externalBytes": .uint64(externalBytes),
-            "threadCount": .int(threadCount),
-            "fdCount": .int(fdCount)
+            "physFootprintBytes": .uint64(physFootprintBytes), "residentBytes": .uint64(residentBytes),
+            "virtualBytes": .uint64(virtualBytes), "compressedBytes": .uint64(compressedBytes),
+            "internalBytes": .uint64(internalBytes), "externalBytes": .uint64(externalBytes),
+            "threadCount": .int(threadCount), "fdCount": .int(fdCount)
         ])
     }
 }
@@ -189,13 +166,10 @@ public final class DebugMachDiagnostics: @unchecked Sendable {
 
     public func machThreadCount() -> Int {
         var list: thread_act_array_t?
-        var count: mach_msg_type_number_t = 0
-        let kr = task_threads(mach_task_self_, &list, &count)
+        var count: mach_msg_type_number_t = 0; let kr = task_threads(mach_task_self_, &list, &count)
         guard kr == KERN_SUCCESS, let list else { return 0 }
         let total = Int(count)
-        for i in 0..<total {
-            mach_port_deallocate(mach_task_self_, list[i])
-        }
+        for i in 0..<total { mach_port_deallocate(mach_task_self_, list[i]) }
         let byteCount = vm_size_t(total * MemoryLayout<thread_act_t>.stride)
         vm_deallocate(mach_task_self_, vm_address_t(bitPattern: list), byteCount)
         return total
@@ -216,25 +190,20 @@ public final class DebugMachDiagnostics: @unchecked Sendable {
 
     public func threadsSnapshot(mainThreadStack: [String]?, mainMachThread: mach_port_t? = nil) -> [DebugJSONValue] {
         var list: thread_act_array_t?
-        var count: mach_msg_type_number_t = 0
-        let kr = task_threads(mach_task_self_, &list, &count)
+        var count: mach_msg_type_number_t = 0; let kr = task_threads(mach_task_self_, &list, &count)
         guard kr == KERN_SUCCESS, let list else { return [] }
         defer {
-            for i in 0..<Int(count) {
-                mach_port_deallocate(mach_task_self_, list[i])
-            }
+            for i in 0..<Int(count) { mach_port_deallocate(mach_task_self_, list[i]) }
             let byteCount = vm_size_t(Int(count) * MemoryLayout<thread_act_t>.stride)
             vm_deallocate(mach_task_self_, vm_address_t(bitPattern: list), byteCount)
         }
 
-        let currentMachThread = pthread_mach_thread_np(pthread_self())
-        let currentStack = Thread.callStackSymbols
+        let currentMachThread = pthread_mach_thread_np(pthread_self()); let currentStack = Thread.callStackSymbols
         var items: [DebugJSONValue] = []
         items.reserveCapacity(Int(count))
 
         for i in 0..<Int(count) {
-            let thread = list[i]
-            var basic = thread_basic_info_data_t()
+            let thread = list[i]; var basic = thread_basic_info_data_t()
             var infoCount = mach_msg_type_number_t(
                 MemoryLayout<thread_basic_info_data_t>.size / MemoryLayout<integer_t>.size
             )
@@ -243,51 +212,33 @@ public final class DebugMachDiagnostics: @unchecked Sendable {
                     thread_info(thread, thread_flavor_t(THREAD_BASIC_INFO), $0, &infoCount)
                 }
             }
-            var threadName = ""
-            var isMain = (mainMachThread != nil && thread == mainMachThread)
+            var threadName = ""; var isMain = (mainMachThread != nil && thread == mainMachThread)
             if let pt = pthread_from_mach_thread_np(thread) {
                 var buf = [CChar](repeating: 0, count: 128)
-                if pthread_getname_np(pt, &buf, buf.count) == 0 {
-                    threadName = String(cString: buf)
-                }
-                if !isMain {
-                    isMain = (pthread_main_np() != 0 && pt == pthread_self()) || threadName == "com.apple.main-thread"
-                }
+                if pthread_getname_np(pt, &buf, buf.count) == 0 { threadName = String(cString: buf) }
+                if !isMain { isMain = (pthread_main_np() != 0 && pt == pthread_self()) || threadName == "com.apple.main-thread" }
             }
-            if isMain && threadName.isEmpty {
-                threadName = "main"
-            }
+            if isMain && threadName.isEmpty { threadName = "main" }
 
             let runState: String
             let cpuUsage: Int
             let userMs: Double
             let systemMs: Double
             if infoResult == KERN_SUCCESS {
-                runState = Self.runStateName(basic.run_state)
-                cpuUsage = Int(basic.cpu_usage)
+                runState = Self.runStateName(basic.run_state); cpuUsage = Int(basic.cpu_usage)
                 userMs = Double(basic.user_time.seconds) * 1000.0 + Double(basic.user_time.microseconds) / 1000.0
                 systemMs = Double(basic.system_time.seconds) * 1000.0 + Double(basic.system_time.microseconds) / 1000.0
             } else {
-                runState = "unknown"
-                cpuUsage = 0
-                userMs = 0
-                systemMs = 0
+                runState = "unknown"; cpuUsage = 0; userMs = 0; systemMs = 0
             }
 
             var fields: [String: DebugJSONValue] = [
-                "index": .int(i),
-                "machThread": .integer(Int64(thread)),
-                "name": .string(threadName),
-                "isMain": .bool(isMain),
-                "isCurrent": .bool(thread == currentMachThread),
-                "runState": .string(runState),
-                "cpuUsage": .int(cpuUsage),
-                "userTimeMs": .number((userMs * 100).rounded() / 100),
+                "index": .int(i), "machThread": .integer(Int64(thread)), "name": .string(threadName),
+                "isMain": .bool(isMain), "isCurrent": .bool(thread == currentMachThread), "runState": .string(runState),
+                "cpuUsage": .int(cpuUsage), "userTimeMs": .number((userMs * 100).rounded() / 100),
                 "systemTimeMs": .number((systemMs * 100).rounded() / 100)
             ]
-            if thread == currentMachThread {
-                fields["stack"] = .array(currentStack.map(DebugJSONValue.string))
-            } else if isMain, let mainThreadStack {
+            if thread == currentMachThread { fields["stack"] = .array(currentStack.map(DebugJSONValue.string)) } else if isMain, let mainThreadStack {
                 fields["stack"] = .array(mainThreadStack.map(DebugJSONValue.string))
             }
             items.append(.object(fields))
@@ -296,12 +247,8 @@ public final class DebugMachDiagnostics: @unchecked Sendable {
     }
 
     public func vmRegionsSummary(limit: Int = 256) -> DebugJSONValue {
-        var address: vm_address_t = 0
-        var size: vm_size_t = 0
-        var depth: natural_t = 0
-        var totalRegions = 0
-        var iterations = 0
-        var totalSize: UInt64 = 0
+        var address: vm_address_t = 0; var size: vm_size_t = 0; var depth: natural_t = 0; var totalRegions = 0
+        var iterations = 0; var totalSize: UInt64 = 0
         var byProtection: [String: UInt64] = [:]
         var sample: [DebugJSONValue] = []
 
@@ -325,10 +272,8 @@ public final class DebugMachDiagnostics: @unchecked Sendable {
             byProtection[prot, default: 0] += UInt64(size)
             if sample.count < limit {
                 sample.append(.object([
-                    "address": .string(String(format: "0x%llx", UInt64(address))),
-                    "sizeBytes": .uint64(UInt64(size)),
-                    "protection": .string(prot),
-                    "userTag": .int(Int(info.user_tag)),
+                    "address": .string(String(format: "0x%llx", UInt64(address))), "sizeBytes": .uint64(UInt64(size)),
+                    "protection": .string(prot), "userTag": .int(Int(info.user_tag)),
                     "residentPages": .int(Int(info.pages_resident))
                 ]))
             }
@@ -337,10 +282,8 @@ public final class DebugMachDiagnostics: @unchecked Sendable {
             address = nextAddr
         }
         return .object([
-            "totalRegions": .int(totalRegions),
-            "totalVirtualBytes": .uint64(totalSize),
-            "byProtectionBytes": .object(byProtection.mapValues { .uint64($0) }),
-            "regions": .array(sample)
+            "totalRegions": .int(totalRegions), "totalVirtualBytes": .uint64(totalSize),
+            "byProtectionBytes": .object(byProtection.mapValues { .uint64($0) }), "regions": .array(sample)
         ])
     }
 
@@ -356,8 +299,7 @@ public final class DebugMachDiagnostics: @unchecked Sendable {
     }
 
     private static func protectionString(_ prot: vm_prot_t) -> String {
-        let r = (prot & VM_PROT_READ) != 0 ? "r" : "-"
-        let w = (prot & VM_PROT_WRITE) != 0 ? "w" : "-"
+        let r = (prot & VM_PROT_READ) != 0 ? "r" : "-"; let w = (prot & VM_PROT_WRITE) != 0 ? "w" : "-"
         let x = (prot & VM_PROT_EXECUTE) != 0 ? "x" : "-"
         return r + w + x
     }

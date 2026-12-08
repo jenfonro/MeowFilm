@@ -1,3 +1,4 @@
+#if os(iOS)
 import UIKit
 import Combine
 import MeowUI
@@ -5,24 +6,25 @@ import MeowUI
 /// The cold-launch fence and post-SQLite settlement share one loading surface.
 @MainActor
 final class MeowfilmLaunchViewController: PageViewController {
-    private let phase: MeowfilmLaunchController.Phase?
-    private let retry: () -> Void
+    private var phase: MeowfilmLaunchController.Phase? = nil
+    private var retry: () -> Void = {}
     private let activity = UIActivityIndicatorView(style: .medium)
     var openSettings: (() -> Void)?
     var isLoading = true { didSet { if isViewLoaded { updateLoading() } } }
     override var usesPageHeader: Bool { phase == nil }
 
-    init(phase: MeowfilmLaunchController.Phase, retry: @escaping () -> Void) {
-        self.phase = phase; self.retry = retry
-        super.init(themeProvider: LaunchTheme())
-        isLoading = phase == .loading
+    override init(themeProvider: any PageThemeProviding) { super.init(themeProvider: themeProvider) }
+
+    convenience init(phase: MeowfilmLaunchController.Phase, retry: @escaping () -> Void) {
+        self.init(themeProvider: LaunchTheme())
+        apply(phase: phase, retry: retry)
     }
 
-    override init(themeProvider: any PageThemeProviding) {
-        phase = nil
-        retry = {}
-        super.init(themeProvider: themeProvider)
+    func apply(phase: MeowfilmLaunchController.Phase, retry: @escaping () -> Void) {
+        self.phase = phase; self.retry = retry; isLoading = phase == .loading
+        if isViewLoaded { showStatus() }
     }
+
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
@@ -84,3 +86,4 @@ final class MeowfilmLaunchViewController: PageViewController {
         var pageThemeChanges: AnyPublisher<Void, Never> { Empty().eraseToAnyPublisher() }
     }
 }
+#endif

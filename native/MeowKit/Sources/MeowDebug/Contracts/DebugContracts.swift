@@ -31,9 +31,7 @@ public struct DebugAPIError: Error, Sendable {
     public let details: DebugJSONValue?
 
     public init(_ code: DebugAPIErrorCode, _ message: String, details: DebugJSONValue? = nil) {
-        self.code = code
-        self.message = message
-        self.details = details
+        self.code = code; self.message = message; self.details = details
     }
 
     public static func invalidArgument(_ message: String, details: DebugJSONValue? = nil) -> Self {
@@ -48,9 +46,7 @@ public struct DebugAPIError: Error, Sendable {
     public static func invalidState(_ message: String, details: DebugJSONValue? = nil) -> Self {
         .init(.invalidState, message, details: details)
     }
-    public static func timeout(_ message: String, details: DebugJSONValue? = nil) -> Self {
-        .init(.timeout, message, details: details)
-    }
+    public static func timeout(_ message: String, details: DebugJSONValue? = nil) -> Self { .init(.timeout, message, details: details) }
     public static func runtimeUnavailable(_ message: String, details: DebugJSONValue? = nil) -> Self {
         .init(.runtimeUnavailable, message, details: details)
     }
@@ -62,28 +58,18 @@ public struct DebugAPIError: Error, Sendable {
 public struct DebugTabItem: Sendable {
     public let group: String
     public let index: Int
-    public let id: String
-    public let title: String
-    public let selected: Bool
-    public let enabled: Bool
+    public let id: String, title: String
+    public let selected: Bool, enabled: Bool
 
     public init(group: String, index: Int, id: String, title: String, selected: Bool, enabled: Bool = true) {
-        self.group = group
-        self.index = index
-        self.id = id
-        self.title = title
-        self.selected = selected
-        self.enabled = enabled
+        self.group = group; self.index = index; self.id = id
+        self.title = title; self.selected = selected; self.enabled = enabled
     }
 
     public func toJSON() -> DebugJSONValue {
         .object([
-            "group": .string(group),
-            "index": .int(index),
-            "id": .string(id),
-            "title": .string(title),
-            "selected": .bool(selected),
-            "enabled": .bool(enabled)
+            "group": .string(group), "index": .int(index), "id": .string(id), "title": .string(title),
+            "selected": .bool(selected), "enabled": .bool(enabled)
         ])
     }
 }
@@ -91,24 +77,16 @@ public struct DebugTabItem: Sendable {
 public struct DebugFilterItem: Sendable {
     public let group: String
     public let index: Int
-    public let id: String
-    public let title: String
+    public let id: String, title: String
     public let selected: Bool
 
     public init(group: String, index: Int, id: String, title: String, selected: Bool) {
-        self.group = group
-        self.index = index
-        self.id = id
-        self.title = title
-        self.selected = selected
+        self.group = group; self.index = index; self.id = id; self.title = title; self.selected = selected
     }
 
     public func toJSON() -> DebugJSONValue {
         .object([
-            "group": .string(group),
-            "index": .int(index),
-            "id": .string(id),
-            "title": .string(title),
+            "group": .string(group), "index": .int(index), "id": .string(id), "title": .string(title),
             "selected": .bool(selected)
         ])
     }
@@ -116,91 +94,52 @@ public struct DebugFilterItem: Sendable {
 
 public struct DebugContentItem: Sendable {
     public let index: Int
-    public let id: String
-    public let kind: String
+    public let id: String, kind: String
     public let title: String
-    public let subtitle: String?
-    public let badge: String?
+    public let subtitle: String?, badge: String?
     public let coverUrl: String?
     public let actions: [String]
     public let meta: [String: DebugJSONValue]
 
     public init(
-        index: Int,
-        id: String,
-        kind: String,
-        title: String,
-        subtitle: String? = nil,
-        badge: String? = nil,
-        coverUrl: String? = nil,
-        actions: [String] = ["open"],
-        meta: [String: DebugJSONValue] = [:]
+        index: Int, id: String, kind: String, title: String, subtitle: String? = nil, badge: String? = nil,
+        coverUrl: String? = nil, actions: [String] = ["open"], meta: [String: DebugJSONValue] = [:]
     ) {
-        self.index = index
-        self.id = id
-        self.kind = kind
-        self.title = title
-        self.subtitle = subtitle
-        self.badge = badge
-        self.coverUrl = coverUrl
-        self.actions = actions
-        self.meta = meta
+        self.index = index; self.id = id; self.kind = kind
+        self.title = title; self.subtitle = subtitle; self.badge = badge
+        self.coverUrl = coverUrl; self.actions = actions; self.meta = meta
     }
 
     public func toJSON() -> DebugJSONValue {
         .object([
-            "index": .int(index),
-            "id": .string(id),
-            "kind": .string(kind),
-            "title": .string(title),
-            "subtitle": .optional(subtitle),
-            "badge": .optional(badge),
-            "coverUrl": .optional(coverUrl),
-            "actions": .array(actions.map(DebugJSONValue.string)),
-            "meta": .object(meta)
+            "index": .int(index), "id": .string(id), "kind": .string(kind), "title": .string(title),
+            "subtitle": .optional(subtitle), "badge": .optional(badge), "coverUrl": .optional(coverUrl),
+            "actions": .array(actions.map(DebugJSONValue.string)), "meta": .object(meta)
         ])
     }
 }
 
 public struct DebugContentSection: Sendable {
     public let index: Int
-    public let id: String
-    public let title: String
-    public let kind: String
-    public let layout: String
+    public let id: String, title: String
+    public let kind: String, layout: String
     public let hasMore: Bool
     public let itemCount: Int
     public let items: [DebugContentItem]
 
     public init(
-        index: Int,
-        id: String,
-        title: String,
-        kind: String,
-        layout: String,
-        hasMore: Bool = false,
-        itemCount: Int? = nil,
-        items: [DebugContentItem]
+        index: Int, id: String, title: String, kind: String, layout: String, hasMore: Bool = false,
+        itemCount: Int? = nil, items: [DebugContentItem]
     ) {
-        self.index = index
-        self.id = id
-        self.title = title
-        self.kind = kind
-        self.layout = layout
-        self.hasMore = hasMore
-        self.itemCount = itemCount ?? items.count
+        self.index = index; self.id = id; self.title = title
+        self.kind = kind; self.layout = layout; self.hasMore = hasMore; self.itemCount = itemCount ?? items.count
         self.items = items
     }
 
     public func toJSON() -> DebugJSONValue {
         .object([
-            "index": .int(index),
-            "id": .string(id),
-            "title": .string(title),
-            "kind": .string(kind),
-            "layout": .string(layout),
-            "hasMore": .bool(hasMore),
-            "itemCount": .int(itemCount),
+            "index": .int(index), "id": .string(id), "title": .string(title), "kind": .string(kind),
+            "layout": .string(layout), "hasMore": .bool(hasMore), "itemCount": .int(itemCount),
             "items": .array(items.map { $0.toJSON() })
         ])
     }
@@ -208,8 +147,7 @@ public struct DebugContentSection: Sendable {
 
 public struct DebugContentRow: Sendable {
     public let index: Int
-    public let id: String
-    public let title: String
+    public let id: String, title: String
     public let subtitle: String?
     public let selected: Bool
     public let state: String?
@@ -217,42 +155,24 @@ public struct DebugContentRow: Sendable {
     public let meta: [String: DebugJSONValue]
 
     public init(
-        index: Int,
-        id: String,
-        title: String,
-        subtitle: String? = nil,
-        selected: Bool = false,
-        state: String? = nil,
-        actions: [String] = ["open"],
-        meta: [String: DebugJSONValue] = [:]
+        index: Int, id: String, title: String, subtitle: String? = nil, selected: Bool = false, state: String? = nil,
+        actions: [String] = ["open"], meta: [String: DebugJSONValue] = [:]
     ) {
-        self.index = index
-        self.id = id
-        self.title = title
-        self.subtitle = subtitle
-        self.selected = selected
-        self.state = state
-        self.actions = actions
-        self.meta = meta
+        self.index = index; self.id = id; self.title = title
+        self.subtitle = subtitle; self.selected = selected; self.state = state; self.actions = actions; self.meta = meta
     }
 
     public func toJSON() -> DebugJSONValue {
         .object([
-            "index": .int(index),
-            "id": .string(id),
-            "title": .string(title),
-            "subtitle": .optional(subtitle),
-            "selected": .bool(selected),
-            "state": .optional(state),
-            "actions": .array(actions.map(DebugJSONValue.string)),
+            "index": .int(index), "id": .string(id), "title": .string(title), "subtitle": .optional(subtitle),
+            "selected": .bool(selected), "state": .optional(state), "actions": .array(actions.map(DebugJSONValue.string)),
             "meta": .object(meta)
         ])
     }
 }
 
 public struct DebugContentSnapshot: Sendable {
-    public var target: String
-    public var kind: String
+    public var target: String, kind: String
     public var loading: Bool
     public var error: String?
     public var tabs: [DebugTabItem]
@@ -260,100 +180,52 @@ public struct DebugContentSnapshot: Sendable {
     public var sections: [DebugContentSection]
     public var rows: [DebugContentRow]
     public var hasMore: Bool
-    public var detail: DebugJSONValue?
-    public var player: DebugJSONValue?
-    public var reader: DebugJSONValue?
-    public var settings: DebugJSONValue?
+    public var detail: DebugJSONValue?, player: DebugJSONValue?
+    public var reader: DebugJSONValue?, settings: DebugJSONValue?
     public var extra: [String: DebugJSONValue]
 
     public init(
-        target: String,
-        kind: String,
-        loading: Bool = false,
-        error: String? = nil,
-        tabs: [DebugTabItem] = [],
-        filters: [DebugFilterItem] = [],
-        sections: [DebugContentSection] = [],
-        rows: [DebugContentRow] = [],
-        hasMore: Bool = false,
-        detail: DebugJSONValue? = nil,
-        player: DebugJSONValue? = nil,
-        reader: DebugJSONValue? = nil,
-        settings: DebugJSONValue? = nil,
-        extra: [String: DebugJSONValue] = [:]
+        target: String, kind: String, loading: Bool = false, error: String? = nil, tabs: [DebugTabItem] = [],
+        filters: [DebugFilterItem] = [], sections: [DebugContentSection] = [], rows: [DebugContentRow] = [],
+        hasMore: Bool = false, detail: DebugJSONValue? = nil, player: DebugJSONValue? = nil,
+        reader: DebugJSONValue? = nil, settings: DebugJSONValue? = nil, extra: [String: DebugJSONValue] = [:]
     ) {
-        self.target = target
-        self.kind = kind
-        self.loading = loading
-        self.error = error
-        self.tabs = tabs
-        self.filters = filters
-        self.sections = sections
-        self.rows = rows
-        self.hasMore = hasMore
-        self.detail = detail
-        self.player = player
-        self.reader = reader
-        self.settings = settings
-        self.extra = extra
+        self.target = target; self.kind = kind; self.loading = loading
+        self.error = error; self.tabs = tabs; self.filters = filters
+        self.sections = sections; self.rows = rows; self.hasMore = hasMore
+        self.detail = detail; self.player = player; self.reader = reader; self.settings = settings; self.extra = extra
     }
 
     public func toJSON() -> DebugJSONValue {
         var fields: [String: DebugJSONValue] = [
-            "target": .string(target),
-            "kind": .string(kind),
-            "loading": .bool(loading),
-            "error": .optional(error),
-            "tabs": .array(tabs.map { $0.toJSON() }),
-            "filters": .array(filters.map { $0.toJSON() }),
-            "sections": .array(sections.map { $0.toJSON() }),
-            "rows": .array(rows.map { $0.toJSON() }),
-            "hasMore": .bool(hasMore),
-            "detail": detail ?? .null,
-            "player": player ?? .null,
-            "reader": reader ?? .null,
+            "target": .string(target), "kind": .string(kind), "loading": .bool(loading), "error": .optional(error),
+            "tabs": .array(tabs.map { $0.toJSON() }), "filters": .array(filters.map { $0.toJSON() }),
+            "sections": .array(sections.map { $0.toJSON() }), "rows": .array(rows.map { $0.toJSON() }),
+            "hasMore": .bool(hasMore), "detail": detail ?? .null, "player": player ?? .null, "reader": reader ?? .null,
             "settings": settings ?? .null
         ]
-        for (k, v) in extra where fields[k] == nil {
-            fields[k] = v
-        }
+        for (k, v) in extra where fields[k] == nil { fields[k] = v }
         return .object(fields)
     }
 }
 
 public struct DebugPageStatus: Sendable {
-    public let target: String
-    public let moduleId: String
-    public let route: String
-    public let title: String
+    public let target: String, moduleId: String
+    public let route: String, title: String
     public let isBusy: Bool
     public let statusText: String?
     public let isError: Bool
-    public let errorText: String?
-    public let settingsDomain: String?
+    public let errorText: String?, settingsDomain: String?
     public let settingsSection: String?
 
     public init(
-        target: String,
-        moduleId: String,
-        route: String,
-        title: String,
-        isBusy: Bool = false,
-        statusText: String? = nil,
-        isError: Bool = false,
-        errorText: String? = nil,
-        settingsDomain: String? = nil,
+        target: String, moduleId: String, route: String, title: String, isBusy: Bool = false,
+        statusText: String? = nil, isError: Bool = false, errorText: String? = nil, settingsDomain: String? = nil,
         settingsSection: String? = nil
     ) {
-        self.target = target
-        self.moduleId = moduleId
-        self.route = route
-        self.title = title
-        self.isBusy = isBusy
-        self.statusText = statusText
-        self.isError = isError
-        self.errorText = errorText
-        self.settingsDomain = settingsDomain
+        self.target = target; self.moduleId = moduleId; self.route = route
+        self.title = title; self.isBusy = isBusy; self.statusText = statusText
+        self.isError = isError; self.errorText = errorText; self.settingsDomain = settingsDomain
         self.settingsSection = settingsSection
     }
 }
@@ -363,8 +235,7 @@ public struct DebugActionRequest: Sendable {
     public let params: [String: DebugJSONValue]
 
     public init(action: String, params: [String: DebugJSONValue]) {
-        self.action = action
-        self.params = params
+        self.action = action; self.params = params
     }
 }
 
@@ -396,10 +267,7 @@ public final class DebugAlertActionRegistry {
         public let handler: @MainActor () -> Void
 
         public init(index: Int, label: String, kind: String, handler: @escaping @MainActor () -> Void) {
-            self.index = index
-            self.label = label
-            self.kind = kind
-            self.handler = handler
+            self.index = index; self.label = label; self.kind = kind; self.handler = handler
         }
     }
 
@@ -429,32 +297,23 @@ public final class DebugAlertActionRegistry {
 
 public struct DebugDialogActionDescriptor: Sendable {
     public let index: Int
-    public let label: String
-    public let kind: String
+    public let label: String, kind: String
     public let enabled: Bool
 
     public init(index: Int, label: String, kind: String, enabled: Bool = true) {
-        self.index = index
-        self.label = label
-        self.kind = kind
-        self.enabled = enabled
+        self.index = index; self.label = label; self.kind = kind; self.enabled = enabled
     }
 }
 
 public struct DebugDialogSnapshot: Sendable {
-    public let typeName: String
-    public let title: String
-    public let message: String?
-    public let errorText: String?
+    public let typeName: String, title: String
+    public let message: String?, errorText: String?
     public let actions: [DebugDialogActionDescriptor]
 
     public init(typeName: String, title: String, message: String? = nil,
                 errorText: String? = nil, actions: [DebugDialogActionDescriptor]) {
-        self.typeName = typeName
-        self.title = title
-        self.message = message
-        self.errorText = errorText
-        self.actions = actions
+        self.typeName = typeName; self.title = title; self.message = message
+        self.errorText = errorText; self.actions = actions
     }
 }
 
@@ -492,9 +351,7 @@ public struct DebugBinaryResponse: Sendable {
     public let headers: [String: String]
 
     public init(data: Data, contentType: String, headers: [String: String] = [:]) {
-        self.data = data
-        self.contentType = contentType
-        self.headers = headers
+        self.data = data; self.contentType = contentType; self.headers = headers
     }
 }
 
@@ -534,12 +391,9 @@ public protocol DebugControlDelegate: AnyObject, Sendable {
 
 public struct DebugImageSnapshot: Sendable {
     public let state: String
-    public let address: String?
-    public let slot: String?
-    public let admitted: Bool
-    public let hasSource: Bool
-    public let pixelWidth: Int?
-    public let pixelHeight: Int?
+    public let address: String?, slot: String?
+    public let admitted: Bool, hasSource: Bool
+    public let pixelWidth: Int?, pixelHeight: Int?
     public let canRetry: Bool
     public let errorCode: String?
 
@@ -552,3 +406,71 @@ public struct DebugImageSnapshot: Sendable {
 #if os(iOS)
 @MainActor public protocol DebugImageInspectable: AnyObject { func debugDescribeImage() -> DebugImageSnapshot }
 #endif
+
+public enum DebugLookup {
+    public static func index<T>(_ params: [String: DebugJSONValue], in items: [T],
+                         indexKeys: [String] = ["index", "itemIndex"],
+                         idKeys: [String] = ["id", "itemId", "title"],
+                         defaultIndex: Int? = nil, label: String,
+                         matches: (T, String) -> Bool) throws -> Int {
+        if let index = indexKeys.lazy.compactMap({ params[$0]?.intValue }).first {
+            guard items.indices.contains(index) else {
+                throw DebugAPIError.invalidArgument("\(label) index \(index) out of range (0..<\(items.count))")
+            }
+            return index
+        }
+        if let id = idKeys.lazy.compactMap({ params[$0]?.stringValue }).first {
+            guard let index = items.firstIndex(where: { matches($0, id) }) else {
+                throw DebugAPIError.notFound("\(label) not found: \(id)")
+            }
+            return index
+        }
+        if let defaultIndex {
+            guard items.indices.contains(defaultIndex) else { throw DebugAPIError.invalidArgument("\(label) index out of range") }
+            return defaultIndex
+        }
+        throw DebugAPIError.invalidArgument("Provide '\(indexKeys[0])' or '\(idKeys[0])' for \(label)")
+    }
+
+    public static func item<T>(_ params: [String: DebugJSONValue], in items: [T],
+                        indexKeys: [String] = ["index", "itemIndex"],
+                        idKeys: [String] = ["id", "itemId", "title"],
+                        defaultIndex: Int? = nil, label: String,
+                        matches: (T, String) -> Bool) throws -> T {
+        items[try index(params, in: items, indexKeys: indexKeys, idKeys: idKeys,
+                        defaultIndex: defaultIndex, label: label, matches: matches)]
+    }
+    public static func sectionIndex<T>(_ params: [String: DebugJSONValue], in sections: [T],
+                                       defaultIndex: Int? = 0, label: String = "Section",
+                                       matches: (T, String) -> Bool) throws -> Int {
+        try index(params, in: sections, indexKeys: ["sectionIndex", "index"],
+                  idKeys: ["sectionId", "id", "title"], defaultIndex: defaultIndex, label: label, matches: matches)
+    }
+
+    public static func section<T>(_ params: [String: DebugJSONValue], in sections: [T],
+                                  defaultIndex: Int? = 0, label: String = "Section",
+                                  matches: (T, String) -> Bool) throws -> T {
+        sections[try sectionIndex(params, in: sections, defaultIndex: defaultIndex, label: label, matches: matches)]
+    }
+
+    public static func sectionItem<T>(_ params: [String: DebugJSONValue], in items: [T],
+                                      defaultIndex: Int? = nil, label: String,
+                                      matches: (T, String) -> Bool) throws -> T {
+        try item(params, in: items, indexKeys: ["itemIndex", "index"], idKeys: ["itemId", "id", "title"],
+                 defaultIndex: defaultIndex, label: label, matches: matches)
+    }
+}
+
+public extension DebugContentSection {
+    static func projectBudgeted<S, Element>(
+        _ sections: [S], maxItems: Int, items: (S) -> [Element], makeItem: (Int, Element) -> DebugContentItem,
+        makeSection: (Int, S, [DebugContentItem], Int) -> DebugContentSection
+    ) -> [DebugContentSection] {
+        var remaining = max(0, maxItems)
+        return sections.enumerated().map { sectionIndex, section in
+            let rawItems = items(section); let projected = rawItems.prefix(remaining).enumerated().map(makeItem)
+            remaining -= projected.count
+            return makeSection(sectionIndex, section, projected, rawItems.count)
+        }
+    }
+}

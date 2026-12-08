@@ -1,3 +1,4 @@
+#if os(iOS)
 import UIKit
 import Combine
 import MeowDebug
@@ -122,16 +123,8 @@ final class MeowfilmCacheManagementViewController: SettingsListViewController {
     }
 
     private func confirmClearImageCaches() {
-        presentPageAlert(
-            title: "清空图片缓存",
-            message: nil,
-            actions: [
-                PageAlertAction(title: "取消", style: .cancel),
-                PageAlertAction(title: "清空", style: .destructive) { [weak self] in
-                    self?.clearImageCaches()
-                }
-            ]
-        )
+        presentPageConfirmation(title: "清空图片缓存", message: nil, confirmTitle: "清空",
+            cancelTitle: "取消", destructive: true, onConfirm: { [weak self] in self?.clearImageCaches() })
     }
 
     private func clearImageCaches() {
@@ -149,16 +142,8 @@ final class MeowfilmCacheManagementViewController: SettingsListViewController {
     }
 
     private func confirmClearMusicCaches() {
-        presentPageAlert(
-            title: "清空播放缓存",
-            message: nil,
-            actions: [
-                PageAlertAction(title: "取消", style: .cancel),
-                PageAlertAction(title: "清空", style: .destructive) { [weak self] in
-                    self?.clearMusicCaches()
-                }
-            ]
-        )
+        presentPageConfirmation(title: "清空播放缓存", message: nil, confirmTitle: "清空",
+            cancelTitle: "取消", destructive: true, onConfirm: { [weak self] in self?.clearMusicCaches() })
     }
 
     private func clearMusicCaches() {
@@ -189,85 +174,19 @@ final class MeowfilmCacheManagementViewController: SettingsListViewController {
     }
 }
 
-extension MeowfilmCacheManagementViewController: DebugPageInspectable, DebugPageActionable {
-    var debugPageStatus: DebugPageStatus {
-        DebugPageStatus(
-            target: "settings.cache",
-            moduleId: "settings",
-            route: "settings/cache",
-            title: pageTitle ?? "缓存管理",
-            isBusy: hasActivePageTask(key: "cache") || (assembly.filmSettings?.playback?.busy == true),
-            settingsDomain: "general",
-            settingsSection: "cache"
-        )
-    }
-
+extension MeowfilmCacheManagementViewController: DebugSettingsListConfigurable {
+    var debugSettingsSpec: DebugSettingsPageSpec { .init(target: "settings.cache", moduleId: "settings", route: "settings/cache", fallbackTitle: pageTitle ?? "缓存管理", domain: "general", section: "cache") }
+    var debugIsBusy: Bool { hasActivePageTask(key: "cache") || (assembly.filmSettings?.playback?.busy == true) }
     func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
-        let imageItems: [DebugContentItem] = [
-            DebugContentItem(
-                index: 0,
-                id: "settings.cache.imageLimit",
-                kind: "setting",
-                title: "图片缓存上限",
-                subtitle: AppCachePreferencesStore.displayTitle(for: assembly.cachePreferences.imageCacheLimitMb),
-                actions: ["open"]
-            ),
-            DebugContentItem(
-                index: 1,
-                id: "settings.cache.clearImages",
-                kind: "action",
-                title: "清空图片缓存",
-                actions: ["open"]
-            )
-        ]
-        let musicItems: [DebugContentItem] = [
-            DebugContentItem(
-                index: 0,
-                id: "settings.cache.clearMusic",
-                kind: "action",
-                title: "清空播放缓存",
-                actions: ["open"]
-            )
-        ]
-        var sections: [DebugContentSection] = [
-            DebugContentSection(
-                index: 0,
-                id: "image.cache",
-                title: "图片缓存",
-                kind: "settings",
-                layout: "list",
-                itemCount: imageItems.count,
-                items: Array(imageItems.prefix(maxItems))
-            ),
-            DebugContentSection(
-                index: 1,
-                id: "music.cache",
-                title: "播放缓存",
-                kind: "settings",
-                layout: "list",
-                itemCount: musicItems.count,
-                items: Array(musicItems.prefix(maxItems))
-            )
-        ]
-        if assembly.filmSettings?.playback != nil {
-            let filmItems = FilmMetadataCacheScope.allCases.enumerated().map { idx, scope in
-                DebugContentItem(
-                    index: idx,
-                    id: "settings.cache." + scope.rawValue,
-                    kind: "action",
-                    title: scope.title,
-                    actions: ["open"]
-                )
+        let sections = currentSections.enumerated().map { index, section in
+            let items = section.rows.prefix(maxItems).enumerated().map { rowIndex, row in
+                DebugContentItem(index: rowIndex, id: row.id,
+                    kind: row.id == "settings.cache.imageLimit" ? "setting" : "action", title: row.title,
+                    subtitle: row.id == "settings.cache.imageLimit" ? AppCachePreferencesStore.displayTitle(for: assembly.cachePreferences.imageCacheLimitMb) : nil,
+                    actions: ["open"])
             }
-            sections.append(DebugContentSection(
-                index: 2,
-                id: "film.cache.metadata",
-                title: "影视数据缓存",
-                kind: "settings",
-                layout: "list",
-                itemCount: filmItems.count,
-                items: Array(filmItems.prefix(maxItems))
-            ))
+            return DebugContentSection(index: index, id: section.id, title: section.title ?? "", kind: "settings",
+                layout: "list", itemCount: section.rows.count, items: items)
         }
         return DebugContentSnapshot(
             target: "settings.cache",
@@ -282,7 +201,7 @@ extension MeowfilmCacheManagementViewController: DebugPageInspectable, DebugPage
         )
     }
 
-    func debugPerformAction(_ request: DebugActionRequest) async throws -> DebugJSONValue {
+    func debugHandleExtraAction(_ request: DebugActionRequest) async throws -> DebugJSONValue? {
         switch request.action {
         case "list.item.invoke":
             let id = request.params["id"]?.stringValue ?? ""
@@ -308,3 +227,4 @@ extension MeowfilmCacheManagementViewController: DebugPageInspectable, DebugPage
         }
     }
 }
+#endif

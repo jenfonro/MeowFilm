@@ -9,7 +9,7 @@ internal sealed class ShellSearchCoordinator(
     Grid searchInput,
     Border searchDivider,
     Func<ShellPageSession?> getCurrentPage,
-    Func<ShellRequest?> getActiveRequest)
+    Func<RequestPlan?> getActiveRequest)
 {
     private ModuleSession? _searchOwnerSession;
     private IDesktopSearchPage? _searchPage;
@@ -77,8 +77,8 @@ internal sealed class ShellSearchCoordinator(
     {
         if (getCurrentPage()?.Page is IDesktopSearchPage || _searchOwnerSession is not { } owner) return;
         var activeRequest = getActiveRequest();
-        var destination = activeRequest is not null && ReferenceEquals(activeRequest.Plan.Session, owner)
-            ? activeRequest.Plan.Destination
+        var destination = activeRequest is not null && ReferenceEquals(activeRequest.Session, owner)
+            ? activeRequest.Destination
             : owner.Current;
         ApplySearchDraft(owner, destination, force);
     }

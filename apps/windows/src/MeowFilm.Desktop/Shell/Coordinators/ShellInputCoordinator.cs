@@ -10,7 +10,7 @@ internal sealed class ShellInputCoordinator(ShellWindow shell)
 {
     public void OnGotKeyboardFocus()
     {
-        if (shell.CurrentSession is { } current && DesktopVisual.ContainsFocus(current.MainHost))
+        if (shell.Modules.CurrentSession is { } current && DesktopVisual.ContainsFocus(current.MainHost))
             current.ContentFocus = DesktopVisual.Focused(shell.Root);
     }
 
@@ -22,31 +22,31 @@ internal sealed class ShellInputCoordinator(ShellWindow shell)
 
     public bool TrySubmitSearch(VirtualKeyModifiers modifiers, bool composing)
     {
-        if (shell.IsClosing || composing || modifiers != VirtualKeyModifiers.None || !shell.SearchBoxElement.IsEnabled) return false;
+        if (shell.IsClosing || composing || modifiers != VirtualKeyModifiers.None || !shell.SearchBox.IsEnabled) return false;
         shell.RunUiAction(SearchAsync);
         return true;
     }
 
     public Task SearchAsync()
     {
-        if (!shell.IsClosing && shell.CurrentSession is { IsSettingsOpen: false } && shell.SearchCoordinator.SearchPage is { } searchPage &&
-            shell.SearchBoxElement.IsEnabled && !string.IsNullOrWhiteSpace(shell.SearchBoxElement.Text) &&
-            shell.SearchTargetPickerElement.SelectedValue is string target)
+        if (!shell.IsClosing && shell.Modules.CurrentSession is { IsSettingsOpen: false } && shell.SearchCoordinator.SearchPage is { } searchPage &&
+            shell.SearchBox.IsEnabled && !string.IsNullOrWhiteSpace(shell.SearchBox.Text) &&
+            shell.SearchTargetPicker.SelectedValue is string target)
         {
-            string query = shell.SearchBoxElement.Text.Trim();
-            var page = shell.Pages.Single(item => ReferenceEquals(item.Page, searchPage));
-            page.SearchDraft = shell.SearchBoxElement.Text;
-            return shell.ActivatePageAsync(page, token => searchPage.SubmitAsync(query, target, token));
+            string query = shell.SearchBox.Text.Trim();
+            var page = shell.Modules.Pages.Single(item => ReferenceEquals(item.Page, searchPage));
+            page.SearchDraft = shell.SearchBox.Text;
+            return shell.Modules.ActivatePageAsync(page, token => searchPage.SubmitAsync(query, target, token));
         }
-        if (shell.CurrentSession is not { } current || current.IsSettingsOpen ||
-            shell.SearchCoordinator.OwnerSession is not { } owner || !shell.SearchBoxElement.IsEnabled ||
-            string.IsNullOrWhiteSpace(shell.SearchBoxElement.Text)) return Task.CompletedTask;
-        owner.SearchDrafts[owner.ActiveSearchKey] = shell.SearchBoxElement.Text;
+        if (shell.Modules.CurrentSession is not { } current || current.IsSettingsOpen ||
+            shell.SearchCoordinator.OwnerSession is not { } owner || !shell.SearchBox.IsEnabled ||
+            string.IsNullOrWhiteSpace(shell.SearchBox.Text)) return Task.CompletedTask;
+        owner.SearchDrafts[owner.ActiveSearchKey] = shell.SearchBox.Text;
         owner.IsSettingsOpen = false;
         shell.Modules.SettingsReturn = null;
-        if (shell.CurrentPage is not null || !ReferenceEquals(current, owner))
-            shell.PreparePresentation(owner, applyPresentation: false);
-        return shell.RunRequestAsync(new(owner, new(shell.SearchBoxElement.Text.Trim(), IsSearch: true)));
+        if (shell.Modules.CurrentPage is not null || !ReferenceEquals(current, owner))
+            shell.Modules.PreparePresentation(owner, applyPresentation: false);
+        return shell.Modules.RunRequestAsync(new(owner, new(shell.SearchBox.Text.Trim(), IsSearch: true)));
     }
 
     public void OnPreviewKeyDown(KeyRoutedEventArgs e)
@@ -69,32 +69,32 @@ internal sealed class ShellInputCoordinator(ShellWindow shell)
         if (shell.IsClosing || shell.IsAnyModalOpen) return false;
         if (key == VirtualKey.Escape && (DesktopVisual.Focused(shell.Root) is Slider || HasOpenPopup())) return false;
         if (key is VirtualKey.F or VirtualKey.K && modifiers == VirtualKeyModifiers.Control &&
-            !shell.IsPlayerDetailOpen &&
-            shell.SearchInputElement.Visibility == Visibility.Visible && shell.SearchBoxElement.IsEnabled)
+            !shell.Surfaces.Detail.IsOpen &&
+            shell.SearchInput.Visibility == Visibility.Visible && shell.SearchBox.IsEnabled)
         {
-            shell.SearchBoxElement.Focus(FocusState.Programmatic);
-            shell.SearchBoxElement.SelectAll();
+            shell.SearchBox.Focus(FocusState.Programmatic);
+            shell.SearchBox.SelectAll();
             return true;
         }
         if (key == VirtualKey.Left && modifiers == VirtualKeyModifiers.Menu)
         {
-            shell.RunUiAction(shell.GoBackAsync);
+            shell.RunUiAction(shell.Modules.GoBackAsync);
             return true;
         }
         if (key == VirtualKey.Right && modifiers == VirtualKeyModifiers.Menu)
         {
-            shell.RunUiAction(shell.GoForwardAsync);
+            shell.RunUiAction(shell.Modules.GoForwardAsync);
             return true;
         }
-        if (key == VirtualKey.Escape && modifiers == VirtualKeyModifiers.None && shell.State.CanCancel)
+        if (key == VirtualKey.Escape && modifiers == VirtualKeyModifiers.None && (shell.State.IsBusy && shell.State.IsInteractive))
         {
             shell.CancelFromUi();
             return true;
         }
         if (key == VirtualKey.Escape && modifiers == VirtualKeyModifiers.None &&
-            (shell.IsQueueOpen || shell.IsPlayerDetailOpen))
+            (shell.Surfaces.Queue.IsOpen || shell.Surfaces.Detail.IsOpen))
         {
-            shell.RunUiAction(shell.GoBackAsync);
+            shell.RunUiAction(shell.Modules.GoBackAsync);
             return true;
         }
         return false;

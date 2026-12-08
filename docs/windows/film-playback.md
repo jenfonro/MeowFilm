@@ -1,6 +1,6 @@
 # Windows 影视播放页
 
-`FilmCapability` 的隐藏路由 `film-playback` 承载 `FilmPlaybackPage`。`FilmPlaybackSession` 借用 App 运行器，维护连接、事件、命令与当前原生播放；页面消费 `work/sourceMenu/lineMenu/directory/player` 投影。智能选源和地址解析见[共同播放契约](../common/film/playback.md)，搜索交接见[共同搜索契约](../common/film/search.md)，字段见[运行器协议](../runtime/film-playback.md)。
+`FilmCapability` 的隐藏路由 `film-playback` 承载 `FilmPlaybackPage`。`FilmPlaybackSession` 借用 App 运行器，维护连接、事件、命令与当前原生播放，并持有页面驻留与 `PlaybackMedia`；`FilmPlaybackPage` 持有单作品的浏览状态，消费 `work/sourceMenu/lineMenu/directory/player` 投影。智能选源和地址解析见[共同播放契约](../common/film/playback.md)，搜索交接见[共同搜索契约](../common/film/search.md)，字段见[运行器协议](../runtime/film-playback.md)。
 
 ## 原生媒体与合成
 
@@ -14,7 +14,7 @@
 
 ## 页面保留与读取恢复
 
-`FilmCapability.playbackPages` 按独立 `NavigationIdentity` 保留页面，Shell 位置为 `film-playback:<NavigationIdentity>`。`ReleaseUnreachablePages` 仅释放最终不可达实例，返回／前进直接选择原页。
+`FilmPlaybackSession` 按独立 `NavigationIdentity` 保留页面，Shell 位置为 `film-playback:<NavigationIdentity>`。会话按导航可达性释放最终不可达实例，返回／前进直接选择原页。
 
 页面按来源结果、typed 线路、资料入口与季度持有成功浏览切片、目录控件和滚动位置；切片不保存媒体 stage/current。已加载选择切回恢复原切片，未加载选择同步进入 loading。相同目录由 `FilmEpisodeDirectory.Apply` 复用条目，`HasExecution/SnapshotFor` 单独计算执行资格；迟到回执只归属自己的切片。
 
@@ -31,6 +31,8 @@
 简介默认折叠，点击“简介／收起简介”控制同一正文；演员、推荐和剧照使用各自内容列表。标题、主简介、总量、演职员及推荐来自稳定 work.metadata，不从当前文件数推导。资料视图偏好经原生 `FilmPreferences.MetadataViewProvider` 保存，切回已加载切片仍保留控件与滚动位置。
 
 ## 播放器交互
+
+`FilmPlaybackView` 的浏览层绑定 `FilmPlaybackPage`，画内播放控制层直接绑定其 `FilmPlaybackSession`，读取媒体、轨道、章节与播放状态并提交命令；进度控件复用共享 `SeekBar`，海报复用 `ArtworkImage`。浏览页不镜像媒体属性或转发播放器命令。
 
 画内控制层采用双胶囊底栏；内嵌画面圆角 12 DIP，全屏／浮窗为零。播放空闲 2200ms 后隐藏，暂停、缓冲、菜单或键盘焦点期间保持；鼠标离开收起。画面单击播放／暂停、双击全屏；空格控制播放，左右键跳转 5 秒，控件自己的键盘输入优先。
 

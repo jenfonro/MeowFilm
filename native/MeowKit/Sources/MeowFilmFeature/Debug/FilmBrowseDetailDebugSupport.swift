@@ -67,8 +67,8 @@ public extension FilmPlaybackModel {
             "noSources": .bool(snapshot?.noSources == true),
             "engine": .string(mediaState.engine.rawValue),
             "title": .string(titleStr),
-            "source": .optional(snapshot?.activeSourceLabel.isEmpty == false ? snapshot?.activeSourceLabel : nil),
-            "episode": .optional(snapshot?.activeEpisodeLabel.isEmpty == false ? snapshot?.activeEpisodeLabel : nil),
+            "source": .optional(snapshot?.player.activeSourceLabel.isEmpty == false ? snapshot?.player.activeSourceLabel : nil),
+            "episode": .optional(snapshot?.player.activeEpisodeLabel.isEmpty == false ? snapshot?.player.activeEpisodeLabel : nil),
             "positionSec": .number(mediaState.position),
             "durationSec": .number(mediaState.duration),
             "bufferedSec": .number(mediaState.bufferedPosition),
@@ -89,8 +89,8 @@ public extension FilmPlaybackModel {
             "selectedSubtitleTrack": .optional(subtitleTracks.first(where: \.isEnabled)?.id),
             "chapters": .array(chaptersJSON),
             "diagnostics": diagJSON,
-            "sourcesCount": .int(snapshot?.sourceOptions.count ?? 0),
-            "episodesCount": .int(snapshot?.directoryItems.count ?? 0),
+            "sourcesCount": .int(snapshot?.sourceMenu.options.count ?? 0),
+            "episodesCount": .int(snapshot?.directory.items.count ?? 0),
             "lastError": .optional(lastErrorCode),
             "activePanel": .string(activePanel),
             "controlsVisible": .bool(controlsVisible),
@@ -183,20 +183,11 @@ public extension FilmPlaybackModel {
         case "pip_stop":
             stopPictureInPicture()
         case "retry":
-            guard let task = retryMedia() else {
-                throw DebugAPIError.invalidState("No retryable film media attempt")
-            }
-            await task.value
+            try await requirePlaybackTask(self.command("media.retry"), message: "No retryable film media attempt")
         case "switch":
-            guard let task = send("switch") else {
-                throw DebugAPIError.invalidState("Cannot switch film source right now")
-            }
-            await task.value
+            try await requirePlaybackTask(send("switch"), message: "Cannot switch film source right now")
         case "block":
-            guard let task = send("block") else {
-                throw DebugAPIError.invalidState("Cannot block current film candidate right now")
-            }
-            await task.value
+            try await requirePlaybackTask(send("block"), message: "Cannot block current film candidate right now")
         case "pan":
             guard let raw = (params["provider"] ?? params["value"])?.stringValue, let provider = FilmPanProvider(rawValue: raw) else {
                 throw DebugAPIError.invalidArgument("Invalid pan provider")
@@ -209,61 +200,22 @@ public extension FilmPlaybackModel {
             await send("quality", parameters: ["quality": .string(quality.rawValue)])?.value
         case "select_episode", "select_candidate":
             let snap = presentation ?? snapshot
-            let items = snap?.directoryItems ?? []
-            let chosen: FilmDirectoryItem
-            if let idx = params["index"]?.intValue {
-                guard items.indices.contains(idx) else {
-                    throw DebugAPIError.invalidArgument("Item index \(idx) out of range (0..<\(items.count))")
-                }
-                chosen = items[idx]
-            } else if let id = params["id"]?.stringValue {
-                guard let found = items.first(where: { $0.id == id || $0.title == id || $0.fileName == id }) else {
-                    throw DebugAPIError.notFound("Directory item not found: \(id)")
-                }
-                chosen = found
-            } else {
-                throw DebugAPIError.invalidArgument("Provide 'index' or 'id' for \(command)")
-            }
+            let items = snap?.directory.items ?? []
+            let chosen = try DebugLookup.item(params, in: items, indexKeys: ["index"], idKeys: ["id"], label: "Directory item") { $0.id == $1 || $0.title == $1 || $0.fileName == $1 }
             await selectItem(chosen.id)?.value
         case "select_source":
             let snap = presentation ?? snapshot
-            let sources = snap?.sourceOptions ?? []
-            let chosen: FilmSelectionOption
-            if let idx = params["index"]?.intValue {
-                guard sources.indices.contains(idx) else {
-                    throw DebugAPIError.invalidArgument("Film source index \(idx) out of range (0..<\(sources.count))")
-                }
-                chosen = sources[idx]
-            } else if let id = params["id"]?.stringValue {
-                guard let found = sources.first(where: { $0.id == id || $0.label == id || $0.displayTitle == id }) else {
-                    throw DebugAPIError.notFound("Film source not found: \(id)")
-                }
-                chosen = found
-            } else {
-                throw DebugAPIError.invalidArgument("Provide 'index' or 'id' for select_source")
-            }
-            browseSource(chosen.id)
+            let sources = snap?.sourceMenu.options ?? []
+            let chosen = try DebugLookup.item(params, in: sources, indexKeys: ["index"], idKeys: ["id"], label: "Film source") { $0.id == $1 || $0.label == $1 || $0.displayTitle == $1 }
+            self.command("browse.source", parameters: ["sourceId": .string(chosen.id)])
         case "select_line":
             let snap = presentation ?? snapshot
-            let lines = snap?.lineOptions ?? []
-            let chosen: FilmSelectionOption
-            if let idx = params["index"]?.intValue {
-                guard lines.indices.contains(idx) else {
-                    throw DebugAPIError.invalidArgument("Film line index \(idx) out of range (0..<\(lines.count))")
-                }
-                chosen = lines[idx]
-            } else if let id = params["id"]?.stringValue {
-                guard let found = lines.first(where: { $0.id == id || $0.label == id || $0.displayTitle == id }) else {
-                    throw DebugAPIError.notFound("Film line not found: \(id)")
-                }
-                chosen = found
-            } else {
-                throw DebugAPIError.invalidArgument("Provide 'index' or 'id' for select_line")
-            }
-            browseLine(chosen.id)
+            let lines = snap?.lineMenu.options ?? []
+            let chosen = try DebugLookup.item(params, in: lines, indexKeys: ["index"], idKeys: ["id"], label: "Film line") { $0.id == $1 || $0.label == $1 || $0.displayTitle == $1 }
+            self.command("browse.line", parameters: ["lineId": .string(chosen.id)])
         case "select_season":
             let snap = presentation ?? snapshot
-            let seasons = snap?.directorySeasons ?? []
+            let seasons = snap?.directory.seasons ?? []
             let chosenSeason: Int
             if let season = params["season"]?.intValue, season > 0 {
                 chosenSeason = season
@@ -280,17 +232,17 @@ public extension FilmPlaybackModel {
             } else {
                 throw DebugAPIError.invalidArgument("Provide 'season', 'index', or 'id' for select_season")
             }
-            browseSeason(chosenSeason)
+            self.command("browse.season", parameters: ["season": .number(Double(chosenSeason))])
         case "episodes_more":
-            guard snapshot?.directoryCanLoadMore == true else {
+            guard snapshot?.directory.canLoadMore == true else {
                 throw DebugAPIError.invalidState("Current directory cannot load more episodes")
             }
-            await loadMoreEpisodes()?.value
+            await self.command("episodes.more")?.value
         case "search_more":
-            guard snapshot?.sourceCanLoadMore == true else {
+            guard snapshot?.sourceMenu.canLoadMore == true else {
                 throw DebugAPIError.invalidState("Current session cannot search more sources")
             }
-            await loadMoreSources()?.value
+            await self.command("search.more")?.value
         case "select_video_track", "select_audio_track", "select_subtitle_track":
             guard canControlPlayback else {
                 throw DebugAPIError.invalidState("No active film playback for track selection")
@@ -328,6 +280,11 @@ public extension FilmPlaybackModel {
         }
         return debugPlaybackState()
     }
+
+    private func requirePlaybackTask(_ task: Task<Void, Never>?, message: String) async throws {
+        guard let task else { throw DebugAPIError.invalidState(message) }
+        await task.value
+    }
 }
 
 // MARK: - FilmHomeViewController
@@ -356,34 +313,16 @@ extension FilmHomeViewController: DebugPageInspectable, DebugPageActionable, Deb
     }
 
     public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
-        var remaining = maxItems
-        let projectedSections = sections.enumerated().map { sIdx, sec -> DebugContentSection in
-            let take = min(remaining, sec.items.count)
-            remaining = max(0, remaining - take)
-            let items = sec.items.prefix(take).enumerated().map { iIdx, item in
-                DebugContentItem(
-                    index: iIdx,
-                    id: item.targetID ?? item.id,
-                    kind: "film",
-                    title: item.title,
-                    subtitle: item.subtitle.isEmpty ? nil : item.subtitle,
-                    badge: item.score.isEmpty ? nil : item.score,
-                    coverUrl: item.posterURL?.absoluteString,
-                    actions: ["open"],
-                    meta: ["sourceId": .string(item.sourceID), "itemId": .string(item.id)]
-                )
-            }
-            return DebugContentSection(
-                index: sIdx,
-                id: sec.id,
-                title: sec.title,
-                kind: "film",
-                layout: "rail",
-                hasMore: model.supportsCategory(sectionID: sec.id),
-                itemCount: sec.items.count,
-                items: items
-            )
-        }
+        let projectedSections = DebugContentSection.projectBudgeted(sections, maxItems: maxItems, items: { $0.items },
+            makeItem: { index, item in
+                DebugContentItem(index: index, id: item.targetID ?? item.id, kind: "film", title: item.title,
+                    subtitle: item.subtitle.isEmpty ? nil : item.subtitle, badge: item.score.isEmpty ? nil : item.score,
+                    coverUrl: item.posterURL?.absoluteString, actions: ["open"],
+                    meta: ["sourceId": .string(item.sourceID), "itemId": .string(item.id)])
+            }, makeSection: { index, section, items, count in
+                DebugContentSection(index: index, id: section.id, title: section.title, kind: "film", layout: "rail",
+                    hasMore: self.model.supportsCategory(sectionID: section.id), itemCount: count, items: items)
+            })
         return DebugContentSnapshot(
             target: "film.home",
             kind: sections.isEmpty ? "empty" : "sections",
@@ -397,20 +336,7 @@ extension FilmHomeViewController: DebugPageInspectable, DebugPageActionable, Deb
         switch request.action {
         case "section.item.invoke":
             let sec = try resolveSection(request.params)
-            let item: FilmItem
-            if let iIdx = request.params["itemIndex"]?.intValue {
-                guard sec.items.indices.contains(iIdx) else {
-                    throw DebugAPIError.invalidArgument("itemIndex \(iIdx) out of range")
-                }
-                item = sec.items[iIdx]
-            } else if let id = request.params["itemId"]?.stringValue {
-                guard let found = sec.items.first(where: { $0.id == id || $0.targetID == id }) else {
-                    throw DebugAPIError.notFound("Film item not found: \(id)")
-                }
-                item = found
-            } else {
-                throw DebugAPIError.invalidArgument("Provide 'itemIndex' or 'itemId'")
-            }
+            let item = try DebugLookup.sectionItem(request.params, in: sec.items, label: "Film item") { $0.id == $1 || $0.targetID == $1 }
             let category = model.categoryModel(sectionID: sec.id)?.category
             onSelectPlaybackItem?(item, category)
             return .object(["openedFilmId": .string(item.id), "title": .string(item.title)])
@@ -427,17 +353,7 @@ extension FilmHomeViewController: DebugPageInspectable, DebugPageActionable, Deb
     }
 
     private func resolveSection(_ params: [String: DebugJSONValue]) throws -> FilmHomeSection {
-        if let sId = params["sectionId"]?.stringValue {
-            guard let found = sections.first(where: { $0.id == sId }) else {
-                throw DebugAPIError.notFound("Film section not found: \(sId)")
-            }
-            return found
-        }
-        let sIdx = params["sectionIndex"]?.intValue ?? 0
-        guard sections.indices.contains(sIdx) else {
-            throw DebugAPIError.invalidArgument("sectionIndex \(sIdx) out of range (0..<\(sections.count))")
-        }
-        return sections[sIdx]
+        try DebugLookup.section(params, in: sections, label: "Film section") { $0.id == $1 }
     }
 
     public func debugRefresh() {
@@ -583,7 +499,7 @@ extension FilmDetailViewController: DebugPageInspectable, DebugPageActionable, D
 
     public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
         let snap = model?.presentation ?? model?.snapshot
-        let sources = (snap?.sourceOptions ?? []).prefix(maxItems).enumerated().map { idx, s -> DebugJSONValue in
+        let sources = (snap?.sourceMenu.options ?? []).prefix(maxItems).enumerated().map { idx, s -> DebugJSONValue in
             .object([
                 "index": .int(idx),
                 "id": .string(s.id),
@@ -594,7 +510,7 @@ extension FilmDetailViewController: DebugPageInspectable, DebugPageActionable, D
                 "error": .optional(s.error)
             ])
         }
-        let episodes = (snap?.directoryItems ?? []).prefix(maxItems).enumerated().map { idx, item -> DebugContentRow in
+        let episodes = (snap?.directory.items ?? []).prefix(maxItems).enumerated().map { idx, item -> DebugContentRow in
             DebugContentRow(
                 index: idx,
                 id: item.id,
@@ -603,12 +519,12 @@ extension FilmDetailViewController: DebugPageInspectable, DebugPageActionable, D
                 actions: ["play", "select"]
             )
         }
-        let seasons = (snap?.directorySeasons ?? []).map { s -> DebugJSONValue in
+        let seasons = (snap?.directory.seasons ?? []).map { s -> DebugJSONValue in
             .object([
                 "id": .string(s.id),
                 "season": .optional(s.season),
                 "label": .string(s.label),
-                "selected": .bool(s.season != nil && s.season == snap?.directorySelectedSeason)
+                "selected": .bool(s.season != nil && s.season == snap?.directory.selectedSeason)
             ])
         }
         let metrics = DebugUIMetrics.shared.snapshot()
@@ -618,16 +534,16 @@ extension FilmDetailViewController: DebugPageInspectable, DebugPageActionable, D
             "title": .string(snap?.work.title ?? originalDetail.item.title),
             "stage": .optional(snap?.stage),
             "noSources": .bool(snap?.noSources == true),
-            "sourceSelectedId": .optional(snap?.sourceSelectedID),
-            "sourceCanLoadMore": .bool(snap?.sourceCanLoadMore ?? false),
-            "canSearchMore": .bool(snap?.sourceCanLoadMore ?? false),
-            "directoryMode": .optional(snap?.directoryMode),
-            "selectedSeason": .optional(snap?.directorySelectedSeason),
+            "sourceSelectedId": .optional(snap?.sourceMenu.selectedID),
+            "sourceCanLoadMore": .bool(snap?.sourceMenu.canLoadMore ?? false),
+            "canSearchMore": .bool(snap?.sourceMenu.canLoadMore ?? false),
+            "directoryMode": .optional(snap?.directory.mode),
+            "selectedSeason": .optional(snap?.directory.selectedSeason),
             "seasons": .array(seasons),
-            "directoryCanLoadMore": .bool(snap?.directoryCanLoadMore ?? false),
-            "canLoadMoreEpisodes": .bool(snap?.directoryCanLoadMore ?? false),
+            "directoryCanLoadMore": .bool(snap?.directory.canLoadMore ?? false),
+            "canLoadMoreEpisodes": .bool(snap?.directory.canLoadMore ?? false),
             "sources": .array(sources),
-            "episodesCount": .int(snap?.directoryItems.count ?? 0),
+            "episodesCount": .int(snap?.directory.items.count ?? 0),
             "episodeListVisible": .bool(episodeListVisible),
             "virtualizedEpisodeItems": .int(episodeCollection.currentItems.count),
             "visibleEpisodeCells": .int(episodeCollection.collectionView.visibleCells.count),
@@ -640,7 +556,7 @@ extension FilmDetailViewController: DebugPageInspectable, DebugPageActionable, D
             loading: debugPageStatus.isBusy,
             error: debugPageStatus.errorText,
             rows: episodes,
-            hasMore: snap?.directoryCanLoadMore == true,
+            hasMore: snap?.directory.canLoadMore == true,
             detail: detailJSON
         )
     }
@@ -649,7 +565,7 @@ extension FilmDetailViewController: DebugPageInspectable, DebugPageActionable, D
         switch request.action {
         case "list.item.invoke":
             guard let model else { throw DebugAPIError.invalidState("Film playback model unavailable") }
-            let items = (model.presentation ?? model.snapshot)?.directoryItems ?? []
+            let items = (model.presentation ?? model.snapshot)?.directory.items ?? []
             let idx = request.params["index"]?.intValue ?? 0
             guard items.indices.contains(idx) else {
                 throw DebugAPIError.invalidArgument("Episode index \(idx) out of range")
@@ -661,20 +577,20 @@ extension FilmDetailViewController: DebugPageInspectable, DebugPageActionable, D
             return .object(["selectedItemId": .string(items[idx].id)])
         case "list.load_more":
             guard let model else { throw DebugAPIError.invalidState("Film playback model unavailable") }
-            model.loadMoreEpisodes()
+            model.command("episodes.more")
             return .object(["triggered": .bool(true)])
         case "tab.select":
             guard let model else { throw DebugAPIError.invalidState("Film playback model unavailable") }
-            let sources = (model.presentation ?? model.snapshot)?.sourceOptions ?? []
+            let sources = (model.presentation ?? model.snapshot)?.sourceMenu.options ?? []
             if let idx = request.params["index"]?.intValue, sources.indices.contains(idx) {
-                model.browseSource(sources[idx].id)
+                model.command("browse.source", parameters: ["sourceId": .string(sources[idx].id)])
                 return .object(["selectedSourceId": .string(sources[idx].id)])
             }
             if let id = request.params["id"]?.stringValue {
                 guard sources.contains(where: { $0.id == id }) else {
                     throw DebugAPIError.notFound("Film source not found: \(id)")
                 }
-                model.browseSource(id)
+                model.command("browse.source", parameters: ["sourceId": .string(id)])
                 return .object(["selectedSourceId": .string(id)])
             }
             throw DebugAPIError.invalidArgument("Provide 'index' or 'id' for source selection")
@@ -697,12 +613,12 @@ extension FilmDetailViewController: DebugPageInspectable, DebugPageActionable, D
     }
 
     public func debugRefresh() {
-        _ = model?.refreshBrowsing()
+        _ = model?.command("browse.refresh")
     }
 
     public func debugOpenDirectory() throws {
-        guard let model, let snapshot = model.presentation, snapshot.directoryError == nil,
-              snapshot.sourceSelectedID != nil, !snapshot.directoryRawItems.isEmpty else {
+        guard let model, let snapshot = model.presentation, snapshot.directory.error == nil,
+              snapshot.sourceMenu.selectedID != nil, !snapshot.directory.rawItems.isEmpty else {
             throw DebugAPIError.invalidState("Film directory is unavailable for the current detail")
         }
         showDirectory(animated: false)
@@ -716,7 +632,7 @@ extension FilmDirectoryViewController: DebugPageInspectable, DebugPageRefreshabl
             moduleId: "film",
             route: "film/directory",
             title: pageTitle ?? "原始目录",
-            isBusy: model.presentation?.directoryLoading == true,
+            isBusy: model.presentation?.directory.loading == true,
             isError: model.actionError != nil || model.observationError != nil,
             errorText: model.actionError?.code ?? model.observationError?.code
         )
@@ -743,7 +659,7 @@ extension FilmDirectoryViewController: DebugPageInspectable, DebugPageRefreshabl
     }
 
     public func debugRefresh() {
-        _ = model.refreshBrowsing()
+        _ = model.command("browse.refresh")
     }
 }
 
@@ -870,5 +786,62 @@ extension FilmSearchResultsContent: DebugPageInspectable, DebugPageActionable {
             throw DebugAPIError.invalidArgument("Unsupported action '\(request.action)' on FilmSearchResultsContent")
         }
     }
+}
+extension FilmPersonalLibraryViewController: DebugPageInspectable, DebugPageActionable, DebugPageRefreshable {
+    public var debugPageStatus: DebugPageStatus {
+        DebugPageStatus(target: "library.film", moduleId: "film", route: "library/film", title: "我的 · 影视",
+            isBusy: history.isLoading, isError: history.error != nil || library.loadError != nil,
+            errorText: history.error?.localizedDescription ?? library.loadError?.localizedDescription)
+    }
+    public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
+        DebugPersonalLibrary.makeRailsSnapshot(target: "library.film", kind: "film",
+            favorites: library.favoriteItems, history: history.items, maxItems: maxItems,
+            loading: history.isLoading, error: debugPageStatus.errorText) { isHistory, index, item in
+            DebugContentItem(index: index, id: item.targetID ?? item.id, kind: "film", title: item.title,
+                subtitle: isHistory ? (item.entry?.siteLabel.isEmpty == false ? item.entry?.siteLabel : nil) : (item.subtitle.isEmpty ? nil : item.subtitle),
+                badge: isHistory ? (item.entry?.textBadge.isEmpty == false ? item.entry?.textBadge : nil) : (item.score.isEmpty ? item.entry?.textBadge : item.score),
+                coverUrl: item.posterURL?.absoluteString, actions: ["open"])
+        }
+    }
+    public func debugPerformAction(_ request: DebugActionRequest) async throws -> DebugJSONValue {
+        try await DebugPersonalLibrary.performRailAction(request, favorites: library.favoriteItems, history: history.items,
+            pageName: "FilmPersonalLibraryViewController", itemLabel: "Film item", emptyLabel: "film",
+            matches: { $0.id == $1 || $0.targetID == $1 || $0.title == $1 },
+            openSection: { self.onSelectSection?($0 ? .history : .favorites) },
+            openItem: { item in self.onSelectItem?(item); return filmOpenedItem(item) },
+            clearHistory: { try await self.history.clearAll() }, requestClearHistory: { self.requestClearHistory() })
+    }
+    public func debugRefresh() { history.reload() }
+}
+
+extension FilmPersonalCategoryViewController: DebugPageInspectable, DebugPageActionable, DebugPageRefreshable {
+    public var debugPageStatus: DebugPageStatus {
+        let isHistory = sectionKind == .history
+        return DebugPageStatus(target: "library.film", moduleId: "film", route: "library/film/\(sectionKind.rawValue)", title: sectionKind.title,
+            isBusy: isHistory && history.isLoading, isError: isHistory ? history.error != nil : library.loadError != nil,
+            errorText: isHistory ? history.error?.localizedDescription : library.loadError?.localizedDescription)
+    }
+    public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
+        DebugPersonalLibrary.makeCategorySnapshot(target: "library.film", kind: "film", sectionId: sectionKind.rawValue,
+            title: sectionKind.title, items: sectionKind == .favorites ? library.favoriteItems : history.items, maxItems: maxItems,
+            loading: sectionKind == .history && history.isLoading, error: debugPageStatus.errorText,
+            hasMore: sectionKind == .history && history.hasMore) { index, item in
+            DebugContentItem(index: index, id: item.targetID ?? item.id, kind: "film", title: item.title,
+                subtitle: item.subtitle.isEmpty ? nil : item.subtitle, badge: self.sectionKind == .history ? item.entry?.textBadge : item.score,
+                coverUrl: item.posterURL?.absoluteString, actions: ["open"])
+        }
+    }
+    public func debugPerformAction(_ request: DebugActionRequest) async throws -> DebugJSONValue {
+        try await DebugPersonalLibrary.performCategoryAction(request, items: sectionKind == .favorites ? library.favoriteItems : history.items,
+            isHistory: sectionKind == .history, pageName: "FilmPersonalCategoryViewController", itemLabel: "Film item", emptyLabel: "film",
+            matches: { $0.id == $1 || $0.targetID == $1 || $0.title == $1 },
+            openItem: { item in self.onSelectItem?(item); return filmOpenedItem(item) },
+            loadMore: { self.history.loadMore() }, clearHistory: { try await self.history.clearAll() })
+    }
+    public func debugRefresh() { if sectionKind == .history { history.reload() } }
+}
+
+private func filmOpenedItem(_ item: FilmItem) -> DebugJSONValue {
+    .object(["openedFilmId": .string(item.targetID ?? item.id), "title": .string(item.title)])
 }
 #endif

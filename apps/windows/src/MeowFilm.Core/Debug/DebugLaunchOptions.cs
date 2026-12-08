@@ -20,30 +20,13 @@ public sealed record DebugLaunchOptions(
     public const int DefaultKeepSessions = 10;
     public const string DefaultBind = "127.0.0.1";
 
-    public static DebugLaunchOptions Disabled { get; } = new(
-        Enabled: false,
-        Port: 0,
-        Bind: DefaultBind,
-        DebugDir: null,
-        Modules: ["all"],
-        InlineLimit: DefaultInlineLimit,
-        EventBytesLimit: DefaultEventBytesLimit,
-        KeepSessions: DefaultKeepSessions,
-        FirstChanceExceptions: false,
-        DataRoot: null);
+    public static DebugLaunchOptions Disabled { get; } = new(false, 0, DefaultBind, null, ["all"],
+        DefaultInlineLimit, DefaultEventBytesLimit, DefaultKeepSessions, false, null);
 
     public static (DebugLaunchOptions Options, string? Error) Parse(string[]? args)
     {
         if (args is null || args.Length == 0) return (Disabled, null);
-        bool enabled = false;
-        for (int i = 0; i < args.Length; i++)
-        {
-            if (string.Equals(args[i], "--debug", StringComparison.Ordinal))
-            {
-                enabled = true;
-                break;
-            }
-        }
+        bool enabled = args.Contains("--debug", StringComparer.Ordinal);
         // Non-debug launch ignores all --debug-* and --data-root options with zero side effects.
         if (!enabled) return (Disabled, null);
 
@@ -73,6 +56,21 @@ public sealed record DebugLaunchOptions(
                 }
             }
 
+            string? ParseIntOption(ref int value, int min, int max, string expected)
+            {
+                if (!TryOptionValue(args, ref i, flag, inlineValue, out var raw, out var error)) return error;
+                return int.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out value) && value >= min && value <= max
+                    ? null : $"Invalid value for {flag}: '{raw}' (expected {expected}).";
+            }
+            string? ParsePathOption(out string? value)
+            {
+                value = null;
+                if (!TryOptionValue(args, ref i, flag, inlineValue, out var raw, out var error)) return error;
+                if (!TryNormalizeDirectoryPath(raw, flag, out var path, out error)) return error;
+                value = path;
+                return null;
+            }
+
             switch (flag)
             {
                 case "--debug":
@@ -84,31 +82,18 @@ public sealed record DebugLaunchOptions(
                         if (!TryParseBoolValue(inlineValue, out firstChance))
                             return (Disabled, $"Invalid value for --debug-first-chance: '{inlineValue}' (expected true|false|1|0).");
                     }
-                    else if (i + 1 < args.Length && !args[i + 1].StartsWith('-'))
+                    else if (i + 1 < args.Length && !args[i + 1].StartsWith('-') &&
+                        TryParseBoolValue(args[i + 1], out var parsedBool))
                     {
-                        if (TryParseBoolValue(args[i + 1], out var parsedBool))
-                        {
-                            firstChance = parsedBool;
-                            i++;
-                        }
-                        else
-                        {
-                            firstChance = true;
-                        }
+                        firstChance = parsedBool;
+                        i++;
                     }
-                    else
-                    {
-                        firstChance = true;
-                    }
+                    else firstChance = true;
                     break;
                 }
                 case "--debug-port":
-                {
-                    if (!TryOptionValue(args, ref i, flag, inlineValue, out var raw, out var error)) return (Disabled, error);
-                    if (!int.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out port) || port is < 0 or > 65535)
-                        return (Disabled, $"Invalid value for --debug-port: '{raw}' (expected 0..65535).");
+                    if (ParseIntOption(ref port, 0, 65535, "0..65535") is { } portError) return (Disabled, portError);
                     break;
-                }
                 case "--debug-bind":
                 {
                     if (!TryOptionValue(args, ref i, flag, inlineValue, out var raw, out var error)) return (Disabled, error);
@@ -119,12 +104,8 @@ public sealed record DebugLaunchOptions(
                     break;
                 }
                 case "--debug-dir":
-                {
-                    if (!TryOptionValue(args, ref i, flag, inlineValue, out var raw, out var error)) return (Disabled, error);
-                    if (!TryNormalizeDirectoryPath(raw, "--debug-dir", out debugDir, out var pathErr))
-                        return (Disabled, pathErr);
+                    if (ParsePathOption(out debugDir) is { } debugDirError) return (Disabled, debugDirError);
                     break;
-                }
                 case "--debug-modules":
                 {
                     if (!TryOptionValue(args, ref i, flag, inlineValue, out var raw, out var error)) return (Disabled, error);
@@ -134,33 +115,17 @@ public sealed record DebugLaunchOptions(
                     break;
                 }
                 case "--debug-inline-limit":
-                {
-                    if (!TryOptionValue(args, ref i, flag, inlineValue, out var raw, out var error)) return (Disabled, error);
-                    if (!int.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out inlineLimit) || inlineLimit < 0)
-                        return (Disabled, $"Invalid value for --debug-inline-limit: '{raw}' (expected >= 0).");
+                    if (ParseIntOption(ref inlineLimit, 0, int.MaxValue, ">= 0") is { } inlineLimitError) return (Disabled, inlineLimitError);
                     break;
-                }
                 case "--debug-event-limit":
-                {
-                    if (!TryOptionValue(args, ref i, flag, inlineValue, out var raw, out var error)) return (Disabled, error);
-                    if (!int.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out eventLimit) || eventLimit < 0)
-                        return (Disabled, $"Invalid value for --debug-event-limit: '{raw}' (expected >= 0).");
+                    if (ParseIntOption(ref eventLimit, 0, int.MaxValue, ">= 0") is { } eventLimitError) return (Disabled, eventLimitError);
                     break;
-                }
                 case "--debug-keep":
-                {
-                    if (!TryOptionValue(args, ref i, flag, inlineValue, out var raw, out var error)) return (Disabled, error);
-                    if (!int.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out keep) || keep < 1)
-                        return (Disabled, $"Invalid value for --debug-keep: '{raw}' (expected >= 1).");
+                    if (ParseIntOption(ref keep, 1, int.MaxValue, ">= 1") is { } keepError) return (Disabled, keepError);
                     break;
-                }
                 case "--data-root":
-                {
-                    if (!TryOptionValue(args, ref i, flag, inlineValue, out var raw, out var error)) return (Disabled, error);
-                    if (!TryNormalizeDirectoryPath(raw, "--data-root", out dataRoot, out var pathErr))
-                        return (Disabled, pathErr);
+                    if (ParsePathOption(out dataRoot) is { } dataRootError) return (Disabled, dataRootError);
                     break;
-                }
                 default:
                     if (flag.StartsWith("--debug-", StringComparison.Ordinal))
                         return (Disabled, $"Unknown debug option: '{flag}'.");
@@ -171,17 +136,7 @@ public sealed record DebugLaunchOptions(
         if (debugDir is not null && dataRoot is not null && PathsOverlap(debugDir, dataRoot))
             return (Disabled, $"--debug-dir ('{debugDir}') must not overlap with --data-root ('{dataRoot}').");
 
-        return (new DebugLaunchOptions(
-            Enabled: true,
-            Port: port,
-            Bind: bind,
-            DebugDir: debugDir,
-            Modules: modules,
-            InlineLimit: inlineLimit,
-            EventBytesLimit: eventLimit,
-            KeepSessions: keep,
-            FirstChanceExceptions: firstChance,
-            DataRoot: dataRoot), null);
+        return (new DebugLaunchOptions(true, port, bind, debugDir, modules, inlineLimit, eventLimit, keep, firstChance, dataRoot), null);
     }
 
     public static bool PathsOverlap(string a, string b)
@@ -216,36 +171,15 @@ public sealed record DebugLaunchOptions(
 
     private static bool TryParseBoolValue(string raw, out bool value)
     {
-        if (raw.Equals("true", StringComparison.OrdinalIgnoreCase) || raw == "1")
-        {
-            value = true;
-            return true;
-        }
-        if (raw.Equals("false", StringComparison.OrdinalIgnoreCase) || raw == "0")
-        {
-            value = false;
-            return true;
-        }
-        value = false;
-        return false;
+        value = raw.Equals("true", StringComparison.OrdinalIgnoreCase) || raw == "1";
+        return value || raw.Equals("false", StringComparison.OrdinalIgnoreCase) || raw == "0";
     }
 
     private static bool TryOptionValue(string[] args, ref int index, string option, string? inlineValue, out string value, out string? error)
     {
-        if (inlineValue is not null)
-        {
-            value = inlineValue;
-            error = null;
-            return true;
-        }
-        if (index + 1 >= args.Length)
-        {
-            value = "";
-            error = $"Missing value for {option}.";
-            return false;
-        }
-        value = args[++index];
-        error = null;
-        return true;
+        bool hasValue = inlineValue is not null || index + 1 < args.Length;
+        value = inlineValue ?? (hasValue ? args[++index] : "");
+        error = hasValue ? null : $"Missing value for {option}.";
+        return hasValue;
     }
 }

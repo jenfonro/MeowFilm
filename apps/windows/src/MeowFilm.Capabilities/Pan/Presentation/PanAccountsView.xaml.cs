@@ -1,3 +1,4 @@
+using System.Text.Json;
 using MeowFilm.Core.Debug;
 using MeowFilm.Desktop;
 using System.ComponentModel;
@@ -120,10 +121,9 @@ public partial class PanAccountsView : UserControl
         if (string.IsNullOrWhiteSpace(platform))
             return owner.Rows.FirstOrDefault(r => r.CanLogin) ?? owner.Rows[0];
         var key = platform.Trim();
-        return owner.Rows.FirstOrDefault(r =>
-            string.Equals(r.Provider, key, StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(r.Name, key, StringComparison.OrdinalIgnoreCase))
-            ?? throw DebugApiException.NotFound($"Pan platform not found: '{platform}'.");
+        return DebugLookup.ResolveItem(owner.Rows, JsonSerializer.SerializeToElement(new { id = key }), "Pan platform",
+            (row, value) => string.Equals(row.Provider, value, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(row.Name, value, StringComparison.OrdinalIgnoreCase));
     }
 
     internal async Task<object> DebugAccountLoginAsync(string? platform, bool close, string? mode, CancellationToken cancellationToken)

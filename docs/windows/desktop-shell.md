@@ -15,8 +15,8 @@ Desktop 只拥有原生 WinUI 3 壳、导航/历史、设置展示、窗口及�
   - `Navigation/` — 导航条目与图标契约（`NavigationItem`、`NavigationIcon`）
   - `Shell/` — 按职责分为 4 个子目录：
     - `Shell/Window/` — `DesktopWindow`、`NativeCaption`、`DesktopTrayIcon`、`DesktopTrayIcon.Native`、`DesktopSystemSettings`、`ShellWindowStartupSize`
-    - `Shell/Coordinators/` — `ShellModuleCoordinator`（模块挂载/属性批处理/串行请求/历史恢复）、`ShellSidebarCoordinator`（主导航与分组同步/自定义侧栏）、`ShellInputCoordinator`（快捷键与焦点/指针保护）、`ShellCloseCoordinator`（关闭偏好/托盘/退出编排）、`ShellNavigationHistory`、`ShellSearchCoordinator`、`ShellSurfaceMotion`
-    - `Shell/Views/` — 薄窗口壳 `ShellWindow.xaml(.cs)`（与 `Header`/`Pages`/`Settings`/`Surfaces`/`UserDataReset` 分部）、`ShellNavigationGroupHeader`、`ShellSearchScope`、`ShellState`
+    - `Shell/Coordinators/` — `ShellModuleCoordinator`（模块与公共页挂载/串行请求/导航历史及恢复）、`ShellSidebarCoordinator`（主导航与分组同步/自定义侧栏）、`ShellInputCoordinator`（快捷键与焦点/指针保护）、`ShellCloseCoordinator`（关闭偏好/托盘/退出编排）、`ShellSearchCoordinator`、`ShellSurfaceCoordinator`（播放器详情与队列的准入/挂载/动画/退休）
+    - `Shell/Views/` — 窗口壳 `ShellWindow.xaml(.cs)`（页头、公共页、设置及数据重置交互）、`ShellNavigationGroupHeader`、`ShellSearchScope`、启动与失败重试窗口 `StartupSurface.xaml(.cs)`
     - `Shell/Debug/` — `ShellDebugAdapter`
   - `Theme/` — 公共资源字典入口 `Theme.xaml`（含 `MeowFilm.FlyoutPresenter`/`BareListViewItem`/`BareGridViewItem`/`GroupHeaderItem`）、`Typography.xaml`、`FilterChrome.xaml`、`ContentTemplates.xaml`、滚动条样式与中性视觉／高对比辅助（`DesktopVisual`、`DesktopTheme`、`SystemAppearance`）
   - `Viewport/` — 基于 `EffectiveViewportChanged` 的首次视口资源准入机制（`DesktopViewport`，首次进入视口后立即退订 `EffectiveViewportChanged` 并复用 `DesktopVisual.ObserveVisibility` 共享祖先监听）
@@ -34,7 +34,7 @@ Desktop 只拥有原生 WinUI 3 壳、导航/历史、设置展示、窗口及�
 - caption 交互区域由 owner 显式提供：Shell 登记返回、前进、搜索字段、`PageHeaderHost`、`CaptionBar` 及覆盖层控件（`WindowCaptionButtons`、`PlayerDetailBackButton`、`ModalHost`、`NotificationOverlay`）；`DesktopPageHeader.CaptionInteractiveRegions` 仅提供当前前后插槽与动作区。`NativeCaption` 将这些可见区域（及页头以下整块客户区）转换为物理像素同步至 `InputNonClientPointerSource` passthrough，不递归扫描整棵控件树；全屏表面（如全屏音乐播放器）打开时同步调用 `RefreshImmediate()` 排除下层页头控件，全屏模态层打开时清空 `TopBorder` 与 `Caption` 热区；全屏播放器退场保持表面拦截直至动画完成回调再折叠并刷新 `NativeCaption`，同时屏蔽 `Ctrl+K`/`Ctrl+F` 搜索聚焦，保证顶栏空白区域保持原生拖动与顶边缩放且不会透传至下层搜索框。
 - Shell 在首次显示前按主显示器整屏物理像素计算默认窗口：宽为 `screenWidth × 1300/2560`，高为 `screenHeight × 850/1440`，再按该 HWND 的 DPI 换算为 DIP；2560×1440、96 DPI 对应 1300×850 DIP，其他分辨率保持相同整屏占比。现有 860×600 最小尺寸按相同屏幕比例与 DPI 缩放，不能夹大默认值。`Resize` 将 DIP 交回物理窗口尺寸，`DisplayArea.WorkArea` 和 `AppWindow.Move` 完成首次居中；`WM_GETMINMAXINFO` 约束最小跟踪尺寸。
 - 页头贡献绑定组件持有的展示代次和取消边界。切页、设置、关闭或换源时先撤销旧操作准入、订阅与插槽；卸载时释放这些资源，重新加载读取当前贡献并建立新代次。已访问能力的内容树隐藏保留不延长其页头生命周期，壳按展示切换显式退休页头，不等待内容树卸载；通过不透明位置恢复历史同样经过请求的页头代次边界。源事件在 UI dispatcher 上核对源和代次，切走再返回同一源也拒绝旧事件；同源刷新保留同一插槽实例及其编辑／焦点状态，替换的动作项不能再执行。动作触发页面切换后由页面请求自己的生命周期接管，旧页头令牌和迟到完成不能覆盖新标题、操作或状态。
-- 模块属性通知只按壳实际消费的导航、视图、标题及可选侧栏／沉浸属性进入 Dispatcher 批次；导航仅同步成员，播放器替换仅更新播放器与全局表面准入，当前展示变化才重新呈现壳。普通播放进度、歌曲等业务属性由其绑定消费者处理，不触发壳读取；页头贡献通过 `HeaderChanged` 更新，浮层操作通过 `GlobalSurfaceRequested` 接收。同一展示代次、顺序和动作实例的页头刷新保留动作项与按钮，只更新实际变化的启用态；真正替换／重排动作或退休展示时才更新动作集合，执行时仍检查当前准入。
+- 模块属性通知只按壳实际消费的导航、视图、标题及可选侧栏／沉浸属性调度到 UI 队列；导航仅同步成员，播放器替换仅更新播放器与全局表面准入，当前展示变化才重新呈现壳。普通播放进度、歌曲等业务属性由其绑定消费者处理，不触发壳读取；页头贡献通过 `HeaderChanged` 更新，浮层操作通过 `GlobalSurfaceRequested` 接收。同一展示代次、顺序和动作实例的页头刷新保留动作项与按钮，只更新实际变化的启用态；真正替换／重排动作或退休展示时才更新动作集合，执行时仍检查当前准入。
 - 设置页的标题显示在返回按钮右侧，其内容插槽紧随标题，不使用右侧页头操作区；所有普通内容区都直接衔接紧凑页头，不再叠加额外顶距。
 - `DesktopHeaderContribution.Slot` 接受页面自有的 WinUI `FrameworkElement`；`SlotPlacement` 支持 `Automatic`／`Leading`／`Trailing`。自动布局在显示标题时把插槽放在标题后，否则放在右侧动作前。页面可自行组合标签、筛选或多行内容并选择插槽位置，组件不读取页面身份。组件调用方以 `headingFallback` 选择显示标题，普通页面的标题继续只更新窗口及内容无障碍名称，不新增可见标题。设置集成通过 `PageHeaderHost` 访问其标题／插槽，不在窗口保留旧布局名称别名。
 - 搜索框只存在一份。App 装配 `IDesktopSearchPage` 时，壳通过其 `Targets`／`SubmitAsync` 将不透明目标与关键词送到同一公共结果页；页头 `SearchTargetId`／`SearchContextId` 只提供上下文默认值，不含业务分派。仅页面／结果分类变化自动联动目标，普通刷新不覆盖手选；手选不提交、不改输入。未装配公共搜索页的消费者保留原搜索 owner 入口。设置及从设置进入的设置型公共页隐藏并禁用搜索。模块草稿按 owner 与 route/search 隔离；公共搜索页单独保留未提交草稿与 `Query`，播放返回不会把它写入原模块草稿。

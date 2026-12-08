@@ -160,8 +160,8 @@ public sealed class HistoryPage : IDesktopPage, IDesktopHeaderSource, IDebugModu
     private void Subscribe()
     {
         if (subscribed) return;
-        film.FavoritesLibrary.Changed += OnFilmFavoritesChanged;
-        film.HistoryInvalidated += OnFilmHistoryInvalidated;
+        film.Library.Changed += OnFilmFavoritesChanged;
+        film.Library.HistoryInvalidated += OnFilmHistoryInvalidated;
         novel.Library.Changed += OnNovelChanged;
         novel.Sources.Changed += OnNovelChanged;
         subscribed = true;
@@ -170,8 +170,8 @@ public sealed class HistoryPage : IDesktopPage, IDesktopHeaderSource, IDebugModu
     private void Unsubscribe()
     {
         if (!subscribed) return;
-        film.FavoritesLibrary.Changed -= OnFilmFavoritesChanged;
-        film.HistoryInvalidated -= OnFilmHistoryInvalidated;
+        film.Library.Changed -= OnFilmFavoritesChanged;
+        film.Library.HistoryInvalidated -= OnFilmHistoryInvalidated;
         novel.Library.Changed -= OnNovelChanged;
         novel.Sources.Changed -= OnNovelChanged;
         subscribed = false;

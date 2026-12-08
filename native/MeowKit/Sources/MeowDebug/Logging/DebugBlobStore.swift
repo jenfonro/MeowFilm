@@ -21,24 +21,18 @@ public final class DebugBlobStore: @unchecked Sendable {
     @discardableResult
     public func write(data: Data, ext: String) -> (sha256: String, relativePath: String) {
         let cleanExt = ext.lowercased().filter { $0.isASCII && ($0.isLetter || $0.isNumber) }
-        let suffix = cleanExt.isEmpty ? "bin" : cleanExt
-        let hash = Self.sha256Hex(data)
-        let fileName = "\(hash).\(suffix)"
-        let relative = "blobs/\(fileName)"
+        let suffix = cleanExt.isEmpty ? "bin" : cleanExt; let hash = Self.sha256Hex(data)
+        let fileName = "\(hash).\(suffix)"; let relative = "blobs/\(fileName)"
         let target = directory.appendingPathComponent(fileName, isDirectory: false)
 
         lock.lock()
         defer { lock.unlock() }
-        if fm.fileExists(atPath: target.path) {
-            return (hash, relative)
-        }
+        if fm.fileExists(atPath: target.path) { return (hash, relative) }
         try? fm.createDirectory(at: directory, withIntermediateDirectories: true)
         let staging = directory.appendingPathComponent(".\(fileName).\(UUID().uuidString).tmp", isDirectory: false)
         do {
             try data.write(to: staging, options: [.atomic])
-            if Darwin.rename(staging.path, target.path) != 0 {
-                try? fm.removeItem(at: staging)
-            }
+            if Darwin.rename(staging.path, target.path) != 0 { try? fm.removeItem(at: staging) }
         } catch {
             try? fm.removeItem(at: staging)
         }
@@ -48,28 +42,20 @@ public final class DebugBlobStore: @unchecked Sendable {
     public func writeBinary(_ data: Data, ext: String, contentType: String) -> DebugJSONValue {
         let stored = write(data: data, ext: ext)
         return .object([
-            "$blob": .string(stored.relativePath),
-            "sha256": .string(stored.sha256),
-            "bytes": .int(data.count),
+            "$blob": .string(stored.relativePath), "sha256": .string(stored.sha256), "bytes": .int(data.count),
             "contentType": .string(contentType)
         ])
     }
 
     public func foldData(
-        _ value: DebugJSONValue,
-        inlineLimit: Int,
-        eventBytesLimit: Int
+        _ value: DebugJSONValue, inlineLimit: Int, eventBytesLimit: Int
     ) -> DebugJSONValue {
         let folded = inlineLimit > 0 ? foldStrings(value, inlineLimit: inlineLimit) : value
         guard eventBytesLimit > 0 else { return folded }
-        guard let encoded = try? folded.encode(), encoded.count > eventBytesLimit else {
-            return folded
-        }
+        guard let encoded = try? folded.encode(), encoded.count > eventBytesLimit else { return folded }
         let stored = write(data: encoded, ext: "json")
         return .object([
-            "$blob": .string(stored.relativePath),
-            "sha256": .string(stored.sha256),
-            "bytes": .int(encoded.count),
+            "$blob": .string(stored.relativePath), "sha256": .string(stored.sha256), "bytes": .int(encoded.count),
             "summary": summarize(folded)
         ])
     }
@@ -78,27 +64,18 @@ public final class DebugBlobStore: @unchecked Sendable {
         switch value {
         case .string(let text):
             guard text.count > inlineLimit else { return value }
-            let utf8 = Data(text.utf8)
-            let stored = write(data: utf8, ext: "txt")
-            let head = String(text.prefix(512))
+            let utf8 = Data(text.utf8); let stored = write(data: utf8, ext: "txt"); let head = String(text.prefix(512))
             let tail = String(text.suffix(128))
             return .object([
-                "$blob": .string(stored.relativePath),
-                "sha256": .string(stored.sha256),
-                "length": .int(text.count),
-                "bytes": .int(utf8.count),
-                "head": .string(head),
-                "tail": .string(tail)
+                "$blob": .string(stored.relativePath), "sha256": .string(stored.sha256), "length": .int(text.count),
+                "bytes": .int(utf8.count), "head": .string(head), "tail": .string(tail)
             ])
-        case .array(let items):
-            return .array(items.map { foldStrings($0, inlineLimit: inlineLimit) })
+        case .array(let items): return .array(items.map { foldStrings($0, inlineLimit: inlineLimit) })
         case .object(let fields):
             if fields["$blob"] != nil { return value }
             var next: [String: DebugJSONValue] = [:]
             next.reserveCapacity(fields.count)
-            for (k, v) in fields {
-                next[k] = foldStrings(v, inlineLimit: inlineLimit)
-            }
+            for (k, v) in fields { next[k] = foldStrings(v, inlineLimit: inlineLimit) }
             return .object(next)
         default:
             return value
@@ -119,13 +96,10 @@ public final class DebugBlobStore: @unchecked Sendable {
                 }
             }
             return .object([
-                "keys": .array(keys),
-                "counts": .object(counts)
+                "keys": .array(keys), "counts": .object(counts)
             ])
-        case .array(let items):
-            return .object([
-                "keys": .array([]),
-                "counts": .object(["items": .int(items.count)])
+        case .array(let items): return .object([
+                "keys": .array([]), "counts": .object(["items": .int(items.count)])
             ])
         default:
             return .object(["keys": .array([]), "counts": .object([:])])
@@ -138,9 +112,7 @@ public final class DebugBlobStore: @unchecked Sendable {
             return nil
         }
         let blobsDir = sessionDirectory.appendingPathComponent("blobs", isDirectory: true)
-        guard let entries = try? FileManager.default.contentsOfDirectory(atPath: blobsDir.path) else {
-            return nil
-        }
+        guard let entries = try? FileManager.default.contentsOfDirectory(atPath: blobsDir.path) else { return nil }
         let prefix = sha256 + "."
         guard let match = entries.sorted().first(where: { $0.hasPrefix(prefix) }) else {
             return nil

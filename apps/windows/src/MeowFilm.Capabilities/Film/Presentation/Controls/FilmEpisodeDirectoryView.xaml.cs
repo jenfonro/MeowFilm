@@ -23,10 +23,10 @@ public sealed partial class FilmEpisodeDirectoryView : UserControl
         EpisodeList.ScrollHostChanged += OnEpisodeScrollHostChanged;
         object EpisodeKey(object item) => (directory, ((FilmEpisodeItem)item).Identity);
         EpisodeShelf.SetArtworkItemKeySelector(EpisodeKey);
-        EpisodeShelf.SetArtworkItemResourcesSelector(item => FilmPlaybackPoster.ArtworkResources(((FilmEpisodeItem)item).Image));
+        EpisodeShelf.SetArtworkItemResourcesSelector(item => MeowFilm.Desktop.Artwork.ArtworkItemResource.Cover(((FilmEpisodeItem)item).Image));
         ArtworkItemsScope.SetItemKeySelector(EpisodeList, EpisodeKey);
         ArtworkItemsScope.SetItemResourcesSelector(EpisodeList,
-            item => FilmPlaybackPoster.ArtworkResources(((FilmEpisodeItem)item).Image));
+            item => MeowFilm.Desktop.Artwork.ArtworkItemResource.Cover(((FilmEpisodeItem)item).Image));
     }
 
     private void OnEpisodeScrollHostChanged(object? sender, EventArgs e)

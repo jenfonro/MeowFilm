@@ -32,7 +32,9 @@ final class NovelSourceEditor: SettingsFormViewController {
         controls.alignment = .center; controls.spacing = 10
         typeLabel.text = "类型"; typeLabel.adjustsFontForContentSizeCategory = true; controls.addArrangedSubview(typeLabel)
         let names = ["文本", "音频", "图片", "文件"]
-        let current = Int(draft.text(.init(path: "bookSourceType", label: ""))) ?? 0
+        let current: Int
+        do { current = Int(try draft.text(.init(path: "bookSourceType", label: ""))) ?? 0 }
+        catch { enqueueError(error.localizedDescription); return }
         var style = UIButton.Configuration.plain(); style.title = names.indices.contains(current) ? names[current] : "文本"; style.image = UIImage(systemName: "chevron.up.chevron.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: 9)); style.imagePlacement = .trailing; style.imagePadding = 8; style.background.cornerRadius = 10; style.contentInsets = .init(top: 5, leading: 10, bottom: 5, trailing: 10)
         typeButton.configuration = style; typeButton.titleLabel?.adjustsFontForContentSizeCategory = true; typeButton.accessibilityLabel = "内容类型"; typeButton.showsMenuAsPrimaryAction = true
         for item in [typeLabel, typeButton] {
@@ -40,12 +42,17 @@ final class NovelSourceEditor: SettingsFormViewController {
             item.setContentCompressionResistancePriority(.required, for: .vertical)
         }
         typeButton.menu = UIMenu(children: names.enumerated().map { index, title in UIAction(title: title) { [weak self] _ in
-            self?.draft.set(.init(path: "bookSourceType", label: "内容类型", kind: .number), String(index))
+            do { try self?.draft.set(.init(path: "bookSourceType", label: "内容类型", kind: .number), String(index)) }
+            catch { self?.enqueueError(error.localizedDescription) }
             self?.typeButton.configuration?.title = title
         } })
         controls.addArrangedSubview(typeButton)
         for (key, label) in [("enabled", "启用"), ("enabledExplore", "发现"), ("enabledCookieJar", "CookieJar")] {
-            let check = ManagementFormView.check(label, value: draft.bool(key)) { [weak self] value in self?.draft.setBool(key, value) }
+            let checked: Bool
+            do { checked = try draft.bool(key) } catch { enqueueError(error.localizedDescription); return }
+            let check = ManagementFormView.check(label, value: checked) { [weak self] value in
+                do { try self?.draft.setBool(key, value) } catch { self?.enqueueError(error.localizedDescription) }
+            }
             optionChecks.append(check)
             controls.addArrangedSubview(check)
         }
@@ -53,7 +60,9 @@ final class NovelSourceEditor: SettingsFormViewController {
         NSLayoutConstraint.activate([controls.leadingAnchor.constraint(equalTo: options.contentLayoutGuide.leadingAnchor, constant: 16), controls.trailingAnchor.constraint(equalTo: options.contentLayoutGuide.trailingAnchor, constant: -16), controls.topAnchor.constraint(equalTo: options.contentLayoutGuide.topAnchor, constant: 12), controls.bottomAnchor.constraint(equalTo: options.contentLayoutGuide.bottomAnchor, constant: -12), controls.heightAnchor.constraint(equalTo: options.frameLayoutGuide.heightAnchor, constant: -24)])
         tabScroll.showsHorizontalScrollIndicator = false; tabScroll.addSubview(tabs); tabs.translatesAutoresizingMaskIntoConstraints = false; tabs.spacing = 6
         NSLayoutConstraint.activate([tabs.leadingAnchor.constraint(equalTo: tabScroll.contentLayoutGuide.leadingAnchor, constant: 12), tabs.trailingAnchor.constraint(equalTo: tabScroll.contentLayoutGuide.trailingAnchor, constant: -12), tabs.topAnchor.constraint(equalTo: tabScroll.contentLayoutGuide.topAnchor), tabs.bottomAnchor.constraint(equalTo: tabScroll.contentLayoutGuide.bottomAnchor), tabs.heightAnchor.constraint(equalTo: tabScroll.frameLayoutGuide.heightAnchor)])
-        let titles = draft.tabs.map(\.title) + (draft.extensionFields.isEmpty ? [] : ["扩展字段"])
+        let titles: [String]
+        do { titles = draft.tabs.map(\.title) + ((try draft.extensionFields).isEmpty ? [] : ["扩展字段"]) }
+        catch { enqueueError(error.localizedDescription); return }
         for (index, title) in titles.enumerated() {
             let button = UIButton(type: .system)
             var tabConfig = UIButton.Configuration.plain()
@@ -114,15 +123,27 @@ final class NovelSourceEditor: SettingsFormViewController {
     private func render() {
         form.clear()
         updateTabAppearance()
-        let fields = activeTab < draft.tabs.count ? draft.tabs[activeTab].fields : draft.extensionFields
-        for field in fields {
-            if field.kind == .bool {
-                let button = ManagementFormView.check(field.label, value: draft.text(field) == "true") { [weak self] value in self?.draft.set(field, value ? "true" : "false") }
-                form.addSection(button)
-            } else { form.text(field.label, value: draft.text(field), rows: field.rows, id: "novel.source.field.\(field.path)") { [weak self] value in self?.draft.set(field, value) } }
-        }
+        do {
+            let fields = activeTab < draft.tabs.count ? draft.tabs[activeTab].fields : (try draft.extensionFields)
+            for field in fields {
+                if field.kind == .bool {
+                    let button = ManagementFormView.check(field.label, value: try draft.text(field) == "true") { [weak self] value in
+                        self?.edit(field, text: value ? "true" : "false")
+                    }
+                    form.addSection(button)
+                } else {
+                    form.text(field.label, value: try draft.text(field), rows: field.rows, id: "novel.source.field.\(field.path)") { [weak self] value in
+                        self?.edit(field, text: value)
+                    }
+                }
+            }
+        } catch { enqueueError(error.localizedDescription) }
         form.setContentOffset(.zero, animated: false)
         form.applyTheme(theme)
+    }
+    private func edit(_ field: NovelSourceField, text: String) {
+        do { try draft.set(field, text) }
+        catch { enqueueError(error.localizedDescription) }
     }
     private func save() {
         guard !hasActivePageTask(key: "save") else { return }; view.endEditing(true)

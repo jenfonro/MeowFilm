@@ -1,3 +1,4 @@
+#if os(iOS)
 import UIKit
 import MeowContracts
 import MeowDebug
@@ -11,14 +12,34 @@ import MeowFilmFeature
 import MeowNovelFeature
 
 @MainActor
-extension MeowfilmDebugNavigator {
+extension MeowfilmDebugHost {
+    private func requireNovelReader() throws -> NovelReaderViewController {
+        guard let reader = activeBusinessController() as? NovelReaderViewController else {
+            throw DebugAPIError.invalidState("NovelReaderViewController is not active")
+        }
+        return reader
+    }
+
+    private func videoSourcesJSON(_ videos: [FilmVideoSource]) -> DebugJSONValue {
+        .object(["videosCount": .int(videos.count), "videos": .array(videos.map { video in
+            .object(["installationId": .string(video.key.installationId), "siteKey": .string(video.key.siteKey),
+                "name": .string(video.name), "enabled": .bool(video.options.enabled), "searchEnabled": .bool(video.options.searchEnabled),
+                "homeVisible": .bool(video.options.homeVisible), "aggregateImages": .bool(video.options.aggregateImages)])
+        })])
+    }
+    private func importedCatJSON(_ cat: FilmCatSource, command: String) -> DebugJSONValue {
+        .object(["executed": .bool(true), "command": .string(command),
+            "installationId": .string(cat.installationId), "state": .string(cat.state)])
+    }
+
     // MARK: - UI Actions
 
-    func uiAction(_ body: [String: DebugJSONValue]) async throws -> DebugJSONValue {
+    func debugUIAction(_ body: [String: DebugJSONValue]) async throws -> DebugJSONValue {
         guard let action = body["action"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
               !action.isEmpty else {
             throw DebugAPIError.invalidArgument("Missing required string field 'action'")
         }
+        if action == "app.quit" { return await performDebugQuit() }
         let params = body["params"]?.objectValue ?? [:]
         let waitIdle = body["waitIdle"]?.boolValue ?? false
         let timeoutMs = body["timeoutMs"]?.intValue ?? 15000
@@ -56,7 +77,7 @@ extension MeowfilmDebugNavigator {
             var navParams: [String: DebugJSONValue] = ["query": .string(query)]
             if let t = params["target"] { navParams["target"] = t }
             if let tab = params["tab"] { navParams["tab"] = tab }
-            result = try await navOpen(["target": .string("search"), "params": .object(navParams)])
+            result = try await debugNavOpen(["target": .string("search"), "params": .object(navParams)])
 
         case "setting.set", "setting.action":
             if let active = activeBusinessController() as? any DebugPageActionable {
@@ -82,18 +103,19 @@ extension MeowfilmDebugNavigator {
             result = try await active.debugPerformAction(DebugActionRequest(action: action, params: params))
         }
 
+        await waitForNavigationTransitionIfNeeded()
+        if let modalVC = presentedModalChain().last, modalVC.isBeingPresented {
+            try await waitForTransitionIfNeeded(of: modalVC)
+        }
         if let dialogVC = activeDialogController(), dialogVC.isBeingPresented {
             try await waitForTransitionIfNeeded(of: dialogVC)
         }
 
         if waitIdle {
-            _ = try await uiWait(["condition": .string("idle"), "timeoutMs": .int(timeoutMs)])
+            _ = try await debugUIWait(["condition": .string("idle"), "timeoutMs": .int(timeoutMs)])
         }
 
-        return .object([
-            "action": .string(action),
-            "result": result,
-            "state": uiState()
+        return .object([ "action": .string(action), "result": result, "state": debugUIState()
         ])
     }
 
@@ -130,9 +152,7 @@ extension MeowfilmDebugNavigator {
                 } else if alert.presentingViewController != nil {
                     try await dismissAndWait(alert)
                 }
-                return .object([
-                    "invoked": .string(chosen.label),
-                    "index": .int(chosen.index),
+                return .object([ "invoked": .string(chosen.label), "index": .int(chosen.index),
                     "type": .string("UIAlertController")
                 ])
             }
@@ -145,23 +165,16 @@ extension MeowfilmDebugNavigator {
             switch dialogAction {
             case "confirm":
                 let label = try dialog.debugInvokeDialogAction(kind: "confirm", index: nil, label: nil)
-                if dialogVC.isBeingDismissed { try await waitForTransitionIfNeeded(of: dialogVC, expectDismissed: true) }
+                try await settleDialog(dialogVC)
                 return .object(["invoked": .string(label), "type": .string(snapshot.typeName)])
             case "cancel":
                 let label = try dialog.debugInvokeDialogAction(kind: "cancel", index: nil, label: nil)
-                if dialogVC.isBeingDismissed {
-                    try await waitForTransitionIfNeeded(of: dialogVC, expectDismissed: true)
-                } else if dialogVC.presentingViewController != nil {
-                    try await dismissAndWait(dialogVC)
-                }
+                try await settleDialog(dialogVC, dismiss: true)
                 return .object(["invoked": .string(label), "dismissed": .bool(true), "type": .string(snapshot.typeName)])
             case "dismiss":
-                if let label = try? dialog.debugInvokeDialogAction(kind: "cancel", index: nil, label: nil) {
-                    if dialogVC.isBeingDismissed {
-                        try await waitForTransitionIfNeeded(of: dialogVC, expectDismissed: true)
-                    } else if dialogVC.presentingViewController != nil {
-                        try await dismissAndWait(dialogVC)
-                    }
+                if snapshot.actions.contains(where: { $0.kind == "cancel" && $0.enabled }) {
+                    let label = try dialog.debugInvokeDialogAction(kind: "cancel", index: nil, label: nil)
+                    try await settleDialog(dialogVC, dismiss: true)
                     return .object(["invoked": .string(label), "dismissed": .bool(true), "type": .string(snapshot.typeName)])
                 }
                 try await dismissAndWait(dialogVC)
@@ -173,10 +186,9 @@ extension MeowfilmDebugNavigator {
                     throw DebugAPIError.invalidArgument("Provide 'index' or 'label' for dialog button action")
                 }
                 let invoked = try dialog.debugInvokeDialogAction(kind: nil, index: idx, label: labelArg)
-                if dialogVC.isBeingDismissed { try await waitForTransitionIfNeeded(of: dialogVC, expectDismissed: true) }
+                try await settleDialog(dialogVC)
                 var payload: [String: DebugJSONValue] = [
-                    "invoked": .string(invoked),
-                    "type": .string(snapshot.typeName)
+                    "invoked": .string(invoked), "type": .string(snapshot.typeName)
                 ]
                 if let idx { payload["index"] = .int(idx) }
                 return .object(payload)
@@ -193,11 +205,29 @@ extension MeowfilmDebugNavigator {
         throw DebugAPIError.invalidState("No active dialog is currently presented")
     }
 
+    private func settleDialog(_ controller: UIViewController, dismiss: Bool = false) async throws {
+        if controller.isBeingDismissed { try await waitForTransitionIfNeeded(of: controller, expectDismissed: true) }
+        else if dismiss, controller.presentingViewController != nil { try await dismissAndWait(controller) }
+    }
+
     private func dismissAndWait(_ controller: UIViewController) async throws {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            controller.dismiss(animated: false) { continuation.resume() }
-        }
+        await dismissImmediate(controller)
         try await waitForTransitionIfNeeded(of: controller, expectDismissed: true)
+    }
+
+    func waitForNavigationTransitionIfNeeded() async {
+        while let transition = coordinator?.navigation.transitionCoordinator {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                MainActor.assumeIsolated {
+                    let box = TransitionWaitBox(continuation: continuation)
+                    box.lifecycleToken = PageViewController.addLifecycleObserver { _ in
+                        if self.coordinator?.navigation.transitionCoordinator == nil { box.finish() }
+                    }
+                    let queued = transition.animate(alongsideTransition: nil) { _ in box.finish() }
+                    if !queued || self.coordinator?.navigation.transitionCoordinator == nil { box.finish() }
+                }
+            }
+        }
     }
 
     func waitForTransitionIfNeeded(of controller: UIViewController, expectDismissed: Bool = false) async throws {
@@ -230,8 +260,7 @@ extension MeowfilmDebugNavigator {
     }
 
     private func performGlobalSettingAction(
-        action: String,
-        params: [String: DebugJSONValue]
+        action: String, params: [String: DebugJSONValue]
     ) async throws -> DebugJSONValue? {
         guard let assembly else { return nil }
         let domain = params["domain"]?.stringValue ?? "general"
@@ -334,11 +363,11 @@ extension MeowfilmDebugNavigator {
                     let snap = await resources.filmSourceSettings.snapshot
                     let installationId = params["installationId"]?.stringValue
                     let videos = snap.videos.filter { installationId == nil || $0.key.installationId == installationId }
-                    return .object(["videosCount": .int(videos.count), "videos": .array(videos.map { v in .object(["installationId": .string(v.key.installationId), "siteKey": .string(v.key.siteKey), "name": .string(v.name), "enabled": .bool(v.options.enabled), "searchEnabled": .bool(v.options.searchEnabled), "homeVisible": .bool(v.options.homeVisible), "aggregateImages": .bool(v.options.aggregateImages)]) })])
+                    return videoSourcesJSON(videos)
                 case "video.set_enabled":
                     func keys(_ key: String) throws -> Set<String>? { guard let value = params[key] else { return nil }; guard let list = value.arrayValue else { throw DebugAPIError.invalidArgument("\(key) must be an array") }; return Set(try list.map { guard let s = $0.stringValue else { throw DebugAPIError.invalidArgument("\(key) values must be strings") }; return s }) }
                     let videos = try await resources.filmSourceSettings.setVideosEnabled(installationId: params["installationId"]?.stringValue, onlySiteKeys: try keys("onlySiteKeys"), enableSiteKeys: try keys("enableSiteKeys"), disableSiteKeys: try keys("disableSiteKeys"))
-                    return .object(["videosCount": .int(videos.count), "videos": .array(videos.map { v in .object(["installationId": .string(v.key.installationId), "siteKey": .string(v.key.siteKey), "name": .string(v.name), "enabled": .bool(v.options.enabled), "searchEnabled": .bool(v.options.searchEnabled), "homeVisible": .bool(v.options.homeVisible), "aggregateImages": .bool(v.options.aggregateImages)]) })])
+                    return videoSourcesJSON(videos)
                 case "video.aggregate_images":
                     guard let installationId = params["installationId"]?.stringValue,
                           let siteKey = params["siteKey"]?.stringValue else {
@@ -353,21 +382,14 @@ extension MeowfilmDebugNavigator {
                     var options = video.options
                     options.aggregateImages = true
                     try await resources.filmSourceSettings.saveVideoOptions(key, options: options)
-                    return .object([
-                        "executed": .bool(true),
-                        "domain": .string("film"),
-                        "command": .string(cmd),
-                        "installationId": .string(installationId),
-                        "siteKey": .string(siteKey),
+                    return .object([ "executed": .bool(true), "domain": .string("film"), "command": .string(cmd),
+                        "installationId": .string(installationId), "siteKey": .string(siteKey),
                         "aggregateImages": .bool(true)
                     ])
                 case "refresh_sources":
                     try await resources.filmSourceSettings.refresh()
                     let snap = await resources.filmSourceSettings.snapshot
-                    return .object([
-                        "executed": .bool(true),
-                        "command": .string(cmd),
-                        "catsCount": .int(snap.cats.count),
+                    return .object([ "executed": .bool(true), "command": .string(cmd), "catsCount": .int(snap.cats.count),
                         "videosCount": .int(snap.videos.count)
                     ])
                 case "cat.import":
@@ -375,21 +397,11 @@ extension MeowfilmDebugNavigator {
                     if let sourceUrl = params["sourceUrl"]?.stringValue {
                         let cat = try await resources.filmSourceSettings.importNetwork(
                             name: name, sourceURL: sourceUrl)
-                        return .object([
-                            "executed": .bool(true),
-                            "command": .string(cmd),
-                            "installationId": .string(cat.installationId),
-                            "state": .string(cat.state)
-                        ])
+                        return importedCatJSON(cat, command: cmd)
                     } else if let source = params["source"]?.stringValue {
                         let cat = try await resources.filmSourceSettings.importLocal(
                             name: name, source: source)
-                        return .object([
-                            "executed": .bool(true),
-                            "command": .string(cmd),
-                            "installationId": .string(cat.installationId),
-                            "state": .string(cat.state)
-                        ])
+                        return importedCatJSON(cat, command: cmd)
                     }
                     throw DebugAPIError.invalidArgument("cat.import requires 'sourceUrl' or 'source'")
                 case "cat.delete":
@@ -418,11 +430,8 @@ extension MeowfilmDebugNavigator {
                     }
                     let saved = try await panService.replace(provider, credentials: .object(credObj))
                     assembly.filmSettings?.pan.start()
-                    return .object([
-                        "executed": .bool(true),
-                        "command": .string(cmd),
-                        "provider": .string(provider.rawValue),
-                        "configured": .bool(saved.configured == true),
+                    return .object([ "executed": .bool(true), "command": .string(cmd),
+                        "provider": .string(provider.rawValue), "configured": .bool(saved.configured == true),
                         "revision": .optional(saved.revision.map(Int.init))
                     ])
                 case "metadata.save":
@@ -432,37 +441,40 @@ extension MeowfilmDebugNavigator {
                     }
                     switch provider {
                     case "tmdb":
-                        try await filmSettings.tmdb.load()
-                        if let v = params["apiBase"]?.stringValue { filmSettings.tmdb.apiBase = v }
-                        if let v = params["imageBase"]?.stringValue { filmSettings.tmdb.imageBase = v }
-                        if let v = params["apiToken"]?.stringValue { filmSettings.tmdb.apiToken = v }
-                        if let v = params["language"]?.stringValue { filmSettings.tmdb.language = v }
-                        if let v = params["region"]?.stringValue { filmSettings.tmdb.region = v }
-                        if let v = params["includeAdult"]?.boolValue { filmSettings.tmdb.includeAdult = v }
-                        try await filmSettings.tmdb.save()
-                        return .object([
-                            "executed": .bool(true),
-                            "command": .string(cmd),
-                            "provider": .string("tmdb"),
-                            "configured": .bool(!filmSettings.tmdb.apiToken.isEmpty)
+                        let previous = try await filmSettings.tmdb.settings()
+                        var patch: RuntimeObject = [
+                            "apiKey": .string(params["apiToken"]?.stringValue ?? previous.apiToken),
+                            "accessToken": .string("")
+                        ]
+                        for key in ["apiBase", "imageBase", "language", "region"] {
+                            if let value = params[key]?.stringValue { patch[key] = .string(value) }
+                        }
+                        if let value = params["includeAdult"]?.boolValue { patch["includeAdult"] = .bool(value) }
+                        let saved = try await filmSettings.tmdb.updateSettings(patch)
+                        if saved != previous { filmSettings.onTMDBChanged() }
+                        return .object([ "executed": .bool(true), "command": .string(cmd), "provider": .string("tmdb"),
+                            "configured": .bool(!saved.apiToken.isEmpty)
                         ])
                     case "douban":
-                        try await filmSettings.douban.load()
-                        if let v = params["dataRoute"]?.stringValue, let r = FilmDoubanDataRoute(rawValue: v) {
-                            filmSettings.douban.dataRoute = r
-                        }
-                        if let v = params["imageRoute"]?.stringValue, let r = FilmDoubanImageRoute(rawValue: v) {
-                            filmSettings.douban.imageRoute = r
-                        }
-                        if let v = params["apiProxy"]?.stringValue { filmSettings.douban.apiProxy = v }
-                        if let v = params["imageProxy"]?.stringValue { filmSettings.douban.imageProxy = v }
-                        if let v = params["cookie"]?.stringValue { filmSettings.douban.cookie = v }
-                        try await filmSettings.douban.save()
-                        return .object([
-                            "executed": .bool(true),
-                            "command": .string(cmd),
-                            "provider": .string("douban"),
-                            "hasCookie": .bool(!filmSettings.douban.cookie.isEmpty)
+                        let previous = try await filmSettings.douban.settings()
+                        let dataRoute = params["dataRoute"]?.stringValue.flatMap(FilmDoubanDataRoute.init(rawValue:)) ?? FilmDoubanDataRoute.allCases.first {
+                            guard let addresses = $0.addresses else { return false }
+                            return addresses.api == previous.apiBase && addresses.search == previous.searchBase && addresses.proxy == previous.apiProxy
+                        } ?? .custom
+                        let imageRoute = params["imageRoute"]?.stringValue.flatMap(FilmDoubanImageRoute.init(rawValue:)) ?? FilmDoubanImageRoute.allCases.first {
+                            $0.base == previous.imageBase && previous.imageProxy.isEmpty
+                        } ?? .custom
+                        let data = dataRoute.addresses
+                        let saved = try await filmSettings.douban.updateSettings([
+                            "apiBase": .string(data?.api ?? previous.apiBase),
+                            "searchBase": .string(data?.search ?? previous.searchBase),
+                            "apiProxy": .string(data?.proxy ?? params["apiProxy"]?.stringValue ?? previous.apiProxy),
+                            "imageBase": .string(imageRoute.base ?? previous.imageBase),
+                            "imageProxy": .string(imageRoute == .custom ? params["imageProxy"]?.stringValue ?? previous.imageProxy : ""),
+                            "cookie": .string(params["cookie"]?.stringValue ?? previous.cookie)
+                        ])
+                        return .object([ "executed": .bool(true), "command": .string(cmd), "provider": .string("douban"),
+                            "hasCookie": .bool(!saved.cookie.isEmpty)
                         ])
                     default:
                         throw DebugAPIError.invalidArgument("metadata.save requires provider 'tmdb' or 'douban'")
@@ -493,7 +505,7 @@ extension MeowfilmDebugNavigator {
 
     // MARK: - Playback & Novel Direct Control
 
-    func playbackState() -> DebugJSONValue {
+    func debugPlaybackState() -> DebugJSONValue {
         let playback = assembly?.musicPlayback
         let musicJSON = assembly?.music?.playback.debugPlaybackState ?? .null
         let filmModel = assembly?.filmMediaPlayback ?? assembly?.filmPlayback
@@ -502,14 +514,11 @@ extension MeowfilmDebugNavigator {
         let activeOwner: String? = (assembly?.videoPlayback.snapshot.owner == "film" && assembly?.videoPlayback.snapshot.phase != .idle)
             ? "film"
             : playback?.snapshot.owner
-        return .object([
-            "activeOwner": .optional(activeOwner),
-            "music": musicJSON,
-            "film": filmJSON
+        return .object([ "activeOwner": .optional(activeOwner), "music": musicJSON, "film": filmJSON
         ])
     }
 
-    func playbackCommand(_ body: [String: DebugJSONValue]) async throws -> DebugJSONValue {
+    func debugPlaybackCommand(_ body: [String: DebugJSONValue]) async throws -> DebugJSONValue {
         guard let domain = body["domain"]?.stringValue,
               let command = body["command"]?.stringValue else {
             throw DebugAPIError.invalidArgument("playback/command requires 'domain' and 'command'")
@@ -527,7 +536,7 @@ extension MeowfilmDebugNavigator {
                 guard let panel = params["panel"]?.stringValue, ["settings", "pan", "quality", "none"].contains(panel) else { throw DebugAPIError.invalidArgument("Invalid film player panel") }
                 guard let player = coordinator?.filmPlayer, player.viewIfLoaded?.window != nil else { throw DebugAPIError.invalidState("FilmPlayerViewController is not presented") }
                 if !player.debugSetPanel(panel, open: params["open"]?.boolValue) { throw DebugAPIError.invalidState("Film player panel is unavailable") }
-                return .object(["domain": .string("film"), "command": .string("panel"), "state": playbackState()["film"] ?? .null])
+                return .object(["domain": .string("film"), "command": .string("panel"), "state": debugPlaybackState()["film"] ?? .null])
             }
             guard let film = assembly?.filmMediaPlayback ?? assembly?.filmPlayback else {
                 throw DebugAPIError.invalidState("No active film playback model")
@@ -539,7 +548,7 @@ extension MeowfilmDebugNavigator {
         }
     }
 
-    func novelCommand(_ body: [String: DebugJSONValue]) async throws -> DebugJSONValue {
+    func debugNovelCommand(_ body: [String: DebugJSONValue]) async throws -> DebugJSONValue {
         guard let command = body["command"]?.stringValue else {
             throw DebugAPIError.invalidArgument("novel/command requires 'command'")
         }
@@ -554,17 +563,15 @@ extension MeowfilmDebugNavigator {
             guard let bookId = params["bookId"]?.stringValue, !bookId.isEmpty else {
                 throw DebugAPIError.invalidArgument("open_book requires 'bookId'")
             }
-            return try await navOpen(["target": .string("novel.book"), "params": .object(["bookId": .string(bookId)])])
+            return try await debugNavOpen(["target": .string("novel.book"), "params": .object(["bookId": .string(bookId)])])
 
         case "start_reading":
             var p: [String: DebugJSONValue] = [:]
             if let bookId = params["bookId"] { p["bookId"] = bookId }
-            return try await navOpen(["target": .string("novel.reader"), "params": .object(p)])
+            return try await debugNavOpen(["target": .string("novel.reader"), "params": .object(p)])
 
         case "select_chapter":
-            guard let reader = activeBusinessController() as? NovelReaderViewController else {
-                throw DebugAPIError.invalidState("NovelReaderViewController is not active")
-            }
+            let reader = try requireNovelReader()
             guard let idx = params["index"]?.intValue else {
                 throw DebugAPIError.invalidArgument("select_chapter requires numeric 'index'")
             }
@@ -575,9 +582,7 @@ extension MeowfilmDebugNavigator {
             return reader.debugContent(maxItems: 50, includeRaw: false).toJSON()
 
         case "next_chapter":
-            guard let reader = activeBusinessController() as? NovelReaderViewController else {
-                throw DebugAPIError.invalidState("NovelReaderViewController is not active")
-            }
+            let reader = try requireNovelReader()
             let nextIdx = reader.session.chapterIndex + 1
             guard reader.session.chapters.indices.contains(nextIdx) else {
                 throw DebugAPIError.invalidState("Already at the last chapter")
@@ -586,9 +591,7 @@ extension MeowfilmDebugNavigator {
             return reader.debugContent(maxItems: 50, includeRaw: false).toJSON()
 
         case "prev_chapter":
-            guard let reader = activeBusinessController() as? NovelReaderViewController else {
-                throw DebugAPIError.invalidState("NovelReaderViewController is not active")
-            }
+            let reader = try requireNovelReader()
             let prevIdx = reader.session.chapterIndex - 1
             guard reader.session.chapters.indices.contains(prevIdx) else {
                 throw DebugAPIError.invalidState("Already at the first chapter")
@@ -597,31 +600,24 @@ extension MeowfilmDebugNavigator {
             return reader.debugContent(maxItems: 50, includeRaw: false).toJSON()
 
         case "next_page":
-            guard let reader = activeBusinessController() as? NovelReaderViewController else {
-                throw DebugAPIError.invalidState("NovelReaderViewController is not active")
-            }
+            let reader = try requireNovelReader()
             let moved = reader.debugNextPage()
             return .object(["moved": .bool(moved), "content": reader.debugContent(maxItems: 50, includeRaw: false).toJSON()])
 
         case "prev_page":
-            guard let reader = activeBusinessController() as? NovelReaderViewController else {
-                throw DebugAPIError.invalidState("NovelReaderViewController is not active")
-            }
+            let reader = try requireNovelReader()
             let moved = reader.debugPrevPage()
             return .object(["moved": .bool(moved), "content": reader.debugContent(maxItems: 50, includeRaw: false).toJSON()])
 
         case "switch_source":
-            guard let reader = activeBusinessController() as? NovelReaderViewController else {
-                throw DebugAPIError.invalidState("NovelReaderViewController is not active")
-            }
+            let reader = try requireNovelReader()
             let candidate: NovelBook
             if let bookId = params["bookId"]?.stringValue, let found = findNovelBook(bookId: bookId) {
                 candidate = found
             } else if let sourceId = params["sourceId"]?.stringValue,
                       let entry = novel.local.entries.first(where: { $0.book.installationId == sourceId }) {
                 candidate = entry.book
-            } else if let sIdx = params["sourceIndex"]?.intValue,
-                      novel.sources.indices.contains(sIdx) {
+            } else if let sIdx = params["sourceIndex"]?.intValue, novel.sources.indices.contains(sIdx) {
                 let targetSource = novel.sources[sIdx]
                 if let entry = novel.local.entries.first(where: { $0.book.installationId == targetSource.installationId }) {
                     candidate = entry.book
@@ -692,8 +688,7 @@ extension MeowfilmDebugNavigator {
            let found = categoryVC.debugBooks.first(where: { $0.id == bookId || $0.bookUrl == bookId }) {
             return found
         }
-        if let home = coordinator?.novelHome,
-           let found = home.discovery.allLoadedBooks.first(where: { $0.id == bookId || $0.bookUrl == bookId }) {
+        if let found = assembly?.novel?.discovery.allLoadedBooks.first(where: { $0.id == bookId || $0.bookUrl == bookId }) {
             return found
         }
         return nil
@@ -720,3 +715,4 @@ private final class TransitionWaitBox {
         continuation.resume()
     }
 }
+#endif

@@ -11,39 +11,19 @@ using MeowFilm.Platform.Storage;
 
 namespace MeowFilm.AppHost;
 
-public sealed class AppMediaControlSettings(IStorageDatabase database) : IDesktopMediaControlSettings, IAsyncDisposable
+public sealed class AppMediaControlSettings(IStorageDatabase database) : AppSettingsOwner<MediaControlPreferences>, IDesktopMediaControlSettings
 {
     public const string StorageOwner = "app.media-controls.v1";
-    private readonly AppSettingsQueue queue = new();
     private StorageRevision storageRevision = StorageRevision.Empty;
     private static readonly PropertyChangedEventArgs PreferencesChangedArgs = new(nameof(Preferences));
     private static readonly PropertyChangedEventArgs IsRecordingChangedArgs = new(nameof(IsRecording));
     private static readonly PropertyChangedEventArgs GlobalErrorsChangedArgs = new(nameof(GlobalErrors));
-    private AppSettingsState state;
     public MediaControlPreferences Preferences { get; private set; } = MediaControlDefaults.Preferences;
-    public bool IsAvailable => state is AppSettingsState.Ready or AppSettingsState.Saving;
-    public bool CanEdit => state == AppSettingsState.Ready;
-    public bool HasLoadError { get; private set; }
     public bool IsRecording { get; private set; }
     public IReadOnlyDictionary<MediaShortcutAction, string> GlobalErrors { get; private set; } =
         new ReadOnlyDictionary<MediaShortcutAction, string>(new Dictionary<MediaShortcutAction, string>());
-    public event PropertyChangedEventHandler? PropertyChanged;
     public event EventHandler? RegistrationRefreshRequested;
 
-    private void Changed(PropertyChangedEventArgs args) => PropertyChanged?.Invoke(this, args);
-    private void SetState(AppSettingsState value)
-    {
-        bool available = IsAvailable, editable = CanEdit;
-        state = value;
-        if (available != IsAvailable) Changed(new(nameof(IsAvailable)));
-        if (editable != CanEdit) Changed(new(nameof(CanEdit)));
-    }
-    private void SetHasLoadError(bool value)
-    {
-        if (HasLoadError == value) return;
-        HasLoadError = value;
-        Changed(new(nameof(HasLoadError)));
-    }
     private static MediaControlPreferences Snapshot(MediaControlPreferences value) =>
         new(value.GlobalEnabled, value.SystemMediaEnabled, Array.AsReadOnly(value.Bindings.OrderBy(binding => binding.Action).ToArray()));
     private static bool Equal(MediaControlPreferences first, MediaControlPreferences second) =>
@@ -56,7 +36,7 @@ public sealed class AppMediaControlSettings(IStorageDatabase database) : IDeskto
         Changed(PreferencesChangedArgs);
     }
 
-    private async Task Read()
+    protected override async Task<MediaControlPreferences> ReadAsync()
     {
         var (preferences, revision) = await database.ReadSnapshotAsync(db =>
         {
@@ -64,26 +44,10 @@ public sealed class AppMediaControlSettings(IStorageDatabase database) : IDeskto
             return (loadedPrefs, db.Revision(StorageOwner));
         });
         storageRevision = revision;
-        Publish(preferences);
+        return preferences;
     }
-    public Task LoadAsync() => queue.Enqueue(async () =>
-    {
-        SetState(AppSettingsState.Loading);
-        try
-        {
-            await Read();
-            SetHasLoadError(false);
-            SetState(AppSettingsState.Ready);
-        }
-        catch
-        {
-            SetState(AppSettingsState.Unloaded);
-            SetRecording(false);
-            SetHasLoadError(true);
-            throw;
-        }
-    });
-
+    protected override void Apply(MediaControlPreferences value) => Publish(value);
+    protected override void OnUnavailable() => SetRecording(false);
     public Task SaveAsync(MediaControlPreferences preferences)
     {
         if (!CanEdit) return Task.CompletedTask;
@@ -218,13 +182,6 @@ public sealed class AppMediaControlSettings(IStorageDatabase database) : IDeskto
         int mods = TryGetInt32(el, "modifiers", out int m) ? m : 0;
         var gesture = new MediaShortcutGesture(key, (ModifierKeys)mods);
         return MediaShortcutGestures.IsValid(gesture) ? gesture : fallback;
-    }
-
-    public async ValueTask DisposeAsync()
-    {
-        await queue.CloseAsync();
-        SetState(AppSettingsState.Closed);
-        SetRecording(false);
     }
 
     private static MediaControlPreferences? ReadFromDb(DatabaseSession db)

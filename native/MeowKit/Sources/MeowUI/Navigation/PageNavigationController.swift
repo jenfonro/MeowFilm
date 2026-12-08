@@ -42,9 +42,15 @@ public final class PageNavigationController: UINavigationController,
     public override var childForStatusBarStyle: UIViewController? { topViewController }
 
     public override func pushViewController(_ viewController: UIViewController, animated: Bool) {
+        guard transitionCoordinator == nil else { return }
         (viewController as? PageViewController)?.noticeHost = noticeHost
         super.pushViewController(viewController, animated: animated)
         disableSystemPopGestures()
+    }
+
+    public override func popViewController(animated: Bool) -> UIViewController? {
+        guard transitionCoordinator == nil else { return nil }
+        return super.popViewController(animated: animated)
     }
 
     public override func setViewControllers(_ viewControllers: [UIViewController], animated: Bool) {

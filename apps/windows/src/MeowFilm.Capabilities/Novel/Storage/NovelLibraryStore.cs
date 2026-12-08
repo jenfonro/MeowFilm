@@ -330,7 +330,7 @@ internal static class NovelLibraryStore
         for (int i = 0; i < rules.Count; i++)
         {
             var rule = rules[i];
-            if (prevMap.TryGetValue(rule.Id, out var old) && old.Pos == i && RuleEquals(old.Rule, rule)) continue;
+            if (prevMap.TryGetValue(rule.Id, out var old) && old.Pos == i && old.Rule == rule) continue;
             db.Execute("""
                 INSERT INTO novel_rules(
                     rule_id,position,name,rule_group,pattern,replacement,is_regex,is_enabled,
@@ -370,12 +370,6 @@ internal static class NovelLibraryStore
         }
     }
 
-    private static bool RuleEquals(NovelRule a, NovelRule b) =>
-        a.Id == b.Id && a.Name == b.Name && a.Group == b.Group && a.Pattern == b.Pattern &&
-        a.Replacement == b.Replacement && a.IsRegex == b.IsRegex && a.Enabled == b.Enabled &&
-        a.ScopeTitle == b.ScopeTitle && a.ScopeContent == b.ScopeContent && a.Scope == b.Scope &&
-        a.ExcludeScope == b.ExcludeScope && a.Order == b.Order && a.TimeoutMillisecond == b.TimeoutMillisecond;
-
     internal static bool EntryEquals(NovelEntryRecord? first, NovelEntryRecord? second)
     {
         if (ReferenceEquals(first, second)) return true;
@@ -401,13 +395,7 @@ internal static class NovelLibraryStore
                StorageValue.StructuralEquals(first.Book.Extras, second.Book.Extras);
     }
 
-    internal static bool RulesEqual(IReadOnlyList<NovelRule> first, IReadOnlyList<NovelRule> second)
-    {
-        if (first.Count != second.Count) return false;
-        for (int i = 0; i < first.Count; i++)
-            if (!RuleEquals(first[i], second[i])) return false;
-        return true;
-    }
+    internal static bool RulesEqual(IReadOnlyList<NovelRule> first, IReadOnlyList<NovelRule> second) => first.SequenceEqual(second);
 
     private static NovelEntryRecord ReadEntry(Microsoft.Data.Sqlite.SqliteDataReader row, StorageValue? extras)
     {

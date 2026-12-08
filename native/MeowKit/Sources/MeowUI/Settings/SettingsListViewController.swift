@@ -472,4 +472,58 @@ open class SettingsListViewController: PageViewController, UITableViewDelegate {
         return .object(["invoked": .string(target.id), "title": .string(target.title)])
     }
 }
+
+public struct DebugSettingsPageSpec: Sendable {
+    public let target: String
+    public let moduleId: String
+    public let route: String
+    public let fallbackTitle: String
+    public let domain: String?
+    public let section: String?
+
+    public init(target: String, moduleId: String, route: String, fallbackTitle: String,
+                domain: String? = nil, section: String? = nil) {
+        self.target = target; self.moduleId = moduleId; self.route = route
+        self.fallbackTitle = fallbackTitle; self.domain = domain; self.section = section
+    }
+}
+
+@MainActor
+public protocol DebugSettingsListConfigurable: DebugPageInspectable, DebugPageActionable where Self: SettingsListViewController {
+    var debugSettingsSpec: DebugSettingsPageSpec { get }
+    var debugIsBusy: Bool { get }
+    var debugErrorText: String? { get }
+    func debugSettingsPayload(maxItems: Int) -> [String: DebugJSONValue]
+    func debugHandleExtraAction(_ request: DebugActionRequest) async throws -> DebugJSONValue?
+}
+
+public extension DebugSettingsListConfigurable {
+    var debugIsBusy: Bool { false }
+    var debugErrorText: String? { nil }
+    func debugSettingsPayload(maxItems: Int) -> [String: DebugJSONValue] {
+        ["domain": .optional(debugSettingsSpec.domain), "section": .optional(debugSettingsSpec.section)]
+    }
+    func debugHandleExtraAction(_ request: DebugActionRequest) async throws -> DebugJSONValue? { nil }
+
+    var debugPageStatus: DebugPageStatus {
+        let spec = debugSettingsSpec
+        return DebugPageStatus(target: spec.target, moduleId: spec.moduleId, route: spec.route,
+                               title: pageTitle?.isEmpty == false ? pageTitle! : spec.fallbackTitle,
+                               isBusy: debugIsBusy, isError: debugErrorText != nil, errorText: debugErrorText,
+                               settingsDomain: spec.domain, settingsSection: spec.section)
+    }
+
+    func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
+        let rows = debugContentRows(maxItems: maxItems)
+        return DebugContentSnapshot(target: debugSettingsSpec.target, kind: "settings",
+                                    loading: debugIsBusy, error: debugErrorText, rows: rows,
+                                    settings: .object(debugSettingsPayload(maxItems: maxItems)))
+    }
+
+    func debugPerformAction(_ request: DebugActionRequest) async throws -> DebugJSONValue {
+        if let result = try await debugHandleExtraAction(request) { return result }
+        if request.action == "list.item.invoke" { return try debugInvokeRow(params: request.params) }
+        throw DebugAPIError.invalidArgument("Unsupported action '\(request.action)' on \(type(of: self))")
+    }
+}
 #endif

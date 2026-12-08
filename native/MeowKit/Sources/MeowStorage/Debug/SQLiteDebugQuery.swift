@@ -11,11 +11,8 @@ public struct SQLiteDebugQueryResult: Sendable {
 
     public func toJSON() -> DebugJSONValue {
         .object([
-            "db": .string(db),
-            "columns": .array(columns.map(DebugJSONValue.string)),
-            "rows": .array(rows.map(DebugJSONValue.object)),
-            "rowCount": .int(rows.count),
-            "truncated": .bool(truncated),
+            "db": .string(db), "columns": .array(columns.map(DebugJSONValue.string)),
+            "rows": .array(rows.map(DebugJSONValue.object)), "rowCount": .int(rows.count), "truncated": .bool(truncated),
             "durationMs": .number((durationMs * 1000).rounded() / 1000)
         ])
     }
@@ -23,10 +20,7 @@ public struct SQLiteDebugQueryResult: Sendable {
 
 extension SQLiteConnection {
     func executeDebugReadOnlyQuery(
-        dbName: String,
-        sql: String,
-        bindings: [SQLiteValue],
-        maxRows: Int
+        dbName: String, sql: String, bindings: [SQLiteValue], maxRows: Int
     ) throws -> SQLiteDebugQueryResult {
         let trimmed = sql.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !trimmed.utf8.contains(0) else {
@@ -50,8 +44,7 @@ extension SQLiteConnection {
         let cursor = SQLiteCursor(statement, columnCount: Int32(colCount))
 
         var rows: [[String: DebugJSONValue]] = []
-        var truncated = false
-        let limit = min(max(maxRows, 1), 5000)
+        var truncated = false; let limit = min(max(maxRows, 1), 5000)
 
         while true {
             let stepRC = sqlite3_step(statement)
@@ -86,9 +79,7 @@ extension SQLiteConnection {
 
 extension SQLiteDatabase {
     public func debugReadOnlyQuery(
-        sql: String,
-        params: [DebugJSONValue] = [],
-        maxRows: Int = 200
+        sql: String, params: [DebugJSONValue] = [], maxRows: Int = 200
     ) async throws -> SQLiteDebugQueryResult {
         let bindings: [SQLiteValue] = try params.map { value in
             switch value {
@@ -112,9 +103,7 @@ extension SQLiteDatabase {
                 event: "query.ok",
                 durationMs: result.durationMs,
                 data: .object([
-                    "db": .string(dbName),
-                    "sql": .string(sql),
-                    "rowCount": .int(result.rows.count),
+                    "db": .string(dbName), "sql": .string(sql), "rowCount": .int(result.rows.count),
                     "truncated": .bool(result.truncated)
                 ])
             )

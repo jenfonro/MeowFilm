@@ -13,7 +13,7 @@ public struct FilmPlaybackHistory: Equatable, Sendable {
         targetID = try value.filmString("targetId")
         title = try value.filmString("title")
         if let cardVal = value["card"], cardVal != .null {
-            entry = try? FilmEntry(value: cardVal)
+            entry = try FilmEntry(value: cardVal)
         } else {
             entry = nil
         }

@@ -1,3 +1,4 @@
+#if os(iOS)
 import UIKit
 import MeowDebug
 import MeowUI
@@ -28,13 +29,13 @@ final class MeowfilmSettingsViewController: SettingsListViewController {
     private func renderSections() {
         let sections: [SettingsListSection] = [
             SettingsListSection(id: "categories", rows: [
-                SettingsListRow(id: "settings.category.general", title: "通用",
+                SettingsListRow(id: "general", title: "通用",
                                 accessory: .disclosure, action: { [weak self] in self?.openGeneral?() }),
-                SettingsListRow(id: "settings.category.music", title: "音乐",
+                SettingsListRow(id: "music", title: "音乐",
                                 accessory: .disclosure, action: { [weak self] in self?.openMusic?() }),
-                SettingsListRow(id: "settings.category.film", title: "影视",
+                SettingsListRow(id: "film", title: "影视",
                                 accessory: .disclosure, action: { [weak self] in self?.openFilm?() }),
-                SettingsListRow(id: "settings.category.novel", title: "小说",
+                SettingsListRow(id: "novel", title: "小说",
                                 accessory: .disclosure, action: { [weak self] in self?.openNovel?() }),
             ]),
         ]
@@ -42,40 +43,16 @@ final class MeowfilmSettingsViewController: SettingsListViewController {
     }
 }
 
-extension MeowfilmSettingsViewController: DebugPageInspectable, DebugPageActionable {
-    var debugPageStatus: DebugPageStatus {
-        DebugPageStatus(
-            target: "settings",
-            moduleId: "settings",
-            route: "settings",
-            title: pageTitle ?? "设置",
-            isBusy: false,
-            settingsDomain: nil,
-            settingsSection: nil
-        )
-    }
-
-    func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
-        let rows: [DebugContentRow] = [
-            .init(index: 0, id: "general", title: "通用", actions: ["open"]),
-            .init(index: 1, id: "music", title: "音乐", actions: ["open"]),
-            .init(index: 2, id: "film", title: "影视", actions: ["open"]),
-            .init(index: 3, id: "novel", title: "小说", actions: ["open"]),
-        ]
-        return DebugContentSnapshot(
-            target: "settings",
-            kind: "settings",
-            loading: false,
-            rows: Array(rows.prefix(maxItems)),
-            settings: .object([
+extension MeowfilmSettingsViewController: DebugSettingsListConfigurable {
+    var debugSettingsSpec: DebugSettingsPageSpec { .init(target: "settings", moduleId: "settings", route: "settings", fallbackTitle: pageTitle ?? "设置", domain: nil, section: nil) }
+    func debugSettingsPayload(maxItems: Int) -> [String: DebugJSONValue] {
+        [
                 "domain": .string("settings"),
                 "section": .string("root"),
                 "sections": .array(["general", "music", "film", "novel"].map(DebugJSONValue.string)),
-            ])
-        )
+            ]
     }
-
-    func debugPerformAction(_ request: DebugActionRequest) async throws -> DebugJSONValue {
+    func debugHandleExtraAction(_ request: DebugActionRequest) async throws -> DebugJSONValue? {
         switch request.action {
         case "list.item.invoke":
             let id = request.params["id"]?.stringValue
@@ -92,3 +69,4 @@ extension MeowfilmSettingsViewController: DebugPageInspectable, DebugPageActiona
         }
     }
 }
+#endif

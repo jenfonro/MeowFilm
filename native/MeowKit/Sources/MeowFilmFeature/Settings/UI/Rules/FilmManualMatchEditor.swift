@@ -65,7 +65,7 @@ final class FilmManualMatchEditor: SettingsListViewController {
         }
         if kind == "site" {
             sections.append(input("来源身份", sourceKey))
-            if !siteChoices.isEmpty {
+            if owner.playbackSnapshot?()?.sourceMenu.options.contains(where: { $0.kind == "site" }) == true {
                 sections.append(SettingsListSection(id: "source-choice", rows: [action("film.manual.choose-source", "选择站点详情") { [weak self] in self?.chooseSource() }]))
             }
             sections.append(input("站点详情 ID", detailID))
@@ -115,26 +115,27 @@ final class FilmManualMatchEditor: SettingsListViewController {
         }
         choose("影片", choices: choices)
     }
-    private var siteChoices: [(title: String, sourceKey: String, detailID: String, isNumeric: Bool)] {
+    private func siteChoices() throws -> [(title: String, sourceKey: String, detailID: String, isNumeric: Bool)] {
         guard let snapshot = owner.playbackSnapshot?() else { return [] }
-        return snapshot.sourceOptions.compactMap { row in
-            guard row.kind == "site",
-                  let decoded = try? RuntimeJSON.decode(Data(row.id.utf8)),
-                  let tuple = decoded.filmArray, tuple.count == 2,
+        return try snapshot.sourceMenu.options.filter { $0.kind == "site" }.map { row in
+            let decoded = try RuntimeJSON.decode(Data(row.id.utf8))
+            guard let tuple = decoded.filmArray, tuple.count == 2,
                   let sourceKey = tuple[0].filmText, !sourceKey.isEmpty,
-                  let detailScalar = tuple[1].filmScalar, !detailScalar.isEmpty else { return nil }
+                  let detailScalar = tuple[1].filmScalar, !detailScalar.isEmpty else { throw FilmPlaybackError.invalidResponse }
             return (row.displayTitle, sourceKey, detailScalar, tuple[1].filmNumber != nil)
         }
     }
     private func chooseSource() {
-        choose("站点详情", choices: siteChoices.map { choice in
+        do {
+            choose("站点详情", choices: try siteChoices().map { choice in
             (choice.title, { [weak self] in
                 self?.sourceKey.text = choice.sourceKey
                 self?.detailID.text = choice.detailID
                 self?.numericDetailID = choice.isNumeric
                 self?.update()
             })
-        })
+            })
+        } catch { enqueueError(error.localizedDescription) }
     }
     private func chooseDetailType() {
         choose("详情 ID 类型", choices: [

@@ -39,8 +39,8 @@ helper ABI 见[书源仓库](../runtime/source-library.md)。本页记录端侧�
   也不改变来源退休／租约边界。
 - `NovelLibrary` 通过 `NovelLibraryRepository` 直接读写共享 `novel_*` 强类型关系，保存本地 UUID、
   书架／历史、锚点、排版和净化规则。提交使用 SQLite 事务与 revision CAS，失败不发布内存快照，
-  不覆盖损坏数据；不限制书籍、来源或搜索结果数量。`NovelSourceConfiguration` 与
-  `NovelSourceRepository` 是原生书源配置入口，直写共享 `novel_sources`／`novel_source_definition_nodes`，
+  不覆盖损坏数据；不限制书籍、来源或搜索结果数量。`NovelSourceConfiguration`
+  是原生书源配置与 SQLite 读写的唯一 owner，直写共享 `novel_sources`／`novel_source_definition_nodes`，
   由 `owner_revisions('novel.sources')` CAS 保护；`Double order` 对应 `sort_order REAL`。
   管理字段只写关系列，不回灌定义树；实际编辑／导出／执行才按源消费开放定义，单源解码错误
   为 `CORRUPT_STORAGE`。本地保存后以 `RuntimeSettingsChange.novelSources` 通知 Node 直读，

@@ -70,10 +70,10 @@ public sealed partial class NovelSidebarView : UserControl
         var current = module.Sources.Sources.FirstOrDefault(s => s.InstallationId == item.InstallationId);
         if (current is null) return;
         if (module.Route == NovelCapability.HomeRoute)
-            module.RunUi(ct => module.SwitchExploreSourceAsync(current, ct));
+            module.RunUi(ct => module.Discovery.SwitchExploreSourceAsync(current, ct));
         else
         {
-            module.SelectExploreSource(current);
+            module.Discovery.SelectExploreSource(current);
             module.Request(NovelCapability.HomeRoute);
         }
     }
@@ -81,7 +81,7 @@ public sealed partial class NovelSidebarView : UserControl
     internal void Present()
     {
         bool changedSources = !ReferenceEquals(displayedSources, module.Sources.Sources);
-        string? selection = module.ExploreSource?.InstallationId;
+        string? selection = module.Discovery.ExploreSource?.InstallationId;
         if (!changedSources && displayedSelection == selection) return;
 
         if (changedSources)
@@ -94,8 +94,8 @@ public sealed partial class NovelSidebarView : UserControl
                 desired,
                 source => source.InstallationId,
                 item => item.InstallationId,
-                source => new NovelSidebarSourceItem(source.InstallationId, source.Name, NovelCapability.CanExplore(source), source.InstallationId == selection),
-                (item, source) => item.Update(source.Name, NovelCapability.CanExplore(source), source.InstallationId == selection));
+                source => new NovelSidebarSourceItem(source.InstallationId, source.Name, NovelDiscoveryController.CanExplore(source), source.InstallationId == selection),
+                (item, source) => item.Update(source.Name, NovelDiscoveryController.CanExplore(source), source.InstallationId == selection));
         }
         else
         {

@@ -1,4 +1,3 @@
-using System.ComponentModel;
 using System.Text.Json;
 using MeowFilm.Core;
 using MeowFilm.Desktop;
@@ -6,29 +5,12 @@ using MeowFilm.Platform.Storage;
 
 namespace MeowFilm.AppHost;
 
-public sealed class AppClosePreferences(IStorageDatabase database) : IDesktopClosePreferences, IAsyncDisposable
+public sealed class AppClosePreferences(IStorageDatabase database) : AppSettingsOwner<WindowCloseBehavior>, IDesktopClosePreferences
 {
     public const string StorageOwner = "app.window.v1";
-    private readonly AppSettingsQueue queue = new();
     private StorageRevision storageRevision = StorageRevision.Empty;
-    private AppSettingsState state;
     public WindowCloseBehavior Behavior { get; private set; } = WindowCloseBehavior.Ask;
-    public bool HasLoadError { get; private set; }
-    public bool CanEdit => state == AppSettingsState.Ready;
-    public event PropertyChangedEventHandler? PropertyChanged;
-    private void SetState(AppSettingsState value)
-    {
-        bool before = CanEdit;
-        state = value;
-        if (before != CanEdit) PropertyChanged?.Invoke(this, new(nameof(CanEdit)));
-    }
-    private void SetHasLoadError(bool value)
-    {
-        if (HasLoadError == value) return;
-        HasLoadError = value;
-        PropertyChanged?.Invoke(this, new(nameof(HasLoadError)));
-    }
-    private async Task Read()
+    protected override async Task<WindowCloseBehavior> ReadAsync()
     {
         var (saved, revision) = await database.ReadSnapshotAsync(db =>
         {
@@ -39,32 +21,9 @@ public sealed class AppClosePreferences(IStorageDatabase database) : IDesktopClo
             return (value, db.Revision(StorageOwner));
         });
         storageRevision = revision;
-        var previous = Behavior;
-        Behavior = saved switch
-        {
-            "minimizeToTray" => WindowCloseBehavior.MinimizeToTray,
-            "exit" => WindowCloseBehavior.Exit,
-            _ => WindowCloseBehavior.Ask
-        };
-        if (previous != Behavior) PropertyChanged?.Invoke(this, new(nameof(Behavior)));
+        return saved switch { "minimizeToTray" => WindowCloseBehavior.MinimizeToTray, "exit" => WindowCloseBehavior.Exit, _ => WindowCloseBehavior.Ask };
     }
-    public Task LoadAsync() => queue.Enqueue(async () =>
-    {
-        SetState(AppSettingsState.Loading);
-        try
-        {
-            await Read();
-            SetHasLoadError(false);
-            SetState(AppSettingsState.Ready);
-        }
-        catch
-        {
-            SetState(AppSettingsState.Unloaded);
-            SetHasLoadError(true);
-            throw;
-        }
-    });
-
+    protected override void Apply(WindowCloseBehavior value) { if (Behavior != value) { Behavior = value; Notify(nameof(Behavior)); } }
     public Task SaveAsync(WindowCloseBehavior behavior)
     {
         if (!CanEdit) return Task.CompletedTask;
@@ -94,7 +53,7 @@ public sealed class AppClosePreferences(IStorageDatabase database) : IDesktopClo
                     return db.CommitRevision(StorageOwner, expected);
                 });
                 Behavior = behavior;
-                PropertyChanged?.Invoke(this, new(nameof(Behavior)));
+                Changed(new(nameof(Behavior)));
             }
             finally { SetState(AppSettingsState.Ready); }
         });
@@ -119,9 +78,4 @@ public sealed class AppClosePreferences(IStorageDatabase database) : IDesktopClo
         await SaveAsync(behavior.Value);
     }
 
-    public async ValueTask DisposeAsync()
-    {
-        await queue.CloseAsync();
-        SetState(AppSettingsState.Closed);
-    }
 }

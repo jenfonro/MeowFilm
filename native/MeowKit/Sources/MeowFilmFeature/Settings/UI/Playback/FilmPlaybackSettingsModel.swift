@@ -32,7 +32,7 @@ public final class FilmPlaybackSettingsModel: ObservableObject {
 
     func reloadPreferences() async throws {
         let record = try await settingsRepository.readPreferences().value
-        let value = try record.map(FilmPlaybackPreferences.init(record:)) ?? .defaults
+        let value = record ?? .defaults
         try Task.checkCancellation()
         if preferences != value { preferences = value }
         if draft == nil { draft = value }
@@ -69,13 +69,13 @@ public final class FilmPlaybackSettingsModel: ObservableObject {
         try beginPreferences(); defer { preferencesBusy = false }
         let normalized = try Self.normalize(draft)
         let savedRecord = try await settingsRepository.updatePreferences { current in
-            let currentPrefs = try current.map(FilmPlaybackPreferences.init(record:)) ?? .defaults
+            let currentPrefs = current ?? .defaults
             // The settings form does not own the independently saved directory view.
             var merged = normalized
             merged.metadataViewProvider = currentPrefs.metadataViewProvider
-            return merged.record
+            return merged
         }
-        let saved = try FilmPlaybackPreferences(record: savedRecord.value)
+        let saved = savedRecord.value
         // The native CAS is the publication boundary, not a runtime receipt.
         preferences = saved; self.draft = saved
     }

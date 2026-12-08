@@ -15,7 +15,7 @@ namespace MeowFilm.Capabilities.Film.Rules;
 public sealed class FilmRuleService : IAsyncDisposable
 {
     internal static readonly JsonSerializerOptions Json = CreateJson();
-    private readonly FilmPlaybackClient client;
+    private readonly FilmPlaybackSession.Transport client;
     private readonly IStorageDatabase database;
     private StorageRevision storageRevision = StorageRevision.Empty;
     private readonly IRuntimeSettingsNotifications? notifications;
@@ -88,13 +88,11 @@ public sealed class FilmRuleService : IAsyncDisposable
         var before = saved is null ? null : Copy(saved);
         storageRevision = await FilmRulesStore.SaveAsync(database, normalized, storageRevision, token).ConfigureAwait(false);
         var committed = AcceptLocal(normalized);
-        var changedGroups = new List<string>();
-        if (before is null || !before.EpisodeCleanRegexRules.SequenceEqual(committed.EpisodeCleanRegexRules)) changedGroups.Add("episodeCleanRegexRules");
-        if (before is null || !before.EpisodeRules.SequenceEqual(committed.EpisodeRules)) changedGroups.Add("episodeRules");
-        if (before is null || !before.MovieRules.SequenceEqual(committed.MovieRules)) changedGroups.Add("movieRules");
-        if (before is null || !before.AggregateRegexRules.SequenceEqual(committed.AggregateRegexRules)) changedGroups.Add("aggregateRegexRules");
-        if (before is null || !before.SeasonRules.SequenceEqual(committed.SeasonRules)) changedGroups.Add("seasonRules");
-        if (changedGroups.Count > 0) notifications?.NotifySettingsChanged(RuntimeSettingsChange.FilmRules(changedGroups));
+        var previousGroups = before?.Groups().ToDictionary(group => group.Name, group => group.Rules);
+        var changedGroups = committed.Groups()
+            .Where(group => previousGroups is null || !previousGroups[group.Name].SequenceEqual(group.Rules))
+            .Select(group => group.Name).ToArray();
+        if (changedGroups.Length > 0) notifications?.NotifySettingsChanged(RuntimeSettingsChange.FilmRules(changedGroups));
         return committed;
     }
 
@@ -143,11 +141,7 @@ public sealed class FilmRuleService : IAsyncDisposable
     }
 
     private static bool SameRules(FilmRuleSet left, FilmRuleSet right) =>
-        left.EpisodeCleanRegexRules.SequenceEqual(right.EpisodeCleanRegexRules, StringComparer.Ordinal) &&
-        left.EpisodeRules.SequenceEqual(right.EpisodeRules) &&
-        left.MovieRules.SequenceEqual(right.MovieRules) &&
-        left.AggregateRegexRules.SequenceEqual(right.AggregateRegexRules, StringComparer.Ordinal) &&
-        left.SeasonRules.SequenceEqual(right.SeasonRules);
+        left.Groups().Zip(right.Groups()).All(pair => pair.First.Rules.SequenceEqual(pair.Second.Rules));
 
     private static FilmRuleSet Defaults()
     {
@@ -168,8 +162,7 @@ public sealed class FilmRuleService : IAsyncDisposable
             }
             return true;
         }
-        if (rules.EpisodeCleanRegexRules.Concat(rules.AggregateRegexRules).Any(value => !Valid(value)) ||
-            rules.EpisodeRules.Concat(rules.MovieRules).Concat(rules.SeasonRules).Any(row => !Valid(row.Pattern) || !Valid(row.Replace) || !Valid(row.Flags)))
+        if (rules.Groups().SelectMany(group => group.Rules).Any(row => !Valid(row.Pattern) || !Valid(row.Replace) || !Valid(row.Flags)))
             throw new FilmPlaybackException("INVALID_RULES");
     }
 

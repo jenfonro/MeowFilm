@@ -21,7 +21,11 @@ public partial class FilmMetadataCacheSettingsView : UserControl
                 .Select(value => service.ClearCacheAsync(value)));
             MeowFilm.Desktop.NoticeOutlet.Post(this, "缓存已清空");
         }
-        catch { MeowFilm.Desktop.NoticeOutlet.Post(this, "缓存清理失败"); }
+        catch (Exception error)
+        {
+            MeowFilm.Core.Debug.DebugLog.Warn(MeowFilm.Core.Debug.DebugCategories.FilmCatalog, "metadata.cache", "clear.failed", error: error);
+            MeowFilm.Desktop.NoticeOutlet.Post(this, error.Message);
+        }
         finally { Actions.IsEnabled = true; }
     }
 }
