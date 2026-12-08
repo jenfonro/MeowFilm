@@ -196,6 +196,7 @@ public final class MusicQueueViewController: MusicPageViewController,
                 try await self.queue.playQueueRecommendation(snapshotID: snapshotID, candidateID: candidateID)
             }
         }
+        observeDistinct(queue.$tracksByID.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.applyQueueRows() }
         observeDistinct(queue.$queueState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
             self?.renderQueue(); self?.renderChrome(); self?.previewRecommendationsIfNeeded()
         }
@@ -387,14 +388,9 @@ public final class MusicQueueViewController: MusicPageViewController,
     }
 
     private func applyQueueRows() {
-        let indexed: [IndexedQueueEntry]
-        do {
-            indexed = try entries.enumerated().map {
-                IndexedQueueEntry(entry: $0.element, track: try queue.song(for: $0.element), index: $0.offset)
-            }
-        } catch {
-            enqueueError(MusicServiceError.sanitized(error).localizedDescription)
-            return
+        guard currentDataSource != nil else { return }
+        let indexed = entries.enumerated().map {
+            IndexedQueueEntry(entry: $0.element, track: queue.song(for: $0.element), index: $0.offset)
         }
         let update = entryProjection.update(section: 0, items: indexed, id: \.entry.id)
         if update.hasChanges || currentDataSource.snapshot().itemIdentifiers != entryProjection.itemIDs {

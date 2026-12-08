@@ -413,7 +413,7 @@ extension MusicSearchResultsViewController: DebugPageInspectable, DebugPageActio
                     try await library.toggleFavorite(song.track)
                     return .object(["favorited": .bool(add), "songId": .string(song.track.songID)])
                 }
-                let song = try results.refreshTrack(renderedSongs[idx])
+                let song = try await results.refreshTrack(renderedSongs[idx])
                 try await queue.play(song)
                 return .object(["playedSongId": .string(renderedSongs[idx].track.songID)])
             }

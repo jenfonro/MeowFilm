@@ -389,7 +389,7 @@ public final class MusicPublicBrowseViewModel: ObservableObject {
         for await _ in changes {
             guard !closed, !Task.isCancelled else { return }
             do {
-                let source = try preferences.homeSourceSelection()
+                let source = try await preferences.homeSourceSelection()
                 if isHome, displayedHomeSource == source {
                     // A home read publishes its own cache receipt. It is already current.
                     continue
@@ -406,7 +406,7 @@ public final class MusicPublicBrowseViewModel: ObservableObject {
         let own = request
         let access = accounts.snapshots
         do {
-            let source = try preferences.homeSourceSelection()
+            let source = try await preferences.homeSourceSelection()
             guard let page = try await catalog.restoredHome(), page.continuation == nil,
                   !closed, visible, request == own, accounts.snapshots == access,
                   !loaded, !isLoading, !Task.isCancelled else { return }
@@ -438,7 +438,7 @@ public final class MusicPublicBrowseViewModel: ObservableObject {
         guard !closed, visible, displayVisible, !isLoading else { return }
         if isHome {
             do {
-                let source = try preferences.homeSourceSelection()
+                let source = try await preferences.homeSourceSelection()
                 if let displayedHomeSource, displayedHomeSource != source { invalidate(clear: true) }
             } catch { self.error = MusicServiceError.sanitized(error); return }
         }
@@ -647,8 +647,13 @@ public final class MusicPublicBrowseViewModel: ObservableObject {
             .reduce(into: Set<String>()) { $0.formUnion($1.songIDs) }
         songObserver?.observe(ids)
         guard !ids.isEmpty else { return }
-        do { projectSongs(try songs.readSongs(ids)) }
-        catch { self.error = MusicServiceError.sanitized(error) }
+        Task { [weak self] in
+            guard let self, !self.closed, self.visible else { return }
+            do {
+                let values = try await self.songs.readSongs(ids)
+                self.projectSongs(values)
+            } catch { self.error = MusicServiceError.sanitized(error) }
+        }
     }
 
     private func projectSongs(_ values: [String: MusicSong]) {

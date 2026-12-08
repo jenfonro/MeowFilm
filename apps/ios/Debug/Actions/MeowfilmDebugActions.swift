@@ -272,19 +272,19 @@ extension MeowfilmDebugNavigator {
                 switch key {
                 case "requestQuality":
                     guard let q = val.stringValue else { throw DebugAPIError.invalidArgument("requestQuality must be string") }
-                    _ = try music.services.preferences.updatePlaybackPreferences(.init(ifRevision: music.queue.preferences.revision, requestQuality: q))
+                    _ = try await music.services.preferences.updatePlaybackPreferences(.init(ifRevision: music.queue.preferences.revision, requestQuality: q))
                     try await music.queue.refresh()
                     music.metadata.reloadPreferences()
                     return .object(["key": .string(key), "value": .string(q)])
                 case "lyricsEnabled":
                     guard let b = val.boolValue else { throw DebugAPIError.invalidArgument("lyricsEnabled must be bool") }
-                    _ = try music.services.preferences.updatePlaybackPreferences(.init(ifRevision: music.queue.preferences.revision, lyricsEnabled: b))
+                    _ = try await music.services.preferences.updatePlaybackPreferences(.init(ifRevision: music.queue.preferences.revision, lyricsEnabled: b))
                     try await music.queue.refresh()
                     music.metadata.reloadPreferences()
                     return .object(["key": .string(key), "value": .bool(b)])
                 case "showTranslation":
                     guard let b = val.boolValue else { throw DebugAPIError.invalidArgument("showTranslation must be bool") }
-                    _ = try music.services.preferences.updatePlaybackPreferences(.init(ifRevision: music.queue.preferences.revision, showTranslation: b))
+                    _ = try await music.services.preferences.updatePlaybackPreferences(.init(ifRevision: music.queue.preferences.revision, showTranslation: b))
                     try await music.queue.refresh()
                     music.metadata.reloadPreferences()
                     return .object(["key": .string(key), "value": .bool(b)])

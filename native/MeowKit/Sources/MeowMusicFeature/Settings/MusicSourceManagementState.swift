@@ -75,7 +75,7 @@ final class MusicSourceManagementState: ObservableObject {
         Task { [self] in
             defer { savingOfficial = false }
             do {
-                _ = try services.preferences.updatePlaybackPreferences(change)
+                _ = try await services.preferences.updatePlaybackPreferences(change)
                 try await queue.refresh()
                 reconcileSettings()
             } catch { fail(error) }

@@ -84,10 +84,10 @@ final class MeowfilmSettingsTransfer: ObservableObject {
 
     private func buildExportDocument(assembly: MeowfilmAssembly, resources: MeowfilmResources) async throws -> [String: Any] {
         let appearance = assembly.appearance.exportTransferFields()
-        let search = try resources.music.preferences.exportSearchTransferFields()
-        let playback = try resources.music.preferences.exportPlaybackTransferFields()
+        let search = try await resources.music.preferences.exportSearchTransferFields()
+        let playback = try await resources.music.preferences.exportPlaybackTransferFields()
         var musicPlayback = playback.playback
-        musicPlayback.merge(try resources.music.preferences.exportMetadataTransferFields()) { _, value in value }
+        musicPlayback.merge(try await resources.music.preferences.exportMetadataTransferFields()) { _, value in value }
         let sources = try await resources.filmSourceSettings.exportTransferFields()
         var novel = try await resources.novelLibrary.exportTransferFields()
         novel["sources"] = try await resources.novelSources.exportTransferFields()
@@ -96,7 +96,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
             "format": "meowfilm.settings", "version": 1,
             "general": ["imageCacheLimitMb": assembly.cachePreferences.imageCacheLimitMb,
                 "musicAppearance": appearance.appearance,
-                "musicCatalogSource": try resources.music.preferences.homeSourceSelection().selected.rawValue,
+                "musicCatalogSource": try await resources.music.preferences.homeSourceSelection().selected.rawValue,
                 "playbackVolumes": assembly.volumeStore.exportedVolumes()],
             "ios": ["musicAppearanceExtras": appearance.extras, "musicSearchPlaylists": search.searchPlaylists,
                 "filmPlayer": assembly.playerPreferences.exportTransferFields()],
@@ -108,8 +108,8 @@ final class MeowfilmSettingsTransfer: ObservableObject {
             "pan": ["accounts": try await resources.filmSettings.exportPanTransferFields()],
             "music": ["accounts": try await resources.music.accountTransfers.exportTransferJSON(),
                 "playback": musicPlayback, "online": playback.online,
-                "sourceExclusions": try resources.music.exclusions.exportSourceExclusionsTransferFields(),
-                "search": search.search, "feedback": try resources.music.preferences.exportFeedbackTransferFields(),
+                "sourceExclusions": try await resources.music.exclusions.exportSourceExclusionsTransferFields(),
+                "search": search.search, "feedback": try await resources.music.preferences.exportFeedbackTransferFields(),
                 "sync": try await resources.music.sync.exportTransferFields(),
                 "scripts": try await resources.music.scripts.exportTransferFields()],
             "novel": novel,
@@ -122,7 +122,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         if let general {
             try await assembly.cachePreferences.importTransferFields(general)
             if let source = general.string("musicCatalogSource") {
-                try resources.music.preferences.importHomeTransferField(source)
+                try await resources.music.preferences.importHomeTransferField(source)
             }
             if let volumes = general.fields("playbackVolumes") {
                 let imported = Dictionary(uniqueKeysWithValues: ["music", "film"].compactMap { key in volumes.double(key).map { (key, $0) } })
@@ -152,18 +152,18 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         if let accounts = music?["accounts"] { try await resources.music.accountTransfers.importOfflineTransferJSON(accounts) }
         if music?.fields("playback") != nil || music?.fields("online") != nil {
             let fields = music?.fields("playback") ?? JSONObject.Fields()
-            let modeChanged = try resources.music.preferences.importPlaybackTransferFields(fields, online: music?.fields("online"))
-            try resources.music.preferences.importMetadataTransferFields(fields)
+            let modeChanged = try await resources.music.preferences.importPlaybackTransferFields(fields, online: music?.fields("online"))
+            try await resources.music.preferences.importMetadataTransferFields(fields)
             try await assembly.music?.reloadAfterSettingsImport(modeChanged: modeChanged)
         }
         if let exclusions = music?["sourceExclusions"] as? [Any] {
-            try resources.music.exclusions.importSourceExclusionsTransferFields(exclusions)
+            try await resources.music.exclusions.importSourceExclusionsTransferFields(exclusions)
         }
         if music?.fields("search") != nil || ios?.bool("musicSearchPlaylists") != nil {
-            try resources.music.preferences.importSearchTransferFields(music?.fields("search") ?? JSONObject.Fields(), searchPlaylists: ios?.bool("musicSearchPlaylists"))
+            try await resources.music.preferences.importSearchTransferFields(music?.fields("search") ?? JSONObject.Fields(), searchPlaylists: ios?.bool("musicSearchPlaylists"))
             await assembly.music?.searchPreferences.reload()
         }
-        if let fields = music?.fields("feedback") { try resources.music.preferences.importFeedbackTransferFields(fields) }
+        if let fields = music?.fields("feedback") { try await resources.music.preferences.importFeedbackTransferFields(fields) }
         if let fields = music?.fields("sync") { try await resources.music.sync.importTransferFields(fields) }
         if let scripts = music?["scripts"] as? [Any] { try await resources.music.scripts.importTransferFields(scripts) }
         if let novel = root.fields("novel") {

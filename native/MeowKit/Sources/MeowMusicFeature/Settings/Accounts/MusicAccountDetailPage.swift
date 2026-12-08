@@ -22,6 +22,7 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
     let access: MusicAccountAccessStore
     let sync: MusicLibrarySyncViewModel
     let preferences: MusicPreferencesService
+    let feedbackService: MusicFeedbackService
     let artworkImages: MusicArtworkImages
     let actions: MusicAccountDetailActions
     var feedback: MusicPlaybackFeedbackSettings?
@@ -47,13 +48,14 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
     private var displayedCanSync: Bool?
 
     init(accounts: MusicAccountsViewModel, access: MusicAccountAccessStore, sync: MusicLibrarySyncViewModel,
-         preferences: MusicPreferencesService, platform: MusicAccountPlatform,
+         preferences: MusicPreferencesService, feedbackService: MusicFeedbackService, platform: MusicAccountPlatform,
          appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding,
          artworkImages: MusicArtworkImages, actions: MusicAccountDetailActions) {
         self.accounts = accounts
         self.access = access
         self.sync = sync
         self.preferences = preferences
+        self.feedbackService = feedbackService
         self.platform = platform
         self.artworkImages = artworkImages
         self.actions = actions
@@ -123,14 +125,15 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
     }
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        do { feedback = try preferences.playbackFeedbackSettings() }
-        catch {
-            setErrorMessage(MusicServiceError.sanitized(error).localizedDescription)
-            return
-        }
-        render()
-        if let account = summary?.account {
-            moreButton.menu = buildMoreMenu(accounts: accounts, account: account, signedIn: account.phase == .signedIn)
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                self.feedback = try await self.preferences.playbackFeedbackSettings()
+                self.render()
+                if let account = self.summary?.account {
+                    self.moreButton.menu = self.buildMoreMenu(accounts: self.accounts, account: account, signedIn: account.phase == .signedIn)
+                }
+            } catch { self.setErrorMessage(MusicServiceError.sanitized(error).localizedDescription) }
         }
     }
 
@@ -221,15 +224,17 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
     func updateFeedback(_ enabled: Bool) {
         guard let feedback else { return }
         let account = access.snapshots[platform]
-        let save = { [weak self] in
-            guard let self, self.access.snapshots[self.platform] == account else { return }
-            do {
-                self.feedback = try self.preferences.setPlaybackFeedback(platform: self.platform,
-                    enabled: enabled, expectedRevision: feedback.revision)
-                if let account = self.summary?.account {
-                    self.moreButton.menu = self.buildMoreMenu(accounts: self.accounts, account: account, signedIn: account.phase == .signedIn)
-                }
-            } catch { self.setErrorMessage(MusicServiceError.sanitized(error).localizedDescription) }
+        let save: () -> Void = { [weak self] in
+            Task { [weak self] in
+                guard let self, self.access.snapshots[self.platform] == account else { return }
+                do {
+                    self.feedback = try await self.feedbackService.setPlaybackFeedback(platform: self.platform,
+                        enabled: enabled, expectedRevision: feedback.revision)
+                    if let account = self.summary?.account {
+                        self.moreButton.menu = self.buildMoreMenu(accounts: self.accounts, account: account, signedIn: account.phase == .signedIn)
+                    }
+                } catch { self.setErrorMessage(MusicServiceError.sanitized(error).localizedDescription) }
+            }
         }
         if platform == .kugou, enabled {
             presentPageConfirmation(title: "允许通过HTTP发送酷狗听音记录？",

@@ -89,13 +89,13 @@ public actor MusicPlaybackSessionService {
         }
     }
     private func admit(_ song: MusicSong, selection: MusicPlaybackSelection) throws {
-        guard try !exclusions.recordingExclusions(for: song).contains(selection.sourceKey),
-              try !exclusions.isSourceExcluded(songID: song.songID, provider: selection.installationId, platform: selection.siteId) else {
+        guard try !exclusions.recordingExclusionsSync(for: song).contains(selection.sourceKey),
+              try !exclusions.isSourceExcludedSync(songID: song.songID, provider: selection.installationId, platform: selection.siteId) else {
             throw MusicServiceError.sourceUnavailable
         }
         if selection.installationId.hasPrefix("official:") {
             guard let platform = MusicAccountPlatform(rawValue: selection.siteId),
-                  try preferences.playbackPreferences().officialSources.contains(platform) else { throw MusicServiceError.sourceUnavailable }
+                  try preferences.playbackPreferencesSync().officialSources.contains(platform) else { throw MusicServiceError.sourceUnavailable }
         }
     }
     public func activeAttempt() -> Attempt? { attempt }
@@ -103,12 +103,12 @@ public actor MusicPlaybackSessionService {
         guard !closed else { throw MusicServiceError.closed }
         let state = try await queue.state()
         guard state.currentID == occurrenceID, let entry = state.entries.first(where: { $0.id == occurrenceID }) else { throw MusicServiceError.targetChanged }
-        return (state, try songs.readSong(entry.songID))
+        return (state, try songs.readSongSync(entry.songID))
     }
     public func prepareSource(occurrenceID: String, selection: MusicPlaybackSelection,
                               audio: MusicAudioDeliveryResult) async throws -> MusicPlaybackCandidate {
         let (state, song) = try await current(occurrenceID)
-        let settings = try preferences.playbackPreferences()
+        let settings = try preferences.playbackPreferencesSync()
         guard let source = song.sources.first(where: { $0.sourceKey == selection.sourceKey && $0.platform == selection.siteId }) else { throw MusicServiceError.sourceUnavailable }
         try admit(song, selection: selection)
         guard audio.expiresAt.map({ $0 > Date() }) ?? true else { throw MusicServiceError.invalidMediaCandidate }
@@ -132,9 +132,9 @@ public actor MusicPlaybackSessionService {
                     playbackAuthorization: authorization))
             }
             let latest = try await current(occurrenceID).0
-            guard latest.revision == state.revision, try preferences.playbackPreferences().revision == settings.revision else { throw MusicServiceError.staleRevision }
+            guard latest.revision == state.revision, try preferences.playbackPreferencesSync().revision == settings.revision else { throw MusicServiceError.staleRevision }
             try authorization.check()
-            let position = try preferences.durablePosition()
+            let position = try preferences.durablePositionSync()
             let candidate = MusicPlaybackCandidate(attemptId: id, occurrenceId: occurrenceID, resourceId: "music:" + id,
                 url: audio.url, headers: audio.headers, title: song.title,
                 startPosition: position.occurrenceID == occurrenceID ? position.seconds : 0, requestedQuality: selection.quality,
@@ -156,9 +156,9 @@ public actor MusicPlaybackSessionService {
                                     selection: MusicPlaybackSelection? = nil) async throws -> MusicPlaybackCandidate? {
         guard let audioFileCache else { return nil }
         let (state, song) = try await current(occurrenceID)
-        let settings = try preferences.playbackPreferences()
-        let excluded = try exclusions.recordingExclusions(for: song)
-        let providerExclusions = try exclusions.sourceExclusions().filter { $0.songID == song.songID && $0.sourceKey == nil }
+        let settings = try preferences.playbackPreferencesSync()
+        let excluded = try exclusions.recordingExclusionsSync(for: song)
+        let providerExclusions = try exclusions.sourceExclusionsSync().filter { $0.songID == song.songID && $0.sourceKey == nil }
         var scopes = ["script-history"]
         for platform in settings.officialSources {
             let account = try await accountSessions.acquireSession(platform: platform, authenticated: false)
@@ -175,9 +175,9 @@ public actor MusicPlaybackSessionService {
             guard let hit else { continue }
             do {
                 let latest = try await current(occurrenceID).0
-                guard latest.revision == state.revision, try preferences.playbackPreferences().revision == settings.revision else { throw MusicServiceError.staleRevision }
+                guard latest.revision == state.revision, try preferences.playbackPreferencesSync().revision == settings.revision else { throw MusicServiceError.staleRevision }
                 let id = UUID().uuidString.lowercased()
-                let position = try preferences.durablePosition()
+                let position = try preferences.durablePositionSync()
                 let candidate = MusicPlaybackCandidate(attemptId: id, occurrenceId: occurrenceID, resourceId: "music:" + id,
                     url: hit.fileURL, title: song.title, startPosition: position.occurrenceID == occurrenceID ? position.seconds : 0,
                     requestedQuality: quality, resolvedSelection: hit.identity.selection,
@@ -198,7 +198,7 @@ public actor MusicPlaybackSessionService {
     public func activateSource(attemptID: String) async throws {
         guard let value = prepared[attemptID] else { throw MusicServiceError.staleResult }
         let state = try await current(value.source.occurrenceId).0
-        guard state.revision == value.queueRevision, try preferences.playbackPreferences().revision == value.settingsRevision else { throw MusicServiceError.staleRevision }
+        guard state.revision == value.queueRevision, try preferences.playbackPreferencesSync().revision == value.settingsRevision else { throw MusicServiceError.staleRevision }
         try value.authorization.check()
         try admit(value.song, selection: value.source.resolvedSelection)
         prepared[attemptID]?.armed = true
@@ -221,7 +221,7 @@ public actor MusicPlaybackSessionService {
             guard fact.occurrenceId == value.source.occurrenceId,
                   fact.resourceId == value.source.resourceId else { throw MusicServiceError.staleResult }
             try value.authorization.check()
-            if let old = attempt { try preferences.saveDurablePosition(occurrenceID: old.occurrenceID, seconds: old.position) }
+            if let old = attempt { try preferences.saveDurablePositionSync(occurrenceID: old.occurrenceID, seconds: old.position) }
             if let active { release(active) }
             active = value
             prepared.removeValue(forKey: fact.attemptId)
@@ -252,7 +252,7 @@ public actor MusicPlaybackSessionService {
         guard self.attempt?.id == attempt.id else { throw MusicServiceError.targetChanged }
         // No database operation is reachable from the progress-only path.
         if [.paused, .stopped, .ended, .seek].contains(fact.kind) {
-            try preferences.saveDurablePosition(occurrenceID: attempt.occurrenceID, seconds: attempt.position)
+            try preferences.saveDurablePositionSync(occurrenceID: attempt.occurrenceID, seconds: attempt.position)
         }
         if fact.kind == .failed {
             let state = try await queue.state()
@@ -269,14 +269,14 @@ public actor MusicPlaybackSessionService {
               let source = active.song.sources.first(where: { $0.sourceKey == current.selection.sourceKey }) else { throw MusicServiceError.sourceUnavailable }
         let audio = try await officialAudio.resolve(source, selection: current.selection, rejecting: current.candidate.url)
         guard attempt?.id == attemptID else { throw MusicServiceError.staleResult }
-        try preferences.saveDurablePosition(occurrenceID: current.occurrenceID, seconds: position)
+        try preferences.saveDurablePositionSync(occurrenceID: current.occurrenceID, seconds: position)
         return try await prepareSource(occurrenceID: current.occurrenceID, selection: current.selection, audio: audio)
     }
     public func cancel(attemptID: String? = nil) throws {
         if let attemptID { discardSource(attemptID: attemptID) }
         else { for id in Array(prepared.keys) { discardSource(attemptID: id) } }
         if attemptID == nil || attempt?.id == attemptID {
-            if let attempt { try preferences.saveDurablePosition(occurrenceID: attempt.occurrenceID, seconds: attempt.position) }
+            if let attempt { try preferences.saveDurablePositionSync(occurrenceID: attempt.occurrenceID, seconds: attempt.position) }
             if let active { release(active) }
             active = nil
             attempt = nil
@@ -290,18 +290,18 @@ public actor MusicPlaybackSessionService {
         let account = try await accountSessions.acquireSession(platform: platform, authenticated: false)
         let key = MusicChorusCache.Key(scope: account.scope ?? "guest:" + source.platform, platform: source.platform,
             nativeID: source.nativeID, duration: duration)
-        if let value = try chorusCache.value(key, actualDuration: actualDuration) { return value }
+        if let value = try await chorusCache.value(key, actualDuration: actualDuration) { return value }
         if current.candidate.isCachedAudio { return nil }
         let catalog = platformCatalog
         let value = try await accountSessions.perform(account: account) { try await catalog.chorus(platform: platform, nativeID: source.nativeID) }
         guard attempt?.id == attemptID else { throw MusicServiceError.staleResult }
         guard let value, value.fits(recordingDuration: duration, actualDuration: actualDuration) else { return nil }
-        try chorusCache.put(value, key: key)
+        try await chorusCache.put(value, key: key)
         return value
     }
     public func metadataCandidates(occurrenceID: String) async throws -> [MusicMetadataCandidate] {
         let (_, song) = try await current(occurrenceID)
-        let policy = try preferences.metadataPreferences()
+        let policy = try preferences.metadataPreferencesSync()
         let rows = policy.platforms.filter(policy.enabledPlatforms.contains).flatMap { platform in
             song.sources.filter { $0.platform == platform.rawValue }.sorted { $0.sourceKey < $1.sourceKey }.map {
                 MusicMetadataCandidate(source: $0, artwork: MusicArtworkURL.normalized($0.text("img")))

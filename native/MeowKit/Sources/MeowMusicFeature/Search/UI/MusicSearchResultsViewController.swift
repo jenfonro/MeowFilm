@@ -369,26 +369,37 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
     }
     func playAll() {
         perform {
-            try await self.queue.playSearchBatch(self.results.batchSongs(), query: self.results.query, index: 0)
+            let songs = try await self.results.batchSongs()
+            try await self.queue.playSearchBatch(songs, query: self.results.query, index: 0)
         }
     }
     func playSingle(_ song: MusicSearchSong) {
         perform {
-            try await self.queue.playSearchBatch([self.results.refreshTrack(song)], query: self.results.query, index: 0)
+            let track = try await self.results.refreshTrack(song)
+            try await self.queue.playSearchBatch([track], query: self.results.query, index: 0)
         }
     }
     func toggleFavorite(_ song: MusicSearchSong) {
-        perform { try await self.library.toggleFavorite(self.results.refreshTrack(song)) }
+        perform {
+            let track = try await self.results.refreshTrack(song)
+            try await self.library.toggleFavorite(track)
+        }
     }
     func append(_ song: MusicSearchSong) {
-        perform { try await self.queue.append([self.results.refreshTrack(song)]) }
+        perform {
+            let track = try await self.results.refreshTrack(song)
+            try await self.queue.append([track])
+        }
     }
     private func songMenu(_ song: MusicSearchSong) -> UIMenu {
         let request = results.query
         var items: [UIMenuElement] = [
             UIAction(title: "下一首播放") { [weak self] _ in
                 guard let self, self.results.isCurrentQuery(request) else { return }
-                self.perform { try await self.queue.insertNext([self.results.refreshTrack(song)]) }
+                self.perform {
+                    let track = try await self.results.refreshTrack(song)
+                    try await self.queue.insertNext([track])
+                }
             },
             UIAction(title: "添加到播放队列") { [weak self] _ in
                 guard let self, self.results.isCurrentQuery(request) else { return }
@@ -402,7 +413,10 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         let collections = library.collections.filter { $0.canEdit && $0.kind == "playlist" }.map { collection in
             UIAction(title: collection.title) { [weak self] _ in
                 guard let self, self.results.isCurrentQuery(request) else { return }
-                self.perform { try await self.library.add(self.results.refreshTrack(song), to: collection) }
+                self.perform {
+                    let track = try await self.results.refreshTrack(song)
+                    try await self.library.add(track, to: collection)
+                }
             }
         }
         if !collections.isEmpty { items.append(UIMenu(title: "添加到歌单", children: collections)) }

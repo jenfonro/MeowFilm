@@ -6,16 +6,16 @@ import MeowDebug
 public final class MusicHomeSnapshotStore: Sendable {
     private let database: SQLiteDatabase
     public init(cacheDatabase: SQLiteDatabase) { database = cacheDatabase }
-    public func read() throws -> (source: MusicPlatformID, page: MusicPublicBrowsePage)? {
-        try database.readSync { try SQLiteDatabase.readSnapshot($0) { try Self.read($0) } }
+    public func read() async throws -> (source: MusicPlatformID, page: MusicPublicBrowsePage)? {
+        try await database.snapshot { try Self.read($0) }
     }
-    public func write(_ page: MusicPublicBrowsePage, source: MusicPlatformID) throws {
+    public func write(_ page: MusicPublicBrowsePage, source: MusicPlatformID) async throws {
         guard Self.estimatedBytes(page) <= 8 * 1024 * 1024 else { throw MusicServiceError.limit }
-        try database.transactionSync { try Self.write($0, page: page, source: source) }
+        try await database.transaction { try Self.write($0, page: page, source: source) }
     }
-    public func clear() throws { try database.transactionSync { try Self.clear($0) } }
-    public func debugStats() throws -> DebugJSONValue {
-        try database.readSync { db in
+    public func clear() async throws { try await database.transaction { try Self.clear($0) } }
+    public func debugStats() async throws -> DebugJSONValue {
+        try await database.read { db in
             let sections = try db.queryOne("SELECT count(*) FROM ios_music_home_sections") { try $0.integer(0) }!
             let items = try db.queryOne("SELECT count(*) FROM ios_music_home_items") { try $0.integer(0) }!
             return .object(["hasSnapshot": .bool(sections > 0), "sectionCount": .int(sections),

@@ -312,7 +312,7 @@ final class MeowfilmDebugDiagnosticsBridge: @unchecked Sendable {
             discoveryCacheStats = .null
         }
         let homeSnapshotStats: DebugJSONValue
-        do { homeSnapshotStats = try resources?.music.homeSnapshot.debugStats() ?? .null }
+        do { homeSnapshotStats = try await resources?.music.homeSnapshot.debugStats() ?? .null }
         catch { homeSnapshotStats = .object(["error": .string(error.localizedDescription)]) }
         let songPaletteStats: DebugJSONValue
         if let appearance {

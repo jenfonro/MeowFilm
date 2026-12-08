@@ -14,6 +14,7 @@ enum MusicPrimaryPlaybackContext {
 
 @MainActor
 public final class MusicQueueController: ObservableObject {
+    @Published public private(set) var tracksByID: [String: MusicSong] = [:]
     @Published public private(set) var queueState = MusicQueueState.default
     @Published public private(set) var preferences = MusicPlaybackPreferences()
     @Published public private(set) var playedSongs: [MusicPlayedSong] = []
@@ -32,6 +33,22 @@ public final class MusicQueueController: ObservableObject {
     private var closed = false
     private var primaryPlayback: (UUID, MusicMiniPlayerPresentation, MusicMiniPlayerPlaybackIdentity?)?
 
+    private lazy var songObserver = MusicSongProjectionObserver(songs: services.songs, apply: { [weak self] rows in
+        guard let self, !self.closed else { return }
+        var next = self.tracksByID
+        var changed = false
+        for (id, song) in rows where next[id] != nil {
+            if next[id] != song { next[id] = song; changed = true }
+        }
+        if changed { self.tracksByID = next }
+    }, failed: { [weak self] error in self?.lastError = MusicServiceError.sanitized(error).localizedDescription })
+
+    private func syncTracks(for state: MusicQueueState) async throws {
+        let ids = Set(state.entries.map(\.songID))
+        songObserver.observe(ids)
+        tracksByID = ids.isEmpty ? [:] : try await services.songs.readSongs(ids)
+    }
+
     public init(services: MusicNativeApplication) { self.services = services }
 
     func bind(playback: MusicPlaybackController, accounts: MusicAccountAccessStore) {
@@ -42,16 +59,13 @@ public final class MusicQueueController: ObservableObject {
     public var entries: [MusicQueueEntry] { queueState.entries }
     public var current: MusicQueueEntry? { entries.first { $0.id == queueState.currentID } }
     public var currentSong: MusicSong? {
-        get throws {
-            guard let current else { return nil }
-            var song = try services.songs.readSong(current.songID)
-            song.occurrenceID = current.id
-            return song
-        }
+        guard let current, var song = tracksByID[current.songID] else { return nil }
+        song.occurrenceID = current.id
+        return song
     }
 
-    func song(for entry: MusicQueueEntry) throws -> MusicSong {
-        var song = try services.songs.readSong(entry.songID)
+    func song(for entry: MusicQueueEntry) -> MusicSong {
+        var song = tracksByID[entry.songID] ?? MusicSong(songID: entry.songID)
         song.occurrenceID = entry.id
         return song
     }
@@ -85,8 +99,9 @@ public final class MusicQueueController: ObservableObject {
     public func load() async throws {
         let next = try await services.queue.state()
         guard !closed else { return }
+        try await syncTracks(for: next)
         queueState = next
-        preferences = try services.preferences.playbackPreferences()
+        preferences = try await services.preferences.playbackPreferences()
         try await services.recommendations.restore()
         try await refreshRecommendations()
         try await loadHistory()
@@ -104,8 +119,11 @@ public final class MusicQueueController: ObservableObject {
     public func refresh() async throws {
         let value = try await services.queue.state()
         guard !closed else { return }
-        if value.revision >= queueState.revision { queueState = value }
-        preferences = try services.preferences.playbackPreferences()
+        if value.revision >= queueState.revision {
+            try await syncTracks(for: value)
+            queueState = value
+        }
+        preferences = try await services.preferences.playbackPreferences()
     }
 
     public func refreshRecommendations() async throws {
@@ -146,6 +164,7 @@ public final class MusicQueueController: ObservableObject {
             guard accounts?.snapshots == access, !closed else { throw MusicServiceError.staleAccess }
             let changedSelection = before.currentID != value.currentID
             if startPlayback || changedSelection { playback?.retireSelection(reason: .ui) }
+            try await syncTracks(for: value)
             queueState = value
             queueNotice = nil
             if !preservingRecommendations {
@@ -254,7 +273,7 @@ public final class MusicQueueController: ObservableObject {
     }
 
     public func setMode(_ mode: MusicPlaybackMode) async throws {
-        preferences = try services.preferences.updatePlaybackPreferences(.init(ifRevision: preferences.revision, mode: mode))
+        preferences = try await services.preferences.updatePlaybackPreferences(.init(ifRevision: preferences.revision, mode: mode))
     }
 
     public func previewID(_ direction: MusicDirection) -> String? {
@@ -346,6 +365,7 @@ public final class MusicQueueController: ObservableObject {
         case .playCurrent, .restoreOnly: playback?.retireSelection(reason: .ui)
         case .keepCurrent, .togglePlayback: break
         }
+        try await syncTracks(for: result.state)
         queueState = result.state
         switch result.action {
         case .playCurrent: try await playback?.prepareCurrent()
@@ -413,11 +433,7 @@ public final class MusicQueueController: ObservableObject {
     public var canEnterSimilarMode: Bool { current != nil && !isFMActive && similarMode?.active != true }
     public var canEnterSongRecommendations: Bool {
         guard let current, !isFMActive else { return false }
-        do { return try services.songs.readSong(current.songID).sources.contains { $0.platform == "wy" } }
-        catch {
-            lastError = MusicServiceError.sanitized(error).localizedDescription
-            return false
-        }
+        return tracksByID[current.songID]?.sources.contains { $0.platform == "wy" } == true
     }
     public func startHeartbeat() async throws { try await startSimilarMode(.heartbeat) }
     public func startSongRecommendations(occurrenceID: String, expectedRevision: Int) async throws {
@@ -471,6 +487,8 @@ public final class MusicQueueController: ObservableObject {
     }
     func close() {
         closed = true
+        songObserver.close()
+        tracksByID = [:]
         cancelPendingPlayback()
         recommendationObservation?.cancel()
         recommendationObservation = nil

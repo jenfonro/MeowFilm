@@ -48,7 +48,7 @@ public struct MusicNativeAccountURLCache: Sendable {
         let forbidden: Set<String> = ["cookie","authorization","music_u","music_a","musickey","p_skey","skey","p_uin","access_token","refresh_token"]
         return !(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []).contains { forbidden.contains($0.name.lowercased()) }
     }
-    public mutating func value(for key: Key, at now: Date = Date()) throws -> MusicCachedAudio? {
+    package mutating func value(for key: Key, at now: Date = Date()) throws -> MusicCachedAudio? {
         let value = try database.readSync { db in
             try db.queryOne("SELECT url,full,actual_quality,bitrate,sample_rate,duration,expires_at_ms FROM ios_music_audio_urls WHERE scope=? AND platform=? AND native_id=? AND quality=? AND saved_at_ms>? AND (expires_at_ms IS NULL OR expires_at_ms>?)",
                 key.cells + [.epochMillis(now.addingTimeInterval(-Self.retention)), .epochMillis(now.addingTimeInterval(10))]) { c -> MusicCachedAudio in
@@ -59,7 +59,7 @@ public struct MusicNativeAccountURLCache: Sendable {
         }
         guard let value, !isRejected(value.url, for: key, at: now) else { return nil }; return value
     }
-    public mutating func put(_ record: MusicCachedAudio, for key: Key, at now: Date = Date()) throws {
+    package mutating func put(_ record: MusicCachedAudio, for key: Key, at now: Date = Date()) throws {
         guard Self.validateURL(record.url) else { throw MusicServiceError.invalidMediaCandidate }
         if isRejected(record.url, for: key, at: now) { return }
         try database.transactionSync { db in
@@ -76,13 +76,13 @@ public struct MusicNativeAccountURLCache: Sendable {
             }
         }
     }
-    public mutating func reject(_ url: URL, for key: Key, at now: Date = Date()) throws {
+    package mutating func reject(_ url: URL, for key: Key, at now: Date = Date()) throws {
         trimRejections(at: now)
         var values = rejected[key, default: []].filter { $0.url != url }; values.append((url, now)); rejected[key] = Array(values.suffix(8))
         while rejected.count > 200, let oldest = rejected.min(by: { $0.value.last!.at < $1.value.last!.at })?.key { rejected.removeValue(forKey: oldest) }
         try database.transactionSync { try $0.execute("DELETE FROM ios_music_audio_urls WHERE scope=? AND platform=? AND native_id=? AND quality=? AND url=?", key.cells + [.text(url.absoluteString)]) }
     }
-    public mutating func isRejected(_ url: URL, for key: Key, at now: Date = Date()) -> Bool {
+    package mutating func isRejected(_ url: URL, for key: Key, at now: Date = Date()) -> Bool {
         trimRejections(at: now); return rejected[key]?.contains { $0.url == url } == true
     }
     private mutating func trimRejections(at now: Date) {
@@ -91,14 +91,14 @@ public struct MusicNativeAccountURLCache: Sendable {
             rejected[key] = values.isEmpty ? nil : values
         }
     }
-    public mutating func clear(platform: MusicAccountPlatform) throws {
+    package mutating func clear(platform: MusicAccountPlatform) throws {
         try database.transactionSync { try $0.execute("DELETE FROM ios_music_audio_urls WHERE platform=?", [.text(platform.rawValue)]) }
         rejected = rejected.filter { $0.key.platform != platform.rawValue }
     }
-    public mutating func clearAll() throws {
+    package mutating func clearAll() throws {
         try database.transactionSync { try $0.execute("DELETE FROM ios_music_audio_urls") }; rejected.removeAll()
     }
-    public func debugStats() throws -> DebugJSONValue {
+    package func debugStats() throws -> DebugJSONValue {
         let stats = try database.readSync { try $0.queryOne("SELECT count(*),coalesce(sum(" + Self.bytesSQL + "),0) FROM ios_music_audio_urls") { (try $0.integer(0), try $0.integer(1)) }! }
         return .object(["entryCount": .int(stats.0), "estimatedBytes": .int(stats.1), "rejectedCount": .int(rejected.count), "capacityBytes": .int(Self.maximumBytes)])
     }

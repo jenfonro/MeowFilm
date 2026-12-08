@@ -223,7 +223,7 @@ public final class MusicSourceSessionController: ObservableObject {
         let position = playback.clock.position
         let playing = playback.wantsPlayback
         playback.retireSelection(reason: .interrupt, rejecting: true)
-        try services.exclusions.excludeSource(songID: current.songID,
+        try await services.exclusions.excludeSource(songID: current.songID,
             provider: candidate.resolvedSelection.installationId, platform: candidate.resolvedSelection.siteId)
         try await services.playbackSession.cancel(attemptID: candidate.attemptId)
         try await select(.quality(quality), position: position, autoplay: playing)

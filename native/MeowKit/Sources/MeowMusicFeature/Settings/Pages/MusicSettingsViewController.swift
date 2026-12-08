@@ -74,18 +74,22 @@ public final class MusicSettingsViewController: SettingsListViewController {
 
     public override func pageDidBecomeVisible() {
         super.pageDidBecomeVisible()
-        do {
-            selection = try model.services.preferences.homeSourceSelection()
+        runPageTask { [self] in
+            selection = try await model.services.preferences.homeSourceSelection()
             render()
-        } catch { enqueueError(MusicServiceError.sanitized(error).localizedDescription) }
+        }
     }
 
     func selectHomeSource(_ platform: MusicPlatformID) {
-        guard isPageVisible, let selection else { return }
-        do {
-            self.selection = try model.services.preferences.selectHomeSource(platform, ifRevision: selection.revision)
-            render()
-        } catch { enqueueError(MusicServiceError.sanitized(error).localizedDescription) }
+        guard isPageVisible else { return }
+        runPageTask { [self] in try await applyHomeSource(platform) }
+    }
+
+    func applyHomeSource(_ platform: MusicPlatformID) async throws {
+        if selection == nil { selection = try await model.services.preferences.homeSourceSelection() }
+        guard let current = selection else { return }
+        selection = try await model.services.preferences.selectHomeSource(platform, ifRevision: current.revision)
+        render()
     }
 
     private func render() {

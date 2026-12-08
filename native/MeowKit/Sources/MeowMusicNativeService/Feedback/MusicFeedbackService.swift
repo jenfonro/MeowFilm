@@ -50,10 +50,10 @@ public actor MusicFeedbackService {
         outbox = .init(database: dataDatabase)
     }
     public func prepare() throws {
-        try outbox.prepare(enabled: preferences.playbackFeedbackSettings().platforms[.netease]?.enabled == true)
+        try outbox.prepare(enabled: preferences.playbackFeedbackSettingsSync().platforms[.netease]?.enabled == true)
     }
     public func setPlaybackFeedback(platform: MusicAccountPlatform, enabled: Bool, expectedRevision: Int) async throws -> MusicPlaybackFeedbackSettings {
-        let settings = try preferences.setPlaybackFeedback(platform: platform, enabled: enabled, expectedRevision: expectedRevision)
+        let settings = try preferences.setPlaybackFeedbackSync(platform: platform, enabled: enabled, expectedRevision: expectedRevision)
         let retired = [listens[platform]].compactMap { $0 } + frozenEnds.values.filter { $0.target.platform == platform }
         try await revoke(platform: platform)
         for listen in retired { await release(listen) }
@@ -114,8 +114,8 @@ public actor MusicFeedbackService {
         let state = try await queue.state()
         guard currentAttempt == sample.attemptID, !Task.isCancelled else { return }
         guard let entry = state.entries.first(where: { $0.id == sample.occurrenceID }) else { throw MusicServiceError.targetChanged }
-        let song = try songs.readSong(entry.songID)
-        let settings = try preferences.playbackFeedbackSettings()
+        let song = try songs.readSongSync(entry.songID)
+        let settings = try preferences.playbackFeedbackSettingsSync()
         var targets = Self.targets(song, context: entry.context, automatic: sample.automatic ?? false,
             selectedSourceKey: attempt.selection.sourceKey)
         if listens[.netease] == nil, let index = targets.firstIndex(where: { $0.platform == .netease }),
@@ -284,7 +284,7 @@ public actor MusicFeedbackService {
         }
     }
     public func flushPendingPlaybackFeedback() async throws {
-        guard !draining, !closed, try preferences.playbackFeedbackSettings().platforms[.netease]?.enabled == true else { return }
+        guard !draining, !closed, try preferences.playbackFeedbackSettingsSync().platforms[.netease]?.enabled == true else { return }
         let account = try await accountSessions.acquireSession(platform: .netease)
         guard let scope = account.scope else { throw MusicServiceError.authRequired }
         try outbox.activate(scope: scope)

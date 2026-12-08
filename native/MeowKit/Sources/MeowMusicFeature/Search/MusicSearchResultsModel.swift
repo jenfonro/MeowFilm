@@ -148,14 +148,18 @@ public final class MusicSearchResultsModel: ObservableObject {
 
     public func retry(_ section: MusicSearchSection) { load(section, mode: .retry) }
 
-    public func refreshTrack(_ row: MusicSearchSong, variant: MusicSong? = nil) throws -> MusicSong {
+    public func refreshTrack(_ row: MusicSearchSong, variant: MusicSong? = nil) async throws -> MusicSong {
         guard isCurrentQuery(query), songs.contains(where: { $0.id == row.id }) else {
             throw MusicServiceError.staleResult
         }
-        return try repository.readSong((variant ?? row.track).songID)
+        return try await repository.readSong((variant ?? row.track).songID)
     }
 
-    public func batchSongs() throws -> [MusicSong] { try songs.map { try refreshTrack($0) } }
+    public func batchSongs() async throws -> [MusicSong] {
+        var values: [MusicSong] = []
+        for song in songs { values.append(try await refreshTrack(song)) }
+        return values
+    }
 
     private func load(_ section: MusicSearchSection, mode: ReadMode) {
         guard visible, isCurrentQuery(query), tasks[section] == nil else { return }
@@ -305,8 +309,11 @@ public final class MusicSearchResultsModel: ObservableObject {
     private func observeSongs() {
         let ids = Set(songs.flatMap(\.variants).map(\.songID))
         projection.observe(ids)
-        do { project(try repository.readSongs(ids)) }
-        catch { DebugRuntime.logError(.search, sub: "music.results", event: "projection.failed", error: error) }
+        Task { [weak self] in
+            guard let self else { return }
+            do { self.project(try await self.repository.readSongs(ids)) }
+            catch { DebugRuntime.logError(.search, sub: "music.results", event: "projection.failed", error: error) }
+        }
     }
 
     private func project(_ current: [String: MusicSong]) {

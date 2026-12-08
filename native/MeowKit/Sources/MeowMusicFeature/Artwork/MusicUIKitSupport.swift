@@ -63,10 +63,10 @@ public final class MusicArtworkImages {
         return (value.0, value.1, url)
     }
     func failed(songID: String, url: URL, attempted: Set<URL>) async throws -> URL? {
-        try sourceResolution?.failedArtwork(songID: songID, url: url)
+        try await sourceResolution?.failedArtwork(songID: songID, url: url)
     }
     func succeeded(songID: String, url: URL, replacing requested: URL) async throws {
-        try sourceResolution?.succeededArtwork(songID: songID, url: url)
+        try await sourceResolution?.succeededArtwork(songID: songID, url: url)
     }
 
     fileprivate func registerFailed(_ view: MusicArtworkView) {

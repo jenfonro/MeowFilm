@@ -276,7 +276,7 @@ final class MusicAccountsViewController: SettingsListViewController, UIDocumentP
 
     private func openDetail(_ platform: MusicAccountPlatform) {
         let controller = MusicAccountDetailViewController(
-            accounts: accounts, access: model.accounts, sync: sync, preferences: model.services.preferences,
+            accounts: accounts, access: model.accounts, sync: sync, preferences: model.services.preferences, feedbackService: model.services.feedback,
             platform: platform,
             appearance: appearance, themeProvider: themeProvider,
             artworkImages: model.artworkImages,

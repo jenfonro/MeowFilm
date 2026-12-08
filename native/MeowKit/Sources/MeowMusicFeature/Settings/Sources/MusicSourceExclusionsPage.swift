@@ -34,9 +34,9 @@ final class MusicSourceExclusionsViewController: SettingsListViewController {
     }
 
     func reload() async throws {
-        rows = try exclusions.sourceExclusions()
+        rows = try await exclusions.sourceExclusions()
         scripts = try await scriptService.scriptSources()
-        songs = try queue.entries.map { try queue.song(for: $0) }
+        songs = queue.entries.map { queue.song(for: $0) }
         if !queue.entries.contains(where: { $0.songID == song }) { song = queue.current?.songID ?? queue.entries.first?.songID ?? "" }
         render()
     }
@@ -54,14 +54,14 @@ final class MusicSourceExclusionsViewController: SettingsListViewController {
     func add() {
         let id = song, provider = provider, platform = platform.rawValue
         perform {
-            try self.exclusions.excludeSource(songID: id, provider: provider, platform: platform)
+            try await self.exclusions.excludeSource(songID: id, provider: provider, platform: platform)
             try await self.reload()
         }
     }
 
     func restore(_ id: String) {
         perform {
-            try self.exclusions.restoreSourceExclusion(id: id)
+            try await self.exclusions.restoreSourceExclusion(id: id)
             try await self.reload()
         }
     }

@@ -67,7 +67,7 @@ public actor MusicQueueService {
                         expectedRevision: Int, intent: MusicQueueAuthorization) throws -> MusicQueueState {
         try intent.check()
         guard try state().revision == expectedRevision else { throw MusicServiceError.staleRevision }
-        let adopted = try songs.adoptSongs(input, metadataPolicy: preferences.metadataPreferences())
+        let adopted = try songs.adoptSongsSync(input, metadataPolicy: preferences.metadataPreferencesSync())
         let old = try state()
         let entries = adopted.enumerated().map {
             MusicQueueEntry(id: "entry-\(old.serial + $0.offset + 1)", songID: $0.element.songID, context: context)
@@ -113,7 +113,7 @@ public actor MusicQueueService {
                 guard let entry = value.entries.first(where: { $0.id == reference.id || $0.id == reference.occurrence }) else { throw MusicServiceError.notFound }
                 id = entry.songID
             } else { id = reference.id }
-            return try songs.readSong(id)
+            return try songs.readSongSync(id)
         }
     }
 
@@ -141,7 +141,7 @@ public actor MusicQueueService {
         try intent.check()
         var value = try state()
         guard value.revision == expectedRevision else { throw MusicServiceError.staleRevision }
-        let rows = try songs.adoptSongs(input, metadataPolicy: preferences.metadataPreferences())
+        let rows = try songs.adoptSongsSync(input, metadataPolicy: preferences.metadataPreferencesSync())
         let entries = rows.enumerated().map {
             MusicQueueEntry(id: "entry-\(value.serial + $0.offset + 1)", songID: $0.element.songID, context: context)
         }

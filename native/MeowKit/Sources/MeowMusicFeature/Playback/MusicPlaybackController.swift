@@ -130,7 +130,7 @@ public final class MusicPlaybackController: ObservableObject {
             try candidate?.fileAuthorization?.check()
             try candidate?.playbackAuthorization?.check()
             if let selection = candidate?.resolvedSelection, let current = queue.current,
-               try services.exclusions.isSourceExcluded(songID: current.songID,
+               try await services.exclusions.isSourceExcluded(songID: current.songID,
                    provider: selection.installationId, platform: selection.siteId) {
                 try await sourceSession.select(.quality(selection.quality))
             } else { transport.resume(attempt: nativeAttempt) }

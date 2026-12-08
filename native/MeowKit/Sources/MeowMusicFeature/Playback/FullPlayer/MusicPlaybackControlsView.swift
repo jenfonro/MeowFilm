@@ -713,10 +713,8 @@ final class MusicPlaybackControlsView: UIView {
     private func readQueueSongs() {
         let queue = presentation.queue
         let entries = [queue.current, queue.recordPreview(.previous), queue.recordPreview(.next)].compactMap { $0 }
-        do {
-            queueSongs = try Dictionary(entries.map { ($0.id, try queue.song(for: $0)) },
-                                        uniquingKeysWith: { first, _ in first })
-        } catch { presentation.playback.report(error) }
+        queueSongs = Dictionary(entries.map { ($0.id, queue.song(for: $0)) },
+                                uniquingKeysWith: { first, _ in first })
     }
 
     private func song(for entry: MusicQueueEntry) -> MusicSong? { queueSongs[entry.id] }

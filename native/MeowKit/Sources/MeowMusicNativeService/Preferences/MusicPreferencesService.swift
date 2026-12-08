@@ -78,7 +78,7 @@ public final class MusicPreferencesService: Sendable {
         }
     }
 
-    private func playback(_ db: SQLiteConnection) throws -> MusicPlaybackPreferences {
+    private func readPlayback(_ db: SQLiteConnection) throws -> MusicPlaybackPreferences {
         var value = MusicPlaybackPreferences()
         if let row = try db.queryOne("SELECT revision,mode,lyrics_enabled,quality_request FROM music_playback_settings WHERE scope=?", [.text(scope)], map: {
             (try $0.integer(0), try $0.integer(1), try $0.bool(2), try $0.optionalText(3))
@@ -104,8 +104,12 @@ public final class MusicPreferencesService: Sendable {
         return value
     }
 
-    public func playbackPreferences() throws -> MusicPlaybackPreferences {
-        try dataDatabase.readSync { try SQLiteDatabase.readSnapshot($0, playback) }
+    public func playbackPreferences() async throws -> MusicPlaybackPreferences {
+        try await dataDatabase.snapshot { [self] db in try readPlayback(db) }
+    }
+
+    func playbackPreferencesSync() throws -> MusicPlaybackPreferences {
+        try dataDatabase.readSync { try SQLiteDatabase.readSnapshot($0, readPlayback) }
     }
 
     private func advanceRevision(_ db: SQLiteConnection, expected: Int) throws {
@@ -114,7 +118,15 @@ public final class MusicPreferencesService: Sendable {
             [.text(scope), .integer(expected)]) == 1 else { throw MusicServiceError.staleRevision }
     }
 
-    public func updatePlaybackPreferences(_ change: MusicSettingsChange) throws -> MusicPlaybackPreferences {
+    public func updatePlaybackPreferences(_ change: MusicSettingsChange) async throws -> MusicPlaybackPreferences {
+        try await dataDatabase.transaction { [self] db in try applyPlaybackChange(db, change: change) }
+    }
+
+    func updatePlaybackPreferencesSync(_ change: MusicSettingsChange) throws -> MusicPlaybackPreferences {
+        try dataDatabase.transactionSync { db in try applyPlaybackChange(db, change: change) }
+    }
+
+    private func applyPlaybackChange(_ db: SQLiteConnection, change: MusicSettingsChange) throws -> MusicPlaybackPreferences {
         for (values, allowed) in [(change.qualityOrder, MusicQualityPolicy.groups), (change.qualityEnabled, MusicQualityPolicy.groups),
                                   (change.spatialOrder, MusicQualityPolicy.spatialTypes), (change.spatialEnabled, MusicQualityPolicy.spatialTypes)] {
             if let values {
@@ -133,25 +145,30 @@ public final class MusicPreferencesService: Sendable {
         if let request = change.requestQuality {
             guard request == "auto" || MusicQualityPolicy.qualities.contains(request) else { throw MusicServiceError.invalidRequest }
         }
-        return try dataDatabase.transactionSync { db in
-            try advanceRevision(db, expected: change.ifRevision)
-            if let mode = change.mode { try db.execute("UPDATE music_playback_settings SET mode=? WHERE scope=?", [.integer(mode.rawValue), .text(scope)]) }
-            if let lyrics = change.lyricsEnabled { try db.execute("UPDATE music_playback_settings SET lyrics_enabled=? WHERE scope=?", [.bool(lyrics), .text(scope)]) }
-            if let quality = change.requestQuality { try db.execute("UPDATE music_playback_settings SET quality_request=? WHERE scope=?", [.text(quality), .text(scope)]) }
-            if let translation = change.showTranslation {
-                try db.execute("INSERT INTO ios_music_playback_state(scope,show_translation) VALUES(?,?) ON CONFLICT(scope) DO UPDATE SET show_translation=excluded.show_translation",
-                    [.text(scope), .bool(translation)])
-            }
-            for (kind, values) in [("qualityOrder", change.qualityOrder), ("qualityEnabled", change.qualityEnabled),
-                                   ("spatialOrder", change.spatialOrder), ("spatialEnabled", change.spatialEnabled),
-                                   ("officialEnabled", change.officialSources?.map(\.rawValue))] {
-                if let values { try Self.writeList(db, scope: scope, kind: kind, values: values) }
-            }
-            return try playback(db)
+
+        try advanceRevision(db, expected: change.ifRevision)
+        if let mode = change.mode { try db.execute("UPDATE music_playback_settings SET mode=? WHERE scope=?", [.integer(mode.rawValue), .text(scope)]) }
+        if let lyrics = change.lyricsEnabled { try db.execute("UPDATE music_playback_settings SET lyrics_enabled=? WHERE scope=?", [.bool(lyrics), .text(scope)]) }
+        if let quality = change.requestQuality { try db.execute("UPDATE music_playback_settings SET quality_request=? WHERE scope=?", [.text(quality), .text(scope)]) }
+        if let translation = change.showTranslation {
+            try db.execute("INSERT INTO ios_music_playback_state(scope,show_translation) VALUES(?,?) ON CONFLICT(scope) DO UPDATE SET show_translation=excluded.show_translation",
+                [.text(scope), .bool(translation)])
+        }
+        for (kind, values) in [("qualityOrder", change.qualityOrder), ("qualityEnabled", change.qualityEnabled),
+                               ("spatialOrder", change.spatialOrder), ("spatialEnabled", change.spatialEnabled),
+                               ("officialEnabled", change.officialSources?.map(\.rawValue))] {
+            if let values { try Self.writeList(db, scope: scope, kind: kind, values: values) }
+        }
+        return try readPlayback(db)
+    }
+
+    public func saveDurablePosition(occurrenceID: String?, seconds: Double) async throws {
+        try await dataDatabase.transaction { [self] db in
+            try saveDurablePosition(db, occurrenceID: occurrenceID, seconds: seconds)
         }
     }
 
-    public func saveDurablePosition(occurrenceID: String?, seconds: Double) throws {
+    func saveDurablePositionSync(occurrenceID: String?, seconds: Double) throws {
         try dataDatabase.transactionSync { db in
             try saveDurablePosition(db, occurrenceID: occurrenceID, seconds: seconds)
         }
@@ -163,31 +180,46 @@ public final class MusicPreferencesService: Sendable {
             [.text(scope), .optional(occurrenceID), .real(seconds)])
     }
 
-    public func durablePosition() throws -> (occurrenceID: String?, seconds: Double) {
-        try dataDatabase.readSync { db in
-            try db.queryOne("SELECT occurrence_id,position_seconds FROM ios_music_playback_state WHERE scope=?", [.text(scope)]) {
-                (try $0.optionalText(0), try $0.double(1))
-            } ?? (nil, 0)
-        }
+    public func durablePosition() async throws -> (occurrenceID: String?, seconds: Double) {
+        try await dataDatabase.read { [self] db in try readDurablePosition(db) }
     }
 
-    public func homeSourceSelection() throws -> MusicHomeSourceSelection {
-        try dataDatabase.readSync { db in
-            try db.queryOne("SELECT platform,revision FROM music_catalog_source WHERE scope=?", [.text(scope)]) {
-                guard let platform = MusicPlatformID(rawValue: try $0.text(0)) else { throw MusicServiceError.corruptStorage }
-                return .init(selected: platform, revision: try $0.integer(1), available: [.netease, .kugou])
-            } ?? .init(selected: .netease, revision: 0, available: [.netease, .kugou])
-        }
+    func durablePositionSync() throws -> (occurrenceID: String?, seconds: Double) {
+        try dataDatabase.readSync { db in try readDurablePosition(db) }
     }
 
-    public func selectHomeSource(_ platform: MusicPlatformID, ifRevision: Int) throws -> MusicHomeSourceSelection {
+    private func readDurablePosition(_ db: SQLiteConnection) throws -> (occurrenceID: String?, seconds: Double) {
+        try db.queryOne("SELECT occurrence_id,position_seconds FROM ios_music_playback_state WHERE scope=?", [.text(scope)]) {
+            (try $0.optionalText(0), try $0.double(1))
+        } ?? (nil, 0)
+    }
+
+    public func homeSourceSelection() async throws -> MusicHomeSourceSelection {
+        try await dataDatabase.read { [self] db in try readHomeSelection(db) }
+    }
+
+    func homeSourceSelectionSync() throws -> MusicHomeSourceSelection {
+        try dataDatabase.readSync { db in try readHomeSelection(db) }
+    }
+
+    private func readHomeSelection(_ db: SQLiteConnection) throws -> MusicHomeSourceSelection {
+        try db.queryOne("SELECT platform,revision FROM music_catalog_source WHERE scope=?", [.text(scope)]) {
+            guard let platform = MusicPlatformID(rawValue: try $0.text(0)) else { throw MusicServiceError.corruptStorage }
+            return .init(selected: platform, revision: try $0.integer(1), available: [.netease, .kugou])
+        } ?? .init(selected: .netease, revision: 0, available: [.netease, .kugou])
+    }
+
+    public func selectHomeSource(_ platform: MusicPlatformID, ifRevision: Int) async throws -> MusicHomeSourceSelection {
+        try await dataDatabase.transaction { [self] db in try applyHomeSelection(db, platform: platform, ifRevision: ifRevision) }
+    }
+
+    private func applyHomeSelection(_ db: SQLiteConnection, platform: MusicPlatformID, ifRevision: Int) throws -> MusicHomeSourceSelection {
         guard platform.supportsHome else { throw MusicServiceError.unsupported }
-        try dataDatabase.transactionSync { db in
-            try db.execute("INSERT OR IGNORE INTO music_catalog_source(scope) VALUES(?)", [.text(scope)])
-            guard try db.execute("UPDATE music_catalog_source SET platform=?,revision=revision+1 WHERE scope=? AND revision=?",
-                [.text(platform.rawValue), .text(scope), .integer(ifRevision)]) == 1 else { throw MusicServiceError.staleRevision }
-        }
-        return try homeSourceSelection()
+
+        try db.execute("INSERT OR IGNORE INTO music_catalog_source(scope) VALUES(?)", [.text(scope)])
+        guard try db.execute("UPDATE music_catalog_source SET platform=?,revision=revision+1 WHERE scope=? AND revision=?",
+            [.text(platform.rawValue), .text(scope), .integer(ifRevision)]) == 1 else { throw MusicServiceError.staleRevision }
+        return try readHomeSelection(db)
     }
 
     static func readMetadata(_ db: SQLiteConnection, scope: String) throws -> MusicMetadataPreferences {
@@ -203,128 +235,161 @@ public final class MusicPreferencesService: Sendable {
             enabledPlatforms: Set(try platforms(lists["metadataEnabled"] ?? (lists["metadataPlatforms"] == nil ? MusicPlatformID.allCases.map(\.rawValue) : []))))
     }
 
-    public func metadataPreferences() throws -> MusicMetadataPreferences {
+    public func metadataPreferences() async throws -> MusicMetadataPreferences {
+        try await dataDatabase.snapshot { [self] db in try Self.readMetadata(db, scope: scope) }
+    }
+
+    func metadataPreferencesSync() throws -> MusicMetadataPreferences {
         try dataDatabase.readSync { try SQLiteDatabase.readSnapshot($0) { try Self.readMetadata($0, scope: scope) } }
     }
 
-    public func updateMetadataPreferences(_ change: MusicMetadataPreferencesChange) throws -> MusicMetadataPreferences {
-        if let platforms = change.platforms {
-            guard platforms.count == MusicPlatformID.allCases.count, Set(platforms) == Set(MusicPlatformID.allCases) else { throw MusicServiceError.invalidRequest }
-        }
-        let result = try dataDatabase.transactionSync { db in
-            try advanceRevision(db, expected: change.ifRevision)
-            if let platforms = change.platforms { try Self.writeList(db, scope: scope, kind: "metadataPlatforms", values: platforms.map(\.rawValue)) }
-            if let enabled = change.enabledPlatforms {
-                try Self.writeList(db, scope: scope, kind: "metadataEnabled", values: MusicPlatformID.allCases.filter(enabled.contains).map(\.rawValue))
-            }
-            return try Self.readMetadata(db, scope: scope)
-        }
-        try songs.reprojectArtwork(metadataPolicy: result)
+    public func updateMetadataPreferences(_ change: MusicMetadataPreferencesChange) async throws -> MusicMetadataPreferences {
+        let result = try await dataDatabase.transaction { [self] db in try applyMetadataChange(db, change: change) }
+        try await songs.reprojectArtwork(metadataPolicy: result)
         return result
     }
 
-    public func searchPreferences() throws -> MusicSearchPreferencesSnapshot {
-        try dataDatabase.readSync { db in
-            try SQLiteDatabase.readSnapshot(db) { db in
-                guard let row = try db.queryOne("SELECT revision,songs_pages,songs_concurrency,songs_cache_minutes,playlists_pages,playlists_concurrency,playlists_cache_minutes FROM music_search_policy WHERE scope=?", [.text(scope)], map: { c in
-                    try (0..<7).map { try c.integer(Int32($0)) }
-                }) else { return .init(preferences: .init(), revision: 0) }
-                var platforms: [String: [MusicPlatformID]] = [:]
-                try db.scan("SELECT target_kind,platform FROM music_search_policy_platforms WHERE scope=? AND list_kind='enabled' ORDER BY target_kind,position", [.text(scope)]) {
-                    guard let platform = MusicPlatformID(rawValue: try $0.text(1)) else { throw MusicServiceError.corruptStorage }
-                    platforms[try $0.text(0), default: []].append(platform)
-                }
-                guard let enabled = try db.queryOne("SELECT search_playlists FROM ios_music_search_policy_extras WHERE scope=?", [.text(scope)], map: { try $0.bool(0) }) else { throw MusicServiceError.corruptStorage }
-                return .init(preferences: .init(searchPlaylists: enabled,
-                    songs: .init(platforms: platforms["songs"] ?? [], pages: row[1], concurrency: row[2], cacheMinutes: row[3]),
-                    playlists: .init(platforms: platforms["playlists"] ?? [], pages: row[4], concurrency: row[5], cacheMinutes: row[6])), revision: row[0])
-            }
+    private func applyMetadataChange(_ db: SQLiteConnection, change: MusicMetadataPreferencesChange) throws -> MusicMetadataPreferences {
+        if let platforms = change.platforms {
+            guard platforms.count == MusicPlatformID.allCases.count, Set(platforms) == Set(MusicPlatformID.allCases) else { throw MusicServiceError.invalidRequest }
         }
+
+        try advanceRevision(db, expected: change.ifRevision)
+        if let platforms = change.platforms { try Self.writeList(db, scope: scope, kind: "metadataPlatforms", values: platforms.map(\.rawValue)) }
+        if let enabled = change.enabledPlatforms {
+            try Self.writeList(db, scope: scope, kind: "metadataEnabled", values: MusicPlatformID.allCases.filter(enabled.contains).map(\.rawValue))
+        }
+        return try Self.readMetadata(db, scope: scope)
     }
 
-    public func updateSearchPreferences(_ value: MusicSearchPreferences, expectedRevision: Int) throws -> MusicSearchPreferencesSnapshot {
+    public func searchPreferences() async throws -> MusicSearchPreferencesSnapshot {
+        try await dataDatabase.snapshot { [self] db in try readSearch(db) }
+    }
+
+    private func readSearch(_ db: SQLiteConnection) throws -> MusicSearchPreferencesSnapshot {
+        guard let row = try db.queryOne("SELECT revision,songs_pages,songs_concurrency,songs_cache_minutes,playlists_pages,playlists_concurrency,playlists_cache_minutes FROM music_search_policy WHERE scope=?", [.text(scope)], map: { c in
+            try (0..<7).map { try c.integer(Int32($0)) }
+        }) else { return .init(preferences: .init(), revision: 0) }
+        var platforms: [String: [MusicPlatformID]] = [:]
+        try db.scan("SELECT target_kind,platform FROM music_search_policy_platforms WHERE scope=? AND list_kind='enabled' ORDER BY target_kind,position", [.text(scope)]) {
+            guard let platform = MusicPlatformID(rawValue: try $0.text(1)) else { throw MusicServiceError.corruptStorage }
+            platforms[try $0.text(0), default: []].append(platform)
+        }
+        guard let enabled = try db.queryOne("SELECT search_playlists FROM ios_music_search_policy_extras WHERE scope=?", [.text(scope)], map: { try $0.bool(0) }) else { throw MusicServiceError.corruptStorage }
+        return .init(preferences: .init(searchPlaylists: enabled,
+            songs: .init(platforms: platforms["songs"] ?? [], pages: row[1], concurrency: row[2], cacheMinutes: row[3]),
+            playlists: .init(platforms: platforms["playlists"] ?? [], pages: row[4], concurrency: row[5], cacheMinutes: row[6])), revision: row[0])
+    }
+
+    public func updateSearchPreferences(_ value: MusicSearchPreferences, expectedRevision: Int) async throws -> MusicSearchPreferencesSnapshot {
+        try await dataDatabase.transaction { [self] db in try applySearch(db, value: value, expectedRevision: expectedRevision) }
+    }
+
+    private func applySearch(_ db: SQLiteConnection, value: MusicSearchPreferences, expectedRevision: Int) throws -> MusicSearchPreferencesSnapshot {
         for kind in [value.songs, value.playlists] {
             guard kind.pages >= 1, kind.concurrency >= 1, (1...1440).contains(kind.cacheMinutes),
                   Set(kind.platforms).count == kind.platforms.count else { throw MusicServiceError.invalidRequest }
         }
-        try dataDatabase.transactionSync { db in
-            let revision = try db.queryOne("SELECT revision FROM music_search_policy WHERE scope=?", [.text(scope)]) { try $0.integer(0) } ?? 0
-            guard revision == expectedRevision else { throw MusicServiceError.staleRevision }
-            try db.upsert("music_search_policy", columns: ["scope", "revision", "songs_pages", "songs_concurrency", "songs_cache_minutes", "playlists_pages", "playlists_concurrency", "playlists_cache_minutes"],
-                values: [.text(scope), .integer(revision + 1), .integer(value.songs.pages), .integer(value.songs.concurrency), .integer(value.songs.cacheMinutes),
-                    .integer(value.playlists.pages), .integer(value.playlists.concurrency), .integer(value.playlists.cacheMinutes)], key: ["scope"])
-            try db.upsert("ios_music_search_policy_extras", columns: ["scope", "search_playlists"], values: [.text(scope), .bool(value.searchPlaylists)], key: ["scope"])
-            for (kind, list) in [("songs", value.songs.platforms), ("playlists", value.playlists.platforms)] {
-                try db.execute("DELETE FROM music_search_policy_platforms WHERE scope=? AND target_kind=? AND list_kind='enabled'", [.text(scope), .text(kind)])
-                for (position, platform) in list.enumerated() {
-                    try db.execute("INSERT INTO music_search_policy_platforms(scope,target_kind,list_kind,position,platform) VALUES(?,?,'enabled',?,?)",
-                        [.text(scope), .text(kind), .integer(position), .text(platform.rawValue)])
-                }
+
+        let revision = try db.queryOne("SELECT revision FROM music_search_policy WHERE scope=?", [.text(scope)]) { try $0.integer(0) } ?? 0
+        guard revision == expectedRevision else { throw MusicServiceError.staleRevision }
+        try db.upsert("music_search_policy", columns: ["scope", "revision", "songs_pages", "songs_concurrency", "songs_cache_minutes", "playlists_pages", "playlists_concurrency", "playlists_cache_minutes"],
+            values: [.text(scope), .integer(revision + 1), .integer(value.songs.pages), .integer(value.songs.concurrency), .integer(value.songs.cacheMinutes),
+                .integer(value.playlists.pages), .integer(value.playlists.concurrency), .integer(value.playlists.cacheMinutes)], key: ["scope"])
+        try db.upsert("ios_music_search_policy_extras", columns: ["scope", "search_playlists"], values: [.text(scope), .bool(value.searchPlaylists)], key: ["scope"])
+        for (kind, list) in [("songs", value.songs.platforms), ("playlists", value.playlists.platforms)] {
+            try db.execute("DELETE FROM music_search_policy_platforms WHERE scope=? AND target_kind=? AND list_kind='enabled'", [.text(scope), .text(kind)])
+            for (position, platform) in list.enumerated() {
+                try db.execute("INSERT INTO music_search_policy_platforms(scope,target_kind,list_kind,position,platform) VALUES(?,?,'enabled',?,?)",
+                    [.text(scope), .text(kind), .integer(position), .text(platform.rawValue)])
             }
         }
         return .init(preferences: value, revision: expectedRevision + 1)
     }
 
-    public func playbackFeedbackSettings() throws -> MusicPlaybackFeedbackSettings {
-        try dataDatabase.readSync { db in
-            try SQLiteDatabase.readSnapshot(db) { db in
-                var platforms = Dictionary(uniqueKeysWithValues: MusicAccountPlatform.allCases.map { ($0, MusicPlaybackFeedbackSetting()) })
-                try db.scan("SELECT platform,enabled FROM music_feedback_platforms WHERE scope=?", [.text(scope)]) {
-                    guard let platform = MusicAccountPlatform(rawValue: try $0.text(0)) else { throw MusicServiceError.corruptStorage }
-                    platforms[platform] = .init(enabled: try $0.bool(1))
-                }
-                return .init(revision: try playback(db).revision, platforms: platforms)
-            }
-        }
+    public func playbackFeedbackSettings() async throws -> MusicPlaybackFeedbackSettings {
+        try await dataDatabase.snapshot { [self] db in try readFeedback(db) }
     }
 
-    public func setPlaybackFeedback(platform: MusicAccountPlatform, enabled: Bool, expectedRevision: Int) throws -> MusicPlaybackFeedbackSettings {
-        try dataDatabase.transactionSync { db in
-            try advanceRevision(db, expected: expectedRevision)
-            try db.upsert("music_feedback_platforms", columns: ["scope", "platform", "enabled"],
-                values: [.text(scope), .text(platform.rawValue), .bool(enabled)], key: ["scope", "platform"])
-        }
-        return try playbackFeedbackSettings()
+    func playbackFeedbackSettingsSync() throws -> MusicPlaybackFeedbackSettings {
+        try dataDatabase.readSync { db in try SQLiteDatabase.readSnapshot(db) { db in try readFeedback(db) } }
     }
 
-    public func rememberedFM(scope fmScope: String) throws -> MusicHomeAction {
-        try dataDatabase.readSync { db in
-            try db.queryOne("SELECT provider,mode,submode,rule_id,tab_tag_id FROM ios_music_fm_selections WHERE scope=? AND fm_scope=?", [.text(scope), .text(fmScope)]) { c in
-                if try c.text(0) == "rule" { return .ruleFM(ruleID: try c.text(3), tabTagID: try c.text(4), sourceName: "") }
-                guard let mode = MusicHomeAction.FMMode(rawValue: try c.text(1)) else { throw MusicServiceError.corruptStorage }
-                return .fm(mode: mode, submode: try c.text(2), entry: nil)
-            } ?? .fm(mode: .default, submode: "", entry: nil)
+    private func readFeedback(_ db: SQLiteConnection) throws -> MusicPlaybackFeedbackSettings {
+        var platforms = Dictionary(uniqueKeysWithValues: MusicAccountPlatform.allCases.map { ($0, MusicPlaybackFeedbackSetting()) })
+        try db.scan("SELECT platform,enabled FROM music_feedback_platforms WHERE scope=?", [.text(scope)]) {
+            guard let platform = MusicAccountPlatform(rawValue: try $0.text(0)) else { throw MusicServiceError.corruptStorage }
+            platforms[platform] = .init(enabled: try $0.bool(1))
         }
+        return .init(revision: try readPlayback(db).revision, platforms: platforms)
     }
 
-    public func saveFMSelection(_ action: MusicHomeAction, scope fmScope: String) throws {
+    public func setPlaybackFeedback(platform: MusicAccountPlatform, enabled: Bool, expectedRevision: Int) async throws -> MusicPlaybackFeedbackSettings {
+        try await dataDatabase.transaction { [self] db in try applyFeedback(db, platform: platform, enabled: enabled, expectedRevision: expectedRevision) }
+    }
+
+    func setPlaybackFeedbackSync(platform: MusicAccountPlatform, enabled: Bool, expectedRevision: Int) throws -> MusicPlaybackFeedbackSettings {
+        try dataDatabase.transactionSync { db in try applyFeedback(db, platform: platform, enabled: enabled, expectedRevision: expectedRevision) }
+    }
+
+    private func applyFeedback(_ db: SQLiteConnection, platform: MusicAccountPlatform, enabled: Bool, expectedRevision: Int) throws -> MusicPlaybackFeedbackSettings {
+        try advanceRevision(db, expected: expectedRevision)
+        try db.upsert("music_feedback_platforms", columns: ["scope", "platform", "enabled"],
+            values: [.text(scope), .text(platform.rawValue), .bool(enabled)], key: ["scope", "platform"])
+        return try readFeedback(db)
+    }
+
+    public func rememberedFM(scope fmScope: String) async throws -> MusicHomeAction {
+        try await dataDatabase.read { [self] db in try readFM(db, fmScope: fmScope) }
+    }
+
+    func rememberedFMSync(scope fmScope: String) throws -> MusicHomeAction {
+        try dataDatabase.readSync { db in try readFM(db, fmScope: fmScope) }
+    }
+
+    private func readFM(_ db: SQLiteConnection, fmScope: String) throws -> MusicHomeAction {
+        try db.queryOne("SELECT provider,mode,submode,rule_id,tab_tag_id FROM ios_music_fm_selections WHERE scope=? AND fm_scope=?", [.text(scope), .text(fmScope)]) { c in
+            if try c.text(0) == "rule" { return .ruleFM(ruleID: try c.text(3), tabTagID: try c.text(4), sourceName: "") }
+            guard let mode = MusicHomeAction.FMMode(rawValue: try c.text(1)) else { throw MusicServiceError.corruptStorage }
+            return .fm(mode: mode, submode: try c.text(2), entry: nil)
+        } ?? .fm(mode: .default, submode: "", entry: nil)
+    }
+
+    public func saveFMSelection(_ action: MusicHomeAction, scope fmScope: String) async throws {
+        try await dataDatabase.transaction { [self] db in try applyFM(db, action: action, fmScope: fmScope) }
+    }
+
+    func saveFMSelectionSync(_ action: MusicHomeAction, scope fmScope: String) throws {
+        try dataDatabase.transactionSync { db in try applyFM(db, action: action, fmScope: fmScope) }
+    }
+
+    private func applyFM(_ db: SQLiteConnection, action: MusicHomeAction, fmScope: String) throws {
         let values: [SQLiteValue]
         switch action {
         case .fm(let mode, let submode, _): values = [.text(""), .text(mode.rawValue), .text(submode), .null, .null]
         case .ruleFM(let rule, let tab, _): values = [.text("rule"), .null, .text(""), .text(rule), .text(tab)]
         default: throw MusicServiceError.invalidRequest
         }
-        try dataDatabase.transactionSync { db in
-            try ensurePlaybackSettingsRow(db, scope: scope)
-            try db.upsert("ios_music_fm_selections", columns: ["scope", "fm_scope", "provider", "mode", "submode", "rule_id", "tab_tag_id"],
-                values: [.text(scope), .text(fmScope)] + values, key: ["scope", "fm_scope"])
-        }
+
+        try ensurePlaybackSettingsRow(db, scope: scope)
+        try db.upsert("ios_music_fm_selections", columns: ["scope", "fm_scope", "provider", "mode", "submode", "rule_id", "tab_tag_id"],
+            values: [.text(scope), .text(fmScope)] + values, key: ["scope", "fm_scope"])
     }
 
-    public func exportPlaybackTransferFields() throws -> (playback: [String: Any], online: [String: Any]) {
-        let value = try playbackPreferences()
+    public func exportPlaybackTransferFields() async throws -> (playback: [String: Any], online: [String: Any]) {
+        let value = try await playbackPreferences()
         return (["mode": value.mode.rawValue, "showTranslation": value.showTranslation, "qualityRequest": value.requestQuality,
             "qualityOrder": value.qualityOrder, "qualityEnabled": value.qualityEnabled, "spatialOrder": value.spatialOrder,
             "spatialEnabled": value.spatialEnabled, "officialPlatforms": MusicAccountPlatform.allCases.map(\.rawValue),
             "officialEnabled": value.officialSources.map(\.rawValue)], ["lyricsEnabled": value.lyricsEnabled])
     }
 
-    public func importPlaybackTransferFields(_ fields: JSONObject.Fields, online: JSONObject.Fields?) throws -> Bool {
-        let current = try playbackPreferences()
+    public func importPlaybackTransferFields(_ fields: JSONObject.Fields, online: JSONObject.Fields?) async throws -> Bool {
+        let current = try await playbackPreferences()
         let mode = fields.int("mode").flatMap(MusicPlaybackMode.init(rawValue:))
         let order = fields.stringArray("qualityOrder").map { JSONObject.normalizeSubset($0, allowed: MusicQualityPolicy.groups, appendMissing: true) }
         let spatial = fields.stringArray("spatialOrder").map { JSONObject.normalizeSubset($0, allowed: MusicQualityPolicy.spatialTypes, appendMissing: true) }
-        _ = try updatePlaybackPreferences(.init(ifRevision: current.revision, mode: mode,
+        _ = try await updatePlaybackPreferences(.init(ifRevision: current.revision, mode: mode,
             qualityEnabled: fields.stringArray("qualityEnabled").map { JSONObject.normalizeSubset($0, allowed: order ?? current.qualityOrder, appendMissing: false) }, qualityOrder: order,
             spatialEnabled: fields.stringArray("spatialEnabled").map { JSONObject.normalizeSubset($0, allowed: spatial ?? current.spatialOrder, appendMissing: false) }, spatialOrder: spatial,
             lyricsEnabled: online?.bool("lyricsEnabled"), showTranslation: fields.bool("showTranslation"),
@@ -335,22 +400,22 @@ public final class MusicPreferencesService: Sendable {
         return mode != nil
     }
 
-    public func exportMetadataTransferFields() throws -> [String: Any] {
-        let value = try metadataPreferences()
+    public func exportMetadataTransferFields() async throws -> [String: Any] {
+        let value = try await metadataPreferences()
         return ["metadataPlatforms": value.platforms.map(\.rawValue), "metadataEnabled": value.platforms.filter(value.enabledPlatforms.contains).map(\.rawValue)]
     }
 
-    public func importMetadataTransferFields(_ fields: JSONObject.Fields) throws {
-        let current = try metadataPreferences()
+    public func importMetadataTransferFields(_ fields: JSONObject.Fields) async throws {
+        let current = try await metadataPreferences()
         let order = fields.stringArray("metadataPlatforms").map {
             JSONObject.normalizeSubset($0, allowed: MusicPlatformID.allCases.map(\.rawValue), appendMissing: true).compactMap(MusicPlatformID.init(rawValue:))
         }
-        _ = try updateMetadataPreferences(.init(ifRevision: current.revision, platforms: order,
+        _ = try await updateMetadataPreferences(.init(ifRevision: current.revision, platforms: order,
             enabledPlatforms: fields.stringArray("metadataEnabled").map { Set($0.compactMap(MusicPlatformID.init(rawValue:))) }))
     }
 
-    public func exportSearchTransferFields() throws -> (search: [String: Any], searchPlaylists: Bool) {
-        let value = try searchPreferences().preferences
+    public func exportSearchTransferFields() async throws -> (search: [String: Any], searchPlaylists: Bool) {
+        let value = try await searchPreferences().preferences
         func kind(_ value: MusicSearchPreferences.Kind) -> [String: Any] {
             let enabled = value.platforms.map(\.rawValue)
             return ["order": enabled + MusicPlatformID.allCases.map(\.rawValue).filter { !enabled.contains($0) }, "enabled": enabled,
@@ -359,8 +424,8 @@ public final class MusicPreferencesService: Sendable {
         return (["songs": kind(value.songs), "playlists": kind(value.playlists)], value.searchPlaylists)
     }
 
-    public func importSearchTransferFields(_ fields: JSONObject.Fields, searchPlaylists: Bool?) throws {
-        let current = try searchPreferences()
+    public func importSearchTransferFields(_ fields: JSONObject.Fields, searchPlaylists: Bool?) async throws {
+        let current = try await searchPreferences()
         func kind(_ name: String, current: MusicSearchPreferences.Kind) -> MusicSearchPreferences.Kind {
             guard let fields = JSONObject.dict(fields[name]) else { return current }
             return .init(platforms: fields.stringArray("enabled").map { $0.compactMap(MusicPlatformID.init(rawValue:)) } ?? current.platforms,
@@ -368,27 +433,28 @@ public final class MusicPreferencesService: Sendable {
                 concurrency: fields.int("concurrency").flatMap { $0 >= 1 ? $0 : nil } ?? current.concurrency,
                 cacheMinutes: fields.int("cacheMinutes").flatMap { (1...1440).contains($0) ? $0 : nil } ?? current.cacheMinutes)
         }
-        _ = try updateSearchPreferences(.init(searchPlaylists: searchPlaylists ?? current.preferences.searchPlaylists,
+        _ = try await updateSearchPreferences(.init(searchPlaylists: searchPlaylists ?? current.preferences.searchPlaylists,
             songs: kind("songs", current: current.preferences.songs), playlists: kind("playlists", current: current.preferences.playlists)), expectedRevision: current.revision)
     }
 
-    public func exportFeedbackTransferFields() throws -> [String: Any] {
-        let value = try playbackFeedbackSettings()
+    public func exportFeedbackTransferFields() async throws -> [String: Any] {
+        let value = try await playbackFeedbackSettings()
         return ["enabled": MusicAccountPlatform.allCases.filter { value.platforms[$0]?.enabled == true }.map(\.rawValue)]
     }
 
-    public func importFeedbackTransferFields(_ fields: JSONObject.Fields) throws {
+    public func importFeedbackTransferFields(_ fields: JSONObject.Fields) async throws {
         guard let enabled = fields.stringArray("enabled") else { return }
         for platform in MusicAccountPlatform.allCases {
-            let current = try playbackFeedbackSettings()
+            let current = try await playbackFeedbackSettings()
             if current.platforms[platform]?.enabled != enabled.contains(platform.rawValue) {
-                _ = try setPlaybackFeedback(platform: platform, enabled: enabled.contains(platform.rawValue), expectedRevision: current.revision)
+                _ = try await setPlaybackFeedback(platform: platform, enabled: enabled.contains(platform.rawValue), expectedRevision: current.revision)
             }
         }
     }
 
-    public func importHomeTransferField(_ raw: String) throws {
+    public func importHomeTransferField(_ raw: String) async throws {
         guard let platform = MusicPlatformID(rawValue: raw), platform.supportsHome else { return }
-        _ = try selectHomeSource(platform, ifRevision: homeSourceSelection().revision)
+        let current = try await homeSourceSelection()
+        _ = try await selectHomeSource(platform, ifRevision: current.revision)
     }
 }

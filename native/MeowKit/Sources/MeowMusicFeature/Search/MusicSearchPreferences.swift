@@ -18,7 +18,7 @@ import Combine
     public func reload() async {
         guard !closed else { return }
         do {
-            let result = try service.searchPreferences()
+            let result = try await service.searchPreferences()
             guard !closed else { return }
             preferences = result.preferences; revision = result.revision; persistenceError = nil
         } catch { persistenceError = MusicServiceError.sanitized(error).localizedDescription }
@@ -28,7 +28,7 @@ import Combine
         guard !closed else { return false }
         guard preferences != value else { return true }
         do {
-            let result = try service.updateSearchPreferences(value, expectedRevision: revision)
+            let result = try await service.updateSearchPreferences(value, expectedRevision: revision)
             preferences = result.preferences; revision = result.revision; persistenceError = nil
             return true
         } catch {

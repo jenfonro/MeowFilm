@@ -148,7 +148,9 @@
 
 library／queue／history／playback／feedback／fmSelections／catalogSource 控制状态分别保存在永久库的纯强类型关系中（全服务链路零 `MJ`、零整区文档翻译壳、零写入前整表回读 Diff；播放反馈设置、FM 选择、录音排除与译文/位置状态分别落至 `music_feedback_platforms`、`ios_music_fm_selections`、`music_source_exclusions`（`source_key` 定位录音）与 `ios_music_playback_state`），不存控制 JSON。歌曲、来源和实际变化的控制关系由各自聚合 revision CAS 进入短 SQLite WAL 事务。只读与重复采用不写行，不重建全库索引；K 条资料变化只读取／验证／维护相关记录。显式整库封面策略重选才枚举歌曲。候选只在本事务内可见，失败或提交前取消由 SQLite WAL 事务天然回滚。
 
-队列条目持久为 `{id,songId,context_id}`，播放历史和集合也保存永久引用。`MusicSongService.readSongs(_:)` 与返回 `AsyncStream<Set<String>>` 的 `songChanges()` 供当前播放器、历史、集合、浏览和搜索按当前引用的交集更新；单批缓冲合并未消费 ID，不遗漏较早更新。`MusicCollectionService` 只读取集合引用并以捕获的 revision 提交成员增删，收藏状态不持有完整歌曲资料。实际事务提交后才发布变化，资料更新不修改 queue revision 或媒体位置。文件和 WAL 由 SQLite 管理，永久库采用 WAL / FULL synchronous / foreign_keys，缓存库采用 WAL / NORMAL synchronous / foreign_keys；音乐 owner 排空后释放借用，App 在全部 owner 和 Node 排空后关闭双库。
+队列条目持久为 `{id,songId,context_id}`，播放历史和集合也保存永久引用。`MusicSongService.readSongs(_:)` 与返回 `AsyncStream<Set<String>>` 的 `songChanges()` 供当前播放器、历史、集合、浏览和搜索按当前引用的交集更新；单批缓冲合并未消费 ID，不遗漏较早更新。歌曲通知与订阅结束在 observer 锁外执行，关闭后建立的订阅立即结束。`MusicCollectionService` 只读取集合引用并以捕获的 revision 提交成员增删，收藏状态不持有完整歌曲资料。实际事务提交后才发布变化，资料更新不修改 queue revision 或媒体位置。文件和 WAL 由 SQLite 管理，永久库采用 WAL / FULL synchronous / foreign_keys，缓存库采用 WAL / NORMAL synchronous / foreign_keys；音乐 owner 排空后释放借用，App 在全部 owner 和 Node 排空后关闭双库。
+
+歌曲、偏好、排除、首页快照与高潮缓存的非 actor 公开存储入口通过 SQLite 异步读写队列执行，主线程只等待结果。领域 actor 内部通过同一连接级实现的同步入口维持短事务期间的原子流程。官方音频 URL 缓存仅在 package 内开放同步存储入口，由 `MusicOfficialAudioClient` 私有持有并在 actor 隔离下调用。队列控制器持有按 songId 索引的只读歌曲投影，并随队列回执与歌曲变化增量更新；同步展示属性只消费该投影。播放反馈开关由 `MusicFeedbackService` 协调偏好提交、反馈 worker 排空与远端会话释放。
 
 控制状态加载只核对数据库结构与提交身份，不验证未消费 area。实际集合、队列、同步及设置读取／操作在对应边界校验；普通事务只对新增关系查询真实歌曲，保留未消费字段。
 

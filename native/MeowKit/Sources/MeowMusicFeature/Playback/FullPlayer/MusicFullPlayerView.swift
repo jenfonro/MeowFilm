@@ -670,12 +670,7 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
         guard rendering else { return }
         let queue = presentation.queue
         let entries = [queue.current, queue.recordPreview(.previous), queue.recordPreview(.next)].compactMap { $0 }
-        do {
-            recordSongs = try Dictionary(entries.map { ($0.id, try queue.song(for: $0)) }, uniquingKeysWith: { first, _ in first })
-        } catch {
-            onError?(MusicServiceError.sanitized(error).localizedDescription)
-            return
-        }
+        recordSongs = Dictionary(entries.map { ($0.id, queue.song(for: $0)) }, uniquingKeysWith: { first, _ in first })
         let urls = Set(recordSongs.values.compactMap(\.coverURL))
         recordImages = recordImages.filter { urls.contains($0.key) }
         for url in urls where recordImages[url] == nil && recordReads[url] == nil {

@@ -59,10 +59,10 @@ public actor MusicSourceResolver {
         let state = try await queue.state()
         guard state.currentID == occurrenceID, state.revision == expectedQueueRevision,
               let entry = state.entries.first(where: { $0.id == occurrenceID }) else { throw MusicServiceError.staleRevision }
-        let settings = try preferences.playbackPreferences()
+        let settings = try preferences.playbackPreferencesSync()
         if let current, await current.matches(occurrenceID: occurrenceID, settingsRevision: settings.revision) { return current }
         await current?.close()
-        let session = MusicSourceSession(owner: self, song: try songs.readSong(entry.songID),
+        let session = MusicSourceSession(owner: self, song: try songs.readSongSync(entry.songID),
             target: .playback(occurrenceID: occurrenceID), settings: settings)
         current = session
         sessions.append(session)
@@ -70,7 +70,7 @@ public actor MusicSourceResolver {
     }
     public func inspectSources(for song: MusicSong) async throws -> MusicSourceSession {
         guard !closed else { throw MusicServiceError.closed }
-        let settings = try preferences.playbackPreferences()
+        let settings = try preferences.playbackPreferencesSync()
         let access = try await inspectionAccounts()
         guard !closed else { throw MusicServiceError.closed }
         let session = MusicSourceSession(owner: self, song: song,
@@ -89,7 +89,7 @@ public actor MusicSourceResolver {
 
     func check(target: MusicSourceSession.Target, songID: String, settingsRevision: Int) async throws {
         guard !closed else { throw MusicServiceError.closed }
-        guard try preferences.playbackPreferences().revision == settingsRevision else {
+        guard try preferences.playbackPreferencesSync().revision == settingsRevision else {
             throw MusicServiceError.targetChanged
         }
         switch target {
@@ -104,7 +104,7 @@ public actor MusicSourceResolver {
         }
     }
     func probes(_ song: MusicSong, settings: MusicPlaybackPreferences) async throws -> [MusicSourceProbe] {
-        let excluded = try exclusions.recordingExclusions(for: song)
+        let excluded = try exclusions.recordingExclusionsSync(for: song)
         let declarations: [MusicScriptDeclaration]
         do { declarations = try await scripts.sources() }
         catch {
@@ -116,7 +116,7 @@ public actor MusicSourceResolver {
         for source in song.sources where !excluded.contains(source.sourceKey) {
             if let platform = MusicAccountPlatform(rawValue: source.platform), settings.officialSources.contains(platform) {
                 do {
-                    for option in try await officialAudio.options(source) where try !exclusions.isSourceExcluded(songID: song.songID, provider: option.installationId, platform: source.platform) {
+                    for option in try await officialAudio.options(source) where try !exclusions.isSourceExcludedSync(songID: song.songID, provider: option.installationId, platform: source.platform) {
                         result.append(.init(option: option, source: source, script: nil))
                     }
                 } catch {
@@ -126,7 +126,7 @@ public actor MusicSourceResolver {
                 }
             }
             for declaration in declarations where declaration.item.enabled && [.idle, .ready].contains(declaration.item.state) {
-                guard try !exclusions.isSourceExcluded(songID: song.songID, provider: declaration.item.id, platform: source.platform),
+                guard try !exclusions.isSourceExcludedSync(songID: song.songID, provider: declaration.item.id, platform: source.platform),
                       let capability = declaration.capabilities.first(where: { $0.siteID == source.platform && $0.actions.contains("musicUrl") }) else { continue }
                 let qualities = capability.qualities.filter { source.qualities.isEmpty || source.qualities.contains($0) }
                 let option = MusicPlaybackOption(installationId: declaration.item.id, generation: declaration.generation,
@@ -165,11 +165,11 @@ public actor MusicSourceResolver {
         return result
     }
     func discover(_ song: MusicSong, force: Bool) async throws -> MusicSong {
-        let policy = try preferences.metadataPreferences()
+        let policy = try preferences.metadataPreferencesSync()
         _ = try await matcher.discover(song, platforms: policy.platforms.filter(policy.enabledPlatforms.contains), force: force)
-        return try songs.readSong(song.songID)
+        return try songs.readSongSync(song.songID)
     }
-    func reject(songID: String, sourceKey: String) throws { try exclusions.excludeRecordingSource(songID: songID, sourceKey: sourceKey) }
+    func reject(songID: String, sourceKey: String) throws { try exclusions.excludeRecordingSourceSync(songID: songID, sourceKey: sourceKey) }
     public func sourceConfigurationChanged() async {
         for session in sessions { await session.close() }
         await playbackSession.discardUnarmedSources()

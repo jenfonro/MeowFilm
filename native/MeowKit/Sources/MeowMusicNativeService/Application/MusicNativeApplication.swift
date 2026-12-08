@@ -8,7 +8,6 @@ import MeowStorage
 public actor MusicNativeApplication {
     public nonisolated let platformClient: MusicPlatformClient
     public nonisolated let platformCatalog: MusicPlatformCatalog
-    public var urlCache: MusicNativeAccountURLCache { get async { await officialAudio.urlCache } }
     public nonisolated let chorusCache: MusicChorusCache
     public nonisolated let presentationCache: MusicNativePresentationCache
     public nonisolated let audioFileCache: NativeMusicAudioFileCache?
@@ -105,15 +104,15 @@ public actor MusicNativeApplication {
             try await playbackSession.revoke(platform: platform)
             try await feedback.revoke(platform: platform)
             try await officialAudio.revoke(platform: platform)
-            try chorusCache.clear(platform: platform)
+            try await chorusCache.clear(platform: platform)
             try await audioFileCache?.clearOfficial()
-            try homeSnapshot.clear()
+            try await homeSnapshot.clear()
             try await catalog.clearCachedHome()
         }
         try await accountSessions.bindPlatformSessions()
         await scripts.start()
         try await feedback.prepare()
-        _ = try preferences.homeSourceSelection()
+        _ = try preferences.homeSourceSelectionSync()
         _ = try await catalog.restoredHome()
         started = true
     }
@@ -122,18 +121,18 @@ public actor MusicNativeApplication {
         try await presentationCache.clear()
         try await audioFileCache?.clear()
         try await officialAudio.clear()
-        try chorusCache.clearAll()
+        try await chorusCache.clearAll()
         try await matcher.clear()
         await resolver.clear()
-        try homeSnapshot.clear()
+        try await homeSnapshot.clear()
         try await catalog.clearCachedHome()
     }
 
     public func debugCacheStats() async throws -> DebugJSONValue {
         .object(["presentation": try await presentationCache.debugStats(),
             "audioFiles": try await audioFileCache?.debugCacheStats() ?? .null,
-            "accountURLs": try await officialAudio.debugCacheStats(), "chorus": try chorusCache.debugStats(),
-            "sourceDiscovery": try await matcher.debugStats(), "home": try homeSnapshot.debugStats()])
+            "accountURLs": try await officialAudio.debugCacheStats(), "chorus": try await chorusCache.debugStats(),
+            "sourceDiscovery": try await matcher.debugStats(), "home": try await homeSnapshot.debugStats()])
     }
 
     public func close() async throws {

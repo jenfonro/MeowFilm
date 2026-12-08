@@ -14,15 +14,15 @@ public struct MusicChorusCache: Sendable {
     private let database: SQLiteDatabase
     private static let lifetime: TimeInterval = 30 * 86_400
     public init(database: SQLiteDatabase) { self.database = database }
-    public func value(_ key: Key, actualDuration: Double, at now: Date = Date()) throws -> MusicChorusPoint? {
-        let point = try database.readSync { db in
+    public func value(_ key: Key, actualDuration: Double, at now: Date = Date()) async throws -> MusicChorusPoint? {
+        let point = try await database.read { db in
             try db.queryOne("SELECT start_sec,end_sec FROM cached_music_chorus WHERE scope=? AND platform=? AND native_id=? AND recording_duration=? AND expires_at_ms>?",
                 key.cells + [.epochMillis(now)]) { .init(start: try $0.double(0), end: try $0.double(1)) as MusicChorusPoint }
         }
         return point.flatMap { $0.fits(recordingDuration: key.duration, actualDuration: actualDuration) ? $0 : nil }
     }
-    public func put(_ point: MusicChorusPoint, key: Key, at now: Date = Date()) throws {
-        try database.transactionSync { db in
+    public func put(_ point: MusicChorusPoint, key: Key, at now: Date = Date()) async throws {
+        try await database.transaction { db in
             try db.upsert("cached_music_chorus", columns: ["scope","platform","native_id","recording_duration","start_sec","end_sec","updated_at_ms","expires_at_ms"],
                 values: key.cells + [.real(point.start), .real(point.end), .epochMillis(now), .epochMillis(now.addingTimeInterval(Self.lifetime))],
                 key: ["scope","platform","native_id","recording_duration"])
@@ -30,12 +30,12 @@ public struct MusicChorusCache: Sendable {
             try db.execute("DELETE FROM cached_music_chorus WHERE rowid IN (SELECT rowid FROM cached_music_chorus ORDER BY updated_at_ms DESC LIMIT -1 OFFSET 100)")
         }
     }
-    public func clear(platform: MusicAccountPlatform) throws {
-        try database.transactionSync { try $0.execute("DELETE FROM cached_music_chorus WHERE platform=?", [.text(platform.rawValue)]) }
+    public func clear(platform: MusicAccountPlatform) async throws {
+        try await database.transaction { try $0.execute("DELETE FROM cached_music_chorus WHERE platform=?", [.text(platform.rawValue)]) }
     }
-    public func clearAll() throws { try database.transactionSync { try $0.execute("DELETE FROM cached_music_chorus") } }
-    public func debugStats() throws -> DebugJSONValue {
-        let count = try database.readSync { try $0.queryOne("SELECT count(*) FROM cached_music_chorus") { try $0.integer(0) }! }
+    public func clearAll() async throws { try await database.transaction { try $0.execute("DELETE FROM cached_music_chorus") } }
+    public func debugStats() async throws -> DebugJSONValue {
+        let count = try await database.read { try $0.queryOne("SELECT count(*) FROM cached_music_chorus") { try $0.integer(0) }! }
         return .object(["entryCount": .int(count), "maximumEntries": .int(100)])
     }
 }

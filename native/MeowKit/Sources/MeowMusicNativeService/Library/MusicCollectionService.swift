@@ -41,7 +41,7 @@ public actor MusicCollectionService {
 
     public func tracks(in requested: MusicCollection) throws -> [MusicSong] {
         let ids = try collectionReferences(in: requested).map(\.id)
-        let rows = try songs.readSongs(Set(ids))
+        let rows = try songs.readSongsSync(Set(ids))
         return try ids.map {
             guard let value = rows[$0] else { throw MusicServiceError.corruptStorage }
             return value

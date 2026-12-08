@@ -117,17 +117,12 @@ extension MusicQueueViewController: DebugPageInspectable, DebugPageActionable {
                 DebugContentRow(index: idx, id: pl.id, title: pl.title, selected: selected == "history:" + pl.id, actions: ["open", "play"])
             }
         } else {
-            do {
-                projectedRows = try entries.prefix(maxItems).enumerated().map { idx, entry in
-                let track = try queue.song(for: entry)
+            projectedRows = entries.prefix(maxItems).enumerated().map { idx, entry in
+                let track = queue.song(for: entry)
                 return DebugContentRow(
                     index: idx, id: entry.id, title: track.title, subtitle: track.artistText,
                     selected: entry.id == queue.current?.id, actions: ["play", "delete"]
                 )
-                }
-            } catch {
-                return DebugContentSnapshot(target: debugPageStatus.target, kind: "list",
-                    error: MusicServiceError.sanitized(error).localizedDescription, tabs: tabs)
             }
         }
         return DebugContentSnapshot(

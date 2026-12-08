@@ -81,7 +81,7 @@ public actor MusicHistoryService {
         })
         plays.merge(temporaryPlays) { _, current in current }
         return try plays.values.sorted { $0.at > $1.at }.map {
-            .init(date: $0.day, at: $0.at.timeIntervalSince1970 * 1000, track: try songs.readSong($0.songID),
+            .init(date: $0.day, at: $0.at.timeIntervalSince1970 * 1000, track: try songs.readSongSync($0.songID),
                 displayIdentity: .init(songID: $0.songID, occurrenceID: "", sourceType: $0.context.sourceType ?? "",
                     sourceID: $0.context.sourceId ?? "", hasContext: !$0.context.isEmpty))
         }
@@ -95,7 +95,7 @@ public actor MusicHistoryService {
 
     public func historyDetail(id: String) throws -> MusicHistoryDetail {
         let value = try playlist(id)
-        let rows = try songs.readSongs(Set(value.queue.entries.map(\.songID)))
+        let rows = try songs.readSongsSync(Set(value.queue.entries.map(\.songID)))
         return .init(summary: .init(id: id, title: value.title, count: value.queue.entries.count, at: value.at.timeIntervalSince1970 * 1000),
             entries: try value.queue.entries.map {
                 guard var song = rows[$0.songID] else { throw MusicServiceError.corruptStorage }

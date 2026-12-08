@@ -25,10 +25,10 @@ final class MusicMetadataSettingsViewController: SettingsListViewController {
     }
 
     func reload() {
-        do {
-            value = try preferences.metadataPreferences()
+        runPageTask { [self] in
+            value = try await preferences.metadataPreferences()
             render()
-        } catch { enqueueError(MusicServiceError.sanitized(error).localizedDescription) }
+        }
     }
 
     func setEnabled(_ platform: MusicPlatformID, _ enabled: Bool) {
@@ -45,11 +45,11 @@ final class MusicMetadataSettingsViewController: SettingsListViewController {
     }
 
     func save(_ change: MusicMetadataPreferencesChange) {
-        do {
-            value = try preferences.updateMetadataPreferences(change)
+        runPageTask { [self] in
+            value = try await preferences.updateMetadataPreferences(change)
             metadata.reloadPreferences()
             render()
-        } catch { enqueueError(MusicServiceError.sanitized(error).localizedDescription) }
+        }
     }
 
     func render() {

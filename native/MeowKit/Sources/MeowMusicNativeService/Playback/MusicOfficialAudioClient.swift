@@ -5,7 +5,7 @@ import MeowMusicPlatform
 public actor MusicOfficialAudioClient {
     public let accountSessions: MusicAccountSessionService
     private let platformCatalog: MusicPlatformCatalog
-    public private(set) var urlCache: MusicNativeAccountURLCache
+    private var urlCache: MusicNativeAccountURLCache
     private struct Work: Sendable {
         let platform: MusicAccountPlatform
         let cancel: @Sendable () -> Void

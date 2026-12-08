@@ -71,7 +71,7 @@ public actor MusicLibrarySyncEngine {
                 let candidates = try dataDatabase.readSync { db in try MusicCollectionsStore.collection(db, scope: scope, id: id)?.order ?? [] }
                 for songID in candidates {
                     try authorization.check()
-                    let song = try songs.readSong(songID)
+                    let song = try songs.readSongSync(songID)
                     if !song.sources.contains(where: { $0.platform == account.platform.rawValue }) {
                         _ = try await matcher.discover(song, platforms: [.init(accountPlatform: account.platform)])
                     }
@@ -134,7 +134,7 @@ public actor MusicLibrarySyncEngine {
     private func adopt(_ snapshot: MusicSyncSnapshot) throws -> MusicSyncSnapshot {
         let metadata = try dataDatabase.readSync { try MusicPreferencesService.readMetadata($0, scope: scope) }
         let input = snapshot.collections.flatMap(\.members).compactMap(\.song)
-        let rows = try songs.adoptSongs(input, authoritative: true, durable: true, metadataPolicy: metadata)
+        let rows = try songs.adoptSongsSync(input, authoritative: true, durable: true, metadataPolicy: metadata)
         var value = snapshot
         var index = 0
         for collection in value.collections.indices {

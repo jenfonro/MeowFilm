@@ -197,7 +197,7 @@ final class MusicSourcesViewController: MusicPageViewController, UITableViewDele
                 guard let self else { return }
                 defer { self.changing = false; self.render() }
                 do {
-                    try self.exclusions.excludeRecordingSource(songID: song.songID, sourceKey: source.selection.sourceKey)
+                    try await self.exclusions.excludeRecordingSource(songID: song.songID, sourceKey: source.selection.sourceKey)
                     if self.canSelect { try await self.sourceSession.reject(source) }
                     else { try await session.reject(sourceKey: source.selection.sourceKey) }
                 } catch { self.enqueueError(MusicServiceError.sanitized(error).localizedDescription) }

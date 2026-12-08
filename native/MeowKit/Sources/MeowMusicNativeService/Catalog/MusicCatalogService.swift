@@ -30,9 +30,9 @@ public actor MusicCatalogService {
         self.homeSnapshot = homeSnapshot
     }
 
-    public func restoredHome() throws -> MusicPublicBrowsePage? {
-        let selection = try preferences.homeSourceSelection()
-        guard let saved = try homeSnapshot.read(), saved.source == selection.selected else { return nil }
+    public func restoredHome() async throws -> MusicPublicBrowsePage? {
+        let selection = try preferences.homeSourceSelectionSync()
+        guard let saved = try await homeSnapshot.read(), saved.source == selection.selected else { return nil }
         return try restore(saved.page)
     }
     private func restore(_ page: MusicPublicBrowsePage) throws -> MusicPublicBrowsePage {
@@ -40,12 +40,12 @@ public actor MusicCatalogService {
             try values.map { value in
                 let content: MusicPublicBrowseContent
                 if case .track(let reference) = value.content {
-                    do { content = .track(try songs.readSong(reference.songID)) }
+                    do { content = .track(try songs.readSongSync(reference.songID)) }
                     catch MusicServiceError.notFound { content = .unavailable }
                 } else { content = value.content }
                 let previews = try value.previewSongs.map { preview in
                     guard !preview.songID.isEmpty else { return preview }
-                    do { return try songs.readSong(preview.songID) }
+                    do { return try songs.readSongSync(preview.songID) }
                     catch MusicServiceError.notFound { return preview }
                 }
                 return .init(id: value.id, title: value.title, subtitle: value.subtitle, artwork: value.artwork,
@@ -72,25 +72,25 @@ public actor MusicCatalogService {
         }
     }
     private func removeObserver(_ id: UUID) { observers.removeValue(forKey: id) }
-    public func clearCachedHome() throws {
-        try homeSnapshot.clear()
+    public func clearCachedHome() async throws {
+        try await homeSnapshot.clear()
         home = nil
         for continuation in observers.values { continuation.yield(()) }
     }
 
     public func homePage(cursor: MusicBrowseCursor? = nil, refresh: Bool = false) async throws -> MusicPublicBrowsePage {
         guard !closed else { throw MusicServiceError.closed }
-        let selection = try preferences.homeSourceSelection()
+        let selection = try preferences.homeSourceSelectionSync()
         guard let platform = selection.selected.accountPlatform else { throw MusicServiceError.unsupported }
         let account = try await accountSessions.acquireSession(platform: platform, authenticated: false)
         if refresh { try await platformCatalog.client.clear(platform: platform.rawValue) }
         if !refresh, cursor == nil, let home, home.selection == selection, home.account == account, home.expires > Date() { return home.page }
         let page = try await browse(.home, platform: selection.selected, cursor: cursor)
-        guard try preferences.homeSourceSelection() == selection else { throw MusicServiceError.staleResult }
+        guard try preferences.homeSourceSelectionSync() == selection else { throw MusicServiceError.staleResult }
         try await accountSessions.check(account)
         if cursor == nil {
             home = (selection, account, Date().addingTimeInterval(3600), page)
-            try homeSnapshot.write(page, source: selection.selected)
+            try await homeSnapshot.write(page, source: selection.selected)
             for observer in observers.values { observer.yield(()) }
         }
         return page
@@ -106,7 +106,7 @@ public actor MusicCatalogService {
         }
         let platform: MusicPlatformID
         if case .channel(let channel, _) = destination { platform = channel.platform }
-        else { platform = try preferences.homeSourceSelection().selected }
+        else { platform = try preferences.homeSourceSelectionSync().selected }
         return try await browse(destination, platform: platform, cursor: cursor)
     }
 
@@ -134,14 +134,14 @@ public actor MusicCatalogService {
     }
 
     private func adopt(_ page: MusicPublicBrowsePage) throws -> MusicPublicBrowsePage {
-        let policy = try preferences.metadataPreferences()
+        let policy = try preferences.metadataPreferencesSync()
         func items(_ rows: [MusicPublicBrowseItem]) throws -> [MusicPublicBrowseItem] {
             try rows.map { row in
                 let content: MusicPublicBrowseContent
                 if case .track(let song) = row.content {
-                    content = .track(try songs.adoptSongs([song], authoritative: true, metadataPolicy: policy)[0])
+                    content = .track(try songs.adoptSongsSync([song], authoritative: true, metadataPolicy: policy)[0])
                 } else { content = row.content }
-                let preview = try songs.adoptSongs(row.previewSongs, authoritative: true, metadataPolicy: policy)
+                let preview = try songs.adoptSongsSync(row.previewSongs, authoritative: true, metadataPolicy: policy)
                 return .init(id: row.id, title: row.title, subtitle: row.subtitle, artwork: row.artwork, content: content,
                     ranking: row.ranking, previewSongs: preview, coverLabel: row.coverLabel, requiresAccount: row.requiresAccount,
                     kind: row.kind, label: row.label, presentation: row.presentation, coverRef: row.coverRef,
@@ -160,7 +160,7 @@ public actor MusicCatalogService {
     public func publicDetail(_ collection: MusicPublicBrowseCollection, cursor: MusicBrowseCursor? = nil) async throws -> MusicPublicBrowseDetail {
         let result = try await platformCatalog.detail(collection, continuation: cursor)
         var page = result.songs
-        page.items = try songs.adoptSongs(page.items, authoritative: true, metadataPolicy: preferences.metadataPreferences())
+        page.items = try songs.adoptSongsSync(page.items, authoritative: true, metadataPolicy: preferences.metadataPreferencesSync())
         return .init(collection: result.collection, songs: page, notice: result.notice, consumed: result.consumed)
     }
     public func publicPlaylistSummaries(platform: MusicPlatformID, ids: [String]) async throws -> [MusicPublicBrowseCollection] {
@@ -178,7 +178,7 @@ public actor MusicCatalogService {
             result = try await platformCatalog.detail(collection, continuation: cursor, complete: true)
             rows += result.songs.items
         }
-        return try songs.adoptSongs(rows, authoritative: true, metadataPolicy: preferences.metadataPreferences())
+        return try songs.adoptSongsSync(rows, authoritative: true, metadataPolicy: preferences.metadataPreferencesSync())
     }
     public func recommendationTracks(platform: MusicAccountPlatform, kind: String) async throws -> [MusicSong] {
         let account = try await accountSessions.acquireSession(platform: platform)
@@ -191,7 +191,7 @@ public actor MusicCatalogService {
             result = try await accountSessions.perform(account: account) { try await catalog.recommendations(platform: platform, kind: kind, page: next) }
             rows += result.items
         }
-        return try songs.adoptSongs(rows, authoritative: true, metadataPolicy: preferences.metadataPreferences())
+        return try songs.adoptSongsSync(rows, authoritative: true, metadataPolicy: preferences.metadataPreferencesSync())
     }
     public func actionTracks(_ action: MusicHomeAction) async throws -> [MusicSong] {
         try await actionPage(action).items
@@ -200,8 +200,8 @@ public actor MusicCatalogService {
     public func actionPage(_ action: MusicHomeAction) async throws -> MusicSongPage {
         if case .songCollection(let ids) = action {
             let rows = try await platformCatalog.songs(platform: .netease, ids: ids)
-            return .init(items: try songs.adoptSongs(rows, authoritative: true,
-                metadataPolicy: preferences.metadataPreferences()))
+            return .init(items: try songs.adoptSongsSync(rows, authoritative: true,
+                metadataPolicy: preferences.metadataPreferencesSync()))
         }
         let authenticated: Bool
         switch action {
@@ -211,8 +211,8 @@ public actor MusicCatalogService {
         let account = try await accountSessions.acquireSession(platform: .netease, authenticated: authenticated)
         let catalog = platformCatalog
         var result = try await accountSessions.perform(account: account) { try await catalog.fm(action) }
-        result.items = try songs.adoptSongs(result.items, authoritative: true,
-            metadataPolicy: preferences.metadataPreferences())
+        result.items = try songs.adoptSongsSync(result.items, authoritative: true,
+            metadataPolicy: preferences.metadataPreferencesSync())
         return result
     }
 
@@ -246,7 +246,7 @@ public actor MusicCatalogService {
     }
     public func hotPlayback(keywords: [String]) async throws -> [MusicSong] {
         let rows = try await platformCatalog.hotPlayback(keywords: keywords)
-        return try songs.adoptSongs(rows, authoritative: true, metadataPolicy: preferences.metadataPreferences())
+        return try songs.adoptSongsSync(rows, authoritative: true, metadataPolicy: preferences.metadataPreferencesSync())
     }
     public func search(platforms: [MusicPlatformID], query: String, page: Int = 1, limit: Int = 30) async throws -> [MusicPlatformID: MusicSongPage] {
         try await withThrowingTaskGroup(of: (MusicPlatformID, MusicSongPage).self) { group in

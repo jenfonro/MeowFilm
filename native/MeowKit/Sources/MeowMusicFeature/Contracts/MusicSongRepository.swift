@@ -28,7 +28,7 @@ public final class MusicSongProjectionObserver {
                 guard let self, !Task.isCancelled else { return }
                 let selected = changed.intersection(self.ids)
                 guard !selected.isEmpty else { continue }
-                do { self.apply(try self.songs.readSongs(selected)) }
+                do { self.apply(try await self.songs.readSongs(selected)) }
                 catch { self.failed(error) }
             }
         }

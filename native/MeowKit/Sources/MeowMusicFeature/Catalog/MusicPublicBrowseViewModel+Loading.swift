@@ -18,7 +18,7 @@ extension MusicPublicBrowseViewModel {
         case .homeAction(let action, let title):
             return songPage(try await catalog.actionPage(action), id: "action", title: title)
         case .discovery(.home):
-            let source = try preferences.homeSourceSelection()
+            let source = try await preferences.homeSourceSelection()
             let page = try await catalog.homePage(cursor: cursor, refresh: refresh)
             return .init(page: page, consumed: page.consumed, homeSource: source)
         case .discovery(let destination):

@@ -121,7 +121,7 @@ public actor MusicRecommendationService {
         guard case .similar(let provider) = value.kind else { throw MusicServiceError.invalidRequest }
         switch provider {
         case .heartbeat:
-            let last = try state.entries.last.map { try songs.readSong($0.songID) }.flatMap(nativeID)
+            let last = try state.entries.last.map { try songs.readSongSync($0.songID) }.flatMap(nativeID)
             return .heartbeat(lastID: last ?? nativeID(value.seed), fromHome: value.fromHome, context: heartbeatContext)
         case .songRoaming: return .songRoaming(sourceIDs: value.sourceIDs)
         case .artistRoaming: return .artistRoaming(sourceIDs: value.sourceIDs)
@@ -141,7 +141,7 @@ public actor MusicRecommendationService {
             let runID = UUID()
             switch value.kind {
             case .fm(let action):
-                let ids = active ? try state.entries.compactMap { try nativeID(songs.readSong($0.songID)) } : []
+                let ids = active ? try state.entries.compactMap { try nativeID(songs.readSongSync($0.songID)) } : []
                 task = Task {
                     try await MusicDomainWork.run(runID) {
                         try await sessions.perform(account: value.account) {
@@ -170,12 +170,12 @@ public actor MusicRecommendationService {
                 guard current.source == state.source else { throw MusicServiceError.targetChanged }
             }
             guard pending != nil else { return candidates }
-            let adopted = try songs.adoptSongs(page.items, authoritative: true, metadataPolicy: preferences.metadataPreferences())
+            let adopted = try songs.adoptSongsSync(page.items, authoritative: true, metadataPolicy: preferences.metadataPreferencesSync())
             pending = nil
             offset = page.offset ?? offset
             metadata = Dictionary(page.recommendations.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
             heartbeatContext = page.heartbeatContext ?? heartbeatContext
-            let known = try state.entries.map { try songs.readSong($0.songID) }
+            let known = try state.entries.map { try songs.readSongSync($0.songID) }
             candidates = unique(adopted, excluding: known)
             exhausted = page.hasMore == false
             status = candidates.isEmpty ? .empty : .ready
@@ -213,7 +213,7 @@ public actor MusicRecommendationService {
     }
     public func rememberedFM() async throws -> MusicHomeAction {
         let account = try await accountSessions.acquireSession(platform: .netease, authenticated: false)
-        return try preferences.rememberedFM(scope: fmScope(account))
+        return try preferences.rememberedFMSync(scope: fmScope(account))
     }
     public func startFM(_ action: MusicHomeAction, continueEnabled: Bool = true,
                         intent: MusicQueueAuthorization) async throws -> MusicQueueState {
@@ -225,7 +225,7 @@ public actor MusicRecommendationService {
         try await check(value)
         let result = try await queue.replace(songs: rows, context: .init(sourceTitle: "私人 FM", sourceType: "fm",
             platform: "wy", remoteSession: value.id.uuidString.lowercased()), expectedRevision: before.revision, intent: intent)
-        try preferences.saveFMSelection(action, scope: fmScope(value.account))
+        try preferences.saveFMSelectionSync(action, scope: fmScope(value.account))
         try retainProofs(result, session: value, addedIDs: Set(result.entries.map(\.id)))
         active = true
         self.continueEnabled = continueEnabled
@@ -241,7 +241,7 @@ public actor MusicRecommendationService {
     public func startSimilarMode(_ start: MusicSimilarModeStart) async throws -> MusicSimilarModeResult {
         let state = try await queue.state()
         let current = state.entries.first { $0.id == state.currentID }
-        var seed = try current.map { try songs.readSong($0.songID) } ?? MusicSong()
+        var seed = try current.map { try songs.readSongSync($0.songID) } ?? MusicSong()
         let provider: MusicSimilarModeProvider
         let ids: [String]
         let fromHome: Bool
@@ -256,7 +256,7 @@ public actor MusicRecommendationService {
             fromHome = true
             if nativeID(seed) != id {
                 let rows = try await platformCatalog.songs(platform: .netease, ids: [id])
-                guard let first = try songs.adoptSongs(rows, metadataPolicy: preferences.metadataPreferences()).first else { throw MusicServiceError.notFound }
+                guard let first = try songs.adoptSongsSync(rows, metadataPolicy: preferences.metadataPreferencesSync()).first else { throw MusicServiceError.notFound }
                 seed = first
             }
         case .recommendations(let occurrence, let revision), .currentHeartbeat(let occurrence, let revision):
@@ -287,7 +287,7 @@ public actor MusicRecommendationService {
         let state = try await queue.state()
         guard let entry = state.entries.first(where: { $0.id == state.currentID }),
               entry.context.collectionId == "favorites" || entry.context.sourceId == "favorites" else { return nil }
-        let seed = try songs.readSong(entry.songID)
+        let seed = try songs.readSongSync(entry.songID)
         guard let id = nativeID(seed) else { return nil }
         let value = try await install(kind: .similar(.heartbeat), seed: seed, entry: entry.id, ids: [id], fromHome: false)
         returnQueue = .init(entries: state.entries, currentID: state.currentID,
@@ -330,7 +330,7 @@ public actor MusicRecommendationService {
         guard state.source?.sourceType == "search-song", let entry = state.entries.first(where: { $0.id == state.source?.seedEntryId }) else { return nil }
         if session == nil {
             guard playing?.occurrence == entry.id else { return nil }
-            let seed = try songs.readSong(entry.songID)
+            let seed = try songs.readSongSync(entry.songID)
             guard let id = nativeID(seed) else { return nil }
             let value = try await install(kind: .similar(.queueRecommendations), seed: seed, entry: entry.id, ids: [id], fromHome: false)
             _ = try await fetch(value)
@@ -362,11 +362,11 @@ public actor MusicRecommendationService {
             authenticated: provider == .heartbeat || provider == .queueRecommendations)
         guard (account.scope ?? "guest:wy") == saved.similarScope else { throw MusicServiceError.staleAccess }
         guard try await queue.state().similar == saved else { throw MusicServiceError.targetChanged }
-        let seed = try saved.seedSongID.map(songs.readSong) ?? MusicSong(title: saved.seedTitle)
+        let seed = try saved.seedSongID.map(songs.readSongSync) ?? MusicSong(title: saved.seedTitle)
         session = Session(kind: .similar(provider), seed: seed, seedEntryID: saved.seedEntryID,
             sourceIDs: saved.sourceIDs, account: account, fromHome: saved.fromHome)
         active = true
-        let settings = try preferences.playbackPreferences()
+        let settings = try preferences.playbackPreferencesSync()
         continueEnabled = saved.continueEnabled && settings.mode == .loop
         offset = saved.offsetVal
         exhausted = saved.exhausted
@@ -383,7 +383,7 @@ public actor MusicRecommendationService {
         let state = try await queue.state()
         if session == nil, let saved = state.similar {
             guard let provider = MusicSimilarModeProvider(rawValue: saved.provider) else { throw MusicServiceError.corruptStorage }
-            let seed = try saved.seedSongID.map(songs.readSong) ?? .init(title: saved.seedTitle)
+            let seed = try saved.seedSongID.map(songs.readSongSync) ?? .init(title: saved.seedTitle)
             return .init(id: restoredSnapshotID, active: true, status: .ready, seed: seed, seedEntryID: saved.seedEntryID,
                 continueEnabled: false, candidates: [], batches: [], sourceIDs: saved.sourceIDs, fromHome: saved.fromHome,
                 provider: provider, error: nil, canRetry: false)
@@ -438,8 +438,8 @@ public actor MusicRecommendationService {
         try await check(session)
         continueEnabled = enabled
         if enabled {
-            let settings = try preferences.playbackPreferences()
-            if settings.mode != .loop { _ = try preferences.updatePlaybackPreferences(.init(ifRevision: settings.revision, mode: .loop)) }
+            let settings = try preferences.playbackPreferencesSync()
+            if settings.mode != .loop { _ = try preferences.updatePlaybackPreferencesSync(.init(ifRevision: settings.revision, mode: .loop)) }
         }
         let state = try await queue.state()
         _ = try await persist(state)
@@ -470,7 +470,7 @@ public actor MusicRecommendationService {
         let ids = Set(state.entries.map(\.id))
         proofs = proofs.filter { ids.contains($0.key) }
         for entry in state.entries where addedIDs.contains(entry.id) {
-            let song = try songs.readSong(entry.songID)
+            let song = try songs.readSongSync(entry.songID)
             if let id = nativeID(song), let value = metadata[id] {
                 proofs[entry.id] = .init(metadata: value, session: session)
             }
@@ -510,7 +510,7 @@ public actor MusicRecommendationService {
         let state = try await queue.state()
         if session == nil, state.source?.sourceType == "search-song", state.source?.seedEntryId == fact.occurrenceId,
            let entry = state.entries.first(where: { $0.id == fact.occurrenceId }) {
-            let seed = try songs.readSong(entry.songID)
+            let seed = try songs.readSongSync(entry.songID)
             if let id = nativeID(seed) {
                 let value = try await install(kind: .similar(.queueRecommendations), seed: seed, entry: entry.id, ids: [id], fromHome: false)
                 playing = (fact.attemptId, fact.occurrenceId)
@@ -521,7 +521,7 @@ public actor MusicRecommendationService {
         guard let value = session, continueEnabled, !exhausted, pending == nil,
               playing?.attempt == fact.attemptId, playing?.occurrence == fact.occurrenceId,
               state.currentID == fact.occurrenceId, state.entries.last?.id == fact.occurrenceId,
-              try preferences.playbackPreferences().mode == .loop else { return }
+              try preferences.playbackPreferencesSync().mode == .loop else { return }
         let boundary = fact.occurrenceId + ":" + String(offset)
         guard attempted.insert(boundary).inserted else { return }
         schedule(value, fact: fact, preview: false)

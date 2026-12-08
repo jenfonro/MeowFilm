@@ -13,28 +13,39 @@ public final class MusicSongService: @unchecked Sendable {
     private var failedImages: [String: Set<URL>] = [:]
     private let scope: String
     private var closed = false
-    private let observers = Mutex<[UUID: AsyncStream<Set<String>>.Continuation]>([:])
+    private let observers = Mutex<(closed: Bool, items: [UUID: AsyncStream<Set<String>>.Continuation])>((false, [:]))
 
     public init(dataDatabase: SQLiteDatabase, scope: String = "device") {
         self.dataDatabase = dataDatabase
         self.scope = scope
     }
 
-    public func readSong(_ id: String) throws -> MusicSong {
-        guard let song = try readSongs([id])[id] else { throw MusicServiceError.notFound }
+    public func readSong(_ id: String) async throws -> MusicSong {
+        guard let song = try await readSongs([id])[id] else { throw MusicServiceError.notFound }
         return song
     }
 
-    public func readSongs(_ ids: Set<String>) throws -> [String: MusicSong] {
-        try dataDatabase.writeSync { db in
-            guard !closed else { throw MusicServiceError.closed }
-            var rows = try MusicSongStore.readSongs(db, ids: ids)
-            for id in ids where rows[id] == nil { rows[id] = temporary[id] }
-            return rows
-        }
+    func readSongSync(_ id: String) throws -> MusicSong {
+        guard let song = try readSongsSync([id])[id] else { throw MusicServiceError.notFound }
+        return song
     }
 
-    public func repositoryTracks(songIDs: Set<String>) async throws -> [String: MusicSong] { try readSongs(songIDs) }
+    public func readSongs(_ ids: Set<String>) async throws -> [String: MusicSong] {
+        try await dataDatabase.write { [self] db in try readSongs(db, ids: ids) }
+    }
+
+    func readSongsSync(_ ids: Set<String>) throws -> [String: MusicSong] {
+        try dataDatabase.writeSync { db in try readSongs(db, ids: ids) }
+    }
+
+    private func readSongs(_ db: SQLiteConnection, ids: Set<String>) throws -> [String: MusicSong] {
+        guard !closed else { throw MusicServiceError.closed }
+        var rows = try MusicSongStore.readSongs(db, ids: ids)
+        for id in ids where rows[id] == nil { rows[id] = temporary[id] }
+        return rows
+    }
+
+    public func repositoryTracks(songIDs: Set<String>) async throws -> [String: MusicSong] { try await readSongs(songIDs) }
 
     public func filterPersistedSongIDs(_ db: SQLiteConnection, ids: Set<String>) throws -> Set<String> {
         try MusicSongStore.filterPersistedSongIDs(db, ids: ids)
@@ -71,21 +82,30 @@ public final class MusicSongService: @unchecked Sendable {
 
     @discardableResult
     public func adoptSongs(_ input: [MusicSong], authoritative: Bool = false, durable: Bool = false,
+                           metadataPolicy: MusicMetadataPreferences) async throws -> [MusicSong] {
+        try await dataDatabase.write { [self] db in try adoptSongs(db, input: input, authoritative: authoritative, durable: durable, metadataPolicy: metadataPolicy) }
+    }
+
+    @discardableResult
+    func adoptSongsSync(_ input: [MusicSong], authoritative: Bool = false, durable: Bool = false,
                            metadataPolicy: MusicMetadataPreferences) throws -> [MusicSong] {
-        try dataDatabase.writeSync { db in
-            guard !closed else { throw MusicServiceError.closed }
-            let oldTemporary = temporary, oldOwners = tempSourceOwners
-            do {
-                let rows = try SQLiteDatabase.transaction(db, commit: { try $0() }) {
-                    try adoptInTransaction($0, songs: input, authoritative: authoritative, durable: durable, metadataPolicy: metadataPolicy)
-                }
-                try didCommit(db, ids: Set(rows.map(\.songID)))
-                return rows
-            } catch {
-                temporary = oldTemporary
-                tempSourceOwners = oldOwners
-                throw error
+        try dataDatabase.writeSync { db in try adoptSongs(db, input: input, authoritative: authoritative, durable: durable, metadataPolicy: metadataPolicy) }
+    }
+
+    private func adoptSongs(_ db: SQLiteConnection, input: [MusicSong], authoritative: Bool, durable: Bool,
+                            metadataPolicy: MusicMetadataPreferences) throws -> [MusicSong] {
+        guard !closed else { throw MusicServiceError.closed }
+        let oldTemporary = temporary, oldOwners = tempSourceOwners
+        do {
+            let rows = try SQLiteDatabase.transaction(db, commit: { try $0() }) {
+                try adoptInTransaction($0, songs: input, authoritative: authoritative, durable: durable, metadataPolicy: metadataPolicy)
             }
+            try didCommit(db, ids: Set(rows.map(\.songID)))
+            return rows
+        } catch {
+            temporary = oldTemporary
+            tempSourceOwners = oldOwners
+            throw error
         }
     }
 
@@ -175,7 +195,7 @@ public final class MusicSongService: @unchecked Sendable {
                 for source in song.sources { tempSourceOwners.removeValue(forKey: source.sourceKey) }
             }
         }
-        observers.withLock { values in for observer in values.values { observer.yield(ids) } }
+        notifyObservers(ids)
     }
 
     private func projectArtwork(_ song: inout MusicSong, policy: MusicMetadataPreferences, force: Bool) {
@@ -189,26 +209,32 @@ public final class MusicSongService: @unchecked Sendable {
         song.coverURL = selected.flatMap { MusicArtworkURL.normalized(MusicWireCodec.durableString($0.text("img"))) }
     }
 
-    public func reprojectArtwork(metadataPolicy: MusicMetadataPreferences) throws {
-        try dataDatabase.writeSync { db in
-            guard !closed else { throw MusicServiceError.closed }
-            let ids = try db.query("SELECT song_id FROM music_songs") { try $0.text(0) }
-            var updated: [String: MusicSong] = [:]
-            try SQLiteDatabase.transaction(db, commit: { try $0() }) { db in
-                for id in Set(ids).union(temporary.keys) {
-                    guard var song = try MusicSongStore.read(db, id: id) ?? temporary[id] else { throw MusicServiceError.notFound }
-                    projectArtwork(&song, policy: metadataPolicy, force: true)
-                    if temporary[id] == nil { try MusicSongStore.upsert(db, song: song) }
-                    else { updated[id] = song }
-                }
-            }
-            temporary.merge(updated) { _, new in new }
-            observers.withLock { values in for observer in values.values { observer.yield(Set(ids).union(updated.keys)) } }
-        }
+    public func reprojectArtwork(metadataPolicy: MusicMetadataPreferences) async throws {
+        try await dataDatabase.write { [self] db in try reprojectArtwork(db, metadataPolicy: metadataPolicy) }
     }
 
-    public func failedArtwork(songID: String, url: URL) throws -> URL? {
-        try dataDatabase.writeSync { db in
+    func reprojectArtworkSync(metadataPolicy: MusicMetadataPreferences) throws {
+        try dataDatabase.writeSync { db in try reprojectArtwork(db, metadataPolicy: metadataPolicy) }
+    }
+
+    private func reprojectArtwork(_ db: SQLiteConnection, metadataPolicy: MusicMetadataPreferences) throws {
+        guard !closed else { throw MusicServiceError.closed }
+        let ids = try db.query("SELECT song_id FROM music_songs") { try $0.text(0) }
+        var updated: [String: MusicSong] = [:]
+        try SQLiteDatabase.transaction(db, commit: { try $0() }) { db in
+            for id in Set(ids).union(temporary.keys) {
+                guard var song = try MusicSongStore.read(db, id: id) ?? temporary[id] else { throw MusicServiceError.notFound }
+                projectArtwork(&song, policy: metadataPolicy, force: true)
+                if temporary[id] == nil { try MusicSongStore.upsert(db, song: song) }
+                else { updated[id] = song }
+            }
+        }
+        temporary.merge(updated) { _, new in new }
+        notifyObservers(Set(ids).union(updated.keys))
+    }
+
+    public func failedArtwork(songID: String, url: URL) async throws -> URL? {
+        try await dataDatabase.write { [self] db in
             guard !closed else { throw MusicServiceError.closed }
             guard var song = try MusicSongStore.read(db, id: songID) ?? temporary[songID] else { throw MusicServiceError.notFound }
             guard song.coverURL == url else { return song.coverURL }
@@ -219,8 +245,8 @@ public final class MusicSongService: @unchecked Sendable {
         }
     }
 
-    public func succeededArtwork(songID: String, url: URL) throws {
-        try dataDatabase.writeSync { db in
+    public func succeededArtwork(songID: String, url: URL) async throws {
+        try await dataDatabase.write { [self] db in
             guard !closed else { throw MusicServiceError.closed }
             _ = failedImages[songID]?.remove(url)
             guard var song = try MusicSongStore.read(db, id: songID) ?? temporary[songID] else { throw MusicServiceError.notFound }
@@ -234,16 +260,26 @@ public final class MusicSongService: @unchecked Sendable {
     private func saveArtwork(_ db: SQLiteConnection, song: MusicSong) throws {
         if temporary[song.songID] != nil { temporary[song.songID] = song }
         else { try SQLiteDatabase.transaction(db, commit: { try $0() }) { try MusicSongStore.upsert($0, song: song) } }
-        observers.withLock { values in for observer in values.values { observer.yield([song.songID]) } }
+        notifyObservers([song.songID])
+    }
+
+    private func notifyObservers(_ ids: Set<String>) {
+        let active = observers.withLock { Array($0.items.values) }
+        for observer in active { observer.yield(ids) }
     }
 
     public func songChanges() -> AsyncStream<Set<String>> {
         let id = UUID()
         let stream = AsyncStream<Set<String>>.makeStream()
-        observers.withLock { $0[id] = stream.continuation }
         stream.continuation.onTermination = { [weak self] _ in
-            self?.observers.withLock { _ = $0.removeValue(forKey: id) }
+            self?.observers.withLock { _ = $0.items.removeValue(forKey: id) }
         }
+        let closed = observers.withLock { state in
+            guard !state.closed else { return true }
+            state.items[id] = stream.continuation
+            return false
+        }
+        if closed { stream.continuation.finish() }
         return stream.stream
     }
 
@@ -253,10 +289,13 @@ public final class MusicSongService: @unchecked Sendable {
             temporary.removeAll()
             tempSourceOwners.removeAll()
             failedImages.removeAll()
-            observers.withLock { values in
-                for observer in values.values { observer.finish() }
-                values.removeAll()
+            let active = observers.withLock { state -> [AsyncStream<Set<String>>.Continuation] in
+                state.closed = true
+                let list = Array(state.items.values)
+                state.items.removeAll()
+                return list
             }
+            for observer in active { observer.finish() }
         }
     }
 }

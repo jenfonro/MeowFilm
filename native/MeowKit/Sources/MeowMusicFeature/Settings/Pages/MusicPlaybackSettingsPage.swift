@@ -83,7 +83,7 @@ final class MusicQualitySettingsViewController: SettingsListViewController {
     }
     func save(_ change: MusicSettingsChange) {
         runPageTask { [self] in
-            _ = try preferences.updatePlaybackPreferences(change)
+            _ = try await preferences.updatePlaybackPreferences(change)
             try await queue.refresh()
         }
     }

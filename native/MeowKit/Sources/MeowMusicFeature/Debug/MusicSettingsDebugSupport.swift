@@ -66,7 +66,7 @@ extension MusicSettingsViewController: DebugPageInspectable, DebugPageActionable
                 guard let raw = val.stringValue, let plat = MusicPlatformID(rawValue: raw) else {
                     throw DebugAPIError.invalidArgument("Invalid music catalog platform")
                 }
-                selectHomeSource(plat)
+                try await applyHomeSource(plat)
                 return .object(["key": .string(key), "selected": .string(plat.rawValue)])
             case "lyricsEnabled", "showTranslation", "requestQuality":
                 var change = MusicSettingsChange(ifRevision: model.queue.preferences.revision)
@@ -78,7 +78,7 @@ extension MusicSettingsViewController: DebugPageInspectable, DebugPageActionable
                     if key == "lyricsEnabled" { change.lyricsEnabled = enabled }
                     else { change.showTranslation = enabled }
                 }
-                _ = try model.services.preferences.updatePlaybackPreferences(change)
+                _ = try await model.services.preferences.updatePlaybackPreferences(change)
                 try await model.queue.refresh()
                 model.metadata.reloadPreferences()
                 return .object(["key": .string(key), "saved": .bool(true)])

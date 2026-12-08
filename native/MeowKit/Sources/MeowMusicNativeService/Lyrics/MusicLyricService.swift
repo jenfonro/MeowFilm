@@ -24,7 +24,7 @@ public actor MusicLyricService {
     }
     public func lyrics(songID: String, sourceKey: String, occurrenceID: String = "") async throws -> MusicLyricsResult {
         guard !closed else { throw MusicServiceError.closed }
-        guard try preferences.playbackPreferences().lyricsEnabled else {
+        guard try preferences.playbackPreferencesSync().lyricsEnabled else {
             return .init(songID: songID, occurrenceID: occurrenceID, state: .disabled)
         }
         let authorization = MusicQueueAuthorization()
@@ -36,7 +36,7 @@ public actor MusicLyricService {
         let result: MusicLyricsResult
         if let task = pending[key] { result = try await task.value }
         else {
-            let song = try songs.readSong(songID)
+            let song = try songs.readSongSync(songID)
             guard let source = song.sources.first(where: { $0.sourceKey == sourceKey }) else { throw MusicServiceError.sourceRequired }
             let catalog = platformCatalog
             let scripts = scripts
