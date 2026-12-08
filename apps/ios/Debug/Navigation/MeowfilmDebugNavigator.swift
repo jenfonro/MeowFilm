@@ -150,6 +150,7 @@ extension MeowfilmDebugHost {
             "params": .object(params)
         ]))
 
+        await waitForNavigationTransitionIfNeeded()
         switch target {
         // --- Unsupported on iOS ---
         case "history", "history.film", "history.novel":
@@ -474,6 +475,7 @@ extension MeowfilmDebugHost {
     }
 
     func debugNavBack() async throws -> DebugJSONValue {
+        await waitForNavigationTransitionIfNeeded()
         let coordinator = try requireCoordinator()
         if coordinator.root.isSidebarVisible {
             coordinator.root.dismissSidebarImmediately()

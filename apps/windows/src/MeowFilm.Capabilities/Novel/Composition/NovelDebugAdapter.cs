@@ -141,6 +141,11 @@ internal sealed class NovelDebugAdapter(NovelCapability capability) : IDebugModu
                 Kind: "settings",
                 Error: string.IsNullOrWhiteSpace(capability.Notice) ? null : capability.Notice,
                 Tabs: DesktopDebugTabs.FromDefinitions([("sources", "书源管理"), ("rules", "替换净化")], capability.DebugSettings.CurrentDebugTab, "settings-section"),
+                Rows: capability.DebugSettings.CurrentDebugTab == "rules"
+                    ? capability.Library.Rules.Take(maxItems).Select((rule, index) => (object)new DebugRow(index,
+                        rule.Id, rule.Name.Length == 0 ? rule.Pattern : rule.Name, rule.Group, rule.Enabled, "rule", ["toggle"])).ToArray()
+                    : capability.Sources.Sources.Take(maxItems).Select((source, index) => (object)new DebugRow(index,
+                        source.InstallationId, source.Name, source.Group, source.Enabled, "source", ["toggle"])).ToArray(),
                 Settings: snap));
         }
 
@@ -329,6 +334,23 @@ internal sealed class NovelDebugAdapter(NovelCapability capability) : IDebugModu
 
             case "list.item.invoke":
             {
+                if (settingsOpen)
+                {
+                    if (capability.DebugSettings.CurrentDebugTab == "rules")
+                    {
+                        var rule = DebugLookup.ResolveItem(capability.Library.Rules, parameters, "Novel rule", (item, key) =>
+                            string.Equals(item.Id, key, StringComparison.OrdinalIgnoreCase) || string.Equals(item.Name, key, StringComparison.OrdinalIgnoreCase));
+                        bool nextEnabled = DebugParams.GetBool(parameters, "enabled") ?? !rule.Enabled;
+                        await capability.Library.SaveRulesAsync(capability.Library.Rules.Select(item => item.Id == rule.Id
+                            ? item with { Enabled = nextEnabled } : item).ToArray(), cancellationToken);
+                        return new { invoked = true, id = rule.Id, enabled = nextEnabled };
+                    }
+                    var source = DebugLookup.ResolveItem(capability.Sources.Sources, parameters, "Novel source", (item, key) =>
+                        string.Equals(item.InstallationId, key, StringComparison.OrdinalIgnoreCase) || string.Equals(item.Name, key, StringComparison.OrdinalIgnoreCase));
+                    bool sourceEnabled = DebugParams.GetBool(parameters, "enabled") ?? !source.Enabled;
+                    await capability.Sources.UpdateAsync(source, new { enabled = sourceEnabled }, cancellationToken);
+                    return new { invoked = true, id = source.InstallationId, enabled = sourceEnabled };
+                }
                 var id = DebugParams.GetString(parameters, "id");
                 var idxParam = DebugParams.GetInt(parameters, "index");
                 if (capability.Route == NovelCapability.BookRoute && capability.Session is { } s)
@@ -381,6 +403,30 @@ internal sealed class NovelDebugAdapter(NovelCapability capability) : IDebugModu
             case "setting.action":
             {
                 var cmd = (DebugParams.GetString(parameters, "command") ?? "").Trim().ToLowerInvariant();
+                if (cmd is "toggle" or "toggle_source")
+                {
+                    var source = DebugLookup.ResolveItem(capability.Sources.Sources, parameters, "Novel source", (item, key) =>
+                        string.Equals(item.InstallationId, key, StringComparison.OrdinalIgnoreCase) || string.Equals(item.Name, key, StringComparison.OrdinalIgnoreCase),
+                        idKeys: ["sourceId", "id"]);
+                    bool nextEnabled = DebugParams.GetBool(parameters, "enabled") ?? !source.Enabled;
+                    await capability.Sources.UpdateAsync(source, new { enabled = nextEnabled }, cancellationToken);
+                    return new { executed = true, domain = "novel", command = cmd, id = source.InstallationId, enabled = nextEnabled };
+                }
+                if (cmd is "source.set_enabled")
+                {
+                    bool enabled = DebugParams.GetBool(parameters, "enabled") ?? throw DebugApiException.InvalidArgument("Missing boolean 'enabled'.");
+                    if (parameters is not { ValueKind: JsonValueKind.Object } obj ||
+                        !obj.TryGetProperty("sourceIds", out var sourceIds) || sourceIds.ValueKind != JsonValueKind.Array || sourceIds.GetArrayLength() == 0)
+                        throw DebugApiException.InvalidArgument("Missing non-empty 'sourceIds' array.");
+                    var matched = sourceIds.EnumerateArray().Select(value =>
+                    {
+                        var id = value.ValueKind == JsonValueKind.String ? value.GetString()! : throw DebugApiException.InvalidArgument("'sourceIds' values must be strings.");
+                        return capability.Sources.Sources.FirstOrDefault(source => source.InstallationId == id)
+                            ?? throw DebugApiException.NotFound($"Novel source not found: '{id}'.");
+                    }).ToArray();
+                    await capability.Sources.UpdateBatchAsync(matched.Select(source => (source, (object)new { enabled })).ToArray(), cancellationToken);
+                    return new { executed = true, domain = "novel", command = cmd, count = matched.Length, enabled };
+                }
                 if (cmd is "refresh_sources" or "reload_sources")
                 {
                     await capability.Sources.RefreshAsync(cancellationToken);

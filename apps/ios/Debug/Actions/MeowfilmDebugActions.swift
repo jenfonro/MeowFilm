@@ -103,6 +103,10 @@ extension MeowfilmDebugHost {
             result = try await active.debugPerformAction(DebugActionRequest(action: action, params: params))
         }
 
+        await waitForNavigationTransitionIfNeeded()
+        if let modalVC = presentedModalChain().last, modalVC.isBeingPresented {
+            try await waitForTransitionIfNeeded(of: modalVC)
+        }
         if let dialogVC = activeDialogController(), dialogVC.isBeingPresented {
             try await waitForTransitionIfNeeded(of: dialogVC)
         }
@@ -209,6 +213,21 @@ extension MeowfilmDebugHost {
     private func dismissAndWait(_ controller: UIViewController) async throws {
         await dismissImmediate(controller)
         try await waitForTransitionIfNeeded(of: controller, expectDismissed: true)
+    }
+
+    func waitForNavigationTransitionIfNeeded() async {
+        while let transition = coordinator?.navigation.transitionCoordinator {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                MainActor.assumeIsolated {
+                    let box = TransitionWaitBox(continuation: continuation)
+                    box.lifecycleToken = PageViewController.addLifecycleObserver { _ in
+                        if self.coordinator?.navigation.transitionCoordinator == nil { box.finish() }
+                    }
+                    let queued = transition.animate(alongsideTransition: nil) { _ in box.finish() }
+                    if !queued || self.coordinator?.navigation.transitionCoordinator == nil { box.finish() }
+                }
+            }
+        }
     }
 
     func waitForTransitionIfNeeded(of controller: UIViewController, expectDismissed: Bool = false) async throws {

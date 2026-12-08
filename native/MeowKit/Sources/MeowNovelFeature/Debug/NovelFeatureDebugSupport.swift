@@ -375,6 +375,22 @@ extension NovelSourcesViewController: DebugManagementPageConfigurable {
                 try await feature.sourcesConfig.update(source, patch: ["enabled": .bool(!source.enabled)])
                 try await feature.refreshSources()
                 return .object(["enabled": .bool(!source.enabled)])
+            case "source.set_enabled":
+                guard let enabled = request.params["enabled"]?.boolValue else {
+                    throw DebugAPIError.invalidArgument("Missing boolean 'enabled'.")
+                }
+                guard let sourceIds = request.params["sourceIds"]?.arrayValue?.compactMap(\.stringValue), !sourceIds.isEmpty else {
+                    throw DebugAPIError.invalidArgument("Missing non-empty 'sourceIds' array.")
+                }
+                let matched = try sourceIds.map { id in
+                    guard let source = feature.sources.first(where: { $0.id == id }) else {
+                        throw DebugAPIError.notFound("Source not found: \(id)")
+                    }
+                    return source
+                }
+                try await feature.sourcesConfig.updateBatch(matched.map { ($0, ["enabled": .bool(enabled)]) })
+                try await feature.refreshSources()
+                return .object(["executed": .bool(true), "count": .int(matched.count), "enabled": .bool(enabled)])
             default: throw DebugAPIError.invalidArgument("Unknown source action")
             }
         }
