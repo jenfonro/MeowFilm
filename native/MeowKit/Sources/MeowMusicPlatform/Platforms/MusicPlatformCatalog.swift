@@ -12,7 +12,7 @@ public final class MusicPlatformCatalog: Sendable {
         .init(items: try MusicWireCodec.songs(value), total: count(value[music: "total"]) ?? value[music: "items"].musicArray.count,
               nextPage: count(value[music: "continuation"][music: "page"]),
               continuation: try MusicBrowseCursor(value[music: "continuation"]),
-              dailyStyle: value[music: "category"].stringValue.map { category in
+              dailyStyle: value[music: "category"].stringValue.flatMap { $0.isEmpty ? nil : $0 }.map { category in
                   .init(category: category, tags: value[music: "tags"].musicArray.map {
                       .init(id: $0[music: "id"].musicText, name: $0[music: "name"].musicText)
                   })
@@ -65,7 +65,7 @@ public final class MusicPlatformCatalog: Sendable {
         let operation = complete && collection.kind == .playlist ? "playlist.complete" : collection.kind.rawValue
         let value = try await call(collection.platform.rawValue, operation, params)
         return .init(collection: try Self.collection(value, platform: collection.platform, kind: collection.kind),
-            songs: try Self.page(value), notice: value[music: "notice"].stringValue, consumed: Self.count(value[music: "consumed"]))
+            songs: try Self.page(value), notice: value[music: "notice"].stringValue.flatMap { $0.isEmpty ? nil : $0 }, consumed: Self.count(value[music: "consumed"]))
     }
     public func playlistSummaries(platform: MusicPlatformID, ids: [String]) async throws -> [MusicPublicBrowseCollection] {
         try Self.collections(await call(platform.rawValue, "playlists", ["ids": .array(ids.map(RuntimeValue.string))])[music: "items"], platform: platform)
@@ -105,7 +105,7 @@ public final class MusicPlatformCatalog: Sendable {
     public func officialAudio(platform: MusicAccountPlatform, nativeID: String, quality: String) async throws -> MusicAudioDeliveryResult {
         let value = try await call(platform.rawValue, "audio", ["id": .string(nativeID), "quality": .string(quality)])
         guard let url = URL(string: try value[music: "url"].musicRequiredText()) else { throw MusicServiceError.upstreamInvalid }
-        let measured = value[music: "actualQuality"].stringValue
+        let measured = value[music: "actualQuality"].stringValue.flatMap { $0.isEmpty ? nil : $0 }
         return .init(url: url, expiresAt: MusicWireCodec.date(value[music: "expiresAt"]), fileCachePolicy: value[music: "full"].musicBool,
             delivery: measured.map { .init(quality: $0, evidence: .officialResponse, bitrate: value[music: "bitrate"].musicNumber,
                 sampleRate: value[music: "sampleRate"].musicNumber, duration: value[music: "duration"].musicNumber) },

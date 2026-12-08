@@ -68,7 +68,7 @@ public actor MusicOfficialAudioClient {
         let audio: MusicAudioDeliveryResult
         if let cached = try urlCache.value(for: key) {
             audio = .init(url: cached.url, expiresAt: cached.expiresAt, fileCachePolicy: cached.full == true,
-                delivery: cached.actualQuality.map { .init(quality: $0, evidence: .officialResponse,
+                delivery: cached.actualQuality.flatMap { $0.isEmpty ? nil : $0 }.map { .init(quality: $0, evidence: .officialResponse,
                     bitrate: cached.bitrate, sampleRate: cached.sampleRate, duration: cached.duration) }, duration: cached.duration)
         } else {
             let catalog = platformCatalog
@@ -95,7 +95,7 @@ public actor MusicOfficialAudioClient {
         let authorization = authorizations[platform] ?? MusicQueueAuthorization()
         authorizations[platform] = authorization
         return .init(url: value.url, expiresAt: value.expiresAt, fileCachePolicy: value.full == true,
-            delivery: value.actualQuality.map { .init(quality: $0, evidence: .officialResponse,
+            delivery: value.actualQuality.flatMap { $0.isEmpty ? nil : $0 }.map { .init(quality: $0, evidence: .officialResponse,
                 bitrate: value.bitrate, sampleRate: value.sampleRate, duration: value.duration) },
             playbackAuthorization: authorization, duration: value.duration)
     }
