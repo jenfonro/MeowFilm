@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { createRecognitionRules, providerFamily } from './rules.js';
 import { codeOf, fields, identity, isIdentifier, normalizeWorkKey, object,
   requireValue, text, workTargetId } from './identity.js';
-import { createSessionRecord, MAX_IDLE_SESSIONS, historyPosition } from './session-helpers.js';
+import { createSessionRecord, historyPosition } from './session-helpers.js';
 
 export function createSessionLifecycle({ runtime, metadata, candidates, browsing, selection, snapshot }) {
   const { data, library, rules, sourceRegistry, sessions, sessionsByKey, debug } = runtime;
@@ -15,15 +15,6 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
     return !hasEnabledSite && !hasManualShare;
   }
 
-  function scheduleIdleEviction(session) {
-    session.sse.detachedAt = Date.now();
-    const detachedList = [...sessions.values()].filter(s => !s.sse.attached && !s.playback.released && s !== session)
-      .sort((a, b) => a.sse.detachedAt - b.sse.detachedAt);
-    while (detachedList.length >= MAX_IDLE_SESSIONS) {
-      const oldest = detachedList.shift();
-      if (oldest) void destroySession(oldest);
-    }
-  }
 
   async function ingestEntryContext(session, entry, searchEntry, { isReentry = false } = {}) {
     if (entry.title && (!isReentry || !session.identity.fallbackTitle)) session.identity.fallbackTitle = text(entry.title);
@@ -580,7 +571,6 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
     // Detach media & active playback work, keeping the keyword session warm in memory until idle eviction!
     session.sse.attached = false;
     await stop(session);
-    scheduleIdleEviction(session);
     return { released: true, cachedInMemory: true };
   }
 

@@ -21,6 +21,8 @@ public final class NovelCategoryModel: ObservableObject {
     private var closed = false
     private var task: Task<Void, Never>?
     private var running: [UUID: Task<Void, Never>] = [:]
+    private var currentTarget: LoadTarget?
+    private struct LoadTarget: Equatable { let sourceID: String; let revision: Int; let sectionID: String; let url: String; let page: Int }
     private var sourceObservation: AnyCancellable?
 
     public init(
@@ -62,7 +64,6 @@ public final class NovelCategoryModel: ObservableObject {
     public func selectOption(_ id: String) -> Task<Void, Never>? {
         guard !closed, selectedOptionID != id,
               options.contains(where: { $0.id == id }) else { return nil }
-        retireRequest()
         selectedOptionID = id
         books = []
         page = 0
@@ -75,7 +76,6 @@ public final class NovelCategoryModel: ObservableObject {
     @discardableResult
     public func refresh() -> Task<Void, Never>? {
         guard !closed else { return nil }
-        retireRequest()
         return loadPage(targetPage: 1, replacing: true)
     }
 
@@ -87,15 +87,11 @@ public final class NovelCategoryModel: ObservableObject {
         return loadPage(targetPage: nextPage, replacing: page == 0)
     }
 
-    public func cancel() {
-        feature.web.suspend()
-        retireRequest()
-    }
-
     public func close() async {
         closed = true
         sourceObservation = nil
-        retireRequest()
+        task = nil
+        for task in running.values { task.cancel() }
         for task in Array(running.values) { await task.value }
     }
 
@@ -111,7 +107,10 @@ public final class NovelCategoryModel: ObservableObject {
             $0.id == source.id && $0.revision == source.revision && NovelDiscoverySession.canExplore($0)
         }
         if !stillValid {
-            retireRequest()
+            currentTarget = nil
+            task = nil
+            for task in running.values { task.cancel() }
+            isLoading = false
             hasMore = false
             error = NovelError.noSource.localizedDescription
         }
@@ -129,20 +128,18 @@ public final class NovelCategoryModel: ObservableObject {
         let taskID = UUID()
         let source = source
         let url = option.url
+        let target = LoadTarget(sourceID: source.id, revision: source.revision, sectionID: sectionID, url: url, page: targetPage)
+        if let task, currentTarget == target { return task }
         let loadTask = Task { [weak self] in
             guard let self else { return }
             defer {
                 self.running[taskID] = nil
-                if !Task.isCancelled {
-                    self.task = nil
-                    self.isLoading = false
-                }
+                if self.currentTarget == target { self.task = nil; self.currentTarget = nil; self.isLoading = false }
             }
             do {
-                try Task.checkCancellation()
                 let incoming = try await self.feature.sourcesClient.explore(source, url: url, page: targetPage)
-                try Task.checkCancellation()
-                guard !self.closed, !Task.isCancelled, self.acceptsSource() else { return }
+                guard !self.closed, self.currentTarget == target, self.acceptsSource(), self.source.id == target.sourceID, self.source.revision == target.revision,
+                      self.sectionID == target.sectionID, self.selectedOption?.url == target.url else { return }
                 var seen = Set<String>()
                 let uniqueIncoming = incoming.filter { seen.insert($0.installationId + "\n" + $0.bookUrl).inserted }
                 if replacing {
@@ -157,24 +154,16 @@ public final class NovelCategoryModel: ObservableObject {
                 self.page = targetPage
                 self.hasLoadedInitial = true
             } catch {
-                guard !self.closed, !Task.isCancelled else { return }
-                if !(error is CancellationError) && !Task.isCancelled {
+                guard !self.closed, self.currentTarget == target, self.acceptsSource() else { return }
+                if !(error is CancellationError) {
                     self.error = NovelDiscoverySession.errorText(error)
                 }
             }
         }
         task = loadTask
+        currentTarget = target
         running[taskID] = loadTask
         return loadTask
     }
 
-    private func retireRequest() {
-        task?.cancel()
-        task = nil
-        isLoading = false
-    }
-
-    deinit {
-        task?.cancel()
-    }
 }

@@ -1,4 +1,6 @@
 using System.ComponentModel;
+using System.Text.Json;
+using MeowFilm.Core;
 using MeowFilm.Desktop;
 using MeowFilm.Desktop.Artwork;
 using MeowFilm.Platform.Storage;
@@ -13,7 +15,6 @@ public sealed class AppCachePreferences(IStorageDatabase database) : IDesktopCac
     private AppSettingsState state;
     private SQLiteArtworkDiskStore? diskStore;
     private ArtworkService? globalArtwork;
-    private Action? clearDomainMemoryCaches;
 
     public int ImageCacheLimitMb { get; private set; }
     public long LimitBytes => ImageCacheLimitMb <= 0 ? 0L : ImageCacheLimitMb * 1024L * 1024L;
@@ -21,20 +22,12 @@ public sealed class AppCachePreferences(IStorageDatabase database) : IDesktopCac
     public bool HasLoadError { get; private set; }
     public event PropertyChangedEventHandler? PropertyChanged;
 
-    public void AttachStores(SQLiteArtworkDiskStore diskStore, ArtworkService globalArtwork, Action? clearDomainMemoryCaches = null)
+    public void AttachStores(SQLiteArtworkDiskStore diskStore, ArtworkService globalArtwork)
     {
         ArgumentNullException.ThrowIfNull(diskStore);
         ArgumentNullException.ThrowIfNull(globalArtwork);
         this.diskStore = diskStore;
         this.globalArtwork = globalArtwork;
-        if (clearDomainMemoryCaches is not null)
-            this.clearDomainMemoryCaches = clearDomainMemoryCaches;
-    }
-
-    public void RegisterDomainMemoryCacheClear(Action clear)
-    {
-        ArgumentNullException.ThrowIfNull(clear);
-        clearDomainMemoryCaches += clear;
     }
 
     private void SetState(AppSettingsState value)
@@ -122,7 +115,18 @@ public sealed class AppCachePreferences(IStorageDatabase database) : IDesktopCac
     {
         if (globalArtwork is not null)
             await globalArtwork.ClearDiskAsync(cancellationToken);
-        clearDomainMemoryCaches?.Invoke();
+    }
+
+    public async Task<int> ExportTransferImageCacheLimitMbAsync()
+    {
+        if (!CanEdit) await LoadAsync();
+        return ImageCacheLimitMb;
+    }
+    public async Task ImportTransferJsonAsync(JsonElement block)
+    {
+        if (!SettingsTransferJson.TryGetInt32(block, "imageCacheLimitMb", out var value) || value is < 0 or > 1048576) return;
+        if (!CanEdit) await LoadAsync();
+        await SaveImageCacheLimitAsync(value);
     }
 
     public async ValueTask DisposeAsync()

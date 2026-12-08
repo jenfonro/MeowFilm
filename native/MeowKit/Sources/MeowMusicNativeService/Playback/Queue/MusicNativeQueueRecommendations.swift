@@ -106,21 +106,21 @@ extension MusicQueueService {
         guard item.pending == nil else { return }
         try musicRequire(queueRecommendationsAreCurrent(item, try read()), .targetChanged)
         guard let seed = MusicNativeSimilarData.nativeID(item.seed) else { throw MusicServiceError.sourceUnavailable }
-        let requestID = UUID(), token = item.id
-        item.pendingID = requestID; item.pendingTail = append ? String(item.offset) : nil
+        let offset = item.offset, token = item.id
+        item.pendingOffset = offset; item.pendingTail = append ? String(item.offset) : nil
         item.status = .loading; item.error = nil; item.errorID = nil
         item.pending = Task {
-            await loadQueueRecommendations(item, requestID: requestID, token: token,
+            await loadQueueRecommendations(item, offset: offset, token: token,
                 request: .songRecommendations(seedID: seed, offset: item.offset))
         }
         emitSimilar()
     }
 
-    func loadQueueRecommendations(_ item: MusicNativeQueueRecommendations, requestID: UUID, token: UUID,
+    func loadQueueRecommendations(_ item: MusicNativeQueueRecommendations, offset: Int, token: UUID,
                                   request: MusicNativeSimilarModeRequest) async {
         defer {
-            if item.pendingID == requestID {
-                item.pending = nil; item.pendingID = nil; item.pendingTail = nil
+            if item.pendingOffset == offset {
+                item.pending = nil; item.pendingOffset = nil; item.pendingTail = nil
                 if item.status == .loading { item.status = .ready }
                 if similarMode.queue === item {
                     emitSimilar()
@@ -133,24 +133,24 @@ extension MusicQueueService {
             let lease: MusicAccountQueueLease
             if let existing = item.lease { lease = existing }
             else {
-                lease = try await similarWork(requestID) { try await owner.beginAccountQueue(platform: .netease) }
+                lease = try await similarWork(item.id) { try await owner.beginAccountQueue(platform: .netease) }
                 guard similarMode.queue === item, item.id == token, !Task.isCancelled else {
                     releaseSimilarLease(lease); return
                 }
                 item.lease = lease; watchSimilarLease(lease)
             }
-            let response = try await similarWork(requestID) {
+            let response = try await similarWork(item.id) {
                 try await owner.checkAccountQueue(lease)
                 return try await owner.similarModeBatch(lease, request: request)
             }
             try await owner.checkAccountQueue(lease)
             try check(); try lease.authorization.check()
-            guard similarMode.queue === item, item.id == token, item.pendingID == requestID else { return }
+            guard similarMode.queue === item, item.id == token, item.pendingOffset == offset else { return }
             guard queueRecommendationsAreCurrent(item, try read()) else { return }
             let songs = try adoptSongs(MusicNativeSimilarData.songs(response), authoritative: true)
             let recommendations = try MusicNativeSimilarData.recommendations(response.items)
             try check(); try lease.authorization.check()
-            guard similarMode.queue === item, item.id == token, item.pendingID == requestID,
+            guard similarMode.queue === item, item.id == token, item.pendingOffset == offset,
                   queueRecommendationsAreCurrent(item, try read()) else { return }
             let current = try read()
             let existingByID = try current.projectSongs(current.queue.entries.map(\.songID))
@@ -159,8 +159,8 @@ extension MusicQueueService {
                 return song
             }
             let unique = MusicNativeSimilarData.unique(songs, excluding: existing)
-            guard let offset = response.offset, response.hasMore != nil else { throw MusicServiceError.invalidResponse }
-            item.offset = offset; item.candidateID = UUID()
+            guard let nextOffset = response.offset, response.hasMore != nil else { throw MusicServiceError.invalidResponse }
+            item.offset = nextOffset; item.candidateID = UUID()
             item.songs = unique; item.recommendations = recommendations
             item.exhausted = response.hasMore == false || item.songs.isEmpty
             item.status = item.songs.isEmpty ? .empty : .ready
@@ -169,7 +169,7 @@ extension MusicQueueService {
                 _ = try appendQueueRecommendations(item)
             }
         } catch {
-            guard similarMode.queue === item, item.id == token, item.pendingID == requestID else { return }
+            guard similarMode.queue === item, item.id == token, item.pendingOffset == offset else { return }
             if closed || item.lease?.authorization.isActive == false {
                 discardQueueRecommendations(); return
             }
@@ -177,7 +177,7 @@ extension MusicQueueService {
             item.songs = []; item.recommendations = [:]
             item.status = failure == .cancelled ? .ready : .error
             item.error = failure == .cancelled ? nil : failure
-            item.errorID = failure == .cancelled ? nil : requestID
+            item.errorID = failure == .cancelled ? nil : UUID()
         }
     }
 

@@ -101,7 +101,6 @@ export async function startWindowsAppRuntime({
     expectedSessionId: launch.session,
     storageDriver: createDesktopStorageDriver,
     storageInitialize: false,
-    configurationOwner: 'native',
     timeout: connectTimeout,
     signal,
     installProcessHooks: installWindowsExceptionMonitor,

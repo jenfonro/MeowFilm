@@ -131,7 +131,7 @@ class PortableSourceSession {
     requireValue(operation === 'source.capability' && Array.isArray(payload));
     const [name, scope, keys, ...values] = payload;
     requireValue(typeof name === 'string' && Array.isArray(keys) && keys.length === values.length);
-    requireValue(this.live || this.cleaning && name === 'virtual.unregister', 'STALE_SESSION');
+    requireValue(this.live, 'STALE_SESSION');
     requireValue(scope?.installationId === this.installationId &&
       scope?.generation === this.generation && scope?.siteId === 'source',
     'PERMISSION_DENIED');
@@ -149,7 +149,7 @@ class PortableSourceSession {
       const result = await this.capabilitiesClient.call(name, input, {
         signal: controller.signal, scope: enrichedScope,
       });
-      if (name === 'reader.values.read') return stringifyJSONValue(result, -3);
+      if (name === 'reader.values.read') return stringifyJSONValue(result);
       return name === 'storage.get' ? stringifyJSONValue(result) : result;
     }).finally(() => {
       signal.removeEventListener('abort', abort);
@@ -211,7 +211,6 @@ class PortableSourceSession {
       if (!this.engine) return;
       const closeScope = ++this.nextScope;
       let closeError, rejectedAfterExit = false;
-      this.cleaning = true;
       if (!this.engine.closing) {
         try {
           await this.engine.call('close', [], {
@@ -222,7 +221,6 @@ class PortableSourceSession {
           rejectedAfterExit = this.nativeExit !== undefined;
         }
       }
-      this.cleaning = false;
       this.engine.stop(reason.code).catch(() => {});
       const exit = await this.engine.exited;
       await this.drainAdapters(Math.max(0, deadline - Date.now()));

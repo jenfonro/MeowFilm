@@ -1,7 +1,7 @@
 import Foundation
 
 /// Scope-owned, memory-only cache. Identity and validation belong to its caller.
-/// Each consumer can cancel independently; the last cancellation stops the read.
+/// Each consumer can cancel independently; an admitted read completes and populates the cache.
 public actor AsyncValueCache<Key: Hashable & Sendable, Value: Sendable> {
     public enum Access: Sendable, Equatable { case hit, miss, coalesced }
     public struct Stats: Sendable, Equatable {
@@ -87,11 +87,7 @@ public actor AsyncValueCache<Key: Hashable & Sendable, Value: Sendable> {
     }
     private func cancel(key: Key, waiter: UUID) {
         guard var flight = flights[key], let continuation = flight.waiters.removeValue(forKey: waiter) else { return }
-        if flight.waiters.isEmpty {
-            flights.removeValue(forKey: key)
-            flight.task.cancel()
-        }
-        else { flights[key] = flight }
+        flights[key] = flight
         continuation.resume(throwing: CancellationError())
     }
     private func finish(key: Key, id: UUID, result: Result<Value, Error>, lifetime: TimeInterval) {

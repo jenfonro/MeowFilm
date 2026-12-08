@@ -266,15 +266,6 @@ public struct MusicAccountCollectionPage: Sendable {
     public init(items: [MusicAccountCollection], cursor: String?) { self.items = items; self.cursor = cursor }
 }
 
-public struct MusicAccountFilePayload: Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
-    private let bytes: Data
-    public init(fileData: Data) throws { bytes = fileData }
-    public func dataForFile() -> Data { bytes }
-    public var description: String { "MusicAccountFilePayload(<redacted>)" }
-    public var debugDescription: String { description }
-    public var customMirror: Mirror { Mirror(self, children: ["value": "<redacted>"]) }
-}
-
 public enum MusicAccountTransferError: Error, LocalizedError, Sendable, Equatable {
     case invalidFile, noAccounts, fileOperation
     public var errorDescription: String? {
@@ -845,7 +836,7 @@ public struct MusicSourceExclusion: Sendable, Equatable, Identifiable {
         self.provider = provider; self.platform = platform; self.scope = scope
     }
     public static func providerID(_ id: String, platform: String) -> String {
-        id.hasPrefix("official:") ? "official:" + platform : id
+        (id == "official" || id.hasPrefix("official:")) ? "official:" + platform : id
     }
 }
 

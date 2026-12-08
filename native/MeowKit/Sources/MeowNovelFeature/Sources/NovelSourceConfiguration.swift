@@ -1,4 +1,5 @@
 import Foundation
+import MeowJSON
 import CryptoKit
 import MeowStorage
 import MeowRuntime
@@ -89,7 +90,7 @@ public actor NovelSourceConfiguration {
     public func save(_ source: NovelSource, definition: String) async throws -> NovelSource {
         let item = try Self.parse(definition, old: source, order: source.order)
         try await mutate(source, item: item, definition: true)
-        return try Self.hints(Self.source(item), definition: item.definition)
+        return try Self.hints(Self.source(item), value: RuntimeJSON.decode(Data(item.definition.utf8)))
     }
     public func update(_ source: NovelSource, patch: RuntimeObject) async throws {
         var next = source
@@ -136,7 +137,7 @@ public actor NovelSourceConfiguration {
         let entries = try Self.entries(input)
         for (index, entry) in entries.enumerated() {
             do {
-                let item = try Self.parse(entry, old: nil, order: Double(existing.count + index), fileName: fileName, origin: url)
+                let item = try Self.parseValue(entry, old: nil, order: Double(existing.count + index), fileName: fileName, origin: url)
                 items.append(.init(index: index, name: item.name, sourceUrl: item.sourceUrl, group: item.group,
                     protocol: item.protocolName, exists: existing.contains { $0.sourceUrl == item.sourceUrl }, definition: item.definition))
             } catch { failures.append(.init(index: index, name: fileName ?? "", code: error.localizedDescription)) }
@@ -144,16 +145,49 @@ public actor NovelSourceConfiguration {
         return .init(items: items, failures: failures)
     }
     public func importSources(text: String? = nil, url: String? = nil, fileName: String? = nil) async throws -> NovelImportReceipt {
-        let preview = try await previewImport(text: text, url: url, fileName: fileName)
-        var imported: [NovelSource] = []
-        for entry in preview.items {
-            let current = try await list()
-            let existing = current.first { $0.sourceUrl == entry.sourceUrl }
-            let item = try Self.parse(entry.definition, old: existing, order: Double(current.count), fileName: fileName, origin: url)
-            try await mutate(existing, item: item, definition: true)
-            imported.append(try Self.hints(Self.source(item), definition: item.definition))
+        let rawInput = try await input(text: text, url: url)
+        return try await importDefinitions(Self.entries(rawInput), fileName: fileName, origin: url)
+    }
+    public func importPreviewItems(_ items: [NovelSourceImportItem]) async throws -> NovelImportReceipt {
+        try await importDefinitions(try items.map { try Self.decodeDefinition($0.definition) }, fileName: nil, origin: nil)
+    }
+    private func importDefinitions(_ entries: [RuntimeValue], fileName: String?, origin: String?) async throws -> NovelImportReceipt {
+        let (existing, expectedRevision) = try await database.snapshot { db in
+            (try NovelSourceRepository.list(db), try db.ownerRevision(NovelSourceRepository.owner))
         }
-        return .init(sources: imported, failures: preview.failures)
+        let byURL = Dictionary(uniqueKeysWithValues: existing.map { ($0.sourceUrl, $0) })
+        var batchByURL: [String: (item: ExportedNovelSourceItem, value: RuntimeValue)] = [:]
+        var order: [String] = []
+        var failures: [NovelImportFailure] = []
+        for (index, input) in entries.enumerated() {
+            do {
+                let value = Self.normalizeDefinition(input)
+                let rawURL = value["bookSourceUrl"].string?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let old = rawURL.flatMap { batchByURL[$0].map { Self.source($0.item) } ?? byURL[$0] }
+                var parsed = try Self.parseValue(value, old: old, order: Double(existing.count + index), fileName: fileName, origin: origin)
+                let previous = batchByURL[parsed.sourceUrl]?.item
+                if let previous {
+                    parsed = .init(installationId: previous.installationId, revision: previous.revision,
+                        name: parsed.name, sourceUrl: parsed.sourceUrl, group: parsed.group, order: parsed.order,
+                        enabled: parsed.enabled, enabledExplore: parsed.enabledExplore,
+                        protocolName: parsed.protocolName, definition: parsed.definition)
+                } else { order.append(parsed.sourceUrl) }
+                batchByURL[parsed.sourceUrl] = (parsed, value)
+            } catch { failures.append(.init(index: index, name: fileName ?? "", code: error.localizedDescription)) }
+        }
+        let saves = order.compactMap { batchByURL[$0] }
+        let imported = try saves.map { try Self.hints(Self.source($0.item), value: $0.value) }
+        if !saves.isEmpty {
+            try await database.transaction { db in
+                try db.commitOwnerRevision(NovelSourceRepository.owner, expectedRevision: expectedRevision)
+                for (item, value) in saves {
+                    if let old = byURL[item.sourceUrl] { try NovelSourceRepository.require(old, db) }
+                    try NovelSourceRepository.save(item, definition: true, db, parsedDefinition: value)
+                }
+            }
+            await notifySettingsChanged(.novelSources(sections: ["sources"], sources: saves.map(\.item.installationId)))
+        }
+        return .init(sources: imported, failures: failures)
     }
     private func input(text: String?, url: String?) async throws -> String {
         if let text { return text }
@@ -166,23 +200,33 @@ public actor NovelSourceConfiguration {
         guard let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode), let text = String(data: data, encoding: .utf8) else { throw NovelError.invalidResponse }
         return text
     }
-    private static func entries(_ text: String) throws -> [String] {
+    private static func entries(_ text: String) throws -> [RuntimeValue] {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FEFF}")))
-        if text.hasPrefix("<") { return [text] }
+        if text.hasPrefix("<") { return [.object(["html": .string(text)])] }
         guard var value = try? RuntimeJSON.decode(Data(text.utf8)) else {
-            return text.components(separatedBy: .newlines).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+            return try text.components(separatedBy: .newlines).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.map(decodeDefinition)
         }
         for key in ["sources", "bookSources", "data"] { if case .array = value[key] { value = value[key]; break } }
-        let values = value.array ?? [value]
-        return try values.map { String(decoding: try RuntimeJSON.encode($0), as: UTF8.self) }
+        return value.array ?? [value]
+    }
+    private static func decodeDefinition(_ text: String) throws -> RuntimeValue {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("<") { return .object(["html": .string(trimmed)]) }
+        return try RuntimeJSON.decode(Data(trimmed.utf8))
     }
     private static func parse(_ text: String, old: NovelSource?, order: Double, fileName: String? = nil, origin: String? = nil) throws -> ExportedNovelSourceItem {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        var value: RuntimeValue
-        if trimmed.hasPrefix("<") { value = .object(["html": .string(trimmed)]) }
-        else { value = try RuntimeJSON.decode(Data(trimmed.utf8)) }
+        try parseValue(decodeDefinition(text), old: old, order: order, fileName: fileName, origin: origin)
+    }
+    private static func normalizeDefinition(_ input: RuntimeValue) -> RuntimeValue {
+        var value = input
         if let values = value.array, values.count == 1 { value = values[0] }
-        if let html = value.string, html.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("<") { value = .object(["html": .string(html)]) }
+        if let html = value.string, html.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("<") {
+            value = .object(["html": .string(html)])
+        }
+        return value
+    }
+    private static func parseValue(_ input: RuntimeValue, old: NovelSource?, order: Double, fileName: String? = nil, origin: String? = nil) throws -> ExportedNovelSourceItem {
+        let value = normalizeDefinition(input)
         guard case .object = value else { throw NovelError.invalidInput("书源定义无效") }
         let html = value["html"].string
         let remote = html?.split(whereSeparator: \.isWhitespace).map(String.init) ?? []
@@ -192,7 +236,7 @@ public actor NovelSourceConfiguration {
         else if !remote.isEmpty, remote.allSatisfy({ URL(string: $0).map { ["http", "https"].contains($0.scheme ?? "") } == true }),
                 value["bookSourceName"].string?.isEmpty == false, value["bookSourceUrl"].string?.isEmpty == false { family = "qysg" }
         else { throw NovelError.invalidInput("UNSUPPORTED_PROTOCOL") }
-        let digest = SHA256.hash(data: Data(trimmed.utf8)).map { String(format: "%02x", $0) }.joined()
+        let digest = SHA256.hash(data: try RuntimeJSON.encode(value)).map { String(format: "%02x", $0) }.joined()
         let sourceURL = (value["bookSourceUrl"].string ?? old?.sourceUrl ?? (family == "qysg" ? origin ?? "qysg:\(fileName ?? digest)" : "")).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !sourceURL.isEmpty else { throw NovelError.invalidInput("请填写源 URL") }
         let name = (value["bookSourceName"].string ?? old?.name ?? fileName ?? sourceURL).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -224,7 +268,9 @@ public actor NovelSourceConfiguration {
             order: source.order, enabled: source.enabled, enabledExplore: source.enabledExplore, protocolName: source.protocol, definition: definition)
     }
     private static func hints(_ source: NovelSource, definition: String) throws -> NovelSource {
-        let value = try RuntimeJSON.decode(Data(definition.utf8))
+        try hints(source, value: RuntimeJSON.decode(Data(definition.utf8)))
+    }
+    private static func hints(_ source: NovelSource, value: RuntimeValue) throws -> NovelSource {
         func has(_ key: String) -> Bool { value[key] != .null && value[key] != .string("") && value[key] != .object([:]) }
         var source = source
         source.actions = ["image", "loginStatus"]
@@ -234,9 +280,69 @@ public actor NovelSourceConfiguration {
             if has("exploreUrl") { source.actions += ["exploreKinds", "explore"] }
             for (key, action) in [("ruleBookInfo", "bookInfo"), ("ruleToc", "toc"), ("ruleContent", "content")] { if has(key) { source.actions.append(action) } }
             if has("loginUrl") || has("loginUi") { source.actions.append("login") }
-            if value["ruleContent"]["payAction"] != .null { source.actions.append("payAction") }
+            if case .string(let action) = value["ruleContent"]["payAction"], !action.isEmpty { source.actions.append("payAction") }
         }
         source.hasExplore = source.protocol == "qysg" || has("exploreUrl")
         return source
+    }
+}
+
+extension NovelSourceConfiguration {
+    public func exportTransferFields() async throws -> [[String: Any]] {
+        let sources = try await exportAllDefinitions()
+        let novelSourcesJSON: [[String: Any]] = try sources.map { source in
+            [
+                "installationId": source.installationId,
+                "name": source.name,
+                "sourceUrl": source.sourceUrl,
+                "group": source.group,
+                "order": source.order,
+                "enabled": source.enabled,
+                "enabledExplore": source.enabledExplore,
+                "protocol": source.protocolName,
+                "definition": try JSONObject.decodeValue(Data(source.definition.utf8)),
+            ]
+        }
+        return novelSourcesJSON
+    }
+    public func importTransferFields(_ sourcesArr: [Any]) async throws {
+            var items: [ExportedNovelSourceItem] = []
+            for (idx, raw) in sourcesArr.enumerated() {
+                guard let obj = JSONObject.dict(raw), let defVal = obj["definition"] else { continue }
+                let defText: String
+                guard defVal is JSONObject.Fields else { continue }
+                defText = String(decoding: try JSONObject.encode(defVal), as: UTF8.self)
+                guard !defText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+                let id = JSONObject.str(obj["installationId"]) ?? ""
+                let name = JSONObject.str(obj["name"]) ?? ""
+                let url = JSONObject.str(obj["sourceUrl"]) ?? ""
+                let grp = JSONObject.str(obj["group"]) ?? ""
+                let ord: Double
+                if let rawOrder = obj["order"] {
+                    guard let number = rawOrder as? JSONNumber,
+                          let order = Double(number.literal), order.isFinite else {
+                        throw NovelError.invalidInput("书源排序无效")
+                    }
+                    ord = order
+                } else {
+                    ord = Double(idx)
+                }
+                let en = JSONObject.bool(obj["enabled"]) ?? true
+                let exp = JSONObject.bool(obj["enabledExplore"]) ?? true
+                let proto = JSONObject.str(obj["protocol"]) ?? ""
+                items.append(ExportedNovelSourceItem(
+                    installationId: id,
+                    revision: 1,
+                    name: name,
+                    sourceUrl: url,
+                    group: grp,
+                    order: ord,
+                    enabled: en,
+                    enabledExplore: exp,
+                    protocolName: proto,
+                    definition: defText
+                ))
+            }
+            try await replaceAllDefinitions(items)
     }
 }

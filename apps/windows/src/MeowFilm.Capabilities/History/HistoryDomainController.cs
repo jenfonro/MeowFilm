@@ -242,8 +242,6 @@ internal sealed class HistoryDomainController : ICatalogBrowseController
         HistoryDataSection.PresentItems(historyCards, more: false);
     }
 
-    public void OnSectionAdmitted(CatalogHomeSection section) => section.MarkAdmitted();
-
     public Task OpenSectionAsync(CatalogHomeSection section)
     {
         OpenDataSection(section.Key);

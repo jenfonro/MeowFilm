@@ -2,11 +2,11 @@
 
 ## 所有权与装配
 
-`packages/film-playback` 是同机影视业务 owner，通过显式窄端口借用 Cat、source、pan、TMDB 和豆瓣能力，持有会话、数据缓存、规则执行、历史、人工匹配、屏蔽和点映选择。收藏由原生 owner 保存。模块 `film` 版本 `0.1.0`，逻辑前缀 `film.`；传输遵循 [runtime.http.v1](runtime-bridge.md)，无需 HTTP 会话凭据。
+`packages/film-playback` 是同机影视业务 owner，通过显式窄端口借用 Cat、pan、TMDB 和豆瓣能力，持有会话、数据缓存、规则执行、历史、人工匹配、屏蔽和点映选择。收藏由原生 owner 保存。模块 `film` 版本 `0.1.0`，逻辑前缀 `film.`；传输遵循 [runtime.http.v1](runtime-bridge.md)，无需 HTTP 会话凭据。
 
-`configurationOwner:'native'` 的 App 由原生唯一写入共享 SQLite 规则和偏好，Node 直读同库；`settings.set` 及规则保存／恢复／清除返回 `PERMISSION_DENIED`。`configurationOwner:'runtime'` 的独立装配由 Node 写所属 typed 关系。两种模式都由 Node 保存历史、人工匹配、屏蔽及点映记录。并发使用领域 owner revision／CAS，存储损坏明确失败，见[存储契约](../common/settings-storage.md)。
+App 由原生唯一写入共享 SQLite 规则和偏好，Node 直读同库，并由 Node 保存历史、人工匹配、屏蔽及点映记录。并发使用领域 owner revision／CAS，存储损坏明确失败，见[存储契约](../common/settings-storage.md)。
 
-`settingsChanged` 按 `film.rules`、`film.preferences`、`film.video-sources`、`cat.sources` 重读相关配置。Cat 先完成配置发布再通知 film；运行器按真实来源／账号身份变化失效 data、会话、搜索和清洗路由。仅标签变化不撤销健康媒体。当前装配仍保留 source provider 端口及相应来源状态订阅。
+`settingsChanged` 按 `film.rules`、`film.preferences`、`film.video-sources`、`cat.sources` 重读相关配置。Cat 先完成配置发布再通知 film；运行器按真实来源／账号身份变化失效 data、会话、搜索和清洗路由。仅标签变化不撤销健康媒体。
 
 智能选源、季度、画质与失败边界的唯一规范见[共同播放契约](../common/film/playback.md)，搜索聚合见[共同搜索契约](../common/film/search.md)。本文件定义运行器协议与现行实现事实。
 
@@ -18,34 +18,21 @@
 | --- | --- |
 | `session.open` | `{entrySurface?,entry,searchReference?,restoreOnly?}` → 初始展示 snapshot |
 | `session.command` | `{sessionId,action,...}` → snapshot；动作包括 `browse.source/line/season/refresh`、`select.item`、`episodes.more`、`search.more`、`stop`、`preview`、`shortvideo` |
-| `search.update` | `{sessionId,query}` → 重置当前播放会话关键词、结果、候选及搜索游标后的 snapshot |
 | `session.snapshot` | `{sessionId}` → 当前 snapshot |
 | `session.release` | `{sessionId,keepMedia?}` → `{released:true}` 或 `{retained:true}` |
 | `play.resolve` | `{sessionId,mode:'smart'\|'direct',action?,itemId?,direct?,sourceKey?,detailId?,lineId?,playFlag?,playId?,season?,episode?,failedCandidateId?,pan?,quality?,paused?}` → `{sessionId,occurrenceId,candidateId,mode,play,sourceInfo,resumePosition,snapshot}` |
 | `play.progress` | `{sessionId,occurrenceId,position,duration,paused}` → snapshot |
 | `play.block` | `{sessionId,occurrenceId,wholeItem?}` → `{blocked:true,snapshot}` |
 | `play.chapters` | `{sessionId,occurrenceId,chapters:[{title,start,end}]}` → `{segments:[{kind:'intro'\|'outro',start,end}]}` |
-| `settings.get`／`settings.set` | 读取／保存完整偏好；native 模式拒绝 set |
 | `library.get` | 历史分页及人工匹配、屏蔽、偏好和点映资料 |
 | `library.remove` | `{kind:'history'\|'blocks',id?,block?}` → 删除准确记录；省略或 null 清空对应集合 |
 | `manual.update` | `{action:'save',item}` 或 `{action:'remove',id}` |
-| `rules.get` | `{}` → `{rules,revision}` |
-| `rules.set` | `{rules}` → 保存快照 |
-| `rules.group.set` | `{group,rules}` → 合并并保存所选组 |
-| `rules.group.defaults` | `{group}` → 默认行，不写入 |
 | `rules.group.preview` | `{group,rules,request}` → 草稿预览，不写入 |
-| `rules.restore` | `{section:'episode'\|'season'\|'movie'\|'search',rules?}` → 恢复并保存 |
 | `rules.preview` | `{request,rules?}` → 预览 |
-| `rules.normalize` | `{kind:'match'\|'clean',pattern,replace?}` → 规范新规则 |
-| `rules.clear` | `{}` → 清除已保存规则并返回默认快照 |
 | `search.open` | `{query}` → 搜索 snapshot，内部读取当前视频源 |
 | `search.snapshot` | `{sessionId}` → 搜索 snapshot |
 | `search.command` | `{sessionId,action:'more'\|'stop'\|'resume'}` → 受理后的 snapshot |
 | `search.release` | `{sessionId}` → 释放搜索消费者 |
-| `data.catalog` | `{source,action:'home'\|'category',payload?,refresh?}` → 带轻量 entry 的目录 |
-| `data.search` | `{source,query,page?,refresh?}` → 完整单页、页码与 hasMore |
-| `data.detail` | `{source,detailId,refresh?}` → 真实详情、线路与文件 |
-| `data.metadata` | `{provider,path,query?,imageSize?,refresh?}` → provider 数据和 entry；失败不以旧值冒充成功 |
 | `data.metadata.entry` | 同上 → `{value,...}`、请求身份、成功时间、完整度和 cache 状态，刷新失败可带同身份旧成功值 |
 | `data.invalidate` | `{domain}` → 失效指定来源、账号或元数据域并排空 |
 
@@ -122,7 +109,7 @@ snapshot 不含 URL、请求头、Cookie、分享密码、playId 或 DRM key。`
 
 普通停页撤销旧 UI 发布与后续调度，`canSchedule` 仅阻止下一步上游调用，不中断已接纳的有限 producer；SSE 与媒体长连接立即关闭。账号／来源撤权和模块 close 中断对应资源并等待物理排空。`session.release({keepMedia:true})` 可为真实 PiP／系统 owner 保留业务会话，原生资源仍由原生 owner 管理。
 
-当前 streamCleaner 对 `header` 再 `headers` 按大小写无关名称归一化，**同名键值不同仍返回 `MEDIA_INVALID_HEADERS`**，包括同一对象内的大小写重复键。这与[共同请求头策略](../common/film/playback.md#单往返起播与本地流生命周期)及原生直连的按序覆盖存在实现差异。
+当前 streamCleaner 对 `header` 再 `headers` 按大小写无关名称归一化，**后者按大小写无关名称覆盖前者**，包括同一对象内的大小写重复键。这与[共同请求头策略](../common/film/playback.md#单往返起播与本地流生命周期)及原生直连的按序覆盖存在实现差异。
 
 普通直链直接交原生；HLS 重写与受支持 ClearKey CENC 才创建 localhost 路由。本地流处理 GET／HEAD、Range、子清单、分片／密钥映射和背压。progressive CENC MP4 先完整读入内存并解密，随后支持本地 Range；分片 CENC 按 init／媒体分片规整，不转码。
 

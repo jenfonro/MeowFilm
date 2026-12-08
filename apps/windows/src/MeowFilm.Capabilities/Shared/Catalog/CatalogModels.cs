@@ -161,7 +161,6 @@ public class CatalogHomeSection : INotifyPropertyChanged
     }
 
     internal CatalogSectionState State => state;
-    internal bool Admitted { get; private set; }
     public double HorizontalOffset { get; set; }
 
     public string Key { get; }
@@ -185,13 +184,6 @@ public class CatalogHomeSection : INotifyPropertyChanged
     };
 
     public event PropertyChangedEventHandler? PropertyChanged;
-
-    internal bool MarkAdmitted()
-    {
-        if (Admitted) return false;
-        Admitted = true;
-        return true;
-    }
 
     internal void Begin()
     {
@@ -419,7 +411,6 @@ public interface ICatalogBrowseController : INotifyPropertyChanged
     string DataRetryAutomationName { get; }
     string DataMoreAutomationName { get; }
 
-    void OnSectionAdmitted(CatalogHomeSection section);
     Task OpenSectionAsync(CatalogHomeSection section);
     Task RefreshSectionAsync(CatalogHomeSection section);
     Task InvokeSectionActionAsync(CatalogHomeSection section, FrameworkElement owner) => Task.CompletedTask;

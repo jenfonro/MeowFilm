@@ -72,7 +72,7 @@ export class NativeJsonProgram {
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw fault('INVALID_ARGUMENT');
     let input;
     // Text programs retain their heap/stack budgets, not HTTP's depth limit.
-    try { input = stringifyJSONValue(value, -Infinity); } catch { throw fault('INVALID_ARGUMENT'); }
+    try { input = stringifyJSONValue(value); } catch { throw fault('INVALID_ARGUMENT'); }
     if (typeof input !== 'string') throw fault('INVALID_ARGUMENT');
     if (this.#closed) throw fault('STALE_SESSION');
     if (signal?.aborted) throw fault('CANCELLED');

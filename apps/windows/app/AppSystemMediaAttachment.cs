@@ -90,9 +90,9 @@ internal sealed class AppSystemMediaAttachment : IAsyncDisposable
             native.StateChanged += OnNativeStateChanged;
         }
 
-        public SystemPlaybackState State => new((native.HasMedia || native.ContinuationPending) ? "music" : null,
+        public SystemPlaybackState State => new(native.HasMedia ? "music" : null,
             native.Identity, native.Title,
-            native.HasMedia || native.ContinuationPending, native.IsPlaying, native.PositionSeconds, native.DurationSeconds,
+            native.HasMedia, native.IsPlaying, native.PositionSeconds, native.DurationSeconds,
             CanSeek: native.CanSeek, PlaybackRate: native.Rate);
         public event PropertyChangedEventHandler? PropertyChanged;
 

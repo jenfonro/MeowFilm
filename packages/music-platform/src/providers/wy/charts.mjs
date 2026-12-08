@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 jenfonro and iWebPlus contributors; derived from iWebPlayer.
-import { array, first, image, input, number, optionalNumber, record, scalar, text, wySong } from "../../model.mjs";
+import { array, image, input, number, optionalNumber, record, scalar, text, wySong } from "../../model.mjs";
 import { browseCard, browsePage, browseSection, songCard } from "../../content.mjs";
 import { fail } from "../../errors.mjs";
 import { wyDetails } from "./details.mjs";
-import { title, cover } from "./dsl.mjs";
 
 export function wyCharts(c, { kind, period = 'daily', year }) {
   const chartKind = input(kind);

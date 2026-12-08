@@ -156,12 +156,6 @@ public actor MusicAccountSessionService {
         let provider = providers[platform]!
         return try await perform(platform: platform) { try await provider.verify(credential) }
     }
-    public func loginCookie(platform: MusicAccountPlatform, userID: String, cookie: String) async throws -> MusicAccountStatus {
-        let baseline = try snapshot(platform: platform)
-        let value = try await verify(AccountCredential(siteKey: platform.rawValue, userID: userID, cookie: cookie), platform: platform)
-        return try await replace(platform: platform, credential: value.credential, profile: value.profile,
-                                 validatedAt: Date(), expected: baseline).status
-    }
     public func validate(platform: MusicAccountPlatform) async throws -> MusicAccountStatus {
         let baseline = try snapshot(platform: platform)
         guard let credential = baseline.credential else { throw MusicServiceError.authRequired }

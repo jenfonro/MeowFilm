@@ -11,10 +11,6 @@
    <SolidColorBrush x:Key="MeowFilm.Player.ButtonBorder" Color="#6658565D"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.SubtleHover" Color="#10000000"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.SubtlePressed" Color="#1C000000"/>
-   <SolidColorBrush x:Key="MeowFilm.Brush.PrimaryHoverOverlay" Color="#24FFFFFF"/>
-   <SolidColorBrush x:Key="MeowFilm.Brush.PrimaryPressedOverlay" Color="#1F000000"/>
-   <SolidColorBrush x:Key="MeowFilm.Brush.DangerHover" Color="#14B62535"/>
-   <SolidColorBrush x:Key="MeowFilm.Brush.DangerPressed" Color="#24B62535"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.FavoriteActive" Color="#FC3D49"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.SwitchOffBackground" Color="#FFFFFF"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.SwitchOffBorder" Color="#CBD5E1"/>
@@ -104,10 +100,6 @@
    <SolidColorBrush x:Key="MeowFilm.Player.ButtonBorder" Color="#88E1DFE5"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.SubtleHover" Color="#1AFFFFFF"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.SubtlePressed" Color="#29FFFFFF"/>
-   <SolidColorBrush x:Key="MeowFilm.Brush.PrimaryHoverOverlay" Color="#24FFFFFF"/>
-   <SolidColorBrush x:Key="MeowFilm.Brush.PrimaryPressedOverlay" Color="#26000000"/>
-   <SolidColorBrush x:Key="MeowFilm.Brush.DangerHover" Color="#24B62535"/>
-   <SolidColorBrush x:Key="MeowFilm.Brush.DangerPressed" Color="#38B62535"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.FavoriteActive" Color="#FC3D49"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.SwitchOffBackground" Color="Transparent"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.SwitchOffBorder" Color="#66FFFFFF"/>
@@ -184,10 +176,6 @@
    <SolidColorBrush x:Key="MeowFilm.Brush.InputSurface" Color="{ThemeResource SystemColorWindowColor}"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.SubtleHover" Color="{ThemeResource SystemColorHighlightColor}"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.SubtlePressed" Color="{ThemeResource SystemColorHighlightColor}"/>
-   <SolidColorBrush x:Key="MeowFilm.Brush.PrimaryHoverOverlay" Color="Transparent"/>
-   <SolidColorBrush x:Key="MeowFilm.Brush.PrimaryPressedOverlay" Color="Transparent"/>
-   <SolidColorBrush x:Key="MeowFilm.Brush.DangerHover" Color="{ThemeResource SystemColorHighlightColor}"/>
-   <SolidColorBrush x:Key="MeowFilm.Brush.DangerPressed" Color="{ThemeResource SystemColorHighlightColor}"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.FavoriteActive" Color="{ThemeResource SystemColorWindowTextColor}"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.SwitchOffBackground" Color="{ThemeResource SystemColorWindowColor}"/>
    <SolidColorBrush x:Key="MeowFilm.Brush.SwitchOffBorder" Color="{ThemeResource SystemColorWindowTextColor}"/>
@@ -533,28 +521,6 @@
  <Style x:Key="MeowFilm.FormFieldLabel" TargetType="TextBlock" BasedOn="{StaticResource MeowFilm.MutedText}">
   <Setter Property="FontSize" Value="{StaticResource MeowFilm.Font.Size.Compact}"/>
   <Setter Property="VerticalAlignment" Value="Center"/>
- </Style>
- <Style x:Key="MeowFilm.FormRow" TargetType="Grid">
-  <Setter Property="ColumnSpacing" Value="12"/>
-  <Setter Property="MinHeight" Value="36"/>
- </Style>
- <Style x:Key="MeowFilm.SegmentedButton" TargetType="ToggleButton" BasedOn="{StaticResource DefaultToggleButtonStyle}">
-  <Setter Property="FontSize" Value="{StaticResource MeowFilm.Font.Size.Compact}"/>
-  <Setter Property="MinHeight" Value="32"/>
-  <Setter Property="Padding" Value="12,5"/>
-  <Setter Property="CornerRadius" Value="8"/>
-  <Setter Property="BorderThickness" Value="1"/>
-  <Setter Property="BorderBrush" Value="{ThemeResource MeowFilm.Brush.Border}"/>
-  <Setter Property="Background" Value="{ThemeResource MeowFilm.Brush.Surface}"/>
-  <Setter Property="Foreground" Value="{ThemeResource MeowFilm.Brush.Text}"/>
- </Style>
- <Style x:Key="MeowFilm.CardDivider" TargetType="Border">
-  <Setter Property="Height" Value="1"/>
-  <Setter Property="Background" Value="{ThemeResource MeowFilm.Brush.Border}"/>
-  <Setter Property="HorizontalAlignment" Value="Stretch"/>
- </Style>
- <Style x:Key="MeowFilm.FlyoutPresenter" TargetType="FlyoutPresenter" BasedOn="{StaticResource MeowFilm.PopupFlyoutPresenter}">
-  <Setter Property="Padding" Value="0"/>
  </Style>
  <Style x:Key="MeowFilm.BareListViewItem" TargetType="ListViewItem">
   <Setter Property="HorizontalContentAlignment" Value="Stretch"/>

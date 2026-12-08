@@ -65,12 +65,12 @@ public final class FilmSettingsModel: ObservableObject {
         pan.close()
         observation?.cancel(); observation = nil
     }
-    public func reloadAfterImport() async {
-        try? await rules.service.initialize()
-        try? await rules.load()
-        await tmdb.reloadAfterImport()
-        await douban.reloadAfterImport()
-        await playback?.reloadAfterImport()
+    public func reloadAfterImport() async throws {
+        try await rules.service.initialize()
+        try await rules.reloadAfterImport()
+        try await tmdb.reloadAfterImport()
+        try await douban.reloadAfterImport()
+        try await playback?.reloadAfterImport()
         await player.reload()
         pan.start()
     }

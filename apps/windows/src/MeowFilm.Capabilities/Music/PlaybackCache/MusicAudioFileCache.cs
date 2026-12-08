@@ -411,24 +411,6 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
         }
     }
 
-    internal async Task<AudioFileInfoRecord?> ReadInfoAsync(string scope, string song, string signature, CancellationToken token)
-    {
-        if (string.IsNullOrEmpty(scope) || string.IsNullOrEmpty(song) || string.IsNullOrEmpty(signature) || !TryEnterOperation()) return null;
-        try
-        {
-            string key = Key(scope, song, signature);
-            var entries = await Read(token, key: key).ConfigureAwait(false);
-            if (!entries.TryGetValue(key, out var entry) || !Accepted(entry, signature, Now) ||
-                !File.Exists(FilePath(entry.File)))
-                return null;
-            return entry.Info;
-        }
-        catch (OperationCanceledException) { throw; }
-        catch (Exception e) when (OptionalFileFailure(e))
-        { token.ThrowIfCancellationRequested(); return null; }
-        finally { LeaveOperation(); }
-    }
-
     internal async Task<AudioFileInfoRecord[]> ReadScriptHistoryAsync(string song, CancellationToken token)
     {
         if (string.IsNullOrEmpty(song) || !TryEnterOperation()) return [];
@@ -469,13 +451,6 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
             }
             catch (OperationCanceledException) { throw; }
         }
-        finally { LeaveOperation(); }
-    }
-
-    internal async Task EraseAsync(string scope, string song, string signature, CancellationToken token)
-    {
-        if (string.IsNullOrEmpty(scope) || string.IsNullOrEmpty(song) || string.IsNullOrEmpty(signature) || !TryEnterOperation()) return;
-        try { await EraseCoreAsync(scope, song, signature, token).ConfigureAwait(false); }
         finally { LeaveOperation(); }
     }
 

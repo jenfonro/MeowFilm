@@ -1,4 +1,5 @@
 import Foundation
+import MeowJSON
 import MeowRuntime
 
 public struct FilmDoubanSettings: Equatable, Sendable {
@@ -64,5 +65,23 @@ public struct FilmDoubanSettingsService: Sendable {
             return record
         }
         return FilmDoubanSettings(saved.value)
+    }
+}
+
+extension FilmDoubanSettingsService {
+    public func exportTransferFields() async throws -> [String: Any] {
+        let value = try await settings()
+        return ["apiBase": value.apiBase, "searchBase": value.searchBase, "imageBase": value.imageBase, "apiProxy": value.apiProxy, "imageProxy": value.imageProxy, "cookie": value.cookie]
+    }
+    @discardableResult public func importTransferFields(_ fields: JSONObject.Fields) async throws -> Bool {
+            var patch: RuntimeObject = [:]
+            for key in ["apiBase", "searchBase", "imageBase", "apiProxy", "imageProxy", "cookie"] {
+                guard let s = JSONObject.str(fields[key]) else { continue }
+                patch[key] = .string(s)
+            }
+            if !patch.isEmpty {
+                _ = try await updateSettings(patch)
+            }
+        return !patch.isEmpty
     }
 }

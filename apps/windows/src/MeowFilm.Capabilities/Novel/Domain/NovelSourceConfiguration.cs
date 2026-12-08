@@ -365,10 +365,10 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
         return fileName ?? "";
     }
 
-    internal async Task<IReadOnlyList<ExportedNovelSource>> ExportAllAsync(CancellationToken token)
+    internal async Task<IReadOnlyList<NovelSourceDefinition>> ExportAllAsync(CancellationToken token)
     {
         await LoadAsync(token);
-        var result = new List<ExportedNovelSource>();
+        var result = new List<NovelSourceDefinition>();
         foreach (var metadata in Snapshot.Sources)
         {
             var s = await ReadDefinitionAsync(metadata.Source(), token);
@@ -378,13 +378,13 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
         return result;
     }
 
-    internal Task ReplaceAllAsync(IReadOnlyList<ExportedNovelSource> items, CancellationToken token) =>
+    internal Task ReplaceAllAsync(IReadOnlyList<NovelSourceDefinition> items, CancellationToken token) =>
         MutateAsync(current =>
         {
             var identities = new HashSet<string>(StringComparer.Ordinal);
             return items.Select(raw =>
             {
-                var parsed = Parse(raw.Definition, old: null, order: 0);
+                var parsed = Parse(raw.Definition!, old: null, order: 0);
                 if (!double.IsFinite(raw.Order) || raw.Order <= -1e308 || raw.Order >= 1e308 || raw.Revision < 1)
                     throw new StorageException(StorageError.InvalidRequest);
                 if (!string.IsNullOrWhiteSpace(raw.Protocol) && raw.Protocol.Trim() != parsed.Protocol)

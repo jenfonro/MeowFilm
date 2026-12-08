@@ -34,12 +34,4 @@ internal static class MusicDialogs
     internal static Task<string[]?> SelectAudioFilesAsync(FrameworkElement owner) =>
         CapabilityFilePicker.OpenMultipleAsync(owner, "添加音乐", ".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".wma");
 
-    internal static Task<string[]?> SelectScriptFilesAsync(FrameworkElement owner) =>
-        CapabilityFilePicker.OpenMultipleAsync(owner, "导入 LX 音源", ".js");
-
-    internal static Task<string?> SelectScriptFileAsync(FrameworkElement owner) =>
-        CapabilityFilePicker.OpenAsync(owner, "更新 LX 音源", ".js");
-
-    internal static Task<string?> SelectLyricFileAsync(FrameworkElement owner) =>
-        CapabilityFilePicker.OpenAsync(owner, "导入歌词", ".lrc", ".qrc", ".yrc", ".txt");
 }

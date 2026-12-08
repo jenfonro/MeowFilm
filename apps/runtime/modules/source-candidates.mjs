@@ -13,7 +13,6 @@ export class SourceCandidates {
   #require(value, code = 'INVALID_REQUEST') { if (!value) throw this.fail(code); }
   #code(kind) {
     return ({ music: { missing: 'SOURCE_NOT_FOUND', integrity: 'SCRIPT_INTEGRITY', encoding: 'SCRIPT_ENCODING' },
-      source: { missing: 'SOURCE_NOT_FOUND', integrity: 'SOURCE_INTEGRITY', encoding: 'SOURCE_ENCODING' },
       cat: { missing: 'NOT_FOUND', integrity: 'INVALID_ARGUMENT', encoding: 'SCRIPT_PROTOCOL_ERROR' } })[this.module][kind];
   }
   validate({ installationId, sourceRevision, basename }) {
@@ -73,7 +72,6 @@ export class SourceCandidates {
     if (held?.size === 0) this.#held.delete(record.installationId);
     if (published && !this.#closed) this.#published.set(record.installationId, record);
   }
-  retire(id) { this.#published.delete(id); }
   remove(id) { this.#pending.delete(id); this.#published.delete(id); }
   close() { this.#closed = true; this.#pending.clear(); this.#published.clear(); }
 }

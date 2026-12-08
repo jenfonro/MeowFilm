@@ -1,4 +1,4 @@
-import { createAppRuntime, closeModulesInOrder } from './bootstrap.mjs';
+import { closeModulesInOrder } from './bootstrap.mjs';
 import { createMusicScriptModule } from './modules/music-script.mjs';
 import { createCatScriptModule } from './modules/cat-script.mjs';
 import { createSourceRuntimeModule } from './modules/source-runtime.mjs';
@@ -13,13 +13,11 @@ export { createAppRuntime } from './bootstrap.mjs';
 /** Shared nine-module App assembly used by both iOS and Windows aggregate entries. */
 export async function assembleAppModules({
   dataRoot,
-  configurationOwner = 'runtime',
   debug = null,
   platform,
   openDatabase,
   onStage,
 }) {
-  if (!['runtime', 'native'].includes(configurationOwner)) throw new TypeError('Invalid configuration owner');
   if (typeof openDatabase !== 'function') throw new TypeError('openDatabase must be a function');
   const created = [];
   const own = module => (created.push(module), module);
@@ -29,25 +27,24 @@ export async function assembleAppModules({
     mark('music');
     const music = own(createMusicScriptModule({ dataRoot, openDatabase, debug }));
     mark('pan');
-    const pan = own(createPanRuntimeModule({ dataRoot, openDatabase, configurationOwner, debug }));
+    const pan = own(createPanRuntimeModule({ dataRoot, openDatabase, debug }));
     mark('cat');
-    const cat = own(createCatScriptModule({ dataRoot, configurationOwner, accounts: pan.accounts, openDatabase, debug }));
+    const cat = own(createCatScriptModule({ dataRoot, configurationOwner: 'native', accounts: pan.accounts, openDatabase, debug }));
     mark('source');
     const source = own(createSourceRuntimeModule({ dataRoot, openDatabase, platform, debug }));
     mark('tmdb');
-    const tmdb = own(createTMDBDataModule({ dataRoot, openDatabase, configurationOwner, debug }));
+    const tmdb = own(createTMDBDataModule({ dataRoot, openDatabase, debug }));
     mark('douban');
-    const douban = own(createDoubanDataModule({ dataRoot, openDatabase, configurationOwner, debug }));
+    const douban = own(createDoubanDataModule({ dataRoot, openDatabase, debug }));
     mark('film');
-    const film = own(createFilmPlaybackModule({ dataRoot, providers: Object.freeze({ cat: cat.port, source: source.port,
-      pan: pan.port, tmdb: tmdb.port, douban: douban.port }), configurationOwner, openDatabase, debug }));
+    const film = own(createFilmPlaybackModule({ dataRoot, providers: Object.freeze({ cat: cat.port,
+      pan: pan.port, tmdb: tmdb.port, douban: douban.port }), openDatabase, debug }));
     mark('netease');
     const netease = own(createNeteaseTokenModule({ debug }));
     mark('music-platform');
     const musicPlatform = own(createMusicPlatformModule({ dataRoot, openDatabase, tokenProvider: netease.tokenProvider, debug }));
     const modules = [music, cat, source, pan, tmdb, douban, film, netease, musicPlatform];
     const owners = new Map(modules.map(module => [module.id, module]));
-    return { modules, owners, ...(configurationOwner === 'native' ? { settingsChanged: createAppSettingsChanged(owners, debug, platform) } : {}) };
   } catch (error) {
     debug?.emit({ level: 'error', cat: 'runtime-node', sub: `${platform}.aggregate`, event: 'aggregate.assembly.error', data: { stage, dataRoot }, error });
     await closeModulesInOrder(created, { debug }).catch(() => {});

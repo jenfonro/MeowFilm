@@ -16,11 +16,11 @@ const isCorruptStorage = error => ['STORAGE_CORRUPT', 'STORAGE_SCHEMA', 'CORRUPT
 
 /** Lazy shared native source definitions, sessions, and runtime-owned private state. */
 export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
-  fail, errorCode, guard, lifetime, externalInstallation = () => false, operations }) {
+  fail, errorCode, guard, lifetime }) {
   if (dataRoot !== undefined && typeof openDatabase !== 'function') throw new TypeError('openDatabase must be a function');
   const disk = dataRoot === undefined ? null : new SourceStorage(dataRoot, openDatabase);
   const records = new Map(), states = new Map(), images = new Map(), streams = new Set();
-  operations ??= new InstallationOperations();
+  const operations = new InstallationOperations();
   const memoryReaderValues = disk ? null : new Map();
   let privateRecords = new Map();
   let readFailure, imageBytes = 0;
@@ -143,7 +143,6 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
     if (state.generation === undefined) seed(item.installationId, current.generation, state);
     require(current.generation === state.generation, 'STALE_SOURCE');
     cleanup(item.installationId);
-    item.actions = [...(current.capabilities?.source?.actions ?? [])];
     item.private = { ...item.private, ...owner.snapshotProfiles(profile(item.installationId, current.generation)) };
   }
   async function release(id, generation) {
@@ -200,7 +199,7 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
       const prior = records.get(id);
       if (prior?.revision === input.revision && prior.enabled === input.enabled) {
         Object.assign(prior, input);
-      } else records.set(id, { ...input, actions: [], private: privateRecords.get(id) ?? emptyPrivate() });
+      } else records.set(id, { ...input, private: privateRecords.get(id) ?? emptyPrivate() });
     }
   }
   async function admitted(id, revision, signal) {
@@ -209,7 +208,6 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
       await access(signal);
       const item = record(id, revision);
       require(item.enabled, 'SOURCE_DISABLED');
-      require(!externalInstallation(id), 'STALE_SOURCE');
       let state = states.get(id);
       if (!state) {
         state = stage(item);
@@ -251,14 +249,7 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
       throw error;
     });
     invocation.catch(() => {});
-    let onAbort;
-    let value;
-    try { value = signal ? await Promise.race([invocation, new Promise((_, reject) => {
-      onAbort = () => reject(fail('CANCELLED'));
-      if (signal.aborted) onAbort();
-      else signal.addEventListener('abort', onAbort, { once: true });
-    })]) : await invocation; }
-    finally { if (onAbort) signal.removeEventListener('abort', onAbort); }
+    const value = await invocation;
     guard(active);
     require(records.get(item.installationId) === item && states.get(item.installationId) === state &&
       state.accepting && live(item.installationId)?.generation === generation, 'STALE_SOURCE');
@@ -415,7 +406,6 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web,
     ready,
     settingsChanged: (_change, signal = lifetime.signal) => manage(signal, refreshCatalog),
     methods,
-    owns: id => records.has(id) || states.has(id),
     async readerValues(name, input, context) {
       const { installationId: id, generation, protocol, requestId } = context.scope;
       const state = states.get(id);

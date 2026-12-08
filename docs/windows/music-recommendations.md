@@ -19,11 +19,11 @@
 | `MusicRecommendationCoordinator` | 推荐读取、当前会话、续取条件及队列提交 |
 | `MusicRecommendationSession` | 固定种子、候选、游标、返回点与活跃来源状态，以及播放器 FM 模式／场景 |
 | `MusicQueueService` | 唯一队列持久化、revision CAS、推荐状态与 checkpoint 的原子事务 |
-| `MusicSongService` | 推荐歌曲的永久身份与资料采用 |
+| `MusicSongService` | 推荐歌曲的临时／永久身份归并与资料采用 |
 | `IMusicPlayIntent` | 已选歌曲的播放意图，不暴露播放内核给目录页 |
 | `MusicQueueProjection` | 队列与推荐候选的呈现投影 |
 
-`MusicCapability` 将 `MusicPlatformCatalog`、队列、歌曲、账号与 App 数据库显式注入协调器。平台回执由 `MusicSongService.AdoptSongsAsync` 采用，当前永久采用与共同临时歌曲边界的差异见[曲库现状](music.md#曲库歌单与当前持久化差异)。`IMusicPlayIntent` 只交接已选 occurrence，不向目录暴露内核。Node 不持有原生队列、推荐活会话或播放器。
+`MusicCapability` 将 `MusicPlatformCatalog`、队列、歌曲、账号与 App 数据库显式注入协调器。平台回执由 `MusicSongService.AdoptSongsAsync` 以进程内临时歌曲采用，持久化晋升与队列／检查点过滤边界见[曲库与持久化](music.md#曲库歌单与歌曲持久化)。`IMusicPlayIntent` 只交接已选 occurrence，不向目录暴露内核。Node 不持有原生队列、推荐活会话或播放器。
 
 ## 来源与请求
 

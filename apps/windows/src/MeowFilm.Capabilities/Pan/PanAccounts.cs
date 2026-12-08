@@ -2,6 +2,8 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using MeowFilm.Core;
 using MeowFilm.Core.Debug;
 using MeowFilm.Core.Runtime;
 using MeowFilm.Platform.Storage;
@@ -226,27 +228,37 @@ public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase
         return CloseLoginAsync();
     }
 
-    public async Task<IReadOnlyList<ExportedPanAccount>> ExportAccountsAsync(CancellationToken token = default)
+    public async Task<JsonObject> ExportTransferJsonAsync(CancellationToken token = default)
     {
         var (rows, _) = await new PanCredentialRepository(store).ReadAllAsync(token).ConfigureAwait(false);
-        return rows.Select(row => new ExportedPanAccount(row.Provider, row.Cookie, row.Username,
-            row.Password, row.Authorization, row.RefreshedAtMs)).ToArray();
+        var result = new JsonObject();
+        foreach (var row in rows)
+        {
+            var obj = new JsonObject();
+            if (!string.IsNullOrEmpty(row.Cookie)) obj["cookie"] = row.Cookie;
+            if (!string.IsNullOrEmpty(row.Username)) obj["username"] = row.Username;
+            if (!string.IsNullOrEmpty(row.Password)) obj["password"] = row.Password;
+            if (!string.IsNullOrEmpty(row.Authorization)) obj["authorization"] = row.Authorization;
+            if (row.RefreshedAtMs is { } refreshed) obj["refreshedAt"] = refreshed;
+            if (obj.Count > 0) result[row.Provider] = obj;
+        }
+        return new JsonObject { ["accounts"] = result };
     }
 
-    public async Task ReplaceAccountsAsync(IReadOnlyDictionary<string, ExportedPanAccount?> accounts,
-        CancellationToken token = default)
+    public async Task ImportTransferJsonAsync(JsonElement panBlock, CancellationToken token = default)
     {
+        if (!SettingsTransferJson.TryGetObject(panBlock, "accounts", out var accounts)) return;
         foreach (var descriptor in PanSettingsStore.Providers)
         {
             string provider = descriptor.Provider;
-            if (!accounts.TryGetValue(provider, out var entry) || entry is null)
+            if (!SettingsTransferJson.TryGetObject(accounts, provider, out var entry))
             { await settings.ClearAsync(provider, token).ConfigureAwait(false); continue; }
             var fields = new Dictionary<string, object>();
-            if (descriptor.HasField("cookie") && entry.Cookie is { } cookie) fields["cookie"] = cookie;
-            if (descriptor.HasField("username") && entry.Username is { } username) fields["username"] = username;
-            if (descriptor.HasField("password") && entry.Password is { } password) fields["password"] = password;
-            if (descriptor.HasField("authorization") && entry.Authorization is { } authorization) fields["authorization"] = authorization;
-            if (descriptor.HasField("refreshedAt") && entry.RefreshedAtMs is { } refreshedAt) fields["refreshedAt"] = refreshedAt;
+            if (descriptor.HasField("cookie") && SettingsTransferJson.TryGetString(entry, "cookie", out var cookie)) fields["cookie"] = cookie;
+            if (descriptor.HasField("username") && SettingsTransferJson.TryGetString(entry, "username", out var username)) fields["username"] = username;
+            if (descriptor.HasField("password") && SettingsTransferJson.TryGetString(entry, "password", out var password)) fields["password"] = password;
+            if (descriptor.HasField("authorization") && SettingsTransferJson.TryGetString(entry, "authorization", out var authorization)) fields["authorization"] = authorization;
+            if (descriptor.HasField("refreshedAt") && SettingsTransferJson.TryGetInt64(entry, "refreshedAt", out var refreshedAt) && refreshedAt >= 0) fields["refreshedAt"] = refreshedAt;
             await settings.SaveAsync(provider, fields, token).ConfigureAwait(false);
         }
         await dispatcher.EnqueueAsync(async () => { if (active) await ReloadAsync(); });

@@ -7,7 +7,7 @@ export const contracts = Object.freeze({
   },
   tmdb: { contract: 'tmdb.data.v1', version: '0.1.0', prefix: 'tmdb.data.' },
   douban: { contract: 'douban.data.v1', version: '0.1.0', prefix: 'douban.data.' },
-  music: { contract: 'music.script.v3', version: '0.8.0', prefix: 'music.script.', upload: true },
-  source: { contract: 'source.runtime.v2', version: '0.3.0', prefix: 'source.runtime.', upload: true },
-  cat: { contract: 'cat.script.v2', version: '0.2.0', prefix: 'cat.script.', upload: true },
+  music: { contract: 'music.script.v3', version: '0.8.0', prefix: 'music.script.' },
+  source: { contract: 'source.runtime.v2', version: '0.3.0', prefix: 'source.runtime.' },
+  cat: { contract: 'cat.script.v2', version: '0.2.0', prefix: 'cat.script.' },
 });

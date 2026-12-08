@@ -315,10 +315,9 @@ extension MusicViewModel {
         recommendations.fmRevocationTask = Task { [weak self] in
             for await _ in events {
                 guard let self, !Task.isCancelled, self.recommendations.fmSource?.id == source.id else { return }
-                let duringLogin = self.isAccountLoginInProgress
                 self.cancelFMNavigation(); self.stopFM()
                 self.invalidateSelection(stopMedia: true)
-                if !self.isClosed, !duringLogin {
+                if !self.isClosed {
                     self.error = MusicServiceError.staleAccess.localizedDescription
                 }
             }

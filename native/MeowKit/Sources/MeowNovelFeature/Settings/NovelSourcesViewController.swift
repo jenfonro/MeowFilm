@@ -138,8 +138,8 @@ final class NovelSourcesViewController: NovelManagementPage, UIDocumentPickerDel
         var failures: [String] = []
         dialog.submit = { [feature] in
             guard !selection.selected.isEmpty else { throw NovelError.invalidRule(["请选择要导入的书源"]) }
-            let definitions = try preview.items.enumerated().filter { selection.selected.contains($0.offset) }.map { try RuntimeJSON.decode(Data($0.element.definition.utf8)) }
-            let receipt = try await feature.sourcesConfig.importSources(text: String(decoding: RuntimeJSON.encode(.array(definitions)), as: UTF8.self))
+            let selectedItems = preview.items.enumerated().filter { selection.selected.contains($0.offset) }.map(\.element)
+            let receipt = try await feature.sourcesConfig.importPreviewItems(selectedItems)
             try await feature.refreshSources(); failures = receipt.failures.map { "\($0.name) · \($0.code)" }; return true
         }
         dialog.accepted = { [weak self] in if !failures.isEmpty { self?.enqueueError(failures.joined(separator: "\n")) } }

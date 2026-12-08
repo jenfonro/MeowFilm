@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using MeowFilm.Core.Debug;
 using MeowFilm.Threading;
@@ -26,6 +27,32 @@ public sealed class FilmMetadataService(IRuntimeClient runtime, IStorageDatabase
     private bool stopping, closed;
     public FilmMetadataSettings? Settings { get; private set; }
     public event EventHandler? Saved;
+
+    public async Task<JsonObject> ExportTmdbTransferJsonAsync(CancellationToken token = default) { var s = await GetSettingsAsync(token); return new JsonObject { ["apiBase"] = s.ApiBase, ["imageBase"] = s.ImageBase, ["apiKey"] = s.ApiKey, ["accessToken"] = s.AccessToken, ["language"] = s.Language, ["region"] = s.Region, ["includeAdult"] = s.IncludeAdult }; }
+    public async Task<JsonObject> ExportDoubanTransferJsonAsync(CancellationToken token = default) { var s = await GetDoubanSettingsAsync(token); return new JsonObject { ["apiBase"] = s.ApiBase, ["searchBase"] = s.SearchBase, ["imageBase"] = s.ImageBase, ["apiProxy"] = s.ApiProxy, ["imageProxy"] = s.ImageProxy, ["cookie"] = s.Cookie }; }
+    public async Task ImportTmdbTransferJsonAsync(JsonElement el, CancellationToken token = default)
+    {
+        var patch = new Dictionary<string, object?>();
+        var defaults = FilmMetadataSettingsStore.TmdbDefaults;
+        foreach (string key in new[] { "apiBase", "imageBase", "apiKey", "accessToken", "language", "region" })
+        {
+            string fallback = key == "apiBase" ? defaults.ApiBase : key == "imageBase" ? defaults.ImageBase : "";
+            if (el.TryGetProperty(key, out var raw) && TryNormalizeTextField(raw, key, fallback, out var value)) patch[key] = value;
+        }
+        if (el.TryGetProperty("includeAdult", out var flag) && TryNormalizeBoolField(flag, out bool include)) patch["includeAdult"] = include;
+        if (patch.Count > 0) await SaveSettingsAsync(patch, token);
+    }
+    public async Task ImportDoubanTransferJsonAsync(JsonElement el, CancellationToken token = default)
+    {
+        var patch = new Dictionary<string, object?>();
+        var defaults = FilmMetadataSettingsStore.DoubanDefaults;
+        foreach (string key in new[] { "apiBase", "searchBase", "imageBase", "apiProxy", "imageProxy", "cookie" })
+        {
+            string fallback = key switch { "apiBase" => defaults.ApiBase, "searchBase" => defaults.SearchBase, "imageBase" => defaults.ImageBase, _ => "" };
+            if (el.TryGetProperty(key, out var raw) && TryNormalizeTextField(raw, key, fallback, out var value)) patch[key] = value;
+        }
+        if (patch.Count > 0) await SaveDoubanSettingsAsync(patch, token);
+    }
 
     public Task<FilmMetadataSettings> GetSettingsAsync(CancellationToken token = default)
         => TrackAsync(async ct =>
@@ -147,30 +174,26 @@ public sealed class FilmMetadataService(IRuntimeClient runtime, IStorageDatabase
         return next;
     }
 
-    private static bool NormalizeBoolField(object? value) => value switch
+    internal static bool TryNormalizeBoolField(object? value, out bool normalized)
     {
-        bool flag => flag,
-        JsonElement { ValueKind: JsonValueKind.True } => true,
-        JsonElement { ValueKind: JsonValueKind.False } => false,
-        _ => throw new BridgeException("INVALID_REQUEST")
-    };
-
-    private static string NormalizeTextField(object? raw, string fieldName, string fallback)
+        normalized = value is true || value is JsonElement { ValueKind: JsonValueKind.True };
+        return value is bool || value is JsonElement { ValueKind: JsonValueKind.True or JsonValueKind.False };
+    }
+    private static bool NormalizeBoolField(object? value) => TryNormalizeBoolField(value, out var result) ? result : throw new BridgeException("INVALID_REQUEST");
+    private static string NormalizeTextField(object? raw, string fieldName, string fallback) => TryNormalizeTextField(raw, fieldName, fallback, out var result) ? result : throw new BridgeException("INVALID_REQUEST");
+    internal static bool TryNormalizeTextField(object? raw, string fieldName, string fallback, out string normalized)
     {
-        if (raw is null) throw new BridgeException("INVALID_REQUEST");
-        string text = raw switch
-        {
-            string s => s,
-            JsonElement { ValueKind: JsonValueKind.String } el => el.GetString()!,
-            _ => throw new BridgeException("INVALID_REQUEST")
-        };
+        normalized = "";
+        if (raw is null) return false;
+        string? text = raw is string str ? str : raw is JsonElement { ValueKind: JsonValueKind.String } el ? el.GetString() : null;
+        if (text is null) return false;
         if (text.Any(unit => unit <= '\u001f' || unit == '\u007f'))
-            throw new BridgeException("INVALID_REQUEST");
+            return false;
         bool proxy = fieldName.EndsWith("Proxy", StringComparison.Ordinal);
         if (!fieldName.EndsWith("Base", StringComparison.Ordinal) && !proxy)
-            return text.Trim(FilmJson.InputWhitespace);
+        { normalized = text.Trim(FilmJson.InputWhitespace); return true; }
         if (text.Length == 0 && !proxy) text = fallback;
-        if (text.Length == 0 && proxy) return text;
+        if (text.Length == 0 && proxy) { normalized = text; return true; }
         var slots = Regex.Matches(text, @"\{(?:url|encodedUrl)\}");
         string address = Regex.Replace(text, @"\{(?:url|encodedUrl)\}", "https%3A%2F%2Fexample.invalid%2F");
         if (!Regex.IsMatch(text, @"^https?://", RegexOptions.IgnoreCase) ||
@@ -179,8 +202,9 @@ public sealed class FilmMetadataService(IRuntimeClient runtime, IStorageDatabase
             slots.Count > 0 && !Regex.IsMatch(text, @"^https?://[^/?#{}]+[/?]", RegexOptions.IgnoreCase) ||
             !Uri.TryCreate(address, UriKind.Absolute, out var url) || url.Scheme is not ("http" or "https") ||
             text.Contains('#') || !proxy && text.Contains('?'))
-            throw new BridgeException("INVALID_REQUEST");
-        return proxy ? url.Scheme + text[text.IndexOf(':')..] : url.AbsoluteUri.TrimEnd('/');
+            return false;
+        normalized = proxy ? url.Scheme + text[text.IndexOf(':')..] : url.AbsoluteUri.TrimEnd('/');
+        return true;
     }
 
     public Task ClearCacheAsync(string provider, CancellationToken token = default)

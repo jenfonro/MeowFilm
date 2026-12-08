@@ -104,7 +104,6 @@ export async function startIOSAppRuntime({
         product,
         storageDriver: createNativeStorageDriver,
         storageInitialize: false,
-        configurationOwner: 'native',
         onStage,
         bufferedStages: [...bufferedStages],
         installProcessHooks: ({ close, getDebug }) => {

@@ -110,7 +110,7 @@ public sealed class MusicSearchController : MusicContentController
             {
                 if (!IsActive || ActiveQuery != query || signature != capturedSignature || ActiveTab != "overview" && ActiveTab != kind) return;
                 var value = await coordinator.StartAdmittedAsync(query, kind, policy.Enabled, (int)policy.Pages,
-                    (int)policy.Concurrency, refresh, CancellationToken.None, capturedSignature);
+                    (int)policy.Concurrency, (int)policy.CacheMinutes, refresh, CancellationToken.None, capturedSignature);
                 if (ActiveQuery != query || signature != capturedSignature) return;
                 sessionIds[kind] = value.Id;
                 starts.Remove(key);

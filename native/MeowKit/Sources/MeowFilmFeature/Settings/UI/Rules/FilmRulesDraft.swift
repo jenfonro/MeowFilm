@@ -11,6 +11,11 @@ public final class FilmRulesDraft: ObservableObject {
     private var saveWork: Task<Void, Error>?
     public init(service: FilmRuleService) { self.service = service }
 
+    func reloadAfterImport() async throws {
+        draft = nil
+        try await load()
+    }
+
     func load() async throws {
         guard draft == nil, !busy else { return }
         busy = true; defer { busy = false }

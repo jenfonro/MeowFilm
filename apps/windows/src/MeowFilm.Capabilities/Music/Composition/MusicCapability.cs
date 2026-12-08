@@ -1,4 +1,8 @@
 using System.Collections.ObjectModel;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using MeowFilm.Core;
+using MeowFilm.Capabilities.Accounts;
 using Microsoft.UI.Xaml;
 using MeowFilm.Audio;
 using MeowFilm.Capabilities.Library;
@@ -81,6 +85,7 @@ public sealed partial class MusicCapability : MusicStateObject, IDesktopModule, 
         Application.AccountSessionChanged += AccountChanged;
         Application.Scripts.SourcesChanged += ScriptChanged;
         Application.Collections.LocalCollectionsChanged += PersistMatches;
+        Application.LocalLyrics.LocalLyricsChanged += PersistMatches;
         Library.NavigationChanged += RebuildNavigation;
         RebuildNavigation(); debugAdapter = new(this);
         if (DebugLog.IsEnabled) cacheRegistration = DebugCacheRegistry.Register("music", GetCacheStatsAsync, Application.ClearMemoryCaches);
@@ -141,7 +146,8 @@ public sealed partial class MusicCapability : MusicStateObject, IDesktopModule, 
     }));
     private void ScriptChanged() => _ = dispatcher.EnqueueAsync(() => TrackChange(async () =>
     { await Application.Lyrics.InvalidateAsync(); await Lyrics.RefreshLyricsAsync(); }));
-    private void PersistMatches() => _ = dispatcher.EnqueueAsync(() => TrackChange(() => Application.SongMatcher.PersistAsync(default)));
+    private void PersistMatches() => _ = dispatcher.EnqueueAsync(() => TrackChange(async () =>
+    { await Application.Queue.FlushDurableStateAsync(); await Application.History.FlushDurableStateAsync(); await Application.SongMatcher.PersistAsync(default); }));
     internal async Task ClearAllMusicCachesAsync(CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
@@ -188,6 +194,41 @@ public sealed partial class MusicCapability : MusicStateObject, IDesktopModule, 
             default: throw new ArgumentOutOfRangeException(nameof(action));
         }
     }
+    public async Task<(JsonObject Appearance, string CatalogSource, double PlaybackVolume, JsonObject DesktopLyrics, JsonObject Music)> ExportTransferAsync(CancellationToken ct = default)
+    {
+        var snapshot = await Preferences.ExportAsync(ct);
+        var music = new JsonObject
+        {
+            ["online"] = Preferences.ExportOnlineTransferJson(snapshot.OnlineSettings),
+            ["playback"] = Preferences.ExportPlaybackPolicyTransferJson(snapshot, Playback.Mode, Lyrics.ShowLyricTranslation),
+            ["search"] = Preferences.ExportSearchTransferJson(snapshot.SearchPolicy),
+            ["feedback"] = Preferences.ExportFeedbackTransferJson(snapshot.FeedbackSettings)
+        };
+        music["accounts"] = MusicAccountTransfer.Encode(await Application.Accounts.ExportEntriesAsync(ct));
+        music["sourceExclusions"] = await Exclusions.ExportTransferJsonAsync(ct);
+        music["sync"] = await Application.LibrarySync.ExportTransferJsonAsync(ct);
+        music["scripts"] = await Application.Scripts.ExportNetworkTransferJsonAsync(ct);
+        return (Preferences.ExportAppearanceTransferJson(snapshot.Appearance), snapshot.CatalogSource.Platform,
+            Preferences.ExportPlaybackVolumeTransfer(snapshot.DeviceSettings), Preferences.ExportDesktopLyricsTransferJson(snapshot.DesktopLyrics), music);
+    }
+    public Task<bool> ImportGeneralTransferJsonAsync(JsonElement generalBlock, CancellationToken ct = default) =>
+        Preferences.ImportGeneralTransferJsonAsync(generalBlock, ct);
+    public Task ImportDesktopLyricsTransferJsonAsync(JsonElement block, CancellationToken ct = default) =>
+        Preferences.ImportDesktopLyricsTransferJsonAsync(block, ct);
+    public async Task ImportTransferJsonAsync(JsonElement musicBlock, CancellationToken ct = default)
+    {
+        if (SettingsTransferJson.TryGetArray(musicBlock, "accounts", out var accounts))
+            await Application.Accounts.ImportOfflineEntriesAsync(accounts, ct);
+        await Preferences.ImportMusicPreferencesTransferJsonAsync(musicBlock, ct);
+        if (SettingsTransferJson.TryGetArray(musicBlock, "sourceExclusions", out var exclusions)) await Exclusions.ImportTransferJsonAsync(exclusions, ct);
+        if (SettingsTransferJson.TryGetObject(musicBlock, "playback", out var playback))
+        {
+            if (SettingsTransferJson.TryGetInt32(playback, "mode", out int mode) && mode is >= 1 and <= 3) await Playback.ChangeModeAsync(mode);
+            if (SettingsTransferJson.TryGetBool(playback, "showTranslation", out bool show) && Lyrics.ShowLyricTranslation != show) Lyrics.ToggleLyricTranslation();
+        }
+        if (SettingsTransferJson.TryGetObject(musicBlock, "sync", out var sync)) await Application.LibrarySync.ImportTransferJsonAsync(sync, ct);
+        if (SettingsTransferJson.TryGetArray(musicBlock, "scripts", out var scripts)) await Application.Scripts.ImportNetworkTransferJsonAsync(scripts, ct);
+    }
     public async Task RefreshSettingsAfterImportAsync(CancellationToken token = default)
     { token.ThrowIfCancellationRequested(); await Settings.ReadPreferencesAsync(); await Playback.InitializeAsync(); }
     public Task PrepareShutdownAsync() => preparation ??= PrepareCoreAsync();
@@ -196,6 +237,7 @@ public sealed partial class MusicCapability : MusicStateObject, IDesktopModule, 
         stopping = true; DeactivateContent();
         Application.AccountSessionChanged -= AccountChanged; Application.Scripts.SourcesChanged -= ScriptChanged;
         Application.Collections.LocalCollectionsChanged -= PersistMatches;
+        Application.LocalLyrics.LocalLyricsChanged -= PersistMatches;
         await MusicErrors.ReleaseAllAsync(Presentation.DeactivateSettingsAsync,
             () => Task.WhenAll(changes.ToArray()),
             () => desktopLyrics.DisposeAsync().AsTask(), () => Lyrics.DisposeAsync().AsTask(),

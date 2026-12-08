@@ -169,12 +169,6 @@ parentPort.on('message', raw => {
         })).then(value => catResult(value, session.takeNewProxies()))
           .finally(() => emit('stats', sessionEvent(session, session.stats())));
       }
-      case 'management.detect':
-        return makeCancellable(message, signal => {
-          const session = sessionFor(message.params);
-          return import('./cat-management.js').then(({ detectCatManagement }) =>
-            detectCatManagement(session, { signal })).then(value => ({ ...value }));
-        });
       case 'management.sync':
         return makeCancellable(message, signal => {
           const session = sessionFor(message.params);

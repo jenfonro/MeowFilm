@@ -66,22 +66,6 @@ function decodeSource(bytes) {
   } catch { throw fault('SCRIPT_PROTOCOL_ERROR'); }
 }
 
-async function downloadCatSource(url, { signal, timeoutMs, debug } = {}) {
-  catSourceURL(url);
-  const scope = new ResourceScope(signal, timeoutMs);
-  try {
-    scope.assertOpen();
-    const response = await createSourceDownload({
-      debug, debugCategory: 'film-catalog', debugSub: 'cat.download',
-    })({
-      url, options: {}, signal: scope.signal, validateURL: catSourceURL,
-    });
-    scope.assertOpen();
-    requireValue(response.statusCode >= 200 && response.statusCode < 300, 'HTTP_ERROR');
-    return response.body;
-  } finally { scope.close(); }
-}
-
 /** Shared execution owner. A platform may supply native source intent; actual
  * source files, installation facts, sandbox and routing remain in this package. */
 export class CatRuntime {
@@ -92,6 +76,7 @@ export class CatRuntime {
     this.openDatabase = openDatabase;
     this.dataRoot = join(this.productRoot, 'cat');
     this.debug = debug ?? null;
+    this.downloader = createSourceDownload({ debug: this.debug, debugCategory: 'film-catalog', debugSub: 'cat.download' });
     this.onDiagnostic = this.debug
       ? entry => {
           this.debug.emit({
@@ -1066,37 +1051,11 @@ export class CatRuntime {
     return this.manage(proposal.installationId, signal,
       task => this.replaceSource(proposal, task, { bytes }), 'STALE_SESSION');
   }
-  async import(input, { signal } = {}) {
-    const proposal = { ...input };
-    if (proposal.config !== undefined) proposal.config = normalizeCatConfig(proposal.config);
-    catName(proposal.name); catSourceURL(proposal.sourceUrl);
-    requireValue(proposal.enabled === undefined || typeof proposal.enabled === 'boolean');
-    return this.manage(proposal.installationId, signal, (task, prepared) => {
-      task.scope.assertOpen();
-      if (prepared.error) throw prepared.error;
-      return this.replaceSource({ ...proposal, sourceType: 'network', source: prepared.value.source },
-        task, { bytes: prepared.value.bytes });
-    }, 'STALE_SESSION', async task => {
-      const bytes = await this.downloadSource(proposal.sourceUrl, task.scope.signal);
-      const source = decodeSource(bytes);
-      return { source, bytes: this.validateSource(source) };
-    });
-  }
-  downloadSource(sourceUrl, signal) {
-    return downloadCatSource(sourceUrl, { signal, timeoutMs: this.limit('requestTimeoutMs') });
-  }
-  async edit(input, { signal } = {}) {
-    const { installationId, name, sourceUrl } = input ?? {};
-    const displayName = catName(name);
-    if (sourceUrl !== undefined) catSourceURL(sourceUrl);
-    return this.manage(installationId, signal, async task => {
-      const previous = this.installedSpec(installationId);
-      requireValue(sourceUrl === undefined || previous.sourceType === 'network');
-      task.scope.assertOpen();
-      await this.saveSpec(previous, { ...previous, name: displayName,
-        ...(sourceUrl === undefined ? {} : { sourceUrl }) });
-      return this.instance(installationId);
-    });
+  async downloadSource(sourceUrl, signal) {
+    const target = catSourceURL(sourceUrl);
+    const scope = new ResourceScope(signal, this.limit('requestTimeoutMs'));
+    try { return (await this.downloader(target, { signal: scope.signal, validateURL: catSourceURL })).body; }
+    finally { scope.close(); }
   }
   async update({ installationId, source, contentHash }, { signal } = {}) {
     // A runtime buffer is decoded here so encoding failures are visible in the
@@ -1292,27 +1251,6 @@ export class CatRuntime {
       return { identity: current.inputIdentity, source, bytes: this.validateSource(source) };
     });
   }
-  async setEnabled(installationId, enabled, { signal } = {}) {
-    identifier(installationId); requireValue(typeof enabled === 'boolean');
-    return this.manage(installationId, signal, async task => {
-      requireValue(this.settings.read().scripts.some(script => script.installationId === installationId), 'NOT_FOUND');
-      let next, failure;
-      try {
-        const scripts = this.settings.read().scripts.map(script =>
-          script.installationId === installationId ? { ...script, enabled } : script);
-        next = await this.settings.saveInstallations({ upserts: scripts.filter(script => script.installationId === installationId), orderedIds: scripts.map(script => script.installationId) });
-      }
-      catch (error) {
-        if (error.code !== 'COMMIT_UNKNOWN') throw error;
-        next = this.settings.read(); failure = error;
-      }
-      await this.apply(next, { only: new Set([installationId]), signal: task.scope.signal });
-      task.scope.assertOpen();
-      if (this.failures.has(installationId)) throw fault(this.failures.get(installationId));
-      if (failure) throw failure;
-      return this.instance(installationId);
-    }, enabled ? undefined : 'CANCELLED');
-  }
   async uninstall(installationId, { signal } = {}) {
     return this.manage(installationId, signal, async task => {
       let next, failure;
@@ -1402,15 +1340,6 @@ export class CatRuntime {
     finally { assertCurrent(); }
     return result;
   }
-  async management(installationId, generation, { signal } = {}) {
-    await this.start();
-    return this.getSession(installationId, generation).request('management.detect', {},
-      { signal });
-  }
-  async sync(installationId, generation, input, { signal } = {}) {
-    await this.start();
-    return this.queueAccountSync(this.getSession(installationId, generation), input, { signal });
-  }
   async status() {
     await this.start();
     return this.statusSnapshot();
@@ -1469,7 +1398,7 @@ export class CatRuntime {
         catch (error) { failure ??= safeError(error, 'SERVICE_ERROR'); }
       }
       await proxyClosing;
-      try { await this.downloadSource?.close?.(); } catch (error) { failure ??= error; }
+      try { await this.downloader?.close?.(); } catch (error) { failure ??= error; }
       this.sessions.clear();
       this.candidates.clear();
       this.candidateSpecs.clear(); this.replacements.clear();

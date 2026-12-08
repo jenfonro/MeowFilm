@@ -25,22 +25,19 @@ public struct NovelHomeSection: Identifiable, Equatable, Sendable {
     public var options: [NovelDiscoveryItem]
     public var books: [NovelBook]
     public var state: State
-    public var admitted: Bool
 
     public init(
         id: String,
         title: String,
         options: [NovelDiscoveryItem],
         books: [NovelBook] = [],
-        state: State = .pending,
-        admitted: Bool = false
+        state: State = .pending
     ) {
         self.id = id
         self.title = title
         self.options = options
         self.books = books
         self.state = state
-        self.admitted = admitted
     }
 
     public var statusText: String {
@@ -77,8 +74,6 @@ public struct NovelHomeSection: Identifiable, Equatable, Sendable {
 
 @MainActor
 public final class NovelDiscoverySession: ObservableObject {
-    private static let initialAdmittedCount = 4
-
     public private(set) unowned var feature: NovelFeature!
     @Published public private(set) var selectedSource: NovelSource?
     @Published public private(set) var sections: [NovelHomeSection] = []
@@ -90,9 +85,11 @@ public final class NovelDiscoverySession: ObservableObject {
     private var closed = false
     private var needsKindsReload = true
     private var kindsFailed = false
-    private var kindsTask: Task<Void, Never>?
-    private var sectionTasks: [String: Task<Void, Never>] = [:]
-    private var running: [UUID: Task<Void, Never>] = [:]
+    private struct SourceTarget: Hashable { let id: String; let revision: Int }
+    private struct SectionTarget: Hashable { let source: SourceTarget; let id: String; let url: String }
+    private var preparation: Task<Void, Never>?
+    private var kindsTasks: [SourceTarget: Task<Void, Never>] = [:]
+    private var sectionTasks: [SectionTarget: Task<Void, Never>] = [:]
     private var sourceObservation: AnyCancellable?
 
     init() {}
@@ -117,7 +114,7 @@ public final class NovelDiscoverySession: ObservableObject {
         if needsKindsReload && !kindsFailed {
             beginKindsLoad()
         } else {
-            scheduleAdmittedSections()
+            scheduleSections()
         }
     }
 
@@ -152,21 +149,11 @@ public final class NovelDiscoverySession: ObservableObject {
             kindsFailed = false
             beginKindsLoad()
         } else {
-            for index in sections.indices where sections[index].admitted {
+            for index in sections.indices {
                 if case .failed = sections[index].state { sections[index].state = .pending }
             }
             error = nil
-            scheduleAdmittedSections()
-        }
-    }
-
-    public func admitSection(id: String) {
-        guard !closed, let index = sections.firstIndex(where: { $0.id == id }) else { return }
-        if !sections[index].admitted {
-            sections[index].admitted = true
-        }
-        if active {
-            scheduleAdmittedSections()
+            scheduleSections()
         }
     }
 
@@ -222,7 +209,7 @@ public final class NovelDiscoverySession: ObservableObject {
             if needsKindsReload && !kindsFailed {
                 beginKindsLoad()
             } else {
-                scheduleAdmittedSections()
+                scheduleSections()
             }
         }
     }
@@ -233,147 +220,114 @@ public final class NovelDiscoverySession: ObservableObject {
     }
 
     private func invalidate() {
-        kindsTask?.cancel()
-        kindsTask = nil
-        for task in sectionTasks.values { task.cancel() }
-        sectionTasks.removeAll()
-        for index in sections.indices {
-            if sections[index].state == .loading {
-                sections[index].state = .pending
-            }
+        for index in sections.indices where sections[index].state == .loading {
+            sections[index].state = .pending
         }
         syncLoadingFlag()
-        // Keep every accepted task until completion so close() drains late transports.
-        for task in running.values { task.cancel() }
         feature.web.suspend()
     }
 
     private func syncLoadingFlag() {
-        let next = kindsTask != nil || !sectionTasks.isEmpty
-        if loading != next {
-            loading = next
-        }
+        let target = selectedSource.map { SourceTarget(id: $0.id, revision: $0.revision) }
+        let next = preparation != nil || target.map { kindsTasks[$0] != nil } == true ||
+            sectionTasks.keys.contains { $0.source == target }
+        if loading != next { loading = next }
     }
 
     private func beginKindsLoad() {
-        invalidate()
+        guard active, !closed else { return }
         feature.web.resume()
-        kindsFailed = false
-        error = nil
-        let taskID = UUID()
-        let task = Task { [weak self] in
-            guard let self else { return }
-            defer {
-                self.running[taskID] = nil
-                if !Task.isCancelled {
-                    self.kindsTask = nil
-                    self.syncLoadingFlag()
+        if !initialized {
+            guard preparation == nil else { return }
+            preparation = Task { [weak self] in
+                guard let self else { return }
+                defer { self.preparation = nil; self.syncLoadingFlag() }
+                do {
+                    try await self.feature.refreshSources()
+                    guard !self.closed else { return }
+                    self.initialized = true
+                    if self.selectedSource == nil { self.selectedSource = self.availableSources.first }
+                    self.beginKindsLoad()
+                } catch {
+                    guard !self.closed else { return }
+                    self.kindsFailed = true
+                    self.error = Self.errorText(error)
                 }
             }
+            syncLoadingFlag()
+            return
+        }
+        guard let source = selectedSource, accepts(source) else {
+            needsKindsReload = false
+            error = NovelError.noSource.localizedDescription
+            syncLoadingFlag()
+            return
+        }
+        let target = SourceTarget(id: source.id, revision: source.revision)
+        guard kindsTasks[target] == nil else { syncLoadingFlag(); return }
+        kindsFailed = false
+        error = nil
+        kindsTasks[target] = Task { [weak self] in
+            guard let self else { return }
+            defer { self.kindsTasks[target] = nil; self.syncLoadingFlag() }
             do {
-                try Task.checkCancellation()
-                guard !self.closed, !Task.isCancelled else { return }
-                if !self.initialized {
-                    try await self.feature.refreshSources()
-                    try Task.checkCancellation()
-                    guard !self.closed, !Task.isCancelled else { return }
-                    self.initialized = true
-                    if let selected = self.selectedSource,
-                       let current = self.feature.sources.first(where: { $0.id == selected.id }) {
-                        self.selectedSource = current
-                    }
-                }
-                if self.selectedSource == nil {
-                    self.selectedSource = self.availableSources.first
-                }
-                guard let source = self.selectedSource else {
-                    self.needsKindsReload = false
-                    return
-                }
-                guard self.accepts(source) else {
-                    self.needsKindsReload = false
-                    self.error = NovelError.noSource.localizedDescription
-                    return
-                }
                 let rawKinds = try await self.feature.sourcesClient.kinds(source)
                 guard self.isCurrent(source: source) else { return }
-                var built = NovelHomeSection.make(rawKinds)
-                for idx in 0..<min(Self.initialAdmittedCount, built.count) {
-                    built[idx].admitted = true
-                }
-                self.sections = built
+                self.sections = NovelHomeSection.make(rawKinds)
                 self.needsKindsReload = false
-                self.kindsTask = nil
-                self.scheduleAdmittedSections()
+                self.scheduleSections()
             } catch {
-                guard !self.closed, !Task.isCancelled else { return }
+                guard self.isCurrent(source: source) else { return }
                 if error is CancellationError { return }
                 self.kindsFailed = true
                 self.error = Self.errorText(error)
             }
         }
-        kindsTask = task
-        running[taskID] = task
         syncLoadingFlag()
     }
 
-    private func scheduleAdmittedSections() {
-        guard active, !closed, kindsTask == nil,
+    private func scheduleSections() {
+        guard active, !closed, !needsKindsReload,
               let source = selectedSource, accepts(source) else {
             syncLoadingFlag()
             return
         }
+        let sourceTarget = SourceTarget(id: source.id, revision: source.revision)
         for index in sections.indices {
             let section = sections[index]
-            guard section.admitted, section.state == .pending, sectionTasks[section.id] == nil else { continue }
-            guard let defaultOption = section.options.first else {
-                sections[index].state = .ready
-                continue
-            }
+            guard section.state == .pending else { continue }
+            guard let option = section.options.first else { sections[index].state = .ready; continue }
+            let target = SectionTarget(source: sourceTarget, id: section.id, url: option.url)
             sections[index].state = .loading
-            let sectionID = section.id
-            let url = defaultOption.url
-            let taskID = UUID()
-            let task = Task { [weak self] in
+            guard sectionTasks[target] == nil else { continue }
+            sectionTasks[target] = Task { [weak self] in
                 guard let self else { return }
                 defer {
-                    self.running[taskID] = nil
-                    if !Task.isCancelled {
-                        self.sectionTasks[sectionID] = nil
-                        self.scheduleAdmittedSections()
-                    }
+                    self.sectionTasks[target] = nil
+                    self.syncLoadingFlag()
                 }
                 do {
-                    try Task.checkCancellation()
-                    let incoming = try await self.feature.sourcesClient.explore(source, url: url, page: 1)
+                    let incoming = try await self.feature.sourcesClient.explore(source, url: target.url, page: 1)
                     guard self.isCurrent(source: source),
-                          let idx = self.sections.firstIndex(where: { $0.id == sectionID }) else { return }
+                          let index = self.sections.firstIndex(where: { $0.id == target.id && $0.options.first?.url == target.url }) else { return }
                     var seen = Set<String>()
-                    let unique = incoming.filter { seen.insert($0.installationId + "\n" + $0.bookUrl).inserted }
-                    self.sections[idx].books = unique
-                    self.sections[idx].state = .ready
+                    self.sections[index].books = incoming.filter { seen.insert($0.installationId + "\n" + $0.bookUrl).inserted }
+                    self.sections[index].state = .ready
                 } catch {
                     guard self.isCurrent(source: source),
-                          let idx = self.sections.firstIndex(where: { $0.id == sectionID }) else { return }
-                    if error is CancellationError || Task.isCancelled {
-                        self.sections[idx].state = .pending
-                        return
-                    }
+                          let index = self.sections.firstIndex(where: { $0.id == target.id && $0.options.first?.url == target.url }) else { return }
+                    if error is CancellationError { return }
                     let message = Self.errorText(error)
-                    self.sections[idx].state = .failed(message)
-                    if self.error == nil {
-                        self.error = message
-                    }
+                    self.sections[index].state = .failed(message)
+                    if self.error == nil { self.error = message }
                 }
             }
-            sectionTasks[sectionID] = task
-            running[taskID] = task
         }
         syncLoadingFlag()
     }
 
     private func isCurrent(source: NovelSource) -> Bool {
-        !closed && !Task.isCancelled && selectedSource?.id == source.id && selectedSource?.revision == source.revision && accepts(source)
+        !closed && selectedSource?.id == source.id && selectedSource?.revision == source.revision && accepts(source)
     }
 
     static func errorText(_ error: Error) -> String {
@@ -387,6 +341,8 @@ public final class NovelDiscoverySession: ObservableObject {
         active = false
         sourceObservation = nil
         invalidate()
-        for task in Array(running.values) { await task.value }
+        let tasks = Array(kindsTasks.values) + Array(sectionTasks.values) + (preparation.map { [$0] } ?? [])
+        for task in tasks { task.cancel() }
+        for task in tasks { await task.value }
     }
 }

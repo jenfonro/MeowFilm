@@ -1,3 +1,4 @@
+using MeowFilm.Core.Debug;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -6,7 +7,7 @@ using Windows.System;
 
 namespace MeowFilm.Desktop;
 
-internal sealed partial class DesktopModalDialogView : UserControl
+internal sealed partial class DesktopModalDialogView : UserControl, IDesktopDebugModal
 {
     private readonly DesktopDialogRequest request;
     private readonly Action<FrameworkElement> closeSurface;
@@ -164,5 +165,27 @@ internal sealed partial class DesktopModalDialogView : UserControl
                 closeSurface(this);
                 break;
         }
+    }
+    DesktopDebugDialogDescription IDesktopDebugModal.DescribeDebugDialog()
+    {
+        var buttons = new List<DesktopDebugButton>();
+        if (!string.IsNullOrEmpty(request.CloseButtonText)) buttons.Add(new(request.CloseButtonText, "close", !busy));
+        if (!string.IsNullOrEmpty(request.SecondaryButtonText)) buttons.Add(new(request.SecondaryButtonText, "secondary", !busy));
+        if (!string.IsNullOrEmpty(request.PrimaryButtonText)) buttons.Add(new(request.PrimaryButtonText, "primary", !busy && request.IsPrimaryEnabled));
+        return new("channel-dialog", "channel-dialog", request.Title, request.Message ?? "", this, buttons.ToArray());
+    }
+    async Task<object> IDesktopDebugModal.HandleDebugActionAsync(string action)
+    {
+        if (busy) throw DebugApiException.InvalidState("Dialog is busy.");
+        switch (action)
+        {
+            case "cancel": case "dismiss": case "close": outcome = DesktopDialogResult.None; closeSurface(this); break;
+            case "secondary": outcome = DesktopDialogResult.Secondary; closeSurface(this); break;
+            case "confirm": case "primary":
+                if (!request.IsPrimaryEnabled) throw DebugApiException.InvalidState("Primary action is disabled.");
+                await InvokePrimaryAsync(); break;
+            default: throw DebugApiException.InvalidArgument($"Unsupported dialog action '{action}'.");
+        }
+        return new { dialog = "channel-dialog", action };
     }
 }

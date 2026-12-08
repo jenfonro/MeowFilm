@@ -2,85 +2,149 @@ using MeowFilm.Platform.Storage;
 
 namespace MeowFilm.Capabilities.Library;
 
-/// <summary>Permanent recording identity and metadata, with artwork projected from the current policy.</summary>
+/// <summary>Recording identity and metadata, with artwork projected from the current policy.</summary>
 public sealed class MusicSongService(IStorageDatabase database)
 {
+    private readonly object tempGate = new();
+    private readonly Dictionary<string, MusicSongRecord> temporary = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> tempSourceOwners = new(StringComparer.Ordinal);
     public event Action<IReadOnlySet<string>>? SongMetadataChanged;
 
     public Task<MusicSongRecord?> ReadSongAsync(string songId, CancellationToken token = default) =>
-        database.ReadSnapshotAsync<MusicSongRecord?>(db => MusicSongStore.ReadRecord(db, songId) is { } song ? Project(db, song) : null, token);
+        database.ReadSnapshotAsync<MusicSongRecord?>(db =>
+        {
+            var song = MusicSongStore.ReadRecord(db, songId);
+            if (song is null) lock (tempGate) temporary.TryGetValue(songId, out song);
+            return song is { } value ? Project(db, value) : null;
+        }, token);
 
     public Task<IReadOnlyDictionary<string, MusicSongRecord>> ReadSongsAsync(IReadOnlyList<string> songIds,
         CancellationToken token = default) => database.ReadSnapshotAsync<IReadOnlyDictionary<string, MusicSongRecord>>(
-            db => ProjectBatch(db, MusicSongStore.LoadSongsBatch(db, songIds)), token);
+            db =>
+            {
+                var songs = MusicSongStore.LoadSongsBatch(db, songIds);
+                lock (tempGate)
+                    foreach (var id in songIds)
+                        if (!songs.ContainsKey(id) && temporary.TryGetValue(id, out var song)) songs[id] = song;
+                return ProjectBatch(db, songs);
+            }, token);
 
     public Task<IReadOnlyDictionary<string, MusicSongRecord>> FindSourceSongsAsync(IReadOnlyList<MusicSongSourceRecord> sources,
         CancellationToken token = default) => database.ReadSnapshotAsync<IReadOnlyDictionary<string, MusicSongRecord>>(
-            db => ProjectBatch(db, MusicSongStore.FindSourceSongsBatch(db, sources)), token);
+            db =>
+            {
+                var songs = MusicSongStore.FindSourceSongsBatch(db, sources);
+                lock (tempGate)
+                    foreach (var source in sources)
+                        if (tempSourceOwners.TryGetValue(source.SourceKey, out var id) && temporary.TryGetValue(id, out var song)) songs[id] = song;
+                return ProjectBatch(db, songs);
+            }, token);
 
     public Task<IReadOnlySet<string>> ReadCollectedSongIdsAsync(IReadOnlyList<string> songIds, CancellationToken token = default) =>
         database.ReadSnapshotAsync<IReadOnlySet<string>>(db => MusicSongStore.ReadCollectedSongIds(db, songIds), token);
 
     public Task<string?> FindSourceSongIdAsync(string sourceKey, CancellationToken token = default) =>
-        database.ReadAsync(db => db.Scalar<string>("SELECT song_id FROM music_song_sources WHERE source_key=$key", ("$key", sourceKey)), token);
+        database.ReadAsync(db =>
+        {
+            var id = db.Scalar<string>("SELECT song_id FROM music_song_sources WHERE source_key=$key", ("$key", sourceKey));
+            if (id is not null) return id;
+            lock (tempGate) return tempSourceOwners.GetValueOrDefault(sourceKey);
+        }, token);
 
     public async Task<MusicSongRecord[]> AdoptSongsAsync(IReadOnlyList<MusicSongRecord> songs, bool authoritative = false,
-        CancellationToken token = default)
+        bool durable = false, CancellationToken token = default)
     {
-        var result = await database.WriteAsync(db => Adopt(db, songs, authoritative), token).ConfigureAwait(false);
+        Action rollback = static () => { };
+        var result = await database.WriteAsync(db =>
+        {
+            var adopted = AdoptInTransaction(db, songs, authoritative, durable);
+            rollback = adopted.Rollback;
+            return adopted;
+        }, token, commit: commit =>
+        {
+            try { commit(); }
+            catch { rollback(); throw; }
+        }).ConfigureAwait(false);
         if (result.Changed.Count > 0) SongMetadataChanged?.Invoke(result.Changed);
         return result.Songs;
     }
 
-    internal static (MusicSongRecord[] Songs, HashSet<string> Changed) Adopt(DatabaseSession db,
-        IReadOnlyList<MusicSongRecord> songs, bool authoritative = false)
+    internal MusicSongRecord? ReadRecordOrTemporary(DatabaseSession db, string songId)
     {
-        var result = new List<MusicSongRecord>();
-        var changed = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var raw in songs)
+        var song = MusicSongStore.ReadRecord(db, songId);
+        if (song is not null) return song;
+        lock (tempGate) return temporary.GetValueOrDefault(songId);
+    }
+
+    internal (MusicSongRecord[] Songs, HashSet<string> Changed, Action Rollback) AdoptInTransaction(
+        DatabaseSession db, IReadOnlyList<MusicSongRecord> songs, bool authoritative = false, bool durable = false)
+    {
+        lock (tempGate)
         {
-            var incoming = NativeMusicSong.Normalize(raw);
-            MusicRules.Require(incoming.Sources.Length > 0 || incoming.LocalFileId is { Length: > 0 }, "RECORDING_UNAVAILABLE");
-            MusicRules.Require(incoming.Sources.Select(source => source.SourceKey).Distinct(StringComparer.Ordinal).Count() == incoming.Sources.Length &&
-                incoming.Sources.All(source => NativeMusicSong.Platforms.Contains(source.Platform) && source.InfoSource == source.Platform &&
-                    NativeMusicSong.InfoId(source).Length > 0 && source.SourceKey == NativeMusicSong.InfoKey(source)), "RECORDING_UNAVAILABLE");
-            string? id = null;
-            foreach (var source in incoming.Sources)
+            var before = new Dictionary<string, MusicSongRecord>(temporary, StringComparer.Ordinal);
+            var ownersBefore = new Dictionary<string, string>(tempSourceOwners, StringComparer.Ordinal);
+            void Rollback()
             {
-                id = db.Scalar<string>("SELECT song_id FROM music_song_sources WHERE source_key=$key", ("$key", source.SourceKey));
-                if (id is not null) break;
+                lock (tempGate)
+                {
+                    temporary.Clear(); foreach (var pair in before) temporary.Add(pair.Key, pair.Value);
+                    tempSourceOwners.Clear(); foreach (var pair in ownersBefore) tempSourceOwners.Add(pair.Key, pair.Value);
+                }
             }
-            if (id is null && incoming.LocalFileId is { Length: > 0 } file)
-                id = db.Scalar<string>("SELECT song_id FROM windows_music_song_local_files WHERE local_file_id=$file", ("$file", file));
-            if (id is null && incoming.SongId.Length > 0)
-                id = db.Scalar<string>("SELECT song_id FROM music_songs WHERE song_id=$id", ("$id", incoming.SongId));
-            if (id is null && NativeMusicSong.IsOnline(incoming))
+            try
             {
-                var identity = NativeMusicSong.ReadIdentity(incoming);
-                IReadOnlyList<string> candidates = identity.Fingerprint.Length == 0 || identity.Duration <= 0 ? [] : db.Query("SELECT song_id FROM music_songs WHERE match_key=$key AND baseline_duration BETWEEN $low AND $high ORDER BY song_id",
-                    row => row.GetString(0), ("$key", identity.Fingerprint), ("$low", identity.Duration - 5.001), ("$high", identity.Duration + 5.001));
-                var matches = MusicSongStore.LoadSongsBatch(db, candidates).Values.Where(song =>
-                    NativeMusicSong.IsOnline(song) && NativeMusicSong.ReadIdentity(song).Compatible(identity)).ToArray();
-                if (matches.Length == 1) id = matches[0].SongId;
+                string? Owner(string key) => db.Scalar<string>("SELECT song_id FROM music_song_sources WHERE source_key=$key", ("$key", key)) ?? tempSourceOwners.GetValueOrDefault(key);
+                var result = new List<MusicSongRecord>();
+                var changed = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var raw in songs)
+                {
+                    var incoming = NativeMusicSong.Normalize(raw);
+                    MusicRules.Require(incoming.Sources.Length > 0 || incoming.LocalFileId is { Length: > 0 }, "RECORDING_UNAVAILABLE");
+                    MusicRules.Require(incoming.Sources.Select(source => source.SourceKey).Distinct(StringComparer.Ordinal).Count() == incoming.Sources.Length &&
+                        incoming.Sources.All(source => NativeMusicSong.Platforms.Contains(source.Platform) && source.InfoSource == source.Platform &&
+                            NativeMusicSong.InfoId(source).Length > 0 && source.SourceKey == NativeMusicSong.InfoKey(source)), "RECORDING_UNAVAILABLE");
+                    string? id = incoming.Sources.Select(source => Owner(source.SourceKey)).FirstOrDefault(owner => owner is not null);
+                    if (id is null && incoming.LocalFileId is { Length: > 0 } file)
+                        id = db.Scalar<string>("SELECT song_id FROM windows_music_song_local_files WHERE local_file_id=$file", ("$file", file)) ??
+                            temporary.Values.FirstOrDefault(song => song.LocalFileId == file)?.SongId;
+                    if (id is null && incoming.SongId.Length > 0 && ReadRecordOrTemporary(db, incoming.SongId) is not null) id = incoming.SongId;
+                    if (id is null && NativeMusicSong.IsOnline(incoming))
+                    {
+                        var identity = NativeMusicSong.ReadIdentity(incoming);
+                        IReadOnlyList<string> candidates = identity.Fingerprint.Length == 0 || identity.Duration <= 0 ? [] : db.Query(
+                            "SELECT song_id FROM music_songs WHERE match_key=$key AND baseline_duration BETWEEN $low AND $high ORDER BY song_id",
+                            row => row.GetString(0), ("$key", identity.Fingerprint), ("$low", identity.Duration - 5.001), ("$high", identity.Duration + 5.001));
+                        var matches = MusicSongStore.LoadSongsBatch(db, candidates).Values.Concat(temporary.Values).Where(song =>
+                            NativeMusicSong.IsOnline(song) && NativeMusicSong.ReadIdentity(song).Compatible(identity)).DistinctBy(song => song.SongId).ToArray();
+                        if (matches.Length == 1) id = matches[0].SongId;
+                    }
+                    var persistedPrev = id is null ? null : MusicSongStore.ReadRecord(db, id);
+                    var previous = persistedPrev ?? (id is null ? null : temporary.GetValueOrDefault(id));
+                    id ??= Guid.NewGuid().ToString("D");
+                    var eligible = incoming.Sources.Where(source => Owner(source.SourceKey) is not { } owner || owner == id).ToArray();
+                    var next = new NativeMusicSong.Recordings(previous ?? incoming, previous?.Sources ?? eligible) { Id = id };
+                    if (previous is not null) next.TryMerge(new NativeMusicSong.Recordings(incoming, eligible) { Id = id }, authoritative);
+                    var saved = next.ToSong();
+                    bool shouldPersist = durable || persistedPrev is not null || saved.LocalFileId is { Length: > 0 };
+                    if (shouldPersist)
+                    {
+                        if (!saved.ContentEquals(persistedPrev)) MusicSongStore.SaveIncremental(db, saved, persistedPrev, NativeMusicSong.Fingerprint(saved),
+                            NativeMusicSong.NormalText((saved.Title + " " + saved.Artist).Trim()));
+                        temporary.Remove(id);
+                        foreach (string key in tempSourceOwners.Where(pair => pair.Value == id).Select(pair => pair.Key).ToArray()) tempSourceOwners.Remove(key);
+                    }
+                    else
+                    {
+                        temporary[id] = saved;
+                        foreach (var source in saved.Sources) tempSourceOwners[source.SourceKey] = id;
+                    }
+                    if (!saved.ContentEquals(previous)) changed.Add(id);
+                    result.Add(Project(db, saved));
+                }
+                return (result.ToArray(), changed, Rollback);
             }
-            var previous = id is null ? null : MusicSongStore.ReadRecord(db, id);
-            var next = new NativeMusicSong.Recordings(previous ?? incoming) { Id = id ?? Guid.NewGuid().ToString("D") };
-            if (previous is not null)
-            {
-                var eligible = incoming.Sources.Where(source => db.Scalar<string>(
-                    "SELECT song_id FROM music_song_sources WHERE source_key=$key", ("$key", source.SourceKey)) is not { } owner || owner == id);
-                next.TryMerge(new NativeMusicSong.Recordings(incoming, eligible) { Id = id! }, authoritative);
-            }
-            var saved = next.ToSong();
-            if (!saved.ContentEquals(previous))
-            {
-                MusicSongStore.SaveIncremental(db, saved, previous, NativeMusicSong.Fingerprint(saved),
-                    NativeMusicSong.NormalText((saved.Title + " " + saved.Artist).Trim()));
-                changed.Add(saved.SongId);
-            }
-            result.Add(Project(db, saved));
+            catch { Rollback(); throw; }
         }
-        return (result.ToArray(), changed);
     }
 
     private static IReadOnlyDictionary<string, MusicSongRecord> ProjectBatch(DatabaseSession db, Dictionary<string, MusicSongRecord> songs)

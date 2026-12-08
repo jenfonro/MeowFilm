@@ -3,7 +3,7 @@ import { stringifyJSONValue, isRawJSON } from '@meowfilm/runtime-bridge/json';
 const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 /** Stable canonical JSON string where object key ordering is normalized. */
-export function canonicalJSON(value, depth = -Infinity) {
+export function canonicalJSON(value) {
   function ordered(item) {
     if (isRawJSON(item)) return item;
     if (Array.isArray(item)) return item.map(ordered);
@@ -11,5 +11,5 @@ export function canonicalJSON(value, depth = -Infinity) {
       ? Object.fromEntries(Object.keys(item).sort().map(key => [key, ordered(item[key])]))
       : item;
   }
-  return stringifyJSONValue(ordered(value), depth);
+  return stringifyJSONValue(ordered(value));
 }

@@ -2,12 +2,6 @@ import Foundation
 import MeowMusicPlatform
 
 extension MusicSourceResolutionService {
-    public func cachedLyrics(songID: String) async throws -> MusicLyricDisplaySnapshot? {
-        try check()
-        guard let presentationCache else { return nil }
-        let scope = try await accounts?.nativeCacheScope() ?? MusicNativeCacheScope(scope: "script-history")
-        return await presentationCache.lyrics(songID: songID, authorization: scope.authorization)
-    }
     public func lyrics(occurrenceId: String, sourceKey: String) async throws -> MusicLyricsSnapshot {
         let d = try await queue.domainSnapshot()
         try musicRequire(d.queue.currentID == occurrenceId, .targetChanged)

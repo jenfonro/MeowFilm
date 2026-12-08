@@ -33,11 +33,6 @@ public final class ManagementFormView: UIScrollView, PageThemeable {
         }
     }
 
-    public convenience init(contentTopSpacing: CGFloat) {
-        self.init(frame: .zero)
-        fieldsTop.constant = contentTopSpacing
-    }
-
     @available(*, unavailable)
     public required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
@@ -57,37 +52,6 @@ public final class ManagementFormView: UIScrollView, PageThemeable {
 
     public func registerThemeable(_ item: any PageThemeable) {
         themeables.register(item)
-    }
-
-    @discardableResult
-    public func addSegmentedTabs(
-        _ titles: [String],
-        initialIndex: Int = 0,
-        pages: [UIView],
-        accessibilityID: String? = nil,
-        onSelect: ((Int) -> Void)? = nil
-    ) -> UISegmentedControl {
-        let control = UISegmentedControl(items: titles)
-        control.accessibilityIdentifier = accessibilityID
-        let clamped = pages.indices.contains(initialIndex) ? initialIndex : 0
-        control.selectedSegmentIndex = clamped
-        for (index, page) in pages.enumerated() {
-            page.isHidden = index != clamped
-            if let themeable = page as? any PageThemeable { registerThemeable(themeable) }
-        }
-        control.addAction(UIAction { [weak control] _ in
-            guard let control else { return }
-            let selected = control.selectedSegmentIndex
-            for (index, page) in pages.enumerated() {
-                page.isHidden = index != selected
-            }
-            onSelect?(selected)
-        }, for: .valueChanged)
-        let container = UIStackView(arrangedSubviews: [control] + pages)
-        container.axis = .vertical
-        container.spacing = 12
-        addSection(container)
-        return control
     }
 
     @discardableResult

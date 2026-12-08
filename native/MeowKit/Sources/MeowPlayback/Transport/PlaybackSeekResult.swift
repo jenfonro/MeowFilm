@@ -113,23 +113,3 @@ final class PlaybackSeekCompletions {
         }
     }
 }
-
-/// One controller's callback boundary, not a global event bus. Sharing this
-/// drain prevents lifecycle and seek callbacks from recursively draining one
-/// another when a client replaces playback or issues another seek.
-@MainActor
-final class PlaybackCallbackDelivery {
-    let owners = PlaybackOwnerRouter()
-    let seeks = PlaybackSeekCompletions()
-    private var isDelivering = false
-
-    func deliverPending() {
-        guard !isDelivering else { return }
-        isDelivering = true
-        defer { isDelivering = false }
-        while seeks.hasPending || owners.hasPending {
-            seeks.deliverPending()
-            owners.deliverPending()
-        }
-    }
-}

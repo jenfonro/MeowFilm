@@ -49,12 +49,6 @@ public sealed partial class CatalogBrowseView : UserControl
         DataScroll.ChangeView(null, 0, null, true);
     }
 
-    private void Shelf_Admitted(object? sender, EventArgs e)
-    {
-        if (sender is CatalogShelf { Section: { } section })
-            controller.OnSectionAdmitted(section);
-    }
-
     private async void More_Click(object sender, RoutedEventArgs e)
     {
         if (sender is Button { Tag: CatalogHomeSection section })

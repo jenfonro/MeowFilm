@@ -1,8 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import { posix } from 'node:path';
-import { PanError, requireValue } from '../errors.js';
+import { requireValue } from '../errors.js';
 import { CookieJar, mergeCookie } from '@meowfilm/runtime-bridge/cookies';
-import { VIDEO_FILE_PATTERN as video, active, requireRecord as record, httpAddress as address, joinPath, fileSize, requestJSON, requestText, followRedirects, delay, videoMetadata } from './shared.js';
+import { VIDEO_FILE_PATTERN as video, active, requireRecord as record, httpAddress as address, joinPath, fileSize, requestJSON, followRedirects, videoMetadata } from './shared.js';
 import { jsonObject, parseJSON, text } from '../values.js';
 
 const pan = 'https://pan.baidu.com';

@@ -244,7 +244,6 @@ public sealed partial class MusicAccountsController : INotifyPropertyChanged, IA
         if (ReferenceEquals(qrCancellation, cancellation)) { qrCancellation = null; qrPlatform = null; accountQrImage = null; }
         cancellation.Dispose(); AccountBindings();
     }
-    public Task LeaveAccountQrAsync() => CancelAccountAsync();
     public ValueTask DisposeAsync() => new(disposal ??= DisposeCoreAsync());
     private async Task DisposeCoreAsync()
     {

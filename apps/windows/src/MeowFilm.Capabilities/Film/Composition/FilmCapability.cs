@@ -1,3 +1,6 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using static MeowFilm.Core.SettingsTransferJson;
 using MeowFilm.Threading;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
@@ -52,6 +55,7 @@ public sealed partial class FilmCapability : IDesktopModule, IDesktopNavigationS
     private string route = HomeRoute;
     private bool stopping;
     private bool disposed;
+    private int persistedVolumePct = 100;
 
     public FilmCapability(FilmRuleService rules, FilmSourceService sources, IRuntimeClient runtime,
         IStorageDatabase storage, FilmPlayback playback,
@@ -74,6 +78,7 @@ public sealed partial class FilmCapability : IDesktopModule, IDesktopNavigationS
         this.storage = storage;
         search = new FilmSearchService(capture, dispatcher);
         nativeFilmPlayback = playback;
+        nativeFilmPlayback.StateChanged += OnNativeVolumeCheck;
         filmPlayback = new FilmPlaybackSession(playback,
             (reconnect, token) => ConnectPlaybackRuntimeAsync(sources, capture, reconnect, token), dispatcher);
         library = new FilmLibrary(storage);
@@ -158,12 +163,16 @@ public sealed partial class FilmCapability : IDesktopModule, IDesktopNavigationS
     public event EventHandler<string>? OperationFailed;
     internal event EventHandler? RuntimeRestored;
 
-    public Task InitializeAsync(CancellationToken cancellationToken)
+    public async Task InitializeAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (stopping) return Task.CompletedTask;
+        if (stopping) return;
         ObjectDisposedException.ThrowIf(disposed, this);
-        return Task.CompletedTask;
+        if (await business.TryReadPlaybackVolumeAsync(cancellationToken) is { } volume)
+        {
+            persistedVolumePct = Math.Clamp((int)Math.Round(volume * 100, MidpointRounding.AwayFromZero), 0, 100);
+            nativeFilmPlayback.Volume = persistedVolumePct;
+        }
     }
 
     /// <summary>Called by App composition, never by view visibility. Failures stay
@@ -204,13 +213,21 @@ public sealed partial class FilmCapability : IDesktopModule, IDesktopNavigationS
         return preparation = PrepareCoreAsync();
     }
 
-    private async Task PrepareCoreAsync()
+    private async Task ClosePlayerWindowAsync()
     {
-        if (!dispatcher.IsClosing)
+        if (dispatcher.IsClosing) return;
+        try
         {
             if (dispatcher.HasThreadAccess) view.PlaybackViewControl.ClosePlayerWindow();
-            else try { await dispatcher.EnqueueAsync(() => view.PlaybackViewControl.ClosePlayerWindow()); } catch { }
+            else await dispatcher.EnqueueAsync(() => view.PlaybackViewControl.ClosePlayerWindow());
         }
+        catch (OperationCanceledException) when (dispatcher.IsClosing) { }
+        catch (InvalidOperationException error) when (error.Message == "OWNER_QUEUE_CLOSED") { }
+    }
+
+    private async Task PrepareCoreAsync()
+    {
+        await ClosePlayerWindowAsync();
         await Task.WhenAll(
             search.PrepareShutdownAsync(),
             metadata.PrepareShutdownAsync(),
@@ -233,11 +250,7 @@ public sealed partial class FilmCapability : IDesktopModule, IDesktopNavigationS
         stopping = true;
         lifetime.Cancel();
         RetireRequests();
-        if (!dispatcher.IsClosing)
-        {
-            if (dispatcher.HasThreadAccess) view.PlaybackViewControl.ClosePlayerWindow();
-            else try { await dispatcher.EnqueueAsync(() => view.PlaybackViewControl.ClosePlayerWindow()); } catch { }
-        }
+        await ClosePlayerWindowAsync();
         await DrainOperationsAsync();
         await ReleaseSettingsAsync();
         Release();
@@ -267,6 +280,7 @@ public sealed partial class FilmCapability : IDesktopModule, IDesktopNavigationS
         filmPlayback.OperationFailed -= PlaybackFailed;
         filmPlayback.MediaStateChanged -= PlaybackMediaChanged;
         library.Changed -= FavoritesChanged;
+        nativeFilmPlayback.StateChanged -= OnNativeVolumeCheck;
         disposed = true;
         lifetime.Dispose();
     }
@@ -278,56 +292,53 @@ public sealed partial class FilmCapability : IDesktopModule, IDesktopNavigationS
     public FilmRuleService Rules => rules;
     public FilmSourceService Sources => sources;
 
-    public async Task<ExportedFilmPreferences> ExportPreferencesAsync(CancellationToken token = default)
+    private void OnNativeVolumeCheck(object? sender, EventArgs args)
     {
-        var prefs = await business.ReadPreferencesAsync(token).ConfigureAwait(false);
-        return new ExportedFilmPreferences(
-            prefs.RuleOrder,
-            prefs.PanOrder,
-            prefs.Keywords,
-            prefs.SiteCleanKeywords,
-            prefs.IosAutoPrepare,
-            prefs.MetadataViewProvider);
+        if (!dispatcher.HasThreadAccess)
+        {
+            dispatcher.Queue.TryEnqueue(() => OnNativeVolumeCheck(sender, args));
+            return;
+        }
+        int pct = nativeFilmPlayback.Volume;
+        if (pct == persistedVolumePct || stopping || disposed) return;
+        persistedVolumePct = pct;
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        operations.Add(completion.Task);
+        _ = SaveAsync();
+        async Task SaveAsync()
+        {
+            try { await business.SavePlaybackVolumeAsync(pct / 100.0); }
+            catch (Exception error)
+            {
+                DebugLog.Warn(DebugCategories.Storage, "film.volume", "save.failed", error: error);
+                if (!stopping && !disposed) OperationFailed?.Invoke(this, error.Message);
+            }
+            finally { operations.Remove(completion.Task); completion.TrySetResult(); }
+        }
     }
-
-    public async Task SaveImportedPreferencesAsync(
-        string[]? ruleOrder,
-        string[]? panOrder,
-        string[]? keywords,
-        string[]? siteCleanKeywords,
-        bool? iosAutoPrepare,
-        string? metadataViewProvider,
-        CancellationToken token = default)
+    public async Task<double> ExportPlaybackVolumeTransferAsync(CancellationToken ct = default) => await business.TryReadPlaybackVolumeAsync(ct) ?? Math.Clamp(nativeFilmPlayback.Volume / 100.0, 0, 1);
+    public async Task ImportPlaybackVolumeTransferAsync(double volume, CancellationToken ct = default)
     {
-        var current = await business.ReadPreferencesAsync(token).ConfigureAwait(false);
-        string[] nextRuleOrder = current.RuleOrder;
-        if (ruleOrder is not null)
-        {
-            try { nextRuleOrder = FilmPreferences.NormalizeRuleOrder(ruleOrder); } catch { }
-        }
-        string[] nextPanOrder = current.PanOrder;
-        if (panOrder is not null)
-        {
-            try { nextPanOrder = FilmPreferences.NormalizePanOrder(panOrder); } catch { }
-        }
-        string[] nextKeywords = current.Keywords;
-        if (keywords is not null)
-        {
-            var cleaned = keywords.Where(k => !string.IsNullOrWhiteSpace(k)).Select(k => k.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-            try { nextKeywords = FilmPreferences.NormalizeList(cleaned); } catch { }
-        }
-        string[] nextClean = current.SiteCleanKeywords;
-        if (siteCleanKeywords is not null)
-        {
-            var cleaned = siteCleanKeywords.Where(k => !string.IsNullOrWhiteSpace(k)).Select(k => k.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-            try { nextClean = FilmPreferences.NormalizeList(cleaned); } catch { }
-        }
-        bool nextAutoPrepare = iosAutoPrepare ?? current.IosAutoPrepare;
-        string nextProvider = metadataViewProvider is "tmdb" or "douban" ? metadataViewProvider : current.MetadataViewProvider;
-
-        var merged = new FilmPreferences(nextRuleOrder, nextPanOrder, nextKeywords, nextClean, nextAutoPrepare, nextProvider);
-        if (!current.ContentEquals(merged))
-            await business.SavePreferencesAsync(merged).ConfigureAwait(false);
+        double clamped = Math.Clamp(volume, 0, 1);
+        int pct = Math.Clamp((int)Math.Round(clamped * 100, MidpointRounding.AwayFromZero), 0, 100);
+        persistedVolumePct = pct;
+        await business.SavePlaybackVolumeAsync(clamped, ct);
+        nativeFilmPlayback.Volume = pct;
+    }
+    public async Task<JsonObject> ExportTransferJsonAsync(CancellationToken ct = default)
+    {
+        var (cat, videoSources) = await sources.ExportTransferJsonAsync(ct);
+        return new JsonObject { ["tmdb"] = await metadata.ExportTmdbTransferJsonAsync(ct), ["douban"] = await metadata.ExportDoubanTransferJsonAsync(ct), ["preferences"] = await business.ExportPreferencesTransferJsonAsync(ct), ["rules"] = await rules.ExportTransferJsonAsync(ct), ["cat"] = cat, ["videoSources"] = videoSources };
+    }
+    public async Task ImportTransferJsonAsync(JsonElement block, CancellationToken ct = default)
+    {
+        if (TryGetObject(block, "tmdb", out var tmdb)) await metadata.ImportTmdbTransferJsonAsync(tmdb, ct);
+        if (TryGetObject(block, "douban", out var douban)) await metadata.ImportDoubanTransferJsonAsync(douban, ct);
+        if (TryGetObject(block, "preferences", out var prefs)) await business.ImportPreferencesTransferJsonAsync(prefs, ct);
+        if (TryGetObject(block, "rules", out var ruleBlock)) await rules.ImportTransferJsonAsync(ruleBlock, ct);
+        if (TryGetObject(block, "cat", out var cat)) await sources.ImportCatTransferJsonAsync(cat, ct);
+        if (TryGetObject(block, "videoSources", out var videos)) await sources.ImportVideoSourcesTransferJsonAsync(videos, ct);
+        await RefreshSettingsAfterImportAsync();
     }
 
     public Task RefreshSettingsAfterImportAsync() => settings.RefreshAfterExternalImportAsync();

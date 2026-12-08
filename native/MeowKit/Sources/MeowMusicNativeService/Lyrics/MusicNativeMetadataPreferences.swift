@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // iWebPlus b900c259: account-settings.js:4,90-100,127-140; player.js:47-63,83-84.
 import Foundation
+import MeowJSON
 import MeowMusicPlatform
 
 /// Playback preferences. Present malformed fields are never repaired by a read
@@ -150,5 +151,33 @@ extension MusicSourceResolutionService {
             try saveRepositorySong(song)
             return url
         }
+    }
+}
+
+extension MusicSourceResolutionService {
+    public func exportMetadataTransferFields() async throws -> [String: Any] {
+        let value = try await metadataPreferences()
+        let metaOrder = value.platforms.map(\.rawValue)
+        let metaEnabled = metaOrder.filter { raw in
+            guard let p = MusicPublicBrowsePlatform(rawValue: raw) else { return false }
+            return value.enabledPlatforms.contains(p)
+        }
+
+        return ["metadataPlatforms": metaOrder, "metadataEnabled": metaEnabled]
+    }
+    public func importMetadataTransferFields(_ fields: JSONObject.Fields) async throws {
+                let curMeta = try await metadataPreferences()
+                let mOrder: [MusicPublicBrowsePlatform]? = JSONObject.strArray(fields["metadataPlatforms"]).map { arr in
+                    JSONObject.normalizeSubset(arr, allowed: MusicModel.sites, appendMissing: true)
+                        .compactMap(MusicPublicBrowsePlatform.init(rawValue:))
+                }
+                let mEnabled: Set<MusicPublicBrowsePlatform>? = JSONObject.strArray(fields["metadataEnabled"]).map { arr in
+                    Set(arr.compactMap(MusicPublicBrowsePlatform.init(rawValue:)))
+                }
+                _ = try await updateMetadataPreferences(MusicMetadataPreferencesChange(
+                    ifRevision: curMeta.revision,
+                    platforms: mOrder,
+                    enabledPlatforms: mEnabled
+                ))
     }
 }

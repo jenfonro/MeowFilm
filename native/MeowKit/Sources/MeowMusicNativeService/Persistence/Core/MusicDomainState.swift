@@ -96,14 +96,5 @@ struct MusicDomainState: Sendable {
         catch MusicServiceError.notFound { throw MusicServiceError.corruptStorage }
     }
 
-    func queueSongs() throws -> [String: MusicSongRecord] {
-        var ids = queue.entries.map(\.songID)
-        if let similar = queue.similar {
-            if let ret = similar.returnQueue { ids += ret.entries.map(\.songID) }
-            if let seedID = similar.seedSongID { ids.append(seedID) }
-            ids += similar.batches.compactMap(\.basedOnSongID)
-        }
-        return try referenceSongs(ids)
-    }
 }
 

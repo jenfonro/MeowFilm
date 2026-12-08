@@ -1,14 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Fixed api-enhanced, QQMusicApi and KuGouMusicApi account recipes.
-import { constants, publicEncrypt, randomUUID } from 'node:crypto';
-import { aes, cookieFields, cookieHeader, decrypt, form, hex, kgPublicKey, kgSalt, md5, responseCookies as setCookies, wySuccess } from '../protocols.mjs';
-import { decodeJSON, encodeProtocolJSON, first, image, input, object, protocolInteger, required, scalar, text, utf8 } from '../model.mjs';
-import { fail, MusicPlatformError } from '../errors.mjs';
+import { constants, publicEncrypt } from 'node:crypto';
+import { aes, cookieFields, cookieHeader, decrypt, form, hex, kgPublicKey, md5, responseCookies as setCookies } from '../protocols.mjs';
+import { decodeJSON, encodeProtocolJSON, first, image, object, protocolInteger, required, scalar, text, utf8 } from '../model.mjs';
+import { fail } from '../errors.mjs';
 import { kgRights, txRights, unknownRights, wyRights } from '../entitlements.mjs';
 
-const kgWebSalt = 'NVPh5oo715z5DIWAeQlhMDsWXXQV4hwt';
-const qqJump = 'https://graph.qq.com/oauth2.0/login_jump';
-const qqRedirect = 'https://y.qq.com/portal/wx_redirect.html?login_type=1&surl=https://y.qq.com/';
 const hash33 = (value, seed = 0) => [...value].reduce((hash, ch) => (Math.imul(hash, 33) + ch.charCodeAt(0)) >>> 0, seed) & 0x7fffffff;
 export function profile(platform, userId, name, avatar) {
   return { platform, userId: required(userId), displayName: text(name),
@@ -180,33 +177,6 @@ export async function observation(c, { expectedUserId } = {}, authenticate = tru
   return { profile: result, profileFetchedAt: Date.now(),
     entitlements: includeRights ? await rights(preparedContext) : unknownRights(Date.now(), null, c.platform),
     userId: result.userId, cookie: account.cookie };
-}
-function qqURL(address, host, path) {
-  let url;
-  try { url = new URL(address); } catch { fail('REDIRECT_DENIED'); }
-  if (url.protocol !== 'https:' || url.hostname !== host || url.pathname !== path ||
-    url.username || url.password) fail('REDIRECT_DENIED');
-  return url.searchParams;
-}
-function qqGet(host, path, data, cookie) {
-  return { url: `https://${host}${path}?${form(data)}`, json: false,
-    headers: { Referer: 'https://xui.ptlogin2.qq.com/', ...(cookie ? { Cookie: cookie } : {}) } };
-}
-function callback(bytes) {
-  const source = utf8(bytes).trim();
-  const match = /^ptuiCB\(([\s\S]*)\);?$/.exec(source);
-  if (!match) fail('INVALID_RESPONSE');
-  const args = [], pattern = /\s*'((?:[^'\\]|\\(?:[\\'/]|x[\da-f]{2}|u[\da-f]{4}))*)'\s*(,|$)/igy;
-  let at = 0;
-  while (at < match[1].length) {
-    pattern.lastIndex = at;
-    const row = pattern.exec(match[1]);
-    if (!row) fail('INVALID_RESPONSE');
-    args.push(row[1].replace(/\\(x[\da-f]{2}|u[\da-f]{4}|[\\'/])/gi, (_raw, escaped) =>
-      escaped.length === 1 ? escaped : String.fromCharCode(Number.parseInt(escaped.slice(1), 16))));
-    at = pattern.lastIndex;
-  }
-  return args;
 }
 export function createAuthOperations() {
   return {

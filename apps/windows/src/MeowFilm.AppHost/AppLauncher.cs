@@ -29,7 +29,7 @@ public static class AppLauncher
         Func<IReadOnlyList<IDesktopModule>, IReadOnlyList<IDesktopPage>>? createPages = null,
         Func<Task>? stopPlayback = null,
         DebugLaunchOptions? debugOptions = null,
-        Func<IStorageDatabase, AppAppearance, AppClosePreferences, AppMediaControlSettings, AppCachePreferences, IReadOnlyList<IDesktopModule>, IDesktopDataManagement>? createDataManagement = null)
+        Func<AppAppearance, AppClosePreferences, AppMediaControlSettings, AppCachePreferences, IReadOnlyList<IDesktopModule>, IDesktopDataManagement>? createDataManagement = null)
     {
         var paths = AppDataPaths.Resolve(debugOptions);
         var startup = new AppStartup();
@@ -310,7 +310,7 @@ public static class AppLauncher
                 createModules(runtime, dataStore, cacheStore, artworkDiskStore, artwork, modules, dispatcher);
                 ValidateModuleComposition(modules);
                 await PrepareModulesAsync(modules, cancellationToken);
-                dataManagement = createDataManagement?.Invoke(dataStore, appearance, closePreferences, mediaControls, cachePreferences, modules);
+                dataManagement = createDataManagement?.Invoke(appearance, closePreferences, mediaControls, cachePreferences, modules);
                 cachePreferences.AttachStores(artworkDiskStore, artwork);
                 // The shared runtime starts with the App; starting it executes no script.
                 await runtime.StartAsync(cancellationToken);

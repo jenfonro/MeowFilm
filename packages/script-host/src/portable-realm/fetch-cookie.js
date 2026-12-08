@@ -1,6 +1,5 @@
-import { state, taskContext, sync, error, call, HostPromise, HostProxy, objectEntries, arrayFilter, arrayMap, objectFreeze, isArray, promiseResolve, then, assertTask, capability, parse, timer } from './globals.js';
+import { state, taskContext, error, then, capability, parse, timer } from './globals.js';
 import { ScriptBuffer, PortableURL, PortableURLSearchParams, byteView } from './encoding-crypto.js';
-import { createDomScope, materialize, NodeHandle, MiniQuery, JsoupSelection } from './dom-xpath.js';
 export const makeResponse = value => ({
     statusCode:Number(value?.statusCode ?? value?.status ?? 0),
     statusMessage:String(value?.statusMessage ?? value?.statusText ?? ''),

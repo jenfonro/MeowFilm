@@ -51,13 +51,12 @@ export function detectSourceProtocol(input) {
     const source = raw.trim();
     sourceRequire(source.length > 0);
     if (source.startsWith('<') && /<script\b/i.test(source)) return 'qysg';
-    return 'cat';
+    throw sourceFault('UNSUPPORTED_PROTOCOL');
   }
   const source = parseSource(input);
   if (typeof source.html === 'string' && /<script\b/i.test(source.html)) return 'qysg';
   if (legadoMarkers.some(key => source[key] !== undefined)) return 'legado';
   if (qysgSource(source)) return 'qysg';
-  if (typeof source.script === 'string' || typeof source.source === 'string') return 'cat';
   throw sourceFault('UNSUPPORTED_PROTOCOL');
 }
 
@@ -70,24 +69,11 @@ export function normalizeSourceDefinition(input, protocol) {
         source.startsWith('<') && /<script\b/i.test(source)) {
       return { protocol: 'qysg', source: { html: raw }, importedProtocol: 'qysg' };
     }
-    if (protocol === undefined || protocol === 'cat') {
-      return { protocol: 'cat', source: { script: raw }, importedProtocol: 'cat' };
-    }
+
   }
   const detected = protocol ?? detectSourceProtocol(input);
   if (detected === 'legado' || detected === 'qysg') {
     return { protocol: detected, source: parseSource(input), importedProtocol: detected };
-  }
-  if (detected === 'cat') {
-    const source = parseSource(input);
-    return {
-      protocol: 'cat',
-      source: {
-        ...source,
-        script: typeof source.script === 'string' ? source.script : source.source,
-      },
-      importedProtocol: 'cat',
-    };
   }
   throw sourceFault('UNSUPPORTED_PROTOCOL');
 }

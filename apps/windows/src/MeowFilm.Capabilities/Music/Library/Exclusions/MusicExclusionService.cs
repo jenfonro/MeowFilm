@@ -1,13 +1,17 @@
 using MeowFilm.Platform.Storage;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using static MeowFilm.Core.SettingsTransferJson;
 
 namespace MeowFilm.Capabilities.Library;
 
-public sealed class MusicExclusionService(IStorageDatabase database)
+public sealed class MusicExclusionService(IStorageDatabase database, MusicSongService songs)
 {
     private const string scope = "local";
     public const string OfficialProvider = "official";
+    public static string NormalizeProvider(string provider) => provider == OfficialProvider || provider.StartsWith("official:", StringComparison.Ordinal) ? OfficialProvider : provider;
     public event Action? SourceExclusionsChanged;
-    private static (MusicSourceExclusionChangeResult Result, bool Mutate) Mutate(
+    private (MusicSourceExclusionChangeResult Result, bool Mutate) Mutate(
         DatabaseSession doc,
         bool add,
         string songId,
@@ -18,6 +22,7 @@ public sealed class MusicExclusionService(IStorageDatabase database)
         string artist = "",
         string? sourceKey = null)
     {
+        provider = NormalizeProvider(provider);
         MusicRules.Require(
             MusicRules.IsValidId(songId, null) &&
             (sourceKey is null ? provider.Trim().Length > 0 : sourceKey.Trim().Length > 0) &&
@@ -32,7 +37,7 @@ public sealed class MusicExclusionService(IStorageDatabase database)
             return (new MusicSourceExclusionChangeResult(savedRev, false), false);
 
         if (add && sourceKey is { } recordingKey &&
-            MusicSongStore.ReadRecord(doc, songId) is { } song)
+            songs.ReadRecordOrTemporary(doc, songId) is { } song)
         {
             var excludedRecordings = rows
                 .Where(row => row.SongId == songId)
@@ -138,8 +143,14 @@ public sealed class MusicExclusionService(IStorageDatabase database)
     private async Task<MusicSourceExclusionChangeResult> WriteAsync(Func<DatabaseSession, (MusicSourceExclusionChangeResult Result, bool Mutate)> write, CancellationToken token) =>
         (await database.WriteAsync(write, token).ConfigureAwait(false)).Result;
 
-    public Task<MusicSourceExclusionRecord[]> ExportAsync(CancellationToken token = default) =>
-        database.ReadSnapshotAsync(db => MusicSettingsStore.ReadSourceExclusions(db, scope).ToArray(), token);
+    public async Task<JsonArray> ExportTransferJsonAsync(CancellationToken token = default)
+    {
+        var rows = await database.ReadSnapshotAsync(db => MusicSettingsStore.ReadSourceExclusions(db, scope), token);
+        return new JsonArray(rows.Select(item => (JsonNode)new JsonObject {
+            ["songId"] = item.SongId, ["provider"] = item.Provider, ["platform"] = item.Platform,
+            ["providerName"] = item.ProviderName, ["title"] = item.Title, ["artist"] = item.Artist,
+            ["sourceKey"] = item.SourceKey, ["excludedAtMs"] = item.ExcludedAtMs }).ToArray());
+    }
 
     public async Task ClearAsync(CancellationToken token = default)
     {
@@ -152,14 +163,28 @@ public sealed class MusicExclusionService(IStorageDatabase database)
         SourceExclusionsChanged?.Invoke();
     }
 
-    public async Task ImportAsync(IReadOnlyList<MusicSourceExclusionRecord> items, CancellationToken token = default)
+    public async Task ImportTransferJsonAsync(JsonElement exclusionsEl, CancellationToken token = default)
     {
         await database.WriteAsync(db =>
         {
             long revision = MusicSettingsStore.ReadSourceExclusionsRevision(db, scope) ?? 0;
             db.Execute("DELETE FROM music_source_exclusions WHERE scope=$scope", ("$scope", scope));
-            foreach (var item in items)
-                Mutate(db, true, item.SongId, item.Provider, item.Platform, item.ProviderName, item.Title, item.Artist, item.SourceKey);
+            var seen = new HashSet<(string Song, string Provider, string Platform, string? Source)>();
+            int ordinal = 0;
+            foreach (var item in exclusionsEl.EnumerateArray())
+            {
+                string? key = TryGetString(item, "sourceKey", out var sourceKey) && !string.IsNullOrWhiteSpace(sourceKey) ? sourceKey : null;
+                if (!TryGetString(item, "songId", out var songId) || !MusicRules.IsValidId(songId, null) ||
+                    !TryGetString(item, "platform", out var platform) || !NativeMusicSong.Platforms.Contains(platform)) continue;
+                string provider = NormalizeProvider(TryGetString(item, "provider", out var rawProvider) ? rawProvider : "");
+                if (key is null && string.IsNullOrWhiteSpace(provider)) continue;
+                if (!seen.Add((songId, key is null ? provider : "", platform, key))) continue;
+                TryGetString(item, "providerName", out var name); TryGetString(item, "title", out var title); TryGetString(item, "artist", out var artist);
+                long at = TryGetInt64(item, "excludedAtMs", out long time) && time >= 0 ? time : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                string id = Guid.NewGuid().ToString("D");
+                var row = new MusicSourceExclusionRecord(id, ordinal, songId, provider, platform, name, title, artist, at, key);
+                MusicSettingsStore.ApplySourceExclusionMutation(db, scope, new(id, row, ordinal++));
+            }
             MusicSettingsStore.WriteSourceExclusionsRevision(db, scope, checked(revision + 1));
             return true;
         }, token).ConfigureAwait(false);

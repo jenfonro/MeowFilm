@@ -16,9 +16,9 @@
 | --- | --- | --- |
 | `GET /v1/describe` | 无 body | `{protocol:"runtime.http.v1",product:"aggregate",modules:[{id,version,contract,methods}]}` |
 | `PUT /v1/{music\|cat\|source}/sources/{installationId}/{sourceRevision}?basename=...` | `application/octet-stream` 原始源码；Cat 无 basename | `{installationId,sourceRevision,sourceBytes,contentHash}` |
-| `POST /v1/{module}/{operation}` | `application/json`，body 即业务参数 | 业务值；`sources.list`、`management.describe` 等是字面 operation 段 |
+| `POST /v1/{module}/{operation}` | `application/json`，body 即业务参数 | 业务值；`sources.list`、`library.invoke` 等是字面 operation 段 |
 | `POST /v1/settings/changed` | `{block, ...details}`（字段见下文），仅显式注入 `settingsChanged` 的装配提供 | `{notified:true}`；重读已保存配置，不提交设置值 |
-| `POST /v1/close` | `{}` | 停止全部模块、取消其他交换并等待实际排空，成功值为 `{closed:true,cleanupComplete:true}` |
+| `POST /v1/settings/changed` | `{}` | 停止全部模块、取消其他交换并等待实际排空，成功值为 `{closed:true,cleanupComplete:true}` |
 
 设置通知由原生客户端通过 HTTP 发送，不传设置值或凭据；对应运行器 owner 直接读取共享 SQLite，具体格式与生效边界见下文。
 
@@ -53,7 +53,7 @@ App 与 Node 的受信通道交换单行 UTF-8 JSON 配置 `{sessionId,dataRoot,
 | `tmdb` | `fields?: ('apiBase' \| 'imageBase' \| 'apiKey' \| 'accessToken' \| 'language' \| 'region' \| 'includeAdult')[]` | 重读该设置行，发布配置 revision 变更供 film 使用 |
 | `douban` | `fields?: ('apiBase' \| 'searchBase' \| 'imageBase' \| 'apiProxy' \| 'imageProxy' \| 'cookie')[]` | 重读该设置行，发布配置 revision 变更供 film 使用 |
 | `film.rules` | `groups?: ('episodeCleanRegexRules' \| 'episodeRules' \| 'movieRules' \| 'aggregateRegexRules' \| 'seasonRules')[]` | 重读并编译目标规则组，更新会话 |
-| `film.preferences` | `fields?: ('ruleOrder' \| 'panOrder' \| 'keywords' \| 'siteCleanKeywords')[]` | 重读偏好策略后更新选源逻辑；仅 `iosAutoPrepare`／`metadataViewProvider` 改变不发通知 |
+| `film.preferences` | `fields?: ('ruleOrder' \| 'panOrder' \| 'keywords' \| 'siteCleanKeywords' \| 'metadataViewProvider')[]` | 重读偏好策略后更新选源逻辑；仅 `iosAutoPrepare` 改变不发通知 |
 | `film.video-sources` | `action?: 'upsert' \| 'remove' \| 'reorder' \| 'sync'`；`keys?: {installationId:string,siteKey:string}[]`（两者均非空） | 重读视频源配置与 owner revision，更新可用源快照；纯 `detection` 测速落盘不发通知 |
 | `novel.sources` | `sections?: string[]`；`sources?: string[]`（各项为非空标识符，sources 表示 installationId） | 直读共享 `novel_sources`，按实际 revision／启用状态差异更新来源目录并退役变化实例；定义在实际执行所选来源时从 `novel_source_definition_nodes` 懒解码，单源坏定义不阻断健康来源 |
 
@@ -83,9 +83,9 @@ App 与 Node 的受信通道交换单行 UTF-8 JSON 配置 `{sessionId,dataRoot,
 
 每份收到的原始流结果由 bridge 承接清理：成功、验证失败、源流错误、断连、取消及取消后迟到的 handler 结果，都只调用一次可用的 `dispose()` 并等待其 Promise 实际完成；同时销毁所交付 Node 流并等待其标准 `close` 事件，而不只等待 `end`；`dispose` 的其他资源仍独立排空。缺少必需 `dispose` 的成功结果拒绝，仍清理已交付的 Node 流。标准失败信封不交付流资源，无需 `dispose`。handler 抛出前尚未交付的资源由 handler 自行清理。
 
-模块用 `context.signal` 取消尚未交付的上游工作，用 `dispose` 关闭并等待其上游 socket/response 等实际资源。bridge 在传输结束、源流失败或取消时启动清理；传输和清理均完成才移除请求所有者。客户端已收到全部字节或连接已断开时，`state.active` 仍可能为 1。`abortActive()` 和 `close()` 等待 handler、流与 `dispose`，不能提前报告排空；关闭后拒绝新工作。清理异常在未提交响应头时脱敏为失败，提交后终止该交换。完整响应后的清理拒绝不能改写已送达的成功响应，也不证明资源释放成功；请求所有者在清理 Promise 结束后仍须排空。
+模块用 `context.signal` 取消尚未交付的上游工作，用 `dispose` 关闭并等待其上游 socket/response 等实际资源。bridge 在传输结束、源流失败或取消时启动清理；传输和清理均完成才移除请求所有者。客户端已收到全部字节或连接已断开时，`state.active` 仍可能为 1。`close()` 等待 handler、流与 `dispose`，不能提前报告排空；关闭后拒绝新工作。清理异常在未提交响应头时脱敏为失败，提交后终止该交换。完整响应后的清理拒绝不能改写已送达的成功响应，也不证明资源释放成功；请求所有者在清理 Promise 结束后仍须排空。
 
-`dispose()` 的真实拒绝保留为本会话清理失败，不保存底层异常或请求历史。之后每次 `abortActive()` 和 `close()` 都在实际工作 settle 后以 `BridgeError('INVALID_RESPONSE')` 拒绝，即使当时 `state.active` 已为 0；`close()` 仍执行一次 `onClose` 并等待其完成。普通上游、流传输及响应格式错误不记为会话清理失败。由此 HTTP `/v1/close` 可报告标准失败信封，不能在清理已失败时返回 `cleanupComplete:true`；完整图片仍保持已送达的原始成功响应，不二次发送 JSON。
+`dispose()` 的真实拒绝保留为本会话清理失败，不保存底层异常或请求历史。`close()` 负责排空 active handlers、streams 和各项 `dispose()`，并等待 `onClose` 完成。普通上游、流传输及响应格式错误不记为会话清理失败。完整图片仍保持已送达的原始成功响应，不二次发送 JSON。
 
 ## SSE 快照流
 

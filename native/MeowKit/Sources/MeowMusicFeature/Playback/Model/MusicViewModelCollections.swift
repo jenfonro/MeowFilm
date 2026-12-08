@@ -9,10 +9,6 @@ import MeowStorage
 
 @MainActor
 extension MusicViewModel {
-    public func collectionTracks(_ collection: MusicCollection) async throws -> [MusicRemoteTrack] {
-        let account = try requireOpen()
-        let values = try await requireCollections().tracks(in: collection); try checkAccess(account); return values
-    }
 
     func observeCollectionPage(_ page: MusicCollectionViewModel, id: UUID) {
         collectionConsumers[id] = WeakMusicCollectionConsumer(page)

@@ -71,12 +71,6 @@ open class PageViewController: UIViewController {
     private let feedbackQueue = PageFeedbackQueue()
     private let modalPresentationObserver = ModalPresentationObserver()
 
-    var hasActivePresentedModal: Bool {
-        if presentedViewController != nil { return true }
-        guard let modal = presentedPageModal else { return false }
-        return modal.presentingViewController != nil || modal.isBeingPresented || modal.isBeingDismissed
-    }
-
     fileprivate func hasTrackedPageModal(_ modal: UIViewController) -> Bool {
         presentedPageModal === modal
     }
@@ -590,22 +584,6 @@ open class PageViewController: UIViewController {
             self?.finishAppearance(completion: completion)
         }
         return modal.presentingViewController != nil || presentedViewController === modal
-    }
-
-    @discardableResult
-    public func presentPageModalSafely(
-        _ modal: UIViewController,
-        animated: Bool = true
-    ) async -> Bool {
-        guard canPresentPageAlert else { return false }
-        return await withCheckedContinuation { continuation in
-            let started = presentPageModal(modal, animated: animated) {
-                continuation.resume(returning: true)
-            }
-            if !started {
-                continuation.resume(returning: false)
-            }
-        }
     }
 
     /// Present a page inside the unified navigation sheet container.

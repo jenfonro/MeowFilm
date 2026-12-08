@@ -3,6 +3,7 @@ import MeowContracts
 import MeowMusicNativeService
 import MeowMusicPlatform
 import Foundation
+import MeowJSON
 import MeowDebug
 import MeowUI
 import MeowStorage
@@ -177,12 +178,6 @@ import Combine
         await edit { $0.colorMode = .fixed; $0.colorPalette = palette }
     }
 
-    @discardableResult public func applyImportedPreferences(
-        _ change: @escaping @Sendable (inout MusicAppearancePreferences) -> Void
-    ) async -> Bool {
-        await edit(change)
-    }
-
     public static func encodePalette(_ palette: PagePalette) -> String {
         MusicAppearanceRepository.encodePalette(palette)
     }
@@ -330,6 +325,50 @@ import Combine
             "pendingWrites": .int(pendingColors.count),
             "maximumEntries": .int(128)
         ])
+    }
+}
+#endif
+
+#if os(iOS) || os(macOS)
+extension MusicAppearancePreferencesStore {
+    public func exportTransferFields() -> (appearance: [String: Any], extras: [String: Any]) {
+        let value = preferences
+        return (["playlistView": value.playlistView.rawValue, "playerTheme": value.playerTheme.rawValue,
+            "colorMode": value.colorMode.rawValue, "colorPalette": Self.encodePalette(value.colorPalette)],
+            ["lockLyric": value.lockLyric, "lyricTranslation": value.lyricTranslation, "lyricBackground": value.lyricBackground])
+    }
+    public func importTransferFields(_ fields: JSONObject.Fields?, extras: JSONObject.Fields?) async throws {
+        guard fields != nil || extras != nil else { return }
+            let pv = fields.flatMap { JSONObject.str($0["playlistView"]) }.flatMap(MusicPlaylistAppearance.init(rawValue:))
+            let pt = fields.flatMap { JSONObject.str($0["playerTheme"]) }.flatMap(MusicPlayerAppearance.init(rawValue:))
+            let cm = fields.flatMap { JSONObject.str($0["colorMode"]) }.flatMap(MusicColorMode.init(rawValue:))
+            let cp = fields.flatMap { JSONObject.str($0["colorPalette"]) }.flatMap(MusicAppearancePreferencesStore.decodePalette)
+            let lockLyric = extras.flatMap { JSONObject.bool($0["lockLyric"]) }
+            let lyricTrans = extras.flatMap { JSONObject.bool($0["lyricTranslation"]) }
+            let lyricBg = extras.flatMap { JSONObject.bool($0["lyricBackground"]) }
+
+            try await importPreferences { prefs in
+                if let pv { prefs.playlistView = pv }
+                if let pt { prefs.playerTheme = pt }
+                if let cm { prefs.colorMode = cm }
+                if let cp { prefs.colorPalette = cp }
+                if let lockLyric { prefs.lockLyric = lockLyric }
+                if let lyricTrans { prefs.lyricTranslation = lyricTrans }
+                if let lyricBg { prefs.lyricBackground = lyricBg }
+            }
+    }
+    private func importPreferences(_ change: @escaping @Sendable (inout MusicAppearancePreferences) -> Void) async throws {
+        guard !closed else { throw SQLiteStorageError.closed }
+        let next: MusicAppearancePreferences
+        if let database {
+            next = try await database.transaction { db in
+                var value = try MusicAppearanceRepository.loadPreferences(db)
+                change(&value)
+                try MusicAppearanceRepository.savePreferences(value, db)
+                return value
+            }
+        } else { var value = preferences; change(&value); next = value }
+        publishPreferences(next); persistenceError = nil; persistColors()
     }
 }
 #endif

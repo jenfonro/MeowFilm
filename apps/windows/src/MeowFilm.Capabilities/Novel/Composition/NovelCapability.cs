@@ -1,3 +1,6 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using static MeowFilm.Core.SettingsTransferJson;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using Microsoft.UI.Xaml;
@@ -80,7 +83,6 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopNavigation
     internal Task RetryNovelDataAsync() => discovery.RetryNovelDataAsync();
     internal Task LoadMoreNovelDataAsync() => discovery.LoadMoreNovelDataAsync();
     internal Task SelectNovelDataFilterAsync(CatalogFilterOption option) => discovery.SelectNovelDataFilterAsync(option);
-    public void CancelDiscovery() => discovery.CancelDiscovery();
     internal void ResumeDiscoveryIfVisible() => discovery.ResumeDiscoveryIfVisible();
     private ICatalogBrowseController Browse => discovery;
     System.Collections.IEnumerable ICatalogBrowseController.BrowseSections => Browse.BrowseSections;
@@ -89,7 +91,6 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopNavigation
     string ICatalogBrowseController.DataListAutomationName => Browse.DataListAutomationName;
     string ICatalogBrowseController.DataRetryAutomationName => Browse.DataRetryAutomationName;
     string ICatalogBrowseController.DataMoreAutomationName => Browse.DataMoreAutomationName;
-    void ICatalogBrowseController.OnSectionAdmitted(CatalogHomeSection section) => Browse.OnSectionAdmitted(section);
     Task ICatalogBrowseController.OpenSectionAsync(CatalogHomeSection section) => Browse.OpenSectionAsync(section);
     Task ICatalogBrowseController.RefreshSectionAsync(CatalogHomeSection section) => Browse.RefreshSectionAsync(section);
     Task ICatalogBrowseController.RetrySectionAsync(CatalogHomeSection section) => Browse.RetrySectionAsync(section);
@@ -188,9 +189,6 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopNavigation
         token.ThrowIfCancellationRequested();
         if (changed) CancelPresentation();
         if (!ReferenceEquals(Session, session)) { Session?.Cancel(); Session = session; }
-        if (next != HomeRoute) discovery.RetireSectionRequests();
-        if (next != DataRoute) discovery.RetireDataRequest();
-        if (next is not (HomeRoute or DataRoute)) CancelDiscovery();
         route = next;
         discovery.PublishBrowseProperties();
         Publish();
@@ -225,13 +223,6 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopNavigation
         Session is { } session
             ? session.FormatChaptersForDisplayAsync(chapters, token)
             : Rules.ConvertChapterNamesAsync(chapters, Library.Appearance.ReadingConversion, token);
-    internal Task OpenEntryAsync(NovelEntry entry, CancellationToken token = default)
-    {
-        token.ThrowIfCancellationRequested();
-        ReceiveEntry(entry);
-        Request(BookRoute);
-        return Task.CompletedTask;
-    }
     internal Task OpenEntryDirectAsync(NovelEntry entry, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -247,12 +238,6 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopNavigation
             await NavigateAsync(ReaderRoute, session, token);
     }
     internal Task OpenReaderDirectAsync(CancellationToken token) => NavigateAsync(ReaderRoute, Session, token);
-    internal Task ContinueReadingAsync(NovelEntry entry, CancellationToken token)
-    {
-        token.ThrowIfCancellationRequested();
-        ReceiveEntry(entry);
-        return StartReadingAsync(token);
-    }
     public async Task OpenBookAsync(NovelBook book, CancellationToken token = default)
     {
         await ReceiveBookAsync(book, token);
@@ -383,13 +368,13 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopNavigation
     public string OperationErrorText(Exception error) => "小说内容暂时无法加载";
     public async Task LeaveNavigationAsync()
     {
-        CancelPresentation(); CancelDiscovery(); Search.Cancel(); Session?.Cancel();
+        CancelPresentation(); Search.Cancel(); Session?.Cancel();
         await view.SaveAndPauseAsync();
     }
     public Task PrepareShutdownAsync() => preparation ??= PrepareCoreAsync();
     private async Task PrepareCoreAsync()
     {
-        stopping = true; CancelPresentation(); CancelDiscovery(); settings.Cancel();
+        stopping = true; CancelPresentation(); discovery.PrepareShutdown(); settings.Cancel();
         Exception? failure = null;
         try { await view.SaveAndPauseAsync(); }
         catch (Exception error) { failure ??= error; }
@@ -418,9 +403,22 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopNavigation
         // A save error is not a release error. Conversely, a failed image lease
         // release must not authorize deleting a still-owned data root.
         await Task.WhenAll(view.DrainImagesAsync(), Rules.DisposeAsync().AsTask());
-        disposed = true; presentation.Cancel(); presentation.Dispose(); discovery.Dispose(); view.Dispose(); settings.Dispose();
+        disposed = true; presentation.Cancel(); presentation.Dispose(); view.Dispose(); settings.Dispose();
         foreach (var session in sessions.Values) session.Changed -= SessionChanged;
         sessions.Clear();
         Sources.Changed -= SourcesChanged; Sources.ApplyFailed -= SourceApplyFailed; Library.Changed -= LibraryChanged;
     }
+    public async Task<JsonObject> ExportTransferJsonAsync(CancellationToken ct = default)
+    {
+        await Library.InitializeAsync(ct);
+        return new JsonObject { ["reading"] = Library.ExportReadingTransferJson(), ["rules"] = Library.ExportRulesTransferJson(), ["sources"] = await Sources.ExportSourcesTransferJsonAsync(ct), ["cookies"] = await Sources.ExportCookiesTransferJsonAsync(ct) };
+    }
+    public async Task ImportTransferJsonAsync(JsonElement block, CancellationToken ct = default)
+    {
+        if (TryGetObject(block, "reading", out var reading)) await Library.ImportReadingTransferJsonAsync(reading, ct);
+        if (TryGetArray(block, "rules", out var rules)) await Library.ImportRulesTransferJsonAsync(rules, ct);
+        if (TryGetArray(block, "sources", out var sources)) await Sources.ImportSourcesTransferJsonAsync(sources, ct);
+        if (TryGetArray(block, "cookies", out var cookies)) await Sources.ImportCookiesTransferJsonAsync(cookies, ct);
+    }
+
 }

@@ -1,4 +1,5 @@
 import Foundation
+import MeowJSON
 import MeowDebug
 import MeowMusicPlatform
 
@@ -294,5 +295,22 @@ enum MusicNativeFeedbackMapping {
         case "song": return .init(kind: .song, platform: platform)
         default: return nil
         }
+    }
+}
+
+extension MusicQueueService {
+    public func exportFeedbackTransferFields() async throws -> [String: Any] {
+        let value = try await playbackFeedbackSettings()
+        return ["enabled": MusicAccountPlatform.allCases.compactMap { value.platforms[$0]?.enabled == true ? $0.rawValue : nil }]
+    }
+    public func importFeedbackTransferFields(_ fields: JSONObject.Fields) async throws {
+        guard let fbEnabled = fields.stringArray("enabled") else { return }
+            let targetSet = Set(fbEnabled.compactMap(MusicAccountPlatform.init(rawValue:)))
+            for plat in MusicAccountPlatform.allCases {
+                let current = try await playbackFeedbackSettings()
+                let desired = targetSet.contains(plat)
+                if current.platforms[plat]?.enabled == desired { continue }
+                _ = try await setPlaybackFeedback(platform: plat, enabled: desired, expectedRevision: current.revision)
+            }
     }
 }

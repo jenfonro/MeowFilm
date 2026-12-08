@@ -189,11 +189,6 @@ extension FilmPlaybackModel {
         }
     }
 
-    func acceptMediaState(_ state: FilmMediaState, resolution: FilmPlayResolution) {
-        guard liveResolution?.occurrenceID == resolution.occurrenceID,
-              state.sessionID == resolution.sessionID, state.occurrenceID == resolution.occurrenceID else { return }
-        mediaState = state
-    }
 
     private func progressFields(_ resolution: FilmPlayResolution, state: FilmMediaState) -> RuntimeObject {
         ["sessionId": .string(resolution.sessionID.uuidString.lowercased()),

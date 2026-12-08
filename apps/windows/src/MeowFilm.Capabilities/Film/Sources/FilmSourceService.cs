@@ -1,3 +1,5 @@
+using System.Text.Json.Nodes;
+using static MeowFilm.Core.SettingsTransferJson;
 using System.Collections.ObjectModel;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -5,33 +7,6 @@ using MeowFilm.Core.Runtime;
 using MeowFilm.Platform.Storage;
 
 namespace MeowFilm.Capabilities;
-
-public sealed record ExportedCatScript(
-    string InstallationId,
-    string Name,
-    string SourceUrl,
-    bool Enabled,
-    long InputRevision);
-
-public sealed record ExportedCatMapping(string Provider, IReadOnlyList<string> Aliases);
-
-public sealed record ExportedCatSettings(
-    int Port,
-    IReadOnlyDictionary<string, bool> Providers,
-    IReadOnlyList<ExportedCatMapping> Mappings,
-    IReadOnlyList<ExportedCatScript> Scripts);
-
-public sealed record ExportedFilmVideoSources(
-    IReadOnlyList<FilmVideoSource> Videos,
-    IReadOnlyList<FilmSourceKey> Deleted);
-
-public sealed record ExportedFilmPreferences(
-    string[] RuleOrder,
-    string[] PanOrder,
-    string[] Keywords,
-    string[] SiteCleanKeywords,
-    bool IosAutoPrepare,
-    string MetadataViewProvider);
 
 public sealed partial class FilmSourceService : IAsyncDisposable
 {
@@ -507,45 +482,44 @@ public sealed partial class FilmSourceService : IAsyncDisposable
 
     private sealed record Snapshot(IReadOnlyList<FilmCatSource> Cats, IReadOnlyList<FilmVideoSource> Videos);
 
-    public Task<(ExportedCatSettings Cat, ExportedFilmVideoSources VideoSources)> ExportSettingsAsync(
-        CancellationToken cancellationToken = default) =>
+    public Task<(JsonObject Cat, JsonObject VideoSources)> ExportTransferJsonAsync(CancellationToken cancellationToken = default) =>
         RunAsync(async token =>
         {
-            ExportedCatSettings cat = null!;
-            ExportedFilmVideoSources videoSources = null!;
+            JsonObject cat = null!, videoSources = null!;
             await InStateAsync(async ct =>
             {
                 await LoadAsync(ct).ConfigureAwait(false);
-                var catState = await CatSourceSettingsStore.ReadOrEmptyAsync(database, ct).ConfigureAwait(false);
+                var state = await CatSourceSettingsStore.ReadOrEmptyAsync(database, ct).ConfigureAwait(false);
                 var providers = await settings.ReadPanInterceptionAsync(ct).ConfigureAwait(false);
-                var networkScripts = catState.Scripts
-                    .Where(s => s.SourceType == "network" && !string.IsNullOrWhiteSpace(s.SourceUrl))
-                    .Select(s => new ExportedCatScript(s.InstallationId, s.Name, s.SourceUrl!, s.Enabled, s.InputRevision))
-                    .ToArray();
-                var networkIds = networkScripts.Select(s => s.InstallationId).ToHashSet(StringComparer.Ordinal);
-                cat = new ExportedCatSettings(
-                    catState.Port,
-                    providers,
-                    catState.Mappings.Select(m => new ExportedCatMapping(m.Provider, m.Aliases.ToArray())).ToArray(),
-                    networkScripts);
-
-                var videos = document.Videos
-                    .Where(v => networkIds.Contains(v.Key.InstallationId))
-                    .OrderBy(v => v.Order)
-                    .ToArray();
-                var deleted = document.Deleted
-                    .Where(k => networkIds.Contains(k.InstallationId))
-                    .ToArray();
-                videoSources = new ExportedFilmVideoSources(videos, deleted);
+                var scripts = state.Scripts.Where(s => s.SourceType == "network" && !string.IsNullOrWhiteSpace(s.SourceUrl)).ToArray();
+                var ids = scripts.Select(s => s.InstallationId).ToHashSet(StringComparer.Ordinal);
+                var providersJson = new JsonObject(); foreach (var (key, enabled) in providers) providersJson[key] = enabled;
+                var mappingsJson = new JsonArray(); foreach (var m in state.Mappings) mappingsJson.Add(new JsonObject { ["provider"] = m.Provider, ["aliases"] = ToJsonArray(m.Aliases) });
+                var scriptsJson = new JsonArray(); foreach (var script in scripts) scriptsJson.Add(new JsonObject { ["installationId"] = script.InstallationId, ["name"] = script.Name, ["sourceUrl"] = script.SourceUrl, ["enabled"] = script.Enabled, ["inputRevision"] = script.InputRevision });
+                cat = new JsonObject { ["port"] = state.Port, ["providers"] = providersJson, ["mappings"] = mappingsJson, ["scripts"] = scriptsJson };
+                var videos = new JsonArray();
+                foreach (var v in document.Videos.Where(v => ids.Contains(v.Key.InstallationId)).OrderBy(v => v.Order))
+                {
+                    var methods = new JsonObject(); foreach (var (key, value) in v.Methods) methods[key] = value;
+                    JsonObject? detection = null;
+                    if (v.Detection is { } det)
+                    {
+                        var steps = new JsonArray(); foreach (var st in det.Steps) steps.Add(new JsonObject { ["operation"] = st.Operation, ["state"] = st.State, ["error"] = st.Error });
+                        detection = new JsonObject { ["result"] = det.Result, ["checkedAt"] = det.CheckedAt, ["playbackResolved"] = det.PlaybackResolved, ["steps"] = steps };
+                    }
+                    videos.Add(new JsonObject { ["installationId"] = v.Key.InstallationId, ["siteKey"] = v.Key.SiteKey, ["name"] = v.Name, ["api"] = v.Api, ["order"] = v.Order, ["enabled"] = v.Options.Enabled, ["homeVisible"] = v.Options.HomeVisible, ["searchEnabled"] = v.Options.SearchEnabled, ["aggregateImages"] = v.Options.AggregateImages, ["actions"] = ToJsonArray(v.Actions), ["methods"] = methods, ["detection"] = detection });
+                }
+                var deleted = new JsonArray(); foreach (var d in document.Deleted.Where(d => ids.Contains(d.InstallationId))) deleted.Add(new JsonObject { ["installationId"] = d.InstallationId, ["siteKey"] = d.SiteKey });
+                videoSources = new JsonObject { ["videos"] = videos, ["deleted"] = deleted };
             }, token).ConfigureAwait(false);
             return (cat, videoSources);
         }, cancellationToken);
 
-    public Task ReplaceCatSettingsAsync(
+    private Task ReplaceCatSettingsAsync(
         int? port,
         IReadOnlyDictionary<string, bool>? providers,
-        IReadOnlyList<ExportedCatMapping>? mappings,
-        IReadOnlyList<ExportedCatScript>? scripts,
+        IReadOnlyList<CatProviderMapping>? mappings,
+        IReadOnlyList<CatSourceConfiguration>? scripts,
         CancellationToken cancellationToken = default) =>
         RunAsync(async token =>
         {
@@ -623,7 +597,7 @@ public sealed partial class FilmSourceService : IAsyncDisposable
             if (change is not null) await NotifyAndConvergeCatConfigurationAsync(change, token).ConfigureAwait(false);
         }, cancellationToken);
 
-    public Task ReplaceVideoSourcesAsync(
+    private Task ReplaceVideoSourcesAsync(
         IReadOnlyList<FilmVideoSource>? importedVideos,
         IReadOnlyList<FilmSourceKey>? importedDeleted,
         CancellationToken cancellationToken = default) =>
@@ -669,4 +643,108 @@ public sealed partial class FilmSourceService : IAsyncDisposable
 
             return await CommitAsync(nextCats, nextVideos, deletedSet, ct).ConfigureAwait(false);
         }, token), cancellationToken);
+    public async Task ImportCatTransferJsonAsync(JsonElement catEl, CancellationToken ct = default)
+    {
+        int? port = TryGetInt32(catEl, "port", out int p) && p is >= 0 and <= 65535 ? p : null;
+        Dictionary<string, bool>? providers = null;
+        if (TryGetObject(catEl, "providers", out var provEl))
+        {
+            providers = new Dictionary<string, bool>(StringComparer.Ordinal);
+            foreach (var prop in provEl.EnumerateObject())
+                if (prop.Value.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                    providers[prop.Name] = prop.Value.GetBoolean();
+        }
+        List<CatProviderMapping>? mappings = null;
+        if (TryGetArray(catEl, "mappings", out var mapEl))
+        {
+            mappings = [];
+            foreach (var item in mapEl.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object || !TryGetString(item, "provider", out var mProv)) continue;
+                string[] aliases = TryGetStringArray(item, "aliases", out var al) ? al : [];
+                mappings.Add(new CatProviderMapping(mProv, aliases));
+            }
+        }
+        List<CatSourceConfiguration>? scripts = null;
+        if (TryGetArray(catEl, "scripts", out var scrEl))
+        {
+            scripts = [];
+            foreach (var item in scrEl.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object) continue;
+                string url = TryGetString(item, "sourceUrl", out var u) ? u : "";
+                if (string.IsNullOrWhiteSpace(url)) continue;
+                string name = TryGetString(item, "name", out var n) && !string.IsNullOrWhiteSpace(n) ? n : url;
+                string id = TryGetString(item, "installationId", out var inst) ? inst : "";
+                bool enabled = !TryGetBool(item, "enabled", out bool en) || en;
+                long rev = TryGetInt64(item, "inputRevision", out long r) && r >= 1 ? r : 1;
+                scripts.Add(new CatSourceConfiguration(id, name, "network", url, null, null, enabled, rev));
+            }
+        }
+        await ReplaceCatSettingsAsync(port, providers, mappings, scripts, ct);
+    }
+    public async Task ImportVideoSourcesTransferJsonAsync(JsonElement vsEl, CancellationToken ct = default)
+    {
+        List<FilmVideoSource>? videos = null;
+        if (TryGetArray(vsEl, "videos", out var videosEl))
+        {
+            videos = [];
+            int idx = 0;
+            foreach (var item in videosEl.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object ||
+                    !TryGetString(item, "installationId", out var id) ||
+                    !TryGetString(item, "siteKey", out var siteKey) ||
+                    !TryGetString(item, "name", out var name) ||
+                    !TryGetString(item, "api", out var api)) continue;
+                int order = TryGetInt32(item, "order", out int ord) && ord >= 0 ? ord : idx;
+                bool en = !TryGetBool(item, "enabled", out bool bEn) || bEn;
+                bool home = !TryGetBool(item, "homeVisible", out bool bHome) || bHome;
+                bool search = !TryGetBool(item, "searchEnabled", out bool bSearch) || bSearch;
+                bool agg = TryGetBool(item, "aggregateImages", out bool bAgg) && bAgg;
+                string[] actions = TryGetStringArray(item, "actions", out var vAct) ? vAct : [];
+                var methods = ReadStringDict(item, "methods");
+                FilmSourceDetection? det = null;
+                if (TryGetObject(item, "detection", out var detEl) &&
+                    TryGetString(detEl, "result", out var dRes) &&
+                    TryGetInt64(detEl, "checkedAt", out long dChk) &&
+                    TryGetBool(detEl, "playbackResolved", out bool dPlay))
+                {
+                    var steps = new List<FilmSourceProbeStep>();
+                    if (TryGetArray(detEl, "steps", out var stepsEl))
+                    {
+                        foreach (var stEl in stepsEl.EnumerateArray())
+                        {
+                            if (stEl.ValueKind == JsonValueKind.Object &&
+                                TryGetString(stEl, "operation", out var op) &&
+                                TryGetString(stEl, "state", out var stState))
+                            {
+                                TryGetString(stEl, "error", out var stErr);
+                                steps.Add(new FilmSourceProbeStep(op, stState, stErr));
+                            }
+                        }
+                    }
+                    det = new FilmSourceDetection(dRes, dChk, dPlay, steps);
+                }
+                videos.Add(new FilmVideoSource(new FilmSourceKey(id, siteKey), name, api, actions, methods,
+                    new FilmVideoOptions(en, home, search, agg), order, det));
+                idx++;
+            }
+        }
+
+        List<FilmSourceKey>? deleted = null;
+        if (TryGetArray(vsEl, "deleted", out var delEl))
+        {
+            deleted = [];
+            foreach (var item in delEl.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.Object &&
+                    TryGetString(item, "installationId", out var id) &&
+                    TryGetString(item, "siteKey", out var siteKey))
+                    deleted.Add(new FilmSourceKey(id, siteKey));
+            }
+        }
+
+        await ReplaceVideoSourcesAsync(videos, deleted, ct);
+    }
 }

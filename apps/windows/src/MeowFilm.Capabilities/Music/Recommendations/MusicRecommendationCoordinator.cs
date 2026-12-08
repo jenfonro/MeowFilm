@@ -156,7 +156,7 @@ public sealed class MusicRecommendationCoordinator(MusicPlatformCatalog catalog,
                 active.Candidates = records.Select(item => new MusicRecommendationCandidateSnapshot(Guid.NewGuid().ToString("D"), item)).ToArray();
                 Publish(); return;
             }
-            var adopted = await songs.AdoptSongsAsync(records);
+            var adopted = await songs.AdoptSongsAsync(records, durable: false);
             if (!ReferenceEquals(session, active) || !active.Active || closed) return;
             var before = await queue.ReadQueueAsync();
             if (!ReferenceEquals(session, active) || !active.Active || closed) return;

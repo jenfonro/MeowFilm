@@ -54,7 +54,6 @@ public sealed partial class FilmCapability
         await StartDataLoad(section, DataPageSize, lifetime.Token);
     }
 
-    void ICatalogBrowseController.OnSectionAdmitted(CatalogHomeSection section) { }
     Task ICatalogBrowseController.OpenSectionAsync(CatalogHomeSection section) => OpenDataAsync(section as FilmHomeSection);
     Task ICatalogBrowseController.RefreshSectionAsync(CatalogHomeSection section) =>
         section is FilmHomeSection s ? RefreshSectionAsync(s) : Task.CompletedTask;

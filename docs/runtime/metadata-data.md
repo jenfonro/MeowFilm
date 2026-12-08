@@ -1,6 +1,5 @@
 # TMDB／豆瓣数据运行器
 
-本模块负责 GET 元数据获取、来源协议适配、设置消费和图片流转发；`configurationOwner: 'runtime'` 时也负责设置持久化。不做跨源匹配、智能搜索、账号收藏／评分写入或元数据／图片持久缓存。TMDB 和豆瓣保留各自数据结构；标准来源图片字段投影为稳定的运行器相对路径，其他 HTTP(S) 图片保持可用 URL。
 
 ## 装配与会话
 
@@ -34,16 +33,9 @@ await runtime.start();
 
 ## 设置与凭据
 
-两模块均提供以下 HTTP 方法；`settings.update` 仅在`configurationOwner: 'runtime'` 时可写：
-
-- `settings.get {}`：读取完整设置（包括明文凭据）和不透明配置代次 `revision`。
-- `settings.update {…patch}`：原子更新指定字段；省略字段不变，凭据空字符串表示清除。成功返回与 get 同形的完整设置。
-
-普通 HTTP 操作只消费各自定义的参数。`settings.get` 忽略附加参数，`settings.update` 只投影当前 provider 声明的类型化设置字段，普通未知字段被忽略且不持久化，不能覆盖 owner 生成的 `revision`；所选字段类型错误仍返回 `INVALID_REQUEST`。实际使用的设置值仍须满足 URL、凭据头等要求。数据、搜索、图片各自在实际请求处解释所需配置，错误不伪装为缺失或空成功。
 
 `revision` 是设置 owner 从完整有效配置生成的不透明稳定身份；包括凭据在内的有效配置改变才换代，无变化更新和冷启动保持不变。调用方只比较是否相等，不解析其内容。影视业务缓存以此隔离配置，不复制或用明文凭据充当缓存身份。身份不另写第二套持久配置，也不包含明文凭据；业务元数据的持久化、组件完整度和定向刷新由 [film data owner](film-playback.md)统一处理。
 
-`configurationOwner: 'runtime'` 时，独立运行器的 settings owner 将 TMDB／豆瓣配置字段和 revision 写入共享 SQLite schema 的 `tmdb_settings` 与 `douban_settings` 关系。首次缺少设置行时使用代码默认值；配置变更按字段更新和 revision 事务提交，不生成独立 JSON 文件。损坏或未知 schema 明确失败，不当成缺失、不静默重置。
 
 此独立模式的凭据由运行器保存和使用，调用方不另建持久化事实来源或每次启动回灌；不向外部脚本实例授予此目录。
 
@@ -51,7 +43,6 @@ await runtime.start();
 
 ### App 设置直读
 
-`createTMDBDataModule`／`createDoubanDataModule` 可接收 `configurationOwner: 'native'`，经 `openDatabase` 直接读取共享 SQLite 的 `tmdb_settings`／`douban_settings` 单行快照。此时唯一持久值由原生 owner 保存，Node 不写独立设置关系；HTTP `settings.update` 返回 `PERMISSION_DENIED`，`settings.get` 仍返回当前快照。缺失使用默认值，损坏明确失败，不回退旧文件。
 
 App 冷启动先读配置，活跃块通知调用模块 `settingsChanged(change)`，标记缓存脏并重读该行，再以 `onStateChanged` 发布配置 revision 供 film 更新；新请求使用新配置，已在途普通短请求自然结束。通知不携带凭据、不等待业务应用才结算本地保存。唯一事实来源与通知规则见[共同契约](../common/settings-storage.md)，iOS 的 SQLite 与生命周期见[存储](../ios/storage.md#数据模型与-owner)与[iOS 架构](../ios/architecture.md)，Windows 接入见[原生设置](../common/settings-storage.md)。runtime 所有权的独立入口继续保持上述独立模式。
 

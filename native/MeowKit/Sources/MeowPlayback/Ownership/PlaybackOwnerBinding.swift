@@ -125,7 +125,6 @@ enum PlaybackNavigationDirection: Equatable, Sendable {
 struct PlaybackNavigationRoute: Equatable, Sendable {
     let attempt: PlayAttempt
     let bindingID: UUID
-    let revision: UUID
     let direction: PlaybackNavigationDirection
 }
 
@@ -145,7 +144,6 @@ struct PlaybackPlayPauseRoute: Equatable, Sendable {
 final class PlaybackOwnerRouter {
     private struct Binding {
         let id: UUID
-        var commandRevision = UUID()
         var commands: PlaybackNavigationCommands
         let onPlayPause: (@MainActor (PlayAttempt, PlaybackPlayPauseCommand) -> Bool)?
         let onOutputUnavailable: (@MainActor () -> Void)?
@@ -190,7 +188,6 @@ final class PlaybackOwnerRouter {
     fileprivate func updateCommands(_ commands: PlaybackNavigationCommands, owner: String, id: UUID) -> Bool {
         guard var binding = bindings[owner], binding.id == id else { return false }
         binding.commands = commands
-        binding.commandRevision = UUID()
         bindings[owner] = binding
         // A queue capability change does not invalidate business events.
         onBindingsChanged?()
@@ -235,8 +232,7 @@ final class PlaybackOwnerRouter {
             return PlaybackNavigationRoutes()
         }
         func route(_ direction: PlaybackNavigationDirection) -> PlaybackNavigationRoute {
-            PlaybackNavigationRoute(attempt: attempt, bindingID: binding.id,
-                                    revision: binding.commandRevision, direction: direction)
+            PlaybackNavigationRoute(attempt: attempt, bindingID: binding.id, direction: direction)
         }
         return PlaybackNavigationRoutes(
             previous: binding.commands.previous == nil ? nil : route(.previous),
@@ -246,8 +242,7 @@ final class PlaybackOwnerRouter {
 
     func perform(_ route: PlaybackNavigationRoute) -> Bool {
         guard context.isActive, context.attempt == route.attempt,
-              let binding = bindings[route.attempt.owner],
-              binding.id == route.bindingID, binding.commandRevision == route.revision else { return false }
+              let binding = bindings[route.attempt.owner], binding.id == route.bindingID else { return false }
         let handler: (@MainActor (PlayAttempt) -> Bool)?
         switch route.direction {
         case .previous: handler = binding.commands.previous

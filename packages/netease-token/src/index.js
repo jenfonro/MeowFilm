@@ -13,9 +13,9 @@ export function createNeteaseTokenProvider({
   let worker, active, stopping, closing, closed = false, cleanupError, next = 0;
   const queue = [];
   function settle(job, error, token) {
+    clearTimeout(job.timer);
     if (job.settled) return;
     job.settled = true;
-    clearTimeout(job.timer);
     job.signal?.removeEventListener('abort', job.abort);
     if (debug) {
       debug.emit({
@@ -76,8 +76,13 @@ export function createNeteaseTokenProvider({
         }
         current.on('message', message => {
           if (worker !== current) return;
-          if (!active) { destroy().catch(() => {}); return; }
-          if (!message || message.id !== active.id) { failActive('SDK_FAILURE'); return; }
+          if (!active || message?.id !== active.id) return;
+          if (active.settled) {
+            clearTimeout(active.timer);
+            active = undefined;
+            pump();
+            return;
+          }
           if (!validToken(message.token)) {
             failActive(codes.has(message.code) ? message.code : 'UPSTREAM_FORMAT');
             return;
@@ -113,7 +118,11 @@ export function createNeteaseTokenProvider({
         const job = { id: ++next, startedAt: debug ? performance.now() : 0, resolve, reject, signal };
         debug?.emit({ level: 'debug', cat: 'music-platform', sub: 'netease.token', event: 'token.request', data: { jobId: job.id, queueLength: queue.length } });
         job.abort = () => {
-          if (active === job) failActive('CANCELLED');
+          if (active === job) {
+            job.settled = true;
+            job.signal?.removeEventListener('abort', job.abort);
+            job.reject(failure('CANCELLED'));
+          }
           else {
             const index = queue.indexOf(job);
             if (index >= 0) { queue.splice(index, 1); settle(job, failure('CANCELLED')); }

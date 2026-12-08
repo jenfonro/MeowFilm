@@ -35,16 +35,13 @@ Cat 运行器提供完整的 Node 猫源执行环境与协议面，涵盖标准 
 | `start/status` | 启动运行器并读取当前设置，或返回当前状态；`start` 不等待各脚本实例就绪 |
 | `refresh` | 重新读取当前 owner 的设置关系，校验结构后按目标实例应用 |
 | `install` | 使用完整上传的 sourceRevision 导入或明确重新导入一个 installation |
-| `import` | 由运行器下载 HTTP(S) 源码并导入或明确重新导入 |
-| `edit` | 修改名称，网络源还可修改下载 URL |
 | `update` | 本地源读取完整上传的 sourceRevision，网络源读取已保存 URL，更新同一 installation |
 | `restart` | 停止并重新启动一个已启用 installation |
 | `enable/uninstall` | 持久保存启用意图，或卸载一个 installation |
 | `invoke` | 定向调用 installation/generation/site/action |
 | `probe` | 规范探测站点 `home/category/detail/play/search` 可用性（`apps/runtime/modules/cat-probe.mjs`）；返回站点动作的探测状态及解析出的播放 URL |
-| `management.describe/sync` | 探测脚本原生管理协议并同步一个明确 provider |
 
-源码一次 `PUT /v1/cat/sources/{installationId}/{sourceRevision}`，body 为 `application/octet-stream`，不需要 basename；仅完整、有效的上传成为候选。`install` 指定 installationId/sourceRevision，config 直接为 object，version 缺省为 0.0.0，新安装 enabled 缺省 true，不增加 Cat revision CAS。`invoke.payload` 直接为 object，不接受 JSON 字符串替代；invoke 的 generation 可选，payload 缺省空 object。独立运行器的 `management.sync.credentials` 同样直接消费 object；连接 pan owner 的 App 不消费该字段，由当前账号 owner 提供同步内容。
+源码一次 `PUT /v1/cat/sources/{installationId}/{sourceRevision}`，body 为 `application/octet-stream`，不需要 basename；仅完整、有效的上传成为候选。`install` 指定 installationId/sourceRevision，config 直接为 object，version 缺省为 0.0.0，新安装 enabled 缺省 true，不增加 Cat revision CAS。`invoke.payload` 直接为 object，不接受 JSON 字符串替代；invoke 的 generation 可选，payload 缺省空 object。连接 pan owner 的 App 不通过公共 HTTP RPC 传递凭据；CatRuntime 在 `onAccountSaved`／`settingsChanged` 后向内部 Worker 发送 `management.sync`，由当前账号 owner 提供同步内容。
 
 普通请求一次 JSON POST，成功 `{ok:true,contract:"cat.script.v2",value}`；value 是原业务对象、数组、标量或 null，不设普通 JSON 大小分流、总字节配额、正文压缩或自动加工。HTTP 取消和实际排空见 [公共传输](runtime-bridge.md#取消与清理)。
 
@@ -59,26 +56,20 @@ Cat 运行器提供完整的 Node 猫源执行环境与协议面，涵盖标准 
 | 方法 | 请求字段 | 成功时解码后的结果 |
 | --- | --- | --- |
 | `install` | 必填 `installationId,sourceRevision`；可选 `config,version,enabled,name,sourceType,sourceUrl` | 一个 instance |
-| `import` | 必填 `installationId,name,sourceUrl`；可选 `enabled` | 一个 instance |
-| `edit` | 必填 `installationId,name`；网络源可选 `sourceUrl` | 一个 instance |
 | `update` | 必填 `installationId`；本地源必填 `sourceRevision`，网络源不接受 sourceRevision | 一个 instance |
 | `restart` | `installationId` | 一个 instance |
-| `enable` | `installationId,enabled` | 一个 instance |
 | `uninstall` | `installationId` | `{applied,failures:[{installationId,code}]}` |
 | `probe` | 必填 `installationId,siteId,actions`；可选 `generation,siteApi` | `{result,checkedAt,playbackResolved,steps:[{operation,status,reason?}]}` |
 | `start/status` | 空对象 | `{aggregate:{origin},routing:{providers,mappings},instances:[...]}` |
 
 `cat.script.probe`（`apps/runtime/modules/cat-probe.mjs`）由客户端以 180 秒超时调用，在选定站点依次抽样探测 `home/category/detail/play/search`（含受控目录导航）；`result` 为 `valid`/`search_error`/`category_error`/`invalid`，`playbackResolved` 表示是否成功解析到非网盘占位播放地址，`steps` 记录每步的 `{operation,status,reason?}`。执行期间遇到 `CANCELLED`、`STALE_SESSION`、`HOST_CLOSED`、`CLOSED`、`DISABLED`、`STARTING` 六个致命错误码立即中断并向上抛出失败；单个动作返回 HTTP 404 时记录为 `unsupported`，其他单步业务/网络错误记录至 `steps` 而继续剩余探测。
 
-`config` 为 JSON object，`sourceRevision` 选择同 installation 的完整上传；网络下载使用 `import`。`sourceType` 只允许 `local`、`network`；本地 `sourceUrl` 为 `null`，网络为 HTTP(S) URL 字符串。安装调用可省略可选元数据。新安装缺省名称为 installationId、类型为 local、URL 为 null、config 为 `{}`、version 为 `0.0.0`。
 
 启动入口收到 `{ sites: { list: [] }, pans: { list: [] }, color: [] }`、可选远端 `.config.js`（含 `exports.default`）中的 `server` 及显式 `config`，避免覆盖脚本内置默认站点配置。网络脚本没有显式 `server.url` 时，运行器按原 `sourceUrl` 推导同路径 `.config.js`，尊重 URL userinfo 的 Basic 认证后移除 URL 凭据，并接受 JSON 对象或 CJS 配置中的 `server.url`／`server.authorization`；探测失败或未提供有效 `server.url` 时仍使用原始配置。服务监听成立后，再为入口配置对象与 Fastify `srv.config` 补齐缺失默认命名空间：`baidu/quark/uc/y115/pan123ziyuan/bili/wuming/ali/tgsou/tgchannel/muou/leijing/wogg/livetovod` 对象、`baidu.cookie`、`sites.list/pans.list/color` 与 `server.url/server.authorization`，并安装 UC DB 非空 Cookie 保护。Fastify 实例识别时即在 `preValidation` 挂载 Cat `data` 请求体形状归一化。默认对象每次启动独立创建，不复制 pan owner 的账号或 Cookie。
 
 失败包装为 `{ok:false,contract:"cat.script.v2",code}`，不附带 instance 或失败快照；成功或失败后均可用 `status` 获取权威状态。
 
-新安装缺省 `enabled=true`，只保存源码时显式传 `enabled:false`。同 ID 的 `install/import` 是明确重新导入，保留安装身份、原始 importedAt 和私有卷；省略 enabled 时保留原启用意图，显式 `enabled:false` 则成功后保持停用。省略的 config/version/name 等安装属性保留原值；`import` 明确提交 network 类型、给定名称与 URL。重新导入失败不提交候选名称、来源、URL、配置或启用意图。普通 `update` 不消费这些元数据，不改变安装身份、来源类型或 enabled。
 
-源码先经过 UTF-8、宿主源码字节边界和 CommonJS 语法验证。候选 enabled=true 时，还需停止旧 Worker 并等待其真实退出，再由候选完成 Cat 初始化及能力发现，之后提交源码与设置。候选 enabled=false 时不执行脚本，只验证源码并提交；若是已停用项重新导入或更新，保留最后成功的站点描述，首次停用导入的 sites 为空。其新运行能力要等以后启用成功才确定，导入成功不能代替运行就绪。`edit` 不启动脚本；名称编辑不会改变类型，URL 编辑只适用于已存在的 network 类型。
 
 `update` 内容相同返回 instance 的 `updateState:"unchanged"`、`updateError:null`，不刷新 updatedAt；已 ready 的实例不换代，停用项不执行脚本。若同内容更新抢占了尚未完成的候选，原先启用的脚本必须重新就绪后才能成功返回，generation、endpoint 和内存变量允许变化。内容成功变更返回 `updateState:"updated"`；失败返回错误包装，并在原安装上保存 `updateState:"failed"` 与错误码 `updateError`，保留旧源码、描述及时间。候选运行失败会先停止候选并等待真实退出，再恢复原先启用的旧源码；恢复的 generation、endpoint 和内存变量允许变化，因此失败后 state 可为 ready，而 updateState 仍为 failed；若恢复也失败，运行 state/error 独立报告。普通 `install/import` 的失败返回错误包装并保留原记录，不把它当作一次普通 update 来改写更新状态。
 

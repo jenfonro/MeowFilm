@@ -147,7 +147,6 @@ import MeowUI
             onSessionChanged(platform); try await readStatuses()
         }
     }
-    public func beginLogin(_ platform: MusicAccountPlatform) { selectLogin(platform) }
     public func selectLogin(_ platform: MusicAccountPlatform) {
         guard active else { return }
         perform(transition: true) { [self] in
@@ -231,11 +230,9 @@ import MeowUI
             try await readStatuses()
         }
     }
-    public func cancelLogin() { deactivate() }
     public func logout(_ platform: MusicAccountPlatform) {
         perform { [self] in await drainLogin(); try await service.logout(platform: platform); onSessionChanged(platform); try await readStatuses() }
     }
-    func flushCleanup() async { await retiring?.value }
     deinit { polling?.cancel() }
 }
 #endif

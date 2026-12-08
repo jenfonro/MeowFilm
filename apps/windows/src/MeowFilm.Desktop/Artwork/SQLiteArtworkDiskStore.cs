@@ -166,9 +166,11 @@ public sealed class SQLiteArtworkDiskStore : IAsyncDisposable
         {
             return null;
         }
-        catch (StorageException)
+        catch (StorageException error) when (error.Error == StorageError.Closed) { return null; }
+        catch (StorageException error)
         {
-            return null;
+            DebugLog.Warn(DebugCategories.Storage, "artwork.disk", "read.failed", new { resourceKey, code = error.Error.ToString() }, error: error);
+            throw;
         }
     }
 
@@ -441,7 +443,7 @@ public sealed class SQLiteArtworkDiskStore : IAsyncDisposable
                 }, scopeToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) { }
-            catch (StorageException) { }
+            catch (StorageException error) when (error.Error == StorageError.Closed) { }
             catch (Exception error)
             {
                 DebugLog.Warn(DebugCategories.Storage, "artwork.disk", "selfHeal.failed",
@@ -474,7 +476,8 @@ public sealed class SQLiteArtworkDiskStore : IAsyncDisposable
                 }, scopeToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) { }
-            catch (StorageException) { }
+            catch (StorageException error) when (error.Error == StorageError.Closed) { }
+            catch (Exception error) { DebugLog.Warn(DebugCategories.Storage, "artwork.disk", "touch.failed", new { resourceKey }, error: error); }
             finally
             {
                 if (lockEntered) writes.Release();

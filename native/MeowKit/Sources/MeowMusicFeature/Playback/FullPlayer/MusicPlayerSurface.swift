@@ -18,7 +18,7 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
     public var onSizeChanged: (() -> Void)?
     public var onDockLayoutChange: (() -> Void)?
     public var dockView: UIView { self }
-    public var isDockVisible: Bool { !isHidden && hostVisible }
+    public var isDockVisible: Bool { !isHidden }
     public override var isHidden: Bool {
         didSet {
             if oldValue != isHidden {
@@ -45,7 +45,6 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
     private var subscriptions: [AnyCancellable] = []
     private var observers: [NSObjectProtocol] = []
     private var foreground = false
-    private var hostVisible = true
     private var outsideInteraction: MusicDockInteractionObserver?
     public var moreAnchor: UIView { controls.moreAnchor }
 
@@ -392,14 +391,9 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
         animator.startAnimation()
     }
 
-    public func setHostVisible(_ visible: Bool) {
-        guard hostVisible != visible else { return }
-        hostVisible = visible
-        updateVisibility()
-    }
 
     public func updateVisibility() {
-        let visible = hostVisible && window != nil && foreground && !content.presentation.isFullPlayerPresented
+        let visible = window != nil && foreground && !content.presentation.isFullPlayerPresented
         if !visible { cancelTitleSwipe() }
         controls.setRendering(visible)
     }

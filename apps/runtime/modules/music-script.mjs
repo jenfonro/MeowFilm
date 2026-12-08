@@ -501,10 +501,10 @@ export function createMusicScriptModule({ dataRoot, openDatabase, debug } = {}) 
       installationId: item.id, name: item.name, version: item.current.version,
       author: item.current.author, description: item.current.description, homepage: item.current.homepage,
       origin: item.origin.kind === 'network'
-        ? { kind: 'network', host: new URL(item.origin.url).hostname } : { kind: 'file' },
+        ? { kind: 'network', host: new URL(item.origin.url).hostname, url: item.origin.url } : { kind: 'file' },
       enabled: item.enabled,
       state: !item.enabled ? 'disabled' : ready ? 'ready' : failed ? 'failed' : active.has(item.id) ? 'starting' : 'idle',
-      generation: ready ? Math.max(1, catalog().revision) : 0,
+      generation: ready ? record.generation : 0,
       contentHash: item.current.contentHash,
       executionHash: digest(canonical({ id: item.id, contentHash: item.current.contentHash,
         version: item.current.version })),
@@ -517,7 +517,6 @@ export function createMusicScriptModule({ dataRoot, openDatabase, debug } = {}) 
       lastFailure: item.enabled ? failed : null,
       ...(corrupt ? { errorCode: 'CORRUPT_STORAGE' } : {}),
     };
-    if (full && item.origin.kind === 'network') result.origin.url = item.origin.url;
     return result;
   }
   /** Caller owns this installation's operation; catalog publication is synchronous. */
@@ -707,9 +706,8 @@ export function createMusicScriptModule({ dataRoot, openDatabase, debug } = {}) 
         guard(signal); fields(parameters, required ?? allowed);
         const captured = Object.fromEntries(allowed
           .filter(key => Object.hasOwn(parameters, key)).map(key => [key, parameters[key]]));
-        const scoped = signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal;
-        const result = await body(captured, scoped);
-        guard(scoped);
+        const result = await body(captured, lifetime.signal);
+        guard(lifetime.signal);
         return success(result);
       } catch (error) {
         debugHook?.onError?.(error);
@@ -922,7 +920,7 @@ export function createMusicScriptModule({ dataRoot, openDatabase, debug } = {}) 
         const musicInfo = lxInfo(lxValue(params.musicInfo));
         return run(params.installationId, params.platform, 'musicUrl',
           { type: params.quality, musicInfo }, signal, (value, record) => ({
-            installationId: params.installationId, generation: Math.max(1, catalog().revision), contentHash: record.contentHash,
+            installationId: params.installationId, generation: record.generation, contentHash: record.contentHash,
             platform: params.platform, quality: params.quality,
             ...mediaCandidate(value, expected, musicInfo.duration),
           }));
@@ -937,10 +935,6 @@ export function createMusicScriptModule({ dataRoot, openDatabase, debug } = {}) 
         return run(params.installationId, params.siteId, params.operation,
           info ? { ...payload, musicInfo: info } : payload, signal, value => value);
       }),
-    'music.script.close': async (params = {}, _context, debugHook) => {
-      try { fields(params, []); return await close(debugHook); }
-      catch (error) { debugHook?.onError?.(error); return failure(error); }
-    },
   };
   if (debug) {
     for (const [name, handler] of Object.entries(methods)) {

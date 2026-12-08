@@ -26,7 +26,7 @@ enum NovelSourceRepository {
             if keys.contains("exploreUrl") { source.actions += ["exploreKinds", "explore"] }
             for (key, action) in [("ruleBookInfo", "bookInfo"), ("ruleToc", "toc"), ("ruleContent", "content")] { if keys.contains(key) { source.actions.append(action) } }
             if keys.contains("loginUrl") || keys.contains("loginUi") { source.actions.append("login") }
-            let pay = try db.queryOne("SELECT 1 FROM novel_source_definition_nodes p JOIN novel_source_definition_nodes c ON c.installation_id=p.installation_id AND c.parent_id=p.node_id WHERE p.installation_id=? AND p.parent_id=0 AND p.prop_key='ruleContent' AND c.prop_key='payAction' AND c.kind<>'null' LIMIT 1", [.text(source.id)]) { _ in true } == true
+            let pay = try db.queryOne("SELECT 1 FROM novel_source_definition_nodes p JOIN novel_source_definition_nodes c ON c.installation_id=p.installation_id AND c.parent_id=p.node_id WHERE p.installation_id=? AND p.parent_id=0 AND p.prop_key='ruleContent' AND c.prop_key='payAction' AND c.kind='text' AND length(c.text_value)>0 LIMIT 1", [.text(source.id)]) { _ in true } == true
             if pay { source.actions.append("payAction") }
         }
         source.hasExplore = source.protocol == "qysg" || keys.contains("exploreUrl")
@@ -46,7 +46,7 @@ enum NovelSourceRepository {
         let revision = try db.queryOne("SELECT revision FROM novel_sources WHERE installation_id=?", [.text(source.id)]) { try $0.integer(0) }
         guard revision == source.revision else { throw SQLiteStorageError.conflict }
     }
-    static func save(_ item: ExportedNovelSourceItem, definition: Bool, _ db: SQLiteConnection) throws {
+    static func save(_ item: ExportedNovelSourceItem, definition: Bool, _ db: SQLiteConnection, parsedDefinition: RuntimeValue? = nil) throws {
         let duplicate = try db.queryOne("SELECT installation_id FROM novel_sources WHERE source_url=? AND installation_id<>? LIMIT 1", [.text(item.sourceUrl), .text(item.installationId)]) { try $0.text(0) }
         guard duplicate == nil else { throw NovelError.invalidInput("SOURCE_INTEGRITY") }
         let position = try db.queryOne("SELECT position FROM novel_sources WHERE installation_id=?", [.text(item.installationId)]) { try $0.integer(0) }
@@ -54,7 +54,9 @@ enum NovelSourceRepository {
         try db.upsert("novel_sources", columns: ["installation_id", "position", "revision", "name", "source_url", "source_group", "sort_order", "enabled", "enabled_explore", "protocol"],
             values: [.text(item.installationId), .integer(position), .integer(item.revision), .text(item.name), .text(item.sourceUrl), .text(item.group), .real(item.order), .bool(item.enabled), .bool(item.enabledExplore), .text(item.protocolName)], key: ["installation_id"])
         if definition {
-            let value = try RuntimeJSON.decode(Data(item.definition.utf8))
+            let value: RuntimeValue
+            if let parsedDefinition { value = parsedDefinition }
+            else { value = try RuntimeJSON.decode(Data(item.definition.utf8)) }
             try db.execute("DELETE FROM novel_source_definition_nodes WHERE installation_id=?", [.text(item.installationId)])
             let columns = ["installation_id"] + SQLiteValueTree.columns
             let sql = "INSERT INTO novel_source_definition_nodes(\(columns.joined(separator: ","))) VALUES(\(Array(repeating: "?", count: columns.count).joined(separator: ",")))"

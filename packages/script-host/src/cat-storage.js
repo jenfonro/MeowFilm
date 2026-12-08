@@ -257,17 +257,15 @@ export class CatStorage {
   async write(build, apply) {
     const work = this.tail.then(async () => {
       await this.ready;
-      for (;;) {
+      {
         const operation = build(this.value);
         const statements = operation.statements;
         statements.unshift(commitOwnerRevision(this.owner, this.revision));
         try { await this.db.transaction(statements); }
         catch (error) {
           if (error.code !== 'STORAGE_CONFLICT') throw fault('STORAGE_ERROR');
-          const revision = this.revision;
           await this._reload();
-          if (this.revision === revision) throw fault('STORAGE_CONFLICT');
-          continue;
+          throw fault('STORAGE_CONFLICT');
         }
         ++this.revision;
         this.value = apply(this.value, operation);
@@ -325,16 +323,7 @@ export class CatStorage {
       const factIds = [...new Set([...this.disk.scripts.map(script => script.installationId).filter(id => !removedIds.includes(id)), ...facts.map(script => script.installationId)])];
       const statements = installationStatements(facts, removedIds, factIds);
       statements.unshift(commitOwnerRevision(this.owner, this.revision));
-      for (;;) {
-        try { await this.db.transaction(statements); break; }
-        catch (error) {
-          if (error.code !== 'STORAGE_CONFLICT') throw fault('STORAGE_ERROR');
-          const revision = this.revision;
-          await this._reload();
-          if (this.revision === revision) throw fault('STORAGE_CONFLICT');
-          statements[0] = commitOwnerRevision(this.owner, this.revision);
-        }
-      }
+      try { await this.db.transaction(statements); } catch (error) { if (error.code === 'STORAGE_CONFLICT') { await this._reload(); throw fault('STORAGE_CONFLICT'); } throw fault('STORAGE_ERROR'); }
       ++this.revision;
       const byId = new Map(this.disk.scripts.map(script => [script.installationId, script]));
       for (const id of removedIds) byId.delete(id);
@@ -350,18 +339,7 @@ export class CatStorage {
       await this.ready;
       requireValue(!this.disk.scripts.some(script => script.installationId === installationId), 'STORAGE_CONFLICT');
       if (this.mode === 'native') {
-        for (;;) {
-          try {
-            await this.db.transaction([commitOwnerRevision(this.owner, this.revision), { sql: 'DELETE FROM cat_installations WHERE installation_id=?', params: [installationId] }]);
-            ++this.revision;
-            break;
-          } catch (error) {
-            if (error.code !== 'STORAGE_CONFLICT') throw fault('STORAGE_ERROR');
-            const revision = this.revision;
-            await this._reload();
-            if (this.revision === revision) throw fault('STORAGE_CONFLICT');
-          }
-        }
+        try { await this.db.transaction([commitOwnerRevision(this.owner, this.revision), { sql: 'DELETE FROM cat_installations WHERE installation_id=?', params: [installationId] }]); ++this.revision; } catch (error) { if (error.code === 'STORAGE_CONFLICT') { await this._reload(); throw fault('STORAGE_CONFLICT'); } throw fault('STORAGE_ERROR'); }
       }
       this.disk = { ...this.disk, scripts: this.disk.scripts.filter(script => script.installationId !== installationId) };
       return this.read();

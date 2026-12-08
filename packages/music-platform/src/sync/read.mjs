@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Fixed iWebPlus / api-enhanced / QQMusicApi / KuGouMusicApi library recipes.
-import { first, required, scalar, song as minimalSong } from '../model.mjs';
+import { required, scalar, song as minimalSong } from '../model.mjs';
 import { fail } from '../errors.mjs';
 import { wyProvider } from '../providers/wy/index.mjs';
 import { txProvider } from '../providers/tx.mjs';

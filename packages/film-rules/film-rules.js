@@ -61,26 +61,6 @@
     };
   }
 
-  function restore(section, draft) {
-    const rules = { ...draft };
-    switch (section) {
-      case 'episode':
-        rules.episodeCleanRegexRules = defaults.episodeCleanRegexRules;
-        rules.episodeRules = defaults.episodeRules;
-        break;
-      case 'movie':
-        rules.movieRules = defaults.movieRules;
-        break;
-      case 'search':
-        rules.aggregateRegexRules = defaults.aggregateRegexRules;
-        break;
-      case 'season':
-        rules.seasonRules = defaults.seasonRules;
-        break;
-      default: throw new Error('Unknown film rule section');
-    }
-    return prepareSave(rules);
-  }
 
   const FULLWIDTH_DIGITS = '０１２３４５６７８９';
   const normalizeString = (value) => typeof value === 'string' ? value.trim() : '';
@@ -399,15 +379,6 @@
     switch (request.operation) {
       case 'defaults': return { rules: initialRules() };
       case 'save': return prepareSave(request.rules);
-      case 'restore': return restore(request.section, request.rules);
-      case 'newMatch': {
-        const parsed = normalizePatternInput(request.pattern);
-        return parsed ? { pattern: parsed.pattern, replace: String(request.replace || '').trim(), flags: parsed.flags || '' } : null;
-      }
-      case 'newClean': {
-        const parsed = normalizePatternInput(request.pattern);
-        return parsed ? (parsed.flags ? `/${parsed.pattern}/${parsed.flags}` : parsed.pattern) : '';
-      }
       case 'process':
       case 'preview': return process(request.request, request.rules);
       default: throw new Error('Unknown film rule operation');

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Fixed api-enhanced, QQMusicApi and KuGouMusicApi account recipes.
-import { aes, cookieFields, cookieHeader, hex, kgSalt, md5, responseCookies as setCookies, wySuccess } from '../protocols.mjs';
+import { aes, cookieHeader, hex, kgSalt, md5, responseCookies as setCookies, wySuccess } from '../protocols.mjs';
 import { first, input, object, required, scalar } from '../model.mjs';
 import { fail, MusicPlatformError } from '../errors.mjs';
 import { kgLoginData, kgRaw, observation, expectedIdentity } from './auth.mjs';

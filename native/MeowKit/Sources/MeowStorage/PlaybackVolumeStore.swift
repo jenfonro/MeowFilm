@@ -34,6 +34,23 @@ public final class PlaybackVolumeStore: PlaybackVolumePersisting {
         ]
     }
 
+    public func importVolumes(_ imported: [String: Double]) async throws -> Set<String> {
+        guard !closed else { throw ContractError.staleSession }
+        await writer?.value
+        let batch = imported.filter { owner, volume in
+            [PlaybackVolumeOwner.music.rawValue, PlaybackVolumeOwner.film.rawValue].contains(owner) &&
+                volume.isFinite && (0...1).contains(volume) && values[owner] != volume
+        }
+        guard !batch.isEmpty else { return [] }
+        if let database {
+            try await database.transaction { try PlaybackVolumeRepository.saveBatch(batch, $0) }
+        }
+        for (owner, volume) in batch { values[owner] = volume }
+        pending = pending.filter { batch[$0.key] == nil }
+        persistenceError = nil
+        return Set(batch.keys)
+    }
+
     public func saveVolume(_ volume: Double, for owner: String) {
         guard !closed, !owner.isEmpty, owner.utf8.count <= 128, volume.isFinite, (0...1).contains(volume),
               values[owner] != volume, values[owner] != nil || values.count < 128 else { return }

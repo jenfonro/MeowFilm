@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { cookieFields, cookieHeader, form, hex, responseCookies as setCookies, wySuccess } from '../protocols.mjs';
 import { first, input, object, required, scalar } from '../model.mjs';
 import { fail } from '../errors.mjs';
-import { credentialID, kgLoginData, kgRaw, observation, qqCredential } from './auth.mjs';
+import { credentialID, observation, qqCredential } from './auth.mjs';
 
 const kgWebSalt = 'NVPh5oo715z5DIWAeQlhMDsWXXQV4hwt';
 const qqJump = 'https://graph.qq.com/oauth2.0/login_jump';

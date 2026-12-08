@@ -1,4 +1,6 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using static MeowFilm.Core.SettingsTransferJson;
 using MeowFilm.Capabilities.Library;
 using MeowFilm.Core.Runtime;
 using MeowFilm.Platform.Storage;
@@ -514,5 +516,56 @@ public sealed class MusicScriptOwner : IAsyncDisposable
         try { lifetime.Cancel(); }
         catch (AggregateException) { }
         catch (ObjectDisposedException) { }
+    }
+    public async Task<JsonArray> ExportNetworkTransferJsonAsync(CancellationToken ct = default)
+    {
+        var arr = new JsonArray();
+        var list = await ListSourcesAsync(ct);
+        foreach (var item in list.Items)
+        {
+            if (item.Origin.Kind != "network") continue;
+            string? url = item.Origin.Url;
+            if (string.IsNullOrWhiteSpace(url)) continue;
+            arr.Add(new JsonObject
+            {
+                ["name"] = item.Name,
+                ["sourceUrl"] = url,
+                ["enabled"] = item.Enabled
+            });
+        }
+
+        return arr;
+    }
+    public async Task ImportNetworkTransferJsonAsync(JsonElement scriptsEl, CancellationToken ct = default)
+    {
+        var current = await ListSourcesAsync(ct);
+        foreach (var existing in current.Items)
+        {
+            ct.ThrowIfCancellationRequested();
+            await RemoveAsync(existing.InstallationId, ct);
+        }
+
+        var seenUrls = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in scriptsEl.EnumerateArray())
+        {
+            ct.ThrowIfCancellationRequested();
+            if (item.ValueKind != JsonValueKind.Object) continue;
+            string url = TryGetString(item, "sourceUrl", out var u) ? u.Trim() : "";
+            if (url.Length == 0 || !Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
+                uri.Scheme is not ("http" or "https") || !seenUrls.Add(url))
+                continue;
+            string? desiredName = TryGetString(item, "name", out var n) && !string.IsNullOrWhiteSpace(n) ? n.Trim() : null;
+            bool enabled = !TryGetBool(item, "enabled", out bool en) || en;
+            var downloaded = await DownloadAsync(url, ct);
+            string id = downloaded.Item.InstallationId;
+            if (desiredName is not null && desiredName != downloaded.Item.Name)
+            {
+                await EditAsync(id, name: desiredName, includeUrl: false, cancellationToken: ct);
+            }
+            if (enabled != downloaded.Item.Enabled)
+            {
+                await SetEnabledAsync(id, enabled: enabled, cancellationToken: ct);
+            }
+        }
     }
 }

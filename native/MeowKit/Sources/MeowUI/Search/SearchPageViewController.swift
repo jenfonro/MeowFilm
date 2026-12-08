@@ -36,7 +36,6 @@ public struct SearchResultCategory {
 open class SearchPageViewController: PageViewController {
     private let input = SearchInputView()
     public var searchField: UITextField { input.field }
-    public var searchCapsule: UIView { input }
     public var query: String {
         get { searchField.text ?? "" }
         set { searchField.text = newValue; updateSubmission() }
@@ -54,7 +53,6 @@ open class SearchPageViewController: PageViewController {
         }
     }
     open func searchTargetDidChange(from previousTargetID: String) {}
-    public var searchTargetButton: UIButton { input.target }
     private let initialFocus: Bool
     private var focusedInitially = false
 

@@ -242,3 +242,70 @@ public enum JSONObject {
         }
     }
 }
+
+public extension JSONObject.Fields {
+    func fields(_ key: String) -> JSONObject.Fields? { self[key] as? JSONObject.Fields }
+    func string(_ key: String) -> String? { self[key] as? String }
+    func bool(_ key: String) -> Bool? {
+        guard let number = self[key] as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
+        return number.boolValue
+    }
+    func double(_ key: String) -> Double? { (self[key] as? JSONNumber)?.exactDouble }
+    func int(_ key: String) -> Int? {
+        guard let value = double(key), value.rounded(.towardZero) == value else { return nil }
+        return Int(exactly: value)
+    }
+    func int64(_ key: String) -> Int64? {
+        guard let value = double(key), abs(value) <= 9_007_199_254_740_991 else { return nil }
+        return Int64(exactly: value)
+    }
+    func stringArray(_ key: String) -> [String]? { (self[key] as? [Any])?.compactMap { $0 as? String } }
+    func stringDictionary(_ key: String) -> [String: String] {
+        guard let fields = fields(key) else { return [:] }
+        return Dictionary(uniqueKeysWithValues: fields.compactMap { key, value in
+            guard let string = value as? String else { return nil }
+            return (key, string)
+        })
+    }
+}
+
+public extension JSONObject {
+    static func normalizeSubset(_ items: [String], allowed: [String], appendMissing: Bool) -> [String] {
+        var result: [String] = []
+        for item in items where allowed.contains(item) && !result.contains(item) { result.append(item) }
+        if appendMissing { result.append(contentsOf: allowed.filter { !result.contains($0) }) }
+        return result
+    }
+}
+
+public extension JSONObject {
+    static func dict(_ raw: Any?) -> JSONObject.Fields? { raw as? JSONObject.Fields }
+    static func str(_ raw: Any?) -> String? { raw as? String }
+    static func bool(_ raw: Any?) -> Bool? {
+        guard let num = raw as? NSNumber, CFGetTypeID(num) == CFBooleanGetTypeID() else { return nil }
+        return num.boolValue
+    }
+    static func int(_ raw: Any?) -> Int? {
+        guard let value = double(raw), value.rounded(.towardZero) == value else { return nil }
+        return Int(exactly: value)
+    }
+    static func int64(_ raw: Any?) -> Int64? {
+        guard let value = double(raw), abs(value) <= 9_007_199_254_740_991 else { return nil }
+        return Int64(exactly: value)
+    }
+    static func double(_ raw: Any?) -> Double? {
+        (raw as? JSONNumber)?.exactDouble
+    }
+    static func strArray(_ raw: Any?) -> [String]? {
+        guard let arr = raw as? [Any] else { return nil }
+        return arr.compactMap { $0 as? String }
+    }
+    static func strDict(_ raw: Any?) -> [String: String] {
+        guard let obj = raw as? JSONObject.Fields else { return [:] }
+        var out: [String: String] = [:]
+        for (k, v) in obj {
+            if let s = v as? String { out[k] = s }
+        }
+        return out
+    }
+}

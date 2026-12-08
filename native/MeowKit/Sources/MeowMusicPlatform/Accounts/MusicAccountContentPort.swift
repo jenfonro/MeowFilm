@@ -187,7 +187,6 @@ public actor MusicAccountContentPort {
         for account in cacheScope.1 { try await sessions.check(account) }
     }
     public func nativeHomeDisplayScope() async throws -> MusicNativeCacheScope { try await nativeCacheScope() }
-    public func checkNativeHomeDisplayScope(_ value: MusicNativeCacheScope) async throws { try await checkNativeCacheScope(value) }
     public func beginAccountQueue(platform: MusicAccountPlatform) async throws -> MusicAccountQueueLease {
         let account = try await account(platform), lease = MusicAccountQueueLease(platform: platform)
         queues[lease.id] = account; return lease

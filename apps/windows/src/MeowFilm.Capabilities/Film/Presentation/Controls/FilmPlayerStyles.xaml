@@ -80,13 +80,6 @@
   <Setter Property="BorderBrush" Value="{ThemeResource Film.ShortVideo.Border}" />
   <Setter Property="BorderThickness" Value="1" />
  </Style>
- <SolidColorBrush x:Key="Film.PlayerForeground" Color="#EBFFFFFF" />
- <SolidColorBrush x:Key="Film.PlayerActiveBackground" Color="#2E22C55E" />
- <SolidColorBrush x:Key="Film.PlayerActiveBorder" Color="#8C22C55E" />
- <SolidColorBrush x:Key="Film.PlayerActiveForeground" Color="#FF4ADE80" />
- <x:Double x:Key="Film.ProgressTrackHeight">8</x:Double>
- <x:Double x:Key="Film.ProgressTrackRadius">4</x:Double>
- <x:Double x:Key="Film.ProgressThumbSize">14</x:Double>
  <ControlTemplate x:Key="Film.PlayerButtonTemplate" TargetType="Button">
   <Grid x:Name="ButtonRoot" Background="Transparent">
    <VisualStateManager.VisualStateGroups>

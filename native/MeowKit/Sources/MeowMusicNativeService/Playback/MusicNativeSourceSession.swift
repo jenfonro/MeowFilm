@@ -152,9 +152,10 @@ public actor MusicNativeSourceInspection {
     private var mediaFailed = Set<String>()
     private var invalidMediaURLs = Set<URL>()
     private var closed = false, matching = false
+    private var inspectionOpen = true
     private var closing: Task<Void, Never>?
     private var pageTasks: [UUID: Task<Void, Never>] = [:]
-    private var busyProviders = Set<String>()
+    private var busyProviders: [String: Int] = [:]
     private var authorizations: [ObjectIdentifier: Task<Void, Never>] = [:]
     private let label = "source-session:" + UUID().uuidString
     private var observers: [UUID: AsyncThrowingStream<MusicResolvedSourcesSnapshot, Error>.Continuation] = [:]
@@ -199,6 +200,7 @@ public actor MusicNativeSourceInspection {
     }
 
     public func updates() -> AsyncThrowingStream<MusicResolvedSourcesSnapshot, Error> {
+        inspectionOpen = true
         for result in results { observeAuthorization(result.audio.playbackAuthorization) }
         return AsyncThrowingStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
             let id = UUID()
@@ -303,7 +305,7 @@ public actor MusicNativeSourceInspection {
                          automaticQuality: Bool = false) async throws -> MusicNativeResolvedSource? {
         let values = try await readOptions()
         let jobs = values.filter { unattempted($0, quality: quality) &&
-            !busyProviders.contains($0.installationId + ":" + $0.siteId) }
+            (firstOnly || busyProviders[$0.installationId + ":" + $0.siteId, default: 0] == 0) }
         let providers = Dictionary(grouping: jobs, by: { $0.installationId + ":" + $0.siteId })
         let orderedProviders = providers.sorted { lhs, rhs in
             let lo = lhs.key.hasPrefix("official:"), ro = rhs.key.hasPrefix("official:")
@@ -320,7 +322,7 @@ public actor MusicNativeSourceInspection {
         return try await withThrowingTaskGroup(of: MusicNativeResolvedSource?.self) { group in
             var inFlight = 0
             while inFlight < Self.maxConcurrentProbes, let (key, options) = iterator.next() {
-                busyProviders.insert(key)
+                busyProviders[key, default: 0] += 1
                 inFlight += 1
                 group.addTask { try await self.exploreProvider(key, options: options, quality: quality,
                     firstOnly: firstOnly, automaticQuality: automaticQuality) }
@@ -340,7 +342,7 @@ public actor MusicNativeSourceInspection {
                     return winner
                 }
                 if let (key, options) = iterator.next() {
-                    busyProviders.insert(key)
+                    busyProviders[key, default: 0] += 1
                     inFlight += 1
                     group.addTask { try await self.exploreProvider(key, options: options, quality: quality,
                         firstOnly: firstOnly, automaticQuality: automaticQuality) }
@@ -352,7 +354,10 @@ public actor MusicNativeSourceInspection {
 
     private func exploreProvider(_ key: String, options: [MusicPlaybackOption], quality: String,
                                  firstOnly: Bool, automaticQuality: Bool) async throws -> MusicNativeResolvedSource? {
-        defer { busyProviders.remove(key) }
+        defer {
+            let count = busyProviders[key, default: 1] - 1
+            if count > 0 { busyProviders[key] = count } else { busyProviders.removeValue(forKey: key) }
+        }
         var winner: MusicNativeResolvedSource?
         for option in options {
             try await check()
@@ -435,8 +440,6 @@ public actor MusicNativeSourceInspection {
         guard !matching else { throw MusicServiceError.busy }
         matching = true; publish()
         defer { matching = false; publish() }
-        let pages = Array(pageTasks.values)
-        for task in pages { task.cancel() }; for task in pages { await task.value }
         try await check()
         while true {
             let merged = try await owner.currentSongMetadata(staged)
@@ -511,10 +514,8 @@ public actor MusicNativeSourceInspection {
 
     public func loadMore(refresh: Bool) async throws -> MusicResolvedSourcesSnapshot {
         try await check()
-        guard !matching else { return snapshot() }
+        guard inspectionOpen, !matching else { return snapshot() }
         if refresh {
-            let pages = Array(pageTasks.values)
-            for task in pages { task.cancel() }; for task in pages { await task.value }
             options = nil; discovered = false; checkedDiscoveryPlatforms = []; attempted = []
         }
         let id = UUID()
@@ -527,7 +528,7 @@ public actor MusicNativeSourceInspection {
             let values = try await readOptions(discover: true, force: refresh)
             let next = qualities.first { quality in
                 values.contains { unattempted($0, quality: quality) &&
-                    !busyProviders.contains($0.installationId + ":" + $0.siteId) }
+                    busyProviders[$0.installationId + ":" + $0.siteId, default: 0] == 0 }
             }
             if let next {
                 _ = try await explore(quality: next, firstOnly: false)
@@ -567,7 +568,7 @@ public actor MusicNativeSourceInspection {
 
     public func closeInspection() async {
         if sharedWithPlayback {
-            cancelInspection()
+            inspectionOpen = false
         } else {
             await close()
         }

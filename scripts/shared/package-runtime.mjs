@@ -3,7 +3,7 @@ import {
   mkdirSync, openSync, readFileSync, readdirSync, readSync, realpathSync, writeSync,
 } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { dirname, isAbsolute, join, matchesGlob, parse, posix, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, matchesGlob, parse, posix, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { isBuiltin } from 'node:module';

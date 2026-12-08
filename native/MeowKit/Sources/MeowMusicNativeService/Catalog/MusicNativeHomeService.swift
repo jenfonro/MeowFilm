@@ -1,4 +1,5 @@
 import Foundation
+import MeowJSON
 import MeowContracts
 import MeowDebug
 import MeowMusicPlatform
@@ -480,5 +481,13 @@ extension MusicHomeCatalogService {
         }
         return .init(sections: sections, cursor: next, filters: value.filters, selectedFilter: value.selected,
                      notice: value.notice, consumed: value.consumed)
+    }
+}
+
+extension MusicHomeCatalogService {
+    public func importHomeTransferField(_ raw: String?) throws {
+        guard let raw, ["wy", "kg"].contains(raw), let platform = MusicPublicBrowsePlatform(rawValue: raw) else { return }
+        let current = try homeSourceSelection()
+        if current.selected != platform { _ = try selectHomeSource(platform, ifRevision: current.revision) }
     }
 }

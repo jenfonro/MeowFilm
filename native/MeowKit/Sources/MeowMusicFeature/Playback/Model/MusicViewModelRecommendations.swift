@@ -51,9 +51,6 @@ extension MusicViewModel {
             await self.loadRecommendationState()
         }
     }
-    public func loadSimilarMode(preview: Bool = false) async {
-        await loadRecommendationState(previewSimilar: preview)
-    }
     public func previewQueueRecommendations() async {
         await loadRecommendationState(previewQueue: true)
     }

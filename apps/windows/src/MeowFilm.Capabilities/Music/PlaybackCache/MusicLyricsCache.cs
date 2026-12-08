@@ -62,15 +62,6 @@ internal sealed class MusicLyricsCache(IStorageDatabase cacheDatabase) : IAsyncD
         return true;
     }, token);
 
-    internal Task TouchPlayedAsync(string songId, CancellationToken token = default) => cacheDatabase.WriteAsync(db =>
-    {
-        RequireOpen();
-        long now = Now;
-        db.Execute("UPDATE cached_music_lyrics SET updated_at_ms=$now WHERE song_id=$id AND updated_at_ms>$expired",
-            ("$now", now), ("$id", songId), ("$expired", now - Ttl));
-        return true;
-    }, token);
-
     internal Task ClearAllAsync(CancellationToken token = default) => cacheDatabase.WriteAsync(db =>
     {
         RequireOpen();

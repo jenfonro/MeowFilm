@@ -35,6 +35,18 @@ internal static class MusicSongStore
         return LoadSongsBatch(db, ids.ToArray());
     }
 
+    internal static HashSet<string> FilterPersistedSongIds(DatabaseSession db, IReadOnlyList<string> ids)
+    {
+        var result = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var chunk in ids.Distinct(StringComparer.Ordinal).Chunk(BatchChunkSize))
+        {
+            var parameters = chunk.Select((id, index) => (Name: "$id" + index, Value: (object?)id)).ToArray();
+            string clause = string.Join(',', parameters.Select(parameter => parameter.Name));
+            result.UnionWith(db.Query($"SELECT song_id FROM music_songs WHERE song_id IN ({clause})", row => row.GetString(0), parameters));
+        }
+        return result;
+    }
+
     internal static HashSet<string> ReadCollectedSongIds(DatabaseSession db, IReadOnlyList<string> ids)
     {
         var result = new HashSet<string>(StringComparer.Ordinal);

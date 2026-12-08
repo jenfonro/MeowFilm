@@ -27,7 +27,7 @@ const SETTINGS_CHANGE_SHAPES = {
   tmdb: { fields: ['apiBase', 'imageBase', 'apiKey', 'accessToken', 'language', 'region', 'includeAdult'] },
   douban: { fields: ['apiBase', 'searchBase', 'imageBase', 'apiProxy', 'imageProxy', 'cookie'] },
   'film.rules': { groups: ['episodeCleanRegexRules', 'episodeRules', 'movieRules', 'aggregateRegexRules', 'seasonRules'] },
-  'film.preferences': { fields: ['ruleOrder', 'panOrder', 'keywords', 'siteCleanKeywords'] },
+  'film.preferences': { fields: ['ruleOrder', 'panOrder', 'keywords', 'siteCleanKeywords', 'metadataViewProvider'] },
   'film.video-sources': { action: ['upsert', 'remove', 'reorder', 'sync'], keys: 'keys' },
 };
 function validateSettingsChangedPayload(input) {
@@ -344,21 +344,6 @@ export function createAppRuntime({ sessionId,
             return failureReply(error, HTTP_PROTOCOL);
           }
         } }, { httpMethod: method, path: url.pathname, sub: 'runtime.settings' });
-    }
-    if (method === 'POST' && url.pathname === '/v1/close' && !url.search) {
-      return wrapRoute({ contract: HTTP_PROTOCOL, contentType: 'application/json',
-        validate(input) {
-          if (input === null || typeof input !== 'object' || Array.isArray(input)) invalid();
-        }, handler: async (_input, context) => {
-        await (shutdown ??= (async () => {
-          disposed = true;
-          let abortError;
-          try { await server.abortActive(context.requestId); } catch (error) { abortError = error; }
-          await dispose();
-          if (abortError) throw new BridgeError('INVALID_RESPONSE');
-        })());
-        return success({ closed: true, cleanupComplete: true });
-      } }, { httpMethod: method, path: url.pathname, sub: 'runtime.close' });
     }
     const parts = url.pathname.split('/');
     const module = owners.get(parts[2]), contract = contracts[parts[2]];

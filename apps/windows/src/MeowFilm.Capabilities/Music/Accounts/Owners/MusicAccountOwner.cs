@@ -193,7 +193,6 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
         RunAccountOperationAsync(async token =>
         {
             var result = await List(token).ConfigureAwait(false);
-            RememberInitialObservation();
             return result;
         }, cancellationToken);
 
@@ -510,7 +509,6 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
     public async Task PrepareCloseAsync(CancellationToken cancellationToken = default)
     {
         Task pending;
-        InitialObservationFlight[] observations;
         lock (gate)
         {
             if (!closed)
@@ -522,13 +520,10 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
                     try { _ = FenceLocked(platform); } catch { states[platform].Revoked = true; }
                 }
             }
-            observations = initialObservationFlights.ToArray();
             pending = drained.Task;
         }
-        foreach (var observation in observations) observation.Cancel();
         foreach (var platform in AccountRules.Platforms) Notify(platform);
-        await Task.WhenAll(observations.Select(value => value.Work ?? Task.CompletedTask).Append(pending))
-            .WaitAsync(cancellationToken).ConfigureAwait(false);
+        await pending.WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     public ValueTask DisposeAsync()

@@ -1,4 +1,5 @@
 import Foundation
+import MeowJSON
 import MeowStorage
 import MeowRuntime
 
@@ -126,30 +127,6 @@ public struct FilmRulesRecord: Equatable, Sendable {
         self.movieRules = movieRules
         self.aggregateRegexRules = aggregateRegexRules
         self.seasonRules = seasonRules
-    }
-}
-
-public struct FilmVideoSourceSettingRecord: Equatable, Sendable {
-    public var installationId: String
-    public var siteKey: String
-    public var name: String
-    public var enabled: Bool
-    public var homeVisible: Bool
-    public var searchEnabled: Bool
-    public var aggregateImages: Bool
-    public var sortOrder: Int
-
-    public init(installationId: String, siteKey: String, name: String,
-                enabled: Bool, homeVisible: Bool, searchEnabled: Bool,
-                aggregateImages: Bool, sortOrder: Int) {
-        self.installationId = installationId
-        self.siteKey = siteKey
-        self.name = name
-        self.enabled = enabled
-        self.homeVisible = homeVisible
-        self.searchEnabled = searchEnabled
-        self.aggregateImages = aggregateImages
-        self.sortOrder = sortOrder
     }
 }
 
@@ -469,7 +446,8 @@ public final class FilmSettingsRepository: @unchecked Sendable {
     private static func preferenceChangedFields(_ a: FilmPreferencesRecord, _ b: FilmPreferencesRecord) -> [String] {
         [
             ("ruleOrder", a.ruleOrder != b.ruleOrder), ("panOrder", a.panOrder != b.panOrder),
-            ("keywords", a.keywords != b.keywords), ("siteCleanKeywords", a.siteCleanKeywords != b.siteCleanKeywords)
+            ("keywords", a.keywords != b.keywords), ("siteCleanKeywords", a.siteCleanKeywords != b.siteCleanKeywords),
+            ("metadataViewProvider", a.metadataViewProvider != b.metadataViewProvider)
         ].compactMap { $0.1 ? $0.0 : nil }
     }
 
@@ -860,7 +838,7 @@ public final class FilmSettingsRepository: @unchecked Sendable {
         }
     }
 
-    public func replaceImportedPanAccounts(_ accounts: [String: ExportedPanAccountRecord?]) async {
+    public func replaceImportedPanAccounts(_ accounts: [String: ExportedPanAccountRecord?]) async throws {
         for provider in PanProviderID.allCases {
             if Task.isCancelled { return }
             let allowed = Set(PanProvider.all.first { $0.id == provider }!.credentialFields)
@@ -875,18 +853,17 @@ public final class FilmSettingsRepository: @unchecked Sendable {
                 !a.utf8.contains(0), !a.utf8.contains(10), !a.utf8.contains(13) { a } else { nil }
             let refreshedAtMs: Int64? = if allowed.contains(.refreshedAt), let r = entry?.refreshedAtMs,
                 (0...9_007_199_254_740_991).contains(r) { r } else { nil }
-            if let expected = try? await readPanRevisions(provider: provider.rawValue) {
-                _ = try? await replacePan(
-                    provider: provider.rawValue,
-                    expectedAccountRevision: expected.accountRevision,
-                    expectedRowRevision: expected.rowRevision,
-                    cookie: cookie,
-                    username: username,
-                    password: password,
-                    authorization: authorization,
-                    refreshedAtMs: refreshedAtMs
-                )
-            }
+            let expected = try await readPanRevisions(provider: provider.rawValue)
+            _ = try await replacePan(
+                provider: provider.rawValue,
+                expectedAccountRevision: expected.accountRevision,
+                expectedRowRevision: expected.rowRevision,
+                cookie: cookie,
+                username: username,
+                password: password,
+                authorization: authorization,
+                refreshedAtMs: refreshedAtMs
+            )
         }
     }
 }
@@ -907,5 +884,65 @@ public struct ExportedPanAccountRecord: Equatable, Sendable {
         self.password = password
         self.authorization = authorization
         self.refreshedAtMs = refreshedAtMs
+    }
+}
+
+extension FilmSettingsRepository {
+    public func exportPreferencesTransferFields() async throws -> [String: Any] {
+        let value = try await exportPreferencesRecord()
+        return ["ruleOrder": value.ruleOrder, "panOrder": value.panOrder, "keywords": value.keywords,
+            "siteCleanKeywords": value.siteCleanKeywords, "iosAutoPrepare": value.iosAutoPrepare,
+            "metadataViewProvider": value.metadataViewProvider]
+    }
+    public func importPreferencesTransferFields(_ fields: JSONObject.Fields) async throws {
+            try await saveImportedPreferences(
+                ruleOrder: JSONObject.strArray(fields["ruleOrder"]),
+                panOrder: JSONObject.strArray(fields["panOrder"]),
+                keywords: JSONObject.strArray(fields["keywords"]),
+                siteCleanKeywords: JSONObject.strArray(fields["siteCleanKeywords"]),
+                iosAutoPrepare: JSONObject.bool(fields["iosAutoPrepare"]),
+                metadataViewProvider: JSONObject.str(fields["metadataViewProvider"])
+            )
+    }
+    public func exportPanTransferFields() async throws -> [String: Any] {
+        let accounts = try await exportPanAccountRecords()
+        var accountsObj: [String: Any] = [:]
+        for acc in accounts {
+            var creds: [String: Any] = [:]
+            if let v = acc.cookie, !v.isEmpty { creds["cookie"] = v }
+            if let v = acc.username, !v.isEmpty { creds["username"] = v }
+            if let v = acc.password, !v.isEmpty { creds["password"] = v }
+            if let v = acc.authorization, !v.isEmpty { creds["authorization"] = v }
+            if let v = acc.refreshedAtMs { creds["refreshedAt"] = v }
+            if !creds.isEmpty { accountsObj[acc.provider] = creds }
+        }
+
+        return accountsObj
+    }
+    public func importPanTransferFields(_ accountsObj: JSONObject.Fields) async throws {
+        var map: [String: ExportedPanAccountRecord?] = [:]
+        for provider in ["baidu", "quark", "uc", "tianyi", "yidong"] {
+            guard let creds = JSONObject.dict(accountsObj[provider]) else {
+                map[provider] = nil
+                continue
+            }
+            let cookie = JSONObject.str(creds["cookie"])
+            let username = JSONObject.str(creds["username"])
+            let password = JSONObject.str(creds["password"])
+            let authorization = JSONObject.str(creds["authorization"])
+            let refreshedAt = JSONObject.int64(creds["refreshedAt"])
+            let hasAny = (cookie?.isEmpty == false) || (username?.isEmpty == false) ||
+                (password?.isEmpty == false) || (authorization?.isEmpty == false) || refreshedAt != nil
+            map[provider] = hasAny ? ExportedPanAccountRecord(
+                provider: provider,
+                cookie: cookie,
+                username: username,
+                password: password,
+                authorization: authorization,
+                refreshedAtMs: refreshedAt
+            ) : nil
+        }
+        try await replaceImportedPanAccounts(map)
+
     }
 }

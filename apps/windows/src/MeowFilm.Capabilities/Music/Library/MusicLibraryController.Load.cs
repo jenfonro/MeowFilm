@@ -4,7 +4,6 @@ namespace MeowFilm.Capabilities;
 
 public sealed partial class MusicLibraryController
 {
-    internal Task LoadUiAsync(MusicLocation target) => LoadAsync(target);
     internal Task LoadAsync(MusicLocation target, CancellationToken cancellationToken = default)
     {
         location = target;

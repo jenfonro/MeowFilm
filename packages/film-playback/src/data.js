@@ -4,7 +4,6 @@ import { normalizeTitleKey as sharedNormalizeTitleKey } from '@meowfilm/film-rul
 import { normalizeDetail } from './recognition.js';
 import { createRecognitionRules } from './rules.js';
 import { createMetadataCache } from './metadata-cache.js';
-import { metadataTTL } from './metadata-policy.js';
 import { mapWithConcurrency } from './concurrency.js';
 import { checkSource, clone, fail, identity, isIdentifier, object, parseSourceValue, requireValue,
   sourceRevision, text } from './identity.js';
@@ -24,7 +23,7 @@ const sourceErrorCodes = {
   UNSUPPORTED_PROTOCOL: 'UNSUPPORTED_OPERATION', UNSUPPORTED_ACTION: 'UNSUPPORTED_OPERATION',
   UNSUPPORTED_RULE: 'UNSUPPORTED_OPERATION', UNSUPPORTED_DEPENDENCY: 'CAPABILITY_UNAVAILABLE',
   UNSUPPORTED_SCRIPT_ASYNC: 'SCRIPT_PROTOCOL_ERROR', UNSUPPORTED_OPTION: 'UNSUPPORTED_OPERATION',
-  UNSUPPORTED_CRYPTO: 'CAPABILITY_UNAVAILABLE', VIRTUAL_ROUTE_NOT_FOUND: 'NOT_FOUND',
+  UNSUPPORTED_CRYPTO: 'CAPABILITY_UNAVAILABLE',
   UNMAPPED_LOCAL_URL: 'UPSTREAM_FORMAT', STORAGE_CONFLICT: 'STORAGE_ERROR',
   ALREADY_EXISTS: 'CAT_FAILURE', SERVICE_EXISTS: 'CAT_FAILURE', ROLLBACK_UNAVAILABLE: 'UNSUPPORTED_OPERATION',
 };

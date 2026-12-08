@@ -59,7 +59,6 @@ public sealed class HistoryHomeSection : CatalogHomeSection
         : base(key, title, defaultFailedText: "加载失败", emptyText: emptyText)
     {
         this.actionText = actionText;
-        MarkAdmitted();
     }
 
     public override bool ShowRefresh => false;

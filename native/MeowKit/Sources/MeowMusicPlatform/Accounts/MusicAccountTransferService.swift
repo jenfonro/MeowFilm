@@ -1,4 +1,5 @@
 import Foundation
+import MeowJSON
 
 public actor MusicAccountTransferService {
     private let sessions: MusicAccountSessionService
@@ -46,5 +47,14 @@ public actor MusicAccountTransferService {
             imported.append(entry.platform)
         }
         return .init(imported: imported, skipped: skipped, cancelled: false)
+    }
+}
+
+extension MusicAccountTransferService {
+    public func exportTransferJSON() async throws -> Any {
+        try JSONObject.decodeValue(MusicAccountTransfer.encode(try await exportTransferEntries()))
+    }
+    public func importOfflineTransferJSON(_ value: Any) async throws {
+        try await importOfflineTransferEntries(MusicAccountTransfer.decode(JSONObject.encode(value)))
     }
 }

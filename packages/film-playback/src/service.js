@@ -1,9 +1,9 @@
 import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
-import { isSmartSiteAllowed, normalizePreferences, readPreferences } from './policy.js';
+import { isSmartSiteAllowed, readPreferences } from './policy.js';
 import { createFilmCatalog } from './catalog.js';
 import { createSnapshotStream } from '@meowfilm/runtime-bridge/sse';
-import { clone, codeOf, fail, fields, identity, isIdentifier, object, requireValue, text } from './identity.js';
+import { codeOf, fail, fields, isIdentifier, object, requireValue, text } from './identity.js';
 import { cancelled, manualIdentity } from './session-helpers.js';
 import { createSessionMetadata } from './session-metadata.js';
 import { createSessionSnapshot } from './session-snapshot.js';
@@ -72,8 +72,7 @@ export function createPlaybackService({
     if (!source) return false;
     if (source.engine === 'pan') return true;
     const current = session.candidates.sources.find(value => value.key === source.key);
-    return Boolean(current && current.enabled !== false && current.generation === source.generation &&
-      current.revision === source.revision);
+    return Boolean(current && current.enabled !== false && current.generation === source.generation);
   }
 
   function sourceAllowed(session, source) {
@@ -173,7 +172,6 @@ export function createPlaybackService({
   return {
     open: (...args) => tracked(lifecycle.open(...args)),
     command: commands.command,
-    searchUpdate: input => commands.searchUpdate(input),
     async resolvePlay(input, options) { const res = await selection.resolvePlay(input, options); return { ...res, snapshot: snapshot.build(get(res.sessionId)) }; },
     release: input => lifecycle.releaseSession(get(input.sessionId), input),
     reportProgress: (input, options) => commands.reportProgress(input, options),
@@ -181,18 +179,8 @@ export function createPlaybackService({
     recognizeMediaChapters: (input, options) => commands.recognizeMediaChapters(input, options),
     events,
     snapshot: input => snapshot.build(get(input.sessionId)),
-    settings() { return clone(preferences()); },
     async settingsChanged() {
       await refreshPreferences();
-    },
-    async setSettings(input) {
-      requireValue(library.configurationOwner !== 'native', 'PERMISSION_DENIED');
-      const next = normalizePreferences(input);
-      if (!isDeepStrictEqual(preferences(), next)) {
-        await library.setPreferences(next);
-      }
-      await refreshPreferences();
-      return clone(next);
     },
     library(input) { return library.list(input); },
     async removeLibrary(input) {

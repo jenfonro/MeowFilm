@@ -49,7 +49,7 @@ export const runtime = Object.freeze({
           }
           const input = { ...value };
           if (name === 'storage.set') input.value = stringifyJSONValue(value.value);
-          if (name === 'reader.values.apply') input.entries = stringifyJSONValue(value.entries, -2);
+          if (name === 'reader.values.apply') input.entries = stringifyJSONValue(value.entries);
           const keys = Object.keys(input);
           const result = host('source.capability', [
             name, context.scope, keys, ...keys.map(key => input[key]),

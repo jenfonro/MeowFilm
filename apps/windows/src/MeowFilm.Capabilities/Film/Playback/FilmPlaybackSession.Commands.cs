@@ -5,28 +5,6 @@ namespace MeowFilm.Capabilities;
 
 internal sealed partial class FilmPlaybackSession
 {
-    internal async Task WaitForBrowsingAsync(FilmPlaybackPage targetPage,
-        Func<FilmPlaybackSnapshot, bool> matches, CancellationToken token)
-    {
-        RequirePage(targetPage);
-        var activeConnection = connection!;
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, activeConnection.Revoked);
-        while (true)
-        {
-            linked.Token.ThrowIfCancellationRequested();
-            RequirePage(targetPage);
-            if (targetPage.ConnectionFailed) throw new FilmPlaybackException("DISCONNECTED");
-            var changed = browseChanged.Task;
-            if (snapshot is { } state && !state.DirectoryLoading)
-            {
-                if (state.DirectoryError is { Length: > 0 } failure)
-                    throw new FilmPlaybackException(failure);
-                if (matches(state)) return;
-            }
-            await changed.WaitAsync(linked.Token);
-        }
-    }
-
     internal Task CommandAsync(string action, object? parameters = null)
     {
         if (rpc is null || snapshot is null || connection is null || closed || closing is not null)

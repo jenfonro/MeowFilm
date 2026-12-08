@@ -1,4 +1,5 @@
 import Foundation
+import MeowJSON
 import MeowDebug
 import MeowRuntime
 import MeowStorage
@@ -955,4 +956,160 @@ func parseFilmCat(_ value: RuntimeValue) throws -> FilmCatSource {
         }
         return cat
     } catch { throw FilmSourceError(code: "INVALID_RESPONSE") }
+}
+
+extension FilmSourceService {
+    public func exportTransferFields() async throws -> (cat: [String: Any], videoSources: [String: Any]) {
+        let (catSettings, videoSources) = try await exportSettings()
+        let catMappings: [[String: Any]] = catSettings.mappings.map { m in
+            ["provider": m.provider, "aliases": m.aliases]
+        }
+        let catScripts: [[String: Any]] = catSettings.scripts.map { s in
+            [
+                "installationId": s.installationId,
+                "name": s.name,
+                "sourceUrl": s.sourceUrl,
+                "enabled": s.enabled,
+                "inputRevision": s.inputRevision,
+            ]
+        }
+        let videosJSON: [[String: Any]] = videoSources.videos.map { v in
+            let detObj: Any
+            if let det = v.detection {
+                let steps: [[String: Any]] = det.steps.map { st in
+                    [
+                        "operation": st.operation,
+                        "state": st.state,
+                        "error": st.error as Any? ?? NSNull(),
+                    ]
+                }
+                detObj = [
+                    "result": det.result,
+                    "checkedAt": det.checkedAt,
+                    "playbackResolved": det.playbackResolved,
+                    "steps": steps,
+                ] as [String: Any]
+            } else {
+                detObj = NSNull()
+            }
+            return [
+                "installationId": v.key.installationId,
+                "siteKey": v.key.siteKey,
+                "name": v.name,
+                "api": v.api,
+                "order": v.order,
+                "enabled": v.options.enabled,
+                "homeVisible": v.options.homeVisible,
+                "searchEnabled": v.options.searchEnabled,
+                "aggregateImages": v.options.aggregateImages,
+                "actions": v.actions,
+                "methods": v.methods,
+                "detection": detObj,
+            ]
+        }
+        let deletedJSON: [[String: Any]] = videoSources.deleted.map { d in
+            ["installationId": d.installationId, "siteKey": d.siteKey]
+        }
+
+        return (["port": catSettings.port, "providers": catSettings.providers, "mappings": catMappings, "scripts": catScripts],
+            ["videos": videosJSON, "deleted": deletedJSON])
+    }
+    public func importTransferFields(_ block: JSONObject.Fields) async throws {
+        if let catObj = JSONObject.dict(block["cat"]) {
+            let port = JSONObject.int(catObj["port"]).flatMap { (0...65535).contains($0) ? $0 : nil }
+            var providers: [String: Bool]?
+            if let provObj = JSONObject.dict(catObj["providers"]) {
+                var pMap: [String: Bool] = [:]
+                for (k, v) in provObj {
+                    if let flag = JSONObject.bool(v) { pMap[k] = flag }
+                }
+                providers = pMap
+            }
+            var mappings: [ExportedFilmCatMapping]?
+            if let mapArr = catObj["mappings"] as? [Any] {
+                mappings = mapArr.compactMap { item -> ExportedFilmCatMapping? in
+                    guard let obj = JSONObject.dict(item), let prov = JSONObject.str(obj["provider"]) else { return nil }
+                    return ExportedFilmCatMapping(provider: prov, aliases: JSONObject.strArray(obj["aliases"]) ?? [])
+                }
+            }
+            var scripts: [ExportedFilmCatScript]?
+            if let scrArr = catObj["scripts"] as? [Any] {
+                scripts = scrArr.compactMap { item -> ExportedFilmCatScript? in
+                    guard let obj = JSONObject.dict(item) else { return nil }
+                    let url = (JSONObject.str(obj["sourceUrl"]) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !url.isEmpty else { return nil }
+                    let name = JSONObject.str(obj["name"]).flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 } ?? url
+                    let id = JSONObject.str(obj["installationId"]) ?? ""
+                    let enabled = JSONObject.bool(obj["enabled"]) ?? true
+                    let rev = JSONObject.int64(obj["inputRevision"]).flatMap { $0 >= 1 ? $0 : nil } ?? 1
+                    return ExportedFilmCatScript(installationId: id, name: name, sourceUrl: url, enabled: enabled, inputRevision: rev)
+                }
+            }
+            try await replaceImportedCatSettings(
+                port: port,
+                providers: providers,
+                mappings: mappings,
+                scripts: scripts
+            )
+        }
+
+        if let vsObj = JSONObject.dict(block["videoSources"]) {
+            let videos: [FilmVideoSource]? = (vsObj["videos"] as? [Any]).map { arr in
+                var list: [FilmVideoSource] = []
+                for (idx, item) in arr.enumerated() {
+                    guard let obj = JSONObject.dict(item),
+                          let id = JSONObject.str(obj["installationId"]),
+                          let siteKey = JSONObject.str(obj["siteKey"]),
+                          let name = JSONObject.str(obj["name"]),
+                          let api = JSONObject.str(obj["api"]) else { continue }
+                    let order = JSONObject.int(obj["order"]).flatMap { $0 >= 0 ? $0 : nil } ?? idx
+                    let en = JSONObject.bool(obj["enabled"]) ?? true
+                    let home = JSONObject.bool(obj["homeVisible"]) ?? true
+                    let search = JSONObject.bool(obj["searchEnabled"]) ?? true
+                    let agg = JSONObject.bool(obj["aggregateImages"]) ?? false
+                    let actions = JSONObject.strArray(obj["actions"]) ?? []
+                    let methods = JSONObject.strDict(obj["methods"])
+                    var det: FilmSourceDetection?
+                    if let detObj = JSONObject.dict(obj["detection"]),
+                       let dRes = JSONObject.str(detObj["result"]),
+                       let dChk = JSONObject.int64(detObj["checkedAt"]),
+                       let dPlay = JSONObject.bool(detObj["playbackResolved"]) {
+                        let steps: [FilmSourceProbeStep] = ((detObj["steps"] as? [Any]) ?? []).compactMap { stItem in
+                            guard let stObj = JSONObject.dict(stItem),
+                                  let op = JSONObject.str(stObj["operation"]),
+                                  let stState = JSONObject.str(stObj["state"]) else { return nil }
+                            return FilmSourceProbeStep(op, stState, JSONObject.str(stObj["error"]))
+                        }
+                        det = FilmSourceDetection(result: dRes, checkedAt: dChk, playbackResolved: dPlay, steps: steps)
+                    }
+                    list.append(FilmVideoSource(
+                        key: FilmSourceKey(installationId: id, siteKey: siteKey),
+                        name: name,
+                        api: api,
+                        actions: actions,
+                        methods: methods,
+                        options: FilmVideoOptions(enabled: en, homeVisible: home, searchEnabled: search, aggregateImages: agg),
+                        order: order,
+                        detection: det
+                    ))
+                }
+                return list
+            }
+
+            let deleted: [FilmSourceKey]? = (vsObj["deleted"] as? [Any]).map { arr in
+                arr.compactMap { item -> FilmSourceKey? in
+                    guard let obj = JSONObject.dict(item),
+                          let id = JSONObject.str(obj["installationId"]),
+                          let siteKey = JSONObject.str(obj["siteKey"]) else { return nil }
+                    return FilmSourceKey(installationId: id, siteKey: siteKey)
+                }
+            }
+
+            try await replaceImportedVideoSources(
+                videos: videos,
+                deleted: deleted
+            )
+        }
+
+    }
 }

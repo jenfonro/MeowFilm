@@ -6,9 +6,7 @@ import * as buffer from 'node:buffer';
 import { fault, requireValue } from '../errors.js';
 import * as web from 'node:stream/web';
 import { createRequire } from 'node:module';
-import { readFileSync, realpathSync, lstatSync } from 'node:fs';
-import { dirname, extname, isAbsolute, relative, resolve, sep, posix } from 'node:path';
-import { PrivateVolume, inside } from '../private-volume.js';
+import { PrivateVolume } from '../private-volume.js';
 import { NativeResources } from '../cat-resources.js';
 import { afterCloseDispatch, closeResource, guardDetachedEmitter, ignoreError } from '../resource-close.js';
 

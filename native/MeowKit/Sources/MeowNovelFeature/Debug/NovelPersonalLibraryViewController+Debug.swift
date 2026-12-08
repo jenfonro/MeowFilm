@@ -106,7 +106,10 @@ extension NovelPersonalLibraryViewController: DebugPageInspectable, DebugPageAct
 
     public func debugRefresh() {
         let feature = self.feature
-        Task { @MainActor in try? await feature.reloadLocal() }
+        Task { @MainActor in
+            do { try await feature.reloadLocal() }
+            catch { feature.error = error.localizedDescription }
+        }
     }
 
     func resolveSectionKind(_ params: [String: DebugJSONValue]) throws -> NovelPersonalSectionKind {

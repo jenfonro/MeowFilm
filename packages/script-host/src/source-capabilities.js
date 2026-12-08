@@ -146,7 +146,6 @@ export function createNodeSourceCapabilities({
 } = {}) {
   storage ??= memoryStorage(readStorage);
   const cookies = new ScopedCookieJar();
-  const virtual = new Map();
   const mutations = new Map();
   const validateURL = value => {
     const url = new URL(value);
@@ -311,19 +310,6 @@ export function createNodeSourceCapabilities({
             });
             return envelope ? result.value : result;
           }
-          case 'virtual.register': {
-            const key = JSON.stringify([input.profile, input.route]);
-            const metadata = cloneJSONValue(input.metadata);
-            virtual.set(key, { metadata });
-            return { url: `meow-source://${encodeURIComponent(input.profile)}/${encodeURIComponent(input.route)}` };
-          }
-          case 'virtual.unregister': {
-            const key = JSON.stringify([input.profile, input.route]);
-            const previous = virtual.get(key);
-            if (!previous) return false;
-            virtual.delete(key);
-            return true;
-          }
           default: throw fault('CAPABILITY_UNAVAILABLE');
         }
       } catch (error) {
@@ -333,10 +319,6 @@ export function createNodeSourceCapabilities({
         }
         throw safeError(error, name === 'http.request' ? 'NETWORK_ERROR' : 'CAPABILITY_UNAVAILABLE');
       }
-    },
-    resolveVirtual(profile, route) {
-      const value = virtual.get(JSON.stringify([profile, route]));
-      return value === undefined ? null : cloneJSONValue(value.metadata);
     },
     snapshotProfiles(prefix) { return cloneJSONValue(capture(prefix)); },
     restoreProfiles(prefix, state) {
@@ -350,10 +332,6 @@ export function createNodeSourceCapabilities({
         .filter(([name]) => shouldReleaseProfile(name, prefix, except))
         .map(([, work]) => work));
       cookies.release(prefix, except);
-      for (const key of virtual.keys()) {
-        const [profile] = JSON.parse(key);
-        if (shouldReleaseProfile(profile, prefix, except)) virtual.delete(key);
-      }
       await storage.releaseProfiles(prefix, except);
     },
   });

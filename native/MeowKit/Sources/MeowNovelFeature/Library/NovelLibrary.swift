@@ -1,4 +1,5 @@
 import Foundation
+import MeowJSON
 import MeowDebug
 import MeowStorage
 import MeowRuntime
@@ -204,4 +205,147 @@ public actor NovelLibrary {
             DebugRuntime.logError(.novel, sub: "library", event: "close.flush_failed", error: error, level: .warn)
         }
     }
+}
+
+extension NovelLibrary {
+    public func exportTransferFields() async throws -> [String: Any] {
+        let value = try await snapshot()
+        let novelReading = value.settings
+        let readingMode = novelReading.mode == .instant ? "none" : novelReading.mode.rawValue
+        let bgImageBase64: Any = novelReading.backgroundImage?.base64EncodedString() as Any? ?? NSNull()
+        let novelRulesJSON: [[String: Any]] = value.rules.map { r in
+            [
+                "id": r.id,
+                "name": r.name,
+                "group": r.group,
+                "pattern": r.pattern,
+                "replacement": r.replacement,
+                "isRegex": r.isRegex,
+                "isEnabled": r.isEnabled,
+                "scopeTitle": r.scopeTitle,
+                "scopeContent": r.scopeContent,
+                "scope": r.scope,
+                "excludeScope": r.excludeScope,
+                "order": r.order,
+                "timeoutMillisecond": r.timeoutMillisecond,
+            ]
+        }
+        return ["reading": [
+                    "mode": readingMode,
+                    "fontSize": novelReading.fontSize,
+                    "bold": novelReading.fontWeight > 0,
+                    "fontFamily": novelReading.fontName,
+                    "lineSpacing": novelReading.lineSpacing,
+                    "paragraphSpacing": novelReading.paragraphSpacing,
+                    "margin": novelReading.margin,
+                    "contentWidth": novelReading.contentWidth,
+                    "conversion": novelReading.conversion,
+                    "theme": novelReading.theme,
+                    "foreground": novelReading.foreground,
+                    "background": novelReading.background,
+                    "backgroundImage": bgImageBase64,
+                    "autoSpeed": novelReading.automaticSpeed,
+                ], "rules": novelRulesJSON]
+    }
+    public func importTransferFields(_ block: JSONObject.Fields) async throws {
+        let currentSnap = try await snapshot()
+
+        if let readObj = JSONObject.dict(block["reading"]) {
+            let cur = currentSnap.settings
+            var next = cur
+            if let m = JSONObject.str(readObj["mode"]) {
+                switch m {
+                case "cover": next.mode = .cover
+                case "slide": next.mode = .slide
+                case "none": next.mode = .instant
+                case "scroll": next.mode = .scroll
+                default: break
+                }
+            }
+            if let fs = JSONObject.double(readObj["fontSize"]), (12...48).contains(fs) {
+                next.fontSize = fs
+            }
+            if let b = JSONObject.bool(readObj["bold"]) {
+                next.fontWeight = b ? 0.35 : 0
+            }
+            if let ff = JSONObject.str(readObj["fontFamily"]), !ff.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                next.fontName = ff
+            }
+            if let ls = JSONObject.double(readObj["lineSpacing"]), ls >= 0 {
+                next.lineSpacing = ls
+            }
+            if let ps = JSONObject.double(readObj["paragraphSpacing"]), ps >= 0 {
+                next.paragraphSpacing = ps
+            }
+            if let mg = JSONObject.double(readObj["margin"]), mg >= 0, (mg * 2).isFinite {
+                next.margin = mg
+            }
+            if let cw = JSONObject.double(readObj["contentWidth"]), cw > 0 {
+                next.contentWidth = cw
+            }
+            if let conv = JSONObject.str(readObj["conversion"]), ["none", "simplified", "traditional"].contains(conv) {
+                next.conversion = conv
+            }
+            if let th = JSONObject.int(readObj["theme"]), NovelReadingSettings.themes.indices.contains(th) {
+                next.theme = th
+            }
+            if let fg = JSONObject.str(readObj["foreground"]), Self.isValidOptionalHexColor(fg) {
+                next.foreground = fg
+            }
+            if let bg = JSONObject.str(readObj["background"]), Self.isValidOptionalHexColor(bg) {
+                next.background = bg
+            }
+            if let image = readObj["backgroundImage"] {
+                if image is NSNull {
+                    next.backgroundImage = nil
+                } else if let text = JSONObject.str(image), let data = Data(base64Encoded: text) {
+                    next.backgroundImage = data.isEmpty ? nil : data
+                } else {
+                    throw NovelError.invalidInput("阅读背景图无效")
+                }
+            }
+            if let spd = JSONObject.double(readObj["autoSpeed"]), (1.0...10.0).contains(spd) {
+                next.automaticSpeed = spd
+            }
+            try await saveSettings(next)
+        }
+
+        if let rulesArr = block["rules"] as? [Any] {
+            var seenIDs = Set<String>()
+            var parsedRules: [NovelRule] = []
+            for (idx, raw) in rulesArr.enumerated() {
+                guard let obj = JSONObject.dict(raw),
+                      let pattern = JSONObject.str(obj["pattern"]), !pattern.isEmpty else { continue }
+                var rule = NovelRule()
+                if let rid = JSONObject.str(obj["id"]), !rid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   seenIDs.insert(rid).inserted {
+                    rule.id = rid
+                } else {
+                    let fresh = UUID().uuidString.lowercased()
+                    seenIDs.insert(fresh)
+                    rule.id = fresh
+                }
+                rule.name = JSONObject.str(obj["name"]) ?? ""
+                rule.group = JSONObject.str(obj["group"]) ?? ""
+                rule.pattern = pattern
+                rule.replacement = JSONObject.str(obj["replacement"]) ?? ""
+                rule.isRegex = JSONObject.bool(obj["isRegex"]) ?? true
+                rule.isEnabled = JSONObject.bool(obj["isEnabled"]) ?? true
+                rule.scopeTitle = JSONObject.bool(obj["scopeTitle"]) ?? false
+                rule.scopeContent = JSONObject.bool(obj["scopeContent"]) ?? true
+                rule.scope = JSONObject.str(obj["scope"]) ?? ""
+                rule.excludeScope = JSONObject.str(obj["excludeScope"]) ?? ""
+                rule.order = JSONObject.int(obj["order"]) ?? idx
+                rule.timeoutMillisecond = JSONObject.int(obj["timeoutMillisecond"]).flatMap { $0 > 0 ? $0 : nil } ?? 3000
+                parsedRules.append(rule)
+            }
+            try await saveRules(parsedRules)
+        }
+
+    }
+    private static func isValidOptionalHexColor(_ text: String) -> Bool {
+        text.isEmpty || (text.count == 7 && text.first == "#" && UInt64(text.dropFirst(), radix: 16) != nil)
+    }
+
+
 }

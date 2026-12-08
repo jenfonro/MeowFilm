@@ -61,10 +61,10 @@ extension MusicSearchResultsViewController {
     public func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath)
         -> UISwipeActionsConfiguration? {
         guard let song = song(in: tableView, at: indexPath) else { return nil }
-        let request = results.requestID
+        let request = results.query
         let favorite = UIContextualAction(style: .normal,
             title: actions.isFavorite(song) ? "取消收藏" : "收藏") { [weak self] _, _, finish in
-            guard let self, self.results.requestID == request else { finish(false); return }
+            guard let self, self.results.isCurrentQuery(request) else { finish(false); return }
             self.actions.toggleFavorite(song) { try await self.results.refreshTrack(song) }
             finish(true)
         }
@@ -74,10 +74,10 @@ extension MusicSearchResultsViewController {
     public func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath,
                    point: CGPoint) -> UIContextMenuConfiguration? {
         guard let song = song(in: tableView, at: indexPath) else { return nil }
-        let request = results.requestID
+        let request = results.query
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
-            guard let self, self.results.requestID == request else { return nil }
-            return self.songMenu(song, request: request)
+            guard let self, self.results.isCurrentQuery(request) else { return nil }
+            return self.songMenu(song, query: request)
         }
     }
     public func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
@@ -131,7 +131,7 @@ extension MusicSearchResultsViewController {
 
     private func configureSongCell(_ cell: MusicSearchSongCell, row: (song: MusicSearchSong, index: Int)) {
         let active = model.current.map { MusicSearchFusion.sameRecording($0.track, row.song.track) } == true
-        let request = results.requestID
+        let request = results.query
         cell.configure(
             song: row.song,
             active: active,
@@ -139,20 +139,20 @@ extension MusicSearchResultsViewController {
             enabled: !actions.busy,
             theme: theme,
             onPlay: { [weak self] in
-                guard let self, self.results.requestID == request else { return }
+                guard let self, self.results.isCurrentQuery(request) else { return }
                 self.actions.playSingle(row.song, session: self.results)
             },
             onFavorite: { [weak self] in
-                guard let self, self.results.requestID == request else { return }
+                guard let self, self.results.isCurrentQuery(request) else { return }
                 self.actions.toggleFavorite(row.song) { try await self.results.refreshTrack(row.song) }
             },
             onAppend: { [weak self] in
-                guard let self, self.results.requestID == request else { return }
+                guard let self, self.results.isCurrentQuery(request) else { return }
                 self.actions.perform(song: row.song, session: self.results) { [weak model = self.model] in
                     await model?.append($0)
                 }
             },
-            menu: songMenu(row.song, request: request)
+            menu: songMenu(row.song, query: request)
         )
     }
 
@@ -170,10 +170,10 @@ extension MusicSearchResultsViewController {
                                        page: MusicSearchTableController) {
         guard case .playlists(let id) = id, let items = page.playlistRows[id],
               let cell = cell as? MusicSearchPlaylistCell else { return }
-        let request = results.requestID
+        let request = results.query
         let visible = isPageVisible && Kind.music[page.table.tag] == selected
         cell.configure(items, columns: page.columns, displayVisible: visible, theme: theme, images: model.artworkImages, open: { [weak self] in
-            guard let self, self.results.requestID == request else { return }
+            guard let self, self.results.isCurrentQuery(request) else { return }
             self.router?.showPublicCollection($0)
         })
     }
@@ -188,36 +188,36 @@ extension MusicSearchResultsViewController {
                                      in tableView: UITableView, section: Int) {
         let kind = Kind.music[tableView.tag]
         guard let title = headingTitle(kind: kind, section: section) else { return }
-        let request = results.requestID
+        let request = results.query
         cell.configure(title: title, showsPlay: section == 0 && !results.songs.isEmpty,
                        theme: theme) { [weak self] in
-            guard let self, self.results.requestID == request else { return }
+            guard let self, self.results.isCurrentQuery(request) else { return }
             self.actions.playAll(session: self.results)
         }
     }
 
-    private func songMenu(_ song: MusicSearchSong, request: UUID) -> UIMenu {
+    private func songMenu(_ song: MusicSearchSong, query request: String) -> UIMenu {
         var menu: [UIMenuElement] = [
             UIAction(title: "下一首播放") { [weak self] _ in
-                guard let self, self.results.requestID == request else { return }
+                guard let self, self.results.isCurrentQuery(request) else { return }
                 self.actions.perform(song: song, session: self.results) { [weak model = self.model] in
                     await model?.insertNext($0)
                 }
             },
             UIAction(title: "添加到播放队列") { [weak self] _ in
-                guard let self, self.results.requestID == request else { return }
+                guard let self, self.results.isCurrentQuery(request) else { return }
                 self.actions.perform(song: song, session: self.results) { [weak model = self.model] in
                     await model?.append($0)
                 }
             },
             UIAction(title: "音源") { [weak self] _ in
-                guard let self, self.results.requestID == request else { return }
+                guard let self, self.results.isCurrentQuery(request) else { return }
                 self.showSources(song)
             },
         ]
         let collections = model.collections.filter { $0.canEdit && $0.kind == "playlist" }.map { target in
             UIAction(title: target.title) { [weak self] _ in
-                guard let self, self.results.requestID == request else { return }
+                guard let self, self.results.isCurrentQuery(request) else { return }
                 self.actions.perform(song: song, session: self.results) { [weak model = self.model] in
                     await model?.add($0, to: target)
                 }
@@ -244,10 +244,10 @@ extension MusicSearchResultsViewController {
             guard !failures.isEmpty else { continue }
             let message = failures.map { $0.error.message(operation: section == 0 ? "单曲搜索" : "歌单搜索",
                 platform: $0.platform.title, diagnosticID: $0.diagnosticID) }.joined(separator: "；")
-            let request = results.requestID
+            let request = results.query
             if force { clearErrorSource(sourceKey) }
-            syncErrorSource(sourceKey, message: message, token: "\(request.uuidString)|\(message)", retry: { [weak self] in
-                guard let self, self.results.requestID == request else { return }
+            syncErrorSource(sourceKey, message: message, token: "\(request)|\(message)", retry: { [weak self] in
+                guard let self, self.results.isCurrentQuery(request) else { return }
                 self.results.retry(section == 0 ? .songs : .playlists)
             })
             return
@@ -262,10 +262,10 @@ extension MusicSearchResultsViewController {
     }
     private func showSources(_ song: MusicSearchSong) {
         guard canPresentPageAlert else { return }
-        let request = results.requestID
+        let request = results.query
         results.holdPagination()
         let sources = MusicSourcesViewController(model: model, tracks: song.variants,
-            appearance: appearance, themeProvider: themeProvider, originIsCurrent: { [weak results] in results?.requestID == request })
+            appearance: appearance, themeProvider: themeProvider, originIsCurrent: { [weak results] in results?.isCurrentQuery(request) == true })
         presentPageSheet(sources)
     }
     private func statusView(in tableView: UITableView, section: Int) -> UIView? {
@@ -310,7 +310,7 @@ extension MusicSearchResultsViewController {
                 button.heightAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
             }
             button.addAction(UIAction { [weak self] _ in
-                guard let self, self.isPageActive, self.results.requestID == state.request else { return }
+                guard let self, self.isPageActive, self.results.isCurrentQuery(state.query) else { return }
                 let type: MusicSearchSection = section == 0 ? .songs : .playlists
                 switch action {
                 case .cancel: self.results.cancel(type)
@@ -352,7 +352,7 @@ extension MusicSearchResultsViewController {
             label = "加载更多"; action = .more
         }
         guard message != nil || label != nil else { return nil }
-        return .init(message: message, label: label, action: action, showsSkeleton: showsSkeleton, request: results.requestID)
+        return .init(message: message, label: label, action: action, showsSkeleton: showsSkeleton, query: results.query)
     }
     public func tableView(_ tableView: UITableView, heightForFooterInSection section: Int) -> CGFloat { .leastNormalMagnitude }
 }

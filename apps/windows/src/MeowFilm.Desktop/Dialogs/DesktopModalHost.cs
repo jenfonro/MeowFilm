@@ -62,12 +62,6 @@ public sealed class DesktopModalHost : Grid
         window.Closed += (_, _) => CloseAll(restoreFocus: false);
     }
 
-    internal void AttachSystem(DesktopWindow window)
-    {
-        window.Deactivated += (_, _) => CancelPress();
-        window.Closed += (_, _) => CloseAll(restoreFocus: false);
-    }
-
     public bool IsPresented(FrameworkElement content) =>
         modals.Any(item => ReferenceEquals(item.Content, content));
 

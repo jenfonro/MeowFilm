@@ -67,10 +67,6 @@ public final class NovelHomeViewController: PageViewController {
         discovery.refresh()
     }
 
-    public func didDisplaySection(sectionID: String) {
-        discovery.admitSection(id: sectionID)
-    }
-
     public func didTapSectionMore(sectionID: String) {
         guard let category = discovery.categoryModel(sectionID: sectionID) else { return }
         onSelectCategory?(category)

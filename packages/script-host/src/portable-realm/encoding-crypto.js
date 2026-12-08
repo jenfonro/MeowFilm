@@ -1,4 +1,4 @@
-import { state, bridge, native, taskContext, error, call, size, objectFreeze, isView, arrayFrom, isArray, sync, capability, clearTimer } from './globals.js';
+import { state, taskContext, error, call, size, isView, isArray, sync, capability } from './globals.js';
 export class ScriptBuffer extends Uint8Array {
     static from(input, encoding = 'utf8', length) {
       if (typeof input === 'string') return new ScriptBuffer(call('util', 'encode', [input, encoding]));

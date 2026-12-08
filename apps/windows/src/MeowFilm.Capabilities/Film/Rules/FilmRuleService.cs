@@ -1,3 +1,5 @@
+using System.Text.Json.Nodes;
+using static MeowFilm.Core.SettingsTransferJson;
 using System;
 using System.Linq;
 using System.Text.Json;
@@ -318,4 +320,57 @@ public sealed class FilmRuleService : IAsyncDisposable
             writer.WriteEndArray();
         }
     }
+    public async Task<JsonObject> ExportTransferJsonAsync(CancellationToken token = default)
+    {
+        await InitializeAsync(token);
+        var s = GetSavedSnapshot();
+        return new JsonObject
+        {
+            ["episodeCleanRegexRules"] = ToJsonArray(s.EpisodeCleanRegexRules),
+            ["episodeRules"] = ToMatchRulesArray(s.EpisodeRules),
+            ["movieRules"] = ToMatchRulesArray(s.MovieRules),
+            ["aggregateRegexRules"] = ToJsonArray(s.AggregateRegexRules),
+            ["seasonRules"] = ToMatchRulesArray(s.SeasonRules)
+        };
+    }
+    public async Task ImportTransferJsonAsync(JsonElement rulesEl, CancellationToken ct = default)
+    {
+        await InitializeAsync(ct);
+        var current = GetSavedSnapshot();
+        var next = new FilmRuleSet
+        {
+            EpisodeCleanRegexRules = TryGetStringArray(rulesEl, "episodeCleanRegexRules", out var ec) ? ec : current.EpisodeCleanRegexRules,
+            EpisodeRules = TryParseMatchRules(rulesEl, "episodeRules", out var er) ? er : current.EpisodeRules,
+            MovieRules = TryParseMatchRules(rulesEl, "movieRules", out var mr) ? mr : current.MovieRules,
+            AggregateRegexRules = TryGetStringArray(rulesEl, "aggregateRegexRules", out var ar) ? ar : current.AggregateRegexRules,
+            SeasonRules = TryParseMatchRules(rulesEl, "seasonRules", out var sr) ? sr : current.SeasonRules
+        };
+        await SaveAsync(next, ct);
+    }
+    private static JsonArray ToMatchRulesArray(IEnumerable<FilmMatchRule> rules)
+    {
+        var arr = new JsonArray();
+        foreach (var r in rules)
+            arr.Add(new JsonObject { ["pattern"] = r.Pattern, ["replace"] = r.Replace, ["flags"] = r.Flags });
+        return arr;
+    }
+
+    private static bool TryParseMatchRules(JsonElement obj, string prop, out FilmMatchRule[] rules)
+    {
+        rules = [];
+        if (!TryGetArray(obj, prop, out var arr)) return false;
+        var list = new List<FilmMatchRule>();
+        foreach (var item in arr.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object || !TryGetString(item, "pattern", out var pat) || string.IsNullOrWhiteSpace(pat))
+                continue;
+            string rep = TryGetString(item, "replace", out var r) ? r : "";
+            string flags = TryGetString(item, "flags", out var f) ? f : "";
+            list.Add(new FilmMatchRule(pat, rep, flags));
+        }
+        rules = list.ToArray();
+        return true;
+    }
+
+
 }

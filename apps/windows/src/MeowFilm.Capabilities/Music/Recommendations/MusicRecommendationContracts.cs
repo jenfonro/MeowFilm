@@ -3,7 +3,6 @@ using MeowFilm.Capabilities.Library;
 
 namespace MeowFilm.Capabilities.Recommendations;
 
-public enum MusicRecommendationQueueChange { Selection, PlayNext, Append, Remove, Reorder, Replace, Clear, Restore, Mode, Reset }
 
 /// <summary>Only actual local media observations. A queue selection is not a Started event.</summary>
 public sealed record MusicRecommendationPlaybackState(string EntryId, bool IsPlaying,

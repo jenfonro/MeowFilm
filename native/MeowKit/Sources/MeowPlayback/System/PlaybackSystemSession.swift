@@ -105,19 +105,6 @@ final class PlaybackSystemSession {
         }
     }
 
-    func observeAudioAdmission(generation: UUID) {
-        guard self.generation == nil, notificationGeneration != generation else { return }
-        notificationObservers.cancel()
-        notificationGeneration = generation
-        installNotifications(generation: generation)
-    }
-
-    func endAudioAdmission(generation: UUID) {
-        guard self.generation == nil, notificationGeneration == generation else { return }
-        notificationGeneration = nil
-        notificationObservers.cancel()
-    }
-
     func activate(owner: String? = nil) -> Task<NativePlaybackError?, Never> {
         if let owner {
             logCategory = owner == "film" ? .filmPlayback : .musicPlayback

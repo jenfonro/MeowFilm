@@ -99,7 +99,7 @@ enum MusicSearchResultRowID: Hashable, Sendable { case heading(Int), song(Data),
 struct MusicSearchHeaderState: Equatable {
     let title: String
     let showsPlay: Bool
-    let request: UUID
+    let query: String
 }
 
 struct MusicSearchFooterState: Equatable {
@@ -108,7 +108,7 @@ struct MusicSearchFooterState: Equatable {
     let label: String?
     let action: Action?
     let showsSkeleton: Bool
-    let request: UUID
+    let query: String
 }
 
 

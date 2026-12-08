@@ -9,7 +9,6 @@ public sealed partial class MusicSettingsView : UserControl
     public MusicSettingsPageController Settings { get; }
     public MusicAccountsController Accounts { get; }
     private bool active;
-    private CancellationTokenSource? activation;
     internal string CurrentSectionKey { get; private set; } = "accounts";
     private static readonly string[] SectionKeys = ["accounts", "sources", "quality", "search", "appearance", "exclusions"];
     internal object[] DescribeDebugTabs() => SectionKeys.Select((key, index) => (object)new { index, id = key, group = "settings-section", selected = CurrentSectionKey == key }).ToArray();
@@ -28,7 +27,6 @@ public sealed partial class MusicSettingsView : UserControl
         InitializeComponent(); AccountsPanel.Bind(accounts); SourcesPanel.Bind(settings.Sources);
         PlayerPalette.Presets = MusicAppearancePalette.Options.Select(p => new ColorPreset(p.Key, p.Name, p.Color)).ToArray();
         Loaded += async (_, _) => await SetActiveAsync(true);
-        Unloaded += async (_, _) => { if (!IsLoaded) await SetActiveAsync(false); };
     }
     public async Task SetActiveAsync(bool value)
     {
@@ -36,26 +34,16 @@ public sealed partial class MusicSettingsView : UserControl
         active = value;
         if (value)
         {
-            var source = new CancellationTokenSource();
-            activation = source;
-            var token = source.Token;
             await SaveAsync("music.settings.load", async () =>
             {
-                try
-                {
-                    await Settings.ActivateSettingsAsync();
-                    token.ThrowIfCancellationRequested();
-                    await Accounts.ActivatePlatformSettingsAsync(token);
-                }
-                catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+                await Settings.ActivateSettingsAsync();
+                if (active) await Accounts.ActivatePlatformSettingsAsync();
             });
         }
         else
         {
             await SaveAsync("music.settings.deactivate", async () =>
             {
-                var source = activation; activation = null;
-                source?.Cancel(); source?.Dispose();
                 DesktopModalHost.CloseFor(AccountsPanel);
                 await Accounts.DeactivateAsync(); await Settings.DeactivateSettingsAsync();
             });

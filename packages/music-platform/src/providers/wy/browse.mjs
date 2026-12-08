@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 jenfonro and iWebPlus contributors; derived from iWebPlayer.
-import { array, decodeJSON, first, image, images, input, number, optionalNumber, protocolInteger, record, scalar, text, wySong } from "../../model.mjs";
+import { array, decodeJSON, first, input, number, optionalNumber, protocolInteger, record, scalar, text, wySong } from "../../model.mjs";
 import { browseCard, browsePage, browseSection, browseTags, channelDescriptor, songCard } from "../../content.mjs";
 import { fail } from "../../errors.mjs";
-import { wyDetails } from "./details.mjs";
-import { action, contentPage, nativeSong, roots, leaves, entryCard, discoveryCard, title, cover } from "./dsl.mjs";
-import { wyCharts } from "./charts.mjs";
+import { action, contentPage, entryCard, discoveryCard, title, cover } from "./dsl.mjs";
 
 const nested = value => {
   if (typeof value !== 'string') return value;

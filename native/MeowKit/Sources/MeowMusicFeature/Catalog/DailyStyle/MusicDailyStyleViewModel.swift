@@ -19,10 +19,8 @@ final class MusicDailyStyleViewModel: ObservableObject {
     @Published private(set) var contentState = ContentState()
     public struct SelectionState: Equatable {
         public var category: String = ""
-        public var requestID: UUID? = nil
         public static func == (lhs: Self, rhs: Self) -> Bool {
-            (lhs.category == rhs.category) &&
-            (lhs.requestID == rhs.requestID)
+            lhs.category == rhs.category
         }
     }
     @Published private(set) var selectionState = SelectionState()
@@ -47,10 +45,6 @@ final class MusicDailyStyleViewModel: ObservableObject {
     private(set) var choices: [String: Set<String>] {
         get { contentState.choices }
         set { contentState.choices = newValue }
-    }
-    private(set) var requestID: UUID? {
-        get { selectionState.requestID }
-        set { selectionState.requestID = newValue }
     }
     private(set) var error: String? {
         get { feedbackState.error }
@@ -85,7 +79,7 @@ final class MusicDailyStyleViewModel: ObservableObject {
     }
     var selectedCategory: MusicDailyStyleCategory? { categories.first { $0.id == category } }
     var selected: Set<String> { choices[category, default: []] }
-    var working: Bool { requestID != nil }
+    var working: Bool { work != nil }
     var canSave: Bool { available && !working && !selected.isEmpty }
     var canRetry: Bool { available && requested && !working && categories.isEmpty && source.dailyStyle != nil }
 
@@ -117,8 +111,6 @@ final class MusicDailyStyleViewModel: ObservableObject {
             error = MusicServiceError.unsupported.localizedDescription
             return
         }
-        let id = UUID()
-        requestID = id
         error = nil
         work = Task { [weak self] in
             guard let self else { return }
@@ -163,8 +155,6 @@ final class MusicDailyStyleViewModel: ObservableObject {
             category: category,
             tags: selectedCategory.tags.filter { selected.contains($0.id) }
         )
-        let id = UUID()
-        requestID = id
         error = nil
         work = Task { [weak self] in
             guard let self else { return }
@@ -214,12 +204,10 @@ final class MusicDailyStyleViewModel: ObservableObject {
     }
 
     private func finish() {
-        requestID = nil
         work = nil
     }
 
     private func invalidate() {
-        requestID = nil
         categories = []
         category = ""
         choices = [:]

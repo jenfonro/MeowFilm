@@ -13,9 +13,8 @@
 | --- | --- | --- |
 | `--kind lx`（默认） | `music.script.v3`／`music@0.8.0` | native LX 运行器 |
 | `--kind cat` | `cat.script.v2`／`cat@0.2.0` | Node Worker、私有卷及服务能力 |
-| `--kind source` | `source.runtime.v2`／`source@0.3.0` | `scripts/accept-reader-sources.mjs`，Reader 规则与 portable CatVod Spider adapter |
+| `--kind source` | `source.runtime.v2`／`source@0.3.0` | `scripts/accept-reader-sources.mjs`，Reader 规则 |
 
-`--kind cat` 与 `--kind source --protocol cat` 是不同输入契约。前者使用真实 Cat Node 路径；后者使用 portable Spider 的 `homeContent/searchContent/detailContent/playerContent` 等接口，不接收 Node `require`／服务脚本，也不自动回退到 LX。
 
 ## 输入
 
@@ -32,7 +31,7 @@
 - `--output` 必须是仓库 `tmp/` 内的绝对路径；默认报告为 `tmp/test-results/script-sources/acceptance.json`，运行中滚动替换。
 - 音乐/Cat 每份脚本使用独立临时 dataRoot；关闭运行器后递归清理。源码一次 raw PUT 登记完整候选，再以 sourceRevision 一次 JSON POST 导入/安装；源码必须非空，不设人为字节上限。调用和结果均直接 JSON/value，无大小分流、分片、Base64、TTL 或普通字节配额。中断上传不替换完整候选，前置字段/身份失败不消费，取入操作失败释放；原始源码和 source 规范化执行内容的身份不混淆。
 
-## Reader 与 portable CatVod
+## Reader
 
 `scripts/accept-reader-sources.mjs` 是 Reader 的直接入口，参数和 `--kind source` 路由一致。
 
@@ -62,9 +61,9 @@
 }
 ```
 
-记录按整个来源条目选择，拆分条目存在时不合并原文件的 actions。Reader 从真实搜索／发现结果派生详情，再从详情派生目录、目录派生正文；`exploreKinds/explore/loginStatus/login/image` 等声明动作同样记录。portable CatVod 按 `init/home/homeVideo/category/search/detail/play/proxy/action/destroy` 排序，从真实返回派生播放和虚拟 proxy 输入。无法推导且没有显式输入的动作标记 `not_exercised`，live 模式返回非零，不制造 ID、账号或平台数据。
+记录按整个来源条目选择，拆分条目存在时不合并原文件的 actions。Reader 从真实搜索／发现结果派生详情，再从详情派生目录、目录派生正文；`exploreKinds/explore/loginStatus/login/image` 等声明动作同样记录。Reader 按声明动作排序，从真实返回派生详情、目录与正文。无法推导且没有显式输入的动作标记 `not_exercised`，live 模式返回非零，不制造 ID、账号或平台数据。
 
-Reader 的 `--probe-media` 只对 portable CatVod `play` 返回的 HTTP(S) URL 作有界探测；虚拟 proxy 由声明的 `proxy` 动作验收。
+
 
 ## 发布闭包
 

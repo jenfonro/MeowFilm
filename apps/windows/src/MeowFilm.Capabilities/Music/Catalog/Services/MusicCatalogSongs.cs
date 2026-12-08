@@ -15,7 +15,7 @@ internal sealed class MusicCatalogSongs(MusicSongService songs)
         var recordings = new List<MusicSongRecord>();
         CollectPlatformRecordings(result, shape, recordings);
         if (recordings.Count == 0) return result;
-        var adopted = await songs.AdoptSongsAsync(recordings, authoritative: true, token: token).ConfigureAwait(false);
+        var adopted = await songs.AdoptSongsAsync(recordings, authoritative: true, durable: false, token: token).ConfigureAwait(false);
         int index = 0;
         return RewritePlatformResult(result, shape, item => PlatformRecording(item) is null ? null : adopted[index++]);
     }

@@ -8,24 +8,6 @@ public sealed partial class MusicAccountOwner
 {
     private readonly HashSet<DetailsFlight> detailsFlights = [];
     private readonly SemaphoreSlim detailsCacheGate = new(1, 1);
-    private bool readsStopping;
-
-    internal async Task PrepareReadShutdownAsync()
-    {
-        DetailsFlight[] details;
-        InitialObservationFlight[] observations;
-        lock (gate)
-        {
-            readsStopping = true;
-            details = detailsFlights.ToArray();
-            observations = initialObservationFlights.ToArray();
-            foreach (var flight in details) flight.Abort("CANCELLED");
-        }
-        foreach (var flight in observations) flight.Cancel();
-        foreach (var task in details.Select(f => (Task)f.Completion.Task)
-            .Concat(observations.Select(f => f.Work ?? Task.CompletedTask)))
-            try { await task.ConfigureAwait(false); } catch { /* Outcome remains with the owner. */ }
-    }
     private sealed class DetailsFlight(StoredAccount before, StoredAccountDetails? cache,
         MusicPlatformSession session, object identity, TimeSpan remaining) : IDisposable
     {
@@ -107,7 +89,7 @@ public sealed partial class MusicAccountOwner
             token.ThrowIfCancellationRequested();
             lock (gate)
             {
-                AccountRules.Require(!closed && !readsStopping && states[platform].Identity == baseline.Identity, "SESSION_CHANGED");
+                AccountRules.Require(!closed && states[platform].Identity == baseline.Identity, "SESSION_CHANGED");
                 return DetailsView(platform, baseline.Account, baseline.Cache, baseline.Hidden);
             }
         }
@@ -133,7 +115,7 @@ public sealed partial class MusicAccountOwner
             lock (gate)
             {
                 caller.ThrowIfCancellationRequested();
-                AccountRules.Require(!closed && !readsStopping && states[platform].Identity == baseline.Identity, "SESSION_CHANGED");
+                AccountRules.Require(!closed && states[platform].Identity == baseline.Identity, "SESSION_CHANGED");
                 AccountRules.Require(baseline.Account.Generation == expectedGeneration, "SESSION_CHANGED");
                 AccountRules.Require(!baseline.Hidden && baseline.Account.Cookie is not null, "AUTH_REQUIRED");
                 flight = detailsFlights.FirstOrDefault(f => f.Session.Platform == platform && f.Identity == baseline.Identity &&

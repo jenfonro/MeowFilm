@@ -226,13 +226,7 @@ final class MeowfilmDebugNavigator {
             }
             let platform = resolveAccountPlatform(params["platform"]?.stringValue, music: music)
             _ = try await resetToPrimaryRoot(.recommend)
-            let page = MusicCollectionViewController(
-                model: music,
-                recommendation: .discovery(.daily(platform)),
-                service: service, queueService: queueService,
-                appearance: coordinator.assembly.appearance, themeProvider: coordinator.assembly.pageAppearance,
-                router: coordinator
-            )
+            let page = coordinator.makeMusicCollectionViewController(model: music, recommendation: .discovery(.daily(platform)), service: service, queueService: queueService)
             coordinator.navigation.pushViewController(page, animated: false)
 
         case "music.fm":
@@ -242,7 +236,7 @@ final class MeowfilmDebugNavigator {
             }
             if params["picker"]?.boolValue == true {
                 await dismissAllModalsAndSidebar()
-                let page = MusicFMSettingsViewController(model: music, themeProvider: coordinator.assembly.pageAppearance)
+                let page = coordinator.makeMusicFMSettingsViewController(model: music)
                 await presentModal(page, from: coordinator.presenter())
             } else if params["settings"]?.boolValue == true {
                 try await openSettings(domain: "music", section: "playback")
@@ -263,12 +257,7 @@ final class MeowfilmDebugNavigator {
             let main = try await resetToPrimaryRoot(.library)
             (main.contentViewController(for: .library) as? MeowfilmLibraryViewController)?.selectTab(.music, animated: false)
             if let fav = music.libraryState.collections.first(where: { $0.kind == "favorites" }) {
-                let page = MusicCollectionViewController(
-                    model: music,
-                    collectionID: fav.id,
-                    appearance: coordinator.assembly.appearance, themeProvider: coordinator.assembly.pageAppearance,
-                    router: coordinator
-                )
+                let page = coordinator.makeMusicCollectionViewController(model: music, collectionID: fav.id)
                 coordinator.navigation.pushViewController(page, animated: false)
             }
 
@@ -291,12 +280,7 @@ final class MeowfilmDebugNavigator {
                 guard let col = music.libraryState.collections.first(where: { $0.id == id }) else {
                     throw DebugAPIError.notFound("Local playlist not found: \(id)")
                 }
-                let page = MusicCollectionViewController(
-                    model: music,
-                    collectionID: col.id,
-                    appearance: coordinator.assembly.appearance, themeProvider: coordinator.assembly.pageAppearance,
-                    router: coordinator
-                )
+                let page = coordinator.makeMusicCollectionViewController(model: music, collectionID: col.id)
                 coordinator.navigation.pushViewController(page, animated: false)
             } else if let platRaw = params["platform"]?.stringValue,
                       let remoteId = params["remoteId"]?.stringValue,
@@ -311,13 +295,7 @@ final class MeowfilmDebugNavigator {
                 let kind: MusicPublicBrowseCollection.Kind = (kindRaw == "album") ? .album : .playlist
                 let title = params["title"]?.stringValue ?? remoteId
                 let col = MusicPublicBrowseCollection(platform: platform, nativeID: remoteId, kind: kind, title: title)
-                let page = MusicCollectionViewController(
-                    model: music,
-                    collection: col,
-                    service: service, queueService: queueService,
-                    appearance: coordinator.assembly.appearance, themeProvider: coordinator.assembly.pageAppearance,
-                    router: coordinator
-                )
+                let page = coordinator.makeMusicCollectionViewController(model: music, collection: col, service: service, queueService: queueService)
                 coordinator.navigation.pushViewController(page, animated: false)
             } else {
                 throw DebugAPIError.invalidArgument("Provide 'id' or ('platform' + 'remoteId') for music.playlist")
@@ -348,14 +326,7 @@ final class MeowfilmDebugNavigator {
                 guard let catModel = filmHome.debugCategoryModel(category: params["category"]?.stringValue) else {
                     throw DebugAPIError.notFound("Film category not available: \(params["category"]?.stringValue ?? "default")")
                 }
-                let catVC = FilmCategoryViewController(
-                    model: catModel,
-                    images: coordinator.assembly.filmImages,
-                    themeProvider: coordinator.assembly.pageAppearance
-                )
-                catVC.onSelectItem = { [weak coordinator] item in
-                    coordinator?.showFilm(item, kind: catModel.category == .movie ? .movie : .tv)
-                }
+                let catVC = coordinator.makeFilmCategoryViewController(model: catModel)
                 coordinator.navigation.pushViewController(catVC, animated: false)
             }
 
@@ -425,14 +396,7 @@ final class MeowfilmDebugNavigator {
             guard let catModel = novelHome.debugCategoryModel(category: category, sectionIndex: sectionIdx) else {
                 throw DebugAPIError.notFound("Novel section not available: \(category ?? sectionIdx.map(String.init) ?? "default")")
             }
-            let catVC = NovelCategoryViewController(
-                model: catModel,
-                feature: novelHome.discovery.feature,
-                themeProvider: coordinator.assembly.pageAppearance
-            )
-            catVC.onSelectItem = { [weak coordinator] book in
-                coordinator?.showNovel(book, animated: false)
-            }
+            let catVC = coordinator.makeNovelCategoryViewController(model: catModel, feature: novelHome.discovery.feature)
             coordinator.navigation.pushViewController(catVC, animated: false)
 
         case "novel.book":
@@ -473,7 +437,7 @@ final class MeowfilmDebugNavigator {
             await dismissAllModalsAndSidebar()
             let session = novel.makeReader(book: book)
             coordinator.navigation.pushViewController(
-                NovelReaderViewController(session: session, themeProvider: coordinator.assembly.pageAppearance),
+                coordinator.makeNovelReaderViewController(session: session),
                 animated: false
             )
 
@@ -593,13 +557,10 @@ final class MeowfilmDebugNavigator {
             case nil, "", "root", "sources":
                 coordinator.navigation.setViewControllers(baseStack, animated: false)
             case "appearance":
-                let vc = MusicAppearanceSettingsViewController(store: coordinator.assembly.appearance, themeProvider: coordinator.assembly.pageAppearance)
+                let vc = coordinator.makeAppearanceSettingsViewController()
                 coordinator.navigation.setViewControllers(baseStack + [vc], animated: false)
             case "cache":
-                let vc = MeowfilmCacheManagementViewController(
-                    assembly: coordinator.assembly,
-                    themeProvider: coordinator.assembly.pageAppearance
-                )
+                let vc = coordinator.makeCacheManagementViewController()
                 coordinator.navigation.setViewControllers(baseStack + [vc], animated: false)
             case "data":
                 let vc = coordinator.makeDataManagementViewController()
@@ -612,14 +573,10 @@ final class MeowfilmDebugNavigator {
             guard let model = coordinator.assembly.music, let resources = coordinator.assembly.resources else {
                 throw DebugAPIError.invalidState("Music settings unavailable")
             }
-            let vc = MusicSettingsViewController(model: model, appearance: coordinator.assembly.appearance, themeProvider: coordinator.assembly.pageAppearance,
-                tempRoot: resources.tempRoot, noticeHost: coordinator.root, router: coordinator)
+            let vc = coordinator.makeMusicSettingsViewController(model: model, tempRoot: resources.tempRoot)
             if let section, !section.isEmpty, section != "root" {
                 if section == "cache" {
-                    let cacheVC = MeowfilmCacheManagementViewController(
-                        assembly: coordinator.assembly,
-                        themeProvider: coordinator.assembly.pageAppearance
-                    )
+                    let cacheVC = coordinator.makeCacheManagementViewController()
                     coordinator.navigation.setViewControllers(baseStack + [vc, cacheVC], animated: false)
                 } else {
                     coordinator.navigation.setViewControllers(baseStack + [vc], animated: false)
@@ -633,7 +590,7 @@ final class MeowfilmDebugNavigator {
             guard let model = coordinator.assembly.filmSettings else {
                 throw DebugAPIError.invalidState("Film settings unavailable")
             }
-            let vc = FilmSettingsViewController(model: model, themeProvider: coordinator.assembly.pageAppearance)
+            let vc = coordinator.makeFilmSettingsViewController(model: model)
             coordinator.navigation.setViewControllers(baseStack + [vc], animated: false)
             if let section, !section.isEmpty, section != "root" {
                 try vc.debugOpenSection(section)
@@ -643,7 +600,7 @@ final class MeowfilmDebugNavigator {
             guard let novel = coordinator.assembly.novel, let resources = coordinator.assembly.resources else {
                 throw DebugAPIError.invalidState("Novel settings unavailable")
             }
-            let vc = NovelSettingsViewController(feature: novel, tempRoot: resources.tempRoot, themeProvider: coordinator.assembly.pageAppearance)
+            let vc = coordinator.makeNovelSettingsViewController(feature: novel, tempRoot: resources.tempRoot)
             coordinator.navigation.setViewControllers(baseStack + [vc], animated: false)
             if let section, !section.isEmpty, section != "root" {
                 try vc.debugOpenSection(section)
@@ -675,7 +632,7 @@ final class MeowfilmDebugNavigator {
         await dismissAllModalsAndSidebar()
         coordinator.showPlayer(.player)
         if let player = coordinator.player {
-            await waitForTransitionIfNeeded(of: player)
+            try await waitForTransitionIfNeeded(of: player)
         }
     }
 
@@ -697,7 +654,7 @@ final class MeowfilmDebugNavigator {
             return existing
         }
         await dismissAllModalsAndSidebar()
-        let queueVC = MusicQueueViewController(model: music, appearance: coordinator.assembly.appearance, themeProvider: coordinator.assembly.pageAppearance)
+        let queueVC = coordinator.makeMusicQueueViewController(model: music)
         await presentModal(queueVC, from: coordinator.presenter())
         return queueVC
     }

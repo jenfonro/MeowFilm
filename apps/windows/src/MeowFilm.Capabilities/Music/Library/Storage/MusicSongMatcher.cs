@@ -54,7 +54,7 @@ internal sealed class MusicSongMatcher(MusicSongService songs, MusicSongMatchSto
     {
         var token = CancellationToken.None;
         await InitializeAsync(token).ConfigureAwait(false);
-        song = (await songs.AdoptSongsAsync([song], token: token).ConfigureAwait(false))[0];
+        song = (await songs.AdoptSongsAsync([song], durable: false, token: token).ConfigureAwait(false))[0];
         string query = Query(song);
         var status = states.GetValueOrDefault((song.SongId, platform));
         long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -81,7 +81,7 @@ internal sealed class MusicSongMatcher(MusicSongService songs, MusicSongMatchSto
             var page = await catalog.SearchAsync(new(platform, Query(song)), CancellationToken.None).ConfigureAwait(false);
             var candidates = page.GetProperty("items").EnumerateArray().Select(item =>
                 MusicNodeSongCodec.ReadSong(item.TryGetProperty("song", out var nested) ? nested : item)).ToArray();
-            await songs.AdoptSongsAsync(candidates, token: CancellationToken.None).ConfigureAwait(false);
+            await songs.AdoptSongsAsync(candidates, durable: false, token: CancellationToken.None).ConfigureAwait(false);
         }
         catch (MusicPlatformException failure) { error = failure.Code; }
         var known = (await songs.ReadSongAsync(song.SongId).ConfigureAwait(false))!;

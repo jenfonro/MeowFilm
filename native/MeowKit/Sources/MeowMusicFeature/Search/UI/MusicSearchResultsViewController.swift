@@ -43,7 +43,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController,
     var songRows: [Data: (song: MusicSearchSong, index: Int)] = [:]
     var renderedSongs: [MusicSearchSong] = []
     var renderedPlaylists: [MusicPublicBrowseCollection] = []
-    private var renderedRequest: UUID?
+    private var renderedQuery = ""
     var submittedKeyword: String
     var allKinds: [Kind] { Kind.music + additionalCategories.map { .additional($0.target.id) } }
     var kinds: [Kind] {
@@ -300,7 +300,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController,
             categories.setSelectedIndex(index)
             categories.setPosition(CGFloat(index))
         }
-        let requestChanged = renderedRequest != results.requestID
+        let requestChanged = renderedQuery != results.query
         let songsChanged = requestChanged || renderedSongs != results.songs
         let playlistsChanged = requestChanged || renderedPlaylists != results.playlists
         var changedSongs: Set<Data> = []
@@ -319,7 +319,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController,
             renderedSongs = results.songs
         }
         if playlistsChanged { renderedPlaylists = results.playlists }
-        renderedRequest = results.requestID
+        renderedQuery = results.query
         for (kind, page) in pages {
             let columns = playlistColumns(page.table)
             let updateSongs = songsChanged && kind != .playlists
@@ -329,7 +329,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController,
             for section in 0...1 {
                 if let title = headingTitle(kind: kind, section: section) {
                     headers[section] = .init(title: title,
-                        showsPlay: section == 0 && !results.songs.isEmpty, request: results.requestID)
+                        showsPlay: section == 0 && !results.songs.isEmpty, query: results.query)
                 }
                 footers[section] = footerState(kind: kind, section: section)
             }

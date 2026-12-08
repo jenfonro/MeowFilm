@@ -8,7 +8,6 @@ import {
 } from './errors.js';
 import { SourceHttpClient, trustedCapabilityContext } from './http.js';
 import { normalizeSourceDefinition } from './importers.js';
-import { CatAdapter } from './cat.js';
 import { LegadoAdapter, parseLegadoRequestParts } from './legado.js';
 import { QysgAdapter } from './qysg.js';
 import { readStaticRuleString, readStaticRuleValues } from './rules.js';
@@ -19,7 +18,6 @@ import { parseCookieHeader } from '@meowfilm/runtime-bridge/cookies';
 const adapters = Object.freeze({
   legado: LegadoAdapter,
   qysg: QysgAdapter,
-  cat: CatAdapter,
 });
 const defaults = { cleanupTimeoutMs: 3_000 };
 const textEncoder = new TextEncoder();
@@ -141,10 +139,6 @@ class SessionKernel {
     this.rootRegistry = this.createRegistry();
     this.registries = new Map();
     this.state = new SessionState();
-    this.virtualRoutes = new Map();
-    this.pendingVirtualRoutes = new Set();
-    this.registeredVirtualRoutes = new Set();
-    this.nextRoute = 0;
     this.adapterTasks = new Set();
     this.invocations = new Map();
     this.sourceValues = new Map();
@@ -303,7 +297,6 @@ class SessionKernel {
         bookIdentity: invocation.bookIdentity ?? '',
       },
     });
-    await this.flushVirtualRoutes(invocation);
     return hostValue(result);
   }
 
@@ -327,7 +320,6 @@ class SessionKernel {
         bookIdentity: invocation.bookIdentity ?? '',
       },
     });
-    await this.flushVirtualRoutes(invocation);
     return hostValue(result);
   }
 
@@ -425,17 +417,6 @@ class SessionKernel {
       case 'qysg.document':
         sourceRequire(this.protocol === 'qysg');
         return this.registry(context).parse(this.initialDocument ?? '<!doctype html><html><body></body></html>');
-      case 'cat.virtualUrl': {
-        const route = `route-${++this.nextRoute}`;
-        const metadata = {
-          siteKey: String(input.siteKey ?? ''),
-          url: String(input.url ?? ''),
-          headers: sourceClone(input.headers ?? {}),
-        };
-        this.virtualRoutes.set(route, { metadata, invocationId: context.invocationId });
-        this.pendingVirtualRoutes.add(route);
-        return `meow-source://${encodeURIComponent(this.profile)}/${route}`;
-      }
       default: throw sourceFault('UNSUPPORTED_RULE');
     }
   }
@@ -473,15 +454,12 @@ class SessionKernel {
           profile: `${this.profile}:http`, url: String(input.url),
         });
       case 'legado.storageGet':
-      case 'cat.storageGet':
         return this.scriptStorageGet(String(input.key), trustedContext);
       case 'legado.storageSet':
-      case 'cat.storageSet':
         return call('storage.set', {
           profile: `${this.profile}:storage`, key: String(input.key), value: input.value,
         });
       case 'legado.storageDelete':
-      case 'cat.storageDelete':
         return call('storage.delete', {
           profile: `${this.profile}:storage`, key: String(input.key),
         });
@@ -489,29 +467,6 @@ class SessionKernel {
         return call('web.interact', {
           profile: `${this.profile}:web`, mode: String(input.mode ?? 'browser'), request: input,
         });
-      case 'cat.request': {
-        const options = sourceObject(input.options ?? {});
-        const response = await this.http.request({
-          url: input.url,
-          method: options.method,
-          headers: options.headers,
-          body: options.body ?? options.data,
-          timeout: options.timeout,
-          followRedirect: options.redirect ?? options.followRedirect,
-          follow_max: options.follow_max,
-          charset: options.charset,
-          baseUrl: this.source.baseUrl ?? this.source.url,
-        }, trustedContext);
-        return {
-          code: response.statusCode,
-          status: response.statusCode,
-          headers: response.headers,
-          content: response.data,
-          data: response.data,
-          body: response.body,
-          url: response.url,
-        };
-      }
       case 'bridge.call': return this.qysgBridge(String(input.name), input.args ?? [], context);
       default: throw sourceFault('CAPABILITY_UNAVAILABLE');
     }
@@ -675,101 +630,13 @@ class SessionKernel {
     }
   }
 
-  resolveVirtual(value) {
-    const prefix = `meow-source://${encodeURIComponent(this.profile)}/`;
-    if (typeof value !== 'string' || !value.startsWith(prefix)) return null;
-    return sourceClone(this.virtualRoutes.get(value.slice(prefix.length))?.metadata ?? null);
-  }
-
-  dropVirtualRoute(route) {
-    this.pendingVirtualRoutes.delete(route);
-    const entry = this.virtualRoutes.get(route);
-    if (!entry) return;
-    this.virtualRoutes.delete(route);
-  }
-
-  async flushVirtualRoutes(invocation) {
-    if (!this.pendingVirtualRoutes.size) return;
-    const routes = [...this.pendingVirtualRoutes].filter(route =>
-      this.virtualRoutes.get(route)?.invocationId === invocation.id);
-    const attempted = [];
-    try {
-      for (const route of routes) {
-        attempted.push(route);
-        await this.capabilities.call('virtual.register', {
-          version: hostApiVersion,
-          profile: this.profile,
-          route,
-          metadata: this.virtualRoutes.get(route)?.metadata,
-        }, this.capabilityContext({
-          signal: invocation.signal,
-          invocationId: invocation.id,
-          action: invocation.action,
-        }));
-        this.pendingVirtualRoutes.delete(route);
-        this.registeredVirtualRoutes.add(route);
-      }
-    } catch (error) {
-      for (const route of attempted) this.registeredVirtualRoutes.add(route);
-      const rollback = await Promise.allSettled(attempted.map(route =>
-        this.capabilities.call('virtual.unregister', {
-          version: hostApiVersion,
-          profile: this.profile,
-          route,
-        }, this.capabilityContext({
-          signal: invocation.signal,
-          invocationId: invocation.id,
-          action: invocation.action,
-        }))));
-      for (let index = 0; index < attempted.length; index++) {
-        const route = attempted[index];
-        if (rollback[index].status === 'fulfilled' && rollback[index].value === true) {
-          this.registeredVirtualRoutes.delete(route);
-          this.dropVirtualRoute(route);
-        } else {
-          this.pendingVirtualRoutes.delete(route);
-        }
-      }
-      for (const route of routes.slice(attempted.length)) this.dropVirtualRoute(route);
-      throw error;
-    }
-  }
-
   async close({ drain = true } = {}) {
     this.sandbox?.close(sourceFault('STALE_SESSION'));
-    const cleanup = new AbortController();
-    const timer = setTimeout(() => cleanup.abort(sourceFault('TIMEOUT')), this.limits.cleanupTimeoutMs);
-    const tasks = [...this.registeredVirtualRoutes].map(route => this.trackAdapterTask(
-      this.capabilities.call('virtual.unregister', {
-        version: hostApiVersion, profile: this.profile, route,
-      }, this.capabilityContext({ signal: cleanup.signal })),
-    ));
-    let results;
-    const settled = Promise.allSettled(tasks).then(value => {
-      results = value;
-      return value;
-    });
-    try {
-      await Promise.race([
-        settled,
-        new Promise(resolve => cleanup.signal.addEventListener('abort', resolve, { once: true })),
-      ]);
-    } finally {
-      clearTimeout(timer);
-      cleanup.abort(sourceFault('CANCELLED'));
-    }
-    this.registeredVirtualRoutes.clear();
-    this.pendingVirtualRoutes.clear();
-    this.virtualRoutes.clear();
     this.rootRegistry.close();
     for (const registry of this.registries.values()) registry.close();
     this.registries.clear();
     this.state.clear();
     if (drain) await this.drain();
-    if (!Array.isArray(results) || results.some(result =>
-      result.status === 'rejected' || result.value !== true)) {
-      throw sourceFault('CAPABILITY_UNAVAILABLE');
-    }
   }
 
   async drain() {
@@ -918,14 +785,12 @@ export class SourceSession {
             payload.tocUrl ?? payload.url ?? ''),
         };
         const captured = payload;
-        if (this.protocol !== 'cat') {
-          for (const [key, value] of [
+        for (const [key, value] of [
             ['bookUrl', captured.book?.bookUrl ?? captured.book?.url],
             ['tocUrl', captured.book?.tocUrl],
             ['chapterUrl', captured.chapter?.chapterUrl ?? captured.chapter?.url],
-          ]) {
-            if (captured[key] == null && value != null) captured[key] = value;
-          }
+        ]) {
+          if (captured[key] == null && value != null) captured[key] = value;
         }
         this.kernel.beginInvocation(id, captured);
         try {

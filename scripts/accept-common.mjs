@@ -112,9 +112,16 @@ export async function loadAcceptanceHttp(runtimeDirectory, hasPayload) {
         );
         return response.json();
       },
+      async settingsChanged(change) {
+        const response = await fetch(`${baseUrl}/v1/settings/changed`, {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(change),
+        });
+        return response.json();
+      },
     };
   }
-  return async function openHttp(createModule, { audit, diagnostics } = {}) {
+  return async function openHttp(createModule, { audit, diagnostics, target = 'standalone', settingsChanged } = {}) {
     const sessionId = randomUUID();
     const temporary = fileURLToPath(new URL('../tmp/test-results/script-sources/', import.meta.url));
     await mkdir(temporary, { recursive: true });
@@ -122,7 +129,7 @@ export async function loadAcceptanceHttp(runtimeDirectory, hasPayload) {
     const sessionDir = join(dataRoot, 'debug');
     const debug = createNodeDebug({ enabled: true, sessionId, sessionDir,
       inlineLimit: 0, eventBytesLimit: 0, modules: ['all'] });
-    const storageHost = createStorageHost({ driver: createDesktopStorageDriver, target: 'standalone' });
+    const storageHost = createStorageHost({ driver: createDesktopStorageDriver, target });
     const collect = createSourceDiagnostics(sessionDir, audit, diagnostics);
     let runtime;
     async function close() {
@@ -136,15 +143,19 @@ export async function loadAcceptanceHttp(runtimeDirectory, hasPayload) {
       }
     }
     try {
-      const module = createModule({ dataRoot, openDatabase: storageHost.openDatabase, debug });
-      runtime = createAppRuntime({ sessionId, modules: [module], debug, storageHost });
+      const module = await createModule({ dataRoot, storageHost, openDatabase: storageHost.openDatabase, debug });
+      runtime = createAppRuntime({ sessionId, modules: [module], debug, storageHost,
+        ...(settingsChanged ? { settingsChanged: change => settingsChanged(change, module) } : {}) });
       await runtime.start();
       const client = createAcceptanceClient(runtime.baseUrl);
       return {
         client: {
           async call(...args) { try { return await client.call(...args); } finally { await collect(); } },
           async upload(...args) { try { return await client.upload(...args); } finally { await collect(); } },
+          async settingsChanged(...args) { try { return await client.settingsChanged(...args); } finally { await collect(); } },
         },
+        dataRoot,
+        openDatabase: storageHost.openDatabase,
         close,
       };
     } catch (error) {

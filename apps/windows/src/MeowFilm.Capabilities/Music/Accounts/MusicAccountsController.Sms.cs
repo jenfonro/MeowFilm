@@ -30,5 +30,4 @@ public sealed partial class MusicAccountsController
         }
         finally { accountMutationBusy = false; AccountBindings(); }
     }
-    public Task LeaveAccountSmsAsync() => CancelAccountAsync();
 }

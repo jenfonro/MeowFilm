@@ -54,5 +54,5 @@ internal sealed record DesktopDebugDialogDescription(
 internal interface IDesktopDebugModal
 {
     DesktopDebugDialogDescription DescribeDebugDialog();
-    object HandleDebugAction(string action);
+    Task<object> HandleDebugActionAsync(string action);
 }

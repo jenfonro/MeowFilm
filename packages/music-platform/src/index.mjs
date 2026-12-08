@@ -1,11 +1,10 @@
 import { performance } from 'node:perf_hooks';
 import { createClientContexts } from './clients.mjs';
-import { cloneJSONValue, stringifyJSONValue } from '@meowfilm/runtime-bridge/json';
+import { cloneJSONValue } from '@meowfilm/runtime-bridge/json';
 import { createMusicTransport } from './protocols.mjs';
 import { fail, errorCode, MusicPlatformError } from './errors.mjs';
-import { input, object, protocolInteger, required, rows, scalar } from './model.mjs';
-import { cookieFields, encryptedWyResponse, kgRequest, kgSalt, kgSuccess, md5, wyRequest, wySuccess, txRequest, txSuccess } from './protocols.mjs';
-import { waitForFlight } from './flight.mjs';
+import { input, object, scalar } from './model.mjs';
+import { encryptedWyResponse, kgRequest, kgSuccess, wyRequest, wySuccess, txRequest, txSuccess } from './protocols.mjs';
 import { createXeapiClient } from './xeapi.mjs';
 import { wyProvider } from './providers/wy/index.mjs';
 import { txProvider } from './providers/tx.mjs';
@@ -341,7 +340,6 @@ export function createMusicPlatform({ dataRoot, openDatabase, debug, tokenProvid
       return { cleared: true };
     },
     clearMemory() { return platformCache.clear(); },
-    describe() { return { execution: 'node', contract: 'music.platform.v1', platforms: Object.keys(providers) }; },
     diagnostics() { const cache = platformCache.diagnostics(); return { closed, activeRequests: active.size, inFlightCacheReads: cache.inFlight, cacheEntries: cache.entries, cacheBytes: cache.bytes, cacheMaxEntries: 128, cacheCapacityBytes: 4 * 1024 * 1024, sessions: [...sessions.keys()] }; },
     close() {
       return closing ??= (async () => {

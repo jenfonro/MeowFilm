@@ -25,8 +25,6 @@ public sealed partial class MusicAccountOwner
         }
     }
 
-    internal bool IsOfficialGuest(MusicPlatformSession session) => officialGuests.TryGetValue(session, out _);
-
     internal bool IsOfficialCurrent(MusicPlatformSession session)
     {
         if (!officialGuests.TryGetValue(session, out var lease)) return IsCurrent(session);
