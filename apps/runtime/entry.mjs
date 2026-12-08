@@ -45,6 +45,7 @@ export async function assembleAppModules({
     const musicPlatform = own(createMusicPlatformModule({ dataRoot, openDatabase, tokenProvider: netease.tokenProvider, debug }));
     const modules = [music, cat, source, pan, tmdb, douban, film, netease, musicPlatform];
     const owners = new Map(modules.map(module => [module.id, module]));
+    return { modules, owners, settingsChanged: createAppSettingsChanged(owners, debug, platform) };
   } catch (error) {
     debug?.emit({ level: 'error', cat: 'runtime-node', sub: `${platform}.aggregate`, event: 'aggregate.assembly.error', data: { stage, dataRoot }, error });
     await closeModulesInOrder(created, { debug }).catch(() => {});
