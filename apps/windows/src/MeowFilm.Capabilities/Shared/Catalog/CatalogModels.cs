@@ -3,15 +3,8 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Data;
 
 namespace MeowFilm.Capabilities;
-
-public sealed class CatalogActionNameConverter : IValueConverter
-{
-    public object Convert(object value, Type targetType, object parameter, string language) => $"{parameter} {value}";
-    public object ConvertBack(object value, Type targetType, object parameter, string language) => throw new NotSupportedException();
-}
 
 internal sealed record CatalogFilterOptionDefinition(string Label, string Value);
 

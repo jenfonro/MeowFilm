@@ -358,7 +358,7 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
                 throw;
             }
         }
-        catch (Exception error)
+        catch (Exception)
         {
             if (candidate is not null)
                 await ReleaseOwnedAsync(candidate).ConfigureAwait(false);
@@ -368,11 +368,7 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
                 lifetime.Dispose();
             }
 
-            if (!_disposed && !token.IsCancellationRequested && _authority?.IsCancellationRequested == false)
-            {
-                PublishFailure(error);
-            }
-            else if (!_disposed)
+            if (!_disposed)
             {
                 RevokeAuthority();
                 _identity = null;

@@ -4,7 +4,7 @@
  <Grid x:Name="Surface" CornerRadius="8" local:CardClip.Radius="8" local:CardMotion.Enabled="True">
   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="48"/></Grid.RowDefinitions>
   <local:AspectRatioDecorator AspectRatio="1,1"><Grid x:Name="ArtworkFrame">
-   <art:ArtworkImage x:Name="Cover" Address="{x:Bind Card.Cover,Mode=OneWay,FallbackValue='',TargetNullValue=''}" DisplayIdentity="{x:Bind Card.Song.Id,Mode=OneWay,FallbackValue='',TargetNullValue=''}"/>
+   <art:ArtworkImage x:Name="Cover" Address="{x:Bind Card.Cover,Mode=OneWay,FallbackValue='',TargetNullValue=''}" DisplayIdentity="{x:Bind Card.ArtworkIdentity,Mode=OneWay,FallbackValue='',TargetNullValue=''}"/>
    <Grid Height="64" VerticalAlignment="Top" IsHitTestVisible="False">
     <Grid><art:ArtworkImage x:Name="DecorationLayer" ResourceSlot="decoration" Address="{x:Bind Card.Decoration,Mode=OneWay,FallbackValue='',TargetNullValue=''}" ShowRetry="False" VerticalAlignment="Top"/></Grid>
     <local:MusicArtworkFade Source="{x:Bind DecorationLayer}" Decoration="True"/>

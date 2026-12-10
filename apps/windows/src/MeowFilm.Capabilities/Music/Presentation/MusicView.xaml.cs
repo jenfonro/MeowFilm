@@ -31,7 +31,7 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
     internal DesktopNavigationGroupAction CreatePlaylistAction { get; }
     public event EventHandler? HeaderChanged;
     public DesktopHeaderContribution Header => new("", "", SearchVisible: true, SearchEnabled: true,
-        Actions: !route.StartsWith("catalog-", StringComparison.Ordinal) && Library.IsCollectionPage && Library.CanDeleteCollection ? [renamePlaylistAction, deletePlaylistAction] : [refreshAction]) { SearchTargetId = "music" };
+        Actions: !route.StartsWith("catalog-", StringComparison.Ordinal) && Library.IsCollectionPage && Library.CanDeleteCollection ? [renamePlaylistAction, deletePlaylistAction] : route.StartsWith("catalog-", StringComparison.Ordinal) ? [refreshAction] : []) { SearchTargetId = "music" };
 
     internal MusicView(MusicLibraryController library, MusicHomeController home, MusicExploreController explore,
         MusicPlaylistDetailController detail, MusicDiscoveryController discovery, MusicNativeCatalogOwner catalog,
@@ -62,7 +62,7 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
     private void Changed(object? sender, PropertyChangedEventArgs args)
     {
         if (sender is MusicContentController controller && args.PropertyName == nameof(MusicContentController.Status)) NoticeOutlet.Post(this, controller.Status, controller);
-        Refresh(); HeaderChanged?.Invoke(this, EventArgs.Empty);
+        UpdateResourceVisibility(); Refresh(); HeaderChanged?.Invoke(this, EventArgs.Empty);
     }
     internal void ShowRoute(string value)
     {

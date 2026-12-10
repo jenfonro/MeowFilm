@@ -79,7 +79,7 @@ public static class DesktopVisual
             if (node is UIElement { Visibility: Visibility.Collapsed }) return false;
         return element.XamlRoot?.IsHostVisible == true;
     }
-    internal static IDisposable ObserveVisibility(FrameworkElement element, Action<bool> changed) =>
+    public static IDisposable ObserveVisibility(FrameworkElement element, Action<bool> changed) =>
         new VisibilityObservation(element, changed);
 
     private sealed class VisNode(UIElement element)

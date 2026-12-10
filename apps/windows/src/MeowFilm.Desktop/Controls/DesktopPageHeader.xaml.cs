@@ -177,6 +177,8 @@ public partial class DesktopPageHeader : UserControl
             ? Visibility.Visible : Visibility.Collapsed;
         Contribution = contribution;
         ContributionChanged?.Invoke(this, EventArgs.Empty);
+        HeaderLayout.InvalidateMeasure();
+        InteractiveRegionsChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private void ReleasePresentation()

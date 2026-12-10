@@ -314,9 +314,13 @@ export const wyProvider = {
         encodeType: level === 'vivid' ? 'mp3' : 'flac', ...(level === 'sky' ? { immerseType: 'c51' } : {}) }, { dataStatus: true });
     const row = rows(data.data)[0];
     if (!row) fail('MEDIA_UNAVAILABLE');
-    if (row.code != null && ![0, 200].includes(number(required(row.code)))) fail('UPSTREAM_ERROR');
     if (row.freeTrialInfo) fail('TRIAL_ONLY');
-    if (!row.url) fail('MEDIA_UNAVAILABLE');
+    if (!row.url) {
+      if (row.code === -110 || row.fee === 1 || row.fee === 4 || (row.payed === 0 && number(row.fee ?? 0) > 0)) fail('TRIAL_ONLY');
+      if (row.code == null || [-105, 0, 200, 403, 404].includes(number(required(row.code)))) fail('MEDIA_UNAVAILABLE');
+      fail('UPSTREAM_ERROR');
+    }
+    if (row.code != null && ![0, 200].includes(number(required(row.code)))) fail('UPSTREAM_ERROR');
     const duration = row.time == null ? null : number(row.time) / 1000;
     const actualQuality = quality === '128k' ? { 128000: '128k', 192000: '192k', 320000: '320k' }[number(row.br)] ?? ''
       : Object.keys(levelMap).find(key => levelMap[key] === row.level) ?? '';

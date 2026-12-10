@@ -6,11 +6,8 @@ namespace MeowFilm.Capabilities;
 
 /// <summary>Owns candidate observations and the progressive stream, independently of pause and view lifetime.</summary>
 internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySettingsResult policy,
-    MusicTierCandidates[] tiers, Func<Task<(MusicSongRecord Song, MusicTierCandidates[] Tiers)>>? discoverMissing = null,
-    Func<Task<MusicSourceSession>>? complete = null) : IAsyncDisposable
+    MusicTierCandidates[] tiers, Func<Task<(MusicSongRecord Song, MusicTierCandidates[] Tiers)>>? discoverMissing = null) : IAsyncDisposable
 {
-    private MusicSourceSession? completed;
-    private Task<MusicSourceSession>? completion;
     internal MusicSongRecord Song { get; private set; } = song;
     private MusicTierCandidates[] activeTiers = tiers;
     private Task<(MusicSongRecord Song, MusicTierCandidates[] Tiers)>? discoveryFlight;
@@ -36,7 +33,6 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
     internal void Reject(ResolvedMusic media)
     {
         rejected.TryAdd(media.Candidate.Key, 0);
-        completed?.Reject(media);
     }
     internal async Task<ResolvedMusic> ResolveAsync(string? selectedKey = null, bool collect = false)
     {
@@ -98,16 +94,14 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
             }
         }
         if (collect && Resolved.Values.FirstOrDefault(item => !rejected.ContainsKey(item.Candidate.Key)) is { } available) return available;
-        if (!retired && complete is not null)
-        {
-            completed ??= await (completion ??= complete());
-            if (retired) { await completed.DisposeAsync(); throw new OperationCanceledException(); }
-            foreach (var key in rejected.Keys) completed.rejected.TryAdd(key, 0);
-            var result = await completed.ResolveAsync(selectedKey, collect);
-            foreach (var row in completed.Resolved) Resolved[row.Key] = row.Value;
-            return result;
-        }
-        throw new MusicOperationException(Failures.Values.FirstOrDefault() ?? "PLAYBACK_UNAVAILABLE");
+        var codes = Failures.Values.ToArray();
+        string exhaustionCode = codes.Any(c => c is "TRIAL_ONLY" or "VIP_REQUIRED" or "PLAYBACK_RESTRICTED") ? "TRIAL_ONLY"
+            : codes.Length > 0 && codes.All(c => c == "AUTH_REQUIRED") ? "AUTH_REQUIRED"
+            : codes.Length > 0 && codes.All(c => c is "NETWORK_ERROR" or "TIMEOUT")
+                ? codes.Contains("TIMEOUT") ? "TIMEOUT" : "NETWORK_ERROR"
+            : codes.Length > 0 && codes.All(c => c == "UPSTREAM_ERROR") ? "UPSTREAM_ERROR"
+            : "PLAYBACK_UNAVAILABLE";
+        throw new MusicOperationException(exhaustionCode);
     }
     private async Task ObserveRemainingAsync(Task pending)
     {
@@ -120,17 +114,11 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
         if (discoveryFlight is not null) await discoveryFlight;
         await DrainProbesAsync();
         await Task.WhenAll(streams.Keys);
-        if (completion is not null)
-        {
-            var child = await completion;
-            await child.DrainAsync();
-        }
     }
     public ValueTask DisposeAsync()
     {
         retired = true;
         Interlocked.Exchange(ref prepared, null)?.Dispose();
-        if (completed is not null) return completed.DisposeAsync();
         return ValueTask.CompletedTask;
     }
 }

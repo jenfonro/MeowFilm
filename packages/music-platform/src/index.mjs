@@ -132,6 +132,7 @@ export function createMusicPlatform({ dataRoot, openDatabase, debug, tokenProvid
           if (options.headers) Object.assign(request.headers, options.headers);
           const reply = await transport({ ...request, signal, dispatched: options.dispatched });
           assertCurrent(); if (reply.headers.get('ssa-code')) { options.rejected?.(); fail('VERIFICATION_REQUIRED'); }
+          if (options.raw) return object(reply.value, 'INVALID_RESPONSE');
           return kgSuccess(reply.value);
         };
         bound.xeapi = async (path, data, options = {}) => {
@@ -189,6 +190,7 @@ export function createMusicPlatform({ dataRoot, openDatabase, debug, tokenProvid
         const reply = await transport({ ...request, signal, dispatched: options.dispatched });
         assertCurrent();
         if (reply.headers.get('ssa-code')) { options.rejected?.(); fail('VERIFICATION_REQUIRED'); }
+        if (options.raw) return object(reply.value, 'INVALID_RESPONSE');
         try { return kgSuccess(reply.value); }
         catch (error) { if (error.code !== 'INVALID_RESPONSE') options.rejected?.(); throw error; }
       },

@@ -51,7 +51,7 @@ public sealed partial class CatalogBrowseView : UserControl
 
     private async void More_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is Button { Tag: CatalogHomeSection section })
+        if (sender is CatalogSectionView { Tag: CatalogHomeSection section })
             await RunGuardedAsync(() => controller.OpenSectionAsync(section));
     }
 
@@ -69,13 +69,13 @@ public sealed partial class CatalogBrowseView : UserControl
 
     private async void HomeRefresh_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is Button { DataContext: CatalogHomeSection section })
+        if (sender is CatalogSectionView { Tag: CatalogHomeSection section })
             await RunGuardedAsync(() => controller.RefreshSectionAsync(section));
     }
 
     private async void HomeAction_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is Button { Tag: CatalogHomeSection section })
+        if (sender is CatalogSectionView { Tag: CatalogHomeSection section })
             await RunGuardedAsync(() => controller.InvokeSectionActionAsync(section, this));
     }
 

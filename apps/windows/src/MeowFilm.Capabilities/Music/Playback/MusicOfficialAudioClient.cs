@@ -46,7 +46,8 @@ internal sealed class MusicOfficialAudioClient(MusicAccountOwner accounts, Music
     internal async Task<ResolvedMusic> ResolveAsync(MusicSongRecord song, MusicSongSourceRecord recording,
         string quality, string policy, MusicAudioCandidate candidate)
     {
-        var account = await accounts.AcquireOfficialAsync(recording.Platform, quality == "128k", CancellationToken.None)
+        bool allowGuest = recording.Platform is "tx" or "kg" || (recording.Platform == "wy" && quality == "128k");
+        var account = await accounts.AcquireOfficialAsync(recording.Platform, allowGuest, CancellationToken.None)
             ?? throw new MusicOperationException("AUTH_REQUIRED");
         void Current() { if (!accounts.IsOfficialCurrent(account)) throw new MusicOperationException("AUTH_CHANGED"); }
         Current();
@@ -68,6 +69,7 @@ internal sealed class MusicOfficialAudioClient(MusicAccountOwner accounts, Music
         string actual = value.GetProperty("actualQuality").GetString()!;
         bool verified = value.GetProperty("qualityVerified").GetBoolean();
         double? duration = value.GetProperty("duration").ValueKind == System.Text.Json.JsonValueKind.Null ? null : value.GetProperty("duration").GetDouble();
+        duration ??= recording.Duration is > 0 ? recording.Duration : song.Duration is > 0 ? song.Duration : null;
         long size = value.GetProperty("size").GetInt64();
         bool full = value.GetProperty("full").GetBoolean();
         long? expires = value.GetProperty("expiresAt").ValueKind == System.Text.Json.JsonValueKind.Null ? null : value.GetProperty("expiresAt").GetInt64();

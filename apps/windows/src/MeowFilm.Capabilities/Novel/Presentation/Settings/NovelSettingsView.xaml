@@ -23,7 +23,7 @@
                    Tag="rules" Checked="Tab_Checked"/>
      </StackPanel>
      <Button x:Name="AppearanceButton" Grid.Column="1" Content="阅读排版" Style="{StaticResource MeowFilm.QuietButton}"
-             Margin="0" Height="32" MinHeight="32" Padding="12,0"
+             Margin="0,0,0,2" Height="28" MinHeight="28" Padding="12,0"
              AutomationProperties.Name="阅读排版" Click="Appearance_Click"/>
     </Grid>
    </Border>

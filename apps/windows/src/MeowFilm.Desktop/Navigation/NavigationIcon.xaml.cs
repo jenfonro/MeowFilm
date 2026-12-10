@@ -3,7 +3,7 @@ using Microsoft.UI.Xaml.Controls;
 
 namespace MeowFilm.Desktop;
 
-public sealed partial class NavigationIcon : Grid
+public sealed partial class NavigationIcon : UserControl
 {
     public static readonly DependencyProperty PathDataProperty = DependencyProperty.Register(nameof(PathData), typeof(string), typeof(NavigationIcon), new PropertyMetadata(null, PathDataChanged));
     public static readonly DependencyProperty GlyphProperty = DependencyProperty.Register(nameof(Glyph), typeof(string), typeof(NavigationIcon), new PropertyMetadata("", GlyphChanged));

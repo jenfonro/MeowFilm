@@ -10,7 +10,6 @@ internal sealed record MusicCatalogContext(
     Func<MusicCatalogCard, Task> Append,
     Action<Exception> ReportError,
     Action<MusicCatalogTab> SelectTab,
-    Func<Task>? Refresh = null,
     Func<MusicCatalogSection, Task>? More = null,
     Action<FrameworkElement, MusicCatalogCard?>? Visible = null)
 {

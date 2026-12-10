@@ -4,15 +4,25 @@
  </ResourceDictionary.MergedDictionaries>
  <Style x:Key="Capability.Text" TargetType="TextBlock" BasedOn="{StaticResource MeowFilm.Text}"/>
  <Style x:Key="Capability.Muted" TargetType="TextBlock" BasedOn="{StaticResource MeowFilm.MutedText}"/>
- <Style x:Key="Capability.ShelfArrow" TargetType="Button" BasedOn="{StaticResource MeowFilm.Button}">
-  <Setter Property="Width" Value="48" />
-  <Setter Property="Height" Value="48" />
-  <Setter Property="Padding" Value="0" />
-  <Setter Property="Margin" Value="8,0" />
-  <Setter Property="CornerRadius" Value="24" />
-  <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
-  <Setter Property="Foreground" Value="{ThemeResource TextFillColorPrimaryBrush}" />
- </Style>
+   <Style x:Key="Catalog.MoreButton" TargetType="Button" BasedOn="{StaticResource MeowFilm.Button}">
+    <Setter Property="Foreground" Value="{ThemeResource MeowFilm.Brush.Muted}" />
+    <Setter Property="Padding" Value="13,5,11,5" />
+    <Setter Property="Margin" Value="0" />
+    <Setter Property="MinHeight" Value="34" />
+    <Setter Property="CornerRadius" Value="17" />
+   </Style>
+   <Style x:Key="Catalog.ShelfTitleButton" TargetType="Button" BasedOn="{StaticResource MeowFilm.QuietButton}">
+    <Setter Property="FontSize" Value="{StaticResource MeowFilm.Font.Size.SectionHeading}" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="Padding" Value="0,0,8,0" />
+    <Setter Property="Margin" Value="0" />
+    <Setter Property="HorizontalAlignment" Value="Left" />
+   </Style>
+   <Style x:Key="Catalog.ShelfRefreshButton" TargetType="Button" BasedOn="{StaticResource MeowFilm.IconButton}">
+    <Setter Property="FontSize" Value="16" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="Margin" Value="0" />
+   </Style>
  <Style x:Key="Capability.UnderlineTab" TargetType="RadioButton">
   <Setter Property="Margin" Value="0"/>
   <Setter Property="Padding" Value="0,4,0,8"/>

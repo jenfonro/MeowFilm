@@ -9,17 +9,17 @@ public sealed partial class MusicAccountOwner
     // deliberately rejected by the public IsCurrent/AcquireAsync account ports.
     private readonly ConditionalWeakTable<MusicPlatformSession, Lease> officialGuests = new();
 
-    internal async ValueTask<MusicPlatformSession?> AcquireOfficialAsync(string platform, bool allowStandardGuest,
+    internal async ValueTask<MusicPlatformSession?> AcquireOfficialAsync(string platform, bool allowGuest,
         CancellationToken token)
     {
         var session = await AcquireSettledAsync(platform, token).ConfigureAwait(false);
-        if (session is not null || platform != "wy" || !allowStandardGuest) return session;
+        if (session is not null || platform is not ("wy" or "tx" or "kg") || !allowGuest) return session;
         lock (gate)
         {
             var state = states[platform];
             if (closed || state.Revoked || state.Active is not null ||
                 state.Current is not { Cookie: null }) return null;
-            session = new("wy", "public:wy", state.Current.Generation, "0", "__remember_me=true");
+            session = new(platform, "public:" + platform, state.Current.Generation, "0", platform == "wy" ? "__remember_me=true" : "");
             officialGuests.Add(session, new(state.Identity));
             return session;
         }
@@ -29,7 +29,7 @@ public sealed partial class MusicAccountOwner
     {
         if (!officialGuests.TryGetValue(session, out var lease)) return IsCurrent(session);
         lock (gate)
-            return !closed && states["wy"] is { Revoked: false, Active: null } state &&
+            return !closed && states.TryGetValue(session.Platform, out var state) && !state.Revoked && state.Active is null &&
                 state.Identity == lease.Identity && state.Current is { Cookie: null } &&
                 session.Generation == state.Current.Generation;
     }
