@@ -46,7 +46,7 @@
  <Grid Background="Transparent">
   <Grid Visibility="{x:Bind Controller.IsHome, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}">
    <ScrollViewer x:Name="HomeScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Style="{StaticResource MeowFilm.OverlayScrollViewer}" Visibility="{x:Bind Controller.HasSections, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}">
-    <ItemsControl ItemsSource="{x:Bind Controller.BrowseSections, Mode=OneWay}" Margin="40,12,40,20">
+    <ItemsControl x:Name="HomeSections" ItemsSource="{x:Bind Controller.BrowseSections, Mode=OneWay}" Margin="40,12,40,20">
      <ItemsControl.ItemsPanel>
       <ItemsPanelTemplate>
        <StackPanel />

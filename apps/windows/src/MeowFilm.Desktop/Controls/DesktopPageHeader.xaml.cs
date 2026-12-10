@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using MeowFilm.Core.Debug;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
@@ -198,6 +199,54 @@ public partial class DesktopPageHeader : UserControl
             catch (Exception) { /* Contributor cancellation failures cannot reopen a retired presentation. */ }
             finally { previous.Dispose(); }
         }
+    }
+
+    internal async Task<object> InvokeDebugActionAsync(string? id, string? label, int? index)
+    {
+        if (!IsEnabled || TrailingHeader.Visibility != Visibility.Visible || lifetime is not { } current ||
+            presentation is null || actions.Count == 0)
+            throw DebugApiException.InvalidState("No active header actions.");
+        var item = index is { } at ? at >= 0 && at < actions.Count ? actions[at] : null
+            : id is not null ? actions.FirstOrDefault(item => string.Equals(item.Action.Id, id, StringComparison.OrdinalIgnoreCase))
+            : label is not null ? actions.FirstOrDefault(item =>
+                string.Equals(item.Action.Label, label, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(item.Action.AutomationName, label, StringComparison.OrdinalIgnoreCase))
+            : actions.Count == 1 ? actions[0] : null;
+        if (item is null) throw DebugApiException.NotFound("Header action not found.");
+        if (!ReferenceEquals(presentation, item.Presentation) || !actions.Any(action => ReferenceEquals(action, item)) ||
+            !item.Action.IsEnabled)
+            throw DebugApiException.InvalidState("Header action is not enabled or mounted.");
+        var token = current.Token;
+        try
+        {
+            await item.Action.ExecuteAsync(token);
+            token.ThrowIfCancellationRequested();
+        }
+        catch (OperationCanceledException)
+        {
+            if (IsCurrent()) ActionCancelled?.Invoke(this, EventArgs.Empty);
+            throw;
+        }
+        catch (Exception)
+        {
+            if (IsCurrent()) OperationFailed?.Invoke(this, EventArgs.Empty);
+            throw;
+        }
+        finally
+        {
+            if (IsCurrent())
+            {
+                try { Refresh(); }
+                catch (Exception)
+                {
+                    OperationFailed?.Invoke(this, EventArgs.Empty);
+                    throw;
+                }
+            }
+        }
+        return new { invoked = true, id = item.Action.Id, label = item.Action.Label };
+
+        bool IsCurrent() => ReferenceEquals(lifetime, current) && ReferenceEquals(presentation, item.Presentation);
     }
 
     private async void OnActionClick(object sender, RoutedEventArgs e)

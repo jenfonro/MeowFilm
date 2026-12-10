@@ -19,7 +19,7 @@ internal sealed partial class ShellDebugAdapter(ShellWindow shell) : IDebugShell
 
     private static readonly IReadOnlyList<string> BaseActions =
     [
-        "section.item.invoke", "section.more", "tab.select", "list.item.invoke",
+        "section.item.invoke", "section.more", "section.page", "header.action.invoke", "tab.select", "list.item.invoke",
         "list.load_more", "search.submit", "dialog.action", "setting.set", "setting.action",
         "window.close_request", "search.scope.open", "search.scope.select",
         "dropdown.open", "dropdown.select", "dropdown.close", "nonclient.refresh"
@@ -175,6 +175,11 @@ internal sealed partial class ShellDebugAdapter(ShellWindow shell) : IDebugShell
                     throw DebugApiException.InvalidArgument("search.submit requires non-empty 'query'.");
                 await OpenSearchTargetAsync(parameters, cancellationToken);
                 outcome = new { submitted = true, query };
+            }
+            else if (normalized == "header.action.invoke")
+            {
+                outcome = await shell.PageHeaderHost.InvokeDebugActionAsync(DebugParams.GetString(parameters, "id"),
+                    DebugParams.GetString(parameters, "label"), DebugParams.GetInt(parameters, "index"));
             }
             else if (normalized == "dialog.action")
             {

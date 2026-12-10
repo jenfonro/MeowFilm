@@ -11,6 +11,8 @@ public sealed class MusicCatalogSectionView : UserControl
     private MusicCatalogSectionDisplay? display;
     private MusicCatalogSection? section;
     private Shelf? shelf;
+    internal MusicCatalogSection? BoundSection => section;
+    internal Shelf? ShelfControl => shelf;
     private ItemsControl? grid;
     private string presentation = "";
     private readonly CatalogSectionView sectionView = new();

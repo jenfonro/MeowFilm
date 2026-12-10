@@ -2,6 +2,7 @@ using System.ComponentModel;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Media;
 
 namespace MeowFilm.Capabilities;
 
@@ -34,6 +35,20 @@ public sealed partial class CatalogBrowseView : UserControl
 
     internal void ResetHomeScroll() => HomeScroll.ChangeView(null, 0, null, true);
     internal void ResetDataScroll() => DataScroll.ChangeView(null, 0, null, true);
+
+    internal Shelf? FindHomeShelf(CatalogHomeSection section)
+    {
+        var container = HomeSections.ContainerFromItem(section);
+        if (container is null)
+        {
+            HomeSections.UpdateLayout();
+            container = HomeSections.ContainerFromItem(section);
+        }
+        var sectionView = container as CatalogSectionView;
+        if (container is ContentPresenter presenter && VisualTreeHelper.GetChildrenCount(presenter) > 0)
+            sectionView = VisualTreeHelper.GetChild(presenter, 0) as CatalogSectionView;
+        return (sectionView?.Body as CatalogShelf)?.ShelfControl;
+    }
 
     private void OnControllerPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {

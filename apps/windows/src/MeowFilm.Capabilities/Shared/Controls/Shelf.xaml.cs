@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 using Windows.Foundation;
 using Windows.System;
 using MeowFilm.Desktop;
+using MeowFilm.Core.Debug;
 
 namespace MeowFilm.Capabilities;
 
@@ -260,7 +261,12 @@ public partial class Shelf : UserControl
         target = Math.Clamp(target, 0, MaximumOffset);
         if (Math.Abs(PresentedOffset - target) < .5) { targetOffset = null; SetSettled(true); CommitOffset(); return; }
         targetOffset = target; SetSettled(false);
-        rail.ChangeView(target, null, null, !DesktopVisual.CanAnimate(this)); UpdateButtons();
+        if (!rail.ChangeView(target, null, null, !DesktopVisual.CanAnimate(this)))
+        {
+            targetOffset = null;
+            SetSettled(true);
+        }
+        UpdateButtons();
     }
 
     private double? PageTarget(int direction)
@@ -276,6 +282,44 @@ public partial class Shelf : UserControl
     {
         if (PageTarget(direction) is not { } target) return false;
         Move(target); return true;
+    }
+
+    internal async Task<object> DebugPageAsync(int direction, CancellationToken cancellationToken)
+    {
+        int step = direction >= 0 ? 1 : -1;
+        var button = step > 0 ? Next : Previous;
+        if (rail is null || !IsEnabled || !DesktopVisual.IsVisible(this))
+            throw DebugApiException.InvalidState("Shelf is not visible or enabled.");
+        double before = PresentedOffset;
+        if (button.Visibility != Visibility.Visible || !button.IsEnabled || !Page(step)) return Result(false);
+        if (!IsSettled)
+        {
+            var settled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void Committed(object? sender, double offset)
+            {
+                if (IsSettled) settled.TrySetResult();
+            }
+            HorizontalOffsetCommitted += Committed;
+            try
+            {
+                using var registration = cancellationToken.Register(() => settled.TrySetCanceled(cancellationToken));
+                await settled.Task;
+            }
+            finally { HorizontalOffsetCommitted -= Committed; }
+        }
+        return Result(true);
+
+        object Result(bool paged) => new
+        {
+            paged,
+            direction = step > 0 ? "next" : "previous",
+            beforeOffset = Math.Round(before, 2),
+            afterOffset = Math.Round(PresentedOffset, 2),
+            horizontalOffset = Math.Round(HorizontalOffset, 2),
+            maximumOffset = Math.Round(MaximumOffset, 2),
+            canPrevious = Previous.IsEnabled,
+            canNext = Next.IsEnabled
+        };
     }
 
     internal bool Navigate(VirtualKey key)

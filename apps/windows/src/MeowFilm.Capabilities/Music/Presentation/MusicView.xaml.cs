@@ -28,6 +28,7 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
     private MenuFlyout? menu;
     private SongRow? draggingSong;
     internal bool IsPlaylistDialogOpen => playlistDialogOpen;
+    internal MusicCatalogView CatalogViewControl => CatalogView;
     internal DesktopNavigationGroupAction CreatePlaylistAction { get; }
     public event EventHandler? HeaderChanged;
     public DesktopHeaderContribution Header => new("", "", SearchVisible: true, SearchEnabled: true,

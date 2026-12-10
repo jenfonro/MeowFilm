@@ -137,7 +137,7 @@ internal sealed class MusicDebugAdapter(MusicCapability capability) : IDebugModu
             case "setting.action":
                 return await HandleSettingActionAsync(parameters, cancellationToken);
             default:
-                return await TryHandleCatalogOrLibraryActionAsync(action, parameters, settingsOpen);
+                return await TryHandleCatalogOrLibraryActionAsync(action, parameters, settingsOpen, cancellationToken);
         }
     }
 
@@ -178,7 +178,8 @@ internal sealed class MusicDebugAdapter(MusicCapability capability) : IDebugModu
             HasMore: capability.Home.CanLoadMore || capability.Explore.CanLoadMore || capability.Detail.CanLoadMore || capability.Library.CanNextPage,
             Player: BuildMusicPlayerSnapshot());
     }
-    private async Task<object?> TryHandleCatalogOrLibraryActionAsync(string action, JsonElement? parameters, bool settingsOpen)
+    private async Task<object?> TryHandleCatalogOrLibraryActionAsync(string action, JsonElement? parameters, bool settingsOpen,
+        CancellationToken cancellationToken)
     {
         switch (action)
         {
@@ -189,6 +190,19 @@ internal sealed class MusicDebugAdapter(MusicCapability capability) : IDebugModu
                 else if (capability.Discovery.IsActive) await capability.Discovery.RefreshDiscoveryAsync();
                 else await capability.Library.RefreshAsync();
                 return new { refreshed = true };
+            case "section.page":
+            {
+                var sec = ResolveSection(ActiveSections, parameters);
+                int direction = DebugParams.GetString(parameters, "direction")?.Trim().ToLowerInvariant() switch
+                {
+                    "previous" or "prev" or "left" => -1,
+                    "next" or "right" or null => 1,
+                    _ => throw DebugApiException.InvalidArgument("Invalid shelf page direction.")
+                };
+                var shelf = capability.Presentation.Page.CatalogViewControl.FindSectionShelf(sec)
+                    ?? throw DebugApiException.InvalidState("Music section shelf is not mounted.");
+                return await shelf.DebugPageAsync(direction, cancellationToken);
+            }
             case "section.item.invoke":
             case "section.more":
                 var section = ResolveSection(ActiveSections, parameters);

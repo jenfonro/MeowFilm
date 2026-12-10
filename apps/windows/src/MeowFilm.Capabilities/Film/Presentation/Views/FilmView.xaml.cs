@@ -8,6 +8,7 @@ public partial class FilmView : UserControl, IDesktopHeaderSource
 {
     private readonly FilmCapability module;
     private readonly CatalogBrowseView browseView;
+    internal CatalogBrowseView BrowseViewControl => browseView;
     private DesktopWindow? ownerWindow;
     public FilmCapability Module => module;
     internal FilmPlaybackView PlaybackViewControl => PlaybackView;
