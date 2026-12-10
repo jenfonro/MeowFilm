@@ -209,8 +209,12 @@ internal sealed class MusicDebugAdapter(MusicCapability capability) : IDebugModu
                 var card = action == "section.more" ? section.Action ?? throw DebugApiException.InvalidState("No more action.") : ResolveCard(section.Items, parameters);
                 string verb = DebugParams.GetString(parameters, "verb") ?? "open";
                 if (verb == "favorite" && card.Song is { } favorite) await capability.Library.FavoriteSongAsync(favorite);
-                else if (verb == "play") await MusicCatalogActions.PlayAsync(capability.Application.Catalog, capability, card);
-                else await MusicCatalogActions.OpenAsync(capability, card);
+                else if (verb == "play")
+                    await (capability.Home.IsActive ? capability.Home.PlayCardAsync(card) :
+                        capability.Explore.IsActive ? capability.Explore.PlayCardAsync(card) : capability.Detail.PlayCardAsync(card));
+                else
+                    await (capability.Home.IsActive ? capability.Home.OpenCardAsync(card) :
+                        capability.Explore.IsActive ? capability.Explore.OpenCardAsync(card) : capability.Detail.OpenCardAsync(card));
                 return new { invoked = true, title = card.Title };
             case "tab.select":
                 string group = DebugParams.GetString(parameters, "group") ?? "channel";
