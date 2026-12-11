@@ -68,19 +68,19 @@ public partial class MusicCatalogView : UserControl
     {
         HomeScroll.Visibility = showHome ? Visibility.Visible : Visibility.Collapsed;
         CatalogScroll.Visibility = showHome ? Visibility.Collapsed : Visibility.Visible;
-        if (Explore is null) return;
-        ChannelHeader.Visibility = !showHome && Explore?.HasChannelTabs == true ? Visibility.Visible : Visibility.Collapsed;
-        ChannelFilters.Visibility = !showHome && Explore?.HasCatalogTags == true ? Visibility.Visible : Visibility.Collapsed;
-        VipCards.Visibility = !showHome && Explore.HasVipCards ? Visibility.Visible : Visibility.Collapsed;
-        MusicContentController.Reconcile(PrimaryChannels, Explore.ChannelTabs.Where(card => card.Placement != "more").ToArray(), card => card.Key);
-        MusicContentController.Reconcile(MoreChannels, Explore.ChannelTabs.Where(card => card.Placement == "more").ToArray(), card => card.Key);
+        if (Explore is not { } explore) return;
+        ChannelHeader.Visibility = !showHome && explore.HasChannelTabs == true ? Visibility.Visible : Visibility.Collapsed;
+        ChannelFilters.Visibility = !showHome && explore.HasCatalogTags == true ? Visibility.Visible : Visibility.Collapsed;
+        VipCards.Visibility = !showHome && explore.HasVipCards ? Visibility.Visible : Visibility.Collapsed;
+        MusicContentController.Reconcile(PrimaryChannels, explore.ChannelTabs.Where(card => card.Placement != "more").ToArray(), card => card.Key);
+        MusicContentController.Reconcile(MoreChannels, explore.ChannelTabs.Where(card => card.Placement == "more").ToArray(), card => card.Key);
         ChannelMoreButton.Visibility = MoreChannels.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        foreach (var tab in Explore.ChannelTabs) tab.IsSelected = tab.ActionId == Explore.CurrentChannelKey;
-        if (!channels.TryGetValue(Explore.ChannelSections, out var presentation))
+        foreach (var tab in explore.ChannelTabs) tab.IsSelected = tab.ActionId == explore.CurrentChannelKey;
+        if (!channels.TryGetValue(explore.ChannelSections, out var presentation))
         {
-            var display = new MusicCatalogSectionDisplayCollection(); display.SetContext(exploreContext); display.Observe(Explore.ChannelSections);
+            var display = new MusicCatalogSectionDisplayCollection(); display.SetContext(exploreContext); display.Observe(explore.ChannelSections);
             var view = new ItemsControl { ItemsSource = display.Items, ItemTemplate = (DataTemplate)Resources["Section"], Visibility = Visibility.Collapsed };
-            channels.Add(Explore.ChannelSections, presentation = (display, view)); ChannelPages.Children.Add(view);
+            channels.Add(explore.ChannelSections, presentation = (display, view)); ChannelPages.Children.Add(view);
         }
         if (activeChannel != presentation.View)
         { if (activeChannel is not null) activeChannel.Visibility = Visibility.Collapsed; activeChannel = presentation.View; activeChannel.Visibility = Visibility.Visible; }
