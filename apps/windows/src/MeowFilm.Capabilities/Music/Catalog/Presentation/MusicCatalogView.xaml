@@ -20,7 +20,6 @@
    </ResourceDictionary>
    <ResourceDictionary x:Key="HighContrast"/>
   </ResourceDictionary.ThemeDictionaries>
-  <Style TargetType="Button" BasedOn="{StaticResource MeowFilm.Button}"><Setter Property="Margin" Value="0,0,8,8"/><Setter Property="CornerRadius" Value="8"/></Style>
   <Style x:Key="Catalog.ChannelFlat" TargetType="Button" BasedOn="{StaticResource MeowFilm.QuietButton}">
    <Setter Property="FontWeight" Value="Normal"/><Setter Property="FontSize" Value="18"/><Setter Property="Height" Value="36"/><Setter Property="Padding" Value="0"/><Setter Property="Foreground" Value="{ThemeResource MeowFilm.Brush.Muted}"/>
   </Style>
@@ -59,16 +58,16 @@
   <DataTemplate x:Key="Section"><local:MusicCatalogSectionView/></DataTemplate>
  </ResourceDictionary></UserControl.Resources>
  <Grid><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-  <StackPanel x:Name="ChannelHeader">
+  <StackPanel x:Name="ChannelHeader" Margin="40,16,40,12">
    <StackPanel x:Name="VipCards" Spacing="12" Margin="0,0,0,20">
     <TextBlock x:Name="VipAccountText" FontWeight="Normal" FontSize="18"/>
     <StackPanel Orientation="Horizontal" Spacing="12"><TextBlock x:Name="VipSignText" VerticalAlignment="Center" FontWeight="Normal"/><Button x:Name="VipSignButton" Click="VipSign_Click" FontWeight="Normal"/></StackPanel>
     <Button x:Name="VipBannerButton" Click="VipBanner_Click" Padding="0" HorizontalAlignment="Left"><art:ArtworkImage x:Name="VipBannerArtwork" Height="130" Width="480" Stretch="UniformToFill"/></Button>
    </StackPanel>
    <ItemsControl ItemsSource="{x:Bind PrimaryChannels}"><ItemsControl.ItemsPanel><ItemsPanelTemplate><desktop:WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel><ItemsControl.ItemTemplate><DataTemplate x:DataType="local:MusicCatalogCard"><ToggleButton Content="{x:Bind Title}" Tag="{x:Bind}" IsChecked="{x:Bind IsSelected,Mode=OneWay}" Click="Channel_Click" Style="{StaticResource Catalog.ChannelTab}"/></DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
-   <Button x:Name="MoreChannelButton" Content="更多" FontWeight="Normal" HorizontalAlignment="Right"><Button.Flyout><Flyout Placement="BottomEdgeAlignedRight"><GridView ItemsSource="{x:Bind MoreChannels}" SelectionMode="None" IsItemClickEnabled="False" Width="480" MaxHeight="480"><GridView.ItemsPanel><ItemsPanelTemplate><ItemsWrapGrid Orientation="Horizontal" MaximumRowsOrColumns="3"/></ItemsPanelTemplate></GridView.ItemsPanel><GridView.ItemTemplate><DataTemplate x:DataType="local:MusicCatalogCard"><ToggleButton Content="{x:Bind Title}" Tag="{x:Bind}" IsChecked="{x:Bind IsSelected,Mode=OneWay}" Click="Channel_Click" FontWeight="Normal" Width="140"/></DataTemplate></GridView.ItemTemplate></GridView></Flyout></Button.Flyout></Button>
+   <Button x:Name="MoreChannelButton" Margin="0,0,0,8" Content="更多" FontWeight="Normal" HorizontalAlignment="Right"><Button.Flyout><Flyout Placement="BottomEdgeAlignedRight"><GridView ItemsSource="{x:Bind MoreChannels}" SelectionMode="None" IsItemClickEnabled="False" Width="480" MaxHeight="480"><GridView.ItemsPanel><ItemsPanelTemplate><ItemsWrapGrid Orientation="Horizontal" MaximumRowsOrColumns="3"/></ItemsPanelTemplate></GridView.ItemsPanel><GridView.ItemTemplate><DataTemplate x:DataType="local:MusicCatalogCard"><ToggleButton Content="{x:Bind Title}" Tag="{x:Bind}" IsChecked="{x:Bind IsSelected,Mode=OneWay}" Click="Channel_Click" FontWeight="Normal" Width="140"/></DataTemplate></GridView.ItemTemplate></GridView></Flyout></Button.Flyout></Button>
    <ItemsControl ItemsSource="{x:Bind Explore.CatalogTags,Mode=OneWay}"><ItemsControl.ItemsPanel><ItemsPanelTemplate><desktop:WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel><ItemsControl.ItemTemplate><DataTemplate x:DataType="local:MusicCatalogTag"><ToggleButton Content="{x:Bind Name}" Tag="{x:Bind}" IsChecked="{x:Bind Selected}" Click="Tag_Click" Style="{StaticResource Catalog.ChannelFilter}"/></DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
   </StackPanel>
-  <Grid Grid.Row="1"><ScrollViewer x:Name="HomeScroll" HorizontalScrollBarVisibility="Disabled" ViewChanged="HomeScrolled"><ItemsControl x:Name="HomeItems" ItemTemplate="{StaticResource Section}"/></ScrollViewer><ScrollViewer x:Name="CatalogScroll" HorizontalScrollBarVisibility="Disabled" ViewChanged="ExploreScrolled"><Grid x:Name="ChannelPages"/></ScrollViewer></Grid>
+  <Grid Grid.Row="1"><ScrollViewer x:Name="HomeScroll" Style="{StaticResource MeowFilm.OverlayScrollViewer}" HorizontalScrollBarVisibility="Disabled" ViewChanged="HomeScrolled"><ItemsControl x:Name="HomeItems" Margin="40,12,40,20" ItemTemplate="{StaticResource Section}"/></ScrollViewer><ScrollViewer x:Name="CatalogScroll" Style="{StaticResource MeowFilm.OverlayScrollViewer}" HorizontalScrollBarVisibility="Disabled" ViewChanged="ExploreScrolled"><Grid x:Name="ChannelPages" Margin="40,4,40,20"/></ScrollViewer></Grid>
  </Grid>
 </UserControl>

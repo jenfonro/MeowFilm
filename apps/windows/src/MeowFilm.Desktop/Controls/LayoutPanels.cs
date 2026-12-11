@@ -6,6 +6,45 @@ namespace MeowFilm.Desktop;
 
 public enum Dock { Left, Top, Right, Bottom }
 
+public sealed class DesktopPageHeaderPanel : Panel
+{
+    private const double Gap = 12;
+
+    protected override Size MeasureOverride(Size availableSize)
+    {
+        Children[0].Measure(new Size(double.PositiveInfinity, availableSize.Height));
+        Children[2].Measure(new Size(double.PositiveInfinity, availableSize.Height));
+        var left = Children[0].DesiredSize.Width;
+        var right = Children[2].Visibility == Visibility.Visible ? Children[2].DesiredSize.Width : 0;
+        var side = Math.Max(left, right);
+        var symmetricPad = side + (side > 0 ? Gap : 0);
+        var centerWidth = double.PositiveInfinity;
+        if (double.IsFinite(availableSize.Width))
+            centerWidth = availableSize.Width - 2 * symmetricPad >= 200
+                ? availableSize.Width - 2 * symmetricPad
+                : Math.Max(0, availableSize.Width - (left > 0 ? left + Gap : 0) - (right > 0 ? right + Gap : 0));
+        Children[1].Measure(new Size(centerWidth, availableSize.Height));
+        return new Size(left + right + Children[1].DesiredSize.Width + (left > 0 ? Gap : 0) + (right > 0 ? Gap : 0),
+            Math.Max(Children[1].DesiredSize.Height, Math.Max(Children[0].DesiredSize.Height, Children[2].DesiredSize.Height)));
+    }
+
+    protected override Size ArrangeOverride(Size finalSize)
+    {
+        var left = Children[0].DesiredSize.Width;
+        var right = Children[2].Visibility == Visibility.Visible ? Children[2].DesiredSize.Width : 0;
+        var side = Math.Max(left, right);
+        var symmetricPad = side + (side > 0 ? Gap : 0);
+        var leftPad = left > 0 ? left + Gap : 0;
+        var rightPad = right > 0 ? right + Gap : 0;
+        Children[0].Arrange(new Rect(0, 0, Math.Min(left, finalSize.Width), finalSize.Height));
+        Children[2].Arrange(new Rect(Math.Max(0, finalSize.Width - right), 0, Math.Min(right, finalSize.Width), finalSize.Height));
+        Children[1].Arrange(finalSize.Width - 2 * symmetricPad >= 200
+            ? new Rect(symmetricPad, 0, finalSize.Width - 2 * symmetricPad, finalSize.Height)
+            : new Rect(leftPad, 0, Math.Max(0, finalSize.Width - leftPad - rightPad), finalSize.Height));
+        return finalSize;
+    }
+}
+
 /// <summary>Edge layout for existing management forms; all children remain WinUI visuals.</summary>
 public class DockPanel : Panel
 {

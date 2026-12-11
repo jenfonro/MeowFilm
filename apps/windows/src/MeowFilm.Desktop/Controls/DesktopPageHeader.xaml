@@ -3,13 +3,8 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:local="using:MeowFilm.Desktop" IsTabStop="False"
              HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
-    <Grid>
-        <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="Auto" />
-            <ColumnDefinition Width="*" />
-            <ColumnDefinition Width="Auto" />
-        </Grid.ColumnDefinitions>
-        <Grid VerticalAlignment="Center" HorizontalAlignment="Left" Margin="0,0,16,0">
+    <local:DesktopPageHeaderPanel x:Name="HeaderLayout">
+        <Grid VerticalAlignment="Center" HorizontalAlignment="Left">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
@@ -23,9 +18,9 @@
             <ContentControl x:Name="LeadingSlot" Grid.Column="2" Visibility="Collapsed"
                             VerticalContentAlignment="Center" IsTabStop="False" />
         </Grid>
-        <ContentControl x:Name="CenterSlot" Grid.Column="1"
-                        HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center" IsTabStop="False" Margin="12,0"/>
-        <StackPanel x:Name="TrailingHeader" Grid.Column="2" Orientation="Horizontal" Visibility="Collapsed"
+        <ContentControl x:Name="CenterSlot"
+                        HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center" IsTabStop="False"/>
+        <StackPanel x:Name="TrailingHeader" Orientation="Horizontal" Visibility="Collapsed"
                     HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,12,0">
             <ContentControl x:Name="TrailingSlot" VerticalContentAlignment="Center" Margin="0,0,8,0" IsTabStop="False" />
             <ItemsControl x:Name="HeaderActions">
@@ -41,5 +36,5 @@
                 </ItemsControl.ItemTemplate>
             </ItemsControl>
         </StackPanel>
-    </Grid>
+    </local:DesktopPageHeaderPanel>
 </UserControl>

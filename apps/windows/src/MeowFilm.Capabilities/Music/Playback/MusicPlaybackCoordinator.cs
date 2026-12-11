@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using MeowFilm.Audio;
 using MeowFilm.Capabilities.Library;
+using MeowFilm.Core.Media;
 using MeowFilm.Desktop;
 using MeowFilm.Desktop.Artwork;
 using MeowFilm.Platform.Files;
@@ -163,9 +164,30 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
         var session = await resolving;
         if (!ReferenceEquals(resolvingSource, resolving) || !ReferenceEquals(current, selected)) { await session.DisposeAsync(); return; }
         source = session; session.Failed += Report;
-        var resolved = await session.ResolveAsync();
-        if (!ReferenceEquals(source, session) || !session.IsActive || !ReferenceEquals(current, selected)) return;
-        await OpenAsync(session, resolved, selected);
+        while (true)
+        {
+            var resolved = await session.ResolveAsync();
+            if (!ReferenceEquals(source, session) || !session.IsActive || !ReferenceEquals(current, selected)) return;
+            try
+            {
+                await OpenAsync(session, resolved, selected);
+                break;
+            }
+            catch (Exception error) when (error is not OperationCanceledException &&
+                MusicErrors.ErrorCode(error) is { } code && code is not
+                    ("CANCELLED" or "AUTH_CHANGED" or "CLOSED" or "STORAGE_UNAVAILABLE" or "CORRUPT_STORAGE" or
+                     "CORRUPT_QUEUE" or "CORRUPT_HISTORY" or "CORRUPT_LIBRARY" or
+                     PlaybackError.AudioDeviceUnavailable or PlaybackError.NativeUnavailable or PlaybackError.Disposed or
+                     PlaybackError.DispatcherUnavailable or PlaybackError.WrongThread))
+            {
+                var failed = media ?? resolved;
+                media = null;
+                session.PreparedFile?.Dispose();
+                session.Reject(failed);
+                if (!ReferenceEquals(failed, resolved)) session.Reject(resolved);
+                if (!ReferenceEquals(source, session) || !session.IsActive || !ReferenceEquals(current, selected)) return;
+            }
+        }
     }
     private async Task ApplyQueueAsync(MusicQueueStateRecord next)
     {

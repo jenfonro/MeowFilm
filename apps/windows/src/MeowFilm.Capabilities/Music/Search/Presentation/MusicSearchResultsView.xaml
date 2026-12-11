@@ -13,7 +13,7 @@
   </DataTemplate>
  </ResourceDictionary></UserControl.Resources>
  <Grid>
-   <ScrollViewer x:Name="OverviewScroll" HorizontalScrollBarVisibility="Disabled"><ItemsControl x:Name="OverviewItems" ItemTemplate="{StaticResource Section}"/></ScrollViewer>
+   <ScrollViewer x:Name="OverviewScroll" Margin="-32,0" HorizontalScrollBarVisibility="Disabled"><ItemsControl x:Name="OverviewItems" Margin="32,0,32,20" ItemTemplate="{StaticResource Section}"/></ScrollViewer>
    <ListView x:Name="SongsList" ItemsSource="{x:Bind Search.SearchSongsSource,Mode=OneWay}" SelectedItem="{x:Bind Search.SearchSelectedSong,Mode=TwoWay}" ItemTemplate="{StaticResource Song}" SelectionMode="Single" IsItemClickEnabled="True" ItemClick="Song_Click" KeyDown="Song_KeyDown" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
     <ListView.ItemsPanel><ItemsPanelTemplate><ItemsStackPanel ItemsUpdatingScrollMode="KeepScrollOffset"/></ItemsPanelTemplate></ListView.ItemsPanel>
     <ListView.ItemContainerStyle><Style TargetType="ListViewItem"><Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="Padding" Value="0"/><Setter Property="FontWeight" Value="Normal"/></Style></ListView.ItemContainerStyle>

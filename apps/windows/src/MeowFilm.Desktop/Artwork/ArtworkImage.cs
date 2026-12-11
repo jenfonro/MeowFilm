@@ -68,6 +68,7 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
     private readonly RectangleGeometry boundsClip = new();
     private readonly DesktopViewport viewport;
     private string displayedIdentity = "";
+    private string displayedAddress = "";
     private CancellationTokenSource? request;
     private Task? requestTask;
     private PresentationLease? presentation;
@@ -228,6 +229,20 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
         bool retain = lease is not null && (matches
             ? DisplayIdentity.Length > 0 && displayedIdentity == DisplayIdentity && Address.Length > 0
             : itemsBinding?.RetainsIdentity(displayedIdentity, ResourceSlot) == true);
+        if (matches && retain && lease is not null && string.Equals(displayedAddress, Address, StringComparison.Ordinal))
+        {
+            var priorRequest = request;
+            request = null;
+            requestTask = null;
+            priorRequest?.Cancel();
+            viewport.Sync(WantsViewport);
+            attempted = true;
+            canRetry = false;
+            lastErrorCode = null;
+            SetDebugState("loaded");
+            UpdateRetryVisibility();
+            return;
+        }
         viewport.Reset(WantsViewport);
         Retire(retain);
         UpdateVisibility();
@@ -271,6 +286,7 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
         {
             lease = null;
             displayedIdentity = "";
+            displayedAddress = "";
             SetDebugState("idle");
             var fallback = FallbackBrush;
             if (surfaceBrush is not null) surfaceBrush.Surface = null;
@@ -325,7 +341,7 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
         if (currentLoaderOwner.TryAcquireCached(address) is { } cachedLease)
         {
             attempted = true;
-            Present(cachedLease);
+            Present(cachedLease, address);
             return;
         }
 
@@ -346,7 +362,7 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
                     ? await binding.AcquireAsync(currentLoaderOwner, address, DisplayIdentity, ResourceSlot, current.Token)
                     : await currentLoaderOwner.AcquireAsync(address, current.Token);
                 if (!ReferenceEquals(request, current) || current.IsCancellationRequested || !HasDemand()) return;
-                Present(acquired);
+                Present(acquired, address);
                 acquired = null;
             }
             catch (OperationCanceledException)
@@ -389,7 +405,7 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
         }
     }
 
-    private void Present(IArtworkLease acquired)
+    private void Present(IArtworkLease acquired, string address)
     {
         var visual = ElementCompositionPreview.GetElementVisual(surfaceHost);
         var compositor = visual.Compositor;
@@ -423,6 +439,7 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
         var prior = lease;
         lease = acquired;
         displayedIdentity = DisplayIdentity;
+        displayedAddress = address;
         SetDebugState("loaded");
         lastErrorCode = null;
         SetValue(HasImageProperty, true);

@@ -18,8 +18,9 @@ public sealed class MusicPlatformSession
 {
     public MusicPlatformSession(string platform, string scope, long generation, string userId, string cookie)
     {
+        bool guest = userId == "0" && scope == "public:" + platform;
         if (platform is not ("wy" or "tx" or "kg") || string.IsNullOrEmpty(scope) ||
-            generation < 0 || string.IsNullOrEmpty(userId) || string.IsNullOrEmpty(cookie))
+            generation < 0 || string.IsNullOrEmpty(userId) || cookie is null || (!guest && cookie.Length == 0))
             throw new ArgumentException("INVALID_SESSION");
         Platform = platform;
         Scope = scope;

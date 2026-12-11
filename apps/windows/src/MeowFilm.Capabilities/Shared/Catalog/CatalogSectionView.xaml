@@ -1,0 +1,20 @@
+<UserControl x:Class="MeowFilm.Capabilities.CatalogSectionView"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ FontWeight="Normal" HorizontalContentAlignment="Stretch">
+ <StackPanel Margin="0,0,0,28">
+  <Grid x:Name="HeaderRow" Margin="0,0,0,16">
+   <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+   <Button x:Name="TitleButton" Style="{StaticResource Catalog.ShelfTitleButton}" Click="Title_Click">
+    <StackPanel Orientation="Horizontal"><TextBlock x:Name="ButtonTitle" FontSize="{StaticResource MeowFilm.Font.Size.SectionHeading}" FontWeight="Normal" VerticalAlignment="Center"/><FontIcon Glyph="&#xE76C;" FontSize="12" Margin="8,0,0,0" VerticalAlignment="Center"/></StackPanel>
+   </Button>
+   <TextBlock x:Name="PlainTitle" FontSize="{StaticResource MeowFilm.Font.Size.SectionHeading}" FontWeight="Normal" VerticalAlignment="Center"/>
+   <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+    <Button x:Name="ActionButton" Style="{StaticResource Catalog.MoreButton}" Click="Action_Click"/>
+    <Button x:Name="RefreshButton" Style="{StaticResource Catalog.ShelfRefreshButton}" Click="Refresh_Click"><FontIcon Glyph="&#xE72C;" FontSize="16"/></Button>
+   </StackPanel>
+  </Grid>
+  <ContentPresenter x:Name="SubheaderSlot" Margin="0,0,0,12"/>
+  <ProgressRing x:Name="LoadingRing"/>
+  <ContentPresenter x:Name="BodySlot" HorizontalContentAlignment="Stretch"/>
+ </StackPanel>
+</UserControl>

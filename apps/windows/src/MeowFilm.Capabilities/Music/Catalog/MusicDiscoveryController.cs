@@ -106,13 +106,13 @@ public sealed class MusicDiscoveryController : MusicContentController
     public Task SearchDiscoveryKeywordAsync(MusicDiscoveryKeyword word) => actions.SearchAsync(word.Text);
     public Task OpenDiscoveryChartAsync(MusicDiscoveryChart chart) => actions.OpenAsync(MusicCatalogDispatcher.Target("playlist", "wy", chart.Name, new(Id: chart.Id))
         with { Artwork = chart.Cover, Subtitle = chart.Creator });
-    public Task UseDiscoverySongAsync(MusicDiscoverySong song, bool play)
+    public Task UseDiscoverySongAsync(MusicDiscoverySong song, bool play) => TrackAsync(() =>
     {
         var chart = DiscoveryCharts.First(chart => chart.Id == song.ChartId);
         var context = MusicPlayContextRecord.Empty with { SourcePlatform = "wy", SourceId = chart.Id, SourceType = "playlist", SourceTitle = chart.Name };
         return play ? actions.PlayAsync(chart.Songs.Select(row => row.Song.Record).ToArray(), Array.IndexOf(chart.Songs, song), context)
             : actions.AppendAsync([song.Song.Record], context);
-    }
+    });
     internal void PublishDiscoveryError(Exception error) => ReportUiError(error);
     public override async ValueTask DisposeAsync()
     { preferences.SearchHistoryChanged -= HistoryChanged; accounts.SessionChanged -= AccountChanged; await base.DisposeAsync(); }

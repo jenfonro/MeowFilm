@@ -62,7 +62,7 @@ public sealed class MusicCatalogCardView : UserControl
 
     internal static IEnumerable<ArtworkItemResource> ArtworkResources(MusicCatalogCard card)
     {
-        yield return new("cover", card.Cover, card.Song?.Id ?? "");
+        yield return new("cover", card.Cover, card.ArtworkIdentity);
         yield return new("decoration", card.Decoration);
         yield return new("first", card.FirstPreviewCover, card.FirstPreviewIdentity);
         yield return new("second", card.SecondPreviewCover, card.SecondPreviewIdentity);

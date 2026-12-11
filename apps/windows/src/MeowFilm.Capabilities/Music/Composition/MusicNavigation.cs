@@ -23,12 +23,15 @@ public sealed partial class MusicCapability
     {
         var rows = new List<NavigationItem>
         {
-            new("catalog-home", "首页", "\uE80F"), new("catalog-channels", "发现", "\uE128"),
-            new("catalog-discovery", "搜索", "\uE721"), new("favorites", "我喜欢", "\uEB51", "我的音乐"),
-            new("history", "播放历史", "\uE81C", "我的音乐"), new("archives", "历史队列", "\uE8FD", "我的音乐")
+            new("catalog-home", "推荐", "\uE80F") { IconData = "M9,18 L9,5 21,3 21,16 M9,8 L21,6 M9,18 A3,2 0 1 1 3,18 A3,2 0 1 1 9,18 M21,16 A3,2 0 1 1 15,16 A3,2 0 1 1 21,16" },
+            new("catalog-channels", "频道", "\uE8A9"),
+            new("catalog-discovery", "搜索发现", "\uE721", ShowInSidebar: false),
+            new("favorites", "我的收藏", "\uEB51", "我的", GroupAction: Presentation.CreatePlaylistAction),
+            new("history", "最近播放", "\uE81C", ShowInSidebar: false),
+            new("archives", "已播队列", "\uE8D6", ShowInSidebar: false)
         };
-        rows.AddRange(Library.Playlists.Select(row => new NavigationItem(row.Route, row.Name, "\uE8F1", "歌单", GroupAction: Presentation.CreatePlaylistAction)));
-        rows.AddRange(Library.NetworkPlaylists.Select(row => new NavigationItem(row.Route, row.Name, "\uE753", "网络歌单")));
+        rows.AddRange(Library.Playlists.Select(row => new NavigationItem(row.Route, row.Name, "\uE8D6", "我的")));
+        rows.AddRange(Library.NetworkPlaylists.Select(row => new NavigationItem(row.Route, row.Name, "\uE8D6", "网络歌单")));
         MusicContentController.Reconcile(Navigation, rows, row => row.Route);
     }
     public async Task InitializeAsync(CancellationToken cancellationToken)

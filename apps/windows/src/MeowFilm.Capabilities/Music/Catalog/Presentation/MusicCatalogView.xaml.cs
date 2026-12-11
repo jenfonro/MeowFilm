@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 
 namespace MeowFilm.Capabilities;
 
@@ -18,6 +19,20 @@ public partial class MusicCatalogView : UserControl
     public ObservableCollection<MusicCatalogCard> PrimaryChannels { get; } = [];
     public ObservableCollection<MusicCatalogCard> MoreChannels { get; } = [];
     internal ScrollViewer ActiveScroll => showHome ? HomeScroll : CatalogScroll;
+    internal Shelf? FindSectionShelf(MusicCatalogSection target)
+    {
+        var items = showHome ? HomeItems : activeChannel;
+        if (items is null) return null;
+        for (int index = 0; index < items.Items.Count; index++)
+        {
+            var container = items.ContainerFromIndex(index);
+            var view = container as MusicCatalogSectionView;
+            if (container is ContentPresenter presenter && VisualTreeHelper.GetChildrenCount(presenter) > 0)
+                view = VisualTreeHelper.GetChild(presenter, 0) as MusicCatalogSectionView;
+            if (view is not null && ReferenceEquals(view.BoundSection, target)) return view.ShelfControl;
+        }
+        return null;
+    }
     public MusicCatalogView()
     {
         InitializeComponent(); HomeItems.ItemsSource = homeDisplay.Items;
@@ -28,14 +43,12 @@ public partial class MusicCatalogView : UserControl
         MusicNativeCatalogOwner catalog, MusicCatalogOptionalReadService optionalReads)
     {
         Detach(); Home = home; Explore = explore;
-        void Visible(FrameworkElement _, MusicCatalogCard? card)
-        { if (card is not null) optionalReads.Admit(card); }
         homeContext = new(library, home.OpenCardAsync, home.PlayCardAsync,
             card => MusicCatalogActions.PlayAsync(catalog, optionalReads.Actions, card, append: true), home.ReportUiError,
-            home.SelectSectionTab, home.RefreshAsync, Visible: Visible);
+            home.SelectSectionTab, Visible: optionalReads.UpdateVisibleSlot);
         exploreContext = new(library, explore.OpenCardAsync, explore.PlayCardAsync,
             card => MusicCatalogActions.PlayAsync(catalog, optionalReads.Actions, card, append: true), explore.ReportUiError,
-            explore.SelectSectionTab, explore.RefreshAsync, Visible: Visible);
+            explore.SelectSectionTab, Visible: optionalReads.UpdateVisibleSlot);
         homeDisplay.SetContext(homeContext); homeDisplay.Observe(home.HomeSections);
         Bindings.Update(); if (IsLoaded) Attach(); Refresh();
     }

@@ -149,12 +149,12 @@ public sealed class MusicSearchController : MusicContentController
     public Task RefreshAsync() => TrackAsync(() => LoadKindsAsync(ActiveQuery, ActiveTab, true));
     public Task LoadMoreAsync() => !CanSearchMore || !sessionIds.TryGetValue(ActiveTab, out var id) ? Task.CompletedTask :
         TrackAsync(async () => Accept(await coordinator.NextAsync(id)));
-    public Task PlaySongAsync(SongRow song) => actions.PlayAsync([song.Record], 0,
+    public Task PlaySongAsync(SongRow song) => TrackAsync(() => actions.PlayAsync([song.Record], 0,
         MusicPlayContextRecord.Empty with { SourceType = "search", SearchKeyword = ActiveQuery },
-        new(ActiveQuery, ActiveQuery, "search", ""), searchDirect: true);
-    public Task AppendSongAsync(SongRow song) => actions.AppendAsync([song.Record],
-        MusicPlayContextRecord.Empty with { SourceType = "search", SearchKeyword = ActiveQuery });
-    public Task OpenCardAsync(MusicCatalogCard card) => card.Song is { } song ? PlaySongAsync(song) : MusicCatalogActions.OpenAsync(actions, card);
+        new(ActiveQuery, ActiveQuery, "search", ""), searchDirect: true));
+    public Task AppendSongAsync(SongRow song) => TrackAsync(() => actions.AppendAsync([song.Record],
+        MusicPlayContextRecord.Empty with { SourceType = "search", SearchKeyword = ActiveQuery }));
+    public Task OpenCardAsync(MusicCatalogCard card) => card.Song is { } song ? PlaySongAsync(song) : TrackAsync(() => MusicCatalogActions.OpenAsync(actions, card));
     private void PolicyChanged(MusicSearchPolicyRecord policy) => _ = Dispatcher.EnqueueAsync(async () =>
     { if (IsActive && ActiveQuery.Length > 0) await RefreshAsync(); });
     private void AccountChanged(string platform) => _ = Dispatcher.EnqueueAsync(async () =>

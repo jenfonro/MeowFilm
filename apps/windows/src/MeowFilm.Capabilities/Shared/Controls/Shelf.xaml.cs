@@ -3,12 +3,24 @@ using System.Collections.Specialized;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
-using Microsoft.UI.Xaml.Media;
 using Windows.Foundation;
 using Windows.System;
 using MeowFilm.Desktop;
+using MeowFilm.Core.Debug;
 
 namespace MeowFilm.Capabilities;
+
+public sealed class ShelfListView : ListView
+{
+    internal ScrollViewer? ScrollHost { get; private set; }
+    internal event Action<ScrollViewer?>? ScrollHostChanged;
+    protected override void OnApplyTemplate()
+    {
+        base.OnApplyTemplate();
+        ScrollHost = GetTemplateChild("ScrollViewer") as ScrollViewer;
+        ScrollHostChanged?.Invoke(ScrollHost);
+    }
+}
 
 // Native item panels recycle horizontal columns; the shelf owns only page offsets.
 public partial class Shelf : UserControl
@@ -17,7 +29,6 @@ public partial class Shelf : UserControl
     public static readonly DependencyProperty ItemsSourceProperty = DependencyProperty.Register(nameof(ItemsSource), typeof(IEnumerable), typeof(Shelf), new PropertyMetadata(null, Changed));
     public static readonly DependencyProperty CardWidthProperty = DependencyProperty.Register(nameof(CardWidth), typeof(double), typeof(Shelf), new PropertyMetadata(168d));
     public static readonly DependencyProperty MinimumCardWidthProperty = DependencyProperty.Register(nameof(MinimumCardWidth), typeof(double), typeof(Shelf), new PropertyMetadata(150d, Changed));
-    public static readonly DependencyProperty NavigationButtonStyleProperty = DependencyProperty.Register(nameof(NavigationButtonStyle), typeof(Style), typeof(Shelf), new PropertyMetadata(null, Changed));
     public static readonly DependencyProperty HorizontalOffsetProperty = DependencyProperty.Register(nameof(HorizontalOffset), typeof(double), typeof(Shelf), new PropertyMetadata(0d, Changed));
     public static readonly DependencyProperty IsBannerProperty = DependencyProperty.Register(nameof(IsBanner), typeof(bool), typeof(Shelf), new PropertyMetadata(false, Changed));
 
@@ -25,7 +36,6 @@ public partial class Shelf : UserControl
     public IEnumerable? ItemsSource { get => (IEnumerable?)GetValue(ItemsSourceProperty); set => SetValue(ItemsSourceProperty, value); }
     public double CardWidth { get => (double)GetValue(CardWidthProperty); private set => SetValue(CardWidthProperty, value); }
     public double MinimumCardWidth { get => (double)GetValue(MinimumCardWidthProperty); set => SetValue(MinimumCardWidthProperty, value); }
-    public Style? NavigationButtonStyle { get => (Style?)GetValue(NavigationButtonStyleProperty); set => SetValue(NavigationButtonStyleProperty, value); }
     public double HorizontalOffset { get => (double)GetValue(HorizontalOffsetProperty); set => SetValue(HorizontalOffsetProperty, value); }
     public bool IsBanner { get => (bool)GetValue(IsBannerProperty); set => SetValue(IsBannerProperty, value); }
     public event EventHandler<double>? HorizontalOffsetCommitted;
@@ -55,6 +65,7 @@ public partial class Shelf : UserControl
 
     private int ColumnCount => (ItemsHost.Items.Count + RowsPerColumn - 1) / RowsPerColumn;
     private ScrollViewer? rail;
+    private IDisposable? visibilityObservation;
     private int visibleCards = 1;
     private bool committing, restoring;
     private INotifyCollectionChanged? observedItems;
@@ -81,13 +92,11 @@ public partial class Shelf : UserControl
     public Shelf()
     {
         InitializeComponent();
+        ItemsHost.ScrollHostChanged += AttachRail;
         Loaded += (_, _) =>
         {
-            if (rail is not null) rail.ViewChanged -= Scrolled;
-            rail = VisualTreeHelper.GetChildrenCount(ItemsHost) > 0
-                ? (VisualTreeHelper.GetChild(ItemsHost, 0) as FrameworkElement)?.FindName("ScrollViewer") as ScrollViewer
-                : null;
-            if (rail is not null) rail.ViewChanged += Scrolled;
+            AttachRail(ItemsHost.ScrollHost);
+            visibilityObservation ??= DesktopVisual.ObserveVisibility(this, OnVisibilityChanged);
             SetSettled(IsSettled);
             ObserveItemsSource();
             UpdateLayoutMetrics();
@@ -101,6 +110,7 @@ public partial class Shelf : UserControl
             if (rail is not null) rail.ViewChanged -= Scrolled;
             SetSettled(true);
             rail = null; targetOffset = null;
+            visibilityObservation?.Dispose(); visibilityObservation = null;
         };
         SizeChanged += (_, e) => OnShelfSizeChanged(e);
         ItemsHost.ContainerContentChanging += (_, e) => SizeCard(e.ItemContainer);
@@ -113,10 +123,24 @@ public partial class Shelf : UserControl
         };
     }
 
+    private void AttachRail(ScrollViewer? host)
+    {
+        if (rail is not null) rail.ViewChanged -= Scrolled;
+        rail = host;
+        if (rail is not null) rail.ViewChanged += Scrolled;
+        UpdateLayoutMetrics();
+        Restore();
+    }
+
+    private void OnVisibilityChanged(bool visible)
+    {
+        if (!visible || !IsLoaded) return;
+        AttachRail(ItemsHost.ScrollHost);
+    }
+
     private static void Changed(DependencyObject owner, DependencyPropertyChangedEventArgs e)
     {
         var shelf = (Shelf)owner; if (shelf.ItemsHost is null || shelf.committing) return;
-        if (e.Property == NavigationButtonStyleProperty) { shelf.Previous.Style = shelf.Next.Style = shelf.NavigationButtonStyle; return; }
         if (e.Property == ItemsSourceProperty)
         {
             if (shelf.IsLoaded) shelf.ObserveItemsSource();
@@ -237,7 +261,12 @@ public partial class Shelf : UserControl
         target = Math.Clamp(target, 0, MaximumOffset);
         if (Math.Abs(PresentedOffset - target) < .5) { targetOffset = null; SetSettled(true); CommitOffset(); return; }
         targetOffset = target; SetSettled(false);
-        rail.ChangeView(target, null, null, !DesktopVisual.CanAnimate(this)); UpdateButtons();
+        if (!rail.ChangeView(target, null, null, !DesktopVisual.CanAnimate(this)))
+        {
+            targetOffset = null;
+            SetSettled(true);
+        }
+        UpdateButtons();
     }
 
     private double? PageTarget(int direction)
@@ -253,6 +282,44 @@ public partial class Shelf : UserControl
     {
         if (PageTarget(direction) is not { } target) return false;
         Move(target); return true;
+    }
+
+    internal async Task<object> DebugPageAsync(int direction, CancellationToken cancellationToken)
+    {
+        int step = direction >= 0 ? 1 : -1;
+        var button = step > 0 ? Next : Previous;
+        if (rail is null || !IsEnabled || !DesktopVisual.IsVisible(this))
+            throw DebugApiException.InvalidState("Shelf is not visible or enabled.");
+        double before = PresentedOffset;
+        if (button.Visibility != Visibility.Visible || !button.IsEnabled || !Page(step)) return Result(false);
+        if (!IsSettled)
+        {
+            var settled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void Committed(object? sender, double offset)
+            {
+                if (IsSettled) settled.TrySetResult();
+            }
+            HorizontalOffsetCommitted += Committed;
+            try
+            {
+                using var registration = cancellationToken.Register(() => settled.TrySetCanceled(cancellationToken));
+                await settled.Task;
+            }
+            finally { HorizontalOffsetCommitted -= Committed; }
+        }
+        return Result(true);
+
+        object Result(bool paged) => new
+        {
+            paged,
+            direction = step > 0 ? "next" : "previous",
+            beforeOffset = Math.Round(before, 2),
+            afterOffset = Math.Round(PresentedOffset, 2),
+            horizontalOffset = Math.Round(HorizontalOffset, 2),
+            maximumOffset = Math.Round(MaximumOffset, 2),
+            canPrevious = Previous.IsEnabled,
+            canNext = Next.IsEnabled
+        };
     }
 
     internal bool Navigate(VirtualKey key)

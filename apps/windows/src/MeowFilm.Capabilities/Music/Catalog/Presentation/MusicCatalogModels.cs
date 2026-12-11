@@ -240,6 +240,7 @@ public sealed class MusicCatalogCard : INotifyPropertyChanged, IEquatable<MusicC
         ? StorageValueJson.ScalarText(StorageValueJson.Field(song.Record.Sources[0].WireExtras, "albumId")) ?? "" : "";
     public bool CanAlbum => CanFavorite && Platform == "wy" && AlbumId.Length > 0;
     public string Key => Platform + "/" + (StableKey.Length > 0 ? StableKey : Kind + "/" + Identity);
+    public string ArtworkIdentity => Song?.Id is { Length: > 0 } id ? id : Key;
     public string ContentKey => Platform + "/" + Kind + "/" + Identity;
     private string Identity => MemberId.Length > 0 ? MemberId : ActionId.Length > 0 ? ActionId : Song?.Id ?? Id;
     public bool Equals(MusicCatalogCard? other) => ReferenceEquals(this, other) || other is not null && (
@@ -515,37 +516,5 @@ public static class MusicCatalogDto
     private static MusicRankPreview[] Preview(JsonElement item) => Rows(Field(item, "preview")).Take(3)
         .Select(row => new MusicRankPreview(Text(row, "title"), Text(row, "artist"), Text(row, "cover"),
             Number(row, "rank") ?? 0, Number(row, "lastRank"), Song(Field(row, "song")))).ToArray();
-    public static string ErrorText(string code) => code switch
-    {
-        "AUTH_REQUIRED" or "AUTH_EXPIRED" => "当前内容需要平台登录",
-        "FORBIDDEN" => "当前账号无权访问",
-        "INVALID_CREDENTIALS" or "CREDENTIALS_UNAVAILABLE" => "平台凭据不可用",
-        "VERIFICATION_REQUIRED" => "平台要求验证码验证",
-        "SIGNATURE_REQUIRED" => "平台请求签名不可用",
-        "DEVICE_CONTEXT_REQUIRED" or "DEVICE_REQUIRED" => "平台客户端状态不可用",
-        "STALE_SESSION" or "SESSION_CHANGED" => "平台会话已变更",
-        "REVISION_CONFLICT" => "内容已变更，请刷新",
-        "PAGINATION_STALLED" => "分页未前进",
-        "INCOMPLETE_PAGE" => "歌单内容不完整",
-        "LIMIT" => "内容超过资源限制",
-        "IDENTITY_MISMATCH" => "平台内容身份不一致",
-        "INVALID_RESPONSE" or "INVALID_REQUEST" => "平台内容格式无效",
-        "RATE_LIMITED" => "平台请求过于频繁",
-        "NETWORK_ERROR" => "平台网络请求失败",
-        "UPSTREAM_ERROR" => "平台服务暂不可用",
-        "ORIGIN_DENIED" or "REDIRECT_DENIED" => "平台请求地址未获授权",
-        "NOT_FOUND" => "内容不存在",
-        "CANCELLED" => "已取消",
-        "TIMEOUT" => "请求超时",
-        "SEARCH_SETTINGS_UNCONFIRMED" => "搜索设置待核对",
-        "SEARCH_SETTINGS_CHANGED" => "搜索设置已变更，请重新搜索",
-        "SEARCH_NOT_FOUND" => "搜索结果已失效",
-        "SEARCH_BUSY" => "正在结束上次搜索",
-        "CLOSED" => "内容连接已关闭",
-        "CATALOG_TOKEN_EXPIRED" => "歌单加载结果已失效",
-        "CATALOG_CONTENT_EXPIRED" => "内容已过期，请刷新",
-        "STORAGE" or "STORAGE_UNAVAILABLE" => "本地保存失败",
-        "STORAGE_CONFLICT" => "本地内容已变更，请刷新",
-        _ => "平台内容暂不可用"
-    };
+    public static string ErrorText(string code) => MusicErrors.ErrorText(code);
 }

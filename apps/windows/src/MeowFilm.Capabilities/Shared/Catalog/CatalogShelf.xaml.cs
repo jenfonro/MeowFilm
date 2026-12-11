@@ -9,6 +9,7 @@ public partial class CatalogShelf : UserControl
 {
     private object? boundContext;
     public CatalogHomeSection? Section => DataContext as CatalogHomeSection;
+    internal Shelf ShelfControl => Cards;
 
     public event EventHandler<CatalogCardActivatedEventArgs>? ItemActivated;
     public event EventHandler? RetryRequested;

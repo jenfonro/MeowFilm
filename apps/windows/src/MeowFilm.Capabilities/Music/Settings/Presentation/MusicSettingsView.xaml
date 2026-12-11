@@ -3,6 +3,7 @@
  xmlns:local="using:MeowFilm.Capabilities" xmlns:desktop="using:MeowFilm.Desktop" FontWeight="Normal">
  <Grid Style="{StaticResource MeowFilm.SettingsPage}">
   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+  <Border Style="{StaticResource MeowFilm.SettingsNavigationBar}">
   <ScrollViewer HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled">
    <StackPanel Orientation="Horizontal">
     <RadioButton Content="平台账号" Tag="accounts" GroupName="MusicSections" Click="Section_Click" Style="{StaticResource MeowFilm.SettingsArea}"/>
@@ -13,7 +14,8 @@
     <RadioButton Content="错源管理" Tag="exclusions" GroupName="MusicSections" Click="Section_Click" Style="{StaticResource MeowFilm.SettingsArea}"/>
    </StackPanel>
   </ScrollViewer>
-  <ScrollViewer x:Name="SettingsScroller" Grid.Row="1" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+  </Border>
+  <ScrollViewer Style="{StaticResource MeowFilm.SettingsScrollViewer}" x:Name="SettingsScroller" Grid.Row="1" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
    <StackPanel HorizontalAlignment="Stretch">
     <Border x:Name="AccountsSection" Style="{StaticResource Settings.Section}"><StackPanel Spacing="12">
      <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>

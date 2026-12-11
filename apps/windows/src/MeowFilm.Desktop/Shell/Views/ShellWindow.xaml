@@ -4,6 +4,10 @@
  xmlns:local="using:MeowFilm.Desktop" Title="meowfilm">
  <Grid x:Name="WindowFrame" RequestedTheme="Light" Background="{ThemeResource MeowFilm.Brush.AppBackground}">
   <Grid.Resources>
+   <Style x:Key="ShellNavigationLabel" TargetType="TextBlock">
+    <Setter Property="FontFamily" Value="XamlAutoFontFamily"/><Setter Property="FontSize" Value="{StaticResource MeowFilm.Font.Size.Body}"/>
+    <Setter Property="FontWeight" Value="Normal"/><Setter Property="VerticalAlignment" Value="Center"/><Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+   </Style>
    <Style x:Key="ShellNavigationItem" TargetType="ListViewItem" BasedOn="{StaticResource MeowFilm.NavigationItem}">
     <Setter Property="MinHeight" Value="40"/><Setter Property="Padding" Value="14,6"/>
    </Style>
@@ -40,7 +44,7 @@
     <Grid ColumnSpacing="12">
      <Grid.ColumnDefinitions><ColumnDefinition Width="18"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
      <local:NavigationIcon PathData="{x:Bind IconData,Mode=OneWay}" Glyph="{x:Bind Glyph,Mode=OneWay}" Width="18" Height="18" VerticalAlignment="Center"/>
-     <TextBlock Grid.Column="1" Text="{x:Bind Title,Mode=OneWay}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+     <TextBlock Style="{StaticResource ShellNavigationLabel}" Grid.Column="1" Text="{x:Bind Title,Mode=OneWay}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
     </Grid>
    </DataTemplate>
   </Grid.Resources>
@@ -69,7 +73,7 @@
        <ListView.ItemTemplate><DataTemplate x:DataType="local:ModuleSession"><Grid ColumnSpacing="12">
         <Grid.ColumnDefinitions><ColumnDefinition Width="18"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
         <local:NavigationIcon PathData="{x:Bind HomeIconData}" Glyph="{x:Bind HomeGlyph}" Width="18" Height="18" VerticalAlignment="Center"/>
-        <TextBlock Grid.Column="1" Text="{x:Bind ModuleTitle}" VerticalAlignment="Center"/>
+        <TextBlock Style="{StaticResource ShellNavigationLabel}" Grid.Column="1" Text="{x:Bind ModuleTitle}" VerticalAlignment="Center"/>
        </Grid></DataTemplate></ListView.ItemTemplate>
       </ListView>
       <ListView x:Name="PublicNavigationList" x:FieldModifier="internal" Style="{StaticResource MeowFilm.NavigationList}" ItemContainerStyle="{StaticResource ShellNavigationItem}" ScrollViewer.VerticalScrollBarVisibility="Disabled" ContainerContentChanging="OnNavigationContainerContentChanging" SelectionChanged="OnPublicPageSelectionChanged" AutomationProperties.Name="公共页面">
@@ -77,7 +81,7 @@
        <ListView.ItemTemplate><DataTemplate x:DataType="local:IDesktopPage"><Grid ColumnSpacing="12">
         <Grid.ColumnDefinitions><ColumnDefinition Width="18"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
         <local:NavigationIcon PathData="{x:Bind IconData}" Glyph="{x:Bind Glyph}" Width="18" Height="18" VerticalAlignment="Center"/>
-        <TextBlock Grid.Column="1" Text="{x:Bind Title}" VerticalAlignment="Center"/>
+        <TextBlock Style="{StaticResource ShellNavigationLabel}" Grid.Column="1" Text="{x:Bind Title}" VerticalAlignment="Center"/>
        </Grid></DataTemplate></ListView.ItemTemplate>
       </ListView>
       <Border Height="1" Background="{ThemeResource MeowFilm.Brush.Border}" Margin="14,22,14,16"/>
@@ -105,7 +109,7 @@
        </Grid>
       </local:DesktopPageHeader.Navigation>
       <local:DesktopPageHeader.Center>
-       <Grid x:Name="SearchInput" x:FieldModifier="internal" MaxWidth="430" Height="34" VerticalAlignment="Center">
+       <Grid x:Name="SearchInput" x:FieldModifier="internal" MaxWidth="430" Height="34" HorizontalAlignment="Stretch" VerticalAlignment="Center">
         <TextBox x:Name="SearchBox" x:FieldModifier="internal" MinWidth="0" Height="34" MinHeight="34" Padding="36,0,12,0" FontSize="12" Style="{StaticResource MeowFilm.TextBox}" TextChanged="OnSearchTextChanged" KeyDown="OnSearchKeyDown" TextCompositionStarted="OnSearchCompositionStarted" TextCompositionEnded="OnSearchCompositionEnded" AutomationProperties.Name="搜索" AutomationProperties.AcceleratorKey="Ctrl+K"/>
         <local:ShellSearchScope x:Name="SearchTargetPicker" x:FieldModifier="internal" Width="92" Height="28" MinHeight="0" Padding="0" Template="{StaticResource SearchScopeTemplate}" Foreground="{ThemeResource MeowFilm.Brush.Text}" FontSize="12" Margin="1,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Center" Visibility="Collapsed" Background="Transparent" BorderThickness="0" AutomationProperties.Name="搜索目标"/>
         <FontIcon Glyph="&#xE721;" FontSize="14" Width="28" Margin="1,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Center" Foreground="{ThemeResource MeowFilm.Brush.Muted}" IsHitTestVisible="False"/>

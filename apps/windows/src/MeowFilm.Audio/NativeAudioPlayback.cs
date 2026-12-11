@@ -301,6 +301,7 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
 
         var lifetime = CancellationTokenSource.CreateLinkedTokenSource(_authority!.Token);
         Session? candidate = null;
+        bool lifetimeTransferred = false;
 
         _identity = mediaIdentity;
         _title = mediaTitle;
@@ -318,6 +319,7 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
         {
             lifetime.Token.ThrowIfCancellationRequested();
             candidate = new Session(await open(lifetime.Token).ConfigureAwait(false), lifetime, token);
+            lifetimeTransferred = true;
             candidate.BasePosition = 0;
             try
             {
@@ -358,21 +360,17 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
                 throw;
             }
         }
-        catch (Exception error)
+        catch (Exception)
         {
             if (candidate is not null)
                 await ReleaseOwnedAsync(candidate).ConfigureAwait(false);
-            else if (!ReferenceEquals(_session?.Lifetime, lifetime))
+            else if (!lifetimeTransferred)
             {
                 lifetime.Cancel();
                 lifetime.Dispose();
             }
 
-            if (!_disposed && !token.IsCancellationRequested && _authority?.IsCancellationRequested == false)
-            {
-                PublishFailure(error);
-            }
-            else if (!_disposed)
+            if (!_disposed)
             {
                 RevokeAuthority();
                 _identity = null;

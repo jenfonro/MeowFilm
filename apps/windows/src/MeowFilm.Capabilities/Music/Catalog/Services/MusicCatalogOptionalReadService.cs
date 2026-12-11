@@ -1,6 +1,7 @@
 using MeowFilm.Capabilities.Library;
 using MeowFilm.Capabilities.Accounts;
 using System.Text.Json;
+using Microsoft.UI.Xaml;
 
 namespace MeowFilm.Capabilities;
 
@@ -11,7 +12,28 @@ internal sealed class MusicCatalogOptionalReadService(MusicNativeCatalogOwner ca
     private readonly Dictionary<string, Task<OptionalResult>> flights = [];
     private readonly HashSet<Task> subscriptions = [];
     internal IMusicContentActions Actions => actions;
-    internal bool IsActive { get; set; }
+    private readonly Dictionary<FrameworkElement, MusicCatalogCard> visibleSlots = [];
+    private bool isActive;
+    internal bool IsActive
+    {
+        get => isActive;
+        set
+        {
+            if (isActive == value) return;
+            isActive = value;
+            if (value)
+                foreach (var card in visibleSlots.Values.Where(card => card.NeedsOptionalRead).Distinct().ToArray()) Admit(card);
+        }
+    }
+    internal void UpdateVisibleSlot(FrameworkElement slot, MusicCatalogCard? card)
+    {
+        if (card is { NeedsOptionalRead: true })
+        {
+            visibleSlots[slot] = card;
+            if (IsActive) Admit(card);
+        }
+        else visibleSlots.Remove(slot);
+    }
     internal void Admit(MusicCatalogCard card)
     {
         var admission = AdmitAsync(card); subscriptions.Add(admission); _ = Settle();
@@ -59,5 +81,5 @@ internal sealed class MusicCatalogOptionalReadService(MusicNativeCatalogOwner ca
         return new(MusicCatalogDto.Text(reply, "name"), cover, MusicCatalogDto.LongNumber(reply, "playCount"), songs);
     }
     public async ValueTask DisposeAsync()
-    { IsActive = false; await Task.WhenAll(flights.Values.Cast<Task>().Concat(subscriptions).ToArray()); }
+    { IsActive = false; visibleSlots.Clear(); await Task.WhenAll(flights.Values.Cast<Task>().Concat(subscriptions).ToArray()); }
 }

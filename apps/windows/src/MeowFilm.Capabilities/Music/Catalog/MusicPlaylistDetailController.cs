@@ -133,11 +133,11 @@ public sealed class MusicPlaylistDetailController : MusicContentController
         int index = row is null ? 0 : Array.FindIndex(records, record => record.SongId == row.Id && seen++ == occurrence);
         if (records.Length > 0 && index >= 0) await actions.PlayAsync(records, index, context, source);
     });
-    public Task AppendSelectedAsync() => actions.AppendAsync(SelectedSongs.Select(row => row.Record).ToArray(), Context);
-    public Task AddSelectedToPlaylistAsync(string id, long revision) => collections.AddSongsToCollectionAsync(id, revision, SelectedSongs.Select(row => row.Record).ToArray());
-    public Task OpenCardAsync(MusicCatalogCard card) => MusicCatalogActions.OpenAsync(actions, card);
-    public Task PlayCardAsync(MusicCatalogCard card) => MusicCatalogActions.PlayAsync(catalog, actions, card);
-    public Task AppendCardAsync(MusicCatalogCard card) => MusicCatalogActions.PlayAsync(catalog, actions, card, append: true);
+    public Task AppendSelectedAsync() => TrackAsync(() => actions.AppendAsync(SelectedSongs.Select(row => row.Record).ToArray(), Context));
+    public Task AddSelectedToPlaylistAsync(string id, long revision) => TrackAsync(() => collections.AddSongsToCollectionAsync(id, revision, SelectedSongs.Select(row => row.Record).ToArray()));
+    public Task OpenCardAsync(MusicCatalogCard card) => TrackAsync(() => MusicCatalogActions.OpenAsync(actions, card));
+    public Task PlayCardAsync(MusicCatalogCard card) => TrackAsync(() => MusicCatalogActions.PlayAsync(catalog, actions, card));
+    public Task AppendCardAsync(MusicCatalogCard card) => TrackAsync(() => MusicCatalogActions.PlayAsync(catalog, actions, card, append: true));
     public void SelectSectionTab(MusicCatalogTab tab)
     { foreach (var section in CatalogSections.Where(section => section.Tabs?.Contains(tab) == true)) section.SelectTab(tab); }
     public Task ChangeDailyBranchAsync() => Current is { Target.Operation: "daily" } detail

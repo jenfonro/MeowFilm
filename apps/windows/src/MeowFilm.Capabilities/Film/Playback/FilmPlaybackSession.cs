@@ -390,7 +390,12 @@ public sealed class FilmPlaybackSession : IAsyncDisposable, System.ComponentMode
         return value.Error;
     }
 
-    public async Task PreemptAsync() => await StopNativeAsync();
+    public async Task PreemptAsync()
+    {
+        if (dispatcher.HasThreadAccess) { await StopNativeAsync(); return; }
+        if (dispatcher.IsClosing) return;
+        await dispatcher.EnqueueAsync(() => StopNativeAsync()).ConfigureAwait(false);
+    }
 
     private async Task<bool> StopNativeAsync(SessionRequest? expectedOwner = null,
         IReadOnlyDictionary<string, object?>? expectedRequest = null)

@@ -176,7 +176,6 @@ internal sealed class MusicSourceResolver(MusicPreferencesService preferences, M
                 }
                 return (current, await BuildTiersAsync(current));
             };
-        return new(song, policy, await BuildTiersAsync(song), discover, explore ? null : async () =>
-            await CreateAsync(song, quality, explore: true));
+        return new(song, policy, await BuildTiersAsync(song), discover);
     }
 }

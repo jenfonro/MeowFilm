@@ -1,4 +1,6 @@
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Windows.Foundation;
 
 namespace MeowFilm.Desktop;
@@ -15,6 +17,23 @@ public sealed class DesktopViewport : IDisposable
 
     public bool IsVisible { get; private set; }
     public bool Admitted { get; private set; }
+
+    public static bool IsInViewport(FrameworkElement element)
+    {
+        if (!element.IsLoaded || element.ActualWidth <= 0 || element.ActualHeight <= 0 || !DesktopVisual.IsVisible(element) ||
+            element.XamlRoot is not { Content: UIElement rootContent } xamlRoot ||
+            xamlRoot.Size.Width <= 0 || xamlRoot.Size.Height <= 0 || !DesktopVisual.Contains(rootContent, element)) return false;
+        var visible = element.TransformToVisual(rootContent).TransformBounds(new Rect(0, 0, element.ActualWidth, element.ActualHeight));
+        visible.Intersect(new Rect(0, 0, xamlRoot.Size.Width, xamlRoot.Size.Height));
+        if (visible.IsEmpty || visible.Width <= 0 || visible.Height <= 0) return false;
+        for (var parent = VisualTreeHelper.GetParent(element); parent is not null; parent = VisualTreeHelper.GetParent(parent))
+        {
+            if (parent is not ScrollViewer { ActualWidth: > 0, ActualHeight: > 0 } scroll) continue;
+            visible.Intersect(scroll.TransformToVisual(rootContent).TransformBounds(new Rect(0, 0, scroll.ActualWidth, scroll.ActualHeight)));
+            if (visible.IsEmpty || visible.Width <= 0 || visible.Height <= 0) return false;
+        }
+        return true;
+    }
 
     public DesktopViewport(FrameworkElement element, Action changed, bool active = true)
     {
@@ -61,6 +80,7 @@ public sealed class DesktopViewport : IDisposable
             return;
         }
         SetTracking(!Admitted);
+        TryAdmit(notify: false);
     }
 
     private void SetTracking(bool want)
@@ -68,12 +88,14 @@ public sealed class DesktopViewport : IDisposable
         if (want && !tracking)
         {
             element.EffectiveViewportChanged += OnViewportChanged;
+            element.SizeChanged += OnSizeChanged;
             if (!element.IsLoaded) element.Loaded += OnLoaded;
             tracking = true;
         }
         else if (!want && tracking)
         {
             element.EffectiveViewportChanged -= OnViewportChanged;
+            element.SizeChanged -= OnSizeChanged;
             element.Loaded -= OnLoaded;
             tracking = false;
         }
@@ -82,12 +104,24 @@ public sealed class DesktopViewport : IDisposable
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
         element.Loaded -= OnLoaded;
+        TryAdmit(notify: true);
+    }
+
+    private void OnSizeChanged(object sender, SizeChangedEventArgs args) => TryAdmit(notify: true);
+
+    private void TryAdmit(bool notify)
+    {
+        if (disposed || Admitted || !active || !element.IsLoaded || !IsVisible || !IsInViewport(element)) return;
+        Admitted = true;
+        SetTracking(false);
+        if (notify) changed();
     }
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
         if (element.IsLoaded) { Sync(active); return; }
         Admitted = false;
+        SetTracking(active);
         if (tracking) { element.Loaded -= OnLoaded; element.Loaded += OnLoaded; }
     }
 

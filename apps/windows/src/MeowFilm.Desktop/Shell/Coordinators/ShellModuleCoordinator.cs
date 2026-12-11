@@ -594,7 +594,7 @@ internal sealed class ShellModuleCoordinator
     internal readonly StackPanel SettingsTabs = new()
     {
         Orientation = Orientation.Horizontal,
-        VerticalAlignment = VerticalAlignment.Bottom,
+        VerticalAlignment = VerticalAlignment.Center,
         Margin = new(0)
     };
     private bool updatingSettingsTabs;

@@ -112,6 +112,22 @@ internal sealed class FilmDebugAdapter(FilmCapability capability) : IDebugModule
                 return new { invoked = true, id = card.Id, title = card.Title, route = capability.DebugRoute };
             }
 
+            case "section.page":
+            {
+                if (!capability.IsHome)
+                    throw DebugApiException.InvalidState("section.page is only supported on film.home.");
+                var sec = ResolveFilmSection(parameters);
+                int direction = DebugParams.GetString(parameters, "direction")?.Trim().ToLowerInvariant() switch
+                {
+                    "previous" or "prev" or "left" => -1,
+                    "next" or "right" or null => 1,
+                    _ => throw DebugApiException.InvalidArgument("Invalid shelf page direction.")
+                };
+                var shelf = capability.DebugView.BrowseViewControl.FindHomeShelf(sec)
+                    ?? throw DebugApiException.InvalidState("Film section shelf is not mounted.");
+                return await shelf.DebugPageAsync(direction, cancellationToken);
+            }
+
             case "section.more":
             {
                 if (!capability.IsHome)
