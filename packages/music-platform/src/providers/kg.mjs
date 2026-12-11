@@ -219,9 +219,10 @@ export const kgProvider = {
     const result = raw.url == null ? raw.data : raw;
     const url = Array.isArray(result?.url) ? result.url[0] : result?.url;
     const records = [raw, result, raw.trans_param, result?.trans_param].filter(Boolean);
-    const valuesOf = value => (Array.isArray(value) ? value : [value])
+    const tokensOf = value => (Array.isArray(value) ? value : [value])
       .filter(item => item != null && item !== '')
-      .map(item => number(required(item)));
+      .map(item => required(item).trim().toLowerCase());
+    const valuesOf = value => tokensOf(value).map(item => number(item));
     const codes = records.flatMap(record => ['error_code', 'errcode', 'err_code']
       .flatMap(key => Array.isArray(record[key]) ? record[key] : [record[key]])
       .filter(value => value != null && value !== '')).map(value => {
@@ -236,20 +237,23 @@ export const kgProvider = {
     for (const record of records) {
       for (const key of ['is_free_part', 'IsFreePart', 'free_part'])
         if (record[key] != null && record[key] !== '' && flagNumber(record[key]) !== 0) fail('TRIAL_ONLY');
-      if (valuesOf(record.fail_process).includes(4) || !url &&
+      const fails = tokensOf(record.fail_process);
+      if (fails.some(token => ['4', 'vip', 'svip', 'pkg', 'buy', 'pay'].includes(token)) || !url &&
           (valuesOf(record.pay_type).some(v => v !== 0) ||
            valuesOf(record.privilege).some(v => v >= 8))) fail('TRIAL_ONLY');
     }
-    for (const record of records)
-      for (const key of ['pay_type', 'privilege', 'fail_process'])
+    for (const record of records) {
+      for (const key of ['pay_type', 'privilege'])
         if (valuesOf(record[key]).some(v => v !== 0)) fail('MEDIA_UNAVAILABLE');
+      if (tokensOf(record.fail_process).some(token => token !== '0')) fail('MEDIA_UNAVAILABLE');
+    }
     if (!url && codes.every(code => code === '0')) fail('MEDIA_UNAVAILABLE');
     for (const record of records) {
       for (const key of ['error_code', 'errcode', 'err_code'])
         if (valuesOf(record[key]).some(v => v !== 0)) fail('UPSTREAM_ERROR');
       if (record.status != null && record.status !== '' && number(required(record.status)) !== 1 ||
           record.code != null && record.code !== '' && ![0, 200].includes(number(required(record.code))) ||
-          record.error != null && record.error !== '' && flagNumber(record.error) !== 0) fail('UPSTREAM_ERROR');
+          record.error != null && ![false, 0, 'false', '0', ''].includes(record.error)) fail('UPSTREAM_ERROR');
     }
     if (!result || !url) fail('MEDIA_UNAVAILABLE');
     return { url: mediaURL(url), headers: {}, requestQuality: quality, actualQuality: '', qualityVerified: false,
