@@ -206,7 +206,7 @@ public sealed partial class ShellWindow : DesktopWindow
         foreach (var page in _modules.Pages)
             DesktopPresentation.SetIsVisible(page.Page.View, contentVisible && ReferenceEquals(page, _modules.CurrentPage));
         if (PlayerDetailHost.Content is FrameworkElement detail)
-            DesktopPresentation.SetIsVisible(detail, visible && !IsAnyModalOpen && _surfaces.Detail.IsOpen && !_surfaces.Queue.IsOpen);
+            DesktopPresentation.SetIsVisible(detail, visible && !IsAnyModalOpen && _surfaces.Detail.IsOpen);
         if (QueueHost.Content is FrameworkElement queue)
             DesktopPresentation.SetIsVisible(queue, visible && !IsAnyModalOpen && _surfaces.Queue.IsOpen);
     }

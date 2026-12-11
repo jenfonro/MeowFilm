@@ -31,16 +31,19 @@ internal sealed class MusicPresentation(MusicCapability module)
     private MusicSettingsView CreateSettings()
     {
         var view = new MusicSettingsView(module.Settings, module.Accounts);
-        void Refresh()
+        IDisposable? visibility = null;
+        view.RegisterPropertyChangedCallback(DesktopPresentation.IsVisibleProperty, (_, _) =>
+        { if (DesktopVisual.IsVisible(view) && DesktopPresentation.GetIsVisible(view)) module.SetContentVisible(false); });
+        view.Loaded += (_, _) =>
         {
-            bool visible = view.IsLoaded && view.Visibility == Visibility.Visible && DesktopPresentation.GetIsVisible(view);
-            if (visible) module.SetContentVisible(false);
-            ObserveSettings(view.SetActiveAsync(visible));
-        }
-        view.RegisterPropertyChangedCallback(DesktopPresentation.IsVisibleProperty, (_, _) => Refresh());
-        view.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => Refresh());
-        view.Loaded += (_, _) => Refresh();
-        view.Unloaded += (_, _) => { if (!view.IsLoaded) ObserveSettings(view.SetActiveAsync(false)); };
+            visibility?.Dispose();
+            visibility = DesktopVisual.ObserveVisibility(view, open =>
+            {
+                if (open && DesktopPresentation.GetIsVisible(view)) module.SetContentVisible(false);
+                ObserveSettings(view.SetActiveAsync(open));
+            });
+        };
+        view.Unloaded += (_, _) => { if (!view.IsLoaded) { visibility?.Dispose(); visibility = null; ObserveSettings(view.SetActiveAsync(false)); } };
         return view;
     }
     private static void ObserveSettings(Task task) => _ = task.ContinueWith(done => { _ = done.Exception; },
@@ -62,6 +65,6 @@ internal sealed class MusicPresentation(MusicCapability module)
     internal FrameworkElement ResolveModalAnchor(MusicModalAnchor anchor) => anchor switch
     { MusicModalAnchor.Settings => Settings, MusicModalAnchor.Player => Player, _ => settings is { IsLoaded: true } s && DesktopVisual.IsVisible(s) ? s : Player.IsLoaded ? Player : Page };
     internal Task DeactivateSettingsAsync() => settings?.SetActiveAsync(false) ?? Task.CompletedTask;
-    internal void PrepareDetail() => playerHost = Player.Parent as Microsoft.UI.Xaml.Controls.ContentControl;
+    internal void PrepareDetail() { if (!Detail.IsHostingPlayer) playerHost = Player.Parent as Microsoft.UI.Xaml.Controls.ContentControl; Detail.OpenSurface(); }
     internal void DeactivateDetail() => detail?.Deactivate();
 }

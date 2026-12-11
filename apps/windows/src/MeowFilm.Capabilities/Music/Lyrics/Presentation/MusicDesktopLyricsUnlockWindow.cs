@@ -174,4 +174,6 @@ internal static class MusicDesktopLyricsNative
     private static extern bool GetMonitorInfo(nint monitor, ref MonitorInfo info);
     [DllImport("user32.dll", SetLastError = true)]
     private static extern nint MonitorFromWindow(nint window, uint flags);
+    [DllImport("user32.dll", SetLastError = true)] internal static extern bool ReleaseCapture();
+    [DllImport("user32.dll", EntryPoint = "SendMessageW")] internal static extern nint SendMessageW(nint hWnd, uint msg, nuint wParam, nint lParam);
 }

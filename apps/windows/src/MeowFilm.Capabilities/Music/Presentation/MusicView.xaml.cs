@@ -40,7 +40,7 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
     {
         (Library, Home, Explore, Detail, Discovery, this.optionalReads, CreatePlaylistAction, this.onPageLoaded) =
             (library, home, explore, detail, discovery, optionalReads, createPlaylistAction, onPageLoaded);
-        refreshAction = new("music.refresh", "刷新", _ => RefreshAsync());
+        refreshAction = new("music.refresh", "刷新", _ => RefreshAsync(), automationName: "刷新首页", glyph: "\uE72C");
         renamePlaylistAction = new("music.playlist.rename", "重命名", RenamePlaylistNameAsync, () => Library.CanDeleteCollection);
         deletePlaylistAction = new("music.playlist.delete", "删除", DeletePlaylistAsync, () => Library.CanDeleteCollection);
         InitializeComponent();

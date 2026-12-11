@@ -19,7 +19,7 @@ namespace MeowFilm.Capabilities;
 internal static class MusicDesktopLyricRenderer
 {
     private const float MinFittedFontSize = 10f;
-    private static readonly Color DefaultStrokeColor = Color.FromArgb(235, 20, 20, 20);
+    private static readonly Color DefaultStrokeColor = Color.FromArgb(190, 20, 20, 20);
     private static readonly CanvasStrokeStyle RoundStroke = new()
     {
         LineJoin = CanvasLineJoin.Round,
@@ -289,7 +289,7 @@ internal static class MusicDesktopLyricRenderer
     }
 
     private static float ComputeStrokeRadius(float fontSize) =>
-        Math.Clamp(fontSize * 0.072f, 1.2f, 2.4f);
+        Math.Clamp(fontSize * 0.036f, 0.8f, 1.2f);
 
     private static float ClampDpi(double rasterScale) =>
         (float)(96.0 * Math.Clamp(double.IsFinite(rasterScale) && rasterScale > 0 ? rasterScale : 1.0, 0.5, 4.0));

@@ -23,7 +23,7 @@ internal sealed partial class MusicAudioFileCache
         private Exception? failure;
         internal double BufferedFraction
         {
-            get { lock (bytesGate) return published ? 1 : length > 0 ? (double)visiblePrefix / length : 0; }
+            get { lock (bytesGate) return published || bodyComplete ? 1 : length > 0 ? Math.Clamp((double)visiblePrefix / length, 0, 1) : 0; }
         }
         internal event Action? ProgressChanged;
         private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -53,7 +53,7 @@ internal sealed partial class MusicAudioFileCache
         {
             lock (bytesGate)
             {
-                received = length = count; bodyComplete = true;
+                visiblePrefix = received = length = count; bodyComplete = true;
                 Available.TrySetResult((path!, count));
             }
             Pulse();

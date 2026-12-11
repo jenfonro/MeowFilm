@@ -28,10 +28,24 @@ public sealed class MusicExploreController : MusicContentController
     public MusicVipPageSnapshot? Vip { get; private set; }
     public bool IsVipChannel => ChannelTabs.Any(card => card.ActionId == CurrentChannelKey && card.ChannelKind == "vip");
     public bool CanSignVip => IsActive && IsVipChannel && Vip is { SignedToday: false, Sign: not null } && vipRead is not { IsCompleted: false };
+    public bool HasChannelTabs => ChannelTabs.Count > 0;
+    public bool HasCatalogTags => CatalogTagGroups.Count > 0;
+    public MusicVipAccountSummary? VipAccount => Vip?.Account;
+    public MusicVipSignCardData? VipSign => Vip?.Sign;
+    public MusicVipBannerData? VipBanner => Vip?.Banner;
+    public bool ShowVipAccount => IsVipChannel && VipAccount is not null;
+    public bool ShowVipSign => IsVipChannel && VipSign is not null;
+    public bool ShowVipBanner => IsVipChannel && VipBanner is not null && VipBanner.ImageUrl.Length > 0;
+    public bool HasVipCards => ShowVipAccount || ShowVipSign || ShowVipBanner;
+    public string VipSignButtonText => Vip?.SignedToday == true ? "已打卡" : VipSign?.ButtonText is { Length: > 0 } text ? text : "打卡";
+    public bool ShowVipSignButton => ShowVipSign && (CanSignVip || Vip?.SignedToday == true);
+    public bool CanOpenVipBanner => IsActive && ShowVipBanner && VipBanner!.ResourceType is "SONG" or "PLAYLIST" && VipBanner.ResourceId.Length > 0;
     private readonly Dictionary<ChannelKey, ChannelPage> pages = [];
     private readonly Dictionary<(ChannelKey Key, string Cursor), Task> flights = [];
     private ChannelKey? active;
     private (string Id, string PageCode, string Tag) selection;
+    private (string Platform, string Id, string PageCode)? lastChannel;
+    public IReadOnlyList<MusicCatalogTagGroup> CatalogTagGroups { get; private set; } = [];
     private readonly ChannelPage empty = new();
     public ObservableCollection<MusicCatalogCard> ChannelTabs { get; } = [];
     public ObservableCollection<MusicCatalogSection> ChannelSections => active is { } key ? pages[key].Sections : empty.Sections;
@@ -52,10 +66,25 @@ public sealed class MusicExploreController : MusicContentController
         Activate();
         selection = (id, pageCode, tag);
         var source = await preferences.GetCatalogSourceAsync();
+        if (id.Length == 0 && lastChannel is { } remembered && remembered.Platform == source.Platform)
+        { (id, pageCode) = (remembered.Id, remembered.PageCode); selection = (id, pageCode, tag); }
         var session = source.Platform is "wy" or "tx" or "kg" ? await accounts.AcquireAsync(source.Platform) : null;
         if (!IsActive || selection != (id, pageCode, tag) ||
             (await preferences.GetCatalogSourceAsync()).Platform != source.Platform || session is not null && !accounts.IsCurrent(session)) return;
-        var key = new ChannelKey(source.Platform, session is null ? "" : session.Scope + "/" + session.UserId, id, pageCode, tag);
+        var account = session is null ? "" : session.Scope + "/" + session.UserId;
+        if (id.Length == 0)
+        {
+            var directory = new ChannelKey(source.Platform, account, "", "", "");
+            active = directory;
+            if (!pages.TryGetValue(directory, out var index)) pages[directory] = index = new();
+            if (!index.Loaded) await LoadAsync(directory, false, false);
+            if (!IsActive || selection != (id, pageCode, tag)) return;
+            Reconcile(ChannelTabs, index.Receipts.SelectMany(section => section.Items).ToArray(), card => card.Key);
+            if (ChannelTabs.FirstOrDefault(card => card.CanOpen && card.ActionId.Length > 0) is { } first)
+            { id = first.ActionId; pageCode = first.PageCode; selection = (id, pageCode, tag); lastChannel = (source.Platform, id, pageCode); }
+        }
+        var key = new ChannelKey(source.Platform, account, id, pageCode, tag);
+        if (id.Length > 0) lastChannel = (source.Platform, id, pageCode);
         active = key;
         if (!pages.TryGetValue(key, out var page)) pages[key] = page = new();
         NotifyAll();
@@ -106,9 +135,9 @@ public sealed class MusicExploreController : MusicContentController
         }, () => IsActive && active == key);
     }
     private void Publish(ChannelPage page)
-    { ReconcileSections(page.Sections, page.Receipts); Reconcile(page.Tags, page.TagReceipts, tag => (tag.Group, tag.Id)); NotifyAll(); }
+    { ReconcileSections(page.Sections, page.Receipts); Reconcile(page.Tags, page.TagReceipts, tag => (tag.Group, tag.Id)); CatalogTagGroups = page.TagReceipts.GroupBy(tag => tag.Group).Select(group => new MusicCatalogTagGroup(group.Key, group.ToArray())).ToArray(); NotifyAll(); }
     private void SourceChanged(MusicCatalogSourceRecord source) => _ = Dispatcher.EnqueueAsync(async () =>
-    { active = null; Vip = null; Reconcile(ChannelTabs, [], card => card.Key); NotifyAll(); if (IsActive) await ActivateAsync(); });
+    { active = null; lastChannel = null; Vip = null; Reconcile(ChannelTabs, [], card => card.Key); NotifyAll(); if (IsActive) await ActivateAsync(); });
     private void SessionChanged(string platform) => _ = Dispatcher.EnqueueAsync(async () =>
     { if (active is not { } key || key.Platform != platform) return;
         foreach (var cached in pages.Keys.Where(cached => cached.Platform == platform).ToArray()) pages.Remove(cached);

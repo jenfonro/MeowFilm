@@ -116,6 +116,8 @@ public sealed class SettingsValueConverter : IValueConverter
     public object? Convert(object value, Type targetType, object parameter, string language) => Kind switch
     {
         "SuffixName" => $"{value}{parameter}",
+        "Not" => value is not true,
+        "PrefixName" => $"{parameter}{value}",
         "ImageUri" => value is string { Length: > 0 } uri ? new BitmapImage(new Uri(uri)) : null,
         _ => throw new InvalidOperationException("SETTINGS_CONVERTER_KIND")
     };

@@ -1,81 +1,41 @@
 <UserControl x:Class="MeowFilm.Capabilities.MusicSettingsView"
  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
- xmlns:local="using:MeowFilm.Capabilities" xmlns:desktop="using:MeowFilm.Desktop" FontWeight="Normal">
+ xmlns:local="using:MeowFilm.Capabilities" xmlns:desktop="using:MeowFilm.Desktop" x:Name="Root" FontWeight="Normal" Loaded="View_Loaded" SizeChanged="View_SizeChanged">
+ <UserControl.Resources><ResourceDictionary><local:MusicSettingsValueConverter x:Key="Music.RestoreSourceName" Kind="RestoreSourceName"/><local:MusicSettingsValueConverter x:Key="Music.QualityName" Kind="QualityName"/><DataTemplate x:Key="Quality.Name" x:DataType="x:String"><TextBlock Text="{x:Bind Converter={StaticResource Music.QualityName}}"/></DataTemplate></ResourceDictionary></UserControl.Resources>
  <Grid Style="{StaticResource MeowFilm.SettingsPage}">
   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
-  <Border Style="{StaticResource MeowFilm.SettingsNavigationBar}">
-  <ScrollViewer HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled">
-   <StackPanel Orientation="Horizontal">
-    <RadioButton Content="平台账号" Tag="accounts" GroupName="MusicSections" Click="Section_Click" Style="{StaticResource MeowFilm.SettingsArea}"/>
-    <RadioButton Content="音源管理" Tag="sources" GroupName="MusicSections" Click="Section_Click" Style="{StaticResource MeowFilm.SettingsArea}"/>
-    <RadioButton Content="音质与播放" Tag="quality" GroupName="MusicSections" Click="Section_Click" Style="{StaticResource MeowFilm.SettingsArea}"/>
-    <RadioButton Content="搜索与元数据" Tag="search" GroupName="MusicSections" Click="Section_Click" Style="{StaticResource MeowFilm.SettingsArea}"/>
-    <RadioButton Content="歌词与外观" Tag="appearance" GroupName="MusicSections" Click="Section_Click" Style="{StaticResource MeowFilm.SettingsArea}"/>
-    <RadioButton Content="错源管理" Tag="exclusions" GroupName="MusicSections" Click="Section_Click" Style="{StaticResource MeowFilm.SettingsArea}"/>
-   </StackPanel>
-  </ScrollViewer>
-  </Border>
-  <ScrollViewer Style="{StaticResource MeowFilm.SettingsScrollViewer}" x:Name="SettingsScroller" Grid.Row="1" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
-   <StackPanel HorizontalAlignment="Stretch">
+  <Border Style="{StaticResource MeowFilm.SettingsNavigationBar}"><ScrollViewer HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled"><StackPanel x:Name="SettingsNavigation" Orientation="Horizontal" AutomationProperties.Name="设置分类">
+   <RadioButton Content="账号与平台" Tag="accounts" GroupName="MusicSections" IsChecked="True" Click="Section_Click" Style="{StaticResource MeowFilm.SettingsArea}"/>
+   <RadioButton Content="搜索" Tag="search" GroupName="MusicSections" Click="Section_Click" Style="{StaticResource MeowFilm.SettingsArea}"/>
+   <RadioButton Content="音质" Tag="quality" GroupName="MusicSections" Click="Section_Click" Style="{StaticResource MeowFilm.SettingsArea}"/>
+   <RadioButton Content="歌词与封面" Tag="metadata" GroupName="MusicSections" Click="Section_Click" Style="{StaticResource MeowFilm.SettingsArea}"/>
+   <RadioButton Content="音源" Tag="sources" GroupName="MusicSections" Click="Section_Click" Style="{StaticResource MeowFilm.SettingsArea}"/>
+  </StackPanel></ScrollViewer></Border>
+  <ScrollViewer x:Name="SettingsScroller" SizeChanged="Settings_ViewportChanged" Grid.Row="1" Style="{StaticResource MeowFilm.SettingsScrollViewer}" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+   <StackPanel x:Name="SectionsStack" MaxWidth="1248" HorizontalAlignment="Left">
     <Border x:Name="AccountsSection" Style="{StaticResource Settings.Section}"><StackPanel Spacing="12">
-     <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-      <TextBlock Text="平台账号" FontSize="20"/>
-      <Button Grid.Column="1" Content="导入导出"><Button.Flyout><MenuFlyout><MenuFlyoutItem Text="导入账号" Click="Import_Click"/><MenuFlyoutItem Text="导出账号" Click="Export_Click"/></MenuFlyout></Button.Flyout></Button>
-     </Grid>
+     <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><TextBlock Text="账号" Style="{StaticResource Settings.SectionTitle}"/><Button Grid.Column="1" Content="导入导出" IsEnabled="{x:Bind Accounts.CanEdit,Mode=OneWay}" Style="{StaticResource Settings.QuietButton}"><Button.Flyout><MenuFlyout><MenuFlyoutItem Text="导入账号" Click="Import_Click"/><MenuFlyoutItem Text="导出账号" Click="Export_Click"/></MenuFlyout></Button.Flyout></Button></Grid>
      <local:MusicAccountsView x:Name="AccountsPanel"/>
     </StackPanel></Border>
-    <Border x:Name="SourcesSection" Style="{StaticResource Settings.Section}"><StackPanel Spacing="12">
-     <TextBlock Text="音源管理" FontSize="20"/>
-     <local:MusicSourcesSettingsView x:Name="SourcesPanel"/>
+    <Border x:Name="SearchSection" Style="{StaticResource Settings.Section}"><StackPanel Spacing="12"><TextBlock Text="搜索" Style="{StaticResource Settings.SectionTitle}"/>
+     <Grid x:Name="SearchPanels" local:SettingsLayout.Mode="Pair"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="24"/><ColumnDefinition/></Grid.ColumnDefinitions>
+      <StackPanel><Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><TextBlock Text="歌曲搜索"/><Button Grid.Column="1" Content="高级设置" Tag="songs" Click="Advanced_Click" Style="{StaticResource Settings.QuietButton}" IsEnabled="{x:Bind Settings.CanEdit,Mode=OneWay}"/></Grid><local:SettingsPriorityList Title="平台优先顺序" Tag="songs" ShowLogos="True" ItemsSource="{x:Bind Settings.SongSearch.Platforms}" CanEdit="{x:Bind Settings.CanEdit,Mode=OneWay}" MoveRequested="Priority_Move" ToggleRequested="Priority_Toggle"/></StackPanel>
+      <StackPanel Grid.Column="2"><Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><TextBlock Text="歌单搜索"/><Button Grid.Column="1" Content="高级设置" Tag="playlists" Click="Advanced_Click" Style="{StaticResource Settings.QuietButton}" IsEnabled="{x:Bind Settings.CanEdit,Mode=OneWay}"/></Grid><local:SettingsPriorityList Title="平台优先顺序" Tag="playlists" ShowLogos="True" ItemsSource="{x:Bind Settings.PlaylistSearch.Platforms}" CanEdit="{x:Bind Settings.CanEdit,Mode=OneWay}" MoveRequested="Priority_Move" ToggleRequested="Priority_Toggle"/></StackPanel>
+     </Grid><Button Content="清空搜索历史" Click="ClearHistory_Click" IsEnabled="{x:Bind Settings.HasSearchHistory,Mode=OneWay}" Style="{StaticResource Settings.Button}" HorizontalAlignment="Left"/>
     </StackPanel></Border>
-    <Border x:Name="QualitySection" Style="{StaticResource Settings.Section}"><StackPanel Spacing="12">
-     <TextBlock Text="音质与播放" FontSize="20"/>
-     <ComboBox Header="音乐首页目录源" Tag="catalog" ItemsSource="{x:Bind Settings.CatalogSourceChoices}" DisplayMemberPath="Name" SelectedValuePath="Key" SelectedValue="{x:Bind Settings.CatalogSourcePlatform,Mode=OneWay}" SelectionChanged="Choice_Changed"/>
-     <ComboBox Header="起播目标音质" Tag="quality" ItemsSource="{x:Bind Settings.PlaybackQualityOptions}" SelectedItem="{x:Bind Settings.PlaybackQualityRequest,Mode=OneWay}" SelectionChanged="Choice_Changed"/>
-     <local:SettingsPriorityList Title="音质优先顺序" Tag="quality" ItemsSource="{x:Bind Settings.QualityCategories}" CanEdit="{x:Bind Settings.CanEdit,Mode=OneWay}" MoveRequested="Priority_Move" ToggleRequested="Priority_Toggle"/>
-     <local:SettingsPriorityList Title="空间音频优先顺序" Tag="spatial" ItemsSource="{x:Bind Settings.SpatialQualities}" CanEdit="{x:Bind Settings.CanEdit,Mode=OneWay}" MoveRequested="Priority_Move" ToggleRequested="Priority_Toggle"/>
+    <Border x:Name="QualitySection" Style="{StaticResource Settings.Section}"><StackPanel Spacing="12"><TextBlock Text="音质" Style="{StaticResource Settings.SectionTitle}"/>
+     <StackPanel Orientation="Horizontal" Spacing="12"><TextBlock Text="音乐首页目录源" Width="110" VerticalAlignment="Center"/><ComboBox Width="190" Style="{StaticResource MeowFilm.SettingsComboBox}" Tag="catalog" ItemsSource="{x:Bind Settings.CatalogSourceChoices}" DisplayMemberPath="Name" SelectedValuePath="Key" SelectedValue="{x:Bind Settings.CatalogSourcePlatform,Mode=OneWay}" SelectionChanged="Choice_Changed" IsEnabled="{x:Bind Settings.CanEdit,Mode=OneWay}"/><TextBlock Text="起播目标音质" Width="110" VerticalAlignment="Center"/><ComboBox Width="190" Style="{StaticResource MeowFilm.SettingsComboBox}" Tag="quality" ItemsSource="{x:Bind Settings.PlaybackQualityOptions}" SelectedItem="{x:Bind Settings.PlaybackQualityRequest,Mode=OneWay}" ItemTemplate="{StaticResource Quality.Name}" SelectionChanged="Choice_Changed" IsEnabled="{x:Bind Settings.CanEdit,Mode=OneWay}"/></StackPanel>
+  <Grid local:SettingsLayout.Mode="Pair"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="24"/><ColumnDefinition/></Grid.ColumnDefinitions><local:SettingsPriorityList Title="音质优先顺序" Tag="quality" ItemsSource="{x:Bind Settings.QualityCategories}" CanEdit="{x:Bind Settings.CanEdit,Mode=OneWay}" MoveRequested="Priority_Move" ToggleRequested="Priority_Toggle"/><local:SettingsPriorityList Grid.Column="2" Title="空间音频优先顺序" Tag="spatial" ItemsSource="{x:Bind Settings.SpatialQualities}" CanEdit="{x:Bind Settings.CanEdit,Mode=OneWay}" MoveRequested="Priority_Move" ToggleRequested="Priority_Toggle"/></Grid>
+     <Border x:Name="ExclusionSection" Style="{StaticResource Settings.Section}" Padding="0,8"><Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><TextBlock Text="错源管理" Style="{StaticResource Settings.SectionTitle}"/><Button x:Name="ExclusionAddButton" Grid.Column="1" Content="添加" Style="{StaticResource Settings.Button}" Click="AddExclusion_Click" IsEnabled="{x:Bind Settings.CanEdit,Mode=OneWay}"/></Grid></Border>
+     <Border Style="{StaticResource Settings.ListSurface}"><Grid Height="264"><ItemsControl x:Name="ExclusionList" ItemsSource="{x:Bind Settings.SourceExclusions}" Visibility="{x:Bind Settings.HasSourceExclusions,Mode=OneWay,Converter={StaticResource MeowFilm.Visible}}"><ItemsControl.ItemsPanel><ItemsPanelTemplate><VirtualizingStackPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel><ItemsControl.Template><ControlTemplate TargetType="ItemsControl"><ScrollViewer Style="{StaticResource MeowFilm.OverlayScrollViewer}" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><ItemsPresenter/></ScrollViewer></ControlTemplate></ItemsControl.Template><ItemsControl.ItemTemplate><DataTemplate x:DataType="local:MusicSourceExclusionRow"><Border Style="{StaticResource Settings.RowDivider}"><Grid Height="44" Margin="8,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="180"/><ColumnDefinition Width="80"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><TextBlock Text="{x:Bind SongText}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Style="{StaticResource Settings.Subtitle}"/><TextBlock Grid.Column="1" Text="{x:Bind DisplayScope}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Style="{StaticResource Settings.Subtitle}"/><TextBlock Grid.Column="2" Text="{x:Bind PlatformName}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Style="{StaticResource Settings.Subtitle}"/><Button Grid.Column="3" Content="恢复" Style="{StaticResource Settings.QuietButton}" AutomationProperties.Name="{x:Bind SongText,Converter={StaticResource Music.RestoreSourceName}}" Tag="{x:Bind}" Click="RestoreExclusion_Click" IsEnabled="{x:Bind CanRestore,Mode=OneWay}"/></Grid></Border></DataTemplate></ItemsControl.ItemTemplate></ItemsControl><TextBlock Text="暂无错源记录" Style="{StaticResource Settings.Subtitle}" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="{x:Bind Settings.HasSourceExclusions,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},ConverterParameter=Not}"/></Grid></Border>
     </StackPanel></Border>
-    <Border x:Name="SearchSection" Style="{StaticResource Settings.Section}"><StackPanel Spacing="12">
-     <TextBlock Text="搜索与元数据" FontSize="20"/>
-     <TextBlock Text="歌曲搜索"/>
-     <local:SettingsPriorityList Title="平台优先顺序" Tag="songs" ItemsSource="{x:Bind Settings.SongSearch.Platforms}" CanEdit="{x:Bind Settings.CanEdit,Mode=OneWay}" MoveRequested="Priority_Move" ToggleRequested="Priority_Toggle"/>
-     <Button Content="高级设置" Tag="songs" Click="Advanced_Click"/>
-     <TextBlock Text="歌单搜索"/>
-     <local:SettingsPriorityList Title="平台优先顺序" Tag="playlists" ItemsSource="{x:Bind Settings.PlaylistSearch.Platforms}" CanEdit="{x:Bind Settings.CanEdit,Mode=OneWay}" MoveRequested="Priority_Move" ToggleRequested="Priority_Toggle"/>
-     <Button Content="高级设置" Tag="playlists" Click="Advanced_Click"/>
-     <Button Content="清空搜索历史" Click="ClearHistory_Click"/>
-     <local:SettingsPriorityList Title="歌词平台优先顺序" Tag="metadata" ItemsSource="{x:Bind Settings.MetadataPlatforms}" CanEdit="{x:Bind Settings.CanEdit,Mode=OneWay}" MoveRequested="Priority_Move" ToggleRequested="Priority_Toggle"/>
-     <local:SettingsPriorityList Title="封面平台优先顺序" Tag="metadata" ItemsSource="{x:Bind Settings.MetadataPlatforms}" CanEdit="{x:Bind Settings.CanEdit,Mode=OneWay}" MoveRequested="Priority_Move" ToggleRequested="Priority_Toggle"/>
-    </StackPanel></Border>
-    <Border x:Name="AppearanceSection" Style="{StaticResource Settings.Section}"><StackPanel Spacing="12">
-     <TextBlock Text="歌词与外观" FontSize="20"/>
-     <ToggleSwitch Header="在线歌词" IsOn="{x:Bind Settings.OnlineLyricsEnabled,Mode=OneWay}" Toggled="OnlineLyrics_Toggled"/>
-     <ComboBox Header="桌面歌词布局" Tag="layout" ItemsSource="{x:Bind Settings.DesktopLayouts}" DisplayMemberPath="Name" SelectedValuePath="Key" SelectedValue="{x:Bind Settings.DesktopLyricLayout,Mode=OneWay}" SelectionChanged="Choice_Changed"/>
-     <desktop:ColorSelection Label="桌面歌词常规色" Tag="normalColor" Value="{x:Bind Settings.DesktopLyricNormalColor,Mode=OneWay}" ValueCommitted="Color_Committed"/>
-     <desktop:ColorSelection Label="桌面歌词高亮色" Tag="highlightColor" Value="{x:Bind Settings.DesktopLyricHighlightColor,Mode=OneWay}" ValueCommitted="Color_Committed"/>
-     <ComboBox Header="播放器配色" Tag="colorMode" ItemsSource="{x:Bind Settings.ColorModes}" DisplayMemberPath="Name" SelectedValuePath="Key" SelectedValue="{x:Bind Settings.AppearanceColorMode,Mode=OneWay}" SelectionChanged="Choice_Changed"/>
-     <desktop:ColorSelection x:Name="PlayerPalette" Label="播放器固定配色" Tag="colorPalette" Value="{x:Bind Settings.AppearanceColorPalette,Mode=OneWay}" IsEnabled="{x:Bind Settings.CanEditFixedAppearance,Mode=OneWay}" ValueCommitted="Color_Committed"/>
-     <ComboBox Header="歌单样式" Tag="playlistView" ItemsSource="{x:Bind Settings.PlaylistViews}" DisplayMemberPath="Name" SelectedValuePath="Key" SelectedValue="{x:Bind Settings.AppearancePlaylistView,Mode=OneWay}" SelectionChanged="Choice_Changed"/>
-    </StackPanel></Border>
-    <Border x:Name="ExclusionsSection" Style="{StaticResource Settings.Section}"><StackPanel Spacing="12">
-     <TextBlock Text="错源管理" FontSize="20"/>
-     <Grid ColumnSpacing="8"><Grid.ColumnDefinitions><ColumnDefinition Width="2*"/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-      <ComboBox x:Name="ExclusionSong" Header="当前队列歌曲" ItemsSource="{x:Bind Settings.ExclusionSongs}" DisplayMemberPath="Name" HorizontalAlignment="Stretch"/>
-      <ComboBox x:Name="ExclusionProvider" Grid.Column="1" Header="音源" ItemsSource="{x:Bind Settings.ExclusionProviders}" DisplayMemberPath="Name" HorizontalAlignment="Stretch"/>
-      <ComboBox x:Name="ExclusionPlatform" Grid.Column="2" Header="平台" ItemsSource="{x:Bind Settings.ExclusionPlatforms}" DisplayMemberPath="Name" HorizontalAlignment="Stretch"/>
-      <Button Grid.Column="3" Content="添加" VerticalAlignment="Bottom" Click="AddExclusion_Click"/>
-     </Grid>
-     <ListView ItemsSource="{x:Bind Settings.SourceExclusions}" Height="264" SelectionMode="None" HorizontalContentAlignment="Stretch">
-      <ListView.ItemTemplate><DataTemplate x:DataType="local:MusicSourceExclusionRow"><Grid ColumnSpacing="8">
-       <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-       <TextBlock Text="{x:Bind SongText}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
-       <TextBlock Grid.Column="1" Text="{x:Bind DisplayScope}" VerticalAlignment="Center"/>
-       <Button Grid.Column="2" Content="恢复" Tag="{x:Bind}" Click="RestoreExclusion_Click"/>
-      </Grid></DataTemplate></ListView.ItemTemplate>
-     </ListView>
-     <Button Content="清空播放缓存" Click="ClearCache_Click"/>
-    </StackPanel></Border>
-   </StackPanel>
+    <Border x:Name="MetadataSection" Style="{StaticResource Settings.Section}"><StackPanel Spacing="12"><TextBlock Text="歌词与封面" Style="{StaticResource Settings.SectionTitle}"/><StackPanel Orientation="Horizontal" Spacing="12"><TextBlock Text="在线歌词" VerticalAlignment="Center"/><CheckBox Style="{StaticResource MeowFilm.Switch}" IsChecked="{x:Bind Settings.OnlineLyricsEnabled,Mode=OneWay}" Click="OnlineLyrics_Click"/><TextBlock Text="桌面歌词布局" VerticalAlignment="Center"/><ComboBox Width="190" Style="{StaticResource MeowFilm.SettingsComboBox}" Tag="layout" ItemsSource="{x:Bind Settings.DesktopLayouts}" DisplayMemberPath="Name" SelectedValuePath="Key" SelectedValue="{x:Bind Settings.DesktopLyricLayout,Mode=OneWay}" SelectionChanged="Choice_Changed"/></StackPanel><desktop:ColorSelection Label="桌面歌词常规色" Tag="normalColor" Value="{x:Bind Settings.DesktopLyricNormalColor,Mode=OneWay}" ValueCommitted="Color_Committed"/><desktop:ColorSelection Label="桌面歌词高亮色" Tag="highlightColor" Value="{x:Bind Settings.DesktopLyricHighlightColor,Mode=OneWay}" ValueCommitted="Color_Committed"/><Grid local:SettingsLayout.Mode="Pair"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="24"/><ColumnDefinition/></Grid.ColumnDefinitions><local:SettingsPriorityList Title="歌词平台优先顺序" Tag="metadata" ShowLogos="True" ItemsSource="{x:Bind Settings.MetadataPlatforms}" CanEdit="{x:Bind Settings.CanEdit,Mode=OneWay}" MoveRequested="Priority_Move" ToggleRequested="Priority_Toggle"/><local:SettingsPriorityList Grid.Column="2" Title="封面平台优先顺序" Tag="metadata" ShowLogos="True" ItemsSource="{x:Bind Settings.MetadataPlatforms}" CanEdit="{x:Bind Settings.CanEdit,Mode=OneWay}" MoveRequested="Priority_Move" ToggleRequested="Priority_Toggle"/></Grid></StackPanel></Border>
+   <Border x:Name="EndSpace" Height="0"/></StackPanel>
   </ScrollViewer>
+  <local:MusicSourcesSettingsView x:Name="SourcesPage" Grid.Row="1" Style="{StaticResource MeowFilm.SettingsBody}" Visibility="Collapsed"/>
+  <Grid x:Name="ModalStash" Visibility="Collapsed">
+   <Border x:Name="SearchAdvancedSurface" Width="288" Style="{StaticResource Settings.PopupSurface}" CornerRadius="10" TabFocusNavigation="Cycle" Padding="20"><StackPanel><TextBlock Text="高级设置" Style="{StaticResource Settings.PopupTitle}"/><TextBlock Text="单次请求页数" Style="{StaticResource Settings.Subtitle}"/><TextBox x:Name="SearchPages" Style="{StaticResource Settings.TextBox}"/><TextBlock Text="平台并发数" Style="{StaticResource Settings.Subtitle}"/><TextBox x:Name="SearchConcurrency" Style="{StaticResource Settings.TextBox}"/><TextBlock Text="缓存时长（分钟）" Style="{StaticResource Settings.Subtitle}"/><TextBox x:Name="SearchCache" Style="{StaticResource Settings.TextBox}"/><StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0"><Button Content="取消" Style="{StaticResource Settings.Button}" Click="SearchAdvancedCancel_Click"/><Button Content="保存" Style="{StaticResource Settings.PrimaryButton}" Click="SearchAdvancedSave_Click" Margin="8,0,0,0"/></StackPanel></StackPanel></Border>
+   <Border x:Name="ExclusionPopupSurface" Width="360" Style="{StaticResource Settings.PopupSurface}" CornerRadius="10" TabFocusNavigation="Cycle" Padding="20"><StackPanel><TextBlock Text="添加错源" Style="{StaticResource Settings.PopupTitle}"/><TextBlock Text="歌曲" Style="{StaticResource Settings.Subtitle}"/><ComboBox x:Name="ExclusionSong" Style="{StaticResource MeowFilm.SettingsComboBox}" ItemsSource="{x:Bind Settings.ExclusionSongs}"><ComboBox.ItemTemplate><DataTemplate x:DataType="local:MusicExclusionOption"><StackPanel><TextBlock Text="{x:Bind Name}"/><TextBlock Text="{x:Bind Detail}"/></StackPanel></DataTemplate></ComboBox.ItemTemplate></ComboBox><TextBlock Text="音源" Style="{StaticResource Settings.Subtitle}"/><ComboBox x:Name="ExclusionProvider" Style="{StaticResource MeowFilm.SettingsComboBox}" ItemsSource="{x:Bind Settings.ExclusionProviders}" DisplayMemberPath="Name"/><TextBlock Text="平台" Style="{StaticResource Settings.Subtitle}"/><ComboBox x:Name="ExclusionPlatform" Style="{StaticResource MeowFilm.SettingsComboBox}" ItemsSource="{x:Bind Settings.ExclusionPlatforms}" DisplayMemberPath="Name"/><StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0"><Button Content="取消" Style="{StaticResource Settings.Button}" Click="ExclusionCancel_Click"/><Button Content="添加" Style="{StaticResource Settings.PrimaryButton}" Click="AddExclusionConfirm_Click" Margin="8,0,0,0"/></StackPanel></StackPanel></Border>
+  </Grid>
  </Grid>
 </UserControl>

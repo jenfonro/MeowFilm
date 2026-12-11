@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using MeowFilm.Capabilities.Library;
 using MeowFilm.Capabilities.Scripting;
 using MeowFilm.Platform.Files;
@@ -7,7 +8,26 @@ namespace MeowFilm.Capabilities;
 
 public sealed class MusicSourcesSettingsController(MusicPreferencesService preferences, MusicScriptOwner scripts,
     Func<string, Task> revokeSource, Func<string, Task<MusicOfficialCheckResult>> checkOfficialSource)
+    : INotifyPropertyChanged
 {
+    private readonly HashSet<string> selectedKeys = [];
+    private bool busy;
+    public event PropertyChangedEventHandler? PropertyChanged;
+    public bool CanEditScripts => !busy;
+    public bool CanCheckSelectedSources => !busy && Items.Any(row => selectedKeys.Contains(row.Key) && !row.Checking);
+    public bool CanRemoveSelectedSources => !busy && Items.Any(row => selectedKeys.Contains(row.Key) && row.IsScript);
+    public void SetSelectedSources(IReadOnlyCollection<string> ids)
+    {
+        selectedKeys.Clear(); selectedKeys.UnionWith(ids);
+        foreach (var row in Items) row.Selected = selectedKeys.Contains(row.Key);
+        NotifySelection();
+    }
+    private void NotifySelection()
+    {
+        PropertyChanged?.Invoke(this, new(nameof(CanCheckSelectedSources)));
+        PropertyChanged?.Invoke(this, new(nameof(CanRemoveSelectedSources)));
+        PropertyChanged?.Invoke(this, new(nameof(CanEditScripts)));
+    }
     private readonly Dictionary<string, MusicSourcePlatformState> officialChecks = [];
     public ObservableCollection<MusicSourceRow> Items { get; } = [];
     public async Task RefreshAsync()
@@ -24,6 +44,23 @@ public sealed class MusicSourcesSettingsController(MusicPreferencesService prefe
             else { if (index != i) Items.Move(index, i); if (!Items[i].MatchesData(next[i])) Items[i] = next[i]; }
         }
         while (Items.Count > next.Length) Items.RemoveAt(Items.Count - 1);
+        selectedKeys.IntersectWith(Items.Select(row => row.Key));
+        foreach (var row in Items) row.Selected = selectedKeys.Contains(row.Key);
+        NotifySelection();
+    }
+    public async Task CheckSelectedAsync()
+    {
+        var targets = Items.Where(row => selectedKeys.Contains(row.Key) && !row.Checking).ToArray();
+        busy = true; NotifySelection();
+        try { await Task.WhenAll(targets.Select(CheckAsync)); }
+        finally { busy = false; NotifySelection(); }
+    }
+    public async Task RemoveSelectedAsync()
+    {
+        var targets = Items.Where(row => selectedKeys.Contains(row.Key) && row.IsScript).ToArray();
+        busy = true; NotifySelection();
+        try { foreach (var row in targets) { await revokeSource(row.InstallationId!); await scripts.RemoveAsync(row.InstallationId!, CancellationToken.None); } await RefreshAsync(); }
+        finally { busy = false; NotifySelection(); }
     }
     public async Task SetEnabledAsync(MusicSourceRow row, bool enabled)
     {
@@ -79,6 +116,7 @@ public sealed class MusicSourcesSettingsController(MusicPreferencesService prefe
     public async Task CheckAsync(MusicSourceRow row)
     {
         row.Checking = true;
+        NotifySelection();
         try
         {
             MusicSourceRow updated;
@@ -94,6 +132,6 @@ public sealed class MusicSourcesSettingsController(MusicPreferencesService prefe
             var existing = Items.FirstOrDefault(item => item.Key == row.Key);
             if (existing is not null) Items[Items.IndexOf(existing)] = updated;
         }
-        finally { row.Checking = false; }
+        finally { row.Checking = false; NotifySelection(); }
     }
 }

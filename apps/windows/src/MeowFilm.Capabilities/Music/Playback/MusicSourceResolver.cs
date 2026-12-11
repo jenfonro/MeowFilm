@@ -18,6 +18,7 @@ public sealed record MusicSourceChoice(string Key, string Provider, string Platf
     public string QualitySymbol { get; } = QualitySymbol;
     public string Recording { get; } = Recording;
     public string Level { get; } = Level;
+    public string SourceDescription => string.IsNullOrEmpty(Platform) ? Provider : $"{Platform} · {Provider}";
 }
 public sealed record MusicQualityChoice(string Key, string Label, bool Current)
 {

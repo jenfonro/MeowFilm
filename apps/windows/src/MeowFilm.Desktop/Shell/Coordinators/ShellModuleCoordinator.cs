@@ -595,7 +595,7 @@ internal sealed class ShellModuleCoordinator
     {
         Orientation = Orientation.Horizontal,
         VerticalAlignment = VerticalAlignment.Center,
-        Margin = new(0)
+        Margin = new(0, 6, 0, 0)
     };
     private bool updatingSettingsTabs;
 

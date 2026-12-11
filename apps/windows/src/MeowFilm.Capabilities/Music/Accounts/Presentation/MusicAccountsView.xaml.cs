@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
 using MeowFilm.Desktop;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -9,6 +10,8 @@ public sealed partial class MusicAccountsView : UserControl
 {
     public MusicAccountsController Accounts { get; private set; } = null!;
     public ObservableCollection<MusicAccountTableRow> AccountTableRows { get; } = [];
+    private readonly HashSet<Grid> mountedRows = [];
+    private bool isCompact;
     private void Notice(string message) => NoticeOutlet.Post(this, message);
     public MusicAccountsView()
     {
@@ -26,6 +29,30 @@ public sealed partial class MusicAccountsView : UserControl
             else if (!ReferenceEquals(AccountTableRows[i].Source, row)) AccountTableRows[i] = new(row);
         }
         Bindings.Update();
+        UpdateColumns(AccountTableHeader);
+    }
+    private void AccountTableScroll_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        AccountTable.Width = Math.Max(640, e.NewSize.Width);
+        bool compact = e.NewSize.Width < 850;
+        if (isCompact == compact) return;
+        isCompact = compact; UpdateColumns(AccountTableHeader);
+        foreach (var cells in mountedRows) UpdateColumns(cells);
+    }
+    private void AccountCells_Loaded(object sender, RoutedEventArgs e)
+    {
+        var cells = (Grid)sender; mountedRows.Add(cells); cells.Unloaded -= AccountCells_Unloaded; cells.Unloaded += AccountCells_Unloaded;
+        UpdateColumns(cells);
+        if (cells.Parent is Border row) row.BorderThickness = new(0, ReferenceEquals(cells.DataContext, AccountTableRows.FirstOrDefault()) ? 0 : 1, 0, 0);
+    }
+    private void AccountCells_Unloaded(object sender, RoutedEventArgs e) { if (sender is Grid cells && !cells.IsLoaded) mountedRows.Remove(cells); }
+    private void UpdateColumns(Grid cells)
+    {
+        for (int index = 0; index < cells.ColumnDefinitions.Count; index++) cells.ColumnDefinitions[index].Width = index switch
+        {
+            0 => new(isCompact ? 132 : 196), 2 => new(1, GridUnitType.Star), 10 => new(isCompact ? 144 : 146),
+            4 or 6 or 8 => new(isCompact ? 72 : 112), _ => new(isCompact ? 6 : 8)
+        };
     }
     private async Task RunAsync(string key, Func<Task> work)
     {

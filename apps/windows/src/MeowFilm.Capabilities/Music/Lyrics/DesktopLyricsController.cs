@@ -84,7 +84,11 @@ public sealed class DesktopLyricsController : MusicStateObject, IAsyncDisposable
     }
     public async ValueTask DisposeAsync()
     {
-        if (window is { } active) await active.CloseAsync();
+        if (window is { } active)
+        {
+            if (settings is not null && active.TryCaptureGeometry(out var geometry)) _ = SaveDesktopLyricGeometryAsync(geometry);
+            active.CloseForShutdown();
+        }
         await saves; closed = true; preferences.DesktopLyricsChanged -= PreferencesChanged;
         owner = null; lyrics.Desktop = null;
     }
