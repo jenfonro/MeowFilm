@@ -59,7 +59,7 @@
      <StackPanel Orientation="Horizontal" Visibility="{x:Bind Playback.CurrentSource,Mode=OneWay,Converter={StaticResource MeowFilm.Visible}}"><TextBlock Text="来源："/><TextBlock Text="{x:Bind Playback.CurrentSource,Mode=OneWay}" MaxWidth="150" TextTrimming="CharacterEllipsis"/></StackPanel>
     </desktop:WrapPanel>
    </StackPanel>
-   <Grid x:Name="LyricViewport" Grid.Row="2">
+   <Grid x:Name="LyricViewport" Grid.Row="2" Margin="-76,0,0,0">
     <Grid x:Name="LyricFadeViewport">
    <local:MusicLyricList x:Name="LyricList" Background="Transparent" BorderThickness="0" Padding="0" Position="{x:Bind Lyrics.LyricPositionSeconds,Mode=OneWay}" IsPlaying="{x:Bind Playback.IsPlaying,Mode=OneWay}" PlaybackRate="{x:Bind Playback.AcceptedPlaybackRate,Mode=OneWay}" PresentationKey="{x:Bind Playback.PlaybackPresentationKey,Mode=OneWay}" ItemsSource="{x:Bind Lyrics.Lyrics}" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Hidden" AutomationProperties.Name="歌词">
      <ListView.ItemContainerStyle><Style TargetType="ListViewItem" BasedOn="{StaticResource MeowFilm.ContentListItem}"><Setter Property="IsHitTestVisible" Value="False"/></Style></ListView.ItemContainerStyle>
@@ -72,8 +72,8 @@
      <StackPanel Orientation="Horizontal" Spacing="4"><FontIcon Glyph="&#xE768;" FontSize="9"/><TextBlock Text="{x:Bind Lyrics.LyricPreviewTime,Mode=OneWay}" FontSize="12"/></StackPanel>
      </Button>
     </Grid>
-   <ProgressRing x:Name="LyricLoadingRing" x:Load="{x:Bind Lyrics.IsLoadingLyrics,Mode=OneWay}" Margin="0,0,16,0" IsActive="True" AutomationProperties.Name="正在加载歌词"/>
-   <TextBlock x:Name="LyricState" Text="{x:Bind Lyrics.LyricStatus,Mode=OneWay}" FontSize="20" Margin="0,0,16,0" HorizontalAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap"/>
+   <ProgressRing x:Name="LyricLoadingRing" x:Load="{x:Bind Lyrics.IsLoadingLyrics,Mode=OneWay}" Margin="76,0,16,0" IsActive="True" AutomationProperties.Name="正在加载歌词"/>
+   <TextBlock x:Name="LyricState" Text="{x:Bind Lyrics.LyricStatus,Mode=OneWay}" FontSize="20" Margin="76,0,16,0" HorizontalAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap"/>
    </Grid>
    <StackPanel x:Name="LyricControlRail" Grid.Column="1" Grid.Row="2" Margin="12,16,0,0" VerticalAlignment="Top">
     <StackPanel x:Name="LyricTimingRail">
