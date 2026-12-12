@@ -48,7 +48,9 @@ public partial class MusicPlayerDetailView : UserControl
         InitializeComponent();
         footer = player;
         LyricList.AttachLyrics(lyrics);
+        LyricList.BrowseHeld += CancelLyricResume;
         LyricList.BrowseInterrupted += ScheduleLyricResume;
+        LyricViewport.PointerWheelChanged += OnLyricViewportPointerWheelChanged;
         LyricList.BrowsePreviewChanged += (row, _) =>
         {
             if (row is not null) Lyrics.PreviewLyric(row);
@@ -243,15 +245,23 @@ public partial class MusicPlayerDetailView : UserControl
 
     private void OnLyricsChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName == nameof(MusicLyricCoordinator.LyricPositionSeconds)) return;
         if (Lyrics.ShowLyricTranslation != lastShowTranslation || e.PropertyName == nameof(MusicLyricCoordinator.ShowLyricTranslation))
         {
-            lastShowTranslation = Lyrics.ShowLyricTranslation; RefreshTranslation(); LyricList.InvalidateAlignment(); QueueLyricAlignment();
+            lastShowTranslation = Lyrics.ShowLyricTranslation; RefreshTranslation(); LyricList.InvalidateRowHeights();
+            if (Lyrics.HasLyricPreview && (LyricList.IsBrowsing || lyricResume is not null)) DispatcherQueue.TryEnqueue(() => { if (!IsLoaded || !IsVisible || !Lyrics.HasLyricPreview) return; UpdatePreviewFrame(); if (!LyricList.IsManipulating) LyricList.AlignIndex(Lyrics.LyricDisplayIndex, animate: false, preview: true); });
+            else { LyricList.InvalidateAlignment(); QueueLyricAlignment(); }
         }
         if (Lyrics.LyricDisplayIndex != lastDisplayIndex || Lyrics.HasLyricPreview != lastHasPreview)
         {
             lastDisplayIndex = Lyrics.LyricDisplayIndex; lastHasPreview = Lyrics.HasLyricPreview;
-            if (IsVisible && lyricResume is null) { if (Lyrics.HasLyricPreview) LyricList.InvalidateAlignment(); QueueLyricAlignment(); }
+            if (IsVisible && !LyricList.IsBrowsing && lyricResume is null) { if (Lyrics.HasLyricPreview) LyricList.InvalidateAlignment(); QueueLyricAlignment(); }
         }
+    }
+
+    private void OnLyricViewportPointerWheelChanged(object sender, PointerRoutedEventArgs e)
+    {
+        if (!e.Handled) { var properties = e.GetCurrentPoint(LyricList).Properties; if (!properties.IsHorizontalMouseWheel && properties.MouseWheelDelta != 0 && LyricList.BrowseWheel(properties.MouseWheelDelta)) e.Handled = true; }
     }
 
     private void OnLyricRowsChanged(object? sender, NotifyCollectionChangedEventArgs e)
@@ -285,19 +295,19 @@ public partial class MusicPlayerDetailView : UserControl
             if (Lyrics.HasLyricPreview)
             {
                 UpdatePreviewFrame();
-                if (lyricResume is null)
+                if (!LyricList.IsBrowsing && lyricResume is null)
                     LyricList.AlignIndex(Lyrics.LyricDisplayIndex, animate: true, preview: true);
             }
-            else if (lyricResume is null)
+            else if (!LyricList.IsBrowsing && lyricResume is null)
                 AlignActiveLyric();
         });
     }
 
-    private void AlignActiveLyric()
+    private void AlignActiveLyric(bool? animate = null)
     {
         int index = Math.Max(0, Lyrics.LyricDisplayIndex);
         if (index >= Lyrics.Lyrics.Count) return;
-        LyricList.AlignIndex(index, animate: Lyrics.ActiveLyricIndex >= 0);
+        LyricList.AlignIndex(index, animate ?? Lyrics.ActiveLyricIndex >= 0);
     }
 
     private void CancelLyricResume() { lyricResume?.Cancel(); lyricResume = null; }
@@ -310,7 +320,7 @@ public partial class MusicPlayerDetailView : UserControl
         {
             await Task.Delay(TimeSpan.FromSeconds(5), delay.Token);
             if (!ReferenceEquals(lyricResume, delay) || !IsVisible) return;
-            lyricResume = null; Lyrics.CancelLyricPreview(); AlignActiveLyric();
+            lyricResume = null; Lyrics.CancelLyricPreview(); if (Lyrics.Lyrics.Count == 0) LyricList.StopMotion(); else AlignActiveLyric(animate: true);
         }
         catch (OperationCanceledException) when (delay.IsCancellationRequested) { }
         finally { if (ReferenceEquals(lyricResume, delay)) lyricResume = null; delay.Dispose(); }

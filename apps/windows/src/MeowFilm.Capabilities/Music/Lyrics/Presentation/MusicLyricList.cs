@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using Microsoft.UI.Composition;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
@@ -34,10 +35,15 @@ public sealed class MusicLyricList : ListView
 
     internal event Action<MusicLyricRow?, bool>? BrowsePreviewChanged;
     internal event Action? BrowseInterrupted;
+    internal event Action? BrowseHeld;
+    internal bool IsBrowsing => browsing;
+    internal bool IsManipulating => manipulating;
 
     private readonly Dictionary<Microsoft.UI.Xaml.Controls.Primitives.SelectorItem, MusicLyricRowView> realized = [];
     private MusicLyricCoordinator? lyrics;
-    private Action? scrollSettled;
+    private readonly Dictionary<int, double> measuredRowHeights = [];
+    private double measuredHeightSum;
+    private bool manipulating, nativeWheelScrolling, flushPendingQueued;
     private readonly Border leadingSpace = new() { Height = 0 };
     private readonly Border trailingSpace = new() { Height = 0 };
     private readonly Dictionary<FrameworkElement, HashSet<MusicLyricWordView>> rowWords = [];
@@ -61,7 +67,7 @@ public sealed class MusicLyricList : ListView
     private double viewportHeight;
     private double firstRowHeight = 47, lastRowHeight = 47;
     private int centeredIndex = -1;
-    private (int Index, bool Animate)? pendingCenter;
+    private (int Index, bool Animate, bool Preview, int Hops)? pendingCenter;
     private bool browsing, snapping;
     private FrameworkElement? watchedRow;
 
@@ -86,6 +92,7 @@ public sealed class MusicLyricList : ListView
         {
             AttachContainer(args);
         };
+        AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(OnListPointerWheelChanged), handledEventsToo: true);
     }
 
     internal void SetHostVisible(bool visible)
@@ -101,7 +108,7 @@ public sealed class MusicLyricList : ListView
             { if (!args.InRecycleQueue) args.RegisterUpdateCallback((_, receipt) => AttachContainer(receipt)); return; }
             if (args.InRecycleQueue) { realized.Remove(container); row.Attach(null, null, null); }
             else { realized[container] = row; row.Attach(this, container, lyrics); }
-            InvalidateViewport(); FlushPendingCenter();
+            InvalidateViewport(); QueueFlushPendingCenter();
     }
 
     internal void AttachLyrics(MusicLyricCoordinator owner)
@@ -112,29 +119,21 @@ public sealed class MusicLyricList : ListView
     }
     private void LyricsChanged(object? sender, PropertyChangedEventArgs args)
     {
-        foreach (var row in realized.Values) row.RefreshPresentation();
+        if (args.PropertyName is null or "" or nameof(MusicLyricCoordinator.LyricDisplayIndex) or nameof(MusicLyricCoordinator.ShowLyricTranslation))
+            foreach (var row in realized.Values) row.RefreshPresentation();
     }
-    private void MoveScroll(ScrollViewer viewer, double target, Action? settled = null)
+    private void OnListPointerWheelChanged(object sender, PointerRoutedEventArgs e)
     {
-        scrollSettled = settled;
-        if (!viewer.ChangeView(null, Math.Clamp(target, 0, viewer.ScrollableHeight), null, !DesktopVisual.CanAnimate(viewer)))
-        { scrollSettled = null; settled?.Invoke(); }
+        var properties = e.GetCurrentPoint(this).Properties;
+        if (properties.IsHorizontalMouseWheel || properties.MouseWheelDelta == 0) return;
+        if (e.Handled) BeginNativeBrowse();
+        else if (BrowseWheel(properties.MouseWheelDelta)) e.Handled = true;
     }
 
     protected override void OnApplyTemplate()
     {
         base.OnApplyTemplate();
         AttachScrollViewer(GetTemplateChild("ScrollViewer") as ScrollViewer);
-    }
-
-    protected override void OnPointerWheelChanged(PointerRoutedEventArgs e)
-    {
-        if (BrowseWheel(e.GetCurrentPoint(this).Properties.MouseWheelDelta))
-        {
-            e.Handled = true;
-            return;
-        }
-        base.OnPointerWheelChanged(e);
     }
 
     protected override void OnKeyDown(KeyRoutedEventArgs e)
@@ -197,11 +196,7 @@ public sealed class MusicLyricList : ListView
         Rebase();
     }
 
-    internal void ResetRows()
-    {
-        firstRowHeight = lastRowHeight = 47;
-        InvalidateAlignment();
-    }
+    internal void ResetRows() { InvalidateRowHeights(); InvalidateAlignment(); }
 
     internal void InvalidateAlignment()
     {
@@ -209,19 +204,27 @@ public sealed class MusicLyricList : ListView
         pendingCenter = null;
         snapping = false;
         centeredIndex = -1;
-        scrollSettled = null;
+        nativeWheelScrolling = false;
+        if (scrollViewer is { } scroll) MusicLyricScroll.Cancel(scroll);
     }
 
     internal void StopMotion()
     {
-        browsing = false;
+        browsing = false; manipulating = false; nativeWheelScrolling = false;
         InvalidateAlignment();
+        if (scrollViewer is { } scroll) MusicLyricScroll.Stop(scroll);
     }
 
-    internal double RowHeight(int index) =>
-        index >= 0 && index < Items.Count && ContainerFromIndex(index) is FrameworkElement { ActualHeight: > 0 } row
-            ? row.ActualHeight
-            : 47;
+    internal double RowHeight(int index) => index >= 0 && index < Items.Count ? KnownOrAverageRowHeight(index) : 47;
+    private double AverageRowHeight => measuredRowHeights.Count == 0 ? 47 : measuredHeightSum / measuredRowHeights.Count;
+    private void RecordRowHeight(int index, double height) { if (index < 0 || index >= Items.Count || !double.IsFinite(height) || height <= 0) return; if (measuredRowHeights.TryGetValue(index, out var old)) measuredHeightSum -= old; measuredRowHeights[index] = height; measuredHeightSum += height; }
+    private double KnownOrAverageRowHeight(int index)
+    {
+        if (ContainerFromIndex(index) is Microsoft.UI.Xaml.Controls.Primitives.SelectorItem { ActualHeight: > 0 } live && realized.TryGetValue(live, out var view) && view.HasRow(Items[index])) { RecordRowHeight(index, live.ActualHeight); return live.ActualHeight; }
+        return measuredRowHeights.TryGetValue(index, out var height) ? height : AverageRowHeight;
+    }
+    private void CaptureRealizedHeights() { foreach (var pair in realized) { int index = IndexFromContainer(pair.Key); if (index >= 0 && index < Items.Count && pair.Key.ActualHeight > 0 && pair.Value.HasRow(Items[index])) RecordRowHeight(index, pair.Key.ActualHeight); } }
+    internal void InvalidateRowHeights() { measuredRowHeights.Clear(); measuredHeightSum = 0; firstRowHeight = lastRowHeight = 47; }
 
     internal bool BrowseKey(VirtualKey key)
     {
@@ -257,23 +260,29 @@ public sealed class MusicLyricList : ListView
         return true;
     }
 
-    private void BeginBrowse()
+    private void BeginNativeBrowse()
     {
+        if (!isVisible || Items.Count == 0 || scrollViewer is not { } scroll) return;
+        MusicLyricScroll.Cancel(scroll); UnwatchRow(); pendingCenter = null; snapping = false; centeredIndex = -1; browsing = true; nativeWheelScrolling = true; BrowseInterrupted?.Invoke(); PublishNearest(scroll);
+    }
+    private void BeginBrowse(bool pauseResumeTimer = false)
+    {
+        if (scrollViewer is { } scroll) MusicLyricScroll.Cancel(scroll);
         UnwatchRow();
         pendingCenter = null;
         snapping = false;
         centeredIndex = -1;
-        browsing = true;
-        BrowseInterrupted?.Invoke();
+        browsing = true; nativeWheelScrolling = false;
+        if (pauseResumeTimer) BrowseHeld?.Invoke(); else BrowseInterrupted?.Invoke();
     }
 
     private void BrowseDistance(ScrollViewer scroll, double distance)
     {
-        double target = scroll.VerticalOffset + distance;
+        double target = MusicLyricScroll.ManualTarget(scroll) + distance;
         BeginBrowse();
-        MoveScroll(scroll, target, () =>
+        MusicLyricScroll.Move(scroll, target, () =>
         {
-            if (isVisible && browsing) SnapNearest(scroll);
+            if (isVisible && browsing) { BrowseInterrupted?.Invoke(); SnapNearest(scroll); }
         });
         PublishNearest(scroll);
     }
@@ -281,12 +290,13 @@ public sealed class MusicLyricList : ListView
     private void OnManipulationStarted(object? sender, object e)
     {
         if (!isVisible || Items.Count == 0 || sender is not ScrollViewer scroll) return;
-        BeginBrowse();
+        manipulating = true; BeginBrowse(pauseResumeTimer: true);
         PublishNearest(scroll);
     }
 
     private void OnManipulationCompleted(object? sender, object e)
     {
+        manipulating = false;
         if (!isVisible || !browsing || sender is not ScrollViewer scroll) return;
         BrowseInterrupted?.Invoke();
         SnapNearest(scroll);
@@ -317,7 +327,7 @@ public sealed class MusicLyricList : ListView
         foreach (var item in realized.Keys)
         {
             int index = IndexFromContainer(item);
-            if (index < 0) continue;
+            if (index < 0 || index >= Items.Count || item.ActualHeight <= 0) continue;
             var bounds = item.TransformToVisual(scroll).TransformPoint(new Point());
             double gap = Math.Abs(bounds.Y + item.ActualHeight * 0.5 - middle);
             if (gap >= best) continue;
@@ -327,59 +337,89 @@ public sealed class MusicLyricList : ListView
         return nearest;
     }
 
-    internal void AlignIndex(int index, bool animate, bool preview = false)
+    internal void AlignIndex(int index, bool animate, bool preview = false) => AlignIndexCore(index, animate, preview, 0);
+    private void AlignIndexCore(int index, bool animate, bool preview, int hops)
     {
+        nativeWheelScrolling = false;
         if (!preview) browsing = false;
         if (!isVisible || index < 0 || index >= Items.Count || scrollViewer is not { } scroll) return;
         if (!preview && index == centeredIndex && pendingCenter is null) return;
         UnwatchRow();
         UpdateSpaces();
-        if (ContainerFromIndex(index) is not FrameworkElement { ActualHeight: > 0 } row)
+        if (!TryGetExactCenterOffset(scroll, index, out _, out double exactOffset))
         {
-            pendingCenter = (index, animate);
-            ScrollIntoView(Items[index]);
+            pendingCenter = (index, animate, preview, hops);
+            if (animate && DesktopVisual.CanAnimate(scroll) && scroll.ScrollableHeight > 0 && hops < 2)
+            {
+                MusicLyricScroll.Move(scroll, EstimateCenterOffset(scroll, index), () =>
+                {
+                    if (pendingCenter == (index, animate, preview, hops) && !TryGetExactCenterOffset(scroll, index, out _, out _)) AlignIndexCore(index, animate, preview, hops + 1);
+                    else if (pendingCenter == (index, animate, preview, hops)) QueueFlushPendingCenter();
+                });
+            }
+            else { MusicLyricScroll.Cancel(scroll); ScrollIntoView(Items[index], ScrollIntoViewAlignment.Leading); QueueFlushPendingCenter(); }
             return;
         }
         pendingCenter = null;
-        double offset = scroll.VerticalOffset +
-            row.TransformToVisual(scroll).TransformPoint(new Point(0, row.ActualHeight * 0.5)).Y -
-            scroll.ViewportHeight * 0.5;
+        double offset = exactOffset;
         if (!animate)
         {
-            scroll.ChangeView(null, Math.Clamp(offset, 0, scroll.ScrollableHeight), null, true);
-            FinishAlign(index, scroll, preview);
+            MusicLyricScroll.Settle(scroll, offset);
+            FinishAlign(index, scroll, preview, allowSmoothRefine: false);
         }
         else
         {
-            MoveScroll(scroll, offset, () =>
+            MusicLyricScroll.Move(scroll, offset, () =>
             {
-                if (isVisible && (preview == browsing))
-                    FinishAlign(index, scroll, preview);
+                if (isVisible && (preview || !browsing))
+                    FinishAlign(index, scroll, preview, allowSmoothRefine: true);
             });
         }
     }
 
+    private void QueueFlushPendingCenter()
+    {
+        if (flushPendingQueued) return;
+        flushPendingQueued = DispatcherQueue.TryEnqueue(() => { flushPendingQueued = false; FlushPendingCenter(); });
+    }
+    internal void NotifyRowBound() => QueueFlushPendingCenter();
     private void FlushPendingCenter()
     {
-        if (pendingCenter is not var (index, animate)) return;
-        if (index < 0 || index >= Items.Count || ContainerFromIndex(index) is not FrameworkElement { ActualHeight: > 0 }) return;
-        pendingCenter = null;
-        AlignIndex(index, animate, browsing);
+        if (!isVisible || scrollViewer is not { } scroll || pendingCenter is not var (index, animate, preview, hops)) return;
+        if (!preview && browsing) { pendingCenter = null; return; }
+        if (index < 0 || index >= Items.Count) { pendingCenter = null; return; }
+        if (!TryGetExactCenterOffset(scroll, index, out _, out _)) return;
+        pendingCenter = null; AlignIndexCore(index, animate, preview, hops);
+    }
+    private bool TryGetExactCenterOffset(ScrollViewer scroll, int index, [NotNullWhen(true)] out FrameworkElement? row, out double offset)
+    {
+        if (index >= 0 && index < Items.Count && ContainerFromIndex(index) is Microsoft.UI.Xaml.Controls.Primitives.SelectorItem { ActualHeight: > 0 } container && realized.TryGetValue(container, out var view) && view.HasRow(Items[index]))
+        { row = container; RecordRowHeight(index, row.ActualHeight); offset = scroll.VerticalOffset + row.TransformToVisual(scroll).TransformPoint(new Point(0, row.ActualHeight * .5)).Y - scroll.ViewportHeight * .5; return true; }
+        row = null; offset = 0; return false;
+    }
+    private double EstimateCenterOffset(ScrollViewer scroll, int index)
+    {
+        CaptureRealizedHeights(); int anchor = -1; double anchorTop = leadingSpace.Height; double best = int.MaxValue;
+        foreach (var pair in realized) { int candidate = IndexFromContainer(pair.Key); if (candidate < 0 || candidate >= Items.Count || pair.Key.ActualHeight <= 0 || !pair.Value.HasRow(Items[candidate])) continue; int distance = Math.Abs(candidate - index); if (distance < best) { best = distance; anchor = candidate; anchorTop = pair.Key.TransformToVisual(scroll).TransformPoint(new Point()).Y + scroll.VerticalOffset; } }
+        double top = anchorTop;
+        if (anchor >= 0) { if (anchor < index) for (int i=anchor;i<index;i++) top += KnownOrAverageRowHeight(i); else for(int i=anchor-1;i>=index;i--) top -= KnownOrAverageRowHeight(i); }
+        else for(int i=0;i<index;i++) top += KnownOrAverageRowHeight(i);
+        return Math.Clamp(top + KnownOrAverageRowHeight(index) * .5 - scroll.ViewportHeight * .5, 0, scroll.ScrollableHeight);
     }
 
-    private void FinishAlign(int index, ScrollViewer scroll, bool preview)
+    private void FinishAlign(int index, ScrollViewer scroll, bool preview, bool allowSmoothRefine)
     {
-        if (ContainerFromIndex(index) is FrameworkElement { ActualHeight: > 0 } settled)
+        if (index < 0 || index >= Items.Count) return;
+        if (TryGetExactCenterOffset(scroll, index, out var settled, out double exactOffset))
         {
-            double gap = settled.TransformToVisual(scroll).TransformPoint(new Point(0, settled.ActualHeight * 0.5)).Y -
-                scroll.ViewportHeight * 0.5;
-            if (Math.Abs(gap) >= 0.5)
-                scroll.ChangeView(null, Math.Clamp(scroll.VerticalOffset + gap, 0, scroll.ScrollableHeight), null, true);
-            WatchRow(settled);
+            double clamped = Math.Clamp(exactOffset, 0, scroll.ScrollableHeight), gap = clamped - scroll.VerticalOffset;
+            if (Math.Abs(gap) >= 2.0 && allowSmoothRefine && DesktopVisual.CanAnimate(scroll))
+            { MusicLyricScroll.Move(scroll, clamped, () => { if (isVisible && (preview || !browsing)) FinishAlign(index, scroll, preview, allowSmoothRefine: false); }); return; }
+            else if (Math.Abs(gap) >= 0.5) MusicLyricScroll.Settle(scroll, clamped);
+            if (!preview && !browsing) WatchRow(settled);
         }
         snapping = false;
-        if (!preview) centeredIndex = index;
-        else BrowsePreviewChanged?.Invoke(Items[index] as MusicLyricRow, true);
+        if (!preview) centeredIndex = index; else BrowsePreviewChanged?.Invoke(Items[index] as MusicLyricRow, true);
     }
 
     private void WatchRow(FrameworkElement row)
@@ -397,7 +437,9 @@ public sealed class MusicLyricList : ListView
 
     private void OnWatchedRowSizeChanged(object sender, SizeChangedEventArgs e)
     {
+        if (browsing || pendingCenter is not null || scrollViewer is not { } scroll || MusicLyricScroll.IsMoving(scroll) || Math.Abs(e.NewSize.Height - e.PreviousSize.Height) < 0.5) return;
         int index = watchedRow is not null ? IndexFromContainer(watchedRow) : centeredIndex;
+        if (watchedRow is not null && index >= 0) RecordRowHeight(index, e.NewSize.Height);
         InvalidateAlignment();
         UpdateSpaces();
         if (index >= 0) AlignIndex(index, animate: false, preview: browsing);
@@ -427,7 +469,7 @@ public sealed class MusicLyricList : ListView
         if (!e.IsIntermediate)
         {
             InvalidateViewport();
-            var settled = scrollSettled; scrollSettled = null; settled?.Invoke();
+            if (browsing && nativeWheelScrolling && !manipulating && !snapping && sender is ScrollViewer wheelScroll && !MusicLyricScroll.IsMoving(wheelScroll)) { nativeWheelScrolling = false; BrowseInterrupted?.Invoke(); SnapNearest(wheelScroll); }
         }
     }
 
@@ -519,10 +561,10 @@ public sealed class MusicLyricList : ListView
         {
             bool widthChanged = Math.Abs(arrangeBounds.Width - lastArrangeSize.Width) > 0.5;
             lastArrangeSize = arrangeBounds;
-            if (widthChanged) InvalidateAlignment();
+            if (widthChanged) { InvalidateRowHeights(); InvalidateAlignment(); }
             InvalidateViewport();
-            FlushPendingCenter();
         }
+        if (pendingCenter is not null) QueueFlushPendingCenter();
         return result;
     }
 

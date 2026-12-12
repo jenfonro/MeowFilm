@@ -243,7 +243,7 @@ public partial class MusicPlayerView : UserControl
     private int FromVolumeDouble(double value) => (int)Math.Round(value);
     private double ChorusRatio(double seconds, double duration) => duration > 0 ? seconds / duration : double.NaN;
     private void RestoreProgress() { scrubKey = null; Progress.Value = Clock.PositionSeconds; }
-    private void ClockChanged(object? sender, PropertyChangedEventArgs args) { if (scrubKey is null) Progress.Value = Clock.PositionSeconds; }
+    private void ClockChanged(object? sender, PropertyChangedEventArgs args) { if (scrubKey is null && args.PropertyName is null or "" or nameof(MusicPlaybackClock.PositionSeconds)) Progress.Value = Clock.PositionSeconds; }
     private void PlaybackChanged(object? sender, PropertyChangedEventArgs args) => Refresh();
     private void Refresh()
     {
