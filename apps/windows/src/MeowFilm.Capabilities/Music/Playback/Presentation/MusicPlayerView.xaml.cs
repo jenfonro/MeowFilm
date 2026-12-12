@@ -24,6 +24,8 @@ public partial class MusicPlayerView : UserControl
     private PlayerMenuInput? menuInput;
     private PlayerSurfaceInput? surfaceInput;
     private FlyoutBase? activeFlyout;
+    private Task flyoutRetired = Task.CompletedTask;
+    private bool openingOverlay;
     private readonly List<IDisposable> registrations = [];
     private DesktopModalHost? sourceHost, fmHost;
     private MusicSourcePickerDialogView? sourcePicker;
@@ -99,6 +101,11 @@ public partial class MusicPlayerView : UserControl
     {
         if (!IsLoaded || menuInput?.IsCurrent(anchor) != true) return;
         CloseFlyout(); activeFlyout = flyout;
+        var retired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        flyoutRetired = retired.Task;
+        EventHandler<object>? onClosed = null;
+        onClosed = (_, _) => { flyout.Closed -= onClosed; retired.TrySetResult(); };
+        flyout.Closed += onClosed;
         if (ReferenceEquals(flyout, RatePopup)) rateKey = Playback.PlaybackPresentationKey;
         flyout.ShowAt(anchor);
     }
@@ -110,7 +117,7 @@ public partial class MusicPlayerView : UserControl
         if (!IsLoaded || menuInput?.IsCurrent(QualityButton) != true || song != Playback.CurrentSongId) return;
         QualityMenu.Items.Clear();
         var sources = new MenuFlyoutItem { Text = "查看更多", IsEnabled = Playback.CanSwitchSource };
-        sources.Click += (_, _) => OpenSources(); QualityMenu.Items.Add(sources);
+        sources.Click += (_, _) => _ = RunAsync(OpenSourcesAsync); QualityMenu.Items.Add(sources);
         QualityMenu.Items.Add(new MenuFlyoutSeparator());
         foreach (var choice in Playback.QualityChoices()) QualityMenu.Items.Add(QualityItem(choice));
         var spatial = Playback.SpatialChoices();
@@ -129,12 +136,19 @@ public partial class MusicPlayerView : UserControl
         item.Click += async (_, _) => { if (IsLoaded && song == Playback.CurrentSongId) await RunAsync(() => Playback.SwitchQualityAsync(choice.Key)); };
         return item;
     }
-    private void OpenSources()
+    private async Task OpenSourcesAsync()
     {
-        if (!IsLoaded || !Playback.CanSwitchSource || DesktopModalHost.Find(this) is not { } host) return;
-        CloseFlyout(); Playback.OpenSourceChoices(); sourceHost = host;
-        sourcePicker = new(Playback, () => sourceHost?.RequestClose());
-        host.Show(this, sourcePicker, () => { sourceHost = null; sourcePicker = null; Playback.CloseSourceChoices(); menuInput?.Closed(QualityButton); });
+        if (openingOverlay || !IsLoaded || !Playback.CanSwitchSource || DesktopModalHost.Find(this) is not { } host) return;
+        openingOverlay = true; bool shown = false;
+        try
+        {
+            var retiring = flyoutRetired; CloseFlyout(); await retiring;
+            if (!IsLoaded || !Playback.CanSwitchSource) return;
+            Playback.OpenSourceChoices(); sourceHost = host;
+            sourcePicker = new(Playback, () => sourceHost?.RequestClose()); shown = true;
+            host.Show(this, sourcePicker, () => { sourceHost = null; sourcePicker = null; Playback.CloseSourceChoices(); menuInput?.Closed(QualityButton); });
+        }
+        finally { openingOverlay = false; if (!shown) menuInput?.Closed(QualityButton); }
     }
     private void OpenMode()
     {
@@ -156,13 +170,18 @@ public partial class MusicPlayerView : UserControl
         if (Queue.HasPlaybackFm) Add("切换频道", false, OpenFmChoicesAsync);
         Show(ModeMenu, ModeButton);
     }
-    private Task OpenFmChoicesAsync()
+    private async Task OpenFmChoicesAsync()
     {
-        if (!IsLoaded || menuInput?.IsCurrent(ModeButton) != true || DesktopModalHost.Find(this) is not { } host) return Task.CompletedTask;
-        CloseFlyout(); fmKey = Queue.PlaybackFmActionKey;
-        FmPanel.Populate(Queue.PlaybackFmModes, Queue.PlaybackFmScenes); fmHost = host;
-        host.Show(this, FmPanel, () => { fmHost = null; FmPanel.Clear(); menuInput?.Closed(ModeButton); }, showScrim: false);
-        return Task.CompletedTask;
+        if (openingOverlay || !IsLoaded || menuInput?.IsCurrent(ModeButton) != true || DesktopModalHost.Find(this) is not { } host) return;
+        openingOverlay = true; bool shown = false; string actionKey = Queue.PlaybackFmActionKey; var retiring = flyoutRetired;
+        try
+        {
+            CloseFlyout(); await retiring;
+            if (!IsLoaded || actionKey != Queue.PlaybackFmActionKey || !Queue.HasPlaybackFm) return;
+            fmKey = actionKey; FmPanel.Populate(Queue.PlaybackFmModes, Queue.PlaybackFmScenes); fmHost = host; shown = true;
+            host.Show(this, FmPanel, () => { fmHost = null; FmPanel.Clear(); menuInput?.Closed(ModeButton); }, showScrim: false);
+        }
+        finally { openingOverlay = false; if (!shown) menuInput?.Closed(ModeButton); }
     }
     private async Task ChooseFmAsync(MusicFmChoiceItem item)
     {

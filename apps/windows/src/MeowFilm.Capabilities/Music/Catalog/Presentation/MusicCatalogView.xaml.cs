@@ -3,6 +3,8 @@ using System.ComponentModel;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using MeowFilm.Desktop;
+using MeowFilm.Desktop.Artwork;
 
 namespace MeowFilm.Capabilities;
 
@@ -65,24 +67,20 @@ public partial class MusicCatalogView : UserControl
     private void Refresh()
     {
         HomeScroll.Visibility = showHome ? Visibility.Visible : Visibility.Collapsed;
-        CatalogScroll.Visibility = ChannelHeader.Visibility = showHome ? Visibility.Collapsed : Visibility.Visible;
-        if (Explore is null) return;
-        VipCards.Visibility = !showHome && Explore.IsVipChannel ? Visibility.Visible : Visibility.Collapsed;
-        VipAccountText.Text = Explore.Vip?.Account is { } account ? string.Join(" · ", new[] { account.DisplayName, account.Membership }.Where(value => value.Length > 0)) : "";
-        VipSignText.Text = Explore.Vip?.Sign?.Text ?? "";
-        VipSignButton.Content = Explore.Vip?.SignedToday == true ? "已签到" : Explore.Vip?.Sign?.ButtonText ?? "签到";
-        VipSignButton.IsEnabled = Explore.CanSignVip;
-        VipBannerArtwork.Address = Explore.Vip?.Banner?.ImageUrl ?? "";
-        VipBannerButton.Visibility = Explore.Vip?.Banner is null ? Visibility.Collapsed : Visibility.Visible;
-        MusicContentController.Reconcile(PrimaryChannels, Explore.ChannelTabs.Where(card => card.Placement != "more").ToArray(), card => card.Key);
-        MusicContentController.Reconcile(MoreChannels, Explore.ChannelTabs.Where(card => card.Placement == "more").ToArray(), card => card.Key);
-        MoreChannelButton.Visibility = MoreChannels.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        foreach (var tab in Explore.ChannelTabs) tab.IsSelected = tab.ActionId == Explore.CurrentChannelKey;
-        if (!channels.TryGetValue(Explore.ChannelSections, out var presentation))
+        CatalogScroll.Visibility = showHome ? Visibility.Collapsed : Visibility.Visible;
+        if (Explore is not { } explore) return;
+        ChannelHeader.Visibility = !showHome && explore.HasChannelTabs == true ? Visibility.Visible : Visibility.Collapsed;
+        ChannelFilters.Visibility = !showHome && explore.HasCatalogTags == true ? Visibility.Visible : Visibility.Collapsed;
+        VipCards.Visibility = !showHome && explore.HasVipCards ? Visibility.Visible : Visibility.Collapsed;
+        MusicContentController.Reconcile(PrimaryChannels, explore.ChannelTabs.Where(card => card.Placement != "more").ToArray(), card => card.Key);
+        MusicContentController.Reconcile(MoreChannels, explore.ChannelTabs.Where(card => card.Placement == "more").ToArray(), card => card.Key);
+        ChannelMoreButton.Visibility = MoreChannels.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        foreach (var tab in explore.ChannelTabs) tab.IsSelected = tab.ActionId == explore.CurrentChannelKey;
+        if (!channels.TryGetValue(explore.ChannelSections, out var presentation))
         {
-            var display = new MusicCatalogSectionDisplayCollection(); display.SetContext(exploreContext); display.Observe(Explore.ChannelSections);
+            var display = new MusicCatalogSectionDisplayCollection(); display.SetContext(exploreContext); display.Observe(explore.ChannelSections);
             var view = new ItemsControl { ItemsSource = display.Items, ItemTemplate = (DataTemplate)Resources["Section"], Visibility = Visibility.Collapsed };
-            channels.Add(Explore.ChannelSections, presentation = (display, view)); ChannelPages.Children.Add(view);
+            channels.Add(explore.ChannelSections, presentation = (display, view)); ChannelPages.Children.Add(view);
         }
         if (activeChannel != presentation.View)
         { if (activeChannel is not null) activeChannel.Visibility = Visibility.Collapsed; activeChannel = presentation.View; activeChannel.Visibility = Visibility.Visible; }
@@ -91,7 +89,12 @@ public partial class MusicCatalogView : UserControl
     { try { await action(); } catch (Exception error) { (showHome ? (MusicContentController?)Home : Explore)?.ReportUiError(error); } }
     private void VipSign_Click(object sender, RoutedEventArgs args) { if (Explore is { } explore) Run(explore.SignVipAsync); }
     private void VipBanner_Click(object sender, RoutedEventArgs args) { if (Explore is { } explore) Run(explore.OpenVipBannerAsync); }
-    private void Channel_Click(object sender, RoutedEventArgs args) { if (Explore is { } explore && sender is FrameworkElement { Tag: MusicCatalogCard card }) Run(() => explore.SelectChannelAsync(card)); }
+    private void Channel_Click(object sender, RoutedEventArgs args) { ChannelMorePopup.Hide(); if (Explore is { } explore && sender is FrameworkElement { Tag: MusicCatalogCard card }) Run(() => explore.SelectChannelAsync(card)); }
+    private void ChannelMore_Click(object sender, RoutedEventArgs args) { ChannelMorePopup.ShowAt(ChannelMoreButton); }
+    private void ChannelMore_Opened(object sender, object args) { ChannelMoreChevron.RenderTransform = new RotateTransform { Angle = 180, CenterX = 4, CenterY = 2.5 }; }
+    private void ChannelMore_Closed(object sender, object args) { ChannelMoreChevron.RenderTransform = new RotateTransform { Angle = 0, CenterX = 4, CenterY = 2.5 }; }
+    private static SolidColorBrush? signDayAccentBrush, signDaySignedBackgroundBrush;
+    private void SignDay_Loaded(object sender, RoutedEventArgs args) { if (sender is Border border && border.DataContext is MusicVipSignDay day && (day.Today || day.Signed)) { border.BorderBrush = signDayAccentBrush ??= DesktopVisual.Brush("#FF3B4D"); if (border.Child is TextBlock text) text.Foreground = border.BorderBrush; if (day.Signed) border.Background = signDaySignedBackgroundBrush ??= DesktopVisual.Brush("#18FF3B4D"); } }
     private void Tag_Click(object sender, RoutedEventArgs args) { if (Explore is { } explore && sender is FrameworkElement { Tag: MusicCatalogTag tag }) Run(() => explore.SelectTagAsync(tag)); }
     private void HomeScrolled(object? sender, ScrollViewerViewChangedEventArgs args)
     { if (!args.IsIntermediate && Home is { CanLoadMore: true } home && HomeScroll.ScrollableHeight - HomeScroll.VerticalOffset < 240) Run(home.LoadMoreAsync); }

@@ -9,7 +9,6 @@ namespace MeowFilm.Capabilities;
 /// </summary>
 internal sealed class NativeBorderlessChildHost : IDisposable
 {
-    private const nuint BridgeSubclassId = 2;
     private const nuint OverlaySubclassId = 3;
     private const uint WmShowWindow = 0x0018;
     private const uint WmWindowPosChanging = 0x0046;
@@ -24,30 +23,21 @@ internal sealed class NativeBorderlessChildHost : IDisposable
     private const uint SwpHideWindow = 0x0080;
     private static readonly nint HtTransparent = -1;
 
-    private const int DwmwaNcRenderingPolicy = 2;
     private const int DwmwaWindowCornerPreference = 33;
     private const int DwmwaBorderColor = 34;
-    private const int DwmncrpDisabled = 1;
     private const int DwmwcpDoNotRound = 1;
     private const uint DwmwaColorNone = 0xFFFFFFFE;
 
     private readonly nint parentHwnd;
-    private readonly Func<int, int, bool>? isClientTransparent;
-    private readonly Action<nint, uint>? mouseMessage;
-    private readonly HashSet<nint> bridgeChildren = [];
     private readonly HashSet<nint> overlayChildren = [];
     private readonly char[] classNameBuffer = new char[256];
-    private readonly NativeWin32.SubclassProc bridgeCallback;
     private readonly NativeWin32.SubclassProc overlayCallback;
     private readonly EnumWindowsProc enumCallback;
     private bool disposed;
 
-    public NativeBorderlessChildHost(nint parentHwnd, Func<int, int, bool>? isClientTransparent = null, Action<nint, uint>? mouseMessage = null)
+    public NativeBorderlessChildHost(nint parentHwnd)
     {
         this.parentHwnd = parentHwnd;
-        this.isClientTransparent = isClientTransparent;
-        this.mouseMessage = mouseMessage;
-        bridgeCallback = ProcessBridgeMessage;
         overlayCallback = ProcessOverlayMessage;
         enumCallback = InspectChildWindow;
     }
@@ -65,12 +55,16 @@ internal sealed class NativeBorderlessChildHost : IDisposable
     public static void DisableDwmNonClientFrame(nint hwnd)
     {
         if (hwnd == 0) return;
-        int ncPolicy = DwmncrpDisabled;
-        _ = DwmSetWindowAttribute(hwnd, DwmwaNcRenderingPolicy, ref ncPolicy, sizeof(int));
         int corner = DwmwcpDoNotRound;
         _ = DwmSetWindowAttribute(hwnd, DwmwaWindowCornerPreference, ref corner, sizeof(int));
         uint borderColor = DwmwaColorNone;
         _ = DwmSetWindowAttribute(hwnd, DwmwaBorderColor, ref borderColor, sizeof(uint));
+    }
+
+    public static void EnableTransparentClientGlass(nint hwnd)
+    {
+        var margins = new Margins { Left = -1, Right = -1, Top = -1, Bottom = -1 };
+        _ = DwmExtendFrameIntoClientArea(hwnd, ref margins);
     }
 
     private bool InspectChildWindow(nint child, nint _)
@@ -84,11 +78,6 @@ internal sealed class NativeBorderlessChildHost : IDisposable
                 overlayChildren.Remove(child);
             CollapseOverlayChild(child);
             return true;
-        }
-        if (isClientTransparent is not null && !bridgeChildren.Contains(child) && IsContentBridgeClass(className))
-        {
-            if (NativeWin32.SetWindowSubclass(child, bridgeCallback, BridgeSubclassId, 0))
-                bridgeChildren.Add(child);
         }
         return true;
     }
@@ -127,52 +116,13 @@ internal sealed class NativeBorderlessChildHost : IDisposable
         return NativeWin32.DefSubclassProc(hwnd, message, wParam, lParam);
     }
 
-    private nint ProcessBridgeMessage(nint hwnd, uint message, nuint wParam, nint lParam, nuint id, nuint data)
-    {
-        if (message == WmNcDestroy)
-        {
-            NativeWin32.RemoveWindowSubclass(hwnd, bridgeCallback, BridgeSubclassId);
-            bridgeChildren.Remove(hwnd);
-            return NativeWin32.DefSubclassProc(hwnd, message, wParam, lParam);
-        }
-        if (!disposed && message is 0x0200 or 0x02A3) mouseMessage?.Invoke(hwnd, message);
-        if (message == WmNcHitTest && !disposed && isClientTransparent is not null)
-        {
-            var pt = DecodeClientPoint(lParam);
-            if (isClientTransparent(pt.X, pt.Y))
-                return HtTransparent;
-        }
-        return NativeWin32.DefSubclassProc(hwnd, message, wParam, lParam);
-    }
-
-    private NativeWin32.NativePoint DecodeClientPoint(nint lParam)
-    {
-        long packed = lParam.ToInt64();
-        var pt = new NativeWin32.NativePoint
-        {
-            X = unchecked((short)(packed & 0xFFFF)),
-            Y = unchecked((short)((packed >> 16) & 0xFFFF))
-        };
-        NativeWin32.ScreenToClient(parentHwnd, ref pt);
-        return pt;
-    }
-
     private static bool IsUnusedTitleBarOverlayClass(string className) =>
-        className.Contains("InputNonClientPointerSource", StringComparison.OrdinalIgnoreCase) ||
         className.Contains("ReunionWindowingCaptionControls", StringComparison.OrdinalIgnoreCase);
-
-    private static bool IsContentBridgeClass(string className) =>
-        className.Contains("DesktopChildSiteBridge", StringComparison.OrdinalIgnoreCase) ||
-        className.Contains("DesktopWindowContentBridge", StringComparison.OrdinalIgnoreCase) ||
-        className.Contains("InputSite", StringComparison.OrdinalIgnoreCase);
 
     public void Dispose()
     {
         if (disposed) return;
         disposed = true;
-        foreach (var child in bridgeChildren.ToArray())
-            NativeWin32.RemoveWindowSubclass(child, bridgeCallback, BridgeSubclassId);
-        bridgeChildren.Clear();
         foreach (var child in overlayChildren.ToArray())
             NativeWin32.RemoveWindowSubclass(child, overlayCallback, OverlaySubclassId);
         overlayChildren.Clear();
@@ -184,4 +134,6 @@ internal sealed class NativeBorderlessChildHost : IDisposable
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(nint hWnd, [Out] char[] lpClassName, int nMaxCount);
     [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(nint hwnd, int attr, ref int attrValue, int attrSize);
     [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(nint hwnd, int attr, ref uint attrValue, int attrSize);
+    [StructLayout(LayoutKind.Sequential)] private struct Margins { internal int Left, Right, Top, Bottom; }
+    [DllImport("dwmapi.dll")] private static extern int DwmExtendFrameIntoClientArea(nint hwnd, ref Margins margins);
 }

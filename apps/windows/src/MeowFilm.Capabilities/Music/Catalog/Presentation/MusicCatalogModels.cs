@@ -12,6 +12,7 @@ public sealed record MusicCatalogTag(string Id, string Name, string Group = "", 
     public string Group { get; } = Group;
     public bool Selected { get; } = Selected;
 }
+public sealed record MusicCatalogTagGroup(string Id, IReadOnlyList<MusicCatalogTag> Items) { public string Id { get; } = Id; public IReadOnlyList<MusicCatalogTag> Items { get; } = Items; }
 public sealed record MusicCatalogChoice(string Key, string Name)
 {
     public string Key { get; } = Key;

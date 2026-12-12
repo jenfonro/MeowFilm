@@ -919,8 +919,8 @@ internal sealed class MusicDebugAdapter(MusicCapability capability) : IDebugModu
 
     private object HandleSettingsSectionSelect(string? id, int? index)
     {
-        string targetKey = id ?? (index is { } idx && idx >= 0 && idx < 6
-            ? new[] { "accounts", "sources", "quality", "search", "appearance", "exclusions" }[idx]
+        string targetKey = id ?? (index is { } idx && idx >= 0 && idx < 5
+            ? new[] { "accounts", "search", "quality", "metadata", "sources" }[idx]
             : throw DebugApiException.InvalidArgument("Provide 'id' or valid 'index' for settings-section."));
         if (!capability.Presentation.Settings.SelectDebugSection(targetKey))
             throw DebugApiException.NotFound($"Music settings section not found: '{targetKey}'.");

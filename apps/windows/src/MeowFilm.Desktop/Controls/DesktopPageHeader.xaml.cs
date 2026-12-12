@@ -13,6 +13,8 @@ internal sealed record DesktopHeaderActionItem(object Presentation, DesktopHeade
 
     public string Label => Action.Label;
     public string AutomationName => Action.AutomationName;
+    public string Glyph => Action.Glyph ?? "";
+    public bool HasGlyph => !string.IsNullOrEmpty(Action.Glyph);
     public bool IsEnabled => isEnabled;
     public event PropertyChangedEventHandler? PropertyChanged;
 

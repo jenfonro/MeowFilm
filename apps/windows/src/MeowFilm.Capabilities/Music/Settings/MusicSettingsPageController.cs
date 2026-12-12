@@ -15,6 +15,7 @@ public sealed class MusicSettingsPageController : INotifyPropertyChanged
     private readonly MusicSongService songs;
     private readonly Func<Task> clearPlaybackCache;
     private MusicPreferencesSnapshot? snapshot;
+    private bool hasSearchHistory;
     public MusicSourcesSettingsController Sources { get; }
     public MusicSettingsPageController(MusicPreferencesService preferences, MusicExclusionService exclusions,
         MusicQueueService queue, MusicSongService songs, MusicScriptOwner scripts,
@@ -41,6 +42,8 @@ public sealed class MusicSettingsPageController : INotifyPropertyChanged
     public MusicCatalogChoice[] PlaylistViews { get; } = [new("grid", "封面网格"), new("list", "封面列表")];
     public MusicCatalogChoice[] DesktopLayouts { get; } = [new("single", "单行"), new("double", "双行")];
     public bool CanEdit => snapshot is not null;
+    public bool HasSearchHistory => hasSearchHistory;
+    public bool HasSourceExclusions => SourceExclusions.Count > 0;
     public bool CanClearPlaybackCache => true;
     public string CatalogSourcePlatform => snapshot?.CatalogSource.Platform ?? "wy";
     public string PlaybackQualityRequest => snapshot?.QualityPolicy.Request ?? "flac";
@@ -58,6 +61,8 @@ public sealed class MusicSettingsPageController : INotifyPropertyChanged
     public async Task ActivateSettingsAsync()
     {
         await ReadPreferencesAsync();
+        hasSearchHistory = (await preferences.GetSearchHistoryAsync()).Items.Length > 0;
+        PropertyChanged?.Invoke(this, new(nameof(HasSearchHistory)));
         await Sources.RefreshAsync();
         await ReloadExclusionsAsync();
         var currentQueue = await queue.ReadQueueAsync();
@@ -148,12 +153,13 @@ public sealed class MusicSettingsPageController : INotifyPropertyChanged
         var old = kind == "songs" ? snapshot!.SearchPolicy.Songs : snapshot!.SearchPolicy.Playlists;
         return SaveSearchAsync(kind, old with { Pages = pages, Concurrency = concurrency, CacheMinutes = cacheMinutes });
     }
-    public async Task ClearSearchHistoryAsync() { var current = await preferences.GetSearchHistoryAsync(); await preferences.ClearSearchHistoryAsync(current.Revision, true, CancellationToken.None); }
+    public async Task ClearSearchHistoryAsync() { var current = await preferences.GetSearchHistoryAsync(); await preferences.ClearSearchHistoryAsync(current.Revision, true, CancellationToken.None); hasSearchHistory = false; PropertyChanged?.Invoke(this, new(nameof(HasSearchHistory))); }
     public Task ClearPlaybackCacheAsync() => clearPlaybackCache();
     public async Task ReloadExclusionsAsync()
     {
         var result = await exclusions.ListSourceExclusionsAsync();
         Reconcile(SourceExclusions, result.Items.Select(r => new MusicSourceExclusionRow(r.SongId, r.Provider, r.Platform, r.Title, r.Artist, r.ProviderName, r.SourceKey is null ? MusicSourceExclusionTier.ProviderPlatform : MusicSourceExclusionTier.Recording, recordingSourceKey: r.SourceKey)).ToArray(), r => (r.SongId, r.Provider, r.Platform, r.RecordingSourceKey));
+        PropertyChanged?.Invoke(this, new(nameof(HasSourceExclusions)));
     }
     public async Task AddExclusionAsync(MusicExclusionOption song, MusicExclusionOption provider, MusicExclusionOption platform)
     {

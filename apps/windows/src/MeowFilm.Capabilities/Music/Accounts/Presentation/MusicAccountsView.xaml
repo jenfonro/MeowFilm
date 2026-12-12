@@ -45,19 +45,19 @@
  </UserControl.Resources>
  <Grid x:Name="Root">
   <StackPanel>
-   <ScrollViewer x:Name="AccountTableScroll" Style="{StaticResource MeowFilm.OverlayScrollViewer}" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Disabled"
+   <ScrollViewer x:Name="AccountTableScroll" Style="{StaticResource MeowFilm.OverlayScrollViewer}" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" SizeChanged="AccountTableScroll_SizeChanged"
                  IsTabStop="False"
                  AutomationProperties.Name="平台账号表">
-    <Grid x:Name="AccountTable">
+    <Grid x:Name="AccountTable" MinWidth="640">
      <Grid.RowDefinitions><RowDefinition Height="30"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
      <Grid x:Name="AccountTableHeader" Margin="7,0">
       <Grid.ColumnDefinitions>
-       <ColumnDefinition Width="1.2*"/><ColumnDefinition Width="8"/>
+       <ColumnDefinition Width="196"/><ColumnDefinition Width="8"/>
        <ColumnDefinition Width="*"/><ColumnDefinition Width="8"/>
-       <ColumnDefinition Width="72"/><ColumnDefinition Width="8"/>
-       <ColumnDefinition Width="72"/><ColumnDefinition Width="8"/>
-       <ColumnDefinition Width="72"/><ColumnDefinition Width="8"/>
-       <ColumnDefinition Width="Auto"/>
+       <ColumnDefinition Width="112"/><ColumnDefinition Width="8"/>
+       <ColumnDefinition Width="112"/><ColumnDefinition Width="8"/>
+       <ColumnDefinition Width="112"/><ColumnDefinition Width="8"/>
+       <ColumnDefinition Width="146"/>
       </Grid.ColumnDefinitions>
       <TextBlock Text="平台" Style="{StaticResource Settings.TableHeader}"/>
       <TextBlock Grid.Column="2" Text="账号" Style="{StaticResource Settings.TableHeader}"/>
@@ -71,14 +71,14 @@
                     ItemsSource="{x:Bind AccountTableRows}">
        <ItemsControl.ItemTemplate><DataTemplate x:DataType="local:MusicAccountTableRow">
         <Border x:Name="AccountTableRow" Style="{StaticResource Settings.TableRow}">
-         <Grid x:Name="AccountCells">
+         <Grid x:Name="AccountCells" Loaded="AccountCells_Loaded" Unloaded="AccountCells_Unloaded">
           <Grid.ColumnDefinitions>
-           <ColumnDefinition Width="1.2*"/><ColumnDefinition Width="8"/>
+           <ColumnDefinition Width="196"/><ColumnDefinition Width="8"/>
            <ColumnDefinition Width="*"/><ColumnDefinition Width="8"/>
-           <ColumnDefinition Width="72"/><ColumnDefinition Width="8"/>
-           <ColumnDefinition Width="72"/><ColumnDefinition Width="8"/>
-           <ColumnDefinition Width="72"/><ColumnDefinition Width="8"/>
-           <ColumnDefinition Width="Auto"/>
+           <ColumnDefinition Width="112"/><ColumnDefinition Width="8"/>
+           <ColumnDefinition Width="112"/><ColumnDefinition Width="8"/>
+           <ColumnDefinition Width="112"/><ColumnDefinition Width="8"/>
+           <ColumnDefinition Width="146"/>
           </Grid.ColumnDefinitions>
           <Grid VerticalAlignment="Center">
            <Grid.ColumnDefinitions><ColumnDefinition Width="26"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>

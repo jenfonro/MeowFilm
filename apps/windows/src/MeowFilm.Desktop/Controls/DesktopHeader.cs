@@ -37,7 +37,7 @@ public sealed class DesktopHeaderAction
     private readonly Func<bool> canExecute;
 
     public DesktopHeaderAction(string id, string label, Func<CancellationToken, Task> execute,
-        Func<bool>? canExecute = null, bool isPrimary = false, string? automationName = null)
+        Func<bool>? canExecute = null, bool isPrimary = false, string? automationName = null, string? glyph = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
         ArgumentException.ThrowIfNullOrWhiteSpace(label);
@@ -47,11 +47,13 @@ public sealed class DesktopHeaderAction
         Label = label;
         IsPrimary = isPrimary;
         AutomationName = string.IsNullOrWhiteSpace(automationName) ? label : automationName;
+        Glyph = string.IsNullOrWhiteSpace(glyph) ? null : glyph;
     }
 
     public string Id { get; }
     public string Label { get; }
     public string AutomationName { get; }
+    public string? Glyph { get; }
     public bool IsPrimary { get; }
     public bool IsEnabled => canExecute();
     public Task ExecuteAsync(CancellationToken cancellationToken) => execute(cancellationToken);

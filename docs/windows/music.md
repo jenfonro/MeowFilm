@@ -32,7 +32,7 @@ Windows 音乐由 WinUI 3 页面、原生领域服务和独立音频核心组成
 | 酷狗 | 首页、频道／榜单、搜索、歌曲／集合、个人目录、官方音频、歌词、高潮、账号、同步及反馈 |
 | 酷我、咪咕 | 公共搜索、歌曲／歌单与歌词，不提供本端账号或官方音频入口 |
 
-目录直接消费共同 `sections/layout`、卡片角色及真实 continuation，不在 WinUI 解析上游私有结构。网易频道含精选、歌单广场、排行榜、歌手、VIP 等分区；歌单广场、歌手筛选及分页保留各自真实游标。酷狗榜单使用独立榜单动作，分类标签来自平台目录。个人页读取当前账号的喜欢、本人歌单及订阅目录；本地曲库与远端个人目录保持各自身份和写权限。
+目录直接消费共同 `sections/layout`、卡片角色及真实 continuation，不在 WinUI 解析上游私有结构。频道页进入时自动复用同平台最近频道，否则自动打开首个可用频道；网易频道含精选、歌单广场、排行榜、歌手、VIP 等分区，频道导航为单行横向栏并提供更多频道浮层，VIP 内容以账号、乐签和活动三卡呈现，内容最大宽度为 1490 DIP；歌单广场、歌手筛选及分页保留各自真实游标。酷狗榜单使用独立榜单动作，分类标签来自平台目录。个人页读取当前账号的喜欢、本人歌单及订阅目录；本地曲库与远端个人目录保持各自身份和写权限。
 
 `MusicCatalogSectionDisplayCollection` 保留栏目槽，卡片按 `Card.Key` 增量更新；未变控件和图片租约复用。`Shelf` 使用原生虚拟化容器，歌曲栏按原顺序每列三首。标题、预览、卡片封面与歌曲封面各消费自己的材料；未知或缺少可选字段只影响该材料。`MusicCatalogOptionalReadService` 按实际可见需求合并缺图、集合摘要与预览读取，页面隐藏后停止新派发。频道内存位置缓存保留筛选、分页和滚动，账号／来源失效时退休旧发布资格。
 
@@ -72,24 +72,23 @@ Windows 音乐由 WinUI 3 页面、原生领域服务和独立音频核心组成
 
 `MusicLyricsCache`／`LyricsCacheStore` 使用缓存库 `cached_music_lyrics`、`cached_music_lyric_lines`、`cached_music_lyric_words` 与 `windows_cached_music_lyric_word_extras`，保留 30 天 TTL、单条 1 MiB。全局图片仍由 `SQLiteArtworkDiskStore` 管理 `cached_images` 与 `resources-v1/artwork/`；音乐清缓存保留全局图片。
 
-完整播放器的 `MusicLyricList` 绑定校正后 `Position`、`IsPlaying`、已接受的 `PlaybackRate` 和 occurrence `PresentationKey`。单一 Composition 时间轴驱动 `MusicLyricWordView` 普通／高亮层互补 `InsetClip`，保留 WinUI 原生文本整形与 RTL；只有实际逐字时间才启用逐字高亮，不从普通 LRC 估算词。列表虚拟化、当前行跟随与手动预览由同一呈现 owner 管理，手动滚动四秒后恢复跟随；校正每次 0.5 秒，不永久保存每首偏移。隐藏／卸载停动画，恢复用最新真实样本；媒体欠载未提供独立歌词缓冲信号时，呈现外推到后续真实样本再校准。
+完整播放器的 `MusicLyricList` 绑定校正后 `Position`、`IsPlaying`、已接受的 `PlaybackRate` 和 occurrence `PresentationKey`。单一 Composition 时间轴驱动 `MusicLyricWordView` 普通／高亮层互补 `InsetClip`，保留 WinUI 原生文本整形与 RTL；只有实际逐字时间才启用逐字高亮，不从普通 LRC 估算词。列表虚拟化、当前行跟随与手动预览由同一呈现 owner 管理，手动滚动五秒后恢复跟随，预览框不阻断滚轮输入；校正每次 0.5 秒，不永久保存每首偏移。隐藏／卸载停动画，恢复用最新真实样本；媒体欠载未提供独立歌词缓冲信号时，呈现外推到后续真实样本再校准。
 
-`DesktopLyricsController` 持有至多一个置顶、无任务栏、不激活的无边框窗口。`NativeBorderlessChildHost` 与 Win32 命中处理实现系统拖动和八边缩放；锁定以 `WS_EX_TRANSPARENT` 穿透，独立解锁 HWND 保持可操作。主窗口最小化不隐藏歌词，唤醒通过 Shell 原有恢复入口。歌词与完整播放器共用同一集合、实际媒体位置及译文开关，桌面不跟随完整播放器手动预览。
+`DesktopLyricsController` 持有至多一个置顶、无任务栏、不激活的无边框窗口。桌面歌词窗口通过 `EnableTransparentClientGlass` 与 `DwmExtendFrameIntoClientArea` 实现客户区透明，并由 `InputNonClientPointerSource` 提供四边缩放、标题拖动及工具栏穿透；关闭流程调用 `CloseForShutdown()`；锁定以 `WS_EX_TRANSPARENT` 穿透，独立解锁 HWND 保持可操作。主窗口最小化不隐藏歌词，唤醒通过 Shell 原有恢复入口。歌词与完整播放器共用同一集合、实际媒体位置及译文开关，桌面不跟随完整播放器手动预览。
 
 桌面行由 Win2D `CanvasTextLayout`／`CanvasGeometry.CreateText` 绘制描边与填充，几何双槽缓存随文字、字体、尺寸与设备变化，颜色和高亮复用；Composition 裁剪推进逐字高亮。单双行、两种配色和窗口几何由偏好 owner CAS 保存，几何在 `WM_EXITSIZEMOVE` 与关窗提交，不逐帧写库。译文显隐、打开及锁定不跨重启保存。最后一个歌词消费者关闭只停发后续读取，已在途短请求结算到所属缓存。
 
 ## 设置呈现与保存
 
-`MusicSettingsView` 在同一个滚动页直展六组，顶部分类定位锚点：
+`MusicSettingsView` 的前四个页签（账号与平台、搜索、音质、歌词与封面）共用纵向滚动宿主并支持锚点跳转；仅音源切换为独立整页管理视图。设置内容采用 `SettingsLayout.Mode="Pair"` 双列布局，通用外观与缓存由通用设置承载。`SeekBar` 的缓冲进度表示整曲缓存／下载比例。
 
-| 分组 | 内容 |
+| 页签 | 内容 |
 | --- | --- |
-| 平台账号 | 账号文件、三平台登录／详情、独立播放反馈、收藏／歌单同步 |
-| 音源管理 | 三内置平台及本地／网络脚本，启停、检测、编辑、更新、回退与删除 |
-| 音质与播放 | 首页目录源、起播音质、音质与空间类别排序 |
-| 搜索与元数据 | 歌曲／歌单平台及高级设置、清空搜索历史、歌词／封面平台顺序 |
-| 歌词与外观 | 在线及桌面歌词、单双行与颜色、播放器配色、歌单样式 |
-| 错源管理 | 当前队列歌曲、来源及平台行内添加，持久排除逐项恢复 |
+| 账号与平台 | 账号文件、平台登录／详情、收藏与歌单同步 |
+| 搜索 | 搜索平台、高级设置与搜索历史 |
+| 音质 | 音乐首页目录源、起播音质、错源管理及音质／空间类别排序 |
+| 歌词与封面 | 在线／桌面歌词及歌词、封面平台顺序 |
+| 音源 | 内置与脚本音源的启停、检测、编辑、更新与删除 |
 
 `MusicSettingsPageController` 消费领域服务，账号和音源分别由专门控制器处理；视图不保存第二份偏好。`SettingsPriorityList` 以独立开关和行内上移／下移提交顺序，补全可选行只影响显示。颜色、登录、源编辑和来源选择使用共享模态宿主；普通文字为系统常规字重。
 

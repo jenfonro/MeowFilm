@@ -20,6 +20,11 @@ public partial class MusicPlayerDetailView : UserControl
     private readonly MusicPlayerView footer;
     private CancellationTokenSource? lyricResume;
     private bool alignQueued;
+    private bool lastShowTranslation, lastHasPreview;
+    private int lastDisplayIndex = -1;
+    private bool surfaceOpen;
+    internal bool IsHostingPlayer => ReferenceEquals(DetailPlayerHost.Content, footer);
+    internal void OpenSurface() { surfaceOpen = true; Lyrics.SetPlayerDetailOpen(true); if (IsLoaded) AttachPlayer(); }
     private Storyboard? needleMotion;
     private bool IsVisible => IsLoaded && Visibility == Visibility.Visible && DesktopPresentation.GetIsVisible(this);
     private IDisposable? themeObserver;
@@ -54,12 +59,14 @@ public partial class MusicPlayerDetailView : UserControl
         LostFocus += (_, _) => playbackSpacePressed = false;
         Loaded += (_, _) =>
         {
+            if (surfaceOpen) AttachPlayer();
             SetVisible(IsVisible);
         };
         Unloaded += (_, _) =>
         {
             if (IsLoaded) return;
             SetVisible(false);
+            if (!surfaceOpen) ReleasePlayer();
             needleMotion = null;
         };
         RegisterPropertyChangedCallback(DesktopPresentation.IsVisibleProperty, (_, _) => SetVisible(IsVisible));
@@ -87,6 +94,7 @@ public partial class MusicPlayerDetailView : UserControl
                 lyricPresentationKey = Playback.PlaybackPresentationKey;
                 StopLyricMotion();
             }
+            lastShowTranslation = Lyrics.ShowLyricTranslation; lastDisplayIndex = Lyrics.LyricDisplayIndex; lastHasPreview = Lyrics.HasLyricPreview;
             RefreshTranslation();
             QueueLyricAlignment();
             SyncNeedle();
@@ -109,9 +117,7 @@ public partial class MusicPlayerDetailView : UserControl
 
     private void SyncBackgroundVisuals(bool detailVisible)
     {
-        if (detailVisible) AttachPlayer();
-        else ReleasePlayer();
-        Lyrics.SetPlayerDetailOpen(detailVisible);
+        if (surfaceOpen) AttachPlayer();
         onDetailVisibilityChanged?.Invoke(detailVisible);
     }
 
@@ -225,27 +231,26 @@ public partial class MusicPlayerDetailView : UserControl
 
     internal void Deactivate()
     {
+        surfaceOpen = false;
+        Lyrics.SetPlayerDetailOpen(false);
         playbackSpacePressed = false;
         artworkRequest?.Cancel();
         if (!IsVisible) { artworkPresentation?.Dispose(); artworkPresentation = null; }
         StopLyricMotion();
-        footer.Deactivate();
         SyncBackgroundVisuals(detailVisible: false);
+        ReleasePlayer();
     }
 
     private void OnLyricsChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if ((string.IsNullOrEmpty(e.PropertyName) || e.PropertyName is nameof(MusicLyricCoordinator.LyricDisplayIndex) or nameof(MusicLyricCoordinator.HasLyricPreview)) &&
-            IsVisible && lyricResume is null)
+        if (Lyrics.ShowLyricTranslation != lastShowTranslation || e.PropertyName == nameof(MusicLyricCoordinator.ShowLyricTranslation))
         {
-            if (Lyrics.HasLyricPreview) LyricList.InvalidateAlignment();
-            QueueLyricAlignment();
+            lastShowTranslation = Lyrics.ShowLyricTranslation; RefreshTranslation(); LyricList.InvalidateAlignment(); QueueLyricAlignment();
         }
-        if ((string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(MusicLyricCoordinator.ShowLyricTranslation)))
+        if (Lyrics.LyricDisplayIndex != lastDisplayIndex || Lyrics.HasLyricPreview != lastHasPreview)
         {
-            RefreshTranslation();
-            LyricList.InvalidateAlignment();
-            QueueLyricAlignment();
+            lastDisplayIndex = Lyrics.LyricDisplayIndex; lastHasPreview = Lyrics.HasLyricPreview;
+            if (IsVisible && lyricResume is null) { if (Lyrics.HasLyricPreview) LyricList.InvalidateAlignment(); QueueLyricAlignment(); }
         }
     }
 
@@ -303,7 +308,7 @@ public partial class MusicPlayerDetailView : UserControl
         var delay = new CancellationTokenSource(); lyricResume = delay;
         try
         {
-            await Task.Delay(TimeSpan.FromSeconds(4), delay.Token);
+            await Task.Delay(TimeSpan.FromSeconds(5), delay.Token);
             if (!ReferenceEquals(lyricResume, delay) || !IsVisible) return;
             lyricResume = null; Lyrics.CancelLyricPreview(); AlignActiveLyric();
         }

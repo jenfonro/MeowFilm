@@ -59,7 +59,7 @@
      <StackPanel Orientation="Horizontal" Visibility="{x:Bind Playback.CurrentSource,Mode=OneWay,Converter={StaticResource MeowFilm.Visible}}"><TextBlock Text="来源："/><TextBlock Text="{x:Bind Playback.CurrentSource,Mode=OneWay}" MaxWidth="150" TextTrimming="CharacterEllipsis"/></StackPanel>
     </desktop:WrapPanel>
    </StackPanel>
-   <Grid x:Name="LyricViewport" Grid.Row="2">
+   <Grid x:Name="LyricViewport" Grid.Row="2" Margin="-76,0,0,0">
     <Grid x:Name="LyricFadeViewport">
    <local:MusicLyricList x:Name="LyricList" Background="Transparent" BorderThickness="0" Padding="0" Position="{x:Bind Lyrics.LyricPositionSeconds,Mode=OneWay}" IsPlaying="{x:Bind Playback.IsPlaying,Mode=OneWay}" PlaybackRate="{x:Bind Playback.AcceptedPlaybackRate,Mode=OneWay}" PresentationKey="{x:Bind Playback.PlaybackPresentationKey,Mode=OneWay}" ItemsSource="{x:Bind Lyrics.Lyrics}" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Hidden" AutomationProperties.Name="歌词">
      <ListView.ItemContainerStyle><Style TargetType="ListViewItem" BasedOn="{StaticResource MeowFilm.ContentListItem}"><Setter Property="IsHitTestVisible" Value="False"/></Style></ListView.ItemContainerStyle>
@@ -67,13 +67,13 @@
     </local:MusicLyricList>
     <local:MusicArtworkFade x:Name="LyricEdgeFade" Source="{x:Bind PageBackdrop}"/>
     </Grid>
-   <Border x:Name="LyricPreviewFrame" VerticalAlignment="Center" CornerRadius="12" Background="#12FFFFFF" BorderBrush="#48FFFFFF" BorderThickness="1" MinHeight="47" Visibility="{x:Bind Lyrics.HasLyricPreview,Mode=OneWay,Converter={StaticResource MeowFilm.Visible}}">
+   <Grid x:Name="LyricPreviewFrame" VerticalAlignment="Center" MinHeight="47" Visibility="{x:Bind Lyrics.HasLyricPreview,Mode=OneWay,Converter={StaticResource MeowFilm.Visible}}"><Border CornerRadius="12" Background="#12FFFFFF" BorderBrush="#48FFFFFF" BorderThickness="1" IsHitTestVisible="False"/>
     <Button x:Name="ConfirmLyric" Padding="8,3" MinHeight="0" Height="24" MinWidth="0" CornerRadius="12" Background="#2AFFFFFF" Click="PlayLyric_Click" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="8,0,0,0" IsEnabled="{x:Bind Lyrics.CanConfirmLyricPreview,Mode=OneWay}" AutomationProperties.Name="播放此处">
      <StackPanel Orientation="Horizontal" Spacing="4"><FontIcon Glyph="&#xE768;" FontSize="9"/><TextBlock Text="{x:Bind Lyrics.LyricPreviewTime,Mode=OneWay}" FontSize="12"/></StackPanel>
      </Button>
-    </Border>
-   <ProgressRing x:Name="LyricLoadingRing" x:Load="{x:Bind Lyrics.IsLoadingLyrics,Mode=OneWay}" Margin="0,0,16,0" IsActive="True" AutomationProperties.Name="正在加载歌词"/>
-   <TextBlock x:Name="LyricState" Text="{x:Bind Lyrics.LyricStatus,Mode=OneWay}" FontSize="20" Margin="0,0,16,0" HorizontalAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap"/>
+    </Grid>
+   <ProgressRing x:Name="LyricLoadingRing" x:Load="{x:Bind Lyrics.IsLoadingLyrics,Mode=OneWay}" Margin="76,0,16,0" IsActive="True" AutomationProperties.Name="正在加载歌词"/>
+   <TextBlock x:Name="LyricState" Text="{x:Bind Lyrics.LyricStatus,Mode=OneWay}" FontSize="20" Margin="76,0,16,0" HorizontalAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap"/>
    </Grid>
    <StackPanel x:Name="LyricControlRail" Grid.Column="1" Grid.Row="2" Margin="12,16,0,0" VerticalAlignment="Top">
     <StackPanel x:Name="LyricTimingRail">

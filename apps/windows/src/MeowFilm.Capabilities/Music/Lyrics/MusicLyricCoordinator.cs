@@ -135,7 +135,7 @@ public sealed class MusicLyricCoordinator : MusicStateObject, IAsyncDisposable
     public async Task SeekLyricAsync(MusicLyricRow row) { await playback.SeekAsync(Math.Max(0, row.Time + offset)); CancelLyricPreview(); }
     public Task ConfirmLyricPreviewAsync() => preview is { } row ? SeekLyricAsync(row) : Task.CompletedTask;
     public void AdjustLyricOffset(double delta) { if (CanAdjustLyricOffset) { offset += delta; Publish(); } }
-    public void ToggleLyricTranslation() { translation = !translation; Publish(); }
+    public void ToggleLyricTranslation() { translation = !translation; RaisePropertyChanged(nameof(ShowLyricTranslation)); Publish(); }
     public Task ToggleDesktopLyricsAsync() => Desktop?.ToggleAsync() ?? Task.CompletedTask;
     public void AttachDesktopLyricsOwner(Microsoft.UI.Xaml.Window window, Action? activate = null) => Desktop?.AttachOwner(window, activate);
     public void ActivateDesktopLyricsOwner() => Desktop?.ActivateOwner();

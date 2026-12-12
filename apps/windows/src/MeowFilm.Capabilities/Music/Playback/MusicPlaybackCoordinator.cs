@@ -44,12 +44,31 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
     private ResolvedMusic? media;
     private MusicQueueStateRecord? state;
     private bool closed, favorite, loadingSources, sourceChoicesOpen;
+    private bool mediaFromCache;
+    private PlaybackCache.MusicAudioFileCache.PreparedFile? observedPrepared;
+    private int cacheProgressQueued;
     private bool visible;
     private bool auxiliaryVisible;
     private double? chorusStart;
     private int mode = 1;
     private long visibleSecond = -1;
     private string? recordedEntry;
+    private double CurrentCacheFraction => !OwnsCurrent || current is null ? 0 : !current.IsOnline || mediaFromCache ? 1.0 : source?.PreparedFile?.BufferedFraction ?? 0;
+
+    private void ObservePreparedFile(PlaybackCache.MusicAudioFileCache.PreparedFile? next)
+    {
+        if (ReferenceEquals(observedPrepared, next)) return;
+        if (observedPrepared is { } old) old.ProgressChanged -= OnPreparedProgressChanged;
+        observedPrepared = next;
+        if (next is not null) next.ProgressChanged += OnPreparedProgressChanged;
+    }
+
+    private void OnPreparedProgressChanged()
+    {
+        if (closed || dispatcher.IsClosing) return;
+        if (Interlocked.Exchange(ref cacheProgressQueued, 1) == 0)
+            Track(dispatcher.EnqueueAsync(() => { Interlocked.Exchange(ref cacheProgressQueued, 0); if (!closed) Clock.UpdateCacheFraction(CurrentCacheFraction); }));
+    }
 
     internal MusicPlaybackCoordinator(NativeAudioPlayback audio, MusicSongService songs, MusicQueueService queue,
         MusicHistoryService history, MusicCollectionService collections, MusicPreferencesService preferences,
@@ -182,6 +201,7 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
             {
                 var failed = media ?? resolved;
                 media = null;
+                mediaFromCache = false; ObservePreparedFile(null);
                 session.PreparedFile?.Dispose();
                 session.Reject(failed);
                 if (!ReferenceEquals(failed, resolved)) session.Reject(resolved);
@@ -196,7 +216,7 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
         var record = entry is null ? null : await songs.ReadSongAsync(entry.SongId);
         if (state?.CurrentId != next.CurrentId) return;
         if (record is not null && current?.EntryId == entry!.EntryId && current.Record.ContentEquals(record)) { Publish(); return; }
-        media = null;
+        media = null; mediaFromCache = false; ObservePreparedFile(null);
         current = record is null ? null : SongRow.FromRecord(record, entry!.EntryId);
         chorusStart = null; favorite = false;
         CurrentChanged?.Invoke(); Publish();
@@ -215,6 +235,8 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
         if (!ReferenceEquals(source, session) || !session.IsActive) { if (cached is not null) await cached.DisposeAsync(); return; }
         resolved.Authority?.Invoke();
         media = resolved;
+        mediaFromCache = cached is not null;
+        ObservePreparedFile(null);
         if (cached is not null) await audio.OpenReadAsync(selected.EntryId!, cached, selected.Title);
         else if (System.IO.Path.GetExtension(resolved.Uri!.AbsolutePath).ToLowerInvariant() is ".m3u" or ".m3u8")
             await audio.OpenAsync(selected.EntryId!, resolved.Uri!, selected.Title, resolved.Headers);
@@ -224,6 +246,7 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
                 new(true, resolved.Uri!.AbsoluteUri, resolved.Headers, resolved.ExpiresAt, resolved.Receipt),
                 () => ReferenceEquals(source, session) && session.IsActive, CancellationToken.None, speculative: false);
             session.Own(prepared);
+            ObservePreparedFile(prepared);
             var lease = await prepared.OpenAsync(CancellationToken.None);
             if (!ReferenceEquals(source, session) || !session.IsActive) { if (lease is not null) await lease.DisposeAsync(); return; }
             if (lease is not null) await audio.OpenReadAsync(selected.EntryId!, lease, selected.Title);
@@ -376,7 +399,7 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
                 bool Current() => handoffCurrent() && ReferenceEquals(source, session) && session.IsActive && !closed;
                 if (!Current()) return;
                 resolved.Authority?.Invoke();
-                session.PreparedFile?.Dispose();
+                ObservePreparedFile(null); session.PreparedFile?.Dispose();
                 var opened = await OpenCachedAsync(session, resolved, token);
                 resolved = opened.Media;
                 var cached = opened.Lease;
@@ -391,6 +414,7 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
                         () => ReferenceEquals(source, session) && session.IsActive && !closed,
                         CancellationToken.None, speculative: false);
                     session.Own(prepared);
+                    ObservePreparedFile(prepared);
                     var lease = await prepared.OpenAsync(token);
                     if (!Current()) { if (lease is not null) await lease.DisposeAsync(); return; }
                     if (lease is not null) await audio.PrepareReadHandoffAsync(lease, token);
@@ -398,7 +422,7 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
                 }
                 if (!Current()) return;
                 resolved.Authority?.Invoke();
-                await audio.CommitHandoffAsync(() => media = resolved, token);
+                await audio.CommitHandoffAsync(() => { media = resolved; mediaFromCache = cached is not null; }, token);
                 session.PreparedFile?.Played.TrySetResult(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
                 await resolver.ConfirmAsync(resolved, session.Song);
                 Publish(); Track(ReadChorusAsync(session, resolved));
@@ -407,7 +431,7 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
             catch
             {
                 if (handoffCurrent() && ReferenceEquals(source, session))
-                { session.PreparedFile?.Dispose(); await audio.DiscardHandoffAsync(); }
+                { ObservePreparedFile(null); session.PreparedFile?.Dispose(); await audio.DiscardHandoffAsync(); }
                 throw;
             }
         });
@@ -447,7 +471,7 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
     public async Task SelectSourceChoiceAsync(MusicSourceChoice choice)
     {
         if (current is not { } selected || source is not { } previous) return;
-        previous.PreparedFile?.Dispose();
+        ObservePreparedFile(null); previous.PreparedFile?.Dispose();
         var resolved = choice.Key == "auto" ? null : previous.Resolved.TryGetValue(choice.Key, out var known) ? known : sourceBrowser!.Resolved[choice.Key];
         await RecoverAsync(previous, automatic: false, resolved);
         if (ReferenceEquals(source, previous) && ReferenceEquals(current, selected)) Publish();
@@ -457,14 +481,14 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
         if (media is not { } selected || current is null) return;
         await exclusions.AddSourceExclusionAsync(current.Id, selected.Candidate.Provider, selected.Candidate.Platform,
             selected.Candidate.ProviderName, current.Title, current.Artist);
-        if (source is { } active) { active.Reject(selected); active.PreparedFile?.Dispose(); await RecoverAsync(active, automatic: false); }
+        if (source is { } active) { active.Reject(selected); ObservePreparedFile(null); active.PreparedFile?.Dispose(); await RecoverAsync(active, automatic: false); }
     }
     public async Task ReportWrongRecordingAsync()
     {
         if (media is not { } selected || current is null) return;
         await exclusions.AddRecordingExclusionAsync(current.Id, selected.Candidate.Provider, selected.Candidate.SourceKey,
             selected.Candidate.Platform, selected.Candidate.ProviderName, current.Title, current.Artist);
-        if (source is { } active) { active.Reject(selected); active.PreparedFile?.Dispose(); await RecoverAsync(active, automatic: false); }
+        if (source is { } active) { active.Reject(selected); ObservePreparedFile(null); active.PreparedFile?.Dispose(); await RecoverAsync(active, automatic: false); }
     }
     /// <summary>Source mutation boundary: retire media immediately, then drain admitted resolver work.</summary>
     public async Task RevokeSourceAsync(string provider)
@@ -529,11 +553,10 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
     {
         if (source is not { } session || media is not { } failed)
         { Report(new MusicOperationException(audio.LastErrorCode ?? "PLAYBACK_UNAVAILABLE")); return; }
-        session.Reject(failed); session.PreparedFile?.Dispose();
+        session.Reject(failed); ObservePreparedFile(null); session.PreparedFile?.Dispose();
         await RecoverAsync(session, automatic: true);
     }));
-    private void PublishClock() => Clock.Update(PositionSeconds, DurationSeconds,
-        DurationSeconds > 0 ? Math.Clamp((PositionSeconds + audio.BufferedSeconds) / DurationSeconds, 0, 1) : 0);
+    private void PublishClock() => Clock.Update(PositionSeconds, DurationSeconds, CurrentCacheFraction);
     private void Publish() { if (closed) return; PublishClock(); RaisePropertyChanged(""); }
     private void Report(Exception error) => Failed?.Invoke(error);
     private void Track(Task task)
@@ -546,6 +569,7 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
         recovery.Dispose(); resolvingSource = null;
         if (sourceBrowser is { } browser)
         { sourceBrowser = null; browser.Failed -= Report; retired.Add(browser); await browser.DisposeAsync(); }
+        mediaFromCache = false; ObservePreparedFile(null);
         if (source is not { } previous) return;
         source = null; media = null; previous.Failed -= Report; retired.Add(previous); await previous.DisposeAsync();
     }

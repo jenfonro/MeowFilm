@@ -76,6 +76,7 @@ public sealed class SeekBar : Slider
     private bool progressAnimating;
     private double animStartFraction, animRate, animMin, animMax, animWidth;
     private long sampledAt;
+    private long hoverAnimUntil;
     private float currentHoverScaleY = 1f, currentHeadOpacity, currentShadeOpacity;
     private Color? cachedShadeTone;
     private LinearGradientBrush? cachedShadeBrush;
@@ -168,7 +169,7 @@ public sealed class SeekBar : Slider
         pointerPreviewX = double.NaN;
         CancelScrub();
         StopProgressAnimation();
-        RefreshHover(false, false, false);
+        RefreshHover(false, false, false, allowAnimation: false);
         ClosePreview();
     }
 
@@ -358,7 +359,7 @@ public sealed class SeekBar : Slider
             marker.Visibility = Visibility.Collapsed;
 
         bool active = IsEnabled && (pointerWithin || IsScrubbing || FocusState != FocusState.Unfocused);
-        RefreshHover(IsEnabled && (pointerWithin || IsScrubbing), active, IsEnabled && pointerWithin && !IsScrubbing);
+        RefreshHover(IsEnabled && (pointerWithin || IsScrubbing), active, IsEnabled && pointerWithin && !IsScrubbing, allowAnimation: visible && IsEnabled && !highContrast);
         SyncProgressVisuals(display, width, visible);
         if (IsEnabled && IsScrubbing) UpdatePreview(Value);
         else if (IsEnabled && pointerWithin && !double.IsNaN(pointerPreviewX)) UpdatePreview(ValueAt(pointerPreviewX));
@@ -389,7 +390,9 @@ public sealed class SeekBar : Slider
         if (Math.Abs(lastRenderedFraction - clamped) > 1e-5)
         {
             lastRenderedFraction = clamped;
-            playedVisual.Scale = new Vector3((float)clamped, 1f, 1f);
+            if (Stopwatch.GetTimestamp() < hoverAnimUntil)
+                StartHoverScalar(playedVisual.Compositor, playedVisual, "Scale.X", (float)clamped, (float)clamped, TimeSpan.FromMilliseconds(1));
+            else playedVisual.Scale = new Vector3((float)clamped, currentHoverScaleY, 1f);
         }
         if (Math.Abs(lastRenderedHeadX - headX) > 0.05)
         {
@@ -424,6 +427,8 @@ public sealed class SeekBar : Slider
         animMax = Maximum;
         animWidth = width;
         sampledAt = Stopwatch.GetTimestamp();
+        lastRenderedFraction = -1;
+        lastRenderedHeadX = -1;
     }
 
     private void StopProgressAnimation()
@@ -450,7 +455,16 @@ public sealed class SeekBar : Slider
         RefreshFull(resample: false);
     }
 
-    private void RefreshHover(bool expanded, bool showHead, bool showShade)
+    private static void StartHoverScalar(Compositor compositor, Visual visual, string property, float from, float to, TimeSpan duration)
+    {
+        using var animation = compositor.CreateScalarKeyFrameAnimation();
+        animation.InsertKeyFrame(0f, from);
+        animation.InsertKeyFrame(1f, to);
+        animation.Duration = duration;
+        visual.StartAnimation(property, animation);
+    }
+
+    private void RefreshHover(bool expanded, bool showHead, bool showShade, bool allowAnimation = true)
     {
         float targetScaleY = expanded ? 4f : 1f;
         float targetHead = showHead ? 1f : 0f;
@@ -458,8 +472,12 @@ public sealed class SeekBar : Slider
         if (hoverExpanded == expanded && hoverShade == showShade &&
             Math.Abs(currentHoverScaleY - targetScaleY) < 0.01f &&
             Math.Abs(currentHeadOpacity - targetHead) < 0.01f &&
-            Math.Abs(currentShadeOpacity - targetShade) < 0.01f)
+            Math.Abs(currentShadeOpacity - targetShade) < 0.01f &&
+            (allowAnimation && ActiveVisible && DesktopVisual.CanAnimate(this) || Stopwatch.GetTimestamp() >= hoverAnimUntil))
             return;
+
+        bool animate = allowAnimation && ActiveVisible && DesktopVisual.CanAnimate(this);
+        float fromScale = currentHoverScaleY, fromHead = currentHeadOpacity, fromShade = currentShadeOpacity;
 
         hoverExpanded = expanded;
         hoverShade = showShade;
@@ -467,11 +485,27 @@ public sealed class SeekBar : Slider
         currentHeadOpacity = targetHead;
         currentShadeOpacity = targetShade;
 
-        railVisual.Scale = new Vector3(1f, targetScaleY, 1f);
-        cacheVisual.Scale = new Vector3(1f, targetScaleY, 1f);
-        playedVisual.Scale = new Vector3(playedVisual.Scale.X, targetScaleY, 1f);
-        headVisual.Opacity = targetHead;
-        shadeVisual.Opacity = targetShade;
+        if (!animate)
+        {
+            hoverAnimUntil = 0;
+            railVisual.StopAnimation("Scale.Y"); cacheVisual.StopAnimation("Scale.Y"); playedVisual.StopAnimation("Scale.Y");
+            headVisual.StopAnimation("Opacity"); shadeVisual.StopAnimation("Opacity");
+            railVisual.Scale = new Vector3(1f, targetScaleY, 1f);
+            cacheVisual.Scale = new Vector3(1f, targetScaleY, 1f);
+            headVisual.Opacity = targetHead; shadeVisual.Opacity = targetShade;
+            if (!progressAnimating) playedVisual.Scale = new Vector3((float)Math.Clamp(Fraction(DisplayValue), 0, 1), targetScaleY, 1f);
+            else StartHoverScalar(railVisual.Compositor, playedVisual, "Scale.Y", targetScaleY, targetScaleY, TimeSpan.FromMilliseconds(1));
+        }
+        else
+        {
+            var duration = TimeSpan.FromMilliseconds(120);
+            StartHoverScalar(railVisual.Compositor, railVisual, "Scale.Y", fromScale, targetScaleY, duration);
+            StartHoverScalar(cacheVisual.Compositor, cacheVisual, "Scale.Y", fromScale, targetScaleY, duration);
+            StartHoverScalar(playedVisual.Compositor, playedVisual, "Scale.Y", fromScale, targetScaleY, duration);
+            StartHoverScalar(headVisual.Compositor, headVisual, "Opacity", fromHead, targetHead, duration);
+            StartHoverScalar(shadeVisual.Compositor, shadeVisual, "Opacity", fromShade, targetShade, duration);
+            hoverAnimUntil = Stopwatch.GetTimestamp() + (long)(Stopwatch.Frequency * 0.12);
+        }
     }
 
     private void BeginScrub()

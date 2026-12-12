@@ -29,9 +29,15 @@
                 </ItemsControl.ItemsPanel>
                 <ItemsControl.ItemTemplate>
                     <DataTemplate x:DataType="local:DesktopHeaderActionItem">
-                        <Button Content="{x:Bind Label}" Tag="{x:Bind}" Click="OnActionClick"
-                                IsEnabled="{x:Bind IsEnabled, Mode=OneWay}" AutomationProperties.Name="{x:Bind AutomationName}"
-                                Style="{StaticResource MeowFilm.HeaderAction}" />
+                        <Grid>
+                            <Button Content="{x:Bind Label}" Tag="{x:Bind}" Click="OnActionClick"
+                                    IsEnabled="{x:Bind IsEnabled, Mode=OneWay}" AutomationProperties.Name="{x:Bind AutomationName}"
+                                    Style="{StaticResource MeowFilm.HeaderAction}" Visibility="{x:Bind HasGlyph, Converter={StaticResource MeowFilm.Visible}, ConverterParameter=Not}" />
+                            <Button Content="{x:Bind Glyph}" Tag="{x:Bind}" Click="OnActionClick"
+                                    IsEnabled="{x:Bind IsEnabled, Mode=OneWay}" AutomationProperties.Name="{x:Bind AutomationName}"
+                                    Style="{StaticResource MeowFilm.IconButton}" CornerRadius="18" FontSize="16" Margin="0,0,8,0"
+                                    Visibility="{x:Bind HasGlyph, Converter={StaticResource MeowFilm.Visible}}" />
+                        </Grid>
                     </DataTemplate>
                 </ItemsControl.ItemTemplate>
             </ItemsControl>
