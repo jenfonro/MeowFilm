@@ -51,7 +51,6 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
     private bool auxiliaryVisible;
     private double? chorusStart;
     private int mode = 1;
-    private long visibleSecond = -1;
     private string? recordedEntry;
     private double CurrentCacheFraction => !OwnsCurrent || current is null ? 0 : !current.IsOnline || mediaFromCache ? 1.0 : source?.PreparedFile?.BufferedFraction ?? 0;
 
@@ -519,16 +518,25 @@ public sealed class MusicPlaybackCoordinator : MusicStateObject, IAsyncDisposabl
     }
     private async Task SampleAsync()
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(200));
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(50));
+        int feedbackTicks = 0;
+        string? lastEntry = null;
+        double lastPosition = double.NaN;
         try
         {
             while (await timer.WaitForNextTickAsync(lifetime.Token))
             {
-                if (current?.EntryId is not { } entry || !OwnsCurrent) continue;
-                Sampled?.Invoke(entry, audio.PositionSeconds, audio.DurationSeconds, audio.IsPlaying, audio.Rate, mode);
-                preload.Observe(entry, audio.PositionSeconds, audio.DurationSeconds);
-                long second = (long)audio.PositionSeconds;
-                if ((visible || auxiliaryVisible) && second != visibleSecond) { visibleSecond = second; await dispatcher.EnqueueAsync(PublishClock); }
+                if (current?.EntryId is not { } entry || !OwnsCurrent)
+                { lastEntry = null; lastPosition = double.NaN; feedbackTicks = 0; continue; }
+                double position = audio.PositionSeconds;
+                if (++feedbackTicks == 4)
+                {
+                    feedbackTicks = 0;
+                    Sampled?.Invoke(entry, position, audio.DurationSeconds, audio.IsPlaying, audio.Rate, mode);
+                    preload.Observe(entry, position, audio.DurationSeconds);
+                }
+                if ((visible || auxiliaryVisible) && (entry != lastEntry || !double.IsFinite(lastPosition) || Math.Abs(position - lastPosition) >= 0.01))
+                { lastEntry = entry; lastPosition = position; await dispatcher.EnqueueAsync(PublishClock); }
             }
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }

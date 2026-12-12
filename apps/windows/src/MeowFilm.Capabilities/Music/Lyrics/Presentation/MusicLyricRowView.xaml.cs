@@ -72,6 +72,7 @@ public sealed partial class MusicLyricRowView : UserControl
             SyncWordViews(row?.Words);
             lastSelected = null;
             lastShowTranslation = null;
+            presenter?.NotifyRowBound();
         }
         PlainText.Text = row?.Text ?? "";
         PlainText.Visibility = WordsPanel.Children.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -79,6 +80,8 @@ public sealed partial class MusicLyricRowView : UserControl
         RomanizationText.Text = row?.Romanization ?? "";
         Refresh(force: true);
     }
+
+    internal bool HasRow(object? item) => ReferenceEquals(row, item);
 
     private void SyncWordViews(IReadOnlyList<MusicLyricWord>? timed)
     {

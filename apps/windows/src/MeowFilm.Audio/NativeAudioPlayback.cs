@@ -421,6 +421,8 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
             if (!ReferenceEquals(target, _session))
                 throw new PlaybackException(PlaybackError.CommandFailed);
 
+            double holdPosition = reason == "seek" ? seconds : PositionSeconds;
+            Volatile.Write(ref _stoppedPosition, holdPosition);
             _isPlaying = false;
             _isBuffering = false;
             RaiseStateChanged();
@@ -508,6 +510,12 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
         }
 
         token.ThrowIfCancellationRequested();
+        target.BasePosition = actualPosition;
+        if (ReferenceEquals(_session, target))
+        {
+            Volatile.Write(ref _basePosition, actualPosition);
+            Volatile.Write(ref _stoppedPosition, actualPosition);
+        }
         var output = new AudioOutputSession(target.Decoder);
         target.Output = output;
         output.Stopped += error => EnqueueBackground(() => FinishSessionAsync(target, output, error));
@@ -534,8 +542,11 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
             await output.PrepareAsync(token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             target.BasePosition = actualPosition;
-            Volatile.Write(ref _basePosition, actualPosition);
-            Volatile.Write(ref _stoppedPosition, actualPosition);
+            if (ReferenceEquals(_session, target))
+            {
+                Volatile.Write(ref _basePosition, actualPosition);
+                Volatile.Write(ref _stoppedPosition, actualPosition);
+            }
             output.Volume = Volatile.Read(ref _volume);
         }
         catch
@@ -616,6 +627,7 @@ public sealed class NativeAudioPlayback : IAsyncDisposable
             return;
 
         double resumePos = PositionSeconds;
+        Volatile.Write(ref _stoppedPosition, resumePos);
         bool shouldResume = (_isPlaying || _devicePaused) && !_pauseRequested;
         if (DebugLog.IsEnabled)
             DebugLog.Info(DebugCategories.MusicPlayback, "audiokernel", "device.rebuild.start",

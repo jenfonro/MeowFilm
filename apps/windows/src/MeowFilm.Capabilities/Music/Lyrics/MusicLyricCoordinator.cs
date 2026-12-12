@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
 using System.Collections.Concurrent;
 using MeowFilm.Platform.Files;
 using System.ComponentModel;
@@ -11,6 +12,15 @@ namespace MeowFilm.Capabilities;
 /// <summary>Current lyric presentation, local edits, preview and timing. The application owns online reads.</summary>
 public sealed class MusicLyricCoordinator : MusicStateObject, IAsyncDisposable
 {
+    private sealed class LyricRowCollection : ObservableCollection<MusicLyricRow>
+    {
+        internal void ReplaceAll(IReadOnlyList<MusicLyricRow> rows)
+        {
+            Items.Clear(); foreach (var row in rows) Items.Add(row);
+            OnPropertyChanged(new(nameof(Count))); OnPropertyChanged(new("Item[]"));
+            OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Reset));
+        }
+    }
     private readonly MusicPlaybackCoordinator playback;
     private readonly MusicLyricApplication application;
     private readonly MusicLocalLyricsService local;
@@ -24,19 +34,25 @@ public sealed class MusicLyricCoordinator : MusicStateObject, IAsyncDisposable
     private Task? loading;
     private bool detailOpen, closed, hasLocal, translation = true;
     private double offset;
+    private double publishedLyricPosition = double.NaN;
+    private int publishedActiveIndex = int.MinValue, publishedDisplayIndex = int.MinValue;
+    private MusicLyricRow? publishedTopRow, publishedBottomRow;
+    private string? publishedDesktopText, publishedDesktopTranslation;
+    private bool? publishedCanAdjustOffset, publishedCanConfirmPreview;
     internal DesktopLyricsController? Desktop { get; set; }
     internal MusicLyricCoordinator(MusicPlaybackCoordinator playback, MusicLyricApplication application,
         MusicLocalLyricsService local, MusicPreferencesService preferences, OwnerDispatcher dispatcher)
     {
         this.playback = playback; this.application = application; this.local = local;
         this.preferences = preferences; this.dispatcher = dispatcher;
-        playback.CurrentChanged += CurrentChanged; playback.Clock.PropertyChanged += ClockChanged;
+        playback.CurrentChanged += CurrentChanged; playback.Clock.PropertyChanged += ClockChanged; playback.PropertyChanged += PlaybackChanged;
         preferences.MetadataPolicyChanged += PolicyChanged; preferences.OnlineSettingsChanged += OnlineChanged;
         local.LocalLyricsChanged += LocalChanged;
     }
     public event Action<Exception>? Failed;
     public event Action<string>? Notice;
-    public ObservableCollection<MusicLyricRow> Lyrics { get; } = [];
+    private readonly LyricRowCollection lyrics = [];
+    public ObservableCollection<MusicLyricRow> Lyrics => lyrics;
     public ObservableCollection<MusicLyricSourceRow> LyricSources { get; } = [];
     public MusicLyricSourceRow? SelectedLyricSource
     {
@@ -56,7 +72,7 @@ public sealed class MusicLyricCoordinator : MusicStateObject, IAsyncDisposable
     public bool CanAdjustLyricOffset => playback.CanSeek && Lyrics.Count > 0;
     public int ActiveLyricIndex
     {
-        get { int index = -1; double position = LyricPositionSeconds; for (int i = 0; i < Lyrics.Count && Lyrics[i].Time <= position; i++) index = i; return index; }
+        get { int low = 0, high = Lyrics.Count - 1, result = -1; double position = LyricPositionSeconds; while (low <= high) { int middle = low + (high - low) / 2; if (Lyrics[middle].Time <= position) { result = middle; low = middle + 1; } else high = middle - 1; } return result; }
     }
     public int LyricDisplayIndex => preview is null ? ActiveLyricIndex : Lyrics.IndexOf(preview);
     public bool HasLyricPreview => preview is not null;
@@ -106,8 +122,7 @@ public sealed class MusicLyricCoordinator : MusicStateObject, IAsyncDisposable
         hasLocal = result.State == "local";
         var rows = result.Lines.Select(line => new MusicLyricRow(line.TimeSec, line.Text, line.Translation ?? "", line.Romanization ?? "",
             line.Words.Select(word => new MusicLyricWord(word.Text, word.TimeSec, word.DurationSec)).ToArray())).ToArray();
-        for (int index = Lyrics.Count - 1; index >= 0; index--) if (index >= rows.Length) Lyrics.RemoveAt(index);
-        for (int index = 0; index < rows.Length; index++) if (index >= Lyrics.Count) Lyrics.Add(rows[index]); else if (Lyrics[index] != rows[index]) Lyrics[index] = rows[index];
+        lyrics.ReplaceAll(rows);
     }
     public Task RefreshLyricsAsync() { selected = null; return RestoreLyricsAsync(); }
     public async Task ImportLocalLyricsAsync()
@@ -130,11 +145,21 @@ public sealed class MusicLyricCoordinator : MusicStateObject, IAsyncDisposable
         if (playback.CurrentSong is not { } song) return;
         await local.RemoveLocalLyricsAsync(song.Record); await RestoreLyricsAsync();
     }
-    public void PreviewLyric(MusicLyricRow row) { preview = row; Publish(); }
-    public void CancelLyricPreview() { preview = null; Publish(); }
-    public async Task SeekLyricAsync(MusicLyricRow row) { await playback.SeekAsync(Math.Max(0, row.Time + offset)); CancelLyricPreview(); }
+    public void PreviewLyric(MusicLyricRow row)
+    {
+        if (ReferenceEquals(preview, row) || !lyrics.Contains(row)) return;
+        bool hadPreview = preview is not null; preview = row;
+        if (!hadPreview) RaisePropertyChanged(nameof(HasLyricPreview));
+        RaisePropertyChanged(nameof(LyricPreviewTime)); RefreshTimingProperties();
+    }
+    public void CancelLyricPreview()
+    {
+        if (preview is null) return;
+        preview = null; RaisePropertyChanged(nameof(HasLyricPreview)); RaisePropertyChanged(nameof(LyricPreviewTime)); RefreshTimingProperties();
+    }
+    public async Task SeekLyricAsync(MusicLyricRow row) { double target = Math.Max(0, row.Time + offset); if (playback.DurationSeconds > 0) target = Math.Min(target, playback.DurationSeconds); await playback.SeekAsync(target); CancelLyricPreview(); }
     public Task ConfirmLyricPreviewAsync() => preview is { } row ? SeekLyricAsync(row) : Task.CompletedTask;
-    public void AdjustLyricOffset(double delta) { if (CanAdjustLyricOffset) { offset += delta; Publish(); } }
+    public void AdjustLyricOffset(double delta) { if (CanAdjustLyricOffset && double.IsFinite(delta)) { offset += delta; RaisePropertyChanged(nameof(LyricOffsetSeconds)); RaisePropertyChanged(nameof(LyricPreviewTime)); RefreshLyricPosition(); } }
     public void ToggleLyricTranslation() { translation = !translation; RaisePropertyChanged(nameof(ShowLyricTranslation)); Publish(); }
     public Task ToggleDesktopLyricsAsync() => Desktop?.ToggleAsync() ?? Task.CompletedTask;
     public void AttachDesktopLyricsOwner(Microsoft.UI.Xaml.Window window, Action? activate = null) => Desktop?.AttachOwner(window, activate);
@@ -149,15 +174,30 @@ public sealed class MusicLyricCoordinator : MusicStateObject, IAsyncDisposable
         if (playback.CurrentSong is { } song) foreach (var row in song.Record.Sources) LyricSources.Add(new(row.SourceKey, MusicSourceRow.PlatformName(row.Platform)));
         Publish(); Observe(RestoreLyricsAsync());
     }
-    private void ClockChanged(object? sender, PropertyChangedEventArgs args) => Publish();
+    private void ClockChanged(object? sender, PropertyChangedEventArgs args) { if (args.PropertyName is null or "" or nameof(MusicPlaybackClock.PositionSeconds)) RefreshLyricPosition(); else if (args.PropertyName == nameof(MusicPlaybackClock.DurationSeconds)) RefreshTimingProperties(); }
+    private void PlaybackChanged(object? sender, PropertyChangedEventArgs args) => RefreshTimingProperties();
     private void PolicyChanged(MusicMetadataPolicyRecord value) => Observe(dispatcher.EnqueueAsync(() => { selected = null; return RestoreLyricsAsync(); }));
     private void OnlineChanged(MusicOnlineSettingsRecord value) => Observe(dispatcher.EnqueueAsync(() => { LyricsEnabled = value.LyricsEnabled; selected = null; if (!LyricsEnabled) Lyrics.Clear(); Publish(); if (LyricsEnabled) Observe(RestoreLyricsAsync()); }));
     private void LocalChanged() => Observe(dispatcher.EnqueueAsync(() => { selected = null; return RestoreLyricsAsync(); }));
-    private void Publish() => RaisePropertyChanged("");
+    private void RefreshLyricPosition() { double value = LyricPositionSeconds; if (value != publishedLyricPosition) { publishedLyricPosition = value; RaisePropertyChanged(nameof(LyricPositionSeconds)); } RefreshTimingProperties(); }
+    private void RefreshTimingProperties()
+    {
+        int active = ActiveLyricIndex, display = LyricDisplayIndex; var top = DesktopLyricTopRow; var bottom = DesktopLyricBottomRow;
+        string text = DesktopLyricText, translationText = DesktopLyricTranslation; bool canAdjust = CanAdjustLyricOffset, canConfirm = CanConfirmLyricPreview;
+        if (active != publishedActiveIndex) { publishedActiveIndex = active; RaisePropertyChanged(nameof(ActiveLyricIndex)); }
+        if (display != publishedDisplayIndex) { publishedDisplayIndex = display; RaisePropertyChanged(nameof(LyricDisplayIndex)); }
+        if (!ReferenceEquals(top, publishedTopRow)) { publishedTopRow = top; RaisePropertyChanged(nameof(DesktopLyricTopRow)); }
+        if (!ReferenceEquals(bottom, publishedBottomRow)) { publishedBottomRow = bottom; RaisePropertyChanged(nameof(DesktopLyricBottomRow)); }
+        if (text != publishedDesktopText) { publishedDesktopText = text; RaisePropertyChanged(nameof(DesktopLyricText)); }
+        if (translationText != publishedDesktopTranslation) { publishedDesktopTranslation = translationText; RaisePropertyChanged(nameof(DesktopLyricTranslation)); }
+        if (publishedCanAdjustOffset != canAdjust) { publishedCanAdjustOffset = canAdjust; RaisePropertyChanged(nameof(CanAdjustLyricOffset)); }
+        if (publishedCanConfirmPreview != canConfirm) { publishedCanConfirmPreview = canConfirm; RaisePropertyChanged(nameof(CanConfirmLyricPreview)); }
+    }
+    private void Publish() { publishedLyricPosition = LyricPositionSeconds; publishedActiveIndex = ActiveLyricIndex; publishedDisplayIndex = LyricDisplayIndex; publishedTopRow = DesktopLyricTopRow; publishedBottomRow = DesktopLyricBottomRow; publishedDesktopText = DesktopLyricText; publishedDesktopTranslation = DesktopLyricTranslation; publishedCanAdjustOffset = CanAdjustLyricOffset; publishedCanConfirmPreview = CanConfirmLyricPreview; RaisePropertyChanged(""); }
     private async void Observe(Task task) { try { await task; } catch (Exception error) { Failed?.Invoke(error); } }
     public async ValueTask DisposeAsync()
     {
-        closed = true; playback.CurrentChanged -= CurrentChanged; playback.Clock.PropertyChanged -= ClockChanged;
+        closed = true; playback.CurrentChanged -= CurrentChanged; playback.Clock.PropertyChanged -= ClockChanged; playback.PropertyChanged -= PlaybackChanged;
         preferences.MetadataPolicyChanged -= PolicyChanged; preferences.OnlineSettingsChanged -= OnlineChanged; local.LocalLyricsChanged -= LocalChanged;
         await Task.WhenAll(reads.Keys);
     }
