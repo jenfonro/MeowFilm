@@ -96,8 +96,7 @@ public sealed partial class MusicAccountsController
 
     private static string TransferError(string code) => code switch
     {
-        "TRANSFER_FORMAT" => "账号文件格式无效", "LIMIT" => "账号文件超出容量限制",
-        "TRANSFER_FILE" => "账号文件读写失败",
+        "LIMIT" => "账号文件超出容量限制",
         "STORAGE_CONFLICT" or "STALE_SESSION" => "账号已变更", "CANCELLED" or "CLOSED" => "已取消",
         _ => AccountError(new MusicOperationException(code))
     };

@@ -173,6 +173,8 @@ internal static class MusicErrors
         "SCRIPT_CLEANUP" => "音源未能完全停止，请重启后重试",
         "MEDIA_UNAVAILABLE" or "INVALID_MEDIA_CANDIDATE" or "EXPIRED_MEDIA_CANDIDATE" => "音源未返回可用音频",
         "RECORDING_MISMATCH" => "音源返回的歌曲不匹配",
+        "TRANSFER_FORMAT" => "账号文件格式无效",
+        "TRANSFER_FILE" => "账号文件读写失败",
         _ => "操作失败，请重试"
     };
 }
