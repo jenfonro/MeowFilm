@@ -41,7 +41,7 @@ public sealed partial class PanAccountLoginDialogView : UserControl
     private void ClearInputs()
     { foreach (var input in inputs) if (input is PasswordBox secret) secret.Password = ""; else ((TextBox)input).Text = ""; }
     internal void Detach() { Accounts.PropertyChanged -= OwnerChanged; ClearInputs(); }
-    private static bool ManualMode(bool qr) => !qr;
+    private bool ManualMode(bool qr) => !qr;
     private void CloseLogin_Click(object sender, RoutedEventArgs e) => DesktopModalHost.CloseFor(this, this);
     private async void Qr_Click(object sender, RoutedEventArgs e) { ClearInputs(); await Accounts.SwitchMethodAsync(true); }
     private async void Manual_Click(object sender, RoutedEventArgs e) => await Accounts.SwitchMethodAsync(false);
