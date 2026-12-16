@@ -1,3 +1,4 @@
+using MeowFilm.Desktop;
 using MeowFilm.Desktop.Artwork;
 using Microsoft.UI.Xaml.Media;
 

@@ -108,8 +108,8 @@ public partial class MusicCatalogView : UserControl
     private void VipBanner_Click(object sender, RoutedEventArgs args) { if (Explore is { } explore) Run(explore.OpenVipBannerAsync); }
     private void Channel_Click(object sender, RoutedEventArgs args) { ChannelMorePopup.Hide(); if (Explore is { } explore && sender is FrameworkElement { Tag: MusicCatalogCard card }) Run(() => explore.SelectChannelAsync(card)); }
     private void ChannelMore_Click(object sender, RoutedEventArgs args) { ChannelMorePopup.ShowAt(ChannelMoreButton); }
-    private void ChannelMore_Opened(object sender, object args) { ChannelMoreChevron.RenderTransform = new RotateTransform { Angle = 180, CenterX = 4, CenterY = 2.5 }; }
-    private void ChannelMore_Closed(object sender, object args) { ChannelMoreChevron.RenderTransform = new RotateTransform { Angle = 0, CenterX = 4, CenterY = 2.5 }; }
+    private void ChannelMore_Opened(object sender, object args) { ChannelMoreChevron.Angle = 180; }
+    private void ChannelMore_Closed(object sender, object args) { ChannelMoreChevron.Angle = 0; }
     private static SolidColorBrush? signDayAccentBrush, signDaySignedBackgroundBrush;
     private void SignDay_Loaded(object sender, RoutedEventArgs args) => UpdateSignDay(sender);
     private void UpdateSignDay(object sender)
