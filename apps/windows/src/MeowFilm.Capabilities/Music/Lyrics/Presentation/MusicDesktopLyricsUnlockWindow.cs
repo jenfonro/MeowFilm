@@ -137,14 +137,16 @@ internal static class MusicDesktopLyricsNative
             throw new Win32Exception();
     }
 
-    internal static void SetResizableStyle(nint handle)
+    internal static void SetResizableStyle(nint handle, bool resizable)
     {
         Marshal.SetLastPInvokeError(0);
         nint style = NativeWin32.GetWindowLongPtr(handle, -16);
         if (style == 0 && Marshal.GetLastPInvokeError() != 0) throw new Win32Exception();
-        style |= (nint)0x00040000; // WS_THICKFRAME
+        const nint thickFrame = 0x00040000;
+        nint next = resizable ? style | thickFrame : style & ~thickFrame;
+        if (next == style) return;
         Marshal.SetLastPInvokeError(0);
-        if (NativeWin32.SetWindowLongPtr(handle, -16, style) == 0 && Marshal.GetLastPInvokeError() != 0)
+        if (NativeWin32.SetWindowLongPtr(handle, -16, next) == 0 && Marshal.GetLastPInvokeError() != 0)
             throw new Win32Exception();
         if (!NativeWin32.SetWindowPos(handle, 0, 0, 0, 0, 0, 0x0037)) // SWP_FRAMECHANGED | NOACTIVATE | NOZORDER | NOSIZE | NOMOVE
             throw new Win32Exception();

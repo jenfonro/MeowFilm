@@ -815,7 +815,7 @@ internal sealed class ShellModuleCoordinator
         foreach (var page in Pages) page.Host.Visibility = ReferenceEquals(page, CurrentPage) ? Visibility.Visible : Visibility.Collapsed;
         _shell.Sidebar.RestoreSelection();
         UpdateNavigationRetention();
-        _shell.Caption?.Refresh();
+        _shell.UpdateCaption();
         _shell.PresentationApplied();
     }
 

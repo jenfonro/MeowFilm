@@ -39,8 +39,10 @@ public sealed class SettingsTabHost : Grid
     private void OnLoaded(object sender, RoutedEventArgs args)
     {
         if (visual is not null) { RefreshTabs(); return; }
+        ElementCompositionPreview.SetIsTranslationEnabled(indicator, true);
         Children.Add(indicator);
         visual = ElementCompositionPreview.GetElementVisual(indicator);
+        visual.Properties.InsertVector3("Translation", Vector3.Zero);
         SizeChanged += OnSizeChanged;
         themeObservation = DesktopTheme.Observe(this, RefreshBrush);
         visibilityObservation = DesktopVisual.ObserveVisibility(this, OnVisibilityChanged);
@@ -140,18 +142,20 @@ public sealed class SettingsTabHost : Grid
             (Math.Abs(targetX - currentX) < 0.5 && Math.Abs(targetWidth - currentWidth) < 0.5))
         {
             StopAnimation();
-            visual.Offset = new Vector3((float)targetX, 0f, 0f);
+            visual.Properties.InsertVector3("Translation", new Vector3((float)targetX, 0f, 0f));
             visual.Scale = Vector3.One;
         }
         else
         {
+            visual.Properties.InsertVector3("Translation", new Vector3((float)targetX, 0f, 0f));
+            visual.Scale = Vector3.One;
             visual.CenterPoint = Vector3.Zero;
             var easing = visual.Compositor.CreateCubicBezierEasingFunction(new Vector2(0.2f, 0f), new Vector2(0f, 1f));
             var offset = visual.Compositor.CreateScalarKeyFrameAnimation();
             offset.Duration = TimeSpan.FromMilliseconds(180);
             offset.InsertKeyFrame(0f, (float)currentX);
             offset.InsertKeyFrame(1f, (float)targetX, easing);
-            visual.StartAnimation("Offset.X", offset);
+            visual.StartAnimation("Translation.X", offset);
             var scale = visual.Compositor.CreateScalarKeyFrameAnimation();
             scale.Duration = TimeSpan.FromMilliseconds(180);
             scale.InsertKeyFrame(0f, (float)(currentWidth / targetWidth));
@@ -165,7 +169,7 @@ public sealed class SettingsTabHost : Grid
 
     private void StopAnimation()
     {
-        visual?.StopAnimation("Offset.X");
+        visual?.StopAnimation("Translation.X");
         visual?.StopAnimation("Scale.X");
     }
 }

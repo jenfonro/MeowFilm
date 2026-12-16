@@ -93,16 +93,15 @@ sealed partial class MusicDesktopLyricsWindow : Window
         hook = WindowMessage;
         try
         {
-            SystemBackdrop = new LyricsTransparentBackdrop();
             if (AppWindow.Presenter is OverlappedPresenter presenter)
-            { presenter.SetBorderAndTitleBar(false, false); presenter.IsAlwaysOnTop = true; presenter.IsMaximizable = false; presenter.IsMinimizable = false; }
+            { presenter.SetBorderAndTitleBar(false, false); presenter.IsResizable = false; presenter.IsAlwaysOnTop = true; presenter.IsMaximizable = false; presenter.IsMinimizable = false; }
             AppWindow.IsShownInSwitchers = false;
             NativeBorderlessChildHost.DisableDwmNonClientFrame(handle);
+            SystemBackdrop = new LyricsTransparentBackdrop();
             NativeBorderlessChildHost.EnableTransparentClientGlass(handle);
             MusicDesktopLyricsNative.SetInputStyle(handle, false);
             if (!NativeWin32.SetWindowSubclass(handle, hook, 1, 0)) throw new Win32Exception();
             subclassInstalled = true;
-            MusicDesktopLyricsNative.SetResizableStyle(handle);
             childHost.RefreshChildren();
             double dpi = Dpi;
             AppWindow.Resize(new((int)Math.Round((geometry?.Width ?? 760) * dpi), (int)Math.Round((geometry?.Height ?? (Settings.DesktopLyricLayout == "double" ? 240 : 144)) * dpi)));
@@ -267,6 +266,12 @@ sealed partial class MusicDesktopLyricsWindow : Window
             if (NativeWin32.GetWindowRect(hwnd, out var rect)) { long packed = lParam.ToInt64(); int clientX = unchecked((short)(packed & 0xFFFF)) - rect.Left; int clientY = unchecked((short)((packed >> 16) & 0xFFFF)) - rect.Top; if (IsInToolbar(clientX, clientY)) return 1; }
             if (hit != 0) return hit;
             return 2;
+        }
+        if (message == 0x00A1 && !locked && wParam is >= 10 and <= 17) // WM_NCLBUTTONDOWN on resize border
+        {
+            MusicDesktopLyricsNative.SetResizableStyle(hwnd, true);
+            try { return NativeWin32.DefSubclassProc(hwnd, message, wParam, lParam); }
+            finally { if (!closed) MusicDesktopLyricsNative.SetResizableStyle(hwnd, false); }
         }
         if (message == 0x0200 && !locked) { ShowHover(true); TrackClientMouse(); }
         if (message == 0x00A0 && !locked) { ShowHover(true); TrackNonClientMouse(); }
